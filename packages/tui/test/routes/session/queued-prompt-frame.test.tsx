@@ -215,6 +215,38 @@ test("a steer read meanwhile can't be moved: the office says so, and the message
   }
 })
 
+test("a queued message the run read meanwhile, as a turn a crash cut has it still: delete and undo take nothing back, and say so", async () => {
+  const { office, app, s } = await boot((sid) => [
+    message(sid, "Q1", "user", "Then book the hotel.", { unread: true, queued: true }),
+    message(sid, "Q2", "user", "And a car.", { unread: true, queued: true }),
+  ])
+  try {
+    await app.until((f) => f.includes("2 queued · Then book the hotel."))
+    // The run has read both, though the office hasn't said so yet: each withdraw is refused `already_read`.
+    office.state.messages[s.id] = office.state.messages[s.id]!.map((m) => ({ ...m, unread: false }))
+    await click(app, "2 queued")
+    await app.until((f) => f.includes("Queued prompts") && f.includes("And a car."))
+    // Ctrl+D on the first: no failure, and the dialog stays for the other.
+    app.input.pressKey("d", { ctrl: true })
+    let f = await app.until((f) => f.includes("Already read"))
+    expect(sent(office, `/sessions/${s.id}/inbox/Q1`)).toEqual([["DELETE", null]])
+    expect(f).not.toContain("Failed")
+    expect(f).toContain("Queued prompts")
+    // Ctrl+U on it: its work is over, so the dialog closes, and nothing goes in the prompt.
+    app.input.pressKey("u", { ctrl: true })
+    f = await app.until((f) => !f.includes("Queued prompts"))
+    expect(sent(office, `/sessions/${s.id}/inbox/Q1`)).toEqual([
+      ["DELETE", null],
+      ["DELETE", null],
+    ])
+    expect(f).not.toContain("Failed")
+    expect(rowsWith(f, "Then book the hotel.")).toBe(1)
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("a move whose send fails after the run took it back says why, and puts the text back in the prompt", async () => {
   const { office, app, s } = await boot((sid) => [message(sid, "M3", "user", "Also mention Rome.", { unread: true })])
   try {

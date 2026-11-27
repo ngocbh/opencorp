@@ -266,6 +266,39 @@ test("↑ on the empty prompt takes back the newest unread message, then the one
   }
 })
 
+test("↑ on a message the run read meanwhile, as a turn a crash cut has it still, takes nothing back and goes on to the one before it", async () => {
+  const { office, app, s, takes } = await boot("busy", (sid) => [
+    message(sid, "M3", "user", "Also mention Rome.", { unread: true }),
+    message(sid, "Q1", "user", "Then book the hotel.", { unread: true, queued: true }),
+  ])
+  try {
+    await app.until((f) => f.includes("1 queued · Then book the hotel."))
+    // The run has read it, though the office hasn't said so yet: the withdraw is refused `already_read`.
+    office.state.messages[s.id] = office.state.messages[s.id]!.map((m) => (m.id === "Q1" ? { ...m, unread: false } : m))
+    app.input.pressArrow("up")
+    let f = await app.until((f) => f.includes("Already read"))
+    expect(takes()).toEqual([["DELETE", `/sessions/${s.id}/inbox/Q1`]])
+    expect(f).not.toContain("Failed")
+    // Not in the prompt: it is the run's.
+    expect(rowsWith(f, "Then book the hotel.")).toBe(1)
+    // The next ↑ takes back the one before it, alone.
+    app.input.pressArrow("up")
+    await until(() => takes().length === 2)
+    f = await app.until((f) => rowsWith(f, "Also mention Rome.") === 1 && !f.includes("Press ↑ to edit unread messages"))
+    expect(takes()).toEqual([
+      ["DELETE", `/sessions/${s.id}/inbox/Q1`],
+      ["DELETE", `/sessions/${s.id}/inbox/M3`],
+    ])
+    app.input.pressEnter()
+    await until(() => office.requests.some((r) => r.path === `/sessions/${s.id}/prompt`))
+    const sent = office.requests.find((r) => r.path === `/sessions/${s.id}/prompt`)!
+    expect(sent.body).toEqual({ text: "Also mention Rome." })
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("↑ takes back only the viewer's own unread messages, and with none it walks the history", async () => {
   const text = "Sent before, recalled after."
   const { office, app, s, takes } = await boot("busy", (sid) => [
