@@ -24,7 +24,7 @@ queued: Enter steers with one now, ctrl+d deletes it, and ctrl+u puts it back in
 steers with the first. Anyone who may write in the chat may queue; only whoever opened it moves, deletes or takes back
 a message, and only their own, so the line above the prompt lists only yours, and someone else's queued message has a
 grey border in the chat. If a move can't finish, a toast says why, and the message goes back where it was, or into
-your prompt.
+your prompt. A message they read just before you take it back or delete it stays in the chat, and a toast says so.
 
 | Key | What it does |
 |---|---|
