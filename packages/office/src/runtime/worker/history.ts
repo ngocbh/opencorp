@@ -99,10 +99,10 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
 
 /**
  * The sends to the main chat's inbox and its queue, in log order, that no accepted take, steer step or withdraw
- * consumed, with their inboxes, keys and senders. A take commit counts once a success names it: an orphan one's events
- * go back to unread, as yian re-offers them. A withdraw's sends are the office's again (Esc sends them anew, a move to
- * the queue or back sends them to the other inbox, and a delete drops them), so none is moved. Nor is a person's
- * `/model` action: the fresh run starts on the session's model.
+ * consumed, with their inboxes, keys and senders. A take commit counts once a success names it: a resume would make an
+ * orphan one again, but the replaced run never resumes, so its events move. A withdraw's sends are the office's again
+ * (Esc sends them anew, a move to the queue or back sends them to the other inbox, and a delete drops them), so none
+ * is moved. Nor is a person's `/model` action: the fresh run starts on the session's model.
  */
 function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
   const sends = new Map<number, Omit<UnreadSend, "seq">>()
