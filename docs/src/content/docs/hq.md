@@ -59,8 +59,9 @@ see it rebuilt from the run log, or a tool to see the call open at that tool's r
 - **Request**: the system prompt, the messages the model read (the history, your messages and tool results,
   each with who said it), the tools it could call, and the model and its settings. The settings show the
   provider, model, endpoint and organization the call used, never the model's key or the headers sent with it.
-- **Reply**: the model's thought, folded, and its text. A thought the provider didn't share says so, with the
-  reasoning tokens it cost when the provider reported them.
+- **Reply**: the model's thought, folded, and its text. OpenAI's thought is the reasoning summary the office asks
+  for (see [Models](/models/#reasoning-summaries)). A thought the provider didn't share says so, with the reasoning
+  tokens it cost when the provider reported them.
 - **Tool calls**: each call's arguments and result, and what the office decided for it: why it let the call
   run, a call it held for approval and who approved it, or a call it refused.
 - **Attempts**: each try, with its error and the wait before a retry, and its token usage. A reply an
