@@ -17,7 +17,7 @@ import { FRAMING, firstMessage } from "../../../src/features/questions/seed.ts"
 import { BACK_HINT, SEED_FILE } from "../../../src/features/questions/side.ts"
 import { CARD_CLOSED, OFFICE_STOPPED, SIDE_OPEN_FAILED } from "../../../src/runtime/runs/outcomes.ts"
 import type { AnswerKind, CardActor } from "../../../src/runtime/sessions/harness.ts"
-import { InvalidTransition, type QuestionRecord, type Store, newId } from "../../../src/runtime/store/store.ts"
+import { InvalidTransition, type QuestionRecord, type RunRow, type Store, newId } from "../../../src/runtime/store/store.ts"
 import type { FakeLLM, ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import {
@@ -1505,6 +1505,17 @@ test("each side chat run nests under the cards run with its opener as driver", a
     ["side_chat", SIDE_FLOW, CEO],
     ["side_chat", SIDE_FLOW, CEO],
   ])
+  // The office records each run's link to the card's run and node, launched with it.
+  const link = (r: RunRow) => ({
+    childRunId: r.runId,
+    parentRunId: q.run_id,
+    parentNodeId: q.node_id,
+    kind: "side_chat" as const,
+    label: null,
+    createdAt: r.createdAt,
+  })
+  expect(runs.map((r) => h.store.runLink(r.runId))).toEqual(runs.map(link))
+  expect(h.store.childRuns([q.run_id]).get(q.run_id)).toEqual(runs.map((r) => r.runId).sort())
   const logs = h.jobs.filter((job) => job.kind === "chat" && job.session_id === side.id).map((job) => job.log)
   expect(logs).toHaveLength(2)
   for (const log of logs) {

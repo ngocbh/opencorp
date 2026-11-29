@@ -37,7 +37,7 @@ OpenCorp.
 
 | Concept | Yian | OpenCorp |
 |---|---|---|
-| A run | Its log, replay and resume | Which session it belongs to |
+| A run | Its log, replay and resume | Which session it belongs to, and which run started it |
 | An agent at work | The tool loop, steers, interrupts | Who may steer it; modes and approvals |
 | A question | `ask_user`, held and answered | Question cards, and who answers |
 | Models | Providers, logins, named connections, listing, checks | Which connection the office and each employee use; prices and cost caps |

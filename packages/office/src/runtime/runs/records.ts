@@ -82,7 +82,6 @@ export interface YianRun {
   status: RunStatus | null
   failure: { message: string; nodeId: string | null } | null
   waits: readonly WaitInfo[]
-  parentRunId: string | null
   endedAt: string | null
 }
 
@@ -112,7 +111,6 @@ export class Inspections {
       status: seen.status,
       failure: seen.failure && { message: seen.failure.message, nodeId: seen.failure.nodeId },
       waits: seen.waits,
-      parentRunId: null,
       endedAt: seen.endedAt,
     }
     if (FINAL.has(seen.status)) {
@@ -124,7 +122,7 @@ export class Inspections {
 }
 
 function rowFacts(row: RunIndexRow): YianRun {
-  return { status: row.status, failure: null, waits: row.waits, parentRunId: row.parentRunId, endedAt: row.endedAt }
+  return { status: row.status, failure: null, waits: row.waits, endedAt: row.endedAt }
 }
 
 /** yian's facts about runs: one read of its run index, and its logs for what the index can't say. A row yian marks
@@ -133,7 +131,6 @@ function rowFacts(row: RunIndexRow): YianRun {
 export class YianRuns {
   readonly #index: ReadonlyMap<string, RunIndexRow>
   readonly #inspections: Inspections
-  #children: Map<string, string[]> | undefined
 
   constructor(index: ReadonlyMap<string, RunIndexRow>, inspections: Inspections) {
     this.#index = new Map([...index].filter(([, row]) => row.unreadable === null))
@@ -148,27 +145,6 @@ export class YianRuns {
   /** Every index row. */
   rows(): Iterable<RunIndexRow> {
     return this.#index.values()
-  }
-
-  /** The run ids of the index rows whose parent is one of `parentIds`, by parent id; a parent with none is left
-   *  out. */
-  children(parentIds: Iterable<string>): Map<string, string[]> {
-    if (!this.#children) {
-      // The index doesn't change for this lookup, so it is scanned once.
-      this.#children = new Map()
-      for (const row of this.#index.values()) {
-        if (row.parentRunId === null) continue
-        const kids = this.#children.get(row.parentRunId)
-        if (kids) kids.push(row.runId)
-        else this.#children.set(row.parentRunId, [row.runId])
-      }
-    }
-    const out = new Map<string, string[]>()
-    for (const id of parentIds) {
-      const kids = this.#children.get(id)
-      if (kids) out.set(id, [...kids])
-    }
-    return out
   }
 
   /** Whether yian ended the run (succeeded, failed or cancelled), its log ends inside its run start (unstarted), or a
@@ -191,7 +167,7 @@ export class YianRuns {
       return rowFacts(row)
     }
     const seen = this.#inspections.get(runId)
-    if (seen) return { ...seen, parentRunId: row?.parentRunId ?? null }
+    if (seen) return seen
     return row ? rowFacts(row) : null
   }
 
@@ -339,7 +315,7 @@ function newestFirst(a: RunRow, b: RunRow): number {
  *
  *  `live` is read before the store; `fresh` (when given) reads memory again after the store reads of each build,
  *  and the two are merged: a run that ends between the reads is live in the first, one that starts between them is
- *  live in the second. Children and their parents come from yian's index. A stored reason is shown cut to
+ *  live in the second. Children and their parents come from the store's run links. A stored reason is shown cut to
  *  REASON_CHARS. */
 export class Summaries {
   readonly #store: Store
@@ -386,8 +362,9 @@ export class Summaries {
         else questions.set(q.run_id, [q])
       }
     }
-    const kids = this.#yian.children(ids)
+    const kids = this.#store.childRuns(ids)
     const kidRows = this.#store.getRuns([...kids.values()].flat())
+    const links = this.#store.runLinks(ids)
     const nextIds = new Map<string, string>()
     for (const r of everyone) {
       const runIds = sessions.get(r.sessionId)?.run_ids ?? []
@@ -410,7 +387,8 @@ export class Summaries {
       const next = nextRows.get(nextIds.get(r.runId) ?? "")
       const replacedBy = next?.replacesRunId === r.runId ? next.runId : null
       const childrenTotal = kids.get(r.runId)?.length ?? 0
-      out.set(r.runId, this.#one(r, session, questions.get(r.runId) ?? [], openers, replacedBy, childrenTotal, live))
+      const family = { parentRunId: links.get(r.runId)?.parentRunId ?? null, openers, replacedBy, childrenTotal }
+      out.set(r.runId, this.#one(r, session, questions.get(r.runId) ?? [], family, live))
     }
     for (const [parentId, ks] of children) {
       const parent = out.get(parentId)
@@ -421,10 +399,10 @@ export class Summaries {
     return out
   }
 
-  /** The office rows of each run's index children, newest first (by launch, then run id), by parent id; a run
+  /** The office rows of the runs each run started, newest first (by launch, then run id), by parent id; a run
    *  with none is left out. */
   children(runIds: string[]): Map<string, RunRow[]> {
-    const kids = this.#yian.children(runIds)
+    const kids = this.#store.childRuns(runIds)
     const rows = this.#store.getRuns([...kids.values()].flat())
     const out = new Map<string, RunRow[]>()
     for (const [parentId, ids] of kids) {
@@ -438,9 +416,12 @@ export class Summaries {
     row: RunRow,
     session: SessionRecord,
     questions: QuestionRecord[],
-    openers: string[],
-    replacedBy: string | null,
-    childrenTotal: number,
+    {
+      parentRunId,
+      openers,
+      replacedBy,
+      childrenTotal,
+    }: { parentRunId: string | null; openers: string[]; replacedBy: string | null; childrenTotal: number },
     live: Live,
   ): RunSummary {
     const { status, reason, failedNode, yian: run } = statusOf(row, session, live, this.#yian, this.#log)
@@ -461,7 +442,7 @@ export class Summaries {
       person: session.person,
       driver: row.driver,
       participants: participants(row.driver, session.person, [...answerers, ...openers]),
-      parent_run_id: this.#yian.row(row.runId)?.parentRunId ?? null,
+      parent_run_id: parentRunId,
       status,
       reason: reason === null ? null : cutReason(reason, REASON_CHARS),
       failed_node: failedNode,

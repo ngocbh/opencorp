@@ -337,19 +337,20 @@ function addRun(office: Office, flow: string, driver: string, commit?: string): 
 test("runs are on the allowlist", async () => {
   const office = makeOffice({ log: () => {} })
   const client = await signedIn(await makeHq(office))
-  // yian's run index links the child to its parent. The top run has no outcome and the child's index row is
-  // cancelled, so both read interrupted.
+  // The store links the child to its parent. The top run has no outcome and the child's index row is cancelled, so
+  // both read interrupted.
   const index = new Map<string, RunIndexRow>()
   office.runs = new RunLogs({ store: office.store, runsDir: office.paths.runs, index: () => index })
   const runId = addRun(office, "chat", CEO)
   const kid = addRun(office, "side_chat", "lan")
+  office.store.addRunLink({ childRunId: kid, parentRunId: runId, parentNodeId: null, kind: "side_chat" })
   index.set(kid, {
     runId: kid,
     flow: "shared/flows/side_chat.yaml",
     status: "cancelled",
     startedAt: T,
     endedAt: null,
-    parentRunId: runId,
+    parentRunId: null,
     lastSeq: 3,
     result: null,
     inputTokens: 0,

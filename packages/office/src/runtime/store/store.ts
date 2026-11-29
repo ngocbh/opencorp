@@ -169,6 +169,33 @@ export interface RunRow {
   createdAt: string
 }
 
+/** How a run came to be started by another: a side chat about a question of its parent's, or an SOP its parent runs.
+ *  Not CHECKed, like the store's other enums. */
+export type RunLinkKind = "side_chat" | "sop"
+
+/** Which run started a run: its parent, the parent's node that did when one did, how, and for an SOP the label its
+ *  owner knows it by. */
+export interface RunLink {
+  childRunId: string
+  parentRunId: string
+  parentNodeId: string | null
+  kind: RunLinkKind
+  label: string | null
+  createdAt: string
+}
+
+/** The link in a `run_links` row. */
+function runLink(r: SqliteRow): RunLink {
+  return {
+    childRunId: r.child_run_id as string,
+    parentRunId: r.parent_run_id as string,
+    parentNodeId: r.parent_node_id as string | null,
+    kind: r.kind as RunLinkKind,
+    label: r.label as string | null,
+    createdAt: r.created_at as string,
+  }
+}
+
 /** The run in a `runs` row. */
 function runRow(r: SqliteRow): RunRow {
   return {
@@ -1127,16 +1154,15 @@ export class Store {
     return this.db.prepare("SELECT * FROM runs WHERE end_reason IS NULL ORDER BY run_id").all().map(runRow)
   }
 
-  /** A page of rows, newest first, after run `before` when given and at most `limit`: the top-level ones (not a
-   *  child in `links`, which maps a child run id to its parent's), or `parent`'s linked children. With a launch
-   *  range (`since` inclusive, `until` exclusive), only rows launched in it; with `recent`, only rows open (no end
-   *  reason and not in `ended`, the runs yian ended) or launched at or after it. A top-level row is also on the
-   *  page when a linked child of it is. A launch range with `recent` throws. */
+  /** A page of rows, newest first, after run `before` when given and at most `limit`: the top-level ones (no run
+   *  started them), or the runs `parent` started. With a launch range (`since` inclusive, `until` exclusive), only
+   *  rows launched in it; with `recent`, only rows open (no end reason and not in `ended`, the runs yian ended) or
+   *  launched at or after it. A top-level row is also on the page when a run it started is. A launch range with
+   *  `recent` throws. */
   runPage(query: {
     before: string | null
     limit: number
     parent: string | null
-    links: ReadonlyMap<string, string>
     since?: string | null
     until?: string | null
     recent?: string | null
@@ -1145,12 +1171,8 @@ export class Store {
     const { since = null, until = null, recent = null } = query
     const ranged = since !== null || until !== null
     if (ranged && recent !== null) throw new Error("a launch range and recent can't be combined")
-    // `links` and `ended` are each one JSON parameter rather than a `?` per id: a long list would pass SQLite's
-    // variable limit.
-    const params: SqliteParam[] = [
-      JSON.stringify(Object.fromEntries(query.links)),
-      JSON.stringify([...(query.ended ?? [])]),
-    ]
+    // `ended` is one JSON parameter rather than a `?` per id: a long list would pass SQLite's variable limit.
+    const params: SqliteParam[] = [JSON.stringify([...(query.ended ?? [])])]
     // The filter on row alias `r`; it pushes its binds as it is built, so fragments are built in SQL text order.
     // '' sorts before every Timestamp and '~' after every ULID and Timestamp, so a missing bound keeps every row.
     const kept = (r: string) => {
@@ -1164,21 +1186,20 @@ export class Store {
     let where: string
     if (query.parent !== null) {
       params.push(query.parent)
-      where = "r.run_id IN (SELECT child FROM link WHERE parent = ?)"
+      where = "r.run_id IN (SELECT child_run_id FROM run_links WHERE parent_run_id = ?)"
       if (ranged || recent !== null) where += ` AND ${kept("r")}`
     } else {
-      where = "r.run_id NOT IN (SELECT child FROM link)"
+      where = "r.run_id NOT IN (SELECT child_run_id FROM run_links)"
       if (ranged || recent !== null) {
         const self = kept("r")
         const child = kept("c")
-        where += ` AND (${self} OR r.run_id IN (SELECT link.parent FROM link JOIN runs c ON c.run_id = link.child ` +
-          `WHERE ${child}))`
+        where += ` AND (${self} OR r.run_id IN (SELECT l.parent_run_id FROM run_links l ` +
+          `JOIN runs c ON c.run_id = l.child_run_id WHERE ${child}))`
       }
     }
     params.push(query.before, query.limit)
     const sql =
-      "WITH link AS (SELECT key AS child, value AS parent FROM json_each(?)), " +
-      "ended AS (SELECT value AS run_id FROM json_each(?)) " +
+      "WITH ended AS (SELECT value AS run_id FROM json_each(?)) " +
       `SELECT r.* FROM runs r WHERE ${where} AND r.run_id < COALESCE(?, '~') ORDER BY r.run_id DESC LIMIT ?`
     return this.db.prepare(sql).all(...params).map(runRow)
   }
@@ -1222,6 +1243,55 @@ export class Store {
       .prepare("SELECT * FROM runs WHERE session_id = ? ORDER BY created_at, run_id")
       .all(sessionId)
       .map(runRow)
+  }
+
+  /** Records which run started run `link.childRunId`; no event. Both runs need a row (NotFound otherwise), and a run
+   *  has one parent (a second link → DuplicateKey). The link goes when either run's row goes. */
+  addRunLink(link: Omit<RunLink, "label" | "createdAt"> & { label?: string | null; createdAt?: string }): RunLink {
+    const stored: RunLink = { ...link, label: link.label ?? null, createdAt: link.createdAt ?? now() }
+    this.transaction((tx) =>
+      tx.insert("run_links", {
+        child_run_id: stored.childRunId,
+        parent_run_id: stored.parentRunId,
+        parent_node_id: stored.parentNodeId,
+        kind: stored.kind,
+        label: stored.label,
+        created_at: stored.createdAt,
+      }),
+    )
+    return stored
+  }
+
+  /** The link to the run that started run `runId`, or undefined for a run nothing started. */
+  runLink(runId: string): RunLink | undefined {
+    const row = this.db.prepare("SELECT * FROM run_links WHERE child_run_id = ?").get(runId)
+    return row && runLink(row)
+  }
+
+  /** The links of those of `runIds` that some run started, by child run id. */
+  runLinks(runIds: Iterable<string>): Map<string, RunLink> {
+    // One JSON parameter rather than a `?` per id: a long list would pass SQLite's variable limit.
+    const rows = this.db
+      .prepare("SELECT * FROM run_links WHERE child_run_id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify([...runIds]))
+    return new Map(rows.map((r) => [r.child_run_id as string, runLink(r)]))
+  }
+
+  /** The run ids each of `parentIds` started, in run-id order, by parent id; a parent with none is left out. */
+  childRuns(parentIds: Iterable<string>): Map<string, string[]> {
+    const rows = this.db
+      .prepare(
+        "SELECT child_run_id, parent_run_id FROM run_links WHERE parent_run_id IN (SELECT value FROM json_each(?)) " +
+          "ORDER BY child_run_id",
+      )
+      .all(JSON.stringify([...parentIds]))
+    const out = new Map<string, string[]>()
+    for (const r of rows) {
+      const kids = out.get(r.parent_run_id as string)
+      if (kids) kids.push(r.child_run_id as string)
+      else out.set(r.parent_run_id as string, [r.child_run_id as string])
+    }
+    return out
   }
 
   /** The summed price of a run's model calls. */

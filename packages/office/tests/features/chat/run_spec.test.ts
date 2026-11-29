@@ -215,12 +215,16 @@ test("the side spec has read only lookups and room for its seed", async () => {
   expect(refusal(missing)).toEqual([422, "not_found"])
 })
 
-test("the side specs parent is the cards run and node", async () => {
+test("the side specs parent is the cards run and node, as a side chat", async () => {
   const o = await office()
   const asked = o.store.addQuestion(question(o.session.id, { run_id: "run-card", node_id: "chat#0/ask" }))
   const spec = sideSpec({ ...o, workspace: NO_WORKSPACE, question: asked })
-  expect(spec.parent).toEqual({ run_id: "run-card", node: "chat#0/ask" })
-  expect(job(o, spec, spec.groups({ session: o.session, runId: "r1" })).parent).toEqual(spec.parent!)
+  expect(spec.parent).toEqual({ run_id: "run-card", node: "chat#0/ask", kind: "side_chat" })
+  // The job names the run and node only: how the runs relate is the office's record.
+  expect(job(o, spec, spec.groups({ session: o.session, runId: "r1" })).parent).toEqual({
+    run_id: "run-card",
+    node: "chat#0/ask",
+  })
   const unasked = sideSpec({ ...o, workspace: NO_WORKSPACE, question: undefined })
   expect(unasked.parent).toBeNull()
   expect(job(o, unasked, unasked.groups({ session: o.session, runId: "r1" })).parent).toBeNull()

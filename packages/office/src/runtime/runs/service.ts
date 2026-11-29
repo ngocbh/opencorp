@@ -142,10 +142,8 @@ export class RunFilter {
   }
 }
 
-/** What one request reads once: yian's facts, its parent links (child run id to parent's) and the runs it ended. */
+/** What one request reads once: the runs yian ended, and the summaries built from yian's facts. */
 interface ListRead {
-  yian: YianRuns
-  links: Map<string, string>
   ended: string[]
   summaries: Summaries
 }
@@ -236,7 +234,7 @@ export class RunLogs {
     const { yian, summaries } = this.#read()
     const run = summaries.build([row], { children: summaries.children([runId]) }).get(runId)!
     const indexRow = yian.row(runId)
-    const parentId = indexRow?.parentRunId ?? null
+    const parentId = run.parent_run_id ?? null
     const parentRow = parentId === null ? undefined : this.#store.getRun(parentId)
     const parent = parentRow ? (summaries.build([parentRow]).get(parentRow.runId) ?? null) : null
     return {
@@ -545,15 +543,11 @@ export class RunLogs {
   #page(wanted: RunFilter, parent: string | null, before: string | null, limit: number): RunPage {
     const live = this.#live()
     const yian = new YianRuns(this.#index(), this.#inspections)
-    const links = new Map<string, string>()
     const ended: string[] = []
-    for (const row of yian.rows()) {
-      if (row.parentRunId !== null) links.set(row.runId, row.parentRunId)
-      if (FINAL.has(row.status)) ended.push(row.runId)
-    }
+    for (const row of yian.rows()) if (FINAL.has(row.status)) ended.push(row.runId)
     if (parent !== null && this.#store.getRun(parent) === undefined) throw new NotFound(`no run ${parent}`)
     const summaries = new Summaries(this.#store, live, yian, { fresh: this.#live, log: this.#log })
-    return this.#rows(wanted, parent, before, limit, { yian, links, ended, summaries })
+    return this.#rows(wanted, parent, before, limit, { ended, summaries })
   }
 
   #rows(wanted: RunFilter, parent: string | null, before: string | null, limit: number, request: ListRead): RunPage {
@@ -562,7 +556,6 @@ export class RunLogs {
         before: cursor,
         limit: ask,
         parent,
-        links: request.links,
         since: wanted.since,
         until: wanted.until,
         recent: wanted.recent,
@@ -602,8 +595,11 @@ export class RunLogs {
    *  leaves out the children the launch range, `recent` or an open-only status filter can't match. */
   #matchingChildren(rows: RunRow[], wanted: RunFilter, request: ListRead): Set<string> {
     if (rows.length === 0 || !wanted.summariesNeeded) return new Set()
-    const childIds = [...request.yian.children(rows.map((r) => r.runId)).values()].flat()
-    const kids = this.#store.runsAmong(childIds, {
+    const parentOf = new Map<string, string>()
+    for (const [parentId, kids] of this.#store.childRuns(rows.map((r) => r.runId))) {
+      for (const kid of kids) parentOf.set(kid, parentId)
+    }
+    const kids = this.#store.runsAmong([...parentOf.keys()], {
       since: wanted.since,
       until: wanted.until,
       recent: wanted.recent,
@@ -614,7 +610,7 @@ export class RunLogs {
     const out = new Set<string>()
     for (const kid of kids) {
       const run = built.get(kid.runId)
-      if (run && wanted.matches(run)) out.add(request.links.get(kid.runId)!)
+      if (run && wanted.matches(run)) out.add(parentOf.get(kid.runId)!)
     }
     return out
   }

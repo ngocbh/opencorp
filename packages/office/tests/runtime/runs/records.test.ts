@@ -335,13 +335,8 @@ test("an index row marked unreadable counts as no row", () => {
   const s = session({ status: "ended", run_ids: ["R"] })
   const unreadable = { seq: 4, reason: "a line that isn't a record" }
   for (const status of ["waiting", "succeeded", "running"] as const) {
-    const yian = yianOf([indexRow("R", { status, parentRunId: "P", unreadable })])
-    expect([yian.row("R"), [...yian.rows()], yian.children(["P"]), yian.endedOrRunning("R")]).toEqual([
-      undefined,
-      [],
-      new Map(),
-      false,
-    ])
+    const yian = yianOf([indexRow("R", { status, unreadable })])
+    expect([yian.row("R"), [...yian.rows()], yian.endedOrRunning("R")]).toEqual([undefined, [], false])
     expect(statusOf(row(s, "R"), s, new Live(), yian)).toMatchObject({
       status: "interrupted",
       reason: NO_OUTCOME,
@@ -416,7 +411,8 @@ test("participants come from answers and side chat openers", () => {
   const kid = newId()
   store.addSessionRun(side.id, kid)
   store.addRun(row(side, kid, { flow: "side_chat", driver: "lan" }))
-  const yian = yianOf([indexRow(top), indexRow(kid, { parentRunId: top })])
+  store.addRunLink({ childRunId: kid, parentRunId: top, parentNodeId: "chat#0/setup", kind: "side_chat" })
+  const yian = yianOf([indexRow(top), indexRow(kid)])
   const memory = live({ [top]: { status: "idle", nodes: [] } })
   const summaries = new Summaries(store, memory, yian)
   const built = summaries.build([store.getRun(top)!])
@@ -425,6 +421,30 @@ test("participants come from answers and side chat openers", () => {
   const shown = summaries.build([store.getRun(top)!], { children: summaries.children([top]) })
   expect(shown.get(top)!.children!.map((k) => k.participants)).toEqual([["minh"]])
   expect(shown.get(top)!.children![0]!.parent_run_id).toBe(top)
+})
+
+test("a run's parent and children are the store's links, whatever yian's index says", () => {
+  const store = openStore()
+  const s = store.createSession(session({ status: "ended" }))
+  const [top, other] = [newId(), newId()]
+  for (const runId of [top, other]) store.addRun(row(s, runId))
+  const side = store.createSession(session({ kind: "side", status: "ended" }))
+  const [kid, loose] = [newId(), newId()]
+  for (const runId of [kid, loose]) store.addRun(row(side, runId, { flow: "side_chat", driver: "lan" }))
+  store.addRunLink({ childRunId: kid, parentRunId: top, parentNodeId: null, kind: "side_chat" })
+  // The index names other parents: none for kid, and other for loose, which the office never linked.
+  const yian = yianOf([indexRow(top), indexRow(other), indexRow(kid), indexRow(loose, { parentRunId: other })])
+  const summaries = new Summaries(store, new Live(), yian)
+  const built = summaries.build(store.getRuns([top, other, kid, loose]).values().toArray())
+  const family = (id: string) => [built.get(id)!.parent_run_id, built.get(id)!.children_total]
+  expect([top, other, kid, loose].map(family)).toEqual([
+    [null, 1],
+    [null, 0],
+    [top, 0],
+    [null, 0],
+  ])
+  expect([...summaries.children([top, other]).keys()]).toEqual([top])
+  expect(built.get(top)!.participants).toEqual(["minh", "lan"])
 })
 
 test("children are counted and the newest shown", () => {
@@ -436,8 +456,9 @@ test("children are counted and the newest shown", () => {
   for (let i = 0; i < 3; i++) {
     const side = store.createSession(session({ kind: "side", status: "ended" }))
     kids.push(store.addRun(row(side, newId(), { flow: "side_chat" })).runId)
+    store.addRunLink({ childRunId: kids.at(-1)!, parentRunId: top, parentNodeId: null, kind: "side_chat" })
   }
-  const yian = yianOf([indexRow(top), ...kids.map((k) => indexRow(k, { parentRunId: top }))])
+  const yian = yianOf([indexRow(top), ...kids.map((k) => indexRow(k))])
   const summaries = new Summaries(store, new Live(), yian, { childrenShown: 2 })
   const built = summaries.build([store.getRun(top)!], { children: summaries.children([top]) })
   expect(built.get(top)!.children!.map((k) => k.run_id)).toEqual([kids[2], kids[1]])

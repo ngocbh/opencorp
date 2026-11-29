@@ -97,8 +97,8 @@ function indexRow(runId: string, over: Partial<RunIndexRow> = {}): RunIndexRow {
   }
 }
 
-/** A run row of a new ended session, launched `at`; with `parent`, a run yian's index links to it (cancelled, so
- *  interrupted). */
+/** A run row of a new ended session, launched `at`; with `parent`, a side chat's run the store links to it, which
+ *  yian's index says cancelled (so interrupted). */
 function aRun(
   office: Office,
   index: Map<string, RunIndexRow>,
@@ -120,7 +120,8 @@ function aRun(
     createdAt: at,
   })
   if (parent !== undefined) {
-    index.set(runId, indexRow(runId, { flow: `shared/flows/${flow}.yaml`, parentRunId: parent, status: "cancelled" }))
+    office.store.addRunLink({ childRunId: runId, parentRunId: parent, parentNodeId: null, kind: "side_chat" })
+    index.set(runId, indexRow(runId, { flow: `shared/flows/${flow}.yaml`, status: "cancelled" }))
   }
   return runId
 }
@@ -226,9 +227,12 @@ test("a parent with more children than sqlite binds at once lists", async () => 
         driver: "lan",
         created_at: T,
       })
+    for (const runId of kids) {
+      tx.insert("run_links", { child_run_id: runId, parent_run_id: top, kind: "side_chat", created_at: T })
+    }
   })
   for (const kid of kids) {
-    index.set(kid, indexRow(kid, { flow: "shared/flows/side_chat.yaml", parentRunId: top, status: "cancelled" }))
+    index.set(kid, indexRow(kid, { flow: "shared/flows/side_chat.yaml", status: "cancelled" }))
   }
   let r = await get(sock, "/runs", { person: "lan", since: "2026-10-13T10:00:00.000Z" })
   expect([r.status, ids(r)]).toEqual([200, [top]])
