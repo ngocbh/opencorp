@@ -14,6 +14,7 @@ import {
   noSuchProcess,
   processClock,
   processInfo,
+  programOf,
   sameProcess,
   startTime,
   stopProcess,
@@ -167,6 +168,20 @@ test.skipIf(process.platform !== "linux")("processInfo reads a proc dir's stat, 
   expect(processClock(dir)).toBe(processInfo(4242, dir)!.started)
   fs.writeFileSync(path.join(dir, "uptime"), "2.5 9.00\n")
   expect(processClock(dir)).toBeNull()
+})
+
+test("programOf tells the program a process runs, and changes when an exec runs another", async () => {
+  const gate = path.join(tempDir(), "gate")
+  const g = startGroup(`echo started; while [ ! -e '${gate}' ]; do /bin/sleep 0.05; done; exec /bin/sleep 61`)
+  await g.line()
+  const before = programOf(g.pid)
+  expect(before).not.toBeNull()
+  expect(programOf(g.pid)).toBe(before)
+  fs.writeFileSync(gate, "")
+  await waitFor(() => processInfo(g.pid)?.name === "sleep", { timeout: 5000, what: "the exec" })
+  expect(programOf(g.pid)).not.toBeNull()
+  expect(programOf(g.pid)).not.toBe(before)
+  expect(programOf(NO_GROUP)).toBeNull()
 })
 
 test("groupMembers lists a group's live processes, and none of another group's", async () => {

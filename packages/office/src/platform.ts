@@ -174,6 +174,10 @@ export interface PtyProcess {
    *  no descriptor of the terminal, so it is read through the session leader (`pid`), whose controlling terminal it
    *  is: Linux's `/proc/<pid>/stat`, macOS's `proc_pidinfo`. Nothing a program prints changes it. */
   foreground(): number | null
+  /** The pids of the terminal's session, by the ids the office's processes see; null when they can't be listed or the
+   *  leader has exited. Linux: field 6 of every `/proc/<pid>/stat`; macOS, which keeps no session id there: the
+   *  processes whose controlling terminal is the session's (`proc_listpids`). */
+  session(): number[] | null
   /** Signals the process group the terminal's session leader leads, then every other group of its session: a shell
    *  with job control puts each job in a group of its own. A process that left the session (`setsid`) is missed:
    *  under bubblewrap the PID namespace ends it, and on macOS the sandbox's sweep. A no-op once the leader has
@@ -243,6 +247,10 @@ export function spawnPty(
       device ??= found.device
       return found.device === device ? found.group : null
     },
+    session: () => {
+      if (proc.exitCode !== null || proc.signalCode !== null) return null
+      return sessionMembers(proc.pid, device ?? controllingTerminal(proc.pid)?.device ?? null)?.map((m) => m.pid) ?? null
+    },
     kill: (signal) => {
       // Set when the leader is reaped, before `exited` resolves.
       if (proc.exitCode !== null || proc.signalCode !== null) return
@@ -288,38 +296,46 @@ function controllingTerminal(pid: number): { device: number; group: number } | n
   return { device, group }
 }
 
-/** The process groups of the session `leader` leads, but its own, by the ids the office's processes see; none when
+/** The processes of the session `leader` leads, with their groups, by the ids the office's processes see; null when
  *  they can't be listed. Linux: fields 5 and 6 of every `/proc/<pid>/stat`; macOS, which keeps no session id there:
- *  the groups of the processes whose controlling terminal is the session's, `device` (`proc_listpids`). */
-function sessionGroups(leader: number, device: number | null): number[] {
-  const groups = new Set<number>()
+ *  the processes whose controlling terminal is the session's, `device` (`proc_listpids`). */
+function sessionMembers(leader: number, device: number | null): { pid: number; group: number }[] | null {
+  const members: { pid: number; group: number }[] = []
   if (process.platform === "darwin") {
-    if (device === null) return []
-    for (const pid of terminalPids(device)) {
+    const pids = device === null ? null : terminalPids(device)
+    if (pids === null) return null
+    for (const pid of pids) {
       const group = procBsdInfo(pid)?.group
-      if (group !== undefined && group >= 2) groups.add(group)
+      if (group !== undefined && group >= 2) members.push({ pid, group })
     }
-  } else if (process.platform === "linux") {
-    let names: string[]
-    try {
-      names = fs.readdirSync("/proc")
-    } catch {
-      return []
-    }
-    for (const name of names) {
-      if (!/^\d+$/.test(name)) continue
-      let stat: string
-      try {
-        stat = fs.readFileSync(`/proc/${name}/stat`, "latin1")
-      } catch {
-        continue
-      }
-      // As in controllingTerminal: rest[2] is field 5 (the group), rest[3] field 6 (the session).
-      const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
-      const group = Number(rest[2])
-      if (Number(rest[3]) === leader && Number.isSafeInteger(group) && group >= 2) groups.add(group)
-    }
+    return members
   }
+  if (process.platform !== "linux") return null
+  let names: string[]
+  try {
+    names = fs.readdirSync("/proc")
+  } catch {
+    return null
+  }
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue
+    let stat: string
+    try {
+      stat = fs.readFileSync(`/proc/${name}/stat`, "latin1")
+    } catch {
+      continue
+    }
+    // As in controllingTerminal: rest[2] is field 5 (the group), rest[3] field 6 (the session).
+    const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+    const group = Number(rest[2])
+    if (Number(rest[3]) === leader && Number.isSafeInteger(group) && group >= 2) members.push({ pid: Number(name), group })
+  }
+  return members
+}
+
+/** The process groups of the session `leader` leads, but its own (`sessionMembers`); none when they can't be listed. */
+function sessionGroups(leader: number, device: number | null): number[] {
+  const groups = new Set((sessionMembers(leader, device) ?? []).map((member) => member.group))
   groups.delete(leader)
   return [...groups]
 }
@@ -378,10 +394,11 @@ export function sandboxCheck(pid: number, operation: string | null, path?: strin
   return check(pid, cString(operation), pathFilter, cString(path!))
 }
 
-/** libproc's `proc_listpids`, `proc_listallpids`, `proc_listpgrppids` and `proc_pidinfo`, as declared through
- *  bun:ffi. */
+/** libproc's `proc_listpids`, `proc_pidpath`, `proc_listallpids`, `proc_listpgrppids` and `proc_pidinfo`, as declared
+ *  through bun:ffi. */
 type LibProc = {
   proc_listpids: (type: number, info: number, buffer: Int32Array | null, bytes: number) => number
+  proc_pidpath: (pid: number, buffer: Uint8Array, bytes: number) => number
   proc_listallpids: (buffer: Int32Array | null, bytes: number) => number
   proc_listpgrppids: (pgid: number, buffer: Int32Array | null, bytes: number) => number
   proc_pidinfo: (pid: number, flavor: number, arg: bigint, buffer: Uint8Array, bytes: number) => number
@@ -390,9 +407,10 @@ let libProc: LibProc | undefined
 
 /** Opens libproc on first use, so importing this file works where there is no libproc. */
 function loadLibProc(): LibProc {
-  const { ptr: P, i32: I, u64: U } = FFIType
+  const { ptr: P, i32: I, u32: U32, u64: U } = FFIType
   libProc ??= dlopen("/usr/lib/libproc.dylib", {
     proc_listpids: { args: [I, I, P, I], returns: I },
+    proc_pidpath: { args: [I, P, U32], returns: I },
     proc_listallpids: { args: [P, I], returns: I },
     proc_listpgrppids: { args: [I, P, I], returns: I },
     proc_pidinfo: { args: [I, I, U, P, I], returns: I },
@@ -415,16 +433,27 @@ export function listAllPids(): number[] {
 // proc_listpids's type for the processes whose controlling terminal is the device it is given.
 const PROC_TTY_ONLY = 3
 
-/** The pids whose controlling terminal is `device` (libproc `proc_listpids(PROC_TTY_ONLY)`); none when the listing
+/** The pids whose controlling terminal is `device` (libproc `proc_listpids(PROC_TTY_ONLY)`); null when the listing
  *  fails. macOS only. */
-function terminalPids(device: number): number[] {
+function terminalPids(device: number): number[] | null {
   const lib = loadLibProc()
   // In bytes, as proc_listallpids; the result is in bytes too.
   const bytes = lib.proc_listpids(PROC_TTY_ONLY, device, null, 0)
-  if (bytes <= 0) return []
+  if (bytes <= 0) return null
   const pids = new Int32Array(bytes / 4 + 64)
   const got = lib.proc_listpids(PROC_TTY_ONLY, device, pids, pids.byteLength)
-  return got <= 0 ? [] : Array.from(pids.subarray(0, got / 4)).filter((pid) => pid >= 2)
+  return got <= 0 ? null : Array.from(pids.subarray(0, got / 4)).filter((pid) => pid >= 2)
+}
+
+// The longest path proc_pidpath writes (PROC_PIDPATHINFO_MAXSIZE).
+const PIDPATH_MAX = 4096
+
+/** The path of the program `pid` runs (libproc `proc_pidpath`), or null when it can't be read. macOS only. */
+export function procPath(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid < 2 || pid > 0x7fffffff) return null
+  const buffer = new Uint8Array(PIDPATH_MAX)
+  const length = loadLibProc().proc_pidpath(pid, buffer, PIDPATH_MAX)
+  return length <= 0 ? null : Buffer.from(buffer.subarray(0, length)).toString("utf8")
 }
 
 const PROC_PIDTBSDINFO = 3

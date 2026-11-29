@@ -8,6 +8,7 @@ import {
   machineBootTime,
   procBsdInfo,
   procGroupId,
+  procPath,
   procStartTime,
 } from "../platform.ts"
 
@@ -131,6 +132,21 @@ export function processInfo(pid: number, procRoot = "/proc"): ProcessInfo | null
     started: btime + ticks / USER_HZ,
     stopped: state === "T" || state === "t",
     zombie: state === "Z" || state === "X",
+  }
+}
+
+/** Which program file `pid` runs, as a value that changes when an `exec` runs another, or null when it can't be
+ *  read. Linux: the device and inode `<procRoot>/<pid>/exe` leads to, whatever mount namespace the process sees it
+ *  in; macOS: the path libproc gives. A script's is its interpreter's. */
+export function programOf(pid: number, procRoot = "/proc"): string | null {
+  if (!isPid(pid)) return null
+  if (process.platform === "darwin") return procPath(pid)
+  if (process.platform !== "linux") return null
+  try {
+    const { dev, ino } = fs.statSync(path.join(procRoot, String(pid), "exe"))
+    return `${dev}:${ino}`
+  } catch {
+    return null
   }
 }
 
