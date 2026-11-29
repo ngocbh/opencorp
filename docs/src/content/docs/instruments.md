@@ -377,8 +377,8 @@ a harness they use doesn't. Its lint warns about each allowed server.
   the operating system says the shell itself holds its terminal, and a mark the shell prints with a secret says so.
   So nothing a program prints, a remote host's output included, makes OpenCorp type your employee's command into a
   program you run there, such as your `ssh`. When another program shares the shell's process group, or job control
-  is off (`set +m`), the shell isn't taken as at its prompt either: the pane says so when you start typing, as
-  what you type may go to that program. What the operating system can't tell apart is the shell at its prompt
+  is off (`set +m`), the shell isn't taken as at its prompt either: the pane says so when you start typing, or when
+  your command ends then, as what you type may go to that program. End that program, or close the shell. What the operating system can't tell apart is the shell at its prompt
   from the shell running itself: a `read` you run, or the moment between two programs of your line (`ssh a; ssh b`).
   Shell code a command leaves behind (a function named `builtin`, or a trap) runs inside the shell and can fake the
   mark at such a moment, so your employee's next command becomes your `read`'s input, or waits for your next
