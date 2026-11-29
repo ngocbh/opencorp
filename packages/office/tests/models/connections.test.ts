@@ -709,9 +709,10 @@ test("a subscription resolves to its own auth file and no key", async () => {
   await c.put("chatgpt", subscription())
   await writePrivate(c.authFile("chatgpt"), "{}")
   const p = await c.resolve("chatgpt", "gpt-5.4")
-  expect(p.llm_config).toEqual({ provider: "openai", model: "gpt-5.4" })
+  const summary = { openai: { reasoning: { summary: "auto" } } }
+  expect(p.llm_config).toEqual({ provider: "openai", model: "gpt-5.4", ...summary })
   expect(p.env).toEqual({ YIAN_AUTH_FILE: path.join(root, "office", "connections", "chatgpt.auth.json") })
-  expect((await c.resolve("chatgpt", null)).llm_config).toEqual({ provider: "openai", model: "gpt-5.5" })
+  expect((await c.resolve("chatgpt", null)).llm_config).toEqual({ provider: "openai", model: "gpt-5.5", ...summary })
   expect(await c.info("chatgpt")).toEqual({
     name: "chatgpt",
     provider: "chatgpt",
@@ -744,9 +745,13 @@ test("an office.json on a ChatGPT subscription runs on office.auth.json, and its
   expect((missing as Error).message).toBe("connection 'office' has no sign-in; run `opencorp onboard` to sign in again")
   await writePrivate(auth, "{}")
   const p = await c.resolve(null, null)
-  expect(p.llm_config).toEqual({ provider: "openai", model: "gpt-5.5" })
+  expect(p.llm_config).toEqual({ provider: "openai", model: "gpt-5.5", openai: { reasoning: { summary: "auto" } } })
   expect(p.env).toEqual({ YIAN_AUTH_FILE: auth })
-  expect((await c.resolve(OFFICE, "gpt-5.4")).llm_config).toEqual({ provider: "openai", model: "gpt-5.4" })
+  expect((await c.resolve(OFFICE, "gpt-5.4")).llm_config).toEqual({
+    provider: "openai",
+    model: "gpt-5.4",
+    openai: { reasoning: { summary: "auto" } },
+  })
   expect(await c.forRun(runRecord(OFFICE, null, p), "r1")).toEqual(p)
   expect(await c.info(OFFICE)).toEqual({
     name: OFFICE,
@@ -972,4 +977,105 @@ test("an env change trips the config hash", () => {
   expect(configHash(before)).not.toBe(configHash(after))
   const reordered = Provider.parse({ llm_config: { model: "m", api_key: SENTINEL, provider: "openai" } })
   expect(configHash(reordered)).toBe(configHash(before))
+})
+
+// reasoning summaries
+
+/** `{reasoning: {summary: "auto"}}` in `extra`'s openai block: what a run on an OpenAI connection asks. */
+const summarized = (extra: Record<string, unknown> = {}) => ({ openai: { reasoning: { ...extra, summary: "auto" } } })
+
+test("a run on an OpenAI connection asks for a reasoning summary, on its key, Azure or a subscription", async () => {
+  const root = tempDir()
+  const c = new Connections(await officeDir(root, { llm_config: { provider: "anthropic", api_key: SENTINEL, model: "m" } }))
+  await c.put("second", apiKey({ model: "gpt-5.5" }))
+  await c.put("azure", apiKey({ baseUrl: azureBaseUrl("res"), model: "my-deployment" }))
+  await c.put("chatgpt", subscription())
+  await writePrivate(c.authFile("chatgpt"), "{}")
+  expect((await c.resolve("second", null)).llm_config).toEqual({
+    provider: "openai", base_url: "https://second.example/v1/", api_key: SENTINEL, model: "gpt-5.5", ...summarized(),
+  })
+  expect((await c.resolve("azure", null)).llm_config).toMatchObject({ model: "my-deployment", ...summarized() })
+  // Another model of the connection asks too.
+  expect((await c.resolve("chatgpt", "gpt-5.4")).llm_config).toEqual({ provider: "openai", model: "gpt-5.4", ...summarized() })
+  // Other providers' blocks mirror other APIs: nothing is added.
+  expect((await c.resolve("office", null)).llm_config).toEqual({ provider: "anthropic", api_key: SENTINEL, model: "m" })
+  // Nor to yian's defaults, which name no provider.
+  const bare = new Connections(await officeDir(tempDir()))
+  expect((await bare.resolve("office", null)).llm_config).toBeNull()
+})
+
+test("the summary joins a connection's own reasoning settings and keeps a summary it sets", async () => {
+  const c = new Connections(await officeDir(tempDir()))
+  await c.put("deep", ConnectionFile.parse({
+    llm_config: { provider: "openai", api_key: SENTINEL, model: "gpt-5.5", openai: { reasoning: { effort: "high" } } },
+  }))
+  await c.put("detailed", ConnectionFile.parse({
+    llm_config: { provider: "openai", api_key: SENTINEL, model: "gpt-5.5", openai: { reasoning: { summary: "detailed" } } },
+  }))
+  expect((await c.resolve("deep", null)).llm_config?.openai).toEqual(summarized({ effort: "high" }).openai)
+  expect((await c.resolve("detailed", null)).llm_config?.openai).toEqual({ reasoning: { summary: "detailed" } })
+  // The file keeps what the owner wrote.
+  expect((await c.get("deep")).llm_config?.openai).toEqual({ reasoning: { effort: "high" } })
+})
+
+test("models.json turns reasoning summaries off, read at each resolve, and one that can't be read is logged once", async () => {
+  const { lines, log } = logs()
+  const office = await officeDir(tempDir())
+  const c = new Connections(office, { log })
+  await c.put("second", apiKey({ model: "gpt-5.5" }))
+  const asked = await c.resolve("second", null)
+  fs.writeFileSync(path.join(office, "models.json"), JSON.stringify({ reasoning_summaries: false }))
+  const plain = await c.resolve("second", null)
+  expect(plain.llm_config).toEqual(apiKey({ model: "gpt-5.5" }).llm_config)
+  // A run started with summaries resumes only on them: the setting is part of its config.
+  expect(configHash(plain)).not.toBe(configHash(asked))
+  expect(c.asksSummary(plain.llm_config)).toBe(false)
+  fs.writeFileSync(path.join(office, "models.json"), "{reasoning_summaries: false")
+  expect((await c.resolve("second", null)).llm_config).toEqual(plain.llm_config)
+  await c.resolve("second", null)
+  expect(lines).toEqual([
+    `reasoning summaries are off until it's fixed: ${path.join(office, "models.json")}: not valid JSON`,
+  ])
+  fs.rmSync(path.join(office, "models.json"))
+  expect((await c.resolve("second", null)).llm_config).toEqual(asked.llm_config)
+})
+
+test("a model whose provider refused a reasoning summary runs without one, on its connection's key and endpoint only", async () => {
+  const office = await officeDir(tempDir())
+  const c = new Connections(office)
+  await c.put("second", apiKey({ model: "gpt-4.1" }))
+  await c.put("third", apiKey({ model: "gpt-4.1", key: OTHER_KEY }))
+  const own = (await c.get("second")).llm_config!
+  expect(c.asksSummary(own)).toBe(true)
+  await c.refuseSummaries(own)
+  expect(c.asksSummary(own)).toBe(false)
+  // A run's copy asks the same of the model, with or without the summary it carries.
+  expect(c.asksSummary((await c.resolve("third", null)).llm_config)).toBe(true)
+  expect((await c.resolve("second", null)).llm_config).toEqual(own)
+  // Another model of the connection, or the same model on another key, still asks.
+  expect((await c.resolve("second", "gpt-5.5")).llm_config).toMatchObject(summarized())
+  expect((await c.resolve("third", null)).llm_config).toMatchObject(summarized())
+  // The record outlives this process's Connections, holds hashes only, and twice is once.
+  await c.refuseSummaries(own)
+  const record = path.join(office, "connections", "_summaries.json")
+  expect(mode(record)).toBe(0o600)
+  const text = fs.readFileSync(record, "utf8")
+  expect(JSON.parse(text).refused).toHaveLength(1)
+  expect(text).not.toContain(SENTINEL)
+  expect(text).not.toContain("gpt-4.1")
+  expect((await new Connections(office).resolve("second", null)).llm_config).toEqual(own)
+})
+
+test("a garbled refusal record asks for summaries again, logged once, and the next refusal replaces it", async () => {
+  const { lines, log } = logs()
+  const office = await officeDir(tempDir())
+  const c = new Connections(office, { log })
+  await c.put("second", apiKey({ model: "gpt-4.1" }))
+  const own = (await c.get("second")).llm_config!
+  await writePrivate(path.join(c.dir, "_summaries.json"), "[1, 2")
+  expect(c.asksSummary(own)).toBe(true)
+  expect(c.asksSummary(own)).toBe(true)
+  expect(lines).toEqual([`${path.join(c.dir, "_summaries.json")} can't be read; asking every model for reasoning summaries`])
+  await c.refuseSummaries(own)
+  expect(c.asksSummary(own)).toBe(false)
 })

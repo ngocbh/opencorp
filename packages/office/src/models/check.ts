@@ -14,8 +14,10 @@ import type { Frame } from "../runtime/worker/channel.ts"
 import { type Job, parseJob, type WorkerEnv } from "../runtime/worker/job.ts"
 import { BaseHandlers } from "../runtime/worker/rpc.ts"
 import { RegistryClosed, type WorkerRegistry, workerEnv } from "../runtime/worker/spawn.ts"
+import type { Connections } from "./connections.ts"
 import * as models from "./models.ts"
 import { Provider } from "./provider.ts"
+import { mentionsReasoning, withSummary } from "./summaries.ts"
 
 /** How long, in ms, the check may take: one short reply from the model. */
 export const TIMEOUT_MS = 90_000
@@ -106,6 +108,34 @@ export async function runCheck(job: Job, env: WorkerEnv, signal: AbortSignal): P
 
 /** Why a provider's model doesn't answer, or null when it does. */
 export type ModelCheck = (provider: Provider) => Promise<string | null>
+
+/**
+ * `check`, made as the office's runs call the model: with a reasoning summary asked when `connections` asks one of the
+ * provider's model (`Connections.asksSummary`). When the provider refuses it (the problem names reasoning) and the
+ * model answers without, the refusal is recorded (`Connections.refuseSummaries`), so runs on that model ask for none,
+ * `say` hears why, and the check passes. A refusal from a model that doesn't answer without either gives that problem.
+ */
+export function withSummaries(
+  check: ModelCheck,
+  connections: Pick<Connections, "asksSummary" | "refuseSummaries">,
+  say: (note: string) => void,
+): ModelCheck {
+  return async (provider) => {
+    const llm = provider.llm_config
+    if (llm === null || !connections.asksSummary(llm)) return check(provider)
+    const { env, prices } = provider
+    const asked = await check(Provider.parse({ llm_config: withSummary(llm), env, prices }))
+    if (asked === null || asked === models.TIMED_OUT || !mentionsReasoning(asked)) return asked
+    const plain = await check(provider)
+    if (plain !== null) return plain
+    await connections.refuseSummaries(llm)
+    say(
+      `The model answers, but its provider refused a reasoning summary (${asked}), ` +
+        "so the office asks this model for none.",
+    )
+    return null
+  }
+}
 
 /** How long, in ms, the model check waits for an answer: under the daemon's 90 s wait for its worker, so the
  *  worker's "timed out" reaches the daemon first. */

@@ -1725,7 +1725,7 @@ test("an office connection's ChatGPT tokens, as they are when a run fails, never
   await actor.start()
   const runId = actor.runId!
   const { worker, handlers } = workers[0]!
-  expect(worker.job.llm_config).toEqual({ provider: "openai", model: "gpt-5.5" })
+  expect(worker.job.llm_config).toEqual({ provider: "openai", model: "gpt-5.5", openai: { reasoning: { summary: "auto" } } })
   // yian refreshed the tokens during the run; the old access token may still be quoted.
   await new AuthStore(auth).save("openai", tokens(2), "gpt-5.5")
   const fresh = tokens(2)

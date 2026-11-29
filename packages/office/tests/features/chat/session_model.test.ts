@@ -530,6 +530,64 @@ test("a switch of model while ask user waits keeps the question open, and the tu
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
 })
 
+/** An OpenAI connection on `fake`'s Responses API, on gpt-5.5. */
+function openaiAt(fake: { baseUrl: string }) {
+  return { provider: "openai", base_url: `${fake.baseUrl}/v1`, api_key: "sk-test-summaries-0000", model: "gpt-5.5" }
+}
+
+/** Each Responses request's model and the reasoning it asked for (null: none). */
+function reasoningAsked(fake: { requests(): Record<string, unknown>[] }): [unknown, unknown][] {
+  return fake.requests().map((request) => [request.model, request.reasoning ?? null])
+}
+
+test("a chat on OpenAI asks for reasoning summaries; a switch keeps them, and one to a model that refused them is a fresh run without", async () => {
+  const fake = await fakeLlm()
+  const openai = openaiAt(fake)
+  const h = await makeHarness(fake, { llmConfig: openai })
+  await h.office.connections.refuseSummaries({ ...openai, model: "gpt-4.1" })
+  fake.script(
+    { api: "responses", content: "on one", reasoning: "Thinking." },
+    { api: "responses", content: "on two" },
+    { api: "responses", content: "on three" },
+  )
+  const s = await start(h)
+  expect(await tell(h, s.id, "a")).toBe("on one")
+  await h.harness.setModel(s.id, OFFICE, "gpt-5.4")
+  expect(await tell(h, s.id, "b")).toBe("on two")
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
+  await h.harness.setModel(s.id, OFFICE, "gpt-4.1")
+  expect(await tell(h, s.id, "c")).toBe("on three")
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+  expect(recordOf(h, s.id)).toEqual([OFFICE, "gpt-4.1"])
+  const summary = { summary: "auto" }
+  expect(reasoningAsked(fake)).toEqual([["gpt-5.5", summary], ["gpt-5.4", summary], ["gpt-4.1", null]])
+})
+
+test("a reply whose provider refused its reasoning summary says so, and the fresh run asks for none", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: openaiAt(fake) })
+  const refusal = "Unsupported parameter: 'reasoning.summary' is not supported with this model."
+  fake.script(
+    { api: "responses", match: '"summary":"auto"', error: 400, error_message: refusal },
+    { api: "responses", content: "Back." },
+  )
+  const s = await start(h)
+  await h.harness.prompt(s.id, "hi")
+  await waitFor(() => h.store.getSession(s.id)!.run_ids.length === 2 && status(h, s.id) === "idle", {
+    what: "the fresh run",
+  })
+  const [error, ...rest] = errors(h, s.id)
+  expect(rest).toEqual([])
+  expect(error).toStartWith("The reply failed (")
+  expect(error).toContain("reasoning.summary")
+  expect(error).toEndWith(
+    "Send your message again. Its model doesn't give reasoning summaries, so the office no longer asks it for one.",
+  )
+  expect(await tell(h, s.id, "again")).toBe("Back.")
+  expect(reasoningAsked(fake)).toEqual([["gpt-5.5", { summary: "auto" }], ["gpt-5.5", null]])
+  expect(h.office.connections.asksSummary(openaiAt(fake))).toBe(false)
+})
+
 test("a chat on a flow that takes no model moves to a fresh run when its model changes", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { files: { "shared/flows/chat.yaml": MODELLESS_CHAT_FLOW } })
@@ -1174,7 +1232,8 @@ test("a subscription chat runs on its own sign in without a key", async () => {
   const [env] = envs
   expect(h.jobs).toHaveLength(1)
   expect(env![AUTH_FILE_ENV]).toBe(auth)
-  expect(job!.llm_config).toEqual({ provider: "openai", model: "gpt-sub" })
+  // With the reasoning summary every run on OpenAI asks for.
+  expect(job!.llm_config).toEqual({ provider: "openai", model: "gpt-sub", openai: { reasoning: { summary: "auto" } } })
   for (const text of [JSON.stringify(env), JSON.stringify(job!.llm_config), h.logs.join("\n")]) {
     expect(text).not.toContain(ACCESS)
     expect(text).not.toContain(REFRESH)

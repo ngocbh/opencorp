@@ -19,8 +19,9 @@ import {
   providerSecrets,
   runSetup,
   TIMEOUT_MS,
+  withSummaries,
 } from "../../src/models/check.ts"
-import { ConnectionFile } from "../../src/models/connections.ts"
+import { ConnectionFile, Connections } from "../../src/models/connections.ts"
 import { Provider } from "../../src/models/provider.ts"
 import { readFlow } from "../../src/company/flow_yaml.ts"
 import { loadConfined } from "../../src/company/flows.ts"
@@ -583,4 +584,82 @@ test("check model asks for one word and returns it", async () => {
   fake.script({ content: "OK" })
   const result = await runFlow(await loadCheckModel(), {}, { llmConfig: LLM_CONFIG, env: (n) => fake.env()[n] })
   expect([result.status, result.output]).toEqual(["succeeded", "OK"])
+})
+
+// reasoning summaries
+
+/** A connection to the fake's Responses API on `model`, keyed `KEY`, and the office whose connections record what its
+ *  check finds. */
+async function openaiAtFake(model = "gpt-5.5") {
+  const fake = await fakeLlm()
+  const office = tempDir()
+  fs.chmodSync(office, 0o700)
+  const connections = new Connections(office)
+  const llm = { provider: "openai", base_url: `${fake.baseUrl}/v1`, api_key: KEY, model }
+  const said: string[] = []
+  const check = withSummaries((provider) => modelProblem(provider), connections, (note) => said.push(note))
+  return { fake, office, connections, llm, said, check }
+}
+
+const REFUSAL = "Unsupported parameter: 'reasoning.summary' is not supported with this model."
+
+test("the check asks for a reasoning summary as the office's runs do, and a model that gives one passes", async () => {
+  const { fake, connections, llm, said, check } = await openaiAtFake()
+  fake.script({ api: "responses", content: "OK", reasoning: "One word: OK." })
+  expect(await check(Provider.parse({ llm_config: llm }))).toBeNull()
+  expect(fake.requests().map((body) => body.reasoning)).toEqual([{ summary: "auto" }])
+  expect([said, connections.asksSummary(llm)]).toEqual([[], true])
+})
+
+test("a model whose provider refuses the summary is checked again without, passes, and its runs ask for none", async () => {
+  const { fake, connections, llm, said, check } = await openaiAtFake("gpt-4.1")
+  fake.script(
+    { api: "responses", match: '"summary":"auto"', error: 400, error_message: REFUSAL },
+    { api: "responses", content: "OK" },
+  )
+  expect(await check(Provider.parse({ llm_config: llm }))).toBeNull()
+  expect(fake.requests().map((body) => body.reasoning ?? null)).toEqual([{ summary: "auto" }, null])
+  expect(said).toHaveLength(1)
+  expect(said[0]).toStartWith("The model answers, but its provider refused a reasoning summary (")
+  // The check's problems end without a full stop.
+  expect(said[0]).toContain(REFUSAL.replace(/\.$/, ""))
+  expect(said[0]).toEndWith("), so the office asks this model for none.")
+  expect(said[0]).not.toContain(KEY)
+  expect(connections.asksSummary(llm)).toBe(false)
+  await connections.put("second", ConnectionFile.parse({ llm_config: llm }))
+  expect((await connections.resolve("second", null)).llm_config).toEqual(llm)
+  // Once recorded, the check asks as runs ask: without.
+  fake.script({ api: "responses", content: "OK" })
+  expect(await check(Provider.parse({ llm_config: llm }))).toBeNull()
+  expect(fake.requests().at(-1)!.reasoning).toBeUndefined()
+})
+
+test("a refusal of the summary from a model that fails without it too gives the plain problem and records nothing", async () => {
+  const { fake, connections, llm, said, check } = await openaiAtFake()
+  fake.script(
+    { api: "responses", match: '"summary":"auto"', error: 400, error_message: REFUSAL },
+    { api: "responses", error: 404, error_message: "The model does not exist" },
+  )
+  const problem = await check(Provider.parse({ llm_config: llm }))
+  expect(problem).toContain("The model does not exist")
+  expect([fake.requests(), said, connections.asksSummary(llm)]).toEqual([expect.any(Array), [], true])
+  expect(fake.requests()).toHaveLength(2)
+})
+
+test("a problem that doesn't name reasoning is the model's own, checked once", async () => {
+  const { fake, connections, llm, said, check } = await openaiAtFake()
+  fake.script({ api: "responses", error: 401, error_message: "Incorrect API key provided" })
+  expect(await check(Provider.parse({ llm_config: llm }))).toContain("Incorrect API key provided")
+  expect([fake.requests().length, said, connections.asksSummary(llm)]).toEqual([1, [], true])
+})
+
+test("the check asks no summary of another provider, nor with reasoning summaries off", async () => {
+  const { fake, office, llm, check } = await openaiAtFake()
+  fake.script({ content: "OK" })
+  expect(await check(Provider.parse({ llm_config: LLM_CONFIG, env: fake.env() }))).toBeNull()
+  expect(fake.requests()[0]).not.toHaveProperty("reasoning")
+  fs.writeFileSync(path.join(office, "models.json"), JSON.stringify({ reasoning_summaries: false }))
+  fake.script({ api: "responses", content: "OK" })
+  expect(await check(Provider.parse({ llm_config: llm }))).toBeNull()
+  expect(fake.requests()[1]).not.toHaveProperty("reasoning")
 })

@@ -83,6 +83,7 @@ import {
 import { type CallUsage, callUsd, costCap } from "../../models/cost.ts"
 import type { Hooks } from "../../runtime/sessions/hooks.ts"
 import { type Price, type Provider, ProviderError } from "../../models/provider.ts"
+import { mentionsReasoning, summaryOf } from "../../models/summaries.ts"
 import { chatJob, type RunSpec } from "./run_spec.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn } from "./gate.ts"
@@ -194,6 +195,9 @@ export const KEEP_MS = 2 * 60 * 60_000
 /** How often, in ms, a parked worker's connection is read again: once it is removed, re-keyed or edited, even from
  *  outside the office (`opencorp onboard`), the worker is closed, so its old key doesn't stay in a live process. */
 export const CHECK_MS = 2000
+
+/** What a failed reply's notice adds when its provider refused the reasoning summary it asked for. */
+export const NO_SUMMARIES = "Its model doesn't give reasoning summaries, so the office no longer asks it for one."
 
 /** How long, in milliseconds, a run's end report waits for the run index; bounded, so a stuck index thread can't
  *  stall the report. */
@@ -2123,14 +2127,21 @@ export class SessionActor implements LiveCalls {
   /**
    * The `/model` choice the run takes for `model` (null: the connection's own) on `provider`, the connection's own
    * config: its provider and the model, which the flow's reply and fold read each turn. Null when the session's flow
-   * doesn't take one (`#takesModel`, read at the spawn before) or the connection names no provider or own model, so
-   * the model goes in the run's config instead, and a switch of model is a fresh run.
+   * doesn't take one (`#takesModel`, read at the spawn before), the connection names no provider or own model, or the
+   * office asks one of the two models for a reasoning summary and not the other (`Connections.asksSummary`), which
+   * only its own config can say; so the model goes in the run's config instead, and a switch of model is a fresh run.
    */
   #modelChoice(provider: Provider, model: string | null): { provider: string; model: string } | null {
     if (this.#modelTaken !== true) return null
-    const named = provider.llm_config?.provider
-    const chosen = model ?? provider.llm_config?.model
-    return typeof named === "string" && typeof chosen === "string" ? { provider: named, model: chosen } : null
+    const llm = provider.llm_config
+    const named = llm?.provider
+    const chosen = model ?? llm?.model
+    if (typeof named !== "string" || typeof chosen !== "string") return null
+    const { connections } = this.#ctx
+    if (chosen !== llm!.model && connections.asksSummary({ ...llm, model: chosen }) !== connections.asksSummary(llm)) {
+      return null
+    }
+    return { provider: named, model: chosen }
   }
 
   /**
@@ -3732,7 +3743,8 @@ export class SessionActor implements LiveCalls {
       ranOn === OFFICE && run.provider?.env[AUTH_FILE_ENV]
         ? "Run `opencorp onboard` in a terminal to sign in again"
         : `Check connection '${ranOn}'`
-    const hint = refusedKey(failure, reason) ? ` ${fix}, or pick another model with /model.` : ""
+    let hint = refusedKey(failure, reason) ? ` ${fix}, or pick another model with /model.` : ""
+    if (await this.#refusedSummary(run, reason)) hint = ` ${NO_SUMMARIES}`
     const what = staticPathOf(id) === this.#chat.summarizer ? "Summarizing the older messages" : "The reply"
     this.#notice(`${what} failed (${reason}). Send your message again.${hint}`)
     this.#deaths = 0
@@ -3747,6 +3759,27 @@ export class SessionActor implements LiveCalls {
       const stored = this.#runId !== run.runId
       this.#finish("failed", stored ? null : outcome, COULDNT_START, stored ? null : run)
     }
+  }
+
+  /**
+   * Whether `run` failed, `why`, because its provider refused the reasoning summary it asked for: its config asks for
+   * one and the failure names reasoning. If so, the refusal is recorded for the model it ran on (its row's, else its
+   * config's), so the fresh run that replaces it asks for none (`Connections.refuseSummaries`); a record that can't be
+   * written is logged by its type, and the fresh run asks again.
+   */
+  async #refusedSummary(run: WorkerRun, why: string): Promise<boolean> {
+    const llm = run.provider?.llm_config ?? null
+    if (llm === null || summaryOf(llm) === null || !mentionsReasoning(why)) return false
+    const model = this.#ctx.store.getRun(run.runId)?.model ?? llm.model
+    try {
+      await this.#ctx.connections.refuseSummaries({ ...llm, model })
+    } catch (error) {
+      const why = errorName(error)
+      this.#log(`session ${this.sessionId}: its model's refusal of reasoning summaries can't be recorded (${why})`)
+      return false
+    }
+    this.#log(`session ${this.sessionId}: its model refused a reasoning summary; its runs ask for none`)
+    return true
   }
 
   /** The connection run `runId` ran on, by its row; the session's when the row can't tell. */

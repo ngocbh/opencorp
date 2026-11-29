@@ -25,6 +25,7 @@ import {
   ConnectionGone,
   providerLabel,
 } from "../../models/connections.ts"
+import { withSummaries } from "../../models/check.ts"
 import { LoginNotFound, LoginsClosed } from "../../models/logins.ts"
 import { DEADLINE_MS, DEFAULT_MODELS, type Listing } from "../../models/models.ts"
 import { type LlmConfig, Provider, ProviderError } from "../../models/provider.ts"
@@ -214,9 +215,15 @@ async function buildAndCheck(office: Office, body: AddBody): Promise<string> {
   }
   if (needsCheck) {
     let problem: string | null
+    // As its runs will call the model: a provider that refuses a reasoning summary has it recorded, and passes.
+    const check = withSummaries(office.checkModel, office.connections, () =>
+      office.log(
+        "a connection's model answers without a reasoning summary, which its provider refused; its runs ask for none",
+      ),
+    )
     try {
       // Not through checkProvider again: it passed this config, and only the model changed since.
-      problem = await office.checkModel(Provider.parse({ llm_config: llm }))
+      problem = await check(Provider.parse({ llm_config: llm }))
     } catch (error) {
       if (error instanceof RegistryClosed) throw new HttpError(503, "stopping", error.message)
       throw error

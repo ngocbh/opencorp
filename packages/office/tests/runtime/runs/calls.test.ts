@@ -7,18 +7,24 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import type { AgentCallView } from "@ngocbh/yian/run"
 import { RunCall, type RunCallToolCall } from "@opencorp/protocol"
 import { CALL_TEXT_CHARS, callAt, callWire, entryWire, nodeCalls, readCall } from "../../../src/runtime/runs/calls.ts"
+import { ConnectionFile, Connections } from "../../../src/models/connections.ts"
 import { FakeLLM } from "../../../src/testing/fake_llm.ts"
-import { failedRun, gatedRun, interruptedRun, RUN_HEADER, RUN_KEY, RUN_ORG } from "./helpers.ts"
+import { failedRun, gatedRun, interruptedRun, openaiRun, RUN_HEADER, RUN_KEY, RUN_ORG } from "./helpers.ts"
 
 const RECORDED = "01JA1H00000000000000000C01"
 const CUT_OFF = "01JA1H00000000000000000C02"
 const FAILED = "01JA1H00000000000000000C03"
+const SUMMARIZED = "01JA1H00000000000000000C04"
+const UNSUMMARIZED = "01JA1H00000000000000000C05"
+const THOUGHT = "The user greets me, so I greet them back."
 const FOLD = { env: () => undefined, codeRoot: null }
 
 let dir: string
 let gated: string
 let interrupted: string
 let failed: string
+let summarized: string
+let unsummarized: string
 beforeAll(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencorp-calls-"))
   const fake = await FakeLLM.start()
@@ -26,6 +32,16 @@ beforeAll(async () => {
     gated = await gatedRun(fake, dir, RECORDED)
     interrupted = await interruptedRun(fake, dir, CUT_OFF)
     failed = await failedRun(fake, dir, FAILED)
+    // An office's OpenAI connection on the fake, which streams its reasoning summary only when a request asks for it.
+    const office = fs.mkdtempSync(path.join(dir, "office-"))
+    const connections = new Connections(office)
+    const llm = { provider: "openai", base_url: `${fake.baseUrl}/v1`, api_key: RUN_KEY, model: "gpt-5.5" }
+    await connections.put("openai", ConnectionFile.parse({ llm_config: llm }))
+    const reply = { api: "responses" as const, content: "Hello.", reasoning: THOUGHT, usage: { reasoning_tokens: 12 } }
+    fake.script(reply, reply)
+    summarized = await openaiRun((await connections.resolve("openai", null)).llm_config!, dir, SUMMARIZED)
+    fs.writeFileSync(path.join(office, "models.json"), JSON.stringify({ reasoning_summaries: false }))
+    unsummarized = await openaiRun((await connections.resolve("openai", null)).llm_config!, dir, UNSUMMARIZED)
   } finally {
     await fake.close()
   }
@@ -113,6 +129,18 @@ test("an interrupted call says so, with what arrived before the cut", async () =
   const call = await readCall(interrupted, "reply", 1, FOLD)
   expect(call).toMatchObject({ finish: "interrupted", interrupted: true })
   expect(call.request!.system).toBe("Help.")
+})
+
+test("the reasoning summary an OpenAI connection asks for is the reply's thought; with summaries off, only its tokens", async () => {
+  const call = RunCall.parse(await readCall(summarized, "reply", 1, FOLD))
+  expect(call.reply!.parts).toEqual([{ type: "reasoning", text: THOUGHT }, { type: "text", text: "Hello." }])
+  const params = { provider: "openai", model: "gpt-5.5", openai: { reasoning: { summary: "auto" } } }
+  expect(call.request!.params).toMatchObject(params)
+  expect(call.usage).toMatchObject({ reasoning_tokens: 12 })
+  const kept = RunCall.parse(await readCall(unsummarized, "reply", 1, FOLD))
+  expect(kept.reply!.parts).toEqual([{ type: "reasoning", text: "" }, { type: "text", text: "Hello." }])
+  expect(kept.request!.params).not.toHaveProperty("openai")
+  expect(kept.usage).toMatchObject({ reasoning_tokens: 12 })
 })
 
 test("a failed call shows its endpoint and organization, never the key or the header sent with it", async () => {
