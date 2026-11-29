@@ -101,7 +101,7 @@ function* checkIdCase(repo: CompanyRepo): Iterable<RepoIssue> {
   }
 }
 
-/** No person's name or handle is one Yian refuses, or reads as an earlier person's by handle (`labelProblems`). */
+/** No person's name or handle is refused alone, and no handle reads as an earlier person's (`labelProblems`). */
 function* checkLabels(repo: CompanyRepo): Iterable<RepoIssue> {
   const people = sorted(repo.people).map(([, person]) => person)
   for (const { index, field, kind, message } of labelProblems(people)) {

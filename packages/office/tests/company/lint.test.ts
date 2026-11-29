@@ -39,21 +39,17 @@ test("a person with a reserved handle is a lint error", async () => {
   expect(await issues(root)).toContain("person.reserved_handle people/opencorp/person.yaml")
 })
 
-test("a person whose name or handle reads as another's, or Yian refuses, is a lint error naming both", async () => {
+test("people may share a name or have lookalike names; a lookalike handle, or a name Yian refuses, is a lint error", async () => {
   const root = makeCompany({
-    // The first letter of the name is Cyrillic, so it reads as Minh's.
-    "people/minh-2/person.yaml": person("minh", { handle: "minh-2", name: "\u041cinh" }),
+    // Two Minh Nguyens; the first letter of the third name is Cyrillic, so it reads as theirs.
+    "people/minh/person.yaml": person("minh", { name: "Minh Nguyen" }),
+    "people/minh2/person.yaml": person("minh", { handle: "minh2", name: "Minh Nguyen" }),
+    "people/minh-3/person.yaml": person("minh", { handle: "minh-3", name: "\u041cinh Nguyen" }),
     "people/rninh/person.yaml": person("minh", { handle: "rninh", name: "Rninh Tran" }),
     "people/zed/person.yaml": person("minh", { handle: "zed", name: "Zed\u200b" }),
   })
   const found = (await lint(loadRepo(root))).filter((issue) => issue.code.startsWith("person.name_") || issue.code.startsWith("person.handle_"))
   expect(found.map((issue) => [issue.path, issue.code, issue.message, issue.severity])).toEqual([
-    [
-      "people/minh-2/person.yaml",
-      "person.name_clash",
-      `@minh-2's name "\u041cinh" reads as @minh's name "Minh" by Unicode's confusables: Yian can't tell them apart`,
-      "error",
-    ],
     [
       "people/rninh/person.yaml",
       "person.handle_clash",

@@ -17,7 +17,8 @@ test("clicking a person opens their panel: summary, manager and reports, groups"
   await expect(panel(page, "Lead").getByRole("term")).toHaveText(["Home office", "Tools", "Model"])
   await expect(panel(page, "Lead").getByRole("definition")).toHaveText(["mac", "yian", "the office's default"])
   await expect(panel(page, "Lead").getByRole("button", { name: "Ngoc" })).toBeVisible()
-  await expect(panel(page, "Lead").getByRole("list", { name: "Reports" }).getByRole("listitem")).toHaveText(["Kai", "Minh"])
+  await expect(panel(page, "Lead").getByRole("group", { name: "Manager" })).toContainText("Ngoc @ngocbh")
+  await expect(panel(page, "Lead").getByRole("list", { name: "Reports" }).getByRole("listitem")).toHaveText(["Kai @kai", "Minh @minh"])
   await expect(panel(page, "Lead").getByRole("group", { name: "Groups" })).toHaveText(/ENG/)
 })
 

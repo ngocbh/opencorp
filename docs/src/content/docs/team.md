@@ -48,10 +48,12 @@ Handle, Title and Manager (you, by default). The first Enter shows the change to
 the second hires. `office`, `opencorp` and `yian` can't be anyone's handle: OpenCorp and Yian speak as
 them.
 
-No two people's names or handles may read alike, as Yian tells the people in a chat apart: whatever
-their case, and by Unicode's lookalike letters, so `Kirn` reads as `Kim` and a Cyrillic `А` as a
-Latin `A`. A name with an invisible character, such as the joiner inside some emoji, is refused
-too. The preview names the person a name reads as, and `opencorp init` and doctor check names the
+Two people may share a name: your employees, the TUI and HQ tell people apart by handle, as in
+`Minh Nguyen (@minh)`. No two handles may read alike, whatever their case and by Unicode's
+lookalike letters, so `kirn` reads as `kim`; the preview names the person a handle reads as. A
+name can't hold an invisible or control character, a space at an end or doubled, other whitespace,
+or a mark that doesn't show. The joiners inside an emoji drawn as one picture, such as a
+technologist or a rainbow flag, are fine. `opencorp init` and doctor check names and handles the
 same way.
 
 ## What your employee works with

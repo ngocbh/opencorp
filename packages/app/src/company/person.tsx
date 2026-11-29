@@ -16,10 +16,13 @@ const BRANCH = "outline outline-1 outline-offset-2 outline-neutral-500 dark:outl
 
 const initials = (name: string) => name.split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 2).toUpperCase()
 
+/** What follows a person's name: their handle, which tells two people of one name apart, then their title. */
+const subtitle = (p: Person) => [`@${p.handle}`, p.title].filter(Boolean).join(" · ")
+
 /**
- * One person, as a list row's body or a chart card's: avatar, status, name and title, group chips (when `groups` is
- * given), the viewer's cards from them, and the window's cost. A card stacks the title under the name and puts the
- * cost on its own line, to fit the card's width.
+ * One person, as a list row's body or a chart card's: avatar, status, name, handle and title, group chips (when
+ * `groups` is given), the viewer's cards from them, and the window's cost. A card stacks the handle and title under
+ * the name and puts the cost on its own line, to fit the card's width.
  */
 export function PersonBody(props: {
   person: Person
@@ -53,13 +56,13 @@ export function PersonBody(props: {
         when={props.card}
         fallback={
           <span class="min-w-0 truncate">
-            <span class="font-medium">{props.person.name}</span> <span class="text-neutral-500 dark:text-neutral-400">{props.person.title}</span>
+            <span class="font-medium">{props.person.name}</span> <span class="text-neutral-500 dark:text-neutral-400">{subtitle(props.person)}</span>
           </span>
         }
       >
         <span class="flex min-w-0 flex-1 flex-col leading-tight">
           <span class="truncate font-medium">{props.person.name}</span>
-          <span class="truncate text-sm text-neutral-500 dark:text-neutral-400">{props.person.title}</span>
+          <span class="truncate text-sm text-neutral-500 dark:text-neutral-400">{subtitle(props.person)}</span>
         </span>
       </Show>
       <Show when={props.groups}>

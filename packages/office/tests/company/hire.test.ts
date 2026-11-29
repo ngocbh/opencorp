@@ -145,20 +145,34 @@ test("a reserved handle is refused, and nothing is written", async () => {
   expect([await git.head(), fs.existsSync(path.join(git.root, "people/office"))]).toEqual([head, false])
 })
 
-test("a name or handle that reads as a person's, or that Yian refuses, is refused naming both, and nothing is written", async () => {
+test("two people with the same name, or a lookalike one, are hired: their handles differ", async () => {
+  const git = makeGit()
+  const hiring = new Hiring(git)
+  // Two Minh Nguyens; then one whose first letter is Cyrillic, so the name reads as theirs.
+  for (const form of [
+    { ...FORM, name: "Minh Nguyen", handle: "mnguyen" },
+    { ...FORM, name: "Minh Nguyen", handle: "minh2" },
+    { ...FORM, name: "\u041cinh Nguyen", handle: "minh3" },
+  ]) {
+    const preview = await hiring.hire(req(form), "ngocbh")
+    expect(preview.issues).toEqual([])
+    const done = await hiring.hire(req(form, true), "ngocbh")
+    expect([done.commit, done.person.name]).toEqual([await git.head(), form.name])
+  }
+  const repo = loadRepo(git.root)
+  const names = ["mnguyen", "minh2", "minh3"].map((h) => repo.people.get(h)?.name)
+  expect(names).toEqual(["Minh Nguyen", "Minh Nguyen", "\u041cinh Nguyen"])
+  expect(await lint(repo)).toEqual([])
+})
+
+test("a handle that reads as a person's, or a name that Yian refuses, is refused naming why, and nothing is written", async () => {
   const git = makeGit()
   const hiring = new Hiring(git)
   const head = await git.head()
-  // The first letter of the name is Cyrillic, so it reads as Minh's; rn reads as m.
+  // rn reads as m.
   const cases = [
     [
-      { ...FORM, name: "\u041cinh", handle: "minh-2" },
-      "people/minh-2/person.yaml",
-      "person.name_clash",
-      `@minh-2's name "\u041cinh" reads as @minh's name "Minh" by Unicode's confusables: Yian can't tell them apart`,
-    ],
-    [
-      { ...FORM, name: "Rninh Tran", handle: "rninh" },
+      { ...FORM, name: "Minh", handle: "rninh" },
       "people/rninh/person.yaml",
       "person.handle_clash",
       "@rninh reads as @minh by Unicode's confusables: Yian can't tell them apart",
