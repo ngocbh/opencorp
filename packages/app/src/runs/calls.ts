@@ -92,6 +92,15 @@ export function hiddenReasoning(usage: RunCallUsage | null | undefined): string 
   return `Reasoned privately (${count}): the provider didn't share its reasoning`
 }
 
+/** What a reply's reasoning part shows: its text (OpenAI's is the summary it shares when asked) as the model's
+ *  thought; else the line saying the provider kept it (`hiddenReasoning`). */
+export function reasoningShown(
+  text: string,
+  usage: RunCallUsage | null | undefined,
+): { thought: string } | { hidden: string } {
+  return text.trim() ? { thought: text } : { hidden: hiddenReasoning(usage) }
+}
+
 /** How yian closed a call it wrote the result of, in words: `timed_out` as "timed out"; another closer as it is. */
 const closedText = (closed: string) => (closed === "timed_out" ? "timed out" : closed)
 

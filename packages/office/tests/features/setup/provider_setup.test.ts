@@ -1209,7 +1209,8 @@ test("onboard's picker can sign in to a ChatGPT subscription, its sign-in in off
   expect(await ensure(office, ask, { checkModel: check, auth: fake.auth })).toBe(true)
   expect(ask.seen.slice(0, 3)).toEqual(["Model provider", HOW_SIGN_IN, signInLine(DEVICE_URL, DEVICE_CODE)])
   expect(read(office)).toEqual({ method: "subscription", llm_config: { provider: "openai", model: "gpt-5.5-codex" } })
-  expect(listing(office)).toEqual([".lock", "office.auth.json", "office.json"])
+  // With what its check found of a reasoning summary.
+  expect(listing(office)).toEqual([".lock", "_summaries.json", "office.auth.json", "office.json"])
   expect(mode(signInFile(office))).toBe(0o600)
   expect(mode(join(office, "connections"))).toBe(0o700)
   const run = await new Connections(office).resolve(null, null)
@@ -1740,9 +1741,30 @@ test("the provider is saved only once the model answers", async () => {
   const check = answers(null)
   const ask = new Script(["openai", "2", KEY, ""])
   expect(await ensure(office, ask, { checkModel: check })).toBe(true)
-  expect(check.checked).toEqual([{ provider: "openai", api_key: KEY, model: "gpt-5.5" }])
+  // Checked as the office's runs will call it, with a reasoning summary asked.
+  const summary = { openai: { reasoning: { summary: "auto" } } }
+  expect(check.checked).toEqual([{ provider: "openai", api_key: KEY, model: "gpt-5.5", ...summary }])
   expect(ask.seen.at(-1)).toBe("Checking that the model answers...")
   expect(await saved(office)).toEqual({ provider: "openai", api_key: KEY, model: "gpt-5.5" })
+})
+
+test("a model whose provider refuses a reasoning summary is saved once it answers without, and the owner told", async () => {
+  const refusal = "openai returned HTTP 400 (bad_request): Unsupported parameter: 'reasoning.summary'"
+  for (const via of ["asked", "stdin"]) {
+    const office = newOffice()
+    const check = answers(refusal, null)
+    const ask = new Script(["openai", "2", KEY, "gpt-4.1"])
+    const data = { llm_config: { provider: "openai", api_key: KEY, model: "gpt-4.1" } }
+    const options = via === "stdin" ? { stdin: stdin(data), checkModel: check } : { checkModel: check }
+    expect(await ensure(office, ask, options)).toBe(true)
+    const llm = { provider: "openai", api_key: KEY, model: "gpt-4.1" }
+    expect(check.checked).toEqual([{ ...llm, openai: { reasoning: { summary: "auto" } } }, llm])
+    expect(ask.seen.at(-1)).toBe(
+      `The model answers, but its provider refused a reasoning summary (${refusal}), so the office asks this model for none.`,
+    )
+    expect(await saved(office)).toEqual(llm)
+    expect((await new Connections(office).resolve(null, null)).llm_config).toEqual(llm)
+  }
 })
 
 test("a provider on stdin says it is checking the model", async () => {

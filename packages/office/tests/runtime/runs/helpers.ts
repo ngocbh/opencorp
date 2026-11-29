@@ -421,6 +421,21 @@ export async function failedRun(fake: FakeLLM, runsDir: string, runId: string): 
   return log
 }
 
+/** Records run `runId` of STEERED_FLOW at `<runsDir>/<runId>/log.jsonl` on `llmConfig`, an OpenAI connection on
+ *  `fake`'s Responses API, and returns the log. */
+export async function openaiRun(llmConfig: Record<string, unknown>, runsDir: string, runId: string): Promise<string> {
+  const log = runLogPath(runsDir, runId)
+  const result = await runFlow(await loadFlow(STEERED_FLOW), { message: "Hi." }, {
+    log,
+    runId,
+    numWorkers: 0,
+    env: () => undefined,
+    llmConfig,
+  })
+  if (result.status !== "succeeded") throw new Error(`the run on OpenAI ended ${result.status}`)
+  return log
+}
+
 /** Records run `runId` of STEERED_FLOW at `<runsDir>/<runId>/log.jsonl` against `fake`, its one model call cut by an
  *  interrupt while its reply streams, and returns the log. */
 export async function interruptedRun(fake: FakeLLM, runsDir: string, runId: string): Promise<string> {

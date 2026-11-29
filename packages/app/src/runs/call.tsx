@@ -30,8 +30,8 @@ import {
 } from "solid-js"
 import { useOffice } from "../data/office"
 import {
-  argsLine, callParts, cutAt, finishText, foldedHead, gateLines, hiddenReasoning, outcomeText, pointer, seconds, toolLine,
-  toolState, usageText, wentWrong,
+  argsLine, callParts, cutAt, finishText, foldedHead, gateLines, outcomeText, pointer, reasoningShown, seconds,
+  toolLine, toolState, usageText, wentWrong,
 } from "./calls"
 import { untilLoaded } from "./loaded"
 import { pretty, ReadError } from "./node"
@@ -407,12 +407,14 @@ function PartView(props: { part: RunCallPart; call: RunCall; at: string; usage?:
                 <LongText text={p.text} cut={cutAt(props.call, `${props.at}/text`)} />
               </div>
             )
-          case "reasoning":
-            return p.text.trim() ? (
-              <Thought text={p.text} cut={cutAt(props.call, `${props.at}/text`)} />
+          case "reasoning": {
+            const shown = reasoningShown(p.text, props.usage)
+            return "thought" in shown ? (
+              <Thought text={shown.thought} cut={cutAt(props.call, `${props.at}/text`)} />
             ) : (
-              <p class={`text-xs ${MUTED}`}>{hiddenReasoning(props.usage)}</p>
+              <p class={`text-xs ${MUTED}`}>{shown.hidden}</p>
             )
+          }
           case "tool_call":
             return (
               <div class="flex min-w-0 items-center gap-1.5 text-xs">

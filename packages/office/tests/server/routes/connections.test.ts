@@ -234,7 +234,13 @@ test("the owner adds a connection", async () => {
   expect(saved(office, "openai").llm_config).toEqual({ provider: "openai", api_key: SENTINEL, model: "gpt-5.5" })
   r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, model: "o3" })
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "openai-2", "o3"])
-  expect(checks.calls).toEqual([]) // a listed model needs no one-reply check
+  // A listed model needs no one-reply check to be saved; its one reply asks for a reasoning summary, to learn whether
+  // it gives one before any run asks.
+  expect(checks.calls.map((c) => c.llm_config)).toEqual([
+    summarized({ provider: "openai", api_key: SENTINEL, model: "gpt-5.5" }),
+    summarized({ provider: "openai", api_key: SENTINEL, model: "o3" }),
+  ])
+  expect(office.connections.knowsSummary(saved(office, "openai").llm_config)).toBe(true)
   const listed = await get(sock, "/connections", owner)
   expect(r.text + listed.text + lines.join("\n")).not.toContain(SENTINEL)
   expect(events.filter((e) => JSON.stringify(e).includes(SENTINEL))).toEqual([])
@@ -265,8 +271,36 @@ test("a model the listing doesnt offer gets a one reply check", async () => {
   expect(checks.calls.map((c) => c.llm_config!.model)).toEqual(["gpt5-prod", "gpt5-prod"])
   const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, model: "gpt5-prod" })
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "openai", "gpt5-prod"])
-  expect(checks.calls.at(-1)!.llm_config).toEqual({ provider: "openai", api_key: SENTINEL, model: "gpt5-prod" })
+  // Checked as its runs will call it, with a reasoning summary asked.
+  expect(checks.calls.at(-1)!.llm_config).toEqual({
+    provider: "openai",
+    api_key: SENTINEL,
+    model: "gpt5-prod",
+    openai: { reasoning: { summary: "auto" } },
+  })
+  expect(saved(office, "openai").llm_config).toEqual({ provider: "openai", api_key: SENTINEL, model: "gpt5-prod" })
 })
+
+test("a model whose provider refuses a reasoning summary is checked again without it, saved, and asked for none", async () => {
+  const { office, sock, checks, lines } = await setup()
+  const owner = await asOwner(office)
+  checks.problems.push("openai returned HTTP 400 (bad_request): Unsupported parameter: 'reasoning.summary'", null)
+  const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, model: "gpt-4.1" })
+  expect([r.status, json(r).name, json(r).model]).toEqual([200, "openai", "gpt-4.1"])
+  expect(checks.calls.map((c) => c.llm_config?.openai ?? null)).toEqual([{ reasoning: { summary: "auto" } }, null])
+  const llm = saved(office, "openai").llm_config
+  expect(llm).toEqual({ provider: "openai", api_key: SENTINEL, model: "gpt-4.1" })
+  expect(office.connections.asksSummary(llm)).toBe(false)
+  expect((await office.connections.resolve("openai", null)).llm_config).toEqual(llm)
+  // The log names neither the key nor the provider's words.
+  expect(lines.filter((line) => line.includes("reasoning summary"))).toEqual([
+    "a connection's model answers without a reasoning summary, which its provider refused; its runs ask for none",
+  ])
+  expect(lines.join("\n")).not.toContain(SENTINEL)
+})
+
+/** `llm` as a run on it asks the model: with a reasoning summary. */
+const summarized = (llm: Record<string, unknown>) => ({ ...llm, openai: { reasoning: { summary: "auto" } } })
 
 /** Those of `needles` that `text` holds, case-insensitively. */
 const leaks = (text: string, ...needles: string[]) =>
@@ -396,7 +430,20 @@ test("azure needs an endpoint and gets its v1 url", async () => {
     api_key: SENTINEL,
     model: "o3",
   })
-  expect(checks.calls).toEqual([]) // listing was the check
+  // The listing was the check; the one reply only learns whether the model gives a reasoning summary.
+  expect(checks.calls.map((c) => c.llm_config)).toEqual([summarized(saved(office, "azure").llm_config)])
+})
+
+test("a listed model whose summary check fails is saved still, and its runs ask for a summary", async () => {
+  const { office, sock, checks, lines } = await setup()
+  const owner = await asOwner(office)
+  checks.problems.push("timed out")
+  const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, model: "o3" })
+  expect([r.status, json(r).name, json(r).model]).toEqual([200, "openai", "o3"])
+  expect(checks.calls).toHaveLength(1)
+  const llm = saved(office, "openai").llm_config
+  expect([office.connections.knowsSummary(llm), office.connections.asksSummary(llm)]).toEqual([false, true])
+  expect(lines).toContain("a model didn't answer its reasoning summary check; runs on it ask for one")
 })
 
 test("other takes a base url and needs a model", async () => {
@@ -413,8 +460,8 @@ test("other takes a base url and needs a model", async () => {
     api_key: SENTINEL,
     model: "llama-4",
   })
-  // A listing doesn't prove the endpoint serves chat.
-  expect(checks.calls.map((c) => c.llm_config)).toEqual([saved(office, "custom").llm_config])
+  // A listing doesn't prove the endpoint serves chat. Checked as its runs call it, with a reasoning summary asked.
+  expect(checks.calls.map((c) => c.llm_config)).toEqual([summarized(saved(office, "custom").llm_config)])
 })
 
 test("a custom endpoint that lists its models but doesnt answer is not saved", async () => {
@@ -495,7 +542,7 @@ test("a custom endpoint that refuses its list gets a one reply check", async () 
   r = await post(sock, "/connections", owner, body)
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "custom", "llama-4"])
   const llm = { provider: "openai", base_url: "https://gw.example/v1", api_key: REFUSED, model: "llama-4" }
-  expect(checks.calls.map((c) => c.llm_config)).toEqual([llm, llm])
+  expect(checks.calls.map((c) => c.llm_config)).toEqual([summarized(llm), summarized(llm)])
 })
 
 test("a default model that doesnt answer is named", async () => {

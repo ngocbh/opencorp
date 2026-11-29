@@ -1,0 +1,47 @@
+---
+title: "Models"
+description: "The reasoning summaries the office asks OpenAI models for, and the keys of models.json."
+---
+
+Your employees' chats run on the office's connections: the one `opencorp init` saves, and any you add. This page
+covers what the office asks of a model beyond the connection itself, and how to turn it off.
+
+## Reasoning summaries
+
+OpenAI shares a model's reasoning only as a summary, and only when a request asks for one. So every run on an OpenAI
+connection (an API key, a ChatGPT subscription, an Azure OpenAI resource or another endpoint) asks for one, with
+`reasoning: {summary: "auto"}`, and [Run Logs](/hq/#model-calls) shows it as the model's thought. Requests to other
+providers are as the connection gives them.
+
+- A connection's own reasoning settings stay: the summary joins an `effort` it sets, and a `summary` it sets is sent
+  as it is.
+- A flow or agent whose `llm_config` sets its own `openai: {reasoning: ...}` replaces the whole `reasoning` setting,
+  summary included, so it should add `summary: auto` itself.
+- A model that doesn't reason, or an organization OpenAI hasn't verified, may refuse the summary. So the office
+  checks each model with one short reply that asks for a summary, once per key, endpoint and model, before any run
+  asks it for one: when `opencorp init` or `opencorp onboard` sets the model up, when you add a connection, when
+  `/model` picks the model (the switch waits for the check), and before a chat's or Auto's check's first run on it.
+  When the provider refuses the summary and the model answers without, runs on that model ask for none, and the
+  setup commands tell you.
+- `/model` keeps the chat's run when the office asks both models for a summary, or neither. When it asks only one of
+  them, the chat moves to a fresh run, which keeps the conversation.
+- A refusal can still reach a reply, when a check couldn't tell or the provider changes its answer. That reply fails
+  once: the chat says so, and the fresh run that replaces it asks for none.
+
+The office remembers what each model's provider said by the connection's key, endpoint and model, in
+`~/.opencorp/office/connections/_summaries.json`. Delete the file to check every model again.
+
+## models.json
+
+The office's model settings are in `~/.opencorp/office/models.json` (under `$OPENCORP_HOME` when set). The file is
+optional; create it if it doesn't exist. It's a JSON object with this key:
+
+- `reasoning_summaries`: whether runs on an OpenAI connection ask for a reasoning summary; `true` by default.
+
+```json
+{ "reasoning_summaries": false }
+```
+
+The office reads the file for each run, so there's nothing to restart: each chat takes a change at its next reply,
+in a fresh run that keeps the conversation. A file the office can't read, or one with an unknown key or a bad value,
+turns reasoning summaries off until it's fixed, and the office log says why.

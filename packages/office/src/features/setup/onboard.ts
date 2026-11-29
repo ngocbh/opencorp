@@ -31,7 +31,7 @@ import {
 } from "../../runtime/auth/identity.ts"
 import { checkPassword } from "../../runtime/auth/passwords.ts"
 import { newToken, tokenSha256 } from "../../runtime/auth/tokens.ts"
-import type { ModelCheck } from "../../models/check.ts"
+import { type ModelCheck, withSummaries } from "../../models/check.ts"
 import { AUTH_FILE_ENV, azureBaseUrl, ConnectionFile, Connections, isSubscription } from "../../models/connections.ts"
 import * as models from "../../models/models.ts"
 import { checkLlmConfig, loadProvider, Provider, ProviderError } from "../../models/provider.ts"
@@ -874,8 +874,15 @@ export async function askProvider(
   connectionsDir(office)
   await askProviderTo(setupConnectionFile(office), prompter, {
     ...options,
+    checkModel: checkingSummaries(office, prompter, options.checkModel),
     signIn: { file: setupSignInFile(office), auth: options.auth },
   })
+}
+
+/** `checkModel` made as runs on `office`'s connections call the model, with a reasoning summary asked
+ *  (`withSummaries`): a refusal of one is recorded among them, and the owner told. */
+function checkingSummaries(office: string, prompter: Prompter, checkModel: ModelCheck | undefined): ModelCheck | undefined {
+  return checkModel && withSummaries(checkModel, new Connections(office), (note) => prompter.say(note))
 }
 
 /**
@@ -985,9 +992,10 @@ export async function ensureProvider(office: string, prompter: Prompter, options
   }
   const provider = withDefaultModel(checkProvider(data))
   let problem: string | null = null
-  if (options.checkModel !== undefined) {
+  const checkModel = checkingSummaries(office, prompter, options.checkModel)
+  if (checkModel !== undefined) {
     prompter.say("Checking that the model answers...")
-    problem = await options.checkModel(provider)
+    problem = await checkModel(provider)
   }
   if (problem !== null) throw new OnboardError(`the model didn't answer: ${problem}`)
   await saveProvider(office, provider)

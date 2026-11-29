@@ -1,6 +1,6 @@
 /** The office object: what the routes and services share. */
 import { type CompanyView, type HqStatus, type PairCode, Session, now } from "@opencorp/protocol"
-import type { ModelCheck } from "../models/check.ts"
+import { type ModelCheck, SummaryProbe } from "../models/check.ts"
 import { Connections, type ConnectionsOptions } from "../models/connections.ts"
 import { Hiring } from "../company/hire.ts"
 import { Logins, type LoginsOptions } from "../models/logins.ts"
@@ -85,6 +85,8 @@ export class Office {
   readonly logins: Logins
   /** The one-reply model check; `buildOffice`'s runs it as a worker job of its registry. */
   readonly checkModel: ModelCheck
+  /** The model check made once per model before a run first asks it for a reasoning summary, through `checkModel`. */
+  readonly summaries: SummaryProbe
   /** yian's run index over `paths.runs`, kept up to date from here; closed on stop. */
   readonly runIndex: RunIndexer
   /** Run Logs: the list of runs and one run's page. Assignable, so a test can give it a fake run index. */
@@ -176,6 +178,8 @@ export class Office {
     this.models = new ModelCache(this.connections, { log, ...models })
     this.logins = new Logins(this.connections, { log, ...logins, models: this.models })
     this.checkModel = checkModel
+    // Through the field, which a test may replace.
+    this.summaries = new SummaryProbe((provider) => this.checkModel(provider), this.connections, log)
     this.runIndex = new RunIndexer(paths.runs, { log, ...runIndex })
     this.runs = new RunLogs({
       store,

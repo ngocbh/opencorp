@@ -14,8 +14,10 @@ import type { Frame } from "../runtime/worker/channel.ts"
 import { type Job, parseJob, type WorkerEnv } from "../runtime/worker/job.ts"
 import { BaseHandlers } from "../runtime/worker/rpc.ts"
 import { RegistryClosed, type WorkerRegistry, workerEnv } from "../runtime/worker/spawn.ts"
+import { type Connections, summaryId } from "./connections.ts"
 import * as models from "./models.ts"
 import { Provider } from "./provider.ts"
+import { mentionsReasoning, withoutSummary, withSummary } from "./summaries.ts"
 
 /** How long, in ms, the check may take: one short reply from the model. */
 export const TIMEOUT_MS = 90_000
@@ -106,6 +108,91 @@ export async function runCheck(job: Job, env: WorkerEnv, signal: AbortSignal): P
 
 /** Why a provider's model doesn't answer, or null when it does. */
 export type ModelCheck = (provider: Provider) => Promise<string | null>
+
+/** What the summary checks need of the connections: whether a run asks for a reasoning summary, and the record. */
+export type SummaryConnections = Pick<
+  Connections,
+  "asksSummary" | "knowsSummary" | "acceptSummaries" | "refuseSummaries"
+>
+
+/**
+ * `check`, made as the office's runs call the model: with a reasoning summary asked when `connections` asks one of the
+ * provider's model (`Connections.asksSummary`). A model that answers is recorded as giving one. When the provider
+ * refuses it (the problem names reasoning) and the model answers without, the refusal is recorded
+ * (`Connections.refuseSummaries`), so runs on that model ask for none, `say` hears why, and the check passes. A refusal
+ * from a model that doesn't answer without either gives that problem.
+ */
+export function withSummaries(
+  check: ModelCheck,
+  connections: SummaryConnections,
+  say: (note: string) => void,
+): ModelCheck {
+  return async (provider) => {
+    const llm = provider.llm_config
+    if (llm === null || !connections.asksSummary(llm)) return check(provider)
+    const { env, prices } = provider
+    const asked = await check(Provider.parse({ llm_config: withSummary(llm), env, prices }))
+    if (asked === null) await connections.acceptSummaries(llm)
+    if (asked === null || asked === models.TIMED_OUT || !mentionsReasoning(asked)) return asked
+    const plain = await check(provider)
+    if (plain !== null) return plain
+    await connections.refuseSummaries(llm)
+    say(
+      `The model answers, but its provider refused a reasoning summary (${asked}), ` +
+        "so the office asks this model for none.",
+    )
+    return null
+  }
+}
+
+/**
+ * The model check made once per key, endpoint and model before a run first asks that model for a reasoning summary
+ * (`withSummaries`), so a model that refuses one is recorded before any run uses it. A check that can't tell (the model
+ * doesn't answer, or the check can't run) is logged and not made again by this probe; runs on that model ask.
+ */
+export class SummaryProbe {
+  readonly #check: ModelCheck
+  readonly #connections: SummaryConnections
+  readonly #log: (line: string) => void
+  /** Each model's check, by `summaryId`, made or under way. */
+  readonly #tried = new Map<string, Promise<void>>()
+
+  constructor(check: ModelCheck, connections: SummaryConnections, log: (line: string) => void) {
+    this.#check = check
+    this.#connections = connections
+    this.#log = log
+  }
+
+  /**
+   * Resolves once the record says what `provider`'s model, or `model` on `provider`'s connection, does with a reasoning
+   * summary, or its check couldn't tell: true when the record didn't know it at the call, so what a run on it asks may
+   * have changed; false at once when a run on it asks for none, or the record knows. Never rejects. `provider` as
+   * `Connections.resolve` gives it, with or without the summary.
+   */
+  async probe(provider: Provider, model: string | null = null): Promise<boolean> {
+    if (provider.llm_config === null) return false
+    const llm = { ...withoutSummary(provider.llm_config), ...(model === null ? {} : { model }) }
+    if (!this.#connections.asksSummary(llm) || this.#connections.knowsSummary(llm)) return false
+    const id = summaryId(llm)
+    let tried = this.#tried.get(id)
+    if (tried === undefined) this.#tried.set(id, (tried = this.#run(provider, llm)))
+    await tried
+    return true
+  }
+
+  async #run(provider: Provider, llm: Record<string, unknown>): Promise<void> {
+    const refused = () => this.#log("a model refused a reasoning summary; runs on it ask for none")
+    const check = withSummaries(this.#check, this.#connections, refused)
+    try {
+      const problem = await check(Provider.parse({ llm_config: llm, env: provider.env, prices: provider.prices }))
+      // Its text may hold what the provider echoed: only that it didn't answer.
+      if (problem !== null) this.#log("a model didn't answer its reasoning summary check; runs on it ask for one")
+    } catch (error) {
+      const type = error instanceof Error ? error.name : typeof error
+      this.#log(`a model's reasoning summary check couldn't run (${type}); runs on it ask for one`)
+    }
+  }
+}
 
 /** How long, in ms, the model check waits for an answer: under the daemon's 90 s wait for its worker, so the
  *  worker's "timed out" reaches the daemon first. */
