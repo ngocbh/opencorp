@@ -1,4 +1,5 @@
-/** A scripted OpenAI-compatible chat server for tests that run yian flows in-process or in worker processes. */
+/** A scripted OpenAI-compatible server (Chat Completions, and the Responses API for scripted replies that ask for it)
+ *  for tests that run yian flows in-process or in worker processes. */
 import http from "node:http"
 import type { AddressInfo } from "node:net"
 
@@ -16,16 +17,25 @@ export interface ScriptedToolCall {
 }
 
 /** One scripted answer: any of `content`, `tool_calls`, `usage`; `match`, a substring the request's messages must
- *  contain; `error`, an HTTP status to return instead; `hold`, `true` to wait until `release()`, or at most that
- *  many seconds; `hold_after`, for a streamed request, how many pieces of `content` go out before the hold (none by
- *  default); `cut`, for a streamed request, to end the response after the content and tool calls with no
- *  `finish_reason` chunk, usage or `[DONE]` (a stream cut short). */
+ *  contain; `error`, an HTTP status to return instead, with `error_message` as its message (`scripted error <status>`
+ *  by default); `hold`, `true` to wait until `release()`, or at most that many seconds; `hold_after`, for a streamed
+ *  request, how many pieces of `content` go out before the hold (none by default); `cut`, for a streamed request, to
+ *  end the response after the content and tool calls with no `finish_reason` chunk, usage or `[DONE]` (a stream cut
+ *  short).
+ *
+ *  `api: "responses"` makes it a reply of the Responses API (`POST /v1/responses`), which only requests there take,
+ *  and its `match` a substring of the whole request body as JSON. It streams `content` and, when the request sets
+ *  `reasoning.summary`, `reasoning` as the reasoning item's summary (as OpenAI shares a summary only when asked; else
+ *  the item's summary is empty), with `usage.reasoning_tokens`; `tool_calls`, `hold` and `cut` don't apply. */
 export interface ScriptedReply {
+  api?: "responses"
   content?: string
+  reasoning?: string
   tool_calls?: ScriptedToolCall[]
-  usage?: { prompt_tokens?: number; completion_tokens?: number }
+  usage?: { prompt_tokens?: number; completion_tokens?: number; reasoning_tokens?: number }
   match?: string
   error?: number
+  error_message?: string
   hold?: boolean | number
   hold_after?: number
   cut?: true
@@ -38,12 +48,19 @@ type Hold = { resolve: () => void; timer?: ReturnType<typeof setTimeout> }
 
 const ROUTES: Record<string, string> = {
   "/v1/chat/completions": "POST",
+  "/v1/responses": "POST",
   "/v1/models": "GET",
   "/_script": "POST",
   "/_requests": "GET",
   "/_release": "POST",
 }
 const PIECES = /\S+\s*|\s+/g
+
+/** Answers with `reply`'s scripted error status and message. */
+function sendError(res: http.ServerResponse, reply: ScriptedReply): void {
+  const error = { message: reply.error_message ?? `scripted error ${reply.error}`, type: "server_error" }
+  send(res, Number(reply.error), { error }, NO_RETRY)
+}
 
 /** Answers `status` with `body` as JSON, unless the client has gone. */
 function send(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -66,7 +83,9 @@ function usageOf(reply: ScriptedReply): Obj {
 
 /** A chat-completions server on `127.0.0.1:<free port>` that answers from a script.
  *
- *  A request takes the first queued reply it matches; an unmatched request gets a `500` carrying the request.
+ *  A request takes the first queued reply it matches; an unmatched request gets a `500` carrying the request. A
+ *  Responses API request takes only a reply scripted for it (`api: "responses"`), and gets a `404` while none is
+ *  queued.
  *  Error replies are never retried. `GET /v1/models` lists the one model `LLM_CONFIG` names, and isn't recorded as
  *  a request. Tests script it in-process, or over HTTP with `POST /_script`, `GET /_requests` and `POST
  *  /_release`. */
@@ -172,6 +191,7 @@ export class FakeLLM {
       if (method === undefined) return send(res, 404, { detail: "Not Found" }, NO_RETRY)
       if (req.method !== method) return send(res, 405, { detail: "Method Not Allowed" }, NO_RETRY)
       if (route === "/v1/chat/completions") return await this.#completions(req, res)
+      if (route === "/v1/responses") return await this.#responses(req, res)
       if (route === "/v1/models") {
         return send(res, 200, { object: "list", data: [{ id: LLM_CONFIG.model, object: "model" }] })
       }
@@ -209,10 +229,7 @@ export class FakeLLM {
     // A streamed reply that holds after some of its content holds once those pieces are out.
     const shownFirst = body.stream && !reply.error ? (reply.hold_after ?? 0) : 0
     if (reply.hold && shownFirst === 0) await this.#hold(reply.hold)
-    if (reply.error) {
-      const error = { message: `scripted error ${reply.error}`, type: "server_error" }
-      return send(res, Number(reply.error), { error }, NO_RETRY)
-    }
+    if (reply.error) return sendError(res, reply)
     const calls = (reply.tool_calls ?? []).map((call) => this.#toolCall(call))
     const finish = calls.length ? "tool_calls" : "stop"
     const created = Math.floor(Date.now() / 1000)
@@ -257,11 +274,87 @@ export class FakeLLM {
     })
   }
 
-  /** Removes and returns the first queued reply whose `match` (if any) is in the request's messages. */
+  /** Removes and returns the first queued Chat Completions reply whose `match` (if any) is in the request's
+   *  messages. */
   #take(body: Obj): ScriptedReply | undefined {
     const text = JSON.stringify(body.messages ?? [])
-    const index = this.#script.findIndex((reply) => reply.match === undefined || text.includes(reply.match))
+    const index = this.#script.findIndex(
+      (reply) => reply.api === undefined && (reply.match === undefined || text.includes(reply.match)),
+    )
     return index === -1 ? undefined : this.#script.splice(index, 1)[0]
+  }
+
+  /** Answers a Responses API request from the first queued reply scripted for it whose `match` (if any) is in the
+   *  request body as JSON: an error, or its reasoning item (its summary only when the request asks for one) and its
+   *  message, streamed as OpenAI streams them. */
+  async #responses(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    let body: Obj | undefined
+    try {
+      body = JSON.parse(await readBody(req))
+    } catch {
+      // Not JSON: refused below.
+    }
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      const error = { message: "the request body isn't a JSON object", type: "invalid_request" }
+      return send(res, 400, { error }, NO_RETRY)
+    }
+    if (!this.#script.some((reply) => reply.api === "responses")) {
+      return send(res, 404, { detail: "Not Found" }, NO_RETRY)
+    }
+    this.#requests.push(body)
+    this.#authorizations.push(req.headers.authorization ?? null)
+    const text = JSON.stringify(body)
+    const index = this.#script.findIndex(
+      (reply) => reply.api === "responses" && (reply.match === undefined || text.includes(reply.match)),
+    )
+    if (index === -1) {
+      const error = { message: "no scripted reply matches this request", type: "server_error", request: body }
+      return send(res, 500, { error }, NO_RETRY)
+    }
+    const reply = this.#script.splice(index, 1)[0]!
+    if (reply.error) return sendError(res, reply)
+    const id = `resp_fake_${++this.#ids}`
+    const summarized = typeof body.reasoning?.summary === "string" && reply.reasoning !== undefined
+    const reasoning: Obj = {
+      id: `rs_${id}`,
+      type: "reasoning",
+      summary: summarized ? [{ type: "summary_text", text: reply.reasoning }] : [],
+    }
+    const content = reply.content ?? ""
+    const message: Obj = {
+      id: `msg_${id}`,
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: content, annotations: [] }],
+    }
+    const events: Obj[] = [{ type: "response.created", response: { id, status: "in_progress", output: [] } }]
+    const output = reply.reasoning === undefined ? [message] : [reasoning, message]
+    output.forEach((item, at) => {
+      const added = item === reasoning ? { ...item, summary: [] } : { ...item, content: [] }
+      events.push({ type: "response.output_item.added", output_index: at, item: added })
+      const pieces = item === reasoning ? (summarized ? reply.reasoning! : "") : content
+      const delta = item === reasoning
+        ? { type: "response.reasoning_summary_text.delta", summary_index: 0 }
+        : { type: "response.output_text.delta", content_index: 0 }
+      for (const piece of pieces.match(PIECES) ?? []) {
+        events.push({ ...delta, output_index: at, item_id: item.id, delta: piece })
+      }
+      events.push({ type: "response.output_item.done", output_index: at, item })
+    })
+    const input = reply.usage?.prompt_tokens ?? 10
+    const outputTokens = reply.usage?.completion_tokens ?? 5
+    const usage = {
+      input_tokens: input,
+      output_tokens: outputTokens,
+      total_tokens: input + outputTokens,
+      output_tokens_details: { reasoning_tokens: reply.usage?.reasoning_tokens ?? 0 },
+    }
+    const model = body.model ?? "stub"
+    events.push({ type: "response.completed", response: { id, status: "completed", model, output, usage } })
+    if (res.destroyed) return
+    res.writeHead(200, { "content-type": "text/event-stream" })
+    res.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""))
   }
 
   /** Waits until `release()`, or at most `hold` seconds when it is a positive number. */
