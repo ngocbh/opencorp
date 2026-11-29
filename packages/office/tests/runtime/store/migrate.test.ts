@@ -108,9 +108,9 @@ test("every migration file is in the ladder", () => {
   for (const m of MIGRATIONS) expect(m.sql).toBe(fs.readFileSync(new URL(m.name, dir), "utf8"))
 })
 
-test("the office migrations bring a fresh database to version 15", () => {
+test("the office migrations bring a fresh database to version 16", () => {
   const db = open()
-  expect(migrate(db)).toBe(15)
+  expect(migrate(db)).toBe(16)
   expect(tables(db).has("audit")).toBe(false)
   const questions = db.prepare("PRAGMA table_info(questions)").all()
   expect(questions.map((c) => c.name)).toContain("call_id")
@@ -151,8 +151,35 @@ test("the office migrations bring a fresh database to version 15", () => {
     ["child_run_id", "runs", "run_id", "CASCADE"],
     ["parent_run_id", "runs", "run_id", "CASCADE"],
   ])
-  const parent = db.prepare("PRAGMA index_info(run_links_parent)").all()
-  expect(parent.map((c) => c.name)).toEqual(["parent_run_id"])
+  // One index by parent, then child: a parent's children are read in order, and its own column alone would repeat it.
+  const linkIndexes = db.prepare("PRAGMA index_list(run_links)").all().filter((i) => i.origin === "c")
+  expect(linkIndexes.map((i) => i.name)).toEqual(["run_links_parent_child"])
+  const parent = db.prepare("PRAGMA index_info(run_links_parent_child)").all()
+  expect(parent.map((c) => c.name)).toEqual(["parent_run_id", "child_run_id"])
+})
+
+test("a store at version 15 gets only the run links index migration, and keeps its links", () => {
+  const db = open()
+  expect(migrate(db, MIGRATIONS.slice(0, 15))).toBe(15)
+  const at = "2026-11-29T00:00:00.000Z"
+  db.prepare(
+    "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, created_at, updated_at) " +
+      "VALUES ('s1', 'minh', 'yian', 'mac', '/w', 'c0ffee', 'idle', 'main', ?, ?)",
+  ).run(at, at)
+  const run = db.prepare(
+    "INSERT INTO runs (run_id, session_id, driver, flow, flow_path, created_at) " +
+      "VALUES (?, 's1', 'minh', 'chat', 'shared/flows/chat.yaml', ?)",
+  )
+  for (const id of ["r1", "r2"]) run.run(id, at)
+  db.prepare(
+    "INSERT INTO run_links (child_run_id, parent_run_id, parent_node_id, kind, created_at) " +
+      "VALUES ('r2', 'r1', 'chat#0/ask', 'side_chat', ?)",
+  ).run(at)
+  expect(migrate(db)).toBe(16)
+  expect(db.prepare("SELECT child_run_id, parent_run_id FROM run_links").all()).toEqual([
+    { child_run_id: "r2", parent_run_id: "r1" },
+  ])
+  expect(db.prepare("PRAGMA index_info(run_links_parent)").all()).toEqual([])
 })
 
 test("a store at version 14 gets only the run links migration, and its runs have no links", () => {
@@ -167,7 +194,7 @@ test("a store at version 14 gets only the run links migration, and its runs have
     "INSERT INTO runs (run_id, session_id, driver, flow, flow_path, created_at) " +
       "VALUES ('r1', 's1', 'minh', 'chat', 'shared/flows/chat.yaml', ?)",
   ).run(at)
-  expect(migrate(db)).toBe(15)
+  expect(migrate(db)).toBe(16)
   expect(db.prepare("SELECT run_id FROM runs").all()).toEqual([{ run_id: "r1" }])
   expect(db.prepare("SELECT * FROM run_links").all()).toEqual([])
 })
@@ -180,7 +207,7 @@ test("a store at version 13 gets only the model_by migration, and its sessions h
     "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, model, created_at, updated_at) " +
       "VALUES ('s1', 'minh', 'yian', 'mac', '/w', 'c0ffee', 'idle', 'main', 'stub-2', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(15)
+  expect(migrate(db)).toBe(16)
   expect(db.prepare("SELECT id, model, model_by FROM sessions").all()).toEqual([{ id: "s1", model: "stub-2", model_by: null }])
 })
 
@@ -188,14 +215,14 @@ test("a store at version 10 gets only the usage subscription migration, and its 
   const db = open()
   expect(migrate(db, MIGRATIONS.slice(0, 10))).toBe(10)
   db.prepare("INSERT INTO usage (at, session_id, run_id, model, usd) VALUES ('t', 's1', 'r1', 'm', 0.5)").run()
-  expect(migrate(db)).toBe(15)
+  expect(migrate(db)).toBe(16)
   expect(db.prepare("SELECT usd, subscription FROM usage").all()).toEqual([{ usd: 0.5, subscription: 0 }])
 })
 
 test("a store already at version 6 gets only the runs started_at migration", () => {
   const db = open()
   expect(migrate(db, MIGRATIONS.slice(0, 6))).toBe(6)
-  expect(migrate(db)).toBe(15)
+  expect(migrate(db)).toBe(16)
   const runs = db.prepare("PRAGMA table_info(runs)").all().map((c) => c.name)
   expect(runs).toContain("started_at")
   const sessions = db.prepare("PRAGMA table_info(hq_sessions)").all().map((c) => c.name)
@@ -210,7 +237,7 @@ test("a store already at version 7 gets only the session mode migration, and its
     "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, created_at, updated_at) " +
       "VALUES ('s1', 'minh', 'composer', 'mac', '/w', 'c0ffee', 'idle', 'main', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(15)
+  expect(migrate(db)).toBe(16)
   expect(db.prepare("SELECT id, mode FROM sessions").all()).toEqual([{ id: "s1", mode: "auto" }])
   const runs = db.prepare("PRAGMA table_info(runs)").all().map((c) => c.name)
   expect(runs).toContain("started_at")
@@ -228,7 +255,7 @@ test("a store at version 8 gets only the approval migration", () => {
     "INSERT INTO questions (id, session_id, run_id, source, asker, question, status, created_at, updated_at) " +
       "VALUES ('q1', 's1', 'run-1', 'ask_user', 'minh', 'Which db?', 'open', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(15)
+  expect(migrate(db)).toBe(16)
   expect(db.prepare("SELECT id, approval FROM questions").all()).toEqual([{ id: "q1", approval: null }])
   expect(db.prepare("PRAGMA table_info(sessions)").all().map((c) => c.name)).toContain("mode")
 })
@@ -241,7 +268,7 @@ test("a store at version 9 gets only the instrument_of migration, and its sessio
     "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, created_at, updated_at) " +
       "VALUES ('s1', 'minh', 'composer', 'mac', '/w', 'c0ffee', 'idle', 'main', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(15)
+  expect(migrate(db)).toBe(16)
   expect(db.prepare("SELECT id, instrument_of FROM sessions").all()).toEqual([{ id: "s1", instrument_of: null }])
 })
 
@@ -262,7 +289,7 @@ test("a store at version 11 renames its composer sessions yian, and new sessions
   db.close()
   const store = new Store(file)
   onTestFinished(() => store.close())
-  expect(userVersion(store.db)).toBe(15)
+  expect(userVersion(store.db)).toBe(16)
   const harness = (id: string) => store.db.prepare("SELECT harness FROM sessions WHERE id = ?").get(id)?.harness
   expect([harness(ids.composer), harness(ids.codex), harness(ids.claude)]).toEqual(["yian", "codex", "claude"])
   expect(store.getSession(ids.composer)?.harness).toBe("yian")
@@ -283,7 +310,7 @@ test("a store at version 12 drops its audit table, rows and index, and keeps eve
       "VALUES (?, 'minh', 's1', 'r1', 'workspace', 'terminal_run', '{}', 'ok', 'by read-only')",
   ).run(at)
   db.prepare("INSERT INTO usage (at, session_id, run_id, model, usd) VALUES (?, 's1', 'r1', 'm', 0.5)").run(at)
-  expect(migrate(db)).toBe(15)
+  expect(migrate(db)).toBe(16)
   expect(tables(db).has("audit")).toBe(false)
   expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'audit_session'").all()).toEqual([])
   expect(db.prepare("SELECT id FROM sessions").all()).toEqual([{ id: "s1" }])

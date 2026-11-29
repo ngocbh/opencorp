@@ -1279,10 +1279,11 @@ export class Store {
 
   /** The run ids each of `parentIds` started, in run-id order, by parent id; a parent with none is left out. */
   childRuns(parentIds: Iterable<string>): Map<string, string[]> {
+    // In the links index's order, parent then child, so SQLite reads them in order and sorts nothing.
     const rows = this.db
       .prepare(
         "SELECT child_run_id, parent_run_id FROM run_links WHERE parent_run_id IN (SELECT value FROM json_each(?)) " +
-          "ORDER BY child_run_id",
+          "ORDER BY parent_run_id, child_run_id",
       )
       .all(JSON.stringify([...parentIds]))
     const out = new Map<string, string[]>()
