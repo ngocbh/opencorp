@@ -20,10 +20,14 @@
  *  The end of the agent's command that comes with the shell in front but not alone, or job control off, is taken, and
  *  the shell held as not at its prompt (`away`) until a marker that passes. So it is when, right before it types the
  *  agent's command, the office reads the kernel again, or the owner starts a line at the idle prompt, and it says
- *  the same: the owner's view says why, once, and the owner's key still goes. With the shell in front and no marker,
- *  the shell is idle but unknown: the office waits. The markers carry the details: exit codes, the folder, the nonce
- *  chain, whether the drain ran. An `exec` of bash itself, or of a script bash runs, keeps the shell's name, start and
- *  program file, and passes as the shell.
+ *  the same: the owner's view says why and how out (end that program, or close the shell), once, and the owner's key
+ *  still goes. A prompt the kernel holds with the shell in front, as the owner's command ends, says so too, and after
+ *  3 s refusals say to close the shell. With the shell in front and no marker, the shell is idle but unknown: the
+ *  office waits. The markers carry the details: exit codes, the folder, the nonce chain, whether the drain ran. An
+ *  `exec` of bash itself, or of a script bash runs, keeps the shell's name, start and program file, and passes as the
+ *  shell. sh prints its markers as it expands its prompt, whose programs (the next nonce's `od`, and the check that
+ *  keeps it out of programs' environments) bash's sh runs with job control, in groups of their own: so sh's markers
+ *  are judged once that prompt has been expanded (`PS1`'s own marker shows), or after 2 s.
  *
  *  **What the kernel can't tell apart:** the shell at its prompt from the shell running itself, in a builtin that reads
  *  the terminal (the owner's `read`, which a line typed then feeds) or between two of a line's programs (`ssh a; ssh
@@ -126,10 +130,11 @@
  *  owner's keys go straight to the terminal.
  *
  *  **The agent's keys**, and its interrupt, wait while the shell's session holds a job of the owner's: a process the
- *  kernel dates from before the running command began and outside the agent's own commands (`foreignJob`). Stopped
- *  or in the background, it would read a key typed now, queued in the terminal, once `fg` brought it back; no
- *  descriptor of the terminal reaches the office to flush that queue. The agent's own jobs, and whatever the running
- *  command starts, take its keys, whoever brings them back.
+ *  kernel dates from before the running command began, and not the agent's own (`foreignJob`). Stopped or in the
+ *  background, it would read a key typed now, queued in the terminal, once `fg` brought it back; no descriptor of the
+ *  terminal reaches the office to flush that queue. The agent's own jobs are known by the kernel's ids, as each of
+ *  its commands ends (`ownJobs`): the groups it made, every process in them started since it began. They, and
+ *  whatever the running command starts, take its keys, whoever brings them back.
  *
  *  **The owner's line.** A line the owner is part-way through holds the shell for them: the agent's commands, keys and
  *  interrupt are refused until Enter runs it or Ctrl-C gives it back. Ctrl-D gives back only an empty line: part-way
@@ -280,13 +285,17 @@ const NO_FRONT =
   "at its prompt"
 /** Why the agent's command waits when the kernel says the shell isn't at its prompt, though a marker says it is. */
 const AWAY = "the shell isn't at its prompt, as the kernel sees it"
-/** What the owner's view says, muted, when the office finds that (`goAway`). */
+/** What the owner's view says, muted, when the office finds that (`say`), and how to get out of it. */
 const awayNote = (why: string): string =>
-  `\r\n\x1b[2m[this shell isn't at its prompt: ${why}; what you type may go to that program]\x1b[22m\r\n`
+  `\r\n\x1b[2m[this shell isn't at its prompt: ${why}; what you type may go to that program: end it, or close ` +
+  "this shell]\x1b[22m\r\n"
+/** What a refusal adds once a prompt the kernel held has waited `STUCK_MS`. */
+const HELD = "OpenCorp can't take the shell's prompt while that lasts; if it doesn't end, close this shell and run in a new one"
+/** How long sh's markers wait for the end of its prompt's expansion (`SHOWN`), past which they are judged anyway (a
+ *  prompt that goes to another stderr shows none). */
+const PROMPT_END_MS = 2_000
 /** How many next nonces of markers the kernel held the office keeps (`heldNonces`). */
 const HELD_MAX = 16
-/** How many of the agent's commands the office remembers the times of (`agentRuns`). */
-const AGENT_RUNS_MAX = 256
 /** Why the agent's keys and interrupt wait while a job that isn't its own is in the shell (`foreignJob`). */
 const FOREIGN =
   "a job from before this command, which may be the owner's (started at the prompt, then stopped or put in the " +
@@ -305,6 +314,8 @@ const ERASE = "\x7f"
  *  prompt), the exit code, `1` when the prompt drained the terminal (`drain`) and where the shell writes what it reads
  *  (`OTHER_STDERR`), the next prompt's nonce (`NEXT_BASH`) and, but for sh's prompt, the folder. */
 const MARK = "\x1b]633;opencorp-mark;"
+/** The text that begins the marker a prompt shows (`PS1`'s), which a shell prints once the prompt is expanded. */
+const SHOWN = `${MARK};shown`
 const MARKER =
   /\x1b\]633;opencorp-mark;([^;\x07\x1b]*);([^;\x07\x1b]*)(?:;([^;\x07\x1b]*)(?:;([^;\x07\x1b]*)(?:;([^\x07\x1b]*))?)?)?\x07/g
 /** The first marker, which says the shell is ready. */
@@ -589,7 +600,7 @@ export class PtyShell {
    *  marker it took; once that's long enough, the views have said to close the shell. */
   private unverified: ReturnType<typeof setTimeout> | undefined
   /** What the views said then: that the prompt isn't the shell's own, or that its prompts name no nonce any more. */
-  private stuck: "foreign" | "lost" | null = null
+  private stuck: "foreign" | "lost" | "held" | null = null
   /** The last marker the office took said the shell writes what it reads or runs elsewhere (`OTHER_STDERR`), and
    *  whether the owner's view has said why the agent's commands wait for it (`WRITES_NOTE`). */
   private writes = false
@@ -668,10 +679,16 @@ export class PtyShell {
   /** When the running command began, on the clock processes' starts are read on, and when the agent's did. */
   private since = Number.POSITIVE_INFINITY
   private agentSince = Number.POSITIVE_INFINITY
-  /** When each of the agent's last commands ran, from its start to its end: what started then is the agent's. */
-  private readonly agentRuns: [number, number][] = []
+  /** The agent's own jobs, as the kernel had them as each of its commands ended (`ownJobs`): the process groups its
+   *  commands made, and what they started in the shell's own group, by pid and start. */
+  private readonly agentGroups = new Set<number>()
+  private readonly agentProcs = new Set<string>()
   /** How many of the agent's commands have ended: a reply's wait ends with its command, even one held `away`. */
   private ends = 0
+  /** sh's markers since its prompt began, to judge once the prompt has been expanded (`deferred`), and the timer
+   *  that judges them if it never shows. */
+  private readonly deferred: [string, string, string, string | undefined, string | undefined][] = []
+  private deferTimer: ReturnType<typeof setTimeout> | undefined
   /** Whether the shell is alone in its group, read once per chunk of output (`notAlone`) while one is parsed. */
   private aloneNow: string | null | undefined
   private parsing = false
@@ -1066,6 +1083,8 @@ export class PtyShell {
     this.startup = (this.startup + text).slice(-64 * 1024)
     const found = READY.exec(this.startup)
     if (found === null) return null
+    // sh's first marker comes as its prompt is expanded: the kernel is read once it has been (`marker`).
+    if (this.kind === "sh" && !this.startup.slice(found.index + found[0].length).includes(SHOWN)) return null
     const rest = this.startup.slice(found.index + found[0].length)
     this.folder = folderOf(found[5])
     this.nextNonce = promptNonce(found[4])
@@ -1154,10 +1173,43 @@ export class PtyShell {
     next: string | undefined,
     folder: string | undefined,
   ): void {
+    if (exitText === "start") return this.begin(nonce)
+    if (exitText === "shown") {
+      this.judgeDeferred()
+      return this.shown()
+    }
+    // sh prints its markers as its prompt is expanded, and the programs that expansion runs (the next nonce's `od`,
+    // the check that keeps it out of programs' environments) can hold the terminal, in groups of their own, or the
+    // shell's group, as the marker's printer does: the kernel's word is read once the prompt is expanded, which sh
+    // shows after they have all ended.
+    if (this.kind === "sh") {
+      this.deferred.push([nonce, exitText, flags, next, folder])
+      this.deferTimer ??= setTimeout(() => {
+        this.deferTimer = undefined
+        this.judgeDeferred()
+      }, PROMPT_END_MS)
+      return
+    }
+    this.judge(nonce, exitText, flags, next, folder)
+  }
+
+  /** Judges sh's markers that waited for its prompt's end, in the order they came. */
+  private judgeDeferred(): void {
+    clearTimeout(this.deferTimer)
+    this.deferTimer = undefined
+    for (const marker of this.deferred.splice(0)) this.judge(...marker)
+  }
+
+  /** A marker, as `marker` describes it, judged now: with what the kernel says of the shell. */
+  private judge(
+    nonce: string,
+    exitText: string,
+    flags: string,
+    next: string | undefined,
+    folder: string | undefined,
+  ): void {
     const [drain = "", options = "", stderr = ""] = flags.split(",")
     const drained = drain === "1"
-    if (exitText === "start") return this.begin(nonce)
-    if (exitText === "shown") return this.shown()
     const ending = this.nonce !== null && nonce === this.nonce
     // A prompt a Ctrl-C started over once its marker was out names the nonce of the marker the office last took: taken
     // only once a Ctrl-C has reached the terminal since.
@@ -1182,6 +1234,8 @@ export class PtyShell {
       if (prompt && this.promptAfter) this.promptAfter = false
       if (promptNonce(next) !== null) this.heldNonces.add(next!)
       if (this.heldNonces.size > HELD_MAX) this.heldNonces.delete(this.heldNonces.values().next().value!)
+      // With another program in front, its own screen is the owner's: the shell's prompt comes once it ends.
+      if (shared !== IN_FRONT) this.heldPrompt(shared)
       return
     }
     this.behind = awayEnd ? `its command ended while ${shared}` : null
@@ -1247,7 +1301,27 @@ export class PtyShell {
 
   /** What a refusal says of a stuck shell, or null when it isn't. */
   private stuckWhy(): string | null {
-    return this.stuck === null ? null : this.stuck === "lost" ? LOST : STUCK
+    return this.stuck === null ? null : this.stuck === "lost" ? LOST : this.stuck === "held" ? HELD : STUCK
+  }
+
+  /** A prompt's marker the kernel held while the shell holds the terminal, as the office waits for one (the owner's
+   *  command's end, say): the owner's view says why, once, and after `STUCK_MS` refusals say to close the shell. */
+  private heldPrompt(why: string): void {
+    if (!this.waitsForPrompt()) return
+    this.say(why)
+    if (this.stuck !== null || this.unverified !== undefined) return
+    this.unverified = setTimeout(() => {
+      this.unverified = undefined
+      const { status } = this.current
+      if (this.waitsForPrompt() && status !== "ended" && status !== "failed" && this.behind !== null) this.stuck = "held"
+    }, STUCK_MS)
+  }
+
+  /** The owner's view says why the shell isn't at its prompt (`awayNote`), once until a marker is taken. */
+  private say(why: string): void {
+    if (this.awaySaid) return
+    this.awaySaid = true
+    this.emit(bytesOf(awayNote(why)))
   }
 
   /** Why the kernel says the shell isn't at the terminal now, or null: the terminal's foreground group must be the
@@ -1298,10 +1372,7 @@ export class PtyShell {
    *  its next prompt, as for the owner's command, and the owner's view says why, once. */
   private goAway(exit: number | null): void {
     this.away = true
-    if (!this.awaySaid && this.behind !== null) {
-      this.awaySaid = true
-      this.emit(bytesOf(awayNote(this.behind)))
-    }
+    if (this.behind !== null) this.say(this.behind)
     this.set({ status: "running", waiting: null, command: null, exit })
   }
 
@@ -1323,10 +1394,39 @@ export class PtyShell {
       // A sandbox's own processes, which lead the session, are in the leader's group when the shell isn't.
       if (info.group === pty.pid && pty.pid !== this.group.id) continue
       if (info.started >= this.since) continue
-      if (this.agentRuns.some(([began, ended]) => info.started >= began && info.started < ended)) continue
+      if (this.agentGroups.has(info.group) || this.agentProcs.has(`${pid}:${info.started}`)) continue
       return FOREIGN
     }
     return null
+  }
+
+  /** Records, as the agent's command ends, what it started, as the kernel has it: each process group of the session
+   *  whose every process started since the command began (a job the command made; the shell's and a sandbox's own
+   *  aside), and each process it left in the shell's own group, by pid and start. Known so, not by when the command
+   *  ended, a job it put in the background is its own however soon it started. What is gone leaves the sets, so a
+   *  reused id names nothing of the agent's. */
+  private ownJobs(): void {
+    const pty = this.pty
+    const shell = this.group
+    const pids = pty?.session() ?? null
+    if (pty === null || shell === null || pids === null) return
+    // Each other group: whether every process in it is the command's.
+    const groups = new Map<number, boolean>()
+    const live = new Set<string>()
+    for (const pid of pids) {
+      const info = processInfo(pid)
+      if (info === null || info.zombie || this.isShell(pid, info)) continue
+      if (info.group === pty.pid && pty.pid !== shell.id) continue
+      const id = `${pid}:${info.started}`
+      const made = info.started >= this.agentSince
+      live.add(id)
+      if (info.group === shell.id) {
+        if (made) this.agentProcs.add(id)
+      } else groups.set(info.group, (groups.get(info.group) ?? true) && made)
+    }
+    for (const group of this.agentGroups) if (!groups.has(group)) this.agentGroups.delete(group)
+    for (const [group, made] of groups) if (made) this.agentGroups.add(group)
+    for (const id of this.agentProcs) if (!live.has(id)) this.agentProcs.delete(id)
   }
 
   /** The office took a marker: the shell is at its own prompt, or its command ended. */
@@ -1337,6 +1437,7 @@ export class PtyShell {
     clearTimeout(this.unverified)
     this.unverified = undefined
     this.stuck = null
+    this.awaySaid = false
   }
 
   /** The shell has read the agent's command's line, if `token` is its start token: a Ctrl-C that waited goes now. */
@@ -1355,8 +1456,7 @@ export class PtyShell {
   private settle(): void {
     if (this.nonce !== null) {
       this.ends += 1
-      this.agentRuns.push([this.agentSince, processClock() ?? this.agentSince])
-      if (this.agentRuns.length > AGENT_RUNS_MAX) this.agentRuns.shift()
+      this.ownJobs()
     }
     this.nonce = null
     this.startToken = null
@@ -1629,6 +1729,8 @@ export class PtyShell {
       return
     }
     if (this.current.status === "failed") return
+    this.deferred.length = 0
+    clearTimeout(this.deferTimer)
     const held = this.held
     this.held = ""
     this.emit(this.neutral(held))

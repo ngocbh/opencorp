@@ -124,8 +124,13 @@ const deadline = Date.now() + 30000
 while (!fs.existsSync(stop) && Date.now() < deadline) {
   for (const pid of under(root, new Set())) {
     if (pid === String(process.pid)) continue
-    const argv = (read("/proc/" + pid + "/cmdline") ?? "").split("\\0").filter(Boolean)
-    const env = (read("/proc/" + pid + "/environ") ?? "").split("\\0")
+    // Its arguments read again after its environment: an exec between the reads would pair one program's arguments
+    // with another's environment.
+    const cmdline = read("/proc/" + pid + "/cmdline")
+    const environ = read("/proc/" + pid + "/environ")
+    if (cmdline === null || read("/proc/" + pid + "/cmdline") !== cmdline) continue
+    const argv = cmdline.split("\\0").filter(Boolean)
+    const env = (environ ?? "").split("\\0")
       .filter((v) => v.startsWith("LD_") || /-?[1-9][0-9]{14,19}|[0-9a-f]{16}/.test(v))
     if (argv.length) seen.set(JSON.stringify([argv, env]), { argv, env })
   }
@@ -171,7 +176,7 @@ async function forgedInFront(
 }
 
 /** What the owner's view says when the shell turns out not to be alone in its group. */
-const JOINED_NOTE = "isn't at its prompt"
+const JOINED_NOTE = "isn't at its prompt: another program is in the shell's process group"
 
 /** The tests that run both plainly and in the sandbox. */
 const BOTH: [string, (start: Start) => Promise<void>][] = [
@@ -1152,6 +1157,23 @@ for (const kind of ["bash", "sh"] as const) {
   })
 }
 
+for (const kind of ["bash", "sh"] as const) {
+  test(`${kind}: a prompt held while the owner's command runs says why and how out, and after a while to close the shell`, async () => {
+    const t = await openShell({ shell: kind })
+    // The owner's command leaves a process in the shell's group: their prompt comes, but can't be taken.
+    t.shell.ownerKeys("x=$(sleep 30 >/dev/null 2>&1 &)\r")
+    const note = "end it, or close this shell"
+    await waitFor(async () => (await t.view()).includes(note), { timeout: 5000, what: "the note" })
+    expect(t.live()).toContain("another program is in the shell's process group")
+    expect(t.shell.state().status).toBe("running")
+    expect(t.shell.runProblem("echo agent")).toMatch(/^the owner's command is running \(a prompt's mark came while/)
+    await waitFor(() => /close this shell/.test(t.shell.runProblem("echo agent") ?? ""), {
+      timeout: 6000,
+      what: "the refusal to say to close the shell",
+    })
+  })
+}
+
 test("bash: a program exec'd in the shell's place is never the shell, even one named bash, so a forged prompt types nothing into it", async () => {
   const t = await openShell()
   expect(await t.shell.run('ln -s "$(command -v cat)" bash', 5000)).toMatchObject({ status: "idle", exit: 0 })
@@ -1300,8 +1322,10 @@ for (const kind of ["bash", "sh"] as const) {
       // No prompt's nonce, nor any line's after: xtrace writes only the end of the line that turned it on, as that line
       // runs on (the module's limit for a command that changes how the shell runs it).
       const written = fs.readFileSync(log, "utf8")
-      expect(written).not.toMatch(/\d{15}/)
-      expect(new Set(written.match(/[0-9a-f]{16}/g) ?? []).size).toBe(option === "-x" ? 1 : 0)
+      const ends = new Set(written.match(/[0-9a-f]{16}/g) ?? [])
+      expect(ends.size).toBe(option === "-x" ? 1 : 0)
+      // A line's hex nonce may happen to be all digits, as a prompt's is.
+      expect([...ends].reduce((text, end) => text.replaceAll(end, ""), written)).not.toMatch(/\d{15}/)
     })
   }
 
