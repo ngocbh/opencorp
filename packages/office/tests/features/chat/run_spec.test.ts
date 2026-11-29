@@ -215,30 +215,15 @@ test("the side spec has read only lookups and room for its seed", async () => {
   expect(refusal(missing)).toEqual([422, "not_found"])
 })
 
-test("the side specs parent is the cards run and node, as a side chat", async () => {
+test("the side specs parent is the cards run and node, as a side chat, and no job carries it", async () => {
   const o = await office()
   const asked = o.store.addQuestion(question(o.session.id, { run_id: "run-card", node_id: "chat#0/ask" }))
   const spec = sideSpec({ ...o, workspace: NO_WORKSPACE, question: asked })
   expect(spec.parent).toEqual({ run_id: "run-card", node: "chat#0/ask", kind: "side_chat" })
-  // The job names the run and node only: how the runs relate is the office's record.
-  expect(job(o, spec, spec.groups({ session: o.session, runId: "r1" })).parent).toEqual({
-    run_id: "run-card",
-    node: "chat#0/ask",
-  })
-  const unasked = sideSpec({ ...o, workspace: NO_WORKSPACE, question: undefined })
-  expect(unasked.parent).toBeNull()
-  expect(job(o, unasked, unasked.groups({ session: o.session, runId: "r1" })).parent).toBeNull()
-  const mainChat = main(o)
-  expect(mainChat.parent ?? null).toBeNull()
-  expect(job(o, mainChat, mainChat.groups({ session: o.session, runId: "r1" })).parent).toBeNull()
-  expect(managerSpec({ repo: o.repo, tools: {} }).parent ?? null).toBeNull()
-})
-
-test("an advance job carries no parent", async () => {
-  const o = await office()
-  const asked = o.store.addQuestion(question(o.session.id, { run_id: "run-card", node_id: "chat#0/ask" }))
-  const spec = sideSpec({ ...o, workspace: NO_WORKSPACE, question: asked })
-  const built = chatJob(spec, spec.groups({ session: o.session, runId: "r1" }), {
+  // How the runs relate is the office's record, which the session actor writes: the run itself names no parent.
+  const tools = spec.groups({ session: o.session, runId: "r1" })
+  expect(Object.hasOwn(job(o, spec, tools), "parent")).toBe(false)
+  const advance = chatJob(spec, tools, {
     kind: "advance",
     session: o.session,
     runId: "r1",
@@ -247,8 +232,12 @@ test("an advance job carries no parent", async () => {
     llmConfig: { ...LLM_CONFIG },
     turns: 1,
   })
-  expect(built.kind).toBe("advance")
-  expect(built.parent).toBeNull()
+  expect(advance.kind).toBe("advance")
+  expect(Object.hasOwn(advance, "parent")).toBe(false)
+  const unasked = sideSpec({ ...o, workspace: NO_WORKSPACE, question: undefined })
+  expect(unasked.parent).toBeNull()
+  expect(main(o).parent ?? null).toBeNull()
+  expect(managerSpec({ repo: o.repo, tools: {} }).parent ?? null).toBeNull()
 })
 
 test("the manager spec has only the profile tools", async () => {

@@ -350,7 +350,6 @@ test("runs are on the allowlist", async () => {
     status: "cancelled",
     startedAt: T,
     endedAt: null,
-    parentRunId: null,
     lastSeq: 3,
     result: null,
     inputTokens: 0,

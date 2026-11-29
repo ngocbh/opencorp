@@ -32,6 +32,7 @@ import {
   newSession,
   noWorkersLeft,
   REFRESH,
+  ROOT,
   replyRunning,
   running,
   type ScriptedWorker,
@@ -44,6 +45,9 @@ import {
 
 setDefaultTimeout(60_000)
 afterAll(noWorkersLeft)
+
+/** The template's side chat flow, by repo path. */
+const SIDE_FLOW = "shared/flows/side_chat.yaml"
 
 /** The template's chat flow as a company's copy of an older template has it: it takes no `model` input. */
 const MODELLESS_CHAT_FLOW = [
@@ -608,6 +612,31 @@ test("a switch to another connection takes effect on the next turn with a fresh 
   expect(recordOf(h, s.id)).toEqual(["second", "stub-5"])
   // The fresh run's seeded history carried it over.
   expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("first-turn-text")
+})
+
+test("a side chat switched to another connection keeps its link to the card's run in its fresh run", async () => {
+  const fake = await fakeLlm()
+  const side = { [SIDE_FLOW]: fs.readFileSync(path.join(ROOT, SIDE_FLOW), "utf8") }
+  const h = await makeHarness(fake, { connections: { second: "stub-2" }, files: side, questions: true })
+  fake.script(ASK_USER, { content: "Quota." }, { content: "Per hour." })
+  const { q } = await asking(h)
+  const opened = await h.office.cards!.openSide(q.id, "why?")
+  await waitFor(() => texts(h, opened.id).length === 1 && status(h, opened.id) === "idle", { what: "the side reply" })
+  await h.harness.setModel(opened.id, "second", "stub-5")
+  expect(await tell(h, opened.id, "how often?")).toBe("Per hour.")
+  expect(fake.requests().at(-1)!.model).toBe("stub-5")
+  const runs = h.store.getSession(opened.id)!.run_ids
+  expect(runs).toHaveLength(2)
+  // The office's record links the fresh run to the card's run and node as it did the first.
+  const linked = (runId: string) => {
+    const link = h.store.runLink(runId)
+    return link && [link.parentRunId, link.parentNodeId, link.kind]
+  }
+  expect(runs.map(linked)).toEqual([
+    [q.run_id, q.node_id, "side_chat"],
+    [q.run_id, q.node_id, "side_chat"],
+  ])
+  expect(h.store.childRuns([q.run_id]).get(q.run_id)).toEqual([...runs].sort())
 })
 
 test("a switch during a reply lets it finish on the old model", async () => {

@@ -1,5 +1,5 @@
 /** The runs table: the office's facts about a launched run, an end reason written once, and no events. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { sqliteErrorCode } from "@ngocbh/yian/platform"
 import {
   DuplicateKey,
@@ -252,6 +252,22 @@ test("a link records which run started a run, and a run has one", () => {
   const noParent = { ...again, childRunId: other.runId, parentRunId: "no-row" }
   expect(thrown(() => store.addRunLink(noParent))).toBeInstanceOf(NotFound)
   expect(store.runLink(other.runId)).toBeUndefined()
+})
+
+test("the runs that runs started are read by the links index, with no sort", () => {
+  const store = openStore()
+  const prepare = store.db.prepare.bind(store.db)
+  const read: string[] = []
+  const spy = spyOn(store.db, "prepare").mockImplementation((sql: string) => {
+    read.push(sql)
+    return prepare(sql)
+  })
+  store.childRuns(["r1", "r2"])
+  spy.mockRestore()
+  expect(read).toHaveLength(1)
+  const plan = prepare(`EXPLAIN QUERY PLAN ${read[0]}`).all("[]").map((step) => step.detail as string)
+  expect(plan.some((step) => step.includes("COVERING INDEX run_links_parent_child"))).toBe(true)
+  expect(plan.filter((step) => step.includes("TEMP B-TREE"))).toEqual([])
 })
 
 test("a link goes when either of its runs goes, and with a run's session", () => {

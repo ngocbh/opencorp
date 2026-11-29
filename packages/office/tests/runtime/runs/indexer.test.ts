@@ -467,7 +467,7 @@ test("a row the read skips is logged by its log path, and an unsafe id never", a
   try {
     for (const id of [RUN2, "../evil"]) {
       db.run(
-        `INSERT INTO runs SELECT ?, flow, started_at, ended_at, parent_run_id, last_seq, result, input_tokens,
+        `INSERT INTO runs SELECT ?, flow, started_at, ended_at, last_seq, result, input_tokens,
            output_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, "offset", 'not a scan',
            unreadable_seq, unreadable_reason, log_size, log_mtime, max_line_bytes, memories FROM runs WHERE run_id = ?`,
         [id, RUN],
@@ -493,7 +493,6 @@ function row(runId = RUN): RunIndexRow {
     status: "succeeded",
     startedAt: "2026-10-20T10:00:00.000Z",
     endedAt: "2026-10-20T10:00:01.000Z",
-    parentRunId: null,
     lastSeq: 3,
     result: null,
     inputTokens: 0,

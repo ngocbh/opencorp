@@ -17,7 +17,6 @@ import {
   type Delivery,
   groupSpecs,
   type Job,
-  type Parent,
   parseJob,
   personFlow,
   type Seed,
@@ -79,8 +78,10 @@ export interface RunSpec {
   readonly parent?: SpecParent | null
 }
 
-/** The run (and node) that starts a session's fresh runs, and how. */
-export interface SpecParent extends Parent {
+/** The run that starts a session's fresh runs, its node if one node did, and how. */
+export interface SpecParent {
+  readonly run_id: string
+  readonly node: string | null
   readonly kind: RunLinkKind
 }
 
@@ -238,10 +239,10 @@ export function managerSpec({
  *
  * A new chat starts with an empty history at `turns`, the session's turns so far, and on `model`, the flow's `model`
  * input when it takes one (left out when undefined); with a `seed` (the run it replaces) the worker replaces the
- * empty `summary` and `history` with that run's. Only a `chat` job carries
- * `spec.parent`: an `advance` resumes a log that already records it. Every job names `spec.memories`, which the
- * worker binds on every run call. With `keep`, the worker stays parked after a run call that leaves the run waiting,
- * for the run's next job. Throws `JobError`, whose message holds no value, when a field is invalid.
+ * empty `summary` and `history` with that run's. No job carries `spec.parent`, which the session actor records as the
+ * run's link. Every job names `spec.memories`, which the worker binds on every run call. With `keep`, the worker stays
+ * parked after a run call that leaves the run waiting, for the run's next job. Throws `JobError`, whose message holds
+ * no value, when a field is invalid.
  */
 export function chatJob(
   spec: RunSpec,
@@ -290,7 +291,6 @@ export function chatJob(
     seed,
     deliver,
     advance,
-    parent: kind === "chat" && spec.parent ? { run_id: spec.parent.run_id, node: spec.parent.node } : null,
     keep,
   })
 }

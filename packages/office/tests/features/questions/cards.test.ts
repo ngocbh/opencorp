@@ -1485,9 +1485,15 @@ test("a side chat uses its askers model", async () => {
   expect((await fake.waitForRequests(2))[1]!.model).toBe("stub-5")
 })
 
-/** The parent a side chat's run records: the card's run and node. It reports to no inbox, so it has no label. */
-function sideParent(q: { run_id: string; node_id: string | null }) {
-  return { runId: q.run_id, node: q.node_id, inbox: null, label: null }
+/** What the office links run `runId` to: the run and node that started it, and how; undefined for none. */
+function linkOf(h: Harness, runId: string) {
+  const link = h.store.runLink(runId)
+  return link && { run_id: link.parentRunId, node: link.parentNodeId, kind: link.kind }
+}
+
+/** The link of each run of a side chat about `q`: to the card's run and node. */
+function sideLink(q: { run_id: string; node_id: string | null }) {
+  return { run_id: q.run_id, node: q.node_id, kind: "side_chat" as const }
 }
 
 test("each side chat run nests under the cards run with its opener as driver", async () => {
@@ -1516,14 +1522,6 @@ test("each side chat run nests under the cards run with its opener as driver", a
   })
   expect(runs.map((r) => h.store.runLink(r.runId))).toEqual(runs.map(link))
   expect(h.store.childRuns([q.run_id]).get(q.run_id)).toEqual(runs.map((r) => r.runId).sort())
-  const logs = h.jobs.filter((job) => job.kind === "chat" && job.session_id === side.id).map((job) => job.log)
-  expect(logs).toHaveLength(2)
-  for (const log of logs) {
-    const [started] = iterRunRecords(log, { payloads: true })
-    expect(started!.kind).toBe("run_started")
-    const record = started!.envelope.record as unknown as { parent: unknown }
-    expect(record.parent).toEqual(sideParent(q))
-  }
   // The first run finished at its end; the reopened one runs on.
   expect(ended.map((result) => [result?.run_id, result?.status])).toEqual([[runs[0]!.runId, "succeeded"]])
 })
@@ -2092,22 +2090,15 @@ test("a restored or woken side chat keeps the cards run as its parent", async ()
   await h.harness.end(side.id)
   await waitFor(() => status(h, side.id) === "ended", { what: "the side session to end" })
   await chat(h, q, "which then?", 3) // reopened: a fresh run
-  const parent = { run_id: q.run_id, node: q.node_id }
   const jobs = h.jobs.filter((job) => job.session_id === side.id && job.advance !== false)
   const chats = jobs.filter((job) => job.kind === "chat")
-  expect(chats.map((job) => job.parent)).toEqual([parent, parent])
   const runs = h.store.getSession(side.id)!.run_ids
   expect(chats.map((job) => job.run_id)).toEqual(runs)
-  // The woken advance resumes the first run's log, which records its parent.
+  // The woken advance resumes the first run's log; the office's record links both runs to the card's.
   const woken = jobs.filter((job) => job.kind === "advance" && job.run_id === runs[0])
   expect(woken.length).toBeGreaterThan(0)
   for (const job of woken) expect(job.log).toBe(chats[0]!.log)
-  for (const job of chats) {
-    const [started] = iterRunRecords(job.log, { payloads: true })
-    expect(started!.kind).toBe("run_started")
-    const record = started!.envelope.record as unknown as { parent: unknown }
-    expect(record.parent).toEqual(sideParent(q))
-  }
+  expect(runs.map((runId) => linkOf(h, runId))).toEqual([sideLink(q), sideLink(q)])
 })
 
 test("a side chat survives a restart", async () => {
@@ -2142,18 +2133,16 @@ test("a side chat survives a restart", async () => {
   await waitFor(() => JSON.stringify(discussed(h, q.id)) === JSON.stringify(all), { what: "the discussion" })
   expect(h.store.getQuestion(q.id)!.status).toBe("open")
 
-  // One run: its chat job carries the card's run as parent, and each advance resumes the log that records it.
+  // One run, linked to the card's run through the restart, and each advance resumes its log.
   const runs = h.store.getSession(side.id)!.run_ids
   expect(runs).toHaveLength(1)
   const jobs = h.jobs.filter((job) => job.session_id === side.id && job.advance !== false)
   const chats = jobs.filter((job) => job.kind === "chat")
-  expect(chats.map((job) => [job.run_id, job.parent])).toEqual([[runs[0], { run_id: q.run_id, node: q.node_id }]])
+  expect(chats.map((job) => job.run_id)).toEqual([runs[0]])
   const advances = jobs.filter((job) => job.kind === "advance")
   expect(advances.length).toBeGreaterThan(1)
   for (const job of advances) expect([job.run_id, job.log]).toEqual([runs[0], chats[0]!.log])
-  const [started] = iterRunRecords(chats[0]!.log, { payloads: true })
-  expect(started!.kind).toBe("run_started")
-  expect((started!.envelope.record as unknown as { parent: unknown }).parent).toEqual(sideParent(q))
+  expect(linkOf(h, runs[0]!)).toEqual(sideLink(q))
 })
 
 test("a side chat survives a restart during its first reply", async () => {
@@ -2178,8 +2167,7 @@ test("a side chat survives a restart during its first reply", async () => {
   expect(h.store.getQuestion(q.id)!.status).toBe("open")
   const runs = h.store.getSession(side.id)!.run_ids
   expect(runs).toHaveLength(1)
-  const [started] = iterRunRecords(path.join(h.office.paths.runs, runs[0]!, "log.jsonl"), { payloads: true })
-  expect((started!.envelope.record as unknown as { parent: unknown }).parent).toEqual(sideParent(q))
+  expect(linkOf(h, runs[0]!)).toEqual(sideLink(q))
 })
 
 test("a side session whose wake for its end fails stays failed", async () => {
