@@ -133,6 +133,43 @@ while (!fs.existsSync(stop) && Date.now() < deadline) {
 fs.writeFileSync(out, JSON.stringify([...seen.values()]))
 `
 
+/** A marker with `fields` after its prefix, as printf's format in a command: the forms a command could forge. */
+const mark = (fields: string) => `\\033]633;opencorp-mark;${fields}\\007`
+
+/** The agent's command that leaves a function named `builtin`, which bash looks for before the builtin: the prompt's
+ *  marker then goes through it, and it keeps the next prompt's nonce in `leak`, in the shell's folder. */
+const LEAK =
+  'builtin() { if [ "$1" = printf ] && [ "$#" -ge 7 ]; then command printf "%s" "$6" > leak; fi; shift; ' +
+  'command printf "$@"; }'
+/** The prompt's marker with the nonce in `leak`, saying it drained and naming a next nonce of its own, printed to
+ *  the terminal with `q` as the quote; then `forged-42`. */
+const forged = (q: string) =>
+  `printf ${q}${mark("%s;0;1,,;1234567;/")}${q} "$(cat leak)" >/dev/tty; echo forged-$((6*7)) >/dev/tty`
+/** The agent's command that leaves a process behind, which prints the forged marker once the owner's fake ssh runs. */
+const FORGER = `(while ! pgrep -f fake-ssh >/dev/null; do sleep 0.05; done; sleep 0.5; ${forged("'")}) >/dev/null 2>&1 &`
+/** The owner's stand-in for ssh: a program that holds the terminal and sends each line it reads to the other host,
+ *  `got.txt` in the shell's folder; `forge` makes it print the forged marker itself, as a remote host's output can. */
+const FAKE_SSH =
+  `sh -c 'echo connected-$((6*7)) >/dev/tty; while IFS= read -r l; do if [ "$l" = forge ]; then ${forged('"')}; ` +
+  `else printf "%s\\n" "$l" >> got.txt; fi; done' fake-ssh`
+
+/** Leaves `LEAK` in `t`'s shell (and `FORGER`, when the forger is a process the agent left), then has the owner run
+ *  the fake ssh, as `wrap` makes their command of it, and a marker forged with the right nonce while it holds the
+ *  terminal: by the process the agent left, or by the fake ssh itself. Resolves once the shell has printed it. */
+async function forgedInFront(
+  t: { shell: PtyShell; view(): Promise<string> },
+  by: "left" | "fake ssh",
+  wrap: (command: string) => string = (command) => command,
+): Promise<void> {
+  expect(await t.shell.run(LEAK, 5000)).toMatchObject({ status: "idle", exit: 0 })
+  if (by === "left") expect(await t.shell.run(FORGER, 5000)).toMatchObject({ status: "idle", exit: 0 })
+  t.shell.ownerKeys(`${wrap(FAKE_SSH)}\r`)
+  await waitFor(async () => (await t.view()).includes("connected-42"), { timeout: 5000, what: "the fake ssh" })
+  if (by === "fake ssh") t.shell.ownerKeys("forge\r")
+  await waitFor(async () => (await t.view()).includes("forged-42"), { timeout: 5000, what: "the forged marker" })
+  await Bun.sleep(200)
+}
+
 /** The tests that run both plainly and in the sandbox. */
 const BOTH: [string, (start: Start) => Promise<void>][] = [
   [
@@ -212,6 +249,24 @@ const BOTH: [string, (start: Start) => Promise<void>][] = [
       expect(t.live()).toBe(`$ ${command}\r\n${"a".repeat(80)}\r\n`)
     },
   ],
+  ...(["left", "fake ssh"] as const).map((by): [string, (start: Start) => Promise<void>] => [
+    `a prompt's marker forged with its nonce (by ${by === "left" ? "a process the agent left" : "the owner's program"}) ` +
+      "while the owner's program holds the terminal types nothing into it and keeps the shell theirs",
+    async (start) => {
+      const t = await openShell({ start })
+      await forgedInFront(t, by)
+      // The terminal's foreground group is the fake ssh's, whatever the marker says: the owner's command runs on.
+      expect(t.shell.state()).toMatchObject({ status: "running", command: null })
+      expect((await t.shell.run("echo AGENT-$((6*7))", 1000)).refused).toMatch(/^the owner's command is running/)
+      t.shell.ownerKeys("owner-line\r")
+      t.shell.ownerKeys("\x04")
+      expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+      // The shell's own prompt ends it, as the forged one moved nothing; only the owner's line reached the other host.
+      const got = await t.shell.run("cat got.txt", 5000)
+      expect(got).toMatchObject({ status: "idle", exit: 0 })
+      expect(got.output).toEndWith("$ cat got.txt\nowner-line\n")
+    },
+  ]),
 ]
 
 for (const [name, body] of BOTH) test(name, () => body(plain()))
@@ -813,6 +868,15 @@ test("a shell that can't start fails, saying why", async () => {
   expect(t.shell.state().error).toMatch(/the shell couldn't start/)
 })
 
+test("a shell whose group holds another program as it starts fails to start: the kernel couldn't say it's at its prompt", async () => {
+  // The program the shell's wrapper leaves behind is in the group the shell leads once it takes the wrapper's place.
+  const t = await openShell({ argv: (args) => ["/bin/sh", "-c", 'sleep 3232 & exec "$@"', "sh", ...args] })
+  expect(t.shell.state().status).toBe("failed")
+  expect(t.shell.state().error).toMatch(/^the shell didn't take its terminal's foreground/)
+  // Killing it ends what it left too.
+  await waitFor(async () => (await ownSleepers("3232", { waitMs: 0 })).length === 0, { what: "the sleep's end" })
+})
+
 test("without bash, sh runs commands with the same boundaries", async () => {
   const t = await openShell({ shell: "sh" })
   expect(t.shell.state().status).toBe("idle")
@@ -824,9 +888,6 @@ test("without bash, sh runs commands with the same boundaries", async () => {
   expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", output: "echo owner\nowner\n" })
   expect(await t.view()).not.toMatch(/[0-9a-f]{16}/)
 })
-
-/** A marker with `fields` after its prefix, as printf's format in a command: the forms a command could forge. */
-const mark = (fields: string) => `\\033]633;opencorp-mark;${fields}\\007`
 
 for (const kind of ["bash", "sh"] as const) {
   test(`${kind}: a prompt's marker a command prints, drained or not, never ends the owner's command`, async () => {
@@ -920,6 +981,92 @@ for (const kind of ["bash", "sh"] as const) {
     expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
   })
 }
+
+test("a prompt's marker forged with its nonce while the owner's program runs in the shell's own group, or in its place, types nothing into it", async () => {
+  const wraps: [string, (command: string) => string][] = [
+    ["$(…)", (command) => `x=$(${command})`],
+    ["exec", (command) => `exec ${command}`],
+  ]
+  for (const [how, wrap] of wraps) {
+    const t = await openShell()
+    await forgedInFront(t, "left", wrap)
+    // The shell holds the terminal's foreground, but another program is in its group, or the shell is gone.
+    expect(t.shell.state(), how).toMatchObject({ status: "running", command: null })
+    expect((await t.shell.run("echo AGENT-$((6*7))", 1000)).refused).toMatch(/^the owner's command is running/)
+    t.shell.ownerKeys("owner-line\r")
+    t.shell.ownerKeys("\x04")
+    const done = await t.shell.read({ waitMs: 5000 })
+    expect(done.status, how).toBe(how === "exec" ? "ended" : "idle")
+    expect(fs.readFileSync(path.join(t.dir, "got.txt"), "utf8"), how).toBe("owner-line\n")
+  }
+})
+
+test("a job the agent puts in the background leaves the shell at its prompt: its next command runs at once", async () => {
+  const t = await openShell()
+  const started = performance.now()
+  expect(await t.shell.run("sleep 30 & echo bg", 5000)).toMatchObject({ status: "idle", exit: 0 })
+  const next = await t.shell.run("jobs; echo next", 5000)
+  expect(next).toMatchObject({ status: "idle", exit: 0 })
+  expect(next.output).toMatch(/\[1\]\+ +Running +sleep 30 &\nnext\n$/)
+  expect(performance.now() - started).toBeLessThan(5000)
+  expect(await t.shell.run("kill %1", 5000)).toMatchObject({ status: "idle", exit: 0 })
+})
+
+test("a pipeline holds the terminal until all of it ends, and the agent's Ctrl-C stops all of it", async () => {
+  const t = await openShell()
+  const piped = await t.shell.run("yes | head -3 | tr y Y", 5000)
+  expect(piped).toMatchObject({ status: "idle", exit: 0, output: "$ yes | head -3 | tr y Y\nY\nY\nY\n" })
+  expect((await t.shell.run("sleep 30 | cat", 300)).status).toBe("running")
+  expect(t.shell.runProblem("echo agent")).toMatch(/still running/)
+  expect(t.shell.interrupt().refused).toBeUndefined()
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 130 })
+})
+
+/** vim, where this machine has one. */
+const VIM = Bun.which("vim", { PATH: "/usr/bin:/bin:/usr/local/bin" })
+/** vim with no config, swap file or viminfo, on a new file in the shell's folder. */
+const VIM_COMMAND = "vim -u NONE -N -n -i NONE notes.txt"
+
+/** Waits for `t`'s terminal to be raw, as vim makes it, or to have whole lines again. */
+const rawIs = (t: { pty(): PtyProcess }, raw: boolean) =>
+  waitFor(() => t.pty().modes().canonical === !raw, { timeout: 5000, what: raw ? "vim's raw terminal" : "whole lines" })
+
+test.skipIf(VIM === null)("the owner's Ctrl-Z stops vim and ends the agent's command; fg brings vim back, holding the shell until it quits", async () => {
+  const t = await openShell()
+  expect((await t.shell.run(VIM_COMMAND, 300)).status).toBe("running")
+  await rawIs(t, true)
+  t.shell.ownerKeys("\x1a")
+  // The line goes on once its job stops, as bash's does: the agent's command ends.
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 148 })
+  t.shell.ownerKeys("jobs\r")
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+  expect(await t.shell.run("echo between", 5000)).toMatchObject({ status: "idle", exit: 0 })
+  t.shell.ownerKeys("fg\r")
+  await rawIs(t, true)
+  expect(t.shell.state()).toMatchObject({ status: "running", command: null })
+  expect(t.shell.runProblem("echo agent")).toMatch(/^the owner's command is running/)
+  t.shell.ownerKeys(":q\r")
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+  expect(await t.shell.run("echo after", 5000)).toMatchObject({ status: "idle", exit: 0, output: "$ echo after\nafter\n" })
+})
+
+test.skipIf(VIM === null)("the agent's keys never go into a job its fg brings back from before its command, only the owner's", async () => {
+  const t = await openShell()
+  expect((await t.shell.run(VIM_COMMAND, 300)).status).toBe("running")
+  await rawIs(t, true)
+  // Into a program its own command started, the agent types.
+  expect((await t.shell.type("ihello", { enter: false, waitMs: 300 })).refused).toBeUndefined()
+  t.shell.ownerKeys("\x1b\x1a")
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 148 })
+  t.shell.ownerKeys("\x03")
+  await waitFor(() => t.shell.runProblem("fg") === null, { timeout: 5000, what: "the prompt after Ctrl-C" })
+  expect((await t.shell.run("fg", 300)).status).toBe("running")
+  await rawIs(t, true)
+  expect(t.shell.typeProblem(":q!")).toMatch(/started before this command/)
+  expect((await t.shell.type(":q!", { enter: true, waitMs: 300 })).refused).toMatch(/started before this command/)
+  t.shell.ownerKeys(":q!\r")
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+})
 
 test("bash: what a command does to PROMPT_COMMAND leaves every prompt told", async () => {
   const t = await openShell()
