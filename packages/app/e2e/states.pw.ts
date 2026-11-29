@@ -100,7 +100,7 @@ test("a tab opened while the office is down connects once it's back", async ({ p
   await request.post("/__fixture/drop", { data: { ms: 2000 } })
   await page.goto("/")
   await expect(connection(page)).toHaveText("live", { timeout: 15_000 })
-  await expect(page.getByText("@ngocbh")).toBeVisible()
+  await expect(page.getByRole("navigation", { name: "HQ" }).getByText("@ngocbh", { exact: true })).toBeVisible()
 })
 
 test("an office whose snapshot this app can't read still gets the version check", async ({ page, request }) => {

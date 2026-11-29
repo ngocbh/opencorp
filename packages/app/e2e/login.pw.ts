@@ -49,7 +49,7 @@ test("the right handle and password land on / signed in; the handle is cleaned a
   await page.getByLabel("Password").fill(PASSWORD)
   await page.getByLabel("Password").press("Enter")
   await expect(page).toHaveURL("/org")
-  await expect(page.getByText("@ngocbh")).toBeVisible()
+  await expect(page.getByRole("navigation", { name: "HQ" }).getByText("@ngocbh", { exact: true })).toBeVisible()
   await expect(page.getByRole("status", { name: "Connection" })).toHaveText("live")
   await expect(page.getByText(/paired by/)).toHaveCount(0) // signed in as themselves
   const log = await (await request.get("/__fixture/log")).json()
