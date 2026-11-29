@@ -170,6 +170,7 @@ function loggedShells(dir: string, onWrite: (data: string) => void = () => {}) {
       },
       resize: (cols, rows) => pty.resize(cols, rows),
       modes: () => pty.modes(),
+      foreground: () => pty.foreground(),
       kill: (signal) => pty.kill(signal),
       close: () => pty.close(),
     }

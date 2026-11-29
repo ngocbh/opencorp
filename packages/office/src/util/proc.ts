@@ -1,8 +1,15 @@
-/** The psutil replacement: process start times, group kills, `ps` args and polling stops. */
+/** The psutil replacement: process start times and states, group members and kills, `ps` args and polling stops. */
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import { liveGroupMembers, machineBootTime, procGroupId, procStartTime } from "../platform.ts"
+import {
+  groupPids,
+  liveGroupMembers,
+  machineBootTime,
+  procBsdInfo,
+  procGroupId,
+  procStartTime,
+} from "../platform.ts"
 
 /** Whether `n` can be a process or group id the office may read or signal: an integer from 2 to 2^31 − 1
  *  (0 and 1 would make process.kill hit the office's own group or every process; pid_t is 32 bits). */
@@ -75,6 +82,97 @@ export function linuxStartTime(pid: number, procRoot = "/proc"): number | null {
     // rest[0] is field 3 (the state), so field 22 is rest[19].
     const ticks = parseDecimal(rest[19])
     return ticks === null ? null : btime + ticks / USER_HZ
+  } catch {
+    return null
+  }
+}
+
+/** What the kernel says of a process now: its process group, its program's name (the kernel's `comm`: 15 bytes at most
+ *  on Linux, 16 on macOS; an `exec` changes it), when it started (as `startTime`), and whether it is stopped (by a
+ *  signal or a tracer) or a zombie. */
+export interface ProcessInfo {
+  group: number
+  name: string
+  started: number
+  stopped: boolean
+  zombie: boolean
+}
+
+/** `pid` as the kernel has it now, or null when it can't be read (no such process, an id that isn't one, another
+ *  platform). Linux: one read of `<procRoot>/<pid>/stat`; macOS: libproc. */
+export function processInfo(pid: number, procRoot = "/proc"): ProcessInfo | null {
+  if (!isPid(pid)) return null
+  if (process.platform === "darwin") {
+    const info = procBsdInfo(pid)
+    if (info === null) return null
+    const { group, name, started, stopped, zombie } = info
+    return { group, name, started, stopped, zombie }
+  }
+  if (process.platform !== "linux") return null
+  const btime = linuxBootTime(procRoot)
+  let stat: string
+  try {
+    stat = fs.readFileSync(path.join(procRoot, String(pid), "stat"), "latin1")
+  } catch {
+    return null
+  }
+  const open = stat.indexOf("(")
+  const end = stat.lastIndexOf(")")
+  if (open < 0 || end < open || btime === null) return null
+  // As in linuxStartTime: rest[0] is field 3 (the state), so field 5 (the group) is rest[2] and field 22 rest[19].
+  const rest = stat.slice(end + 2).split(" ")
+  const group = parseDecimal(rest[2])
+  const ticks = parseDecimal(rest[19])
+  if (group === null || ticks === null) return null
+  const state = rest[0] ?? ""
+  return {
+    group,
+    name: stat.slice(open + 1, end),
+    started: btime + ticks / USER_HZ,
+    stopped: state === "T" || state === "t",
+    zombie: state === "Z" || state === "X",
+  }
+}
+
+/** The processes in group `pgid` now, zombies left out, whoever's they are; null when they can't be listed. Linux
+ *  reads every process's `<procRoot>/<pid>/stat` (one gone meanwhile is skipped); macOS lists the group. */
+export function groupMembers(pgid: number, procRoot = "/proc"): number[] | null {
+  if (!isPid(pgid)) return null
+  if (process.platform === "darwin") return groupPids(pgid)
+  if (process.platform !== "linux") return null
+  let names: string[]
+  try {
+    names = fs.readdirSync(procRoot)
+  } catch {
+    return null
+  }
+  const members: number[] = []
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue
+    let stat: string
+    try {
+      stat = fs.readFileSync(path.join(procRoot, name, "stat"), "latin1")
+    } catch {
+      continue
+    }
+    const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+    if (parseDecimal(rest[2]) === pgid && rest[0] !== "Z" && rest[0] !== "X") members.push(Number(name))
+  }
+  return members
+}
+
+/** Now, on the clock `processInfo` and `startTime` read starts on, so a start can be told from it: Linux's `btime`
+ *  (read once, as `startTime` reads it) plus the time since boot in `<procRoot>/uptime`, both to 10 ms; macOS's
+ *  clock. Null when it can't be read, or on another platform. */
+export function processClock(procRoot = "/proc"): number | null {
+  if (process.platform === "darwin") return Date.now() / 1000
+  if (process.platform !== "linux") return null
+  const btime = linuxBootTime(procRoot)
+  if (btime === null) return null
+  try {
+    const uptime = /^(\d+)\.(\d\d)\s/.exec(fs.readFileSync(path.join(procRoot, "uptime"), "latin1"))
+    // In ticks, as a start is, so a process started in this tick reads as started now, not a rounding before.
+    return uptime === null ? null : btime + (Number(uptime[1]) * USER_HZ + Number(uptime[2])) / USER_HZ
   } catch {
     return null
   }

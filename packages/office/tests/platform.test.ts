@@ -20,7 +20,7 @@ import {
   spawnPty,
   threadEntry,
 } from "../src/platform.ts"
-import { args, noSuchProcess } from "../src/util/proc.ts"
+import { args, noSuchProcess, processInfo } from "../src/util/proc.ts"
 import { NO_GROUP, ps, psStat, startGroup, tempDir, waitFor } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
@@ -455,6 +455,23 @@ test("a process on a terminal sees a terminal, and its echo goes off at a passwo
   expect(t.output().replace("got=typed", "")).not.toContain("typed")
 })
 
+test("a terminal's foreground group is its shell's at the prompt and a job's while one runs, and none once it ends", async () => {
+  const t = onTerminal(["/bin/bash", "--noprofile", "--norc", "--noediting", "-i"])
+  // An interactive bash with job control leads a group of its own and puts it in front.
+  await waitFor(() => t.pty.foreground() === t.pty.pid, { timeout: 5_000, what: "the shell in front" })
+  t.pty.write("exec 2>/dev/null; sleep 300\n")
+  const job = await waitFor(() => {
+    const group = t.pty.foreground()
+    return group !== null && group !== t.pty.pid ? group : null
+  }, { timeout: 5_000, what: "the job in front" })
+  expect(processInfo(job)).toMatchObject({ group: job, name: "sleep" })
+  t.pty.write("\x03")
+  await waitFor(() => t.pty.foreground() === t.pty.pid, { timeout: 5_000, what: "the shell in front again" })
+  t.pty.write("exit\n")
+  await t.pty.exited
+  expect(t.pty.foreground()).toBeNull()
+})
+
 test("a terminal's size reaches its program, and a resize too", async () => {
   const t = onTerminal(["/bin/sh", "-c", "stty size; read x; stty size"])
   await t.shows("24 80\r\n")
@@ -475,6 +492,20 @@ test("killing a terminal's process signals its whole group", async () => {
   t.pty.kill("SIGTERM")
   expect(await t.pty.exited).toBeNull()
   await waitFor(() => noSuchProcess(bg), { timeout: 5_000, what: "the background sleep to go" })
+})
+
+test("killing a terminal's process signals each job's group of its session too", async () => {
+  // With job control the background sleep leads a group of its own, and ignores the hangup.
+  const t = onTerminal(["/bin/sh", "-c", "set -m; (trap '' HUP; exec sleep 300) & echo bg=$!; wait"])
+  const bg = Number((await waitFor(() => t.output().match(/bg=(\d+)\r\n/), { timeout: 5_000, what: "bg=" }))[1])
+  onTestFinished(() => {
+    if (!noSuchProcess(bg)) process.kill(bg, "SIGKILL")
+  })
+  await waitFor(() => processInfo(bg)?.name === "sleep", { timeout: 5_000, what: "the sleep" })
+  expect(processInfo(bg)!.group).toBe(bg)
+  t.pty.kill("SIGTERM")
+  expect(await t.pty.exited).toBeNull()
+  await waitFor(() => noSuchProcess(bg), { timeout: 5_000, what: "the job's sleep to go" })
 })
 
 test("a signal-ended terminal process exits with null", async () => {
