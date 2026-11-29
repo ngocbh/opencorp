@@ -11,7 +11,7 @@ async function openChart(page: Page) {
   await page.goto("/")
   await page.getByRole("radio", { name: "Chart" }).click()
   const chart = page.getByRole("figure", { name: "Acme org chart" })
-  await expect(chart.getByRole("button", { name: "Ngoc, CEO" })).toBeVisible()
+  await expect(chart.getByRole("button", { name: "Ngoc (@ngocbh), CEO" })).toBeVisible()
   return chart
 }
 
@@ -21,20 +21,21 @@ const transform = async (page: Page) =>
 
 test("cards and elbow lines, one line per drawn manager and report", async ({ page }) => {
   const chart = await openChart(page)
-  await expect(chart.getByRole("button", { name: "Ann, Designer" })).toBeVisible()
+  await expect(chart.getByRole("button", { name: "Ann (@ann), Designer" })).toBeVisible()
   await expect(chart.locator("svg path[data-edge]")).toHaveCount(4) // ngocbh>ann, ngocbh>lead, lead>kai, lead>minh
   await expect(chart.locator('path[data-edge="lead>kai"]')).toHaveAttribute("d", /^M [\d.]+ [\d.]+ V [\d.]+ H [\d.]+ V [\d.]+$/)
   // A card says what the list's row says: status, cards for the viewer, cost.
-  await expect(chart.getByRole("button", { name: "Kai, Engineer" }).getByTestId("status")).toHaveAttribute("data-status", "waiting")
-  await expect(chart.getByRole("button", { name: "Kai, Engineer" }).getByTestId("needs-you")).toHaveText("1")
-  await expect(chart.getByRole("button", { name: "Minh, Engineer" }).getByTestId("cost")).toHaveText("$0.00 +1 unpriced")
-  await expect(chart.getByRole("button", { name: "Kai, Engineer" })).toHaveAccessibleDescription("waiting · 1 card for you · $0.42")
+  await expect(chart.getByRole("button", { name: "Kai (@kai), Engineer" }).getByTestId("status")).toHaveAttribute("data-status", "waiting")
+  await expect(chart.getByRole("button", { name: "Kai (@kai), Engineer" }).getByTestId("needs-you")).toHaveText("1")
+  await expect(chart.getByRole("button", { name: "Minh (@minh), Engineer" }).getByTestId("cost")).toHaveText("$0.00 +1 unpriced")
+  await expect(chart.getByRole("button", { name: "Kai (@kai), Engineer" })).toHaveAccessibleDescription("waiting · 1 card for you · $0.42")
+  await expect(chart.getByRole("button", { name: "Kai (@kai), Engineer" }).getByText("@kai · Engineer", { exact: true })).toBeVisible()
 })
 
 test("dragging pans the chart by the pointer's travel, even when it starts on a card", async ({ page }) => {
   const chart = await openChart(page)
   const [, x0, y0] = await transform(page)
-  const card = (await chart.getByRole("button", { name: "Ann, Designer" }).boundingBox())!
+  const card = (await chart.getByRole("button", { name: "Ann (@ann), Designer" }).boundingBox())!
   await page.mouse.move(card.x + card.width / 2, card.y + card.height / 2)
   await page.mouse.down()
   await page.mouse.move(card.x + card.width / 2 + 100, card.y + card.height / 2 + 20, { steps: 5 })
@@ -77,7 +78,7 @@ test("only a primary-button press pans: a right-button press or a hover after a 
 
 test("after a drag, a click or Enter on a card opens the side panel again", async ({ page }) => {
   const chart = await openChart(page)
-  const ann = chart.getByRole("button", { name: "Ann, Designer" })
+  const ann = chart.getByRole("button", { name: "Ann (@ann), Designer" })
   const card = (await ann.boundingBox())!
   await page.mouse.move(card.x + 20, card.y + 20)
   await page.mouse.down()
@@ -122,7 +123,7 @@ test("while the chart shows its fit, it fits again when the view resizes or the 
   const resized = await canvas.getAttribute("data-transform")
   await page.getByRole("button", { name: "Fit" }).click()
   await expect(canvas).toHaveAttribute("data-transform", resized!)
-  await chart.getByRole("button", { name: "Lead's branch", exact: true }).click() // narrower: two cards wide, not three
+  await chart.getByRole("button", { name: "Lead (@lead)'s branch", exact: true }).click() // narrower: two cards wide, not three
   await expect(canvas).not.toHaveAttribute("data-transform", resized!)
   const closed = await canvas.getAttribute("data-transform")
   await page.getByRole("button", { name: "Fit" }).click()
@@ -145,7 +146,7 @@ test("after a drag, a resize keeps the chart where the viewer put it", async ({ 
 test("opening the panel by mouse or by Enter does the same, and keeps the selected card in view", async ({ page }) => {
   const chart = await openChart(page)
   const canvas = page.getByTestId("chart-canvas")
-  const ann = chart.getByRole("button", { name: "Ann, Designer" })
+  const ann = chart.getByRole("button", { name: "Ann (@ann), Designer" })
   await ann.click()
   await expect(page.getByRole("complementary", { name: "Ann" })).toBeVisible()
   await expect.poll(() => page.getByTestId("chart-viewport").evaluate((el) => el.clientWidth)).toBeLessThan(900)
@@ -159,7 +160,7 @@ test("opening the panel by mouse or by Enter does the same, and keeps the select
   await page.keyboard.press("Escape")
   // Zoomed in, the viewer's own view: the panel takes room from the right, and the selected card stays in view.
   for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "Zoom in" }).click()
-  const minh = chart.getByRole("button", { name: "Minh, Engineer" })
+  const minh = chart.getByRole("button", { name: "Minh (@minh), Engineer" })
   await ann.focus()
   await page.keyboard.press("End")
   await expect(minh).toBeFocused()
@@ -211,16 +212,16 @@ test("two pointers moving apart zoom in", async ({ page }) => {
 
 test("a branch closes from its card and shows totals; clicking a card opens the side panel", async ({ page }) => {
   const chart = await openChart(page)
-  const toggle = chart.getByRole("button", { name: "Lead's branch", exact: true })
+  const toggle = chart.getByRole("button", { name: "Lead (@lead)'s branch", exact: true })
   await expect(toggle).toHaveAttribute("aria-expanded", "true")
   await toggle.click()
   await expect(toggle).toHaveAttribute("aria-expanded", "false")
-  await expect(chart.getByRole("button", { name: "Lead, Tech lead" })).toContainText("3 people")
+  await expect(chart.getByRole("button", { name: "Lead (@lead), Tech lead" })).toContainText("3 people")
   // The branch button sits below the totals line, not over it.
-  const totals = (await chart.getByRole("button", { name: "Lead, Tech lead" }).getByTestId("totals").boundingBox())!
+  const totals = (await chart.getByRole("button", { name: "Lead (@lead), Tech lead" }).getByTestId("totals").boundingBox())!
   expect(totals.y + totals.height).toBeLessThanOrEqual((await toggle.boundingBox())!.y + 1)
   // Nothing on a closed branch's card is cut off at its bottom edge.
-  const fits = await chart.getByRole("button", { name: "Lead, Tech lead" }).evaluate((el) => {
+  const fits = await chart.getByRole("button", { name: "Lead (@lead), Tech lead" }).evaluate((el) => {
     const card = el.getBoundingClientRect()
     const pad = parseFloat(getComputedStyle(el).paddingTop)
     const first = el.firstElementChild!.getBoundingClientRect()
@@ -230,16 +231,16 @@ test("a branch closes from its card and shows totals; clicking a card opens the 
     return first.top >= card.top + pad - 0.5 && totals.bottom <= card.bottom && line.scrollHeight <= line.clientHeight
   })
   expect(fits).toBe(true)
-  await expect(chart.getByRole("button", { name: "Kai, Engineer" })).toHaveCount(0)
+  await expect(chart.getByRole("button", { name: "Kai (@kai), Engineer" })).toHaveCount(0)
   await expect(chart.locator("svg path[data-edge]")).toHaveCount(2)
   // The same description as the list's row.
-  await expect(chart.getByRole("button", { name: "Lead, Tech lead" })).toHaveAccessibleDescription(
+  await expect(chart.getByRole("button", { name: "Lead (@lead), Tech lead" })).toHaveAccessibleDescription(
     "waiting in this branch · 1 card for you · $0.00 · 3 people · 1 busy · 2 waiting · 2 for you · $0.42 +1 unpriced")
-  await chart.getByRole("button", { name: "Lead's branch", exact: true }).click()
+  await chart.getByRole("button", { name: "Lead (@lead)'s branch", exact: true }).click()
   await expect(chart.locator("svg path[data-edge]")).toHaveCount(4)
-  await chart.getByRole("button", { name: "Ann, Designer" }).click()
+  await chart.getByRole("button", { name: "Ann (@ann), Designer" }).click()
   await expect(page.getByRole("complementary", { name: "Ann" })).toBeVisible()
-  await expect(chart.getByRole("button", { name: "Ann, Designer" })).toHaveAttribute("aria-current", "true")
+  await expect(chart.getByRole("button", { name: "Ann (@ann), Designer" })).toHaveAttribute("aria-current", "true")
   await expect(chart.locator("[aria-current=true]")).toHaveCount(1)
 })
 
@@ -248,7 +249,7 @@ test("a new layout keeps the lines that are still drawn", async ({ page }) => {
   const line = chart.locator('path[data-edge="ngocbh>ann"]')
   await line.evaluate((el) => ((el as any).__kept = true))
   const d = await line.getAttribute("d")
-  await chart.getByRole("button", { name: "Lead's branch", exact: true }).click()
+  await chart.getByRole("button", { name: "Lead (@lead)'s branch", exact: true }).click()
   await expect(chart.locator("svg path[data-edge]")).toHaveCount(2)
   await expect(line).not.toHaveAttribute("d", d!) // the cards moved
   expect(await line.evaluate((el) => (el as any).__kept)).toBe(true)
@@ -256,7 +257,7 @@ test("a new layout keeps the lines that are still drawn", async ({ page }) => {
 
 test("the branch choice is the list's: closed in the chart, closed in the list", async ({ page }) => {
   const chart = await openChart(page)
-  await chart.getByRole("button", { name: "Lead's branch", exact: true }).click()
+  await chart.getByRole("button", { name: "Lead (@lead)'s branch", exact: true }).click()
   await page.getByRole("radio", { name: "List" }).click()
   await expect(page.getByRole("treeitem", { name: /Lead/ })).toHaveAttribute("aria-expanded", "false")
 })
@@ -267,24 +268,24 @@ test("the cards are one tab stop; arrow keys move up, down and across", async ({
   await expect(chart.locator('[data-card] [aria-describedby][tabindex="0"]')).toHaveCount(1)
   await page.getByRole("radio", { name: "Chart" }).focus()
   await page.keyboard.press("Tab")
-  await expect(card("Ngoc, CEO")).toBeFocused()
+  await expect(card("Ngoc (@ngocbh), CEO")).toBeFocused()
   for (const [key, name] of [
-    ["ArrowDown", "Ann, Designer"],
-    ["ArrowRight", "Lead, Tech lead"],
-    ["ArrowDown", "Kai, Engineer"],
-    ["ArrowRight", "Minh, Engineer"],
-    ["ArrowUp", "Lead, Tech lead"],
-    ["ArrowUp", "Ngoc, CEO"],
-    ["End", "Minh, Engineer"],
-    ["Home", "Ngoc, CEO"],
+    ["ArrowDown", "Ann (@ann), Designer"],
+    ["ArrowRight", "Lead (@lead), Tech lead"],
+    ["ArrowDown", "Kai (@kai), Engineer"],
+    ["ArrowRight", "Minh (@minh), Engineer"],
+    ["ArrowUp", "Lead (@lead), Tech lead"],
+    ["ArrowUp", "Ngoc (@ngocbh), CEO"],
+    ["End", "Minh (@minh), Engineer"],
+    ["Home", "Ngoc (@ngocbh), CEO"],
   ]) {
     await page.keyboard.press(key)
     await expect(card(name)).toBeFocused()
   }
-  await expect(card("Ngoc, CEO")).toHaveAttribute("tabindex", "0")
+  await expect(card("Ngoc (@ngocbh), CEO")).toHaveAttribute("tabindex", "0")
   // Tab goes on to the focused card's branch button, then past the other cards.
   await page.keyboard.press("Tab")
-  await expect(chart.getByRole("button", { name: "Ngoc's branch", exact: true })).toBeFocused()
+  await expect(chart.getByRole("button", { name: "Ngoc (@ngocbh)'s branch", exact: true })).toBeFocused()
   await page.keyboard.press("Tab")
   await expect(chart.getByRole("button", { name: "Zoom in" })).toBeFocused()
 })
@@ -292,10 +293,10 @@ test("the cards are one tab stop; arrow keys move up, down and across", async ({
 test("a card that takes focus off screen is panned into view", async ({ page }) => {
   const chart = await openChart(page)
   for (let i = 0; i < 4; i++) await page.getByRole("button", { name: "Zoom in" }).click()
-  await chart.getByRole("button", { name: "Ngoc, CEO" }).focus()
+  await chart.getByRole("button", { name: "Ngoc (@ngocbh), CEO" }).focus()
   const view = (await page.getByTestId("chart-viewport").boundingBox())!
   await page.keyboard.press("End") // Minh, far to the right and below at this zoom
-  const minh = (await chart.getByRole("button", { name: "Minh, Engineer" }).boundingBox())!
+  const minh = (await chart.getByRole("button", { name: "Minh (@minh), Engineer" }).boundingBox())!
   expect(minh.x).toBeGreaterThanOrEqual(view.x)
   expect(minh.x + minh.width).toBeLessThanOrEqual(view.x + view.width)
   expect(minh.y + minh.height).toBeLessThanOrEqual(view.y + view.height)
@@ -305,30 +306,30 @@ test("a card that takes focus off screen is panned into view", async ({ page }) 
 
 test("Enter on a card opens the side panel; Escape brings focus back to the card", async ({ page }) => {
   const chart = await openChart(page)
-  await chart.getByRole("button", { name: "Kai, Engineer" }).focus()
+  await chart.getByRole("button", { name: "Kai (@kai), Engineer" }).focus()
   await page.keyboard.press("Enter")
   await expect(page.getByRole("complementary", { name: "Kai" })).toBeVisible()
   await page.keyboard.press("Escape")
   await expect(page.getByRole("complementary")).toHaveCount(0)
-  await expect(chart.getByRole("button", { name: "Kai, Engineer" })).toBeFocused()
-  await expect(chart.getByRole("button", { name: "Kai, Engineer" })).toHaveAttribute("tabindex", "0")
+  await expect(chart.getByRole("button", { name: "Kai (@kai), Engineer" })).toBeFocused()
+  await expect(chart.getByRole("button", { name: "Kai (@kai), Engineer" })).toHaveAttribute("tabindex", "0")
 })
 
 test("when the focused card goes away, focus moves to the nearest card above it that's still there", async ({ page, request }) => {
   const chart = await openChart(page)
-  await chart.getByRole("button", { name: "Kai, Engineer" }).focus()
+  await chart.getByRole("button", { name: "Kai (@kai), Engineer" }).focus()
   const next = SHA.replace(/^0/, "f")
   const people = acme().view.people.map((p) => (p.handle === "kai" ? { ...p, manager: "ghost" } : p))
   await request.post("/__fixture/set", { data: { view: { sha: next, people } } })
   await request.post("/__fixture/emit", { data: { event: { type: "company.updated", data: { sha: next } } } })
-  await expect(chart.getByRole("button", { name: "Kai, Engineer" })).toHaveCount(0) // unplaced now
-  await expect(chart.getByRole("button", { name: "Lead, Tech lead" })).toBeFocused()
-  await expect(chart.getByRole("button", { name: "Lead, Tech lead" })).toHaveAttribute("tabindex", "0")
+  await expect(chart.getByRole("button", { name: "Kai (@kai), Engineer" })).toHaveCount(0) // unplaced now
+  await expect(chart.getByRole("button", { name: "Lead (@lead), Tech lead" })).toBeFocused()
+  await expect(chart.getByRole("button", { name: "Lead (@lead), Tech lead" })).toHaveAttribute("tabindex", "0")
 })
 
 test("a live update keeps the focused card's element", async ({ page, request }) => {
   const chart = await openChart(page)
-  const ann = chart.getByRole("button", { name: "Ann, Designer" })
+  const ann = chart.getByRole("button", { name: "Ann (@ann), Designer" })
   await ann.focus()
   await ann.evaluate((el) => ((el as any).__kept = true))
   await request.post("/__fixture/emit", {
@@ -345,7 +346,7 @@ test("By team draws team headers over their members, with copies muted", async (
   await expect(chart.getByRole("group", { name: "ENG", exact: true })).toBeVisible()
   await expect(chart.getByRole("group", { name: "No team", exact: true })).toBeVisible()
   await expect(chart.locator('[data-muted="true"]')).toHaveCount(1) // Minh's copy under OPS
-  await expect(chart.locator('[data-muted="true"]').getByRole("button", { name: "Minh, Engineer" })).toBeVisible()
+  await expect(chart.locator('[data-muted="true"]').getByRole("button", { name: "Minh (@minh), Engineer" })).toBeVisible()
   await chart.getByRole("button", { name: "OPS's branch", exact: true }).click()
   await expect(chart.locator('[data-muted="true"]')).toHaveCount(0)
 })
@@ -378,13 +379,13 @@ test("a wide company opens readable on its CEO; Fit brings every card into view"
     return b.x >= v.x - 1 && b.x + b.width <= v.x + v.width + 1 && b.y >= v.y - 1 && b.y + b.height <= v.y + v.height + 1
   }
   expect((await transform(page))[0]).toBeGreaterThanOrEqual(0.6)
-  expect(await within("Ngoc, CEO")).toBe(true)
+  expect(await within("Ngoc (@ngocbh), CEO")).toBe(true)
   await page.getByRole("button", { name: "Fit" }).click()
   expect((await transform(page))[0]).toBeLessThan(0.6)
   const view = (await page.getByTestId("chart-viewport").boundingBox())!
   const cards = chart.getByRole("button", { name: /^Agent / })
   await expect(cards).toHaveCount(60)
-  for (const card of [cards.first(), cards.last(), chart.getByRole("button", { name: "Ngoc, CEO" })]) {
+  for (const card of [cards.first(), cards.last(), chart.getByRole("button", { name: "Ngoc (@ngocbh), CEO" })]) {
     const b = (await card.boundingBox())!
     expect(b.x).toBeGreaterThanOrEqual(view.x - 1)
     expect(b.x + b.width).toBeLessThanOrEqual(view.x + view.width + 1)
@@ -394,11 +395,11 @@ test("a wide company opens readable on its CEO; Fit brings every card into view"
   // Keyboard focus on a card too small to read zooms in to read it, and shows it.
   await page.getByRole("radio", { name: "Chart" }).focus()
   await page.keyboard.press("Tab")
-  await expect(chart.getByRole("button", { name: "Ngoc, CEO" })).toBeFocused()
+  await expect(chart.getByRole("button", { name: "Ngoc (@ngocbh), CEO" })).toBeFocused()
   expect((await transform(page))[0]).toBeGreaterThanOrEqual(0.6)
-  expect(await within("Ngoc, CEO")).toBe(true)
+  expect(await within("Ngoc (@ngocbh), CEO")).toBe(true)
   await page.keyboard.press("End")
-  expect(await within("Agent 59, Worker")).toBe(true)
+  expect(await within("Agent 59 (@a59), Worker")).toBe(true)
 })
 
 test("a few hundred people draw, pan and zoom", async ({ page, request }) => {

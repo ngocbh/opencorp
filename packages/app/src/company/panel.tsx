@@ -171,16 +171,25 @@ export function Panel(props: {
           }
         >
           {(m) => (
-            <button type="button" class="text-sm underline" onClick={() => props.onSelect(m().handle)}>
-              {m().name}
-            </button>
+            <p class="text-sm">
+              <button type="button" class="underline" onClick={() => props.onSelect(m().handle)}>
+                {m().name}
+              </button>{" "}
+              <span class={MUTED}>@{m().handle}</span>
+            </p>
           )}
         </Show>
       </Section>
       <Section title="Reports">
         <Show when={props.reports.length} fallback={<p class="text-sm">None</p>}>
           <ul aria-label="Reports" class="text-sm">
-            <For each={props.reports}>{(r) => <li>{r.name}</li>}</For>
+            <For each={props.reports}>
+              {(r) => (
+                <li>
+                  {r.name} <span class={MUTED}>@{r.handle}</span>
+                </li>
+              )}
+            </For>
           </ul>
         </Show>
       </Section>

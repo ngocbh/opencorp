@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { fromTeams, fromTree, holds, keep, label, moveFocus, visibleRows, type Item } from "../src/company/rows"
+import { fromTeams, fromTree, holds, keep, label, moveFocus, personOf, visibleRows, who, type Item } from "../src/company/rows"
 import { byTeam } from "../src/company/teams"
 import { buildTree } from "../src/company/tree"
 import { person } from "./people"
@@ -27,8 +27,15 @@ test("isOpen is asked only about branches, with each one's depth; a leaf is neve
   expect(rows.find((r) => r.item.id === "dee")?.open).toBe(false)
 })
 
-test("a person's label is their name and title", () => {
-  expect(label(items[0])).toBe("Ceo, T")
+test("a person's label is their name, handle and title", () => {
+  expect(label(items[0])).toBe("Ceo (@ceo), T")
+})
+
+test("two people who share a name and title have labels their handles tell apart", () => {
+  const same = { name: "Minh Nguyen", title: "Engineer" }
+  const twins = fromTree(buildTree([person("minh", null, same), person("minh2", null, same)], null).roots)
+  expect(twins.map(label).sort()).toEqual(["Minh Nguyen (@minh), Engineer", "Minh Nguyen (@minh2), Engineer"])
+  expect(twins.map((item) => who(personOf(item)!)).sort()).toEqual(["Minh Nguyen (@minh)", "Minh Nguyen (@minh2)"])
 })
 
 test("up and down move through visible rows; home and end go to the ends", () => {
@@ -71,10 +78,10 @@ test("By team: a team holds its sub-teams, then its members; each copy of a pers
   expect(rows.map((r) => [r.item.id, r.level, label(r.item)])).toEqual([
     ["team:eng", 1, "ENG"],
     ["team:ops", 2, "OPS"],
-    ["team:ops/al", 3, "Al, T"],
-    ["team:eng/al", 2, "Al, T"],
+    ["team:ops/al", 3, "Al (@al), T"],
+    ["team:eng/al", 2, "Al (@al), T"],
     ["team:", 1, "No team"],
-    ["team:/bo", 2, "Bo, T"],
+    ["team:/bo", 2, "Bo (@bo), T"],
   ])
   expect(rows.filter((r) => r.item.kind === "person" && r.item.muted).map((r) => r.item.id)).toEqual(["team:ops/al"])
 })

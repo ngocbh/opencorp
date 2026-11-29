@@ -29,8 +29,12 @@ export function fromTree(roots: TreeNode[]): Item[] {
 export const personOf = (item: Item) => (item.kind === "person" ? item.person : undefined)
 export const isMuted = (item: Item) => item.kind === "person" && item.muted
 export const teamName = (item: Item) => (item.kind === "team" ? (item.group?.name ?? "No team") : undefined)
-/** A row's accessible name: "Name, title" for a person, the group's name for a team. */
-export const label = (item: Item) => (item.kind === "person" ? `${item.person.name}, ${item.person.title}` : teamName(item)!)
+/** A person as text: their name and handle, `Minh Nguyen (@minh)`, since two people may share a name. */
+export const who = (p: Pick<Person, "name" | "handle">) => `${p.name} (@${p.handle})`
+/** An item's name: a person's `who`, or the team's name. */
+export const itemName = (item: Item) => (item.kind === "person" ? who(item.person) : teamName(item)!)
+/** A row's accessible name: "Name (@handle), title" for a person, the group's name for a team. */
+export const label = (item: Item) => (item.kind === "person" ? `${itemName(item)}, ${item.person.title}` : itemName(item))
 
 /** The rows a viewer sees: every root, and the children of open items. `level` starts at 1, as aria-level does. */
 export function visibleRows<T extends Nested<T>>(items: T[], isOpen: (item: T, depth: number) => boolean): Row<T>[] {

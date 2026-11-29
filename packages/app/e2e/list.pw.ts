@@ -49,7 +49,7 @@ test("a closed branch's dot shows the most urgent status in it, marked as the br
 })
 
 test("a row's description gives what its name leaves out: status, cards for you, cost, totals", async ({ page }) => {
-  await expect(row(page, /Kai/)).toHaveAccessibleName("Kai, Engineer")
+  await expect(row(page, /Kai/)).toHaveAccessibleName("Kai (@kai), Engineer")
   await expect(row(page, /Kai/)).toHaveAccessibleDescription("waiting · 1 card for you · $0.42")
   await expect(row(page, /Ann/)).toHaveAccessibleDescription("away · $0.00")
   await row(page, /Lead/).getByTestId("toggle").click()
@@ -61,6 +61,20 @@ test("a leaf shows no branch totals", async ({ page }) => {
   await expect(row(page, /Kai/).getByTestId("cost")).toHaveText("$0.42")
   await expect(row(page, /Ann/)).not.toContainText("person")
   await expect(row(page, /Kai/)).not.toContainText("person")
+})
+
+test("two people who share a name and title show their handles, which their labels tell them apart by", async ({ page, request }) => {
+  const data = acme()
+  await request.post("/__fixture/set", {
+    data: { view: { people: [...data.view.people, person("minh2", "Minh", "agent", "Engineer", "lead")] } },
+  })
+  await page.reload()
+  await page.getByRole("radio", { name: "List" }).click()
+  await expect(row(page, /^Minh /)).toHaveCount(2)
+  for (const handle of ["minh", "minh2"]) {
+    const twin = page.getByRole("treeitem", { name: `Minh (@${handle}), Engineer`, exact: true })
+    await expect(twin.getByText(`@${handle} · Engineer`, { exact: true })).toBeVisible()
+  }
 })
 
 test("a branch that opened for a card stays open once the card is answered", async ({ page, request }) => {
@@ -166,7 +180,7 @@ test("By team groups people under their teams, muted after their first, with No 
   await expect(page.getByRole("treeitem", { name: "ENG", exact: true })).toHaveAttribute("aria-level", "1")
   await expect(page.getByRole("treeitem", { name: "OPS", exact: true })).toHaveAttribute("aria-level", "2")
   await expect(page.getByRole("treeitem", { name: "No team", exact: true })).toBeVisible()
-  await expect(page.locator('[role=treeitem][data-muted="true"]')).toHaveAttribute("aria-label", "Minh, Engineer")
+  await expect(page.locator('[role=treeitem][data-muted="true"]')).toHaveAttribute("aria-label", "Minh (@minh), Engineer")
 })
 
 test("the cost window refetches costs and is remembered", async ({ page, request }) => {

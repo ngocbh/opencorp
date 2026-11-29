@@ -15,7 +15,7 @@ import { describe, personCost } from "./format"
 import { arrow, firstView, fit, layout, pan, pinch, readable, reveal, zoomAt, type Box, type Transform } from "./layout"
 import type { ListProps } from "./list"
 import { PersonBody } from "./person"
-import { isMuted, label, personOf, teamName, visibleRows, type Item } from "./rows"
+import { isMuted, itemName, label, personOf, teamName, visibleRows, type Item } from "./rows"
 
 /** An elbow edge as an SVG path: down from the parent, across, down to the child's top. */
 const elbow = (p: [number, number][]) => `M ${p[0][0]} ${p[0][1]} V ${p[1][1]} H ${p[2][0]} V ${p[3][1]}`
@@ -374,7 +374,7 @@ function Card(props: {
       <Show when={props.item.children.length}>
         <button
           type="button"
-          aria-label={`${personOf(props.item)?.name ?? teamName(props.item)}'s branch`}
+          aria-label={`${itemName(props.item)}'s branch`}
           aria-expanded={props.open}
           // After its card in the tab order, for the current card only: the chart stays a short stop on the way past.
           tabindex={props.current ? 0 : -1}
