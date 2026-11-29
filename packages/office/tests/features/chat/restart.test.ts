@@ -3,7 +3,14 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
-import { complete, inspectRun, interrupt } from "@ngocbh/yian/run"
+import {
+  complete,
+  inspectRun,
+  interrupt,
+  iterRunRecords,
+  type PoolCommitRecord,
+  type RunLogEntry,
+} from "@ngocbh/yian/run"
 import { now, Question } from "@opencorp/protocol"
 import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
@@ -70,6 +77,11 @@ async function heldReply(fake: Awaited<ReturnType<typeof fakeLlm>>, actor: Sessi
 /** The office connection's file of `o`. */
 function officeJson(o: ChatOffice): string {
   return path.join(o.office.paths.office, "connections", "office.json")
+}
+
+/** What a command settled with: its value, or the status and code of the error it was refused with. */
+function outcome(promise: Promise<unknown>): Promise<string> {
+  return promise.then(String, (error) => `${error.status} ${error.code}`)
 }
 
 /** Whether the last model request of `fake` mentions `text`. */
@@ -1224,6 +1236,97 @@ test("a killed worker leaves no part unfinished", async () => {
     ["tool", "interrupted"],
     ["text", "Done."],
   ])
+})
+
+/** Cuts run `runId`'s log, under `o`, just after the take commit of turn `node`, as a worker that died between the
+ *  commit and its success leaves it, and drops what the transcript read of the log. */
+function cutAfterTake(o: ChatOffice, runId: string, node: string): RunLogEntry[] {
+  const log = path.join(o.office.paths.runs, runId, "log.jsonl")
+  let end = -1
+  for (const entry of iterRunRecords(log)) {
+    const take = entry.kind === "pool_commit" && (entry.envelope.record as PoolCommitRecord).take !== null
+    if (take && entry.nodeId === node) {
+      end = entry.end
+      break
+    }
+  }
+  expect(end).toBeGreaterThan(0)
+  fs.truncateSync(log, end)
+  o.transcript.forget([runId])
+  return [...iterRunRecords(log)]
+}
+
+/** Session `sid`'s user messages, each as its text and whether it waits unread, in the queue or the inbox. */
+function sent(o: ChatOffice, sid: string): [string, "read" | "queued" | "unread"][] {
+  return o.transcript
+    .messages(sid, session(o, sid).run_ids)
+    .filter((message) => message.role === "user")
+    .map((message) => {
+      const text = message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
+      return [text, message.unread !== true ? "read" : message.queued === true ? "queued" : "unread"]
+    })
+}
+
+test("a take-back after a crash cut a turn between its take and its success finds the message read, and the resumed turn answers it once", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "lost", hold: true }, { content: "for a" })
+  const o = await chatOffice(fake)
+  const { actor: first, sid } = await startActor(o)
+  const runId = first.runId!
+  await heldReply(fake, first, "a")
+  const actor = await stopMidReply(o, first)
+  fake.release()
+  cutAfterTake(o, runId, "chat#0/heard")
+  const [a] = o.transcript.messages(sid, [runId]).filter((message) => message.role === "user")
+  // No success accepted the take, so the office shows it unread and asks the run, which says it was read: the take
+  // holds it through the resume, which makes the same commit again, so the withdraw takes nothing.
+  expect(sent(o, sid)).toEqual([["a", "unread"]])
+  const before = o.kinds.length
+  expect(await outcome(actor.withdraw(a!.id, { by: CEO }))).toBe("409 already_read")
+  expect(o.kinds.slice(before)).toEqual(["advance"])
+  await waitFor(() => texts(o, sid).includes("for a") && status(o, sid) === "idle", { what: "the resumed reply" })
+  expect(lastAsked(fake, "\\na\\n")).toBe(true)
+  expect(sent(o, sid)).toEqual([["a", "read"]])
+  expect(texts(o, sid)).toEqual(["for a"])
+  expectSessionPages(o, sid)
+})
+
+test("a message sent while the worker was down, after a crash cut a turn between its take and its success, goes to the next turn", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "lost", hold: true }, { content: "for a", hold: true }, { content: "for b" })
+  const o = await chatOffice(fake)
+  const { actor: first, sid } = await startActor(o)
+  const runId = first.runId!
+  await heldReply(fake, first, "a")
+  const actor = await stopMidReply(o, first)
+  fake.release()
+  const kept = cutAfterTake(o, runId, "chat#0/heard")
+  // Its wake applies it before the run resumes, so the resumed take, which takes only what its commit took, leaves it.
+  expect(await actor.queue("b")).toBe("queued")
+  await fake.waitForRequests(2, 30_000)
+  const after = [...iterRunRecords(path.join(o.office.paths.runs, runId, "log.jsonl"))].slice(kept.length)
+  expect(after.slice(0, 2).map((entry) => [entry.kind, entry.nodeId])).toEqual([
+    ["pool_commit", "__start__"],
+    ["run_resumed", null],
+  ])
+  const taken = (entries: RunLogEntry[]) =>
+    entries.flatMap((entry) => (entry.envelope.record as PoolCommitRecord).take?.events.map(Number) ?? [])
+  expect(taken(after.filter((entry) => entry.nodeId === "chat#0/heard"))).toEqual(taken(kept.slice(-1)))
+  expect([lastAsked(fake, "\\na\\n"), lastAsked(fake, "\\nb\\n")]).toEqual([true, false])
+  await replyRunning(o)
+  expect(sent(o, sid)).toEqual([
+    ["a", "read"],
+    ["b", "queued"],
+  ])
+  fake.release()
+  await waitFor(() => texts(o, sid).includes("for b") && status(o, sid) === "idle", { what: "the next turn" })
+  expect(lastAsked(fake, "\\nb\\n")).toBe(true)
+  expect(texts(o, sid)).toEqual(["for a", "for b"])
+  expect(sent(o, sid)).toEqual([
+    ["a", "read"],
+    ["b", "read"],
+  ])
+  expectSessionPages(o, sid)
 })
 
 test("a stopping office leaves no part unfinished", async () => {

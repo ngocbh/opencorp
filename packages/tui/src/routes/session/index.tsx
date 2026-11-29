@@ -65,7 +65,15 @@ import { OPENCORP_BASE_MODE, useBindings, useCommandShortcut } from "../../keyma
 import { usePathFormatter } from "../../context/path-format"
 import { useOffice } from "../../context/office"
 import { usePermission } from "../../context/permission"
-import { modelLabel, OfficeError, OfficeUnavailable, isNotImplemented, statusLabel, type OfficeState } from "@opencorp/client"
+import {
+  isAlreadyRead,
+  isNotImplemented,
+  modelLabel,
+  OfficeError,
+  OfficeUnavailable,
+  statusLabel,
+  type OfficeState,
+} from "@opencorp/client"
 import { answerShown } from "../chat/answer"
 import { QuestionCard } from "../chat/card"
 import { HarnessCard } from "../chat/harness-card"
@@ -917,9 +925,14 @@ export function Session(props: SessionProps) {
   }
 
   // Upstream's pending and queued prompt actions. A message's move or withdraw goes once at a time; the office takes
-  // only its approver's own unread messages, and says when one was read or taken back already.
+  // only its approver's own unread messages, and says when one was read or taken back already. A withdraw of one the
+  // run read first (a turn a crash cut keeps what it took) takes nothing, which is no failure: it resolves "read".
   const pendingRuns = new Set<string>()
-  const mutatePending = async (action: "steer" | "queue" | "cancel", messageID: string, failureLabel?: string) => {
+  const mutatePending = async (
+    action: "steer" | "queue" | "cancel",
+    messageID: string,
+    failureLabel?: string,
+  ): Promise<boolean | "read"> => {
     const sessionID = viewID()
     if (!sessionID || pendingRuns.has(messageID)) return false
     pendingRuns.add(messageID)
@@ -939,6 +952,10 @@ export function Session(props: SessionProps) {
       toast.show({ title, message: `${reply.why ?? "the run couldn't take it"}.${back}`, variant: "error" })
       return true
     } catch (error) {
+      if (action === "cancel" && isAlreadyRead(error)) {
+        toast.show({ message: "Already read, so it stays in the chat", variant: "info" })
+        return "read"
+      }
       toast.show({ title, message: errorMessage(error), variant: "error" })
       return false
     } finally {
@@ -955,11 +972,12 @@ export function Session(props: SessionProps) {
     ref.focus()
     setTimeout(() => promptRef.current?.focus(), 5)
   }
-  /** Takes the queued message back and puts its text in the prompt, after what the prompt holds. */
+  /** Takes the queued message back and puts its text in the prompt, after what the prompt holds; whether its work is
+   *  over, as it is too when the run read it first, whose text stays out of the prompt. */
   const undoQueued = async (message: Message) => {
-    if (!(await mutatePending("cancel", message.id, "undo"))) return false
-    restoreText(messageText(message))
-    return true
+    const taken = await mutatePending("cancel", message.id, "undo")
+    if (taken === true) restoreText(messageText(message))
+    return taken !== false
   }
   const openQueuedPrompts = () =>
     dialog.replace(() => (
@@ -1027,14 +1045,17 @@ export function Session(props: SessionProps) {
   const unreadOwn = createMemo(() =>
     loaded().filter((m) => m.role === "user" && m.unread && !isInstrumentNote(m) && mine(m)),
   )
-  // Taken back, until the office's removal reaches the transcript.
+  // Taken back, or read by the run first, until the office's word reaches the transcript.
   const takenBack = new Set<string>()
-  /** Takes the viewer's newest unread message back, as the queued prompts' undo does, and gives its text. */
+  /** Takes the viewer's newest unread message back, as the queued prompts' undo does, and gives its text; none for one
+   *  the run read first, and the next ↑ takes the one before it. */
   const takeBack = async () => {
     const next = unreadOwn().findLast((m) => !takenBack.has(m.id))
-    if (!next || !(await mutatePending("cancel", next.id, "undo"))) return undefined
+    if (!next) return undefined
+    const taken = await mutatePending("cancel", next.id, "undo")
+    if (taken === false) return undefined
     takenBack.add(next.id)
-    return messageText(next)
+    return taken === true ? messageText(next) : undefined
   }
 
   const sessionCommandList = createMemo(() => [
@@ -1612,7 +1633,7 @@ export function Session(props: SessionProps) {
                             onEmptySubmit={async () => {
                               const next = queuedPrompts()[0]
                               if (!next) return false
-                              return mutatePending("steer", next.id)
+                              return (await mutatePending("steer", next.id)) === true
                             }}
                             unread={unreadOwn().some((m) => !takenBack.has(m.id))}
                             onTakeBack={takeBack}
