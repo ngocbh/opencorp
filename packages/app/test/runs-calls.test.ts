@@ -13,6 +13,7 @@ import {
   hiddenReasoning,
   outcomeText,
   pointer,
+  reasoningShown,
   seconds,
   toolLine,
   toolState,
@@ -139,4 +140,16 @@ test("a thought with no text says the provider kept it, with the tokens it cost 
     "Reasoned privately (1 token): the provider didn't share its reasoning")
   for (const none of [{ ...usage, reasoning_tokens: 0 }, { ...usage, reasoning_tokens: null }, null, undefined])
     expect(hiddenReasoning(none)).toBe("The provider didn't share its reasoning")
+})
+
+test("a reasoning summary shows as the model's thought; a reasoning part without one keeps the line that says so", () => {
+  // A reply's parts and usage as the office reads them from a run on OpenAI that asked for a reasoning summary, and
+  // from one that didn't (the office's tests/runtime/runs/calls.test.ts, against the fake model's summary deltas).
+  const usage = { input_tokens: 10, output_tokens: 5, cache_read_tokens: null, cache_creation_tokens: null,
+                  reasoning_tokens: 12 }
+  const thought = "The user greets me, so I greet them back."
+  expect(reasoningShown(thought, usage)).toEqual({ thought })
+  expect(reasoningShown("", usage)).toEqual({
+    hidden: "Reasoned privately (12 tokens): the provider didn't share its reasoning" })
+  expect(reasoningShown(" \n", null)).toEqual({ hidden: "The provider didn't share its reasoning" })
 })
