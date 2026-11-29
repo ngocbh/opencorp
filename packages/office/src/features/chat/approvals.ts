@@ -7,6 +7,7 @@ import type { GateDecision } from "@ngocbh/yian/tools"
 import { OFFICE, type RemoveRuleRequest, type RuleFileError } from "@opencorp/protocol"
 import { CompanyRepoBusy, type CompanyGit } from "../../company/git.ts"
 import { addRules, readRules, removeRule, type Rule as SavedRule, RulesRefused } from "../../company/rules.ts"
+import type { SummaryProbe } from "../../models/check.ts"
 import { type Connections, runsOnSubscription } from "../../models/connections.ts"
 import { callUsd } from "../../models/cost.ts"
 import { type Price, ProviderError } from "../../models/provider.ts"
@@ -111,6 +112,8 @@ export class ChatApprovals {
     store: Store
     workers: CheckWorkers
     connections: Connections
+    /** The model check made once per model before a run first asks it for a reasoning summary; none checks nothing. */
+    summaries?: Pick<SummaryProbe, "probe">
     paths: OfficePaths
     /** The session, as stored now. */
     session: () => SessionRecord
@@ -142,7 +145,9 @@ export class ChatApprovals {
     this.#handle = o.handle
     this.#log = (line) => o.log(line)
     const model = async () => {
-      const provider = await o.connections.resolve(OFFICE, null)
+      let provider = await o.connections.resolve(OFFICE, null)
+      // The model's check first, so a model that refuses a reasoning summary is recorded before Auto's check asks.
+      if (await o.summaries?.probe(provider)) provider = await o.connections.resolve(OFFICE, null)
       this.#pricing = await o.connections.capPrices(OFFICE).catch((error: unknown) => {
         // Broken since it resolved: its own list, a subscription still counted as one.
         if (!(error instanceof ProviderError)) throw error

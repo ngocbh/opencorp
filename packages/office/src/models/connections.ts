@@ -33,11 +33,15 @@ export const AUTH_FILE_ENV = "YIAN_AUTH_FILE"
  *  waits as long. */
 export const SIGN_IN_LOCK_TIMEOUT_MS = 30_000
 
-/** The record of the models whose provider refused a reasoning summary, in office/connections. */
+/** The record of what each model's provider said to a reasoning summary, in office/connections. */
 export const SUMMARIES_FILE = "_summaries.json"
 
-/** The most refusals the record keeps, the newest. */
-const MAX_REFUSED = 1024
+/** The most models the record keeps of each kind, the newest. */
+const MAX_RECORDED = 1024
+
+/** The record's models, by `summaryId`, oldest first: those whose provider gives a reasoning summary, and those whose
+ *  provider refused one. */
+type SummaryRecord = { accepted: string[]; refused: string[] }
 
 /** A connection is no longer on this office. */
 export class ConnectionGone extends ProviderError {
@@ -208,7 +212,7 @@ export class Connections {
   #tail: Promise<unknown> = Promise.resolve()
   /** The problem with models.json last logged, so each is logged once. */
   #settingsProblem: string | null = null
-  /** Whether the refusal record couldn't be read when last read, so a garbled record is logged once. */
+  /** Whether the summary record couldn't be read when last read, so a garbled record is logged once. */
   #recordProblem = false
 
   constructor(office: string, options?: ConnectionsOptions) {
@@ -499,41 +503,69 @@ export class Connections {
       this.#settingsProblem = problem
       if (problem !== null) this.#log(`reasoning summaries are off until it's fixed: ${problem}`)
     }
-    return reasoningSummaries && !this.#refused().includes(summaryId(llm))
+    return reasoningSummaries && !this.#summaries().refused.includes(summaryId(llm))
+  }
+
+  /** Whether the record says what the provider of `llm` (its key, endpoint and model) does with a reasoning summary,
+   *  or no run on `llm` would ask for one (not provider openai). Reads the record now. */
+  knowsSummary(llm: LlmConfig | null): boolean {
+    if (llm?.provider !== "openai") return true
+    const id = summaryId(llm)
+    const { accepted, refused } = this.#summaries()
+    return accepted.includes(id) || refused.includes(id)
+  }
+
+  /** Records that the provider of `llm` (its key, endpoint and model) gives a reasoning summary. Rejects as
+   *  `refuseSummaries` does. */
+  acceptSummaries(llm: LlmConfig): Promise<void> {
+    return this.#recordSummaries(llm, true)
   }
 
   /** Records that the provider of `llm` (its key, endpoint and model) refused a reasoning summary, so runs on it ask
    *  for none (`asksSummary`). Rejects as `writePrivate` does, and with `ProviderError` when office/connections isn't
    *  a private directory of this user. */
-  async refuseSummaries(llm: LlmConfig): Promise<void> {
+  refuseSummaries(llm: LlmConfig): Promise<void> {
+    return this.#recordSummaries(llm, false)
+  }
+
+  /** Records `llm`'s model as one whose provider gives a reasoning summary, or refused one, in place of what the
+   *  record said of it. */
+  #recordSummaries(llm: LlmConfig, gives: boolean): Promise<void> {
     const id = summaryId(llm)
     return this.#queued(async () => {
-      const refused = this.#refused().filter((other) => other !== id)
-      refused.push(id)
+      const { accepted, refused } = this.#summaries()
+      const other = (ids: string[]) => ids.filter((each) => each !== id)
+      const record: SummaryRecord = gives
+        ? { accepted: [...other(accepted), id].slice(-MAX_RECORDED), refused: other(refused) }
+        : { accepted: other(accepted), refused: [...other(refused), id].slice(-MAX_RECORDED) }
       this.ensureDir()
-      const record = JSON.stringify({ refused: refused.slice(-MAX_REFUSED) })
-      await writePrivate(path.join(this.dir, SUMMARIES_FILE), record)
+      await writePrivate(path.join(this.dir, SUMMARIES_FILE), JSON.stringify(record))
     })
   }
 
-  /** The refusal record's hashes, oldest first; none when it is missing, or (logged once) can't be read. Read without
-   *  the folder's lock: `writePrivate` replaces it whole. */
-  #refused(): string[] {
+  /** The summary record; empty when it is missing, or (logged once) can't be read. Read without the folder's lock:
+   *  `writePrivate` replaces it whole. */
+  #summaries(): SummaryRecord {
     const file = path.join(this.dir, SUMMARIES_FILE)
     let bytes: Buffer | null = null
     try {
       // Null for a link, a FIFO or a file too large, as for a missing one.
-      bytes = readRegular(file, MAX_REFUSED * 100)
+      bytes = readRegular(file, 2 * MAX_RECORDED * 100)
     } catch {
       // Unreadable: as garbled, below.
     }
-    if (bytes === null && !fs.existsSync(file)) return []
-    const refused = bytes === null ? undefined : jsonField(bytes, "refused")
-    const good = Array.isArray(refused) && refused.every((id) => typeof id === "string")
+    if (bytes === null && !fs.existsSync(file)) return { accepted: [], refused: [] }
+    const ids = (key: string) => {
+      const value = bytes === null ? undefined : jsonField(bytes, key)
+      return Array.isArray(value) && value.every((id) => typeof id === "string") ? (value as string[]) : null
+    }
+    const accepted = ids("accepted")
+    const refused = ids("refused")
+    const good = accepted !== null && refused !== null
     // Asking again costs at most a refusal, which records it anew.
     if (!good && !this.#recordProblem) this.#log(`${file} can't be read; asking every model for reasoning summaries`)
     this.#recordProblem = !good
-    return good ? (refused as string[]) : []
+    return good ? { accepted, refused } : { accepted: [], refused: [] }
   }
 
   /** Runs `body` after every queued body before it, failed or not. */
@@ -729,9 +761,9 @@ export function configHash(provider: Provider): string {
   return createHash("sha256").update(text, "utf8").digest("hex")
 }
 
-/** What a refusal of a reasoning summary is recorded by: a hash of `llm` (the provider, endpoint, model and settings)
- *  without its key or summary, and the key's hash. */
-function summaryId(llm: LlmConfig): string {
+/** What the summary record knows a model by: a hash of `llm` (the provider, endpoint, model and settings) without its
+ *  key or summary, and the key's hash. */
+export function summaryId(llm: LlmConfig): string {
   const { api_key: key, ...rest } = withoutSummary(llm)
   const text = sortedJson({ llm_config: rest, key: typeof key === "string" ? sha256(key) : null })
   return sha256(text)

@@ -799,6 +799,7 @@ export async function chatOffice(
     paths: office.paths,
     bus: office.bus,
     connections: office.connections,
+    summaries: office.summaries,
     workers: registry,
     environ: registry.environ,
     hooks,

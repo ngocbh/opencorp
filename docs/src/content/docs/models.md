@@ -15,15 +15,21 @@ providers are as the connection gives them.
 
 - A connection's own reasoning settings stay: the summary joins an `effort` it sets, and a `summary` it sets is sent
   as it is.
-- A model that doesn't reason, or an organization OpenAI hasn't verified, may refuse the summary. The model check
-  that `opencorp init`, `opencorp onboard` and adding a connection run asks for one too. When the provider refuses it
-  and the model answers without, the model is saved, you're told, and runs on it ask for none.
-- A reply refused for its summary fails once: the chat says so, and the fresh run that replaces it asks for none.
+- A flow or agent whose `llm_config` sets its own `openai: {reasoning: ...}` replaces the whole `reasoning` setting,
+  summary included, so it should add `summary: auto` itself.
+- A model that doesn't reason, or an organization OpenAI hasn't verified, may refuse the summary. So the office
+  checks each model with one short reply that asks for a summary, once per key, endpoint and model, before any run
+  asks it for one: when `opencorp init` or `opencorp onboard` sets the model up, when you add a connection, when
+  `/model` picks the model (the switch waits for the check), and before a chat's or Auto's check's first run on it.
+  When the provider refuses the summary and the model answers without, runs on that model ask for none, and the
+  setup commands tell you.
 - `/model` keeps the chat's run when the office asks both models for a summary, or neither. When it asks only one of
   them, the chat moves to a fresh run, which keeps the conversation.
+- A refusal can still reach a reply, when a check couldn't tell or the provider changes its answer. That reply fails
+  once: the chat says so, and the fresh run that replaces it asks for none.
 
-The office remembers each refusal by the connection's key, endpoint and model, in
-`~/.opencorp/office/connections/_summaries.json`. Delete the file to ask every model again.
+The office remembers what each model's provider said by the connection's key, endpoint and model, in
+`~/.opencorp/office/connections/_summaries.json`. Delete the file to check every model again.
 
 ## models.json
 

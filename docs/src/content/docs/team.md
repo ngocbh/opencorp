@@ -37,7 +37,8 @@ connection takes over at the next reply, in the same chat run: a reply under way
 commands and Codex or Claude Code turns your employee started keep running. Your employee reads the switch as
 something you did, and doesn't answer it. A model of another connection moves the chat to a fresh run, which keeps the
 conversation, and so does one the office asks for [reasoning summaries](/models/#reasoning-summaries) when it doesn't
-ask the chat's model, or the other way round.
+ask the chat's model, or the other way round. The first pick of an OpenAI model waits a moment while the office checks
+it.
 
 A session's id in your employee's reply shows as a link named after that session, such as `@minh · codex 1` or
 `@minh · chat`; one of the chat's Codex or Claude Code sessions opens in [the pane](/instruments/#the-pane).

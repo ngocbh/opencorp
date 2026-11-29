@@ -1209,7 +1209,8 @@ test("onboard's picker can sign in to a ChatGPT subscription, its sign-in in off
   expect(await ensure(office, ask, { checkModel: check, auth: fake.auth })).toBe(true)
   expect(ask.seen.slice(0, 3)).toEqual(["Model provider", HOW_SIGN_IN, signInLine(DEVICE_URL, DEVICE_CODE)])
   expect(read(office)).toEqual({ method: "subscription", llm_config: { provider: "openai", model: "gpt-5.5-codex" } })
-  expect(listing(office)).toEqual([".lock", "office.auth.json", "office.json"])
+  // With what its check found of a reasoning summary.
+  expect(listing(office)).toEqual([".lock", "_summaries.json", "office.auth.json", "office.json"])
   expect(mode(signInFile(office))).toBe(0o600)
   expect(mode(join(office, "connections"))).toBe(0o700)
   const run = await new Connections(office).resolve(null, null)

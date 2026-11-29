@@ -213,7 +213,10 @@ async function buildAndCheck(office: Office, body: AddBody): Promise<string> {
     // Yian has no default model, so the connection is checked, and saved, on this one.
     llm.model = fallback
   }
-  if (needsCheck) {
+  if (!needsCheck) {
+    // A listing doesn't say whether the model gives a reasoning summary: its check does, once, before any run asks.
+    await office.summaries.probe(Provider.parse({ llm_config: llm }))
+  } else {
     let problem: string | null
     // As its runs will call the model: a provider that refuses a reasoning summary has it recorded, and passes.
     const check = withSummaries(office.checkModel, office.connections, () =>

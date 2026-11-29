@@ -234,7 +234,13 @@ test("the owner adds a connection", async () => {
   expect(saved(office, "openai").llm_config).toEqual({ provider: "openai", api_key: SENTINEL, model: "gpt-5.5" })
   r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, model: "o3" })
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "openai-2", "o3"])
-  expect(checks.calls).toEqual([]) // a listed model needs no one-reply check
+  // A listed model needs no one-reply check to be saved; its one reply asks for a reasoning summary, to learn whether
+  // it gives one before any run asks.
+  expect(checks.calls.map((c) => c.llm_config)).toEqual([
+    summarized({ provider: "openai", api_key: SENTINEL, model: "gpt-5.5" }),
+    summarized({ provider: "openai", api_key: SENTINEL, model: "o3" }),
+  ])
+  expect(office.connections.knowsSummary(saved(office, "openai").llm_config)).toBe(true)
   const listed = await get(sock, "/connections", owner)
   expect(r.text + listed.text + lines.join("\n")).not.toContain(SENTINEL)
   expect(events.filter((e) => JSON.stringify(e).includes(SENTINEL))).toEqual([])
@@ -424,7 +430,20 @@ test("azure needs an endpoint and gets its v1 url", async () => {
     api_key: SENTINEL,
     model: "o3",
   })
-  expect(checks.calls).toEqual([]) // listing was the check
+  // The listing was the check; the one reply only learns whether the model gives a reasoning summary.
+  expect(checks.calls.map((c) => c.llm_config)).toEqual([summarized(saved(office, "azure").llm_config)])
+})
+
+test("a listed model whose summary check fails is saved still, and its runs ask for a summary", async () => {
+  const { office, sock, checks, lines } = await setup()
+  const owner = await asOwner(office)
+  checks.problems.push("timed out")
+  const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, model: "o3" })
+  expect([r.status, json(r).name, json(r).model]).toEqual([200, "openai", "o3"])
+  expect(checks.calls).toHaveLength(1)
+  const llm = saved(office, "openai").llm_config
+  expect([office.connections.knowsSummary(llm), office.connections.asksSummary(llm)]).toEqual([false, true])
+  expect(lines).toContain("a model didn't answer its reasoning summary check; runs on it ask for one")
 })
 
 test("other takes a base url and needs a model", async () => {

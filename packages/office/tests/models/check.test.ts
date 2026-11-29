@@ -18,6 +18,7 @@ import {
   oneReplyProblem,
   providerSecrets,
   runSetup,
+  SummaryProbe,
   TIMEOUT_MS,
   withSummaries,
 } from "../../src/models/check.ts"
@@ -608,7 +609,7 @@ test("the check asks for a reasoning summary as the office's runs do, and a mode
   fake.script({ api: "responses", content: "OK", reasoning: "One word: OK." })
   expect(await check(Provider.parse({ llm_config: llm }))).toBeNull()
   expect(fake.requests().map((body) => body.reasoning)).toEqual([{ summary: "auto" }])
-  expect([said, connections.asksSummary(llm)]).toEqual([[], true])
+  expect([said, connections.asksSummary(llm), connections.knowsSummary(llm)]).toEqual([[], true, true])
 })
 
 test("a model whose provider refuses the summary is checked again without, passes, and its runs ask for none", async () => {
@@ -662,4 +663,44 @@ test("the check asks no summary of another provider, nor with reasoning summarie
   fake.script({ api: "responses", content: "OK" })
   expect(await check(Provider.parse({ llm_config: llm }))).toBeNull()
   expect(fake.requests()[1]).not.toHaveProperty("reasoning")
+})
+
+test("the probe checks a model once per key, endpoint and model, and its record decides the model's runs", async () => {
+  const { fake, connections, llm } = await openaiAtFake("gpt-4.1")
+  const lines: string[] = []
+  const probe = new SummaryProbe((provider) => modelProblem(provider), connections, (line) => lines.push(line))
+  fake.script(
+    { api: "responses", match: '"summary":"auto"', error: 400, error_message: REFUSAL },
+    { api: "responses", content: "OK" },
+  )
+  // A run's copy, the summary in it, as Connections.resolve gives it; two at once share one check.
+  const run = Provider.parse({ llm_config: { ...llm, openai: { reasoning: { summary: "auto" } } } })
+  await Promise.all([probe.probe(run), probe.probe(run)])
+  expect(fake.requests()).toHaveLength(2)
+  expect([connections.knowsSummary(llm), connections.asksSummary(llm)]).toEqual([true, false])
+  expect(lines).toEqual(["a model refused a reasoning summary; runs on it ask for none"])
+  // Known now: no check again, from this probe or another process's.
+  await probe.probe(run)
+  await new SummaryProbe(() => Promise.reject(new Error("never")), connections, () => {}).probe(run)
+  expect(fake.requests()).toHaveLength(2)
+})
+
+test("a probe that can't tell is logged by its type, never fails its caller, and isn't tried again here", async () => {
+  const { connections, llm } = await openaiAtFake()
+  const lines: string[] = []
+  let checks = 0
+  const failing = new SummaryProbe(async () => {
+    checks++
+    throw new RegistryClosed()
+  }, connections, (line) => lines.push(line))
+  await failing.probe(Provider.parse({ llm_config: llm }))
+  await failing.probe(Provider.parse({ llm_config: llm }))
+  expect([checks, connections.knowsSummary(llm), connections.asksSummary(llm)]).toEqual([1, false, true])
+  expect(lines).toEqual(["a model's reasoning summary check couldn't run (RegistryClosed); runs on it ask for one"])
+  const silent = new SummaryProbe(async () => "timed out", connections, (line) => lines.push(line))
+  await silent.probe(Provider.parse({ llm_config: { ...llm, model: "gpt-5.4" } }))
+  expect(lines.at(-1)).toBe("a model didn't answer its reasoning summary check; runs on it ask for one")
+  // Other providers are never asked, so never checked.
+  await failing.probe(Provider.parse({ llm_config: LLM_CONFIG }))
+  expect(checks).toBe(1)
 })

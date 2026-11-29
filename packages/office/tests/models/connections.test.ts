@@ -1066,6 +1066,30 @@ test("a model whose provider refused a reasoning summary runs without one, on it
   expect((await new Connections(office).resolve("second", null)).llm_config).toEqual(own)
 })
 
+test("the record knows a model that gives a summary as well as one that refused it, each by its key and endpoint", async () => {
+  const office = await officeDir(tempDir())
+  const c = new Connections(office)
+  const gives = { provider: "openai", api_key: SENTINEL, model: "gpt-5.5" }
+  const refuses = { ...gives, model: "gpt-4.1" }
+  expect([c.knowsSummary(gives), c.knowsSummary(refuses)]).toEqual([false, false])
+  await c.acceptSummaries(gives)
+  await c.refuseSummaries(refuses)
+  expect([c.knowsSummary(gives), c.asksSummary(gives)]).toEqual([true, true])
+  expect([c.knowsSummary(refuses), c.asksSummary(refuses)]).toEqual([true, false])
+  // With or without the summary a run's copy carries; not on another key.
+  expect(c.knowsSummary({ ...gives, openai: { reasoning: { summary: "auto" } } })).toBe(true)
+  expect(c.knowsSummary({ ...gives, api_key: OTHER_KEY })).toBe(false)
+  // A model whose provider changes its mind is recorded the newer way.
+  await c.refuseSummaries(gives)
+  expect(c.asksSummary(gives)).toBe(false)
+  await c.acceptSummaries(gives)
+  expect(c.asksSummary(gives)).toBe(true)
+  const record = JSON.parse(fs.readFileSync(path.join(c.dir, "_summaries.json"), "utf8"))
+  expect([record.accepted.length, record.refused.length]).toEqual([1, 1])
+  // Only an OpenAI model is ever asked, so only one is ever unknown.
+  expect(c.knowsSummary({ provider: "anthropic", model: "m" })).toBe(true)
+})
+
 test("a garbled refusal record asks for summaries again, logged once, and the next refusal replaces it", async () => {
   const { lines, log } = logs()
   const office = await officeDir(tempDir())

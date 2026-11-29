@@ -1,9 +1,10 @@
 /** The connection and model a chat runs on (Python's `tests/chat/test_session_model.py`). */
 import fs from "node:fs"
 import path from "node:path"
-import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
+import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { AuthStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { OFFICE } from "@opencorp/protocol"
+import { modelProblem } from "../../../src/models/check.ts"
 import { AUTH_FILE_ENV, ConnectionFile } from "../../../src/models/connections.ts"
 import { DEFAULT_PRICE } from "../../../src/models/cost.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
@@ -561,6 +562,87 @@ test("a chat on OpenAI asks for reasoning summaries; a switch keeps them, and on
   expect(recordOf(h, s.id)).toEqual([OFFICE, "gpt-4.1"])
   const summary = { summary: "auto" }
   expect(reasoningAsked(fake)).toEqual([["gpt-5.5", summary], ["gpt-5.4", summary], ["gpt-4.1", null]])
+})
+
+/** The model check's request: its prompt is in every one. */
+const CHECK = "Reply with the single word OK."
+const REFUSAL = "Unsupported parameter: 'reasoning.summary' is not supported with this model."
+
+/** `h`'s office running its model check in this process, against the fake. */
+function checking(h: Harness): void {
+  spyOn(h.office, "checkModel").mockImplementation((provider) => modelProblem(provider))
+}
+
+test("/model to a model that refuses reasoning summaries checks it first: the switch is a fresh run without, no reply fails", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: openaiAt(fake) })
+  checking(h)
+  fake.script(
+    // The chat's own model is checked before its first run.
+    { api: "responses", match: CHECK, content: "OK", reasoning: "One word." },
+    { api: "responses", match: "first-turn-text", content: "on one", reasoning: "Thinking." },
+  )
+  const s = await start(h)
+  expect(await tell(h, s.id, "first-turn-text")).toBe("on one")
+  fake.script(
+    { api: "responses", match: '"summary":"auto"', error: 400, error_message: REFUSAL },
+    { api: "responses", match: CHECK, content: "OK" },
+    { api: "responses", match: "third-turn-text", content: "on three" },
+  )
+  await h.harness.setModel(s.id, OFFICE, "gpt-4.1")
+  // Checked before the switch answered: the refusal is recorded, and a reply on it asks for none.
+  expect(reasoningAsked(fake).slice(2)).toEqual([["gpt-4.1", { summary: "auto" }], ["gpt-4.1", null]])
+  expect(h.office.connections.asksSummary({ ...openaiAt(fake), model: "gpt-4.1" })).toBe(false)
+  expect(await tell(h, s.id, "third-turn-text")).toBe("on three")
+  expect(errors(h, s.id)).toEqual([])
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+  const summary = { summary: "auto" }
+  expect(reasoningAsked(fake)).toEqual([
+    ["gpt-5.5", summary], ["gpt-5.5", summary], ["gpt-4.1", summary], ["gpt-4.1", null], ["gpt-4.1", null],
+  ])
+  // Each model is checked once: switching back and forth checks neither again.
+  fake.script({ api: "responses", match: "fourth-turn-text", content: "on four" })
+  await h.harness.setModel(s.id, OFFICE, "gpt-5.5")
+  await h.harness.setModel(s.id, OFFICE, "gpt-4.1")
+  expect(await tell(h, s.id, "fourth-turn-text")).toBe("on four")
+  expect(fake.requests()).toHaveLength(6)
+  expect(errors(h, s.id)).toEqual([])
+})
+
+test("/model to a model that gives reasoning summaries checks it once and keeps the run, the summary with it", async () => {
+  const fake = await fakeLlm()
+  const openai = openaiAt(fake)
+  const h = await makeHarness(fake, { llmConfig: openai })
+  checking(h)
+  await h.office.connections.acceptSummaries(openai)
+  fake.script({ api: "responses", match: "first-turn-text", content: "on one" })
+  const s = await start(h)
+  expect(await tell(h, s.id, "first-turn-text")).toBe("on one")
+  fake.script(
+    { api: "responses", match: CHECK, content: "OK", reasoning: "One word." },
+    { api: "responses", match: "second-turn-text", content: "on two", reasoning: "Thinking." },
+  )
+  await h.harness.setModel(s.id, OFFICE, "gpt-5.4")
+  expect(await tell(h, s.id, "second-turn-text")).toBe("on two")
+  const summary = { summary: "auto" }
+  expect(reasoningAsked(fake)).toEqual([["gpt-5.5", summary], ["gpt-5.4", summary], ["gpt-5.4", summary]])
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
+  expect(h.office.connections.knowsSummary({ ...openai, model: "gpt-5.4" })).toBe(true)
+})
+
+test("a new chat on a model that refuses reasoning summaries is checked before its first run, whose replies ask for none", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { ...openaiAt(fake), model: "gpt-4.1" } })
+  checking(h)
+  fake.script(
+    { api: "responses", match: '"summary":"auto"', error: 400, error_message: REFUSAL },
+    { api: "responses", match: CHECK, content: "OK" },
+    { api: "responses", match: "first-turn-text", content: "on one" },
+  )
+  const s = await start(h)
+  expect(await tell(h, s.id, "first-turn-text")).toBe("on one")
+  expect(reasoningAsked(fake)).toEqual([["gpt-4.1", { summary: "auto" }], ["gpt-4.1", null], ["gpt-4.1", null]])
+  expect([errors(h, s.id), h.store.getSession(s.id)!.run_ids.length]).toEqual([[], 1])
 })
 
 test("a reply whose provider refused its reasoning summary says so, and the fresh run asks for none", async () => {

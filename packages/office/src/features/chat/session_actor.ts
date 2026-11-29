@@ -84,6 +84,7 @@ import { type CallUsage, callUsd, costCap } from "../../models/cost.ts"
 import type { Hooks } from "../../runtime/sessions/hooks.ts"
 import { type Price, type Provider, ProviderError } from "../../models/provider.ts"
 import { mentionsReasoning, summaryOf } from "../../models/summaries.ts"
+import type { SummaryProbe } from "../../models/check.ts"
 import { chatJob, type RunSpec } from "./run_spec.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn } from "./gate.ts"
@@ -103,6 +104,8 @@ export interface ActorContext {
   readonly paths: OfficePaths
   readonly bus: Pick<Bus, "publishLive">
   readonly connections: Connections
+  /** The check made once per model before a run first asks it for a reasoning summary; none checks nothing. */
+  readonly summaries?: Pick<SummaryProbe, "probe">
   readonly workers: {
     spawn(
       job: Job,
@@ -593,6 +596,7 @@ export class SessionActor implements LiveCalls {
       store: ctx.store,
       workers: ctx.workers,
       connections: ctx.connections,
+      summaries: ctx.summaries,
       paths: ctx.paths,
       session: () => this.#session(),
       where: () => this.#where(),
@@ -2606,7 +2610,9 @@ export class SessionActor implements LiveCalls {
   ): Promise<{ provider: Provider; given: string | null }> {
     const { connections } = this.#ctx
     await this.#takesModel(session)
-    const own = await connections.resolve(name, null)
+    let own = await connections.resolve(name, null)
+    // What the model's check finds decides whether runs on it ask for a reasoning summary, and so their config.
+    if (await this.#ctx.summaries?.probe(own, model)) own = await connections.resolve(name, null)
     if (model === null || this.#modelChoice(own, model) !== null) return { provider: own, given: null }
     return { provider: await connections.resolve(name, model), given: model }
   }

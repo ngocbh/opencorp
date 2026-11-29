@@ -39,7 +39,8 @@ import { RegistryClosed, type Worker, type WorkerRegistry } from "../../runtime/
 import { BadConnectionName, ConnectionGone, type Connections, isFile } from "../../models/connections.ts"
 import type { Hooks } from "../../runtime/sessions/hooks.ts"
 import { DEADLINE_MS, ListTimeout, type ModelCache } from "../../models/models.ts"
-import { ProviderError } from "../../models/provider.ts"
+import { type Provider, ProviderError } from "../../models/provider.ts"
+import type { SummaryProbe } from "../../models/check.ts"
 import { defaultsOf, type RunSpec, mainSpec, managerSpec, sideSpec } from "./run_spec.ts"
 import { type ActorContext, KEEP_MS, SessionActor, named, ownModel } from "./session_actor.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
@@ -67,6 +68,8 @@ export interface ChatOffice {
   readonly git: CompanyGit
   readonly bus: Bus
   readonly connections: Connections
+  /** The check made once per model before a run first asks it for a reasoning summary. */
+  readonly summaries: Pick<SummaryProbe, "probe">
   readonly models: ModelCache
   readonly runIndex: RunIndexer
   /** What every workspace must stay clear of. */
@@ -170,6 +173,7 @@ export class ChatHarness implements SessionHarness {
       paths: office.paths,
       bus: office.bus,
       connections: office.connections,
+      summaries: office.summaries,
       workers: {
         spawn: (job, dir, handlers, options) =>
           this.#stopping
@@ -568,10 +572,10 @@ export class ChatHarness implements SessionHarness {
     if (session.status === "ending") throw new HarnessError(409, "ending", `session ${sessionId} is ending`)
     // Never the requested name: a 422 echoes nothing of the request.
     const unknown = () => new HarnessError(422, "unknown_connection", "no such connection on this office")
-    let own: unknown
+    let ownProvider: Provider
     try {
       if (!(await this.office.connections.names()).includes(connection)) throw unknown()
-      own = (await this.office.connections.resolve(connection, null)).llm_config?.model
+      ownProvider = await this.office.connections.resolve(connection, null)
     } catch (error) {
       if (error instanceof ConnectionGone) throw unknown()
       if (!(error instanceof ProviderError)) throw error
@@ -579,7 +583,10 @@ export class ChatHarness implements SessionHarness {
       this.log(`connection ${connection} can't be used; session ${sessionId} stays where it is`)
       throw new HarnessError(409, "connection_unusable", `connection '${connection}' can't be used on this office now`)
     }
+    const own: unknown = ownProvider.llm_config?.model
     const picked = model === own ? null : model
+    // Before the switch: whether the model refuses a reasoning summary decides whether the run takes it as an action.
+    await this.office.summaries.probe(ownProvider, model)
     // Read again: the session may have started, ended or begun ending during the awaits.
     const current = this.store.getSession(sessionId)
     if (current?.status === "starting" && !this.#actors.has(sessionId)) {
