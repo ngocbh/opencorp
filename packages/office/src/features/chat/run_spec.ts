@@ -10,7 +10,7 @@ import type { Permissions } from "../../runtime/permissions/policy.ts"
 import { MANAGER_FLOW } from "../profile/manager.ts"
 import { GitProfileStore } from "../../company/profile.ts"
 import type { Carried, OnQuestion } from "../../runtime/questions/ask.ts"
-import type { QuestionRecord, SessionRecord, Store } from "../../runtime/store/store.ts"
+import type { QuestionRecord, RunLinkKind, SessionRecord, Store } from "../../runtime/store/store.ts"
 import { build } from "../../tools/index.ts"
 import type { WorkspaceTools } from "../../tools/workspace.ts"
 import {
@@ -61,8 +61,8 @@ export interface GroupContext {
  * `summary` and `history` inputs, not in a memory. `names` are what the person answers to (handle, then name).
  * `workspace` is the workspace the run's workspace tools call, if it has one; `terminal` the shells its commands run
  * in, if it has them; `codex` and `claude` the Codex and Claude Code sessions its employee drives, if it has them.
- * `parent` is the run (and node) the session's fresh runs nest under in yian's run index, if any.
- * Python's `learnable` is dropped: learning is deferred.
+ * `parent` is the run (and node) that starts the session's fresh runs, and how, if any: the office records each fresh
+ * run's link to it. Python's `learnable` is dropped: learning is deferred.
  */
 export interface RunSpec {
   readonly flow: string
@@ -76,7 +76,12 @@ export interface RunSpec {
   readonly terminal?: Shells
   readonly codex?: Harnessed
   readonly claude?: Harnessed
-  readonly parent?: Parent | null
+  readonly parent?: SpecParent | null
+}
+
+/** The run (and node) that starts a session's fresh runs, and how. */
+export interface SpecParent extends Parent {
+  readonly kind: RunLinkKind
 }
 
 /** The company defaults of `repo`; the schema's defaults without any. */
@@ -199,7 +204,7 @@ export function sideSpec({
     skills: [],
     names: [person.handle, person.name],
     workspace,
-    parent: question === undefined ? null : { run_id: question.run_id, node: question.node_id },
+    parent: question === undefined ? null : { run_id: question.run_id, node: question.node_id, kind: "side_chat" },
   }
 }
 
@@ -285,7 +290,7 @@ export function chatJob(
     seed,
     deliver,
     advance,
-    parent: kind === "chat" ? (spec.parent ?? null) : null,
+    parent: kind === "chat" && spec.parent ? { run_id: spec.parent.run_id, node: spec.parent.node } : null,
     keep,
   })
 }

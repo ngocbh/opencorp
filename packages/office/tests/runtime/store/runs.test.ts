@@ -8,6 +8,7 @@ import {
   newId,
   type RunRow,
   type SessionRecord,
+  type Store,
 } from "../../../src/runtime/store/store.ts"
 import { openStore, recordEvents, session, thrown } from "./helpers.ts"
 
@@ -198,20 +199,94 @@ test("an end time needs an end reason", () => {
 /** The run ids of `rows`. */
 const ids = (rows: RunRow[]) => rows.map((r) => r.runId)
 
+/** Links each child run in `links` to its parent's, as side chats. */
+function link(store: Store, links: [RunRow, RunRow][]): void {
+  for (const [child, parent] of links) {
+    store.addRunLink({ childRunId: child.runId, parentRunId: parent.runId, parentNodeId: null, kind: "side_chat" })
+  }
+}
+
+test("a link records which run started a run, and a run has one", () => {
+  const store = openStore()
+  const s = store.createSession(session())
+  const [top, side, sop, other] = [0, 1, 2, 3].map(() => store.addRun(launch(s))) as [RunRow, RunRow, RunRow, RunRow]
+  const events = recordEvents(store)
+  const sideLink = store.addRunLink({
+    childRunId: side.runId,
+    parentRunId: top.runId,
+    parentNodeId: "chat#0/reply",
+    kind: "side_chat",
+    createdAt: T,
+  })
+  expect(sideLink).toEqual({
+    childRunId: side.runId,
+    parentRunId: top.runId,
+    parentNodeId: "chat#0/reply",
+    kind: "side_chat",
+    label: null,
+    createdAt: T,
+  })
+  const sopLink = store.addRunLink({
+    childRunId: sop.runId,
+    parentRunId: top.runId,
+    parentNodeId: null,
+    kind: "sop",
+    label: "weekly report",
+  })
+  expect([sopLink.kind, sopLink.label]).toEqual(["sop", "weekly report"])
+  expect(events).toEqual([])
+  expect(store.runLink(side.runId)).toEqual(sideLink)
+  expect(store.runLink(sop.runId)).toEqual(sopLink)
+  expect(store.runLink(top.runId)).toBeUndefined()
+  expect(store.runLinks([side.runId, sop.runId, top.runId, "no-row"])).toEqual(
+    new Map([
+      [side.runId, sideLink],
+      [sop.runId, sopLink],
+    ]),
+  )
+  expect(store.childRuns([top.runId, other.runId])).toEqual(new Map([[top.runId, [side.runId, sop.runId].sort()]]))
+  const again = { childRunId: side.runId, parentRunId: other.runId, parentNodeId: null, kind: "side_chat" } as const
+  expect(thrown(() => store.addRunLink(again))).toBeInstanceOf(DuplicateKey)
+  const noChild = { ...again, childRunId: "no-row" }
+  expect(thrown(() => store.addRunLink(noChild))).toBeInstanceOf(NotFound)
+  const noParent = { ...again, childRunId: other.runId, parentRunId: "no-row" }
+  expect(thrown(() => store.addRunLink(noParent))).toBeInstanceOf(NotFound)
+  expect(store.runLink(other.runId)).toBeUndefined()
+})
+
+test("a link goes when either of its runs goes, and with a run's session", () => {
+  const store = openStore()
+  const main = store.createSession(session())
+  const side = store.createSession(session({ kind: "side" }))
+  const top = store.addRun(launch(main))
+  const [kid, gone, last] = [0, 1, 2].map(() => store.addRun(launch(side))) as [RunRow, RunRow, RunRow]
+  const other = store.addRun(launch(main))
+  link(store, [
+    [kid, top],
+    [gone, top],
+    [last, other],
+  ])
+  store.transaction((tx) => tx.run("DELETE FROM runs WHERE run_id = ?", gone.runId))
+  expect(store.runLink(gone.runId)).toBeUndefined()
+  expect(store.childRuns([top.runId]).get(top.runId)).toEqual([kid.runId])
+  store.transaction((tx) => tx.run("DELETE FROM runs WHERE run_id = ?", top.runId))
+  expect(store.runLink(kid.runId)).toBeUndefined()
+  expect(store.runLink(last.runId)?.parentRunId).toBe(other.runId)
+  store.transaction((tx) => tx.run("DELETE FROM sessions WHERE id = ?", side.id))
+  expect(store.db.prepare("SELECT * FROM run_links").all()).toEqual([])
+  expect(store.getRun(other.runId)).toBeDefined()
+})
+
 test("a run page is top level rows newest first after before", () => {
   const store = openStore()
   const s = store.createSession(session())
   const [a, b, child, c] = [0, 1, 2, 3].map(() => store.addRun(launch(s))) as [RunRow, RunRow, RunRow, RunRow]
-  const links = new Map([[child.runId, b.runId]])
-  expect(ids(store.runPage({ before: null, limit: 10, parent: null, links }))).toEqual([c.runId, b.runId, a.runId])
-  expect(ids(store.runPage({ before: null, limit: 2, parent: null, links }))).toEqual([c.runId, b.runId])
-  expect(ids(store.runPage({ before: b.runId, limit: 2, parent: null, links }))).toEqual([a.runId])
   // With no links every row is top level.
-  expect(ids(store.runPage({ before: c.runId, limit: 10, parent: null, links: new Map() }))).toEqual([
-    child.runId,
-    b.runId,
-    a.runId,
-  ])
+  expect(ids(store.runPage({ before: c.runId, limit: 10, parent: null }))).toEqual([child.runId, b.runId, a.runId])
+  link(store, [[child, b]])
+  expect(ids(store.runPage({ before: null, limit: 10, parent: null }))).toEqual([c.runId, b.runId, a.runId])
+  expect(ids(store.runPage({ before: null, limit: 2, parent: null }))).toEqual([c.runId, b.runId])
+  expect(ids(store.runPage({ before: b.runId, limit: 2, parent: null }))).toEqual([a.runId])
 })
 
 test("a run page of one parent lists its linked children", () => {
@@ -219,16 +294,15 @@ test("a run page of one parent lists its linked children", () => {
   const s = store.createSession(session())
   const rows = [0, 1, 2, 3, 4].map(() => store.addRun(launch(s)))
   const [top, k1, other, k2, k3] = rows as [RunRow, RunRow, RunRow, RunRow, RunRow]
-  const links = new Map([
-    [k1.runId, top.runId],
-    [k2.runId, top.runId],
-    [k3.runId, other.runId],
-    ["no-row", top.runId],
+  link(store, [
+    [k1, top],
+    [k2, top],
+    [k3, other],
   ])
-  expect(ids(store.runPage({ before: null, limit: 10, parent: top.runId, links }))).toEqual([k2.runId, k1.runId])
-  expect(ids(store.runPage({ before: k2.runId, limit: 10, parent: top.runId, links }))).toEqual([k1.runId])
-  expect(ids(store.runPage({ before: null, limit: 1, parent: other.runId, links }))).toEqual([k3.runId])
-  expect(store.runPage({ before: null, limit: 10, parent: k1.runId, links })).toEqual([])
+  expect(ids(store.runPage({ before: null, limit: 10, parent: top.runId }))).toEqual([k2.runId, k1.runId])
+  expect(ids(store.runPage({ before: k2.runId, limit: 10, parent: top.runId }))).toEqual([k1.runId])
+  expect(ids(store.runPage({ before: null, limit: 1, parent: other.runId }))).toEqual([k3.runId])
+  expect(store.runPage({ before: null, limit: 10, parent: k1.runId })).toEqual([])
 })
 
 test("a launch range keeps a top level row whose child launched in it", () => {
@@ -241,20 +315,20 @@ test("a launch range keeps a top level row whose child launched in it", () => {
   const atUntil = store.addRun(launch(s, { createdAt: at(14) }))
   const kid = store.addRun(launch(s, { createdAt: at(13) }))
   const oldKid = store.addRun(launch(s, { createdAt: at(10) }))
-  const links = new Map([
-    [kid.runId, parent.runId],
-    [oldKid.runId, old.runId],
+  link(store, [
+    [kid, parent],
+    [oldKid, old],
   ])
   const range = { since: at(12), until: at(14) }
-  expect(ids(store.runPage({ before: null, limit: 10, parent: null, links, ...range }))).toEqual([
+  expect(ids(store.runPage({ before: null, limit: 10, parent: null, ...range }))).toEqual([
     atSince.runId,
     parent.runId,
   ])
-  expect(ids(store.runPage({ before: null, limit: 10, parent: parent.runId, links, ...range }))).toEqual([kid.runId])
-  expect(store.runPage({ before: null, limit: 10, parent: old.runId, links, ...range })).toEqual([])
+  expect(ids(store.runPage({ before: null, limit: 10, parent: parent.runId, ...range }))).toEqual([kid.runId])
+  expect(store.runPage({ before: null, limit: 10, parent: old.runId, ...range })).toEqual([])
   // An open bound on either side.
-  expect(ids(store.runPage({ before: null, limit: 10, parent: null, links, since: at(14) }))).toEqual([atUntil.runId])
-  expect(ids(store.runPage({ before: null, limit: 10, parent: null, links, until: at(11) }))).toEqual([old.runId])
+  expect(ids(store.runPage({ before: null, limit: 10, parent: null, since: at(14) }))).toEqual([atUntil.runId])
+  expect(ids(store.runPage({ before: null, limit: 10, parent: null, until: at(11) }))).toEqual([old.runId])
 })
 
 test("recent keeps open rows of any age and rows launched since", () => {
@@ -277,26 +351,24 @@ test("recent keeps open rows of any age and rows launched since", () => {
   for (const r of [parentOfOpen, parentOfNew, parentOfClosed]) store.endRun(r.runId, "the office stopped", OLD)
   store.endRun(newKid.runId, "the office stopped")
   const ended = [yianEndedOld.runId, closedKid.runId]
-  const links = new Map([
-    [openKid.runId, parentOfOpen.runId],
-    [newKid.runId, parentOfNew.runId],
-    [closedKid.runId, parentOfClosed.runId],
+  link(store, [
+    [openKid, parentOfOpen],
+    [newKid, parentOfNew],
+    [closedKid, parentOfClosed],
   ])
-  const page = (parent: string | null) => ids(store.runPage({ before: null, limit: 20, parent, links, recent, ended }))
+  const page = (parent: string | null) => ids(store.runPage({ before: null, limit: 20, parent, recent, ended }))
   expect(page(null)).toEqual([parentOfNew.runId, parentOfOpen.runId, endedNew.runId, openOld.runId])
   expect(page(parentOfOpen.runId)).toEqual([openKid.runId])
   expect(page(parentOfNew.runId)).toEqual([newKid.runId])
   expect(page(parentOfClosed.runId)).toEqual([])
   // With nothing in ended, the row yian ended reads as open.
-  expect(ids(store.runPage({ before: null, limit: 20, parent: null, links, recent }))).toContain(yianEndedOld.runId)
+  expect(ids(store.runPage({ before: null, limit: 20, parent: null, recent }))).toContain(yianEndedOld.runId)
 })
 
 test("a launch range with recent is refused", () => {
   const store = openStore()
   for (const range of [{ since: T }, { until: T }]) {
-    const error = thrown(() =>
-      store.runPage({ before: null, limit: 10, parent: null, links: new Map(), recent: T, ...range }),
-    )
+    const error = thrown(() => store.runPage({ before: null, limit: 10, parent: null, recent: T, ...range }))
     expect(error).toBeInstanceOf(Error)
     expect((error as Error).message).toBe("a launch range and recent can't be combined")
   }
@@ -328,8 +400,8 @@ test("runs among filters a list of ids", () => {
   expect(ids(store.runsAmong(among))).not.toContain(outside.runId)
 })
 
-test("a run page binds thirty three thousand links at once", () => {
-  // A `?` per link would pass SQLite's variable limit (32,766).
+test("a run page binds thirty three thousand ended runs at once", () => {
+  // A `?` per id would pass SQLite's variable limit (32,766).
   const store = openStore()
   const s = store.createSession(session())
   const top = store.addRun(launch(s))
@@ -344,11 +416,15 @@ test("a run page binds thirty three thousand links at once", () => {
         flow_path: "shared/flows/chat.yaml",
         created_at: T,
       })
+    for (const runId of kids) {
+      tx.insert("run_links", { child_run_id: runId, parent_run_id: top.runId, kind: "side_chat", created_at: T })
+    }
   })
-  const links = new Map(kids.map((kid) => [kid, top.runId]))
-  expect(ids(store.runPage({ before: null, limit: 10, parent: null, links }))).toEqual([top.runId])
-  expect(store.runPage({ before: null, limit: 50_000, parent: top.runId, links }).length).toBe(33_000)
-  expect(ids(store.runPage({ before: null, limit: 10, parent: null, links, recent: T, ended: kids }))).toEqual([
+  expect(store.childRuns([top.runId]).get(top.runId)!.length).toBe(33_000)
+  expect(store.runLinks(kids).size).toBe(33_000)
+  expect(ids(store.runPage({ before: null, limit: 10, parent: null }))).toEqual([top.runId])
+  expect(store.runPage({ before: null, limit: 50_000, parent: top.runId }).length).toBe(33_000)
+  expect(ids(store.runPage({ before: null, limit: 10, parent: null, recent: T, ended: kids }))).toEqual([
     top.runId,
   ])
   expect(store.runsAmong(kids, { ended: kids, openOnly: true })).toEqual([])

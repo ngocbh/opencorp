@@ -1,6 +1,6 @@
 /** The Run Logs list: top-level runs newest first with how many runs each started, filters that keep a parent whose
  *  child matches, search by any part of an id, a launch range read in SQL, one run's children paged the same way,
- *  and reasons shown as stored. Parents and yian's ends come from a fake run index. */
+ *  and reasons shown as stored. Parents come from the store's run links, and yian's ends from a fake run index. */
 import { expect, test } from "bun:test"
 import type { RunPage } from "@opencorp/protocol"
 import type { RunIndexRow, RunInspection } from "@ngocbh/yian/run"
@@ -102,7 +102,8 @@ function live(entries: Record<string, LiveRun>): Live {
 
 /** A main session's run launched `at`, ended with `outcome` (finished: yian's index says succeeded; failed: the
  *  office's end `reason`, "worker stopped" by default; interrupted: the office stopped), and `kids` side-chat runs
- *  under it in yian's index, driven by lan, launched `kidAt` (`at` by default), succeeded. */
+ *  linked under it in the store, driven by lan, launched `kidAt` (`at` by default), succeeded in yian's index, whose
+ *  rows name no parent. */
 function chatWith(
   o: Office,
   {
@@ -125,18 +126,20 @@ function chatWith(
     const kid = newId()
     o.store.addSessionRun(side.id, kid)
     o.store.addRun(launch(kid, side.id, "side_chat", "lan", kidAt ?? at))
-    o.index.set(kid, indexRow(kid, { flow: "shared/flows/side_chat.yaml", parentRunId: top }))
+    sideOf(o, kid, top)
+    o.index.set(kid, indexRow(kid, { flow: "shared/flows/side_chat.yaml" }))
   }
   return top
 }
 
-/** `top`'s children in yian's index, newest first. */
+/** Links run `kid` under run `top` as a side chat, in the store. */
+function sideOf(o: Office, kid: string, top: string): void {
+  o.store.addRunLink({ childRunId: kid, parentRunId: top, parentNodeId: "chat#0/ask", kind: "side_chat" })
+}
+
+/** `top`'s children in the store, newest first. */
 function kidsOf(o: Office, top: string): string[] {
-  return [...o.index.values()]
-    .filter((r) => r.parentRunId === top)
-    .map((r) => r.runId)
-    .sort()
-    .reverse()
+  return [...(o.store.childRuns([top]).get(top) ?? [])].reverse()
 }
 
 function ids(page: RunPage): string[] {
@@ -168,22 +171,45 @@ test("a page is top level runs newest first with how many runs each started", ()
   ])
 })
 
-test("a run whose index row is unreadable takes neither its parent link nor its end from it", () => {
+test("a run whose index row is unreadable keeps its parent link and takes no end from it", () => {
   const o = office()
   const top = chatWith(o, { kids: 1 })
   const kid = kidsOf(o, top)[0]!
-  o.index.set(kid, indexRow(kid, { parentRunId: top, unreadable: { seq: 4, reason: "a line that isn't a record" } }))
+  o.index.set(kid, indexRow(kid, { unreadable: { seq: 4, reason: "a line that isn't a record" } }))
   const page = runsFor(o).page()
-  const shown = new Map(page.runs.map((r) => [r.run_id, r]))
-  expect([shown.size, shown.get(top)!.children_total]).toEqual([2, 0])
-  expect([shown.get(kid)!.parent_run_id, shown.get(kid)!.status, shown.get(kid)!.reason]).toEqual([
-    null,
+  expect(page.runs.map((r) => [r.run_id, r.children_total])).toEqual([[top, 1]])
+  const [shown] = runsFor(o).children(top).runs
+  expect([shown!.run_id, shown!.parent_run_id, shown!.status, shown!.reason]).toEqual([
+    kid,
+    top,
     "interrupted",
     NO_OUTCOME,
   ])
   // Nor as ended: an open-or-recent page still reads it, and finds it open when its log says so.
   const inspections = new Inspections(o.runsDir, () => inspection({ status: "waiting" }))
-  expect(ids(runsFor(o, { inspections }).page({ recent: "2026-11-01T00:00:00.000Z" }))).toEqual([kid])
+  expect(ids(runsFor(o, { inspections }).page({ recent: "2026-11-01T00:00:00.000Z" }))).toEqual([top])
+  expect(ids(runsFor(o, { inspections }).children(top, { recent: "2026-11-01T00:00:00.000Z" }))).toEqual([kid])
+})
+
+test("side chats nest under their run from the store when yian records no parent", () => {
+  const o = office()
+  const top = chatWith(o)
+  const lone = chatWith(o)
+  const side = o.store.createSession(session({ kind: "side", status: "ended" }))
+  const kid = newId()
+  o.store.addSessionRun(side.id, kid)
+  o.store.addRun(launch(kid, side.id, "side_chat", "lan", T))
+  sideOf(o, kid, top)
+  // The kid's log and index row name no parent, as yian's do once a run log describes only its run.
+  o.index.set(kid, indexRow(kid, { flow: "shared/flows/side_chat.yaml", parentRunId: null }))
+  const page = runsFor(o).page()
+  expect(page.runs.map((r) => [r.run_id, r.children_total])).toEqual([
+    [lone, 0],
+    [top, 1],
+  ])
+  const [child] = runsFor(o).children(top).runs
+  expect([child!.run_id, child!.parent_run_id]).toEqual([kid, top])
+  expect(runsFor(o).children(lone).runs).toEqual([])
 })
 
 test("an old run whose log ends inside its run start is failed, not open", () => {
@@ -334,7 +360,8 @@ test("a reason is shown as stored", () => {
   expect([row!.reason, row!.run_id]).toEqual([`AuthError: Bearer abcdefgh12345 with ${KEY}`, top])
   const side = o.store.createSession(session({ kind: "side", status: "ended" }))
   const kid = o.store.addRun(launch(newId(), side.id, "side_chat", "lan", T))
-  o.index.set(kid.runId, indexRow(kid.runId, { status: "failed", parentRunId: top }))
+  sideOf(o, kid.runId, top)
+  o.index.set(kid.runId, indexRow(kid.runId, { status: "failed" }))
   o.store.endRun(kid.runId, `leaked ${KEY}`)
   const [child] = runs.children(top).runs
   expect(child!.reason).toBe(`leaked ${KEY}`)
@@ -405,7 +432,8 @@ test("children are read only when they can match", () => {
   const top = chatWith(o, { kids: 1 })
   const side = o.store.createSession(session({ kind: "side", status: "ended" }))
   const openKid = o.store.addRun(launch(newId(), side.id, "side_chat", "kai", T))
-  o.index.set(openKid.runId, indexRow(openKid.runId, { status: "crashed", parentRunId: top }))
+  sideOf(o, openKid.runId, top)
+  o.index.set(openKid.runId, indexRow(openKid.runId, { status: "crashed" }))
   const asked: unknown[] = []
   const real = o.store.runsAmong.bind(o.store)
   o.store.runsAmong = (runIds, filters = {}) => {

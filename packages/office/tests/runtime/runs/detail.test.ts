@@ -167,7 +167,8 @@ test("reasons in the header parent and children are shown as stored", async () =
   const o = office()
   const top = chat(o)
   const kid = aRun(o, { kind: "side" })
-  o.index.set(kid.runId, indexRow(kid.runId, { flow: "shared/flows/side_chat.yaml", parentRunId: top.runId }))
+  o.store.addRunLink({ childRunId: kid.runId, parentRunId: top.runId, parentNodeId: null, kind: "side_chat" })
+  o.index.set(kid.runId, indexRow(kid.runId, { flow: "shared/flows/side_chat.yaml" }))
   o.store.endRun(kid.runId, `401 for ${KEY}`) // stored as given
   const runs = runsFor(o)
   const head = await runs.detail(top.runId)
@@ -318,7 +319,8 @@ test("run updated is built from the runs summary", async () => {
   const o = office()
   const parent = aRun(o)
   const row = aRun(o, { kind: "side" })
-  o.index.set(row.runId, indexRow(row.runId, { parentRunId: parent.runId }))
+  o.store.addRunLink({ childRunId: row.runId, parentRunId: parent.runId, parentNodeId: null, kind: "side_chat" })
+  o.index.set(row.runId, indexRow(row.runId))
   o.live.set(row.runId, { status: "running", nodes: ["side_chat#0/reply"] })
   const event = runsFor(o).runUpdated(row.runId)!
   expect([event.type, event.subject_id]).toEqual(["run.updated", row.runId])

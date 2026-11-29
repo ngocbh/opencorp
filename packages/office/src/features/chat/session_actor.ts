@@ -2684,7 +2684,8 @@ export class SessionActor implements LiveCalls {
 
   /** Adds run `runId` of `session` (built from `spec`), launched `at`, to the session and stores its row, which
    *  replaces run `old` if given and keeps its driver and flow; else the driver is `owner` (`office` without one)
-   *  and the flow the session kind's. Called inside a transaction. */
+   *  and the flow the session kind's. With a `spec.parent`, also stores the run's link to it. Called inside a
+   *  transaction. */
   #addRun(
     session: SessionRecord,
     spec: RunSpec,
@@ -2708,6 +2709,11 @@ export class SessionActor implements LiveCalls {
       replacesRunId: old,
       createdAt: at,
     })
+    const parent = spec.parent
+    if (parent) {
+      const link = { childRunId: runId, parentRunId: parent.run_id, parentNodeId: parent.node, kind: parent.kind }
+      store.addRunLink({ ...link, createdAt: at })
+    }
   }
 
   /** What a fresh run carries of `pendings`, none of which its old run applied: the `send`s and `close`s, and a

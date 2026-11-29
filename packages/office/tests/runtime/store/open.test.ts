@@ -18,6 +18,7 @@ const TABLES = new Set([
   "runs",
   "questions",
   "profile_proposals",
+  "run_links",
   "worked_folders",
   "usage",
   "workers",
