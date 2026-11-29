@@ -750,6 +750,21 @@ test("run logs of an older schema warn, saying how many and how to start clean; 
   expect(doctor.exitCode(found)).toBe(0)
 })
 
+test("a schema 39 log, whose run start names a parent, is older and says to start clean", async () => {
+  const dir = tempDir()
+  const paths = await onboarded(dir)
+  // As a side chat's run wrote it before run logs left out the parent.
+  const parent = { runId: "run-card", node: "chat#0/ask", inbox: null, label: null }
+  const first = JSON.parse(runStarted(0).toString())
+  const record = { ...first, schema: 39, payload: { ...first.payload, parent } }
+  fs.mkdirSync(path.join(paths.runs, "r1"), { recursive: true })
+  fs.writeFileSync(path.join(paths.runs, "r1", "log.jsonl"), JSON.stringify(record) + "\n")
+  const check = byName(await runChecks(dir, paths))["run logs"]!
+  expect(check.status).toBe("warn")
+  expect(check.detail).toStartWith(`1 run log in ${paths.runs} uses run-log schema 39, older than the ${SCHEMA} this`)
+  expect(check.detail).toContain("to start clean, re-initialise the office (`opencorp offboard`, then `opencorp init`")
+})
+
 test("run logs of a later schema than this office reads warn, saying how many and to update OpenCorp", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir)

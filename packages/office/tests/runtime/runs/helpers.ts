@@ -42,7 +42,6 @@ export function runStarted(
     tools: {},
     tool_groups: {},
     yian_version: yianVersion,
-    parent: null,
   })
 }
 

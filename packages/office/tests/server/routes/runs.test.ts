@@ -79,7 +79,6 @@ function indexRow(runId: string, over: Partial<RunIndexRow> = {}): RunIndexRow {
     status: "succeeded",
     startedAt: T,
     endedAt: null,
-    parentRunId: null,
     lastSeq: 3,
     result: null,
     inputTokens: 0,

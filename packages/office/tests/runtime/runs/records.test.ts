@@ -53,7 +53,6 @@ function indexRow(runId: string, over: Partial<RunIndexRow> = {}): RunIndexRow {
     status: "succeeded",
     startedAt: T,
     endedAt: null,
-    parentRunId: null,
     lastSeq: 3,
     result: null,
     inputTokens: 0,
@@ -423,7 +422,7 @@ test("participants come from answers and side chat openers", () => {
   expect(shown.get(top)!.children![0]!.parent_run_id).toBe(top)
 })
 
-test("a run's parent and children are the store's links, whatever yian's index says", () => {
+test("a run's parent and children are the store's links", () => {
   const store = openStore()
   const s = store.createSession(session({ status: "ended" }))
   const [top, other] = [newId(), newId()]
@@ -432,8 +431,8 @@ test("a run's parent and children are the store's links, whatever yian's index s
   const [kid, loose] = [newId(), newId()]
   for (const runId of [kid, loose]) store.addRun(row(side, runId, { flow: "side_chat", driver: "lan" }))
   store.addRunLink({ childRunId: kid, parentRunId: top, parentNodeId: null, kind: "side_chat" })
-  // The index names other parents: none for kid, and other for loose, which the office never linked.
-  const yian = yianOf([indexRow(top), indexRow(other), indexRow(kid), indexRow(loose, { parentRunId: other })])
+  // Yian's index names no parent: kid's is its link, and loose, which the office never linked, has none.
+  const yian = yianOf([indexRow(top), indexRow(other), indexRow(kid), indexRow(loose)])
   const summaries = new Summaries(store, new Live(), yian)
   const built = summaries.build(store.getRuns([top, other, kid, loose]).values().toArray())
   const family = (id: string) => [built.get(id)!.parent_run_id, built.get(id)!.children_total]

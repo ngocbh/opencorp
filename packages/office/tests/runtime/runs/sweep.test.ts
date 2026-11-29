@@ -38,7 +38,6 @@ function indexRow(runId: string, status: RunStatus): RunIndexRow {
     status,
     startedAt: T,
     endedAt: status === "succeeded" ? T : null,
-    parentRunId: null,
     lastSeq: 3,
     result: null,
     inputTokens: 0,

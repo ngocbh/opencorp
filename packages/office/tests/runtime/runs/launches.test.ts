@@ -2,7 +2,6 @@
  *  (Python's `tests/runs/test_launches.py`). */
 import fs from "node:fs"
 import path from "node:path"
-import { iterRunRecords } from "@ngocbh/yian/run"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { MANAGER_FLOW } from "../../../src/features/profile/manager.ts"
@@ -69,10 +68,8 @@ test("the profile manager is driven by who opened it", async () => {
   expect([row!.flow, row!.flowPath, row!.driver]).toEqual(["profile_manager", MANAGER_FLOW, "lan"])
   expect(MANAGER_FLOW).toBe("shared/flows/profile_manager.yaml")
   await waitFor(() => texts(h, s.id).join() === "Noted." && status(h, s.id) === "idle", { what: "the reply" })
-  // Yian records a run's parent; the manager's run has none.
-  const [started] = iterRunRecords(path.join(h.office.paths.runs, row!.runId, "log.jsonl"), { payloads: true })
-  expect(started!.kind).toBe("run_started")
-  expect((started!.envelope.record as unknown as { parent: unknown }).parent).toBeNull()
+  // The manager's run starts no other's, and none starts it.
+  expect(h.store.runLink(row!.runId)).toBeUndefined()
 })
 
 test("a start whose live run cant be built records no run", async () => {

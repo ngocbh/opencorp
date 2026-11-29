@@ -53,7 +53,6 @@ function indexRow(runId: string, over: Partial<RunIndexRow> = {}): RunIndexRow {
     status: "succeeded",
     startedAt: T,
     endedAt: null,
-    parentRunId: null,
     lastSeq: 3,
     result: null,
     inputTokens: 0,
@@ -191,7 +190,7 @@ test("a run whose index row is unreadable keeps its parent link and takes no end
   expect(ids(runsFor(o, { inspections }).children(top, { recent: "2026-11-01T00:00:00.000Z" }))).toEqual([kid])
 })
 
-test("side chats nest under their run from the store when yian records no parent", () => {
+test("side chats nest under their run from the store's links", () => {
   const o = office()
   const top = chatWith(o)
   const lone = chatWith(o)
@@ -200,8 +199,8 @@ test("side chats nest under their run from the store when yian records no parent
   o.store.addSessionRun(side.id, kid)
   o.store.addRun(launch(kid, side.id, "side_chat", "lan", T))
   sideOf(o, kid, top)
-  // The kid's log and index row name no parent, as yian's do once a run log describes only its run.
-  o.index.set(kid, indexRow(kid, { flow: "shared/flows/side_chat.yaml", parentRunId: null }))
+  // Yian's index row names no parent: a run log describes only its run.
+  o.index.set(kid, indexRow(kid, { flow: "shared/flows/side_chat.yaml" }))
   const page = runsFor(o).page()
   expect(page.runs.map((r) => [r.run_id, r.children_total])).toEqual([
     [lone, 0],
