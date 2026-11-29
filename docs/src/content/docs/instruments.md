@@ -99,7 +99,9 @@ while a command runs), and a missing `.mcp.json` can still be created.
   `Enter or Ctrl-C (Ctrl-U at the prompt) gives it to @thanh`, and with your keys in the chat, a line there says the
   same. Enter or Ctrl-C works anywhere. For a line typed at the shell's own prompt, with no command running, Ctrl-U
   works too, and so does deleting all you typed, unless you used an arrow, Tab or another editing key on it. Keys you
-  type while a command runs that it never reads are dropped when it ends, so none of them runs at the prompt.
+  type while a command runs that it never reads are dropped when it ends, so none of them runs at the prompt. If a
+  command keeps them from being dropped, and a line of yours runs once it ends, your employee's keys and interrupt
+  wait until the shell's prompt is back.
 - **The picker.** ← and → switch its tabs (Sessions, Shell), ↑ and ↓ move, Enter opens in the pane, and Esc or ↑ on
   the first row closes it. It opens on the first tab with something running. Sessions lists the live sessions,
   running or idle, and Shell the shells that run; ctrl+a shows the rest, and stays as you set it until you quit.

@@ -320,6 +320,31 @@ const BOTH: [string, (start: Start) => Promise<void>][] = [
       expect(t.shell.state().status).toBe("running")
     },
   ],
+  [
+    "keys the owner typed while the agent's command ran hold its keys and interrupt, even when no prompt can drop them and their line runs as its own",
+    async (start) => {
+      const t = await openShell({ start })
+      // The agent's command takes the drain flag's place, so the prompt after it drops nothing the owner typed.
+      expect((await t.shell.run('rm -f "$__oc_d"; mkdir "$__oc_d"; sleep 1.5', 200)).status).toBe("running")
+      // The owner types ahead: their line runs once the agent's command ends, a program of theirs in front.
+      t.shell.ownerKeys("cat > owned.txt\r")
+      await Bun.sleep(2500)
+      // Whether the agent's end came before the owner's cat held the terminal (taken) or after (held: the command
+      // runs on, as the office sees it), nothing of the agent's goes to the terminal.
+      const refusal = /^(the command ended, but what holds the terminal|nothing is running)/
+      expect(t.shell.typeProblem("AGENT-IN-OWNERS-CAT")).toMatch(refusal)
+      expect((await t.shell.type("AGENT-IN-OWNERS-CAT", { enter: true, waitMs: 300 })).refused).toMatch(refusal)
+      expect(t.shell.interrupt().refused).toMatch(refusal)
+      expect((await t.shell.run("echo AGENT-RAN-THIS", 1000)).refused).toBeDefined()
+      t.shell.ownerKeys("owner-line\r")
+      t.shell.ownerKeys("\x04")
+      await Bun.sleep(800)
+      // Only the owner's keys reached their cat, whose echo is all of what it read.
+      expect(t.live()).toContain("owner-line")
+      expect(t.live()).not.toContain("AGENT-IN-OWNERS-CAT")
+      expect(t.live()).not.toContain("AGENT-RAN-THIS")
+    },
+  ],
 ]
 
 for (const [name, body] of BOTH) test(name, () => body(plain()))

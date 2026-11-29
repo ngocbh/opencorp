@@ -133,8 +133,12 @@
  *  kernel dates from before the running command began, and not the agent's own (`foreignJob`). Stopped or in the
  *  background, it would read a key typed now, queued in the terminal, once `fg` brought it back; no descriptor of the
  *  terminal reaches the office to flush that queue. The agent's own jobs are known by the kernel's ids, as each of
- *  its commands ends (`ownJobs`): the groups it made, every process in them started since it began. They, and
- *  whatever the running command starts, take its keys, whoever brings them back.
+ *  its commands ends (`ownJobs`): the groups it made, every process in them started since it began, each with its
+ *  leader's start, so a group that took a dead one's id isn't one. They, and whatever the running command starts,
+ *  take its keys, whoever brings them back. Once its command's end has come but can't be taken yet (`endCame`), its
+ *  keys, interrupt and Ctrl-C go nowhere: what holds the terminal then isn't its command, and may be a line the owner
+ *  typed while it ran, which a command can keep the prompt from dropping (`strayKeys`); while those keys aren't
+ *  dropped, nothing the command's end leaves is recorded as its own.
  *
  *  **The owner's line.** A line the owner is part-way through holds the shell for them: the agent's commands, keys and
  *  interrupt are refused until Enter runs it or Ctrl-C gives it back. Ctrl-D gives back only an empty line: part-way
@@ -301,6 +305,10 @@ const FOREIGN =
   "a job from before this command, which may be the owner's (started at the prompt, then stopped or put in the " +
   "background), is in this shell, and a key typed now could reach it once fg brings it back: only the owner types " +
   "or interrupts here while it is; run what needs typing in a new shell"
+/** Why the agent's keys and interrupt wait once its command's end has come but can't be taken yet (`endCame`). */
+const ENDED =
+  "the command ended, but what holds the terminal now isn't the shell (a line the owner typed may be running as " +
+  "theirs): only the owner types or interrupts here until the shell's prompt is back"
 /** What a kill (Ctrl-U) echoes, whatever the line settings: erasures, or `^U` and a line end. */
 const KILL_ECHO = "\b ^U\r\n"
 /** The owner's keys that end their line (Enter, Ctrl-C; Ctrl-D only an empty one), kill it (Ctrl-U), and take a byte
@@ -671,6 +679,8 @@ export class PtyShell {
   /** Why the kernel said the shell wasn't at its prompt when the last marker the office would have taken came, or
    *  when it went `away`; null once it takes one. */
   private behind: string | null = null
+  /** The agent's command's end came, but the kernel held it: what holds the terminal is no longer that command. */
+  private endHeld = false
   /** Whether the owner's view has said so since the shell went `away`. */
   private awaySaid = false
   /** The next nonces that markers the kernel held named: the shell moved on to one of them, unless the marker was
@@ -680,8 +690,9 @@ export class PtyShell {
   private since = Number.POSITIVE_INFINITY
   private agentSince = Number.POSITIVE_INFINITY
   /** The agent's own jobs, as the kernel had them as each of its commands ended (`ownJobs`): the process groups its
-   *  commands made, and what they started in the shell's own group, by pid and start. */
-  private readonly agentGroups = new Set<number>()
+   *  commands made, each with its leader's start (null when it had gone), and what they started in the shell's own
+   *  group, by pid and start. */
+  private readonly agentGroups = new Map<number, number | null>()
   private readonly agentProcs = new Set<string>()
   /** How many of the agent's commands have ended: a reply's wait ends with its command, even one held `away`. */
   private ends = 0
@@ -775,6 +786,7 @@ export class PtyShell {
     }
     this.since = this.agentSince = processClock() ?? Number.POSITIVE_INFINITY
     this.behind = null
+    this.endHeld = false
     // A marker's start held back at the prompt was output after all; the echo must come first.
     this.emit(this.held)
     this.held = ""
@@ -825,6 +837,7 @@ export class PtyShell {
       return this.refusal(why)
     }
     // A Ctrl-C a raw program leaves queued, as a byte, is a key like any other.
+    if (this.endCame()) return this.refusal(ENDED)
     const foreign = this.foreignJob(false)
     if (foreign !== null) return this.refusal(foreign)
     this.interrupted = true
@@ -866,7 +879,9 @@ export class PtyShell {
   private sendCtrlC(left: number, force = false): void {
     const nonce = this.nonce
     clearTimeout(this.again)
-    if (!force && left === CTRL_C_AGAIN && (this.current.status === "waiting" || this.ownerHolds())) return
+    if (this.endCame()) return
+    const held = this.current.status === "waiting" || this.ownerHolds()
+    if (!force && left === CTRL_C_AGAIN && held) return
     const early = performance.now() - this.begunAt < CTRL_C_AGAIN_MS
     if (left === CTRL_C_AGAIN && early && this.group !== null && this.pty?.foreground() === this.group.id) {
       this.again = setTimeout(() => {
@@ -1193,6 +1208,13 @@ export class PtyShell {
     this.judge(nonce, exitText, flags, next, folder)
   }
 
+  /** Whether the agent's command's end has come, but isn't taken: held by the kernel, or one of sh's markers that
+   *  waits for its prompt's end. Its keys and Ctrl-C would go to what holds the terminal after it: a line the owner
+   *  typed while it ran, which no prompt dropped (a command can keep it from doing so), runs then as theirs. */
+  private endCame(): boolean {
+    return this.nonce !== null && (this.endHeld || this.deferred.some(([nonce]) => nonce === this.nonce))
+  }
+
   /** Judges sh's markers that waited for its prompt's end, in the order they came. */
   private judgeDeferred(): void {
     clearTimeout(this.deferTimer)
@@ -1230,6 +1252,7 @@ export class PtyShell {
       // next is the shell's own, unverified.
       this.behind = `a prompt's mark came while ${shared}`
       this.taken = true
+      if (ending) this.endHeld = true
       // sh's prompt after the agent's line came, held: the next is the owner's.
       if (prompt && this.promptAfter) this.promptAfter = false
       if (promptNonce(next) !== null) this.heldNonces.add(next!)
@@ -1394,7 +1417,7 @@ export class PtyShell {
       // A sandbox's own processes, which lead the session, are in the leader's group when the shell isn't.
       if (info.group === pty.pid && pty.pid !== this.group.id) continue
       if (info.started >= this.since) continue
-      if (this.agentGroups.has(info.group) || this.agentProcs.has(`${pid}:${info.started}`)) continue
+      if (this.agentGroup(info.group) || this.agentProcs.has(`${pid}:${info.started}`)) continue
       return FOREIGN
     }
     return null
@@ -1410,8 +1433,8 @@ export class PtyShell {
     const shell = this.group
     const pids = pty?.session() ?? null
     if (pty === null || shell === null || pids === null) return
-    // Each other group: whether every process in it is the command's.
-    const groups = new Map<number, boolean>()
+    // Each other group: whether every process in it is the command's, and its leader's start.
+    const groups = new Map<number, { made: boolean; leader: number | null }>()
     const live = new Set<string>()
     for (const pid of pids) {
       const info = processInfo(pid)
@@ -1422,11 +1445,27 @@ export class PtyShell {
       live.add(id)
       if (info.group === shell.id) {
         if (made) this.agentProcs.add(id)
-      } else groups.set(info.group, (groups.get(info.group) ?? true) && made)
+        continue
+      }
+      const group = groups.get(info.group) ?? { made: true, leader: null }
+      groups.set(info.group, { made: group.made && made, leader: pid === info.group ? info.started : group.leader })
     }
-    for (const group of this.agentGroups) if (!groups.has(group)) this.agentGroups.delete(group)
-    for (const [group, made] of groups) if (made) this.agentGroups.add(group)
+    for (const group of this.agentGroups.keys()) if (!groups.has(group)) this.agentGroups.delete(group)
+    for (const [id, group] of groups) if (group.made && !this.agentGroups.has(id)) this.agentGroups.set(id, group.leader)
     for (const id of this.agentProcs) if (!live.has(id)) this.agentProcs.delete(id)
+  }
+
+  /** Whether process group `id` is one the agent's commands made (`ownJobs`): recorded, and still the same group. A
+   *  group id is a pid, free again once the group is gone: a group led now by a process other than the one recorded
+   *  (another start, or a leader where there was none) took a recorded group's id. */
+  private agentGroup(id: number): boolean {
+    if (!this.agentGroups.has(id)) return false
+    const recorded = this.agentGroups.get(id)!
+    const leader = processInfo(id)
+    if (leader === null || leader.zombie || leader.group !== id) return true
+    if (leader.started === recorded) return true
+    this.agentGroups.delete(id)
+    return false
   }
 
   /** The office took a marker: the shell is at its own prompt, or its command ended. */
@@ -1456,14 +1495,15 @@ export class PtyShell {
   private settle(): void {
     if (this.nonce !== null) {
       this.ends += 1
-      this.ownJobs()
+      // Keys the owner typed that no prompt dropped may have run, after the agent's line, as theirs.
+      if (!this.strayKeys) this.ownJobs()
     }
     this.nonce = null
     this.startToken = null
     this.begun = this.stopWanted = false
     clearTimeout(this.again)
     this.ownerRunning = false
-    this.away = this.awaySaid = false
+    this.away = this.awaySaid = this.endHeld = false
     this.interrupted = false
     this.echo = null
     this.agentLine = ""
@@ -1680,6 +1720,7 @@ export class PtyShell {
     if (status === "waiting") return SECRET
     if (status !== "running") return "nothing is running in this shell to type into; run a command"
     if (this.ownerHolds()) return OWNER_TYPING
+    if (this.endCame()) return ENDED
     const foreign = this.foreignJob(false)
     if (foreign !== null) return foreign
     if (!/^[\x20-\x7e]*$/.test(text)) return "type takes printable ASCII only; interrupt sends Ctrl-C"
