@@ -114,8 +114,9 @@ while a command runs), and a missing `.mcp.json` can still be created.
   employee close it, as they are told to. When even the shell's own prompts can't be told from forged ones (in `sh`,
   `set -a` does that), it says to close the shell.
 - **Jobs.** Ctrl-Z stops the program in front, and the shell is back at its prompt; `fg` brings the program back.
-  Your employee's keys go only into programs their running command started, never into one `fg` brought back from
-  before it: only you type there.
+  While a program you started in your employee's shell is stopped or in the background, they can't type into the
+  shell or interrupt it: a key they typed could reach your program once `fg` brought it back. Programs their own
+  commands started don't count.
 - **Waits.** A command's reply waits 5 seconds unless your employee asks for longer (at most two minutes): a quick
   command replies with its output, and a longer one runs on while your employee does other work or ends their reply.
   A message for your employee, yours or a note, ends the wait at once, even one sent while their model was still
@@ -375,7 +376,9 @@ a harness they use doesn't. Its lint warns about each allowed server.
 - **What your employee leaves in their shell.** OpenCorp takes your employee's shell as back at its prompt only when
   the operating system says the shell itself holds its terminal, and a mark the shell prints with a secret says so.
   So nothing a program prints, a remote host's output included, makes OpenCorp type your employee's command into a
-  program you run there, such as your `ssh`. What the operating system can't tell apart is the shell at its prompt
+  program you run there, such as your `ssh`. When another program shares the shell's process group, or job control
+  is off (`set +m`), the shell isn't taken as at its prompt either: the pane says so when you start typing, as
+  what you type may go to that program. What the operating system can't tell apart is the shell at its prompt
   from the shell running itself: a `read` you run, or the moment between two programs of your line (`ssh a; ssh b`).
   Shell code a command leaves behind (a function named `builtin`, or a trap) runs inside the shell and can fake the
   mark at such a moment, so your employee's next command becomes your `read`'s input, or waits for your next
