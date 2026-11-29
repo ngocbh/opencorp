@@ -48,10 +48,10 @@ export const SSH_SYSTEM_FILES: readonly string[] = [
  * writing into its parent's terminal (TIOCSTI, CVE-2017-5226), and here the parent's terminal is the call's own.
  * Known limit: a program in the call can still push input into that same PTY with TIOCSTI, unless the kernel
  * turns it off (Linux 6.2's `dev.tty.legacy_tiocsti`) or a seccomp filter refuses it, as one could before 6.2. The
- * office passes no seccomp filter today, and that is acceptable because the PTY is the call's own: the input it
- * pushes is the call's own input, which reaches no further than the approved command already does. The command
- * could type at a prompt itself that way, a secret one included, but the guard at a secret prompt is there to stop
- * the agent's keys, and the command was approved.
+ * office passes no seccomp filter today. The input goes to whatever program holds the PTY: the call's own, but in the
+ * terminal instrument the owner shares the PTY, so a program the agent's command leaves running can type into the
+ * owner's program there, their ssh included, and at a prompt, a secret one included. The office's own typing waits
+ * for the shell to hold its terminal, which TIOCSTI goes around.
  */
 export function command(policy: SandboxPolicy, argv: readonly string[], { tty = false } = {}): string[] {
   const args = system({ tty, network: policy.network, files: SYSTEM_FILES })

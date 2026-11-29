@@ -113,6 +113,9 @@ while a command runs), and a missing `.mcp.json` can still be created.
   says so: type `exit` until the shell's own prompt is back (after `exec`, that ends the shell), or have your
   employee close it, as they are told to. When even the shell's own prompts can't be told from forged ones (in `sh`,
   `set -a` does that), it says to close the shell.
+- **Jobs.** Ctrl-Z stops the program in front, and the shell is back at its prompt; `fg` brings the program back.
+  Your employee's keys go only into programs their running command started, never into one `fg` brought back from
+  before it: only you type there.
 - **Waits.** A command's reply waits 5 seconds unless your employee asks for longer (at most two minutes): a quick
   command replies with its output, and a longer one runs on while your employee does other work or ends their reply.
   A message for your employee, yours or a note, ends the wait at once, even one sent while their model was still
@@ -369,11 +372,15 @@ a harness they use doesn't. Its lint warns about each allowed server.
 - **Claude Code still loads** managed settings (an administrator's), `~/.claude.json` and its built-in mods, so what
   they turn on applies to your employees' sessions too.
 - **Allowed MCP servers** run as you, outside the fence ([MCP servers](#mcp-servers)).
-- **What your employee leaves in their shell.** OpenCorp tells when a command in your employee's shell ends, and
-  when its prompt is back, from marks the shell prints with a secret each time. A program can't fake them, but shell
-  code a command leaves behind runs inside the shell and can: a function named `builtin` or `/usr/bin/od`, or a trap.
-  Such code can make OpenCorp take a command as ended while it still runs, or a shell as ready for your employee
-  while it isn't. The sandbox still holds every command to your employee's permission.
+- **What your employee leaves in their shell.** OpenCorp takes your employee's shell as back at its prompt only when
+  the operating system says the shell itself holds its terminal, and a mark the shell prints with a secret says so.
+  So nothing a program prints, a remote host's output included, makes OpenCorp type your employee's command into a
+  program you run there, such as your `ssh`. What the operating system can't tell apart is the shell at its prompt
+  from the shell running itself: a `read` you run, or the moment between two programs of your line (`ssh a; ssh b`).
+  Shell code a command leaves behind (a function named `builtin`, or a trap) runs inside the shell and can fake the
+  mark at such a moment, so your employee's next command becomes your `read`'s input, or waits for your next
+  program. A program a command leaves running can also type into the terminal itself on Linux before 6.2, into your
+  `ssh` too. The sandbox still holds every command to your employee's permission.
 - **Unix sockets.** Claude Code's commands can't see `/tmp`, `/run` or `/dev/shm` (nor `/var/folders` on macOS),
   where the sockets of your tmux, ssh-agent and desktop session live. Whether its Linux sandbox also blocks
   connecting to a socket elsewhere is unchecked.

@@ -56,7 +56,8 @@ by name only, and warns when a harness the employee uses doesn't ([MCP servers](
 On Linux, doctor warns when `kernel.yama.ptrace_scope` is 0, or the kernel has no Yama. Then any
 program of yours can read the memory of another, so a program your employee's command starts can read
 the shell it runs in, including the values OpenCorp uses to tell when a command there ends, and fake
-them: OpenCorp would take a command as ended while it still runs. Set it to 1 with
+them: while the shell itself holds its terminal, OpenCorp would take a command as ended while it still
+runs. Set it to 1 with
 `sudo sysctl kernel.yama.ptrace_scope=1`, and add `kernel.yama.ptrace_scope = 1` to a file in
 `/etc/sysctl.d/` to keep it.
 
