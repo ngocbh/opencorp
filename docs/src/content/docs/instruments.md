@@ -75,7 +75,8 @@ says so. In a folder they may write, `.git`'s hooks and config and the project c
 (`.codex/`, `.agents/`, `.claude/`, `.mcp.json`) stay read-only, so a command can't plant something that later runs
 as you. In a folder with no repository, `.git` stays read-only too: your employee can't start one there, so run
 `git init` yourself. On Linux the shell first makes any of those four folders that is missing, empty (`.git` only
-while a command runs), and a missing `.mcp.json` can still be created.
+while a command runs), and a missing `.mcp.json` can still be created. On Linux, 32-bit programs don't run there: the
+sandbox's filter, which keeps a program from typing into the terminal, ends one at its first system call.
 
 - **The mode.** Each command and each line typed into a running command goes through [the mode](#the-mode), decided
   on the whole line: `sca` then `ncel 42` is decided as `scancel 42`. A command runs only as it was decided: if the
@@ -384,8 +385,11 @@ a harness they use doesn't. Its lint warns about each allowed server.
   from the shell running itself: a `read` you run, or the moment between two programs of your line (`ssh a; ssh b`).
   Shell code a command leaves behind (a function named `builtin`, or a trap) runs inside the shell and can fake the
   mark at such a moment, so your employee's next command becomes your `read`'s input, or waits for your next
-  program. A program a command leaves running can also type into the terminal itself on Linux before 6.2, into your
-  `ssh` too. The sandbox still holds every command to your employee's permission.
+  program. A program a command leaves running can also take the terminal from the program you run there, so your next
+  keys go to it: the shell needs that call for its jobs, so the sandbox can't refuse it to other programs. It does
+  refuse the call that types into the terminal itself (`TIOCSTI`), so nothing types into your `ssh`; doctor warns
+  where a Linux kernel can't load that filter ([Check and run](/check-and-run/)). The sandbox still holds every
+  command to your employee's permission.
 - **Unix sockets.** Claude Code's commands can't see `/tmp`, `/run` or `/dev/shm` (nor `/var/folders` on macOS),
   where the sockets of your tmux, ssh-agent and desktop session live. Whether its Linux sandbox also blocks
   connecting to a socket elsewhere is unchecked.
