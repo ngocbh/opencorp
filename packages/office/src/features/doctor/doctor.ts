@@ -564,7 +564,7 @@ export function ptraceCheck(platform: NodeJS.Platform, scope: string | null): Ch
   }
   const reads =
     "a program your employee's command starts can read its shell's memory, and with it the nonces that say where " +
-    "a command ends and that the prompt is back, so it can fake them"
+    "a command ends and that the prompt is back, so it can fake them while the shell itself holds its terminal"
   const detail =
     value === undefined
       ? `this kernel has no Yama (no ${PTRACE_SCOPE}): ${reads}; a kernel with Yama, at ptrace_scope 1, stops it`

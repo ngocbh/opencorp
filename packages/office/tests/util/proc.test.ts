@@ -1,4 +1,4 @@
-/** Process start times, the reaper's match, group kills, `ps` args and polling stops. */
+/** Process start times and states, the reaper's match, group members and kills, `ps` args and polling stops. */
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
@@ -6,11 +6,15 @@ import { expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test
 import {
   args,
   bootTime,
+  groupMembers,
   inOfficeGroup,
   isDaemonLine,
   killGroup,
   linuxStartTime,
   noSuchProcess,
+  processClock,
+  processInfo,
+  programOf,
   sameProcess,
   startTime,
   stopProcess,
@@ -131,6 +135,80 @@ test("bootTime is when this machine booted", () => {
   // Every process started after the boot; the machine booted after 2020 and before now.
   expect(booted!).toBeLessThanOrEqual(startTime(process.pid)!)
   expect(booted!).toBeGreaterThan(Date.UTC(2020, 0) / 1000)
+})
+
+test("processInfo reads a process's group, program, start and state, and a stop and an exec change them", async () => {
+  const gate = path.join(tempDir(), "gate")
+  const g = startGroup(`echo started; while [ ! -e '${gate}' ]; do /bin/sleep 0.05; done; exec /bin/sleep 61`)
+  await g.line()
+  expect(processInfo(g.pid)).toEqual({ group: g.pid, name: "sh", started: g.started!, stopped: false, zombie: false })
+  process.kill(g.pid, "SIGSTOP")
+  await waitFor(() => processInfo(g.pid)?.stopped === true, { timeout: 5000, what: "the stop" })
+  process.kill(g.pid, "SIGCONT")
+  // The exec changes the name, but not the group or the start.
+  fs.writeFileSync(gate, "")
+  await waitFor(() => processInfo(g.pid)?.name === "sleep", { timeout: 5000, what: "the exec" })
+  expect(processInfo(g.pid)).toEqual({ group: g.pid, name: "sleep", started: g.started!, stopped: false, zombie: false })
+  g.child.kill("SIGKILL")
+  await g.exited
+  expect(processInfo(g.pid)).toBeNull()
+  for (const id of [0, 1, -1, 1.5, NaN, 2 ** 31]) expect(processInfo(id)).toBeNull()
+})
+
+test.skipIf(process.platform !== "linux")("processInfo reads a proc dir's stat, its comm holding a space and a paren", () => {
+  const fields = `1 77 ${FIELDS_4_TO_21.split(" ").slice(2).join(" ")} 250 0 0`
+  const stopped = { group: 77, name: "a b) c", started: 1700000002.5, stopped: true, zombie: false }
+  expect(processInfo(4242, procDir(SYSTEM, 4242, `4242 (a b) c) T ${fields}`))).toEqual(stopped)
+  expect(processInfo(4242, procDir(SYSTEM, 4242, `4242 (z) Z ${fields}`))).toMatchObject({ zombie: true, stopped: false })
+  expect(processInfo(4242, procDir(SYSTEM, 4242, `4242 (a) S 1 x ${FIELDS_4_TO_21} 250`))).toBeNull()
+  expect(processInfo(4242, procDir(SYSTEM, 4242))).toBeNull()
+  // The clock reads a process started in this tick as started now: the same number, not a rounding before it.
+  const dir = procDir(SYSTEM, 4242, `4242 (a) S ${fields}`)
+  fs.writeFileSync(path.join(dir, "uptime"), "2.50 9.00\n")
+  expect(processClock(dir)).toBe(processInfo(4242, dir)!.started)
+  fs.writeFileSync(path.join(dir, "uptime"), "2.5 9.00\n")
+  expect(processClock(dir)).toBeNull()
+})
+
+test("programOf tells the program a process runs, and changes when an exec runs another", async () => {
+  const gate = path.join(tempDir(), "gate")
+  const g = startGroup(`echo started; while [ ! -e '${gate}' ]; do /bin/sleep 0.05; done; exec /bin/sleep 61`)
+  await g.line()
+  const before = programOf(g.pid)
+  expect(before).not.toBeNull()
+  expect(programOf(g.pid)).toBe(before)
+  fs.writeFileSync(gate, "")
+  await waitFor(() => processInfo(g.pid)?.name === "sleep", { timeout: 5000, what: "the exec" })
+  expect(programOf(g.pid)).not.toBeNull()
+  expect(programOf(g.pid)).not.toBe(before)
+  expect(programOf(NO_GROUP)).toBeNull()
+})
+
+test("groupMembers lists a group's live processes, and none of another group's", async () => {
+  const g = startGroup("/bin/sleep 61 & echo $!; wait; exec /bin/sleep 61")
+  const sleeper = Number(await g.line())
+  g.track(sleeper, startTime(sleeper))
+  expect(groupMembers(g.pid)?.sort()).toEqual([g.pid, sleeper].sort())
+  const other = startGroup("exec /bin/sleep 61")
+  expect(groupMembers(other.pid)).toEqual([other.pid])
+  process.kill(sleeper, "SIGKILL")
+  await waitFor(() => groupMembers(g.pid)?.length === 1, { timeout: 5000, what: "the sleeper to go" })
+  expect(groupMembers(g.pid)).toEqual([g.pid])
+  expect(groupMembers(NO_GROUP)).toEqual([])
+  expect(groupMembers(1.5)).toBeNull()
+})
+
+test("processClock tells a process started before it from one started after", async () => {
+  const before = startGroup("exec /bin/sleep 61")
+  // Linux counts starts in 10 ms ticks.
+  await Bun.sleep(30)
+  const now = processClock()
+  expect(now).not.toBeNull()
+  expect(Math.abs(now! - Date.now() / 1000)).toBeLessThan(5)
+  await Bun.sleep(30)
+  const after = startGroup("exec /bin/sleep 61")
+  expect(processInfo(before.pid)!.started).toBeLessThan(now!)
+  expect(processInfo(after.pid)!.started).toBeGreaterThanOrEqual(now!)
 })
 
 test("inOfficeGroup tells the office's own group from another", () => {

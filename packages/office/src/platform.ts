@@ -168,10 +168,20 @@ export interface PtyProcess {
    *  full-screen program turns both off. Read from the terminal's side; never set from it (that doesn't reach the
    *  program's line discipline). Both read false once the terminal is closed. */
   modes(): { echo: boolean; canonical: boolean }
-  /** Signals the process group the terminal's session leader leads. A shell with job control puts each job in
-   *  a group of its own, which this misses: the terminal's shell turns job control off, and under
-   *  bubblewrap the PID namespace ends everything anyway. A no-op once the leader has exited: its pid, the
-   *  group's id, may be another process's by then. */
+  /** The terminal's foreground process group (what `tcgetpgrp` on it says), by the id the office's own processes
+   *  see, whatever PID namespace the group runs in; null when it can't be read, the terminal has none, the session
+   *  leader's controlling terminal is no longer the one it had at the first read, or the leader has exited. Bun gives
+   *  no descriptor of the terminal, so it is read through the session leader (`pid`), whose controlling terminal it
+   *  is: Linux's `/proc/<pid>/stat`, macOS's `proc_pidinfo`. Nothing a program prints changes it. */
+  foreground(): number | null
+  /** The pids of the terminal's session, by the ids the office's processes see; null when they can't be listed or the
+   *  leader has exited. Linux: field 6 of every `/proc/<pid>/stat`; macOS, which keeps no session id there: the
+   *  processes whose controlling terminal is the session's (`proc_listpids`). */
+  session(): number[] | null
+  /** Signals the process group the terminal's session leader leads, then every other group of its session: a shell
+   *  with job control puts each job in a group of its own. A process that left the session (`setsid`) is missed:
+   *  under bubblewrap the PID namespace ends it, and on macOS the sandbox's sweep. A no-op once the leader has
+   *  exited: its pid, the group's id, may be another process's by then. */
   kill(signal: NodeJS.Signals): void
   /** The exit code, or null when a signal ended it, once the process has exited and its output has reached
    *  `onData`. The terminal is closed by then, its descriptors released: a descendant that still holds it open
@@ -210,6 +220,8 @@ export function spawnPty(
     },
   })
   const terminal = proc.terminal!
+  // The leader's controlling terminal as the first read found it: a later read of another is no answer.
+  let device: number | null = null
   const exited = proc.exited.then(async (code) => {
     const status = proc.signalCode ? null : code
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -227,18 +239,105 @@ export function spawnPty(
       const flags = terminal.localFlags
       return { echo: (flags & ECHO) !== 0, canonical: (flags & ICANON) !== 0 }
     },
+    foreground: () => {
+      // Set when the leader is reaped: its pid may be another process's after that.
+      if (proc.exitCode !== null || proc.signalCode !== null) return null
+      const found = controllingTerminal(proc.pid)
+      if (found === null) return null
+      device ??= found.device
+      return found.device === device ? found.group : null
+    },
+    session: () => {
+      if (proc.exitCode !== null || proc.signalCode !== null) return null
+      return sessionMembers(proc.pid, device ?? controllingTerminal(proc.pid)?.device ?? null)?.map((m) => m.pid) ?? null
+    },
     kill: (signal) => {
       // Set when the leader is reaped, before `exited` resolves.
       if (proc.exitCode !== null || proc.signalCode !== null) return
-      try {
-        process.kill(-proc.pid, signal)
-      } catch {
-        // The group is gone.
+      // Listed while the leader still holds the session: a job's group outlives the signal that ends the leader.
+      const jobs = sessionGroups(proc.pid, device ?? controllingTerminal(proc.pid)?.device ?? null)
+      for (const group of [proc.pid, ...jobs]) {
+        try {
+          process.kill(-group, signal)
+        } catch {
+          // The group is gone.
+        }
       }
     },
     exited,
     close: () => terminal.close(),
   }
+}
+
+/** `pid`'s controlling terminal, as its device number, and that terminal's foreground process group, by the ids the
+ *  office's processes see; null when it can't be read, or `pid` has no controlling terminal or the terminal no
+ *  foreground group. Linux: fields 7 and 8 of `/proc/<pid>/stat`, which the kernel numbers in the namespace of the
+ *  `/proc` it reads; macOS: `e_tdev` and `e_tpgid` of `proc_pidinfo(PROC_PIDTBSDINFO)`. */
+function controllingTerminal(pid: number): { device: number; group: number } | null {
+  if (process.platform === "darwin") {
+    const info = procBsdInfo(pid)
+    return info === null || info.terminal === null || info.terminalGroup < 2
+      ? null
+      : { device: info.terminal, group: info.terminalGroup }
+  }
+  if (process.platform !== "linux") return null
+  let stat: string
+  try {
+    stat = fs.readFileSync(`/proc/${pid}/stat`, "latin1")
+  } catch {
+    return null
+  }
+  // The comm (field 2) may hold spaces and parens, so the fields start after the last ")": rest[0] is field 3.
+  const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+  const device = Number(rest[4])
+  const group = Number(rest[5])
+  // tpgid is -1 with no foreground group, tty_nr 0 with no terminal.
+  if (!Number.isSafeInteger(device) || device === 0 || !Number.isSafeInteger(group) || group < 2) return null
+  return { device, group }
+}
+
+/** The processes of the session `leader` leads, with their groups, by the ids the office's processes see; null when
+ *  they can't be listed. Linux: fields 5 and 6 of every `/proc/<pid>/stat`; macOS, which keeps no session id there:
+ *  the processes whose controlling terminal is the session's, `device` (`proc_listpids`). */
+function sessionMembers(leader: number, device: number | null): { pid: number; group: number }[] | null {
+  const members: { pid: number; group: number }[] = []
+  if (process.platform === "darwin") {
+    const pids = device === null ? null : terminalPids(device)
+    if (pids === null) return null
+    for (const pid of pids) {
+      const group = procBsdInfo(pid)?.group
+      if (group !== undefined && group >= 2) members.push({ pid, group })
+    }
+    return members
+  }
+  if (process.platform !== "linux") return null
+  let names: string[]
+  try {
+    names = fs.readdirSync("/proc")
+  } catch {
+    return null
+  }
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue
+    let stat: string
+    try {
+      stat = fs.readFileSync(`/proc/${name}/stat`, "latin1")
+    } catch {
+      continue
+    }
+    // As in controllingTerminal: rest[2] is field 5 (the group), rest[3] field 6 (the session).
+    const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+    const group = Number(rest[2])
+    if (Number(rest[3]) === leader && Number.isSafeInteger(group) && group >= 2) members.push({ pid: Number(name), group })
+  }
+  return members
+}
+
+/** The process groups of the session `leader` leads, but its own (`sessionMembers`); none when they can't be listed. */
+function sessionGroups(leader: number, device: number | null): number[] {
+  const groups = new Set((sessionMembers(leader, device) ?? []).map((member) => member.group))
+  groups.delete(leader)
+  return [...groups]
 }
 
 const SANDBOX_FILTER_NONE = 0
@@ -295,8 +394,11 @@ export function sandboxCheck(pid: number, operation: string | null, path?: strin
   return check(pid, cString(operation), pathFilter, cString(path!))
 }
 
-/** libproc's `proc_listallpids`, `proc_listpgrppids` and `proc_pidinfo`, as declared through bun:ffi. */
+/** libproc's `proc_listpids`, `proc_pidpath`, `proc_listallpids`, `proc_listpgrppids` and `proc_pidinfo`, as declared
+ *  through bun:ffi. */
 type LibProc = {
+  proc_listpids: (type: number, info: number, buffer: Int32Array | null, bytes: number) => number
+  proc_pidpath: (pid: number, buffer: Uint8Array, bytes: number) => number
   proc_listallpids: (buffer: Int32Array | null, bytes: number) => number
   proc_listpgrppids: (pgid: number, buffer: Int32Array | null, bytes: number) => number
   proc_pidinfo: (pid: number, flavor: number, arg: bigint, buffer: Uint8Array, bytes: number) => number
@@ -305,8 +407,10 @@ let libProc: LibProc | undefined
 
 /** Opens libproc on first use, so importing this file works where there is no libproc. */
 function loadLibProc(): LibProc {
-  const { ptr: P, i32: I, u64: U } = FFIType
+  const { ptr: P, i32: I, u32: U32, u64: U } = FFIType
   libProc ??= dlopen("/usr/lib/libproc.dylib", {
+    proc_listpids: { args: [I, I, P, I], returns: I },
+    proc_pidpath: { args: [I, P, U32], returns: I },
     proc_listallpids: { args: [P, I], returns: I },
     proc_listpgrppids: { args: [I, P, I], returns: I },
     proc_pidinfo: { args: [I, I, U, P, I], returns: I },
@@ -324,6 +428,32 @@ export function listAllPids(): number[] {
   const got = lib.proc_listallpids(pids, pids.byteLength)
   if (got < 0) throw new Error("proc_listallpids failed")
   return Array.from(pids.subarray(0, got))
+}
+
+// proc_listpids's type for the processes whose controlling terminal is the device it is given.
+const PROC_TTY_ONLY = 3
+
+/** The pids whose controlling terminal is `device` (libproc `proc_listpids(PROC_TTY_ONLY)`); null when the listing
+ *  fails. macOS only. */
+function terminalPids(device: number): number[] | null {
+  const lib = loadLibProc()
+  // In bytes, as proc_listallpids; the result is in bytes too.
+  const bytes = lib.proc_listpids(PROC_TTY_ONLY, device, null, 0)
+  if (bytes <= 0) return null
+  const pids = new Int32Array(bytes / 4 + 64)
+  const got = lib.proc_listpids(PROC_TTY_ONLY, device, pids, pids.byteLength)
+  return got <= 0 ? null : Array.from(pids.subarray(0, got / 4)).filter((pid) => pid >= 2)
+}
+
+// The longest path proc_pidpath writes (PROC_PIDPATHINFO_MAXSIZE).
+const PIDPATH_MAX = 4096
+
+/** The path of the program `pid` runs (libproc `proc_pidpath`), or null when it can't be read. macOS only. */
+export function procPath(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid < 2 || pid > 0x7fffffff) return null
+  const buffer = new Uint8Array(PIDPATH_MAX)
+  const length = loadLibProc().proc_pidpath(pid, buffer, PIDPATH_MAX)
+  return length <= 0 ? null : Buffer.from(buffer.subarray(0, length)).toString("utf8")
 }
 
 const PROC_PIDTBSDINFO = 3
@@ -345,6 +475,65 @@ export function procStartTime(pid: number): number | null {
   const view = new DataView(info.buffer)
   if (view.getUint32(12, true) !== pid) return null
   return Number(view.getBigUint64(120, true)) + Number(view.getBigUint64(128, true)) / 1e6
+}
+
+// More of struct proc_bsdinfo: pbi_status (u32) at 4, pbi_comm (char[16]) at 48, pbi_pgid (u32) at 100, e_tdev (u32)
+// at 108, e_tpgid (u32) at 112. pbi_status of a stopped process; e_tdev of none (NODEV).
+const SSTOP = 4
+const NODEV = 0xffffffff
+
+/** What libproc's `proc_pidinfo(PROC_PIDTBSDINFO)` says of `pid` now, zombies included: its state (stopped or a
+ *  zombie), its program's name (`comm`, at most 16 bytes), its process group, its controlling terminal's device and
+ *  that terminal's foreground group (null and 0 without one), and its start (as `procStartTime`); null when it
+ *  can't be read: no such process, another user's process, or an id outside 2..2^31 − 1. macOS only. */
+export function procBsdInfo(pid: number): {
+  stopped: boolean
+  zombie: boolean
+  name: string
+  group: number
+  terminal: number | null
+  terminalGroup: number
+  started: number
+} | null {
+  if (!Number.isInteger(pid) || pid < 2 || pid > 0x7fffffff) return null
+  const info = new Uint8Array(BSDINFO_SIZE)
+  const size = loadLibProc().proc_pidinfo(pid, PROC_PIDTBSDINFO, 1n, info, BSDINFO_SIZE)
+  if (size !== BSDINFO_SIZE) return null
+  const view = new DataView(info.buffer)
+  if (view.getUint32(12, true) !== pid) return null
+  const status = view.getUint32(4, true)
+  const comm = info.subarray(48, 64)
+  const end = comm.indexOf(0)
+  const device = view.getUint32(108, true)
+  return {
+    stopped: status === SSTOP,
+    zombie: status === SZOMB,
+    name: Buffer.from(end < 0 ? comm : comm.subarray(0, end)).toString("latin1"),
+    group: view.getUint32(100, true),
+    terminal: device === NODEV || device === 0 ? null : device,
+    terminalGroup: view.getUint32(112, true),
+    started: Number(view.getBigUint64(120, true)) + Number(view.getBigUint64(128, true)) / 1e6,
+  }
+}
+
+/** The members of process group `pgid` (libproc `proc_listpgrppids`) but zombies, whoever's they are; a member that
+ *  can't be read counts. Null when the listing fails or `pgid` is outside 2..2^31 − 1. macOS only. */
+export function groupPids(pgid: number): number[] | null {
+  if (!Number.isInteger(pgid) || pgid < 2 || pgid > 0x7fffffff) return null
+  const lib = loadLibProc()
+  // As in listAllPids: bytes in, a count out; with no buffer the count is an upper bound.
+  const count = lib.proc_listpgrppids(pgid, null, 0)
+  if (count < 0) return null
+  const pids = new Int32Array(count + 64)
+  const got = lib.proc_listpgrppids(pgid, pids, pids.byteLength)
+  if (got < 0) return null
+  const info = new Uint8Array(SHORTINFO_SIZE)
+  const view = new DataView(info.buffer)
+  return Array.from(pids.subarray(0, got)).filter((pid) => {
+    const size = lib.proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 1n, info, SHORTINFO_SIZE)
+    if (size !== SHORTINFO_SIZE || view.getUint32(0, true) !== pid) return true
+    return view.getUint32(8, true) === pgid && view.getUint32(12, true) !== SZOMB
+  })
 }
 
 const PROC_PIDT_SHORTBSDINFO = 13

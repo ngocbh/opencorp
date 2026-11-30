@@ -1321,7 +1321,7 @@ test("doctor's terminal line says a sandboxed program runs on a terminal", async
 test("on Linux, doctor warns when a program can read the memory of the shell that runs it (ptrace_scope 0, or no Yama)", () => {
   const reads =
     "a program your employee's command starts can read its shell's memory, and with it the nonces that say where " +
-    "a command ends and that the prompt is back, so it can fake them"
+    "a command ends and that the prompt is back, so it can fake them while the shell itself holds its terminal"
   expect(doctor.ptraceCheck("linux", "0\n")).toEqual({
     name: "ptrace",
     status: "warn",
