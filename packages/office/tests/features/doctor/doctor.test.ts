@@ -1369,15 +1369,15 @@ test("on Linux, doctor warns when the sandbox loads no seccomp filter and the ke
   const types =
     "a program your employee's command leaves running can type into what you run in their terminal, your ssh included"
   const keep = "(`sudo sysctl dev.tty.legacy_tiocsti=0`, and `dev.tty.legacy_tiocsti = 0` in a file in /etc/sysctl.d to keep it)"
-  const problem = "this kernel's seccomp filters can't return kill_process"
-  expect(doctor.tiocstiCheck("linux", problem, null)).toEqual({
+  const problem = "this kernel's seccomp filters can't return errno"
+  expect(doctor.tiocstiCheck("linux", problem, null, null)).toEqual({
     name: "tiocsti",
     status: "warn",
     detail:
       `the sandbox loads no seccomp filter (${problem}), and this kernel lets a program push input into its terminal ` +
       `(TIOCSTI): ${types}; on Linux 6.2 or later, set \`dev.tty.legacy_tiocsti\` to 0 ${keep}`,
   })
-  expect(doctor.tiocstiCheck("linux", problem, "1\n")).toEqual({
+  expect(doctor.tiocstiCheck("linux", problem, "1\n", null)).toEqual({
     name: "tiocsti",
     status: "warn",
     detail:
@@ -1385,23 +1385,40 @@ test("on Linux, doctor warns when the sandbox loads no seccomp filter and the ke
       `into its terminal (TIOCSTI): ${types}; set it to 0 ${keep}`,
   })
   // A kernel that refuses TIOCSTI needs no filter for it.
-  expect(doctor.tiocstiCheck("linux", problem, "0\n")).toEqual({
+  expect(doctor.tiocstiCheck("linux", problem, "0\n", null)).toEqual({
     name: "tiocsti",
     status: "ok",
     detail: `dev.tty.legacy_tiocsti is 0: no program can type into its terminal, though the sandbox loads no seccomp filter (${problem})`,
   })
   for (const legacy of [null, "1\n", "0\n"]) {
-    expect(doctor.tiocstiCheck("linux", null, legacy)).toEqual({
+    expect(doctor.tiocstiCheck("linux", null, legacy, null)).toEqual({
       name: "tiocsti",
       status: "ok",
       detail: "the sandbox refuses TIOCSTI and TIOCLINUX: no program your employee's command starts can type into its terminal",
     })
   }
   // Seatbelt's terminal profiles refuse it.
-  expect(doctor.tiocstiCheck("darwin", problem, null)).toBeNull()
+  expect(doctor.tiocstiCheck("darwin", problem, null, null)).toBeNull()
 })
 
-test("doctor's TIOCSTI line follows the ptrace line, on Linux only, and only warns", async () => {
+test("on Linux, doctor's TIOCSTI line isn't ok while the sandbox doesn't run, filter or not, unless the kernel refuses it", () => {
+  const sandbox = "bwrap: setting up uid map: Permission denied"
+  for (const problem of [null, "this kernel's seccomp filters can't return errno"]) {
+    expect(doctor.tiocstiCheck("linux", problem, null, sandbox)).toEqual({
+      name: "tiocsti",
+      status: "warn",
+      detail:
+        "the sandbox doesn't run (see the sandbox line), so its seccomp filter refuses nothing, and this kernel lets a " +
+        "program push input into its terminal (TIOCSTI): a program your employee's command leaves running can type " +
+        "into what you run in their terminal, your ssh included; on Linux 6.2 or later, set `dev.tty.legacy_tiocsti` " +
+        "to 0 (`sudo sysctl dev.tty.legacy_tiocsti=0`, and `dev.tty.legacy_tiocsti = 0` in a file in /etc/sysctl.d to " +
+        "keep it)",
+    })
+    expect(doctor.tiocstiCheck("linux", problem, "0\n", sandbox)).toMatchObject({ name: "tiocsti", status: "ok" })
+  }
+})
+
+test("doctor's TIOCSTI line follows the ptrace line, on Linux only, takes the sandbox line's word, and only warns", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir)
   const unfiltered = { seccompProblem: () => "no filter here", legacyTiocsti: () => null }
@@ -1411,6 +1428,12 @@ test("doctor's TIOCSTI line follows the ptrace line, on Linux only, and only war
   expect(byName(linux).tiocsti!.status).toBe("warn")
   expect(doctor.exitCode(linux.filter((c) => c.name === "tiocsti"))).toBe(0)
   expect(byName(await runChecks(dir, paths, unfiltered)).tiocsti).toBeUndefined()
+  // A filter, but a sandbox that doesn't run.
+  const filtered = { seccompProblem: () => null, legacyTiocsti: () => null }
+  const down = await runChecks(dir, paths, { platform: "linux", probe: async () => "bwrap: no", ...filtered })
+  expect(byName(down).sandbox!.status).toBe("fail")
+  expect(byName(down).tiocsti!.status).toBe("warn")
+  expect(byName(await runChecks(dir, paths, { platform: "linux", ...filtered })).tiocsti!.status).toBe("ok")
 })
 
 test("doctor's terminal line fails with the fix when a sandboxed program can't run on a terminal", async () => {

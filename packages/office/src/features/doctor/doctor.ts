@@ -589,22 +589,30 @@ function readLegacyTiocsti(): string | null {
 
 /**
  * On Linux, whether a program your employee's command leaves running in their terminal can push input into it
- * (TIOCSTI), and so type into what you run there: not when the sandbox loads its seccomp filter (`problem` is null,
- * else why it can't), nor when the kernel refuses it (`legacy`, `LEGACY_TIOCSTI`'s text, is 0; null without that
- * file, as before Linux 6.2, which allows it). Null elsewhere: there Seatbelt's profile refuses it.
+ * (TIOCSTI), and so type into what you run there: not when the sandbox runs (`sandbox`, the sandbox line's problem,
+ * is null) and loads its seccomp filter (`problem` is null, else why it can't), nor when the kernel refuses it
+ * (`legacy`, `LEGACY_TIOCSTI`'s text, is 0; null without that file, as before Linux 6.2, which allows it). Null
+ * elsewhere: there Seatbelt's profile refuses it.
  */
-export function tiocstiCheck(platform: NodeJS.Platform, problem: string | null, legacy: string | null): Check | null {
+export function tiocstiCheck(
+  platform: NodeJS.Platform,
+  problem: string | null,
+  legacy: string | null,
+  sandbox: string | null,
+): Check | null {
   if (platform !== "linux") return null
-  if (problem === null) {
+  if (problem === null && sandbox === null) {
     const detail =
       "the sandbox refuses TIOCSTI and TIOCLINUX: no program your employee's command starts can type into its terminal"
     return { name: "tiocsti", status: "ok", detail }
   }
+  const unfiltered =
+    sandbox !== null
+      ? "the sandbox doesn't run (see the sandbox line), so its seccomp filter refuses nothing"
+      : `the sandbox loads no seccomp filter (${problem})`
   const value = legacy?.trim()
   if (value === "0") {
-    const detail =
-      "dev.tty.legacy_tiocsti is 0: no program can type into its terminal, though the sandbox loads no seccomp " +
-      `filter (${problem})`
+    const detail = `dev.tty.legacy_tiocsti is 0: no program can type into its terminal, though ${unfiltered}`
     return { name: "tiocsti", status: "ok", detail }
   }
   const kernel =
@@ -615,8 +623,8 @@ export function tiocstiCheck(platform: NodeJS.Platform, problem: string | null, 
     (value === undefined ? "on Linux 6.2 or later, set `dev.tty.legacy_tiocsti` to 0" : "set it to 0") +
     " (`sudo sysctl dev.tty.legacy_tiocsti=0`, and `dev.tty.legacy_tiocsti = 0` in a file in /etc/sysctl.d to keep it)"
   const detail =
-    `the sandbox loads no seccomp filter (${problem}), and ${kernel}: a program your employee's command leaves ` +
-    `running can type into what you run in their terminal, your ssh included; ${fix}`
+    `${unfiltered}, and ${kernel}: a program your employee's command leaves running can type into what you run in ` +
+    `their terminal, your ssh included; ${fix}`
   return { name: "tiocsti", status: "warn", detail }
 }
 
@@ -1647,7 +1655,8 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
   const ptrace = ptraceCheck(host.platform, (options.ptraceScope ?? readPtraceScope)())
   if (ptrace !== null) found.push(ptrace)
   const unfiltered = (options.seccompProblem ?? (() => hostFilter().problem))()
-  const typing = tiocstiCheck(host.platform, unfiltered, (options.legacyTiocsti ?? readLegacyTiocsti)())
+  const legacy = (options.legacyTiocsti ?? readLegacyTiocsti)()
+  const typing = tiocstiCheck(host.platform, unfiltered, legacy, problem || null)
   if (typing !== null) found.push(typing)
   // A store that failed its own check has no worked folders to read.
   const folders =
