@@ -61,6 +61,13 @@ runs. Set it to 1 with
 `sudo sysctl kernel.yama.ptrace_scope=1`, and add `kernel.yama.ptrace_scope = 1` to a file in
 `/etc/sysctl.d/` to keep it.
 
+On Linux, the sandbox stops a program from typing into its terminal (the `TIOCSTI` call) with a seccomp
+filter. Doctor warns when the sandbox can't load that filter (a kernel older than 4.14, or one without
+seccomp filters) and the kernel allows the call: then a program your employee's command leaves running
+can type into what you run in their terminal, your `ssh` included. On Linux 6.2 or later, turn the call
+off with `sudo sysctl dev.tty.legacy_tiocsti=0`, and add `dev.tty.legacy_tiocsti = 0` to a file in
+`/etc/sysctl.d/` to keep it.
+
 Codex and Claude Code run as you. Doctor fails, without running it, a Codex or Claude Code that
 someone else could change: one the group or others may write, or one in a folder an employee may
 write.
