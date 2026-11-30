@@ -45,16 +45,15 @@ export const SSH_SYSTEM_FILES: readonly string[] = [
  *
  * With `tty` the call keeps the terminal it was started on: no new session, so a program can read `/dev/tty`
  * (ssh's prompts). That terminal is the instrument's own PTY, never the owner's: `--new-session` stops a call
- * writing into its parent's terminal (TIOCSTI, CVE-2017-5226), and here the parent's terminal is the call's own.
- * Known limit: a program in the call can still push input into that same PTY with TIOCSTI, unless the kernel
- * turns it off (Linux 6.2's `dev.tty.legacy_tiocsti`) or a seccomp filter refuses it, as one could before 6.2. The
- * office passes no seccomp filter today. The input goes to whatever program holds the PTY: the call's own, but in the
- * terminal instrument the owner shares the PTY, so a program the agent's command leaves running can type into the
- * owner's program there, their ssh included, and at a prompt, a secret one included. The office's own typing waits
- * for the shell to hold its terminal, which TIOCSTI goes around.
+ * writing into its parent's terminal (TIOCSTI, CVE-2017-5226), and here the parent's terminal is the call's own. In
+ * the terminal instrument the owner shares that PTY, so a program the agent's command leaves running could push input
+ * into it, to whatever program the owner runs there, their ssh included. The sandbox's seccomp filter stops that
+ * (`seccomp.ts`: it refuses TIOCSTI and TIOCLINUX), as Linux 6.2's `dev.tty.legacy_tiocsti` off does: bubblewrap
+ * reads it from the descriptor `seccomp`, which the spawn hands it, and closes it before the call runs. A call given
+ * `seccomp` but not that descriptor fails to start.
  */
-export function command(policy: SandboxPolicy, argv: readonly string[], { tty = false } = {}): string[] {
-  const args = system({ tty, network: policy.network, files: SYSTEM_FILES })
+export function command(policy: SandboxPolicy, argv: readonly string[], options: CallOptions = {}): string[] {
+  const args = system({ ...options, network: policy.network, files: SYSTEM_FILES })
   for (const p of policy.readOnly) args.push("--ro-bind-try", p, p)
   args.push("--bind", policy.tmpdir, policy.tmpdir)
   const ws = policy.workspace
@@ -72,18 +71,18 @@ export function command(policy: SandboxPolicy, argv: readonly string[], { tty = 
  * Returns the `bwrap` argv that runs `argv` under the SSH-only `policy`.
  *
  * The call shares the host's network and otherwise gets what `command` gives a call: its own namespaces, `/proc`
- * and `/dev`, and a new session unless `tty`. It sees the system paths and `SSH_SYSTEM_FILES` read-only, the
- * policy's copies of the system's ssh config over the originals, then the policy's read-only paths, its writable
- * files over them (so `~/.ssh/known_hosts` takes writes inside the read-only `~/.ssh`), a test's own folder
- * read-write, its sockets read-only, and its temp folder, where it starts; then, with a wrapper, the real ssh at
- * `REAL_SSH` and the wrapper over every other ssh (`SshPolicy.sshOver`). Nothing else of the home or of hq is mounted:
- * not the model's sign-in, another destination's folder or a control-socket folder (`hq/cm-*`).
+ * and `/dev`, a new session unless `tty`, and the seccomp filter at `seccomp`. It sees the system paths and
+ * `SSH_SYSTEM_FILES` read-only, the policy's copies of the system's ssh config over the originals, then the policy's
+ * read-only paths, its writable files over them (so `~/.ssh/known_hosts` takes writes inside the read-only `~/.ssh`),
+ * a test's own folder read-write, its sockets read-only, and its temp folder, where it starts; then, with a wrapper,
+ * the real ssh at `REAL_SSH` and the wrapper over every other ssh (`SshPolicy.sshOver`). Nothing else of the home or
+ * of hq is mounted: not the model's sign-in, another destination's folder or a control-socket folder (`hq/cm-*`).
  *
  * Each writable file is a mount point in a read-only folder, so the call can write its data but can't remove,
  * rename or link it. A socket takes connections on a read-only mount, and nothing else.
  */
-export function sshCommand(policy: SshPolicy, argv: readonly string[], { tty = false } = {}): string[] {
-  const args = system({ tty, network: true, files: [...SYSTEM_FILES, ...SSH_SYSTEM_FILES] })
+export function sshCommand(policy: SshPolicy, argv: readonly string[], options: CallOptions = {}): string[] {
+  const args = system({ ...options, network: true, files: [...SYSTEM_FILES, ...SSH_SYSTEM_FILES] })
   // Over the system's own: ssh refuses root's configs, which the user namespace shows as nobody's.
   for (const [copy, target] of policy.systemConfig) args.push("--ro-bind", copy, target)
   for (const p of policy.readOnly) args.push("--ro-bind-try", p, p)
@@ -98,11 +97,21 @@ export function sshCommand(policy: SshPolicy, argv: readonly string[], { tty = f
   return [...args, "--remount-ro", "/", "--chdir", policy.tmpdir, "--", ...argv]
 }
 
-/** The start of every call's argv: the namespaces, a new session unless `tty`, the network only if `network`, the
- *  system directories, `files` (and `NETWORK_PATHS` with the network) read-only, `/proc` and `/dev`. */
-function system({ tty, network, files }: { tty: boolean; network: boolean; files: readonly string[] }): string[] {
+/** How a call runs: on the terminal it was started on (`tty`), and with the seccomp filter bubblewrap reads from the
+ *  descriptor `seccomp`. */
+export interface CallOptions {
+  tty?: boolean
+  seccomp?: number
+}
+
+/** The start of every call's argv: the namespaces, a new session unless `tty`, the seccomp filter at `seccomp`, the
+ *  network only if `network`, the system directories, `files` (and `NETWORK_PATHS` with the network) read-only,
+ *  `/proc` and `/dev`. */
+function system(options: CallOptions & { network: boolean; files: readonly string[] }): string[] {
+  const { tty = false, seccomp, network, files } = options
   const args = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"]
   if (!tty) args.push("--new-session")
+  if (seccomp !== undefined) args.push("--seccomp", String(seccomp))
   if (!network) args.push("--unshare-net")
   for (const p of SYSTEM_DIRS) {
     if (lstat(p)?.isSymbolicLink()) args.push("--symlink", fs.readlinkSync(p), p)

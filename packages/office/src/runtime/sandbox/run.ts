@@ -18,6 +18,7 @@ import {
   spawnPty,
 } from "../../platform.ts"
 import { helperFiles, isInside, type SandboxPolicy } from "./policy.ts"
+import { hostFilter } from "./seccomp.ts"
 import { profile, sshProfile } from "./seatbelt.ts"
 import type { SshPolicy } from "./ssh_policy.ts"
 
@@ -155,11 +156,35 @@ function callCap(): number | null {
   return officeCap
 }
 
+/** The descriptor a Linux call's bubblewrap reads the sandbox's seccomp filter from (`hostFilter`), where this machine
+ *  has one: the call's spawn hands it `filterInput()` there. */
+export const FILTER_FD = 3
+
+/** A new pipe's read end holding the sandbox's seccomp filter, for a Linux call's spawn to hand its bubblewrap at
+ *  `FILTER_FD` and then close; undefined where the machine has no filter (and the argv names none). The write end is
+ *  closed already, so bubblewrap reads to the end. */
+export function filterInput(): number | undefined {
+  const { program } = hostFilter()
+  if (program === null) return undefined
+  const [read, write] = pipe()
+  try {
+    // A pipe takes a write of up to 4 KiB whole; the filter is a hundred bytes.
+    fs.writeSync(write, program)
+  } catch (error) {
+    fs.closeSync(read)
+    throw error
+  } finally {
+    fs.closeSync(write)
+  }
+  return read
+}
+
 /** Returns the host argv that runs `argv` under `policy` on `platform`.
  *
- *  `canary` marks the call's processes on macOS (see `escapees.ts`). `nproc` caps the call's soft and hard
- *  RLIMIT_NPROC (default: the office's cap, see `processCap`; null: no cap) through a `/bin/sh` that then
- *  execs the runner, so the pid, the process group and bwrap's `--die-with-parent` stay the same. Throws
+ *  `canary` marks the call's processes on macOS (see `escapees.ts`). On Linux, where this machine has the seccomp
+ *  filter, bubblewrap reads it from `FILTER_FD`, which the spawn must hand it (`filterInput`). `nproc` caps the call's
+ *  soft and hard RLIMIT_NPROC (default: the office's cap, see `processCap`; null: no cap) through a `/bin/sh` that
+ *  then execs the runner, so the pid, the process group and bwrap's `--die-with-parent` stay the same. Throws
  *  `SandboxUnavailable` when the platform is neither macOS nor Linux, and a `RangeError` when `nproc` is not a
  *  positive safe integer. */
 export function command(
@@ -204,7 +229,8 @@ function runner(
     const text = ssh ? sshProfile(policy, { canary, tty }) : profile(policy, { canary, tty })
     sandboxed = tty ? ["/bin/sh", "-c", TTY_SCRIPT, "sh", text, ...argv] : ["/usr/bin/sandbox-exec", "-p", text, ...argv]
   } else if (platform.startsWith("linux")) {
-    sandboxed = ssh ? bwrap.sshCommand(policy, argv, { tty }) : bwrap.command(policy, argv, { tty })
+    const options = { tty, ...(hostFilter().program === null ? {} : { seccomp: FILTER_FD }) }
+    sandboxed = ssh ? bwrap.sshCommand(policy, argv, options) : bwrap.command(policy, argv, options)
   } else throw new SandboxUnavailable(`no sandbox for platform ${JSON.stringify(platform)}`)
   const n = nproc === undefined ? callCap() : nproc
   if (n === null) return sandboxed
@@ -249,7 +275,7 @@ export interface RunOptions {
  * seconds pass, or when `signal` aborts; on macOS it is stopped first, so a shell whose
  * step dies first can't run its next step before its own kill. On macOS, processes that left
  * the group with `setsid` are then found and killed too; on Linux the pid namespace
- * dies with the call.
+ * dies with the call, and bubblewrap loads the sandbox's seccomp filter (`filterInput`).
  * Each output stream keeps its first `maxOutput` and last `tailOutput` bytes, and counts
  * all of them. Rejects with the spawn error when the call can't start, `SandboxUnavailable`
  * on an unsupported platform, a `RangeError` for a `timeout` or `tailOutput` out of range
@@ -430,7 +456,8 @@ function holdGitFor(policy: CallPolicy): (() => void) | undefined {
 }
 
 /** Starts `argv` under `policy` on a new PTY, keeping that terminal (see `terminalCommand`), in the workspace (an
- *  SSH-only call: its temp folder), with `scrubbedEnv` plus `TERM` (`xterm-256color`) and `env`. `track` records it
+ *  SSH-only call: its temp folder), with `scrubbedEnv` plus `TERM` (`xterm-256color`) and `env`; on Linux under the
+ *  sandbox's seccomp filter, which refuses TIOCSTI on that terminal (`filterInput`). `track` records it
  *  for the start-up reaper, as `run` does. The caller ends it with `kill`; the terminal closes by itself once the
  *  call ends (see `PtyProcess.exited`), or earlier with `close`. Once the leader exits, its group is killed and, on
  *  macOS, the canary's sweep runs, as `run`'s do; then `track`'s cleanup runs, and only then does `exited` resolve
@@ -450,20 +477,25 @@ export function startOnTerminal(
   const { cols, rows, onData, env = {}, track } = options
   const canary = process.platform === "darwin" ? new Canary(writableDirs(policy)) : undefined
   let releaseGit: (() => void) | undefined
+  let filter: number | undefined
   let pty: PtyProcess
   try {
     releaseGit = holdGitFor(policy)
+    filter = process.platform === "linux" ? filterInput() : undefined
     pty = spawnPty(terminalCommand(policy, argv, canary?.allowed), {
       cwd: workDir(policy),
       env: { ...scrubbedEnv(policy), TERM: "xterm-256color", ...env },
       cols,
       rows,
       onData,
+      fds: filter === undefined ? [] : [filter],
     })
   } catch (error) {
     canary?.close()
     releaseGit?.()
     throw error
+  } finally {
+    if (filter !== undefined) fs.closeSync(filter)
   }
   let untrack: (() => void) | undefined
   let trackFailed: { error: unknown } | undefined
@@ -496,27 +528,30 @@ export function startOnTerminal(
 }
 
 /** Real pipes for a call's stdio, for Linux, where the runtime's "pipe" is a socketpair and opening /dev/stdout,
- *  /dev/stderr or /dev/fd/N on a socket fails (ENXIO), unlike Python's pipes. `stdio` holds the child's ends,
- *  which `closeChildEnds()` closes here once the child holds its copies; each output stream closes its own fd,
- *  and `stdin` is the input's write end, for the caller to close. */
+ *  /dev/stderr or /dev/fd/N on a socket fails (ENXIO), unlike Python's pipes; and the seccomp filter's
+ *  (`filterInput`), at `FILTER_FD`. `stdio` holds the child's ends, which `closeChildEnds()` closes here once the
+ *  child holds its copies; each output stream closes its own fd, and `stdin` is the input's write end, for the caller
+ *  to close. */
 function ownPipes(withStdin: boolean) {
   let out: [number, number] | undefined
   let err: [number, number] | undefined
   let input: [number, number] | undefined
+  let filter: number | undefined
   try {
     out = pipe()
     err = pipe()
     if (withStdin) input = pipe()
+    filter = filterInput()
   } catch (error) {
-    for (const fd of [...(out ?? []), ...(err ?? [])]) fs.closeSync(fd)
+    for (const fd of [...(out ?? []), ...(err ?? []), ...(input ?? [])]) fs.closeSync(fd)
     throw error
   }
-  const childEnds = [out[1], err[1], ...(input ? [input[0]] : [])]
+  const childEnds = [out[1], err[1], ...(input ? [input[0]] : []), ...(filter === undefined ? [] : [filter])]
   // The runtime's pipe streams poll on the event loop; node:fs streams would hold an fs pool thread (one per
   // core) per pending read or write on a blocking pipe, so a few quiet calls would stall every other call's
   // output and every fs call in the office.
   return {
-    stdio: [input ? input[0] : "ignore", out[1], err[1]] as StdioOptions,
+    stdio: [input ? input[0] : "ignore", out[1], err[1], ...(filter === undefined ? [] : [filter])] as StdioOptions,
     stdin: input?.[1],
     stdout: pipeReadable(out[0]),
     stderr: pipeReadable(err[0]),

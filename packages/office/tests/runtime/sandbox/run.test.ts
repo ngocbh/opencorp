@@ -12,6 +12,7 @@ import * as bwrap from "../../../src/runtime/sandbox/bwrap.ts"
 import {
   capture,
   command,
+  FILTER_FD,
   fsHelper,
   processCap,
   refusal,
@@ -23,12 +24,15 @@ import {
   terminalCommand,
 } from "../../../src/runtime/sandbox/run.ts"
 import { profile, sshProfile } from "../../../src/runtime/sandbox/seatbelt.ts"
+import { hostFilter } from "../../../src/runtime/sandbox/seccomp.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import { envInChild, gone, goldenPolicy, goldenSshPolicy, helperTool, makePolicy, sandboxAvailable } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
 
 const BUN_FLAGS = ["--no-install", "--no-env-file", "--config=/dev/null"]
+/** What a Linux call's bubblewrap argv takes for the seccomp filter, where this machine has one. */
+const FILTERED = hostFilter().program === null ? {} : { seccomp: FILTER_FD }
 
 function sh(policy: SandboxPolicy, script: string, options?: RunOptions) {
   return run(policy, ["/bin/sh", "-c", script], options)
@@ -462,6 +466,42 @@ test("unsupported platform", () => {
   expect(() => command(makePolicy().make(), ["x"], undefined, "win32")).toThrow(SandboxUnavailable)
 })
 
+test.skipIf(process.platform !== "linux")("a Linux call's bubblewrap reads the seccomp filter, where there is one", () => {
+  const argv = command(makePolicy().make(), ["x"], undefined, "linux", null)
+  if (hostFilter().program === null) expect(argv).not.toContain("--seccomp")
+  else expect(argv.slice(argv.indexOf("--seccomp"), argv.indexOf("--seccomp") + 2)).toEqual(["--seccomp", "3"])
+})
+
+/** The Python on the sandbox's PATH. */
+const PYTHON = Bun.which("python3", { PATH: SAFE_PATH })
+/** Python that runs the machine code given in hex as a function, and prints what it returns. */
+const RUN_CODE = [
+  "import ctypes, mmap, sys",
+  "m = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)",
+  "m.write(bytes.fromhex(sys.argv[1]))",
+  "call = ctypes.CFUNCTYPE(ctypes.c_long)(ctypes.addressof(ctypes.c_char.from_buffer(m)))",
+  'print("returned", call(), flush=True)',
+].join("\n")
+// x86-64 code for getpid in the 32-bit ABI (eax 20, int 0x80), and in x32 (eax 0x40000027, syscall); each then ret.
+const I386_GETPID = "b814000000cd80c3"
+const X32_GETPID = "b8270000400f05c3"
+
+test.skipIf(process.platform !== "linux" || process.arch !== "x64" || PYTHON === null || !sandboxAvailable())(
+  "a system call in x86-64's 32-bit or x32 ABI, whose numbers the filter doesn't check, kills the process",
+  async () => {
+    const policy = makePolicy().make()
+    for (const code of [I386_GETPID, X32_GETPID]) {
+      // Outside the sandbox each returns: the 32-bit getpid the pid, x32's -ENOSYS on a kernel built without it.
+      const plain = spawnSync(PYTHON!, ["-I", "-c", RUN_CODE, code], { encoding: "utf8", env: { PATH: SAFE_PATH } })
+      expect(plain.stdout, plain.stderr).toStartWith("returned ")
+      const result = await run(policy, ["python3", "-I", "-c", RUN_CODE, code])
+      // bubblewrap exits with 128 and the signal that ended its child: seccomp's kill is SIGSYS.
+      expect(result.exit, result.stderr.toString()).toBe(128 + os.constants.signals.SIGSYS)
+      expect(result.stdout.toString()).toBe("")
+    }
+  },
+)
+
 test("the office's process limits are read from the kernel", () => {
   const shell = spawnSync("/bin/sh", ["-c", "ulimit -S -u 2>/dev/null || ulimit -S -p"], { encoding: "utf8" })
   const soft = shell.stdout.trim()
@@ -500,8 +540,9 @@ test("the call argv is pinned with a process cap and without one", () => {
   const wrapper = ["/bin/sh", "-c", NPROC_SCRIPT, "sh", "7000"]
   expect(command(policy, ["x"], "/c", "darwin", 7000)).toEqual([...wrapper, ...seatbelt])
   expect(command(policy, ["x"], "/c", "darwin", null)).toEqual(seatbelt)
-  expect(command(policy, ["x"], undefined, "linux", 7000)).toEqual([...wrapper, ...bwrap.command(policy, ["x"])])
-  expect(command(policy, ["x"], undefined, "linux", null)).toEqual(bwrap.command(policy, ["x"]))
+  const linux = bwrap.command(policy, ["x"], FILTERED)
+  expect(command(policy, ["x"], undefined, "linux", 7000)).toEqual([...wrapper, ...linux])
+  expect(command(policy, ["x"], undefined, "linux", null)).toEqual(linux)
   for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
     expect(() => command(policy, ["x"], undefined, "darwin", bad), String(bad)).toThrow(RangeError)
   }
@@ -511,7 +552,7 @@ test("a terminal call's argv keeps its terminal under bubblewrap and names it to
   // A real folder: a writable workspace's bubblewrap argv makes its project config folders first.
   const policy = goldenPolicy({ workspace: tempDir(), writable: true, network: false, tmpdir: "/private/tmp/call" })
   const wrapper = ["/bin/sh", "-c", NPROC_SCRIPT, "sh", "7000"]
-  const linux = bwrap.command(policy, ["x"], { tty: true })
+  const linux = bwrap.command(policy, ["x"], { tty: true, ...FILTERED })
   expect(terminalCommand(policy, ["x"], undefined, "linux", null)).toEqual(linux)
   expect(terminalCommand(policy, ["x"], undefined, "linux", 7000)).toEqual([...wrapper, ...linux])
   const darwin = terminalCommand(policy, ["x"], "/c", "darwin", null)
@@ -525,8 +566,10 @@ test("a terminal call's argv keeps its terminal under bubblewrap and names it to
 test("an SSH-only call runs under its own profile, with the owner's HOME, its agent and its ticket", () => {
   const fields = { home: "/home/me", hq: "/home/me/.opencorp/hq", tmpdir: "/tmp/oc-ssh-1", statusFile: "/home/me/.opencorp/hq/ssh/status.1" }
   const policy = goldenSshPolicy({ ...fields, agentSocket: "/tmp/ssh-abc/agent.7", ticket: "/tmp/krb5cc_1000" })
-  expect(command(policy, ["x"], undefined, "linux", null)).toEqual(bwrap.sshCommand(policy, ["x"]))
-  expect(terminalCommand(policy, ["x"], undefined, "linux", null)).toEqual(bwrap.sshCommand(policy, ["x"], { tty: true }))
+  expect(command(policy, ["x"], undefined, "linux", null)).toEqual(bwrap.sshCommand(policy, ["x"], FILTERED))
+  expect(terminalCommand(policy, ["x"], undefined, "linux", null)).toEqual(
+    bwrap.sshCommand(policy, ["x"], { tty: true, ...FILTERED }),
+  )
   expect(command(policy, ["x"], "/c", "darwin", null)).toEqual(["/usr/bin/sandbox-exec", "-p", sshProfile(policy, { canary: "/c" }), "x"])
   expect(terminalCommand(policy, ["x"], "/c", "darwin", null).slice(3)).toEqual([
     "sh",

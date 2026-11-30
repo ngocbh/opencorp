@@ -611,6 +611,31 @@ Agreement.
 - **Ours:** `packages/office/tests/repo/scan.ts`.
 - **License:** Apache-2.0, as above.
 
+## Codex
+
+- **What:** as a design, the Seatbelt rule that refuses TIOCSTI, `(deny file-ioctl (ioctl-command TIOCSTI))`, kept
+  as a terminal profile's last rule so no allow above it wins; the probe that tests it (on a raw terminal, a key the
+  test types shows the terminal works, then TIOCSTI must fail with EPERM and leave no input waiting), followed by
+  the sandbox's terminal test; and, for the seccomp filter, that an x86-64 filter must also catch x32's calls, which
+  share its `AUDIT_ARCH`, including x32's own numbers that a native call reached before Linux 5.4. The code is our
+  own.
+- **Upstream:** https://github.com/openai/codex, `codex-rs/sandboxing/src/seatbelt.rs`, `codex-rs/cli/tests/sandbox_tty.rs`
+  and `codex-rs/linux-sandbox/src/seccomp.rs`, read at commit `39e7013b` (2026-11-30).
+- **Ours:** `packages/office/src/runtime/sandbox/seatbelt.ts`, `packages/office/src/runtime/sandbox/seccomp.ts`,
+  `packages/office/tests/runtime/sandbox/terminal.test.ts`.
+- **License:** Apache-2.0. Codex's NOTICE says "OpenAI Codex, Copyright 2025 OpenAI".
+
+## Flatpak
+
+- **What:** as a design, the seccomp rules that refuse `ioctl` with TIOCSTI (CVE-2017-5226) and TIOCLINUX
+  (CVE-2023-28100) with EPERM, comparing only the request's low 32 bits, which is all the kernel reads
+  (CVE-2019-10063), and that bubblewrap reads the compiled filter from a descriptor (`--seccomp FD`). Flatpak builds
+  its filter with libseccomp; ours is classic BPF written in TypeScript.
+- **Upstream:** https://github.com/flatpak/flatpak, `common/flatpak-run.c` (`setup_seccomp`), read at commit
+  `ee9f87b0` (2026-11-30).
+- **Ours:** `packages/office/src/runtime/sandbox/seccomp.ts`, `packages/office/src/runtime/sandbox/run.ts`.
+- **License:** LGPL-2.1-or-later, "Copyright © 2014-2019 Red Hat, Inc". No Flatpak code is copied.
+
 ## Dependencies
 
 Yian (`packages/yian`, Apache-2.0) and the packages in `uv.lock` and `bun.lock` are dependencies

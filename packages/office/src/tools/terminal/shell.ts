@@ -34,10 +34,13 @@
  *  b`, which a line typed then is left queued for). A marker forged at such a moment, with a nonce that shell code the
  *  agent's command left (a function named `builtin`, a trap) or a program that can read the shell's memory (below)
  *  found, still makes the office type there. A process the agent's commands leave in the shell's session can move the
- *  foreground (`tcsetpgrp`, with SIGTTOU ignored) between the office's read and its write, or push input into the
- *  terminal itself, to whatever program holds it, the owner's ssh included (TIOCSTI, which Linux allows before 6.2's
- *  `dev.tty.legacy_tiocsti` unless a seccomp filter refuses it; the sandbox has none). The sandbox is the security
- *  boundary.
+ *  foreground (`tcsetpgrp`, with SIGTTOU ignored) between the office's read and its write, or while the owner's
+ *  program runs, whose next keys then reach it: bash needs `tcsetpgrp` for its jobs, and the sandbox's seccomp filter,
+ *  which sees only a call's number and arguments, can't tell bash's calls from another process's. Nor can it refuse a
+ *  `setpgid` into the shell's group, as bash's pipelines make theirs; the shell, not alone in its group then, is held.
+ *  Pushing input into the terminal itself (TIOCSTI), to whatever program holds it, the owner's ssh included, the
+ *  sandbox refuses: its seccomp filter on Linux (doctor warns where it can't load), Seatbelt's profile on macOS. The
+ *  sandbox is the security boundary.
  *
  *  **Where a command ends.** The host types the agent's command as `\__oc_b <start>; eval '<command>'; \__oc_s
  *  <nonce> $?`, with a fresh start token and nonce for each command. `__oc_b` prints a start marker with the start
