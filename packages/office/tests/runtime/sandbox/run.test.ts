@@ -16,6 +16,7 @@ import {
   fsHelper,
   processCap,
   refusal,
+  type Result,
   run,
   type RunOptions,
   SAFE_PATH,
@@ -482,23 +483,39 @@ const RUN_CODE = [
   "call = ctypes.CFUNCTYPE(ctypes.c_long)(ctypes.addressof(ctypes.c_char.from_buffer(m)))",
   'print("returned", call(), flush=True)',
 ].join("\n")
-// x86-64 code for getpid in the 32-bit ABI (eax 20, int 0x80), and in x32 (eax 0x40000027, syscall); each then ret.
+// x86-64 code, each ending in ret: getpid in the 32-bit ABI (eax 20, int 0x80) and in x32 (eax 0x40000027, syscall);
+// and the 32-bit ioctl (eax 54) of TIOCSTI on fd 0 (ebx, which the caller keeps, so pushed and popped) with a null
+// argument, the request in ecx, then with rcx's high half set as well, which the 32-bit ABI drops.
 const I386_GETPID = "b814000000cd80c3"
 const X32_GETPID = "b8270000400f05c3"
+const I386_TIOCSTI = "53b83600000031dbb91254000031d2cd805bc3"
+const I386_TIOCSTI_HIGH = "53b83600000031db48b9125400000100000031d2cd805bc3"
+
+/** What `RUN_CODE` prints for `code` (`returned <value>`), outside the sandbox and in it under `policy`. */
+async function returns(policy: SandboxPolicy, code: string): Promise<{ plain: string; sandboxed: Result }> {
+  const plain = spawnSync(PYTHON!, ["-I", "-c", RUN_CODE, code], { encoding: "utf8", env: { PATH: SAFE_PATH } })
+  return { plain: plain.stdout.trim(), sandboxed: await run(policy, ["python3", "-I", "-c", RUN_CODE, code]) }
+}
 
 test.skipIf(process.platform !== "linux" || process.arch !== "x64" || PYTHON === null || !sandboxAvailable())(
-  "a system call in x86-64's 32-bit or x32 ABI, whose numbers the filter doesn't check, kills the process",
+  "the 32-bit ABI runs in the sandbox, its TIOCSTI refused with EPERM, but an x32 call kills the process",
   async () => {
     const policy = makePolicy().make()
-    for (const code of [I386_GETPID, X32_GETPID]) {
-      // Outside the sandbox each returns: the 32-bit getpid the pid, x32's -ENOSYS on a kernel built without it.
-      const plain = spawnSync(PYTHON!, ["-I", "-c", RUN_CODE, code], { encoding: "utf8", env: { PATH: SAFE_PATH } })
-      expect(plain.stdout, plain.stderr).toStartWith("returned ")
-      const result = await run(policy, ["python3", "-I", "-c", RUN_CODE, code])
-      // bubblewrap exits with 128 and the signal that ended its child: seccomp's kill is SIGSYS.
-      expect(result.exit, result.stderr.toString()).toBe(128 + os.constants.signals.SIGSYS)
-      expect(result.stdout.toString()).toBe("")
+    const getpid = await returns(policy, I386_GETPID)
+    expect(getpid.plain).toMatch(/^returned [1-9]\d*$/)
+    expect(getpid.sandboxed.stdout.toString()).toMatch(/^returned [1-9]\d*\n$/)
+    for (const code of [I386_TIOCSTI, I386_TIOCSTI_HIGH]) {
+      // Outside, fd 0 isn't a terminal: ENOTTY. Inside, the filter answers first: EPERM.
+      const { plain, sandboxed } = await returns(policy, code)
+      expect(plain).toBe("returned -25")
+      expect(sandboxed.stdout.toString(), sandboxed.stderr.toString()).toBe("returned -1\n")
     }
+    // x32's getpid: -ENOSYS outside, on a kernel built without x32; inside, the process dies.
+    const x32 = await returns(policy, X32_GETPID)
+    expect(x32.plain).toStartWith("returned ")
+    // bubblewrap exits with 128 and the signal that ended its child: seccomp's kill is SIGSYS.
+    expect(x32.sandboxed.exit, x32.sandboxed.stderr.toString()).toBe(128 + os.constants.signals.SIGSYS)
+    expect(x32.sandboxed.stdout.toString()).toBe("")
   },
 )
 

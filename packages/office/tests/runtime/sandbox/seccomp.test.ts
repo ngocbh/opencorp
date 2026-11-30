@@ -1,11 +1,12 @@
 /** The sandbox's seccomp filter: its program, run here by a small classic-BPF interpreter over each case's
  *  seccomp_data (the real kernel's answers are in terminal.test.ts and run.test.ts), and when a machine loads it. */
 import { expect, test } from "bun:test"
-import { filterFor, program, SECCOMP_ACTIONS, TIOCLINUX, TIOCSTI } from "../../../src/runtime/sandbox/seccomp.ts"
+import { filterFor, program, TIOCLINUX, TIOCSTI } from "../../../src/runtime/sandbox/seccomp.ts"
 
 const ALLOW = 0x7fff0000
 const EPERM = 0x00050001
 const KILL = 0x80000000
+const KILL_THREAD = 0x00000000
 
 const X86_64 = 0xc000003e
 const AARCH64 = 0xc00000b7
@@ -59,15 +60,26 @@ test("on x86-64 the filter refuses TIOCSTI and TIOCLINUX, whatever the request's
   expect(verdict(filter, X86_64, 514, BigInt(TIOCGWINSZ))).toBe(ALLOW)
 })
 
-test("on x86-64 a call in its 32-bit or x32 ABI kills the process, but a call numbered -1 is let through", () => {
+test("on x86-64 the 32-bit ABI's ioctl (54) is checked as the native one is, and its other calls run", () => {
   const filter = program("x64")!
-  // i386's ioctl is 54, its getpid 20: neither is checked by number.
-  for (const nr of [54, 20]) expect(verdict(filter, I386, nr, BigInt(TIOCSTI))).toBe(KILL)
+  for (const request of [TIOCSTI, TIOCLINUX]) {
+    expect(verdict(filter, I386, 54, BigInt(request))).toBe(EPERM)
+    expect(verdict(filter, I386, 54, (1n << 32n) | BigInt(request))).toBe(EPERM)
+  }
+  for (const request of [TIOCSPGRP, TIOCGWINSZ, TCSETS]) expect(verdict(filter, I386, 54, BigInt(request))).toBe(ALLOW)
+  // getpid, and 16: the native ioctl's number, the 32-bit ABI's lchown.
+  expect(verdict(filter, I386, 20, BigInt(TIOCSTI))).toBe(ALLOW)
+  expect(verdict(filter, I386, 16, BigInt(TIOCSTI))).toBe(ALLOW)
+})
+
+test("on x86-64 an x32 call, or another machine's, kills the process, but a call numbered -1 is let through", () => {
+  const filter = program("x64")!
   for (const nr of [X32 | 16, X32 | 514, X32 | 39]) expect(verdict(filter, X86_64, nr, BigInt(TIOCSTI))).toBe(KILL)
   expect(verdict(filter, X86_64, -2)).toBe(KILL)
   // No call at all: the kernel answers ENOSYS.
   expect(verdict(filter, X86_64, -1)).toBe(ALLOW)
   expect(verdict(filter, AARCH64, 29, BigInt(TIOCSTI))).toBe(KILL)
+  expect(verdict(filter, ARM, 54, BigInt(TIOCSTI))).toBe(KILL)
 })
 
 test("on arm64 the filter refuses TIOCSTI and TIOCLINUX on its own ioctl, and kills a 32-bit call", () => {
@@ -85,22 +97,36 @@ test("on arm64 the filter refuses TIOCSTI and TIOCLINUX on its own ioctl, and ki
   expect(verdict(filter, X86_64, 16, BigInt(TIOCSTI))).toBe(KILL)
 })
 
-test("a machine the filter has no program for, or a kernel without the actions it returns, loads none, saying why", () => {
+test("a machine the filter has no program for, or a kernel without seccomp or EPERM, loads none, saying why", () => {
+  const all = "kill_process kill_thread trap errno trace log allow\n"
   expect(program("ia32")).toBeNull()
-  expect(filterFor("ia32", "kill_process kill_thread trap errno trace log allow")).toEqual({
+  expect(filterFor("ia32", { actions: all, seccomp: true })).toEqual({
     program: null,
     problem: "the sandbox has no seccomp filter for ia32",
   })
-  expect(filterFor("x64", null)).toEqual({
+  expect(filterFor("x64", { actions: null, seccomp: false })).toEqual({
     program: null,
-    problem: `this kernel lists no seccomp filter actions (no ${SECCOMP_ACTIONS}; seccomp filters with them came in Linux 4.14)`,
+    problem: "this kernel has no seccomp (no Seccomp field in /proc/self/status)",
   })
-  expect(filterFor("x64", "kill_thread trap errno allow\n")).toEqual({
+  expect(filterFor("x64", { actions: "kill_process kill_thread trap allow\n", seccomp: true })).toEqual({
     program: null,
-    problem: "this kernel's seccomp filters can't return kill_process",
+    problem: "this kernel's seccomp filters can't return errno",
   })
-  expect(filterFor("arm64", "kill_process kill_thread trap errno trace log allow\n")).toEqual({
-    program: program("arm64")!,
-    problem: null,
-  })
+  expect(filterFor("arm64", { actions: all, seccomp: true })).toEqual({ program: program("arm64")!, problem: null })
+})
+
+test("a kernel without SECCOMP_RET_KILL_PROCESS still loads the filter: it kills the thread, or refuses the call", () => {
+  // Before Linux 4.14 there is no list of actions, and no kill_process: SECCOMP_RET_KILL ends the thread.
+  for (const actions of [null, "kill_thread trap errno trace allow\n"]) {
+    const { program: filter, problem } = filterFor("x64", { actions, seccomp: true })
+    expect(problem).toBeNull()
+    expect(verdict(filter!, X86_64, X32 | 39)).toBe(KILL_THREAD)
+    expect(verdict(filter!, X86_64, 16, BigInt(TIOCSTI))).toBe(EPERM)
+    expect(verdict(filter!, I386, 54, BigInt(TIOCSTI))).toBe(EPERM)
+    expect(filter).toEqual(program("x64", KILL_THREAD)!)
+  }
+  // With neither kill, the call in another ABI is refused.
+  const { program: filter } = filterFor("arm64", { actions: "errno allow", seccomp: true })
+  expect(verdict(filter!, ARM, 54, BigInt(TIOCSTI))).toBe(EPERM)
+  expect(verdict(filter!, AARCH64, 29, BigInt(TIOCSTI))).toBe(EPERM)
 })

@@ -3,9 +3,10 @@
  * that put input into a terminal, TIOCSTI (push bytes into its input, CVE-2017-5226) and TIOCLINUX (a virtual
  * console's paste, CVE-2023-28100), on any descriptor, as Flatpak's filter does. A call in the shared terminal keeps
  * the PTY as its controlling terminal, so without it a program the agent leaves running could type into whatever the
- * owner runs there, their ssh included. Everything else is allowed, but a system call in an ABI other than the
- * machine's own (x86-64's 32-bit and x32 ones, arm64's 32-bit one) kills the process, as seccompiler's filters do:
- * there the numbers differ, and the filter would miss an ioctl made that way.
+ * owner runs there, their ssh included. Everything else is allowed. x86-64's 32-bit ABI has its own ioctl number,
+ * checked the same way, so 32-bit programs run. A system call in any other ABI (x86-64's x32, arm64's 32-bit one)
+ * kills the process, as seccompiler's filters do: there the filter would miss an ioctl made that way. A kernel before
+ * Linux 4.14, which can't kill a whole process, kills the thread that made the call.
  */
 import fs from "node:fs"
 
@@ -24,18 +25,21 @@ const RET_K = 0x06
 
 // linux/seccomp.h
 const RET_KILL_PROCESS = 0x80000000
+const RET_KILL_THREAD = 0x00000000
 const RET_ERRNO = 0x00050000
 const RET_ALLOW = 0x7fff0000
 const EPERM = 1
 
-/** The ioctls refused, with the same numbers on x86-64 and arm64. */
+/** The ioctls refused, with the same numbers in every ABI the filter checks. */
 export const TIOCSTI = 0x5412
 export const TIOCLINUX = 0x541c
 
-/** The native ABI of each machine the office runs on, as seccomp names it (AUDIT_ARCH_*), and its ioctl's number. */
-const ABIS: Record<string, { arch: number; ioctl: number }> = {
-  x64: { arch: 0xc000003e, ioctl: 16 },
-  arm64: { arch: 0xc00000b7, ioctl: 29 },
+/** An ABI as seccomp names it (AUDIT_ARCH_*), and its ioctl's number. */
+type Abi = { arch: number; ioctl: number }
+/** The native ABI of each machine the office runs on, and the 32-bit one the filter checks too: x86-64's i386. */
+const ABIS: Record<string, { native: Abi; compat?: Abi }> = {
+  x64: { native: { arch: 0xc000003e, ioctl: 16 }, compat: { arch: 0x40000003, ioctl: 54 } },
+  arm64: { native: { arch: 0xc00000b7, ioctl: 29 } },
 }
 // x86-64's x32 ABI shares its AUDIT_ARCH and marks its calls with this bit.
 const X32_BIT = 0x40000000
@@ -46,8 +50,9 @@ const X32_IOCTL = 514
 type Instruction = { label?: string; code: number; k: number; jt?: string; jf?: string }
 
 /** The filter for `arch` (`process.arch`'s names), as bubblewrap's `--seccomp` reads it: struct sock_filter's, in
- *  the machine's (little-endian) order; null for a machine it has none for. */
-export function program(arch: string): Buffer | null {
+ *  the machine's (little-endian) order, returning `kill` for a call in an ABI it doesn't check (default: kill the
+ *  process); null for a machine it has none for. */
+export function program(arch: string, kill: number = RET_KILL_PROCESS): Buffer | null {
   const abi = ABIS[arch]
   if (abi === undefined) return null
   const x32: Instruction[] = [
@@ -56,18 +61,28 @@ export function program(arch: string): Buffer | null {
     { code: JEQ_K, k: 0xffffffff, jt: "allow", jf: "kill" },
     { label: "native", code: JEQ_K, k: X32_IOCTL, jt: "ioctl" },
   ]
+  // Reached with the arch still loaded, from its check below.
+  const compat: Instruction[] =
+    abi.compat === undefined
+      ? []
+      : [
+          { label: "compat", code: JEQ_K, k: abi.compat.arch, jf: "kill" },
+          { code: LD_W_ABS, k: NR },
+          { code: JEQ_K, k: abi.compat.ioctl, jt: "ioctl", jf: "allow" },
+        ]
   return assemble([
     { code: LD_W_ABS, k: ARCH },
-    { code: JEQ_K, k: abi.arch, jf: "kill" },
+    { code: JEQ_K, k: abi.native.arch, jf: abi.compat === undefined ? "kill" : "compat" },
     { code: LD_W_ABS, k: NR },
     ...(arch === "x64" ? x32 : []),
-    { code: JEQ_K, k: abi.ioctl, jf: "allow" },
+    { code: JEQ_K, k: abi.native.ioctl, jt: "ioctl", jf: "allow" },
+    ...compat,
     { label: "ioctl", code: LD_W_ABS, k: REQUEST },
     { code: JEQ_K, k: TIOCSTI, jt: "deny" },
     { code: JEQ_K, k: TIOCLINUX, jt: "deny" },
     { label: "allow", code: RET_K, k: RET_ALLOW },
     { label: "deny", code: RET_K, k: RET_ERRNO | EPERM },
-    { label: "kill", code: RET_K, k: RET_KILL_PROCESS },
+    { label: "kill", code: RET_K, k: kill },
   ])
 }
 
@@ -96,25 +111,29 @@ function assemble(instructions: readonly Instruction[]): Buffer {
 export type Filter = { program: Buffer; problem: null } | { program: null; problem: string }
 
 /** Where Linux lists the actions its seccomp filters may return (4.14 and later). */
-export const SECCOMP_ACTIONS = "/proc/sys/kernel/seccomp/actions_avail"
-// The actions the filter returns.
-const NEEDED = ["allow", "errno", "kill_process"]
+const SECCOMP_ACTIONS = "/proc/sys/kernel/seccomp/actions_avail"
 
-/** The filter for a Linux machine of `arch` whose kernel lists `actions` (`SECCOMP_ACTIONS`'s text, null when there
- *  is no such file), or why it loads none: no filter for that machine, or a kernel without the actions it returns. */
-export function filterFor(arch: string, actions: string | null): Filter {
-  const built = program(arch)
-  if (built === null) return { program: null, problem: `the sandbox has no seccomp filter for ${arch}` }
-  if (actions === null) {
-    const why = `no ${SECCOMP_ACTIONS}; seccomp filters with them came in Linux 4.14`
-    return { program: null, problem: `this kernel lists no seccomp filter actions (${why})` }
+/** The filter for a Linux machine of `arch` whose kernel has seccomp (`seccomp`: `/proc/self/status` has a Seccomp
+ *  field) and lists `actions` (`SECCOMP_ACTIONS`'s text, null without it), or why it loads none: no filter for that
+ *  machine, or a kernel without seccomp or without the actions it needs to refuse a call. A kernel that can't kill a
+ *  process kills the thread instead (before Linux 4.14, which lists no actions, all filters can), or else refuses
+ *  the call with EPERM. */
+export function filterFor(arch: string, kernel: { actions: string | null; seccomp: boolean }): Filter {
+  if (program(arch) === null) return { program: null, problem: `the sandbox has no seccomp filter for ${arch}` }
+  if (!kernel.seccomp) {
+    return { program: null, problem: "this kernel has no seccomp (no Seccomp field in /proc/self/status)" }
   }
-  const listed = actions.trim().split(/\s+/)
-  const missing = NEEDED.filter((action) => !listed.includes(action))
+  const listed = kernel.actions?.trim().split(/\s+/) ?? ["allow", "errno", "kill_thread"]
+  const missing = ["allow", "errno"].filter((action) => !listed.includes(action))
   if (missing.length > 0) {
     return { program: null, problem: `this kernel's seccomp filters can't return ${missing.join(" or ")}` }
   }
-  return { program: built, problem: null }
+  const kill = listed.includes("kill_process")
+    ? RET_KILL_PROCESS
+    : listed.includes("kill_thread")
+      ? RET_KILL_THREAD
+      : RET_ERRNO | EPERM
+  return { program: program(arch, kill)!, problem: null }
 }
 
 let host: Filter | undefined
@@ -123,11 +142,13 @@ let host: Filter | undefined
 export function hostFilter(): Filter {
   if (host !== undefined) return host
   if (process.platform !== "linux") return (host = { program: null, problem: "seccomp is Linux's" })
-  let actions: string | null
-  try {
-    actions = fs.readFileSync(SECCOMP_ACTIONS, "utf8")
-  } catch {
-    actions = null
+  const read = (file: string): string | null => {
+    try {
+      return fs.readFileSync(file, "utf8")
+    } catch {
+      return null
+    }
   }
-  return (host = filterFor(process.arch, actions))
+  const seccomp = /^Seccomp:/m.test(read("/proc/self/status") ?? "")
+  return (host = filterFor(process.arch, { actions: read(SECCOMP_ACTIONS), seccomp }))
 }
