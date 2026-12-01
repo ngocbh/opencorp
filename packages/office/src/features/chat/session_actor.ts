@@ -2140,12 +2140,12 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Writes the session's run state from what its run waits in: waiting while a question is open on its current run
-   * (on each question's addressee), or while its cap tree's cost is at or over its cap (`#atCap`, on the open
-   * cap item's assignee, else the pinned manager); else busy while a worker is being spawned or is sure
-   * to be (a re-advance, an approved call the office runs, or a message or an answer held for the next job), or while
-   * a worker runs the run and it isn't at its turn; else idle. A starting session moves to busy only once its reply
-   * runs: before, a run that starts is busy whether or not a turn comes; an SOP thread, once its run has started.
-   * `writeState` leaves ending and finished
+   * (on each question's addressee), while its cap tree's cost is at or over its cap (`#atCap`, on the open cap item's
+   * assignee, else the pinned manager), or while an SOP thread is paused (on its approver, who puts its connection
+   * back or stops it); else busy while a worker is being spawned or is sure to be (a re-advance, an approved call the
+   * office runs, or a message or an answer held for the next job), or while a worker runs the run and it isn't at its
+   * turn; else idle. A starting session moves to busy only once its reply runs: before, a run that starts is busy
+   * whether or not a turn comes; an SOP thread, once its run has started. `writeState` leaves ending and finished
    * sessions alone. The current run is marked started in the same transaction once this actor saw it start. Whether
    * it wrote a state (false for an ending or finished session). Called inside queue jobs. Every command reads the
    * pinned company first, so it throws for missing pins only before any command; tests may call it directly when

@@ -50,9 +50,9 @@ A session's id in your employee's reply shows as a link named after that session
 ## When your employee asks
 
 Your employee asks people with `ask_question`. A question to you, the chat's person, takes the prompt's place as a
-card: pick an answer or type one, or talk it through first with "Chat about this" (ctrl+o). A message you send while
-it is open answers it. They may also ask their manager, who gets a work item for it, or anyone in the company by
-handle.
+card: pick an answer or type one, or talk it through first with "Chat about this" (ctrl+o). In a chat, a message you
+send while it is open answers it; an SOP thread's questions are answered only on their card. They may also ask their
+manager, who gets a work item for it, or anyone in the company by handle.
 
 Only the person asked answers a card, chats about it, sends it back or stops it. Anyone else sees one line above the
 prompt, such as `@minh asks: Which database? · waiting on @kai`, and what they type is a message to the chat. In your
@@ -115,6 +115,8 @@ employee, such as `fix-bugs r1`.
 - What you send goes to an inbox its flow declares: text to an inbox of messages (`messages` unless you name
   another), and a value to any other, which only the thread's person may send. A thread whose flow has no inbox can
   only be watched and stopped.
+- Its questions, and its flow's, come to its person as cards, and are answered only there: text you type goes to its
+  inbox of messages, and the question stays open.
 - Stop ends a thread: its run is cancelled, and its commands and Codex or Claude Code turns are stopped.
 - A thread you start has its own cost cap, as a chat has: only you or your employee's manager raises it.
 - A thread never moves to a fresh run. A run that fails fails its thread, and so does a run whose log is lost. A run

@@ -56,6 +56,30 @@ nodes:
 output: \${ship.output}
 `
 
+/** An SOP that asks its person whether to ship its task while it takes their messages, and ends with both. */
+const ASKS_SOP = `id: asks
+name: asks
+input:
+  task: !str
+  messages: !Inbox(Message)
+nodes:
+  ship:
+    kind: call
+    call: ask
+    input:
+      questions:
+        - question: "Ship \${input.task}?"
+          header: ship
+          options: [{label: "yes"}, {label: "no"}]
+  heard:
+    kind: call
+    call: take
+    input:
+      from: \${input.messages}
+      take: all
+output: \${[ship.output, heard.output.events]}
+`
+
 /** minh's SOPs, each a flow in his folder he lists by its file's stem. */
 const SOPS: Record<string, string> = {
   "summarize.yaml": TASK_SOP,
@@ -63,6 +87,7 @@ const SOPS: Record<string, string> = {
   "steady.yaml": STEADY_SOP,
   "noted.yaml": NOTES_SOP,
   "decide.yaml": DECIDE_SOP,
+  "asks.yaml": ASKS_SOP,
 }
 
 /** The company files: minh's SOPs, which kai lists summarize of too, and lan, a person who may prompt minh's chats. */
@@ -751,6 +776,22 @@ test("a thread's question is addressed to its person, who alone answers it on it
   expect(await refusal(h.harness.prompt(thread.id, "yes", { by: "lan" }))).toEqual([409, "no_inbox"])
   expect(h.store.getQuestion(asked.id)!.status).toBe("open")
   expect(await refusal(h.harness.answer(asked.id, { ship: "yes" }, "option", { by: "ngocbh" }))).toEqual([403, "forbidden"])
+  await h.harness.answer(asked.id, { ship: "yes" }, "option", { by: "lan" })
+  await until(h, thread.id, "ended")
+  expect(h.store.getQuestion(asked.id)!).toMatchObject({ answered_by: "lan" })
+})
+
+test("a thread's person's typed text goes to its message inbox as a message, and leaves its open question open", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const thread = await h.harness.startSop("minh", "asks", { task: "the bump" }, { cwd: h.folder, openedBy: "lan" })
+  const asked = await card(h, thread.id, "ask")
+  await waitFor(() => status(h, thread.id) === "waiting" && !running(h.registry, thread.id), { what: "the run at rest" })
+  expect(await h.harness.prompt(thread.id, "yes", { by: "lan" })).toBe("turn")
+  await waitFor(() => sends(h, thread.id).length === 1 && !running(h.registry, thread.id), { what: "the message" })
+  expect(sends(h, thread.id)).toEqual([["messages", null, "lan"]])
+  expect(h.store.getQuestion(asked.id)!.status).toBe("open")
+  expect(h.store.getSession(thread.id)!).toMatchObject({ status: "waiting", waiting_on: ["lan"] })
   await h.harness.answer(asked.id, { ship: "yes" }, "option", { by: "lan" })
   await until(h, thread.id, "ended")
   expect(h.store.getQuestion(asked.id)!).toMatchObject({ answered_by: "lan" })
