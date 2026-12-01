@@ -5,6 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { type ComposedFlow, loadFlow, LoadError } from "@ngocbh/yian"
+import { staticNodes } from "@ngocbh/yian/run"
 import { readFlow, YamlError } from "./flow_yaml.ts"
 
 /**
@@ -37,15 +38,17 @@ export class FlowOutsideRepo extends Error {
  * @throws {TypeError} For a flow that isn't UTF-8 text.
  * @throws {Error} A system error for a read that fails after the open.
  *
- * `modules`, when given, gets each tool module a loaded flow's `uses:` names (`UsedModule`), for lint.
+ * `modules`, when given, gets each tool module a loaded flow's `uses:` names, and each one Yian says its steps and
+ * agents reach, in it and its child flow files, under the alias each file gives it (`UsedModule`), for lint;
+ * `unread`, each `uses:` entry the office can't read as a path, and each flow whose modules Yian can't list.
  */
 export async function loadConfined(
   root: string,
   file: string,
-  { modules }: { modules?: UsedModule[] } = {},
+  { modules, unread }: { modules?: UsedModule[]; unread?: UnreadUse[] } = {},
 ): Promise<ComposedFlow> {
   try {
-    return await load(resolvePath(root), file, new Set(), new Map(), modules ?? [])
+    return await load(resolvePath(root), file, new Set(), new Map(), { modules: modules ?? [], unread: unread ?? [] })
   } catch (error) {
     if (!(error instanceof LoadError)) throw error
     // yian wraps what the child resolver throws in its own LoadError.
@@ -126,6 +129,13 @@ export interface UsedModule {
   readonly file: string
 }
 
+/** A `uses:` entry of a company flow (repo relative) the office can't read as a path (`alias`), or, with `alias`
+ *  null, a flow whose tool modules Yian can't list. */
+export interface UnreadUse {
+  readonly flow: string
+  readonly alias: string | null
+}
+
 // A tool module ref as yian reads one: a relative path to a `.ts`, `.js` or `.mjs` file, then an optional
 // `:<export>`. It mirrors yian's `splitModuleRef` and its extensions, which yian doesn't export, so check it on each
 // yian bump.
@@ -135,16 +145,25 @@ const MODULE_REF = /^(\.{1,2}\/[^\s:]*\.(?:ts|js|mjs))(?::.*)?$/
 const INCLUDE = /^!include\s+(\S+)$/
 
 /** The tool modules the flow `doc`, read from folder `dir` and shown as `shown`, names in its `uses:`; a ref read
- *  with `!include` is read here too, from a file inside `root`. A ref that isn't a module's is a flow's or a
- *  library's. */
-function usedModules(doc: unknown, dir: string, shown: string, root: string): UsedModule[] {
+ *  with `!include <path>` is read here too, from a file inside `root`. A ref that isn't a module's is a flow's or a
+ *  library's. An entry that isn't text, or is tagged otherwise (`!include(str)`, a quoted `!include`), is `unread`:
+ *  Yian may still load a module from it. */
+function usedModules(doc: unknown, dir: string, shown: string, root: string): { found: UsedModule[]; unread: UnreadUse[] } {
   const uses = isRecord(doc) ? doc["uses"] : undefined
-  if (!isRecord(uses)) return []
+  if (!isRecord(uses)) return { found: [], unread: [] }
   const found: UsedModule[] = []
+  const unread: UnreadUse[] = []
   for (const [alias, value] of Object.entries(uses)) {
-    if (typeof value !== "string") continue
+    if (typeof value !== "string") {
+      unread.push({ flow: shown, alias })
+      continue
+    }
     let ref = value.trim()
     const included = INCLUDE.exec(ref)?.[1]
+    if (included === undefined && ref.startsWith("!")) {
+      unread.push({ flow: shown, alias })
+      continue
+    }
     if (included !== undefined) {
       const file = path.resolve(dir, included)
       if (outsideRoot(root, resolvePath(file))) continue // yian refuses it
@@ -157,7 +176,20 @@ function usedModules(doc: unknown, dir: string, shown: string, root: string): Us
     const module = MODULE_REF.exec(ref)?.[1]
     if (module !== undefined) found.push({ flow: shown, alias, file: path.resolve(dir, module) })
   }
-  return found
+  return { found, unread }
+}
+
+/** The tool modules Yian says `flow` (shown as `shown`) reaches: each its agents grant or its steps call, in it and the
+ *  flows it calls in turn, under the alias the file that names it gives it, its path the module file's real path.
+ *  Null when Yian can't say; a library has no steps of its own, so none. */
+function reachedModules(flow: ComposedFlow, shown: string): UsedModule[] | null {
+  if (flow.library !== null) return []
+  try {
+    return staticNodes(flow).flatMap(([, node]) =>
+      node.toolModules().map(({ alias, path: file }) => ({ flow: shown, alias, file })))
+  } catch {
+    return null
+  }
 }
 
 /** Whether the flow `doc` sets `system.paths`, which a custom child resolver would ignore. */
@@ -230,7 +262,7 @@ async function load(
   file: string,
   loading: ReadonlySet<string>,
   loaded: Map<string, ComposedFlow>,
-  modules: UsedModule[],
+  found: { modules: UsedModule[]; unread: UnreadUse[] },
 ): Promise<ComposedFlow> {
   // Resolved paths are compared, so /var -> /private/var on macOS and symlinked roots work.
   const resolved = resolvePath(file)
@@ -250,7 +282,7 @@ async function load(
   const importing = new Set([...loading, resolved])
   const childResolver = async (ref: string): Promise<ComposedFlow> => {
     if (ref.includes("\0")) throw new RangeError(`${JSON.stringify(ref)}: embedded null byte`)
-    return await load(root, path.resolve(dir, ref + ".yaml"), importing, loaded, modules)
+    return await load(root, path.resolve(dir, ref + ".yaml"), importing, loaded, found)
   }
   const options = { childResolver, sourceLabel: shown, baseDir: dir, codeRoot: root }
   if (doc === undefined) {
@@ -261,6 +293,17 @@ async function load(
   }
   const flow = await loadFlow(text, options)
   loaded.set(resolved, flow)
-  modules.push(...usedModules(doc, dir, shown, root))
+  const named = usedModules(doc, dir, shown, root)
+  found.unread.push(...named.unread)
+  // What Yian reached, children first (they loaded first), each under the first file that gave it that alias.
+  const reached = reachedModules(flow, shown)
+  if (reached === null) found.unread.push({ flow: shown, alias: null })
+  const known = new Set(found.modules.map((module) => `${module.alias}\0${resolvePath(module.file)}`))
+  for (const module of [...named.found, ...(reached ?? [])]) {
+    const key = `${module.alias}\0${resolvePath(module.file)}`
+    if (known.has(key)) continue
+    known.add(key)
+    found.modules.push(module)
+  }
   return flow
 }

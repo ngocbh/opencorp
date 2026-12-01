@@ -408,6 +408,45 @@ test("a module the SOP reaches under another alias than the company's refuses it
   await h.harness.end(chat.id)
 })
 
+/** An SOP that quotes as `money`, its `uses:` entry for the module written as `uses`. */
+const sneaky = (uses: string) => PRICED_SOP.replace("id: priced\nname: priced", "id: sneaky\nname: sneaky")
+  .replace("crm: ../../shared/flows/crm.ts", `money: ${uses}`).replace("call: {crm: quote}", "call: {money: quote}")
+
+test("a module reached through a uses: entry lint can't read as a path is still known by its alias: the start is refused", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, {
+    "rules.yaml": rulesFile([["deny", "module crm *"]]),
+    "people/minh/money.ref": "../../shared/flows/crm.ts",
+    "people/minh/sneaky.yaml": sneaky("!include(str) money.ref"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+  })
+  expect(sneaky("x")).toContain("call: {money: quote}")
+  const chat = await chatOf(h)
+  for (const starter of [home(h), fromThread(h, chat.id), typed(h, chat.id, CEO)]) {
+    expect(await refusal(h.harness.startSop("sneaky", { amount: 5 }, starter))).toEqual([422, "lint_failed"])
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+test("a start from an older chat is refused when the module it reaches has another alias at HEAD, whose rules judge it", async () => {
+  const fake = await fakeLlm()
+  // At the chat's commit only the SOP imports the module, as `money`.
+  const h = await office(fake, {
+    "shared/flows/chat.yaml": CHAT_FLOW,
+    "people/minh/sneaky.yaml": sneaky("../../shared/flows/crm.ts"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+  })
+  const chat = await chatOf(h)
+  // HEAD imports it as `crm`, and denies `crm`'s tools.
+  await commit(h, { "shared/flows/chat.yaml": MODULE_CHAT, "rules.yaml": rulesFile([["deny", "module crm *"]]) })
+  for (const starter of [fromThread(h, chat.id), typed(h, chat.id, CEO), home(h)]) {
+    expect(await refusal(h.harness.startSop("sneaky", { amount: 7 }, starter))).toEqual([422, "lint_failed"])
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
 test("in dontAsk a start needs allow rules on each module tool its steps call; a copied session rule counts", async () => {
   const fake = await fakeLlm()
   fake.script(...QUOTING)

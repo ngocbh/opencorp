@@ -7,7 +7,7 @@ import { loadSkillDir, type Skill, SkillError } from "@ngocbh/yian/skills"
 import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
-import { errno, FlowOutsideRepo, loadConfined, outsideRoot, resolvePath, type UsedModule } from "./flows.ts"
+import { errno, FlowOutsideRepo, loadConfined, outsideRoot, resolvePath, type UnreadUse, type UsedModule } from "./flows.ts"
 import { type RepoIssue, repoIssue } from "./issues.ts"
 import { type CompanyRepo, profilePath } from "./loader.ts"
 import { labelProblems, MCP_SERVER_NAME, shownAssetToolName, TOOL_NAME } from "./naming.ts"
@@ -424,6 +424,7 @@ function outsideImports(root: string, modules: readonly UsedModule[]): string[] 
  *  chat's shape. */
 async function* checkFlows(repo: CompanyRepo): AsyncIterable<RepoIssue> {
   const used: UsedModule[] = []
+  const unread: UnreadUse[] = []
   /** The flow files whose agents were read for `ask_user`. */
   const asked = new Set<string>()
   for (const [handle, person] of sorted(repo.people)) {
@@ -432,23 +433,40 @@ async function* checkFlows(repo: CompanyRepo): AsyncIterable<RepoIssue> {
     }
     const refs: [ref: string, isMain: boolean][] = person.main ? [[person.main, true]] : []
     for (const { flow } of [...person.sops, ...person.routines]) refs.push([flow, false])
-    for (const [ref, isMain] of refs) yield* flowRefIssues(repo, handle, ref, isMain, { used, asked })
+    for (const [ref, isMain] of refs) yield* flowRefIssues(repo, handle, ref, isMain, { used, asked, unread })
   }
   yield* sharedAskUser(repo.root, asked)
   yield* moduleAliases(repo.root, used)
+  yield* unreadUses(unread)
+}
+
+/** A `flow.uses_unread` error for each of `unread`, once: a module the office can't see could get round a rule on the
+ *  alias it has elsewhere. */
+function* unreadUses(unread: readonly UnreadUse[]): Iterable<RepoIssue> {
+  const seen = new Set<string>()
+  for (const { flow, alias } of unread) {
+    const key = `${flow}\0${alias}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    yield repoIssue(flow, "flow.uses_unread", alias === null
+      ? "the office's lint can't list the tool modules this flow's steps and agents reach, so the rules on tool"
+        + " modules can't be checked against it"
+      : `the office's lint can't read the uses: entry ${alias} as a path, so a tool module it may import can't be`
+        + " checked against the rules on tool modules; write it as a path, or as !include <path>")
+  }
 }
 
 /**
  * The problems of flow `ref`, which `handle` lists in `repo` (as their main flow when `isMain`), as `checkFlows` finds
- * them. The tool modules it uses go into `used`; its agents are read for `ask_user` unless `asked` has its file, which
- * then joins `asked`.
+ * them. The tool modules it reaches go into `used`, and the `uses:` entries the office can't read into `unread`; its
+ * agents are read for `ask_user` unless `asked` has its file, which then joins `asked`.
  */
 async function* flowRefIssues(
   repo: CompanyRepo,
   handle: string,
   ref: string,
   isMain: boolean,
-  { used, asked }: { used: UsedModule[]; asked: Set<string> },
+  { used, asked, unread }: { used: UsedModule[]; asked: Set<string>; unread: UnreadUse[] },
 ): AsyncIterable<RepoIssue> {
   const person = repo.people.get(handle)!
   const file = personPath(handle)
@@ -472,8 +490,9 @@ async function* flowRefIssues(
   }
   let flow: ComposedFlow
   const modules: UsedModule[] = []
+  const unreadHere: UnreadUse[] = []
   try {
-    flow = await loadConfined(repo.root, resolved, { modules })
+    flow = await loadConfined(repo.root, resolved, { modules, unread: unreadHere })
   } catch (error) {
     if (error instanceof FlowOutsideRepo) {
       yield repoIssue(file, "person.flow_outside_repo", `${ref}: ${error.message}`)
@@ -487,6 +506,7 @@ async function* flowRefIssues(
     return
   }
   used.push(...modules)
+  unread.push(...unreadHere)
   if (!asked.has(resolved)) {
     asked.add(resolved)
     const nodes = askUserAgents(flow)
@@ -983,19 +1003,29 @@ async function* sopIssues(repo: CompanyRepo): AsyncIterable<SopIssue> {
  * library, no agent of it grants `ask_user`, its modules import nothing outside the repo, an agent that grants an
  * instrument reads a steer inbox) and of it as an SOP (its name, listed once and naming one flow across the company,
  * and its flow's shape, memories and profile grants). And the rule that a tool module has one alias across the company
- * (`flow.module_aliases`), applied to every module the SOP reaches, in it and its child flow files, whichever file the
- * company's lint names: a rule names a module by its alias, so another alias would be a way round it. What the
- * company's lint finds elsewhere isn't this SOP's.
+ * (`flow.module_aliases`), applied to every module the SOP reaches as Yian loads it, in it and its child flow files,
+ * whichever file the company's lint names, against the company's aliases in `repo` and at `head` (the commit whose
+ * rules judge the start, when it is another): a rule names a module by its alias, so another alias would be a way round
+ * it. A `uses:` entry of its flows the office can't read is an error too (`flow.uses_unread`). What the company's lint
+ * finds elsewhere isn't this SOP's.
  */
-export async function lintSop(repo: CompanyRepo, handle: string, sop: string): Promise<RepoIssue[]> {
+export async function lintSop(
+  repo: CompanyRepo,
+  handle: string,
+  sop: string,
+  { head = null }: { head?: CompanyRepo | null } = {},
+): Promise<RepoIssue[]> {
   const entry = repo.people.get(handle)?.sops.find((listed) => sopName(listed) === sop)
   if (entry === undefined) throw new RangeError(`@${handle} lists no SOP ${JSON.stringify(sop)}`)
   const found: RepoIssue[] = []
   const reached: UsedModule[] = []
-  for await (const issue of flowRefIssues(repo, handle, entry.flow, false, { used: reached, asked: new Set() })) {
+  const unread: UnreadUse[] = []
+  for await (const issue of flowRefIssues(repo, handle, entry.flow, false, { used: reached, asked: new Set(), unread })) {
     found.push(issue)
   }
-  found.push(...aliasesReached(repo, handle, entry.flow, reached, await companyModules(repo)))
+  found.push(...unreadUses(unread))
+  const company = [...await companyModules(repo), ...(head === null || head === repo ? [] : await companyModules(head))]
+  found.push(...aliasesReached(repo, handle, entry.flow, reached, company))
   const resolved = entry.flow.includes("\0") ? null : resolvePath(path.resolve(repo.root, "people", handle, entry.flow))
   for await (const tagged of sopIssues(repo)) {
     if (tagged.handle !== handle) continue
@@ -1004,8 +1034,8 @@ export async function lintSop(repo: CompanyRepo, handle: string, sop: string): P
   return found.filter((issue) => issue.severity === "error")
 }
 
-/** The tool modules the flows the company's people list (main, SOPs, routines) import, each as `checkFlows` collects
- *  them: from each flow that loads, and its child flow files. */
+/** The tool modules the flows the company's people list (main, SOPs, routines) in `repo` reach, each as `checkFlows`
+ *  collects them, from each flow that loads and its child flow files, its file given repo relative. */
 async function companyModules(repo: CompanyRepo): Promise<UsedModule[]> {
   const used: UsedModule[] = []
   for (const [handle, person] of sorted(repo.people)) {
@@ -1021,14 +1051,19 @@ async function companyModules(repo: CompanyRepo): Promise<UsedModule[]> {
       } catch {
         continue
       }
-      used.push(...modules)
+      used.push(...modules.map((module) => ({ ...module, file: inRepo(repo.root, module.file) })))
     }
   }
   return used
 }
 
+/** Module file `file` as a path relative to the repo at `root`, so the same file at two commits is one. */
+function inRepo(root: string, file: string): string {
+  return path.relative(resolvePath(root), resolvePath(file))
+}
+
 /** A `flow.module_aliases` error at `handle`'s file for each module file of `reached` (the modules SOP flow `ref`
- *  reaches) that `used` (the company's) imports under more than one alias. */
+ *  reaches in `repo`) that it or `used` (the company's, files repo relative) imports under more than one alias. */
 function aliasesReached(
   repo: CompanyRepo,
   handle: string,
@@ -1036,20 +1071,21 @@ function aliasesReached(
   reached: readonly UsedModule[],
   used: readonly UsedModule[],
 ): RepoIssue[] {
+  const own = reached.map((module) => ({ ...module, file: inRepo(repo.root, module.file) }))
   const byFile = new Map<string, Map<string, string>>()
-  for (const module of [...reached, ...used]) {
-    const file = resolvePath(module.file)
-    const aliases = byFile.get(file) ?? new Map<string, string>()
-    byFile.set(file, aliases)
+  for (const module of [...own, ...used]) {
+    const aliases = byFile.get(module.file) ?? new Map<string, string>()
+    byFile.set(module.file, aliases)
     if (!aliases.has(module.alias)) aliases.set(module.alias, module.flow)
   }
   const issues: RepoIssue[] = []
-  for (const file of new Set(reached.map((module) => resolvePath(module.file)))) {
+  for (const file of new Set(own.map((module) => module.file))) {
     const aliases = [...byFile.get(file)!].sort(([a], [b]) => a.localeCompare(b))
     if (aliases.length < 2) continue
     const named = aliases.map(([alias, flow]) => `\`${alias}\` in ${flow}`)
+    const shown = file.startsWith("..") || path.isAbsolute(file) ? `.../${path.basename(file)}` : file
     issues.push(repoIssue(personPath(handle), "flow.module_aliases",
-      `${ref} calls tool module ${shownFlow(repo.root, file)}, which the company's flows import as`
+      `${ref} calls tool module ${shown}, which the company's flows import as`
       + ` ${named.slice(0, -1).join(", ")} and ${named.at(-1)}; tool rules name a module by its alias, so give it one`
       + " alias in every flow"))
   }

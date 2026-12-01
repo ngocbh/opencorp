@@ -1483,3 +1483,61 @@ test("one SOP's lint refuses it when a module it reaches has another alias anywh
     + " `crm` in shared/flows/chat.yaml and `money` in people/minh/aliased.yaml; tool rules name a module by its alias,"
     + " so give it one alias in every flow")
 })
+
+test("a module an SOP imports through a uses: value lint can't read as a path is still known by its alias: Yian's flow says it", async () => {
+  // `!include(str)` and a quoted `!include` both load the module as `money` in Yian.
+  for (const [value, files] of [
+    ["!include(str) money.ref", { "people/minh/money.ref": "../../shared/flows/crm.ts" }],
+    ['!include "money ref.txt"', { "people/minh/money ref.txt": "../../shared/flows/crm.ts" }],
+  ] as const) {
+    const aliased = `id: aliased\nname: aliased\nuses:\n  money: ${value}\nnodes:\n  looked:\n    kind: call\n`
+      + "    call: {money: lookup}\noutput: ${looked.output}\n"
+    const root = makeCompany({
+      "shared/flows/chat.yaml": CRM_CHAT,
+      "shared/flows/crm.ts": crmModule(),
+      "people/minh/person.yaml": person("minh", { main: "../../shared/flows/chat.yaml", sops: [{ flow: "aliased.yaml" }] }),
+      "people/minh/aliased.yaml": aliased,
+      ...files,
+    })
+    const repo = loadRepo(root)
+    const own = codesOf(await lintSop(repo, "minh", "aliased"))
+    expect([value, own.includes("flow.module_aliases")]).toEqual([value, true])
+    const all = (await lint(repo)).filter((issue) => issue.severity === "error").map((issue) => issue.code)
+    expect([value, all.includes("flow.module_aliases")]).toEqual([value, true])
+  }
+})
+
+test("a uses: value lint can't read as a path is a lint error, never a silent pass", async () => {
+  const unread = "id: unread\nname: unread\nuses:\n  money: !include(str) money.ref\nnodes:\n  work:\n    kind: agent\n"
+    + "    output: !str\n    prompt: hi\noutput: ${work.output}\n"
+  const root = makeCompany({
+    "shared/flows/crm.ts": crmModule(),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "unread.yaml" }] }),
+    "people/minh/unread.yaml": unread,
+    "people/minh/money.ref": "../../shared/flows/crm.ts",
+  })
+  const repo = loadRepo(root)
+  const found = await withCode(root, "flow.uses_unread")
+  expect(found.map((issue) => [issue.path, issue.severity])).toEqual([["people/minh/unread.yaml", "error"]])
+  expect(codesOf(await lintSop(repo, "minh", "unread"))).toContain("flow.uses_unread")
+})
+
+test("an SOP's alias check counts the company's aliases at HEAD too, beside those at the thread's commit", async () => {
+  const sops = [{ flow: "aliased.yaml" }]
+  const atStart = makeCompany({
+    "shared/flows/crm.ts": crmModule(),
+    "people/minh/person.yaml": person("minh", { sops }),
+    "people/minh/aliased.yaml": moduleSop("aliased", "money"),
+  })
+  expect(await lintSop(loadRepo(atStart), "minh", "aliased")).toEqual([])
+  // HEAD's chat imports the module as `crm`, which a rule at HEAD can name.
+  const head = makeCompany({
+    "shared/flows/chat.yaml": CRM_CHAT,
+    "shared/flows/crm.ts": crmModule(),
+    "people/minh/person.yaml": person("minh", { main: "../../shared/flows/chat.yaml", sops }),
+    "people/minh/aliased.yaml": moduleSop("aliased", "money"),
+  })
+  const both = await lintSop(loadRepo(atStart), "minh", "aliased", { head: loadRepo(head) })
+  expect(codesOf(both)).toEqual(["flow.module_aliases"])
+  expect(both[0]!.message).toContain("`crm` in shared/flows/chat.yaml and `money` in people/minh/aliased.yaml")
+})

@@ -437,7 +437,7 @@ export class ChatHarness implements SessionHarness {
     if (!SopName.safeParse(sop).success) {
       throw new HarnessError(422, "unknown_sop", `@${handle} lists no SOP ${JSON.stringify(sop)}`)
     }
-    const loaded = await sopAt(commit === head ? atHead : loadRepo(pin), pin, handle, sop, this.log)
+    const loaded = await sopAt(commit === head ? atHead : loadRepo(pin), pin, handle, sop, { head: atHead, log: this.log })
     if (!person.sops.some((entry) => sopName(entry) === sop)) {
       throw new HarnessError(422, "unknown_sop", `@${handle} no longer lists the SOP ${sop}`)
     }

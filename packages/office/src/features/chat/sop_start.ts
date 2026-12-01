@@ -50,18 +50,19 @@ export function callNode(runId: string, callId: string): string | null {
 }
 
 /** The flow of SOP `sop` that `handle` lists in `repo`, the new thread's commit checked out at `pin`, loaded and
- *  linted there (`lintSop`). Refused 422 `unknown_sop` when they list none there, and 422 `lint_failed` when it doesn't
- *  pass the company's lint, naming the problems' codes (the log says why it didn't load, by its error's type). */
+ *  linted there (`lintSop`), its modules' aliases checked against the company's at `head` too, whose rules judge the
+ *  start. Refused 422 `unknown_sop` when they list none there, and 422 `lint_failed` when it doesn't pass the company's
+ *  lint, naming the problems' codes (the log says why it didn't load, by its error's type). */
 export async function sopAt(
   repo: CompanyRepo,
   pin: string,
   handle: string,
   sop: string,
-  log: (line: string) => void,
+  { head, log }: { head: CompanyRepo; log: (line: string) => void },
 ): Promise<ComposedFlow> {
   const entry = repo.people.get(handle)?.sops.find((listed) => sopName(listed) === sop)
   if (entry === undefined) throw new HarnessError(422, "unknown_sop", `@${handle} lists no SOP ${JSON.stringify(sop)}`)
-  const issues = await lintSop(repo, handle, sop)
+  const issues = await lintSop(repo, handle, sop, { head })
   if (issues.length > 0) {
     const codes = [...new Set(issues.map((issue) => issue.code))].join(", ")
     throw new HarnessError(422, "lint_failed", `the SOP ${sop} doesn't pass the company's lint (${codes}); lint says why`)
