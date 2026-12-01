@@ -487,8 +487,8 @@ export class SessionActor implements LiveCalls {
   readonly #slotted: boolean
   /** Whether the SOP thread's start waits to be admitted (`#admit`): it is queued, and no run of it has started. */
   #unadmitted: boolean
-  /** Whether restore found a run call of the SOP thread's in flight when the office stopped: its advance asks for a
-   *  slot ahead of woken threads (`resume`), until it has one. */
+  /** Whether restore's advance of the SOP thread resumes a run call that was in flight when the office stopped: it asks
+   *  for a slot ahead of woken threads (`resume`). */
   #resuming = false
   /** Why an SOP thread is paused, as its `model_note` says: its run's connection no longer gives what the run started
    *  on (`#threadCheck`), and yian can't move a run to another. It takes no message and doesn't advance until the
@@ -2047,6 +2047,9 @@ export class SessionActor implements LiveCalls {
       this.#log(`session ${this.sessionId}: a worker can't start at restore (${errorKind(error)})`)
       // The office stops: the session stays as it was, for the next office.
       if (!(error instanceof RegistryClosed) && !this.#closed) this.#finish("failed", null, this.#cantStartWhy())
+    } finally {
+      // A wait for a slot keeps the ask it was made with; any later run call is a wake.
+      this.#resuming = false
     }
   }
 
@@ -2626,9 +2629,7 @@ export class SessionActor implements LiveCalls {
     const slots = this.#ctx.slots
     if (!this.#slotted || slots === undefined) return true
     const grant = () => this.#post("its slot", () => this.#slotGranted())
-    const held = slots.take(this.sessionId, this.#person, this.#resuming ? "resume" : ask, this.#slotLimit(), grant)
-    if (held) this.#resuming = false
-    return held
+    return slots.take(this.sessionId, this.#person, this.#resuming ? "resume" : ask, this.#slotLimit(), grant)
   }
 
   /** Whether the session's next run call that may advance its run would have a slot now (`#slot`), taking none. */
