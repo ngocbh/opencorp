@@ -19,6 +19,7 @@ import { type Lister, ModelCache, ownModels } from "../../../src/models/models.t
 import { mainSpec, type RunSpec } from "../../../src/features/chat/run_spec.ts"
 import { EmployeeTerminal } from "../../../src/features/chat/terminal.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
+import { readShape } from "../../../src/company/flow_shape.ts"
 import { type ActorContext, type ActorWorker, SessionActor, type Wait } from "../../../src/features/chat/session_actor.ts"
 import { type LiveCalls, pageOf, Transcript } from "../../../src/features/chat/transcript.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
@@ -686,7 +687,8 @@ export interface ChatOffice {
  * An office over the base company with the template's chat flow (and `files` on top), its `office` connection on
  * `fake` (`llmConfig`, the fake's env, `prices`), each of `connections` (name to model) added on `fake` too, the
  * company `defaults` merged in, and a registry whose `spawn` is wrapped to record, hold, fail or follow each spawn.
- * Its actors share one `Hooks`, `Answers`, `Transcript` and `LiveRelay`, and a run spec from `mainSpec` over a
+ * Its actors share one `Hooks`, `Answers`, `Transcript` and `LiveRelay`, and a run spec from `mainSpec`, its flow's
+ * shape attached, over a
  * workspace stand-in and a real terminal over a pipes runner stand-in, with the tools of `groups` merged into its
  * groups. `office` builds the office from the company
  * files (default `makeOffice`'s). At test end the actors close, then the workers stop, before the office's store
@@ -843,7 +845,8 @@ export async function chatOffice(
     transcript,
     live,
     spec: async (session) => {
-      const repo = loadRepo(await git.pin(session.repo_commit))
+      const pin = await git.pin(session.repo_commit)
+      const repo = loadRepo(pin)
       const carried = (q: QuestionRecord) => answers.carried(q)
       // A workspace's sandbox over the session's folder, which the stand-in runs nothing in.
       const sandbox = goldenPolicy({ workspace: session.cwd, writable: true, network: false, tmpdir: os.tmpdir() })
@@ -862,6 +865,8 @@ export async function chatOffice(
       })
       return {
         ...spec,
+        // As the harness attaches it: none when the flow doesn't load.
+        shape: await readShape(pin, spec.flow).catch(() => null),
         groups: (c) => {
           const built = spec.groups(c)
           for (const [group, named] of Object.entries(groups)) built[group] = { ...built[group], ...named }

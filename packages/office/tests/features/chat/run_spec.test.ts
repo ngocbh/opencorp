@@ -4,7 +4,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { stringify } from "yaml"
 import { personInputs, talkingTo } from "../../../src/features/chat/identity.ts"
-import { chatJob, managerSpec, mainSpec, sideSpec } from "../../../src/features/chat/run_spec.ts"
+import { chatJob, managerSpec, mainSpec, sideSpec, sopInputs, sopSpec } from "../../../src/features/chat/run_spec.ts"
+import { readShape } from "../../../src/company/flow_shape.ts"
 import { EmployeeTerminal } from "../../../src/features/chat/terminal.ts"
 import { decidedFor } from "../../../src/tools/terminal/terminal.ts"
 import { Instruments } from "../../../src/runtime/sessions/instruments.ts"
@@ -25,6 +26,7 @@ import { openStore, question, session, workItem } from "../../runtime/store/help
 import { advanceJob, Recorder, run, waitsOf } from "../../runtime/worker/helpers.ts"
 import { fakePipes, json, permissions } from "../../tools/terminal/helpers.ts"
 import { fakeLlm } from "./helpers.ts"
+import { NOTES_SOP, REVIEW_SOP, STEADY_SOP, TASK_SOP } from "../../company/helpers.ts"
 
 setDefaultTimeout(30_000)
 
@@ -51,8 +53,16 @@ const NO_WORKSPACE = {
   },
 }
 
-/** A template company (a git repo) with agent minh, his profile and a granted skill; a store with a session of
- *  minh's; the company's git and a monitor over it. */
+/** minh's SOPs, as flows in his folder, and the entries that list them. */
+const SOPS: Record<string, string> = {
+  "summarize.yaml": TASK_SOP,
+  "review.yaml": REVIEW_SOP,
+  "steady.yaml": STEADY_SOP,
+  "noted.yaml": NOTES_SOP,
+}
+
+/** A template company (a git repo) with agent minh, his profile, a granted skill and his SOPs; a store with a session
+ *  of minh's; the company's git and a monitor over it. */
 async function office() {
   const dir = tempDir()
   const root = path.join(dir, "company")
@@ -61,7 +71,8 @@ async function office() {
     company: "Acme",
     owner: { handle: "ngocbh", name: "Ngoc" },
     extra: {
-      "people/minh/person.yaml": Buffer.from(stringify(MINH)),
+      "people/minh/person.yaml": Buffer.from(stringify({ ...MINH, sops: Object.keys(SOPS).map((flow) => ({ flow })) })),
+      ...Object.fromEntries(Object.entries(SOPS).map(([file, text]) => [`people/minh/${file}`, Buffer.from(text)])),
       "people/minh/memory/profile.md": Buffer.from("# Minh, Engineer\n"),
       "shared/skills/deploy/SKILL.md": Buffer.from("---\nname: deploy\ndescription: Ship it.\n---\nShip.\n"),
     },
@@ -119,6 +130,15 @@ function shellsOf(o: Office) {
 /** minh's main spec in `o`, on `terminal` (one of `shellsOf`'s by default). */
 function main(o: Office, terminal = shellsOf(o).terminal) {
   return mainSpec({ ...o, workspace: NO_WORKSPACE, terminal, carried: () => [] })
+}
+
+/** A thread of minh's SOP `name`, opened by the CEO, started with `inputs`, and its spec over `o`'s pinned company,
+ *  built from its flow's shape. */
+async function sop(o: Office, name: string, inputs: Record<string, unknown> = {}) {
+  const thread = o.store.createSopThread(session({ kind: "sop", opened_by: "ngocbh", sop: { name, inputs } }))
+  const shape = await readShape(o.root, personFlow("minh", `${name}.yaml`))
+  const spec = sopSpec({ ...o, session: thread, shape, workspace: NO_WORKSPACE, terminal: shellsOf(o).terminal, carried: () => [] })
+  return { thread, shape, spec }
 }
 
 /** A chat job of `spec` for `o`'s session, pinned at the company dir, logging under `o.dir`. */
@@ -374,4 +394,79 @@ test("a chat flow that grants a tool group the office doesn't serve, such as an 
   expect(String(rec.outcome?.message)).toContain("github")
   expect(rec.names()).not.toContain("RunStarted")
   expect(fake.requests()).toEqual([])
+})
+
+test("an SOP's spec runs its flow with a main chat's tools, and binds who it is and who it talks with as it declares", async () => {
+  const o = await office()
+  const { thread, shape, spec } = await sop(o, "summarize", { task: "Sum up the week." })
+  expect(thread.name).toBe("summarize r1")
+  expect(spec.flow).toBe(personFlow("minh", "summarize.yaml"))
+  // No chat shape: none of the chat's paths run for it.
+  expect(spec.chat).toBeNull()
+  expect(spec.shape).toBe(shape)
+  expect(Object.keys(spec.groups({ session: thread, runId: "r1" }))).toEqual(Object.keys(main(o).groups({ session: o.session, runId: "r1" })))
+  // Its person is the thread's: the CEO, who opened it.
+  expect(spec.inputs).toEqual({
+    task: "Sum up the week.",
+    person: personInputs(o.repo, o.minh),
+    talking_to: talkingTo(o.repo, o.minh, "ngocbh"),
+  })
+  // It declares no memory, so it binds none, and it writes none.
+  expect(spec.memories).toEqual({})
+  expect(spec.writes?.("r1") ?? {}).toEqual({})
+  expect([spec.skills, spec.names, spec.parent ?? null]).toEqual([["deploy"], ["minh", "Minh"], null])
+  // A flow that declares neither gets neither.
+  const { spec: review } = await sop(o, "review", { change: "PR 12" })
+  expect(review.inputs).toEqual({ change: "PR 12" })
+})
+
+test("an SOP binds its person's profile read-only and its own notes, which its runs change as the employee", async () => {
+  const o = await office()
+  const { thread, spec } = await sop(o, "noted", { task: "Note it." })
+  expect(spec.inputs).toEqual({ task: "Note it." })
+  expect(Object.keys(spec.memories).sort()).toEqual(["notes", "profile"])
+  expect(await opened(spec.memories.profile!)).toEqual([FileMemory.contract, "people/minh", 1_000_000n])
+  expect(await opened(spec.memories.notes!)).toEqual([FileMemory.contract, "sops/noted", 100_000n])
+  // Only the notes are written, each change as minh, with the run, under the run's own change ids.
+  expect(spec.writes!("r7")).toEqual({ notes: { author: { kind: "agent", name: "minh", run: "r7" }, changePrefix: "r7" } })
+  const tools = spec.groups({ session: thread, runId: "r7" })
+  const built = chatJob(spec, tools, {
+    kind: "chat",
+    session: thread,
+    runId: "r7",
+    pin: o.root,
+    log: path.join(o.dir, "runs", "r7", "log.jsonl"),
+    llmConfig: { ...LLM_CONFIG },
+    turns: 4,
+    seed: { log: path.join(o.dir, "runs", "r0", "log.jsonl"), env: {}, cancel: true },
+  })
+  // Only what it was started with and what the office binds: no history and no turns, and never a seed.
+  expect(built.inputs).toEqual({ task: "Note it." })
+  expect(built.seed).toBeNull()
+  expect([built.memory.sort(), built.writable]).toEqual([["notes", "profile"], ["notes"]])
+  // A chat's job writes nothing.
+  const chat = job(o, main(o), {})
+  expect(chat.writable).toEqual([])
+})
+
+test("an SOP's stored inputs give only what its flow takes from a start", async () => {
+  const o = await office()
+  const names = async (name: string) => sopInputs((await sop(o, name)).shape)
+  // Inboxes, memories, and what the office binds (who it is and talks with, a per-turn model) aren't a start's.
+  expect(await names("summarize")).toEqual(["task"])
+  expect(await names("review")).toEqual(["change"])
+  expect(await names("steady")).toEqual(["task"])
+  expect(await names("noted")).toEqual(["task"])
+  const { spec } = await sop(o, "summarize", { task: "x", person: "forged", other: 1 })
+  expect(spec.inputs).toMatchObject({ task: "x", person: personInputs(o.repo, o.minh) })
+  expect(Object.hasOwn(spec.inputs, "other")).toBe(false)
+})
+
+test("an SOP its person doesn't list at the thread's commit has no spec", async () => {
+  const o = await office()
+  const { shape } = await sop(o, "summarize")
+  const gone = o.store.createSopThread(session({ kind: "sop", sop: { name: "gone", inputs: {} } }))
+  const build = () => sopSpec({ ...o, session: gone, shape, workspace: NO_WORKSPACE, terminal: shellsOf(o).terminal, carried: () => [] })
+  expect(refusal(build)).toEqual([422, "unknown_sop"])
+  expect(build).toThrow(/^@minh lists no SOP gone at commit [0-9a-f]{12}$/)
 })

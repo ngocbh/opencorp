@@ -45,6 +45,7 @@ import {
   NEW_MODEL,
   OFFICE as OFFICE_DRIVER,
   OFFICE_REPLACED,
+  STOPPED,
   WORKER_REPLACED,
   WORKER_STOPPED,
 } from "../../runtime/runs/outcomes.ts"
@@ -78,6 +79,7 @@ import {
   type OfficeGatedCall,
 } from "../../runtime/worker/rpc.ts"
 import { RegistryClosed, type Worker, workerEnv } from "../../runtime/worker/spawn.ts"
+import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import {
   AUTH_FILE_ENV,
   BadConnectionName,
@@ -92,7 +94,7 @@ import type { Hooks } from "../../runtime/sessions/hooks.ts"
 import { type Price, type Provider, ProviderError } from "../../models/provider.ts"
 import { mentionsReasoning, summaryOf } from "../../models/summaries.ts"
 import type { SummaryProbe } from "../../models/check.ts"
-import { chatJob, type RunSpec } from "./run_spec.ts"
+import { chatJob, perTurnModel, type RunSpec } from "./run_spec.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn } from "./gate.ts"
 import type { Mode, Where } from "../../runtime/permissions/policy.ts"
@@ -101,7 +103,6 @@ import { restoreNotes } from "./terminal.ts"
 import { restoreHarnessNotes } from "./instrument.ts"
 import { type LiveCalls, messageId, sentUnread, type Transcript, userMessage, withdrawnSends } from "./transcript.ts"
 import { type Move, readMoves, sameMove, writeMoves } from "./moves.ts"
-import { readFlow } from "../../company/flow_yaml.ts"
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 
 /** What every actor of an office shares. */
@@ -578,8 +579,6 @@ export class SessionActor implements LiveCalls {
   #withdrawal: Pending | null = null
   /** The sends a person's withdraw or move takes back now, as `sendKeyOf` names them: no second one may start. */
   readonly #moving = new Set<string>()
-  /** The inputs the session's flow declares (`#inputsOf`), once read; null when they can't be. */
-  #declared: Record<string, unknown> | null | undefined = undefined
   /** Whether the session's flow takes its model as a person's `/model` action (`#takesModel`), once read. */
   #modelTaken: boolean | null = null
   /** The last `/model` action given to a worker or a job (`#modelTell`), which the run may not have yet. */
@@ -696,12 +695,17 @@ export class SessionActor implements LiveCalls {
    * (a side chat that ended or failed, then was set back to `starting`) gets a fresh run, driven by its owner and
    * seeded from its newest logged run, so it continues that run's history. A start that fails fails the session (a
    * run it stored ends `COULDNT_START`) and throws: a `HarnessError` as it is (the run spec couldn't be built), else
-   * `500 start_failed`. Refused `409 live` once this actor has started. The start waits for `after` (the replaced
-   * actor's `stopped`) before it builds anything; the office's stop ends that wait.
+   * `500 start_failed`. Refused `409 live` once this actor has started, and for an SOP thread that has a run: its one
+   * run is the thread, never seeded from another. The start waits for `after` (the replaced actor's `stopped`) before
+   * it builds anything; the office's stop ends that wait.
    */
   start({ after }: { after?: PromiseLike<void> } = {}): Promise<void> {
     const sid = this.sessionId
     if (this.#started) return Promise.reject(new HarnessError(409, "live", `session ${sid} already has a run`))
+    const stored = this.#ctx.store.getSession(sid)
+    if (stored?.kind === "sop" && stored.run_ids.length > 0) {
+      return Promise.reject(new HarnessError(409, "live", `SOP thread ${sid} has run; a thread runs once`))
+    }
     // Claimed before the job is queued, so `active` holds at once for a caller that checks it.
     this.#started = true
     return this.#command(async () => {
@@ -740,11 +744,17 @@ export class SessionActor implements LiveCalls {
    * it (`answer`); anyone else's is only a message, and the question stays open. Otherwise it goes
    * to the run's inbox, and the reply is decided when it is queued: `steer` while a reply node runs, `turn` while the
    * run waits only at its turn, else `queued` (always over the cost cap, where the manager gets an item to raise it).
-   * Refused with `409 not_live` (the session finished), `503 stopping` (the office stops), `409 ending`, `422 refused`
-   * (text that isn't well-formed, or a `promptCheck` hook), `422 too_large`, or `503 cant_wake` (the run could not take
-   * it).
+   * An SOP thread's message goes to its `inbox` (null: its message inbox), which must take messages, as `#sopSend`
+   * sends it: it never answers a question and runs no `turnContext` hook, and the flow has no exit command. A chat
+   * takes no `inbox`. Refused with `409 not_live` (the session finished), `503 stopping` (the office stops), `409
+   * ending`, `422 refused` (text that isn't well-formed, a `promptCheck` hook, or an SOP inbox that takes values),
+   * `409 no_inbox`, `422 not_supported` (an `inbox` for a chat), `422 too_large`, or `503 cant_wake` (the run could
+   * not take it).
    */
-  async prompt(text: string, { by = null }: { by?: string | null } = {}): Promise<MessageReply> {
+  async prompt(
+    text: string,
+    { by = null, inbox = null }: { by?: string | null; inbox?: string | null } = {},
+  ): Promise<MessageReply> {
     const pending = await this.#command(async () => {
       const session = this.#live()
       // Yian refuses such text, and a question's answer refused that way would be sent again with every spawn.
@@ -752,7 +762,14 @@ export class SessionActor implements LiveCalls {
       for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
         if (refusal) throw new HarnessError(422, "refused", String(refusal))
       }
-      if (text === (await this.#specOf(session)).chat.exit) {
+      const { chat } = await this.#specOf(session)
+      if (chat === null) {
+        const author = by ?? (await this.#owner(session))
+        const event = { role: "user", parts: [{ type: "text", text }], ...(author ? { author } : {}) }
+        return await this.#sopSend(session, inbox, event, by, { text: true })
+      }
+      if (inbox !== null) throw new HarnessError(422, "not_supported", "a chat takes messages only in its own inbox")
+      if (text === chat.exit) {
         // The chat ends: the notes held since Esc have no one left to tell.
         this.#heldNotes.length = 0
         await this.#end(session)
@@ -783,6 +800,51 @@ export class SessionActor implements LiveCalls {
     // asked yet): the text is the next message.
     const sent = await this.#command(async () => this.#send(fallback, this.#replyNow(this.#live())))
     return (await sent.answer) as MessageReply
+  }
+
+  /**
+   * Takes `value` from `by` (the owner when null) for the SOP thread's typed inbox `inbox`, and resolves once the run
+   * has it, as `#sopSend` sends it; Yian's `send` checks it against the inbox's item type. Only the thread's person
+   * (its approver: its opener, else the CEO) sends one, since a typed item often decides something. Refused with `403
+   * forbidden` for anyone else, `422 not_supported` for a chat, `409 no_inbox`, `422 refused` (a value its type
+   * doesn't take), and as `prompt` refuses a message.
+   */
+  async sendValue(inbox: string, value: unknown, { by = null }: { by?: string | null } = {}): Promise<MessageReply> {
+    const pending = await this.#command(async () => {
+      const session = this.#live()
+      if ((await this.#specOf(session)).chat !== null) {
+        throw new HarnessError(422, "not_supported", "a chat takes text, not values")
+      }
+      const person = await this.#owner(session)
+      if (person === null || (by !== null && by !== person)) {
+        throw new HarnessError(403, "forbidden", `only ${person ? `@${person}` : "the thread's person"} may send values to this thread`)
+      }
+      return await this.#sopSend(session, inbox, value, by, { text: false })
+    })
+    return (await pending.answer) as MessageReply
+  }
+
+  /** Sends `event` from `by` (the owner when null) to the SOP thread's inbox `inbox` (null: its message inbox), and
+   *  answers its caller with the reply decided now (`#replyNow`); with `text`, the inbox must take messages. The notes
+   *  held since a restart go to the run first. Refused `409 no_inbox` when the thread has no such inbox, or no message
+   *  inbox when `inbox` is null, and `422 refused` for text to an inbox that takes values. */
+  async #sopSend(
+    session: SessionRecord,
+    inbox: string | null,
+    event: unknown,
+    by: string | null,
+    { text }: { text: boolean },
+  ): Promise<Pending> {
+    const { shape } = await this.#specOf(session)
+    const name = inbox ?? shape?.message ?? null
+    const items = name === null ? undefined : shape?.inboxes.get(name)
+    if (name === null || items === undefined) throw noInbox(inbox)
+    if (text && !items.message) throw new HarnessError(422, "refused", `inbox ${name} takes values, not text`)
+    if (this.#capped()) this.#ensureCapItem()
+    const author = by ?? (await this.#owner(session))
+    const delivery: Delivery = { id: newId(), op: "send", inbox: name, event, ...byPerson(author) }
+    await this.#releaseNotes(session, { spawn: false })
+    return await this.#send(delivery, this.#replyNow(session))
   }
 
   /** Answers the run's first open `ask_question` asked with no `to` (the thread's person's) with `text`, when `by`
@@ -831,7 +893,7 @@ export class SessionActor implements LiveCalls {
     by: string | null,
     { queued = false }: { queued?: boolean } = {},
   ): Promise<{ delivery: Delivery; reply: MessageReply }> {
-    const spec = await this.#specOf(session)
+    const { chat } = await this.#specOf(session)
     const author = by ?? (await this.#owner(session))
     const now = this.#replyNow(session)
     // A queued message never steers: it waits for the next turn.
@@ -844,7 +906,8 @@ export class SessionActor implements LiveCalls {
       if (typeof context === "string") parts.unshift({ type: "text", text: context })
     }
     const event = { role: "user", parts, ...(author ? { author } : {}) }
-    const inbox = queued ? spec.chat.queue : spec.chat.inbox
+    // Only a chat's message comes here: an SOP thread's goes by `#sopSend`.
+    const inbox = queued ? chat!.queue : chat!.inbox
     return { delivery: { id: newId(), op: "send", inbox, event, ...byPerson(author) }, reply }
   }
 
@@ -1075,7 +1138,8 @@ export class SessionActor implements LiveCalls {
    * next person's message.
    * Resolves once the interrupt's reply is handled (the calls it closed are answered) or it was dropped. A card's stop
    * names its `question`, which must still be open with no other interrupt unanswered. Refused with `404 not_found`,
-   * `409 not_live`, `409 not_open` and `409 ending` (with a `question`), `503 stopping` or `503 cant_wake`.
+   * `409 not_live`, `409 not_open` and `409 ending` (with a `question`), `503 stopping` or `503 cant_wake`, and `422
+   * not_supported` for an SOP thread, whose agents can't be stopped for one turn yet (yian#1853).
    */
   async interrupt({ question = null }: { question?: string | null } = {}): Promise<void> {
     const pending = await this.#command(async () => {
@@ -1083,6 +1147,7 @@ export class SessionActor implements LiveCalls {
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
         throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`)
       }
+      if (this.#spec !== null && this.#spec.chat === null) throw noEsc()
       if (question !== null) {
         if (this.#ending || session.status === "ending") throw new HarnessError(409, "ending", "the session is ending")
         const status = this.#ctx.store.getQuestion(question)?.status
@@ -1105,13 +1170,15 @@ export class SessionActor implements LiveCalls {
       const running = live && (this.#ending || !this.#capped() || this.#replying())
       if (!running && !this.#agentWaits()) return null
       const spec = await this.#specOf(session)
+      const chat = spec.chat
+      if (chat === null) throw noEsc()
       // Taken back first, so the turn after the stopped reply reads no note queued in the inbox; the people's messages
       // among them go back after the interrupt (`#withdrawn`).
       if (this.#notesUnread) {
         this.#notesUnread = false
         // The queue's too, so what goes back keeps the order it was sent in: a person's steer sent before a queued
         // message is read before it. The last withdraw's answer sends them back, and what waits goes on behind it.
-        const inboxes = (await this.#keepsQueue(session)) ? [spec.chat.inbox, spec.chat.queue] : [spec.chat.inbox]
+        const inboxes = (await this.#keepsQueue(session)) ? [chat.inbox, chat.queue] : [chat.inbox]
         const withdraws = inboxes.map((inbox) => new Pending({ id: newId(), op: "withdraw", inbox }))
         const withdrawal = withdraws.at(-1)!
         this.#withdrawal = withdrawal
@@ -1122,8 +1189,8 @@ export class SessionActor implements LiveCalls {
       const p = new Pending({
         id: newId(),
         op: "interrupt",
-        inbox: spec.chat.inbox,
-        standing: escStands(this.#logOf(this.#runId!), spec.chat) ?? !(this.#replying() || this.#agentWaits()),
+        inbox: chat.inbox,
+        standing: escStands(this.#logOf(this.#runId!), chat) ?? !(this.#replying() || this.#agentWaits()),
       })
       this.#interrupt = p
       await this.#deliver(p)
@@ -1160,7 +1227,7 @@ export class SessionActor implements LiveCalls {
    * answers the model's open question. Anyone who may prompt may queue. The notes held since Esc go to the run with
    * it. The reply is decided when it is queued: `turn` while the run waits only at its turn, else `queued`. Refused as
    * `prompt` refuses a message, with `422 refused` for the flow's exit command, which ends the chat only when sent,
-   * and `422 not_supported` when the chat's flow keeps no queue.
+   * and `422 not_supported` when the chat's flow keeps no queue, or the session is an SOP thread.
    */
   async queue(text: string, { by = null }: { by?: string | null } = {}): Promise<MessageReply> {
     const pending = await this.#command(async () => {
@@ -1169,7 +1236,8 @@ export class SessionActor implements LiveCalls {
       for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
         if (refusal) throw new HarnessError(422, "refused", String(refusal))
       }
-      if (text === (await this.#specOf(session)).chat.exit) {
+      const { chat } = await this.#specOf(session)
+      if (chat !== null && text === chat.exit) {
         throw new HarnessError(422, "refused", "the exit command can't be queued; send it to end the chat")
       }
       if (!(await this.#keepsQueue(session))) throw noQueue()
@@ -1186,11 +1254,12 @@ export class SessionActor implements LiveCalls {
    * the queue it waits in, and tells the clients it is gone. Resolves once the run has taken it back. Refused `404
    * not_found` for a message that is no send of `by`'s to this run (another run's, another person's, an instrument's
    * note, or none), `409 already_read` once a turn or a steer has read it, `409 already_withdrawn` once a withdraw took
-   * it back (or one of `by`'s takes it back now), `409 not_live` or `409 ending` for a session that isn't live, and
-   * `503 stopping`.
+   * it back (or one of `by`'s takes it back now), `409 not_live` or `409 ending` for a session that isn't live, `422
+   * not_a_chat` for an SOP thread, and `503 stopping`.
    */
   async withdraw(messageId: string, { by }: { by: string }): Promise<void> {
     const asked = await this.#command(async () => {
+      if ((await this.#specOf(this.#live())).chat === null) throw notAChat()
       const found = this.#ownUnread(messageId, by)
       return { found, p: await this.#withdrawOwn(found, by) }
     })
@@ -1217,8 +1286,9 @@ export class SessionActor implements LiveCalls {
   async setDelivery(messageId: string, delivery: "steer" | "queue", { by }: { by: string }): Promise<Moved> {
     const asked = await this.#command(async () => {
       const session = this.#live()
-      const found = this.#ownUnread(messageId, by)
       const { chat } = await this.#specOf(session)
+      if (chat === null) throw notAChat()
+      const found = this.#ownUnread(messageId, by)
       const to = delivery === "queue" ? chat.queue : chat.inbox
       if (found.inbox === to) return null
       // Checked before anything is taken back: a send to a queue the flow doesn't keep is refused.
@@ -1406,40 +1476,24 @@ export class SessionActor implements LiveCalls {
     writeMoves(this.#ctx.paths.sessionDir(this.sessionId), moves)
   }
 
-  /** Whether the session's flow keeps a queue: it declares the queue as an inbox input. Read once, from the flow at
-   *  the session's pinned commit; a flow that can't be read keeps none. */
+  /** Whether the session's flow keeps a queue: it is a chat whose flow declares the queue as an inbox input, by its
+   *  spec's shape. A flow whose shape can't be read keeps none; an SOP thread keeps none. */
   async #keepsQueue(session: SessionRecord): Promise<boolean> {
-    const spec = await this.#specOf(session)
-    const declared = (await this.#inputsOf(session, spec))?.[spec.chat.queue]
-    return typeof declared === "string" && declared.startsWith("!Inbox(")
+    const { chat, shape } = await this.#specOf(session)
+    return chat !== null && shape?.inboxes.has(chat.queue) === true
   }
 
   /** Whether the session's flow takes its model as a person's `/model` action: it declares a `model` input, which
-   *  the office starts it on, and keeps a queue, where the action waits for the next turn. Read once, as
-   *  `#keepsQueue` reads it. A flow that doesn't (a company's copy of an older template) gets each model in its
-   *  run's config, so a switch of model is a fresh run. */
+   *  the office starts it on, and keeps a queue, where the action waits for the next turn (an SOP's is the chat's
+   *  `queued`, `perTurnModel`). Read once, from the spec's shape. A flow that doesn't (a company's copy of an older
+   *  template) gets each model in its run's config, so a switch of model is a fresh run, which an SOP thread refuses. */
   async #takesModel(session: SessionRecord): Promise<boolean> {
     if (this.#modelTaken === null) {
-      const keeps = await this.#keepsQueue(session)
-      const declared = (await this.#inputsOf(session, await this.#specOf(session)))?.model
-      this.#modelTaken = keeps && typeof declared === "string"
+      const { chat, shape } = await this.#specOf(session)
+      const keeps = chat === null ? shape !== null && perTurnModel(shape) : await this.#keepsQueue(session)
+      this.#modelTaken = keeps && shape?.inputs.includes("model") === true
     }
     return this.#modelTaken
-  }
-
-  /** The inputs the session's flow declares, read once from the flow at its pinned commit; null (logged by its type)
-   *  when it can't be read. */
-  async #inputsOf(session: SessionRecord, spec: RunSpec): Promise<Record<string, unknown> | null> {
-    if (this.#declared !== undefined) return this.#declared
-    try {
-      const file = path.join(await this.#ctx.git.pin(session.repo_commit), spec.flow)
-      const flow = readFlow(fs.readFileSync(file, "utf8")) as { input?: Record<string, unknown> } | null
-      this.#declared = flow?.input ?? null
-    } catch (error) {
-      this.#log(`session ${this.sessionId}: its flow's inputs can't be read (${errorName(error)})`)
-      this.#declared = null
-    }
-    return this.#declared
   }
 
   /**
@@ -1451,8 +1505,9 @@ export class SessionActor implements LiveCalls {
    * turn, and over the cost cap it waits for a raise, as a message does; it opens no cap item. After Esc it waits for
    * the next person's message. Notes that come together go to the run in one job, so one turn reads them all. A
    * `quiet` note, the owner's own act (closing a shell), never wakes the agent: while no reply runs to read it as a
-   * steer, it waits with the held notes for the agent's next turn. Dropped once the session is ending, finished or
-   * closed: there is no one left to tell.
+   * steer, it waits with the held notes for the agent's next turn. An SOP thread's goes to its message inbox, and is
+   * dropped when it has none (`#giveNotes`). Dropped once the session is ending, finished or closed: there is no one
+   * left to tell.
    */
   note(text: string, key: string, author: string, { quiet = false }: { quiet?: boolean } = {}): void {
     if (this.#closed || this.#finished) return
@@ -1480,11 +1535,18 @@ export class SessionActor implements LiveCalls {
     await this.#giveNotes(session, [...this.#heldNotes.splice(0), ...notes])
   }
 
-  /** Gives each of `notes` to the run as a `send` signed by its shell, with its key, as `#give` gives a message; with
-   *  `spawn`, a worker starts for them when none runs. Without, the delivery after them starts it. */
+  /** Gives each of `notes` to the run as a `send` signed by its shell, with its key, as `#give` gives a message: to a
+   *  chat's inbox, or an SOP thread's message inbox; with `spawn`, a worker starts for them when none runs. Without,
+   *  the delivery after them starts it. An SOP thread with no message inbox drops them, and its instruments' records
+   *  owe them no more: nothing can ever read them. */
   async #giveNotes(session: SessionRecord, notes: readonly Note[], { spawn = true } = {}): Promise<void> {
     if (notes.length === 0) return
-    const { inbox } = (await this.#specOf(session)).chat
+    const { chat, shape } = await this.#specOf(session)
+    const inbox = chat?.inbox ?? shape?.message ?? null
+    if (inbox === null) {
+      for (const note of notes) this.#delivered(note)
+      return
+    }
     let due = false
     for (const note of notes) {
       const event = { role: "user", parts: [{ type: "text", text: note.text }], author: note.author }
@@ -1514,7 +1576,9 @@ export class SessionActor implements LiveCalls {
   async #withdrawn(runId: string): Promise<void> {
     this.#withdrawal = null
     if (this.#finished) return
+    // Only Esc withdraws, and only from a chat.
     const { chat } = await this.#specOf(this.#session())
+    if (chat === null) return
     let taken: (ReturnType<typeof withdrawnSends>[number] & { inbox: string })[]
     try {
       const log = this.#logOf(runId)
@@ -1530,7 +1594,7 @@ export class SessionActor implements LiveCalls {
       if (this.#rehomed.has(`${runId}:${seq}`)) continue
       this.#rehomed.add(`${runId}:${seq}`)
       // A `/model` action goes back as the session's model now, which may be newer, with what goes on below.
-      if (modelAction(message, this.#chat)) {
+      if (modelAction(message, chat)) {
         this.#retell = true
         continue
       }
@@ -1603,7 +1667,8 @@ export class SessionActor implements LiveCalls {
    * run succeeds and the session ends. Resolves once they are queued; a second End does nothing. A spawn for them that
    * fails fails the session, and End throws its error. Over the cost cap a waiting run is ended the same way; a reply
    * that runs is stopped, and a run stopped, crashed or unknown is cancelled, ending the session `ENDED_OVER_CAP`.
-   * Refused with `404 not_found` (the session row is gone), `409 not_live` or `503 stopping`.
+   * An SOP thread has no inbox to close: End is its Stop (`#stopThread`). Refused with `404 not_found` (the session
+   * row is gone), `409 not_live` or `503 stopping`.
    */
   end(): Promise<void> {
     return this.#command(async () => {
@@ -1612,8 +1677,27 @@ export class SessionActor implements LiveCalls {
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
         throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`)
       }
-      if (!this.#ending) await this.#end(session)
+      if (this.#ending) return
+      let chat: ChatFlow | null | undefined
+      try {
+        chat = (await this.#specOf(session)).chat
+      } catch {
+        // `#end` builds the spec again, and fails the session when it can't.
+      }
+      if (chat === null) this.#stopThread()
+      else await this.#end(session)
     })
+  }
+
+  /** Stop: the SOP thread ends now. Its workspace is interrupted, its terminal and instruments closed and its office
+   *  tool calls in flight answered, as End does; then the session ends with its run's office end reason `STOPPED`, and
+   *  the run gets the hard stop's `cancel` (`#finish`). */
+  #stopThread(): void {
+    this.#interruptShells()
+    void this.#closeShells()
+    this.#approvals.stop()
+    this.#answerCalls()
+    this.#finish("ended", null, STOPPED)
   }
 
   /** Marks the session ending, interrupts the workspace, closes the terminal and answers the office tool calls in
@@ -1636,12 +1720,16 @@ export class SessionActor implements LiveCalls {
     this.#closeShells()
     this.#approvals.stop()
     this.#answerCalls()
-    let chat: ChatFlow
+    let chat: ChatFlow | null
     try {
       // Restore may not have built the spec, and a folder gone or unsafe since fails its build.
       chat = (await this.#specOf(session)).chat
     } catch (error) {
       throw this.#cantEnd(error)
+    }
+    if (chat === null) {
+      this.#stopThread()
+      return
     }
     const inbox = chat.inbox
     const run = this.#run
@@ -1816,7 +1904,7 @@ export class SessionActor implements LiveCalls {
       return
     }
     if (ending) {
-      await this.#end(session, this.#chat.turnWorks(inspection.inFlight))
+      await this.#end(session, this.#chat?.turnWorks(inspection.inFlight) ?? false)
       return
     }
     try {
@@ -1922,12 +2010,16 @@ export class SessionActor implements LiveCalls {
    * reply doesn't read. Another connection is a fresh run at the next run call (`#recordCheck`), and a message
    * meanwhile waits for it (`#holdsSend`); so is another model the run can't take as an action (`#modelChoice`).
    * The parked worker is closed unless it can go on with the new pick (`#onPick`). While a question waits on the run
-   * and no worker runs it, the fresh run starts now and the question goes stale (`#replaceAsked`). Refused with
-   * `409 not_live`, `409 ending` or `503 stopping`.
+   * and no worker runs it, the fresh run starts now and the question goes stale (`#replaceAsked`). An SOP thread
+   * never moves to a fresh run: it switches only what its run takes as an action (`#takesSwitch`). Refused with `409
+   * not_live`, `409 ending`, `409 model_fixed` (an SOP thread's run can't take the switch) or `503 stopping`.
    */
   setModel(connection: string, model: string | null, { by = null }: { by?: string | null } = {}): Promise<SessionRecord> {
     return this.#command(async () => {
-      this.#live()
+      const session = this.#live()
+      if ((await this.#specOf(session)).chat === null && !(await this.#takesSwitch(session, connection, model))) {
+        throw new HarnessError(409, "model_fixed", "this thread's run keeps its model: its flow takes no other one")
+      }
       this.#ctx.store.updateSession(this.sessionId, { connection, model, model_note: null, model_by: by })
       // A fresh run never reuses it, and it holds the old connection's key.
       const parked = this.#parked
@@ -1940,6 +2032,19 @@ export class SessionActor implements LiveCalls {
       this.#trySettle("after a switch")
       return this.#session()
     })
+  }
+
+  /** Whether SOP thread `session`'s run takes a switch to `connection` and `model` (null: the connection's own) as a
+   *  person's `/model` action: its flow takes a per-turn model (`#takesModel`), and the connection is the one it runs
+   *  on, whose own config takes the model (`#modelChoice`). False when the connection can't be resolved now. */
+  async #takesSwitch(session: SessionRecord, connection: string, model: string | null): Promise<boolean> {
+    if (!(await this.#takesModel(session)) || connection !== (session.connection || OFFICE)) return false
+    try {
+      return this.#modelChoice(await this.#ctx.connections.resolve(connection, null), model) !== null
+    } catch (error) {
+      if (error instanceof ProviderError || error instanceof BadConnectionName) return false
+      throw error
+    }
   }
 
   /** Acts on the cost cap, as a charge does: over it, the running reply is stopped, the manager gets an item to raise
@@ -1964,7 +2069,8 @@ export class SessionActor implements LiveCalls {
    * cap item's assignee, else the pinned manager); else busy while a worker is being spawned or is sure
    * to be (a re-advance, an approved call the office runs, or a message or an answer held for the next job), or while
    * a worker runs the run and it isn't at its turn; else idle. A starting session moves to busy only once its reply
-   * runs: before, a run that starts is busy whether or not a turn comes. `writeState` leaves ending and finished
+   * runs: before, a run that starts is busy whether or not a turn comes; an SOP thread, once its run has started.
+   * `writeState` leaves ending and finished
    * sessions alone. The current run is marked started in the same transaction once this actor saw it start. Whether
    * it wrote a state (false for an ending or finished session). Called inside queue jobs. Every command reads the
    * pinned company first, so it throws for missing pins only before any command; tests may call it directly when
@@ -1990,7 +2096,16 @@ export class SessionActor implements LiveCalls {
         this.#approvals.busy ||
         this.#next.some(wakes)
       const running = spawning || (run !== null && run.outcome === null && !this.#runAtTurn(run))
-      const fromStarting = this.#replying() ? (["idle", "busy", "waiting"] as const) : undefined
+      // An SOP thread has no turn to show: it leaves starting once its run has started, and not before.
+      const sopStarted = this.#runId !== null && this.#ranStarted(this.#runId)
+      const fromStarting =
+        this.#chat === null
+          ? sopStarted
+            ? (["idle", "busy", "waiting"] as const)
+            : []
+          : this.#replying()
+            ? (["idle", "busy", "waiting"] as const)
+            : undefined
       writeState(store, this.sessionId, runState({ waiting: asks.length > 0 || held, running }), who, {
         capped: held,
         fromStarting,
@@ -2193,10 +2308,12 @@ export class SessionActor implements LiveCalls {
     const choice = this.#modelChoice(provider, session.model)
     const author = session.model_by ?? session.opened_by ?? this.#pins?.ceo ?? null
     if (choice === null || author === null) return null
-    const action = { type: "action", tool: this.#chat.model, arguments: { connection: row.connection ?? OFFICE, ...choice } }
+    // An SOP thread that takes a per-turn model takes it as the chat does.
+    const names = this.#chat ?? MAIN_CHAT
+    const action = { type: "action", tool: names.model, arguments: { connection: row.connection ?? OFFICE, ...choice } }
     const event = { role: "user", author, parts: [action] }
     const delivery: Delivery = {
-      id: newId(), op: "send", inbox: this.#chat.queue, event, key: `model:${newId()}`, ...byPerson(author),
+      id: newId(), op: "send", inbox: names.queue, event, key: `model:${newId()}`, ...byPerson(author),
     }
     this.#telling = new Pending(delivery, undefined, { told: { runId, model: session.model } })
     this.#retell = false
@@ -2245,47 +2362,60 @@ export class SessionActor implements LiveCalls {
   }
 
   /** The decided reply of a message queued now: `queued` over the cost cap, where no turn runs until a raise, or
-   *  while messages wait for the next worker. */
+   *  while messages wait for the next worker. An SOP thread's message is never `queued`: `steer` while its run call
+   *  works, else `turn`. */
   #replyNow(session: SessionRecord): MessageReply {
+    if (this.#chat === null) return this.#replying() ? "steer" : "turn"
     if (this.#capped()) return "queued"
     if (this.#holdsSend()) return "queued"
     if (this.#replying()) return "steer"
     return this.#atTurn(session) ? "turn" : "queued"
   }
 
-  /** Whether a reply node runs in the current worker, a reply waiting on its own flow call included. */
+  /** Whether a reply node runs in the current worker, a reply waiting on its own flow call included. An SOP thread,
+   *  which has no reply node, is replying while a worker's run call works. */
   #replying(): boolean {
     const run = this.#run
-    return run !== null && run.outcome === null && run.working().some((node) => this.#chat.isReply(node))
+    const chat = this.#chat
+    if (run === null || run.outcome !== null) return false
+    return chat === null || run.working().some((node) => chat.isReply(node))
   }
 
-  /** Whether a reply or the turn's fold runs in the current worker: a person's turn is being worked. */
+  /** Whether a reply or the turn's fold runs in the current worker: a person's turn is being worked; for an SOP
+   *  thread, whether it is replying. */
   #turnWorks(): boolean {
     const run = this.#run
-    return run !== null && run.outcome === null && this.#chat.turnWorks(run.working())
+    const chat = this.#chat
+    if (chat === null) return this.#replying()
+    return run !== null && run.outcome === null && chat.turnWorks(run.working())
   }
 
   /** Whether the run waits only at its turn: a worker's run with no reply in flight, no message pending for the
    *  take and only turn nodes waiting; with no running worker, a last result whose waits are only the turn's
-   *  unsettled take (unknown waits: whether the session is idle). A message held for the next job is pending too. */
+   *  unsettled take (unknown waits: whether the session is idle). A message held for the next job is pending too. An
+   *  SOP thread has no turn, so it is never at one. */
   #atTurn(session: SessionRecord): boolean {
+    const chat = this.#chat
+    if (chat === null) return false
     if (this.#next.some((p) => p.delivery.op === "send")) return false
     const run = this.#run
     if (run !== null && run.outcome === null) return this.#runAtTurn(run)
     const waits = run !== null ? waitsOf(run.outcome!) : this.#waits
     if (waits === null) return session.status === "idle"
-    return waits.length > 0 && waits.every((wait) => this.#chat.isTurn(wait.node) && !wait.settled)
+    return waits.length > 0 && waits.every((wait) => chat.isTurn(wait.node) && !wait.settled)
   }
 
   /** Whether worker run `run` waits only at its turn. Other nodes may run beside the waiting take (a flow that
-   *  compacts history in parallel with it): the take reads any message sent meanwhile. */
+   *  compacts history in parallel with it): the take reads any message sent meanwhile. Never for an SOP thread. */
   #runAtTurn(run: WorkerRun): boolean {
+    const chat = this.#chat
+    if (chat === null) return false
     const waiting = [...run.waiting.keys()]
     return (
-      !run.working().some((node) => this.#chat.isReply(node)) &&
+      !run.working().some((node) => chat.isReply(node)) &&
       !run.turnPending &&
       waiting.length > 0 &&
-      waiting.every((node) => this.#chat.isTurn(node))
+      waiting.every((node) => chat.isTurn(node))
     )
   }
 
@@ -2401,7 +2531,7 @@ export class SessionActor implements LiveCalls {
         this.#starting = run
         // A fresh run of an ending session must close too: a close the old run took stays in the old run's log. Both
         // inboxes, as End closes them, so the fresh run's take reads what it holds with them.
-        if (this.#ending) {
+        if (this.#ending && spec.chat !== null) {
           const ends = [spec.chat.inbox, spec.chat.queue]
           for (const inbox of ends) {
             const carried = pendings.some((p) => p.delivery.op === "close" && p.delivery.inbox === inbox)
@@ -2440,7 +2570,7 @@ export class SessionActor implements LiveCalls {
       })
       if (run.kind === "chat") store.setRunConfig(runId, runRecord(name, model, provider))
       const pricing = await this.#pricing(name, provider)
-      const handlers = this.#handlers(run, ask, tools, spec.memories)
+      const handlers = this.#handlers(run, ask, tools, spec.memories, spec.writes?.(runId) ?? {})
       // The office may have stopped during the awaits above.
       if (this.#closed) throw stopping()
       run.provider = provider
@@ -2668,8 +2798,9 @@ export class SessionActor implements LiveCalls {
 
   /** What a fresh run of `session` takes its history from: the newest of its runs that has a log, read with the
    *  office's allowed environment and that run's connection's (none when it can't be resolved now), and cancelled
-   *  if it hasn't finished; null when no run has a log. */
+   *  if it hasn't finished; null when no run has a log, and for an SOP thread, which has no history. */
   async #seed(session: SessionRecord): Promise<Seed | null> {
+    if ((await this.#specOf(session)).chat === null) return null
     const runId = session.run_ids.findLast((id) => fs.existsSync(this.#logOf(id)))
     if (runId === undefined) return null
     const env = (await this.#ranProvider(runId))?.env ?? {}
@@ -2906,12 +3037,14 @@ export class SessionActor implements LiveCalls {
     return this.#runId !== null && fs.existsSync(this.#logOf(this.#runId)) ? COULDNT_RESUME : COULDNT_START
   }
 
-  /** One worker's handlers: its notifications go to the queue, its requests run at once. */
+  /** One worker's handlers: its notifications go to the queue, its requests run at once; it changes the memories
+   *  `writes` binds writable, as the binding says. */
   #handlers(
     run: WorkerRun,
     ask: (request: AskRequest, callId: string) => Promise<unknown>,
     tools: Record<string, Record<string, OfficeTool>>,
     memories: RunSpec["memories"],
+    writes: Record<string, MemoryWrites>,
   ): WorkerHandlers<ActorWorker> {
     const actor = this
     return new (class extends BaseHandlers {
@@ -2987,7 +3120,7 @@ export class SessionActor implements LiveCalls {
         if (actor.#closed) throw new Error("the office is stopping")
         return actor.#approvals.gate(run.runId, call)
       }
-    })({ tools, memories })
+    })({ tools, memories, writes })
   }
 
   // --- worker frames ----------------------------------------------------------------------
@@ -3040,9 +3173,11 @@ export class SessionActor implements LiveCalls {
         if (node !== null) {
           run.inFlight.delete(node)
           run.endFlowCalls([node])
-          if (this.#chat.isReply(node)) this.#countTurn()
-          if (this.#chat.isTurn(node)) {
-            const iteration = this.#chat.iterationOf(node)
+          // An SOP thread has no turns to count.
+          const chat = this.#chat
+          if (chat?.isReply(node)) this.#countTurn()
+          if (chat?.isTurn(node)) {
+            const iteration = chat.iterationOf(node)
             if (iteration !== null) this.#took = { runId: run.runId, iteration }
           }
         }
@@ -3080,7 +3215,7 @@ export class SessionActor implements LiveCalls {
         if (node !== null) {
           run.inFlight.delete(node)
           run.waiting.set(node, Array.isArray(data.call_ids) ? data.call_ids.map(String) : [])
-          if (this.#chat.isTurn(node)) run.turnPending = false
+          if (this.#chat?.isTurn(node)) run.turnPending = false
         }
         break
       default:
@@ -3263,9 +3398,11 @@ export class SessionActor implements LiveCalls {
       if (p.questionId !== null) this.#consume(p.questionId)
       // The stored status is busy, and a message shown, before the caller hears back.
       this.#trySettle("after a reply")
-      if (op === "send") {
+      // An SOP thread has no transcript to show it in.
+      const chat = this.#chat
+      if (op === "send" && chat !== null) {
         const { event, key, inbox } = p.delivery
-        this.#publishMessage(run.runId, reply.seq as number, event, key, inbox === this.#chat.queue)
+        this.#publishMessage(run.runId, reply.seq as number, event, key, inbox === chat.queue)
       }
       if (op === "withdraw" && p.delivery.events === undefined) {
         // Esc's: its last withdraw's answer sends back what they all took.
@@ -3286,7 +3423,8 @@ export class SessionActor implements LiveCalls {
       this.#log(`session ${this.sessionId}: a ${op} was refused (${reply.refused})`)
       if (p.questionId !== null) this.#lostAnswer(p, reply.refused)
       // The chat's own inbox is always there; a flow may keep no queue.
-      const queued = p.delivery.op === "send" && p.delivery.inbox === this.#chat.queue
+      const queue = this.#chat?.queue
+      const queued = p.delivery.op === "send" && queue !== undefined && p.delivery.inbox === queue
       if (queued && reply.refused === "unknown_inbox") p.reject(noQueue())
       else if (reply.refused !== "not_started") p.reject(refusalOf(reply.refused))
     } else {
@@ -3432,7 +3570,8 @@ export class SessionActor implements LiveCalls {
       const waits = waitsOf(frame)
       this.#waits = waits
       // Resting at its turn with nothing queued: the inbox holds no note.
-      if (waits.length > 0 && waits.every((wait) => this.#chat.isTurn(wait.node) && !wait.settled)) {
+      const chat = this.#chat
+      if (chat !== null && waits.length > 0 && waits.every((wait) => chat.isTurn(wait.node) && !wait.settled)) {
         this.#notesUnread = false
       }
     }
@@ -3608,13 +3747,14 @@ export class SessionActor implements LiveCalls {
 
   /** Whether `run`'s failed result `outcome` failed at a reply node, or inside the turn's context once that turn's
    *  take succeeded in the same run: a fold that runs before any take (a flow that folds first, or a fresh run's)
-   *  would fail again in the fresh run. */
+   *  would fail again in the fresh run. An SOP thread's failed run never recovers: it has no reply to send again. */
   #recovers(run: WorkerRun, outcome: Frame): boolean {
     const id = failureOf(outcome).node_id
-    if (typeof id !== "string") return false
-    if (this.#chat.isReply(id)) return true
+    const chat = this.#chat
+    if (typeof id !== "string" || chat === null) return false
+    if (chat.isReply(id)) return true
     const took = this.#took
-    return this.#chat.inContext(id) && took?.runId === run.runId && took.iteration === this.#chat.iterationOf(id)
+    return chat.inContext(id) && took?.runId === run.runId && took.iteration === chat.iterationOf(id)
   }
 
   /**
@@ -3667,12 +3807,15 @@ export class SessionActor implements LiveCalls {
   /** While ending, queues a close of each inbox but the chat's and its queue that a turn take in `waits` still waits
    *  on, once per run: a take of several inboxes waits until each of them is closed, and End closed only those two. */
   #closeTurnInboxes(runId: string, waits: readonly Wait[]): void {
+    // Only a chat ends by closing its inboxes.
+    const chat = this.#chat
+    if (chat === null) return
     if (this.#endClosed?.runId !== runId) {
-      this.#endClosed = { runId, inboxes: new Set([this.#chat.inbox, this.#chat.queue]) }
+      this.#endClosed = { runId, inboxes: new Set([chat.inbox, chat.queue]) }
     }
     const closed = this.#endClosed.inboxes
     for (const wait of waits) {
-      if (wait.tool !== "take" || wait.settled || wait.inbox === null || !this.#chat.isTurn(wait.node)) continue
+      if (wait.tool !== "take" || wait.settled || wait.inbox === null || !chat.isTurn(wait.node)) continue
       for (const inbox of takeInboxes(wait.inbox)) {
         if (closed.has(inbox)) continue
         closed.add(inbox)
@@ -3683,7 +3826,7 @@ export class SessionActor implements LiveCalls {
 
   /** Whether a call in `waits` other than a turn's take is settled: advancing would wake the agent and spend. */
   #wakesAgent(waits: readonly Wait[]): boolean {
-    return waits.some((wait) => wait.settled && !this.#chat.isTurn(wait.node))
+    return waits.some((wait) => wait.settled && !this.#chat?.isTurn(wait.node))
   }
 
   /** `run`'s worker found the run held by another process (`RunBusyError`): the first time, the same spawn goes
@@ -3764,7 +3907,9 @@ export class SessionActor implements LiveCalls {
     const failure = failureOf(outcome)
     const type = typeName(redactKey(failure.cause_type, run.provider))
     const id = String(failure.node_id)
-    const where = this.#chat.isReply(id) ? "its reply failed" : `its context failed at ${nodePath(id, run.provider)}`
+    // Only a chat's reply recovers (`#recovers`).
+    const chat = this.#chat!
+    const where = chat.isReply(id) ? "its reply failed" : `its context failed at ${nodePath(id, run.provider)}`
     this.#log(`session ${this.sessionId}: ${where} (${type})`)
     const reason = whyFailed(outcome, run.provider)
     const ranOn = this.#ranOn(run.runId)
@@ -3775,7 +3920,7 @@ export class SessionActor implements LiveCalls {
         : `Check connection '${ranOn}'`
     let hint = refusedKey(failure, reason) ? ` ${fix}, or pick another model with /model.` : ""
     if (await this.#refusedSummary(run, reason)) hint = ` ${NO_SUMMARIES}`
-    const what = staticPathOf(id) === this.#chat.summarizer ? "Summarizing the older messages" : "The reply"
+    const what = staticPathOf(id) === chat.summarizer ? "Summarizing the older messages" : "The reply"
     this.#notice(`${what} failed (${reason}). Send your message again.${hint}`)
     this.#deaths = 0
     this.#carryFresh(run)
@@ -4194,9 +4339,10 @@ export class SessionActor implements LiveCalls {
     return this.#spec
   }
 
-  /** The conversation shape of the session's flow. */
-  get #chat(): ChatFlow {
-    return this.#spec?.chat ?? MAIN_CHAT
+  /** The conversation shape of the session's flow: null for an SOP thread's, which has none; `MAIN_CHAT` until the
+   *  spec is built. */
+  get #chat(): ChatFlow | null {
+    return this.#spec === null ? MAIN_CHAT : this.#spec.chat
   }
 
   /** The pinned facts, read once per actor. */
@@ -4592,9 +4738,26 @@ function sendKeyOf(found: Pick<Own, "runId" | "seq">): string {
   return `${found.runId}:${found.seq}`
 }
 
-/** A message to the queue of a chat whose flow keeps none. */
+/** A message to the queue of a chat whose flow keeps none, or of an SOP thread, which keeps none. */
 function noQueue(): HarnessError {
   return new HarnessError(422, "not_supported", "this chat keeps no queue: its flow has no `queued` inbox")
+}
+
+/** A message to an SOP thread's inbox `inbox` (null: its message inbox) that its flow doesn't have. */
+function noInbox(inbox: string | null): HarnessError {
+  const what = inbox === null ? "no message inbox" : `no inbox ${inbox}`
+  return new HarnessError(409, "no_inbox", `this thread's flow has ${what}`)
+}
+
+/** Esc on an SOP thread: an interrupt of its steer inboxes would stand past the turn it meant to stop, until Yian
+ *  scopes one to a turn (yian#1853). */
+function noEsc(): HarnessError {
+  return new HarnessError(422, "not_supported", "an SOP thread can't be interrupted yet; Stop ends it")
+}
+
+/** A take-back or move of a message, which only a chat's transcript has. */
+function notAChat(): HarnessError {
+  return new HarnessError(422, "not_a_chat", "only a chat's messages are taken back or moved")
 }
 
 /** A message that is no unread send of the acting person's to the session's current run. */

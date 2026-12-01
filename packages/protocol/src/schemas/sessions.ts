@@ -237,9 +237,21 @@ export const CreateSessionRequest = z.strictObject({
 })
 export type CreateSessionRequest = z.input<typeof CreateSessionRequest>
 
-export const PromptRequest = z.strictObject({
-  text: MessageText,
-})
+/** A message to a session: `text`, or for an SOP thread's typed inbox, `value`. */
+export const PromptRequest = z
+  .strictObject({
+    /** The message's text; null when it sends `value` instead. */
+    text: MessageText.nullable().default(null),
+    /** The SOP thread's inbox it goes to; null for a chat, or for an SOP thread's message inbox. */
+    inbox: z.string().min(1).max(128).nullable().default(null),
+    /** What goes to the SOP thread's typed inbox `inbox` when `text` is null; Yian checks it against the inbox's item
+     *  type. */
+    value: z.unknown().default(null),
+  })
+  .refine((request) => request.text !== null || request.inbox !== null, {
+    path: ["text"],
+    message: "is required, unless a value goes to the inbox named",
+  })
 export type PromptRequest = z.input<typeof PromptRequest>
 
 /** How an unread message of a chat is delivered (`PATCH /sessions/{id}/inbox/{message}`): `steer` reads it in the

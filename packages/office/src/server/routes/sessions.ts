@@ -170,27 +170,39 @@ export function createSession(ctx: RequestContext, _params: Params, body: unknow
   return harnessCall(() => actor.startSession(person, cwd, { harness: kind, openedBy, connection, model }))
 }
 
-/** Send a message: the next turn, an answer to the model's question, a steer, or queued. */
+/** Send a message: the next turn, an answer to the model's question, a steer, or queued. An SOP thread's goes to the
+ *  inbox the request names, or its message inbox; a value goes to the typed inbox it names, from the thread's person
+ *  only. */
 export async function prompt(ctx: RequestContext, params: Params, body: unknown) {
-  const { text } = body as z.output<typeof PromptRequest>
+  const { text, inbox, value } = body as z.output<typeof PromptRequest>
   const actor = harness(ctx, "POST /sessions/:id/prompt")
   const by = actingPerson(ctx)
-  await harnessCall(() => actor.prompt(params.id!, text, { by }))
+  if (text !== null) {
+    await harnessCall(() => actor.prompt(params.id!, text, { by, inbox }))
+    return { ok: true }
+  }
+  if (actor.sendValue === undefined) throw new HttpError(422, "not_supported", "this office's sessions take no values")
+  // The schema has a value name its inbox.
+  await harnessCall(() => actor.sendValue!(params.id!, inbox!, value, { by }))
   return { ok: true }
 }
 
-/** Steer the running reply (a prompt when none is running). */
+/** Steer the running reply (a prompt when none is running). A message that names an inbox or sends a value, an SOP
+ *  thread's, is a prompt. */
 export async function steer(ctx: RequestContext, params: Params, body: unknown) {
-  const { text } = body as z.output<typeof PromptRequest>
+  const { text, inbox } = body as z.output<typeof PromptRequest>
+  if (text === null || inbox !== null) return prompt(ctx, params, body)
   const actor = harness(ctx, "POST /sessions/:id/steer")
   const by = actingPerson(ctx)
   await harnessCall(() => actor.steer(params.id!, text, { by }))
   return { ok: true }
 }
 
-/** Queue a message for the next turn: the running reply never reads it. Anyone who may prompt may queue. */
+/** Queue a message for the next turn: the running reply never reads it. Anyone who may prompt may queue. Only a chat
+ *  keeps a queue: a message that names an inbox or sends a value is refused. */
 export async function queue(ctx: RequestContext, params: Params, body: unknown) {
-  const { text } = body as z.output<typeof PromptRequest>
+  const { text, inbox } = body as z.output<typeof PromptRequest>
+  if (text === null || inbox !== null) throw new HttpError(422, "not_supported", "only a chat's text is queued")
   const actor = harness(ctx, "POST /sessions/:id/queue")
   const by = actingPerson(ctx)
   if (actor.queue === undefined) throw new HttpError(422, "not_supported", "this office's sessions keep no queue")

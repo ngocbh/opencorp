@@ -12,8 +12,10 @@ import {
   type RemoveRuleRequest,
   type RuleList,
   Session,
+  SopName,
   WorkItem,
   now,
+  sopName,
 } from "@opencorp/protocol"
 import type { CompanyGit } from "../../company/git.ts"
 import { loadRepo, missingPerson } from "../../company/loader.ts"
@@ -50,7 +52,9 @@ import type { Hooks } from "../../runtime/sessions/hooks.ts"
 import { DEADLINE_MS, ListTimeout, type ModelCache } from "../../models/models.ts"
 import { type Provider, ProviderError } from "../../models/provider.ts"
 import type { SummaryProbe } from "../../models/check.ts"
-import { defaultsOf, type RunSpec, mainSpec, managerSpec, sideSpec } from "./run_spec.ts"
+import { defaultsOf, type RunSpec, mainSpec, managerSpec, sideSpec, sopFlow, sopInputs, sopSpec } from "./run_spec.ts"
+import { type FlowShape, readShape } from "../../company/flow_shape.ts"
+import { personFlow } from "../../runtime/worker/job.ts"
 import { type ActorContext, KEEP_MS, SessionActor, named, ownModel } from "./session_actor.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import { EmployeeTerminal } from "./terminal.ts"
@@ -313,6 +317,79 @@ export class ChatHarness implements SessionHarness {
   }
 
   /**
+   * Opens a thread of `handle`'s SOP `sop` in `cwd`, opened by `openedBy`, with `inputs`, and starts its run. It
+   * starts as a new chat does: in `auto`, with no session rules, at the company's current commit, in the folder
+   * checked as a chat's is (`#open`), on the connection and model the office chooses for the employee (`choose`). The
+   * employee must list the SOP there, its flow must load, and `inputs` may name only what the flow takes from a start
+   * (`sopInputs`). The thread is stored `starting`, with no work item, named `<sop> r<n>` (`Store.createSopThread`),
+   * and started by its new actor. Refused as `startSession` refuses a chat, and with 422 `unknown_sop`, 422
+   * `lint_failed` (the SOP's flow doesn't load) or 422 `invalid_inputs`; a start that fails fails the thread and throws
+   * as `startSession`'s does.
+   */
+  async startSop(
+    handle: string,
+    sop: string,
+    inputs: Record<string, unknown>,
+    {
+      cwd,
+      openedBy = null,
+      connection = null,
+      model = null,
+    }: { cwd: string; openedBy?: string | null; connection?: string | null; model?: string | null },
+  ): Promise<SessionRecord> {
+    this.#running()
+    const opened = await this.#open(handle, cwd, { connection, model })
+    const listed = opened.person.sops.find((entry) => sopName(entry) === sop)
+    if (listed === undefined || !SopName.safeParse(sop).success) {
+      throw new HarnessError(422, "unknown_sop", `@${handle} lists no SOP ${JSON.stringify(sop)}`)
+    }
+    const shape = await this.#sopShape(await this.office.git.pin(opened.head), personFlow(handle, listed.flow), sop)
+    const takes = new Set(sopInputs(shape))
+    const unknown = Object.keys(inputs).find((name) => !takes.has(name))
+    if (unknown !== undefined) {
+      throw new HarnessError(422, "invalid_inputs", `the SOP ${sop} takes no input ${JSON.stringify(unknown)}`)
+    }
+    // Checked again before any write: the office may have begun stopping during the checks.
+    this.#running()
+    const t = now()
+    const session = this.store.createSopThread(
+      Session.parse({
+        id: newId(),
+        person: handle,
+        harness: "yian",
+        office: os.hostname(),
+        cwd: opened.cwd,
+        repo_commit: opened.head,
+        status: "starting",
+        kind: "sop",
+        sop: { name: sop, inputs },
+        opened_by: openedBy,
+        connection: opened.connection,
+        model: opened.model,
+        model_note: opened.note,
+        created_at: t,
+        updated_at: t,
+      }),
+    )
+    this.store.touchWorkedFolder(handle, opened.cwd)
+    const actor = new SessionActor(this.#ctx, session.id)
+    this.#actors.set(session.id, actor)
+    await actor.start()
+    return this.store.getSession(session.id)!
+  }
+
+  /** The shape of SOP `sop`'s flow at `flow` in `pin`. Throws 422 `lint_failed` when it doesn't load, logging why by
+   *  its type: the company's lint says what is wrong. */
+  async #sopShape(pin: string, flow: string, sop: string): Promise<FlowShape> {
+    try {
+      return await readShape(pin, flow)
+    } catch (error) {
+      this.log(`the SOP ${sop}'s flow doesn't load (${errorName(error)})`)
+      throw new HarnessError(422, "lint_failed", `the SOP ${sop}'s flow doesn't load; the company's lint says why`)
+    }
+  }
+
+  /**
    * Starts a new run of stored session `sessionId`, which must be `starting`: a session the cards or the profile
    * manager stored, or a side chat set back to `starting` to reopen it. Its new actor replaces any it had, and starts
    * it as `SessionActor.start` does once the replaced actor's hard stops are done; returns the new run's id. Refused
@@ -400,11 +477,31 @@ export class ChatHarness implements SessionHarness {
    * offline whatever it says. A main chat's commands run in its terminal, the pipes shell in that same sandbox
    * (`EmployeeTerminal`), and an employee who uses the codex or claude harness drives Codex or Claude Code sessions as
    * its instruments (`EmployeeCodex`, `EmployeeClaude`); a side chat has none of them. A side chat's runs see its question, if it has one. A profile manager
-   * has only its profile tools, over the person's profile, and no workspace.
+   * has only its profile tools, over the person's profile, and no workspace. An SOP thread's spec is a main chat's
+   * tools and its SOP's flow, built from that flow's shape (`sopSpec`; 422 `lint_failed` when it doesn't load); a
+   * chat's has its flow's shape attached, null (logged) when its flow doesn't load.
    */
   async spec(session: SessionRecord): Promise<RunSpec> {
+    const pin = await this.office.git.pin(session.repo_commit)
+    const built = await this.#built(session, pin)
+    return built.shape !== null ? built : { ...built, shape: await this.#chatShape(session, pin, built.flow) }
+  }
+
+  /** The shape of chat `session`'s flow at `flow` in `pin`; null when it doesn't load, logged by its type, so the chat
+   *  runs as if its flow kept no queue and took no model, and its worker says why. */
+  async #chatShape(session: SessionRecord, pin: string, flow: string): Promise<FlowShape | null> {
+    try {
+      return await readShape(pin, flow)
+    } catch (error) {
+      this.log(`session ${session.id}: its flow's shape can't be read (${errorName(error)})`)
+      return null
+    }
+  }
+
+  /** `session`'s run spec as `spec` builds it, at its pinned commit `pin`: a chat's with no shape yet. */
+  async #built(session: SessionRecord, pin: string): Promise<RunSpec> {
     const { store, git } = this.office
-    const repo = loadRepo(await git.pin(session.repo_commit))
+    const repo = loadRepo(pin)
     if (session.kind === "profile_manager") {
       const profile = new GitProfileStore(git, session.person)
       const tools = profileTools(store, profile, session, { maxChars: defaultsOf(repo).profile_max_chars })
@@ -447,6 +544,11 @@ export class ChatHarness implements SessionHarness {
       claudes !== undefined && listed.includes("claude")
         ? new EmployeeClaude({ ...instrument, sessions: claudes })
         : undefined
+    if (session.kind === "sop") {
+      const flow = sopFlow(repo, session)
+      const shape = await this.#sopShape(pin, flow, session.sop!.name)
+      return sopSpec({ store, git, repo, session, shape, workspace, terminal, codex, claude, monitor, carried })
+    }
     return mainSpec({ store, git, repo, session, workspace, terminal, codex, claude, monitor, carried })
   }
 
@@ -484,16 +586,38 @@ export class ChatHarness implements SessionHarness {
     return this.#codexOrUnsupported().continueSession(sessionId, { by })
   }
 
-  async prompt(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
+  /** A message from `by` (`SessionActor.prompt`); an SOP thread's goes to its `inbox` (null: its message inbox). A
+   *  Codex or Claude Code session takes no `inbox`: 422 `not_supported`. */
+  async prompt(
+    sessionId: string,
+    text: string,
+    { by = null, inbox = null }: { by?: string | null; inbox?: string | null } = {},
+  ): Promise<string> {
     // Only a harness session or a side chat waits for the check: a chat's message reaches its actor before an Esc
     // sent after it.
     const kind = this.store.getSession(sessionId)?.kind
     if (kind === "instrument") await this.#mayWrite(sessionId, by)
     if (kind === "side") await this.#mayDiscuss(sessionId, by)
     const claude = this.#claudeFor(sessionId)
+    const codex = claude ? undefined : this.#codexFor(sessionId)
+    if (inbox !== null && (claude || codex)) throw new HarnessError(422, "not_supported", "this session has no inboxes")
     if (claude) return claude.prompt(sessionId, text, { by })
-    const codex = this.#codexFor(sessionId)
-    return codex ? codex.prompt(sessionId, text, { by }) : this.#actor(sessionId).prompt(text, { by })
+    return codex ? codex.prompt(sessionId, text, { by }) : this.#actor(sessionId).prompt(text, { by, inbox })
+  }
+
+  /** `value` from `by` for an SOP thread's typed `inbox` (`SessionActor.sendValue`): only from the thread's person. A
+   *  Codex or Claude Code session takes none: 422 `not_supported`. */
+  async sendValue(
+    sessionId: string,
+    inbox: string,
+    value: unknown,
+    { by = null }: { by?: string | null } = {},
+  ): Promise<string> {
+    this.#running()
+    const session = this.store.getSession(sessionId)
+    if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
+    if (session.harness !== "yian") throw new HarnessError(422, "not_supported", "this session takes no values")
+    return this.#actor(sessionId).sendValue(inbox, value, { by })
   }
 
   async steer(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {

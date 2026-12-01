@@ -47,8 +47,12 @@ export interface SessionHarness extends CardActor {
   /** Opens a profile-manager session over `handle`'s profile, opened by `by`, with `text` as its first message.
    *  Only the chat harness runs one; Codex sessions don't. */
   startManager?(handle: string, text: string, options?: { by?: string | null }): Promise<SessionRecord>
-  /** A message from `by` (the opener when null): a turn, a steer, an answer or queued. */
-  prompt(sessionId: string, text: string, options?: { by?: string | null }): Promise<string>
+  /** A message from `by` (the opener when null): a turn, a steer, an answer or queued. An SOP thread's goes to its
+   *  `inbox` (null: its message inbox); only an SOP thread takes one, which the chat harness runs. */
+  prompt(sessionId: string, text: string, options?: { by?: string | null; inbox?: string | null }): Promise<string>
+  /** `value` from `by` (the opener when null) for an SOP thread's typed `inbox`, which only the thread's person sends:
+   *  403 forbidden for anyone else, 409 no_inbox. The chat harness implements it. */
+  sendValue?(sessionId: string, inbox: string, value: unknown, options?: { by?: string | null }): Promise<string>
   /** Steers the running reply as `by`; with no reply running it is a `prompt`. */
   steer(sessionId: string, text: string, options?: { by?: string | null }): Promise<string>
   /** A message from `by` (the opener when null) for the next turn, which the running reply never reads; anyone who may

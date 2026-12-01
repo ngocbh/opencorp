@@ -314,7 +314,7 @@ test("a side run reads the workspace but cannot change it", async () => {
   // run under the sandbox, so the sandbox test below checks them).
   const { h, side } = await sideInFolder(await fakeLlm())
   const spec = await h.harness.spec(side)
-  expect([spec.flow, spec.chat.turn]).toEqual([SIDE_CHAT_FLOW, "chat/heard"])
+  expect([spec.flow, spec.chat?.turn]).toEqual([SIDE_CHAT_FLOW, "chat/heard"])
   expect(spec.inputs.history_budget).toBe(1000 + 32000)
   const groups = spec.groups({ session: side, runId: "run-1" })
   expect(Object.keys(groups).sort()).toEqual(["work_items", "workspace"])

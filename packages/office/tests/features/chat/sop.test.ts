@@ -1,0 +1,354 @@
+/** An SOP thread: a session of an employee's that runs one of its SOPs, a flow with no chat shape, through the chat's
+ *  session actor. */
+import fs from "node:fs"
+import path from "node:path"
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { inspectRun } from "@ngocbh/yian/run"
+import { now, OFFICE, Session } from "@opencorp/protocol"
+import { STOPPED } from "../../../src/runtime/runs/outcomes.ts"
+import { HarnessError } from "../../../src/runtime/sessions/state.ts"
+import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
+import { git, NOTES_SOP, person, REVIEW_SOP, STEADY_SOP, TASK_SOP } from "../../company/helpers.ts"
+import { waitFor } from "../../helpers.ts"
+import {
+  fakeLlm,
+  type HarnessOffice,
+  LAN,
+  makeActor,
+  makeHarness,
+  noWorkersLeft,
+  runLog,
+  running,
+  status,
+} from "./helpers.ts"
+
+setDefaultTimeout(60_000)
+afterAll(noWorkersLeft)
+
+/** minh's SOPs, each a flow in his folder he lists by its file's stem. */
+const SOPS: Record<string, string> = {
+  "summarize.yaml": TASK_SOP,
+  "review.yaml": REVIEW_SOP,
+  "steady.yaml": STEADY_SOP,
+  "noted.yaml": NOTES_SOP,
+}
+
+/** The company files: minh's SOPs, which kai lists summarize of too, and lan, a person who may prompt minh's chats. */
+const FILES: Record<string, unknown> = {
+  ...LAN,
+  ...Object.fromEntries(Object.entries(SOPS).map(([file, text]) => [`people/minh/${file}`, text])),
+  "people/minh/person.yaml": person("minh", { sops: Object.keys(SOPS).map((flow) => ({ flow })) }),
+  "people/kai/summarize.yaml": TASK_SOP,
+  "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai", sops: [{ flow: "summarize.yaml" }] }),
+}
+
+/** An office over `FILES`, with a second connection `other` on the fake. */
+function office(fake: Awaited<ReturnType<typeof fakeLlm>>) {
+  return makeHarness(fake, { files: FILES, connections: { other: "stub" } })
+}
+
+/** Starts a thread of `handle`'s SOP `sop` with `inputs`, opened by the CEO, through the harness. */
+function start(h: HarnessOffice, sop: string, inputs: Record<string, unknown>, handle = "minh"): Promise<SessionRecord> {
+  return h.harness.startSop(handle, sop, inputs, { cwd: h.folder, openedBy: "ngocbh" })
+}
+
+/** Waits for thread `sid`'s run call to end: a message then gets `turn`, not `steer`. */
+function rested(h: HarnessOffice, sid: string): Promise<unknown> {
+  return waitFor(() => !running(h.registry, sid) && status(h, sid) === "idle", { what: "the run call to end" })
+}
+
+/** Waits for thread `sid` to be `want`. */
+function until(h: HarnessOffice, sid: string, want: string): Promise<unknown> {
+  return waitFor(() => status(h, sid) === want, { what: `the thread to be ${want}` })
+}
+
+/** The status and code of the `HarnessError` `call` rejects with. */
+async function refusal(call: Promise<unknown>): Promise<[number, string]> {
+  try {
+    await call
+  } catch (error) {
+    if (error instanceof HarnessError) return [error.status, error.code]
+    throw error
+  }
+  throw new Error("expected a refusal")
+}
+
+/** Each send thread `sid`'s run took, in order: its inbox, its key (null without one) and who it was by (null for
+ *  no one), as its log holds them: a send commits its value to `__start__.<inbox>`. */
+function sends(h: HarnessOffice, sid: string): [string, string | null, string | null][] {
+  const SENT = "__start__."
+  return fs
+    .readFileSync(runLog(h, sid), "utf8")
+    .split("\n")
+    .filter((line) => line.includes('"kind":"pool_commit"'))
+    .map((line) => JSON.parse(line).payload as Record<string, unknown>)
+    .filter((payload) => String(payload.key).startsWith(SENT) && Object.hasOwn(payload, "value"))
+    .map((payload) => {
+      const by = (payload.by as { name?: string } | undefined)?.name ?? null
+      return [String(payload.key).slice(SENT.length), (payload.send_key as string | undefined) ?? null, by]
+    })
+}
+
+/** How run `runId` ended, as yian's log and the office's row say. */
+function ended(h: HarnessOffice, runId: string): [string, string | null] {
+  return [inspectRun(path.join(h.office.paths.runs, runId, "log.jsonl")).status, h.store.getRun(runId)!.endReason]
+}
+
+test("an SOP thread with inputs and no inbox runs to its end, given only its inputs and what the office binds", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up." })
+  const h = await office(fake)
+  const thread = await start(h, "summarize", { task: "Sum up the week." })
+  expect([thread.kind, thread.name, thread.sop, thread.mode, thread.work_item_id, thread.opened_by]).toEqual([
+    "sop",
+    "summarize r1",
+    { name: "summarize", inputs: { task: "Sum up the week." } },
+    "auto",
+    null,
+    "ngocbh",
+  ])
+  await until(h, thread.id, "ended")
+  const [runId] = h.store.getSession(thread.id)!.run_ids
+  expect(ended(h, runId!)).toEqual(["succeeded", null])
+  // No history, no turns: what it was started with, and who it is and talks with, which its flow declares.
+  const [job] = h.jobs
+  expect(Object.keys(job!.inputs).sort()).toEqual(["person", "talking_to", "task"])
+  expect([job!.seed, job!.memory, job!.writable]).toEqual([null, [], []])
+  const [request] = fake.requests()
+  expect(JSON.stringify(request)).toContain("Sum up the week.")
+  expect(JSON.stringify(request)).toContain("You are Minh. You're talking with Hong Ngoc Bui (@ngocbh)")
+})
+
+test("a typed inbox takes a value only from the thread's person; anyone who may prompt sends text to its messages", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Approved." })
+  const h = await office(fake)
+  const thread = await start(h, "review", { change: "PR 12" })
+  // It started, and waits for a verdict and a message.
+  await until(h, thread.id, "idle")
+  const verdict = { approve: true, note: "looks right" }
+  expect(await refusal(h.harness.sendValue(thread.id, "verdicts", verdict, { by: "lan" }))).toEqual([403, "forbidden"])
+  // Yian checks a value against the inbox's type.
+  expect(await refusal(h.harness.sendValue(thread.id, "verdicts", { approve: "yes" }, { by: "ngocbh" }))).toEqual([
+    422,
+    "refused",
+  ])
+  await rested(h, thread.id)
+  expect(await h.harness.sendValue(thread.id, "verdicts", verdict, { by: "ngocbh" })).toBe("turn")
+  await rested(h, thread.id)
+  expect(await h.harness.prompt(thread.id, "Ship it once CI is green.", { by: "lan" })).toBe("turn")
+  await until(h, thread.id, "ended")
+  expect(sends(h, thread.id)).toEqual([
+    ["verdicts", null, "ngocbh"],
+    ["messages", null, "lan"],
+  ])
+  const said = JSON.stringify(fake.requests()[0])
+  expect(said).toContain("looks right")
+  expect(said).toContain("Ship it once CI is green.")
+})
+
+test("a message to an inbox the thread hasn't is 409 no_inbox, and text never fills a typed inbox", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Done.", hold: true })
+  const h = await office(fake)
+  const review = await start(h, "review", { change: "PR 12" })
+  await until(h, review.id, "idle")
+  expect(await refusal(h.harness.prompt(review.id, "hi", { inbox: "nope" }))).toEqual([409, "no_inbox"])
+  expect(await refusal(h.harness.sendValue(review.id, "nope", 1, { by: "ngocbh" }))).toEqual([409, "no_inbox"])
+  expect(await refusal(h.harness.prompt(review.id, "approve", { inbox: "verdicts" }))).toEqual([422, "refused"])
+  // A thread whose flow has no inbox takes no message, while it runs too.
+  const summary = await start(h, "summarize", { task: "Sum up." })
+  await fake.waitForRequests(1)
+  expect(await refusal(h.harness.prompt(summary.id, "faster"))).toEqual([409, "no_inbox"])
+  fake.release()
+  await until(h, summary.id, "ended")
+  // A chat takes messages only in its own inbox.
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: "ngocbh" })
+  expect(await refusal(h.harness.prompt(chat.id, "hi", { inbox: "messages" }))).toEqual([422, "not_supported"])
+})
+
+test("an SOP thread keeps no queue, takes nothing back, moves nothing and has no Esc yet", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const thread = await start(h, "review", { change: "PR 12" })
+  await until(h, thread.id, "idle")
+  const message = `${thread.run_ids.at(-1)}:1`
+  expect(await refusal(h.harness.queue(thread.id, "later"))).toEqual([422, "not_supported"])
+  expect(await refusal(h.harness.withdraw(thread.id, message, { by: "ngocbh" }))).toEqual([422, "not_a_chat"])
+  expect(await refusal(h.harness.setDelivery(thread.id, message, "queue", { by: "ngocbh" }))).toEqual([422, "not_a_chat"])
+  expect(await refusal(h.harness.interrupt(thread.id))).toEqual([422, "not_supported"])
+  expect(status(h, thread.id)).toBe("idle")
+})
+
+test("a note goes to the thread's message inbox, and is dropped when it has none", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up.", hold: true })
+  const h = await office(fake)
+  // Stored as the harness stores one, its actor in hand.
+  const review = await stored(h, "review", { change: "PR 12" })
+  const actor = makeActor(h, review.id, { spec: (session) => h.harness.spec(session) })
+  await actor.start()
+  await until(h, review.id, "idle")
+  actor.note("make test exited 0", "terminal:shell 1:1", "shell 1")
+  await waitFor(() => sends(h, review.id).length === 1, { what: "the note" })
+  expect(sends(h, review.id)).toEqual([["messages", "terminal:shell 1:1", null]])
+  const summary = await stored(h, "summarize", { task: "Sum up." })
+  const quiet = makeActor(h, summary.id, { spec: (session) => h.harness.spec(session) })
+  await quiet.start()
+  await fake.waitForRequests(1)
+  quiet.note("make test exited 0", "terminal:shell 1:1", "shell 1")
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  fake.release()
+  await until(h, summary.id, "ended")
+  expect(sends(h, summary.id)).toEqual([])
+})
+
+/** A `starting` thread of minh's SOP `sop` with `inputs`, opened by the CEO in the office's folder at the company's
+ *  HEAD, stored as `startSop` stores one. */
+async function stored(h: HarnessOffice, sop: string, inputs: Record<string, unknown>): Promise<SessionRecord> {
+  const t = now()
+  return h.store.createSopThread(
+    Session.parse({
+      id: newId(),
+      person: "minh",
+      harness: "yian",
+      office: "test",
+      cwd: fs.realpathSync(h.folder),
+      repo_commit: await h.office.git.head(),
+      status: "starting",
+      kind: "sop",
+      sop: { name: sop, inputs },
+      opened_by: "ngocbh",
+      connection: OFFICE,
+      created_at: t,
+      updated_at: t,
+    }),
+  )
+}
+
+test("Stop interrupts the thread's shells and calls, cancels its run and ends it, its run ended as stopped", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up.", hold: true })
+  const h = await office(fake)
+  let interrupts = 0
+  const spec = h.harness.spec.bind(h.harness)
+  h.harness.spec = async (session) => {
+    const built = await spec(session)
+    const workspace = built.workspace!
+    return {
+      ...built,
+      workspace: {
+        call: workspace.call.bind(workspace),
+        interrupt: () => {
+          interrupts += 1
+          workspace.interrupt()
+        },
+      },
+    }
+  }
+  // Stopped while its agent's model call runs.
+  const running = await start(h, "summarize", { task: "Sum up." })
+  await fake.waitForRequests(1)
+  await h.harness.end(running.id)
+  expect(status(h, running.id)).toBe("ended")
+  expect(interrupts).toBe(1)
+  fake.release()
+  const [runId] = h.store.getSession(running.id)!.run_ids
+  await waitFor(() => inspectRun(path.join(h.office.paths.runs, runId!, "log.jsonl")).status === "cancelled", {
+    what: "the run's cancel",
+  })
+  expect(ended(h, runId!)).toEqual(["cancelled", STOPPED])
+  // Stopped while it waits, its worker parked.
+  const waiting = await start(h, "review", { change: "PR 12" })
+  await until(h, waiting.id, "idle")
+  await h.harness.end(waiting.id)
+  expect(status(h, waiting.id)).toBe("ended")
+  const [waited] = h.store.getSession(waiting.id)!.run_ids
+  await waitFor(() => ended(h, waited!)[0] === "cancelled", { what: "the waiting run's cancel" })
+  expect(ended(h, waited!)).toEqual(["cancelled", STOPPED])
+  expect(await refusal(h.harness.end(waiting.id))).toEqual([409, "not_live"])
+})
+
+test("an SOP thread's model is fixed unless its flow takes a per-turn model, which hears the switch as an action", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Steady." })
+  const h = await office(fake)
+  const review = await start(h, "review", { change: "PR 12" })
+  await until(h, review.id, "idle")
+  expect(await refusal(h.harness.setModel(review.id, OFFICE, "stub-2"))).toEqual([409, "model_fixed"])
+  expect(h.store.getSession(review.id)!.model).toBeNull()
+  const steady = await start(h, "steady", { task: "Hold steady." })
+  await until(h, steady.id, "idle")
+  // Another connection would be a fresh run, which an SOP thread never gets.
+  expect(await refusal(h.harness.setModel(steady.id, "other", "stub"))).toEqual([409, "model_fixed"])
+  const switched = await h.harness.setModel(steady.id, OFFICE, "stub-2", { by: "ngocbh" })
+  expect([switched.connection, switched.model]).toEqual([OFFICE, "stub-2"])
+  expect(await h.harness.prompt(steady.id, "go", { by: "ngocbh" })).toBe("turn")
+  await until(h, steady.id, "ended")
+  // The switch went to its queue as ngocbh's /model action, in the same run.
+  expect(h.store.getSession(steady.id)!.run_ids).toHaveLength(1)
+  const queued = sends(h, steady.id).filter(([inbox]) => inbox === "queued")
+  expect(queued.map(([, key, by]) => [key?.startsWith("model:"), by])).toEqual([[true, "ngocbh"]])
+  expect(fs.readFileSync(runLog(h, steady.id), "utf8")).toContain('"model":"stub-2"')
+})
+
+test("an SOP thread runs once: a second start is refused, and the thread stays as it was", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up." })
+  const h = await office(fake)
+  const thread = await start(h, "summarize", { task: "Sum up." })
+  await until(h, thread.id, "ended")
+  const runs = h.store.getSession(thread.id)!.run_ids
+  h.store.updateSession(thread.id, { status: "starting" })
+  expect(await refusal(h.harness.startRun(thread.id))).toEqual([409, "live"])
+  expect([status(h, thread.id), h.store.getSession(thread.id)!.run_ids]).toEqual(["starting", runs])
+})
+
+test("threads are named r1, r2, ... per employee and SOP", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "One." }, { content: "Two." }, { content: "Three." })
+  const h = await office(fake)
+  const names = []
+  for (const [sop, handle] of [["summarize", "minh"], ["summarize", "minh"], ["summarize", "kai"], ["review", "minh"]]) {
+    const inputs = sop === "review" ? { change: "PR 12" } : { task: "Sum up." }
+    names.push((await start(h, sop!, inputs, handle)).name)
+  }
+  expect(names).toEqual(["summarize r1", "summarize r2", "summarize r1", "review r1"])
+})
+
+test("a start names an SOP its employee lists, and only the inputs its flow takes from a start", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  expect(await refusal(start(h, "release", {}))).toEqual([422, "unknown_sop"])
+  expect(await refusal(start(h, "summarize", { task: "x", person: "forged" }))).toEqual([422, "invalid_inputs"])
+  expect(await refusal(start(h, "review", { change: "x", messages: [] }))).toEqual([422, "invalid_inputs"])
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+})
+
+test("an SOP's notes are written through the office, committed as the thread's; its profile stays read-only", async () => {
+  const fake = await fakeLlm()
+  const note = { path: "MEMORY.md", text: "Run the tests first." }
+  const profile = { path: "profile.md", text: "I may write here." }
+  fake.script(
+    {
+      content: "Noting.",
+      tool_calls: [
+        { name: "notes_append", arguments: note },
+        { name: "profile_append", arguments: profile },
+      ],
+    },
+    { content: "Done." },
+  )
+  const h = await office(fake)
+  const thread = await start(h, "noted", { task: "Note what you learned." })
+  await until(h, thread.id, "ended")
+  const root = h.office.paths.company
+  expect(fs.readFileSync(path.join(root, "sops/noted/memory/MEMORY.md"), "utf8")).toBe("Run the tests first.")
+  expect(git(root, "log", "--format=%s")).toContain("notes(sops/noted): noted r1 (@minh)")
+  expect(git(root, "status", "--porcelain")).toBe("")
+  expect(fs.readFileSync(path.join(root, "people/minh/memory/profile.md"), "utf8")).toBe("# Minh, Engineer\n")
+  // The model read the refusal of its profile write.
+  expect(JSON.stringify(fake.requests()[1])).toContain("the office keeps this memory; a run only reads it")
+  const [job] = h.jobs
+  expect([job!.memory.sort(), job!.writable]).toEqual([["notes", "profile"], ["notes"]])
+})
