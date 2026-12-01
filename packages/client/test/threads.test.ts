@@ -26,7 +26,8 @@ test("a thread is queued, running, waiting or failed by its session, and once en
   expect(threadState(ended, "interrupted")).toBe("stopped")
   expect(threadState(ended, "failed")).toBe("failed")
   // Its result's words never decide it: a run that succeeded with output that reads as a stop is done.
-  expect(threadState({ ...ended, result: "Stopped: nothing to do." }, "finished")).toBe("done")
+  const worded: Session = { ...ended, result: "Stopped: nothing to do." }
+  expect(threadState(worded, "finished")).toBe("done")
   // Its run's end not read yet, or not final.
   expect(threadState(ended)).toBe("ended")
   expect(threadState(ended, "running")).toBe("ended")
