@@ -233,28 +233,37 @@ export async function withdraw(ctx: RequestContext, params: Params) {
   return { ok: true }
 }
 
-/** Esc: stop the running reply and its calls; the session stays open. */
+/** Esc: stop the running reply and its calls; the session stays open. Refused as `mayStop` says. */
 export async function interrupt(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "POST /sessions/:id/interrupt")
+  await mayStop(ctx, params.id!, "interrupt")
   await harnessCall(() => actor.interrupt(params.id!))
   return { ok: true }
 }
 
-/** The sessions only their person ends: an SOP or ask thread, whose End is Stop. */
+/** The sessions only their person stops: an SOP or ask thread, whose End is Stop. */
 const STOPPED_BY_PERSON: ReadonlySet<string> = new Set(["sop", "ask"])
 
-/** End the session (interrupting a busy reply first); a session already ending is left as it is. An SOP or ask thread
- *  is stopped only by its person (403 `forbidden`, before anything else happens); a chat by anyone who may chat. */
+/** Refused 403 `forbidden`, before anything else happens, unless the request's person may `what` (stop or interrupt)
+ *  session `id`: an SOP or ask thread, and a Codex or Claude Code session of one, only the thread's person; a chat and
+ *  its sessions anyone who may chat. A session that doesn't exist passes, for the harness's 404. */
+async function mayStop(ctx: RequestContext, id: string, what: string): Promise<void> {
+  const { store } = ctx.office
+  const session = store.getSession(id)
+  // A thread's Codex or Claude Code session does the thread's work: stopping it stops part of the thread.
+  const thread = session?.instrument_of == null ? session : store.getSession(session.instrument_of)
+  if (thread === undefined || !STOPPED_BY_PERSON.has(thread.kind)) return
+  const person = await ctx.office.approver(thread)
+  if (person !== actingPerson(ctx)) {
+    throw new HttpError(403, "forbidden", `only ${person === null ? "the thread's person" : `@${person}`} may ${what} it`)
+  }
+}
+
+/** End the session (interrupting a busy reply first); a session already ending is left as it is. Refused as `mayStop`
+ *  says. */
 export async function end(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "POST /sessions/:id/end")
-  const session = ctx.office.store.getSession(params.id!)
-  // A session that doesn't exist passes, for the harness's 404.
-  if (session !== undefined && STOPPED_BY_PERSON.has(session.kind)) {
-    const person = await ctx.office.approver(session)
-    if (person !== actingPerson(ctx)) {
-      throw new HttpError(403, "forbidden", `only ${person === null ? "the thread's person" : `@${person}`} may stop it`)
-    }
-  }
+  await mayStop(ctx, params.id!, "stop")
   await harnessCall(() => actor.end(params.id!))
   return { ok: true }
 }

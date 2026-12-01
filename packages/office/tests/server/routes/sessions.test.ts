@@ -880,6 +880,44 @@ test("only a thread's person stops it; anyone else is refused before anything el
   await waitFor(() => chatStatus(h, chat.id) === "ended", { what: "the chat's end" })
 })
 
+test("only an SOP thread's person ends or interrupts its Codex and Claude Code sessions; a chat's are ended and interrupted as before", async () => {
+  const office = makeOffice()
+  const calls: string[] = []
+  office.harness = standInHarness({
+    end: async (id) => void calls.push(`end ${id}`),
+    interrupt: async (id) => void calls.push(`interrupt ${id}`),
+  })
+  const ava = withToken(office)
+  const ceo = newToken()
+  giveDevice(office.paths.company, CEO, "mac", ceo)
+  const { sock } = await served(office, { tokens: true })
+  const { store } = office
+  // A thread's sessions are opened by its person, as the thread was.
+  const thread = store.createSession(session({ kind: "sop", opened_by: "ava" }))
+  const instrument = (of: string, harness: "codex" | "claude", opened_by: string) =>
+    store.createSession(session({ kind: "instrument", harness, instrument_of: of, opened_by })).id
+  const threads = [instrument(thread.id, "codex", "ava"), instrument(thread.id, "claude", "ava")]
+  const chat = store.createSession(session({ opened_by: CEO }))
+  const chats = [instrument(chat.id, "codex", CEO), instrument(chat.id, "claude", CEO)]
+  const act = (action: string, sid: string, token: string) => post(sock, `/sessions/${sid}/${action}`, null, bearer(token))
+  for (const action of ["interrupt", "end"]) {
+    for (const sid of threads) {
+      // The CEO answers for a chat nobody opened, but this thread is ava's.
+      const refused = await act(action, sid, ceo)
+      expect([action, refused.status, errorOf(refused)]).toEqual([action, 403, "forbidden"])
+      expect((await act(action, sid, ava)).status).toBe(200)
+    }
+    // A chat's, by someone who didn't open it.
+    for (const sid of chats) expect((await act(action, sid, ava)).status).toBe(200)
+  }
+  // The thread's own interrupt is its person's too.
+  const refused = await act("interrupt", thread.id, ceo)
+  expect([refused.status, errorOf(refused)]).toEqual([403, "forbidden"])
+  expect(calls).toEqual(
+    ["interrupt", "end"].flatMap((action) => [...threads, ...chats].map((sid) => `${action} ${sid}`)),
+  )
+})
+
 test("only an SOP thread's person dismisses its result; anyone else is refused before anything else", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Summed up." })

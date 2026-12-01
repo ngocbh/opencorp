@@ -135,7 +135,7 @@ employee, such as `fix-bugs r1`.
 - Its questions, and its flow's, come to its person as cards, and are answered only there: text you type goes to its
   inbox of messages, and the question stays open.
 - Stop ends a thread, and only its person stops it: its run is cancelled, and its commands and Codex or Claude
-  Code turns are stopped.
+  Code turns are stopped. Only they interrupt or end the thread's Codex and Claude Code sessions, too.
 - A thread runs under the chat or thread it was started from in [Run Logs](/hq/#run-logs), named by its SOP. The
   same start made again, after a crash say, gives the same thread.
 - A thread you start has its own cost cap, as a chat has. A thread your employee starts spends from the cap of the

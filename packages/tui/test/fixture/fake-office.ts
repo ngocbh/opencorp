@@ -489,6 +489,15 @@ export function createFakeOffice(
     if (!LIVE.includes(s.status)) throw fail(409, "not_live", `session ${id} has no live run`)
     return s
   }
+  /** As the office, before anything else: only a thread's person may `what` (stop or interrupt) it, or a Codex or
+   *  Claude Code session of it, else `403 forbidden`. */
+  function mayStop(id: string, actor: string, what: string) {
+    const stored = session(id)
+    const thread = stored.instrument_of ? state.sessions.find((s) => s.id === stored.instrument_of) : stored
+    if (thread?.kind !== "sop" && thread?.kind !== "ask") return
+    const person = thread.opened_by ?? ceo()
+    if (actor !== person) throw fail(403, "forbidden", `only @${person} may ${what} it`)
+  }
   /** Adds a side chat's user message to its question's discussion. */
   function discuss(side: Session, text: string) {
     const q = side.question_id ? state.questions[side.question_id] : undefined
@@ -1337,7 +1346,8 @@ export function createFakeOffice(
     [
       "POST",
       "/sessions/:id/interrupt",
-      ({ params }) => {
+      ({ params, actor }) => {
+        mayStop(params.id, actor, "interrupt")
         interrupt(liveSession(params.id))
         return Response.json({ ok: true })
       },
@@ -1346,11 +1356,7 @@ export function createFakeOffice(
       "POST",
       "/sessions/:id/end",
       ({ params, actor }) => {
-        // As the office: only a thread's person stops it, checked before anything else.
-        const stored = session(params.id)
-        const person = stored.opened_by ?? ceo()
-        if ((stored.kind === "sop" || stored.kind === "ask") && actor !== person)
-          throw fail(403, "forbidden", `only @${person} may stop it`)
+        mayStop(params.id, actor, "stop")
         const s = liveSession(params.id)
         if (s.status === "ending") return Response.json({ ok: true })
         // Stop: a thread ends now, its run cancelled, and an SOP thread keeps why as its result.
