@@ -67,3 +67,35 @@ what `harness_policy` lets it touch, and where that permission stops.
 To let your employee's Codex and Claude Code use one of your MCP servers, name it in their `harness_policy`
 (`mcp_servers: [github]`). An allowed server runs as you, outside their folder fence: allowing `github` lets them do
 whatever your GitHub token can. See [MCP servers](/instruments/#mcp-servers).
+
+## SOPs
+
+An SOP is work your employee does again and again, written as a flow, such as handing a task to a harness. List your
+employee's SOPs under `sops:` in their `person.yaml`:
+
+```yaml
+sops:
+  - flow: ../../shared/flows/drive_harness.yaml   # relative to people/<handle>/
+  - flow: ../../shared/flows/Fix Bugs.yaml
+    name: fix-bugs
+```
+
+- `flow` is the SOP's flow file, relative to the person's folder.
+- `name` names the SOP, and defaults to the flow file's name without its extension. A name is lowercase letters and
+  digits, with single `-` or `_` between them. One name names one flow across the company, and a person lists it once.
+- An SOP isn't a chat: a flow that takes `summary`, `history` and `turns`, the inputs a chat binds, can't be one.
+
+OpenCorp doesn't start SOPs yet; `opencorp doctor` checks the ones listed.
+
+### What an SOP remembers
+
+An SOP's flow may declare two memories, and no other: `profile: !FileMemory`, the employee's profile, which an SOP
+only reads, and `notes: !FileMemory`, the SOP's notes. Its agents read the notes and add to them, so each run learns
+from the runs before it. The notes are the folder `sops/<name>/memory/` in the company repo.
+
+- Every run of one SOP shares its notes, whichever employee runs it. What one employee's run writes, a later run of
+  another employee reads in its prompt. Notes are text, never permissions: they change no rule, mode or grant, but
+  they can steer a later run. List an SOP only for employees whose runs you'd let teach each other.
+- Every change to the notes is a commit, `notes(sops/<name>): <session> (@handle)`, naming the employee whose run made
+  it. Read, edit or revert the notes as any other file: your edit is committed as `notes(sops/<name>): hand edit`.
+- A run can't erase the notes, read their history or reset them.

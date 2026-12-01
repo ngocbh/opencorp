@@ -206,10 +206,10 @@ it lists claude.
 ### The SOP that drives a harness
 
 Every new company has an SOP for handing a task to a harness, `shared/flows/drive_harness.yaml`. OpenCorp doesn't
-start SOPs yet; the flow is there to read, reuse and list in an employee's `sops:`. It takes the task, which says
-where in the chat's folder to work, and the harness (`codex` or `claude`). Your employee starts one session of that
-harness, follows it, checks its work, sends it what is missing, then stops the session and reports. Messages sent to
-its run steer them, and an interrupt stops them and the harness turn they wait on.
+start SOPs yet; the flow is there to read, reuse and list in an employee's [`sops:`](/team/#sops). It takes the task,
+which says where in the chat's folder to work, and the harness (`codex` or `claude`). Your employee starts one session
+of that harness, follows it, checks its work, sends it what is missing, then stops the session and reports. Messages
+sent to its run steer them, and an interrupt stops them and the harness turn they wait on.
 
 A resumed run never repeats a start or a message: a call a crash cut off comes back as one whose outcome is unknown,
 and your employee reads the session's record before acting again. After the office restarts, a resumed run finds its
