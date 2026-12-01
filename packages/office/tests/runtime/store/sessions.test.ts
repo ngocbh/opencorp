@@ -367,3 +367,18 @@ test("only a thread's person dismisses its result, once it has one", () => {
   expect(thrown(() => store.dismissResult(chat.id, "lan"))).toBeInstanceOf(StoreError)
   expect(thrown(() => store.dismissResult(NO_SESSION, "lan"))).toBeInstanceOf(NotFound)
 })
+
+test("an ask thread names the question it answers, one thread per question, and a side chat of that question is no ask thread", () => {
+  const store = openStore()
+  const questionId = newId()
+  const side = store.createSession(session({ kind: "side", question_id: questionId }))
+  expect(store.askThreadOf(questionId)).toBeUndefined()
+  const thread = store.createSession(session({ kind: "ask", status: "queued", question_id: questionId }))
+  expect(store.askThreadOf(questionId)?.id).toBe(thread.id)
+  expect(store.askThreadOf(newId())).toBeUndefined()
+  // A second ask thread of the question is refused, and stores nothing.
+  const again = session({ kind: "ask", status: "queued", question_id: questionId })
+  expect(thrown(() => store.createSession(again))).toBeInstanceOf(StoreError)
+  expect(store.getSession(again.id)).toBeUndefined()
+  expect(store.getSession(side.id)?.kind).toBe("side")
+})

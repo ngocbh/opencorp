@@ -186,6 +186,21 @@ test("an SOP thread is a session of kind sop, named for its SOP, holding the inp
     expect(Schemas.Session.safeParse({ ...base, kind: "sop", sop: bad }).success).toBe(false)
 })
 
+test("an ask thread is a session of kind ask, naming the question it answers and the cap tree it spends from", () => {
+  const base = {
+    id: "01JA1H0000000000000000000A", person: "kai", harness: "yian", office: "mac", cwd: "/w",
+    repo_commit: "c0ffee".repeat(7).slice(0, 40), status: "queued", created_at: "2026-11-20T00:00:00.000Z",
+    updated_at: "2026-11-20T00:00:00.000Z",
+  }
+  const thread = Schemas.Session.parse({
+    ...base, kind: "ask", question_id: "01JA1H0000000000000000000Q", cap_session_id: "01JA1H0000000000000000000B",
+    opened_by: "ngoc",
+  })
+  expect([thread.kind, thread.question_id, thread.cap_session_id, thread.name, thread.sop]).toEqual([
+    "ask", "01JA1H0000000000000000000Q", "01JA1H0000000000000000000B", null, null,
+  ])
+})
+
 test("a session names the root of the cap tree it spends from, or none when it has its own cap", () => {
   const base = {
     id: "01JA1H0000000000000000000A", person: "minh", harness: "yian", office: "mac", cwd: "/w",

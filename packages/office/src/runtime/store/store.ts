@@ -195,9 +195,9 @@ export interface RunRow {
   createdAt: string
 }
 
-/** How a run came to be started by another: a side chat about a question of its parent's, or an SOP its parent runs.
- *  Not CHECKed, like the store's other enums. */
-export type RunLinkKind = "side_chat" | "sop"
+/** How a run came to be started by another: a side chat about a question of its parent's, an SOP its parent runs, or
+ *  an ask thread that answers a question its parent's call asked. Not CHECKed, like the store's other enums. */
+export type RunLinkKind = "side_chat" | "sop" | "ask"
 
 /** Which run started a run: its parent, the parent's node that did when one did, how, and for an SOP the label its
  *  owner knows it by. */
@@ -1023,6 +1023,13 @@ export class Store {
   /** The SOP thread an employee's start with `key` (its `start_key`) stored, or undefined. */
   sessionByStartKey(key: string): SessionRecord | undefined {
     const row = this.db.prepare("SELECT * FROM sessions WHERE start_key = ?").get(key)
+    return row && this.#session(row)
+  }
+
+  /** The ask thread that answers question `questionId`: the session of kind `ask` naming it (one at most), or
+   *  undefined. */
+  askThreadOf(questionId: string): SessionRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM sessions WHERE kind = 'ask' AND question_id = ?").get(questionId)
     return row && this.#session(row)
   }
 

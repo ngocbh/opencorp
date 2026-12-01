@@ -36,8 +36,9 @@ export const Session = z.strictObject({
   ]),
   /** `instrument`: a harness session an employee's chat drives as its instrument, a child session of that chat
    *  (`instrument_of`): an employee's Codex thread. `sop`: a thread of the employee that runs one of its SOPs
-   *  (`sop`). */
-  kind: z.enum(["main", "side", "profile_manager", "instrument", "sop"]),
+   *  (`sop`). `ask`: a thread in which the employee answers one question another thread asked them (`question_id`),
+   *  read-only and offline; its person is the asking thread's, and it spends from that thread's cap tree. */
+  kind: z.enum(["main", "side", "profile_manager", "instrument", "sop", "ask"]),
   /** An SOP thread's name, `<sop> r<n>`: the employee's n-th thread of that SOP. Null for every other session. */
   name: z.string().nullable().default(null),
   /** What an SOP thread runs: the SOP's name, as its employee lists it, and the inputs it was started with. Null for
@@ -95,6 +96,7 @@ export const Session = z.strictObject({
   harness_session_id: z.string().nullable().default(null),
   work_item_id: Ulid.nullable().default(null),
   run_ids: z.array(z.string()).default(() => []),
+  /** The question a side chat discusses, or the one an ask thread answers; null for every other session. */
   question_id: Ulid.nullable().default(null),
   seed: z.string().nullable().default(null),
   cost: z.number().min(0).default(0),
