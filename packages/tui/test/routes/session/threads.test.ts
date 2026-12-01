@@ -9,7 +9,6 @@ import {
   threadName,
   threadNote,
   threadsFrom,
-  threadState,
   threadStatus,
 } from "../../../src/routes/session/threads"
 
@@ -67,22 +66,6 @@ describe("threads", () => {
       Q2: { id: "Q2", session_id: CHAT } as Question,
     }
     expect(barThreads(state, CHAT).map((s) => s.id)).toEqual([done.id, failed.id, asking.id])
-  })
-
-  test("a thread is queued, running, waiting, failed, or once its run's end is read done or stopped", () => {
-    expect(threadState(session({ status: "queued" }))).toBe("queued")
-    for (const status of ["starting", "busy", "idle", "ending"] as const)
-      expect(threadState(session({ status }))).toBe("running")
-    expect(threadState(session({ status: "waiting" }))).toBe("waiting")
-    expect(threadState(session({ status: "failed", run_ids: ["R1"] }))).toBe("failed")
-    const ended = session({ status: "ended", run_ids: ["R1"] })
-    expect(threadState(ended, "finished")).toBe("done")
-    expect(threadState(ended, "interrupted")).toBe("stopped")
-    expect(threadState(ended, "failed")).toBe("failed")
-    // Not read yet: neither.
-    expect(threadState(ended)).toBe(null)
-    // Stopped before its run started.
-    expect(threadState(session({ status: "ended", run_ids: [] }))).toBe("stopped")
   })
 
   test("each state has its mark", () => {

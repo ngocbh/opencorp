@@ -182,6 +182,17 @@ test("the bar under the prompt marks each thread, keeps a finished one with its 
     expect(posts(fake, `/sessions/${done.id}/result/dismiss`)).toHaveLength(1)
     expect(pane(f)).not.toContain("ctrl+r dismiss")
     expect(row(f, "■ stop r7")).toContain("● run r2")
+    // ctrl+x f shows it full screen and beside the chat again (the choice is kept on disk for the next pane), and
+    // ctrl+x ↑ closes it.
+    for (const full of [true, false]) {
+      app.input.pressKey("x", { ctrl: true })
+      await app.setup.renderOnce()
+      app.input.pressKey("f")
+      f = await app.until((f) => f.split("\n").some((r) => r.startsWith("┌")) === full)
+      expect(pane(f)).toContain("@minh · done r5 · done")
+    }
+    await leader(app, "up")
+    await app.until((f) => pane(f) === "" && f.includes("■ stop r7"))
   } finally {
     await app.stop()
     fake.stop()

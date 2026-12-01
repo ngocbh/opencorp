@@ -1,11 +1,10 @@
-import type { OfficeClient, OfficeState } from "@opencorp/client"
+import { type OfficeClient, type OfficeState, threadState, type ThreadState } from "@opencorp/client"
 import type { Person, RunSummary, Session } from "@opencorp/protocol"
 import { createStore } from "solid-js/store"
 import { display } from "../../util/printable"
 import { personLabel } from "../../util/transcript"
 
-/** How a thread stands, as the picker, the bar and the pane say it. */
-export type ThreadState = "queued" | "running" | "waiting" | "done" | "failed" | "stopped"
+export { threadState, type ThreadState }
 
 /** The bar's mark of each state. */
 export const THREAD_MARK: Record<ThreadState, string> = {
@@ -16,9 +15,6 @@ export const THREAD_MARK: Record<ThreadState, string> = {
   failed: "✗",
   stopped: "■",
 }
-
-/** Whether `session` is a thread of an employee: an SOP thread, or an ask thread answering one question. */
-export const isThread = (session: Pick<Session, "kind"> | undefined) => session?.kind === "sop" || session?.kind === "ask"
 
 /** Whether a thread in `state` is still going, so it takes messages, Stop, and a place among the picker's live rows. */
 export const liveThread = (state: ThreadState | null) => state === "queued" || state === "running" || state === "waiting"
@@ -47,31 +43,6 @@ export function barThreads(state: Pick<OfficeState, "sessions" | "questions">, c
 }
 
 const ENDED: readonly Session["status"][] = ["ended", "failed", "interrupted"]
-
-/**
- * How thread `session` stands. An ended one is done or stopped by how its run ended (`ended`, its run summary's status,
- * as `useRunEnds` reads it): null until that is read. One that ended before its run started was stopped.
- */
-export function threadState(session: Session, ended?: RunSummary["status"] | null): ThreadState | null {
-  switch (session.status) {
-    case "queued":
-      return "queued"
-    case "waiting":
-      return "waiting"
-    case "failed":
-      return "failed"
-    case "ended":
-    case "interrupted":
-    case "debriefing":
-      if ((session.run_ids ?? []).length === 0) return "stopped"
-      if (ended === "finished") return "done"
-      if (ended === "interrupted") return "stopped"
-      if (ended === "failed") return "failed"
-      return null
-    default:
-      return "running"
-  }
-}
 
 /** What a thread's status says: its state, a waiting one naming whom it waits on (`you` for `me`), and an ended one
  *  whose run's end isn't read yet `ended`. */
