@@ -33,7 +33,8 @@ test("how an ended thread ended is its last run's: finished is done, failed fail
   expect(threadState(ended, "failed")).toBe("failed")
   expect(threadState(thread({ status: "interrupted", run_ids: ["R1"] }), "interrupted")).toBe("stopped")
   // Its result's words never decide it: a run that succeeded with output that reads as a stop is done.
-  expect(threadState({ ...ended, result: "Stopped: nothing to do." }, "finished")).toBe("done")
+  const worded: Session = { ...ended, result: "Stopped: nothing to do." }
+  expect(threadState(worded, "finished")).toBe("done")
   // An ask thread keeps no result: its run alone tells.
   expect(threadState(thread({ kind: "ask", status: "ended", run_ids: ["R1"] }), "interrupted")).toBe("stopped")
   // Its run's end not read yet, or not final.
