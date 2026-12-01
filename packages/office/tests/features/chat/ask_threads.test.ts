@@ -692,3 +692,22 @@ test("an ask thread stays in dontAsk: its person can't switch it, and its gate a
   expect(h.store.getQuestion(q.id)).toMatchObject({ answer: "Postgres.", answered_by: "kai" })
   await h.harness.end(chat.id)
 })
+
+test("an ask thread whose question closed before the office crashed is stopped at restore, not resumed", async () => {
+  const fake = await fakeLlm()
+  fake.script({ match: ASKS_YOU, content: "Lost.", hold: true }, asking("ask kai", "@kai"))
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { q, thread } = await asked(h, chat.id)
+  await fake.waitForRequests(2)
+  await h.reopen()
+  fake.release()
+  // Closed in the store, as Esc closes it, but the office went before it could stop the thread.
+  h.store.db.prepare("UPDATE questions SET status = 'stale' WHERE id = ?").run(q.id)
+  await h.harness.restore()
+  expect(status(h, thread.id)).toBe("ended")
+  expect(h.store.getRun(h.store.getSession(thread.id)!.run_ids[0]!)!.endReason).toBe(STOPPED)
+  // Its run never went on: kai's model was asked only the once, before the stop.
+  expect(fake.requests()).toHaveLength(2)
+})

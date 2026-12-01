@@ -93,6 +93,14 @@ import { pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
 /** How long, in milliseconds, the stop waits for worker requests, office tool bodies and actor jobs still running. */
 const STOP_WAIT_MS = 10_000
 
+/** Why an ask thread stops when its question leaves it, as its run's stop says it. */
+const ASK_LEFT = "Stopped: its question was closed, answered or taken by its person."
+
+/** Whether ask thread `thread` still answers `question`: it is open and addressed to the thread. */
+function answers(question: QuestionRecord, thread: SessionRecord): boolean {
+  return question.status === "open" && question.addressee_session === thread.id
+}
+
 /** Why a chat is on `office`: the office's default can't be read. */
 const UNREAD_DEFAULT = "The office's default connection can't be read"
 
@@ -630,21 +638,29 @@ export class ChatHarness implements SessionHarness {
       })
     }
     const thread = this.store.askThreadOf(question.id)
-    if (thread === undefined || !LIVE.includes(thread.status)) return
-    if (question.status === "open" && question.addressee_session === thread.id) return
-    let actor: SessionActor
-    try {
-      // At restore, before the thread's own restore picks it up.
-      actor = this.#actor(thread.id, { restoring: this.#restoring })
-    } catch (error) {
-      // Ended meanwhile, or the office stops.
-      if (!(error instanceof HarnessError)) this.log(`ask thread ${thread.id} can't be stopped (${errorName(error)})`)
-      return
+    if (thread === undefined || !LIVE.includes(thread.status) || answers(question, thread)) return
+    void this.#stopAsk(thread)
+  }
+
+  /** Stops each live ask thread whose question is no longer open and addressed to it: one closed, answered or taken
+   *  while no office ran to stop the thread (`#askChanged` acts only on changes). At restore, before any thread
+   *  resumes. Never rejects. */
+  async #askOrphans(): Promise<void> {
+    for (const thread of this.store.listSessions({ status: [...LIVE], kind: "ask" })) {
+      const question = thread.question_id === null ? undefined : this.store.getQuestion(thread.question_id)
+      if (question === undefined || !answers(question, thread)) await this.#stopAsk(thread)
     }
-    actor.stop(STOPPED, "Stopped: its question was closed, or taken by its person.").catch((error: unknown) => {
-      // Ended meanwhile, or the office stops.
+  }
+
+  /** Stops ask thread `thread`, whose answer nobody would take now (`SessionActor.stop`); at restore, before its own
+   *  restore picks it up. One that ended meanwhile, or an office that stops, is left as it is; any other failure is
+   *  logged by its type. Never rejects. */
+  async #stopAsk(thread: SessionRecord): Promise<void> {
+    try {
+      await this.#actor(thread.id, { restoring: this.#restoring }).stop(STOPPED, ASK_LEFT)
+    } catch (error) {
       if (!(error instanceof HarnessError)) this.log(`ask thread ${thread.id} can't be stopped (${errorName(error)})`)
-    })
+    }
   }
 
   /** `inherited`, the trust starter `from` gives, with its mode and session rules as they stand now: 409 `not_live`
@@ -1508,8 +1524,9 @@ export class ChatHarness implements SessionHarness {
     this.#restoring = true
     try {
       await this.#slots.refresh()
-      // First, so no thread of a person who left resumes or starts.
+      // First, so no thread of a person who left resumes or starts, nor an ask thread whose question left it.
       await this.offboard()
+      await this.#askOrphans()
       for (const session of restoreOrder(this.store.listSessions({ status: [...LIVE] }))) {
         if (this.#closed) return
         if (session.harness !== "yian") continue
