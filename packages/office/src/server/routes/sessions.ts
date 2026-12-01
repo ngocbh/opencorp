@@ -299,7 +299,9 @@ export async function dismissResult(ctx: RequestContext, params: Params) {
 
 /** Start an SOP thread of the session's employee from it, as the request's person typing there, from the session's
  *  newest run (`startSop`): the new thread, stored queued. 409 `not_live` while the session has no run to start from;
- *  the harness refuses as a start is refused. */
+ *  the harness refuses as a start is refused. Only input names its flow doesn't take are refused here: until a start
+ *  form checks them against the flow's input types, a missing input or one of the wrong type is found only when the run
+ *  binds it, and the thread then fails. */
 export function startSop(ctx: RequestContext, params: Params, body: unknown) {
   const { sop, inputs } = body as z.output<typeof StartSopRequest>
   const actor = harness(ctx, "POST /sessions/:id/sops")
