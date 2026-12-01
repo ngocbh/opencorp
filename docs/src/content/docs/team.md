@@ -57,7 +57,8 @@ chat it was started from (`starter`).
 
 - **Another employee** answers in an ask thread of their own, on their own model. It reads the asking session's
   folder and the work items, and nothing else: whatever their `harness_policy` says, it can't change files, run
-  commands, reach the network, ask anyone or start anything. Its reply is the answer. It takes no message; you may stop
+  commands, reach the network, ask anyone or start anything. It runs OpenCorp's own ask flow, never a file in your
+  company repo, and its mode stays `dontAsk`. Its reply is the answer. It takes no message; you may stop
   it. It counts toward that employee's `max_sop_threads`, and spends from the same cost cap as the chat or thread
   that asked.
 - **The starter chat** gets the question as a message, once, and your employee answers it there with
