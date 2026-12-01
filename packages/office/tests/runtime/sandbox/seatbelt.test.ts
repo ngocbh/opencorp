@@ -319,13 +319,17 @@ test("a shell profile has no helper rule", () => {
 const TTY = '(allow file-read* file-write* file-ioctl (literal "/dev/tty") (literal (param "TTY")))\n'
 /** The line it follows. */
 const DEV_FD = '(allow file-read* file-write-data (subpath "/dev/fd") (literal "/dev/stdout") (literal "/dev/stderr"))\n'
+/** A terminal profile's last lines: no TIOCSTI (macOS's `_IOW('t', 114, char)`) on any descriptor. */
+const NO_TIOCSTI =
+  ";; No program pushes input into a terminal: last, so no rule above allows it.\n" +
+  "(deny file-ioctl (ioctl-command 2147578994))\n"
 
 test("a terminal profile lets the call use its own terminal and nothing else's", () => {
   // Unverified on macOS: only the profile's text is checked here.
   const policy = goldenPolicy(SHELL)
   expect(G1.split(DEV_FD)).toHaveLength(2)
   const text = profile(policy, { ...SHELL_OPTIONS, tty: true })
-  expect(text).toBe(G1.replace(DEV_FD, DEV_FD + TTY))
+  expect(text).toBe(G1.replace(DEV_FD, DEV_FD + TTY) + NO_TIOCSTI)
   // One device by its exact path, never a pattern that could name another terminal.
   expect(text.match(/\(param "TTY"\)/g)).toHaveLength(1)
   expect(text).not.toContain("regex")
@@ -377,6 +381,8 @@ const SSH_G1 = `(version 1)
 (allow network-bind (local ip))
 (allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
 (allow mach-lookup (global-name "com.apple.dnssd.service") (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.trustd.agent"))
+;; No program pushes input into a terminal: last, so no rule above allows it.
+(deny file-ioctl (ioctl-command 2147578994))
 `
 
 const SSH_LAYOUT = {
@@ -393,8 +399,8 @@ test("the SSH-only profile allows exactly those paths and the network", () => {
   // Unverified on macOS: only the profile's text is checked here.
   const policy = goldenSshPolicy(SSH_LAYOUT)
   expect(sshProfile(policy, { ...SHELL_OPTIONS, tty: true })).toBe(SSH_G1)
-  // Off a terminal, the terminal rule goes and nothing else changes.
-  expect(sshProfile(policy, SHELL_OPTIONS)).toBe(SSH_G1.replace(TTY, ""))
+  // Off a terminal, the terminal's rules go and nothing else changes.
+  expect(sshProfile(policy, SHELL_OPTIONS)).toBe(SSH_G1.replace(TTY, "").replace(NO_TIOCSTI, ""))
   // No hq file but ssh/, nothing writable there or in ~/.ssh but known_hosts and the status file's data, and no
   // unix socket but the shell's own, the agent's and the DNS responder's.
   const text = sshProfile(policy, SHELL_OPTIONS)

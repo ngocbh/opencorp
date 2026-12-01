@@ -1,7 +1,8 @@
 /** `opencorp doctor`: check the office home (there and private), company repo, provider and connections, the run and
  *  session folders (writable) and the run logs (of a schema this office reads), service, daemon, HQ, sandbox and its
- *  terminals, whether a program can read its shell's memory (Linux's ptrace scope), worked folders, Codex and Claude
- *  Code, and the MCP servers employees may use. */
+ *  terminals, whether a program can read its shell's memory (Linux's ptrace scope) or type into its terminal (the
+ *  sandbox's seccomp filter, or the kernel's TIOCSTI switch), worked folders, Codex and Claude Code, and the MCP
+ *  servers employees may use. */
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -53,6 +54,7 @@ import {
   UnsafeWorkspace,
 } from "../../runtime/sandbox/policy.ts"
 import { fsHelper, run, startOnTerminal } from "../../runtime/sandbox/run.ts"
+import { hostFilter } from "../../runtime/sandbox/seccomp.ts"
 import { latestVersion, newerStore, userVersion } from "../../runtime/store/migrate.ts"
 import { storeProblem } from "../../runtime/store/problem.ts"
 import { LIVE, StoreError } from "../../runtime/store/store.ts"
@@ -571,6 +573,59 @@ export function ptraceCheck(platform: NodeJS.Platform, scope: string | null): Ch
       : `kernel.yama.ptrace_scope is 0: ${reads}; set it to 1 (\`sudo sysctl kernel.yama.ptrace_scope=1\`, and ` +
         "`kernel.yama.ptrace_scope = 1` in a file in /etc/sysctl.d to keep it)"
   return { name: "ptrace", status: "warn", detail }
+}
+
+/** Where Linux 6.2 and later say whether a program may push input into its terminal (TIOCSTI): 0 refuses it. */
+const LEGACY_TIOCSTI = "/proc/sys/dev/tty/legacy_tiocsti"
+
+/** `LEGACY_TIOCSTI`'s value, or null when there is no such file (a kernel before 6.2) or it can't be read. */
+function readLegacyTiocsti(): string | null {
+  try {
+    return fs.readFileSync(LEGACY_TIOCSTI, "utf8")
+  } catch {
+    return null
+  }
+}
+
+/**
+ * On Linux, whether a program your employee's command leaves running in their terminal can push input into it
+ * (TIOCSTI), and so type into what you run there: not when the sandbox runs (`sandbox`, the sandbox line's problem,
+ * is null) and loads its seccomp filter (`problem` is null, else why it can't), nor when the kernel refuses it
+ * (`legacy`, `LEGACY_TIOCSTI`'s text, is 0; null without that file, as before Linux 6.2, which allows it). Null
+ * elsewhere: there Seatbelt's profile refuses it.
+ */
+export function tiocstiCheck(
+  platform: NodeJS.Platform,
+  problem: string | null,
+  legacy: string | null,
+  sandbox: string | null,
+): Check | null {
+  if (platform !== "linux") return null
+  if (problem === null && sandbox === null) {
+    const detail =
+      "the sandbox refuses TIOCSTI and TIOCLINUX: no program your employee's command starts can type into its terminal"
+    return { name: "tiocsti", status: "ok", detail }
+  }
+  const unfiltered =
+    sandbox !== null
+      ? "the sandbox doesn't run (see the sandbox line), so its seccomp filter refuses nothing"
+      : `the sandbox loads no seccomp filter (${problem})`
+  const value = legacy?.trim()
+  if (value === "0") {
+    const detail = `dev.tty.legacy_tiocsti is 0: no program can type into its terminal, though ${unfiltered}`
+    return { name: "tiocsti", status: "ok", detail }
+  }
+  const kernel =
+    value === undefined
+      ? "this kernel lets a program push input into its terminal (TIOCSTI)"
+      : `dev.tty.legacy_tiocsti is ${value}: a program may push input into its terminal (TIOCSTI)`
+  const fix =
+    (value === undefined ? "on Linux 6.2 or later, set `dev.tty.legacy_tiocsti` to 0" : "set it to 0") +
+    " (`sudo sysctl dev.tty.legacy_tiocsti=0`, and `dev.tty.legacy_tiocsti = 0` in a file in /etc/sysctl.d to keep it)"
+  const detail =
+    `${unfiltered}, and ${kernel}: a program your employee's command leaves running can type into what you run in ` +
+    `their terminal, your ssh included; ${fix}`
+  return { name: "tiocsti", status: "warn", detail }
 }
 
 /** Whether systemd keeps this user's services running after logout; null if `loginctl` can't say. */
@@ -1455,6 +1510,10 @@ export interface CheckOptions {
   /** Linux's Yama ptrace scope, as `/proc/sys/kernel/yama/ptrace_scope` holds it, or null without Yama (default reads
    *  that file). */
   ptraceScope?: () => string | null
+  /** Why the sandbox loads no seccomp filter here, or null when it does (default `hostFilter().problem`). */
+  seccompProblem?: () => string | null
+  /** Linux's `/proc/sys/dev/tty/legacy_tiocsti`, or null without it (default reads that file). */
+  legacyTiocsti?: () => string | null
 }
 
 /** Whether another process holds the office's lock (`host.locked`, else yian's `isLocked`); false when it can't be
@@ -1595,6 +1654,10 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
   )
   const ptrace = ptraceCheck(host.platform, (options.ptraceScope ?? readPtraceScope)())
   if (ptrace !== null) found.push(ptrace)
+  const unfiltered = (options.seccompProblem ?? (() => hostFilter().problem))()
+  const legacy = (options.legacyTiocsti ?? readLegacyTiocsti)()
+  const typing = tiocstiCheck(host.platform, unfiltered, legacy, problem || null)
+  if (typing !== null) found.push(typing)
   // A store that failed its own check has no worked folders to read.
   const folders =
     store?.status === "fail"

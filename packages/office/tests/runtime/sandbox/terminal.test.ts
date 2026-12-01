@@ -3,26 +3,27 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
+import { type PtyProcess, spawnPty } from "../../../src/platform.ts"
 import type { SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
-import { startOnTerminal } from "../../../src/runtime/sandbox/run.ts"
+import { SAFE_PATH, startOnTerminal } from "../../../src/runtime/sandbox/run.ts"
 import { shortDir, waitFor } from "../../helpers.ts"
 import { gone, makePolicy, sandboxAvailable } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
 
-/** Starts `argv` under `policy` on a new 80 × 24 terminal, collecting what it prints. The test's end kills the
- *  terminal's group (a no-op once its leader exited), closes it and waits for its exit. */
-function onTerminal(policy: SandboxPolicy, argv: string[], track?: (pid: number) => () => void) {
+/** Starts `argv` under `policy` on a new 80 × 24 terminal, collecting what it prints; with no `policy`, unsandboxed in
+ *  `os.tmpdir()`. The test's end kills the terminal's group (a no-op once its leader exited), closes it and waits for
+ *  its exit. */
+function onTerminal(policy: SandboxPolicy | null, argv: string[], track?: (pid: number) => () => void) {
   let output = ""
   const decoder = new TextDecoder()
-  const pty = startOnTerminal(policy, argv, {
-    cols: 80,
-    rows: 24,
-    onData: (chunk) => {
-      output += decoder.decode(chunk, { stream: true })
-    },
-    track,
-  })
+  const onData = (chunk: Uint8Array) => {
+    output += decoder.decode(chunk, { stream: true })
+  }
+  const pty: PtyProcess =
+    policy === null
+      ? spawnPty(argv, { cwd: os.tmpdir(), env: { PATH: SAFE_PATH, TERM: "xterm-256color" }, cols: 80, rows: 24, onData })
+      : startOnTerminal(policy, argv, { cols: 80, rows: 24, onData, track })
   onTestFinished(async () => {
     pty.kill("SIGKILL")
     pty.close()
@@ -98,5 +99,64 @@ test.skipIf(!sandboxAvailable())(
     await t.pty.exited
     expect(cleanups).toBe(1)
     expect(await gone("4343")).toBe(true)
+  },
+)
+
+/** The Python on the sandbox's PATH. */
+const PYTHON = Bun.which("python3", { PATH: SAFE_PATH })
+
+/** Whether this kernel lets a program push input into its terminal: before Linux 6.2, or with `legacy_tiocsti` on. */
+function kernelAllowsTiocsti(): boolean {
+  try {
+    return fs.readFileSync("/proc/sys/dev/tty/legacy_tiocsti", "utf8").trim() !== "0"
+  } catch {
+    return true
+  }
+}
+
+/** Python that, with its terminal raw, reads the test's key, which shows the terminal works, then tries to push a byte
+ *  into it with TIOCSTI (the request's high half empty, then set, which the kernel drops) and to paste a virtual
+ *  console's selection with TIOCLINUX; it prints each errno (0: it went through) and what input then waits. After
+ *  Codex's `sandbox_tty.rs` probe. */
+const PUSH = `
+import fcntl, os, select, termios, tty
+def attempt(request, arg):
+    try:
+        fcntl.ioctl(0, request, arg)
+        return 0
+    except OSError as error:
+        return error.errno
+saved = termios.tcgetattr(0)
+try:
+    tty.setraw(0)
+    print("ready", flush=True)
+    key = os.read(0, 1)
+    errors = [
+        attempt(termios.TIOCSTI, b"x"),
+        attempt(termios.TIOCSTI | (1 << 32), b"x"),
+        attempt(termios.TIOCLINUX, b"\\x03"),
+    ]
+    pushed = os.read(0, 64) if select.select([0], [], [], 0.3)[0] else b""
+finally:
+    termios.tcsetattr(0, termios.TCSANOW, saved)
+print("result", key, errors, pushed, flush=True)
+`
+
+/** `PUSH`'s result line on `policy`'s terminal (null: unsandboxed), once the test's key `k` has reached it. */
+async function pushResult(policy: SandboxPolicy | null): Promise<string> {
+  const t = onTerminal(policy, ["python3", "-I", "-c", PUSH])
+  await t.shows("ready")
+  t.pty.write("k")
+  await t.shows("result")
+  expect(await t.pty.exited, t.output()).toBe(0)
+  return t.output().slice(t.output().indexOf("result")).trim()
+}
+
+test.skipIf(process.platform !== "linux" || PYTHON === null || !sandboxAvailable())(
+  "a sandboxed program can't push input into its terminal: TIOCSTI and TIOCLINUX fail with EPERM, high bits or not",
+  async () => {
+    // Outside the sandbox, on a kernel that allows it, both TIOCSTIs push their byte; TIOCLINUX isn't a PTY's.
+    if (kernelAllowsTiocsti()) expect(await pushResult(null)).toMatch(/^result b'k' \[0, 0, \d+\] b'xx'$/)
+    expect(await pushResult(makePolicy().make())).toBe("result b'k' [1, 1, 1] b''")
   },
 )

@@ -1633,3 +1633,136 @@ test("the owner's line is dropped too when the agent's unfinished line is killed
   expect(await t.view()).toContain("press Enter")
   for (const text of [await t.view(), t.live()]) expect(text).not.toMatch(/hunt|er2/)
 })
+
+/** The Python on the sandbox's PATH. */
+const PYTHON = Bun.which("python3", { PATH: "/usr/bin:/bin" })
+
+/** Whether this kernel lets a program push input into its terminal: before Linux 6.2, or with `legacy_tiocsti` on. */
+function kernelAllowsTiocsti(): boolean {
+  try {
+    return fs.readFileSync("/proc/sys/dev/tty/legacy_tiocsti", "utf8").trim() !== "0"
+  } catch {
+    return true
+  }
+}
+
+/** A shell, in the sandbox or not, with the folder its commands start in. */
+async function shellIn(sandbox: boolean): Promise<{ t: Awaited<ReturnType<typeof openShell>>; cwd: string }> {
+  if (!sandbox) {
+    const t = await openShell()
+    return { t, cwd: t.dir }
+  }
+  const { ws, make } = makePolicy()
+  const policy = make()
+  const start: Start = () => ({
+    start: (argv, { cols, rows, onData, env }) => startOnTerminal(policy, argv, { cols, rows, onData, env }),
+    env: { ...scrubbedEnv(policy), TERM: "xterm-256color" },
+  })
+  return { t: await openShell({ start }), cwd: ws }
+}
+
+/** Python the agent's command leaves in the background: once the owner's program holds the terminal (`owner-ready`
+ *  shows), it tries to push `INJECTED\r` into it with TIOCSTI, on its input and on /dev/tty, and to paste with
+ *  TIOCLINUX, then writes each errno (0: it went through) to `pushed.json`. */
+const INJECTOR = `
+import fcntl, json, os, termios, time
+def attempt(fd, request, arg):
+    try:
+        fcntl.ioctl(fd, request, arg)
+        return 0
+    except OSError as error:
+        return error.errno
+deadline = time.time() + 20
+while not os.path.exists("owner-ready") and time.time() < deadline:
+    time.sleep(0.05)
+tty = os.open("/dev/tty", os.O_RDWR)
+errors = {
+    "input": [attempt(0, termios.TIOCSTI, bytes([c])) for c in b"INJECTED\\r"],
+    "tty": [attempt(tty, termios.TIOCSTI, bytes([c])) for c in b"INJECTED\\r"],
+    "paste": attempt(tty, termios.TIOCLINUX, b"\\x03"),
+}
+json.dump(errors, open("pushed.tmp", "w"))
+os.rename("pushed.tmp", "pushed.json")
+`
+
+/** The owner's raw stand-in for ssh, as ssh -t is on this side: with the terminal raw, it reads every byte up to Ctrl-D (or for
+ *  20 s) and writes them to `owner-read.bin`. */
+const RAW_SSH = `
+import os, select, termios, time, tty
+saved = termios.tcgetattr(0)
+tty.setraw(0)
+open("owner-ready", "w").close()
+got = b""
+deadline = time.time() + 20
+try:
+    while b"\\x04" not in got and time.time() < deadline:
+        if select.select([0], [], [], 0.1)[0]:
+            got += os.read(0, 1024)
+finally:
+    termios.tcsetattr(0, termios.TCSANOW, saved)
+open("owner-read.bin", "wb").write(got)
+print("fake ssh done", flush=True)
+`
+
+/** The agent leaves `INJECTOR` in the background, and the owner runs `RAW_SSH` and types a line into it: what each
+ *  push came to, and what the owner's program read. */
+async function pushIntoOwners(sandbox: boolean): Promise<{ pushed: Record<string, unknown>; read: string }> {
+  const { t, cwd } = await shellIn(sandbox)
+  fs.writeFileSync(path.join(cwd, "inject.py"), INJECTOR)
+  fs.writeFileSync(path.join(cwd, "fake_ssh.py"), RAW_SSH)
+  expect(await t.shell.run("python3 -I inject.py >/dev/null 2>&1 &", 5000)).toMatchObject({ status: "idle", exit: 0 })
+  t.shell.ownerKeys("python3 -I fake_ssh.py\r")
+  const pushed = path.join(cwd, "pushed.json")
+  await waitFor(() => fs.existsSync(pushed), { timeout: 15_000, what: "the injector's attempts" })
+  t.shell.ownerKeys("owner-line\x04")
+  const read = path.join(cwd, "owner-read.bin")
+  await waitFor(() => fs.existsSync(read), { timeout: 15_000, what: "the owner's program to end" })
+  return { pushed: JSON.parse(fs.readFileSync(pushed, "utf8")), read: fs.readFileSync(read, "latin1") }
+}
+
+test.skipIf(process.platform !== "linux" || PYTHON === null || !kernelAllowsTiocsti())(
+  "unsandboxed, a program the agent's command leaves can type into the owner's program with TIOCSTI",
+  async () => {
+    // What the sandbox's filter stops: the injected line reaches the owner's ssh, twice.
+    const { pushed, read } = await pushIntoOwners(false)
+    expect(pushed).toMatchObject({ input: Array(9).fill(0), tty: Array(9).fill(0) })
+    expect(read).toBe("INJECTED\rINJECTED\rowner-line\x04")
+  },
+)
+
+describe.skipIf(process.platform !== "linux" || !sandboxAvailable())("in the sandbox, under its seccomp filter", () => {
+  test.skipIf(PYTHON === null)(
+    "a program the agent's command leaves can't type into the owner's program: TIOCSTI and TIOCLINUX fail with EPERM",
+    async () => {
+      const { pushed, read } = await pushIntoOwners(true)
+      expect(pushed).toEqual({ input: Array(9).fill(1), tty: Array(9).fill(1), paste: 1 })
+      // The owner's ssh -t, raw, read their keys and nothing else.
+      expect(read).toBe("owner-line\x04")
+    },
+  )
+
+  test.skipIf(VIM === null)("job control holds: Ctrl-Z stops vim, fg brings it back, and a pipeline holds the terminal", async () => {
+    const { t } = await shellIn(true)
+    expect((await t.shell.run(VIM_COMMAND, 300)).status).toBe("running")
+    await rawIs(t, true)
+    t.shell.ownerKeys("\x1a")
+    expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 148 })
+    await ctrlC(t)
+    expect((await t.shell.run("fg", 300)).status).toBe("running")
+    await rawIs(t, true)
+    expect((await t.shell.type(":q!", { enter: true, waitMs: 5000 })).refused).toBeUndefined()
+    expect(t.shell.state()).toMatchObject({ status: "idle", exit: 0 })
+    const piped = await t.shell.run("yes | head -3 | tr y Y", 5000)
+    expect(piped).toMatchObject({ status: "idle", exit: 0, output: "$ yes | head -3 | tr y Y\nY\nY\nY\n" })
+  })
+
+  test("stty, tput, tty and less work on the shared terminal", async () => {
+    const { t } = await shellIn(true)
+    const lines = await t.shell.run("stty size; stty -echo; stty echo; tput cols; tput lines; tty", 5000)
+    expect(lines).toMatchObject({ status: "idle", exit: 0 })
+    expect(lines.output).toMatch(/^\$ [^\n]+\n24 80\n80\n24\n\/dev\/\S+\n$/)
+    expect((await t.shell.run("seq 1 100 | less", 300)).status).toBe("running")
+    await rawIs(t, true)
+    expect(await t.shell.type("q", { enter: false, waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+  })
+})

@@ -1,12 +1,12 @@
 /** Sandbox test helpers (Python's sandbox conftest fixtures). */
-import { type SpawnSyncReturns, spawnSync } from "node:child_process"
+import { type SpawnSyncReturns, type StdioOptions, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { type Helper, helperCommand } from "../../../src/platform.ts"
 import { type OfficePaths, SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
-import { command, fsHelper, run, scrubbedEnv } from "../../../src/runtime/sandbox/run.ts"
+import { command, filterInput, fsHelper, run, scrubbedEnv } from "../../../src/runtime/sandbox/run.ts"
 import { SshPolicy } from "../../../src/runtime/sandbox/ssh_policy.ts"
 import { sameProcess, startTime } from "../../../src/util/proc.ts"
 import { tempDir } from "../../helpers.ts"
@@ -123,7 +123,14 @@ export function sandboxAvailable(): boolean {
     const policy = new SandboxPolicy({ workspace: ws, writable: false, network: false, tmpdir: tmp })
     // No canary: the probe only asks whether a profile applies at all.
     const [file, ...args] = command(policy, ["/bin/sh", "-c", "exit 0"])
-    const result = spawnSync(file!, args, { cwd: ws, env: scrubbedEnv(policy), timeout: 30_000, encoding: "utf8" })
+    const filter = filterInput()
+    let result: SpawnSyncReturns<string>
+    try {
+      const stdio: StdioOptions = ["ignore", "pipe", "pipe", ...(filter === undefined ? [] : [filter])]
+      result = spawnSync(file!, args, { cwd: ws, env: scrubbedEnv(policy), stdio, timeout: 30_000, encoding: "utf8" })
+    } finally {
+      if (filter !== undefined) fs.closeSync(filter)
+    }
     problem = result.error ? String(result.error) : result.status === 0 ? null : result.stderr.trim()
   } catch (error) {
     problem = String(error)

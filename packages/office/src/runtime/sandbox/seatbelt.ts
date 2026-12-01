@@ -65,6 +65,10 @@ export const SYSCTL_NAMES: readonly string[] = [
 export const DNS_SOCKET = "/private/var/run/mDNSResponder"
 // A terminal call's own terminal, and no other; see `profile`'s `tty`.
 const TTY_RULE = '(allow file-read* file-write* file-ioctl (literal "/dev/tty") (literal (param "TTY")))'
+// macOS's TIOCSTI, _IOW('t', 114, char): pushing a byte into the terminal's input. Seatbelt applies the last rule that
+// matches, so a terminal profile ends with it, as Codex's does; see `profile`'s `tty`.
+const TIOCSTI = 0x80017472
+const TIOCSTI_RULE = `(deny file-ioctl (ioctl-command ${TIOCSTI}))`
 // IP networking and DNS: unix sockets other than the DNS responder's stay denied unless a profile names them.
 const NETWORK_RULES: readonly string[] = [
   "(allow network-outbound (remote ip))",
@@ -107,7 +111,9 @@ export const SETUID_PROGRAMS: readonly string[] = [
  * denied. Unverified on macOS, and a wrong rule there does not fail safe: the call's descriptors are open on the
  * terminal before the profile applies, so the call still reads and writes it, but the rule can refuse the ioctl
  * behind `stty -echo`, and a password typed at the prompt would then show on the screen, and so land in the model's
- * view of the terminal and in its record.
+ * view of the terminal and in its record. The profile's last rule refuses TIOCSTI on every descriptor: in the
+ * terminal instrument the owner shares that terminal, and a program the agent's command leaves running would
+ * otherwise push input into whatever the owner runs there. Also unverified on macOS.
  */
 export function profile(
   policy: SandboxPolicy,
@@ -170,7 +176,7 @@ export function profile(
     )
   }
   if (policy.network) lines.push(";; IP networking only: unix sockets (office, tmux) stay denied.", ...NETWORK_RULES)
-  return lines.join("\n") + "\n"
+  return end(lines, options.tty ?? false)
 }
 
 /**
@@ -182,7 +188,7 @@ export function profile(
  * control sockets in `controlDir`; connecting to the owner's control sockets in `socketFolders` (`~/.ssh` and their
  * ControlPath folder), to the agent's socket and to a KCM's, and nothing more on them; and IP networking with the
  * DNS responder. The setuid programs macOS ships can't run. `canary`, `developerDir` and `tty`
- * are `profile`'s. Unverified on macOS.
+ * are `profile`'s, the last with its TIOCSTI rule. Unverified on macOS.
  */
 export function sshProfile(
   policy: SshPolicy,
@@ -239,6 +245,12 @@ export function sshProfile(
     )
   }
   lines.push(";; The network: IP, and the DNS responder.", ...NETWORK_RULES)
+  return end(lines, options.tty ?? false)
+}
+
+/** A profile's text from its `lines`; a terminal profile (`tty`) ends with the rule that refuses TIOCSTI. */
+function end(lines: string[], tty: boolean): string {
+  if (tty) lines.push(";; No program pushes input into a terminal: last, so no rule above allows it.", TIOCSTI_RULE)
   return lines.join("\n") + "\n"
 }
 

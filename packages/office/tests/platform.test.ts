@@ -600,3 +600,30 @@ test("a terminal in a folder that isn't there fails to start rather than startin
     spawnPty(["/bin/pwd"], { cwd, env: { PATH: "/usr/bin:/bin" }, cols: 80, rows: 24, onData: () => {} })
   expect(start).toThrow(/ENOENT/)
 })
+
+test.skipIf(process.platform !== "linux")("a terminal's program reads the descriptors it is handed at 3 and on", async () => {
+  const [r, w] = pipe()
+  fs.writeSync(w, "handed")
+  fs.closeSync(w)
+  let output = ""
+  const decoder = new TextDecoder()
+  const pty = (() => {
+    try {
+      return spawnPty(["/bin/sh", "-c", "test -t 0 && test -t 2 && cat <&3"], {
+        cwd: tempDir(),
+        env: { PATH: "/usr/bin:/bin", TERM: "xterm-256color" },
+        cols: 80,
+        rows: 24,
+        onData: (chunk) => void (output += decoder.decode(chunk, { stream: true })),
+        fds: [r],
+      })
+    } finally {
+      // The program holds its own copy.
+      fs.closeSync(r)
+    }
+  })()
+  onTestFinished(() => pty.close())
+  // Its input and errors are still the terminal.
+  expect(await pty.exited).toBe(0)
+  expect(output).toBe("handed")
+})

@@ -364,6 +364,28 @@ test("a terminal call keeps its terminal: no new session, every other flag the s
   }
 })
 
+/** `argv` without its `--seccomp <fd>`. */
+const unfiltered = (argv: readonly string[]): string[] =>
+  argv.filter((a, i) => a !== "--seccomp" && argv[i - 1] !== "--seccomp")
+
+test("a call given the seccomp filter's descriptor has bubblewrap read it there, every other flag the same", () => {
+  const { make } = b1Layout()
+  for (const tty of [false, true]) {
+    const policy = make()
+    const filtered = command(policy, SHELL, { tty, seccomp: 3 })
+    const at = filtered.indexOf("--seccomp")
+    expect(filtered.filter((a) => a === "--seccomp")).toHaveLength(1)
+    expect(filtered[at + 1]).toBe("3")
+    // An option, so before the call's own argv.
+    expect(at).toBeLessThan(filtered.indexOf("--"))
+    expect(unfiltered(filtered)).toEqual(command(policy, SHELL, { tty }))
+    const ssh = goldenSshPolicy(SSH)
+    expect(unfiltered(sshCommand(ssh, SHELL, { tty, seccomp: 3 }))).toEqual(sshCommand(ssh, SHELL, { tty }))
+    expect(sshCommand(ssh, SHELL, { tty, seccomp: 3 })).toContain("--seccomp")
+  }
+  expect(command(make(), SHELL)).not.toContain("--seccomp")
+})
+
 /** The SSH-only goldens' layout: a home at /home/me, a key ssh -G named outside ~/.ssh, an agent and a ticket. */
 const SSH = {
   home: "/home/me",

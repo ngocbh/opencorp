@@ -200,18 +200,29 @@ const DRAIN_MS = 1_000
 
 /** Runs `argv` on a new PTY of `cols` × `rows`; `onData` gets what it prints, as it comes, each chunk a buffer of
  *  its own and every chunk passed on, so a caller caps what it keeps. `env` is the whole environment and must hold
- *  `TERM` (the terminal's name doesn't set it). Throws when the program can't start, a missing `cwd` included (it
- *  never starts elsewhere). */
+ *  `TERM` (the terminal's name doesn't set it). The program also gets each of `fds`, at 3, 4 and on; the caller still
+ *  holds and closes its own. Throws when the program can't start, a missing `cwd` included (it never starts
+ *  elsewhere). */
 export function spawnPty(
   argv: readonly string[],
-  options: { cwd: string; env: Record<string, string>; cols: number; rows: number; onData(chunk: Uint8Array): void },
+  options: {
+    cwd: string
+    env: Record<string, string>
+    cols: number
+    rows: number
+    onData(chunk: Uint8Array): void
+    fds?: readonly number[]
+  },
 ): PtyProcess {
   let ended!: () => void
   // The terminal's end of output: every side holding it has closed it, or it was closed here.
   const drained = new Promise<void>((resolve) => (ended = resolve))
+  const fds = options.fds ?? []
   const proc = Bun.spawn([...argv], {
     cwd: options.cwd,
     env: options.env,
+    // The terminal takes 0, 1 and 2, whatever these say.
+    ...(fds.length > 0 ? { stdio: [null, null, null, ...fds] as [null, null, null, ...number[]] } : {}),
     terminal: {
       cols: options.cols,
       rows: options.rows,
