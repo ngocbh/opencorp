@@ -120,7 +120,9 @@ employee, such as `fix-bugs r1`.
 - Stop ends a thread: its run is cancelled, and its commands and Codex or Claude Code turns are stopped.
 - A thread runs under the chat or thread it was started from in [Run Logs](/hq/#run-logs), named by its SOP. The
   same start made again, after a crash say, gives the same thread.
-- A thread you start has its own cost cap, as a chat has: only you or your employee's manager raises it.
+- A thread you start has its own cost cap, as a chat has. A thread your employee starts spends from the cap of the
+  chat or thread at the root of its chain of starts: every live thread of that chain stops once their costs together
+  reach it, and a raise on any of them, by the root's person or your employee's manager, wakes them all.
 - At most 8 of your employee's threads run at once (`defaults.max_sop_threads` in `company.yaml`; a change applies to
   every thread from its next start or wake). A thread runs while its run works, not while it waits on you or on its
   inboxes. Past the limit a thread is `queued`: one you start waits
@@ -156,6 +158,20 @@ A person starts a thread, or your employee starts one from any of its chats and 
 - **Your employee's start** is also a tool call, `host sop start <name>`, decided as starting a Codex session is: a
   deny rule refuses it, and an ask rule or `ask` mode asks the thread's person on a card before it starts. A person's
   start asks nothing.
+
+### When a thread ends
+
+- A thread that ends keeps its result: its run's output as text, or why it failed or was stopped. A result over
+  64 KiB is cut, with a note saying so.
+- The chat or thread it was started from gets the result as one message in its inbox of messages, which its agent
+  reads as a turn. No other session gets it. One that can't take it yet (queued, or paused) gets it once it can, and
+  a restart sends it again only if it never arrived. One that has ended, or whose flow has no inbox of messages, never
+  gets it.
+- The result stays with the thread until its person dismisses it.
+- Ending the chat a thread was started from leaves the thread running.
+- When someone leaves the company (their folder goes from `people/`), the office stops the threads of theirs, if
+  they are an employee, and every thread whose person they were, with the reason `person_removed`. It checks again
+  each time it starts. A person file that doesn't load isn't someone leaving.
 
 ### What an SOP remembers
 
