@@ -291,7 +291,7 @@ export class ChatHarness implements SessionHarness {
       log,
     })
     // A session that ended answers none of the questions addressed to it: they go to their askers' persons.
-    hooks.sessionEnded.push((session) => this.#addresseeEnded(session))
+    hooks.sessionEnded.push((session) => (this.#closed ? undefined : this.#addresseeEnded(session)))
     // HEAD moved: the slots take the company's limit there, and the threads that wait get the slots a raise frees; the
     // threads of a person who left stop.
     office.store.addListener((event) => {
