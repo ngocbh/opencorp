@@ -40,6 +40,10 @@ conversation, and so does one the office asks for [reasoning summaries](/models/
 ask the chat's model, or the other way round. The first pick of an OpenAI model waits a moment while the office checks
 it.
 
+A chat stops at its cost cap (`defaults.cost_cap_usd` in `company.yaml`, $5 unless set) and waits on your employee's
+manager, who gets a work item to raise it. `/cost-cap` sets a new cap, above what the chat has spent. Only whoever
+opened the chat, or your employee's manager, may set it.
+
 A session's id in your employee's reply shows as a link named after that session, such as `@minh · codex 1` or
 `@minh · chat`; one of the chat's Codex or Claude Code sessions opens in [the pane](/instruments/#the-pane).
 
@@ -112,6 +116,7 @@ employee, such as `fix-bugs r1`.
   another), and a value to any other, which only the thread's person may send. A thread whose flow has no inbox can
   only be watched and stopped.
 - Stop ends a thread: its run is cancelled, and its commands and Codex or Claude Code turns are stopped.
+- A thread you start has its own cost cap, as a chat has: only you or your employee's manager raises it.
 - A thread never moves to a fresh run. A run that fails fails its thread, and so does a run whose log is lost. A run
   that never started starts again.
 - Its run keeps the connection it started on, which yian replays at each step. A new key, new header values or a
