@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { z } from "zod"
-import { ruleWords } from "@opencorp/protocol"
+import { ruleWords, sopName } from "@opencorp/protocol"
 import * as Schemas from "@opencorp/protocol/schemas"
 
 const FIXTURES = new URL("./fixtures/", import.meta.url)
@@ -14,7 +14,7 @@ const PASSWORD_HASH = "$scrypt$ln=15,r=8,p=1$c2FsdHNhbHRzYWx0c2FsdA$Z2lHqGqVnSkf
 /** Today's protocol defs: every one has a zod schema of the same name. */
 const NAMES = [
   "Id", "Handle", "Ulid", "GitId", "DeviceName", "TokenHash", "Device", "PasswordHash", "ConnectionName",
-  "Timestamp", "CompanyDefaults", "Company", "HarnessPolicy", "Sop", "Routine", "Person", "Group",
+  "Timestamp", "CompanyDefaults", "Company", "HarnessPolicy", "SopName", "Sop", "Routine", "Person", "Group",
   "AssetTool", "Grant", "Asset", "WorkItem", "Comment", "Session", "SessionMode", "HarnessUsage", "Message",
   "MessagePage", "MessageRemoved", "Part", "TextPart", "FilePart", "ToolPart", "ErrorPart", "Permission", "QuestionOption",
   "QuestionPage",
@@ -190,6 +190,29 @@ test("a person's harness policy allows the owner's MCP servers by name, none by 
   expect(Schemas.HarnessPolicy.parse({ mcp_servers: ["a b"] }).mcp_servers).toEqual(["a b"])
   for (const mcp_servers of ["github", [1], [{ name: "github" }]])
     expect(Schemas.HarnessPolicy.safeParse({ mcp_servers }).success).toBe(false)
+})
+
+test("an SOP names its flow, and a name that defaults to the flow file's stem; it has no gate", () => {
+  expect(Schemas.Sop.parse({ flow: "../../shared/flows/issue-to-pr.yaml" })).toEqual({
+    flow: "../../shared/flows/issue-to-pr.yaml",
+    name: null,
+  })
+  expect(Schemas.Sop.parse({ flow: "x.yaml", name: "triage_2" }).name).toBe("triage_2")
+  expect(Schemas.Sop.safeParse({ flow: "x.yaml", gate: false }).success).toBe(false)
+  expect(sopName({ flow: "../../shared/flows/drive_harness.yaml" })).toBe("drive_harness")
+  expect(sopName({ flow: "sops/release.yml", name: null })).toBe("release")
+  expect(sopName({ flow: "x.yaml", name: "ship-it" })).toBe("ship-it")
+  // The stem as it is, whatever it holds: lint asks for a name when it isn't one.
+  expect(sopName({ flow: "flows/Issue To PR.v2.yaml" })).toBe("Issue To PR.v2")
+  expect(sopName({ flow: "noext" })).toBe("noext")
+})
+
+test("an SOP's name is a folder name: lowercase letters and digits, with single - or _ between them", () => {
+  for (const name of ["a", "issue-to-pr", "drive_harness", "v2", "a-b_c", "x".repeat(64)])
+    expect(Schemas.SopName.safeParse(name).success).toBe(true)
+  for (const name of ["", "-a", "a-", "a--b", "a__b", "A", "a.b", "..", "../x", "a/b", "a b", "é", "x".repeat(65)])
+    expect(Schemas.SopName.safeParse(name).success).toBe(false)
+  expect(Schemas.Sop.safeParse({ flow: "x.yaml", name: "../people" }).success).toBe(false)
 })
 
 test("a session has a mode, auto by default, and a mode request takes only auto, default, ask or dontAsk", () => {
@@ -664,6 +687,10 @@ const PATTERNS: {
       "HireRequest.line-separator-title"],
   },
   {
+    site: "SopName", def: "Person", path: ["sops", 0, "name"], bad: "../release",
+    invalid: ["Sop.name-not-a-folder"],
+  },
+  {
     site: "RulePattern", def: "RemoveRuleRequest", path: ["pattern"], bad: "rm  -rf *",
     invalid: ["RemoveRuleRequest.doubled-space", "RuleList.trailing-newline-pattern"],
   },
@@ -672,7 +699,7 @@ const PATTERNS: {
 test("every pattern carries the u flag", () => {
   const text = sources().map(([, source]) => source).join("\n")
   const literals = [...text.matchAll(/\.regex\(\/((?:\\.|[^\/\\\n])+)\/([a-z]*)\)/g)]
-  expect(PATTERNS.length).toBe(18)
+  expect(PATTERNS.length).toBe(19)
   // Each `.regex(` site needs its own PATTERNS row.
   expect(text.split(".regex(").length - 1).toBe(PATTERNS.length)
   expect(literals.length).toBe(PATTERNS.length)

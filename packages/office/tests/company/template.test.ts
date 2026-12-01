@@ -484,8 +484,10 @@ test("every template flow loads and lints on ts yian", async () => {
     title: "Engineer",
     manager: "ngocbh",
     main: "../../shared/flows/chat.yaml",
-    sops: [{ flow: "../../shared/flows/side_chat.yaml" }, { flow: "../../shared/flows/profile_manager.yaml" }],
-    tools: ["yian"],
+    sops: [{ flow: "../../shared/flows/drive_harness.yaml" }],
+    // The office's own chats can't be SOPs, which lint refuses as chat-shaped; as routines lint still checks them.
+    routines: ["side_chat", "profile_manager"].map((name) => ({ name, flow: `../../shared/flows/${name}.yaml` })),
+    tools: ["yian", "codex", "claude"],
   }
   fs.writeFileSync(path.join(root, "people", "minh", "person.yaml"), writeYaml(minh))
   fs.writeFileSync(path.join(root, "people", "minh", "memory", "profile.md"), "# Minh, Engineer\n")

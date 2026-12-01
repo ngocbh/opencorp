@@ -1105,3 +1105,212 @@ test("a folder the harness won't start with fails lint: the whole disk, one list
   const unguarded = (await withCode(root, "person.folder_unguarded")).map((i) => i.message.split(" is unguarded")[0])
   expect(unguarded).toEqual([`folder "~/.cargo"`, `folder "/opt/c:d"`])
 })
+
+// SOPs
+
+test("an SOP entry with the removed gate fails to load, saying so", async () => {
+  const sops = [{ flow: "../../shared/flows/chat.yaml", gate: true }]
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { sops }) })
+  const found = (await lint(loadRepo(root))).filter((issue) => issue.path === "people/minh/person.yaml")
+  expect(found.map((issue) => [issue.code, issue.severity, issue.message])).toEqual([
+    ["repo.schema", "error", "an SOP takes flow and name, not `gate`; remove it"],
+  ])
+})
+
+/** An SOP flow named `id` whose agent `work` grants `tools`, with `input` (YAML lines) under its task, and `extra`
+ *  (YAML) after its nodes' first. */
+function sopWith(id: string, { input = "", tools = "[]", extra = "", defs = "" } = {}): string {
+  return `id: ${id}
+name: ${id}
+input:
+  task: !str
+${input}${defs}nodes:
+  work:
+    kind: agent
+    tools: ${tools}
+    input:
+      task: \${input.task}
+    output: !str
+    prompt: "\${task}"
+${extra}output: \${work.output}
+`
+}
+
+const MEMORIES = "  profile: !FileMemory\n  notes: !FileMemory\n"
+
+/** A company whose minh lists `sops` (each flow under shared/flows/), with `flows` by file name. */
+function sopCompany(sops: Record<string, unknown>[], flows: Record<string, string>, more: Record<string, unknown> = {}) {
+  const files: Record<string, unknown> = { "people/minh/person.yaml": person("minh", { sops }), ...more }
+  for (const [file, text] of Object.entries(flows)) files[`shared/flows/${file}`] = text
+  return makeCompany(files)
+}
+
+const ref = (file: string) => `../../shared/flows/${file}`
+
+test("an SOP that reads its profile and keeps notes lints clean", async () => {
+  const flow = sopWith("notes_sop", { input: MEMORIES, tools: "[{profile: [list, read, search]}, notes]" })
+  const root = sopCompany([{ flow: ref("notes_sop.yaml") }], { "notes_sop.yaml": flow })
+  expect(await lint(loadRepo(root))).toEqual([])
+})
+
+test("an SOP shaped as a chat is a lint error: a chat is started as a chat", async () => {
+  const chatty = "  summary: !str\n  history: !list(list(Message))\n  turns: !int\n"
+  const root = sopCompany([{ flow: ref("chatty.yaml") }, { flow: ref("two.yaml") }], {
+    "chatty.yaml": sopWith("chatty", { input: chatty }),
+    // Two of the three is no chat's job.
+    "two.yaml": sopWith("two", { input: "  summary: !str\n  turns: !int\n" }),
+  })
+  const found = await withCode(root, "sop.chat_shaped")
+  expect(found.map((issue) => [issue.path, issue.severity, issue.message])).toEqual([
+    [
+      "people/minh/person.yaml",
+      "error",
+      "../../shared/flows/chatty.yaml declares summary, history and turns, the inputs a chat's job binds; a chat is"
+        + " started as a chat, not as an SOP, so take it out of sops",
+    ],
+  ])
+  expect(await codes(root)).toEqual(new Set(["sop.chat_shaped"]))
+})
+
+test("the template's chats are refused as SOPs", async () => {
+  const dir = tempDir()
+  const root = path.join(dir, "company")
+  await writeCompany(root, path.join(dir, "worktrees"), { company: "Acme", owner: { handle: "ngocbh", name: "Ngoc" } })
+  const sops = ["chat", "side_chat", "profile_manager"].map((name) => ({ flow: ref(`${name}.yaml`) }))
+  const agent = { handle: "minh", name: "Minh", kind: "agent", title: "Engineer", manager: "ngocbh", sops }
+  fs.mkdirSync(path.join(root, "people/minh"), { recursive: true })
+  fs.writeFileSync(path.join(root, "people/minh/person.yaml"), writeYaml(agent))
+  const found = (await lint(loadRepo(root))).filter((issue) => issue.code === "sop.chat_shaped")
+  expect(found.map((issue) => issue.message.split(" ")[0])).toEqual(sops.map((sop) => sop.flow))
+})
+
+test.each([
+  ["another FileMemory", "  lessons: !FileMemory\n", "lessons", "[]"],
+  ["an Optional one", "  lessons: !Optional(FileMemory)\n", "lessons", "[]"],
+  ["a VectorDBMemory", "  cases: !VectorDBMemory\n", "cases", "[]"],
+])("an SOP's memory other than profile and notes is a lint error [%s]", async (_, input, name, tools) => {
+  const root = sopCompany([{ flow: ref("mem.yaml") }], { "mem.yaml": sopWith("mem", { input: MEMORIES + input, tools }) })
+  const found = await withCode(root, "sop.memory_input")
+  expect(found.map((issue) => [issue.path, issue.message])).toEqual([
+    [
+      "people/minh/person.yaml",
+      `../../shared/flows/mem.yaml declares the memory ${name}; the office binds only profile, the person's profile,`
+        + " and notes, the SOP's own notes, so remove it",
+    ],
+  ])
+})
+
+test.each(["profile", "notes"])("an SOP's %s that isn't a FileMemory is a lint error", async (name) => {
+  const input = name === "profile" ? "  profile: !VectorDBMemory\n" : "  notes: !VectorDBMemory\n"
+  const root = sopCompany([{ flow: ref("mem.yaml") }], { "mem.yaml": sopWith("mem", { input }) })
+  const found = await withCode(root, "sop.memory_input")
+  expect(found.map((issue) => issue.message)).toEqual([
+    `../../shared/flows/mem.yaml's ${name} input isn't a FileMemory; the office binds a FileMemory there, so declare`
+      + ` \`${name}: !FileMemory\``,
+  ])
+})
+
+test("an SOP may leave profile and notes out, or take them as Optional", async () => {
+  const optional = "  profile: !Optional(FileMemory)\n  notes: !Optional(FileMemory)\n"
+  const root = sopCompany([{ flow: ref("bare.yaml") }, { flow: ref("opt.yaml") }], {
+    "bare.yaml": sopWith("bare"),
+    "opt.yaml": sopWith("opt", { input: optional, tools: "[{profile: [read]}, notes]" }),
+  })
+  expect(await lint(loadRepo(root))).toEqual([])
+})
+
+/** A def `keep` whose agent grants `{mem: [<tools>]}` of its memory input `mem`. */
+function keepDef(tools: string): string {
+  return `defs:
+  keep:
+    input:
+      mem: !FileMemory
+      text: !str
+    nodes:
+      note:
+        kind: agent
+        tools: [{mem: [${tools}]}]
+        input:
+          text: \${input.text}
+        output: !str
+        prompt: "\${text}"
+    output: \${note.output}
+`
+}
+
+/** A call node `kept` that runs def `keep` with the input memory `from` as its `mem`. */
+const keepCall = (from: string) =>
+  `  kept:\n    kind: call\n    call: keep\n    input:\n      mem: \${input.${from}}\n      text: \${work.output}\n`
+
+test.each([
+  ["a whole grant", { tools: "[profile]" }, "work"],
+  ["a write tool", { tools: "[{profile: [read, append]}]" }, "work"],
+  ["a TOOL node", { extra: "  log:\n    kind: call\n    call: {profile: append}\n    input:\n      path: log.md\n      text: ${work.output}\n" }, "log"],
+  ["a child flow's agent", { defs: keepDef("read, edit"), extra: keepCall("profile") }, "kept/note"],
+])("an SOP that may write the profile is a lint error [%s]", async (_, parts, node) => {
+  const root = sopCompany([{ flow: ref("w.yaml") }], { "w.yaml": sopWith("w", { input: MEMORIES, ...parts }) })
+  const found = await withCode(root, "sop.profile_write")
+  expect(found.map((issue) => [issue.path, issue.message])).toEqual([
+    [
+      "people/minh/person.yaml",
+      `../../shared/flows/w.yaml's ${node} may write the profile; the profile is read-only to an SOP, so grant only its`
+        + " list, read and search tools",
+    ],
+  ])
+})
+
+test("an SOP that only reads the profile, and writes its notes in a child flow, lints clean", async () => {
+  const flow = sopWith("r", { input: MEMORIES, tools: "[{profile: [read]}]", defs: keepDef("append"), extra: keepCall("notes") })
+  const root = sopCompany([{ flow: ref("r.yaml") }], { "r.yaml": flow })
+  expect(await lint(loadRepo(root))).toEqual([])
+  const reads = sopWith("r", { input: MEMORIES, defs: keepDef("read, search"), extra: keepCall("profile") })
+  expect(await lint(loadRepo(sopCompany([{ flow: ref("r.yaml") }], { "r.yaml": reads })))).toEqual([])
+})
+
+test("an SOP's file stem that isn't a name is a lint error until the entry names it", async () => {
+  const root = sopCompany([{ flow: ref("Fix Bugs.yaml") }], { "Fix Bugs.yaml": sopWith("fix") })
+  const found = await withCode(root, "sop.name_invalid")
+  expect(found.map((issue) => [issue.path, issue.message])).toEqual([
+    [
+      "people/minh/person.yaml",
+      `../../shared/flows/Fix Bugs.yaml is named "Fix Bugs" after its file, which isn't an SOP name: lowercase`
+        + " letters and digits, with single - or _ between them; give the entry a name, such as `name: fix-bugs`",
+    ],
+  ])
+  const named = sopCompany([{ flow: ref("Fix Bugs.yaml"), name: "fix-bugs" }], { "Fix Bugs.yaml": sopWith("fix") })
+  expect(await lint(loadRepo(named))).toEqual([])
+})
+
+test("a person lists an SOP name once", async () => {
+  const sops = [{ flow: ref("a.yaml") }, { flow: ref("b.yaml") }, { flow: ref("a.yaml") }, { flow: ref("b.yaml"), name: "a" }]
+  const root = sopCompany(sops, { "a.yaml": sopWith("a"), "b.yaml": sopWith("b") })
+  const found = await withCode(root, "sop.listed_twice")
+  expect(found.map((issue) => [issue.path, issue.message])).toEqual([
+    ["people/minh/person.yaml", "the SOP name a is listed 3 times; list each SOP once"],
+  ])
+})
+
+test("an SOP name names one flow across the company", async () => {
+  const thanh = person("minh", { handle: "thanh", name: "Thanh", sops: [{ flow: ref("b.yaml"), name: "fix" }] })
+  const root = sopCompany([{ flow: ref("a.yaml"), name: "fix" }], { "a.yaml": sopWith("a"), "b.yaml": sopWith("b") }, {
+    "people/thanh/person.yaml": thanh,
+    "people/thanh/memory/profile.md": "# Thanh\n",
+  })
+  const found = await withCode(root, "sop.name_clash")
+  const message = "the SOP name fix names shared/flows/a.yaml (@minh) and shared/flows/b.yaml (@thanh); every run of"
+    + " one SOP shares its notes, so give each flow its own name"
+  expect(found.map((issue) => [issue.path, issue.message])).toEqual([
+    ["people/minh/person.yaml", message],
+    ["people/thanh/person.yaml", message],
+  ])
+  expect(await codes(root)).toEqual(new Set(["sop.name_clash"]))
+})
+
+test("people may list one SOP, by any path to its file", async () => {
+  const thanh = person("minh", { handle: "thanh", name: "Thanh", sops: [{ flow: "../../shared/flows/../flows/a.yaml" }] })
+  const root = sopCompany([{ flow: ref("a.yaml") }], { "a.yaml": sopWith("a") }, {
+    "people/thanh/person.yaml": thanh,
+    "people/thanh/memory/profile.md": "# Thanh\n",
+  })
+  expect(await lint(loadRepo(root))).toEqual([])
+})

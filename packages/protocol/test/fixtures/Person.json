@@ -7,7 +7,7 @@
   "groups": ["infra"],
   "home_office": "laptop",
   "main": "../../shared/flows/chat.yaml",
-  "sops": [{ "flow": "sops/release.yaml", "gate": false }],
+  "sops": [{ "flow": "sops/release.yaml", "name": "release" }, { "flow": "sops/triage.yaml" }],
   "skills": ["code-review"],
   "tools": ["yian"],
   "harness_policy": {
