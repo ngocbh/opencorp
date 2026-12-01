@@ -194,6 +194,7 @@ export const GROUPS: Record<string, string[]> = {
   chat: ["toolbox", "workspace", "terminal", "codex", "claude", "company"],
   side_chat: ["workspace", "work_items"],
   profile_manager: ["profile"],
+  ask: ["workspace", "work_items"],
 }
 
 /** The company group's `ask_question` as a model sees it, with no body. */
@@ -232,7 +233,12 @@ export const CLOSE: Delivery = { id: "close", op: "close", inbox: "messages" }
 export const CLOSE_QUEUE: Delivery = { id: "close-queue", op: "close", inbox: "queued" }
 
 /** The memories each template flow declares, which the office binds. */
-export const MEMORIES: Record<string, string[]> = { chat: ["profile"], side_chat: ["profile"], profile_manager: [] }
+export const MEMORIES: Record<string, string[]> = {
+  chat: ["profile"],
+  side_chat: ["profile"],
+  profile_manager: [],
+  ask: ["profile"],
+}
 
 /** minh's profile for the template runs of `pin`: a FileMemory in `profile/` beside the pin, which every run of
  *  that pin binds, and a test may write `profile.md` in before the first. */

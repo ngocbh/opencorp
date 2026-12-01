@@ -17,6 +17,7 @@ import { strerror } from "../util/errors.ts"
 import gitignore from "./template/.gitignore" with { type: "file" }
 import companyYaml from "./template/company.yaml" with { type: "file" }
 import ownerYaml from "./template/people/{owner}/person.yaml" with { type: "file" }
+import askYaml from "./template/shared/flows/ask.yaml" with { type: "file" }
 import chatYaml from "./template/shared/flows/chat.yaml" with { type: "file" }
 import compactHistoryYaml from "./template/shared/flows/compact_history.yaml" with { type: "file" }
 import driveHarnessYaml from "./template/shared/flows/drive_harness.yaml" with { type: "file" }
@@ -34,6 +35,7 @@ const TEMPLATE: ReadonlyMap<string, string> = new Map<string, string>([
   [`${OWNER_DIR}/person.yaml`, ownerYaml],
   ["company.yaml", companyYaml],
   [".gitignore", gitignore],
+  ["shared/flows/ask.yaml", askYaml],
   ["shared/flows/chat.yaml", chatYaml],
   ["shared/flows/compact_history.yaml", compactHistoryYaml],
   ["shared/flows/drive_harness.yaml", driveHarnessYaml],

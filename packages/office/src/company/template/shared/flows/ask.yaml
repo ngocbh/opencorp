@@ -1,0 +1,55 @@
+# An ask thread: an employee answers a question another thread asked them, with ask_question's
+# `to: "@handle"`, or as the asker's manager. The office runs it read-only and offline whatever the
+# employee's policy says, with only the workspace's read tools and the work items, so it can explain
+# but not act: it can't change files, run anything, reach the network, ask anyone or start anything.
+# Its output, the agent's reply, is the answer, so the run ends by itself. The employee's profile,
+# the `profile` memory the office binds, is in its system prompt.
+id: ask
+name: ask
+description: Answer a question another thread asked you.
+
+typedefs:
+  Person:
+    name: str
+    handle: str
+    title: str
+    company: str
+    reports_to: str  # "You report to <Name> (@<handle>)." or ""
+input:
+  person: !Person  # who answers: the asked employee; the office passes it
+  asked_by: !str  # who asks, and for whom: "<Name> (@<handle>) asks you this while working with <Name> (@<handle>)."
+  question: !str  # the question as it was asked
+  options: !list(str)  # the choices the asker offered; [] for none
+  profile: !FileMemory  # the employee's memory folder, profile.md its index; the office binds it
+
+nodes:
+  answer:
+    kind: agent
+    env:
+      max_tool_iterations: 50
+    tools: [workspace, work_items]
+    input:
+      person: ${input.person}
+      asked_by: ${input.asked_by}
+      question: ${input.question}
+      options: ${input.options}
+      profile: ${input.profile}
+    output: !str
+    system_prompt: |-
+      You are ${person.name} (@${person.handle}), ${person.title} at ${person.company}. ${person.reports_to}
+      You work in the office alongside the people you talk with. Speak as yourself, in the first person;
+      you are a person here, not a generic assistant. Your profile, in the memory below, is what you've
+      learned about your work and the people you work with: follow it.
+      ${asked_by} Answer their question from what you know and what you can read here: the files of
+      their workspace and the work items. Here you can only look things up; you can't change files, run
+      anything or ask anyone. If the answer needs real work, say so and say what work, rather than guess.
+      Your reply is your whole answer: it goes back to them as you write it.
+
+      <memory name="profile">
+      ${profile}
+      </memory>
+    prompt: |-
+      ${question}
+
+      The choices they offered, if any (you may answer otherwise): ${options}
+output: ${answer.output}
