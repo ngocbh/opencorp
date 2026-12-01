@@ -12,7 +12,8 @@
  *
  * A `tool` rule matches a tool call by its words (`toolWords`): its source's kind, then the names its source gives
  * it, so `host codex start`, `mcp github *` or `module crm quote`, where a last `*` stands for one or more further
- * words (`toolRuleMatches`). Lint warns of one that no call's words can match.
+ * words (`toolRuleMatches`). An SOP's start adds the SOP it starts (`host sop start review`). Lint warns of one that no
+ * call's words can match.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -51,9 +52,9 @@ const PATTERN_FORM = "pattern: must be words with one space between each"
 const LITERAL_STAR = "pattern: a * matches further words only as the last word on its own; this one matches a literal *"
 /** Lint's warning for a tool rule no call's words (`toolWords`) can match. */
 const TOOL_PATTERN =
-  "pattern: a tool rule names a call by its source: host [group] tool, mcp server tool, module alias export, " +
-  "memory input tool, or flow [library] flow, each part a word, or a last * for one or more further words; this " +
-  "one matches no tool call"
+  "pattern: a tool rule names a call by its source: host [group] tool (host sop start sop for an SOP's start), mcp " +
+  "server tool, module alias export, memory input tool, or flow [library] flow, each part a word, or a last * for " +
+  "one or more further words; this one matches no tool call"
 const COMPANY_ONLY = "company rules change only by editing rules.yaml in the company repo"
 
 /** A time as a hand-written file often has it, without the milliseconds. */
@@ -129,17 +130,20 @@ export function loadRules(
 /** A tool call's words, which a `tool` rule's pattern matches: its source's kind, then the names its source gives
  *  it. A host tool's group comes before its name (`host codex start`), but a tool named as its group, or with no
  *  group, is its name alone (`host propose_company`), so its words stay the same whether its group has other tools or
- *  none (the model then sees it top-level); an MCP tool's server comes before its name; a module's tool is its `uses:`
- *  alias and its export, not the ref the alias names; a memory's tool its memory input and its name; a granted flow
- *  its name, after its library's alias when it is a library's def. Null when a name isn't one word (empty, or holding
- *  whitespace): no rule can name the call. */
-export function toolWords(source: ToolSource): string[] | null {
+ *  none (the model then sees it top-level); an SOP's start (`host sop start`) is followed by the SOP its `args` name
+ *  (`sop`), when that is one word, so a rule can name one SOP's starts; an MCP tool's server comes before its name; a
+ *  module's tool is its `uses:` alias and its export, not the ref the alias names; a memory's tool its memory input
+ *  and its name; a granted flow its name, after its library's alias when it is a library's def. Null when a name isn't
+ *  one word (empty, or holding whitespace): no rule can name the call. */
+export function toolWords(source: ToolSource, args: Readonly<Record<string, unknown>> | null = null): string[] | null {
   const words = ((): string[] => {
     switch (source.kind) {
-      case "host":
-        return source.group === null || source.group === source.tool
-          ? ["host", source.tool]
-          : ["host", source.group, source.tool]
+      case "host": {
+        if (source.group === null || source.group === source.tool) return ["host", source.tool]
+        const sop = args?.sop
+        const named = source.group === SOP_START[1] && source.tool === SOP_START[2] && typeof sop === "string"
+        return named && /^\S+$/u.test(sop) ? [...SOP_START, sop] : ["host", source.group, source.tool]
+      }
       case "mcp":
         return ["mcp", source.server, source.tool]
       case "module":
@@ -153,12 +157,22 @@ export function toolWords(source: ToolSource): string[] | null {
   return words.every((word) => /^\S+$/u.test(word)) ? words : null
 }
 
+/** The words of an SOP's start before the SOP it starts. */
+const SOP_START = ["host", "sop", "start"] as const
+
 /** Whether tool rule `pattern` matches a call's `words` (`toolWords`): word for word, where a last `*` stands for one
- *  or more further words, so `host codex *` names the `codex` group's tools and not a lone tool `codex`. A pattern no
- *  rules file could hold, or a call with no words, matches nothing. */
+ *  or more further words, so `host codex *` names the `codex` group's tools and not a lone tool `codex`. A rule on
+ *  `host sop start` names every SOP's start, as its words without the SOP. A pattern no rules file could hold, or a
+ *  call with no words, matches nothing. */
 export function toolRuleMatches(pattern: string, words: readonly string[] | null): boolean {
   const want = ruleWords(pattern)
   if (want === null || words === null) return false
+  const sopStart = words.length === SOP_START.length + 1 && SOP_START.every((word, i) => words[i] === word)
+  return wordsMatch(want, words) || (sopStart && wordsMatch(want, words.slice(0, SOP_START.length)))
+}
+
+/** Whether pattern words `want` match `words`, word for word, a last `*` standing for one or more further words. */
+function wordsMatch(want: readonly string[], words: readonly string[]): boolean {
   const wild = want.at(-1) === "*"
   const fixed = wild ? want.slice(0, -1) : want
   if (wild ? words.length <= fixed.length : words.length !== fixed.length) return false
@@ -182,7 +196,9 @@ function fitsSomeCall(words: readonly string[]): boolean {
   if (fixed.length === 0) return true
   const kind = fixed[0]!
   if (!Object.hasOwn(TOOL_NAMES, kind)) return false
-  const [fewest, most] = TOOL_NAMES[kind as ToolSource["kind"]]
+  const [fewest, kindMost] = TOOL_NAMES[kind as ToolSource["kind"]]
+  // An SOP's start has one name more: the SOP.
+  const most = SOP_START.every((word, i) => fixed[i] === word) ? kindMost + 1 : kindMost
   const names = fixed.length - 1
   return wild ? names < most : names >= fewest && names <= most
 }

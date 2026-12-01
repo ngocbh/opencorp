@@ -1,5 +1,5 @@
-/** The tool modules' tools a granted flow's own steps call: what the office's gate weighs before an agent's call of
- *  the flow runs, since those steps run ungated. */
+/** The tool modules' tools a flow's own steps call: what the office's gate weighs before an agent's call of a granted
+ *  flow runs, and the office before an SOP starts, since those steps run ungated. */
 import type { ComposedFlow } from "@ngocbh/yian"
 import { staticNodes, staticPathOf } from "@ngocbh/yian/run"
 import type { ModuleTool } from "./rpc.ts"
@@ -20,21 +20,37 @@ export function flowModuleTools(flow: ComposedFlow, node: string, tool: string):
   try {
     const root = `${staticPathOf(node)}/${tool}/`
     const inside = staticNodes(flow).filter(([at]) => at.startsWith(root))
-    if (inside.length === 0) return null
-    const agents = inside.filter(([, step]) => step.kind === "agent").map(([at]) => `${at}/`)
-    const found = new Map<string, ModuleTool>()
-    for (const [at, step] of inside) {
-      if (step.kind === "agent" || agents.some((agent) => at.startsWith(agent))) continue
-      for (const module of step.toolModules()) {
-        // A one-export alias names its export in its ref (`./tools.ts:quote`); a group's call names the tool.
-        const colon = module.ref.indexOf(":")
-        const name = colon >= 0 ? module.ref.slice(colon + 1).trim() : step.hostToolCall()?.toolId
-        if (name === undefined || name === "") return null
-        found.set(`${module.alias}\0${name}`, { alias: module.alias, export: name })
-      }
-    }
-    return [...found.values()]
+    return inside.length === 0 ? null : stepsModuleTools(inside)
   } catch {
     return null
   }
+}
+
+/** The module tools the whole of `flow` calls with its own steps, as `flowModuleTools` reads a flow tool's: those its
+ *  nodes and the flows they call in turn call, but not those of a flow an agent of it grants, which the gate weighs
+ *  when the agent calls it. Null when they can't be read. */
+export function ownModuleTools(flow: ComposedFlow): ModuleTool[] | null {
+  try {
+    return stepsModuleTools(staticNodes(flow))
+  } catch {
+    return null
+  }
+}
+
+/** The module tools the steps `nodes` (yian's static nodes, by path) call, each once, leaving out the agents and what
+ *  is under them; null when yian can't say which tool a step calls. Throws what yian's node methods throw. */
+function stepsModuleTools(nodes: ReturnType<typeof staticNodes>): ModuleTool[] | null {
+  const agents = nodes.filter(([, step]) => step.kind === "agent").map(([at]) => `${at}/`)
+  const found = new Map<string, ModuleTool>()
+  for (const [at, step] of nodes) {
+    if (step.kind === "agent" || agents.some((agent) => at.startsWith(agent))) continue
+    for (const module of step.toolModules()) {
+      // A one-export alias names its export in its ref (`./tools.ts:quote`); a group's call names the tool.
+      const colon = module.ref.indexOf(":")
+      const name = colon >= 0 ? module.ref.slice(colon + 1).trim() : step.hostToolCall()?.toolId
+      if (name === undefined || name === "") return null
+      found.set(`${module.alias}\0${name}`, { alias: module.alias, export: name })
+    }
+  }
+  return [...found.values()]
 }

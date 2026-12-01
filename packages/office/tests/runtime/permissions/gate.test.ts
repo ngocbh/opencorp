@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test"
 import type { ToolSource } from "@ngocbh/yian/tools"
 import {
-  afterCheck, type CallDecision, CUT_OFF, decideCall, MAX_CHECK_BYTES, resent, type ToolCall, toolCard,
+  afterCheck, type CallDecision, CUT_OFF, decideCall, decideSopStart, MAX_CHECK_BYTES, resent, type ToolCall, toolCard,
 } from "../../../src/runtime/permissions/gate.ts"
 import { type Mode, MODES, type Rule } from "../../../src/runtime/permissions/policy.ts"
 
@@ -319,4 +319,72 @@ test("Auto's check's verdict runs the call with its reason, or asks, or is refus
   const refused = afterCheck({ verdict: "ask", reason: "posts data" }, rules, "dontAsk")
   expect(refused).toEqual(DONT("Auto's check: posts data"))
   expect(afterCheck({ verdict: "run", reason: "harmless" }, rules, "dontAsk")).toEqual(run("Auto's check: harmless"))
+})
+
+const SOP_START = host("sop", "start")
+
+test("an employee's SOP start is a host call named by its SOP: it runs, but asks in ask mode, as a harness's start does", () => {
+  const start = (mode: Mode, rules: Rule[] = [], sop: unknown = "review") =>
+    decideCall(call(SOP_START, { sop, inputs: {} }), { mode, rules, blocked: null })
+  for (const mode of ["auto", "default", "dontAsk"] as const) expect(start(mode)).toEqual(run())
+  expect(start("ask")).toEqual({ verdict: "ask", reason: "Ask mode", rules: ["host sop start review"] })
+  for (const mode of MODES) {
+    // A rule names one SOP's starts, or every SOP's.
+    for (const pattern of ["host sop start review", "host sop start *", "host sop start", "host sop *"]) {
+      expect(start(mode, [rule("deny", pattern)])).toEqual({ verdict: "refuse", reason: `Not run: a deny rule: ${pattern}.` })
+      const ask: CallDecision = { verdict: "ask", reason: `an ask rule: ${pattern}`, rules: [] }
+      expect(start(mode, [rule("ask", pattern)])).toEqual(mode === "dontAsk" ? DONT(`an ask rule: ${pattern}`) : ask)
+    }
+    // A rule on another SOP's starts leaves this one to its row.
+    expect(start(mode, [rule("deny", "host sop start triage")])).toEqual(start(mode))
+    expect(start(mode, [rule("allow", "host sop start review")])).toEqual(run("an allow rule"))
+  }
+  // A start whose SOP isn't one word names no SOP; a rule on every start still covers it, and the start refuses it.
+  expect(start("auto", [rule("deny", "host sop start")], "two words").verdict).toBe("refuse")
+})
+
+/** What the start of SOP `review`, whose own steps call `wraps`, is judged to do in `mode` under `rules`: by its
+ *  employee's call when `employee`. */
+const judged = (mode: Mode, rules: Rule[] = [], { wraps = [] as ToolCall["wraps"], employee = true, blocked = null as string | null } = {}) =>
+  decideSopStart({ sop: "review", wraps: wraps ?? null, employee }, { mode, rules, blocked })
+
+test("a start is judged as granting its flow: a deny rule on a module tool its steps call refuses it in every mode, by anyone", () => {
+  for (const mode of MODES) {
+    for (const employee of [true, false]) {
+      expect(judged(mode, [rule("deny", "module crm *"), rule("allow", "*")], { wraps: [CRM_QUOTE], employee })).toEqual({
+        verdict: "refuse",
+        reason: "Not run: a deny rule: module crm *, on module crm quote, which this flow calls.",
+      })
+      // Modules it can't read are taken as every module.
+      expect(judged(mode, [rule("deny", "module *")], { wraps: null, employee }).verdict).toBe("refuse")
+    }
+  }
+})
+
+test("in dontAsk a start goes on only when allow rules cover each module tool its steps call", () => {
+  for (const employee of [true, false]) {
+    expect(judged("dontAsk", [], { wraps: [CRM_QUOTE, BILLING_SEND], employee })).toEqual(
+      DONT("no allow rule covers module crm quote, which this flow calls"),
+    )
+    const both = [rule("allow", "module crm quote"), rule("allow", "module billing *")]
+    expect(judged("dontAsk", both, { wraps: [CRM_QUOTE, BILLING_SEND], employee })).toEqual(run())
+    // An ask rule on a module it calls doesn't ask: starting it approves its steps.
+    expect(judged("auto", [rule("ask", "module crm *")], { wraps: [CRM_QUOTE], employee })).toEqual(run())
+  }
+})
+
+test("an employee's start is also its host call: a deny rule refuses it, an ask rule or ask mode asks; a person's start doesn't ask", () => {
+  expect(judged("auto", [rule("deny", "host sop start review")])).toEqual({
+    verdict: "refuse", reason: "Not run: a deny rule: host sop start review.",
+  })
+  expect(judged("auto", [rule("ask", "host sop start")])).toEqual({ verdict: "ask", reason: "an ask rule: host sop start", rules: [] })
+  expect(judged("ask")).toEqual({ verdict: "ask", reason: "Ask mode", rules: ["host sop start review"] })
+  expect(judged("dontAsk", [rule("ask", "host sop *")])).toEqual(DONT("an ask rule: host sop *"))
+  const blocked = "rules.yaml doesn't load: isn't valid YAML"
+  expect(judged("auto", [], { blocked })).toEqual({ verdict: "ask", reason: blocked, rules: [] })
+  expect(judged("auto")).toEqual(run())
+  // A person starts it as its approver: no rule on the host call is theirs, and nothing asks them.
+  for (const mode of MODES) {
+    expect(judged(mode, [rule("deny", "host sop *"), rule("ask", "host sop *")], { employee: false, blocked })).toEqual(run())
+  }
 })

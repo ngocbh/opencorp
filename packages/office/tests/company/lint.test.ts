@@ -1043,19 +1043,21 @@ test("a tool rule that can't match a tool call is a lint warning", async () => {
   const good = [
     "*", "host *", "host codex start", "host propose_company", "mcp github *", "mcp github create_issue",
     "module crm quote", "memory profile *", "flow drive_harness", "flow billing quote", "flow billing *",
+    // An SOP's start names the SOP.
+    "host sop start", "host sop start review", "host sop start *", "host sop *",
   ]
   const bad = [
     "github create_issue", "module crm", "mcp a b c", "mcp a b c *", "flow", "Host x", "memory profile",
     // A last * stands for one or more further words, and these calls have none past their names.
-    "mcp github create_issue *", "host codex start *",
+    "mcp github create_issue *", "host codex start *", "host sop start review *", "host sop list review",
   ]
   const rules = [...good, ...bad].map((pattern) => ({ effect: "deny", kind: "tool", pattern }))
   const root = makeCompany({ "rules.yaml": { rules } })
   const found = (await lint(loadRepo(root))).map((issue) => [issue.code, issue.path, issue.message, issue.severity])
   const why =
-    "pattern: a tool rule names a call by its source: host [group] tool, mcp server tool, module alias export, " +
-    "memory input tool, or flow [library] flow, each part a word, or a last * for one or more further words; this " +
-    "one matches no tool call"
+    "pattern: a tool rule names a call by its source: host [group] tool (host sop start sop for an SOP's start), mcp " +
+    "server tool, module alias export, memory input tool, or flow [library] flow, each part a word, or a last * for " +
+    "one or more further words; this one matches no tool call"
   expect(found).toEqual(
     bad.map((_, i) => ["rules.tool_pattern", "rules.yaml", `rule ${good.length + i + 1}: ${why}`, "warning"]),
   )
