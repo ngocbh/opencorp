@@ -1,7 +1,7 @@
 // What HQ shows of SOP and ask threads: their names, which a person's list holds, a pause, who may stop one, and its
 // inputs.
-import { isThread, threadState, type ThreadState } from "@opencorp/client"
-import type { Question, RunSummary, Session } from "@opencorp/protocol"
+import { isThread, type ThreadState } from "@opencorp/client"
+import type { Question, Session } from "@opencorp/protocol"
 
 /** Statuses of a thread that has ended. */
 const ENDED = new Set<Session["status"]>(["ended", "failed", "interrupted"])
@@ -62,16 +62,16 @@ export function newest(a: Session | undefined, b: Session | undefined): Session 
   return b.updated_at > a.updated_at ? b : a
 }
 
-/** `thread`'s state, told by its run's status (`run`, when read) where its row can't tell it: an ask thread keeps no
- *  result, so one that ended was stopped when its run was. */
-export function stateOn(thread: Session, run: RunSummary["status"] | undefined): ThreadState {
-  const state = threadState(thread)
-  return thread.kind === "ask" && state === "done" && run === "interrupted" ? "stopped" : state
+/** The run whose status tells how `thread` ended (its last), when it ended and that isn't known from its row: not
+ *  while it is live, nor once it failed or when it ended with no run. */
+export function endedRun(thread: Pick<Session, "status" | "run_ids">): string | undefined {
+  return isLive(thread) || thread.status === "failed" ? undefined : thread.run_ids?.at(-1)
 }
 
 /** Each state's dot, in Run Logs' colors (runs/format.ts); waiting keeps its halo. */
 export const THREAD_DOT: Record<ThreadState, string> = {
   queued: "border border-neutral-500 border-dashed",
+  ended: "border border-neutral-500",
   running: "bg-green-600 motion-safe:animate-pulse dark:bg-green-500",
   waiting: "bg-amber-600 ring-2 ring-amber-600/40 dark:bg-amber-500",
   done: "border border-neutral-500",

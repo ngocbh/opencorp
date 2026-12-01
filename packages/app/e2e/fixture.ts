@@ -368,6 +368,14 @@ async function threadWrite(req: Request, p: string): Promise<Response | null> {
       result: session.kind === "sop" ? "Stopped before it finished." : null }
     state.sessions[at] = ended
     changed("session.updated", ended)
+    // Its run is cancelled, which Run Logs shows as interrupted.
+    const runId = session.run_ids?.at(-1)
+    const page = runId === undefined ? undefined : state.runPages[runId]
+    if (page) {
+      page.detail = { ...page.detail, run: { ...page.detail.run, status: "interrupted", current_nodes: [] } }
+      const { run_id, session_id, parent_run_id } = page.detail.run
+      write(frame({ type: "run.updated", data: { run_id, session_id, parent_run_id, status: "interrupted", current_nodes: [] } }))
+    }
     return json({ ok: true })
   }
   if (person !== me) return json({ error: "forbidden", message: `only @${person} may dismiss its result` }, 403)

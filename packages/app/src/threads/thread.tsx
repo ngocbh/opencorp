@@ -1,8 +1,8 @@
 // One SOP or ask thread's page: what it is and how it stands (a paused one with its note), Stop for its person, its
 // inputs, its open questions (answered here by their addressee), its result with Dismiss, and its run as Run Logs
 // shows it.
-import { isMissingRoute, isThread, OfficeError, threadLabel } from "@opencorp/client"
-import type { Question, RunSummary, Session } from "@opencorp/protocol"
+import { isMissingRoute, isThread, OfficeError, threadLabel, threadState } from "@opencorp/client"
+import type { Question, Session } from "@opencorp/protocol"
 import { A } from "@solidjs/router"
 import { createEffect, createSignal, createUniqueId, For, on, onCleanup, onMount, Show, type ParentProps } from "solid-js"
 import { recipient } from "../company/status"
@@ -11,13 +11,12 @@ import { shortId } from "../runs/format"
 import { RunPage } from "../runs/run"
 import { answerOf, cardOf, type Card } from "./card"
 import {
+  endedRun,
   inputRows,
-  isLive,
   mayStop,
   newest,
   pausedNote,
   personOf,
-  stateOn,
   THREAD_DOT,
   threadKind,
   threadName,
@@ -106,22 +105,14 @@ function Thread(props: { thread: Session; onRead: (session: Session) => void }) 
   const me = () => office.me()
   const ceo = () => office.state.company?.ceo
   const run = () => t().run_ids?.at(-1)
-  /** An ended ask thread's run status, which tells a stop from an answer; read once it ends. */
-  const [runStatus, setRunStatus] = createSignal<RunSummary["status"]>()
-  createEffect(
-    on(
-      () => (t().kind === "ask" && !isLive(t()) ? run() : undefined),
-      (id) => {
-        if (!id) return
-        office.client.runs.get(id).then(
-          (d) => setRunStatus(d.run.status),
-          (error) => console.error("Failed to read an ask thread's run", { id, error }),
-        )
-      },
-    ),
-  )
-  const state = () => stateOn(t(), runStatus())
-  const label = () => (state() === "waiting" ? threadLabel(t(), me()) : state())
+  // Once it ended, it ended as its last run did: read once.
+  createEffect(() => {
+    const ended = endedRun(t())
+    if (ended) office.loadRunEnd(ended)
+  })
+  const runEnd = () => office.runEnds[endedRun(t()) ?? ""]
+  const state = () => threadState(t(), runEnd())
+  const label = () => threadLabel(t(), me(), runEnd())
   const paused = () => pausedNote(t(), Object.values(office.state.questions))
   const questions = () =>
     Object.values(office.state.questions)

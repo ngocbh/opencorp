@@ -17,7 +17,7 @@ import { useOffice } from "../data/office"
 import { ACTIVE } from "../data/snapshot"
 import { DEFAULT_QUERY, hrefOf } from "../runs/query"
 import { flowText, shortId } from "../runs/format"
-import { pausedNote, personThreads, threadName } from "../threads/threads"
+import { endedRun, pausedNote, personThreads, threadName } from "../threads/threads"
 import { sourceHref } from "./address"
 import { sessionCost } from "./format"
 
@@ -64,6 +64,13 @@ export function Panel(props: {
   )
   /** Their SOP and ask threads: the live ones, and those whose result waits to be dismissed. */
   const threads = createMemo(() => personThreads(office.state.sessions, props.person.handle))
+  // An ended thread ended as its last run did: read once.
+  createEffect(() => {
+    for (const x of threads()) {
+      const run = endedRun(x)
+      if (run) office.loadRunEnd(run)
+    }
+  })
   /** Their work item ids, as one string: unchanged by updates that don't change the set. */
   const workItemIds = createMemo(() =>
     [...new Set(sessions().flatMap((x) => (x.work_item_id ? [x.work_item_id] : [])))].sort().join(" "),
@@ -231,7 +238,7 @@ export function Panel(props: {
                   <A href={`/threads/${x.id}`} class="rounded underline outline-none focus-visible:ring-2">
                     {threadName(x)}
                   </A>{" "}
-                  · {threadLabel(x, office.me())}
+                  · {threadLabel(x, office.me(), office.runEnds[endedRun(x) ?? ""])}
                   <Show when={pausedNote(x, Object.values(office.state.questions))}>
                     {(note) => <p class={`text-xs ${MUTED}`}>Paused: {note()}</p>}
                   </Show>

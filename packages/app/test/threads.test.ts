@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { Question, Session } from "@opencorp/protocol"
 import {
-  stateOn,
+  endedRun,
   inputRows,
   isLive,
   mayStop,
@@ -84,9 +84,10 @@ test("the newer of two copies of a session wins; either alone is itself", () => 
   expect(newest(undefined, undefined)).toBeUndefined()
 })
 
-test("an ended ask thread's run tells a stop from an answer; anything else is the thread's own state", () => {
-  const ask = s("1", { kind: "ask", name: null, sop: null, status: "ended" })
-  expect([stateOn(ask, undefined), stateOn(ask, "finished"), stateOn(ask, "interrupted")]).toEqual(["done", "done", "stopped"])
-  expect(stateOn(s("2", { status: "ended", result: "Opened #12." }), "interrupted")).toBe("done")
-  expect(stateOn(s("3", { status: "waiting" }), "interrupted")).toBe("waiting")
+test("an ended thread's last run tells how it ended; a live or failed one, or one with no run, needs none read", () => {
+  expect(endedRun(s("1", { status: "ended", run_ids: ["R1", "R2"] }))).toBe("R2")
+  expect(endedRun(s("2", { kind: "ask", status: "ended", run_ids: ["R3"] }))).toBe("R3")
+  expect(endedRun(s("3", { status: "busy", run_ids: ["R4"] }))).toBeUndefined()
+  expect(endedRun(s("4", { status: "failed", run_ids: ["R5"] }))).toBeUndefined()
+  expect(endedRun(s("5", { status: "ended", run_ids: [] }))).toBeUndefined()
 })

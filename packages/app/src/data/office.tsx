@@ -12,6 +12,7 @@ import {
   type OfficeState,
   type OfficeStatus,
 } from "@opencorp/client"
+import type { RunSummary } from "@opencorp/protocol"
 import { useNavigate } from "@solidjs/router"
 import { batch, createContext, createSignal, onCleanup, onMount, useContext, type ParentProps } from "solid-js"
 import { createStore, produce } from "solid-js/store"
@@ -27,6 +28,9 @@ const FLUSH_MS = 16
 
 /** How often the not-built page asks again whether the app has been built. */
 const NOT_BUILT_RECHECK_MS = 3_000
+
+/** The statuses a run doesn't move on from. */
+const FINAL = new Set<RunSummary["status"]>(["finished", "failed", "interrupted"])
 
 /** Costs are read again on session.updated at most this often. */
 const COST_EVERY_MS = 10_000
@@ -239,6 +243,32 @@ function createOffice(toSignIn: () => void) {
     )
   }
 
+  /** How each ended run ended, by run id: its final status in Run Logs (finished, failed or interrupted), which says
+   *  how a thread that ended ended. */
+  const [runEnds, setRunEnds] = createStore<Record<string, RunSummary["status"]>>({})
+  const runsAsked = new Set<string>()
+  /** Reads run `id`'s status once into `runEnds`, when it is final (run.updated brings it later otherwise). */
+  function loadRunEnd(id: string) {
+    if (disposed || runsAsked.has(id) || runEnds[id]) return
+    runsAsked.add(id)
+    client.runs.get(id).then(
+      (d) => {
+        if (FINAL.has(d.run.status)) setRunEnds(id, d.run.status)
+        // Not ended there yet (its index lags): its run.updated, or the next look, brings the end.
+        else runsAsked.delete(id)
+      },
+      (error) => {
+        // A missing run stays missing; anything else is tried again on the next look.
+        if (!(error instanceof OfficeError && error.status === 404)) runsAsked.delete(id)
+        console.error("Failed to read a run", { id, error })
+      },
+    )
+  }
+  sync.on("run.updated", (e) => {
+    const { run_id: id, status } = e.data as { run_id?: unknown; status?: unknown }
+    if (typeof id === "string" && FINAL.has(status as RunSummary["status"])) setRunEnds(id, status as RunSummary["status"])
+  })
+
   let companyReads = 0
   /** Reads the company at a new commit; only the latest read's answer is kept. */
   sync.on("company.updated", (e) => {
@@ -301,6 +331,8 @@ function createOffice(toSignIn: () => void) {
     signingOut,
     checkVersion,
     loadWorkItem,
+    runEnds: runEnds as Readonly<Record<string, RunSummary["status"]>>,
+    loadRunEnd,
     /** Calls `fn` for each event of `type` once it is applied; returns an unsubscribe (as the sync's `on`). */
     on: sync.on,
   }

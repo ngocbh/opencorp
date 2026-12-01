@@ -24,7 +24,10 @@ function threads(): { sessions: Session[]; questions: Question[] } {
       }),
       sop("T-queued", "queued", "triage r2"),
       sop("T-paused", "waiting", "deploy r1", { waiting_on: ["ngocbh"], model_note: NOTE, run_ids: [rid(74)] }),
-      sop("T-done", "ended", "release r1", { result: "Released v1.2.\nNotes are in the PR.", run_ids: [rid(73)] }),
+      // Its run finished: its output only reads like a stop.
+      sop("T-done", "ended", "release r1", { result: "Stopped: nginx on web-3.\nStarted: nginx on web-4.", run_ids: [rid(73)] }),
+      // Stopped before its run started.
+      sop("T-early", "ended", "triage r0", { result: "Stopped before it finished." }),
       sop("T-gone", "ended", "release r0", { result: "Released v1.1.", result_dismissed_at: T }),
       session("T-ask", "kai", "busy", { kind: "ask", question_id: "Q-ask", opened_by: "ngocbh", run_ids: [rid(71)] }),
     ],
@@ -48,6 +51,7 @@ async function seed(request: APIRequestContext, over: Record<string, unknown> = 
   const runs = { runs: [release, { ...chat, children_total: 2 }], children: { [rid(70)]: [triage, ask] } }
   await request.post("/__fixture/set", { data: { signedIn: true, runs, ...threads(), ...over } })
   await request.post("/__fixture/run", { data: { id: rid(72), add: [node(3, "pick", { status: "open", end_seq: null })] } })
+  await request.post("/__fixture/run", { data: { id: rid(73), add: [node(1, "release")] } })
 }
 
 test.beforeEach(async ({ request }) => {
@@ -75,6 +79,7 @@ test("a person's panel lists their threads and how each stands; a dismissed resu
     "triage r1 · waiting on you",
     "triage r2 · queued",
     `deploy r1 · waiting on youPaused: ${NOTE}`,
+    "triage r0 · stopped",
     "release r1 · done",
   ])
   await expect(panel(page, "Minh").getByRole("list", { name: "Active sessions" }).getByRole("listitem")).toHaveCount(1)
@@ -134,7 +139,8 @@ test("anyone else sees who a question waits on, and neither Stop nor Dismiss", a
   await expect(question.getByRole("button")).toHaveCount(0)
   await expect(thread(page).getByRole("button", { name: "Stop" })).toHaveCount(0)
   await page.goto("/threads/T-done")
-  await expect(result(page)).toHaveText("Released v1.2.\nNotes are in the PR.")
+  await expect(status(page)).toHaveText("done")
+  await expect(result(page)).toHaveText("Stopped: nginx on web-3.\nStarted: nginx on web-4.")
   await expect(thread(page).getByRole("button", { name: "Dismiss" })).toHaveCount(0)
 })
 
@@ -167,7 +173,7 @@ test("Stop asks once more, then stops the thread; its result shows, and Dismiss 
     "/api/sessions/T-triage/result/dismiss",
   ])
   await openPanel(page, "Minh")
-  await expect(listed(page, "Minh")).toHaveText(["triage r2 · queued", /^deploy r1/, "release r1 · done"])
+  await expect(listed(page, "Minh")).toHaveText(["triage r2 · queued", /^deploy r1/, "triage r0 · stopped", "release r1 · done"])
 })
 
 test("an ask thread's page names the question it answers; a queued thread's says its run waits for a slot", async ({ page }) => {
