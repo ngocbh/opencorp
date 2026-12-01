@@ -104,9 +104,15 @@ export class SopEnds {
   }
 
   /** Sends the ends owed to session `starterId`, or to every starter when none is named. Never rejects. */
-  deliver(starterId?: string): Promise<void> {
-    const owed = this.#host.store.endsOwed(starterId)
-    return Promise.all(owed.map((thread) => this.#send(thread))).then(() => {})
+  async deliver(starterId?: string): Promise<void> {
+    let owed: SessionRecord[]
+    try {
+      owed = this.#host.store.endsOwed(starterId)
+    } catch (error) {
+      this.#host.log(`the ends owed to starters can't be read (${errorName(error)})`)
+      return
+    }
+    await Promise.all(owed.map((thread) => this.#send(thread)))
   }
 
   /** Sends thread `thread`'s end, if it is owed. Never rejects. */
@@ -114,30 +120,32 @@ export class SopEnds {
     return this.#send(thread)
   }
 
+  /** Sends `given`'s end, as it stands now, if it is owed, to its own starter while that one lives; marks it delivered
+   *  once the starter's run has it. Never rejects: a failure is logged by its type, and the end stays owed. */
   async #send(given: SessionRecord): Promise<void> {
-    const { store } = this.#host
-    // As it stands now: an event's copy may be older.
-    const thread = store.getSession(given.id)
-    if (thread === undefined || thread.kind !== "sop" || thread.result === null) return
-    if (thread.result_delivered_at !== null) return
-    const from = thread.started_from
-    if (from === null || this.#sending.has(thread.id)) return
-    const starter = store.getSession(from.session_id)
-    // Its own starter only, as its row names it: the employee's chat or thread whose run started it, still live.
-    if (starter === undefined || starter.person !== thread.person || !starter.run_ids.includes(from.run_id)) return
-    if (starter.harness !== "yian" || (starter.kind !== "main" && starter.kind !== "sop")) return
-    if (!LIVE.includes(starter.status) || starter.status === "ending") return
-    this.#sending.add(thread.id)
+    if (this.#sending.has(given.id)) return
+    this.#sending.add(given.id)
     try {
+      const { store } = this.#host
+      // As it stands now: an event's copy may be older.
+      const thread = store.getSession(given.id)
+      if (thread === undefined || thread.kind !== "sop" || thread.result === null) return
+      if (thread.result_delivered_at !== null || thread.started_from === null) return
+      const from = thread.started_from
+      const starter = store.getSession(from.session_id)
+      // Its own starter only, as its row names it: the employee's chat or thread whose run started it, still live.
+      if (starter === undefined || starter.person !== thread.person || !starter.run_ids.includes(from.run_id)) return
+      if (starter.harness !== "yian" || (starter.kind !== "main" && starter.kind !== "sop")) return
+      if (!LIVE.includes(starter.status) || starter.status === "ending") return
       const signed = { key: endKey(thread.id), by: endAuthor(thread) }
       if (await this.#host.takeEnd(starter.id, endMessage(thread), signed)) store.markEndDelivered(thread.id)
     } catch (error) {
-      // It can't take it now: it goes when it is live again.
+      // It can't be taken now: it goes when its starter is live again.
       if (!(error instanceof HarnessError)) {
-        this.#host.log(`session ${starter.id}: the end of thread ${thread.id} can't be sent (${errorName(error)})`)
+        this.#host.log(`the end of thread ${given.id} can't be sent (${errorName(error)})`)
       }
     } finally {
-      this.#sending.delete(thread.id)
+      this.#sending.delete(given.id)
     }
   }
 }

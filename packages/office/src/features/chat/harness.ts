@@ -814,7 +814,9 @@ export class ChatHarness implements SessionHarness {
         await this.#offboardOnce()
       } while (this.#offboardAgain && !this.#closed)
     }
-    this.#offboarding = run().finally(() => (this.#offboarding = null))
+    this.#offboarding = run()
+      .catch((error: unknown) => this.log(`who left can't be checked (${errorName(error)})`))
+      .finally(() => (this.#offboarding = null))
     return this.#offboarding
   }
 

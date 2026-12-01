@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { ConnectionName, GitId, Handle, MessageText, ModelName, Timestamp, Ulid } from "./common"
 import { SopName } from "./company"
+import { SOP_RESULT_BYTES } from "../constants"
 
 /**
  * A harness session's token counts as the harness reports them, on the harness's own login; the office
@@ -20,9 +21,6 @@ export type HarnessUsage = z.input<typeof HarnessUsage>
  *  but what would ask is refused. The sandbox applies in every mode. */
 export const SessionMode = z.enum(["auto", "default", "ask", "dontAsk"])
 export type SessionMode = z.input<typeof SessionMode>
-
-/** The most an SOP thread's result holds, in UTF-8 bytes: the office cuts a longer one to fit, with a note. */
-export const SOP_RESULT_BYTES = 64 * 1024
 
 export const Session = z.strictObject({
   id: Ulid,

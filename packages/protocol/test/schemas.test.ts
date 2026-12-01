@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { z } from "zod"
-import { ruleWords, sopName } from "@opencorp/protocol"
+import { ruleWords, SOP_RESULT_BYTES, sopName } from "@opencorp/protocol"
 import * as Schemas from "@opencorp/protocol/schemas"
 
 const FIXTURES = new URL("./fixtures/", import.meta.url)
@@ -229,7 +229,7 @@ test("an SOP thread keeps its result once it ends, when its starter got it, and 
   const ended = { ...base, result: "Done.", result_delivered_at: at, result_dismissed_at: at }
   expect(Schemas.Session.parse(ended)).toMatchObject({ result: "Done.", result_delivered_at: at, result_dismissed_at: at })
   // At most 64 KiB, which the office cuts it to.
-  expect(Schemas.SOP_RESULT_BYTES).toBe(64 * 1024)
+  expect(SOP_RESULT_BYTES).toBe(64 * 1024)
   expect(Schemas.Session.safeParse({ ...base, result: "x".repeat(64 * 1024) }).success).toBe(true)
   expect(Schemas.Session.safeParse({ ...base, result: "x".repeat(64 * 1024 + 1) }).success).toBe(false)
   for (const field of ["result_delivered_at", "result_dismissed_at"])
