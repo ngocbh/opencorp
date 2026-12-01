@@ -7,18 +7,21 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { READ_TOOLS, type WorkspaceTools } from "../../../src/tools/workspace.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { QuestionRecord, SessionRecord } from "../../../src/runtime/store/store.ts"
-import { STOPPED } from "../../../src/runtime/runs/outcomes.ts"
+import { COULDNT_START, PERSON_REMOVED, STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { ASK_FLOW } from "../../../src/features/chat/run_spec.ts"
 import { unanswered } from "../../../src/features/chat/session_actor.ts"
-import { person } from "../../company/helpers.ts"
+import { git, person } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
   fakeLlm,
+  free,
   type HarnessOffice,
   LAN,
   makeHarness,
+  neverStarted,
   noWorkersLeft,
+  PRICES,
   ROOT,
   status,
   texts,
@@ -293,4 +296,225 @@ test("the chat's person taking the question stops its ask thread, whose answer w
   await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
   expect(h.store.getQuestion(q.id)!.answered_by).toBe(CEO)
   await h.harness.end(chat.id)
+})
+
+// Slots and the cap tree.
+
+test("an ask thread spends from the asking chat's cap tree: its cost stops the tree at the chat's cap until a raise", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    { match: ASKS_YOU, content: "Postgres.", usage: { prompt_tokens: 6, completion_tokens: 0 } },
+    { ...asking("ask kai", "@kai"), usage: { prompt_tokens: 0, completion_tokens: 0 } },
+    { match: ASKS_YOU, ...free("Postgres.") },
+    { match: "ask kai", ...free("Thanks.") },
+  )
+  const h = await makeHarness(fake, { files: FILES, prices: PRICES })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { thread } = await asked(h, chat.id)
+  // The thread's $6 counts against the chat's $5 cap: the chat, its tree's root, stops at it.
+  await waitFor(() => h.store.getSession(chat.id)!.capped, { what: "the chat at its tree's cap" })
+  expect([h.store.getSession(chat.id)!.cost, h.store.getSession(thread.id)!.cost]).toEqual([0, 6])
+  expect(h.store.capTreeCost(chat.id)).toBe(6)
+  expect(texts(h, chat.id)).not.toContain("Thanks.")
+  await h.harness.setCostCap(chat.id, 20, { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply after the raise" })
+  expect(h.store.getQuestion(h.store.getSession(thread.id)!.question_id!)!.answer).toBe("Postgres.")
+  await h.harness.end(chat.id)
+})
+
+test("ask threads take the asked employee's slots; at a crash each question is answered whether nothing, the queued thread or its running run was stored", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    // A's thread is cut off by the stop; then each thread answers once restored.
+    { match: "Which db for A?", content: "Lost.", hold: true },
+    { match: "Which db for A?", content: "A: Postgres." },
+    { match: "Which db for B?", content: "B: SQLite." },
+    { match: "Which db for C?", content: "C: MySQL." },
+    ...["A", "B", "C"].flatMap((name) => [
+      asking(`ask kai ${name}`, "@kai", `Which db for ${name}?`),
+      { match: `ask kai ${name}`, content: `Thanks ${name}.` },
+    ]),
+  )
+  const h = await office(fake, {}, 1)
+  const chats: SessionRecord[] = []
+  const asks: { q: QuestionRecord; thread: SessionRecord }[] = []
+  for (const name of ["A", "B", "C"]) {
+    const chat = await chatOf(h)
+    await h.harness.prompt(chat.id, `ask kai ${name}`, { by: CEO })
+    chats.push(chat)
+    asks.push(await asked(h, chat.id))
+  }
+  const [a, b, c] = asks as [(typeof asks)[0], (typeof asks)[0], (typeof asks)[0]]
+  // A's thread holds kai's one slot, its model call in flight; B's and C's wait for it, queued with no run.
+  await waitFor(() => status(h, a.thread.id) === "busy", { what: "A's thread running" })
+  for (const { thread } of [b, c]) {
+    await until(h, thread.id, "queued")
+    expect(h.store.getSession(thread.id)!.run_ids).toEqual([])
+  }
+  await h.reopen()
+  fake.release()
+  // C's: the office stopped before its question and thread were stored, its chat's run waiting on the call.
+  h.store.db.prepare("DELETE FROM questions WHERE id = ?").run(c.q.id)
+  h.store.db.prepare("DELETE FROM sessions WHERE id = ?").run(c.thread.id)
+  await h.harness.restore()
+  for (const [i, name] of ["A", "B", "C"].entries()) {
+    await waitFor(() => texts(h, chats[i]!.id).includes(`Thanks ${name}.`), { what: `chat ${name}'s next reply` })
+  }
+  // A's thread resumed its run; B's was admitted in turn; C's question and thread were stored again from the pending call.
+  expect(h.store.getSession(a.thread.id)!.run_ids).toHaveLength(1)
+  expect(h.store.getSession(b.thread.id)!.run_ids).toHaveLength(1)
+  const again = h.store.getQuestionByCall(c.q.call_id!)!
+  expect(again.id).not.toBe(c.q.id)
+  const restored = h.store.askThreadOf(again.id)!
+  expect([restored.kind, restored.person, restored.status, again.addressee_session]).toEqual(["ask", "kai", "ended", restored.id])
+  const answers = [a.q.id, b.q.id, again.id].map((id) => [h.store.getQuestion(id)!.answer, h.store.getQuestion(id)!.answered_by])
+  expect(answers).toEqual([["A: Postgres.", "kai"], ["B: SQLite.", "kai"], ["C: MySQL.", "kai"]])
+  for (const chat of chats) await h.harness.end(chat.id)
+})
+
+test("an ask thread admitted when the office stopped, its run never started, is queued again at restore and answers", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    { match: ASKS_YOU, content: "Lost.", hold: true },
+    { match: ASKS_YOU, content: "Postgres." },
+    asking("ask kai", "@kai"),
+    { match: "ask kai", content: "Thanks." },
+  )
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { q, thread } = await asked(h, chat.id)
+  await fake.waitForRequests(2)
+  await h.reopen()
+  fake.release()
+  const [first] = h.store.getSession(thread.id)!.run_ids
+  neverStarted(h.office, first!)
+  await h.harness.restore()
+  await until(h, thread.id, "ended")
+  await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
+  const runs = h.store.getSession(thread.id)!.run_ids
+  expect(runs).toHaveLength(2)
+  expect(h.store.getRun(first!)!.endReason).toBe(COULDNT_START)
+  expect(h.store.runLink(runs[1]!)).toMatchObject({ parentRunId: q.run_id, kind: "ask" })
+  expect(h.store.getQuestion(q.id)).toMatchObject({ answer: "Postgres.", answered_by: "kai" })
+  await h.harness.end(chat.id)
+})
+
+/** Chat of `h` whose question kai's ask thread answered, the chat's job that would take the answer held: as the office
+ *  stopped once the answer was stored. Returns the chat, its question, the thread and the hold. */
+async function answeredAtStop(h: HarnessOffice, fake: Awaited<ReturnType<typeof fakeLlm>>) {
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { q, thread } = await asked(h, chat.id)
+  await fake.waitForRequests(2)
+  const held = h.hold()
+  fake.release()
+  await held.entered
+  expect(h.store.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "Postgres.", answered_by: "kai" })
+  expect(status(h, thread.id)).toBe("ended")
+  return { chat, q, thread, held }
+}
+
+/** The script of a chat that asks kai once, kai answering after `fake.release()`. */
+function askOnce(fake: Awaited<ReturnType<typeof fakeLlm>>): void {
+  fake.script({ match: ASKS_YOU, content: "Postgres.", hold: true }, asking("ask kai", "@kai"), {
+    match: "ask kai",
+    content: "Thanks.",
+  })
+}
+
+test("an answer stored when the office stopped reaches the asking chat at restore, sent again as any answer is", async () => {
+  const fake = await fakeLlm()
+  askOnce(fake)
+  const h = await office(fake)
+  const { chat, q, held } = await answeredAtStop(h, fake)
+  await h.reopen()
+  held.release()
+  await h.harness.restore()
+  await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
+  await waitFor(() => h.store.getQuestion(q.id)!.status === "consumed", { what: "the answer taken" })
+  // kai answered once: nothing ran again.
+  expect(fake.requests()).toHaveLength(3)
+  await h.harness.end(chat.id)
+})
+
+test("an ask thread whose run succeeded when the office stopped, before its end was stored, answers at restore from its log", async () => {
+  const fake = await fakeLlm()
+  askOnce(fake)
+  const h = await office(fake)
+  const { chat, q, thread, held } = await answeredAtStop(h, fake)
+  // Only the run's log has its end: the thread runs on, its question open, as the office stopped before its end.
+  h.store.db
+    .prepare("UPDATE questions SET status = 'open', answer = NULL, answer_kind = NULL, answered_by = NULL WHERE id = ?")
+    .run(q.id)
+  h.store.updateSession(thread.id, { status: "busy" })
+  await h.reopen()
+  held.release()
+  await h.harness.restore()
+  expect(status(h, thread.id)).toBe("ended")
+  await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
+  expect(h.store.getQuestion(q.id)).toMatchObject({ status: "consumed", answer: "Postgres.", answered_by: "kai" })
+  // Its answer was read back from its log: kai's model wasn't asked again.
+  expect(fake.requests()).toHaveLength(3)
+  await h.harness.end(chat.id)
+})
+
+test("offboarding stops the ask threads of an employee who left, and their questions come back to the chat's person", async () => {
+  const fake = await fakeLlm()
+  fake.script({ match: ASKS_YOU, content: "Postgres.", hold: true }, asking("ask ava", "@ava"))
+  const ava = { "people/ava/person.yaml": person("minh", { handle: "ava", name: "Ava", title: "DBA" }) }
+  const h = await office(fake, ava)
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask ava", { by: CEO })
+  const { q, thread } = await asked(h, chat.id)
+  await fake.waitForRequests(2)
+  const root = h.office.git.root
+  fs.rmSync(path.join(root, "people", "ava"), { recursive: true })
+  git(root, "add", "-A")
+  git(root, "commit", "-qm", "ava leaves")
+  await h.harness.offboard()
+  fake.release()
+  await until(h, thread.id, "ended")
+  expect(h.store.getRun(h.store.getSession(thread.id)!.run_ids[0]!)!.endReason).toBe(PERSON_REMOVED)
+  const back = h.store.getQuestion(q.id)!
+  expect([back.status, back.addressee, back.addressee_session]).toEqual(["open", CEO, null])
+  expect(back.fallback_note).toBe(unanswered("ava", "Stopped: @ava, its employee, left the company."))
+  await h.harness.end(chat.id)
+})
+
+/** An SOP whose agent may ask with the company group's `ask_question`. */
+const CONSULT_SOP = `id: consult
+name: consult
+input:
+  task: !str
+nodes:
+  work:
+    kind: agent
+    tools: [company]
+    input:
+      task: \${input.task}
+    output: !str
+    system_prompt: "Ask whom the task says."
+    prompt: "\${task}"
+output: \${work.output}
+`
+
+test("Stop on an asking SOP thread closes its question and stops its ask thread; the ask thread spent from the SOP thread's tree", async () => {
+  const fake = await fakeLlm()
+  fake.script({ match: ASKS_YOU, content: "Postgres.", hold: true }, asking("consult kai", "@kai"))
+  const consult = {
+    "people/minh/consult.yaml": CONSULT_SOP,
+    "people/minh/person.yaml": person("minh", { manager: "kai", sops: [{ flow: "consult.yaml" }] }),
+  }
+  const h = await office(fake, consult)
+  const sop = await h.harness.startSop("consult", { task: "consult kai" }, { by: CEO, handle: "minh", cwd: h.folder })
+  const { q, thread } = await asked(h, sop.id)
+  expect([thread.cap_session_id, thread.opened_by, thread.person]).toEqual([sop.id, CEO, "kai"])
+  await fake.waitForRequests(2)
+  await h.harness.end(sop.id)
+  await until(h, thread.id, "ended")
+  fake.release()
+  expect(h.store.getQuestion(q.id)!.status).toBe("stale")
+  expect(h.store.getRun(h.store.getSession(thread.id)!.run_ids[0]!)!.endReason).toBe(STOPPED)
 })
