@@ -928,8 +928,9 @@ export class ChatHarness implements SessionHarness {
   }
 
   /**
-   * Offboarding: stops each live SOP thread of a person gone from `people/` at HEAD (`personRemoved`), and each one
-   * whose person they were, its run ended `person_removed` and its result saying who left. A person whose file doesn't
+   * Offboarding: stops each live SOP or ask thread of a person gone from `people/` at HEAD (`personRemoved`), and each
+   * one whose person they were, its run ended `person_removed` and its result saying who left (an ask thread's
+   * question goes back to its person with that note). A person whose file doesn't
    * load isn't gone. Runs once at a time: a call while it runs (HEAD moved again, or a start was stored) runs it
    * again after, and waits for that. A stop that fails is logged by its type, and the others go on; never rejects.
    */
@@ -1299,7 +1300,7 @@ export class ChatHarness implements SessionHarness {
 
   /** The session's messages: a yian chat's from its runs' logs, with its live actor's calls in flight, the live relay
    *  told which show unread while the session is live. The logs are read on first in slices that yield to the event loop (`Transcript.refresh`),
-   *  so a long log doesn't hold it; none for an SOP thread, which has no transcript (a client reads its run, the last
+   *  so a long log doesn't hold it; none for an SOP or ask thread, which has no transcript (a client reads its run, the last
    *  of its `run_ids`, with the run reader); 404 `not_found` without the session. */
   async messages(sessionId: string): Promise<Message[]> {
     const claude = this.#claudeFor(sessionId)
@@ -1325,7 +1326,7 @@ export class ChatHarness implements SessionHarness {
   }
 
   /** A page of the session's messages (`pageOf`'s): a yian chat's read from its runs' logs' ends (`Transcript.page`),
-   *  newest run first, once what is cached of them is read on in slices; an empty page for an SOP thread; null when
+   *  newest run first, once what is cached of them is read on in slices; an empty page for an SOP or ask thread; null when
    *  `before` names no message of the session. As `messages`, the live relay is told which of the page show unread;
    *  404 `not_found` without the session. */
   async messagesPage(sessionId: string, limit: number, before: string | null): Promise<TranscriptPage | null> {
