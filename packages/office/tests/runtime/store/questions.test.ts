@@ -175,12 +175,29 @@ test("update question fields", () => {
   expect(thrown(() => store.updateQuestion(q.id, { status: "answered" }))).toBeInstanceOf(StoreError)
 })
 
+test("who may answer a question changes only by readdressing it while it is open", () => {
+  const { store, sid } = withSession()
+  const q = store.addQuestion(question(sid, { addressee: "kai" }))
+  for (const change of [{ addressee: "minh" }, { addressee_session: sid }, { fallback_note: "x" }]) {
+    expect(thrown(() => store.updateQuestion(q.id, change))).toBeInstanceOf(StoreError)
+  }
+  const events: string[] = []
+  store.addListener((event) => events.push(event.type))
+  const moved = store.readdressQuestion(q.id, "ngoc", "@ngoc took the question")
+  expect([moved.addressee, moved.addressee_session, moved.fallback_note]).toEqual(["ngoc", null, "@ngoc took the question"])
+  expect(store.getQuestion(q.id)).toEqual(moved)
+  expect(events).toEqual(["question.updated"])
+  store.answerQuestion(q.id, "A", "text", "ngoc")
+  expect(thrown(() => store.readdressQuestion(q.id, "kai", "back"))).toBeInstanceOf(InvalidTransition)
+  expect(store.getQuestion(q.id)!.addressee).toBe("ngoc")
+})
+
 test("list questions filters", () => {
   const { store, sid } = withSession()
   const a = store.addQuestion(question(sid))
   const b = store.addQuestion(question(sid, { source: "ask", node_id: "n" }))
   store.answerQuestion(b.id, "x", "text")
-  const open = store.listQuestions({ sessionId: sid, status: "open", source: "ask_user" })
+  const open = store.listQuestions({ sessionId: sid, status: "open", source: "ask_question" })
   expect(open.map((q) => q.id)).toEqual([a.id])
   const answered = store.listQuestions({ sessionId: sid, status: ["answered", "consumed"] })
   expect(answered.map((q) => q.id)).toEqual([b.id])

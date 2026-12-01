@@ -1409,7 +1409,7 @@ export class Store {
   }
 
   /** Changes non-status fields (discussion, side_session_id, ...) and emits `question.updated` (`updated_at`
-   *  defaults to now). */
+   *  defaults to now). Who may answer it changes only through `readdressQuestion`. */
   updateQuestion(questionId: string, changes: Partial<QuestionRecord>): QuestionRecord {
     return this.transaction((tx) => {
       const current = this.#must(QUESTIONS, questionId)
@@ -1423,9 +1423,23 @@ export class Store {
         "answer",
         "answer_kind",
         "answered_by",
+        "addressee",
+        "addressee_session",
+        "fallback_note",
         "created_at",
       ])
       return this.#writeQuestion(tx, question)
+    })
+  }
+
+  /** Addresses open question `questionId` to person `addressee`, with `note` saying why, and emits
+   *  `question.updated`. Throws `InvalidTransition` unless it is open. */
+  readdressQuestion(questionId: string, addressee: string, note: string): QuestionRecord {
+    return this.transaction((tx) => {
+      const current = this.#must(QUESTIONS, questionId)
+      if (current.status !== "open") throw new InvalidTransition(`question ${questionId} is ${current.status}`)
+      const changes = { addressee, addressee_session: null, fallback_note: note, updated_at: now() }
+      return this.#writeQuestion(tx, this.#changed(QUESTIONS, current, changes, []))
     })
   }
 
