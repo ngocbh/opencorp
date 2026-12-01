@@ -583,7 +583,7 @@ test("after a restart, an owner's Yes that never reached the run releases the ca
   await q.h.harness.prompt(q.id, "quote it")
   const card = await q.cardOpen()
   // The Yes is stored, and the office stops before it reaches the run.
-  q.h.store.answerQuestion(card.id, YES, "option", CEO)
+  q.h.store.answerQuestion(card.id, YES, "option", { person: CEO })
   await q.h.reopen()
   await q.h.harness.restore()
   await waitFor(() => texts(q.h, q.id).includes("Quoted.") && status(q.h, q.id) === "idle", { what: "the reply" })

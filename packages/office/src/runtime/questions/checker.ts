@@ -19,7 +19,7 @@ export class InvalidAnswer extends Error {
  * A harness card takes one of its options, or a record for its pages, and never the office's own answers. An
  * approval card takes one of its options or text (No, and what to do instead), and an `interrupted` stop, never a
  * `sent_back`. Otherwise `sent_back` and `interrupted` answers are the office's own and pass unchanged. A model
- * question (`ask_user`, `ask_manager`) takes text, and an `option` answer must be one of its options. An `ask` node
+ * question (`ask_question`) takes text, and an `option` answer must be one of its options. An `ask` node
  * question with pages takes a record keyed by each page's `header`. A page with an `answer_schema` entry takes
  * what that entry takes, and one without takes a label, or a list of labels for a multi-select page. No refusal quotes
  * a key or value from the answer, and a secret page's names only the page. One without pages takes what its

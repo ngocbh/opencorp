@@ -15,6 +15,7 @@ function q(source: Question["source"] = "ask", fields: Partial<Question> = {}): 
     node_id: source !== "ask" ? null : "gate",
     source,
     asker: "minh",
+    addressee: "ngoc",
     question: "Which?",
     status: "open",
     created_at: T,
@@ -48,7 +49,7 @@ function refused(fn: () => unknown, pattern?: RegExp): InvalidAnswer {
 }
 
 test("a model question takes text and checks options", () => {
-  const ask = q("ask_user", { options: ["A", "B"] })
+  const ask = q("ask_question", { options: ["A", "B"] })
   expect(checkAnswer(ask, "B", "option")).toBe("B")
   expect(checkAnswer(ask, "Neither, C", "text")).toBe("Neither, C")
   for (const [answer, kind] of [["C", "option"], ["", "text"], [{ a: 1 }, "text"]] as const) {
@@ -71,7 +72,7 @@ test("an approval card takes one of its options or text, never a send back", () 
 })
 
 test("office answers pass unchanged", () => {
-  expect(checkAnswer(q("ask_manager"), null, "sent_back")).toBeNull()
+  expect(checkAnswer(q("ask_question"), null, "sent_back")).toBeNull()
   expect(checkAnswer(q("ask", { questions: PAGES }), "[interrupted by the user]", "interrupted")).toBe(
     "[interrupted by the user]",
   )
@@ -81,8 +82,8 @@ test("an answer with text that is not valid is refused without it", () => {
   const lone = "x\ud800y"
   const record = q("ask", { answer_schema: fields(["note", "str", true], ["tags", "list[str]", false]) })
   const cases: [QuestionRecord, unknown, "option" | "text"][] = [
-    [q("ask_user"), lone, "text"],
-    [q("ask_user", { options: ["A", lone] }), lone, "option"],
+    [q("ask_question"), lone, "text"],
+    [q("ask_question", { options: ["A", lone] }), lone, "option"],
     [q("ask", { questions: PAGES }), { db: lone, features: [] }, "option"],
     [record, { note: lone }, "text"],
     [record, { note: "ok", [lone]: "x" }, "text"],
@@ -95,8 +96,8 @@ test("an answer with text that is not valid is refused without it", () => {
     const error = refused(() => checkAnswer(question, answer, kind), /^the answer must be valid text$/)
     expect(error.message.isWellFormed()).toBe(true)
   }
-  expect(checkAnswer(q("ask_user"), null, "sent_back")).toBeNull()
-  expect(checkAnswer(q("ask_user"), "[interrupted by the user]", "interrupted")).toBe("[interrupted by the user]")
+  expect(checkAnswer(q("ask_question"), null, "sent_back")).toBeNull()
+  expect(checkAnswer(q("ask_question"), "[interrupted by the user]", "interrupted")).toBe("[interrupted by the user]")
 })
 
 test("pages take a record keyed by header", () => {
@@ -324,7 +325,7 @@ test("a planted key on a harness card with a secret page isn't quoted", () => {
 
 test("an option value isn't quoted", () => {
   const long = "Z".repeat(5000)
-  const { message } = refused(() => checkAnswer(q("ask_user", { options: ["Retry"] }), long, "option"))
+  const { message } = refused(() => checkAnswer(q("ask_question", { options: ["Retry"] }), long, "option"))
   expect(message).toBe("the answer is not one of the options")
   expect(message).not.toContain("ZZZZ")
 })

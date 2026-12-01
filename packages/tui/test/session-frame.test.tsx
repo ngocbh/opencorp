@@ -320,7 +320,7 @@ test("an answered question shows the user's answer, not the discussion sent to t
   const office = createFakeOffice()
   const s = office.state.sessions[0]
   const output =
-    'The user chose "Apache-2.0" (option 2 of the 3 shown).\n\n' +
+    '@ngocbh chose "Apache-2.0" (option 2 of the 3 shown).\n\n' +
     "Before answering, the user discussed your question with you in a side chat.\n" +
     'Discussion (JSON, oldest first):\n[{"role":"user","text":"why not MIT?"}]'
   office.state.messages[s.id] = [
@@ -334,7 +334,7 @@ test("an answered question shows the user's answer, not the discussion sent to t
           id: "q",
           type: "tool",
           call_id: "c1",
-          tool: "ask_user",
+          tool: "company_ask_question",
           state: "completed",
           input: { question: "Which license?" },
           output,

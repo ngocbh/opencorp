@@ -55,6 +55,7 @@ async function approvals(mode: "auto" | "default" | "ask" = "auto", plans: Recor
     release: async (callId, note) => void released.push({ callId, note }),
     completeCall: async (callId, output) => void completed.push({ callId, output }),
     onQuestion: (question, options) => answers.ask(question, options),
+    approver: () => "ngocbh",
     released: () => false,
     secretValues: async () => [],
   }
@@ -82,7 +83,7 @@ async function approvals(mode: "auto" | "default" | "ask" = "auto", plans: Recor
       kind: "command" as const, tool: "terminal_run", action: command, args: { command, why: "as asked", cwd: "/w" },
       why: "as asked", reason: "Ask mode", rules: [], partial: false, into: null,
     }
-    holdApproval(session(), RUN, host.onQuestion, { always: true })(approval, callId)
+    holdApproval(session(), RUN, host.onQuestion, { always: true, addressee: "ngocbh" })(approval, callId)
     return o.office.store.getQuestionByCall(callId)!
   }
   return { o, chat, perms, drain, released, completed, between, card }
@@ -139,10 +140,10 @@ test("a restored hold's card holds what the call acts on, as yian recorded its t
 test("a card approves its call only with its approver's Yes", async () => {
   const a = await approvals("ask")
   const nobody = a.card(`${RUN}/chat#0/reply/1/0`, "ls")
-  a.o.office.store.answerQuestion(nobody.id, YES, "option", null)
+  a.o.office.store.answerQuestion(nobody.id, YES, "option", "office")
   expect(a.perms.decided!(nobody.call_id!)).toBeNull()
   const owner = a.card(`${RUN}/chat#0/reply/1/1`, "ls")
-  a.o.office.store.answerQuestion(owner.id, YES, "option", CEO)
+  a.o.office.store.answerQuestion(owner.id, YES, "option", { person: CEO })
   expect(a.perms.decided!(owner.call_id!)).toEqual({
     basis: { cwd: "/w" }, approved: true, tool: "terminal_run", text: "ls", partial: false, shell: null,
   })
@@ -165,7 +166,7 @@ test("what the gate let a call do is taken once, and gone once its job ends or i
 test("a No refuses the reply's later calls that would ask at once, while its answer is still on its way", async () => {
   const a = await approvals("ask", { make: planOf("make"), "make test": planOf("make test") })
   const first = a.card(call("make", 0).callId, "make")
-  const stored = a.o.office.store.answerQuestion(first.id, "not now", "text", CEO)
+  const stored = a.o.office.store.answerQuestion(first.id, "not now", "text", { person: CEO })
   let later: unknown
   a.between.push(() => (later = a.chat.gate(RUN, call("make test", 1))))
   await a.chat.answered(stored)

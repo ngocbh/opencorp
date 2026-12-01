@@ -57,11 +57,11 @@ export interface GroupContext {
  * `flow` is relative to the session's pinned commit. `chat` names the turn and reply nodes of the conversation
  * flow. `groups` builds the office tools of one run, `{group: {tool name: tool}}`. `memories` are the office memories
  * the worker binds to the flow's memory inputs of the same names, on every run call; history lives in the flow's
- * `summary` and `history` inputs, not in a memory. `names` are what the person answers to (handle, then name).
- * `workspace` is the workspace the run's workspace tools call, if it has one; `terminal` the shells its commands run
- * in, if it has them; `codex` and `claude` the Codex and Claude Code sessions its employee drives, if it has them.
- * `parent` is the run (and node) that starts the session's fresh runs, and how, if any: the office records each fresh
- * run's link to it. Python's `learnable` is dropped: learning is deferred.
+ * `summary` and `history` inputs, not in a memory. `workspace` is the workspace the run's workspace tools call, if it
+ * has one; `terminal` the shells its commands run in, if it has them; `codex` and `claude` the Codex and Claude Code
+ * sessions its employee drives, if it has them. `parent` is the run (and node) that starts the session's fresh runs,
+ * and how, if any: the office records each fresh run's link to it. Python's `learnable` is dropped: learning is
+ * deferred.
  */
 export interface RunSpec {
   readonly flow: string
@@ -70,7 +70,6 @@ export interface RunSpec {
   groups(ctx: GroupContext): Record<string, Record<string, OfficeTool>>
   readonly memories: Record<string, MemoryBase>
   readonly skills: string[]
-  readonly names: readonly string[]
   readonly workspace?: Workspace
   readonly terminal?: Shells
   readonly codex?: Harnessed
@@ -156,7 +155,6 @@ export function mainSpec({
     },
     memories: profileMemory(git, person.handle),
     skills: [...person.skills],
-    names: [person.handle, person.name],
     workspace,
     terminal,
     ...(codex === undefined ? {} : { codex }),
@@ -203,7 +201,6 @@ export function sideSpec({
       build(["workspace", "work_items"], { store, session, runId, workspace, readOnly: true, question }),
     memories: profileMemory(git, person.handle),
     skills: [],
-    names: [person.handle, person.name],
     workspace,
     parent: question === undefined ? null : { run_id: question.run_id, node: question.node_id, kind: "side_chat" },
   }
@@ -229,7 +226,6 @@ export function managerSpec({
     groups: () => ({ profile: tools }),
     memories: {},
     skills: [],
-    names: [],
   }
 }
 

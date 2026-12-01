@@ -28,7 +28,7 @@ test("reach_hq has no agent node, so a replay resolves no model", () => {
   for (const node of nodes) expect([node.kind, node.call]).toEqual(["call", "replay_access"])
 })
 
-test("learn_hq takes the destination's name, loads with the chat flow's shape, grants terminal, ask_user and save_access, steers from messages, and tells the agent to log in once and type into the remote shell", () => {
+test("learn_hq takes the destination's name, loads with the chat flow's shape, grants terminal, ask_question and save_access, steers from messages, and tells the agent to log in once and type into the remote shell", () => {
   const flow = readFlow(fs.readFileSync(path.join(DIR, "learn_hq.yaml"), "utf8")) as Record<string, any>
   expect(Object.keys(flow.input)).toEqual(["messages", "name", "notes", "script", "failure"])
   expect(flow.input.messages).toBe("!Inbox(Message)")
@@ -41,7 +41,7 @@ test("learn_hq takes the destination's name, loads with the chat flow's shape, g
   const reply = turn.nodes.reply
   expect(reply.kind).toBe("agent")
   expect(reply.steer_inbox).toBe("${input.messages}")
-  expect(reply.tools).toEqual(["terminal", "ask_user", "save_access"])
+  expect(reply.tools).toEqual(["terminal", "ask_question", "save_access"])
   expect(reply.env).toEqual({ max_tool_iterations: 30 })
   expect(reply.prompt).toEqual(["${history}", "${said}"])
   // `saved` is save_access's own result, never the model's words.

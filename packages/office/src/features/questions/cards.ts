@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import type { Scheduler } from "@ngocbh/yian/platform"
-import { CompanyDefaults, OFFICE, Session, now } from "@opencorp/protocol"
+import { Comment, CompanyDefaults, OFFICE, Session, now } from "@opencorp/protocol"
 import type { RunSpec } from "../chat/run_spec.ts"
 import { HarnessError, SETTLED, notWaiting } from "../../runtime/sessions/state.ts"
 import type { Transcript } from "../chat/transcript.ts"
@@ -12,11 +12,12 @@ import type { CompanyGit } from "../../company/git.ts"
 import { loadRepo } from "../../company/loader.ts"
 import { strip } from "../../util/redact.ts"
 import { CARD_CLOSED, OFFICE_STOPPED, SIDE_OPEN_FAILED } from "../../runtime/runs/outcomes.ts"
-import type { AnswerKind, CardActor } from "../../runtime/sessions/harness.ts"
+import { type AnswerKind, type CardActor, approverAt } from "../../runtime/sessions/harness.ts"
 import { InvalidTransition, LIVE, type QuestionRecord, type SessionRecord, type Store, newId } from "../../runtime/store/store.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
-import type { Answers } from "../../runtime/questions/ask.ts"
+import { fallBack, mayAnswer } from "../../runtime/questions/addressee.ts"
+import { type Answers, toManager } from "../../runtime/questions/ask.ts"
 import { InvalidAnswer, checkAnswer } from "../../runtime/questions/checker.ts"
 import { INTERRUPTED } from "../../runtime/questions/format.ts"
 import { buildSeed, FIRST_MESSAGE } from "./seed.ts"
@@ -72,6 +73,9 @@ export interface CardOffice {
 /**
  * What a question card can do, and the side chats behind "Chat about this". `register` wires its hook methods into
  * the actor's hooks.
+ *
+ * Only a question's addressee acts on its card (`mayAnswer`): `by` null stands for its session's approver. Anyone else
+ * is refused `403 forbidden` before anything happens.
  *
  * A side chat is a `kind: side` session of the person who asked, in the asker's folder at the asker's pinned
  * commit. Its messages get the seed (kept in its session dir, not on the session) before them until a reply
@@ -129,6 +133,7 @@ export class Cards {
     { by = null }: { by?: string | null } = {},
   ): Promise<QuestionRecord> {
     const question = this.#open(questionId)
+    await this.#answerer(question, by)
     let value: unknown
     try {
       value = checkAnswer(question, answer, kind)
@@ -151,6 +156,7 @@ export class Cards {
    */
   async openSide(questionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<SessionRecord> {
     const question = this.#open(questionId)
+    await this.#answerer(question, by)
     this.#offers(question, "side chat")
     const actor = sideActor(this.actor)
     if (actor === undefined) throw new HarnessError(501, "not_implemented", "this office has no side chats")
@@ -229,7 +235,9 @@ export class Cards {
       throw new HarnessError(422, "cannot_send_back", "a flow's own question can't be sent back")
     }
     if (!note.isWellFormed()) throw new HarnessError(422, "invalid_answer", "the note must be valid text")
+    // Queued at once, so a close waits for it; refused before anything is written.
     return this.#serial(async () => {
+      await this.#answerer(this.#open(questionId), by)
       const current = this.snapshot(this.#open(questionId))
       if (current.discussion.length === 0 && !current.carried_from) {
         throw new HarnessError(422, "no_discussion", "chat about the question before sending it back")
@@ -244,14 +252,16 @@ export class Cards {
   /**
    * Stop the asker from the card: it gets `[interrupted by the user]` with the discussion.
    *
-   * An `ask_user` question or an approval card in a live main chat is Esc on that chat (the reply stops too), and is
-   * credited to no one when the interrupt closes it; when the interrupt leaves it open (nothing ran to close it), or
-   * the chat has no run to interrupt, it is answered `interrupted` as for any other model question: as `by`, and its
-   * run carries on. Refused 409 `not_open` while another stop of it, an answer that came first or another Esc is
-   * under way, and 409 `ending` while its chat ends.
+   * An approval card, or a model question asked with no `to` (its live main chat's person's), is Esc on that chat (the
+   * reply stops too), and is credited to no one when the interrupt closes it; when the interrupt leaves it open
+   * (nothing ran to close it), or the chat has no run to interrupt, it is answered `interrupted` as for any other model
+   * question: as `by`, and its run carries on. A question asked of someone else never stops the chat, taken or not: it
+   * is answered `interrupted` so. Refused 409 `not_open` while another stop of it, an answer that came first or another
+   * Esc is under way, and 409 `ending` while its chat ends.
    */
   async stop(questionId: string, { by = null }: { by?: string | null } = {}): Promise<QuestionRecord> {
     const question = this.#open(questionId)
+    await this.#answerer(question, by)
     this.#offers(question, "stop")
     if (question.source === "ask") throw new HarnessError(422, "cannot_stop", "a flow's own question can't be stopped")
     if (this.#stopping.has(questionId)) {
@@ -261,7 +271,9 @@ export class Cards {
     try {
       const asker = this.store.getSession(question.session_id)
       const main = asker !== undefined && asker.kind === "main" && LIVE.includes(asker.status)
-      if ((question.source === "ask_user" || question.source === "approval") && main) {
+      // Esc on the chat is for its person's own question: one asked of anyone else is only answered, taken or not.
+      const own = question.source === "approval" || (question.source === "ask_question" && question.asked_to === null)
+      if (main && own) {
         try {
           await this.actor.interrupt(asker.id, { question: questionId })
         } catch (error) {
@@ -280,8 +292,42 @@ export class Cards {
     }
   }
 
-  /** Stop carrying an expired question's discussion into this card and its answer. */
-  dismissCarried(questionId: string): QuestionRecord {
+  /**
+   * "Answer it myself": hands open question `questionId`, addressed to someone else, to `by`, its session's approver,
+   * with a note on its card that they took it (`fallBack`); `by` then answers it as its addressee. A question to the
+   * manager gets a comment on the manager's work item saying so, in the same transaction. A question already theirs is
+   * returned as it is, so a repeat does nothing. Refused `404 not_found`, `403 forbidden` for anyone but the approver,
+   * and `409 not_open` when it isn't open.
+   */
+  async take(questionId: string, { by }: { by: string }): Promise<QuestionRecord> {
+    const question = this.store.getQuestion(questionId)
+    if (question === undefined) throw new HarnessError(404, "not_found", `no question ${questionId}`)
+    const asker = this.store.getSession(question.session_id)
+    const approver = asker === undefined ? null : await approverAt(this.office.git, asker)
+    if (approver === null) throw new HarnessError(403, "forbidden", "nobody may take this question")
+    if (by !== approver) throw new HarnessError(403, "forbidden", `only @${approver} may take this question`)
+    const taken = this.store.transaction(() => {
+      // Read with the move, after the wait above: the comment names whom it was taken from.
+      const from = this.store.getQuestion(questionId)?.addressee
+      const fell = fallBack(this.store, questionId, by, `@${by} took the question`)
+      const moved = fell.question
+      if (fell.moved && moved !== undefined && toManager(moved)) {
+        const body = `@${by} took this question from @${from} and answers it.`
+        const comment = { id: newId(), work_item_id: moved.work_item_id, author: by, body, created_at: now() }
+        this.store.addComment(Comment.parse(comment))
+      }
+      return moved
+    })
+    if (taken === undefined || taken.status !== "open") {
+      throw new HarnessError(409, "not_open", `question ${questionId} is ${taken?.status ?? "gone"}`)
+    }
+    return taken
+  }
+
+  /** Stop carrying an expired question's discussion into this card and its answer, as `by` (its session's approver
+   *  when null), who must be its addressee (`403 forbidden`). */
+  async dismissCarried(questionId: string, { by = null }: { by?: string | null } = {}): Promise<QuestionRecord> {
+    await this.#answerer(this.#open(questionId), by)
     this.#open(questionId)
     return this.store.updateQuestion(questionId, { carried_from: null })
   }
@@ -370,7 +416,9 @@ export class Cards {
       .listQuestions({ sessionId: question.session_id })
       .filter((q) => q.id !== question.id && q.created_at <= question.created_at)
     const last = earlier.at(-1)
-    if (last !== undefined && last.status === "stale" && last.discussion.length > 0) {
+    // Only between cards of one addressee: someone else's words must never reach this card's answer.
+    const same = last?.addressee === question.addressee && last?.addressee_session === question.addressee_session
+    if (last !== undefined && same && last.status === "stale" && last.discussion.length > 0) {
       this.store.updateQuestion(question.id, { carried_from: last.id })
     }
   }
@@ -593,6 +641,17 @@ export class Cards {
     this.store.updateQuestion(question.id, { side_session_id: side.id })
     await actor.startRun(side.id)
     return created
+  }
+
+  /** Who acts on `question`'s card: `by`, else its session's approver. Refuses `403 forbidden` unless they may
+   *  (`mayAnswer`). */
+  async #answerer(question: QuestionRecord, by: string | null): Promise<string> {
+    const session = by === null ? this.store.getSession(question.session_id) : undefined
+    const who = by ?? (session === undefined ? null : await approverAt(this.office.git, session))
+    if (who === null || !mayAnswer(question, { person: who })) {
+      throw new HarnessError(403, "forbidden", `only @${question.addressee} may answer this question`)
+    }
+    return who
   }
 
   #open(questionId: string): QuestionRecord {

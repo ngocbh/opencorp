@@ -8,8 +8,9 @@ function q(fields: Partial<Question>): Question {
     session_id: "s1",
     run_id: "r1",
     node_id: null,
-    source: "ask_user",
+    source: "ask_question",
     asker: "minh",
+    addressee: "ngocbh",
     question: "Proceed?",
     status: "open",
     created_at: "2026-09-30T00:00:00Z",
@@ -19,7 +20,7 @@ function q(fields: Partial<Question>): Question {
 }
 const field = (f: Partial<AnswerField>): AnswerField => ({ name: "answer", type: "str", required: true, ...f })
 
-test("an ask_user question is one page: its options, then a typed answer; the answer is the plain value", () => {
+test("an ask_question question is one page: its options, then a typed answer; the answer is the plain value", () => {
   const m = cardModel(q({ question: "Retry?", options: ["yes", "no"] }))!
   expect(m.record).toBe(false)
   expect(m.pages).toEqual([
@@ -148,6 +149,9 @@ const DISCUSSED =
 test("an answered question shows the user's answer, not the text the model gets", () => {
   expect(answerShown('The user chose "Apache-2.0" (option 2 of the 3 shown).')).toBe("Apache-2.0")
   expect(answerShown("The user answered: use the MIT license")).toBe("use the MIT license")
+  // The office names who answered.
+  expect(answerShown('@lan chose "Apache-2.0" (option 2 of the 3 shown).')).toBe("Apache-2.0")
+  expect(answerShown("@kai-2 answered: use the MIT license")).toBe("use the MIT license")
   expect(answerShown('The user chose "Apache-2.0" (option 2 of the 3 shown).' + DISCUSSED)).toBe(
     "Apache-2.0 (discussed in a side chat)",
   )

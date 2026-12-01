@@ -3,7 +3,6 @@
 import fs from "node:fs"
 import path from "node:path"
 import { iterRunRecords, type LiveFrame, type LiveSnapshot, LiveView, type RunLogEntry } from "@ngocbh/yian/run"
-import { pending } from "@ngocbh/yian/tools"
 import type { LiveEvent, Message, Part } from "@opencorp/protocol"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
@@ -663,17 +662,13 @@ test("a reply that started but sent no chunk already shows", async () => {
 test("an answer applied before the workers first frame is published", async () => {
   const fake = await fakeLlm()
   fake.script(
-    { content: "", tool_calls: [{ id: "q1", name: "ask_user", arguments: { question: "Which?" } }] },
+    { content: "", tool_calls: [{ id: "q1", name: "company_ask_question", arguments: { question: "Which?" } }] },
     { content: "Rome." },
   )
   const job = await waitingChat(fake)
   const { relay, events, lines, transcript } = makeRelay(runsOf(job))
-  class Asking extends LiveOffice {
-    override askUser(): unknown {
-      return pending()
-    }
-  }
-  const asking = new Asking(relay)
+  // The company group's ask_question waits for its answer.
+  const asking = new LiveOffice(relay)
   await run(advanceJob(job, { deliver: [send("s1", "pick one")] }), asking, { env: fake.env() })
   expect(waitingAt(asking)).toEqual([REPLY])
   // The call's live part, empty when its step showed only the tool call, left the render with nothing to empty.

@@ -231,10 +231,28 @@ test("a delivery request takes only steer or queue", () => {
   expect(Schemas.SetDeliveryRequest.safeParse({}).success).toBe(false)
 })
 
+test("a question names who may answer it, and comes only from the sources the office serves", () => {
+  const base = {
+    id: "01JA1Q0000000000000000000A", session_id: "01JA1S0000000000000000000A", run_id: "run-1", node_id: null,
+    source: "ask_question", asker: "minh", addressee: "ngoc", question: "Which?", status: "open",
+    created_at: "2026-11-17T00:00:00.000Z", updated_at: "2026-11-17T00:00:00.000Z",
+  }
+  const parsed = Schemas.Question.parse(base)
+  expect([parsed.addressee, parsed.addressee_session, parsed.fallback_note]).toEqual(["ngoc", null, null])
+  const { addressee: _, ...nobody } = base
+  expect(Schemas.Question.safeParse(nobody).success).toBe(false)
+  expect(Schemas.Question.safeParse({ ...base, addressee: null }).success).toBe(false)
+  for (const source of ["ask_user", "ask_manager"]) expect(Schemas.Question.safeParse({ ...base, source }).success).toBe(false)
+  expect(Schemas.Question.safeParse({ ...base, addressee_session: "not-a-ulid" }).success).toBe(false)
+  expect(parsed.asked_to).toBeNull()
+  for (const to of ["manager", "starter", "@kai"]) expect(Schemas.Question.parse({ ...base, asked_to: to }).asked_to).toBe(to)
+  for (const to of ["kai", "@", "@Kai", "boss", ""]) expect(Schemas.Question.safeParse({ ...base, asked_to: to }).success).toBe(false)
+})
+
 test("a question may be an approval card, holding what it would allow", () => {
   const base = {
     id: "01JA1Q0000000000000000000A", session_id: "01JA1S0000000000000000000A", run_id: "run-1", node_id: null,
-    asker: "minh", question: "ls", status: "open", created_at: "2026-11-17T00:00:00.000Z",
+    asker: "minh", addressee: "ngoc", question: "ls", status: "open", created_at: "2026-11-17T00:00:00.000Z",
     updated_at: "2026-11-17T00:00:00.000Z",
   }
   const card = Schemas.Question.parse({
@@ -246,7 +264,7 @@ test("a question may be an approval card, holding what it would allow", () => {
     kind: "command", tool: "shell", action: "ls", args: {}, why: "", reason: "Ask mode", rules: [], partial: false,
     into: null, target: null,
   })
-  expect(Schemas.Question.parse({ ...base, source: "ask_user" }).approval).toBeNull()
+  expect(Schemas.Question.parse({ ...base, source: "ask_question" }).approval).toBeNull()
   expect(Schemas.Approval.safeParse({ kind: "command", tool: "shell", action: "ls", reason: "", extra: 1 }).success)
     .toBe(false)
   expect(Schemas.Approval.safeParse({ kind: "file", tool: "shell", action: "ls", reason: "" }).success).toBe(false)
@@ -694,12 +712,14 @@ const PATTERNS: {
     site: "RulePattern", def: "RemoveRuleRequest", path: ["pattern"], bad: "rm  -rf *",
     invalid: ["RemoveRuleRequest.doubled-space", "RuleList.trailing-newline-pattern"],
   },
+  // No valid fixture asks a person by name, so Question.json takes one.
+  { site: "Question.asked_to", def: "Question", path: ["asked_to"], value: "@kai", bad: "kai", invalid: [] },
 ]
 
 test("every pattern carries the u flag", () => {
   const text = sources().map(([, source]) => source).join("\n")
   const literals = [...text.matchAll(/\.regex\(\/((?:\\.|[^\/\\\n])+)\/([a-z]*)\)/g)]
-  expect(PATTERNS.length).toBe(19)
+  expect(PATTERNS.length).toBe(20)
   // Each `.regex(` site needs its own PATTERNS row.
   expect(text.split(".regex(").length - 1).toBe(PATTERNS.length)
   expect(literals.length).toBe(PATTERNS.length)

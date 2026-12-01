@@ -102,6 +102,24 @@ export class InvalidTransition extends StoreError {
   override name = "InvalidTransition"
 }
 
+/** An answer from someone the question isn't addressed to (`mayAnswer`); the message names who may answer it. */
+export class NotAddressed extends StoreError {
+  override name = "NotAddressed"
+}
+
+/** Who acts on a question: a person, by handle, or a session (a thread that answers for itself), by id. */
+export type Answerer = { readonly person: string } | { readonly session: string }
+
+/**
+ * Whether `by` may answer `question`, chat about it, send it back or stop it. A person may only when it is addressed to
+ * them and to no session; a session only when it is the question's `addressee_session`. Nobody else may, the asking
+ * session and its employee included.
+ */
+export function mayAnswer(question: Pick<QuestionRecord, "addressee" | "addressee_session">, by: Answerer): boolean {
+  if ("person" in by) return question.addressee_session === null && question.addressee === by.person
+  return question.addressee_session !== null && question.addressee_session === by.session
+}
+
 /** A work item update was based on an older version. */
 export class StaleVersion extends StoreError {
   override name = "StaleVersion"
@@ -1362,21 +1380,32 @@ export class Store {
     return stored
   }
 
-  /** Answers an open question and emits `question.updated`; the answer is stored as its JSON form. The first
-   *  answer wins: answering a question that is not open throws `InvalidTransition`. */
+  /**
+   * Answers an open question as `by` and emits `question.updated`; the answer is stored as its JSON form. The first
+   * answer wins: answering a question that is not open throws `InvalidTransition`. `by` is who answers: a person or a
+   * session, checked against the question as stored, in the same transaction, so an answer can't land on a question
+   * taken from them meanwhile (anyone it isn't addressed to, `mayAnswer`, is refused with `NotAddressed`); or
+   * `"office"`, the office's own close (an interrupt, a refusal), which no one gives. `answered_by` follows from it:
+   * the person, the session's person, or no one.
+   */
   answerQuestion(
     questionId: string,
     answer: unknown,
     answerKind: NonNullable<QuestionRecord["answer_kind"]>,
-    answeredBy?: string | null,
+    by: Answerer | "office",
   ): QuestionRecord {
     return this.transaction((tx) => {
       const current = this.#must(QUESTIONS, questionId)
       checkMove("question", QUESTION_MOVES, current.status, "answered")
+      if (by !== "office" && !mayAnswer(current, by)) {
+        throw new NotAddressed(`only @${current.addressee} may answer this question`)
+      }
+      const answeredBy =
+        by === "office" ? null : "person" in by ? by.person : (this.getSession(by.session)?.person ?? null)
       const question = this.#changed(
         QUESTIONS,
         current,
-        { status: "answered", answer, answer_kind: answerKind, answered_by: answeredBy ?? null, updated_at: now() },
+        { status: "answered", answer, answer_kind: answerKind, answered_by: answeredBy, updated_at: now() },
         [],
       )
       return this.#writeQuestion(tx, question)
@@ -1409,7 +1438,7 @@ export class Store {
   }
 
   /** Changes non-status fields (discussion, side_session_id, ...) and emits `question.updated` (`updated_at`
-   *  defaults to now). */
+   *  defaults to now). Who may answer it changes only through `readdressQuestion`. */
   updateQuestion(questionId: string, changes: Partial<QuestionRecord>): QuestionRecord {
     return this.transaction((tx) => {
       const current = this.#must(QUESTIONS, questionId)
@@ -1423,9 +1452,24 @@ export class Store {
         "answer",
         "answer_kind",
         "answered_by",
+        "addressee",
+        "addressee_session",
+        "fallback_note",
+        "asked_to",
         "created_at",
       ])
       return this.#writeQuestion(tx, question)
+    })
+  }
+
+  /** Addresses open question `questionId` to person `addressee`, with `note` saying why, and emits
+   *  `question.updated`. Throws `InvalidTransition` unless it is open. */
+  readdressQuestion(questionId: string, addressee: string, note: string): QuestionRecord {
+    return this.transaction((tx) => {
+      const current = this.#must(QUESTIONS, questionId)
+      if (current.status !== "open") throw new InvalidTransition(`question ${questionId} is ${current.status}`)
+      const changes = { addressee, addressee_session: null, fallback_note: note, updated_at: now() }
+      return this.#writeQuestion(tx, this.#changed(QUESTIONS, current, changes, []))
     })
   }
 

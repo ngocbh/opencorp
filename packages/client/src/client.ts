@@ -396,6 +396,8 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
       side: async (id: string, req: SideChatRequest) => post<Session>(`${q(id)}/side`, req),
       sendBack: async (id: string, req: SendBackRequest) => post<Question>(`${q(id)}/send-back`, req),
       stop: async (id: string) => post<Question>(`${q(id)}/stop`),
+      /** "Answer it myself": the asking chat's person takes a question addressed to someone else. */
+      take: async (id: string) => post<Question>(`${q(id)}/take`),
       dismissCarried: async (id: string) => post<Question>(`${q(id)}/carried/dismiss`),
     },
     profiles: {

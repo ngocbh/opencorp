@@ -20,7 +20,7 @@ import { person } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
   ACCESS,
-  ASK_USER,
+  ASK_QUESTION,
   CHAT_FLOW,
   type ChatOffice,
   card,
@@ -518,7 +518,7 @@ test("a new actor after a switch of model goes on in the same run, on the new mo
 test("a switch of model while ask user waits keeps the question open, and the turn after the answer runs on it", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
-  fake.script(ASK_USER, { content: "answered on one" }, { content: "on two" })
+  fake.script(ASK_QUESTION, { content: "answered on one" }, { content: "on two" })
   const { s, q } = await asking(h)
   await h.harness.setModel(s.id, OFFICE, "stub-2")
   expect(h.store.getQuestion(q.id)?.status).toBe("open")
@@ -758,7 +758,7 @@ test("a side chat switched to another connection keeps its link to the card's ru
   const fake = await fakeLlm()
   const side = { [SIDE_FLOW]: fs.readFileSync(path.join(ROOT, SIDE_FLOW), "utf8") }
   const h = await makeHarness(fake, { connections: { second: "stub-2" }, files: side, questions: true })
-  fake.script(ASK_USER, { content: "Quota." }, { content: "Per hour." })
+  fake.script(ASK_QUESTION, { content: "Quota." }, { content: "Per hour." })
   const { q } = await asking(h)
   const opened = await h.office.cards!.openSide(q.id, "why?")
   await waitFor(() => texts(h, opened.id).length === 1 && status(h, opened.id) === "idle", { what: "the side reply" })
@@ -1144,7 +1144,7 @@ test("a switch right after start runs the first turn on the new model", async ()
 async function asking(h: Harness) {
   const s = await start(h)
   await h.harness.prompt(s.id, "hi")
-  const q = await card(h, s.id, "ask_user")
+  const q = await card(h, s.id, "ask_question")
   await waitFor(() => status(h, s.id) === "waiting" && h.registry.get(s.id)?.parked !== false, {
     what: "the run to wait on the question",
   })
@@ -1154,7 +1154,7 @@ async function asking(h: Harness) {
 test("a switch while ask user waits starts the fresh run and the answer is refused", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
-  fake.script(ASK_USER, { content: "on five" })
+  fake.script(ASK_QUESTION, { content: "on five" })
   const { s, q } = await asking(h)
   const first = h.store.getSession(s.id)!.run_ids[0]!
   await h.harness.setModel(s.id, "second", "stub-5")
@@ -1172,7 +1172,7 @@ test("a switch while ask user waits starts the fresh run and the answer is refus
 test("a reply switched while it runs that then asks has its question go stale and the answer refused", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
-  fake.script({ ...ASK_USER, hold: 30 }, { content: "on five" })
+  fake.script({ ...ASK_QUESTION, hold: 30 }, { content: "on five" })
   const s = await start(h)
   await h.harness.prompt(s.id, "hi")
   await fake.waitForRequests(1)
@@ -1181,7 +1181,7 @@ test("a reply switched while it runs that then asks has its question go stale an
   await h.harness.setModel(s.id, "second", "stub-5")
   fake.release()
   // The asking run call ends after the switch, so the run is replaced and its question goes stale at once.
-  const asked = () => h.store.listQuestions({ sessionId: s.id, source: "ask_user" })
+  const asked = () => h.store.listQuestions({ sessionId: s.id, source: "ask_question" })
   await waitFor(() => asked()[0]?.status === "stale", { what: "the question to go stale" })
   const q = asked()[0]!
   expect(fake.requests().map((r) => r.model)).toEqual(["stub"])
@@ -1199,7 +1199,7 @@ test.each([false, true])(
   async (restart) => {
     const fake = await fakeLlm()
     const h = await makeHarness(fake, { connections: { second: "stub-2" } })
-    fake.script(ASK_USER, { content: "back on one" })
+    fake.script(ASK_QUESTION, { content: "back on one" })
     const { s, q } = await asking(h)
     await h.harness.setModel(s.id, "second", "stub-5")
     await waitFor(() => status(h, s.id) === "idle", { what: "the fresh run at its turn" })
@@ -1215,7 +1215,7 @@ test.each([false, true])(
 test("over the cap a switch with a question open waits for a raise", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
-  fake.script(ASK_USER, { content: "on five" })
+  fake.script(ASK_QUESTION, { content: "on five" })
   const { s, q } = await asking(h)
   // Over the company's $5 cap.
   h.store.updateSession(s.id, { cost: 6 })
@@ -1237,7 +1237,7 @@ test("over the cap a switch with a question open waits for a raise", async () =>
 test("an answer after the key changed starts the fresh run and is refused", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
-  fake.script(ASK_USER, { content: "on the new key" })
+  fake.script(ASK_QUESTION, { content: "on the new key" })
   const { s, q } = await asking(h)
   const provider = { llm_config: { provider: "vllm", model: "stub", api_key: "sk-new-key-3f1a" }, env: fake.env() }
   await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
@@ -1252,7 +1252,7 @@ test("an answer after the key changed starts the fresh run and is refused", asyn
 test("a typed reply after the key changed goes to the fresh run as a message", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
-  fake.script(ASK_USER, { content: "got it" })
+  fake.script(ASK_QUESTION, { content: "got it" })
   const { s, q } = await asking(h)
   const provider = { llm_config: { provider: "vllm", model: "stub", api_key: "sk-new-key-3f1a" }, env: fake.env() }
   await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
@@ -1268,10 +1268,10 @@ test("a typed reply after the key changed goes to the fresh run as a message", a
 test("a stored answer that never reached its run loses its answer when a fresh run replaces the run", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
-  fake.script(ASK_USER, { content: "fresh" })
+  fake.script(ASK_QUESTION, { content: "fresh" })
   const { s, q } = await asking(h)
   // Stored with no complete sent, as when the answer's spawn failed or the office died first.
-  h.store.answerQuestion(q.id, "A", "text", null)
+  h.store.answerQuestion(q.id, "A", "text", "office")
   const provider = { llm_config: { provider: "vllm", model: "stub", api_key: "sk-new-key-3f1a" }, env: fake.env() }
   await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
   expect(await tell(h, s.id, "b")).toBe("fresh")

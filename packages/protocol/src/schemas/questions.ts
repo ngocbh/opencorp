@@ -70,7 +70,7 @@ export const Question = z.strictObject({
   id: Ulid,
   session_id: Ulid,
   run_id: z.string(),
-  /** Null for a model ask_user call. */
+  /** The `ask` node that asks; null for a question no node asks itself (a model's or a card). */
   node_id: z.string().nullable(),
   /**
    * The yian call it answers (`<run>/<node>` for a TOOL `ask`, `<run>/<node>/<n>/<index>` for an agent's call); null
@@ -78,14 +78,30 @@ export const Question = z.strictObject({
    */
   call_id: z.string().nullable().default(null),
   /**
-   * Where the question comes from. `ask`: a flow's TOOL `ask` node. `harness`: a request from the session's
-   * harness (a Codex approval or question). It takes only an `option` or `text` answer; no side chat, send back
-   * or stop. It goes `stale` when the harness stops waiting. `approval`: an agent's call held for the session's
-   * approver: one of its options, or text, which is No and what to do instead. Its stop is Esc on the asking chat,
-   * as an `ask_user` card's is, and answers it `interrupted`. No side chat or send back.
+   * Where the question comes from. `ask_question`: an agent's `ask_question` call, to the thread's person or to the
+   * person it names. `ask`: a flow's TOOL `ask` node. `harness`: a request from the session's harness (a Codex
+   * approval or question). It takes only an `option` or `text` answer; no side chat, send back or stop. It goes
+   * `stale` when the harness stops waiting. `approval`: an agent's call held for the session's approver: one of its
+   * options, or text, which is No and what to do instead. Its stop is Esc on the asking chat, as the card of a
+   * question to the thread's person is, and answers it `interrupted`. No side chat or send back.
    */
-  source: z.enum(["ask_user", "ask", "ask_manager", "harness", "approval"]),
+  source: z.enum(["ask_question", "ask", "harness", "approval"]),
   asker: Handle,
+  /** The person who may answer it, set when it is asked: the thread's person, or the person `ask_question` named.
+   *  Only they answer, chat about, send back or stop its card. */
+  addressee: Handle,
+  /** The session that may answer it instead of a person, when one does; null for a question a person answers. */
+  addressee_session: Ulid.nullable().default(null),
+  /** Why the question came to its addressee after it was asked elsewhere, which its card shows; null while it
+   *  waits where it was asked. */
+  fallback_note: z.string().nullable().default(null),
+  /** Whom an `ask_question` named when it was asked: `manager`, `starter` or a person's `@handle`; null for the
+   *  thread's person, and for any other source. It never changes: the addressee does. */
+  asked_to: z
+    .string()
+    .regex(/^(?:manager|starter|@[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)$/u)
+    .nullable()
+    .default(null),
   work_item_id: Ulid.nullable().default(null),
   title: z.string().nullable().default(null),
   question: z.string(),

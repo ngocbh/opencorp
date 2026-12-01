@@ -273,16 +273,19 @@ test("a start whose default connection cant be read takes office and says so", a
   await waitFor(() => status(h, row.id) === "idle", { what: "the load" })
 })
 
-test("an answer to a question of a session on another harness is stored for the caller or the opener", async () => {
+test("an answer to a question of a session on another harness is stored for its addressee, the caller or the opener", async () => {
   const h = makeCodex()
   const s = h.store.createSession(
     session({ harness: "yian", status: "waiting", repo_commit: await h.office.git.head(), opened_by: null }),
   )
-  const q1 = h.store.addQuestion(question(s.id))
-  const q2 = h.store.addQuestion(question(s.id))
+  const q1 = h.store.addQuestion(question(s.id, { addressee: "ava" }))
+  const q2 = h.store.addQuestion(question(s.id, { addressee: CEO }))
+  const refused = await rejection(h.sessions.answer(q1.id, "Postgres", "text", { by: "kai" }))
+  expect([refused.status, refused.code]).toEqual([403, "forbidden"])
+  expect(h.store.getQuestion(q1.id)!.status).toBe("open")
   const first = await h.sessions.answer(q1.id, "Postgres", "text", { by: "ava" })
   expect([first.status, first.answer, first.answered_by]).toEqual(["answered", "Postgres", "ava"])
-  // No caller named and no opener: the pinned company's CEO.
+  // No caller named and no opener: the pinned company's CEO, its addressee.
   expect((await h.sessions.answer(q2.id, "x", "text")).answered_by).toBe(CEO)
   const again = await rejection(h.sessions.answer(q1.id, "MySQL", "text", { by: "ava" }))
   expect(again).toBeInstanceOf(HarnessError)
@@ -292,8 +295,8 @@ test("an answer to a question of a session on another harness is stored for the 
 test("esc on a live session on another harness leaves its questions open", async () => {
   const h = makeCodex()
   const s = h.store.createSession(session({ harness: "yian", status: "waiting" }))
-  const asked = h.store.addQuestion(question(s.id, { source: "ask_user" }))
-  const managed = h.store.addQuestion(question(s.id, { source: "ask_manager" }))
+  const asked = h.store.addQuestion(question(s.id, { source: "ask_question" }))
+  const managed = h.store.addQuestion(question(s.id, { source: "ask_question", addressee: "kai" }))
   // No run of it is live here, so nothing runs to stop.
   await h.sessions.interrupt(s.id)
   expect(h.store.getQuestion(asked.id)!.status).toBe("open")

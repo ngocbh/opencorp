@@ -24,7 +24,13 @@ import { loadRepo } from "../../company/loader.ts"
 import type { Bus } from "../../runtime/bus.ts"
 import type { LiveRelay } from "./live.ts"
 import { redact } from "../../util/redact.ts"
-import { type Answers, isAskManagerCall, makeAskUser, type OnQuestion } from "../../runtime/questions/ask.ts"
+import { mayAnswer } from "../../runtime/questions/addressee.ts"
+import {
+  type Answers,
+  isAskQuestionCall,
+  makeAskUser,
+  type OnQuestion,
+} from "../../runtime/questions/ask.ts"
 import { approvalResult, readAnswer } from "../../runtime/questions/approval.ts"
 import type { CheckRunner } from "../../runtime/permissions/classifier.ts"
 import { formatAnswer, MAX_ANSWER_BYTES } from "../../runtime/questions/format.ts"
@@ -43,9 +49,10 @@ import {
   WORKER_STOPPED,
 } from "../../runtime/runs/outcomes.ts"
 import type { LiveRun } from "../../runtime/runs/records.ts"
-import type { AnswerKind } from "../../runtime/sessions/harness.ts"
+import { type AnswerKind, approverOf } from "../../runtime/sessions/harness.ts"
 import {
   InvalidTransition,
+  NotAddressed,
   LIVE,
   newId,
   type QuestionRecord,
@@ -622,6 +629,7 @@ export class SessionActor implements LiveCalls {
         completeCall: (callId, output) =>
           this.#deliver(new Pending({ id: newId(), op: "complete", call_id: callId, result: { output } })),
         onQuestion: this.#onQuestion,
+        approver: () => this.#approverNow(),
         released: (runId, callId) => releasedIn(this.#logOf(runId), callId),
         // By the run that made the call: the actor's current run is cleared once its job ends, as a held call's does.
         secretValues: async (runId) => {
@@ -728,7 +736,8 @@ export class SessionActor implements LiveCalls {
    * Takes a message from `by` (the owner when null) and resolves once the run has it. The flow's exit command
    * (`/exit`) is End, and gets `turn`. The notes held since Esc go to the run with the message.
    *
-   * While the model's `ask_user` question is open on the run, the message answers it (`answer`). Otherwise it goes
+   * While the model asks the thread's person on the run (`ask_question` with no `to`), the person's message answers
+   * it (`answer`); anyone else's is only a message, and the question stays open. Otherwise it goes
    * to the run's inbox, and the reply is decided when it is queued: `steer` while a reply node runs, `turn` while the
    * run waits only at its turn, else `queued` (always over the cost cap, where the manager gets an item to raise it).
    * Refused with `409 not_live` (the session finished), `503 stopping` (the office stops), `409 ending`, `422 refused`
@@ -776,9 +785,11 @@ export class SessionActor implements LiveCalls {
     return (await sent.answer) as MessageReply
   }
 
-  /** Answers the run's open `ask_user` question with `text` and delivers the answer by `complete`, which falls back
-   *  on `fallback`; null when none is open, a card answered it first, Esc may be closing it, or no run would take
-   *  the answer (`#answerDropped`). Refused `422 too_large` when the answer couldn't reach the run. */
+  /** Answers the run's first open `ask_question` asked with no `to` (the thread's person's) with `text`, when `by`
+   *  (the approver when null) may answer it (`mayAnswer`), and delivers the answer by `complete`, which falls back on
+   *  `fallback`; null when none is open to them, a card answered it first, Esc may be closing it, or no run would take
+   *  the answer (`#answerDropped`). A question asked of someone else is answered on its card, taken or not. Refused
+   *  `422 too_large` when the answer couldn't reach the run. */
   async #answerAsked(
     session: SessionRecord,
     text: string,
@@ -786,17 +797,22 @@ export class SessionActor implements LiveCalls {
     fallback: Delivery,
   ): Promise<Pending | null> {
     const { store } = this.#ctx
-    const asked = store.listQuestions({ runId: this.#runId!, status: "open", source: "ask_user" })[0]
+    const answerer = by ?? (await this.#owner(session))
+    // Typed text answers only the thread's person's own question, and only from them: anyone else's words are a
+    // message to the chat.
+    const asked = store
+      .listQuestions({ runId: this.#runId!, status: "open", source: "ask_question" })
+      .find((q) => answerer !== null && q.asked_to === null && mayAnswer(q, { person: answerer }))
     if (asked === undefined || asked.call_id === null || this.#interrupting()) return null
     // No run would take the answer: the text is a message, which the fresh run reads.
     if (await this.#answerDropped(asked)) return null
-    const answerer = by ?? (await this.#owner(session))
     this.#checkSize(asked, text, "text", answerer)
     let answered: QuestionRecord
     try {
-      answered = store.answerQuestion(asked.id, text, "text", answerer)
+      // Checked again as it is stored: a take since makes the text a message.
+      answered = store.answerQuestion(asked.id, text, "text", { person: answerer! })
     } catch (error) {
-      if (error instanceof InvalidTransition) return null
+      if (error instanceof InvalidTransition || error instanceof NotAddressed) return null
       throw error
     }
     // Store listeners (the cards' discussion copy) may have written to it before `answerQuestion` returned;
@@ -939,16 +955,17 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Answers the session's open question `questionId` as `by` (the owner when null), after the `answerCheck` hooks,
-   * and returns it as stored. A question of a call of the current run goes back to the run by `complete`, which the
-   * answer doesn't wait for; it is marked consumed once the run takes it, and stale (`loseAnswer`) when the run
-   * refuses it for good (`#lostAnswer`). Refused, for any answer, with `404 not_found` (no such question of this
-   * session), `409 not_open` (the question isn't open), `422 invalid_answer` (an `answerCheck` hook refused it) or `503
-   * stopping` (the office is stopping); for a question with a call of the current, unfinished run (a model's question
-   * or a flow `ask` node), with `422 too_large` (its result would pass `MAX_ANSWER_BYTES`); for the model's questions
-   * (`ask_user`, `ask_manager`) and approval cards of the current run, with `409 ending` (End will interrupt the call)
-   * or `409 not_open` while Esc's interrupt, which may close the call, is unanswered; and for a question whose run a
-   * fresh run replaces (`#answerDropped`), with `409 not_open`, as stale, since no run would take its answer, or `503
-   * cant_wake` when that fresh run can't start. An approval card's answer goes to its approvals
+   * and returns it as stored. Refused first, `403 forbidden`, unless the answerer may answer it (`mayAnswer`). A
+   * question of a call of the current run goes back to the run by `complete`, which the answer doesn't wait for; it
+   * is marked consumed once the run takes it, and stale (`loseAnswer`) when the run refuses it for good
+   * (`#lostAnswer`). Refused, for any answer, with `404 not_found` (no such question of this session), `409
+   * not_open` (the question isn't open), `422 invalid_answer` (an `answerCheck` hook refused it) or `503 stopping`
+   * (the office is stopping); for a question with a call of the current, unfinished run (a model's question or a flow
+   * `ask` node), with `422 too_large` (its result would pass `MAX_ANSWER_BYTES`); for the model's questions
+   * (`ask_question`) and approval cards of the current run, with `409 ending` (End will interrupt the call) or `409
+   * not_open` while Esc's interrupt, which may close the call, is unanswered; and for a question whose run a fresh run
+   * replaces (`#answerDropped`), with `409 not_open`, as stale, since no run would take its answer, or `503 cant_wake`
+   * when that fresh run can't start. An approval card's answer goes to its approvals
    * (`ChatApprovals.answered`), which complete the call once: a Yes after its action runs.
    */
   answer(
@@ -963,7 +980,11 @@ export class SessionActor implements LiveCalls {
       if (question === undefined || question.session_id !== this.sessionId) {
         throw new HarnessError(404, "not_found", `no question ${questionId}`)
       }
-      const model = ["ask_user", "ask_manager", "approval"].includes(question.source)
+      const answerer = by ?? (await this.#owner(this.#session()))
+      if (answerer === null || !mayAnswer(question, { person: answerer })) {
+        throw new HarnessError(403, "forbidden", `only @${question.addressee} may answer this question`)
+      }
+      const model = ["ask_question", "approval"].includes(question.source)
       const asked = model && question.run_id === this.#runId
       // End's interrupt closes the call, so the answer would never reach it.
       if (asked && (this.#ending || this.#session().status === "ending")) {
@@ -979,17 +1000,18 @@ export class SessionActor implements LiveCalls {
         if (refusal) throw new HarnessError(422, "invalid_answer", String(refusal))
       }
       if (await this.#answerDropped(question)) await this.#replaceFor(question)
-      const answerer = by ?? (await this.#owner(this.#session()))
       if (question.call_id !== null && question.run_id === this.#runId && !this.#finished) {
         this.#checkSize(question, value, kind, answerer)
       }
       let stored: QuestionRecord
       try {
-        stored = store.answerQuestion(questionId, value, kind, answerer)
+        // Checked again as it is stored: the awaits above give a take time to move the question.
+        stored = store.answerQuestion(questionId, value, kind, { person: answerer })
       } catch (error) {
         if (error instanceof InvalidTransition) {
           throw new HarnessError(409, "not_open", `question ${questionId} is no longer open`)
         }
+        if (error instanceof NotAddressed) throw new HarnessError(403, "forbidden", error.message)
         throw error
       }
       // Store listeners (the cards' discussion copy) may have written to it before `answerQuestion` returned;
@@ -1115,16 +1137,16 @@ export class SessionActor implements LiveCalls {
     return this.#interrupt !== null && !this.#interrupt.done
   }
 
-  /** Whether the model's question (`ask_user` or `ask_manager`) or an approval card is open on the current run, or
+  /** Whether the model's question (`ask_question`) or an approval card is open on the current run, or
    *  the run last waited on such a call unsettled (its question answered, the answer not taken, or its approved
    *  action running). */
   #agentWaits(): boolean {
     const { store } = this.#ctx
     const asked = store.listQuestions({ runId: this.#runId!, status: "open" })
-    if (asked.some((q) => q.source === "ask_user" || q.source === "ask_manager" || q.source === "approval")) return true
+    if (asked.some((q) => q.source === "ask_question" || q.source === "approval")) return true
     // A call the gate held waits on its card, or on Auto's check before it has one.
     const held = (w: Wait) => w.held === true || store.getQuestionByCall(w.call_id)?.source === "approval"
-    return (this.#waits ?? []).some((w) => !w.settled && (w.tool === "ask_user" || isAskManagerCall(w.tool) || held(w)))
+    return (this.#waits ?? []).some((w) => !w.settled && (isAskQuestionCall(w.tool) || held(w)))
   }
 
   /** A steer is a message: the running reply reads it before its next model call, else the next turn does. */
@@ -1810,13 +1832,15 @@ export class SessionActor implements LiveCalls {
    *  `spec`; a failure, a log line over `LINE_CAP` among them, is logged by its type. */
   async #reconcile(session: SessionRecord, spec: RunSpec, runId: string): Promise<void> {
     try {
+      // The thread's person: the questions it rebuilds are theirs.
+      await this.#pinsOf(session)
       const permissions = await this.#approvals.permissions(runId, this.#onQuestion)
       const tools = spec.groups({ session, runId, onQuestion: this.#onQuestion, permissions })
-      const manager = tools.company?.ask_manager
+      const ask = tools.company?.ask_question
       const calls = pendingCalls(this.#logOf(runId), { maxLineBytes: LINE_CAP })
       await this.#ctx.answers.reconcile(runId, calls, {
-        askUser: this.#askUser(session, runId, spec),
-        askManager: manager && ((args, callId) => manager.call(args, { callId })),
+        askUser: this.#askUser(session, runId),
+        askQuestion: ask && ((args, callId) => ask.call(args, { callId })),
       })
       // The calls the gate held, which yian keeps holding: each is decided again, as the rules read now.
       this.#approvals.settleHolds(runId, calls)
@@ -1825,14 +1849,11 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** The `ask_user` handler of run `runId` of `session`, built from `spec`. */
-  #askUser(
-    session: SessionRecord,
-    runId: string,
-    spec: RunSpec,
-  ): (request: AskRequest, callId: string) => Promise<unknown> {
+  /** The handler of yian's ask slot for run `runId` of `session`: its flow's `ask` nodes ask the thread's person.
+   *  Called once the pinned company is read. */
+  #askUser(session: SessionRecord, runId: string): (request: AskRequest, callId: string) => Promise<unknown> {
     return makeAskUser(session, runId, this.#onQuestion, {
-      names: spec.names,
+      addressee: this.#approverNow(session),
       carried: (question) => this.#ctx.answers.carried(question),
     })
   }
@@ -1927,9 +1948,19 @@ export class SessionActor implements LiveCalls {
     return this.#command(async () => this.#overCap())
   }
 
+  /** Writes the session's run state again (`settle`), after one of its questions moved to another addressee: whom it
+   *  waits on follows the question. Nothing once finished. */
+  resettle(): Promise<void> {
+    return this.#command(async () => {
+      if (this.#finished) return
+      await this.#pinsOf(this.#session())
+      this.#trySettle("after a question moved")
+    })
+  }
+
   /**
    * Writes the session's run state from what its run waits in: waiting while a question is open on its current run
-   * (on the `ask_manager` item's assignee, else on the owner), or while its cost is at or over its cap (on the open
+   * (on each question's addressee), or while its cost is at or over its cap (on the open
    * cap item's assignee, else the pinned manager); else busy while a worker is being spawned or is sure
    * to be (a re-advance, an approved call the office runs, or a message or an answer held for the next job), or while
    * a worker runs the run and it isn't at its turn; else idle. A starting session moves to busy only once its reply
@@ -1947,9 +1978,8 @@ export class SessionActor implements LiveCalls {
       const session = store.getSession(this.sessionId)
       if (session === undefined || !SETTLED.includes(session.status)) return false
       if (this.#pins === null) throw new Error("the pinned company isn't read yet")
-      const owner = session.opened_by ?? this.#pins.ceo
       const asks = this.#runId === null ? [] : store.listQuestions({ runId: this.#runId, status: "open" })
-      const who = asks.map((q) => (q.source === "ask_manager" ? this.#assignee(q) : owner))
+      const who: (string | null)[] = asks.map((q) => q.addressee)
       const held = overCap(session, this.#pins)
       if (held) who.push(this.#capItem(session)?.assignee ?? this.#pins.manager)
       const run = this.#run
@@ -1969,12 +1999,6 @@ export class SessionActor implements LiveCalls {
     })
     if (this.#runId !== null) this.#ctx.runChanged?.(this.#runId)
     return wrote
-  }
-
-  /** Who an `ask_manager` question waits on: its work item's assignee. */
-  #assignee(question: QuestionRecord): string | null {
-    const item = question.work_item_id ? this.#ctx.store.getWorkItem(question.work_item_id) : undefined
-    return item?.assignee ?? null
   }
 
   /**
@@ -2396,7 +2420,7 @@ export class SessionActor implements LiveCalls {
       await this.#pinsOf(session)
       const permissions = await this.#approvals.permissions(runId, this.#onQuestion)
       const tools = spec.groups({ session, runId, onQuestion: this.#onQuestion, permissions })
-      const ask = this.#askUser(session, runId, spec)
+      const ask = this.#askUser(session, runId)
       const job = chatJob(spec, tools, {
         kind: run.kind,
         session,
@@ -4191,7 +4215,13 @@ export class SessionActor implements LiveCalls {
 
   /** Who answers for the person: the session's opener, else the pinned CEO. */
   async #owner(session: SessionRecord): Promise<string | null> {
-    return session.opened_by ?? (await this.#pinsOf(session)).ceo
+    return approverOf(session, (await this.#pinsOf(session)).ceo)
+  }
+
+  /** `#owner` of `session` (the stored session by default) as known now, once the pinned company is read: null
+   *  before, and when nobody answers for it. */
+  #approverNow(session: SessionRecord = this.#session()): string | null {
+    return approverOf(session, this.#pins?.ceo ?? null)
   }
 
   /** Interrupts the workspace's file calls and cuts off the terminal's calls in flight, whose commands then stop:

@@ -6,7 +6,7 @@ import { totalsText } from "../company/format"
 import { CompanyList, type ListProps } from "../company/list"
 import { createPrefs } from "../company/prefs"
 import { fromTeams, fromTree, holds, keep, personOf, type Item } from "../company/rows"
-import { branchStatus, cards, inOffice, needsYou, statusByPerson, totals, type OfficeFilter } from "../company/status"
+import { branchStatus, inOffice, needsYou, statusByPerson, totals, type OfficeFilter } from "../company/status"
 import { byTeam } from "../company/teams"
 import { Panel } from "../company/panel"
 import { Toolbar } from "../company/toolbar"
@@ -45,16 +45,8 @@ export default function Company() {
   const sessions = createMemo(() => inOffice(s.sessions, officeFilter()))
   const tree = createMemo(() => buildTree(s.people, s.company))
   const status = createMemo(() => statusByPerson(sessions(), Object.values(s.questions)))
-  const assignee = (id: string) => s.workItems[id]?.assignee
-  const needs = createMemo(() =>
-    needsYou(office.me() ?? "", sessions(), Object.values(s.questions), s.company?.ceo ?? null, assignee),
-  )
-  // An ask_manager card goes to its work item's assignee (the asker's manager at the session's commit): read each
-  // such work item once. Open ask_manager cards are few.
-  createEffect(() => {
-    for (const q of cards(Object.values(s.questions)))
-      if (q.source === "ask_manager" && q.work_item_id) office.loadWorkItem(q.work_item_id)
-  })
+  // Each card names who answers it: its addressee.
+  const needs = createMemo(() => needsYou(office.me() ?? "", sessions(), Object.values(s.questions)))
   const groups = createMemo(() => new Map(s.groups.map((g) => [g.id, g])))
   const items = createMemo(() => {
     const t = teamView() ? byTeam(s.people, s.groups) : undefined

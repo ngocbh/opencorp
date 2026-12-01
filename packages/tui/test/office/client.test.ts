@@ -36,12 +36,12 @@ test("a prompt sent while an interrupted reply ends waits for the next reply", a
   expect(prompts).toEqual(["go", "then this"])
 })
 
-test("a prompt to a waiting session answers its open ask_user question", async () => {
+test("a prompt to a waiting session from its addressee answers its open question, and anyone else's is a message", async () => {
   office = createFakeOffice()
   const prompts: string[] = []
   office.onPrompt((_, req) => prompts.push(req.text))
   const id = office.state.sessions[0].id
-  const q = office.addQuestion({ session_id: id, source: "ask_user" })
+  const q = office.addQuestion({ session_id: id, source: "ask_question", addressee: "ngocbh" })
   office.updateSession(id, { status: "waiting", waiting_on: ["ngocbh"] })
   await client().sessions.prompt(id, { text: "yes, go on" })
   const answered = await client().questions.get(q.id)
@@ -85,7 +85,7 @@ test("today's office serves hires, the session routes, and the question card rou
   await client().sessions.interrupt(id)
   await client().sessions.costCap(id, { cost_cap_usd: 5 })
   await client().sessions.end(id)
-  const q = office.addQuestion({ session_id: id, source: "ask_user" })
+  const q = office.addQuestion({ session_id: id, source: "ask_question" })
   expect((await client().questions.stop(q.id)).answer_kind).toBe("interrupted")
 })
 

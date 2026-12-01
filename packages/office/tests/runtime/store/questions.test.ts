@@ -93,11 +93,11 @@ test("answer is null until answered", () => {
   const q = store.addQuestion(question(sid))
   expect(q.answer).toBeNull()
   expect(rawAnswer(store, q.id)).toBeNull()
-  const answered = store.answerQuestion(q.id, null, "text", "ngocbh")
+  const answered = store.answerQuestion(q.id, null, "text", { person: "ngoc" })
   expect(answered.status).toBe("answered")
   expect(answered.answer).toBeNull()
   expect(rawAnswer(store, q.id)).toBe("null")
-  const other = store.answerQuestion(store.addQuestion(question(sid)).id, { db: "pg" }, "option")
+  const other = store.answerQuestion(store.addQuestion(question(sid)).id, { db: "pg" }, "option", "office")
   expect(other.answer).toEqual({ db: "pg" })
   expect(other.answer_kind).toBe("option")
   expect(events.at(-1)!.type).toBe("question.updated")
@@ -114,7 +114,7 @@ test.each([
   const { store, sid } = withSession()
   const q = store.addQuestion(question(sid))
   for (const step of path as ("answer" | Status)[]) {
-    if (step === "answer") store.answerQuestion(q.id, "x", "text")
+    if (step === "answer") store.answerQuestion(q.id, "x", "text", "office")
     else store.setQuestionStatus(q.id, step)
   }
   expect(thrown(() => store.setQuestionStatus(q.id, bad as Status))).toBeInstanceOf(InvalidTransition)
@@ -123,11 +123,11 @@ test.each([
 test("status happy paths", () => {
   const { store, sid } = withSession()
   const a = store.addQuestion(question(sid))
-  store.answerQuestion(a.id, "x", "text")
+  store.answerQuestion(a.id, "x", "text", "office")
   expect(store.setQuestionStatus(a.id, "consumed").answer).toBe("x")
   const b = store.addQuestion(question(sid))
   expect(store.setQuestionStatus(b.id, "stale").status).toBe("stale")
-  expect(thrown(() => store.answerQuestion(b.id, "late", "text"))).toBeInstanceOf(InvalidTransition)
+  expect(thrown(() => store.answerQuestion(b.id, "late", "text", "office"))).toBeInstanceOf(InvalidTransition)
   expect(thrown(() => store.setQuestionStatus(b.id, "answered"))).toBeInstanceOf(InvalidTransition)
 })
 
@@ -135,7 +135,7 @@ test("lose answer moves an answered question to stale and drops the answer", () 
   const { store, sid } = withSession()
   const events = recordEvents(store)
   const q = store.addQuestion(question(sid))
-  store.answerQuestion(q.id, "Approve", "option", "ngocbh")
+  store.answerQuestion(q.id, "Approve", "option", { person: "ngoc" })
   const lost = store.loseAnswer(q.id)
   expect(lost.status).toBe("stale")
   expect([lost.answer, lost.answer_kind, lost.answered_by]).toEqual([null, null, null])
@@ -151,7 +151,7 @@ test.each([
   const { store, sid } = withSession()
   const q = store.addQuestion(question(sid))
   for (const step of path as ("answer" | Status)[]) {
-    if (step === "answer") store.answerQuestion(q.id, "x", "text")
+    if (step === "answer") store.answerQuestion(q.id, "x", "text", "office")
     else store.setQuestionStatus(q.id, step)
   }
   expect(thrown(() => store.loseAnswer(q.id))).toBeInstanceOf(InvalidTransition)
@@ -160,8 +160,8 @@ test.each([
 test("first answer wins", () => {
   const { store, sid } = withSession()
   const q = store.addQuestion(question(sid))
-  store.answerQuestion(q.id, "first", "text")
-  expect(thrown(() => store.answerQuestion(q.id, "second", "text"))).toBeInstanceOf(InvalidTransition)
+  store.answerQuestion(q.id, "first", "text", "office")
+  expect(thrown(() => store.answerQuestion(q.id, "second", "text", "office"))).toBeInstanceOf(InvalidTransition)
   expect(store.getQuestion(q.id)!.answer).toBe("first")
 })
 
@@ -175,12 +175,29 @@ test("update question fields", () => {
   expect(thrown(() => store.updateQuestion(q.id, { status: "answered" }))).toBeInstanceOf(StoreError)
 })
 
+test("who may answer a question changes only by readdressing it while it is open", () => {
+  const { store, sid } = withSession()
+  const q = store.addQuestion(question(sid, { addressee: "kai" }))
+  for (const change of [{ addressee: "minh" }, { addressee_session: sid }, { fallback_note: "x" }, { asked_to: "manager" }]) {
+    expect(thrown(() => store.updateQuestion(q.id, change))).toBeInstanceOf(StoreError)
+  }
+  const events: string[] = []
+  store.addListener((event) => events.push(event.type))
+  const moved = store.readdressQuestion(q.id, "ngoc", "@ngoc took the question")
+  expect([moved.addressee, moved.addressee_session, moved.fallback_note]).toEqual(["ngoc", null, "@ngoc took the question"])
+  expect(store.getQuestion(q.id)).toEqual(moved)
+  expect(events).toEqual(["question.updated"])
+  store.answerQuestion(q.id, "A", "text", { person: "ngoc" })
+  expect(thrown(() => store.readdressQuestion(q.id, "kai", "back"))).toBeInstanceOf(InvalidTransition)
+  expect(store.getQuestion(q.id)!.addressee).toBe("ngoc")
+})
+
 test("list questions filters", () => {
   const { store, sid } = withSession()
   const a = store.addQuestion(question(sid))
   const b = store.addQuestion(question(sid, { source: "ask", node_id: "n" }))
-  store.answerQuestion(b.id, "x", "text")
-  const open = store.listQuestions({ sessionId: sid, status: "open", source: "ask_user" })
+  store.answerQuestion(b.id, "x", "text", "office")
+  const open = store.listQuestions({ sessionId: sid, status: "open", source: "ask_question" })
   expect(open.map((q) => q.id)).toEqual([a.id])
   const answered = store.listQuestions({ sessionId: sid, status: ["answered", "consumed"] })
   expect(answered.map((q) => q.id)).toEqual([b.id])
@@ -189,7 +206,7 @@ test("list questions filters", () => {
 test("answer is stored as its json dump", () => {
   const { store, sid } = withSession()
   const q = store.addQuestion(question(sid))
-  const got = store.answerQuestion(q.id, { when: new Date("2026-09-30T00:00:00.000Z"), picks: ["a", "b"] }, "text")
+  const got = store.answerQuestion(q.id, { when: new Date("2026-09-30T00:00:00.000Z"), picks: ["a", "b"] }, "text", "office")
   const dumped = { when: "2026-09-30T00:00:00.000Z", picks: ["a", "b"] }
   expect(got.answer).toEqual(dumped)
   expect(store.getQuestion(q.id)!.answer).toEqual(dumped)
@@ -258,7 +275,7 @@ test("an answer that isnt json is refused", () => {
     },
   ]
   for (const answer of answers) {
-    const error = thrown(() => store.answerQuestion(q.id, answer, "text"))
+    const error = thrown(() => store.answerQuestion(q.id, answer, "text", "office"))
     expect(error).toBeInstanceOf(StoreError)
     expect((error as StoreError).message).not.toContain("SECRET")
     expect(store.getQuestion(q.id)!.status).toBe("open")

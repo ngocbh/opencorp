@@ -758,7 +758,7 @@ test("the office runs codex sessions on the harness hooks", async () => {
     const row = office.store.createSession(
       session({ harness: "codex", status: "busy", repo_commit: await office.git.head(), opened_by: "ngocbh" }),
     )
-    const card = office.store.addQuestion(question(row.id, { source: "harness", options: ["Approve"] }))
+    const card = office.store.addQuestion(question(row.id, { source: "harness", addressee: "ngocbh", options: ["Approve"] }))
     await expect(office.codex!.answer(card.id, "Approve", "option")).rejects.toMatchObject({
       status: 422,
       code: "invalid_answer",
@@ -798,7 +798,7 @@ test("build office restores codex sessions on start before the cards sweep", asy
     question(busy.id, { source: "harness", run_id: "turn_1", node_id: "1", options: ["Approve"] }),
   )
   const ended = office.store.createSession(session({ status: "ended", repo_commit: head }))
-  const asked = office.store.addQuestion(question(ended.id, { source: "ask_user" }))
+  const asked = office.store.addQuestion(question(ended.id, { source: "ask_question" }))
   // As loadExtensions does.
   register(office)
   const order: string[] = []
@@ -883,8 +883,8 @@ test("office stop waits for the send backs queued on the office harness and retu
     await office.start()
     const s = office.store.createSession(session({ status: "waiting", repo_commit: await office.git.head() }))
     const discussion = [{ role: "user" as const, text: "why?" }]
-    const q1 = office.store.addQuestion(question(s.id, { source: "ask_user", discussion }))
-    const q2 = office.store.addQuestion(question(s.id, { source: "ask_user", discussion }))
+    const q1 = office.store.addQuestion(question(s.id, { source: "ask_question", addressee: "ngocbh", discussion }))
+    const q2 = office.store.addQuestion(question(s.id, { source: "ask_question", addressee: "ngocbh", discussion }))
     const order: string[] = []
     // Each send-back is answered or refused by the stop, never left hanging.
     const settled = [q1, q2].map((q, i) =>

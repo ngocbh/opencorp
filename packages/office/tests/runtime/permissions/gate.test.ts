@@ -56,7 +56,7 @@ test("host tools run in every mode, each with its note, but a harness session st
     [host("codex", "send"), null],
     [host("codex", "history"), null],
     [host("claude", "stop"), null],
-    [host("company", "ask_manager"), null],
+    [host("company", "ask_question"), null],
     [host("toolbox", "send_mail"), null],
     [host(null, "propose_company"), null],
   ]
@@ -151,7 +151,7 @@ test("an MCP or module tool goes to Auto's check in auto, asks in default and as
 
 test("deny rules refuse first, then ask rules ask with no rule to offer, then allow rules run, in every mode", () => {
   for (const mode of MODES) {
-    for (const source of [MCP, MODULE, MEMORY, FLOW, host("company", "ask_manager"), host("codex", "start")]) {
+    for (const source of [MCP, MODULE, MEMORY, FLOW, host("company", "ask_question"), host("codex", "start")]) {
       const all = [rule("allow", "*"), rule("ask", "*"), rule("deny", "*")]
       expect(decide(source, mode, all)).toEqual({ verdict: "refuse", reason: "Not run: a deny rule: *." })
       const asked = decide(source, mode, [rule("allow", "*"), rule("ask", "*")])
@@ -180,7 +180,7 @@ test("while a rules file doesn't load, every call but a read asks with no rule t
     for (const source of reads) {
       expect(decide(source, mode, [], blocked).verdict).toBe("run")
     }
-    for (const source of [host("workspace", "write_file"), host("company", "ask_manager"), MCP, MEMORY, FLOW]) {
+    for (const source of [host("workspace", "write_file"), host("company", "ask_question"), MCP, MEMORY, FLOW]) {
       const asked = decide(source, mode, [rule("allow", "*")], blocked)
       expect(asked).toEqual(mode === "dontAsk" ? DONT(blocked) : { verdict: "ask", reason: blocked, rules: [] })
       expect(decide(source, mode, [rule("deny", "*")], blocked).verdict).toBe("refuse")
@@ -214,7 +214,7 @@ test("a call sent again after a stop or crash is decided as any other: its first
     const asked = again(MCP, mode, [rule("ask", "*")])
     const ask: CallDecision = { verdict: "ask", reason: "an ask rule: *", rules: [] }
     expect(asked).toEqual(mode === "dontAsk" ? DONT("an ask rule: *") : ask)
-    expect(again(host("company", "ask_manager"), mode, [rule("deny", "*")]).verdict).toBe("refuse")
+    expect(again(host("company", "ask_question"), mode, [rule("deny", "*")]).verdict).toBe("refuse")
     // While a rules file doesn't load, its deny rules aren't known: the call asks, or dontAsk refuses it.
     expect(again(MEMORY, mode, [], "rules.yaml doesn't load").verdict).toBe(mode === "dontAsk" ? "refuse" : "ask")
   }

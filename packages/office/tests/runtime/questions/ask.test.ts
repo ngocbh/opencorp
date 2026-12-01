@@ -1,15 +1,26 @@
-/** The office side of a run's ask_user: the handler, and storing each call's question once until it is answered. */
+/** The office side of a run's questions: yian's ask slot (a flow's `ask` node; a model's `ask_user` is refused), an
+ *  `ask_question`'s question, and storing each call's question once until it is answered. */
 import { inspectRun, type PendingCall, pendingCalls } from "@ngocbh/yian/run"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { isPending, pending, ToolSet } from "@ngocbh/yian/tools"
 import { Question } from "@opencorp/protocol"
 import { loadRepo } from "../../../src/company/loader.ts"
-import { Answers, ASK_MANAGER_CALL, isAskManagerCall, makeAskUser, type OnQuestion } from "../../../src/runtime/questions/ask.ts"
+import {
+  Answers,
+  ASK_QUESTION_CALL,
+  askedQuestion,
+  isAskQuestionCall,
+  makeAskUser,
+  type OnQuestion,
+  reply,
+  USE_ASK_QUESTION,
+} from "../../../src/runtime/questions/ask.ts"
 import { INTERRUPTED } from "../../../src/runtime/questions/format.ts"
 import { DuplicateKey, NotFound, StoreError, newId, type QuestionRecord } from "../../../src/runtime/store/store.ts"
 import { companyTools } from "../../../src/tools/work.ts"
 import { EXIT_OK } from "../../../src/runtime/worker/main.ts"
 import { ASK_KEYS, AskRefused, type AskRequest, askUserStub, BaseHandlers } from "../../../src/runtime/worker/rpc.ts"
+import { isReportedToolError } from "@ngocbh/yian/tools"
 import { openStore, question, session, workItem } from "../store/helpers.ts"
 import { fakeLlm } from "../../features/chat/helpers.ts"
 import { company } from "../../tools/helpers.ts"
@@ -33,6 +44,8 @@ const PAGES = [
 const SCHEMA = [{ name: "DB", type: "str", required: true }]
 const CALL = "run-1/reply/1/0"
 const NODE_CALL = "run-1/sop#0/ask"
+/** Who the questions of these tests' sessions are for. */
+const TO = { addressee: "ngoc" }
 
 function modelCall(over?: Partial<AskRequest>): AskRequest {
   return {
@@ -75,9 +88,9 @@ class Desk {
   }
 }
 
-test("the handler passes composers check and takes its calls", async () => {
+test("the handler passes composers check, takes an ask node's call and refuses a model's ask_user", async () => {
   const desk = new Desk("B")
-  const handler = makeAskUser(session(), "run-1", desk.call)
+  const handler = makeAskUser(session(), "run-1", desk.call, TO)
   // Yian's ask slot hands the request with camelCase fields, adapted to an AskRequest as askUserStub does.
   const tools = new ToolSet({
     ask: (r) =>
@@ -93,9 +106,9 @@ test("the handler passes composers check and takes its calls", async () => {
         r.callId,
       ),
   })
-  expect(await tools.invoke("ask_user", { question: "A or B?", options: '["A","B"]' }, { callId: CALL })).toBe(
-    'The user chose "B" (option 2 of the 2 shown).',
-  )
+  const refused = await tools.invoke("ask_user", { question: "A or B?" }, { callId: CALL }).catch((e: unknown) => e)
+  expect(refused).toBeInstanceOf(AskRefused)
+  expect((refused as Error).message).toBe(USE_ASK_QUESTION)
   desk.answer = { DB: "sqlite" }
   const call = askNodeCall()
   expect(
@@ -111,18 +124,15 @@ test("the handler passes composers check and takes its calls", async () => {
       { callId: NODE_CALL },
     ),
   ).toEqual({ DB: "sqlite" })
-  expect(desk.asked.map((q) => [q.source, q.call_id])).toEqual([
-    ["ask_user", CALL],
-    ["ask", NODE_CALL],
-  ])
+  expect(desk.asked.map((q) => [q.source, q.call_id, q.addressee])).toEqual([["ask", NODE_CALL, "ngoc"]])
   expect(new Set<string>(ASK_KEYS)).toEqual(new Set(Object.keys(modelCall())))
 })
 
-test("the handler answers through the workers stub", async () => {
+test("the handler answers through the workers stub, and a model's ask_user reads why it is refused", async () => {
   const store = openStore()
   const s = store.createSession(session())
   const answers = new Answers(store)
-  const handler = makeAskUser(s, "r1", (q, o) => answers.ask(q, o))
+  const handler = makeAskUser(s, "r1", (q, o) => answers.ask(q, o), TO)
   const rpc = await officeEnd(
     new (class extends BaseHandlers {
       override askUser(_w: unknown, r: AskRequest, callId: string) {
@@ -132,98 +142,86 @@ test("the handler answers through the workers stub", async () => {
     { concurrent: true },
   )
   const tools = new ToolSet({ ask: askUserStub(rpc) })
-  const ask = () => tools.invoke("ask_user", { question: "A or B?", options: ["A", "B"] }, { callId: "r1/reply/1/0" })
+  const refused = await tools.invoke("ask_user", { question: "A or B?" }, { callId: "r1/reply/1/0" }).catch((e) => e)
+  expect(isReportedToolError(refused)).toBe(true)
+  expect((refused as Error).message).toBe(`error: ${USE_ASK_QUESTION}`)
+  expect(store.listQuestions({ sessionId: s.id })).toEqual([])
+  const call = askNodeCall({ node_id: "sop#0/ask" })
+  const node = { prompt: call.question, questions: call.questions, answerSchema: call.answer_schema, nodeId: call.node_id }
+  const ask = () => tools.invokeTrusted("ask", node, { callId: "r1/sop#0/ask" })
   expect(isPending(await ask())).toBe(true)
   const stored = store.listQuestions({ sessionId: s.id })
-  expect(stored.map((q) => [q.status, q.call_id, q.options])).toEqual([["open", "r1/reply/1/0", ["A", "B"]]])
-  store.answerQuestion(stored[0]!.id, "B", "option")
-  const chosen = 'The user chose "B" (option 2 of the 2 shown).'
-  expect(await ask()).toBe(chosen)
+  expect(stored.map((q) => [q.status, q.call_id, q.addressee])).toEqual([["open", "r1/sop#0/ask", "ngoc"]])
+  store.answerQuestion(stored[0]!.id, { DB: "sqlite" }, "option", "office")
+  const chosen = { DB: "sqlite" }
+  expect(await ask()).toEqual(chosen)
   expect(store.getQuestion(stored[0]!.id)!.status).toBe("consumed")
   // A call whose reply was lost is invoked again and still gets the answer.
-  expect(await ask()).toBe(chosen)
+  expect(await ask()).toEqual(chosen)
   expect(store.listQuestions({ sessionId: s.id })).toHaveLength(1)
 })
 
-test("a model call stores a flat question and returns the formatted answer", async () => {
+test("an ask_question call's question is the model's, flat, of its addressee", () => {
   const s = session({ work_item_id: "01J9ZZZZZZZZZZZZZZZZZZZZZZ" })
-  const desk = new Desk("Back off")
-  const got = await makeAskUser(s, "run-1", desk.call, { names: ["minh"] })(modelCall(), CALL)
-  expect(got).toBe('The user chose "Back off" (option 2 of the 2 shown).')
-  expect(desk.asked.length).toBe(1)
-  const q = desk.asked[0]!
-  expect([q.source, q.node_id, q.asker, q.session_id, q.run_id, q.work_item_id, q.call_id]).toEqual([
-    "ask_user",
-    null,
-    "minh",
-    s.id,
-    "run-1",
-    s.work_item_id,
-    CALL,
+  const args = { question: "Retry or back off?", options: ["Retry", "Back off", "Chat about this", "Stop Minh"] }
+  const named = { addressee: "kai", askedTo: "@kai", workItemId: s.work_item_id, names: ["minh", "Minh"] }
+  const q = askedQuestion(s, "run-1", CALL, args, named)
+  expect(q.asked_to).toBe("@kai")
+  expect([q.source, q.node_id, q.asker, q.addressee, q.addressee_session, q.session_id, q.run_id, q.call_id]).toEqual([
+    "ask_question", null, "minh", "kai", null, s.id, "run-1", CALL,
   ])
-  expect(q.options).toEqual(["Retry", "Back off"])
-  expect(q.questions).toBeNull()
-  expect(q.answer_schema).toEqual([])
-  expect(q.status).toBe("open")
+  expect([q.work_item_id, q.question, q.options, q.questions, q.answer_schema, q.status]).toEqual([
+    s.work_item_id, "Retry or back off?", ["Retry", "Back off"], null, [], "open",
+  ])
   expect(Question.parse(q)).toEqual(q)
-
-  const { store, sid, answers } = setup()
-  const stored = store.getSession(sid)!
-  const open = await makeAskUser(stored, "run-1", (question, o) => answers.ask(question, o))(modelCall(), CALL)
-  expect(isPending(open)).toBe(true)
-  expect(store.listQuestions({ sessionId: sid }).map((x) => x.status)).toEqual(["open"])
+  // Options in any other shape are dropped, and the question still asks.
+  expect(askedQuestion(s, "run-1", CALL, { question: "Fine?", options: { x: 1 } }, { ...TO, askedTo: null, workItemId: null }).options)
+    .toEqual([])
 })
 
-test("a model call with bad options still asks", async () => {
-  const desk = new Desk("fine", "text")
-  expect(await makeAskUser(session(), "run-1", desk.call)(modelCall({ options: { x: 1 } }), CALL)).toBe(
-    "The user answered: fine",
-  )
-  expect(desk.asked[0]!.options).toEqual([])
-})
-
-test("a model call with a blank question is refused and stores nothing", async () => {
-  const { store, sid, answers } = setup()
-  const handler = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o))
-  for (const question of ["", "   ", null]) {
-    const error = await handler(modelCall({ question }), CALL).then(
-      () => undefined,
-      (e: unknown) => e,
-    )
-    expect(error).toBeInstanceOf(AskRefused)
-    expect((error as Error).message).toBe("ask_user question is blank: write the question to ask the user")
+test("an ask_question call with a blank question or text that is not valid is refused without it", () => {
+  const s = session()
+  const ask = (args: Record<string, unknown>) => () => askedQuestion(s, "run-1", CALL, args, { ...TO, askedTo: null, workItemId: null })
+  for (const question of ["", "   ", null, 7]) {
+    expect(ask({ question })).toThrow(new RangeError("the question is blank: write the question to ask"))
   }
+  for (const args of [{ question: "Which \ud800?" }, { question: "Which?", options: ["A", "B\ud800"] }]) {
+    expect(ask(args)).toThrow(new RangeError("the question and its options must be valid text"))
+  }
+})
+
+test("a model's ask_user is refused and stores nothing", async () => {
+  const { store, sid, answers } = setup()
+  const handler = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o), TO)
+  const error = await handler(modelCall(), CALL).catch((e: unknown) => e)
+  expect(error).toBeInstanceOf(AskRefused)
+  expect((error as Error).message).toBe(USE_ASK_QUESTION)
   expect(store.listQuestions({ sessionId: sid })).toEqual([])
 })
 
-test("a model call with text that is not valid is refused without it", async () => {
+test("an ask node of a session nobody answers for is refused and stores nothing", async () => {
   const { store, sid, answers } = setup()
-  const handler = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o))
-  for (const over of [{ question: "Which \ud800?" }, { options: ["A", "B\ud800"] }]) {
-    const error = await handler(modelCall(over), CALL).then(
-      () => undefined,
-      (e: unknown) => e,
-    )
-    expect(error).toBeInstanceOf(AskRefused)
-    expect((error as Error).message).toBe("ask_user question and options must be valid text")
-  }
+  const handler = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o), { addressee: null })
+  const error = await handler(askNodeCall(), NODE_CALL).catch((e: unknown) => e)
+  expect((error as Error).message).toBe("nobody may answer this session's questions")
   expect(store.listQuestions({ sessionId: sid })).toEqual([])
 })
 
 test("an ask node call with an empty question still asks", async () => {
   const { store, sid, answers } = setup()
-  const handler = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o))
+  const handler = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o), TO)
   expect(isPending(await handler(askNodeCall({ question: "" }), NODE_CALL))).toBe(true)
   expect(store.listQuestions({ sessionId: sid }).map((q) => [q.source, q.question])).toEqual([["ask", ""]])
 })
 
 test("an ask node call keeps its node pages and schema", async () => {
   const desk = new Desk({ DB: "sqlite" })
-  const got = await makeAskUser(session(), "run-1", desk.call)(askNodeCall(), NODE_CALL)
+  const got = await makeAskUser(session(), "run-1", desk.call, TO)(askNodeCall(), NODE_CALL)
   expect(got).toEqual({ DB: "sqlite" })
   expect(desk.asked.length).toBe(1)
   const q = desk.asked[0]!
   expect([q.source, q.node_id, q.title, q.question, q.call_id]).toEqual(["ask", "sop#0/ask", "Setup", "", NODE_CALL])
+  expect([q.asker, q.addressee, q.addressee_session]).toEqual(["minh", "ngoc", null])
   expect(q.questions![0]!.options[0]!.description).toBe("local")
   expect(q.answer_schema[0]!.name).toBe("DB")
   expect(q.options).toEqual([])
@@ -242,7 +240,7 @@ test("an ask node from a real flow stores its pages", async () => {
   const b = base()
   writeFiles(b.pin, { "flows/paged.yaml": PAGED })
   const job = makeJob(b, "flows/paged.yaml", { inputs: {} })
-  const ask = makeAskUser(s, job.run_id, (q, o) => answers.ask(q, o))
+  const ask = makeAskUser(s, job.run_id, (q, o) => answers.ask(q, o), TO)
   const handlers = new (class extends Recorder {
     override askUser(_w: unknown, request: AskRequest, callId?: string): unknown {
       this.asked.push(request)
@@ -267,13 +265,14 @@ test("an ask node from a real flow stores its pages", async () => {
   ])
 })
 
-test("a carried discussion reaches the answer", async () => {
-  const handler = makeAskUser(session(), "run-1", new Desk("x", "text").call, {
-    carried: () => [{ role: "user", text: "before" }],
-  })
-  expect(await handler(modelCall(), CALL)).toEndWith(
+test("a carried discussion reaches a model question's answer, and an ask node gets its value as it is", async () => {
+  const carried = () => [{ role: "user" as const, text: "before" }]
+  const q = askedQuestion(session(), "run-1", CALL, { question: "Which?" }, { ...TO, askedTo: null, workItemId: null })
+  expect(reply(new Desk("x", "text").call(q), carried)).toEndWith(
     '[{"role":"note","text":"from an earlier, expired question"},{"role":"user","text":"before"}]',
   )
+  const handler = makeAskUser(session(), "run-1", new Desk("x", "text").call, { ...TO, carried })
+  expect(await handler(askNodeCall(), NODE_CALL)).toBe("x")
 })
 
 test("a malformed request is refused without its values", async () => {
@@ -282,7 +281,7 @@ test("a malformed request is refused without its values", async () => {
     questions: [{ question: "sk-SECRET", header: 7, options: [] }],
     title: { sk: "nested" },
   })
-  const error = await makeAskUser(session(), "run-1", desk.call)(request, NODE_CALL).then(
+  const error = await makeAskUser(session(), "run-1", desk.call, TO)(request, NODE_CALL).then(
     () => undefined,
     (e: unknown) => e,
   )
@@ -302,20 +301,20 @@ function setup() {
   return { store, sid, answers, lines }
 }
 
-/** An `ask_manager` question of session `sid` and its work item. */
+/** An `ask_question` to the manager of session `sid`, and the work item it files for them. */
 function managerQuestion(sid: string, callId = CALL) {
-  const item = workItem({ kind: "question" })
-  const q = question(sid, { source: "ask_manager", work_item_id: item.id, call_id: callId })
+  const item = workItem({ kind: "question", assignee: "ngocbh" })
+  const q = question(sid, { work_item_id: item.id, call_id: callId, addressee: "ngocbh", asked_to: "manager" })
   return { item, q }
 }
 
 test("ask stores then blocks until answered and marks consumed", () => {
   const { store, sid, answers } = setup()
-  const q = question(sid, { call_id: CALL })
+  const q = question(sid, { call_id: CALL, addressee: "ngocbh" })
   const first = answers.ask(q)
   expect([first.id, first.status]).toEqual([q.id, "open"])
   expect(store.listQuestions({ sessionId: sid, status: "open" }).map((s) => s.id)).toEqual([q.id])
-  store.answerQuestion(q.id, "pg", "text", "ngocbh")
+  store.answerQuestion(q.id, "pg", "text", { person: "ngocbh" })
   const got = answers.ask(question(sid, { call_id: CALL }))
   expect([got.id, got.answer, got.status]).toEqual([q.id, "pg", "consumed"])
   expect(store.getQuestion(q.id)!.status).toBe("consumed")
@@ -323,12 +322,12 @@ test("ask stores then blocks until answered and marks consumed", () => {
 
 test("a question that goes stale raises", async () => {
   const { store, sid, answers } = setup()
-  const ask = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o))
-  expect(isPending(await ask(modelCall(), CALL))).toBe(true)
-  const q = store.getQuestionByCall(CALL)!
-  answers.closedCall("run-1", CALL, "cancelled")
+  const ask = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o), TO)
+  expect(isPending(await ask(askNodeCall(), NODE_CALL))).toBe(true)
+  const q = store.getQuestionByCall(NODE_CALL)!
+  answers.closedCall("run-1", NODE_CALL, "cancelled")
   expect(store.getQuestion(q.id)!.status).toBe("stale")
-  const error = await ask(modelCall(), CALL).then(
+  const error = await ask(askNodeCall(), NODE_CALL).then(
     () => undefined,
     (e: unknown) => e,
   )
@@ -339,7 +338,7 @@ test("a question that goes stale raises", async () => {
 test("an ask node asked again finds its stored question", () => {
   const { store, sid, answers } = setup()
   const first = store.addQuestion(question(sid, { source: "ask", node_id: "sop#0/ask", call_id: NODE_CALL }))
-  store.answerQuestion(first.id, "kept", "text")
+  store.answerQuestion(first.id, "kept", "text", "office")
   const got = answers.ask(question(sid, { source: "ask", node_id: "sop#0/ask", call_id: NODE_CALL }))
   expect(got.id).toBe(first.id)
   expect(got.answer).toBe("kept")
@@ -376,7 +375,7 @@ test("a store error after the answer does not cancel the work item", () => {
   const { store, sid, answers } = setup()
   const { item, q } = managerQuestion(sid)
   answers.ask(q, { workItem: item })
-  store.answerQuestion(q.id, "pg", "text", "ngocbh")
+  store.answerQuestion(q.id, "pg", "text", { person: "ngocbh" })
   expect(store.getWorkItem(item.id)!.status).toBe("done")
   const setQuestionStatus = store.setQuestionStatus.bind(store)
   store.setQuestionStatus = () => {
@@ -428,10 +427,10 @@ test("carried returns the expired questions discussion or nothing", () => {
 
 test("a handler called twice with one call id stores one question", async () => {
   const { store, sid, answers } = setup()
-  const ask = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o))
-  expect(isPending(await ask(modelCall(), CALL))).toBe(true)
-  expect(isPending(await ask(modelCall(), CALL))).toBe(true)
-  expect(store.listQuestions({ sessionId: sid }).map((q) => q.call_id)).toEqual([CALL])
+  const ask = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o), TO)
+  expect(isPending(await ask(askNodeCall(), NODE_CALL))).toBe(true)
+  expect(isPending(await ask(askNodeCall(), NODE_CALL))).toBe(true)
+  expect(store.listQuestions({ sessionId: sid }).map((q) => q.call_id)).toEqual([NODE_CALL])
 })
 
 test("a call id from another run is refused", () => {
@@ -485,7 +484,7 @@ function approvalCard(sid: string) {
   })
 }
 
-test("an interrupted approval call answers its card interrupted, as an ask_user's does", () => {
+test("an interrupted approval call answers its card interrupted, as a model question's is", () => {
   const { store, sid, answers } = setup()
   const q = answers.ask(approvalCard(sid))
   const got = answers.closedCall("run-1", CALL, "interrupted")!
@@ -506,7 +505,7 @@ test("a crashed approval call makes its card stale", () => {
   expect([store.getQuestion(q.id)!.status, store.getQuestion(q.id)!.answer_kind]).toEqual(["stale", null])
 })
 
-test("a closed call interrupts an ask manager question and closes its item", () => {
+test("a closed call interrupts a question to the manager and closes its item", () => {
   const { store, sid, answers, lines } = setup()
   const { item, q } = managerQuestion(sid)
   answers.ask(q, { workItem: item })
@@ -523,6 +522,20 @@ test("a closed call interrupts an ask manager question and closes its item", () 
   expect(lines).toEqual([])
 })
 
+test("an answered question leaves its session's own work item open: only the manager's item is its to settle", () => {
+  const { store, answers } = setup()
+  const own = store.createWorkItem(workItem())
+  const sid = store.createSession(session({ work_item_id: own.id })).id
+  const q = answers.ask(question(sid, { work_item_id: own.id, call_id: CALL }))
+  store.answerQuestion(q.id, "pg", "text", { person: "ngoc" })
+  store.setQuestionStatus(q.id, "consumed")
+  expect(store.getWorkItem(own.id)!.status).toBe("open")
+  const { item, q: asked } = managerQuestion(sid, "run-1/reply/2/0")
+  answers.ask(asked, { workItem: item })
+  store.answerQuestion(asked.id, "pg", "text", { person: "ngocbh" })
+  expect([store.getWorkItem(item.id)!.status, store.getWorkItem(own.id)!.status]).toEqual(["done", "open"])
+})
+
 test("a closed call of another run or an answered question changes nothing", () => {
   const { store, sid, answers } = setup()
   const open = answers.ask(question(sid, { call_id: CALL }))
@@ -534,7 +547,7 @@ test("a closed call of another run or an answered question changes nothing", () 
   expect(store.getQuestion(open.id)!.status).toBe("open")
   expect(store.getQuestion(other.id)!.status).toBe("open")
   expect(store.getQuestion(misnamed.id)!.status).toBe("open")
-  store.answerQuestion(open.id, "pg", "text")
+  store.answerQuestion(open.id, "pg", "text", "office")
   expect(answers.closedCall("run-1", CALL, "interrupted")!.status).toBe("answered")
   expect([store.getQuestion(open.id)!.status, store.getQuestion(open.id)!.answer]).toEqual(["answered", "pg"])
 })
@@ -544,7 +557,7 @@ function pendingCall(over: Partial<PendingCall>): PendingCall {
   return {
     callId: CALL,
     node: "reply",
-    tool: "ask_user",
+    tool: ASK_QUESTION_CALL,
     arguments: null,
     pendingSeq: 1,
     deadline: null,
@@ -563,37 +576,43 @@ test("reconcile marks an unlisted question stale and stores an unstored call", a
   const kept = answers.ask(question(sid, { call_id: "run-1/reply/4/0" }))
   const other = store.addQuestion(question(sid, { run_id: "run-2", call_id: "run-2/reply/1/0" }))
   const answered = answers.ask(question(sid, { call_id: "run-1/reply/5/0" }))
-  store.answerQuestion(answered.id, "pg", "text")
+  store.answerQuestion(answered.id, "pg", "text", "office")
   const calls = [
     pendingCall({ callId: "run-1/reply/2/0", arguments: { question: "Which city?", options: ["Paris", "Rome"] } }),
     pendingCall({ callId: "run-1/reply/4/0", arguments: { question: "Which db?" } }),
-    pendingCall({ callId: "run-1/reply/6/0", tool: ASK_MANAGER_CALL, arguments: { question: "Deploy now?" } }),
+    pendingCall({ callId: "run-1/reply/6/0", arguments: { question: "Deploy now?", to: "manager" } }),
+    // A model's ask_user is no question here: nothing is stored for it.
+    pendingCall({ callId: "run-1/reply/7/0", tool: "ask_user", arguments: { question: "Old?" } }),
   ]
-  const askUser = makeAskUser(s, "run-1", (q, o) => answers.ask(q, o))
+  const askUser = makeAskUser(s, "run-1", (q, o) => answers.ask(q, o), TO)
   const tools = companyTools(store, loadRepo(company()), s, "run-1", (q, o) => answers.ask(q, o))
-  const askManager = (args: Record<string, unknown>, callId: string) => tools.ask_manager!.call(args, { callId })
-  await answers.reconcile("run-1", calls, { askUser, askManager })
+  const askQuestion = (args: Record<string, unknown>, callId: string) => tools.ask_question!.call(args, { callId })
+  await answers.reconcile("run-1", calls, { askUser, askQuestion })
   expect(store.getQuestion(unlisted.id)!.status).toBe("stale")
   expect(store.getQuestion(kept.id)).toEqual(kept)
   expect(store.getQuestion(other.id)!.status).toBe("open")
   expect([store.getQuestion(answered.id)!.status, store.getQuestion(answered.id)!.answer]).toEqual(["answered", "pg"])
   const stored = store.listQuestions({ runId: "run-1", status: "open" })
-  expect(stored.map((q) => [q.call_id, q.source, q.question, q.options])).toEqual([
-    ["run-1/reply/4/0", "ask_user", "Which db?", []],
-    ["run-1/reply/2/0", "ask_user", "Which city?", ["Paris", "Rome"]],
-    ["run-1/reply/6/0", "ask_manager", "Deploy now?", []],
+  // Each addressee comes from the call's `to` and the pinned company: the session's approver, its CEO, or the manager.
+  expect(stored.map((q) => [q.call_id, q.source, q.question, q.options, q.addressee, q.asked_to])).toEqual([
+    ["run-1/reply/4/0", "ask_question", "Which db?", [], "ngoc", null],
+    ["run-1/reply/2/0", "ask_question", "Which city?", ["Paris", "Rome"], "ngocbh", null],
+    ["run-1/reply/6/0", "ask_question", "Deploy now?", [], "ngocbh", "manager"],
   ])
   const item = store.getWorkItem(stored[2]!.work_item_id!)!
-  expect([item.status, item.assignee]).toEqual(["open", "ngocbh"])
+  expect([item.status, item.assignee, item.kind]).toEqual(["open", "ngocbh", "question"])
   expect(store.listQuestions({ sessionId: sid })).toHaveLength(6)
   expect(lines).toEqual([])
 })
 
 test("reconcile logs a recorded blank model question and stores nothing", async () => {
   const { store, sid, answers, lines } = setup()
-  const askUser = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o))
-  await answers.reconcile("run-1", [pendingCall({ arguments: { question: " " } })], { askUser })
-  expect(lines).toEqual([`could not store the question of call ${CALL}: AskRefused`])
+  const s = store.getSession(sid)!
+  const tools = companyTools(store, loadRepo(company()), s, "run-1", (q, o) => answers.ask(q, o))
+  const askQuestion = (args: Record<string, unknown>, callId: string) => tools.ask_question!.call(args, { callId })
+  const askUser = makeAskUser(s, "run-1", (q, o) => answers.ask(q, o), TO)
+  await answers.reconcile("run-1", [pendingCall({ arguments: { question: " " } })], { askUser, askQuestion })
+  expect(lines).toEqual([`could not store the question of call ${CALL}: RangeError`])
   expect(store.listQuestions({ sessionId: sid })).toEqual([])
 })
 
@@ -608,7 +627,7 @@ test("reconcile rebuilds an ask node call from its recorded inputs", async () =>
   expect(calls.map((call) => [call.node, call.tool, call.callId])).toEqual([["asked", "ask", `${job.run_id}/asked`]])
 
   const { store, sid, answers, lines } = setup()
-  const askUser = makeAskUser(store.getSession(sid)!, job.run_id, (q, o) => answers.ask(q, o))
+  const askUser = makeAskUser(store.getSession(sid)!, job.run_id, (q, o) => answers.ask(q, o), TO)
   await answers.reconcile(job.run_id, calls, { askUser })
   const stored = store.listQuestions({ sessionId: sid })
   expect(stored.map((q) => [q.source, q.node_id, q.question, q.call_id, q.status, q.title, q.answer_schema])).toEqual([
@@ -621,7 +640,7 @@ test("reconcile rebuilds an ask node call from its recorded inputs", async () =>
     tool: "ask",
     arguments: { prompt: "Setup", questions: [{ question: "Why?", header: "Why" }] },
   })
-  const askRun1 = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o))
+  const askRun1 = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o), TO)
   await answers.reconcile("run-1", [byHand], { askUser: askRun1 })
   const page = store.getQuestionByCall("run-1/sop#0/ask")!
   expect([page.source, page.node_id, page.question]).toEqual(["ask", "sop#0/ask", "Setup"])
@@ -647,7 +666,7 @@ test("reconcile rebuilds an ask node's question as its handler got it: title, pa
 
   // The card the live call showed, and the one a restarted office rebuilds from the log alone.
   const live = setup()
-  await makeAskUser(live.store.getSession(live.sid)!, job.run_id, (q, o) => live.answers.ask(q, o))(
+  await makeAskUser(live.store.getSession(live.sid)!, job.run_id, (q, o) => live.answers.ask(q, o), TO)(
     handlers.asked[0]!,
     `${job.run_id}/pick`,
   )
@@ -658,57 +677,59 @@ test("reconcile rebuilds an ask node's question as its handler got it: title, pa
     2,
   ])
   const { store, sid, answers, lines } = setup()
-  const askUser = makeAskUser(store.getSession(sid)!, job.run_id, (q, o) => answers.ask(q, o))
+  const askUser = makeAskUser(store.getSession(sid)!, job.run_id, (q, o) => answers.ask(q, o), TO)
   await answers.reconcile(job.run_id, pendingCalls(job.log), { askUser })
   expect(store.listQuestions({ sessionId: sid }).map(shown)).toEqual([shown(asked!)])
   expect(lines).toEqual([])
 })
 
-// The company group grants it as `company_ask_manager`; a flow may grant it by its own name, `ask_manager`.
+// The company group grants it as `company_ask_question`; the no-office host grants it by its own name.
 test.each([
-  ["company", "company_ask_manager"],
-  ["ask_manager", "ask_manager"],
-])("reconcile rebuilds an ask_manager call as yian records it [tools: %s]", async (grant, shown) => {
+  ["company", "company_ask_question"],
+  ["ask_question", "ask_question"],
+])("reconcile rebuilds an ask_question call as yian records it [tools: %s]", async (grant, shown) => {
   const fake = await fakeLlm()
-  fake.script({ tool_calls: [{ name: shown, arguments: { question: "Deploy now?" } }] })
+  fake.script({ tool_calls: [{ name: shown, arguments: { question: "Deploy now?", to: "manager" } }] })
   const b = base()
   writeFiles(b.pin, { "flows/managed.yaml": agentFlow("managed", { node: `    tools: [${grant}]\n` }) })
-  const parameters = { type: "object", properties: { question: { type: "string" } }, required: ["question"] }
-  const parked = { description: "Ask.", parameters, call: () => pending() }
-  const handlers = new Pending({ tools: { company: { ask_manager: parked } } })
+  const properties = { question: { type: "string" }, to: { type: "string" } }
+  const parked = { description: "Ask.", parameters: { type: "object", properties, required: ["question"] }, call: () => pending() }
+  const group: Record<string, Record<string, typeof parked>> = { [grant]: { ask_question: parked } }
+  const handlers = new Pending({ tools: group })
   const job = makeJob(b, "flows/managed.yaml", {}, handlers)
   const worker = await inProcessWorker(job, handlers, { env: fake.env() })
   expect(await worker.wait()).toBe(EXIT_OK)
   expect(handlers.outcome?.status, String(handlers.outcome?.message)).toBe("waiting")
   // The session actor tells a model question's wait by its tool, from the result and from the log.
-  expect(waitsOf(handlers).map((wait) => isAskManagerCall(String(wait.tool)))).toEqual([true])
-  expect(inspectRun(job.log).waits.map((wait) => isAskManagerCall(wait.tool))).toEqual([true])
+  expect(waitsOf(handlers).map((wait) => isAskQuestionCall(String(wait.tool)))).toEqual([true])
+  expect(inspectRun(job.log).waits.map((wait) => isAskQuestionCall(wait.tool))).toEqual([true])
   const calls = pendingCalls(job.log)
 
   const { store, sid, answers, lines } = setup()
   const s = store.getSession(sid)!
   const tools = companyTools(store, loadRepo(company()), s, job.run_id, (q, o) => answers.ask(q, o))
   await answers.reconcile(job.run_id, calls, {
-    askUser: makeAskUser(s, job.run_id, (q, o) => answers.ask(q, o)),
-    askManager: (args, callId) => tools.ask_manager!.call(args, { callId }),
+    askUser: makeAskUser(s, job.run_id, (q, o) => answers.ask(q, o), TO),
+    askQuestion: (args, callId) => tools.ask_question!.call(args, { callId }),
   })
   const stored = store.listQuestions({ sessionId: sid })
-  expect(stored.map((q) => [q.source, q.question, q.call_id, q.status])).toEqual([
-    ["ask_manager", "Deploy now?", calls[0]!.callId, "open"],
+  expect(stored.map((q) => [q.source, q.question, q.call_id, q.status, q.addressee])).toEqual([
+    ["ask_question", "Deploy now?", calls[0]!.callId, "open", "ngocbh"],
   ])
   expect(lines).toEqual([])
 })
 
 test("reconcile skips calls of another run and logs a call it cannot store by its error name", async () => {
   const { store, sid, answers, lines } = setup()
-  const real = makeAskUser(store.getSession(sid)!, "run-1", (q, o) => answers.ask(q, o))
+  const s = store.getSession(sid)!
+  const tools = companyTools(store, loadRepo(company()), s, "run-1", (q, o) => answers.ask(q, o))
   const seen: string[] = []
-  const askUser = (request: AskRequest, callId: string) => {
+  const askQuestion = (args: Record<string, unknown>, callId: string) => {
     seen.push(callId)
     if (callId === "run-1/reply/3/0") return Promise.reject(new StoreError("secret"))
-    return real(request, callId)
+    return tools.ask_question!.call(args, { callId })
   }
-  const managed: string[] = []
+  const asked: string[] = []
   const calls = [
     pendingCall({ callId: "run-2/reply/1/0", arguments: { question: "Elsewhere?" } }),
     pendingCall({ callId: "run-1/reply/2/0", tool: "shout", arguments: { text: "hi" } }),
@@ -716,11 +737,11 @@ test("reconcile skips calls of another run and logs a call it cannot store by it
     pendingCall({ callId: "run-1/reply/4/0", arguments: { question: "Which city?" } }),
   ]
   await answers.reconcile("run-1", calls, {
-    askUser,
-    askManager: (_args, callId) => managed.push(callId),
+    askUser: (_request, callId) => asked.push(callId),
+    askQuestion,
   })
   expect(seen).toEqual(["run-1/reply/3/0", "run-1/reply/4/0"])
-  expect(managed).toEqual([])
+  expect(asked).toEqual([])
   expect(lines).toEqual(["could not store the question of call run-1/reply/3/0: StoreError"])
   expect(lines.some((line) => line.includes("secret"))).toBe(false)
   expect(store.listQuestions({ sessionId: sid }).map((q) => [q.call_id, q.question])).toEqual([

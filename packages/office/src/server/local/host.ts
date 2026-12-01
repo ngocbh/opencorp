@@ -29,8 +29,9 @@ import { runSecrets } from "../../models/connections.ts"
 import { Bus } from "../../runtime/bus.ts"
 import { Check, type CheckRecord, type CheckWorkers, inWorker } from "../../runtime/permissions/classifier.ts"
 import { dontAskRefusal, type Mode, type Permissions, RuleBook, type Where } from "../../runtime/permissions/policy.ts"
+import { mayAnswer } from "../../runtime/questions/addressee.ts"
 import { approvalResult, holdApproval, readAnswer } from "../../runtime/questions/approval.ts"
-import { makeAskUser } from "../../runtime/questions/ask.ts"
+import { askedQuestion, makeAskUser, reply } from "../../runtime/questions/ask.ts"
 import { checkAnswer, InvalidAnswer } from "../../runtime/questions/checker.ts"
 import { formatAnswer, INTERRUPTED } from "../../runtime/questions/format.ts"
 import type {
@@ -78,6 +79,11 @@ export const END_STOP_MS = 5_000
 export const END_KILL_MS = 8_000
 /** How long, in ms, a card's stop waits for the interrupt to close its call. */
 const STOP_WAIT_MS = 5_000
+/** What the session's `ask_question` tells the model. */
+const ASK_QUESTION =
+  "Ask the owner a question and wait for the answer.\n\n" +
+  "Ask one short question at a time; offer 2-4 options when there are obvious answers. The owner can always type a\n" +
+  "different answer."
 
 /** Resolves once `done()` holds, polling every 20 ms, or after `ms`. */
 async function waitUntil(done: () => boolean, ms: number): Promise<void> {
@@ -199,10 +205,12 @@ export class SessionsBusy extends Error {
  * the same way and settles the reply's later calls that would ask; "don't ask again" adds session rules and releases
  * the held calls they now allow. There is no "always": rules last for the session.
  *
- * **Cards.** A held call (an approval, an `ask_user`, a feature's question card) is a question in memory, published as
- * the store would publish it. An `ask_user` card's answer completes its call. A feature's question card asks in every
- * mode but `dontAsk`, which refuses it, and its answer, whatever it is, goes to the feature's act, whose output
- * completes the call.
+ * **Cards.** A held call (an approval, an `ask_question`, a feature's question card) is a question in memory,
+ * published as the store would publish it, addressed to the owner, who alone answers or stops it. The host binds the
+ * flow an `ask_question` tool (group `ask_question`) that asks only the owner: it refuses any `to`. A model's
+ * `ask_user` is refused, as in the office. An `ask_question` card's answer completes its call. A feature's question
+ * card asks in every mode but `dontAsk`, which refuses it, and its answer, whatever it is, goes to the feature's act,
+ * whose output completes the call.
  *
  * **One host per sessions folder.** The host holds `<sessions>/lock` (the parent of its session's folder) while it
  * runs, so no other host starts on that folder meanwhile and marks this one's live shells interrupted.
@@ -328,7 +336,8 @@ export class LocalHost {
         },
         open: () => this.#open().filter((held) => held.question.source === "approval").map((held) => held.question),
         hold: (card, runId, callId) => {
-          holdApproval(this.#record, runId, (question) => this.#keep(question), { always: false })(card, callId)
+          const keep = (question: QuestionRecord) => this.#keep(question)
+          holdApproval(this.#record, runId, keep, { always: false, addressee: OWNER })(card, callId)
         },
       },
       log: (line) => this.#log(`session ${this.id}: ${line}`),
@@ -388,7 +397,8 @@ export class LocalHost {
     makePrivateFolder(pin)
     replaceFile(pin, `${flow.name}.yaml`, flow.text)
     makePrivateFolder(path.join(folder, "runs"))
-    this.#tools = await this.#spec.tools(this.#binding())
+    const tools = await this.#spec.tools(this.#binding())
+    this.#tools = { ...tools, groups: { ...tools.groups, ask_question: { ask_question: this.#askQuestionTool() } } }
     this.#handlers = this.#makeHandlers()
     this.#job = "running"
     try {
@@ -487,6 +497,46 @@ export class LocalHost {
     }
   }
 
+  /** The session's `ask_question`: a question card for the owner, one per call id, `pending()` until answered, then
+   *  the answer. Refuses any `to` (only the owner is here) and a question it can't show. */
+  #askQuestionTool(): OfficeTool {
+    return {
+      description: ASK_QUESTION,
+      // The call id keys its question: a call sent again gets that question, not a second one.
+      resumable: true,
+      parameters: {
+        description: ASK_QUESTION,
+        properties: {
+          question: { title: "Question", type: "string" },
+          options: {
+            default: null,
+            description: "Optional 2-4 short answer choices. The owner can always type a different answer.",
+            title: "Options",
+          },
+        },
+        required: ["question"],
+        title: "ask_question",
+        type: "object",
+      },
+      call: (args, options) => {
+        if (this.#finished) throw new Error("the session has ended")
+        const callId = options?.callId
+        if (callId === undefined) throw new TypeError("ask_question needs its call id")
+        if (args.to !== undefined && args.to !== null && args.to !== "") {
+          throw new RangeError("only the owner is here to ask: leave `to` out")
+        }
+        const { handle, name } = this.#spec.agent
+        const question = askedQuestion(this.#record, this.#runId, callId, args, {
+          addressee: OWNER,
+          askedTo: null,
+          workItemId: null,
+          names: [handle, name],
+        })
+        return reply(this.#keep(question))
+      },
+    }
+  }
+
   /** Lists `instrument` in the session, until its end. */
   #list(instrument: LiveInstrument): void {
     if (this.#finished) return
@@ -501,7 +551,7 @@ export class LocalHost {
     return id === this.id ? { ...this.#record } : undefined
   }
 
-  /** Who answers for the session: its owner. */
+  /** Who answers for the session: its owner, the addressee of every question it asks. */
   approver(_session: SessionRecord): string {
     return OWNER
   }
@@ -623,14 +673,17 @@ export class LocalHost {
     return found && { ...found }
   }
 
-  /** Answers open question `id` as `by` and acts on it: the first answer wins. Only the owner answers the session's
-   *  cards. Throws `HarnessError` 404 `not_found`, 403 `forbidden`, 409 `not_open` or 422 `invalid_answer`. */
+  /** Answers open question `id` as `by` and acts on it: the first answer wins. Only its addressee, the owner, answers
+   *  it (`mayAnswer`). Throws `HarnessError` 404 `not_found`, 403 `forbidden`, 409 `not_open` or 422
+   *  `invalid_answer`. */
   answer(id: string, value: unknown, kind: "option" | "text", by: string): QuestionRecord {
     // Once End began, a Yes would run its action only for the end to stop it.
     this.#live()
     const held = this.#held.get(id)
     if (held === undefined) throw new HarnessError(404, "not_found", `no question ${id}`)
-    if (by !== OWNER) throw new HarnessError(403, "forbidden", `only @${OWNER} may answer this session's cards`)
+    if (!mayAnswer(held.question, { person: by })) {
+      throw new HarnessError(403, "forbidden", `only @${held.question.addressee} may answer this card`)
+    }
     if (held.question.status !== "open") throw new HarnessError(409, "not_open", `question ${id} is not open`)
     let checked: unknown
     try {
@@ -644,13 +697,15 @@ export class LocalHost {
     return { ...answered }
   }
 
-  /** Stops the asker of open question `id` as `by`, who must be the owner: Esc on the chat, which closes its held
-   *  calls, so the card is answered interrupted; a card the interrupt left open is answered so as `by`. Throws
-   *  `HarnessError` 404 `not_found`, 403 `forbidden`, or 409 `not_open` or `ending`/`not_live`. */
+  /** Stops the asker of open question `id` as `by`, who must be its addressee, the owner: Esc on the chat, which
+   *  closes its held calls, so the card is answered interrupted; a card the interrupt left open is answered so as
+   *  `by`. Throws `HarnessError` 404 `not_found`, 403 `forbidden`, or 409 `not_open` or `ending`/`not_live`. */
   async stopQuestion(id: string, by: string): Promise<QuestionRecord> {
     const held = this.#held.get(id)
     if (held === undefined) throw new HarnessError(404, "not_found", `no question ${id}`)
-    if (by !== OWNER) throw new HarnessError(403, "forbidden", `only @${OWNER} may stop this session's cards`)
+    if (!mayAnswer(held.question, { person: by })) {
+      throw new HarnessError(403, "forbidden", `only @${held.question.addressee} may stop this card`)
+    }
     if (held.question.status !== "open") throw new HarnessError(409, "not_open", `question ${id} is not open`)
     await this.interrupt()
     await waitUntil(() => held.question.status !== "open", STOP_WAIT_MS)
@@ -823,7 +878,8 @@ export class LocalHost {
 
       override askUser(_worker: unknown, request: AskRequest, callId: string): Promise<unknown> {
         if (host.#finished) return Promise.reject(new Error("the session has ended"))
-        const ask = makeAskUser(host.#record, host.#runId, (question) => host.#keep(question))
+        // A flow's `ask` node asks the owner; a model's `ask_user` is refused.
+        const ask = makeAskUser(host.#record, host.#runId, (question) => host.#keep(question), { addressee: OWNER })
         return ask(request, callId)
       }
 
@@ -902,8 +958,9 @@ export class LocalHost {
       run_id: this.#runId,
       node_id: null,
       call_id: callId,
-      source: "ask_user",
+      source: "ask_question",
       asker: this.#record.person,
+      addressee: OWNER,
       work_item_id: this.#record.work_item_id,
       title: card.title,
       question: card.question,

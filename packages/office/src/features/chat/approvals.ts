@@ -19,7 +19,13 @@ import { type Permissions, type Rule, RuleBook, type Where } from "../../runtime
 import { holdApproval, readAnswer } from "../../runtime/questions/approval.ts"
 import type { OnQuestion } from "../../runtime/questions/ask.ts"
 import type { AnswerKind } from "../../runtime/sessions/harness.ts"
-import { InvalidTransition, type QuestionRecord, type SessionRecord, type Store } from "../../runtime/store/store.ts"
+import {
+  InvalidTransition,
+  NotAddressed,
+  type QuestionRecord,
+  type SessionRecord,
+  type Store,
+} from "../../runtime/store/store.ts"
 import type { CommandPlan } from "../../tools/terminal/terminal.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import { errorName, type OfficeGatedCall } from "../../runtime/worker/rpc.ts"
@@ -48,6 +54,8 @@ export interface ApprovalHost {
   completeCall(callId: string, output: string): Promise<void>
   /** Stores a card of the run's calls (the actor's `onQuestion`). */
   onQuestion: OnQuestion
+  /** Who answers the session's cards (`approverOf`), as known now; null when nobody may. */
+  approver(): string | null
   /** Whether run `runId`'s log records that call `callId` was released. */
   released(runId: string, callId: string): boolean
   /** The secret values no model may read: run `runId`'s model key, and the company's asset secrets. Rejects when
@@ -180,7 +188,8 @@ export class ChatApprovals {
         answer: (card, value, kind, by) => this.#answer(card, value, kind, by),
         open: (runId) => this.#store.listQuestions({ runId, status: "open", source: "approval" }),
         hold: (card, runId, callId) => {
-          holdApproval(this.#session(), runId, host.onQuestion, { always: true })(card, callId)
+          const addressee = host.approver()
+          holdApproval(this.#session(), runId, host.onQuestion, { always: true, addressee })(card, callId)
         },
       },
       log: (line) => this.#log(`session ${this.#session().id}: ${line}`),
@@ -313,15 +322,16 @@ export class ChatApprovals {
     return { mode: this.#session().mode, rules: this.#rules(), blocked: this.#blocked() }
   }
 
-  /** Stores `value` as open card `card`'s answer and returns the card as stored; null when it was answered or
-   *  closed meanwhile. */
+  /** Stores `value` as open card `card`'s answer, as the approver `by` decided it (a rule, a No, a switch to
+   *  `dontAsk`) or as the office's own when null, and returns the card as stored; null when it was answered or closed
+   *  meanwhile, or isn't `by`'s. */
   #answer(card: QuestionRecord, value: unknown, kind: AnswerKind, by: string | null): QuestionRecord | null {
     try {
-      const answered = this.#store.answerQuestion(card.id, value, kind, by)
+      const answered = this.#store.answerQuestion(card.id, value, kind, by === null ? "office" : { person: by })
       // Store listeners may have written to it before `answerQuestion` returned.
       return this.#store.getQuestion(card.id) ?? answered
     } catch (error) {
-      if (error instanceof InvalidTransition) return null
+      if (error instanceof InvalidTransition || error instanceof NotAddressed) return null
       throw error
     }
   }

@@ -65,8 +65,8 @@ export function session(over?: Partial<Session>): z.output<typeof Session> {
   })
 }
 
-/** A Question in `sessionId` with Python's defaults (`question` in conftest): run "run-1", no node, ask_user,
- *  asker minh, "Which db?", open, now() times, overridden by `over`; parsed, so defaults are filled. */
+/** A Question in `sessionId`: run "run-1", no node, an `ask_question` from minh to ngoc, "Which db?", open, now()
+ *  times, overridden by `over`; parsed, so defaults are filled. */
 export function question(sessionId: string, over?: Partial<Question>): z.output<typeof Question> {
   const t = now()
   return Question.parse({
@@ -74,8 +74,9 @@ export function question(sessionId: string, over?: Partial<Question>): z.output<
     session_id: sessionId,
     run_id: "run-1",
     node_id: null,
-    source: "ask_user",
+    source: "ask_question",
     asker: "minh",
+    addressee: "ngoc",
     question: "Which db?",
     status: "open",
     created_at: t,

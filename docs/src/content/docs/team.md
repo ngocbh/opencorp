@@ -43,6 +43,18 @@ it.
 A session's id in your employee's reply shows as a link named after that session, such as `@minh · codex 1` or
 `@minh · chat`; one of the chat's Codex or Claude Code sessions opens in [the pane](/instruments/#the-pane).
 
+## When your employee asks
+
+Your employee asks people with `ask_question`. A question to you, the chat's person, takes the prompt's place as a
+card: pick an answer or type one, or talk it through first with "Chat about this" (ctrl+o). A message you send while
+it is open answers it. They may also ask their manager, who gets a work item for it, or anyone in the company by
+handle.
+
+Only the person asked answers a card, chats about it, sends it back or stops it. Anyone else sees one line above the
+prompt, such as `@minh asks: Which database? · waiting on @kai`, and what they type is a message to the chat. In your
+own chat, `/take` answers a question waiting on someone else yourself: its card comes to you, with a note that you
+took it.
+
 ## Hire
 
 In that picker, or after opening it with `/people` or ctrl+x p, pick "Hire new…". Fill in Name,

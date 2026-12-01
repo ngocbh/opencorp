@@ -1,16 +1,16 @@
-/** Company tools every person has, bound to the caller: ask_manager, create_work_item, comment. */
-import { Comment, Question, WorkItem, now, validationMessage } from "@opencorp/protocol"
+/** Company tools every person has, bound to the caller: ask_question, create_work_item, comment. */
+import { Comment, WorkItem, now, validationMessage } from "@opencorp/protocol"
 import type { z } from "zod"
 import type { CompanyRepo } from "../company/loader.ts"
 import { repr } from "../util/redact.ts"
-import { type Carried, type OnQuestion, reply } from "../runtime/questions/ask.ts"
-import { normalizeOptions } from "../runtime/questions/normalize.ts"
-import { newId, type SessionRecord, type Store } from "../runtime/store/store.ts"
+import { askedQuestion, type Carried, type OnQuestion, reply } from "../runtime/questions/ask.ts"
+import { approverOf } from "../runtime/sessions/harness.ts"
+import { newId, type SessionRecord, type Store, type WorkItemRecord } from "../runtime/store/store.ts"
 import type { ToolCallOptions } from "../runtime/worker/rpc.ts"
 import type { ToolContext } from "./context.ts"
 import { workItemVisibility } from "./work_items.ts"
 
-/** Code points of the question an `ask_manager` work item keeps as its title. */
+/** Code points of the question the manager's work item of an `ask_question` keeps as its title. */
 export const TITLE_CHARS = 80
 
 /** A model-facing company tool: its description and JSON Schema, and a call that returns text (or yian's pending
@@ -23,9 +23,10 @@ export interface CompanyTool {
 }
 
 const ASK =
-  "Ask your manager a question and wait for the answer.\n\n" +
-  "Use it for a decision or information your manager must give. Put the context\n" +
-  "they need in one or two sentences."
+  "Ask a person a question and wait for the answer.\n\n" +
+  "Leave `to` out to ask the person you work with here. `to` may name someone else:\n" +
+  "`manager` for your manager (it files a work item for them), or `@handle` for a\n" +
+  "person in the company. Put the context they need in one or two sentences."
 const CREATE =
   "Create a work item (a task) under the one you are working on.\n\n" +
   "`assignee` is a person's handle, without the @; leave it out to leave the task unassigned."
@@ -37,12 +38,15 @@ const SPACES = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u20
 /**
  * The `company` tool group for `session.person`'s run `runId`.
  *
- * `repo` is the run's pinned company repo (for the caller's manager and valid assignees). `ask_manager` hands
- * `onQuestion` its question and a work item for the manager, stored once per yian call id (a call without one is
- * refused), and replies pending until the manager answers; then the same call gets the formatted answer. The item is
- * closed (or cancelled) when the answer (or the expiry) is stored, not here. `comment` reaches only the work items
- * the caller can see, by the work_items tools' rule around the session's work item; any other id is "no work item",
- * as an unknown one is. A tool's error reaches the model as `error: <message>`.
+ * `repo` is the run's pinned company repo (for the thread's person, the caller's manager, the people it may ask and
+ * valid assignees). `ask_question` hands `onQuestion` its question, stored once per yian call id (a call without one is
+ * refused), and replies pending until its addressee answers; then the same call gets the formatted answer. Its
+ * addressee is who `to` names in `repo`: with none, the thread's person (the session's approver); `manager`, the
+ * caller's manager, with a work item for them stored in the same transaction; `@handle`, that person. Refused at once:
+ * an unknown handle, the caller itself, `starter` (no thread has one here), any other `to`, and a thread nobody may
+ * answer for. The item is closed (or cancelled) when the answer (or the expiry) is stored, not here. `comment` reaches
+ * only the work items the caller can see, by the work_items tools' rule around the session's work item; any other id is
+ * "no work item", as an unknown one is. A tool's error reaches the model as `error: <message>`.
  */
 export function companyTools(
   store: Store,
@@ -56,7 +60,7 @@ export function companyTools(
   const names = caller ? [caller.handle, caller.name] : [session.person]
 
   return {
-    ask_manager: {
+    ask_question: {
       description: ASK,
       // The call id keys its question: a call sent again gets that question, not a second one.
       resumable: true,
@@ -64,50 +68,34 @@ export function companyTools(
         description: ASK,
         properties: {
           question: { title: "Question", type: "string" },
+          to: {
+            anyOf: [{ type: "string" }, { type: "null" }],
+            default: null,
+            description: "Who to ask: leave it out for the person you work with here, `manager`, or `@handle`.",
+            title: "To",
+          },
           options: {
             default: null,
-            description: "Optional 2-4 short answer choices. Your manager can always type a different answer.",
+            description: "Optional 2-4 short answer choices. They can always type a different answer.",
             title: "Options",
           },
         },
         required: ["question"],
-        title: "ask_manager",
+        title: "ask_question",
         type: "object",
       },
       call: async (args, options) => {
-        const manager = caller?.manager
-        if (manager == null) throw new RangeError("you have no manager to ask")
-        const question = args.question
-        if (typeof question !== "string") throw new TypeError("question must be a string")
         const callId = options?.callId
-        if (callId === undefined) throw new TypeError("ask_manager needs its call id")
-        const title = [...question.split(SPACES).filter(Boolean).join(" ")].slice(0, TITLE_CHARS).join("") || "Question"
-        const item = record(WorkItem, {
-          ...stamped(),
-          title,
-          kind: "question",
-          requester: session.person,
-          assignee: manager,
-          parent_id: session.work_item_id,
-        })
-        const t = now()
+        if (callId === undefined) throw new TypeError("ask_question needs its call id")
+        const { addressee, askedTo, workItem } = addressed(repo, session, caller, args.question, args.to)
         const stored = onQuestion(
-          record(Question, {
-            id: newId(),
-            session_id: session.id,
-            run_id: runId,
-            node_id: null,
-            call_id: callId,
-            source: "ask_manager",
-            asker: session.person,
-            work_item_id: item.id,
-            question,
-            options: normalizeOptions(args.options, { names }),
-            status: "open",
-            created_at: t,
-            updated_at: t,
+          askedQuestion(session, runId, callId, args, {
+            addressee,
+            askedTo,
+            workItemId: workItem?.id ?? session.work_item_id,
+            names,
           }),
-          { workItem: item },
+          workItem === undefined ? {} : { workItem },
         )
         return reply(stored, carried)
       },
@@ -171,6 +159,53 @@ export function companyTools(
       },
     },
   }
+}
+
+/**
+ * Who an `ask_question` call with `to` asks, from the pinned `repo`: its addressee, the `to` it was asked with (null
+ * for none), and the manager's work item to file, titled by `question`, when it asks the manager. Throws a
+ * `RangeError` the model can act on for a `to` it can't ask.
+ */
+function addressed(
+  repo: CompanyRepo,
+  session: SessionRecord,
+  caller: { readonly manager: string | null } | undefined,
+  question: unknown,
+  to: unknown,
+): { addressee: string; askedTo: string | null; workItem?: WorkItemRecord } {
+  if (to === undefined || to === null || to === "") {
+    const person = approverOf(session, repo.company?.ceo ?? null)
+    if (person === null) throw new RangeError("nobody here can answer a question")
+    return { addressee: person, askedTo: null }
+  }
+  if (to === "starter") {
+    throw new RangeError("this thread has no starter: leave `to` out to ask the person you work with")
+  }
+  if (to === "manager") {
+    const manager = caller?.manager ?? null
+    if (manager === null) throw new RangeError("you have no manager to ask")
+    if (!repo.people.has(manager)) throw new RangeError(`your manager @${manager} isn't a person in the company`)
+    const text = typeof question === "string" ? question : ""
+    const title = [...text.split(SPACES).filter(Boolean).join(" ")].slice(0, TITLE_CHARS).join("") || "Question"
+    const workItem = record(WorkItem, {
+      ...stamped(),
+      title,
+      kind: "question",
+      requester: session.person,
+      assignee: manager,
+      parent_id: session.work_item_id,
+    })
+    return { addressee: manager, askedTo: "manager", workItem }
+  }
+  if (typeof to !== "string" || !to.startsWith("@")) {
+    throw new RangeError(
+      `\`to\` must be "manager" or a person's "@handle"; leave it out to ask the person you work with`,
+    )
+  }
+  const handle = to.slice(1)
+  if (handle === session.person) throw new RangeError("you can't ask yourself")
+  if (!repo.people.has(handle)) throw new RangeError(`no person ${repr(to)}`)
+  return { addressee: handle, askedTo: to }
 }
 
 /** A new open record's id and times. */

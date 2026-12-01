@@ -315,23 +315,53 @@ test("Esc while Auto's check runs runs nothing", async () => {
   expect(host.questions({})).toEqual([])
 })
 
-test("ask_user holds a question card the owner answers", async () => {
+test("ask_question holds a question card only the owner answers", async () => {
   const fake = await fakeLlm()
+  const ask = { question: "Which host?", options: ["alpha", "beta"] }
   fake.script(
-    { tool_calls: [{ name: "ask_user", arguments: { question: "Which host?", options: ["alpha", "beta"] } }], match: AGENT },
+    { tool_calls: [{ name: "ask_question", arguments: ask }], match: AGENT },
     { content: "Going to beta.", match: AGENT },
   )
   const { host } = await startHost(fake)
   await until(host, "idle")
   await host.prompt("which host?", OWNER)
   const [card] = await cards(host, 1)
-  expect(card).toMatchObject({ source: "ask_user", asker: "opencorp", question: "Which host?" })
+  expect(card).toMatchObject({ source: "ask_question", asker: "opencorp", addressee: OWNER, question: "Which host?" })
   expect(card!.options).toContain("beta")
   await until(host, "waiting")
+  for (const act of [() => host.answer(card!.id, "beta", "option", "ava"), () => host.stopQuestion(card!.id, "ava")]) {
+    await expect(Promise.resolve().then(act)).rejects.toMatchObject({ status: 403, code: "forbidden" })
+  }
+  expect(host.question(card!.id)?.status).toBe("open")
   await host.answer(card!.id, "beta", "option", OWNER)
   await replied(host, "Going to beta.")
-  expect(results(fake.requests(), 1)[0]).toContain('The user chose "beta"')
+  expect(results(fake.requests(), 1)[0]).toContain('@owner chose "beta"')
   await waitFor(() => host.question(card!.id)?.status === "consumed", { what: "the answer consumed" })
+})
+
+test("ask_question here asks only the owner, and a model's ask_user is refused: neither makes a card", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    {
+      tool_calls: [
+        { name: "ask_question", arguments: { question: "Which host?", to: "@ava" }, id: "to" },
+        { name: "ask_user", arguments: { question: "Which host?" }, id: "user" },
+      ],
+      match: AGENT,
+    },
+    { content: "Asked nobody.", match: AGENT },
+  )
+  const flow = FLOW.replace("tools: [terminal, ask_question]", "tools: [terminal, ask_question, ask_user]")
+  expect(flow).toContain("ask_question, ask_user]")
+  const { host } = await startHost(fake, { flow })
+  await until(host, "idle")
+  await host.prompt("which host?", OWNER)
+  await replied(host, "Asked nobody.")
+  expect(host.questions({})).toEqual([])
+  const [to, user] = results(fake.requests(), 1)
+  // Its tool takes no `to`, so yian refuses one before the host sees it.
+  expect(to).toContain('unsupported argument(s) ["to"]')
+  expect(user).toContain("use ask_question")
 })
 
 /** An instrument a feature owns, which records every call the host makes on it. */
@@ -536,7 +566,7 @@ test("a feature's question card is never answered by a session rule", async () =
   expect(isPending(binding.ask(card, `${runId}/feature/1`, act))).toBe(true)
   await host.prompt("touch a", OWNER)
   const [own, gated] = await cards(host, 2)
-  expect(own).toMatchObject({ question: "touch b", source: "ask_user" })
+  expect(own).toMatchObject({ question: "touch b", source: "ask_question", addressee: OWNER })
   await host.answer(gated!.id, sessionOption(["touch *"]), "option", OWNER)
   await replied(host, "Made a.")
   expect(fs.existsSync(path.join(work, "a"))).toBe(true)
@@ -583,7 +613,7 @@ test("the owner's first message is sent from them as the session opens", async (
 })
 
 /** The fixture flow with a feature's `card` group granted too. */
-const CARD_FLOW = FLOW.replace("tools: [terminal, ask_user]", "tools: [terminal, ask_user, card]")
+const CARD_FLOW = FLOW.replace("tools: [terminal, ask_question]", "tools: [terminal, ask_question, card]")
 
 /** A feature's tool, a group of one, that holds its call on a question card; its act gets the answer and says what it
  *  got. */
@@ -628,7 +658,7 @@ test("a feature's question card asks in every mode but dontAsk; the owner's answ
   host.setMode("default", OWNER)
   await host.prompt("save", OWNER)
   const held = await cards(host, 2)
-  const card = held.find((q) => q.source === "ask_user")
+  const card = held.find((q) => q.source === "ask_question")
   const touch = held.find((q) => q.source === "approval")
   // A rule the owner adds while it is open decides the command's card, and never the save card.
   host.answer(touch!.id, sessionOption(["touch *"]), "option", OWNER)
@@ -637,8 +667,9 @@ test("a feature's question card asks in every mode but dontAsk; the owner's answ
   expect(host.question(card!.id)?.status).toBe("open")
   expect(acts).toEqual([])
   expect(card).toMatchObject({
-    source: "ask_user",
+    source: "ask_question",
     asker: "opencorp",
+    addressee: OWNER,
     title: "OpenCorp wants to save it",
     question: "1  the file",
     options: ["Save it", "Don't"],

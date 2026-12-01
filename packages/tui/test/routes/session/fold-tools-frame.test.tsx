@@ -185,7 +185,7 @@ test("at Medium only reads and searches fold, and at High their groups start ope
 test("a question never folds, and ends the run before it", async () => {
   const { office, app } = await boot([
     read("src/a.ts"),
-    call("ask_user", { question: "Which license?" }, { output: 'The user chose "MIT" (option 1 of 2 shown).' }),
+    call("company_ask_question", { question: "Which license?" }, { output: '@ngocbh chose "MIT" (option 1 of 2 shown).' }),
     read("src/b.ts"),
   ])
   try {

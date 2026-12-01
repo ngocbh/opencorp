@@ -7,7 +7,7 @@ import type { CompanyRepo } from "../../company/loader.ts"
 import { pyJson, repr } from "../../util/redact.ts"
 import type { QuestionRecord, SessionRecord, Store } from "../../runtime/store/store.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
-import { ASK_MANAGER_CALL } from "../../runtime/questions/ask.ts"
+import { ASK_QUESTION_CALL } from "../../runtime/questions/ask.ts"
 import { cappedJson } from "../../runtime/questions/format.ts"
 
 export const FRAMING =
@@ -20,8 +20,7 @@ export const FIRST_MESSAGE = "# Their first message to you\n\n"
 export const CUT = "… [the rest of the context is cut]"
 // A harness card never gets a side chat (cards.ts refuses it), so it has no line here.
 const VIA: Partial<Record<QuestionRecord["source"], string>> = {
-  ask_user: "with ask_user",
-  ask_manager: `with ${ASK_MANAGER_CALL}, to your manager`,
+  ask_question: `with ${ASK_QUESTION_CALL}`,
   ask: "at an ask step of your flow",
 }
 

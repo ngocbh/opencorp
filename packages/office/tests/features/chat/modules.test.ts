@@ -36,8 +36,8 @@ const PRICED = "  priced:\n    description: Price an order.\n    input:\n      a
 const MODULE_CHAT = CHAT_FLOW
   .replace("uses:\n  compact_history: compact_history", "uses:\n  crm: ./crm.ts\n  compact_history: compact_history")
   .replace("\ndefs:\n", `\ndefs:\n${PRICED}`)
-  .replace("tools: [toolbox, workspace, terminal, codex, claude, company, ask_user]",
-    "tools: [toolbox, workspace, terminal, codex, claude, company, ask_user, crm, priced]")
+  .replace("tools: [toolbox, workspace, terminal, codex, claude, company]",
+    "tools: [toolbox, workspace, terminal, codex, claude, company, crm, priced]")
 
 /** The employee's reply that calls the module's `quote` for 5. */
 const QUOTE = { match: CHAT, tool_calls: [{ name: "crm_quote", arguments: { amount: 5 } }] }
@@ -46,7 +46,7 @@ const QUOTE = { match: CHAT, tool_calls: [{ name: "crm_quote", arguments: { amou
  *  and a session of minh's in `mode` with `runCheck` as Auto's check, idle at its first turn. */
 async function moduled(fake: Awaited<ReturnType<typeof fakeLlm>>, mode: string, o: { rules?: [string, string][]; runCheck?: CheckRunner } = {}) {
   expect(MODULE_CHAT).toContain("crm: ./crm.ts")
-  expect(MODULE_CHAT).toContain("ask_user, crm, priced]")
+  expect(MODULE_CHAT).toContain("company, crm, priced]")
   expect(MODULE_CHAT).toContain("call: {crm: quote}")
   const rules = stringify({ rules: (o.rules ?? []).map(([effect, pattern]) => ({ effect, kind: "tool", pattern })) })
   const office = await chatOffice(fake, {

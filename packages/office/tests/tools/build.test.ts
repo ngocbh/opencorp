@@ -70,7 +70,7 @@ test("build returns the named groups in order with their tools", () => {
     ["toolbox", ["fake__echo"]],
     ["workspace", [...TOOL_NAMES]],
     ["terminal", [...TERMINAL_TOOLS]],
-    ["company", ["ask_manager", "create_work_item", "comment"]],
+    ["company", ["ask_question", "create_work_item", "comment"]],
     ["work_items", ["list_work_items", "read_work_item"]],
   ])
   expect(Object.keys(build(["company", "toolbox"], c))).toEqual(["company", "toolbox"])
@@ -100,7 +100,7 @@ test("a read only run gets only the read tools", () => {
 type Field = keyof ToolContext
 
 // Each topic's gate: the fields its builder needs to bind its tools. A field a tool needs only
-// when it is called (ask_manager's onQuestion) is not part of the gate.
+// when it is called (ask_question's onQuestion) is not part of the gate.
 const GATES: Record<string, [(ctx: ToolContext) => Record<string, unknown>, Field[]]> = {
   toolbox: [toolboxTools, ["monitor", "session"]],
   workspace: [workspaceTools, ["workspace"]],

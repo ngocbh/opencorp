@@ -24,7 +24,7 @@ import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import {
-  ASK_USER,
+  ASK_QUESTION,
   capItem,
   card,
   type ChatOffice,
@@ -376,11 +376,11 @@ test("a note sent again, or a run resumed after a crash, never doubles it", asyn
 
 test("a note never answers the model's open question: it waits in the inbox, and the answer's call reads it", async () => {
   const fake = await fakeLlm()
-  fake.script(run("make all"), ASK_USER, { content: "A it is." })
+  fake.script(run("make all"), ASK_QUESTION, { content: "A it is." })
   const { o, end } = await notesOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("build it")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => !actor.hasWorker, { what: "the run asleep on the question" })
   end("make all", 0)
   await waitFor(() => loggedNotes(o, actor.runId!).length === 1, { what: "the note in the inbox" })
@@ -489,11 +489,11 @@ test("Esc takes back the queue's messages too, so the turn after it reads the ow
 
 test("Esc on the model's question holds the note waiting behind it", async () => {
   const fake = await fakeLlm()
-  fake.script(run("make all"), ASK_USER, { content: "Going on; it built." })
+  fake.script(run("make all"), ASK_QUESTION, { content: "Going on; it built." })
   const { o, end } = await notesOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("build it")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => !actor.hasWorker, { what: "the run asleep on the question" })
   end("make all", 0)
   await waitFor(() => loggedNotes(o, actor.runId!).length === 1, { what: "the note in the inbox" })
@@ -511,7 +511,7 @@ test("Esc on the model's question holds the note waiting behind it", async () =>
 
 test("after Esc, a card answer that resumes the agent takes the held notes with it", async () => {
   const fake = await fakeLlm()
-  fake.script(run("make all"), { content: "never shown", hold: true }, ASK_USER, { content: "A, and it built." })
+  fake.script(run("make all"), { content: "never shown", hold: true }, ASK_QUESTION, { content: "A, and it built." })
   const { o, end } = await notesOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("build it")
@@ -520,7 +520,7 @@ test("after Esc, a card answer that resumes the agent takes the held notes with 
   expect(await actor.prompt("then ask me")).toBe("steer")
   await actor.interrupt()
   fake.release()
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   end("make all", 0)
   await Bun.sleep(300)
   expect(notes(o, sid)).toEqual([])
@@ -682,11 +682,11 @@ test("a delivered note is owed no more: after a model switch and a restart, it i
 
 test("a note unread at a model switch arrives in the new run signed by its shell, exactly once", async () => {
   const fake = await fakeLlm()
-  fake.script(run("make all"), ASK_USER, { match: heading("shell 1", "make all", 0), content: "On two." }, { content: "Again." })
+  fake.script(run("make all"), ASK_QUESTION, { match: heading("shell 1", "make all", 0), content: "On two." }, { content: "Again." })
   const { o, end } = await notesOffice(fake, { second: "stub-2" })
   const { actor, sid } = await startActor(o)
   await actor.prompt("build it")
-  await card(o, sid, "ask_user")
+  await card(o, sid, "ask_question")
   await waitFor(() => !actor.hasWorker, { what: "the run asleep on the question" })
   // The note waits unread in the inbox behind the question when the owner switches the model.
   end("make all", 0)

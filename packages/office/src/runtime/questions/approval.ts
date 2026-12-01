@@ -60,16 +60,18 @@ export function approvalResult(question: QuestionRecord): string {
   return NOT_RELEASED
 }
 
-/** A `hold` for `session`'s run `runId`: stores the card through `onQuestion` (one per call id) and returns it as
- *  stored. A card that doesn't make a valid question throws a `TypeError` naming only the bad fields. `always` says
- *  whether the host keeps always-rules, which the card then offers. */
+/** A `hold` for `session`'s run `runId`: stores the card, addressed to `addressee` (the session's approver), through
+ *  `onQuestion` (one per call id) and returns it as stored. A card that doesn't make a valid question throws a
+ *  `TypeError` naming only the bad fields, and one nobody may answer (`addressee` null) throws an `Error`. `always`
+ *  says whether the host keeps always-rules, which the card then offers. */
 export function holdApproval(
   session: SessionRecord,
   runId: string,
   onQuestion: OnQuestion,
-  { always }: { always: boolean },
+  { always, addressee }: { always: boolean; addressee: string | null },
 ): (card: HeldCard, callId: string) => QuestionRecord {
   return (card, callId) => {
+    if (addressee === null) throw new Error("nobody may approve this session's calls")
     const t = now()
     const what =
       card.kind === "tool" ? "call a tool" : card.kind === "input" ? "type into a running command" : "run a command"
@@ -81,6 +83,7 @@ export function holdApproval(
       call_id: callId,
       source: "approval",
       asker: session.person,
+      addressee,
       work_item_id: session.work_item_id,
       title: `@${session.person} wants to ${what}`,
       // What the approver reads is what runs: odd characters escaped, a script numbered.

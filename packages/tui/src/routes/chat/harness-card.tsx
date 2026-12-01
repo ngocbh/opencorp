@@ -13,12 +13,13 @@ import { buildAnswer, cardModel } from "./answer"
 import { leaveBindings } from "./leave"
 import { QuestionView } from "./question-view"
 import { display } from "../../util/printable"
+import { addressedTo, sessionOwner } from "../session/speakers"
 
 /**
- * An open card for a Codex request: Codex asks, and the only action is an answer. No side chat, send back or stop:
- * the office refuses them. Esc interrupts Codex's turn, as it does in the prompt. Only the `active` card is a full
- * card; any other is one line (`waiting` behind the first), which mounts no keys and holds no typed or secret text
- * while the prompt or another card has the keys.
+ * An open card for a Codex request: Codex asks, and the only action is an answer, its addressee's alone (anyone else
+ * reads whom it waits on). No side chat, send back or stop: the office refuses them. Esc interrupts Codex's turn, as
+ * it does in the prompt. Only the `active` card is a full card; any other is one line (`waiting` behind the first),
+ * which mounts no keys and holds no typed or secret text while the prompt or another card has the keys.
  */
 export function HarnessCard(props: {
   question: Question
@@ -40,7 +41,12 @@ export function HarnessCard(props: {
   const { theme } = useTheme()
   const tuiConfig = useTuiConfig()
   const dialog = useDialog()
-  const model = createMemo(() => cardModel(props.question))
+  // Whether this TUI's person may answer it: the office refuses anyone else.
+  const mine = createMemo(() => {
+    const session = office.state.sessions.find((s) => s.id === props.question.session_id)
+    return addressedTo(props.question, office.person ?? sessionOwner(session, office.state.people))
+  })
+  const model = createMemo(() => (mine() ? cardModel(props.question) : undefined))
   const title = () => display(props.question.title ?? props.question.question)
   const asks = () => `${props.asker === undefined ? "Codex" : display(props.asker)} asks`
   const focusKey = useCommandShortcut("session.card.focus")
@@ -132,6 +138,11 @@ export function HarnessCard(props: {
         <Show when={props.question.title}>
           <box paddingLeft={1}>
             <text fg={theme.text}>{display(props.question.title ?? "")}</text>
+          </box>
+        </Show>
+        <Show when={!mine()}>
+          <box paddingLeft={1}>
+            <text fg={theme.warning}>{`Waiting on @${props.question.addressee}.`}</text>
           </box>
         </Show>
       </QuestionView>

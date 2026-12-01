@@ -5,17 +5,19 @@ import path from "node:path"
 import { type Message, OFFICE, Question, Session, WorkItem, now } from "@opencorp/protocol"
 import type { Connections } from "../../models/connections.ts"
 import type { Hooks } from "../../runtime/sessions/hooks.ts"
+import { mayAnswer } from "../../runtime/questions/addressee.ts"
 import { ProviderError } from "../../models/provider.ts"
 import { HarnessError, continueFirst, notAnAgent, notWaiting, resumable } from "../../runtime/sessions/state.ts"
 import type { CompanyGit } from "../../company/git.ts"
 import { loadRepo, missingPerson } from "../../company/loader.ts"
 import type { Bus } from "../../runtime/bus.ts"
 import type { Tools } from "../../runtime/service/programs.ts"
-import type { AnswerKind, SessionHarness } from "../../runtime/sessions/harness.ts"
+import { type AnswerKind, type SessionHarness, approverAt } from "../../runtime/sessions/harness.ts"
 import { type EmployeePermission, gitRootOf, harnessHomes } from "../../runtime/sandbox/harness_profile.ts"
 import type { OfficePaths as SandboxOfficePaths } from "../../runtime/sandbox/policy.ts"
 import {
   InvalidTransition,
+  NotAddressed,
   LIVE,
   NotFound,
   type QuestionRecord,
@@ -387,9 +389,10 @@ export class CodexSessions implements SessionHarness {
   }
 
   /** Answers question `questionId` as `by` (the session's opener when null) after the `answerCheck` hooks: stores
-   *  the answer (secret pages as `[secret]`), then replies if Codex still waits. The store's open → answered move
-   *  picks the one answer that replies, and a second answer is 409 `not_open`; a replied card is `consumed`. A
-   *  question of a session on another harness is only stored, as given.
+   *  the answer (secret pages as `[secret]`), then replies if Codex still waits. Only the question's addressee may
+   *  answer it (`mayAnswer`): anyone else is refused 403 `forbidden` first. The store's open → answered move picks the
+   *  one answer that replies, and a second answer is 409 `not_open`; a replied card is `consumed`. A question of a
+   *  session on another harness is only stored, as given.
    *
    *  An answer Codex no longer waits for, or that no reply can be made from, is returned with the card `stale` and no
    *  decision: Codex resolved the request first, its turn ended, the app-server died, the office stopped, the reply
@@ -403,17 +406,20 @@ export class CodexSessions implements SessionHarness {
   ): Promise<QuestionRecord> {
     const question = this.store.getQuestion(questionId)
     if (question === undefined) throw new HarnessError(404, "not_found", `no question ${questionId}`)
+    const session = this.store.getSession(question.session_id)!
+    const live = session.harness === "codex" ? this.#live.get(question.session_id) : undefined
+    const who = by || (live ? live.author : await this.opener(session))
+    if (who === null || !mayAnswer(question, { person: who })) {
+      throw new HarnessError(403, "forbidden", `only @${question.addressee} may answer this question`)
+    }
     if (question.status !== "open")
       throw new HarnessError(409, "not_open", `question ${questionId} is ${question.status}`)
     for (const refusal of this.hooks.fire("answerCheck", question, value, kind))
       if (refusal) throw new HarnessError(422, "invalid_answer", String(refusal))
-    const session = this.store.getSession(question.session_id)!
     if (session.harness !== "codex") {
       // Not a Codex card: stored as the chat harness stores an answer with no live run to hand it to.
-      return this.#storeAnswer(questionId, value, kind, by || (await this.opener(session)))
+      return this.#storeAnswer(questionId, value, kind, who)
     }
-    const live = this.#live.get(question.session_id)
-    const who = by || (live ? live.author : await this.opener(session))
     this.#storeAnswer(questionId, masked(question, value), kind, who)
     // The secret itself is only ever in this call's arguments, until the reply.
     const replied = live !== undefined && (await live.reply(questionId, value, who))
@@ -428,12 +434,14 @@ export class CodexSessions implements SessionHarness {
     return this.store.getQuestion(questionId)!
   }
 
-  /** `store.answerQuestion`, with an answer that lost the race to another as 409 `not_open`. */
-  #storeAnswer(questionId: string, value: unknown, kind: AnswerKind, by: string | null): QuestionRecord {
+  /** `store.answerQuestion` as `by`, its addressee, checked again as it is stored: an answer that lost the race to
+   *  another is 409 `not_open`, and one to a question taken meanwhile 403 `forbidden`. */
+  #storeAnswer(questionId: string, value: unknown, kind: AnswerKind, by: string): QuestionRecord {
     try {
-      return this.store.answerQuestion(questionId, value, kind, by)
+      return this.store.answerQuestion(questionId, value, kind, { person: by })
     } catch (error) {
       if (error instanceof InvalidTransition) throw new HarnessError(409, "not_open", error.message)
+      if (error instanceof NotAddressed) throw new HarnessError(403, "forbidden", error.message)
       throw error
     }
   }
@@ -660,10 +668,8 @@ export class CodexSessions implements SessionHarness {
   }
 
   /** Who a message with no named sender is from: the session's opener, else the pinned company's CEO. */
-  async opener(session: SessionRecord): Promise<string | null> {
-    if (session.opened_by) return session.opened_by
-    const repo = loadRepo(await this.office.git.pin(session.repo_commit))
-    return repo.company?.ceo ?? null
+  opener(session: SessionRecord): Promise<string | null> {
+    return approverAt(this.office.git, session)
   }
 
   /** A copy of the live session's current turn; empty when it isn't live. */
@@ -673,11 +679,11 @@ export class CodexSessions implements SessionHarness {
   }
 
   /** Handles what `live`'s translator writes: messages, parts and deltas go on the bus as live events, and are kept
-   *  in the session's current turn; a request's card is stored as an open question (`questionStored` fires), and a
-   *  resolved one goes stale.
+   *  in the session's current turn; a request's card is stored as an open question addressed to the session's
+   *  approver (`live.author`; `questionStored` fires), and a resolved one goes stale.
    *
-   *  Synchronous: it runs inside a session job, or synchronously from `prompt`. A card the store refuses throws, so
-   *  the request gets a JSON-RPC error. */
+   *  Synchronous: it runs inside a session job, or synchronously from `prompt`. A card the store refuses, or one
+   *  nobody may answer, throws, so the request gets a JSON-RPC error. */
   event(live: CodexSession, e: HarnessEvent): void {
     const session_id = live.sessionId
     remember(live, e)
@@ -699,6 +705,7 @@ export class CodexSessions implements SessionHarness {
       })
     else if (e.type === "request") {
       const session = this.store.getSession(session_id)!
+      if (live.author === null) throw new Error("nobody may answer this session's cards")
       const t = now()
       const stored = this.store.addQuestion(
         Question.parse({
@@ -708,6 +715,7 @@ export class CodexSessions implements SessionHarness {
           node_id: e.nodeId,
           source: "harness",
           asker: session.person,
+          addressee: live.author,
           work_item_id: session.work_item_id,
           title: e.card.title,
           question: e.card.question,

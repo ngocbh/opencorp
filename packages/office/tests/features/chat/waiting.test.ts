@@ -4,13 +4,14 @@ import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from
 import { now, Question } from "@opencorp/protocol"
 import { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
+import { ASK_QUESTION_CALL } from "../../../src/runtime/questions/ask.ts"
 import { INTERRUPTED } from "../../../src/runtime/questions/format.ts"
 import { newId, type QuestionRecord } from "../../../src/runtime/store/store.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
   ASK_MANAGER,
-  ASK_USER,
+  ASK_QUESTION,
   ASKED,
   asleep,
   capItem,
@@ -94,6 +95,7 @@ function besideTheTurn(o: ChatOffice, sid: string): void {
       node_id: "gate",
       source: "ask",
       asker: "minh",
+      addressee: CEO,
       question: "Which db?",
       status: "open",
       created_at: t,
@@ -234,11 +236,11 @@ test("a chat writes busy once and idle once per turn, its history compaction inc
 
 test("an answered question goes from waiting straight to busy", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "A it is." })
+  fake.script(ASK_QUESTION, { content: "A it is." })
   const o = await chatOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting" && !actor.hasWorker, { what: "asleep on the question" })
   const seen = statusesOf(o, sid)
   await actor.answer(q.id, "A", "option")
@@ -258,10 +260,10 @@ test("an answer held until the worker that asked exits reads busy", async () => 
   const runId = actor.runId!
   const callId = `${runId}/c1`
   const { worker, handlers } = workers[0]!
-  await handlers.askUser(worker, { ...ASKED, options: ["A", "B"] }, callId)
-  const asked = { node: "chat#0/reply", call_id: callId, tool: "ask_user", inbox: null, deadline: null, settled: false }
+  await handlers.toolCall(worker, "company", "ask_question", { ...ASKED, options: ["A", "B"] }, callId)
+  const asked = { node: "chat#0/reply", call_id: callId, tool: ASK_QUESTION_CALL, inbox: null, deadline: null, settled: false }
   handlers.result(worker, waitingResult(runId, [asked]))
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting", { what: "waiting on the question" })
   await actor.answer(q.id, "A", "option")
   // Its worker hasn't exited yet: the answer waits for the job after it, which is sure to come.
@@ -313,17 +315,17 @@ test("a first turn's reply moves a starting session to busy", async () => {
 
 test("ask user waits on the opener else the pinned ceo", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, ASK_USER, { content: "A it is." })
+  fake.script(ASK_QUESTION, ASK_QUESTION, { content: "A it is." })
   const o = await chatOffice(fake, { files: LAN })
   const a = await startActor(o, { openedBy: "lan" })
   await a.actor.prompt("hi")
-  await card(o, a.sid, "ask_user")
+  await card(o, a.sid, "ask_question")
   await waitFor(() => JSON.stringify(waits(o, a.sid)) === JSON.stringify(["waiting", ["lan"]]), {
     what: "waiting on lan",
   })
   const b = await startActor(o)
   await b.actor.prompt("hi")
-  await card(o, b.sid, "ask_user")
+  await card(o, b.sid, "ask_question")
   await waitFor(() => JSON.stringify(waits(o, b.sid)) === JSON.stringify(["waiting", [CEO]]), {
     what: "waiting on the CEO",
   })
@@ -340,7 +342,7 @@ test("ask manager waits on its items assignee even an agent", async () => {
   const o = await chatOffice(fake, { files: KAI })
   const { actor, sid } = await startActor(o)
   await actor.prompt("hi")
-  await card(o, sid, "ask_manager")
+  await card(o, sid, "ask_question")
   await waitFor(() => JSON.stringify(waits(o, sid)) === JSON.stringify(["waiting", ["kai"]]), {
     what: "waiting on kai",
   })
@@ -368,7 +370,7 @@ test("a question beside the open turn is waiting", async () => {
   handlers.event(worker, { type: "event", name: "NodeWaiting", data: { node_id: "chat#0/heard", call_ids: ["c1"] } })
   await waitFor(() => status(o, sid) === "idle", { what: "idle at the turn" })
   // The run asks beside the open turn: stored through the actor, which settles.
-  await handlers.askUser(worker, { ...ASKED, question: "Which db?" }, `${actor.runId}/c2`)
+  await handlers.toolCall(worker, "company", "ask_question", { ...ASKED, question: "Which db?" }, `${actor.runId}/c2`)
   await waitFor(() => JSON.stringify(waits(o, sid)) === JSON.stringify(["waiting", [CEO]]), { what: "waiting" })
 })
 
@@ -406,7 +408,7 @@ test("esc answers an ask manager card interrupted and closes its item", async ()
   const o = await chatOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("hi")
-  const q = await card(o, sid, "ask_manager")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => JSON.stringify(waits(o, sid)) === JSON.stringify(["waiting", [CEO]]), {
     what: "waiting on the manager",
   })
@@ -441,11 +443,11 @@ test("while an approval card is open the session waits on its approver, and whil
 
 test("ending a waiting session clears waiting on", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "spare" })
+  fake.script(ASK_QUESTION, { content: "spare" })
   const o = await chatOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("hi")
-  await card(o, sid, "ask_user")
+  await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting", { what: "waiting" })
   await actor.end()
   await waitFor(() => JSON.stringify(waits(o, sid)) === JSON.stringify(["ended", []]), { what: "the end" })
@@ -574,12 +576,12 @@ test("a failed wake whose settle fails still answers cant wake", async () => {
 
 test("a model question asked before a restart is answered after it", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "A it is." })
+  fake.script(ASK_QUESTION, { content: "A it is." })
   const o = await chatOffice(fake)
   const first = await startActor(o)
   const { sid } = first
   await first.actor.prompt("hi")
-  const old = await card(o, sid, "ask_user")
+  const old = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting" && !first.actor.hasWorker, { what: "asleep on the question" })
   const actor = await reopen(o, first.actor)
   const before = o.kinds.length
@@ -589,13 +591,13 @@ test("a model question asked before a restart is answered after it", async () =>
   expect(o.kinds.length).toBe(before)
   expect(actor.hasWorker).toBe(false)
   expect(waits(o, sid)).toEqual(["waiting", [CEO]])
-  const open = o.office.store.listQuestions({ sessionId: sid, status: "open", source: "ask_user" })
+  const open = o.office.store.listQuestions({ sessionId: sid, status: "open", source: "ask_question" })
   expect(open.map((q) => q.id)).toEqual([old.id])
   expect(await actor.prompt("A")).toBe("answer")
   await waitFor(() => texts(o, sid).includes("A it is.") && status(o, sid) === "idle", { what: "the reply" })
   // One request for the answer; none for the call the run recorded.
   expect(fake.requests()).toHaveLength(asked + 1)
-  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("The user answered: A")
+  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("@ngocbh answered: A")
   expect(o.office.store.getQuestion(old.id)!.status).toBe("consumed")
 })
 

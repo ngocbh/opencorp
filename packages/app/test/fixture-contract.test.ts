@@ -139,7 +139,7 @@ async function script(hq: Browser, code: string): Promise<Seen[]> {
   await step("company", hq.get("/api/company"), CompanyView)
   await step("sessions", hq.get("/api/sessions"), readableIds(Session.array()))
   await step("busy sessions", hq.get("/api/sessions?status=busy"), readableIds(Session.array()))
-  // Schema only on the real side: an open question needs a model's ask_user call, which the chat doesn't make.
+  // Schema only on the real side: an open question needs a model's ask_question call, which the chat doesn't make.
   await step("questions", hq.get("/api/questions"), readableIds(Question.array()))
   await step("costs", hq.get(`/api/costs?since=${encodeURIComponent(day)}`), CostReport, (b) => Object.values(b.people)[0])
   const tree = await step("tree", hq.get("/api/company/tree"), CompanyTree)
