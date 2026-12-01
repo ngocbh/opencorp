@@ -2246,11 +2246,11 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** The handler of yian's ask slot for run `runId` of `session`: its flow's `ask` nodes ask the thread's person.
-   *  Called once the pinned company is read. */
+  /** The handler of yian's ask slot for run `runId` of `session`: its flow's `ask` nodes ask the thread's person; an
+   *  ask thread's ask no one, since it only explains. Called once the pinned company is read. */
   #askUser(session: SessionRecord, runId: string): (request: AskRequest, callId: string) => Promise<unknown> {
     return makeAskUser(session, runId, this.#onQuestion, {
-      addressee: this.#approverNow(session),
+      addressee: this.#ask ? null : this.#approverNow(session),
       carried: (question) => this.#ctx.answers.carried(question),
     })
   }

@@ -4,6 +4,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { inspectRun } from "@ngocbh/yian/run"
 import { READ_TOOLS, type WorkspaceTools } from "../../../src/tools/workspace.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { QuestionRecord, SessionRecord } from "../../../src/runtime/store/store.ts"
@@ -12,7 +13,8 @@ import { ASK_FLOW } from "../../../src/features/chat/run_spec.ts"
 import { unanswered } from "../../../src/features/chat/session_actor.ts"
 import { git, person } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
-import { waitFor } from "../../helpers.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
+import { sandboxAvailable } from "../../runtime/sandbox/helpers.ts"
 import {
   fakeLlm,
   free,
@@ -114,6 +116,7 @@ test.each([
     kind: "ask",
     person: "kai",
     opened_by: CEO,
+    mode: "dontAsk",
     question_id: q.id,
     cwd: chat.cwd,
     repo_commit: chat.repo_commit,
@@ -214,6 +217,72 @@ test("an ask thread whose model tries to write, run, ask, start or drive an inst
   expect(h.store.listSessions().map((s) => s.id).toSorted()).toEqual([chat.id, thread.id].toSorted())
   expect(h.store.getQuestion(q.id)!.answer).toBe("I can only look; it needs a migration.")
   await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
+  await h.harness.end(chat.id)
+})
+
+test.if(sandboxAvailable())("an ask thread reads the asking chat's workspace, as its lookups run in every mode", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    { match: ASKS_YOU, tool_calls: [{ name: "workspace_list", arguments: {} }] },
+    { match: ASKS_YOU, content: "It holds schema.sql." },
+    asking("ask kai", "@kai"),
+    { match: "ask kai", content: "Thanks." },
+  )
+  const h = await office(fake)
+  fs.writeFileSync(path.join(h.folder, "schema.sql"), "create table t (id int);\n")
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { thread } = await asked(h, chat.id)
+  await until(h, thread.id, "ended")
+  const [listed] = await toolResults(h, thread.id)
+  expect([listed!.name, listed!.isError]).toEqual(["workspace_list", false])
+  expect(String(listed!.output)).toContain("schema.sql")
+  await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
+  await h.harness.end(chat.id)
+})
+
+test("an ask flow a company made ask someone asks no one: the thread fails, and its question comes back", async () => {
+  const fake = await fakeLlm()
+  fake.script(asking("ask kai", "@kai"))
+  // Its one node asks its person first, as a flow may.
+  const template = fs.readFileSync(path.join(ROOT, ASK_FLOW), "utf8")
+  const flow = `${template.slice(0, template.indexOf("nodes:\n"))}nodes:
+  check:
+    kind: call
+    call: ask
+    input:
+      prompt: May I answer?
+output: \${check.output}
+`
+  const h = await office(fake, { [ASK_FLOW]: flow })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { q, thread } = await asked(h, chat.id)
+  await until(h, thread.id, "failed")
+  // Nobody was asked: the thread holds no question, and its ask failed as one nobody may answer.
+  expect(h.store.listQuestions({ sessionId: thread.id })).toEqual([])
+  const log = path.join(h.office.paths.runs, h.store.getSession(thread.id)!.run_ids[0]!, "log.jsonl")
+  expect(inspectRun(log).failure?.message).toContain("nobody may answer")
+  expect(h.store.getQuestion(q.id)).toMatchObject({ status: "open", addressee: CEO, addressee_session: null })
+  expect(h.store.getQuestion(q.id)!.fallback_note).toStartWith(unanswered("kai", "Failed: "))
+  await h.harness.end(chat.id)
+})
+
+test("an ask thread that can't start, its folder gone, hands its question back saying why", async () => {
+  const fake = await fakeLlm()
+  fake.script(asking("ask kai", "@kai"))
+  const h = await office(fake)
+  const folder = tempDir()
+  const chat = await h.harness.startSession("minh", folder, { openedBy: CEO })
+  await until(h, chat.id, "idle")
+  fs.rmSync(folder, { recursive: true })
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { q, thread } = await asked(h, chat.id)
+  await until(h, thread.id, "failed")
+  expect(h.store.getSession(thread.id)!.run_ids).toEqual([])
+  const back = h.store.getQuestion(q.id)!
+  expect([back.status, back.addressee, back.addressee_session]).toEqual(["open", CEO, null])
+  expect(back.fallback_note).toStartWith(unanswered("kai", "Failed: it couldn't start ("))
   await h.harness.end(chat.id)
 })
 

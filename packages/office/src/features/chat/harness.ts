@@ -539,7 +539,8 @@ export class ChatHarness implements SessionHarness {
    * The ask thread, not stored, in which employee `question.addressee` answers `question`, asked by a call of session
    * `question.session_id`'s run: queued, of kind `ask`, naming the question, in the asking session's folder, at its
    * commit, on its work item, spending from its cap tree's root, its person the asking session's person (its approver),
-   * on the employee's own model as the asking session's commit sets it (`choose`). Refused 404 `not_found` without the
+   * on the employee's own model as the asking session's commit sets it (`choose`), in `dontAsk`, so what a rule would
+   * ask of its person is refused: it explains, and asks no one. Refused 404 `not_found` without the
    * asking session, 422 `not_an_agent` when the addressee isn't an agent with a main flow there, 403 `forbidden` when
    * nobody answers for the asking session (no one could take the question back), 503 once closed.
    */
@@ -564,6 +565,7 @@ export class ChatHarness implements SessionHarness {
       status: "queued",
       kind: "ask",
       question_id: question.id,
+      mode: "dontAsk",
       work_item_id: asker.work_item_id,
       cap_session_id: capRootId(asker),
       opened_by: person,
