@@ -1,5 +1,6 @@
 /** How the office starts a session's runs: the run specs of a main chat, a side chat, the profile manager, an SOP
  *  thread and an ask thread, and the worker job built from one. */
+import fs from "node:fs"
 import path from "node:path"
 import type { MemoryBase } from "@ngocbh/yian"
 import { CompanyDefaults, type Person as PersonSchema, sopName } from "@opencorp/protocol"
@@ -35,6 +36,7 @@ import { type ChatFlow, MAIN_CHAT } from "../../company/chat_flow.ts"
 import { callNode } from "./sop_start.ts"
 import { embedded } from "../../platform.ts"
 import { makePrivateFolder, writePrivate } from "../../util/private_files.ts"
+import type { OfficePaths } from "../../util/home.ts"
 import askYaml from "./flows/ask.yaml" with { type: "file" }
 
 const SIDE_CHAT_FLOW = "shared/flows/side_chat.yaml"
@@ -251,6 +253,27 @@ export async function writeAskFlow(dir: string): Promise<string> {
   return dir
 }
 
+/** The folder ask thread `sessionId` runs the office's own ask flow from (`writeAskFlow`): `flow` in its session's
+ *  folder. */
+export function askFlowDir(paths: OfficePaths, sessionId: string): string {
+  return path.join(paths.sessionDir(sessionId), "flow")
+}
+
+/**
+ * The code root of `session`'s runs: the folder their jobs run the flow from, which yian records with each run and
+ * holds every later read or advance of its log to. An ask thread's is the folder of the office's own ask flow
+ * (`askFlowDir`), the flow written there again from the office's copy when it is gone, as a pin's worktree is made
+ * again; every other session's is its commit's pinned worktree (`git.pin`, which rejects a commit it can't pin).
+ */
+export async function runCodeRoot(
+  { git, paths }: { git: CompanyGit; paths: OfficePaths },
+  session: SessionRecord,
+): Promise<string> {
+  if (session.kind !== "ask") return git.pin(session.repo_commit)
+  const dir = askFlowDir(paths, session.id)
+  return fs.existsSync(path.join(dir, ASK_FLOW)) ? dir : writeAskFlow(dir)
+}
+
 /**
  * The run spec of an ask thread answering `question`, `repo` being the session's pinned commit (the asking thread's),
  * `root` the folder the office wrote its own ask flow to (`writeAskFlow`) and `shape` that flow's.
@@ -447,8 +470,8 @@ export function sopSpec({
 
 /**
  * The worker job that runs `spec` for `session` as run `runId`, its office tools being `tools` (what
- * `spec.groups` built for this run), from `spec.root` when the spec has one, else from `pin`, the session's pinned
- * commit.
+ * `spec.groups` built for this run), from `spec.root` when the spec has one, else from `pin`, the code root of the
+ * session's runs (`runCodeRoot`).
  *
  * A new chat starts with an empty history at `turns`, the session's turns so far, and on `model`, the flow's `model`
  * input when it takes one (left out when undefined); with a `seed` (the run it replaces) the worker replaces the

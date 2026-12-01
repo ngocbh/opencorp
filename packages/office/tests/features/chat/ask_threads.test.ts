@@ -9,6 +9,7 @@ import { READ_TOOLS, type WorkspaceTools } from "../../../src/tools/workspace.ts
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { QuestionRecord, SessionRecord } from "../../../src/runtime/store/store.ts"
 import { COULDNT_START, PERSON_REMOVED, STOPPED } from "../../../src/runtime/runs/outcomes.ts"
+import { LOADING } from "../../../src/runtime/runs/replays.ts"
 import { ASK_FLOW } from "../../../src/features/chat/run_spec.ts"
 import { unanswered } from "../../../src/features/chat/session_actor.ts"
 import { git, person } from "../../company/helpers.ts"
@@ -138,6 +139,50 @@ test.each([
   if (filed) expect(h.store.getWorkItem(q.work_item_id!)).toMatchObject({ assignee: "kai", status: "done", resolved_by: "kai" })
   else expect(q.work_item_id).toBe(chat.work_item_id)
   expect(h.store.getWorkItem(chat.work_item_id!)!.status).toBe("in_progress")
+  await h.harness.end(chat.id)
+})
+
+/** What `read` gives once the office's viewer thread has read it. */
+async function replayed<T>(read: () => Promise<T | typeof LOADING>): Promise<T> {
+  let got: T | typeof LOADING = LOADING
+  await waitFor(async () => (got = await read()) !== LOADING, { what: "the replay" })
+  return got as T
+}
+
+test("Run Logs read an ask thread's run as they read the chat's, its flow's folder written again when it is gone", async () => {
+  const fake = await fakeLlm()
+  askOnce(fake)
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { thread } = await asked(h, chat.id)
+  await fake.waitForRequests(2)
+  fake.release()
+  await until(h, thread.id, "ended")
+  await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
+  // The office's own Run Logs, as the office builds them.
+  const runs = h.office.runs
+  const [askRun] = h.store.getSession(thread.id)!.run_ids
+  const [chatRun] = h.store.getSession(chat.id)!.run_ids
+  const kinds = async (runId: string) =>
+    new Map((await runs.nodes(runId, { before: null, limit: 1000 })).nodes.map((n) => [n.node_id, n.kind]))
+  expect([...(await kinds(chatRun!)).values()]).not.toContain(null)
+  expect([...(await kinds(askRun!)).entries()].sort()).toEqual([
+    ["__end__", "end"],
+    ["__start__", "start"],
+    ["answer", "agent"],
+  ])
+  const call = await replayed(() => runs.call(askRun!, "answer", 1))
+  expect(JSON.stringify(call.request)).toContain("Which db?")
+  expect(JSON.stringify(call.reply)).toContain("Postgres.")
+  // The folder its flow ran from is the run's code root: gone, the office writes it again from its own copy.
+  const flow = path.join(h.office.paths.sessionDir(thread.id), "flow")
+  fs.rmSync(flow, { recursive: true })
+  const { nodes } = await runs.nodes(askRun!, { before: null, limit: 1000 })
+  const view = await replayed(() => runs.view(askRun!, nodes.find((n) => n.node_id === "answer")!.seq))
+  expect([view.kind, view.missing]).toEqual(["agent", null])
+  expect(view.inputs!.map((input) => input.name)).toContain("question")
+  expect(fs.existsSync(path.join(flow, ASK_FLOW))).toBe(true)
   await h.harness.end(chat.id)
 })
 
@@ -490,13 +535,19 @@ test("an ask thread whose run succeeded when the office stopped, before its end 
     .prepare("UPDATE questions SET status = 'open', answer = NULL, answer_kind = NULL, answered_by = NULL WHERE id = ?")
     .run(q.id)
   h.store.updateSession(thread.id, { status: "busy" })
+  // The folder its flow ran from went too: the read-back writes it again, as its code root.
+  const flow = path.join(h.office.paths.sessionDir(thread.id), "flow")
+  fs.rmSync(flow, { recursive: true })
   await h.reopen()
   held.release()
+  const before = h.jobs.length
   await h.harness.restore()
   expect(status(h, thread.id)).toBe("ended")
   await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
   expect(h.store.getQuestion(q.id)).toMatchObject({ status: "consumed", answer: "Postgres.", answered_by: "kai" })
-  // Its answer was read back from its log: kai's model wasn't asked again.
+  // Its answer was read back from its log, by one job that only advanced it there: kai's model wasn't asked again.
+  const read = h.jobs.slice(before).filter((job) => job.session_id === thread.id)
+  expect(read.map((job) => [job.kind, job.pin, job.deliver])).toEqual([["advance", flow, []]])
   expect(fake.requests()).toHaveLength(3)
   await h.harness.end(chat.id)
 })

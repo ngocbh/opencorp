@@ -155,7 +155,7 @@ export class RunLogs {
   readonly #runsDir: string
   // Kept for the office's life, so a log is read whole once while its index stays cached.
   readonly #reader: RunLogReader
-  readonly #pin: ((commit: string) => Promise<string>) | undefined
+  readonly #codeRoot: ((session: SessionRecord) => Promise<string>) | undefined
   readonly #live: () => Live
   readonly #index: () => ReadonlyMap<string, RunIndexRow>
   // Kept for the office's life, so ended runs' inspections stay cached.
@@ -187,13 +187,14 @@ export class RunLogs {
     replays?: Replays
     /** How long a read that replays the log waits before it answers LOADING (`WAIT_MS` by default). */
     waitMs?: number
-    /** The session's pinned company worktree for a commit: the code root a log's recorded flow compiles under. */
-    pin?: (commit: string) => Promise<string>
+    /** The code root of a session's runs, which a log's recorded flow compiles under and yian holds each read of it
+     *  to: its pinned company worktree, or an ask thread's own flow folder. */
+    codeRoot?: (session: SessionRecord) => Promise<string>
   }) {
     this.#store = options.store
     this.#runsDir = options.runsDir
     this.#reader = options.reader ?? new RunLogReader()
-    this.#pin = options.pin
+    this.#codeRoot = options.codeRoot
     this.#log = options.log ?? (() => {})
     this.#live = options.live ?? (() => new Live())
     this.#index = options.index ?? (() => readIndex(this.#runsDir, this.#log))
@@ -306,9 +307,10 @@ export class RunLogs {
 
   /**
    * The view of the node attempt whose start record is seq `seq`: its inputs and outputs with their types, read by
-   * yian's `nodeView` under the session's pinned commit on the viewer thread (a flow call's or a loop's outputs from a
-   * second view, of what returns its value); LOADING while it is read. A settled attempt's view is kept. NotFound, NoLog
-   * or UnreadableLog as `node`, LogTooLarge for a log over `callBytes`, ReadFailed when yian can't read it.
+   * yian's `nodeView` under the code root of the session's runs on the viewer thread (a flow call's or a loop's outputs
+   * from a second view, of what returns its value); LOADING while it is read. A settled attempt's view is kept.
+   * NotFound, NoLog or UnreadableLog as `node`, LogTooLarge for a log over `callBytes`, ReadFailed when yian can't read
+   * it.
    */
   async view(runId: string, seq: number, signal?: AbortSignal): Promise<RunNodeView | typeof LOADING> {
     const { file, index, session } = await this.#logIndex(runId)
@@ -339,17 +341,17 @@ export class RunLogs {
     return this.#ask<RunNodeView>(runId, key, job, options)
   }
 
-  /** Whether a replay read under `fold` read the session's pinned worktree: false when the pin failed, and a result
-   *  then may say the flow doesn't load where the pin would cure it. True with no pin to ask for. */
+  /** Whether a replay under `fold` read under the session's code root: false when it couldn't be had, and a result
+   *  then may say the flow doesn't load where the code root would cure it. True with no code root to ask for. */
   #pinned(fold: FoldOptions | undefined): boolean {
-    return this.#pin === undefined || fold !== undefined
+    return this.#codeRoot === undefined || fold !== undefined
   }
 
   /**
    * The replay `job` under `key` (the log's index and what names the read in it, beside the job's code root), its
-   * result kept when `keep` and the session's commit was `pinned` (one read without its worktree may say the flow
-   * doesn't load, which the pin cures), its failure a ReadFailed saying it couldn't `what` and naming only why;
-   * LogTooLarge for a log that grew past `callBytes` while the replay waited, ReplaysBusy for a full queue; see
+   * result kept when `keep` and it was read under the session's code root (`pinned`: one read without it may say the
+   * flow doesn't load, which the code root cures), its failure a ReadFailed saying it couldn't `what` and naming only
+   * why; LogTooLarge for a log that grew past `callBytes` while the replay waited, ReplaysBusy for a full queue; see
    * `Replays.ask`.
    */
   async #ask<T extends Replayed>(
@@ -384,7 +386,7 @@ export class RunLogs {
   }
 
   /**
-   * The record with `seq`; a derived commit of a log no longer than `callBytes`, with the session's pinned commit,
+   * The record with `seq`; a derived commit of a log no longer than `callBytes`, with the session's code root,
    * with the value it accepted, rebuilt on the viewer thread (LOADING meanwhile, then kept) and as written when it
    * can't be. NotFound if there is none.
    */
@@ -416,10 +418,10 @@ export class RunLogs {
 
   /**
    * Model call `n` of agent node `node` (the `n` of any of its attempts), rebuilt by yian's `agentCall` under the
-   * session's pinned commit on the viewer thread: its request, attempts, reply and tool results; LOADING while it is
-   * read. It is kept once it can't change: its node's last attempt has ended, so no tool result or interrupt can still
-   * be recorded for it. NotFound when the node made no such call, LogTooLarge for a log over `callBytes` (when asked,
-   * or once its turn comes), ReadFailed when yian can't rebuild it, else as `calls`.
+   * code root of the session's runs on the viewer thread: its request, attempts, reply and tool results; LOADING while
+   * it is read. It is kept once it can't change: its node's last attempt has ended, so no tool result or interrupt can
+   * still be recorded for it. NotFound when the node made no such call, LogTooLarge for a log over `callBytes` (when
+   * asked, or once its turn comes), ReadFailed when yian can't rebuild it, else as `calls`.
    */
   async call(runId: string, node: string, n: number, signal?: AbortSignal): Promise<RunCall | typeof LOADING> {
     const { file, index, session } = await this.#callLog(runId)
@@ -523,13 +525,13 @@ export class RunLogs {
     }
   }
 
-  /** How a log of `session`'s is replayed: under its pinned company worktree; undefined without one. */
+  /** How a log of `session`'s is replayed: under the code root of its runs; undefined without one. */
   async #fold(session: SessionRecord): Promise<FoldOptions | undefined> {
-    if (!this.#pin) return undefined
+    if (!this.#codeRoot) return undefined
     try {
-      return { env: () => undefined, codeRoot: await this.#pin(session.repo_commit) }
+      return { env: () => undefined, codeRoot: await this.#codeRoot(session) }
     } catch (error) {
-      this.#log(`pin for a run page failed (${errorName(error)})`)
+      this.#log(`the code root for a run page failed (${errorName(error)})`)
       return undefined
     }
   }

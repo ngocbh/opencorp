@@ -97,7 +97,7 @@ import { capPolicy, capPolicyAt, capRoot, capRootId } from "../../runtime/sessio
 import { type Price, type Provider, ProviderError } from "../../models/provider.ts"
 import { mentionsReasoning, summaryOf } from "../../models/summaries.ts"
 import type { SummaryProbe } from "../../models/check.ts"
-import { chatJob, perTurnModel, type RunSpec } from "./run_spec.ts"
+import { chatJob, perTurnModel, type RunSpec, runCodeRoot } from "./run_spec.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn } from "./gate.ts"
 import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
@@ -3023,7 +3023,7 @@ export class SessionActor implements LiveCalls {
         kind: run.kind,
         session,
         runId,
-        pin: await this.#ctx.git.pin(session.repo_commit),
+        pin: await runCodeRoot(this.#ctx, session),
         log: this.#logOf(runId),
         llmConfig: provider.llm_config,
         turns: session.turns,
@@ -4869,7 +4869,7 @@ export class SessionActor implements LiveCalls {
         kind: "advance",
         session,
         runId,
-        pin: await this.#ctx.git.pin(session.repo_commit),
+        pin: await runCodeRoot(this.#ctx, session),
         log: this.#logOf(runId),
         llmConfig: provider?.llm_config ?? null,
         turns: session.turns,
@@ -4917,7 +4917,7 @@ export class SessionActor implements LiveCalls {
         kind: "advance",
         session,
         runId,
-        pin: await this.#ctx.git.pin(session.repo_commit),
+        pin: await runCodeRoot(this.#ctx, session),
         log,
         llmConfig: provider?.llm_config ?? null,
         turns: session.turns,

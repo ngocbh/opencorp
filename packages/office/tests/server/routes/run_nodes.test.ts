@@ -40,7 +40,7 @@ beforeAll(async () => {
 })
 afterAll(() => fake.close())
 
-/** A served office whose Run Logs read a log under `codeRoot`, the pinned worktree (none without it). */
+/** A served office whose Run Logs read a log under `codeRoot`, the code root of its runs (none without it). */
 async function servedNodes(
   codeRoot?: string,
   options: Partial<ConstructorParameters<typeof RunLogs>[0]> = {},
@@ -50,7 +50,7 @@ async function servedNodes(
     store: office.store,
     runsDir: office.paths.runs,
     index: () => new Map(),
-    ...(codeRoot === undefined ? {} : { pin: async () => codeRoot }),
+    ...(codeRoot === undefined ? {} : { codeRoot: async () => codeRoot }),
     ...options,
   })
   const { sock } = await served(office)
@@ -265,7 +265,7 @@ test("a view read while the pin fails isn't kept: once the pin makes the worktre
     fs.writeFileSync(helpers, CODED_LOOP_HELPERS)
     return codeRoot
   }
-  const { office, sock } = await servedNodes(undefined, { pin })
+  const { office, sock } = await servedNodes(undefined, { codeRoot: pin })
   const runId = place(office, log)
   const broken = await view(sock, runId, "c/__end__")
   expect([broken.kind, broken.missing]).toEqual([null, expect.stringMatching(/^the run's flow doesn't load/)])

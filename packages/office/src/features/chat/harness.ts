@@ -60,6 +60,7 @@ import { type Provider, ProviderError } from "../../models/provider.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import {
   ASK_FLOW,
+  askFlowDir,
   askSpec,
   writeAskFlow,
   defaultsOf,
@@ -838,7 +839,7 @@ export class ChatHarness implements SessionHarness {
       // An ask thread explains, it doesn't act, whatever the employee's policy says.
       const workspace = this.#workspace(session, { writable: false, network: false })
       // The office's own flow, never the company's copy, whose code would run outside every sandbox.
-      const root = await writeAskFlow(path.join(this.office.paths.sessionDir(session.id), "flow"))
+      const root = await writeAskFlow(askFlowDir(this.office.paths, session.id))
       const shape = await this.#flowShape(root, ASK_FLOW, "the ask flow")
       return askSpec({ store, git, repo, session, workspace, question, root, shape })
     }
