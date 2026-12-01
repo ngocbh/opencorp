@@ -385,6 +385,13 @@ test("an employee's start is also its host call: a deny rule refuses it, an ask 
   expect(judged("auto")).toEqual(run())
   // A person starts it as its approver: no rule on the host call is theirs, and nothing asks them.
   for (const mode of MODES) {
-    expect(judged(mode, [rule("deny", "host sop *"), rule("ask", "host sop *")], { employee: false, blocked })).toEqual(run())
+    expect(judged(mode, [rule("deny", "host sop *"), rule("ask", "host sop *")], { employee: false })).toEqual(run())
+  }
+  // While a rules file doesn't load, its deny rules can't be known, and a person's start has no card to ask on.
+  for (const mode of MODES) {
+    expect(judged(mode, [], { employee: false, blocked })).toEqual({
+      verdict: "refuse",
+      reason: `Not started: ${blocked}, so its rules can't be weighed; fix it first.`,
+    })
   }
 })

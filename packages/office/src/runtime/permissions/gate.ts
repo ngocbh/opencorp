@@ -163,7 +163,8 @@ const SOP_START = { kind: "host", group: "sop", tool: "start" } as const
  * module tool it calls refuses it in every mode, and in `dontAsk` each must be covered by an allow rule. An
  * `employee`'s start is also its host call, `host sop start <sop>`, decided as `decideCall` decides it: a deny rule
  * refuses it, and an ask rule, `ask` mode or a rules file that doesn't load asks (`dontAsk` refuses). A person's start
- * runs once its modules pass: the person is the approver, whom it would ask.
+ * runs once its modules pass, as the person is the approver whom it would ask; but while a rules file doesn't load it
+ * is refused, since that file's deny rules can't be known and it has no card to ask on.
  */
 export function decideSopStart(
   { sop, wraps, employee }: { sop: string; wraps: readonly WrappedTool[] | null; employee: boolean },
@@ -171,8 +172,12 @@ export function decideSopStart(
 ): CallDecision {
   const wrapped = refusedWraps(wraps, policy)
   if (wrapped !== null) return wrapped
-  if (!employee) return { verdict: "run", note: null }
-  return decideCall({ tool: "sop_start", source: SOP_START, arguments: { sop }, attempt: 1 }, policy)
+  if (employee) return decideCall({ tool: "sop_start", source: SOP_START, arguments: { sop }, attempt: 1 }, policy)
+  // A file's deny rules can't be known while it doesn't load, and a person's start has no card to ask on.
+  if (policy.blocked !== null) {
+    return { verdict: "refuse", reason: `Not started: ${policy.blocked}, so its rules can't be weighed; fix it first.` }
+  }
+  return { verdict: "run", note: null }
 }
 
 /** A granted flow's note when it calls module tools: granting the flow approved them. */

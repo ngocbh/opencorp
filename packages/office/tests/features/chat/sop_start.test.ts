@@ -501,6 +501,22 @@ test("an ask rule or ask mode holds the employee's start for its person's Yes on
   for (const s of [chat, started, homeOne]) await h.harness.end(s.id)
 })
 
+test("while a rules file doesn't load, a person's start is refused saying why, and the employee's asks its person", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, { "people/minh/rules.yaml": "rules: [" })
+  const chat = await chatOf(h)
+  for (const starter of [home(h), typed(h, chat.id, "lan"), typed(h, chat.id, CEO)]) {
+    const why = await reason(h.harness.startSop("review", { change: "x" }, starter))
+    expect(why).toStartWith("Not started: people/minh/rules.yaml doesn't load: ")
+    expect(why).toEndWith(", so its rules can't be weighed; fix it first.")
+  }
+  expect(await reason(h.harness.startSop("review", { change: "x" }, fromThread(h, chat.id)))).toStartWith(
+    "Not started: starting review asks @ngocbh first (people/minh/rules.yaml doesn't load: ",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
 // A start made again.
 
 test("the same call made again returns its thread as it stands, at each point of its start", async () => {
