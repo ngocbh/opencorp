@@ -1,5 +1,5 @@
-/** How the office starts a session's runs: the run specs of a main chat, a side chat, the profile manager and an SOP
- *  thread, and the worker job built from one. */
+/** How the office starts a session's runs: the run specs of a main chat, a side chat, the profile manager, an SOP
+ *  thread and an ask thread, and the worker job built from one. */
 import type { MemoryBase } from "@ngocbh/yian"
 import { CompanyDefaults, type Person as PersonSchema, sopName } from "@opencorp/protocol"
 import type { z } from "zod"
@@ -16,6 +16,7 @@ import type { Carried, OnQuestion } from "../../runtime/questions/ask.ts"
 import type { QuestionRecord, RunLinkKind, SessionRecord, Store } from "../../runtime/store/store.ts"
 import { build } from "../../tools/index.ts"
 import type { WorkspaceTools } from "../../tools/workspace.ts"
+import type { AskHost } from "../../tools/work.ts"
 import {
   type Delivery,
   groupSpecs,
@@ -30,8 +31,13 @@ import type { EmployeeTerminal } from "./terminal.ts"
 import type { EmployeeInstrument } from "./instrument.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import { type ChatFlow, MAIN_CHAT } from "../../company/chat_flow.ts"
+import { callNode } from "./sop_start.ts"
 
 const SIDE_CHAT_FLOW = "shared/flows/side_chat.yaml"
+/** The flow an ask thread runs, relative to its pinned commit. */
+export const ASK_FLOW = "shared/flows/ask.yaml"
+/** The tool groups of a side chat's runs and of an ask thread's: read-only lookups. */
+const LOOKUP_GROUPS = ["workspace", "work_items"] as const
 /** The tool groups of a main chat's runs, and of an SOP thread's. */
 const MAIN_GROUPS = ["toolbox", "workspace", "terminal", "codex", "claude", "company"] as const
 /** The inputs the office binds to an SOP's flow when it declares them: who the employee is, and who it talks with. */
@@ -131,8 +137,8 @@ function profileMemory(git: CompanyGit, handle: string): Record<string, MemoryBa
  * The person's main flow, who they are and who they're talking with, their profile as its `profile` memory, their
  * skills, and the toolbox, workspace (the file tools), terminal, codex, claude and company groups; codex is empty
  * without `codex`, and claude without `claude`. Each run's build binds its permissions to `terminal`, whose commands
- * they gate; an approved call runs there. Throws `HarnessError` (`422`) when the person isn't in `repo` or has no
- * main flow.
+ * they gate; an approved call runs there. `asks` makes the ask threads its `ask_question` to an employee opens.
+ * Throws `HarnessError` (`422`) when the person isn't in `repo` or has no main flow.
  */
 export function mainSpec({
   store,
@@ -145,6 +151,7 @@ export function mainSpec({
   claude,
   monitor,
   carried,
+  asks,
 }: {
   store: Store
   git: CompanyGit
@@ -156,6 +163,7 @@ export function mainSpec({
   claude?: Harnessed
   monitor: Monitor
   carried: Carried
+  asks?: AskHost
 }): RunSpec {
   const person = personOf(repo, session)
   if (!person.main) throw notAnAgent()
@@ -171,7 +179,7 @@ export function mainSpec({
     },
     groups: ({ session, runId, onQuestion, permissions }) => {
       if (permissions !== undefined) terminal.bind(permissions)
-      const ctx = { store, repo, session, runId, onQuestion, carried, monitor, workspace, terminal, codex, claude }
+      const ctx = { store, repo, session, runId, onQuestion, carried, asks, monitor, workspace, terminal, codex, claude }
       return build(MAIN_GROUPS, ctx)
     },
     memories: profileMemory(git, person.handle),
@@ -220,12 +228,75 @@ export function sideSpec({
       history_budget: defaults.side_seed_max_chars + SIDE_HISTORY_CHARS,
     },
     groups: ({ session, runId }) =>
-      build(["workspace", "work_items"], { store, session, runId, workspace, readOnly: true, question }),
+      build(LOOKUP_GROUPS, { store, session, runId, workspace, readOnly: true, question }),
     memories: profileMemory(git, person.handle),
     skills: [],
     workspace,
     parent: question === undefined ? null : { run_id: question.run_id, node: question.node_id, kind: "side_chat" },
   }
+}
+
+/**
+ * The run spec of an ask thread answering `question`, `repo` being the session's pinned commit (the asking thread's)
+ * and `shape` its flow's there.
+ *
+ * `ask.yaml`, in which the asked employee, the session's person, answers in one reply: who they are, who asks and for
+ * whom (`asked_by`: the question's asker, and the thread's person, its opener), the question and its options, their
+ * profile as its `profile` memory, read-only, and read-only lookups: the workspace's read tools and the work items
+ * around the question. The caller passes a `workspace` built read-only and offline whatever the employee's
+ * `harness_policy` says: an ask thread explains, it doesn't act. It has no terminal, instruments, toolbox, company or
+ * `sop` group and no skills, so it can't change anything, ask anyone or start anything. Its run nests under the run
+ * whose call asked, and that call's node (`run_links` kind `ask`). Throws `HarnessError` (`422`) when the employee
+ * isn't in `repo`.
+ */
+export function askSpec({
+  store,
+  git,
+  repo,
+  session,
+  workspace,
+  question,
+  shape,
+}: {
+  store: Store
+  git: CompanyGit
+  repo: CompanyRepo
+  session: SessionRecord
+  workspace: Workspace
+  question: QuestionRecord
+  shape: FlowShape
+}): RunSpec {
+  const person = personOf(repo, session)
+  const node = question.call_id === null ? null : callNode(question.run_id, question.call_id)
+  return {
+    flow: ASK_FLOW,
+    chat: null,
+    shape,
+    inputs: {
+      person: personInputs(repo, person),
+      asked_by: askedBy(repo, question, session.opened_by),
+      question: question.question,
+      options: [...question.options],
+    },
+    groups: ({ session, runId }) =>
+      build(LOOKUP_GROUPS, { store, session, runId, workspace, readOnly: true, question }),
+    memories: profileMemory(git, person.handle),
+    skills: [],
+    workspace,
+    parent: { run_id: question.run_id, node, kind: "ask" },
+  }
+}
+
+/** Who asks `question` of an ask thread, and for whom, as its flow's `asked_by` says it: its asker, by name, noting
+ *  when they asked their manager, and the thread's person, `opener`, unless that is the asker. */
+function askedBy(repo: CompanyRepo, question: QuestionRecord, opener: string | null): string {
+  const named = (handle: string) => {
+    const person = repo.people.get(handle)
+    return person === undefined ? `@${handle}` : `${person.name} (@${person.handle})`
+  }
+  const reports = question.asked_to === "manager" ? ", who reports to you," : ""
+  const whom = opener === null || opener === question.asker ? "" : ` while working with ${named(opener)}`
+  return `${named(question.asker)}${reports} asks you this${whom}.`
 }
 
 /**
@@ -288,7 +359,8 @@ export function perTurnModel(shape: FlowShape): boolean {
  * (`GitSopNotes`), which each run changes through the office as the employee, with the run, under change ids prefixed
  * with the run's id. Every other input but an inbox comes from the stored inputs it was started with (`sopInputs`).
  * A thread started from another runs under the run it was started from (`started_from`), as an SOP link labelled
- * with its SOP's name. Throws `HarnessError` (`422`) when the person isn't in `repo`, or lists no such SOP there.
+ * with its SOP's name. `asks` makes the ask threads its `ask_question` to an employee opens. Throws `HarnessError`
+ * (`422`) when the person isn't in `repo`, or lists no such SOP there.
  */
 export function sopSpec({
   store,
@@ -302,6 +374,7 @@ export function sopSpec({
   claude,
   monitor,
   carried,
+  asks,
 }: {
   store: Store
   git: CompanyGit
@@ -314,6 +387,7 @@ export function sopSpec({
   claude?: Harnessed
   monitor: Monitor
   carried: Carried
+  asks?: AskHost
 }): RunSpec {
   const person = personOf(repo, session)
   const flow = sopFlow(repo, session)
@@ -338,7 +412,7 @@ export function sopSpec({
     inputs,
     groups: ({ session, runId, onQuestion, permissions }) => {
       if (permissions !== undefined) terminal.bind(permissions)
-      const ctx = { store, repo, session, runId, onQuestion, carried, monitor, workspace, terminal, codex, claude }
+      const ctx = { store, repo, session, runId, onQuestion, carried, asks, monitor, workspace, terminal, codex, claude }
       return build(MAIN_GROUPS, ctx)
     },
     memories,

@@ -47,8 +47,9 @@ function fresh(limit = 2): {
   return { slots: s, granted, ask: (id, person, kind) => s.take(id, person, kind, () => granted.push(id)) }
 }
 
-test("only an SOP thread takes a slot; chats and side chats never do", () => {
-  expect((["sop", "main", "side", "profile_manager", "instrument"] as const).map(takesSlot)).toEqual([
+test("only an SOP thread or an ask thread takes a slot; chats and side chats never do", () => {
+  expect((["sop", "ask", "main", "side", "profile_manager", "instrument"] as const).map(takesSlot)).toEqual([
+    true,
     true,
     false,
     false,

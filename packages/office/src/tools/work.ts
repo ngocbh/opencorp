@@ -5,13 +5,26 @@ import type { CompanyRepo } from "../company/loader.ts"
 import { repr } from "../util/redact.ts"
 import { askedQuestion, type Carried, type OnQuestion, reply } from "../runtime/questions/ask.ts"
 import { approverOf } from "../runtime/sessions/harness.ts"
-import { newId, type SessionRecord, type Store, type WorkItemRecord } from "../runtime/store/store.ts"
+import { newId, type QuestionRecord, type SessionRecord, type Store, type WorkItemRecord } from "../runtime/store/store.ts"
 import type { ToolCallOptions } from "../runtime/worker/rpc.ts"
 import type { ToolContext } from "./context.ts"
 import { workItemVisibility } from "./work_items.ts"
 
 /** Code points of the question the manager's work item of an `ask_question` keeps as its title. */
 export const TITLE_CHARS = 80
+
+/**
+ * What `ask_question` asks of the office when it asks an employee, who answers in an ask thread. The office binds it,
+ * never the model.
+ */
+export interface AskHost {
+  /** The ask thread, not yet stored, in which employee `question.addressee` answers `question`, asked by a call of
+   *  session `question.session_id`: a queued session of kind `ask` naming the question. `onQuestion` stores it with
+   *  the question. Throws an error the model reads when it can't be made. */
+  thread(question: QuestionRecord): Promise<SessionRecord>
+  /** Admits stored ask thread `threadId` in turn, as a queued thread's start is admitted. Never throws. */
+  admit(threadId: string): void
+}
 
 /** A model-facing company tool: its description and JSON Schema, and a call that returns text (or yian's pending
  *  marker). */
@@ -42,11 +55,13 @@ const SPACES = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u20
  * valid assignees). `ask_question` hands `onQuestion` its question, stored once per yian call id (a call without one is
  * refused), and replies pending until its addressee answers; then the same call gets the formatted answer. Its
  * addressee is who `to` names in `repo`: with none, the thread's person (the session's approver); `manager`, the
- * caller's manager, with a work item for them stored in the same transaction; `@handle`, that person. Refused at once:
- * an unknown handle, the caller itself, `starter` (no thread has one here), any other `to`, and a thread nobody may
- * answer for. The item is closed (or cancelled) when the answer (or the expiry) is stored, not here. `comment` reaches
- * only the work items the caller can see, by the work_items tools' rule around the session's work item; any other id is
- * "no work item", as an unknown one is. A tool's error reaches the model as `error: <message>`.
+ * caller's manager, with a work item for them stored in the same transaction; `@handle`, that person. An employee (an
+ * agent with a main flow) answers in an ask thread, which `asks` makes and `onQuestion` stores with the question, as
+ * its addressee session, in the same transaction; `asks` then admits it. Refused at once: an unknown handle, the
+ * caller itself, `starter` (no thread has one here), any other `to`, a thread nobody may answer for, and an employee
+ * when no `asks` is bound. The item is closed (or cancelled) when the answer (or the expiry) is stored, not here.
+ * `comment` reaches only the work items the caller can see, by the work_items tools' rule around the session's work
+ * item; any other id is "no work item", as an unknown one is. A tool's error reaches the model as `error: <message>`.
  */
 export function companyTools(
   store: Store,
@@ -54,7 +69,7 @@ export function companyTools(
   session: SessionRecord,
   runId: string,
   onQuestion: OnQuestion,
-  { carried }: { carried?: Carried } = {},
+  { carried, asks }: { carried?: Carried; asks?: AskHost } = {},
 ): Record<string, CompanyTool> {
   const caller = repo.people.get(session.person)
   const names = caller ? [caller.handle, caller.name] : [session.person]
@@ -88,15 +103,22 @@ export function companyTools(
         const callId = options?.callId
         if (callId === undefined) throw new TypeError("ask_question needs its call id")
         const { addressee, askedTo, workItem } = addressed(repo, session, caller, args.question, args.to)
-        const stored = onQuestion(
-          askedQuestion(session, runId, callId, args, {
-            addressee,
-            askedTo,
-            workItemId: workItem?.id ?? session.work_item_id,
-            names,
-          }),
-          workItem === undefined ? {} : { workItem },
-        )
+        const question = askedQuestion(session, runId, callId, args, {
+          addressee,
+          askedTo,
+          workItemId: workItem?.id ?? session.work_item_id,
+          names,
+        })
+        const given = workItem === undefined ? {} : { workItem }
+        // An employee answers in an ask thread, made once: the call again finds its question as stored.
+        if (!isEmployee(repo.people.get(addressee)) || store.getQuestionByCall(callId) !== undefined) {
+          return reply(onQuestion(question, given), carried)
+        }
+        if (asks === undefined) throw new RangeError(`@${addressee} can't be asked from here: no one runs their answer`)
+        const thread = await asks.thread(question)
+        const asked = { ...question, addressee_session: thread.id }
+        const stored = onQuestion(asked, { ...given, thread })
+        if (stored.id === asked.id) asks.admit(thread.id)
         return reply(stored, carried)
       },
     },
@@ -208,6 +230,11 @@ function addressed(
   return { addressee: handle, askedTo: to }
 }
 
+/** Whether `person` is an employee, who answers in an ask thread: an agent with a main flow. */
+function isEmployee(person: { readonly kind: string; readonly main: string | null } | undefined): boolean {
+  return person !== undefined && person.kind === "agent" && person.main !== null
+}
+
 /** A new open record's id and times. */
 function stamped(): Record<string, unknown> {
   const t = now()
@@ -232,5 +259,6 @@ export function tools(ctx: ToolContext): Record<string, CompanyTool> {
   if (ctx.store === undefined || ctx.repo === undefined || ctx.session === undefined || ctx.runId == null) return {}
   return companyTools(ctx.store, ctx.repo, ctx.session, ctx.runId, ctx.onQuestion ?? noAnswer, {
     carried: ctx.carried,
+    asks: ctx.asks,
   })
 }

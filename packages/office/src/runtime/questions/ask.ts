@@ -10,9 +10,12 @@ import { AskRefused, type AskRequest, errorName } from "../worker/rpc.ts"
 import { formatAnswer, INTERRUPTED } from "./format.ts"
 import { normalizeOptions } from "./normalize.ts"
 
-/** Store `question` (with `workItem`, in the same transaction) unless a question is stored for its `call_id`; return
- *  the stored question. */
-export type OnQuestion = (question: QuestionRecord, options?: { workItem?: WorkItemRecord }) => QuestionRecord
+/** Store `question` (with `workItem` and the ask thread `thread` that answers it, in the same transaction) unless a
+ *  question is stored for its `call_id`; return the stored question. */
+export type OnQuestion = (
+  question: QuestionRecord,
+  options?: { workItem?: WorkItemRecord; thread?: SessionRecord },
+) => QuestionRecord
 
 /** The discussion an answered question carries over from an earlier, expired one. */
 export type Carried = (question: QuestionRecord) => Iterable<DiscussionEntry>
@@ -212,22 +215,35 @@ export class Answers {
 
   /**
    * Store `question` and return it, unless a question is already stored for its `call_id`: then return that one,
-   * marked `consumed` if it was `answered` (its answer goes back inline), and don't store `workItem`.
+   * marked `consumed` if it was `answered` (its answer goes back inline), and don't store `workItem` or `thread`.
    *
-   * `workItem`, if given, is stored in the same transaction as the question. Throws a `TypeError` unless the call id
-   * is of the question's own run (it starts with `${run_id}/`), or if the question stored for it is another run's.
+   * `workItem`, if given, is stored in the same transaction as the question, and so is `thread`, the ask thread that
+   * answers it: a session of kind `ask` naming the question, which names it as its addressee session. Throws a
+   * `TypeError` unless the call id is of the question's own run (it starts with `${run_id}/`), if the question stored
+   * for it is another run's, or if `thread` and the question don't name each other.
    */
-  ask(question: QuestionRecord, { workItem }: { workItem?: WorkItemRecord } = {}): QuestionRecord {
+  ask(
+    question: QuestionRecord,
+    { workItem, thread }: { workItem?: WorkItemRecord; thread?: SessionRecord } = {},
+  ): QuestionRecord {
     const callId = question.call_id
     if (typeof callId !== "string" || !callId.startsWith(`${question.run_id}/`)) {
       throw new TypeError("a question's call id must name its run")
+    }
+    if (
+      thread !== undefined &&
+      (thread.kind !== "ask" || thread.question_id !== question.id || question.addressee_session !== thread.id)
+    ) {
+      throw new TypeError("an ask thread and its question must name each other")
     }
     return this.store.transaction(() => {
       const stored = this.store.getQuestionByCall(callId)
       if (stored && stored.run_id !== question.run_id) throw new TypeError("a question's call id must name its run")
       if (stored) return stored.status === "answered" ? this.store.setQuestionStatus(stored.id, "consumed") : stored
       if (workItem) this.store.createWorkItem(workItem)
-      return this.store.addQuestion(question)
+      const added = this.store.addQuestion(question)
+      if (thread) this.store.createSession(thread)
+      return added
     })
   }
 

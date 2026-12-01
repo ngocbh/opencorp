@@ -4,10 +4,10 @@
 import { CompanyDefaults } from "@opencorp/protocol"
 import type { SessionRecord } from "../../runtime/store/store.ts"
 
-/** Whether a session of `kind` takes a slot for each run call that may advance its run: an SOP thread. Chats and side
- *  chats never do, and are never held. */
+/** Whether a session of `kind` takes a slot for each run call that may advance its run: an SOP thread, or an ask
+ *  thread, which counts toward the asked employee's threads. Chats and side chats never do, and are never held. */
 export function takesSlot(kind: SessionRecord["kind"]): boolean {
-  return kind === "sop"
+  return kind === "sop" || kind === "ask"
 }
 
 /** Why a thread asks for a slot, in the order slots are granted: to resume, after a restart, a run its log shows in

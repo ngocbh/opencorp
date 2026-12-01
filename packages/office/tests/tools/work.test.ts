@@ -4,12 +4,12 @@ import { expect, test } from "bun:test"
 import { loadRepo } from "../../src/company/loader.ts"
 import { Answers, type OnQuestion } from "../../src/runtime/questions/ask.ts"
 import { NotFound, type QuestionRecord, type SessionRecord, type Store } from "../../src/runtime/store/store.ts"
-import { companyTools, tools as workTools } from "../../src/tools/work.ts"
+import { type AskHost, companyTools, tools as workTools } from "../../src/tools/work.ts"
 import { groupSpecs, toolSpec } from "../../src/runtime/worker/job.ts"
 import { answerRequest, BaseHandlers, modelFromSchema, remoteTool } from "../../src/runtime/worker/rpc.ts"
 import { officeEnd, workerFor } from "../runtime/worker/helpers.ts"
 import { person } from "../company/helpers.ts"
-import { company, makeCompany, openStore, session, workItem } from "./helpers.ts"
+import { company, makeCompany, openStore, question, session, workItem } from "./helpers.ts"
 
 /** The yian call of an `ask_question` call in the tools' run. */
 const CALL = { callId: "run-1/reply/1/0" }
@@ -182,21 +182,96 @@ test("ask_question to a person asks them; an unknown handle, oneself, a starter 
   expect(store.listWorkItems()).toEqual([])
 })
 
-test("asking an employee manager files their work item and addresses the question to them", async () => {
-  const store = openStore()
-  const desk = new Desk(store)
-  const repo = makeCompany({
-    "people/lead/person.yaml": {
-      handle: "lead", name: "Lead", kind: "agent", title: "Lead", manager: "ngocbh", main: "../../shared/flows/chat.yaml",
-    },
+/** A company where lead, an employee, manages minh, and kai is an employee who manages no one. */
+function employees(): string {
+  const agent = { kind: "agent", manager: "ngocbh", main: "../../shared/flows/chat.yaml" }
+  return makeCompany({
+    "people/lead/person.yaml": { handle: "lead", name: "Lead", title: "Lead", ...agent },
+    "people/kai/person.yaml": { handle: "kai", name: "Kai", title: "Engineer", ...agent },
     "people/minh/person.yaml": person("minh", { manager: "lead" }),
   })
+}
+
+/** An `AskHost` that makes each ask thread as the office would store it (queued, of kind `ask`, naming its question)
+ *  and records the questions it made one for and the threads it admitted. */
+class Threads implements AskHost {
+  readonly made: QuestionRecord[] = []
+  readonly admitted: string[] = []
+
+  async thread(question: QuestionRecord): Promise<SessionRecord> {
+    this.made.push(question)
+    return session({ person: question.addressee, kind: "ask", status: "queued", question_id: question.id })
+  }
+
+  admit(threadId: string): void {
+    this.admitted.push(threadId)
+  }
+}
+
+test.each([
+  ["manager", "lead", true],
+  ["@kai", "kai", false],
+])("asking an employee [%s] stores the question with the ask thread that answers it, in one transaction, then admits it", async (to, who, filed) => {
+  const store = openStore()
+  const desk = new Desk(store)
+  const asks = new Threads()
   const s = store.createSession(session({ person: "minh", opened_by: "ngocbh" }))
-  const tools = companyTools(store, loadRepo(repo), s, "run-1", desk.onQuestion)
-  expect(isPending(await tools.ask_question!.call({ question: "Ship it?", to: "manager" }, CALL))).toBe(true)
-  const q = desk.asked[0]!
-  const item = store.getWorkItem(q.work_item_id!)!
-  expect([q.addressee, q.asked_to, item.assignee, item.kind, item.requester]).toEqual(["lead", "manager", "lead", "question", "minh"])
+  const tools = companyTools(store, loadRepo(employees()), s, "run-1", desk.onQuestion, { asks })
+  expect(isPending(await tools.ask_question!.call({ question: "Ship it?", to }, CALL))).toBe(true)
+  const q = store.getQuestionByCall(CALL.callId)!
+  const thread = store.askThreadOf(q.id)!
+  expect([q.addressee, q.addressee_session, q.asked_to]).toEqual([who, thread.id, to])
+  expect([thread.kind, thread.person, thread.status]).toEqual(["ask", who, "queued"])
+  expect(asks.admitted).toEqual([thread.id])
+  // The manager's work item is filed as for any manager.
+  const items = store.listWorkItems()
+  if (filed) {
+    expect(items.map((i) => [i.id, i.assignee, i.kind, i.requester])).toEqual([[q.work_item_id, "lead", "question", "minh"]])
+  } else {
+    expect(items).toEqual([])
+  }
+  // One question per call id: the call again makes no second thread and admits nothing.
+  expect(isPending(await tools.ask_question!.call({ question: "Ship it?", to }, CALL))).toBe(true)
+  expect([asks.made.length, asks.admitted.length, store.listQuestions().length]).toEqual([1, 1, 1])
+  expect(store.listSessions({ kind: "ask" }).map((t) => t.id)).toEqual([thread.id])
+  // Answered by its thread, the same call gets the answer, signed by the employee.
+  store.answerQuestion(q.id, "Yes, after the tests pass.", "text", { session: thread.id })
+  expect(await tools.ask_question!.call({ question: "Ship it?", to }, CALL)).toBe(`@${who} answered: Yes, after the tests pass.`)
+})
+
+test("an employee is asked only where ask threads run: with none bound, the question is refused and nothing is stored", async () => {
+  const store = openStore()
+  const s = store.createSession(session({ person: "minh", opened_by: "ngocbh" }))
+  const tools = companyTools(store, loadRepo(employees()), s, "run-1", new Desk(store).onQuestion)
+  for (const to of ["manager", "@kai"]) {
+    const call = tools.ask_question!.call({ question: "Ship it?", to }, CALL)
+    await expect(call).rejects.toThrow(RangeError)
+    await expect(call).rejects.toThrow("can't be asked from here")
+  }
+  expect([store.listQuestions(), store.listWorkItems(), store.listSessions({ kind: "ask" })]).toEqual([[], [], []])
+})
+
+test("an ask thread that can't be made refuses the call, and nothing is stored", async () => {
+  const store = openStore()
+  const s = store.createSession(session({ person: "minh", opened_by: "ngocbh" }))
+  const asks: AskHost = { thread: () => Promise.reject(new Error("nobody answers")), admit: () => {} }
+  const tools = companyTools(store, loadRepo(employees()), s, "run-1", new Desk(store).onQuestion, { asks })
+  await expect(tools.ask_question!.call({ question: "Ship it?", to: "manager" }, CALL)).rejects.toThrow("nobody answers")
+  expect([store.listQuestions(), store.listWorkItems(), store.listSessions({ kind: "ask" })]).toEqual([[], [], []])
+})
+
+test("an ask thread that doesn't name its question is never stored", () => {
+  const store = openStore()
+  const s = store.createSession(session({ person: "minh" }))
+  const answers = new Answers(store)
+  const q = question(s.id, { call_id: "run-1/reply/1/0", addressee: "kai" })
+  const thread = session({ person: "kai", kind: "ask", status: "queued", question_id: q.id })
+  // The question names no addressee session, so the two don't name each other.
+  expect(() => answers.ask(q, { thread })).toThrow(TypeError)
+  expect(() => answers.ask({ ...q, addressee_session: thread.id }, { thread: { ...thread, kind: "side" } })).toThrow(
+    TypeError,
+  )
+  expect([store.listQuestions(), store.listSessions({ kind: "ask" })]).toEqual([[], []])
 })
 
 test("create work item and comment", async () => {
