@@ -735,3 +735,23 @@ test("a thread paused when the office stops is paused again at restore, and goes
   await until(h, thread.id, "ended")
   expect(h.store.getSession(thread.id)!.run_ids).toHaveLength(1)
 })
+
+// Questions: a thread's are addressed to its person, as a chat's are, and only cards answer them.
+
+test("a thread's question is addressed to its person, who alone answers it on its card; typed text never answers it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "the version bump" })
+  const h = await office(fake)
+  const thread = await h.harness.startSop("minh", "decide", { task: "Plan the release." }, { cwd: h.folder, openedBy: "lan" })
+  const asked = await card(h, thread.id, "ask")
+  expect(asked.addressee).toBe("lan")
+  await until(h, thread.id, "waiting")
+  expect(h.store.getSession(thread.id)!.waiting_on).toEqual(["lan"])
+  // It has no inbox: text from its person is refused, and leaves the question open.
+  expect(await refusal(h.harness.prompt(thread.id, "yes", { by: "lan" }))).toEqual([409, "no_inbox"])
+  expect(h.store.getQuestion(asked.id)!.status).toBe("open")
+  expect(await refusal(h.harness.answer(asked.id, { ship: "yes" }, "option", { by: "ngocbh" }))).toEqual([403, "forbidden"])
+  await h.harness.answer(asked.id, { ship: "yes" }, "option", { by: "lan" })
+  await until(h, thread.id, "ended")
+  expect(h.store.getQuestion(asked.id)!).toMatchObject({ answered_by: "lan" })
+})
