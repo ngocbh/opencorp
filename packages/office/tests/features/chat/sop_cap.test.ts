@@ -1,10 +1,12 @@
 /** The cap tree: a thread started from another thread spends from its starter's root's cap, every live thread of the
  *  tree stops at it, a raise on any of them raises the root's and wakes them all, and only the root's approver or the
  *  employee's manager raises it. */
+import fs from "node:fs"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { now, OFFICE, Session } from "@opencorp/protocol"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
-import type { SessionRecord, WorkItemRecord } from "../../../src/runtime/store/store.ts"
+import { newId, type SessionRecord, type WorkItemRecord } from "../../../src/runtime/store/store.ts"
 import { person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
@@ -256,4 +258,38 @@ test("a start at the cap waits on the manager, queued with no run, and runs afte
   expect(h.store.getSession(child.id)!.run_ids).toHaveLength(1)
   expect(JSON.stringify(fake.requests()[1])).toContain("Sum up the week.")
   await h.harness.end(chat.id)
+})
+
+test("a raise on a root that ended goes through the first live thread with an actor, past one starting that has none", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  await until(h, chat.id, "idle")
+  // Stored before the review, so it is the tree's first thread: starting, as an office that stopped left it.
+  const t = now()
+  const left = h.store.createSopThread(
+    Session.parse({
+      id: newId(),
+      person: "minh",
+      harness: "yian",
+      office: "test",
+      cwd: fs.realpathSync(h.folder),
+      repo_commit: await h.office.git.head(),
+      status: "starting",
+      kind: "sop",
+      sop: { name: "summarize", inputs: { task: "Sum up." } },
+      cap_session_id: chat.id,
+      opened_by: CEO,
+      connection: OFFICE,
+      created_at: t,
+      updated_at: t,
+    }),
+  )
+  const review = await start(h, "review", { change: "PR 12" }, { starter: chat.id })
+  await until(h, review.id, "idle")
+  await h.harness.end(chat.id)
+  await until(h, chat.id, "ended")
+  expect(h.store.capTree(chat.id).map((s) => s.id)).toEqual([chat.id, left.id, review.id])
+  expect((await h.harness.setCostCap(chat.id, 20, { by: CEO })).cost_cap_usd).toBe(20)
+  await h.harness.end(review.id)
 })
