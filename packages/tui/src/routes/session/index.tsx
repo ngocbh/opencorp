@@ -205,7 +205,7 @@ export type SessionProps = {
   shells?: readonly Instrument[]
   /** The instrument the pane shows, which the picker marks. */
   visibleID?: string
-  /** Opens instrument `id`, a shell or a Codex or Claude Code session, in the right pane. */
+  /** Opens `id`, a shell, a Codex or Claude Code session or a thread started from the chat, in the right pane. */
   onOpen?: (id: string) => void
   /** Takes what opens the picker on its busiest tab, for the pane's key that goes back to it. */
   onPicker?: (show: (() => void) | undefined) => void

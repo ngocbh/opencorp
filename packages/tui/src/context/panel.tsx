@@ -4,7 +4,8 @@ import { SESSION_PANEL_SPLIT_MIN_WIDTH } from "../ui/layout"
 /** How the right pane shows: docked beside the chat, or full screen in its place. */
 export type PanelPresentation = "panel" | "fullscreen"
 
-/** What the right pane shows: instrument `id` of session `sessionID`, a shell or a Codex or Claude Code session. */
+/** What the right pane shows: instrument `id` of session `sessionID`, a shell or a Codex or Claude Code session, or the
+ *  thread `id` started from it. */
 export type PanelTarget = {
   readonly id: string
   readonly sessionID: string

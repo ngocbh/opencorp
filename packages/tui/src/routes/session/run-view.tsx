@@ -109,28 +109,33 @@ export function RunView(props: { runId: string; color: RGBA }) {
               <text fg={theme.textMuted}>Older nodes are in Run Logs.</text>
             </Show>
             <Show when={list().length > 0} fallback={<text fg={theme.textMuted}>No node has started yet.</text>}>
-              <For each={list()}>
-                {(node) => (
-                  <box flexShrink={0}>
-                    <text wrapMode="none" onMouseUp={() => toggle(node)}>
-                      <span style={{ fg: markColor(node, theme, props.color) }}>{NODE_MARK[node.status]}</span>
-                      <span style={{ fg: theme.text }}>
-                        {" "}
-                        <b>{display(node.node_id)}</b>
-                      </span>
-                      <span style={{ fg: theme.textMuted }}>
-                        {node.kind ? ` ${display(node.kind)}` : ""}
-                        {node.handle ? ` → ${display(node.handle)}` : ""}
-                      </span>
-                      <Show when={node.error}>
-                        {(why) => <span style={{ fg: theme.error }}> · {display(why())}</span>}
+              {/* By start seq, so an attempt's row and detail stay as the run's page is read again. */}
+              <For each={list().map((n) => n.seq)}>
+                {(seq) => {
+                  // Kept as last seen while its row goes.
+                  const node = createMemo<RunNode>((last) => list().find((n) => n.seq === seq) ?? last!)
+                  return (
+                    <box flexShrink={0}>
+                      <text wrapMode="none" onMouseUp={() => toggle(node())}>
+                        <span style={{ fg: markColor(node(), theme, props.color) }}>{NODE_MARK[node().status]}</span>
+                        <span style={{ fg: theme.text }}>
+                          {" "}
+                          <b>{display(node().node_id)}</b>
+                        </span>
+                        <span style={{ fg: theme.textMuted }}>
+                          {node().kind ? ` ${display(node().kind!)}` : ""}
+                          {node().handle ? ` → ${display(node().handle!)}` : ""}
+                        </span>
+                        <Show when={node().error}>
+                          {(why) => <span style={{ fg: theme.error }}> · {display(why())}</span>}
+                        </Show>
+                      </text>
+                      <Show when={shown(node())}>
+                        <NodeDetail runId={props.runId} node={node()} />
                       </Show>
-                    </text>
-                    <Show when={shown(node)}>
-                      <NodeDetail runId={props.runId} node={node} />
-                    </Show>
-                  </box>
-                )}
+                    </box>
+                  )
+                }}
               </For>
             </Show>
           </>
@@ -152,11 +157,12 @@ function markColor(node: RunNode, theme: ReturnType<typeof useTheme>["theme"], c
 function NodeDetail(props: { runId: string; node: RunNode }) {
   const office = useOffice()
   const { theme } = useTheme()
-  const key = () => ({ seq: props.node.seq, end: props.node.end_seq, status: props.node.status })
+  // Read again only when the attempt moves on: its end, or a status it ends with.
+  const key = createMemo(() => `${props.node.seq}:${props.node.end_seq ?? ""}:${props.node.status}`)
   const controller = new AbortController()
   onCleanup(() => controller.abort())
-  const [view] = createResource(key, (k) =>
-    readView((signal) => office.client.runs.view(props.runId, k.seq, { signal }), controller.signal),
+  const [view] = createResource(key, () =>
+    readView((signal) => office.client.runs.view(props.runId, props.node.seq, { signal }), controller.signal),
   )
   const agent = () => props.node.kind === "agent"
   const [calls] = createResource(

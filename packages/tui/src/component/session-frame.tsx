@@ -40,7 +40,7 @@ import { PanelHost } from "./panel-host"
 
 /**
  * A chat and its one right pane, the upstream TUI's session frame. The pane shows an instrument of the chat, a shell
- * or a Codex or Claude Code session, else the sidebar. It is docked beside the chat, its width dragged with the handle
+ * or a Codex or Claude Code session, or a thread started from it (`ThreadPane`), else the sidebar. It is docked beside the chat, its width dragged with the handle
  * on the divider and kept on disk for every pane, or full screen, which a screen under 108 columns forces. The keys
  * go to one side at a time: a click, or <leader>left and <leader>right, moves them, and a pane never takes them while
  * the owner types elsewhere. Under 108 columns a pane without the keys waits, so it never covers a draft or a card.

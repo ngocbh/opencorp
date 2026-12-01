@@ -1,3 +1,4 @@
+import type { Session } from "@opencorp/protocol"
 import type { RGBA } from "@opentui/core"
 import { createMemo, createSignal, For, onMount, Show } from "solid-js"
 import { useOffice } from "../../context/office"
@@ -43,7 +44,8 @@ export function ThreadBar(props: { sessionID: string; onOpen?: (id: string) => v
         <For each={threads().map((t) => t.id)}>
           {(id) => {
             const [hover, setHover] = createSignal(false)
-            const thread = createMemo(() => threads().find((t) => t.id === id)!)
+            // Kept as last seen while its row goes.
+            const thread = createMemo<Session>((last) => threads().find((t) => t.id === id) ?? last!)
             const state = createMemo(() => stateOf(thread(), ends))
             return (
               <text
