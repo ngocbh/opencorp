@@ -484,8 +484,8 @@ export class SessionActor implements LiveCalls {
   readonly #slotted: boolean
   /** Whether the SOP thread's start waits to be admitted (`#admit`): it is queued, and no run of it has started. */
   #unadmitted: boolean
-  /** Whether restore's advance of the SOP thread resumes a run call that was in flight when the office stopped: it asks
-   *  for a slot ahead of woken threads (`resume`). */
+  /** Whether restore's advance of the SOP thread resumes a run its log shows in flight (`running`): it asks for a slot
+   *  ahead of woken threads (`resume`). */
   #resuming = false
   /** Why an SOP thread is paused, as its `model_note` says: its run's connection no longer gives what the run started
    *  on (`#threadCheck`), and yian can't move a run to another. It takes no message and doesn't advance until the
@@ -2038,8 +2038,9 @@ export class SessionActor implements LiveCalls {
       await this.#end(session, this.#chat?.turnWorks(inspection.inFlight) ?? false)
       return
     }
-    // A run call was in flight when the office stopped: it held a slot then, and asks for one first.
-    this.#resuming = status !== "waiting"
+    // A run its log shows in flight still holds the slot it had: it asks for one first. A run the stop or the cap
+    // stopped is no different from a woken one.
+    this.#resuming = status === "running"
     try {
       await this.#spawn("advance")
     } catch (error) {

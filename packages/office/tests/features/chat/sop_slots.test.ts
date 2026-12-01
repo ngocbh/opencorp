@@ -13,7 +13,19 @@ import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
 import { git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
-import { fakeLlm, type HarnessOffice, makeHarness, noWorkersLeft, running, state, status } from "./helpers.ts"
+import {
+  capGate,
+  fakeLlm,
+  free,
+  type HarnessOffice,
+  makeHarness,
+  noWorkersLeft,
+  PRICES,
+  PRICEY,
+  running,
+  state,
+  status,
+} from "./helpers.ts"
 
 setDefaultTimeout(60_000)
 afterAll(noWorkersLeft)
@@ -150,13 +162,31 @@ nodes:
 output: \${[plan.output, heard.output.events]}
 `
 
+/** An SOP whose agent works on its task with the toolbox, which a cost cap test's gate holds until the cap stops it. */
+const TOOLED_SOP = `id: tooled
+name: tooled
+input:
+  task: !str
+nodes:
+  work:
+    kind: agent
+    tools: [toolbox]
+    input:
+      task: \${input.task}
+    output: !str
+    system_prompt: "Work."
+    prompt: "\${task}"
+output: \${work.output}
+`
+
 /** minh's SOPs, and kai's summarize. */
 const FILES: Record<string, unknown> = {
   "people/minh/summarize.yaml": TASK_SOP,
   "people/minh/review.yaml": REVIEW_SOP,
   "people/minh/parent.yaml": PARENT_SOP,
+  "people/minh/tooled.yaml": TOOLED_SOP,
   "people/minh/person.yaml": person("minh", {
-    sops: [{ flow: "summarize.yaml" }, { flow: "review.yaml" }, { flow: "parent.yaml" }],
+    sops: [{ flow: "summarize.yaml" }, { flow: "review.yaml" }, { flow: "parent.yaml" }, { flow: "tooled.yaml" }],
   }),
   "people/kai/summarize.yaml": TASK_SOP,
   "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai", sops: [{ flow: "summarize.yaml" }] }),
@@ -352,7 +382,7 @@ test("a start stored queued when the office stopped is admitted in turn at resto
   expect(h.store.getSession(thread.id)!.run_ids).toHaveLength(1)
 })
 
-test("restore drains in order: a run that ran when the office stopped, then a woken thread, then a start whose run never started, queued again", async () => {
+test("restore drains in order: the runs that go on, oldest first, a run the office stopped among them, then a start whose run never started, queued again", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Lost.", hold: true }, { content: "Busy done." }, { content: "Approved." }, { content: "Again." })
   const h = await office(fake, 1)
@@ -396,18 +426,18 @@ test("restore drains in order: a run that ran when the office stopped, then a wo
   const hold = h.hold()
   const restored = h.harness.restore()
   await hold.entered
-  // The busy thread's advance is the first run call; the others wait their turn.
-  expect(jobsSince(h, before)).toEqual([[busy.id, "advance", true]])
+  // The woken thread, the older, advances first; the others wait their turn.
+  expect(jobsSince(h, before)).toEqual([[woken.id, "advance", true]])
   await restored
-  expect([status(h, woken.id), status(h, never.id)]).toEqual(["queued", "queued"])
+  expect([status(h, busy.id), status(h, never.id)]).toEqual(["queued", "queued"])
   expect(h.store.getRun(old)!.endReason).toBe(COULDNT_START)
   hold.release()
-  await until(h, busy.id, "ended")
   await rested(h, woken.id)
+  await until(h, busy.id, "ended")
   await until(h, never.id, "ended")
   expect(jobsSince(h, before)).toEqual([
-    [busy.id, "advance", true],
     [woken.id, "advance", true],
+    [busy.id, "advance", true],
     [never.id, "chat", true],
   ])
   const runs = h.store.getSession(never.id)!.run_ids
@@ -436,4 +466,41 @@ test("the limit is the company's at HEAD: lowered, running threads keep their sl
   await until(h, fourth.id, "ended")
   two.release()
   await until(h, (await two.started).id, "ended")
+})
+
+test("a run the cap stopped, raised before a restart, waits for its slot as woken threads do, oldest first, and so does a run the office stopped", async () => {
+  const fake = await fakeLlm()
+  const gate = capGate()
+  fake.script(PRICEY, { content: "Held.", hold: true }, free("Worked."), free("Summed up."))
+  const h = await makeHarness(fake, {
+    files: FILES,
+    defaults: { max_sop_threads: 1 },
+    prices: PRICES,
+    groups: gate.groups,
+  })
+  const woken = await start(h, "review", { change: "PR 12" })
+  await rested(h, woken.id)
+  gate.watch(h)
+  const capped = await start(h, "tooled", { task: "Tidy up." })
+  await waitFor(() => state(h, capped.id).capped && !running(h.registry, capped.id), { what: "the stop at the cap" })
+  expect(gate.stops()).toBe(1)
+  const busy = await start(h, "summarize", { task: "Sum up." })
+  await fake.waitForRequests(2)
+  expect(await h.harness.sendValue(woken.id, "verdicts", VERDICT, { by: CEO })).toBe("queued")
+  await rested(h, woken.id, "queued")
+  await h.harness.setCostCap(capped.id, 20, { by: CEO })
+  await rested(h, capped.id, "queued")
+  await h.reopen()
+  fake.release()
+  const before = h.jobs.length
+  await h.harness.restore()
+  await until(h, busy.id, "ended")
+  await until(h, capped.id, "ended")
+  await rested(h, woken.id)
+  expect(jobsSince(h, before).filter(([, , advanced]) => advanced)).toEqual([
+    [woken.id, "advance", true],
+    [capped.id, "advance", true],
+    [busy.id, "advance", true],
+  ])
+  await h.harness.end(woken.id)
 })

@@ -132,8 +132,8 @@ employee, such as `fix-bugs r1`.
   (its endpoint, model, settings, header names, env or sign-in, or removing it) pauses the thread: it waits on you,
   with a note naming the connection, and takes no message until the connection is back as it was (a removed one never
   is). Stop ends a paused thread.
-- When the office starts again, a thread goes on where its run stands, or ends as its run ended. The threads that were
-  running get their slots back first.
+- When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads take their
+  slots again as at any time: those whose runs go on before those waiting to start, each oldest first.
 
 ### What an SOP remembers
 

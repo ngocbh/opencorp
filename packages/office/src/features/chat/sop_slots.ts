@@ -10,8 +10,8 @@ export function takesSlot(kind: SessionRecord["kind"]): boolean {
   return kind === "sop"
 }
 
-/** Why a thread asks for a slot, in the order slots are granted: to resume, after a restart, a run whose run call was
- *  in flight when the office stopped (`resume`: it held a slot then, so these fit); to advance a run that has started
+/** Why a thread asks for a slot, in the order slots are granted: to resume, after a restart, a run its log shows still
+ *  in flight (`resume`: it held a slot then, so these fit); to advance a run that has started
  *  (`wake`: a wake, an advance after a crash, a raise or a connection put back); or to start its run (`start`). */
 export type SlotAsk = "resume" | "wake" | "start"
 
