@@ -196,7 +196,7 @@ function Thread(props: { thread: Session; onRead: (session: Session) => void }) 
           {(sop) => (
             <Part title="Inputs">
               <Show when={inputRows(sop().inputs).length} fallback={<p class={`text-sm ${MUTED}`}>None</p>}>
-                <dl aria-label="Inputs" class="space-y-1 text-sm">
+                <dl class="space-y-1 text-sm">
                   <For each={inputRows(sop().inputs)}>
                     {([name, text]) => (
                       <div>
@@ -414,7 +414,6 @@ function Result(props: { thread: Session; onRead: (session: Session) => void }) 
   return (
     <Part title="Result">
       <pre
-        aria-label="Result"
         class="max-h-96 overflow-auto rounded bg-neutral-100 px-2 py-1 text-xs whitespace-pre-wrap dark:bg-neutral-900"
       >
         {props.thread.result}

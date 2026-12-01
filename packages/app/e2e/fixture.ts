@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { HEADERS } from "@opencorp/office/server/hq/guard"
-import type { BrowserSession, RunDetail, RunEvent, RunNode, RunSummary } from "@opencorp/protocol"
+import type { BrowserSession, Question, RunDetail, RunEvent, RunNode, RunSummary, Session } from "@opencorp/protocol"
 import { acme, source, type Data, type Source } from "./company"
 import {
   detailOf, nodeDetails, nodeViews, runCalls, runLogs, runPages, summaryOf, viewOf, wholeEvents, type NodeDetails,
@@ -110,6 +110,8 @@ const fresh = (): Fixture => ({
 // `logins` keeps each sign-in's handle and label, never its password.
 const emptyLog = () => ({ pairs: [] as unknown[], logins: [] as unknown[], logouts: 0, health: 0, costs: [] as string[], workItems: [] as string[], api: [] as string[],
   files: [] as { at: string; path: string }[], runs: [] as string[], runReads: [] as string[],
+  /** A thread page's writes, each its method, path and body. */
+  writes: [] as { method: string; path: string; body: unknown }[],
   /** The most reads of one run's children (`GET /api/runs?parent=`) in flight at once. */
   parentPeak: 0 })
 let state = fresh()
@@ -260,6 +262,10 @@ async function api(req: Request, url: URL): Promise<Response> {
   if (p === "/api/login" && req.method === "POST") return login(req)
   if (p === "/api/logout" && req.method === "POST") return logout(req)
   if (!state.signedIn) return json({ error: "sign_in_required", message: SIGN_IN }, 401)
+  if (req.method === "POST") {
+    const written = await threadWrite(req, p)
+    if (written) return written
+  }
   if (req.method !== "GET") return json({ error: "no_route", message: `no route ${req.method} ${p}` }, 404)
   if (state.noRuns && (p === "/api/runs" || p.startsWith("/api/runs/")))
     return json({ error: "no_route", message: `no route GET ${p}` }, 404)
@@ -268,6 +274,11 @@ async function api(req: Request, url: URL): Promise<Response> {
     log.workItems.push(workItem)
     const found = state.workItems[workItem]
     return found ? json(found) : json({ error: "not_found", message: `no work item ${workItem}` }, 404)
+  }
+  const sessionId = /^\/api\/sessions\/([^/]+)$/.exec(p)?.[1]
+  if (sessionId) {
+    const found = state.sessions.find((x) => x.id === sessionId)
+    return found ? json(found) : json({ error: "not_found", message: `no session ${sessionId}` }, 404)
   }
   const callPath = /^\/api\/runs\/([^/]+)\/calls(?:\/(.+)\/([^/]+))?$/.exec(p)
   if (callPath) return callRoute(url, callPath[1]!, callPath[2], callPath[3])
@@ -280,7 +291,8 @@ async function api(req: Request, url: URL): Promise<Response> {
       return json(state.view)
     case "/api/sessions": {
       const wanted = url.searchParams.getAll("status").flatMap((x) => x.split(","))
-      return json(state.sessions.filter((x) => !wanted.length || wanted.includes(x.status)))
+      const kind = url.searchParams.get("kind")
+      return json(state.sessions.filter((x) => (!wanted.length || wanted.includes(x.status)) && (!kind || x.kind === kind)))
     }
     case "/api/questions":
       return json(state.questions.filter((q) => q.status === "open"))
@@ -300,6 +312,70 @@ async function api(req: Request, url: URL): Promise<Response> {
   }
   // Everything else, GET /api/questions/{id} included, is off HQ's allowlist.
   return json({ error: "no_route", message: `no route GET ${p}` }, 404)
+}
+
+/** Who answers for `session`: its opener, else the CEO. */
+const personOf = (session: Session) => session.opened_by ?? state.view.company?.ceo ?? null
+
+/** Sends `type` for `data` on the event streams, as the office does once it changed. */
+const changed = (type: string, data: Session | Question) => write(frame({ type, data: data as Record<string, unknown> }))
+
+/**
+ * A thread page's writes, as the office's guard and HQ's routes answer them, or null for any other path: Stop (only an
+ * SOP or ask thread's person), its result's dismiss (only its person), and an answer to an SOP thread's question that
+ * HQ shows whole (only its addressee). Each one that acts sends its session's or question's update.
+ */
+async function threadWrite(req: Request, p: string): Promise<Response | null> {
+  const stop = /^\/api\/sessions\/([^/]+)\/end$/.exec(p)?.[1]
+  const dismiss = /^\/api\/sessions\/([^/]+)\/result\/dismiss$/.exec(p)?.[1]
+  const answer = /^\/api\/questions\/([^/]+)\/answer$/.exec(p)?.[1]
+  if (!stop && !dismiss && !answer) return null
+  if (!req.headers.get("origin")) return json({ error: "origin_not_allowed", message: "HQ's API answers only its own pages" }, 403)
+  if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json")
+    return json({ error: "json_required", message: "HQ's API takes only JSON bodies" }, 415)
+  const body = await req.json().catch(() => null)
+  log.writes.push({ method: req.method, path: p, body })
+  const me = state.whoami.person
+  if (answer) {
+    const kinds = ["option", "text"]
+    if (!body || typeof body !== "object" || !("answer" in body) || !kinds.includes(body.answer_kind))
+      return json({ error: "invalid_body", message: "the body isn't an AnswerRequest" }, 422)
+    const at = state.questions.findIndex((q) => q.id === answer)
+    const q = state.questions[at]
+    if (!q) return json({ error: "not_found", message: `no question ${answer}` }, 404)
+    if (state.sessions.find((x) => x.id === q.session_id)?.kind !== "sop")
+      return json({ error: "not_supported", message: "HQ answers only an SOP thread's questions" }, 422)
+    if (q.source === "approval" || q.source === "harness")
+      return json({ error: "not_supported", message: "answer this card in the TUI, which shows the whole call" }, 422)
+    if (q.addressee !== me || q.addressee_session) return json({ error: "forbidden", message: `only @${q.addressee} may answer this question` }, 403)
+    if (q.status !== "open") return json({ error: "not_open", message: "the question isn't open" }, 409)
+    const done: Question = { ...q, status: "answered", answer: body.answer, answer_kind: body.answer_kind,
+      answered_by: me, updated_at: new Date().toISOString() }
+    state.questions[at] = done
+    changed("question.updated", done)
+    return json(done)
+  }
+  const id = (stop ?? dismiss)!
+  const at = state.sessions.findIndex((x) => x.id === id)
+  const session = state.sessions[at]
+  if (!session) return json({ error: "not_found", message: `no session ${id}` }, 404)
+  const person = personOf(session)
+  if (stop) {
+    if (session.kind !== "sop" && session.kind !== "ask")
+      return json({ error: "not_supported", message: "HQ stops only SOP and ask threads" }, 422)
+    if (person !== me) return json({ error: "forbidden", message: `only @${person} may stop it` }, 403)
+    const ended: Session = { ...session, status: "ended", waiting_on: [], capped: false, updated_at: new Date().toISOString(),
+      result: session.kind === "sop" ? "Stopped before it finished." : null }
+    state.sessions[at] = ended
+    changed("session.updated", ended)
+    return json({ ok: true })
+  }
+  if (person !== me) return json({ error: "forbidden", message: `only @${person} may dismiss its result` }, 403)
+  if (session.kind !== "sop") return json({ error: "not_supported", message: "this session has no result" }, 422)
+  const kept: Session = { ...session, result_dismissed_at: new Date().toISOString(), updated_at: new Date().toISOString() }
+  state.sessions[at] = kept
+  changed("session.updated", kept)
+  return json(kept)
 }
 
 /** GET /api/company/tree: HEAD's listing; the office then serves files at its commit (the last 8 HEADs listed). */

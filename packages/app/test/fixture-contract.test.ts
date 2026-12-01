@@ -137,8 +137,17 @@ async function script(hq: Browser, code: string): Promise<Seen[]> {
   await step("pair", hq.post("/api/pair", { code, label: "contract" }), BrowserSession)
   await step("whoami", hq.get("/api/whoami"))
   await step("company", hq.get("/api/company"), CompanyView)
-  await step("sessions", hq.get("/api/sessions"), readableIds(Session.array()))
+  const sessions = await step("sessions", hq.get("/api/sessions"), readableIds(Session.array()))
   await step("busy sessions", hq.get("/api/sessions?status=busy"), readableIds(Session.array()))
+  // A thread page's reads and writes, on the first session: a chat on both sides, which isn't a thread.
+  const chat = (JSON.parse(sessions.text)[0]?.id as string | undefined) ?? "NOPE"
+  await step("session", hq.get(`/api/sessions/${chat}`), readableIds(Session))
+  await step("unknown session", hq.get("/api/sessions/NOPE"))
+  await step("stop a chat", hq.post(`/api/sessions/${chat}/end`))
+  await step("stop an unknown session", hq.post("/api/sessions/NOPE/end"))
+  await step("dismiss a chat's result", hq.post(`/api/sessions/${chat}/result/dismiss`))
+  await step("answer an unknown question", hq.post("/api/questions/NOPE/answer", { answer: "x", answer_kind: "text" }))
+  await step("answer with a bad kind", hq.post("/api/questions/NOPE/answer", { answer: "x", answer_kind: "sent_back" }))
   // Schema only on the real side: an open question needs a model's ask_question call, which the chat doesn't make.
   await step("questions", hq.get("/api/questions"), readableIds(Question.array()))
   await step("costs", hq.get(`/api/costs?since=${encodeURIComponent(day)}`), CostReport, (b) => Object.values(b.people)[0])
@@ -200,6 +209,13 @@ const EXPECTED: [string, number, string | null][] = [
   ["company", 200, null],
   ["sessions", 200, null],
   ["busy sessions", 200, null],
+  ["session", 200, null],
+  ["unknown session", 404, "not_found"],
+  ["stop a chat", 422, "not_supported"],
+  ["stop an unknown session", 404, "not_found"],
+  ["dismiss a chat's result", 422, "not_supported"],
+  ["answer an unknown question", 404, "not_found"],
+  ["answer with a bad kind", 422, "invalid_body"],
   ["questions", 200, null],
   ["costs", 200, null],
   ["tree", 200, null],
