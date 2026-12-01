@@ -108,6 +108,25 @@ test("a Codex session shows no mode and no mode hint, Shift+Tab doesn't switch i
   }
 })
 
+test("an ask thread, which stays in dontAsk, shows no mode and no mode hint, and Shift+Tab doesn't ask to switch it", async () => {
+  const office = createFakeOffice()
+  const s = office.newSession({ person: "minh", cwd: "/tmp/proj", kind: "ask", mode: "dontAsk", status: "busy" })
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  try {
+    let f = await app.until((f) => f.includes("@minh · Software engineer"))
+    expect(f).not.toContain("shift+tab mode")
+    expect(f).not.toContain("@minh dontAsk")
+    app.input.pressTab({ shift: true })
+    await Bun.sleep(100)
+    f = await app.until((f) => f.includes("@minh · Software engineer"))
+    expect(f).not.toContain("mode_fixed")
+    expect(switched(office, s.id)).toBe(false)
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("an ended chat shows no mode and no mode hint, and Shift+Tab doesn't switch it", async () => {
   const office = createFakeOffice()
   const s = office.state.sessions[0]
