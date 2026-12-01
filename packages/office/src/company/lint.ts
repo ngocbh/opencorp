@@ -820,9 +820,10 @@ function suggestedName(name: string): string | null {
 
 /**
  * Each SOP has a name (its own, or its flow file's stem), which a person lists once and which names one flow across
- * the company, since every run of one SOP shares its notes. Each SOP flow that loads isn't shaped as a chat, declares
- * no memory but `profile` and `notes`, each a FileMemory, and never writes `profile`. A flow that doesn't load, or
- * isn't a file in the repo, is left to `checkFlows`, which reports it.
+ * the company, since every run of one SOP shares its notes; a person who lists one flow under two names gets a
+ * warning, since each name keeps its own notes. Each SOP flow that loads isn't shaped as a chat, declares no memory
+ * but `profile` and `notes`, each a FileMemory, and never writes `profile`. A flow that doesn't load, or isn't a file
+ * in the repo, is left to `checkFlows`, which reports it.
  */
 async function* checkSops(repo: CompanyRepo): AsyncIterable<RepoIssue> {
   /** Each valid name, by the resolved flow it names, with the handles that list it so. */
@@ -833,6 +834,8 @@ async function* checkSops(repo: CompanyRepo): AsyncIterable<RepoIssue> {
     const base = path.join(repo.root, "people", handle)
     const counts = new Map<string, number>()
     const checked = new Set<string>()
+    /** Each flow this person lists, by its resolved path: the ref it is first listed by, and its valid names. */
+    const listed = new Map<string, { ref: string; names: Set<string> }>()
     for (const sop of person.sops) {
       const name = sopName(sop)
       if (!SopName.safeParse(name).success) {
@@ -848,6 +851,8 @@ async function* checkSops(repo: CompanyRepo): AsyncIterable<RepoIssue> {
       if (SopName.safeParse(name).success) {
         const flows = named.get(name) ?? new Map<string, Set<string>>()
         named.set(name, flows.set(resolved, (flows.get(resolved) ?? new Set()).add(handle)))
+        const entry = listed.get(resolved) ?? { ref: sop.flow, names: new Set<string>() }
+        listed.set(resolved, { ...entry, names: entry.names.add(name) })
       }
       // An absolute ref, one outside the repo and a missing one are checkFlows' to report.
       if (checked.has(resolved) || path.isAbsolute(sop.flow) || outsideRoot(repo.root, resolved) || !isFile(resolved)) {
@@ -862,6 +867,12 @@ async function* checkSops(repo: CompanyRepo): AsyncIterable<RepoIssue> {
       if (count < 2) continue
       yield repoIssue(file, "sop.listed_twice",
         `the SOP name ${name} is listed ${count === 2 ? "twice" : `${count} times`}; list each SOP once`)
+    }
+    for (const { ref, names } of listed.values()) {
+      if (names.size < 2) continue
+      const all = [...names]
+      yield repoIssue(file, "sop.flow_named_twice", `${ref} is listed under the names ${all.slice(0, -1).join(", ")}`
+        + ` and ${all.at(-1)}, and each name keeps its own notes; list the flow once`, "warning")
     }
   }
   for (const [name, flows] of [...named].sort(([a], [b]) => a.localeCompare(b))) {

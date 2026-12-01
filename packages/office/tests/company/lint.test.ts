@@ -1314,3 +1314,22 @@ test("people may list one SOP, by any path to its file", async () => {
   })
   expect(await lint(loadRepo(root))).toEqual([])
 })
+
+test("a person who lists one flow under two names gets a warning: each name keeps its own notes", async () => {
+  const sops = [
+    { flow: ref("a.yaml") },
+    { flow: "../../shared/flows/../flows/a.yaml", name: "a-again" },
+    { flow: ref("b.yaml"), name: "b" },
+  ]
+  const root = sopCompany(sops, { "a.yaml": sopWith("a"), "b.yaml": sopWith("b") })
+  expect(await codes(root)).toEqual(new Set())
+  const found = await withCode(root, "sop.flow_named_twice")
+  expect(found.map((issue) => [issue.path, issue.severity, issue.message])).toEqual([
+    [
+      "people/minh/person.yaml",
+      "warning",
+      "../../shared/flows/a.yaml is listed under the names a and a-again, and each name keeps its own notes; list the"
+        + " flow once",
+    ],
+  ])
+})

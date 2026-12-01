@@ -83,6 +83,7 @@ sops:
 - `flow` is the SOP's flow file, relative to the person's folder.
 - `name` names the SOP, and defaults to the flow file's name without its extension. A name is lowercase letters and
   digits, with single `-` or `_` between them. One name names one flow across the company, and a person lists it once.
+  Each name keeps its own notes, so list a flow under one name.
 - An SOP isn't a chat: a flow that takes `summary`, `history` and `turns`, the inputs a chat binds, can't be one.
 
 OpenCorp doesn't start SOPs yet; `opencorp doctor` checks the ones listed.
