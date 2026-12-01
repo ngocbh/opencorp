@@ -7,7 +7,10 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { parse as parseYaml, stringify } from "yaml"
 import { now, OFFICE, Session } from "@opencorp/protocol"
 import { type SlotAsk, SopSlots, takesSlot } from "../../../src/features/chat/sop_slots.ts"
-import { COULDNT_START } from "../../../src/runtime/runs/outcomes.ts"
+import { inspectRun } from "@ngocbh/yian/run"
+import { COULDNT_START, STOPPED } from "../../../src/runtime/runs/outcomes.ts"
+import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
+import { writePrivate } from "../../../src/util/private_files.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
 import { git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
@@ -16,6 +19,7 @@ import { CEO } from "../../server/helpers.ts"
 import {
   capGate,
   fakeLlm,
+  runLog,
   free,
   type HarnessOffice,
   makeHarness,
@@ -556,4 +560,79 @@ test("at restore the starts keep oldest first, those queued again because their 
   await h.harness.restore()
   for (const thread of left) await until(h, thread.id, "ended")
   expect(jobsSince(h, before)).toEqual(left.map((thread) => [thread.id, "chat", true]))
+})
+
+// What a thread does with a slot: it frees it at the cap, passes one it can't use on, and gives up its wait at Stop.
+
+test("a running thread the cap stops frees its slot, and a queued thread runs in it", async () => {
+  const fake = await fakeLlm()
+  const gate = capGate()
+  fake.script({ ...PRICEY, hold: true }, free("Summed up."))
+  const h = await makeHarness(fake, { files: FILES, defaults: { max_sop_threads: 1 }, prices: PRICES, groups: gate.groups })
+  gate.watch(h)
+  const capped = await start(h, "tooled", { task: "Tidy up." })
+  await fake.waitForRequests(1)
+  const queued = await start(h, "summarize", { task: "Sum up." })
+  expect(state(h, queued.id)).toEqual({ status: "queued", waiting_on: [], capped: false })
+  fake.release()
+  await until(h, queued.id, "ended")
+  expect(gate.stops()).toBe(1)
+  expect(state(h, capped.id)).toEqual({ status: "waiting", waiting_on: ["ngocbh"], capped: true })
+  expect(running(h.registry, capped.id)).toBe(false)
+  await h.harness.end(capped.id)
+})
+
+test("a paused thread granted a slot passes it on to the next thread that waits", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Held." }, { content: "Summed up." })
+  const h = await office(fake, 1)
+  const paused = await start(h, "review", { change: "PR 12" })
+  await rested(h, paused.id)
+  const held = await heldStart(h, "held")
+  expect(await h.harness.sendValue(paused.id, "verdicts", VERDICT, { by: CEO })).toBe("queued")
+  await rested(h, paused.id, "queued")
+  // Its run's connection changes: it is paused, and still waits for a slot.
+  const provider = { llm_config: { ...LLM_CONFIG, model: "stub-2" }, env: fake.env(), prices: {} }
+  await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
+  // Each actor checks it on its queue: the held start's waits for its spawn.
+  const checked = h.harness.connectionsChanged()
+  await rested(h, paused.id, "waiting")
+  const queued = await start(h, "summarize", { task: "Sum up." })
+  expect(status(h, queued.id)).toBe("queued")
+  const before = h.jobs.length
+  held.release()
+  await checked
+  await until(h, (await held.started).id, "ended")
+  // The paused thread's turn came first; it passed the slot on, and nothing of its run went on.
+  await until(h, queued.id, "ended")
+  expect(jobsSince(h, before).filter(([sid]) => sid === paused.id)).toEqual([])
+  expect(state(h, paused.id)).toEqual({ status: "waiting", waiting_on: [CEO], capped: false })
+  await h.harness.end(paused.id)
+})
+
+test("Stop on a thread queued for a wake, while its job that only delivers runs, ends it and gives up its wait", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Held." }, { content: "Summed up." })
+  const h = await office(fake, 1)
+  const stopped = await start(h, "review", { change: "PR 12" })
+  await rested(h, stopped.id)
+  const held = await heldStart(h, "held")
+  const queued = await start(h, "summarize", { task: "Sum up." })
+  const before = h.jobs.length
+  const delivering = h.hold()
+  const sent = h.harness.sendValue(stopped.id, "verdicts", VERDICT, { by: CEO })
+  await delivering.entered
+  expect(jobsSince(h, before)).toEqual([[stopped.id, "advance", false]])
+  const ended = h.harness.end(stopped.id)
+  delivering.release()
+  await ended
+  await sent.catch(() => {})
+  expect(status(h, stopped.id)).toBe("ended")
+  const runId = h.store.getSession(stopped.id)!.run_ids[0]!
+  await waitFor(() => inspectRun(runLog(h, stopped.id)).status === "cancelled", { what: "the run's cancel" })
+  expect(h.store.getRun(runId)!.endReason).toBe(STOPPED)
+  // Its wait went with it: the slot freed goes to the queued start.
+  held.release()
+  await until(h, queued.id, "ended")
+  expect(jobsSince(h, before).filter(([sid, , advanced]) => sid === stopped.id && advanced)).toEqual([])
 })
