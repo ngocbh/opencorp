@@ -151,6 +151,47 @@ test("the picker lists the chat's threads with how each stands, a paused one wit
   }
 })
 
+test("the picker lists every SOP and ask thread of the chat's employee, those its threads started too, and opens one in the pane; the bar keeps the chat's own", async () => {
+  const { fake, chat } = office()
+  const own = thread(fake, chat, "own r1", { run_ids: ["R1"] })
+  const from = { session_id: own.id, run_id: "R1", node_id: "work", trusted: true }
+  const nested = thread(fake, chat, "nested r2", { started_from: from, run_ids: ["R2"] })
+  fake.putRun("R2", nested.id)
+  // Minh answering a question that his own thread asked.
+  const question = "01JB0000000000000000QASK02"
+  fake.newSession({ person: "minh", cwd: chat.cwd, kind: "ask", question_id: question, status: "busy" })
+  fake.addQuestion({ id: question, session_id: own.id, question: "Which branch?", addressee: "minh" })
+  // A thread that waits on its question, with a note about its model: it isn't paused.
+  const asking = thread(fake, chat, "asks r3", {
+    started_from: from,
+    status: "waiting",
+    waiting_on: ["ngocbh"],
+    model_note: "Not on gpt-5: it isn't offered.",
+    run_ids: ["R3"],
+  })
+  fake.addQuestion({ session_id: asking.id, question: "Merge it?", addressee: "ngocbh" })
+  // Another employee's thread isn't minh's.
+  fake.newSession({ person: "kai", cwd: chat.cwd, kind: "sop", name: "kai r1", status: "busy" })
+  const app = await boot(fake, chat.id)
+  try {
+    let f = await app.until((f) => f.includes("● own r1"))
+    expect(f).not.toContain("nested r2")
+    await press(app, "down")
+    f = await app.until((f) => f.includes("SOP: nested r2") && f.includes("Ask: @minh") && f.includes("SOP: asks r3"))
+    expect(row(f, "SOP: own r1")).toMatch(/SOP: own r1 +Running/)
+    expect(row(f, "SOP: asks r3")).toMatch(/SOP: asks r3 +Waiting on you$/)
+    expect(f).not.toContain("kai r1")
+    // Oldest first: own r1 is selected, nested r2 next.
+    await press(app, "down")
+    await app.setup.renderOnce()
+    app.input.pressEnter()
+    f = await app.until((f) => pane(f).includes("@minh · nested r2 · running"))
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
 test("the bar under the prompt marks each thread, keeps a finished one with its result until it is dismissed, and a click opens one in the pane", async () => {
   const { fake, chat } = office()
   thread(fake, chat, "queue r1", { status: "queued" })

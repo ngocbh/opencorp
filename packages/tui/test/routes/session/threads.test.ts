@@ -7,6 +7,7 @@ import {
   barThreads,
   THREAD_MARK,
   pauseNote,
+  pickerThreads,
   threadName,
   threadsFrom,
 } from "../../../src/routes/session/threads"
@@ -50,6 +51,20 @@ describe("threads", () => {
       Q2: { id: "Q2", session_id: "01JB00000000000000000THER0" } as Question,
     }
     expect(threadsFrom(state, CHAT).map((s) => s.id)).toEqual([first.id, ask.id, later.id])
+  })
+
+  test("the picker lists the chat's threads and every SOP and ask thread of its employee, oldest first", () => {
+    const state = emptyState()
+    const chat = session({ id: CHAT, kind: "main" })
+    const own = session({ name: "own r1", started_from: from(CHAT) })
+    const nested = session({ name: "nested r2", started_from: from(own.id), created_at: "2026-12-01T09:00:00.000Z" })
+    const theirs = session({ kind: "ask", person: "minh", question_id: "Q9" })
+    const kai = session({ kind: "ask", person: "kai", question_id: "Q1", created_at: "2026-12-01T11:00:00.000Z" })
+    const other = session({ person: "kai", name: "kai r1" })
+    state.sessions = [chat, own, nested, theirs, kai, other]
+    state.questions = { Q1: { id: "Q1", session_id: CHAT } as Question }
+    expect(pickerThreads(state, CHAT).map((s) => s.id)).toEqual([nested.id, own.id, theirs.id, kai.id])
+    expect(barThreads(state, CHAT).map((s) => s.id)).toEqual([own.id, kai.id])
   })
 
   test("the bar keeps a finished SOP thread until its result is dismissed, and an ask thread only while it runs", () => {

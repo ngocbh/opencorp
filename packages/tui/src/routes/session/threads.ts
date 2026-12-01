@@ -1,4 +1,5 @@
 import {
+  isThread,
   type OfficeClient,
   type OfficeState,
   openQuestions,
@@ -7,7 +8,7 @@ import {
   threadState,
   type ThreadState,
 } from "@opencorp/client"
-import type { Person, RunSummary, Session } from "@opencorp/protocol"
+import type { Person, Question, RunSummary, Session } from "@opencorp/protocol"
 import { createStore } from "solid-js/store"
 import { display } from "../../util/printable"
 import { personLabel } from "../../util/transcript"
@@ -41,7 +42,56 @@ export function threadsFrom(state: Pick<OfficeState, "sessions" | "questions">, 
         ? s.started_from?.session_id === chatId
         : s.kind === "ask" && !!s.question_id && state.questions[s.question_id]?.session_id === chatId,
     )
-    .toSorted((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1))
+    .toSorted(byAge)
+}
+
+/** Oldest first, as the picker and the bar list threads. */
+const byAge = (a: Session, b: Session) =>
+  a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1
+
+/**
+ * The threads the picker of chat `chatId` lists, oldest first: every SOP and ask thread of the chat's employee, those
+ * its threads started and the ones answering its threads' questions among them, and the threads started from the chat
+ * (`threadsFrom`), another employee's ask thread answering the chat among them. Each opens in the chat's pane.
+ */
+export function pickerThreads(state: Pick<OfficeState, "sessions" | "questions">, chatId: string): Session[] {
+  const person = state.sessions.find((s) => s.id === chatId)?.person
+  const own = threadsFrom(state, chatId)
+  const listed = new Set(own.map((s) => s.id))
+  const theirs = state.sessions.filter((s) => isThread(s) && s.person === person && !listed.has(s.id))
+  return [...own, ...theirs].toSorted(byAge)
+}
+
+/** The most of an employee's threads of each kind a chat reads as it opens, past the snapshot's newest sessions. */
+const BACKFILL = 500
+
+/**
+ * Reads into the state, as chat `chatId` opens, its employee's SOP and ask threads the snapshot didn't hold, so the
+ * picker lists them and the bar an older one that still holds a result; and the open questions of those that wait with
+ * a model note, which tell a pause from a question (`pauseNote`). A read that fails leaves out only those.
+ */
+export async function readThreads(
+  office: {
+    client: Pick<OfficeClient, "sessions" | "questions">
+    state: Pick<OfficeState, "sessions">
+    putSessions(sessions: readonly Session[]): Promise<void>
+    putQuestion(question: Question): Promise<void>
+  },
+  chatId: string,
+): Promise<void> {
+  const person = office.state.sessions.find((s) => s.id === chatId)?.person
+  if (!person) return
+  const kinds = ["sop", "ask"] as const
+  const lists = await Promise.all(
+    kinds.map((kind) => office.client.sessions.list({ person, kind, limit: BACKFILL }).catch(() => [] as Session[])),
+  )
+  const threads = lists.flat()
+  await office.putSessions(threads)
+  const noted = threads.filter((t) => t.status === "waiting" && t.model_note)
+  const asked = await Promise.all(
+    noted.map((t) => office.client.questions.list({ session: t.id, status: "open" }).catch(() => [] as Question[])),
+  )
+  for (const question of asked.flat()) await office.putQuestion(question)
 }
 
 /** The threads the bar under chat `chatId`'s prompt lists: an SOP thread until its person dismisses its result, and an

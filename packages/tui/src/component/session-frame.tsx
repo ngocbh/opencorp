@@ -28,7 +28,7 @@ import { Sidebar } from "../routes/session/sidebar"
 import { sessionOwner } from "../routes/session/speakers"
 import { LIVE } from "../routes/session/terminal-pane"
 import { ThreadPane } from "../routes/session/thread-view"
-import { threadName, threadsFrom } from "../routes/session/threads"
+import { pickerThreads, readThreads, threadName } from "../routes/session/threads"
 import { useDialog } from "../ui/dialog"
 import { clampSessionPaneWidth, SESSION_SIDEBAR_WIDTH } from "../ui/layout"
 import { createPaneResize } from "../ui/pane-resize"
@@ -109,9 +109,18 @@ export function SessionFrame(props: { sessionID: string }) {
       },
     ),
   )
-  // What the pane can show: the chat's shells and its Codex and Claude Code sessions, and the threads started from it.
+  // What the pane can show: the chat's shells and its Codex and Claude Code sessions, and the threads its picker lists.
   const instruments = createMemo(() => [...shells(), ...listed().filter((i) => i.kind !== "terminal")])
-  const threads = createMemo(() => threadsFrom(office.state, props.sessionID))
+  const threads = createMemo(() => pickerThreads(office.state, props.sessionID))
+  // A chat reads its employee's threads as it opens; the session events keep them current.
+  createEffect(
+    on(
+      () => session()?.kind === "main" && !office.local,
+      (chat) => {
+        if (chat) void readThreads(office, props.sessionID)
+      },
+    ),
+  )
 
   const activePanel = createMemo(() => {
     const current = panels.current()

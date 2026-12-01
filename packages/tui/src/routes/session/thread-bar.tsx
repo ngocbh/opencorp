@@ -1,18 +1,14 @@
 import type { Session } from "@opencorp/protocol"
 import type { RGBA } from "@opentui/core"
-import { createMemo, createSignal, For, onMount, Show } from "solid-js"
+import { createMemo, createSignal, For, Show } from "solid-js"
 import { useOffice } from "../../context/office"
 import { useTheme } from "../../context/theme"
 import { barThreads, stateOf, THREAD_MARK, threadName, type ThreadState, useRunEnds } from "./threads"
 
-/** How many of an employee's SOP threads a chat reads as it opens, past the snapshot's newest sessions. */
-const BACKFILL = 500
-
 /**
  * The bar under a chat's prompt: the threads started from the chat (`barThreads`), each its mark and its name, such as
  * `● review r1`: ● running, ? waiting, ✓ done, ✗ failed, ○ queued, ■ stopped. A finished SOP thread stays, with its
- * result, until its person dismisses it. A click opens one in the right pane. As the chat opens, its employee's threads
- * the snapshot didn't hold are read in, so an older thread that still holds a result shows too.
+ * result, until its person dismisses it. A click opens one in the right pane.
  */
 export function ThreadBar(props: { sessionID: string; onOpen?: (id: string) => void }) {
   const office = useOffice()
@@ -26,16 +22,6 @@ export function ThreadBar(props: { sessionID: string; onOpen?: (id: string) => v
     if (state === "failed") return theme.error
     return theme.textMuted
   }
-
-  onMount(() => {
-    const person = office.state.sessions.find((s) => s.id === props.sessionID)?.person
-    if (!person || office.local) return
-    office.client.sessions
-      .list({ person, kind: "sop", limit: BACKFILL })
-      .then((list) => office.putSessions(list.filter((s) => s.started_from?.session_id === props.sessionID)))
-      // The bar shows what the state holds; an office that can't list them now leaves out only the oldest.
-      .catch(() => {})
-  })
 
   return (
     <Show when={threads().length > 0}>

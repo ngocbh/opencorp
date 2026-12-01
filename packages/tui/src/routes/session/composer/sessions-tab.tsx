@@ -12,7 +12,7 @@ import { display } from "../../../util/printable"
 import { useComposerTab } from "./context"
 import { filterMemory, HARNESS_TITLE, harnessFamily, type ChildState } from "./tabs"
 import { sessionOwner } from "../speakers"
-import { liveThread, pauseNote, stateOf, statusOf, threadName, threadsFrom, useRunEnds } from "../threads"
+import { liveThread, pauseNote, pickerThreads, stateOf, statusOf, threadName, useRunEnds } from "../threads"
 
 /** A row of the tab: one of the chat's Codex or Claude Code sessions, or a thread started from it. `title` names it,
  *  `status` says how it stands and `note` why it waits, when it is paused; `running` marks a session whose turn ctrl+d
@@ -35,8 +35,8 @@ const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(
 
 const useFilter = filterMemory()
 
-/** The picker's Sessions tab: the chat's Codex and Claude Code sessions, each its child session, then the SOP and ask
- *  threads started from it, with how each stands. Enter or a click opens one in the right pane and closes the picker, as
+/** The picker's Sessions tab: the chat's Codex and Claude Code sessions, each its child session, then its employee's
+ *  SOP and ask threads and the threads started from it (`pickerThreads`), with how each stands. Enter or a click opens one in the right pane and closes the picker, as
  *  the upstream TUI's Terminals tab opens a terminal. Only a Codex or Claude Code session's running turn is
  *  interrupted here: a thread takes no Esc yet. */
 export function SessionsTab(props: { sessionID: string; visibleID?: string; onOpen: (id: string) => void }) {
@@ -71,7 +71,7 @@ export function SessionsTab(props: { sessionID: string; visibleID?: string; onOp
         current: current(entry.sessionID),
       }),
     )
-    const threads = threadsFrom(office.state, chat()).map((thread): SessionEntry => {
+    const threads = pickerThreads(office.state, chat()).map((thread): SessionEntry => {
       const me = office.person ?? sessionOwner(thread, office.state.people)
       return {
         sessionID: thread.id,
