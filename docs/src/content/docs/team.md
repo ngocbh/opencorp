@@ -151,11 +151,14 @@ A person starts a thread, or your employee starts one from any of its chats and 
   employee's own model, and the person who started it as its person. Only a thread's person changes its mode or rules
   later.
 - **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
-  thread's commit (a tool module it reaches imported under another alias than elsewhere in the company counts), isn't
-  listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take, or already runs up the
-  chain of threads it would start from; or the thread's person isn't, or is no longer, a person of the company. So
-  does a rule: a deny rule on a tool module that the flow's own steps call refuses it in every mode, and in `dontAsk`
-  allow rules must cover each such tool, as for a [granted flow](/instruments/#the-mode).
+  thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take,
+  or already runs up the chain of threads it would start from; or the thread's person isn't, or is no longer, a person
+  of the company. So does a rule: a deny rule on a tool module that the flow's own steps call refuses it in every
+  mode, and in `dontAsk` allow rules must cover each such tool, as for a [granted flow](/instruments/#the-mode).
+- **A tool module's alias.** Rules name a module by its alias, so a start is refused when a module the SOP reaches is
+  imported under another alias anywhere in the company, at the thread's commit or at your latest commit, whose rules
+  judge it; a file with the same content elsewhere counts as the same module. A thread that starts at an older commit
+  is refused when a module it reaches isn't at the same path in your latest commit: start it from there instead.
 - **Your employee's start** is also a tool call, `host sop start <name>`, decided as starting a Codex session is: a
   deny rule refuses it, and an ask rule or `ask` mode asks the thread's person on a card before it starts. A person's
   start asks nothing, so while a rules file doesn't load it is refused, saying which.
