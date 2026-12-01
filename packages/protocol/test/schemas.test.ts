@@ -719,7 +719,7 @@ const PATTERNS: {
 test("every pattern carries the u flag", () => {
   const text = sources().map(([, source]) => source).join("\n")
   const literals = [...text.matchAll(/\.regex\(\/((?:\\.|[^\/\\\n])+)\/([a-z]*)\)/g)]
-  expect(PATTERNS.length).toBe(19)
+  expect(PATTERNS.length).toBe(20)
   // Each `.regex(` site needs its own PATTERNS row.
   expect(text.split(".regex(").length - 1).toBe(PATTERNS.length)
   expect(literals.length).toBe(PATTERNS.length)
