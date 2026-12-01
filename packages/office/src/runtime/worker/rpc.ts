@@ -821,13 +821,13 @@ function memoryRequest(
     // Any `author` the frame carries is never read: the office's binding gives it.
     case "memory_apply": {
       const session = need("session", isString)
-      const changeId = need("change_id", isNonEmpty)
+      const changeId = need("change_id", isChangeId)
       return { op: "apply", session, changeId, change: need("change", isPlainObject) as JsonObject }
     }
     case "memory_undo": {
       const session = need("session", isString)
-      const changeId = need("change_id", isNonEmpty)
-      return { op: "undo", session, changeId, undoes: need("undoes", isNonEmpty) }
+      const changeId = need("change_id", isChangeId)
+      return { op: "undo", session, changeId, undoes: need("undoes", isChangeId) }
     }
     case "memory_close":
       return { op: "close", session: need("session", isString) }
@@ -838,8 +838,13 @@ function isString(value: unknown): value is string {
   return typeof value === "string"
 }
 
-function isNonEmpty(value: unknown): value is string {
-  return typeof value === "string" && value !== ""
+/** The most characters a change id a worker sends may have: a yian call id is far shorter, and the office keeps the
+ *  id in the memory's journal. */
+const MAX_CHANGE_ID = 256
+
+/** Whether `value` is a change id a worker may send: 1 to `MAX_CHANGE_ID` characters. */
+function isChangeId(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && value.length <= MAX_CHANGE_ID
 }
 
 function isBoolean(value: unknown): value is boolean {

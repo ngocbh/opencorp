@@ -183,6 +183,9 @@ test("a malformed request is failed not a memory's error", async () => {
     [{ type: "memory_apply", id: 1, session: "s", change_id: "c", change: [] }, "memory_apply request has a bad 'change'"],
     [{ type: "memory_undo", id: 1, session: "s", change_id: "u" }, "memory_undo request is missing 'undoes'"],
     [{ type: "memory_undo", id: 1, session: "s", change_id: "u", undoes: 3 }, "memory_undo request has a bad 'undoes'"],
+    [{ type: "memory_apply", id: 1, session: "s", change_id: "c".repeat(257), change: {} }, "memory_apply request has a bad 'change_id'"],
+    [{ type: "memory_undo", id: 1, session: "s", change_id: "u".repeat(257), undoes: "c" }, "memory_undo request has a bad 'change_id'"],
+    [{ type: "memory_undo", id: 1, session: "s", change_id: "u", undoes: "c".repeat(257) }, "memory_undo request has a bad 'undoes'"],
   ]
   for (const [frame, message] of cases) {
     expect(await answer(frame, { memories })).toEqual({ type: "memory_reply", id: 1, error: "failed", message })
@@ -316,6 +319,19 @@ test("a run undoes only its own changes, and never another run's under its chang
   const again = { type: "memory_apply", id: 4, session, change_id: "c-1", change: { ...change, text: "Second." } }
   expect(await answerRequest(again, handlers, worker)).toMatchObject({ applied: { ok: true } })
   expect(fs.readFileSync(`${root}/MEMORY.md`, "utf8")).toBe("First.\nSecond.")
+})
+
+test("a change id of up to 256 characters is taken, and a longer one refused before it reaches the memory", async () => {
+  const { root, handlers, worker, session } = await openNotes()
+  const change = { op: "append", path: "MEMORY.md", text: "x" }
+  const at = (changeId: string) => answerRequest({ type: "memory_apply", id: 2, session, change_id: changeId, change }, handlers, worker)
+  expect(await at("c".repeat(256))).toMatchObject({ applied: { ok: true } })
+  const { calls, log } = recorder()
+  const long = "d".repeat(257)
+  const reply = await answerRequest({ type: "memory_apply", id: 3, session, change_id: long, change }, handlers, worker, { log })
+  expect([reply.error, reply.message]).toEqual(["failed", "memory_apply request has a bad 'change_id'"])
+  expect(JSON.stringify(calls)).not.toContain(long)
+  expect((await changes(root)).map(([id]) => id)).toEqual([`r1/${"c".repeat(256)}`])
 })
 
 test("a reused change id is its own error kind", async () => {
