@@ -58,9 +58,13 @@ export function notesMessage(name: string, thread: string, handle: string): stri
   return `notes(sops/${oneLine(name)}): ${oneLine(thread)} (@${oneLine(handle)})`
 }
 
-/** The member a change that applied wrote: its result's `path`; null for one that didn't apply. */
+/** The member a change that applied wrote: its result's `path`; null for one that didn't apply, or whose path isn't a
+ *  plain member path. A replayed change's outcome comes from the memory's journal, which a person may edit, so a path
+ *  with an empty, `.` or `..` segment is never committed. */
 function appliedPath(applied: Applied): string | null {
-  return applied.ok && typeof applied.result.path === "string" ? applied.result.path : null
+  const member = applied.ok ? applied.result.path : null
+  if (typeof member !== "string" || member.includes("\0")) return null
+  return member.split("/").every((part) => part !== "" && part !== "." && part !== "..") ? member : null
 }
 
 /**

@@ -293,3 +293,17 @@ test("commit messages are one line", () => {
   expect(notesMessage("fix-bugs", "fix-bugs r1", "minh")).toBe("notes(sops/fix-bugs): fix-bugs r1 (@minh)")
   expect(notesMessage("fix-bugs", "r1\n\nCommit-Id: x", "mi\nnh")).toBe("notes(sops/fix-bugs): r1 Commit-Id: x (@mi nh)")
 })
+
+test("only a plain member path is ever committed, whatever a change's outcome names", async () => {
+  const { root, notes } = setup()
+  const profile = "people/minh/memory/profile.md"
+  fs.writeFileSync(path.join(root, profile), "# Minh\nedited\n")
+  const head = count(root)
+  for (const member of ["../../people/minh/memory/profile.md", "./MEMORY.md", "a//b.md", "/etc/hosts", "a\0b"]) {
+    const outcome = { ok: true, version: "v", result: { path: member } } as const
+    expect(await notes.committed(async () => outcome, MINH, THREAD)).toEqual(outcome)
+  }
+  // Only the profile's own hand-edit commit: the paths named were never committed.
+  expect(count(root)).toBe(head + 1)
+  expect(subject(root)).toBe("profile(@minh): hand edit")
+})
