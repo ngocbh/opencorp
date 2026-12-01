@@ -21,6 +21,7 @@ import {
   EXIT_ORPHANED,
   eventStubs,
   isOfficeChannel,
+  jobMemory,
   READ_KEYS,
   report,
   serve,
@@ -36,6 +37,7 @@ import {
   lastFrame,
   makeJob,
   NO_CHECKS,
+  officeEnd,
   Recorder,
   run,
   spawnWorker,
@@ -839,4 +841,14 @@ test("a follow frame while parked sends nothing", async () => {
   office.closeSend()
   await done
   await expect(office.recv()).rejects.toBeInstanceOf(ChannelClosed)
+})
+
+test("the worker binds each memory of the job over the channel, writable only where the job marks it", async () => {
+  const handlers = new Recorder()
+  const job = makeJob(base(), "flows/echo.yaml", { memory: ["profile", "notes"], writable: ["notes"] })
+  const memory = jobMemory(job, await officeEnd(handlers))
+  expect(Object.entries(memory).map(([name, each]) => [name, each.name, each.writable])).toEqual([
+    ["profile", "profile", false],
+    ["notes", "notes", true],
+  ])
 })

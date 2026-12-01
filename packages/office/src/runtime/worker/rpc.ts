@@ -19,7 +19,7 @@ import { z } from "zod"
 import { repr } from "../../util/redact.ts"
 import { ChannelClosed, type Channel, type Frame } from "./channel.ts"
 import type { DeclaredTool, Job, ToolSpec } from "./job.ts"
-import { MemoryHost, type MemoryRequest, noMemory } from "./memory_host.ts"
+import { MemoryHost, type MemoryRequest, type MemoryWrites, noMemory } from "./memory_host.ts"
 
 export type { JsonObject }
 
@@ -29,8 +29,9 @@ export const ASK_KEYS = ["question", "questions", "answer_schema", "title", "nod
 export type AskRequest = Record<(typeof ASK_KEYS)[number], unknown>
 
 /** Worker -> office request frame type -> office -> worker reply frame type. A `memory_<op>` request is the memory
- *  call `op` (`MemoryRequest`): a worker only reads a memory, so no request changes one. A `gate_call` asks whether a
- *  model's tool call may run (`gateHook`). */
+ *  call `op` (`MemoryRequest`): a worker reads a memory, and `memory_apply` and `memory_undo` change only one the
+ *  office bound writable, as the office's binding says. A `gate_call` asks whether a model's tool call may run
+ *  (`gateHook`). */
 export const REQUEST_REPLIES = {
   ask_user: "answer",
   tool_call: "tool_result",
@@ -38,6 +39,8 @@ export const REQUEST_REPLIES = {
   memory_open: "memory_reply",
   memory_snapshot: "memory_reply",
   memory_call: "memory_reply",
+  memory_apply: "memory_reply",
+  memory_undo: "memory_reply",
   memory_close: "memory_reply",
 } as const
 /** A worker -> office request frame type. */
@@ -541,8 +544,9 @@ export interface WorkerHandlers<W extends JobWorker = JobWorker> {
 }
 
 /** Handlers that ignore notifications, refuse questions, and serve the given tools and memories.
- *  `tools` is `{group: {name: tool}}`; `memories` is `{name: memory}`, which the worker only reads. Subclass it and
- *  override what you need; a `released` or `exited` override calls this one, which closes the sessions left open. */
+ *  `tools` is `{group: {name: tool}}`; `memories` is `{name: memory}`, which the worker reads, and changes only where
+ *  `writes` binds one writable (`MemoryHost`). Subclass it and override what you need; a `released` or `exited`
+ *  override calls this one, which closes the sessions left open. */
 export class BaseHandlers implements WorkerHandlers {
   /** A copy of the given tools, each group copied too. */
   readonly tools: Record<string, Record<string, OfficeTool>>
@@ -552,9 +556,14 @@ export class BaseHandlers implements WorkerHandlers {
   constructor({
     tools = {},
     memories = {},
-  }: { tools?: Record<string, Record<string, OfficeTool>>; memories?: Record<string, MemoryBase> } = {}) {
+    writes = {},
+  }: {
+    tools?: Record<string, Record<string, OfficeTool>>
+    memories?: Record<string, MemoryBase>
+    writes?: Record<string, MemoryWrites>
+  } = {}) {
     this.tools = Object.fromEntries(Object.entries(tools).map(([group, named]) => [group, { ...named }]))
-    this.memories = new MemoryHost(memories)
+    this.memories = new MemoryHost(memories, writes)
   }
 
   event(_worker: unknown, _frame: Frame): void {}
@@ -809,6 +818,17 @@ function memoryRequest(
       const tool = need("tool", isString)
       return { op: "call", session, tool, args: need("args", isPlainObject) as JsonObject }
     }
+    // Any `author` the frame carries is never read: the office's binding gives it.
+    case "memory_apply": {
+      const session = need("session", isString)
+      const changeId = need("change_id", isNonEmpty)
+      return { op: "apply", session, changeId, change: need("change", isPlainObject) as JsonObject }
+    }
+    case "memory_undo": {
+      const session = need("session", isString)
+      const changeId = need("change_id", isNonEmpty)
+      return { op: "undo", session, changeId, undoes: need("undoes", isNonEmpty) }
+    }
     case "memory_close":
       return { op: "close", session: need("session", isString) }
   }
@@ -816,6 +836,10 @@ function memoryRequest(
 
 function isString(value: unknown): value is string {
   return typeof value === "string"
+}
+
+function isNonEmpty(value: unknown): value is string {
+  return typeof value === "string" && value !== ""
 }
 
 function isBoolean(value: unknown): value is boolean {
