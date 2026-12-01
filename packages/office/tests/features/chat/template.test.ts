@@ -17,7 +17,6 @@ import {
   fakeLlm,
   interruptMidReply,
   interrupts,
-  PERSON,
   queue,
   TemplateOffice as Office,
   ROOT,
@@ -563,42 +562,4 @@ test("a close with a long history makes no model call", async () => {
   const rec = await advance(job, fake, [CLOSE, CLOSE_QUEUE])
   expect(fake.requests()).toEqual([])
   expect(rec.outcome?.status).toBe("succeeded")
-})
-
-// The ask thread's flow: an employee answers another thread's question in one reply, with read-only lookups.
-
-/** The inputs the office gives an ask thread's run. */
-const ASKED_INPUTS = {
-  person: PERSON,
-  asked_by: "Lan (@lan) asks you this while working with Hong Ngoc Bui (@ngocbh).",
-  question: "Which database do we use?",
-  options: ["Postgres", "SQLite"],
-}
-
-test("the ask flow grants only the read-only lookups, has no inbox, and takes the profile it reads", async () => {
-  const flow = read(path.join(ROOT, "shared", "flows", "ask.yaml"))
-  expect(Object.keys(flow.nodes)).toEqual(["answer"])
-  expect(flow.nodes.answer.tools).toEqual(["workspace", "work_items"])
-  expect(flow.nodes.answer.steer_inbox).toBeUndefined()
-  expect(Object.values(flow.input).some((type) => String(type).includes("Inbox"))).toBe(false)
-  expect(Object.keys(flow.input)).toEqual(["person", "asked_by", "question", "options", "profile"])
-})
-
-test("the ask flow answers in one reply, which is its output, telling the model who asks and that it only looks things up", async () => {
-  const fake = await fakeLlm()
-  fake.script({ content: "Looking.", tool_calls: [{ name: "workspace_stub" }] }, { content: "Postgres, since v2." })
-  const rec = new Office("ask")
-  const job = templateJob("ask", rec, {}, { inputs: ASKED_INPUTS })
-  await run(job, rec, { env: fake.env() })
-  expect([rec.outcome?.status, rec.outcome?.output]).toEqual(["succeeded", "Postgres, since v2."])
-  expect(fake.requests()).toHaveLength(2)
-  // One line: the prompt's own line breaks fall anywhere.
-  const system = String(requestMessages(fake, 0)[0]!.content).replace(/\s+/g, " ")
-  expect(system).toStartWith("You are Minh (@minh), Engineer at Acme.")
-  expect(system).toContain(ASKED_INPUTS.asked_by)
-  expect(system).toContain("you can't change files, run anything or ask anyone")
-  expect(system).toContain("If the answer needs real work, say so and say what work")
-  const prompt = JSON.stringify(requestMessages(fake, 0).at(-1))
-  expect(prompt).toContain("Which database do we use?")
-  expect(prompt).toContain("Postgres")
 })

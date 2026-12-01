@@ -1,9 +1,10 @@
 # An ask thread: an employee answers a question another thread asked them, with ask_question's
-# `to: "@handle"`, or as the asker's manager. The office runs it read-only and offline whatever the
-# employee's policy says, with only the workspace's read tools and the work items, so it can explain
-# but not act: it can't change files, run anything, reach the network, ask anyone or start anything.
-# Its output, the agent's reply, is the answer, so the run ends by itself. The employee's profile,
-# the `profile` memory the office binds, is in its system prompt.
+# `to: "@handle"`, or as the asker's manager. This flow is the office's own, never a company's copy:
+# a company's flow could call code that runs outside every sandbox. The office runs it read-only and
+# offline whatever the employee's policy says, with only the workspace's read tools and the work
+# items, so it can explain but not act: it can't change files, run anything, reach the network, ask
+# anyone or start anything. Its output, the agent's reply, is the answer, so the run ends by itself.
+# The employee's profile, the `profile` memory the office binds, is in its system prompt.
 id: ask
 name: ask
 description: Answer a question another thread asked you.

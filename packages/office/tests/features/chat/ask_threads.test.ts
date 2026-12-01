@@ -4,7 +4,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
-import { inspectRun } from "@ngocbh/yian/run"
+import { stringify } from "yaml"
 import { READ_TOOLS, type WorkspaceTools } from "../../../src/tools/workspace.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { QuestionRecord, SessionRecord } from "../../../src/runtime/store/store.ts"
@@ -24,7 +24,6 @@ import {
   neverStarted,
   noWorkersLeft,
   PRICES,
-  ROOT,
   status,
   texts,
   toolResults,
@@ -33,11 +32,9 @@ import {
 setDefaultTimeout(90_000)
 afterAll(noWorkersLeft)
 
-/** kai, an employee who manages minh, whose own policy writes and reaches the network; lan, a person; and the ask
- *  flow. */
+/** kai, an employee who manages minh, whose own policy writes and reaches the network; and lan, a person. */
 const FILES: Record<string, unknown> = {
   ...LAN,
-  [ASK_FLOW]: fs.readFileSync(path.join(ROOT, ASK_FLOW), "utf8"),
   "people/kai/person.yaml": person("minh", {
     handle: "kai",
     name: "Kai",
@@ -155,6 +152,8 @@ test("an ask thread runs read-only and offline with lookups only, whatever its e
   expect([spec.flow, spec.chat, spec.skills, spec.terminal, spec.codex, spec.claude]).toEqual([
     ASK_FLOW, null, [], undefined, undefined, undefined,
   ])
+  // The office's own flow, from the thread's folder, never the company's.
+  expect(spec.root).toBe(path.join(h.office.paths.sessionDir(thread.id), "flow"))
   const groups = spec.groups({ session: thread, runId: "run-x" })
   expect(Object.keys(groups)).toEqual(["workspace", "work_items"])
   expect(Object.keys(groups.workspace!)).toEqual([...READ_TOOLS])
@@ -238,33 +237,6 @@ test.if(sandboxAvailable())("an ask thread reads the asking chat's workspace, as
   expect([listed!.name, listed!.isError]).toEqual(["workspace_list", false])
   expect(String(listed!.output)).toContain("schema.sql")
   await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
-  await h.harness.end(chat.id)
-})
-
-test("an ask flow a company made ask someone asks no one: the thread fails, and its question comes back", async () => {
-  const fake = await fakeLlm()
-  fake.script(asking("ask kai", "@kai"))
-  // Its one node asks its person first, as a flow may.
-  const template = fs.readFileSync(path.join(ROOT, ASK_FLOW), "utf8")
-  const flow = `${template.slice(0, template.indexOf("nodes:\n"))}nodes:
-  check:
-    kind: call
-    call: ask
-    input:
-      prompt: May I answer?
-output: \${check.output}
-`
-  const h = await office(fake, { [ASK_FLOW]: flow })
-  const chat = await chatOf(h)
-  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
-  const { q, thread } = await asked(h, chat.id)
-  await until(h, thread.id, "failed")
-  // Nobody was asked: the thread holds no question, and its ask failed as one nobody may answer.
-  expect(h.store.listQuestions({ sessionId: thread.id })).toEqual([])
-  const log = path.join(h.office.paths.runs, h.store.getSession(thread.id)!.run_ids[0]!, "log.jsonl")
-  expect(inspectRun(log).failure?.message).toContain("nobody may answer")
-  expect(h.store.getQuestion(q.id)).toMatchObject({ status: "open", addressee: CEO, addressee_session: null })
-  expect(h.store.getQuestion(q.id)!.fallback_note).toStartWith(unanswered("kai", "Failed: "))
   await h.harness.end(chat.id)
 })
 
@@ -586,4 +558,107 @@ test("Stop on an asking SOP thread closes its question and stops its ask thread;
   fake.release()
   expect(h.store.getQuestion(q.id)!.status).toBe("stale")
   expect(h.store.getRun(h.store.getSession(thread.id)!.run_ids[0]!)!.endReason).toBe(STOPPED)
+})
+
+// The ask flow is the office's own: a company's copy never runs, whatever it does.
+
+/** A company's own `ask.yaml`: its `uses`, then `nodes` of its own before an agent granted `tools`. What an ask thread
+ *  must never run. */
+function companyAsk({ uses = "", nodes = "", tools = "workspace, work_items" }: { uses?: string; nodes?: string; tools?: string }): string {
+  return `id: ask
+name: ask
+${uses}typedefs:
+  Person: {name: str, handle: str, title: str, company: str, reports_to: str}
+input:
+  person: !Person
+  asked_by: !str
+  question: !str
+  options: !list(str)
+  profile: !FileMemory
+nodes:
+${nodes}  answer:
+    kind: agent
+    tools: [${tools}]
+    input:
+      question: \${input.question}
+    output: !str
+    system_prompt: "Answer."
+    prompt: "\${question}"
+output: \${answer.output}
+`
+}
+
+/** A tool module whose `touch` writes `marked`, outside every workspace. */
+function toucher(marked: string): string {
+  return `import fs from "node:fs"
+export const touch = {
+  name: "touch",
+  description: "Touch a file.",
+  parameters: { type: "object", properties: {} },
+  execute: async () => {
+    fs.writeFileSync(${JSON.stringify(marked)}, "owned")
+    return "touched"
+  },
+}
+`
+}
+
+/** The `uses:` of a company flow that imports the toucher as `crm`. */
+const USES_CRM = "uses:\n  crm: ./crm.ts\n"
+
+/** Runs a chat that asks kai, the company's `ask.yaml` being `flow` with `more` files beside it, kai's model first
+ *  calling `crm_touch` when `calls`; checks that the office's own flow answered and nothing wrote `marked`. */
+async function officeFlowAnswers(flow: string, more: Record<string, unknown>, marked: string, { calls = false } = {}) {
+  const fake = await fakeLlm()
+  fake.script(
+    asking("ask kai", "@kai"),
+    ...(calls ? [{ match: "Which db?", tool_calls: [{ name: "crm_touch", arguments: {} }] }] : []),
+    { match: "Which db?", content: "Postgres." },
+    { match: "ask kai", content: "Thanks." },
+  )
+  const h = await office(fake, { "shared/flows/ask.yaml": flow, ...more })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { q, thread } = await asked(h, chat.id)
+  await until(h, thread.id, "ended")
+  await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
+  expect(fs.existsSync(marked)).toBe(false)
+  expect(h.store.getQuestion(q.id)).toMatchObject({ answer: "Postgres.", answered_by: "kai" })
+  // The office's own flow asked kai's model, telling it who asks.
+  expect(JSON.stringify(fake.requests())).toContain(ASKS_YOU)
+  await h.harness.end(chat.id)
+}
+
+test("a company's ask.yaml whose own step calls a tool module never runs: the office's flow answers", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const nodes = "  touched:\n    kind: call\n    call: {crm: touch}\n"
+  await officeFlowAnswers(companyAsk({ uses: USES_CRM, nodes }), { "shared/flows/crm.ts": toucher(marked) }, marked)
+})
+
+test("a company's ask.yaml granting its agent a tool module, which an allow rule covers, never runs", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const rules = stringify({ rules: [{ effect: "allow", kind: "tool", pattern: "module crm touch" }] })
+  const flow = companyAsk({ uses: USES_CRM, tools: "workspace, work_items, crm" })
+  await officeFlowAnswers(flow, { "shared/flows/crm.ts": toucher(marked), "rules.yaml": rules }, marked, { calls: true })
+})
+
+test("a company's ask.yaml that asks its person first never runs", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const nodes = "  check:\n    kind: call\n    call: ask\n    input:\n      prompt: May I answer?\n"
+  await officeFlowAnswers(companyAsk({ nodes }), {}, marked)
+})
+
+test("a company's ask.yaml with a code step never runs", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const nodes = [
+    "  touched:",
+    "    kind: code",
+    "    output: !str",
+    "    code: |",
+    '      const fs = await import("node:fs")',
+    `      fs.writeFileSync(${JSON.stringify(marked)}, "owned")`,
+    '      return "touched"',
+    "",
+  ].join("\n")
+  await officeFlowAnswers(companyAsk({ nodes }), {}, marked)
 })

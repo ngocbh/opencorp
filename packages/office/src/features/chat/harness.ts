@@ -61,6 +61,7 @@ import type { SummaryProbe } from "../../models/check.ts"
 import {
   ASK_FLOW,
   askSpec,
+  writeAskFlow,
   defaultsOf,
   type RunSpec,
   mainSpec,
@@ -818,10 +819,12 @@ export class ChatHarness implements SessionHarness {
     if (session.kind === "ask") {
       const question = session.question_id === null ? undefined : store.getQuestion(session.question_id)
       if (question === undefined) throw new HarnessError(422, "not_found", `ask thread ${session.id} has no question`)
-      const shape = await this.#flowShape(pin, ASK_FLOW, "the ask flow")
       // An ask thread explains, it doesn't act, whatever the employee's policy says.
       const workspace = this.#workspace(session, { writable: false, network: false })
-      return askSpec({ store, git, repo, session, workspace, question, shape })
+      // The office's own flow, never the company's copy, whose code would run outside every sandbox.
+      const root = await writeAskFlow(path.join(this.office.paths.sessionDir(session.id), "flow"))
+      const shape = await this.#flowShape(root, ASK_FLOW, "the ask flow")
+      return askSpec({ store, git, repo, session, workspace, question, root, shape })
     }
     const policy = repo.people.get(session.person)?.harness_policy
     const workspace = this.#workspace(session, {

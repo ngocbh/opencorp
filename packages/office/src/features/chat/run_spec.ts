@@ -1,5 +1,6 @@
 /** How the office starts a session's runs: the run specs of a main chat, a side chat, the profile manager, an SOP
  *  thread and an ask thread, and the worker job built from one. */
+import path from "node:path"
 import type { MemoryBase } from "@ngocbh/yian"
 import { CompanyDefaults, type Person as PersonSchema, sopName } from "@opencorp/protocol"
 import type { z } from "zod"
@@ -32,10 +33,13 @@ import type { EmployeeInstrument } from "./instrument.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import { type ChatFlow, MAIN_CHAT } from "../../company/chat_flow.ts"
 import { callNode } from "./sop_start.ts"
+import { embedded } from "../../platform.ts"
+import { makePrivateFolder, writePrivate } from "../../util/private_files.ts"
+import askYaml from "./flows/ask.yaml" with { type: "file" }
 
 const SIDE_CHAT_FLOW = "shared/flows/side_chat.yaml"
-/** The flow an ask thread runs, relative to its pinned commit. */
-export const ASK_FLOW = "shared/flows/ask.yaml"
+/** The flow an ask thread runs, relative to the folder the office writes it to (`writeAskFlow`). */
+export const ASK_FLOW = "ask.yaml"
 /** The tool groups of a side chat's runs and of an ask thread's: read-only lookups. */
 const LOOKUP_GROUPS = ["workspace", "work_items"] as const
 /** The tool groups of a main chat's runs, and of an SOP thread's. */
@@ -73,7 +77,8 @@ export interface GroupContext {
 /**
  * How to start (and restart) a session's runs.
  *
- * `flow` is relative to the session's pinned commit. `chat` names the turn and reply nodes of the conversation
+ * `flow` is relative to `root`, the folder it is read from and its runs' code root, when the flow is the office's own
+ * (an ask thread's), else to the session's pinned commit. `chat` names the turn and reply nodes of the conversation
  * flow; null for an SOP thread's flow, which has no chat shape. `shape` is what the flow declares, read once from it at
  * the pinned commit (`FlowShape`): an SOP thread's spec is built from it, and a chat's has it attached once built, null
  * when its flow doesn't load (its worker then says why). `groups` builds the office tools of one run, `{group: {tool
@@ -88,6 +93,7 @@ export interface GroupContext {
  */
 export interface RunSpec {
   readonly flow: string
+  readonly root?: string
   readonly chat: ChatFlow | null
   readonly shape: FlowShape | null
   readonly inputs: Record<string, unknown>
@@ -236,11 +242,20 @@ export function sideSpec({
   }
 }
 
+/** Writes the office's own ask flow, as it is embedded, to `<dir>/ask.yaml`, `dir` made private if it is missing, and
+ *  returns `dir`. An ask thread runs it from there, never a company's copy, which could run code outside every
+ *  sandbox: its own module or code steps, or a module granted to its agent. */
+export async function writeAskFlow(dir: string): Promise<string> {
+  makePrivateFolder(dir)
+  await writePrivate(path.join(dir, ASK_FLOW), embedded(askYaml))
+  return dir
+}
+
 /**
- * The run spec of an ask thread answering `question`, `repo` being the session's pinned commit (the asking thread's)
- * and `shape` its flow's there.
+ * The run spec of an ask thread answering `question`, `repo` being the session's pinned commit (the asking thread's),
+ * `root` the folder the office wrote its own ask flow to (`writeAskFlow`) and `shape` that flow's.
  *
- * `ask.yaml`, in which the asked employee, the session's person, answers in one reply: who they are, who asks and for
+ * The office's `ask.yaml`, in which the asked employee, the session's person, answers in one reply: who they are, who asks and for
  * whom (`asked_by`: the question's asker, and the thread's person, its opener), the question and its options, their
  * profile as its `profile` memory, read-only, and read-only lookups: the workspace's read tools and the work items
  * around the question. The caller passes a `workspace` built read-only and offline whatever the employee's
@@ -256,6 +271,7 @@ export function askSpec({
   session,
   workspace,
   question,
+  root,
   shape,
 }: {
   store: Store
@@ -264,12 +280,14 @@ export function askSpec({
   session: SessionRecord
   workspace: Workspace
   question: QuestionRecord
+  root: string
   shape: FlowShape
 }): RunSpec {
   const person = personOf(repo, session)
   const node = question.call_id === null ? null : callNode(question.run_id, question.call_id)
   return {
     flow: ASK_FLOW,
+    root,
     chat: null,
     shape,
     inputs: {
@@ -429,7 +447,8 @@ export function sopSpec({
 
 /**
  * The worker job that runs `spec` for `session` as run `runId`, its office tools being `tools` (what
- * `spec.groups` built for this run).
+ * `spec.groups` built for this run), from `spec.root` when the spec has one, else from `pin`, the session's pinned
+ * commit.
  *
  * A new chat starts with an empty history at `turns`, the session's turns so far, and on `model`, the flow's `model`
  * input when it takes one (left out when undefined); with a `seed` (the run it replaces) the worker replaces the
@@ -475,7 +494,7 @@ export function chatJob(
     session_id: session.id,
     run_id: runId,
     person: session.person,
-    pin,
+    pin: spec.root ?? pin,
     flow: spec.flow,
     log,
     inputs: {
