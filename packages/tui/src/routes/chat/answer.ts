@@ -128,8 +128,9 @@ export function buildAnswer(model: CardModel, answers: PageAnswer[]): AnswerRequ
 // The office's tool result for an answered question (opencorp.questions.format): a choice
 // line, then any side-chat discussion behind this marker, written for the model.
 const DISCUSSION_MARK = "\n\nBefore answering, the user discussed your question with you in a side chat."
-const CHOSE = /^The user chose "([\s\S]*)" \(option \d+ of the \d+ shown\)\.$/
-const ANSWERED = /^The user answered: ([\s\S]*)$/
+// Who answered: `@lan`, or "The user" when the office named no one.
+const CHOSE = /^(?:The user|@[a-z0-9-]+) chose "([\s\S]*)" \(option \d+ of the \d+ shown\)\.$/
+const ANSWERED = /^(?:The user|@[a-z0-9-]+) answered: ([\s\S]*)$/
 
 /** What an answered question card shows for the asker's tool result: the answer, not the model-facing text. */
 export function answerShown(output: string): string {

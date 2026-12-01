@@ -149,6 +149,9 @@ const DISCUSSED =
 test("an answered question shows the user's answer, not the text the model gets", () => {
   expect(answerShown('The user chose "Apache-2.0" (option 2 of the 3 shown).')).toBe("Apache-2.0")
   expect(answerShown("The user answered: use the MIT license")).toBe("use the MIT license")
+  // The office names who answered.
+  expect(answerShown('@lan chose "Apache-2.0" (option 2 of the 3 shown).')).toBe("Apache-2.0")
+  expect(answerShown("@kai-2 answered: use the MIT license")).toBe("use the MIT license")
   expect(answerShown('The user chose "Apache-2.0" (option 2 of the 3 shown).' + DISCUSSED)).toBe(
     "Apache-2.0 (discussed in a side chat)",
   )

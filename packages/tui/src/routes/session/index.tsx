@@ -2085,7 +2085,6 @@ export function toolView(
       return { view: "shell", input }
     case "company_ask_question":
     case "ask_question":
-    case "ask_user":
       return { view: "question", input }
     case "claude.Bash":
       return { view: "shell", input }
