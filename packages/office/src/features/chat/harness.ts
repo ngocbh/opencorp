@@ -32,6 +32,7 @@ import { Answers } from "../../runtime/questions/ask.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { Live, type LiveRun } from "../../runtime/runs/records.ts"
 import { type AnswerKind, type SessionHarness, approverAt } from "../../runtime/sessions/harness.ts"
+import { capRootId, checkRaise } from "../../runtime/sessions/cap.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import {
@@ -215,6 +216,7 @@ export class ChatHarness implements SessionHarness {
       environ: workers.environ,
       runIndex: office.runIndex,
       runChanged: (runId) => office.runChanged(runId),
+      capReached: (sessionId) => this.#capReached(sessionId),
       log,
     }
     // A finished session's actor goes once its last worker and its hard stops have; a lingering one is dropped at
@@ -321,10 +323,11 @@ export class ChatHarness implements SessionHarness {
    * starts as a new chat does: in `auto`, with no session rules, at the company's current commit, in the folder
    * checked as a chat's is (`#open`), on the connection and model the office chooses for the employee (`choose`). The
    * employee must list the SOP there, its flow must load, and `inputs` may name only what the flow takes from a start
-   * (`sopInputs`). The thread is stored `starting`, with no work item, named `<sop> r<n>` (`Store.createSopThread`),
-   * and started by its new actor. Refused as `startSession` refuses a chat, and with 422 `unknown_sop`, 422
-   * `lint_failed` (the SOP's flow doesn't load) or 422 `invalid_inputs`; a start that fails fails the thread and throws
-   * as `startSession`'s does.
+   * (`sopInputs`). Started from session `starter`, it spends from the starter's cap tree's root (`cap_session_id`);
+   * without one it has its own cap. The thread is stored `starting`, with no work item, named `<sop> r<n>`
+   * (`Store.createSopThread`), and started by its new actor. Refused as `startSession` refuses a chat, and with 404
+   * `not_found` (no starter), 422 `unknown_sop`, 422 `lint_failed` (the SOP's flow doesn't load) or 422
+   * `invalid_inputs`; a start that fails fails the thread and throws as `startSession`'s does.
    */
   async startSop(
     handle: string,
@@ -335,9 +338,18 @@ export class ChatHarness implements SessionHarness {
       openedBy = null,
       connection = null,
       model = null,
-    }: { cwd: string; openedBy?: string | null; connection?: string | null; model?: string | null },
+      starter = null,
+    }: {
+      cwd: string
+      openedBy?: string | null
+      connection?: string | null
+      model?: string | null
+      starter?: string | null
+    },
   ): Promise<SessionRecord> {
     this.#running()
+    const from = starter === null ? undefined : this.store.getSession(starter)
+    if (starter !== null && from === undefined) throw new HarnessError(404, "not_found", `no session ${starter}`)
     const opened = await this.#open(handle, cwd, { connection, model })
     const listed = opened.person.sops.find((entry) => sopName(entry) === sop)
     if (listed === undefined || !SopName.safeParse(sop).success) {
@@ -363,6 +375,7 @@ export class ChatHarness implements SessionHarness {
         status: "starting",
         kind: "sop",
         sop: { name: sop, inputs },
+        cap_session_id: from === undefined ? null : capRootId(from),
         opened_by: openedBy,
         connection: opened.connection,
         model: opened.model,
@@ -693,11 +706,54 @@ export class ChatHarness implements SessionHarness {
     return codex ? codex.interrupt(sessionId) : this.#actor(sessionId).interrupt(options)
   }
 
-  async setCostCap(sessionId: string, usd: number): Promise<SessionRecord> {
+  /**
+   * Sets the cost cap of session `sessionId`'s cap tree, its root's, to `usd` as `by` (the root's approver when null),
+   * who must be the root's approver or the manager of its person (`checkRaise`): 403 `forbidden` for anyone else,
+   * before anything else happens. A yian session raises it through its actor (`SessionActor.setCostCap`), else, once
+   * it ended, through a live thread of its tree; then the tree's other live threads wake (`capRaised`). A Codex
+   * session's cap is the Codex sessions', and a Claude Code session has none (422 `not_supported`). Returns the stored
+   * session `sessionId`; 404 `not_found` for no session, and 409 `not_live` when no thread of the tree is live.
+   */
+  async setCostCap(sessionId: string, usd: number, { by = null }: { by?: string | null } = {}): Promise<SessionRecord> {
+    this.#running()
+    const session = this.store.getSession(sessionId)
+    if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
+    if (by !== null) await checkRaise(this.office.git, this.store, session, by)
     const claude = this.#claudeFor(sessionId)
     if (claude) return claude.notSupported(sessionId)
     const codex = this.#codexFor(sessionId, notSupported)
-    return codex ? codex.setCostCap(sessionId, usd) : this.#actor(sessionId).setCostCap(usd)
+    if (codex) return codex.setCostCap(sessionId, usd)
+    const live = this.store.capTree(capRootId(session)).filter((s) => s.harness === "yian" && LIVE.includes(s.status))
+    // A root that ended still takes a raise for the threads it left running: one of theirs raises it.
+    const through = LIVE.includes(session.status) ? undefined : live.find((s) => this.#actors.has(s.id))
+    const raiser = this.#actor(through?.id ?? sessionId)
+    await raiser.setCostCap(usd)
+    await Promise.all(
+      live
+        .filter((s) => s.id !== raiser.sessionId)
+        .map((s) =>
+          this.#actors.get(s.id)?.capRaised().catch((error: unknown) => {
+            // Finished or closed meanwhile: nothing is left to wake.
+            if (error instanceof HarnessError) return
+            this.log(`session ${s.id}: no wake after a raise (${errorName(error)})`)
+          }),
+        ),
+    )
+    return this.store.getSession(sessionId)!
+  }
+
+  /** Stops the other live threads of session `sessionId`'s cap tree at the cap its charge found the tree at: each
+   *  actor checks the cap (`SessionActor.checkCap`) on its own queue. */
+  #capReached(sessionId: string): void {
+    const session = this.store.getSession(sessionId)
+    if (session === undefined) return
+    for (const other of this.store.capTree(capRootId(session))) {
+      if (other.id === sessionId || !LIVE.includes(other.status)) continue
+      this.#actors.get(other.id)?.checkCap().catch((error: unknown) => {
+        // Finished or closed meanwhile: it spends nothing more.
+        if (!(error instanceof HarnessError)) this.log(`session ${other.id}: no cap check (${errorName(error)})`)
+      })
+    }
   }
 
   /**

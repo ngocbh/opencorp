@@ -18,6 +18,7 @@ import { z } from "zod"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 import { strip } from "../../util/redact.ts"
 import type { SessionHarness } from "../../runtime/sessions/harness.ts"
+import { checkRaise } from "../../runtime/sessions/cap.ts"
 import { pageOf, type TranscriptPage } from "../../features/chat/transcript.ts"
 import type { SessionRecord } from "../../runtime/store/store.ts"
 import { actingPerson } from "../auth.ts"
@@ -252,11 +253,18 @@ export function continueSession(ctx: RequestContext, params: Params) {
   return harnessCall(() => actor.continueSession(params.id!, { by }))
 }
 
-/** Set the session's cost cap; it must be above the cost so far. Held turns go on. */
-export function costCap(ctx: RequestContext, params: Params, body: unknown) {
+/** Set the cost cap of the session's cap tree, its root's, as the request's person; it must be above the tree's cost so
+ *  far. Held turns go on, in every thread of the tree. Only the root's approver or the manager of its person may (403
+ *  `forbidden`, before anything else happens); the harness checks again. */
+export async function costCap(ctx: RequestContext, params: Params, body: unknown) {
   const { cost_cap_usd } = body as z.output<typeof CostCapRequest>
   const actor = harness(ctx, "POST /sessions/:id/cost-cap")
-  return harnessCall(() => actor.setCostCap(params.id!, cost_cap_usd))
+  const by = actingPerson(ctx)
+  const { git, store } = ctx.office
+  const session = store.getSession(params.id!)
+  // A session that doesn't exist passes, for the harness's 404.
+  if (session !== undefined) await harnessCall(() => checkRaise(git, store, session, by))
+  return harnessCall(() => actor.setCostCap(params.id!, cost_cap_usd, { by }))
 }
 
 /** Switch the session's connection and model; its next turn runs on them. Anyone who may chat may switch. */

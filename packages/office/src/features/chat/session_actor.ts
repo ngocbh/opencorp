@@ -93,6 +93,7 @@ import {
 } from "../../models/connections.ts"
 import { type CallUsage, callUsd, costCap } from "../../models/cost.ts"
 import type { Hooks } from "../../runtime/sessions/hooks.ts"
+import { capPolicy, capPolicyAt, capRoot, capRootId } from "../../runtime/sessions/cap.ts"
 import { type Price, type Provider, ProviderError } from "../../models/provider.ts"
 import { mentionsReasoning, summaryOf } from "../../models/summaries.ts"
 import type { SummaryProbe } from "../../models/check.ts"
@@ -161,6 +162,9 @@ export interface ActorContext {
   /** Called when run `runId`'s status, nodes or end may have changed; the office coalesces the calls and publishes
    *  run.updated. The chat harness passes `office.runChanged`. */
   readonly runChanged?: (runId: string) => void
+  /** Called when session `sessionId`'s charge found its cap tree at its cap: the chat harness stops the tree's other
+   *  live threads at it too (their actors' `checkCap`). */
+  readonly capReached?: (sessionId: string) => void
   /** Gets log lines; never an error's message. */
   log(line: string): void
 }
@@ -296,11 +300,12 @@ export interface Wait {
   held?: boolean
 }
 
-/** What the session's pinned commit says about it, which never changes. */
+/** What the session's pinned commit, and its cap tree's root's, say about it, which never changes. */
 interface Pins {
+  /** The company's defaults at the cap tree's root's commit: the cap of a root with none of its own. */
   defaults: z.output<typeof CompanyDefaults>
   ceo: string | null
-  /** Who raises the person's cost cap: their manager, else the CEO. */
+  /** Who raises the cap tree's cost cap: the manager of the root's person, else the CEO, at the root's commit. */
   manager: string | null
 }
 
@@ -2019,36 +2024,51 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * Sets the session's cost cap to `usd`, closes its "raise the cost cap" item and returns the stored session. With
-   * no worker, an `advance` the cap held back starts now: when one was needed, deliveries wait, a settled call waits,
-   * or the run's waits are unknown (with a worker, its exit decides). A spawn or settle that fails is logged, and the
-   * raise stands. Refused with `422 cap_too_low` (not above the cost so far), `404 not_found` or `503 stopping`.
+   * Sets the cost cap of the session's cap tree, its root's, to `usd`, closes the root's "raise the cost cap" item,
+   * wakes the session (`#wakeAfterRaise`) and returns the stored session; the chat harness wakes the tree's other
+   * threads (`capRaised`). Refused with `422 cap_too_low` (not above the tree's cost so far), `404 not_found` or `503
+   * stopping`.
    */
   setCostCap(usd: number): Promise<SessionRecord> {
     return this.#command(async () => {
       const { store } = this.#ctx
       const session = this.#session()
-      if (usd <= session.cost) {
-        const why = `the cap must be above the cost so far ($${costFigure(session.cost)})`
+      const spent = store.capTreeCost(capRootId(session))
+      if (usd <= spent) {
+        const why = `the cap must be above the cost so far ($${costFigure(spent)})`
         throw new HarnessError(422, "cap_too_low", why)
       }
       const item = this.#capItem(session)
-      store.updateSession(this.sessionId, { cost_cap_usd: usd })
+      store.updateSession(capRoot(store, session).id, { cost_cap_usd: usd })
       if (item !== undefined) store.updateWorkItem(item.id, { status: "done" })
-      const waits = this.#waits
-      const held =
-        this.#needsAdvance || this.#next.length > 0 || waits === null || waits.some((wait) => wait.settled)
-      if (held && !this.hasWorker && !this.#finished && this.#runId !== null && LIVE.includes(session.status)) {
-        try {
-          await this.#spawn("advance")
-        } catch (error) {
-          // Its deliveries' callers have their answer; the session waits for the next message.
-          this.#log(`session ${this.sessionId}: a worker can't start after its cap was raised (${errorKind(error)})`)
-        }
-      }
-      this.#trySettle("after its cap was raised")
+      await this.#wakeAfterRaise(session)
       return this.#session()
     })
+  }
+
+  /** Wakes the session after its cap tree's cap was raised on another session of the tree, as `setCostCap` wakes the
+   *  session it raised it on (`#wakeAfterRaise`). Nothing once finished. Refused `404 not_found` or `503 stopping`. */
+  capRaised(): Promise<void> {
+    return this.#command(async () => {
+      if (!this.#finished) await this.#wakeAfterRaise(this.#session())
+    })
+  }
+
+  /** After a raise: with no worker, an `advance` the cap held back starts now, when one was needed, deliveries wait,
+   *  a settled call waits, or the run's waits are unknown (with a worker, its exit decides); then the session
+   *  settles. A spawn or settle that fails is logged, and the raise stands. */
+  async #wakeAfterRaise(session: SessionRecord): Promise<void> {
+    const waits = this.#waits
+    const held = this.#needsAdvance || this.#next.length > 0 || waits === null || waits.some((wait) => wait.settled)
+    if (held && !this.hasWorker && !this.#finished && this.#runId !== null && LIVE.includes(session.status)) {
+      try {
+        await this.#spawn("advance")
+      } catch (error) {
+        // Its deliveries' callers have their answer; the session waits for the next message.
+        this.#log(`session ${this.sessionId}: a worker can't start after its cap was raised (${errorKind(error)})`)
+      }
+    }
+    this.#trySettle("after its cap was raised")
   }
 
   /**
@@ -2101,8 +2121,9 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** Acts on the cost cap, as a charge does: over it, the running reply is stopped, the manager gets an item to raise
-   *  it and the session settles; under it (a check that comes after a raise), nothing happens. */
+  /** Acts on the cost cap, as a charge does: with its cap tree over it, the running reply is stopped, the manager gets
+   *  an item to raise it and the session settles; under it (a check that comes after a raise), nothing happens. The
+   *  chat harness calls it on a tree's other live threads when a charge brings the tree to its cap. */
   checkCap(): Promise<void> {
     return this.#command(async () => this.#overCap())
   }
@@ -2119,7 +2140,7 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Writes the session's run state from what its run waits in: waiting while a question is open on its current run
-   * (on each question's addressee), or while its cost is at or over its cap (on the open
+   * (on each question's addressee), or while its cap tree's cost is at or over its cap (`#atCap`, on the open
    * cap item's assignee, else the pinned manager); else busy while a worker is being spawned or is sure
    * to be (a re-advance, an approved call the office runs, or a message or an answer held for the next job), or while
    * a worker runs the run and it isn't at its turn; else idle. A starting session moves to busy only once its reply
@@ -2140,7 +2161,7 @@ export class SessionActor implements LiveCalls {
       if (this.#pins === null) throw new Error("the pinned company isn't read yet")
       const asks = this.#runId === null ? [] : store.listQuestions({ runId: this.#runId, status: "open" })
       const who: (string | null)[] = asks.map((q) => q.addressee)
-      const held = overCap(session, this.#pins)
+      const held = this.#atCap(session)
       if (held) who.push(this.#capItem(session)?.assignee ?? this.#pins.manager)
       // A paused SOP thread waits on its person to put its connection back, or Stop it.
       const paused = this.#paused !== null
@@ -3441,7 +3462,7 @@ export class SessionActor implements LiveCalls {
       cost: store.sessionUsageUsd(this.sessionId),
       subscription_cost: store.sessionSubscriptionUsd(this.sessionId),
     })
-    this.#overCap()
+    this.#overCap({ charged: true })
   }
 
   /** Records `usd`, what Auto's check's run `runId` spent on `model`, as the session's, then acts on the cap as a
@@ -3453,38 +3474,44 @@ export class SessionActor implements LiveCalls {
       cost: store.sessionUsageUsd(this.sessionId),
       subscription_cost: store.sessionSubscriptionUsd(this.sessionId),
     })
-    this.#post("a check's cost", () => this.#overCap())
+    this.#post("a check's cost", () => this.#overCap({ charged: true }))
   }
 
-  /** Over the cost cap: the running reply is stopped, the person's manager gets one item to raise the cap, and the
-   *  session settles (waiting on that item's assignee). Under it, or once finished, nothing happens. */
-  #overCap(): void {
+  /** With the cap tree over its cost cap: the running reply is stopped, the manager of the root's person gets one item
+   *  to raise the cap, and the session settles (waiting on that item's assignee); after a charge (`charged`), the chat
+   *  harness then stops the tree's other live threads (`capReached`). Under it, or once finished, nothing happens. */
+  #overCap({ charged = false }: { charged?: boolean } = {}): void {
     if (this.#finished || !this.#capped()) return
     if (this.#run !== null) this.#stopAtCap(this.#run)
     this.#ensureCapItem()
     this.#trySettle("at its cap")
+    if (charged) this.#ctx.capReached?.(this.sessionId)
   }
 
-  /** Gives the person's manager an item to raise the session's cost cap, unless one is open. */
+  /** Gives the manager of the cap tree's root's person an item to raise the tree's cost cap, unless one is open. */
   #ensureCapItem(): void {
+    const { store } = this.#ctx
     const session = this.#session()
     // Else the manager already has one to act on.
     if (this.#capItem(session) !== undefined) return
-    const cap = costCap(session, this.#pins!.defaults)
+    const root = capRoot(store, session)
+    const cap = costCap(root, this.#pins!.defaults)
     const capText = cap.toFixed(cap < 0.01 ? 4 : 2)
+    const shared = store.capTree(root.id).length > 1
     const t = now()
-    this.#ctx.store.createWorkItem(
+    store.createWorkItem(
       WorkItem.parse({
         id: newId(),
-        title: `${CAP_TITLE} of @${session.person}'s ${session.kind === "side" ? "side chat" : "session"}`,
+        title: `${CAP_TITLE} of @${root.person}'s ${root.kind === "side" ? "side chat" : "session"}`,
         kind: "task",
         status: "open",
-        requester: session.person,
+        requester: root.person,
         assignee: this.#pins!.manager,
-        parent_id: session.work_item_id,
+        parent_id: root.work_item_id,
         summary:
-          `Session ${session.id} reached its $${capText} cap (cost $${costFigure(session.cost)}). ` +
-          "Its turns wait until the cap is raised.",
+          `Session ${root.id}${shared ? " and the threads started from it" : ""} reached its $${capText} cap ` +
+          `(cost $${costFigure(store.capTreeCost(root.id))}). ` +
+          `${shared ? "Their" : "Its"} turns wait until the cap is raised.`,
         created_at: t,
         updated_at: t,
       }),
@@ -3500,24 +3527,34 @@ export class SessionActor implements LiveCalls {
     worker.stop().catch((error) => this.#log(`session ${this.sessionId}: a stop can't be sent (${errorName(error)})`))
   }
 
-  /** The session's open "raise the cost cap" work item, if any. */
+  /** The open "raise the cost cap" work item of the session's cap tree, its root's, if any. */
   #capItem(session: SessionRecord): WorkItemRecord | undefined {
-    // The summary names the session, so sessions with no work item don't share one.
-    const mine = `Session ${session.id} `
-    return this.#ctx.store
+    const { store } = this.#ctx
+    const root = capRoot(store, session)
+    // The summary names the root, so sessions with no work item don't share one.
+    const mine = `Session ${root.id} `
+    return store
       .listWorkItems({ status: ["open", "in_progress"] })
       .find(
         (item) =>
-          item.parent_id === session.work_item_id &&
+          item.parent_id === root.work_item_id &&
           item.title.startsWith(CAP_TITLE) &&
           (item.summary ?? "").startsWith(mine),
       )
   }
 
-  /** Whether the session's cost is at or over its cap, as stored now. */
+  /** Whether the session's cap tree is at or over its cap, as stored now (`#atCap`). */
   #capped(): boolean {
     const session = this.#ctx.store.getSession(this.sessionId)
-    return this.#pins !== null && session !== undefined && overCap(session, this.#pins)
+    return session !== undefined && this.#atCap(session)
+  }
+
+  /** Whether `session`'s cap tree has spent its cap: the summed cost of the root and every thread that spends from it,
+   *  against the root's cap, the pinned default if it has none of its own. False until the pinned company is read. */
+  #atCap(session: SessionRecord): boolean {
+    if (this.#pins === null) return false
+    const { store } = this.#ctx
+    return store.capTreeCost(capRootId(session)) >= costCap(capRoot(store, session), this.#pins.defaults)
   }
 
   /** Adds one finished reply to the session's turns. */
@@ -4289,9 +4326,10 @@ export class SessionActor implements LiveCalls {
       const session = this.#session()
       this.#finishedRuns = session.run_ids
       try {
-        // No cap is left to raise; `done` would say someone raised it.
+        // No cap is left to raise once the tree's last live thread ends; `done` would say someone raised it.
         const cap = this.#capItem(session)
-        if (cap !== undefined) store.updateWorkItem(cap.id, { status: "cancelled" })
+        const others = store.capTree(capRootId(session)).some((s) => s.id !== this.sessionId && LIVE.includes(s.status))
+        if (cap !== undefined && !others) store.updateWorkItem(cap.id, { status: "cancelled" })
       } catch (error) {
         this.#log(`session ${this.sessionId}: can't cancel its cap item (${errorName(error)})`)
       }
@@ -4583,13 +4621,12 @@ export class SessionActor implements LiveCalls {
   /** The pinned facts, read once per actor. */
   async #pinsOf(session: SessionRecord): Promise<Pins> {
     if (this.#pins === null) {
-      const repo = loadRepo(await this.#ctx.git.pin(session.repo_commit))
-      const ceo = repo.company?.ceo ?? null
-      this.#pins = {
-        defaults: repo.company?.defaults ?? CompanyDefaults.parse({}),
-        ceo,
-        manager: repo.people.get(session.person)?.manager ?? ceo,
-      }
+      const { git, store } = this.#ctx
+      const repo = loadRepo(await git.pin(session.repo_commit))
+      // The cap is its tree's root's, as the root's pinned company sets it.
+      const root = capRoot(store, session)
+      const cap = root.repo_commit === session.repo_commit ? capPolicy(repo, root) : await capPolicyAt(git, root)
+      this.#pins = { defaults: cap.defaults, ceo: repo.company?.ceo ?? null, manager: cap.manager }
     }
     return this.#pins
   }
@@ -4747,11 +4784,6 @@ function folderRefused(error: unknown): boolean {
     error.status === 422 &&
     (error.code === "invalid_body" || error.code === "unsafe_workspace")
   )
-}
-
-/** Whether `session`'s cost is at or over its cap, the pinned default if it has none of its own. */
-function overCap(session: SessionRecord, pins: Pins): boolean {
-  return session.cost >= costCap(session, pins.defaults)
 }
 
 /** `usd` to 4 decimals, never below it: a cap above the figure is above the cost. */

@@ -31,6 +31,7 @@ import {
   status,
   texts,
 } from "../../features/codex/helpers.ts"
+import { person } from "../../company/helpers.ts"
 import { tempDir, unusableFolders, waitFor } from "../../helpers.ts"
 import { session } from "../../runtime/store/helpers.ts"
 import {
@@ -805,6 +806,40 @@ test("a cap too low names the cost so far rounded up, never the cap asked for", 
   h.store.updateSession(sid, { cost: 0.0051 })
   expect(message(await post(sock, `/sessions/${sid}/cost-cap`, { cost_cap_usd: 0.005 }))).toContain("($0.0051)")
   expect((await post(sock, `/sessions/${sid}/end`, null)).json()).toEqual({ ok: true })
+  await waitFor(() => chatStatus(h, sid) === "ended", { what: "the session to end" })
+})
+
+test("only a chat's approver or its employee's manager raises its cost cap; anyone else is refused before anything else", async () => {
+  const human = (handle: string) => ({ handle, name: handle.toUpperCase(), kind: "human", title: "R", manager: CEO })
+  const h = await makeHarness(await fakeLlm(), {
+    files: {
+      "people/ava/person.yaml": human("ava"),
+      "people/bo/person.yaml": human("bo"),
+      "people/minh/person.yaml": person("minh", { manager: "ava" }),
+    },
+  })
+  const company = h.office.paths.company
+  const [ceo, ava, bo] = [newToken(), newToken(), newToken()]
+  giveDevice(company, CEO, "mac", ceo)
+  giveDevice(company, "ava", "pc", ava)
+  giveDevice(company, "bo", "pc", bo)
+  const { sock } = await served(h.office, { tokens: true })
+  const sid = ((await post(sock, "/sessions", { person: "minh", cwd: h.folder }, bearer(ceo))).json() as { id: string }).id
+  await waitFor(() => chatStatus(h, sid) === "idle", { what: "the first turn" })
+  // A cap too low is bo's 403 too: the refusal comes first.
+  for (const usd of [0, 9]) {
+    const r = await post(sock, `/sessions/${sid}/cost-cap`, { cost_cap_usd: usd }, bearer(bo))
+    expect([r.status, errorOf(r)]).toEqual([403, "forbidden"])
+  }
+  expect(h.store.getSession(sid)!.cost_cap_usd).toBeNull()
+  // ava manages minh; the CEO opened the chat.
+  for (const [token, usd] of [[ava, 7], [ceo, 8]] as const) {
+    const r = await post(sock, `/sessions/${sid}/cost-cap`, { cost_cap_usd: usd }, bearer(token))
+    expect([r.status, (r.json() as { cost_cap_usd: number }).cost_cap_usd]).toEqual([200, usd])
+  }
+  const missing = await post(sock, `/sessions/${ULID}/cost-cap`, { cost_cap_usd: 9 }, bearer(bo))
+  expect([missing.status, errorOf(missing)]).toEqual([404, "not_found"])
+  expect((await post(sock, `/sessions/${sid}/end`, null, bearer(ceo))).json()).toEqual({ ok: true })
   await waitFor(() => chatStatus(h, sid) === "ended", { what: "the session to end" })
 })
 
