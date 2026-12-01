@@ -92,6 +92,20 @@ test("every code a client branches on is a protocol error code", () => {
   expect([...found].filter((code) => !own.has(code) && !codes.includes(code))).toEqual([])
 })
 
+test("every code a session refusal names in the office is a protocol error code", () => {
+  // A `HarnessError`'s code is a plain string, which the routes send as the reply's `error` unchecked.
+  const refusal = /HarnessError\(\s*\d{3},\s*"([a-z_]+)"/g
+  const src = new URL("office/src/", PACKAGES)
+  const found = new Set<string>()
+  for (const file of readdirSync(src, { recursive: true, encoding: "utf8" })) {
+    if (!file.endsWith(".ts")) continue
+    for (const m of readFileSync(new URL(file, src), "utf8").matchAll(refusal)) found.add(m[1]!)
+  }
+  expect(found).toContain("not_live")
+  const codes: readonly string[] = ERROR_CODES
+  expect([...found].filter((code) => !codes.includes(code))).toEqual([])
+})
+
 test("the office never says a log is still being read", () => {
   expect<readonly string[]>(ERROR_CODES).not.toContain("indexing")
 })
