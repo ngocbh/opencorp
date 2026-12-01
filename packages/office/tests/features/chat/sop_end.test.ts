@@ -517,6 +517,29 @@ test("at restore a thread of someone who left stops before it resumes or starts,
   expect(h.jobs.slice(jobs).map((job) => [job.session_id, job.advance])).toEqual([[running.id, false]])
 })
 
+test("a start whose person has left is refused, and one that HEAD's move overtook mid-start is stopped as it is stored", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  // lan opened a chat with minh, then left: the chat goes on, but a thread started there would answer to no one.
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: "lan" })
+  await waitFor(() => status(h, chat.id) === "idle", { what: "the chat at its turn" })
+  const before = await h.office.git.head()
+  await commit(h, { "people/lan": null })
+  const refused = await h.harness.startSop("review", { change: "PR 1" }, fromThread(h, chat.id)).catch((e: unknown) => e)
+  expect(refused).toBeInstanceOf(HarnessError)
+  expect([(refused as HarnessError).status, (refused as HarnessError).code]).toEqual([403, "forbidden"])
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  // A start that read HEAD before lan left, and stored its thread after: the move is caught once it is stored.
+  const git = h.office.git
+  const head = git.head.bind(git)
+  let reads = 0
+  git.head = async () => (reads++ === 0 ? before : head())
+  const thread = await h.harness.startSop("review", { change: "PR 2" }, fromThread(h, chat.id))
+  await until(h, thread.id, "ended")
+  expect(h.store.getSession(thread.id)!.result).toBe("Stopped: @lan, its person, left the company.")
+  await h.harness.end(chat.id)
+})
+
 // A start whose folder is gone by its admission.
 
 test("a start whose folder is gone when it is admitted fails the thread, and its starter gets why as its result", async () => {

@@ -384,7 +384,8 @@ export class ChatHarness implements SessionHarness {
    * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
    * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 404 `not_found` for a
    * starter session or run that doesn't exist, 422 `not_supported` for a starter that isn't a chat or an SOP thread,
-   * and 409 `not_live` for one that ended.
+   * 409 `not_live` for one that ended, and 403 `forbidden` when the thread's person has left the company (gone from
+   * `people/` at HEAD); a person who leaves while it starts is caught once it is stored (`offboard`).
    *
    * Trust (`Inherited`): the employee's start, and one typed by the starter's approver, take the starter's mode, a copy
    * of its session rules (kept with the new actor, while queued too), its folder, commit, connection and model; the
@@ -449,6 +450,10 @@ export class ChatHarness implements SessionHarness {
     // Nothing awaits from here to the write: the trust is the starter's as it stands now, and the judging is by it, so
     // a mode or rule its approver tightened meanwhile holds.
     const trust = inherited.trusted ? this.#trustNow(from!, inherited) : inherited
+    // A thread answers to its person: one who left the company (gone from people/ at HEAD) is the person of none.
+    if (personRemoved(atHead, trust.person)) {
+      throw new HarnessError(403, "forbidden", `@${trust.person} has left the company, so no thread may answer to them`)
+    }
     const card = key === null ? undefined : this.store.getQuestionByCall(key)
     judgeStart(sop, loaded, trust, files, { employee: key !== null, card })
     const t = now()
@@ -491,6 +496,9 @@ export class ChatHarness implements SessionHarness {
     const actor = new SessionActor(this.#ctx, session.id)
     actor.adoptRules(trust.rules)
     this.#actors.set(session.id, actor)
+    // HEAD moved since the checks read it: whoever left meanwhile is caught now that the thread is stored, before it
+    // runs, as offboarding catches them at a move.
+    if ((await git.head()) !== head) await this.offboard()
     await actor.start()
     return this.store.getSession(session.id)!
   }
@@ -1301,9 +1309,9 @@ export class ChatHarness implements SessionHarness {
       this.#restoring = false
     }
     if (this.#closed) return
-    // Every live session has its actor now: the ends still owed go out.
-    await this.#ends.deliver()
-    if (this.#closed) return
+    // Every live session has its actor now: the ends still owed go out. Not awaited: one a starter holds (over its cap,
+    // say) goes once it can, and must not hold up the restore.
+    void this.#ends.deliver()
     await this.office.codex?.restore()
     if (this.#closed) return
     await this.office.claude?.restore()
