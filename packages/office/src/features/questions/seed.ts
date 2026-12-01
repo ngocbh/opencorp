@@ -1,9 +1,12 @@
 /** The first message of a side chat: framing, what the asker was doing, and the question card. */
 import fs from "node:fs"
 import path from "node:path"
-import type { DiscussionEntry, Message } from "@opencorp/protocol"
+import type { Scheduler } from "@ngocbh/yian/platform"
+import type { DiscussionEntry, Message, RunCall, RunCallEntry, RunCallList } from "@opencorp/protocol"
 import type { Transcript } from "../chat/transcript.ts"
+import { sopFlow } from "../chat/run_spec.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
+import { LOADING } from "../../runtime/runs/replays.ts"
 import { pyJson, repr } from "../../util/redact.ts"
 import type { QuestionRecord, SessionRecord, Store } from "../../runtime/store/store.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
@@ -16,6 +19,22 @@ export const FRAMING =
   "explain it; do not decide for them, and do not change anything."
 /** Characters (code points) of one tool call's input or output the seed keeps. */
 export const TOOL_OUTPUT_CHARS = 2000
+/** The most model calls of an SOP thread's runs the seed reads, the newest. */
+export const CALLS_KEPT = 16
+/** How long, in all, the seed waits for the run reader to rebuild an SOP thread's model calls; a call not read by
+ *  then shows only its tool calls' names and outcomes. */
+export const SEED_READ_MS = 15_000
+/** How long the seed waits before it asks again for a call the run reader is still rebuilding. */
+const SEED_POLL_MS = 250
+
+/** What a side chat's seed reads of an SOP thread's runs: the run reader's (`RunLogs`), which rebuilds a model call
+ *  on its viewer thread. */
+export interface ThreadRuns {
+  /** Every model call of run `runId`'s agents, oldest first. */
+  calls(runId: string): Promise<RunCallList>
+  /** Model call `n` of agent node `node`, rebuilt; LOADING while the viewer thread rebuilds it. */
+  call(runId: string, node: string, n: number): Promise<RunCall | typeof LOADING>
+}
 export const FIRST_MESSAGE = "# Their first message to you\n\n"
 export const CUT = "… [the rest of the context is cut]"
 // A harness card never gets a side chat (cards.ts refuses it), so it has no line here.
@@ -27,30 +46,88 @@ const VIA: Partial<Record<QuestionRecord["source"], string>> = {
 /**
  * The side chat's seed for `question`: framing, context, then the card; at most `maxChars` code points.
  *
- * The context is who asked, the asker's flow at its session's pinned commit (`repo` is that commit's checkout), the
- * question's work item and its parents with their comments, and the asker's transcript before the question. The
- * transcript is shortened to fit first: its oldest and newest events are kept around an `…N events omitted…` marker,
- * and each tool input and output is cut to `TOOL_OUTPUT_CHARS`. If the rest is still too long, the comments go, then
- * the context is cut from its end; the card always stays. `carried` is the discussion of an earlier, expired question.
+ * The context is who asked, the asker's flow at its session's pinned commit (`repo` is that commit's checkout), what
+ * an SOP thread was started with, the question's work item and its parents with their comments, and what the asker did
+ * before the question: a chat's transcript, or `events`, an SOP thread's runs as the run reader shows them
+ * (`runEvents`), since a thread has no transcript. The events are shortened to fit first: the oldest and newest are
+ * kept around an `…N events omitted…` marker, and each tool input and output is cut to `TOOL_OUTPUT_CHARS`. If the rest
+ * is still too long, the comments go, then the context is cut from its end; the card always stays. `carried` is the
+ * discussion of an earlier, expired question.
  */
 export function buildSeed(
   store: Store,
   transcript: Pick<Transcript, "messages">,
   repo: CompanyRepo,
   question: QuestionRecord,
-  { maxChars, carried = [] }: { maxChars: number; carried?: Iterable<DiscussionEntry> },
+  {
+    maxChars,
+    carried = [],
+    events,
+  }: { maxChars: number; carried?: Iterable<DiscussionEntry>; events?: readonly string[] },
 ): string {
   const asker = store.getSession(question.session_id)
   const card = cardText(question, carried)
   let head = ""
   for (const comments of [true, false]) {
-    head = [FRAMING, who(repo, question), flow(repo, asker), work(store, question.work_item_id, comments)]
+    head = [FRAMING, who(repo, question), flow(repo, asker), inputs(asker), work(store, question.work_item_id, comments)]
       .filter((part) => part)
       .join("\n\n")
     if (chars(head) + 2 + chars(card) <= maxChars) break
   }
-  const events = asker ? eventsBefore(transcript.messages(asker.id, asker.run_ids), question.created_at) : []
-  return fit(head, events, card, maxChars)
+  const before = events ?? (asker ? eventsBefore(transcript.messages(asker.id, asker.run_ids), question.created_at) : [])
+  return fit(head, [...before], card, maxChars)
+}
+
+/**
+ * What an SOP thread did before `before` in its runs `runIds` (oldest first), as the run reader shows its agents'
+ * work: each model call's reply text, by the node that made it, then the reply's tool calls with their inputs and
+ * outputs, each cut to `TOOL_OUTPUT_CHARS`. Only the newest `CALLS_KEPT` calls are rebuilt, on the run reader's viewer
+ * thread, waited on for `SEED_READ_MS` in all through `scheduler`; a call not rebuilt by then, or that can't be,
+ * gives its tool calls' names and outcomes. A run whose calls can't be listed gives nothing.
+ */
+export async function runEvents(
+  runs: ThreadRuns,
+  runIds: readonly string[],
+  before: string,
+  scheduler: Pick<Scheduler, "sleep">,
+): Promise<string[]> {
+  const listed: { runId: string; call: RunCallEntry }[] = []
+  for (const runId of runIds) {
+    let calls: RunCallEntry[]
+    try {
+      ;({ calls } = await runs.calls(runId))
+    } catch {
+      continue
+    }
+    for (const call of calls) if (call.started_at < before) listed.push({ runId, call })
+  }
+  const events: string[] = []
+  let polls = Math.ceil(SEED_READ_MS / SEED_POLL_MS)
+  for (const { runId, call } of listed.slice(-CALLS_KEPT)) {
+    let read: RunCall | typeof LOADING | null
+    for (;;) {
+      try {
+        read = await runs.call(runId, call.node_id, call.n)
+      } catch {
+        read = null
+      }
+      if (read !== LOADING || polls <= 0) break
+      polls -= 1
+      await scheduler.sleep(SEED_POLL_MS)
+    }
+    if (read === null || read === LOADING) {
+      for (const tool of call.tool_calls ?? []) events.push(`[tool ${tool.name}, ${tool.outcome}]`)
+      continue
+    }
+    for (const part of read.reply?.parts ?? []) {
+      if (part.type === "text" && part.text) events.push(`[you, node ${call.node_id}] ${part.text}`)
+    }
+    for (const tool of read.tool_results ?? []) {
+      const state = tool.closed ?? (tool.output == null ? "pending" : tool.is_error ? "error" : "completed")
+      events.push(`[tool ${tool.name}, ${state}] input: ${cut(tool.arguments ?? null)}\n  output: ${cut(tool.output ?? null)}`)
+    }
+  }
+  return events
 }
 
 /** The first turn's text: the seed, then the human's first message. */
@@ -103,8 +180,19 @@ function who(repo: CompanyRepo, question: QuestionRecord): string {
 
 function flow(repo: CompanyRepo, asker: SessionRecord | undefined): string {
   const person = asker ? repo.people.get(asker.person) : undefined
-  if (asker === undefined || asker.kind !== "main" || person === undefined || !person.main) return ""
-  const rel = personFlow(person.handle, person.main)
+  if (asker === undefined || person === undefined) return ""
+  let rel: string
+  if (asker.kind === "sop") {
+    try {
+      rel = sopFlow(repo, asker)
+    } catch {
+      return ""
+    }
+  } else if (asker.kind === "main" && person.main) {
+    rel = personFlow(person.handle, person.main)
+  } else {
+    return ""
+  }
   let text: string
   try {
     text = fs.readFileSync(path.join(repo.root, rel), "utf8")
@@ -113,6 +201,12 @@ function flow(repo: CompanyRepo, asker: SessionRecord | undefined): string {
   }
   return `# Your instructions: the flow ${rel} at commit ${asker.repo_commit.slice(0, 12)}\n\n` +
     "```yaml\n" + text.trimEnd() + "\n```"
+}
+
+/** What an SOP thread was started with: its SOP and inputs; nothing for any other session. */
+function inputs(asker: SessionRecord | undefined): string {
+  if (asker?.sop == null) return ""
+  return `# What you were started with\n\nThe SOP ${asker.sop.name}, with the inputs ${cut(asker.sop.inputs)}`
 }
 
 function work(store: Store, workItemId: string | null, comments: boolean): string {

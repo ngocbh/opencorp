@@ -103,7 +103,11 @@ export function localRoutes({ pingMs }: { pingMs?: number } = {}): Route<LocalCo
         reply: Ack,
         handler: async (ctx, params, body) => {
           stored(ctx, params)
-          const { text } = body as z.output<typeof PromptRequest>
+          const { text, inbox } = body as z.output<typeof PromptRequest>
+          // A built-in agent's chat takes text in its own inbox; only an SOP thread's messages name one.
+          if (text === null || inbox !== null) {
+            throw new HttpError(422, "not_supported", "this chat takes text in its own inbox")
+          }
           await harnessCall(() => ctx.host[action](text, ctx.person))
           return { ok: true }
         },

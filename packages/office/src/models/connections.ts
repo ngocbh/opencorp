@@ -761,6 +761,54 @@ export function configHash(provider: Provider): string {
   return createHash("sha256").update(text, "utf8").digest("hex")
 }
 
+/**
+ * The pin of what a run gets from `provider` that yian replays on each advance: its config without the key, the
+ * reasoning summary or the header values (their names stay, compared without case, as HTTP compares them), its env,
+ * and the saved sign-in its env names (`YIAN_AUTH_FILE`), by that sign-in's credential id, which a refresh keeps and
+ * a sign-in saved again replaces. A key rotation, a new header value or another summary setting keeps the pin: yian
+ * takes the key and header values again, and the summary request it recorded is replayed. A sign-in that can't be
+ * read counts as none.
+ */
+export function pinHash(provider: Provider): string {
+  let llm: Record<string, unknown> | null = null
+  let headerNames: string[] = []
+  if (provider.llm_config !== null) {
+    const { api_key: _, headers, ...rest } = withoutEmptyOpenai(withoutSummary(provider.llm_config))
+    llm = rest
+    if (typeof headers === "object" && headers !== null) {
+      headerNames = [...new Set(Object.keys(headers).map((name) => name.toLowerCase()))].sort()
+    }
+  }
+  const text = sortedJson({ llm_config: llm, header_names: headerNames, env: provider.env, sign_in: signIn(provider) })
+  return sha256(text)
+}
+
+/** `llm` without an empty `openai.reasoning` block, and without an `openai` block left empty: the summary comes and
+ *  goes inside them (`withSummary`, `withoutSummary`), so an empty one says nothing a run replays. */
+function withoutEmptyOpenai(llm: LlmConfig): LlmConfig {
+  const block = llm.openai
+  if (typeof block !== "object" || block === null || Array.isArray(block)) return llm
+  const { reasoning, ...rest } = block as Record<string, unknown>
+  const empty = (value: unknown) =>
+    typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0
+  const openai = reasoning === undefined || empty(reasoning) ? rest : { ...rest, reasoning }
+  const { openai: _, ...others } = llm
+  return Object.keys(openai).length > 0 ? { ...others, openai } : others
+}
+
+/** The credential id of the saved sign-in `provider`'s env names (`YIAN_AUTH_FILE`); null without one, or when it
+ *  can't be read. */
+function signIn(provider: Provider): string | null {
+  const auth = provider.env[AUTH_FILE_ENV]
+  if (!auth) return null
+  try {
+    return new AuthStore(auth).selection("openai")?.credentialId ?? null
+  } catch (error) {
+    if (!(error instanceof AuthError)) throw error
+    return null
+  }
+}
+
 /** What the summary record knows a model by: a hash of `llm` (the provider, endpoint, model and settings) without its
  *  key or summary, and the key's hash. */
 export function summaryId(llm: LlmConfig): string {

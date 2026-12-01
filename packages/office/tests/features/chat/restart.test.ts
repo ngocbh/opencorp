@@ -11,7 +11,7 @@ import {
   type PoolCommitRecord,
   type RunLogEntry,
 } from "@ngocbh/yian/run"
-import { now, Question } from "@opencorp/protocol"
+import { now, OFFICE, Question } from "@opencorp/protocol"
 import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { type LiveCalls, Transcript } from "../../../src/features/chat/transcript.ts"
@@ -617,6 +617,20 @@ async function idleSession(h: HarnessOffice): Promise<string> {
   await waitFor(() => status(h, s.id) === "idle" && !running(h.registry, s.id), { what: "the first turn" })
   return s.id
 }
+
+test("a chat whose folder is gone at restore still switches its model, and finds no message it doesn't hold", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "one" })
+  const o = await chatOffice(fake)
+  const { actor, sid } = await asleep(o)
+  fs.rmSync(session(o, sid).cwd, { recursive: true })
+  await actor.restore()
+  // None of these builds the chat's spec, which its folder would refuse.
+  const switched = await actor.setModel(OFFICE, "stub-2")
+  expect([switched.connection, switched.model]).toEqual([OFFICE, "stub-2"])
+  expect(await outcome(actor.withdraw(newId(), { by: CEO }))).toBe("404 not_found")
+  expect(await outcome(actor.setDelivery(newId(), "queue", { by: CEO }))).toBe("404 not_found")
+})
 
 test("a run waiting at its turn whose folder is gone at restore sleeps until its folder is back", async () => {
   const fake = await fakeLlm()

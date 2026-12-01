@@ -171,6 +171,32 @@ test("an instrument session is the child of the chat that drives it, and no othe
   expect([child.kind, child.instrument_of]).toEqual(["instrument", "01JA1H0000000000000000000B"])
 })
 
+test("an SOP thread is a session of kind sop, named for its SOP, holding the inputs it started with", () => {
+  const base = {
+    id: "01JA1H0000000000000000000A", person: "minh", harness: "yian", office: "mac", cwd: "/w",
+    repo_commit: "c0ffee".repeat(7).slice(0, 40), status: "idle", created_at: "2026-11-20T00:00:00.000Z",
+    updated_at: "2026-11-20T00:00:00.000Z",
+  }
+  const sop = { name: "issue-to-pr", inputs: { issue: 12, repo: "acme/app" } }
+  const thread = Schemas.Session.parse({ ...base, kind: "sop", name: "issue-to-pr r1", sop })
+  expect([thread.kind, thread.name, thread.sop]).toEqual(["sop", "issue-to-pr r1", sop])
+  // Any other session has neither.
+  expect(Schemas.Session.parse({ ...base, kind: "main" })).toMatchObject({ name: null, sop: null })
+  for (const bad of [{ name: "../x", inputs: {} }, { name: "x" }, { name: "x", inputs: {}, flow: "x.yaml" }])
+    expect(Schemas.Session.safeParse({ ...base, kind: "sop", sop: bad }).success).toBe(false)
+})
+
+test("a message carries text, or a value for an SOP thread's typed inbox, which it names", () => {
+  expect(Schemas.PromptRequest.parse({ text: "hi" })).toEqual({ text: "hi", inbox: null, value: null })
+  expect(Schemas.PromptRequest.parse({ text: "hi", inbox: "messages" }).inbox).toBe("messages")
+  const approval = { inbox: "approvals", value: { ok: true } }
+  expect(Schemas.PromptRequest.parse(approval)).toEqual({ text: null, ...approval })
+  // A null is a value too, as an Optional item is.
+  expect(Schemas.PromptRequest.parse({ inbox: "maybe", value: null })).toEqual({ text: null, inbox: "maybe", value: null })
+  for (const bad of [{}, { value: 1 }, { text: null }, { inbox: "", value: 1 }, { inbox: "x".repeat(129), value: 1 }])
+    expect(Schemas.PromptRequest.safeParse(bad).success).toBe(false)
+})
+
 test("a person's harness policy lists extra folders, each read-only or writable, and none by default", () => {
   expect(Schemas.HarnessPolicy.parse({})).toEqual({ sandbox: "read-only", network: false, folders: [], mcp_servers: [] })
   const folders: { path: string; access: "read" | "write" }[] = [
@@ -753,9 +779,11 @@ test.each(MESSAGES.flatMap((def) => BLANK_TEXTS.map((text) => [def, escaped(text
 )
 
 test.each(MESSAGES)("a message is kept as typed [%s]", (def) => {
-  expect(schema(def).parse({ text: "hi " })).toEqual({ text: "hi " })
+  // A prompt may name an SOP thread's inbox, or send a value there instead.
+  const rest = def === "PromptRequest" ? { inbox: null, value: null } : {}
+  expect(schema(def).parse({ text: "hi " })).toEqual({ text: "hi ", ...rest })
   // A private-use glyph shows in some fonts, so it counts.
-  expect(schema(def).parse({ text: "\ue000" })).toEqual({ text: "\ue000" })
+  expect(schema(def).parse({ text: "\ue000" })).toEqual({ text: "\ue000", ...rest })
 })
 
 const BAD_MODELS = ["", " a", "a ", "a\u0000b", "a\u0085", "\ud800", "x".repeat(257)]

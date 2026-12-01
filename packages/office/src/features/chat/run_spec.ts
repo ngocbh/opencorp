@@ -1,7 +1,7 @@
-/** How the office starts a session's runs: the run specs of a main chat, a side chat and the profile manager, and
- *  the worker job built from one. */
+/** How the office starts a session's runs: the run specs of a main chat, a side chat, the profile manager and an SOP
+ *  thread, and the worker job built from one. */
 import type { MemoryBase } from "@ngocbh/yian"
-import { CompanyDefaults, type Person as PersonSchema } from "@opencorp/protocol"
+import { CompanyDefaults, type Person as PersonSchema, sopName } from "@opencorp/protocol"
 import type { z } from "zod"
 import type { CompanyGit } from "../../company/git.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
@@ -9,6 +9,9 @@ import type { Monitor } from "../../runtime/permissions/monitor.ts"
 import type { Permissions } from "../../runtime/permissions/policy.ts"
 import { MANAGER_FLOW } from "../profile/manager.ts"
 import { GitProfileStore } from "../../company/profile.ts"
+import { GitSopNotes } from "../../company/sop_notes.ts"
+import type { FlowShape } from "../../company/flow_shape.ts"
+import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import type { Carried, OnQuestion } from "../../runtime/questions/ask.ts"
 import type { QuestionRecord, RunLinkKind, SessionRecord, Store } from "../../runtime/store/store.ts"
 import { build } from "../../tools/index.ts"
@@ -29,6 +32,16 @@ import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import { type ChatFlow, MAIN_CHAT } from "../../company/chat_flow.ts"
 
 const SIDE_CHAT_FLOW = "shared/flows/side_chat.yaml"
+/** The tool groups of a main chat's runs, and of an SOP thread's. */
+const MAIN_GROUPS = ["toolbox", "workspace", "terminal", "codex", "claude", "company"] as const
+/** The inputs the office binds to an SOP's flow when it declares them: who the employee is, and who it talks with. */
+const SOP_BOUND = ["person", "talking_to"]
+/** The memories the office binds to an SOP's flow when it declares them: its person's profile, which it only reads,
+ *  and the SOP's own notes, which its runs change through the office. */
+const SOP_PROFILE = "profile"
+const SOP_NOTES = "notes"
+/** The input an SOP that takes a per-turn model, as the chat does, gets its first model in. */
+const SOP_MODEL = "model"
 // Room in a side chat's history beyond its seed, so compaction doesn't fold the seed.
 const SIDE_HISTORY_CHARS = 32000
 
@@ -55,20 +68,26 @@ export interface GroupContext {
  * How to start (and restart) a session's runs.
  *
  * `flow` is relative to the session's pinned commit. `chat` names the turn and reply nodes of the conversation
- * flow. `groups` builds the office tools of one run, `{group: {tool name: tool}}`. `memories` are the office memories
- * the worker binds to the flow's memory inputs of the same names, on every run call; history lives in the flow's
- * `summary` and `history` inputs, not in a memory. `workspace` is the workspace the run's workspace tools call, if it
- * has one; `terminal` the shells its commands run in, if it has them; `codex` and `claude` the Codex and Claude Code
- * sessions its employee drives, if it has them. `parent` is the run (and node) that starts the session's fresh runs,
- * and how, if any: the office records each fresh run's link to it. Python's `learnable` is dropped: learning is
+ * flow; null for an SOP thread's flow, which has no chat shape. `shape` is what the flow declares, read once from it at
+ * the pinned commit (`FlowShape`): an SOP thread's spec is built from it, and a chat's has it attached once built, null
+ * when its flow doesn't load (its worker then says why). `groups` builds the office tools of one run, `{group: {tool
+ * name: tool}}`. `memories` are the office memories the worker binds to the flow's memory inputs of the same names, on
+ * every run call; a chat's history lives in the flow's `summary` and `history` inputs, not in a memory. `writes`, if
+ * given, names those of them run `runId` changes through the office, each change by the binding's author and under its
+ * change id prefix (`MemoryWrites`): only an SOP's notes. `workspace` is the workspace the run's workspace tools call,
+ * if it has one; `terminal` the shells its commands run in, if it has them; `codex` and `claude` the Codex and Claude
+ * Code sessions its employee drives, if it has them. `parent` is the run (and node) that starts the session's fresh
+ * runs, and how, if any: the office records each fresh run's link to it. Python's `learnable` is dropped: learning is
  * deferred.
  */
 export interface RunSpec {
   readonly flow: string
-  readonly chat: ChatFlow
+  readonly chat: ChatFlow | null
+  readonly shape: FlowShape | null
   readonly inputs: Record<string, unknown>
   groups(ctx: GroupContext): Record<string, Record<string, OfficeTool>>
   readonly memories: Record<string, MemoryBase>
+  writes?(runId: string): Record<string, MemoryWrites>
   readonly skills: string[]
   readonly workspace?: Workspace
   readonly terminal?: Shells
@@ -143,6 +162,7 @@ export function mainSpec({
   return {
     flow: personFlow(person.handle, person.main),
     chat: MAIN_CHAT,
+    shape: null,
     inputs: {
       person: personInputs(repo, person),
       talking_to: talkingTo(repo, person, session.opened_by),
@@ -151,7 +171,7 @@ export function mainSpec({
     groups: ({ session, runId, onQuestion, permissions }) => {
       if (permissions !== undefined) terminal.bind(permissions)
       const ctx = { store, repo, session, runId, onQuestion, carried, monitor, workspace, terminal, codex, claude }
-      return build(["toolbox", "workspace", "terminal", "codex", "claude", "company"], ctx)
+      return build(MAIN_GROUPS, ctx)
     },
     memories: profileMemory(git, person.handle),
     skills: [...person.skills],
@@ -191,6 +211,7 @@ export function sideSpec({
   return {
     flow: SIDE_CHAT_FLOW,
     chat: MAIN_CHAT,
+    shape: null,
     inputs: {
       person: personInputs(repo, person),
       talking_to: talkingTo(repo, person, session.opened_by),
@@ -222,10 +243,109 @@ export function managerSpec({
   return {
     flow: MANAGER_FLOW,
     chat: MAIN_CHAT,
+    shape: null,
     inputs: { max_turns: defaultsOf(repo).max_turns },
     groups: () => ({ profile: tools }),
     memories: {},
     skills: [],
+  }
+}
+
+/** The flow of `session`'s SOP, relative to the pinned commit `repo`: the entry its person lists by that name. Throws
+ *  `HarnessError` (`422`) when the session runs no SOP, or the person lists none of that name there. */
+export function sopFlow(repo: CompanyRepo, session: SessionRecord): string {
+  const person = personOf(repo, session)
+  const name = session.sop?.name
+  const listed = name === undefined ? undefined : person.sops.find((sop) => sopName(sop) === name)
+  if (listed === undefined) {
+    const at = session.repo_commit.slice(0, 12)
+    throw new HarnessError(422, "unknown_sop", `@${person.handle} lists no SOP ${name ?? "for this thread"} at commit ${at}`)
+  }
+  return personFlow(person.handle, listed.flow)
+}
+
+/** The inputs a start of an SOP of `shape` gives, in the flow's order: every input it declares but its inboxes, its
+ *  memories, and those the office binds (`person`, `talking_to`, and `model` when it takes a per-turn model). */
+export function sopInputs(shape: FlowShape): string[] {
+  const bound = new Set([...SOP_BOUND, ...(perTurnModel(shape) ? [SOP_MODEL] : [])])
+  return shape.inputs.filter((name) => !shape.inboxes.has(name) && !shape.memories.includes(name) && !bound.has(name))
+}
+
+/** Whether a flow of `shape` takes a per-turn model as the chat does: a `model` input it starts on, and a queue
+ *  (`MAIN_CHAT.queue`), where a person's `/model` action waits for its next turn. */
+export function perTurnModel(shape: FlowShape): boolean {
+  return shape.inputs.includes(SOP_MODEL) && shape.inboxes.has(MAIN_CHAT.queue)
+}
+
+/**
+ * The run spec of an SOP thread, `repo` being the session's pinned commit and `shape` its SOP's flow's there.
+ *
+ * Its flow is the SOP's (`sopFlow`), with no chat shape. Its runs get a main chat's tool groups (built as `mainSpec`
+ * builds them, under the person's `harness_policy`, which `workspace` and `terminal` carry) and its person's skills;
+ * the flow's agents grant what they use. The office binds what the flow declares of: `person` and `talking_to` (the
+ * thread's person, its opener), the person's profile as `profile`, read-only, and the SOP's notes as `notes`
+ * (`GitSopNotes`), which each run changes through the office as the employee, with the run, under change ids prefixed
+ * with the run's id. Every other input but an inbox comes from the stored inputs it was started with (`sopInputs`).
+ * Throws `HarnessError` (`422`) when the person isn't in `repo`, or lists no such SOP there.
+ */
+export function sopSpec({
+  store,
+  git,
+  repo,
+  session,
+  shape,
+  workspace,
+  terminal,
+  codex,
+  claude,
+  monitor,
+  carried,
+}: {
+  store: Store
+  git: CompanyGit
+  repo: CompanyRepo
+  session: SessionRecord
+  shape: FlowShape
+  workspace: Workspace
+  terminal: Shells
+  codex?: Harnessed
+  claude?: Harnessed
+  monitor: Monitor
+  carried: Carried
+}): RunSpec {
+  const person = personOf(repo, session)
+  const flow = sopFlow(repo, session)
+  const name = session.sop!.name
+  const declared = new Set(shape.inputs)
+  const stored = session.sop!.inputs
+  const inputs: Record<string, unknown> = {}
+  for (const input of sopInputs(shape)) if (Object.hasOwn(stored, input)) inputs[input] = stored[input]
+  if (declared.has("person")) inputs.person = personInputs(repo, person)
+  if (declared.has("talking_to")) inputs.talking_to = talkingTo(repo, person, session.opened_by)
+  const memories: Record<string, MemoryBase> = {}
+  // By the memories the flow declares: an input of another type with one of these names is never bound as a memory.
+  const declaredMemories = new Set(shape.memories)
+  if (declaredMemories.has(SOP_PROFILE)) Object.assign(memories, profileMemory(git, person.handle))
+  const notes = declaredMemories.has(SOP_NOTES)
+  if (notes) memories[SOP_NOTES] = new GitSopNotes(git, name).memory(session.name ?? name)
+  return {
+    flow,
+    chat: null,
+    shape,
+    inputs,
+    groups: ({ session, runId, onQuestion, permissions }) => {
+      if (permissions !== undefined) terminal.bind(permissions)
+      const ctx = { store, repo, session, runId, onQuestion, carried, monitor, workspace, terminal, codex, claude }
+      return build(MAIN_GROUPS, ctx)
+    },
+    memories,
+    writes: (runId): Record<string, MemoryWrites> =>
+      notes ? { [SOP_NOTES]: { author: { kind: "agent", name: person.handle, run: runId }, changePrefix: runId } } : {},
+    skills: [...person.skills],
+    workspace,
+    terminal,
+    ...(codex === undefined ? {} : { codex }),
+    ...(claude === undefined ? {} : { claude }),
   }
 }
 
@@ -235,10 +355,11 @@ export function managerSpec({
  *
  * A new chat starts with an empty history at `turns`, the session's turns so far, and on `model`, the flow's `model`
  * input when it takes one (left out when undefined); with a `seed` (the run it replaces) the worker replaces the
- * empty `summary` and `history` with that run's. No job carries `spec.parent`, which the session actor records as the
- * run's link. Every job names `spec.memories`, which the worker binds on every run call. With `keep`, the worker stays
- * parked after a run call that leaves the run waiting, for the run's next job. Throws `JobError`, whose message holds
- * no value, when a field is invalid.
+ * empty `summary` and `history` with that run's. An SOP thread's run (`spec.chat` null) starts with `spec.inputs` and
+ * `model` alone, and never from a seed. No job carries `spec.parent`, which the session actor records as the run's
+ * link. Every job names `spec.memories`, which the worker binds on every run call, and as writable those
+ * `spec.writes` binds for `runId`. With `keep`, the worker stays parked after a run call that leaves the run waiting,
+ * for the run's next job. Throws `JobError`, whose message holds no value, when a field is invalid.
  */
 export function chatJob(
   spec: RunSpec,
@@ -279,12 +400,17 @@ export function chatJob(
     pin,
     flow: spec.flow,
     log,
-    inputs: { ...spec.inputs, summary: "", history: [], turns, ...(model === undefined ? {} : { model }) },
+    inputs: {
+      ...spec.inputs,
+      ...(spec.chat === null ? {} : { summary: "", history: [], turns }),
+      ...(model === undefined ? {} : { model }),
+    },
     llm_config: llmConfig,
     skills: spec.skills,
     groups: groupSpecs(tools),
     memory: Object.keys(spec.memories),
-    seed,
+    writable: Object.keys(spec.writes?.(runId) ?? {}),
+    seed: spec.chat === null ? null : seed,
     deliver,
     advance,
     keep,

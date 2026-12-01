@@ -35,7 +35,6 @@ import type {
   Person,
   Profile,
   ProfileProposal,
-  PromptRequest,
   RepoIssue,
   Question,
   RuleList,
@@ -263,7 +262,8 @@ export function createFakeOffice(
     { login: ConnectionLogin; by: string; polls: number; codeAt: number; failure?: string }
   >()
   const CODE = { url: "https://auth.openai.com/codex/device", user_code: "ABCD-EFGH" }
-  const prompts: ((sessionId: string, req: PromptRequest) => void)[] = []
+  // The fake takes only a chat's text, never an SOP thread's inbox or value.
+  const prompts: ((sessionId: string, req: { text: string }) => void)[] = []
   const interrupts: ((sessionId: string) => void)[] = []
   // Messages sent while a session is neither idle nor busy, or while its reply is being stopped, by session; the
   // next reply takes them.
@@ -1788,7 +1788,7 @@ export function createFakeOffice(
      * Calls `fn` after a prompt that starts a reply is recorded and the session is set busy (not for
      * a steer), and after a new profile manager session's first message (that session stays `starting`).
      */
-    onPrompt(fn: (sessionId: string, req: PromptRequest) => void) {
+    onPrompt(fn: (sessionId: string, req: { text: string }) => void) {
       prompts.push(fn)
     },
     stop() {

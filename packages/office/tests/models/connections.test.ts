@@ -5,6 +5,7 @@ import path from "node:path"
 import { inspect } from "node:util"
 import { lockFile } from "@ngocbh/yian/platform"
 import { expect, spyOn, test } from "bun:test"
+import { AuthStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { OFFICE } from "@opencorp/protocol"
 import {
   azureBaseUrl,
@@ -16,6 +17,7 @@ import {
   ConnectionUnusable,
   configHash,
   keyId,
+  pinHash,
   providerLabel,
   RunMoved,
   type RunRecord,
@@ -977,6 +979,56 @@ test("an env change trips the config hash", () => {
   expect(configHash(before)).not.toBe(configHash(after))
   const reordered = Provider.parse({ llm_config: { model: "m", api_key: SENTINEL, provider: "openai" } })
   expect(configHash(reordered)).toBe(configHash(before))
+})
+
+test("a run's pin leaves out its key, its reasoning summary and its header values, and keeps the rest", () => {
+  const llm = { provider: "openai", base_url: "https://a.example/v1", api_key: SENTINEL, model: "m", headers: { "X-Team": "a" } }
+  const pin = pinHash(Provider.parse({ llm_config: llm, env: { HTTPS_PROXY: "http://proxy:1" } }))
+  const same = (over: Record<string, unknown>, env: Record<string, string> = { HTTPS_PROXY: "http://proxy:1" }) =>
+    pinHash(Provider.parse({ llm_config: { ...llm, ...over }, env }))
+  // Yian takes the key and the header values again on each advance, and replays the summary it recorded.
+  expect(same({ api_key: OTHER_KEY })).toBe(pin)
+  expect(same({ headers: { "X-Team": "b" } })).toBe(pin)
+  expect(same({ openai: { reasoning: { summary: "auto" } } })).toBe(pin)
+  // A summary comes and goes in blocks it leaves empty, which say nothing a run replays.
+  expect(same({ openai: {} })).toBe(pin)
+  expect(same({ openai: { reasoning: {} } })).toBe(pin)
+  expect(same({ openai: { reasoning: { summary: "auto" } } })).toBe(same({ openai: {} }))
+  expect(same({ openai: { store: false, reasoning: { summary: "auto" } } })).toBe(same({ openai: { store: false } }))
+  // Header names compare without case, as HTTP compares them.
+  expect(same({ headers: { "x-team": "c" } })).toBe(pin)
+  // Anything else it replays is another pin.
+  expect(same({ base_url: "https://b.example/v1" })).not.toBe(pin)
+  expect(same({ model: "n" })).not.toBe(pin)
+  expect(same({ openai: { reasoning: { effort: "high" } } })).not.toBe(pin)
+  expect(same({ headers: { "X-Other": "a" } })).not.toBe(pin)
+  expect(same({}, { HTTPS_PROXY: "http://proxy:2" })).not.toBe(pin)
+  expect(same({}, {})).not.toBe(pin)
+  // No key is in it.
+  expect(pin).toMatch(/^[0-9a-f]{64}$/)
+})
+
+test("a subscription's pin names its saved sign-in: a refresh keeps it, a sign-in saved again is another", async () => {
+  const root = tempDir()
+  const c = new Connections(await officeDir(root))
+  await c.put("chatgpt", subscription())
+  const tokens = (n: number, expiresIn = 3600) =>
+    new OAuthCredentials({
+      accessToken: `access-${n}-0123456789`,
+      refreshToken: `refresh-${n}-0123456789`,
+      expiresAt: Date.now() / 1000 + expiresIn,
+      accountId: "account-0123456789",
+    })
+  const store = new AuthStore(c.authFile("chatgpt"))
+  await store.save("openai", tokens(1, -60), "gpt-5.5")
+  const pin = pinHash(await c.resolve("chatgpt", null))
+  // A refresh writes new tokens under the same sign-in.
+  const id = store.selection("openai")!.credentialId
+  const refreshed = await store.credentials("openai", id, { refresh: () => tokens(2) })
+  expect((refreshed as OAuthCredentials).accessToken).toBe("access-2-0123456789")
+  expect(pinHash(await c.resolve("chatgpt", null))).toBe(pin)
+  await store.save("openai", tokens(3), "gpt-5.5")
+  expect(pinHash(await c.resolve("chatgpt", null))).not.toBe(pin)
 })
 
 // reasoning summaries

@@ -22,7 +22,7 @@ import type { RunIndexRow } from "@ngocbh/yian/run"
 import { NotFound, type RunRow, type SessionRecord, type Store } from "../store/store.ts"
 import { errorName } from "../worker/rpc.ts"
 import { attemptNumber, cameTo, latestAttempt, nodeDetail, runNode } from "./attempt.ts"
-import { callAt, nodeCalls } from "./calls.ts"
+import { callAt, nodeCalls, runCalls } from "./calls.ts"
 import { runUpdated } from "./notify.ts"
 import {
   type Attempt,
@@ -406,11 +406,12 @@ export class RunLogs {
     }
   }
 
-  /** The model calls agent node `node` made, oldest first, as yian's `agentCalls` lists them; NotFound, NoLog or
-   *  UnreadableLog as `nodes`, LogTooLarge for a log over `callBytes`, ReadFailed when yian can't list them. */
-  async calls(runId: string, node: string): Promise<RunCallList> {
+  /** The model calls agent node `node` made (every agent node's when not given), oldest first, as yian's `agentCalls`
+   *  lists them; NotFound, NoLog or UnreadableLog as `nodes`, LogTooLarge for a log over `callBytes`, ReadFailed when
+   *  yian can't list them. */
+  async calls(runId: string, node?: string): Promise<RunCallList> {
     const { file } = await this.#callLog(runId)
-    return { calls: this.#listed(runId, () => nodeCalls(file, node)) }
+    return { calls: this.#listed(runId, () => (node === undefined ? runCalls(file) : nodeCalls(file, node))) }
   }
 
   /**

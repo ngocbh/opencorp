@@ -20,11 +20,14 @@ import { DEPTH_CAP, type FoldOptions } from "./reader.ts"
 /** The most UTF-16 code units of one string a call shows; a longer one is cut with "…" and named in `cut`. */
 export const CALL_TEXT_CHARS = 64 << 10
 
+/** The model calls every agent node made in the log at `log`, oldest first. */
+export function runCalls(log: string): RunCallEntry[] {
+  return agentCalls(log).map(entryWire)
+}
+
 /** The model calls node `node` made in the log at `log`, oldest first. */
 export function nodeCalls(log: string, node: string): RunCallEntry[] {
-  return agentCalls(log)
-    .filter((call) => call.nodeId === node)
-    .map(entryWire)
+  return runCalls(log).filter((call) => call.node_id === node)
 }
 
 /** The listed call of `calls` one of whose attempts is step `n`: a call's attempts are its last `attempts` steps up to
