@@ -357,9 +357,9 @@ a harness they use doesn't. Its lint warns about each allowed server.
   run without it: your rules see the module tools they call, but not what a CODE step does in its own code, which
   runs on a worker thread with no sandbox, as you, its imports held to the repo as a module's are. Grant only flows
   you trust.
-- **Rules name a module by its alias, not its code.** A module file that re-exports another
-  (`export * from "./crm.ts"`), or a copy of one, is a module of its own: a rule on `module crm *` doesn't name it.
-  Rule on the alias each module file has.
+- **Rules name a module by its alias, not its code.** A module is its file in the company repo. A module file that
+  re-exports another (`export * from "./crm.ts"`), or a copy of one, is a module of its own: a rule on `module crm *`
+  doesn't name it. Rule on the alias each module file has.
 - **Tool modules run as you.** A module gets nothing from the office through `ctx` (`ctx.context` is `undefined`), but
   it runs on a worker thread with no sandbox, as you: it can read the model connection's environment, the worker's
   channel to the office and everything in `~/.opencorp`. Yian holds what its imports load to the company repo, but

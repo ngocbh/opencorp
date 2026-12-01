@@ -155,10 +155,12 @@ A person starts a thread, or your employee starts one from any of its chats and 
   or already runs up the chain of threads it would start from; or the thread's person isn't, or is no longer, a person
   of the company. So does a rule: a deny rule on a tool module that the flow's own steps call refuses it in every
   mode, and in `dontAsk` allow rules must cover each such tool, as for a [granted flow](/instruments/#the-mode).
-- **A tool module's alias.** Rules name a module by its alias, so a start is refused when a module the SOP reaches is
-  imported under another alias anywhere in the company, at the thread's commit or at your latest commit, whose rules
-  judge it; a file with the same content elsewhere counts as the same module. A thread that starts at an older commit
-  is refused when a module it reaches isn't at the same path in your latest commit: start it from there instead.
+- **A tool module's alias.** Rules name a module by its alias, and a module is its file in the company repo (a link
+  counts as the file it leads to, which must be a regular file in the repo). A start is refused when a module the SOP
+  reaches is imported under another alias by any flow the company lists, at the thread's commit or at your latest
+  commit, whose rules judge it, and while a listed flow doesn't load, since its aliases can't be known. A thread that
+  starts at an older commit is refused when a module it reaches changed since: each must be in your latest commit at
+  the same path, as a plain file with the same contents. Start it from your latest commit instead.
 - **Your employee's start** is also a tool call, `host sop start <name>`, decided as starting a Codex session is: a
   deny rule refuses it, and an ask rule or `ask` mode asks the thread's person on a card before it starts. A person's
   start asks nothing, so while a rules file doesn't load it is refused, saying which.
