@@ -487,6 +487,8 @@ export class SessionActor implements LiveCalls {
   /** Whether restore's advance of the SOP thread resumes a run its log shows in flight (`running`): it asks for a slot
    *  ahead of woken threads (`resume`). */
   #resuming = false
+  /** Whether `restore` runs: a start it queues again asks for its slot before the restore ends. */
+  #restoring = false
   /** Why an SOP thread is paused, as its `model_note` says: its run's connection no longer gives what the run started
    *  on (`#threadCheck`), and yian can't move a run to another. It takes no message and doesn't advance until the
    *  connection is back as it was; null while it isn't paused. */
@@ -1903,8 +1905,11 @@ export class SessionActor implements LiveCalls {
       if (this.#restored || this.hasWorker || this.#finished) return
       this.#restored = true
       this.#sinceRestore = true
+      this.#restoring = true
       try {
         await this.#restore()
+        // A start queued, or queued again here, asks for its slot within the restore, so the starts keep their order.
+        if (this.#unadmitted) await this.#admit()
         this.#resumeMoves()
       } catch (error) {
         this.#log(`session ${this.sessionId} can't be restored (${errorName(error)})`)
@@ -1912,6 +1917,7 @@ export class SessionActor implements LiveCalls {
         const stops = error instanceof RegistryClosed || (error instanceof HarnessError && error.code === "stopping")
         if (!stops && !this.#closed) this.#finish("failed", null, this.#cantStartWhy())
       } finally {
+        this.#restoring = false
         this.#trySettle("at restore")
       }
     })
@@ -1922,9 +1928,8 @@ export class SessionActor implements LiveCalls {
     if (!LIVE.includes(session.status)) return
     const runId = this.#runId
     if (this.#thread && (runId === null || this.#unadmitted)) {
-      // A start never admitted, or queued again: it asks for its slot in turn.
+      // A start never admitted, or queued again: it asks for its slot in turn (`restore`).
       this.#queueAgain()
-      await this.#admit()
       return
     }
     if (runId === null) {
@@ -3161,7 +3166,8 @@ export class SessionActor implements LiveCalls {
   #threadFresh(fresh: Fresh): false {
     if (fresh.why === COULDNT_START) {
       this.#queueAgain()
-      this.#post("its start", () => this.#admitQuietly())
+      // At restore its start asks for a slot within the restore; at any other time, once this run call is done.
+      if (!this.#restoring) this.#post("its start", () => this.#admitQuietly())
       return false
     }
     if (fresh.why === NEW_MODEL) {

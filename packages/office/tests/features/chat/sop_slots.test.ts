@@ -240,6 +240,44 @@ async function refusal(call: Promise<unknown>): Promise<[number, string]> {
   throw new Error("expected a refusal")
 }
 
+/** A thread of minh's SOP `sop` with `inputs`, stored as an office that stopped leaves it: `queued`, or, with
+ *  `admitted`, `starting` with its run stored and no log (its worker never started the run); returns it and the run. */
+async function leftAt(
+  h: HarnessOffice,
+  sop: string,
+  inputs: Record<string, unknown>,
+  { admitted }: { admitted: boolean },
+): Promise<{ thread: SessionRecord; runId: string | null }> {
+  const t = now()
+  const thread = h.store.createSopThread(
+    Session.parse({
+      id: newId(),
+      person: "minh",
+      harness: "yian",
+      office: "test",
+      cwd: fs.realpathSync(h.folder),
+      repo_commit: await h.office.git.head(),
+      status: admitted ? "starting" : "queued",
+      kind: "sop",
+      sop: { name: sop, inputs },
+      opened_by: CEO,
+      connection: OFFICE,
+      created_at: t,
+      updated_at: t,
+    }),
+  )
+  if (!admitted) return { thread, runId: null }
+  const runId = newId()
+  h.store.transaction(() => {
+    h.store.addSessionRun(thread.id, runId)
+    h.store.addRun({
+      runId, sessionId: thread.id, driver: CEO, flow: "sop", flowPath: `people/minh/${sop}.yaml`,
+      connection: null, model: null, configSha256: null, replacesRunId: null, createdAt: t,
+    })
+  })
+  return { thread, runId }
+}
+
 /** Commits `max_sop_threads: limit` to the company, and tells the office HEAD moved, as its watcher does. */
 async function limitAtHead(h: HarnessOffice, limit: number): Promise<void> {
   const root = h.office.git.root
@@ -503,4 +541,19 @@ test("a run the cap stopped, raised before a restart, waits for its slot as woke
     [busy.id, "advance", true],
   ])
   await h.harness.end(woken.id)
+})
+
+test("at restore the starts keep oldest first, those queued again because their runs never started among them", async () => {
+  const fake = await fakeLlm()
+  fake.script(...Array.from({ length: 4 }, (_, i) => ({ content: `Done ${i}.` })))
+  const h = await office(fake, 1)
+  const left = []
+  for (const [task, admitted] of [["one", true], ["two", false], ["three", true], ["four", false]] as const) {
+    left.push((await leftAt(h, "summarize", { task }, { admitted })).thread)
+  }
+  await h.reopen()
+  const before = h.jobs.length
+  await h.harness.restore()
+  for (const thread of left) await until(h, thread.id, "ended")
+  expect(jobsSince(h, before)).toEqual(left.map((thread) => [thread.id, "chat", true]))
 })
