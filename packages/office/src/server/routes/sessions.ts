@@ -240,9 +240,21 @@ export async function interrupt(ctx: RequestContext, params: Params) {
   return { ok: true }
 }
 
-/** End the session (interrupting a busy reply first); a session already ending is left as it is. */
+/** The sessions only their person ends: an SOP or ask thread, whose End is Stop. */
+const STOPPED_BY_PERSON: ReadonlySet<string> = new Set(["sop", "ask"])
+
+/** End the session (interrupting a busy reply first); a session already ending is left as it is. An SOP or ask thread
+ *  is stopped only by its person (403 `forbidden`, before anything else happens); a chat by anyone who may chat. */
 export async function end(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "POST /sessions/:id/end")
+  const session = ctx.office.store.getSession(params.id!)
+  // A session that doesn't exist passes, for the harness's 404.
+  if (session !== undefined && STOPPED_BY_PERSON.has(session.kind)) {
+    const person = await ctx.office.approver(session)
+    if (person !== actingPerson(ctx)) {
+      throw new HttpError(403, "forbidden", `only ${person === null ? "the thread's person" : `@${person}`} may stop it`)
+    }
+  }
   await harnessCall(() => actor.end(params.id!))
   return { ok: true }
 }

@@ -844,6 +844,42 @@ test("only a chat's approver or its employee's manager raises its cost cap; anyo
   await waitFor(() => chatStatus(h, sid) === "ended", { what: "the session to end" })
 })
 
+test("only a thread's person stops it; anyone else is refused before anything else, and a chat ends as before", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up.", hold: true })
+  const h = await makeHarness(fake, {
+    files: {
+      "people/ava/person.yaml": { handle: "ava", name: "Ava", kind: "human", title: "R", manager: CEO },
+      "people/minh/summarize.yaml": TASK_SOP,
+      "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }] }),
+    },
+  })
+  const company = h.office.paths.company
+  const [ceo, ava] = [newToken(), newToken()]
+  giveDevice(company, CEO, "mac", ceo)
+  giveDevice(company, "ava", "pc", ava)
+  const { sock } = await served(h.office, { tokens: true })
+  const stop = (sid: string, token: string) => post(sock, `/sessions/${sid}/end`, null, bearer(token))
+  const thread = await h.harness.startSop("summarize", { task: "Sum up." }, { by: "ava", handle: "minh", cwd: h.folder })
+  await waitFor(() => fake.requests().length > 0, { what: "the thread's model call" })
+  // The CEO answers for a chat nobody opened, but this thread is ava's.
+  const refused = await stop(thread.id, ceo)
+  expect([refused.status, errorOf(refused)]).toEqual([403, "forbidden"])
+  expect(chatStatus(h, thread.id)).not.toBe("ended")
+  // An ask thread too, whichever session it answers for.
+  const ask = h.store.createSession(session({ person: "minh", cwd: h.folder, kind: "ask", opened_by: "ava" }))
+  const askRefused = await stop(ask.id, ceo)
+  expect([askRefused.status, errorOf(askRefused)]).toEqual([403, "forbidden"])
+  const ok = await stop(thread.id, ava)
+  expect(ok.status).toBe(200)
+  await waitFor(() => chatStatus(h, thread.id) === "ended", { what: "the thread's stop" })
+  fake.release()
+  // A chat is ended by anyone who may chat, as before.
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  expect((await stop(chat.id, ava)).status).toBe(200)
+  await waitFor(() => chatStatus(h, chat.id) === "ended", { what: "the chat's end" })
+})
+
 test("only an SOP thread's person dismisses its result; anyone else is refused before anything else", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Summed up." })
