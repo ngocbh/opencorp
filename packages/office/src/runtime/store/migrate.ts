@@ -20,6 +20,7 @@ import modelBy from "./migrations/0014_session_model_by.sql" with { type: "file"
 import runLinks from "./migrations/0015_run_links.sql" with { type: "file" }
 import runLinksParentChild from "./migrations/0016_run_links_parent_child.sql" with { type: "file" }
 import questionAddressee from "./migrations/0017_question_addressee.sql" with { type: "file" }
+import sessionSop from "./migrations/0018_session_sop.sql" with { type: "file" }
 
 const NAME = /^(\d{4})_[a-z0-9_]+\.sql$/
 
@@ -53,6 +54,7 @@ export const MIGRATIONS: MigrationFile[] = [
   { name: "0015_run_links.sql", sql: embedded(runLinks).toString("utf8") },
   { name: "0016_run_links_parent_child.sql", sql: embedded(runLinksParentChild).toString("utf8") },
   { name: "0017_question_addressee.sql", sql: embedded(questionAddressee).toString("utf8") },
+  { name: "0018_session_sop.sql", sql: embedded(sessionSop).toString("utf8") },
 ]
 
 /** The database's `PRAGMA user_version`: the last migration applied. */

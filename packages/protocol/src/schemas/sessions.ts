@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { ConnectionName, GitId, Handle, MessageText, ModelName, Timestamp, Ulid } from "./common"
+import { SopName } from "./company"
 
 /**
  * A harness session's token counts as the harness reports them, on the harness's own login; the office
@@ -31,8 +32,14 @@ export const Session = z.strictObject({
     "starting", "idle", "busy", "waiting", "ending", "debriefing", "ended", "failed", "interrupted",
   ]),
   /** `instrument`: a harness session an employee's chat drives as its instrument, a child session of that chat
-   *  (`instrument_of`): an employee's Codex thread. */
-  kind: z.enum(["main", "side", "profile_manager", "instrument"]),
+   *  (`instrument_of`): an employee's Codex thread. `sop`: a thread of the employee that runs one of its SOPs
+   *  (`sop`). */
+  kind: z.enum(["main", "side", "profile_manager", "instrument", "sop"]),
+  /** An SOP thread's name, `<sop> r<n>`: the employee's n-th thread of that SOP. Null for every other session. */
+  name: z.string().nullable().default(null),
+  /** What an SOP thread runs: the SOP's name, as its employee lists it, and the inputs it was started with. Null for
+   *  every other session. */
+  sop: z.strictObject({ name: SopName, inputs: z.record(z.string(), z.unknown()) }).nullable().default(null),
   /**
    * While status is waiting: who must act (answer an open question, or raise the cost cap), in the order
    * those opened. Empty otherwise.

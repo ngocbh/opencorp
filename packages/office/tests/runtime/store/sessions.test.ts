@@ -244,3 +244,27 @@ test("a new session is in auto mode, and a mode change is stored and emitted", (
   const event = events.at(-1)!
   expect([event.type, event.data.mode]).toEqual(["session.updated", "ask"])
 })
+
+test("an SOP thread is named for its SOP, numbered per person and SOP as it is stored, and keeps its inputs", () => {
+  const store = openStore()
+  const events = recordEvents(store)
+  const thread = (person: string, name: string, inputs: Record<string, unknown> = {}) =>
+    store.createSopThread(session({ person, kind: "sop", sop: { name, inputs } }))
+  const first = thread("minh", "issue-to-pr", { issue: 12, labels: ["bug"] })
+  expect([first.name, first.sop]).toEqual(["issue-to-pr r1", { name: "issue-to-pr", inputs: { issue: 12, labels: ["bug"] } }])
+  expect(store.getSession(first.id)).toEqual(first)
+  const event = events.at(-1)!
+  expect([event.type, event.data.name]).toEqual(["session.created", "issue-to-pr r1"])
+  // A chat of minh's is no thread of an SOP.
+  store.createSession(session({ person: "minh" }))
+  expect(thread("minh", "issue-to-pr").name).toBe("issue-to-pr r2")
+  expect(thread("minh", "triage").name).toBe("triage r1")
+  expect(thread("kai", "issue-to-pr").name).toBe("issue-to-pr r1")
+  // An ended thread still counts.
+  store.updateSession(first.id, { status: "ended" })
+  expect(thread("minh", "issue-to-pr").name).toBe("issue-to-pr r3")
+  // Only an SOP thread is named so.
+  expect(thrown(() => store.createSopThread(session()))).toBeInstanceOf(StoreError)
+  expect(thrown(() => store.createSopThread(session({ kind: "sop" })))).toBeInstanceOf(StoreError)
+  expect(store.listSessions({ kind: "sop" })).toHaveLength(5)
+})

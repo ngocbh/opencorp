@@ -271,7 +271,7 @@ const SESSIONS: Table<typeof Session> = {
   label: "Session",
   key: "id",
   schema: Session,
-  json: new Set(["harness_usage", "waiting_on"]),
+  json: new Set(["harness_usage", "waiting_on", "sop"]),
   bools: new Set(["capped"]),
   derived: new Set(["run_ids"]),
 }
@@ -987,6 +987,22 @@ export class Store {
       const stored = this.#mustSession(session.id)
       tx.emit("session.created", session.id, stored)
       return stored
+    })
+  }
+
+  /** Inserts SOP thread `session` (and its `run_ids`) named `<sop> r<n>`, where n is one more than its person's
+   *  threads of that SOP, counted in the transaction that inserts it, and emits `session.created`. Throws
+   *  `StoreError` for a session that isn't an SOP thread. */
+  createSopThread(session: SessionRecord): SessionRecord {
+    if (session.kind !== "sop" || session.sop === null) throw new StoreError("only an SOP thread is named for its SOP")
+    const { name } = session.sop
+    return this.transaction(() => {
+      const counted = this.db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM sessions WHERE person = ? AND kind = 'sop' AND json_extract(sop, '$.name') = ?",
+        )
+        .get(session.person, name)!
+      return this.createSession({ ...session, name: `${name} r${Number(counted.n) + 1}` })
     })
   }
 

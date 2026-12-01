@@ -39,6 +39,8 @@ describe("util.session", () => {
         { id: "claude", person: "minh", kind: "instrument", harness: "claude", instrument_of: "chat" },
         { id: "side", person: "minh", kind: "side", harness: "yian" },
         { id: "profile", person: "minh", kind: "profile_manager", harness: "yian" },
+        // An SOP thread by its name.
+        { id: "sop", person: "minh", kind: "sop", harness: "yian", name: "issue-to-pr r1" },
         // Someone the office no longer lists, by their bare handle, as the session list names them.
         { id: "gone", person: "thanh", kind: "main", harness: "yian" },
       ],
@@ -50,6 +52,7 @@ describe("util.session", () => {
       claude: "@minh · Claude Code session",
       side: "@minh · side chat",
       profile: "@minh · profile",
+      sop: "@minh · issue-to-pr r1",
       gone: "thanh · chat",
     })
   })
