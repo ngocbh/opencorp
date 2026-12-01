@@ -43,7 +43,7 @@ function launch(runId: string, sessionId: string, flow: string, driver: string, 
     configSha256: null,
     replacesRunId: null,
     createdAt: at,
-  } satisfies Omit<RunRow, "endReason" | "endedAt">
+  } satisfies Omit<RunRow, "pinSha256" | "endReason" | "endedAt">
 }
 
 function indexRow(runId: string, over: Partial<RunIndexRow> = {}): RunIndexRow {

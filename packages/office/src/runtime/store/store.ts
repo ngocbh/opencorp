@@ -171,7 +171,8 @@ export function cutReason(reason: string, limit = REASON_CHARS): string {
 }
 
 /** A run as the office keeps it: who drove it, what it ran, the connection, model and config hash that decide
- *  resume or a fresh run, the run it replaced, and the end the office decided (if any). */
+ *  resume or a fresh run (an SOP thread's, its connection's pin), the run it replaced, and the end the office decided
+ *  (if any). */
 export interface RunRow {
   runId: string
   sessionId: string
@@ -181,6 +182,8 @@ export interface RunRow {
   connection: string | null
   model: string | null
   configSha256: string | null
+  /** The pin of the connection it started on (`pinHash`): what an SOP thread's run checks before it goes on. */
+  pinSha256: string | null
   endReason: string | null
   endedAt: string | null
   replacesRunId: string | null
@@ -225,6 +228,7 @@ function runRow(r: SqliteRow): RunRow {
     connection: r.connection as string | null,
     model: r.model as string | null,
     configSha256: r.config_sha256 as string | null,
+    pinSha256: r.pin_sha256 as string | null,
     endReason: r.end_reason as string | null,
     endedAt: r.ended_at as string | null,
     replacesRunId: r.replaces_run_id as string | null,
@@ -1084,9 +1088,9 @@ export class Store {
 
   // Runs: the office's own facts, no events (yian's run log holds the rest).
 
-  /** Inserts a launched run with no end; an unknown session → NotFound, a repeated run id → DuplicateKey. */
-  addRun(row: Omit<RunRow, "endReason" | "endedAt">): RunRow {
-    const run: RunRow = { ...row, endReason: null, endedAt: null }
+  /** Inserts a launched run with no pin and no end; an unknown session → NotFound, a repeated run id → DuplicateKey. */
+  addRun(row: Omit<RunRow, "pinSha256" | "endReason" | "endedAt">): RunRow {
+    const run: RunRow = { ...row, pinSha256: null, endReason: null, endedAt: null }
     this.transaction((tx) =>
       tx.insert("runs", {
         run_id: run.runId,
@@ -1106,18 +1110,19 @@ export class Store {
     return run
   }
 
-  /** Records the connection, model and config hash a run was started on (set at spawn); an unknown run →
-   *  NotFound. */
+  /** Records the connection, model, config hash and pin (none when not given) a run was started on (set at spawn);
+   *  an unknown run → NotFound. */
   setRunConfig(
     runId: string,
-    config: { connection: string | null; model: string | null; configSha256: string | null },
+    config: { connection: string | null; model: string | null; configSha256: string | null; pinSha256?: string | null },
   ): void {
     const row = this.transaction((tx) =>
       tx.get(
-        "UPDATE runs SET connection = ?, model = ?, config_sha256 = ? WHERE run_id = ? RETURNING run_id",
+        "UPDATE runs SET connection = ?, model = ?, config_sha256 = ?, pin_sha256 = ? WHERE run_id = ? RETURNING run_id",
         config.connection,
         config.model,
         config.configSha256,
+        config.pinSha256 ?? null,
         runId,
       ),
     )

@@ -15,7 +15,7 @@ import { openStore, recordEvents, session, thrown } from "./helpers.ts"
 const T = "2026-10-20T10:00:00.000Z"
 
 /** An `addRun` input for a new run in session `s`: flow "chat", driver ngocbh, created at T, overridden by `over`. */
-function launch(s: SessionRecord, over?: Partial<RunRow>): Omit<RunRow, "endReason" | "endedAt"> {
+function launch(s: SessionRecord, over?: Partial<RunRow>): Omit<RunRow, "pinSha256" | "endReason" | "endedAt"> {
   return {
     runId: newId(),
     sessionId: s.id,
@@ -74,7 +74,17 @@ test("a runs config is recorded at spawn", () => {
   const row = store.addRun(launch(s))
   store.setRunConfig(row.runId, { connection: "azure-2", model: "gpt-4o-mini", configSha256: "f".repeat(64) })
   const got = store.getRun(row.runId)!
-  expect([got.connection, got.model, got.configSha256]).toEqual(["azure-2", "gpt-4o-mini", "f".repeat(64)])
+  expect([got.connection, got.model, got.configSha256, got.pinSha256]).toEqual([
+    "azure-2",
+    "gpt-4o-mini",
+    "f".repeat(64),
+    null,
+  ])
+  // The pin is kept with the config it was given beside.
+  store.setRunConfig(row.runId, { connection: "azure-2", model: null, configSha256: "e".repeat(64), pinSha256: "d".repeat(64) })
+  expect(store.getRun(row.runId)!.pinSha256).toBe("d".repeat(64))
+  store.setRunConfig(row.runId, { connection: "azure-2", model: "gpt-4o", configSha256: "e".repeat(64), pinSha256: "d".repeat(64) })
+  expect([store.getRun(row.runId)!.model, store.getRun(row.runId)!.pinSha256]).toEqual(["gpt-4o", "d".repeat(64)])
   const unknown = newId()
   const error = thrown(() => store.setRunConfig(unknown, { connection: null, model: null, configSha256: null }))
   expect(error).toBeInstanceOf(NotFound)
