@@ -210,7 +210,7 @@ test("an ask thread whose model tries to write, run, ask, start or drive an inst
   // It changed nothing, asked no one and started nothing.
   expect(fs.readdirSync(h.folder)).toEqual(before)
   expect(h.store.listQuestions().map((each) => each.id)).toEqual([q.id])
-  expect(h.store.listWorkItems().map((item) => item.id)).toEqual([chat.work_item_id])
+  expect(h.store.listWorkItems().map((item) => item.id)).toEqual([chat.work_item_id!])
   expect(h.store.listSessions().map((s) => s.id).toSorted()).toEqual([chat.id, thread.id].toSorted())
   expect(h.store.getQuestion(q.id)!.answer).toBe("I can only look; it needs a migration.")
   await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
