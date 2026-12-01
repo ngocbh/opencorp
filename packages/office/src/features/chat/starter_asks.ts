@@ -6,6 +6,7 @@ import { HarnessError } from "../../runtime/sessions/state.ts"
 import type { QuestionRecord, SessionRecord, Store } from "../../runtime/store/store.ts"
 import type { DeliveryBy } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
+import { startedHere } from "./sop_end.ts"
 
 /** The name a chat's model calls the company group's `answer_question` by. */
 export const ANSWER_QUESTION_CALL = groupToolName("company", "answer_question")
@@ -22,15 +23,16 @@ export function askAuthor(thread: SessionRecord, question: QuestionRecord): Deli
   return { kind: "run", name: thread.name ?? thread.id, run: question.run_id }
 }
 
-/** The message thread `thread`'s starter chat gets of `question`: which thread asks, the question and its choices, and
- *  how to answer. Read from the rows alone, so every send of it is the same send. */
+/** The message thread `thread`'s starter chat gets of `question`: which thread asks, who started it there when that
+ *  isn't the chat's approver (`startedHere`), the question and its choices, and how to answer. Read from the rows
+ *  alone, so every send of it is the same send. */
 export function askMessage(thread: SessionRecord, question: QuestionRecord): string {
   const choices =
     question.options.length === 0
       ? ""
       : `\n\nThe choices it offers (you may answer otherwise): ${JSON.stringify(question.options)}`
   return (
-    `The SOP thread ${thread.name ?? thread.id} (${thread.id}), started from here, asks you (question ` +
+    `The SOP thread ${thread.name ?? thread.id} (${thread.id}), ${startedHere(thread)}, asks you (question ` +
     `${question.id}):\n\n${question.question}${choices}\n\nAnswer it in this turn with ${ANSWER_QUESTION_CALL}, ` +
     `question_id "${question.id}". If this turn ends without an answer, the question goes to the thread's person.`
   )

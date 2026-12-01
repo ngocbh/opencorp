@@ -195,6 +195,8 @@ A person starts a thread, or your employee starts one from any of its chats and 
   reads as a turn. No other session gets it. One that can't take it yet (queued, or paused) gets it once it can, and
   a restart sends it again only if it never arrived. One that has ended, or whose flow has no inbox of messages, never
   gets it.
+- When someone other than that chat's or thread's approver started the thread there, its result, and any question it
+  asks the chat, says who did: `started here by @lan`.
 - The result stays with the thread until its person dismisses it.
 - Ending the chat a thread was started from leaves the thread running.
 - When someone leaves the company (their folder goes from `people/`), the office stops the threads of theirs, if

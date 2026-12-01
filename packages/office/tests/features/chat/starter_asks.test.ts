@@ -18,7 +18,7 @@ import {
   StarterAsks,
 } from "../../../src/features/chat/starter_asks.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
-import type { QuestionRecord, SessionRecord } from "../../../src/runtime/store/store.ts"
+import { newId, type QuestionRecord, type SessionRecord } from "../../../src/runtime/store/store.ts"
 import type { DeliveryBy } from "../../../src/runtime/worker/job.ts"
 import { git, person, REVIEW_SOP } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
@@ -174,6 +174,20 @@ test("the message names the thread and the question, gives the choices, and says
       "thread's person.",
   )
   expect(askMessage(thread, { ...q, options: [] })).not.toContain("choices")
+})
+
+test("the message of a thread someone other than its starter's approver typed there names who did; a trusted start's doesn't", () => {
+  const from = { session_id: newId(), run_id: "run-1", node_id: null }
+  const sop = { name: "consult", inputs: {} }
+  const typed = session({ kind: "sop", name: "consult r1", sop, opened_by: "lan", started_from: { ...from, trusted: false } })
+  const q = question(typed.id, { run_id: "run-7", question: "Which db?" })
+  expect(askMessage(typed, q)).toStartWith(
+    `The SOP thread consult r1 (${typed.id}), started here by @lan, asks you (question ${q.id}):\n\nWhich db?`,
+  )
+  // Still signed by the run that asked.
+  expect(askAuthor(typed, q)).toEqual({ kind: "run", name: "consult r1", run: "run-7" })
+  const trusted = { ...typed, opened_by: CEO, started_from: { ...from, trusted: true } }
+  expect(askMessage(trusted, q)).toStartWith(`The SOP thread consult r1 (${typed.id}), started from here, asks you`)
 })
 
 test("the delivery sends a question only to the live starter chat it is addressed to, and marks it once", async () => {

@@ -36,6 +36,7 @@ import {
   noWorkersLeft,
   running,
   status,
+  texts,
 } from "./helpers.ts"
 
 setDefaultTimeout(90_000)
@@ -333,6 +334,28 @@ test("a thread's end goes to its starter chat's inbox once, keyed by the thread 
   expect(allEnds(h)).toEqual({ [chat.id]: [endKey(thread.id)] })
   expect(ends(h, other.id)).toEqual([])
   for (const s of [chat, other]) await h.harness.end(s.id)
+})
+
+test("the end of a thread someone other than its starter's approver typed there names who did, and is still signed by its run", async () => {
+  const fake = await fakeLlm()
+  fake.script(SUMMED, { match: "started here by @lan, has", content: "Noted." })
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const typed = { session: chat.id, runId: chat.run_ids.at(-1)!, typedBy: "lan" }
+  const thread = await h.harness.startSop("summarize", { task: "Sum up the week." }, typed)
+  await until(h, thread.id, "ended")
+  await delivered(h, thread.id)
+  const ended = h.store.getSession(thread.id)!
+  expect([ended.opened_by, ended.started_from?.trusted]).toEqual(["lan", false])
+  expect(ends(h, chat.id)).toEqual([["messages", endKey(thread.id), "summarize r1", endMessage(ended)]])
+  expect(endMessage(ended)).toBe(
+    `The SOP thread summarize r1 (${thread.id}), started here by @lan, has ended. Its result:\n\nSummed up.`,
+  )
+  await waitFor(() => texts(h, chat.id).includes("Noted."), { what: "the chat's turn on the thread's end" })
+  // The approver's own start, or the employee's, says only where it came from.
+  const trusted = { ...ended, started_from: { ...ended.started_from!, trusted: true }, opened_by: CEO }
+  expect(endMessage(trusted)).toContain(`summarize r1 (${thread.id}), started from here, has ended.`)
+  await h.harness.end(chat.id)
 })
 
 test("an SOP starter gets the end in its message inbox; one with none never does, nor one that ended first", async () => {
