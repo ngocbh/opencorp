@@ -26,6 +26,8 @@ export const BAD_OUTPUT = "bad output"
 export const ENDED_OVER_CAP = "ended over its cost cap"
 /** An SOP thread someone stopped (Stop): its run is cancelled. */
 export const STOPPED = "stopped"
+/** An SOP thread the office stopped because its employee, or its person, is gone from the company's `people/`. */
+export const PERSON_REMOVED = "person_removed"
 
 /** How a run ended, as its outcome is written. */
 export class RunEnd {

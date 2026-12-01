@@ -31,7 +31,7 @@ import {
   status,
   texts,
 } from "../../features/codex/helpers.ts"
-import { person } from "../../company/helpers.ts"
+import { person, TASK_SOP } from "../../company/helpers.ts"
 import { tempDir, unusableFolders, waitFor } from "../../helpers.ts"
 import { session } from "../../runtime/store/helpers.ts"
 import {
@@ -351,6 +351,7 @@ const NEED_A_HARNESS: [string, string, unknown][] = [
   ["continue", `/sessions/${ULID}/continue`, null],
   ["cost-cap", `/sessions/${ULID}/cost-cap`, { cost_cap_usd: 10 }],
   ["model", `/sessions/${ULID}/model`, { connection: "office", model: "stub" }],
+  ["dismiss", `/sessions/${ULID}/result/dismiss`, null],
 ]
 
 test.each(NEED_A_HARNESS)("session actions need a harness [%s]", async (_case, target, body) => {
@@ -841,6 +842,41 @@ test("only a chat's approver or its employee's manager raises its cost cap; anyo
   expect([missing.status, errorOf(missing)]).toEqual([404, "not_found"])
   expect((await post(sock, `/sessions/${sid}/end`, null, bearer(ceo))).json()).toEqual({ ok: true })
   await waitFor(() => chatStatus(h, sid) === "ended", { what: "the session to end" })
+})
+
+test("only an SOP thread's person dismisses its result; anyone else is refused before anything else", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up." })
+  const h = await makeHarness(fake, {
+    files: {
+      "people/ava/person.yaml": { handle: "ava", name: "Ava", kind: "human", title: "R", manager: CEO },
+      "people/minh/summarize.yaml": TASK_SOP,
+      "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }] }),
+    },
+  })
+  const company = h.office.paths.company
+  const [ceo, ava] = [newToken(), newToken()]
+  giveDevice(company, CEO, "mac", ceo)
+  giveDevice(company, "ava", "pc", ava)
+  const { sock } = await served(h.office, { tokens: true })
+  const thread = await h.harness.startSop("summarize", { task: "Sum up." }, { by: "ava", handle: "minh", cwd: h.folder })
+  await waitFor(() => chatStatus(h, thread.id) === "ended", { what: "the thread's end" })
+  const dismiss = (sid: string, token: string) => post(sock, `/sessions/${sid}/result/dismiss`, null, bearer(token))
+  // The CEO answers for a chat nobody opened, but this thread is ava's.
+  const refused = await dismiss(thread.id, ceo)
+  expect([refused.status, errorOf(refused)]).toEqual([403, "forbidden"])
+  expect(h.store.getSession(thread.id)!.result_dismissed_at).toBeNull()
+  const ok = await dismiss(thread.id, ava)
+  expect(ok.status).toBe(200)
+  expect((ok.json() as { result: string; result_dismissed_at: string | null })).toMatchObject({ result: "Summed up." })
+  expect(h.store.getSession(thread.id)!.result_dismissed_at).not.toBeNull()
+  const missing = await dismiss(ULID, ava)
+  expect([missing.status, errorOf(missing)]).toEqual([404, "not_found"])
+  // A chat has no result to dismiss, even for its own person.
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  const notOne = await dismiss(chat.id, ceo)
+  expect([notOne.status, errorOf(notOne)]).toEqual([422, "not_supported"])
+  await h.harness.end(chat.id)
 })
 
 test("a chat starts on the requested connection and model", async () => {

@@ -132,6 +132,15 @@ export function personFileBroken(issues: readonly { path: string }[], handle: st
   return issues.some((issue) => issue.path === rel)
 }
 
+/** Whether `handle` is gone from `repo`'s people: no `people/<handle>/person.yaml` there. A person whose file or
+ *  folder is there but doesn't load (a typo) isn't gone, nor is anyone when `people/` can't be listed or lists no one
+ *  at all (a company always has its CEO). */
+export function personRemoved(repo: CompanyRepo, handle: string): boolean {
+  if (repo.people.has(handle) || repo.people.size === 0) return false
+  const unread = new Set(["people", `people/${handle}`, `people/${handle}/person.yaml`])
+  return !repo.errors.some((issue) => unread.has(issue.path))
+}
+
 /** The 404 text for a person `handle` whose person.yaml doesn't load. The issue's message stays out, so it points to
  *  `opencorp doctor`. */
 export function doesntLoad(handle: string): string {

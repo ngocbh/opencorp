@@ -97,20 +97,20 @@ async function refusal(call: Promise<unknown>): Promise<[number, string]> {
 }
 
 /**
- * A chat of minh's, opened by the CEO, the root of a tree: a summarize thread started from it, which spent $3 and
- * ended; a review thread started from it; and a review thread started from that one. The chat's reply then costs $3:
- * $6 in all, over the $5 cap, though the chat alone is under it. Waits until every live one is held at the cap.
+ * A chat of minh's, opened by the CEO, the root of a tree: a review thread started from it, and a review thread
+ * started from that one; then a summarize thread started from it, which spends $3 and ends. Its end reaches the chat,
+ * whose reply to it costs $3: $6 in all, over the $5 cap, though the chat alone is under it. Waits until every live
+ * one is held at the cap.
  */
 async function treeAtTheCap(h: HarnessOffice) {
   const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
   await until(h, chat.id, "idle")
-  const summary = await start(h, "summarize", { task: "Sum up the week." }, { starter: chat.id })
-  await until(h, summary.id, "ended")
   const review = await start(h, "review", { change: "PR 12" }, { starter: chat.id })
   const nested = await start(h, "triage", { change: "PR 13" }, { starter: review.id })
   await until(h, review.id, "idle")
   await until(h, nested.id, "idle")
-  await h.harness.prompt(chat.id, "hi")
+  const summary = await start(h, "summarize", { task: "Sum up the week." }, { starter: chat.id })
+  await until(h, summary.id, "ended")
   await waitFor(() => [chat, review, nested].every((s) => held(h, s.id)) && capItems(h).length === 1, {
     what: "the tree held at its cap",
   })

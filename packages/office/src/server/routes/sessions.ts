@@ -17,7 +17,7 @@ import {
 import { z } from "zod"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 import { strip } from "../../util/redact.ts"
-import type { SessionHarness } from "../../runtime/sessions/harness.ts"
+import { approverAt, type SessionHarness } from "../../runtime/sessions/harness.ts"
 import { checkRaise } from "../../runtime/sessions/cap.ts"
 import { pageOf, type TranscriptPage } from "../../features/chat/transcript.ts"
 import type { SessionRecord } from "../../runtime/store/store.ts"
@@ -267,6 +267,23 @@ export async function costCap(ctx: RequestContext, params: Params, body: unknown
   return harnessCall(() => actor.setCostCap(params.id!, cost_cap_usd, { by }))
 }
 
+/** Dismiss an ended SOP thread's result, which clients then stop showing. Only the thread's person may (403
+ *  `forbidden`, before anything else happens); the harness and the store check again. */
+export async function dismissResult(ctx: RequestContext, params: Params) {
+  const actor = harness(ctx, "POST /sessions/:id/result/dismiss")
+  const by = actingPerson(ctx)
+  const session = ctx.office.store.getSession(params.id!)
+  // A session that doesn't exist passes, for the harness's 404.
+  if (session !== undefined) {
+    const person = await approverAt(ctx.office.git, session)
+    if (person !== by) {
+      throw new HttpError(403, "forbidden", `only ${person === null ? "the thread's person" : `@${person}`} may dismiss its result`)
+    }
+  }
+  if (actor.dismissResult === undefined) throw new HttpError(422, "not_supported", "this office's sessions have no results")
+  return harnessCall(() => actor.dismissResult!(params.id!, { by }))
+}
+
 /** Switch the session's connection and model; its next turn runs on them. Anyone who may chat may switch. */
 export function setModel(ctx: RequestContext, params: Params, body: unknown) {
   const { connection, model } = body as z.output<typeof SetModelRequest>
@@ -308,6 +325,7 @@ export const ROUTES: readonly Route<RequestContext>[] = [
   { method: "POST", path: "/sessions/:id/end", reply: Ack, handler: end },
   { method: "POST", path: "/sessions/:id/continue", reply: Session, handler: continueSession },
   { method: "POST", path: "/sessions/:id/cost-cap", body: CostCapRequest, reply: Session, handler: costCap },
+  { method: "POST", path: "/sessions/:id/result/dismiss", reply: Session, handler: dismissResult },
   { method: "POST", path: "/sessions/:id/model", body: SetModelRequest, reply: Session, handler: setModel },
   { method: "POST", path: "/sessions/:id/mode", body: SetModeRequest, reply: Session, handler: setMode },
 ]

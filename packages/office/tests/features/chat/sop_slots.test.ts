@@ -413,9 +413,9 @@ test("a parent waiting on a queued child holds no slot: the child runs once the 
   // The parent's plan is done and it waits for its messages: at rest, it frees its slot for the child.
   await rested(h, parent.id)
   await until(h, child.id, "ended")
-  // The child's end reaches the parent, which finishes.
-  expect(await h.harness.prompt(parent.id, "summarize r1 ended: Summed up.", { by: CEO })).toBe("turn")
+  // The child's end reaches the parent's messages, which it takes, and it finishes.
   await until(h, parent.id, "ended")
+  expect(h.store.getSession(child.id)!.result_delivered_at).not.toBeNull()
 })
 
 test("a start stored queued when the office stopped is admitted in turn at restore", async () => {
