@@ -30,13 +30,16 @@ const LOCKDOWN = [
 const FILTERED = new Set(["add", "checkout-index", "commit", "reset", "rm", "status", "worktree"])
 const PIN_MARKER = ".opencorp-pin"
 const WRITE = 0o222
-// Every file in a person's memory folder, people/<handle>/memory/, but none named `.yian` or in a `.yian/` folder,
-// where yian keeps a memory's journal, lock and identity. `:(glob)` makes `*` match one path segment and `**/` any
-// number of them.
-const PROFILES = [
+// Every file in a person's memory folder, people/<handle>/memory/, or an SOP's, sops/<name>/memory/, but none named
+// `.yian` or in a `.yian/` folder, where yian keeps a memory's journal, lock and identity. `:(glob)` makes `*` match
+// one path segment and `**/` any number of them.
+const MEMORIES = [
   ":(glob)people/*/memory/**",
+  ":(glob)sops/*/memory/**",
   ":(glob,exclude)people/*/memory/**/.yian",
   ":(glob,exclude)people/*/memory/**/.yian/**",
+  ":(glob,exclude)sops/*/memory/**/.yian",
+  ":(glob,exclude)sops/*/memory/**/.yian/**",
 ]
 const BLOB_ID = /^[0-9a-f]{40}$/
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
@@ -272,9 +275,9 @@ export interface LockedGit {
   /** Stages `paths` and commits them; returns the new HEAD, or HEAD unchanged if nothing changed. Rejects with
    *  `CompanyRepoBusy` while the repo is mid-operation, a path is conflicted, or a lock stays taken. */
   commit(paths: string[], message: string): Promise<string>
-  /** Commits each changed, new, or deleted file in a `people/<handle>/memory/` folder (none in a `.yian/` folder) on
-   *  its own; returns their paths. Commits nothing while the repo is mid-operation, and skips a conflicted file, one
-   *  under a symlinked folder, and a nested git repo. */
+  /** Commits each changed, new, or deleted file in a `people/<handle>/memory/` or `sops/<name>/memory/` folder (none
+   *  in a `.yian/` folder) on its own; returns their paths. Commits nothing while the repo is mid-operation, and skips a
+   *  conflicted file, one under a symlinked folder, and a nested git repo. */
   commitHandEdits(): Promise<string[]>
   /** Rejects with the 409 `CompanyRepoBusy` a `commit` of `paths` would refuse with now: a human's operation is in
    *  progress, or a path in `paths` (or under one) has an unresolved conflict. */
@@ -493,6 +496,11 @@ export class CompanyGit {
     })
     this.#queue = run.then(noop, noop) // a failed section must not wedge the lock
     return run
+  }
+
+  /** Writes `line` where the clone reports what the office left uncommitted (`CompanyGitOptions.log`). */
+  log(line: string): void {
+    this.#log(line)
   }
 
   /** Whether the current async context is inside one of this clone's `locked` sections. */
@@ -905,9 +913,9 @@ export class CompanyGit {
     return { removed, retryInMs }
   }
 
-  /** Commits each changed, new, or deleted file in a `people/<handle>/memory/` folder (none in a `.yian/` folder) on
-   *  its own; returns their paths. Commits nothing while the repo is mid-operation, and skips a conflicted file, one
-   *  under a symlinked folder, and a nested git repo. */
+  /** Commits each changed, new, or deleted file in a `people/<handle>/memory/` or `sops/<name>/memory/` folder (none
+   *  in a `.yian/` folder) on its own; returns their paths. Commits nothing while the repo is mid-operation, and skips a
+   *  conflicted file, one under a symlinked folder, and a nested git repo. */
   commitHandEdits(): Promise<string[]> {
     return this.locked((git) => git.commitHandEdits())
   }
@@ -916,9 +924,9 @@ export class CompanyGit {
    * `commitHandEdits` with the lock held.
    *
    * While a human's operation is in progress it commits nothing: HEAD is still a whole company, so chats keep
-   * starting from it, and a commit now would land inside their merge or rebase. A profile with an unresolved
+   * starting from it, and a commit now would land inside their merge or rebase. A memory file with an unresolved
    * conflict is skipped, since committing it would mark it resolved with the markers in it. So are the paths
-   * `#sortHandEdits` finds git can't or shouldn't commit, so one person's folder never stops another's edits.
+   * `#sortHandEdits` finds git can't or shouldn't commit, so one folder never stops another's edits.
    */
   async #commitHandEdits(): Promise<string[]> {
     const operation = await this.#operation()
@@ -927,16 +935,18 @@ export class CompanyGit {
     this.#waiting = waiting
     if (operation !== null) return []
     // --untracked-files=all lists a new memory file inside a wholly untracked people/<new>/.
-    const out = await this.#run(["status", "--porcelain", "-z", "--untracked-files=all", "--", ...PROFILES])
+    const out = await this.#run(["status", "--porcelain", "-z", "--untracked-files=all", "--", ...MEMORIES])
     const { paths, conflicted } = statusPaths(out.stdout)
     const { ready, linked, nested } = await this.#sortHandEdits(paths)
     this.#skip(conflicted, "an unresolved merge conflict; resolve it and commit")
     this.#skip(linked, "a folder on its path is a symlink, which git won't commit through; make it a real folder")
     this.#skip(nested, "a nested git repo; only files are committed")
     for (const rel of ready) {
-      // The folder under people/ is the handle; one line, so a hand-made name can't add a trailer.
-      const handle = rel.split("/")[1]!.split(WHITESPACE).filter(Boolean).join(" ")
-      await this.#commit([rel], `profile(@${handle}): hand edit`)
+      // The folder under people/ is the handle, and under sops/ the SOP's name; one line, so a hand-made name can't
+      // add a trailer.
+      const [top, folder] = rel.split("/") as [string, string]
+      const name = folder.split(WHITESPACE).filter(Boolean).join(" ")
+      await this.#commit([rel], top === "sops" ? `notes(sops/${name}): hand edit` : `profile(@${name}): hand edit`)
     }
     return ready
   }
@@ -959,7 +969,7 @@ export class CompanyGit {
     const sorted = { ready: [] as string[], linked: [] as string[], nested: [] as string[] }
     if (!paths.length) return sorted
     // A gitlink is listed by its own path, changed or deleted; an untracked nested repo by its folder, with a slash.
-    const index = lsTreeEntries((await this.#run(["ls-files", "-s", "-z", "--", ...PROFILES], { env })).stdout)
+    const index = lsTreeEntries((await this.#run(["ls-files", "-s", "-z", "--", ...MEMORIES], { env })).stdout)
     const gitlinks = new Set(index.filter((e) => e.info[0] === "160000").map((e) => e.path))
     for (const rel of paths) {
       if (rel.endsWith("/") || gitlinks.has(rel)) sorted.nested.push(rel)
@@ -981,7 +991,7 @@ export class CompanyGit {
     const status = ["status", "--porcelain", "-z", "--untracked-files=all"]
     // As `commitHandEdits` does: nothing while a human's operation is in progress, and no path it skips.
     const busy = (await this.#operation()) !== null
-    const listed = busy ? [] : statusPaths((await this.#run([...status, "--", ...PROFILES], { env })).stdout).paths
+    const listed = busy ? [] : statusPaths((await this.#run([...status, "--", ...MEMORIES], { env })).stdout).paths
     const handEdits = (await this.#sortHandEdits(listed, env)).ready
     const { paths, conflicted } = statusPaths((await this.#run(status, { env })).stdout)
     const edits = new Set(handEdits)

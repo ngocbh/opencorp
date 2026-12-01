@@ -109,9 +109,10 @@ export const MESSAGE_MOVED = "message_moved"
  * whether to cancel it); the worker seeds the flow's `summary` and `history` inputs from it and moves its unread
  * messages. A job names no parent: which run started which is the office's record (its run links), not the run's.
  * `memory` names the flow's memory inputs the office keeps: the worker binds each, by that name, to the office's
- * memory of the name, on the run call and every `advance`. With `keep`, a worker whose run call comes back `waiting`
- * stays up for the run's next `advance` job (`serve` says how); a `check` or `classify` job never keeps. A `Job`
- * holds the provider key in `llm_config`, so it is never logged.
+ * memory of the name, on the run call and every `advance`; `writable` names those of them whose changes and undos the
+ * worker sends to the office, which takes them only for a memory it bound writable. With `keep`, a worker whose run
+ * call comes back `waiting` stays up for the run's next `advance` job (`serve` says how); a `check` or `classify` job
+ * never keeps. A `Job` holds the provider key in `llm_config`, so it is never logged.
  */
 export const Job = z
   .strictObject({
@@ -134,6 +135,7 @@ export const Job = z
       )
       .default(() => ({})),
     memory: z.array(z.string()).default(() => []),
+    writable: z.array(z.string()).default(() => []),
     deliver: z.array(Delivery).default(() => []),
     advance: z.boolean().default(true),
     seed: Seed.nullable().default(null),
@@ -144,6 +146,10 @@ export const Job = z
     path: ["advance"],
   })
   .refine((job) => job.seed === null || job.kind === "chat", { message: "a seed needs kind chat", path: ["seed"] })
+  .refine((job) => job.writable.every((name) => job.memory.includes(name)), {
+    message: "a writable memory must be one of memory",
+    path: ["writable"],
+  })
   .refine((job) => !job.keep || (job.kind !== "check" && job.kind !== "classify"), {
     message: "a check or classify job never keeps",
     path: ["keep"],

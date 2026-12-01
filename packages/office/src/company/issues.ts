@@ -96,14 +96,16 @@ export function parseFile<S extends z.ZodObject>(
   return null
 }
 
-/** What a person file holds under an old name, for `parseFile`'s `refuse`: the `harnesses` field, now `tools`, and
- *  the `composer` harness, now `yian`. The schema's fixed phrases would say only that the field or value isn't
- *  allowed. */
+/** What a person file holds under an old name, for `parseFile`'s `refuse`: the `harnesses` field, now `tools`, the
+ *  `composer` harness, now `yian`, and an SOP's `gate`, which is gone. The schema's fixed phrases would say only that
+ *  the field or value isn't allowed. */
 export function renamedInPerson(doc: Record<string, unknown>): string | null {
   const found: string[] = []
   if (Object.hasOwn(doc, "harnesses")) found.push("`harnesses` was renamed `tools`")
   if ([doc.harnesses, doc.tools].some((list) => Array.isArray(list) && list.includes("composer"))) {
     found.push("`composer` was renamed `yian`")
   }
+  const gated = (sop: unknown) => typeof sop === "object" && sop !== null && Object.hasOwn(sop, "gate")
+  if (Array.isArray(doc.sops) && doc.sops.some(gated)) found.push("an SOP takes flow and name, not `gate`; remove it")
   return found.length > 0 ? found.join("; ") : null
 }

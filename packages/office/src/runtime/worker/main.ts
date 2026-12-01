@@ -78,9 +78,11 @@ export function jobTools(job: Job, rpc: Rpc) {
   }
 }
 
-/** The memory inputs of the job's flow, by name: each the office's memory of that name, over the channel. */
+/** The memory inputs of the job's flow, by name: each the office's memory of that name, over the channel, writable
+ *  when the job marks it so. */
 export function jobMemory(job: Job, rpc: Rpc): Record<string, RemoteMemory> {
-  return Object.fromEntries(job.memory.map((name) => [name, new RemoteMemory(rpc, name)]))
+  const memory = (name: string) => new RemoteMemory(rpc, name, { writable: job.writable.includes(name) })
+  return Object.fromEntries(job.memory.map((name) => [name, memory(name)]))
 }
 
 /** A delivery's answer: a `deliver_reply` without its `type` and `id`. */

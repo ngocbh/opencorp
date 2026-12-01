@@ -238,3 +238,9 @@ test("a classify job never keeps", () => {
   expect(() => parseJob({ ...BASE, kind: "classify", keep: true })).toThrow(JobError)
   expect(() => parseJob({ ...BASE, kind: "classify", keep: true })).toThrow(/^keep: /)
 })
+
+test("a job marks which of its memories the worker may change, none by default", () => {
+  expect(parseJob({ ...BASE, memory: ["profile", "notes"] }).writable).toEqual([])
+  expect(parseJob({ ...BASE, memory: ["profile", "notes"], writable: ["notes"] }).writable).toEqual(["notes"])
+  expect(() => parseJob({ ...BASE, memory: ["profile"], writable: ["notes"] })).toThrow(/^writable: /)
+})

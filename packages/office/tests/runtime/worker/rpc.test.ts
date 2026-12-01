@@ -178,6 +178,14 @@ test("a malformed request is failed not a memory's error", async () => {
     [{ ...OPEN, create: "yes" }, "memory_open request has a bad 'create'"],
     [{ type: "memory_call", id: 1, session: "s", tool: "read", args: [] }, "memory_call request has a bad 'args'"],
     [{ type: "memory_close", id: 1 }, "memory_close request is missing 'session'"],
+    [{ type: "memory_apply", id: 1, session: "s", change: {} }, "memory_apply request is missing 'change_id'"],
+    [{ type: "memory_apply", id: 1, session: "s", change_id: "", change: {} }, "memory_apply request has a bad 'change_id'"],
+    [{ type: "memory_apply", id: 1, session: "s", change_id: "c", change: [] }, "memory_apply request has a bad 'change'"],
+    [{ type: "memory_undo", id: 1, session: "s", change_id: "u" }, "memory_undo request is missing 'undoes'"],
+    [{ type: "memory_undo", id: 1, session: "s", change_id: "u", undoes: 3 }, "memory_undo request has a bad 'undoes'"],
+    [{ type: "memory_apply", id: 1, session: "s", change_id: "c".repeat(257), change: {} }, "memory_apply request has a bad 'change_id'"],
+    [{ type: "memory_undo", id: 1, session: "s", change_id: "u".repeat(257), undoes: "c" }, "memory_undo request has a bad 'change_id'"],
+    [{ type: "memory_undo", id: 1, session: "s", change_id: "u", undoes: "c".repeat(257) }, "memory_undo request has a bad 'undoes'"],
   ]
   for (const [frame, message] of cases) {
     expect(await answer(frame, { memories })).toEqual({ type: "memory_reply", id: 1, error: "failed", message })
@@ -215,17 +223,160 @@ async function openProfile() {
 }
 
 test.each([
-  ["memory_apply", { change_id: "c-1", change: { op: "append", path: "profile.md", text: "x" }, author: {} }],
-  ["memory_undo", { change_id: "u-1", undoes: "c-1", author: {} }],
   ["memory_erase", { change_id: "e-1", target: { path: "profile.md" }, author: {} }],
   ["memory_history", { limit: 5 }],
   ["memory_reset", { memory: "profile" }],
-])("a worker can't change or reset a memory, nor read its history [%s]", async (type, fields) => {
+])("a worker can't erase or reset a memory, nor read its history [%s]", async (type, fields) => {
   const { root, handlers, worker, session } = await openProfile()
   expect(isRequest(type)).toBe(false)
   // No request type of the office takes it: the worker's channel drops it unanswered.
   await expect(answerRequest({ type, id: 2, session, ...fields }, handlers, worker)).rejects.toThrow(TypeError)
   expect(fs.readFileSync(`${root}/profile.md`, "utf8")).toBe("# Minh\n")
+})
+
+const APPEND = { op: "append", path: "profile.md", text: "x" }
+
+test.each([
+  ["memory_apply", { change_id: "c-1", change: APPEND }],
+  ["memory_undo", { change_id: "u-1", undoes: "c-1" }],
+])("the office refuses a change to a memory it bound read-only, whatever the worker sends [%s]", async (type, fields) => {
+  const { root, handlers, worker, session } = await openProfile()
+  // Even a job that says the memory is writable: only the office's binding counts.
+  const writable = workerFor(handlers, { writable: ["profile"] })
+  for (const asker of [worker, writable]) {
+    const reply = await answerRequest({ type, id: 2, session, ...fields }, handlers, asker)
+    expect(reply).toEqual({ type: "memory_reply", id: 2, error: "failed", message: "memory 'profile' is read-only" })
+  }
+  expect(fs.readFileSync(`${root}/profile.md`, "utf8")).toBe("# Minh\n")
+  const journal = `${root}/.yian/journal.jsonl`
+  expect(fs.existsSync(journal) ? fs.readFileSync(journal, "utf8") : "").not.toContain("c-1")
+})
+
+/** The office's author of the changes run r1 of minh makes. */
+const OFFICE_AUTHOR = { kind: "agent", name: "minh", run: "r1" } as const
+
+/** A FileMemory `notes` in a temp folder that the handlers bind writable for run r1, as minh, with the session a
+ *  `memory_open` opened on it. */
+async function openNotes(root = `${tempDir()}/notes`) {
+  const notes = new FileMemory({ root, id: "sops/fix" })
+  const writes = { notes: { author: OFFICE_AUTHOR, changePrefix: "r1" } }
+  const handlers = new BaseHandlers({ memories: { notes }, writes })
+  const worker = workerFor(handlers, { writable: ["notes"] })
+  const opened = await answerRequest({ ...OPEN, memory: "notes" }, handlers, worker)
+  return { root, notes, handlers, worker, session: opened.session as string }
+}
+
+/** The changes in the FileMemory at `root`, oldest first, as `[id, op, author]`. */
+async function changes(root: string): Promise<unknown[][]> {
+  const session = await new FileMemory({ root }).open({ create: false, itemType: null, signal: new AbortController().signal })
+  try {
+    return (await session.history({ limit: 10 })).reverse().map((change) => [change.id, change.op, change.author])
+  } finally {
+    await session.close()
+  }
+}
+
+test("a change to a memory the office bound writable is the office's: its author, and the change id under its prefix", async () => {
+  const { root, handlers, worker, session } = await openNotes()
+  const change = { op: "append", path: "MEMORY.md", text: "Run the tests first." }
+  // A worker that forges the author and names another run's change id gets neither.
+  const forged = { kind: "user", name: "ngocbh" }
+  const frame = { type: "memory_apply", id: 2, session, change_id: "r0/work/1/0", change, author: forged }
+  const applied = await answerRequest(frame, handlers, worker)
+  expect(applied).toMatchObject({ type: "memory_reply", id: 2, applied: { ok: true, result: { path: "MEMORY.md" } } })
+  expect(fs.readFileSync(`${root}/MEMORY.md`, "utf8")).toBe("Run the tests first.")
+  // Sent again, it is the same change: its first outcome.
+  expect(await answerRequest(frame, handlers, worker)).toEqual(applied)
+  const undo = { type: "memory_undo", id: 3, session, change_id: "r0/undo", undoes: "r0/work/1/0", author: forged }
+  expect(await answerRequest(undo, handlers, worker)).toMatchObject({ applied: { ok: true } })
+  expect(fs.existsSync(`${root}/MEMORY.md`)).toBe(false)
+  expect(await changes(root)).toEqual([
+    ["r1/r0/work/1/0", "append", OFFICE_AUTHOR],
+    ["r1/r0/undo", "undo", OFFICE_AUTHOR],
+  ])
+})
+
+test("a run undoes only its own changes, and never another run's under its change id", async () => {
+  const root = `${tempDir()}/notes`
+  const first = await openNotes(root)
+  const change = { op: "append", path: "MEMORY.md", text: "First." }
+  const apply = { type: "memory_apply", id: 2, session: first.session, change_id: "c-1", change }
+  expect(await answerRequest(apply, first.handlers, first.worker)).toMatchObject({ applied: { ok: true } })
+  await first.handlers.memories.close()
+  // Run r2 names run r1's change, as stored and as sent.
+  const notes = new FileMemory({ root, id: "sops/fix" })
+  const writes = { notes: { author: { ...OFFICE_AUTHOR, run: "r2" }, changePrefix: "r2" } }
+  const handlers = new BaseHandlers({ memories: { notes }, writes })
+  const worker = workerFor(handlers, { run_id: "r2", writable: ["notes"] })
+  const { session } = await answerRequest({ ...OPEN, memory: "notes" }, handlers, worker)
+  for (const undoes of ["r1/c-1", "c-1"]) {
+    const undo = { type: "memory_undo", id: 3, session, change_id: `u-${undoes}`, undoes }
+    const reply = await answerRequest(undo, handlers, worker)
+    expect(reply).toMatchObject({ applied: { ok: false } })
+    expect((reply.applied as { reason: string }).reason).toContain("isn't in the memory's history")
+  }
+  // The same id as r1's change, with another change, is r2's own change.
+  const again = { type: "memory_apply", id: 4, session, change_id: "c-1", change: { ...change, text: "Second." } }
+  expect(await answerRequest(again, handlers, worker)).toMatchObject({ applied: { ok: true } })
+  expect(fs.readFileSync(`${root}/MEMORY.md`, "utf8")).toBe("First.\nSecond.")
+})
+
+test("a change id of up to 256 characters is taken, and a longer one refused before it reaches the memory", async () => {
+  const { root, handlers, worker, session } = await openNotes()
+  const change = { op: "append", path: "MEMORY.md", text: "x" }
+  const at = (changeId: string) => answerRequest({ type: "memory_apply", id: 2, session, change_id: changeId, change }, handlers, worker)
+  expect(await at("c".repeat(256))).toMatchObject({ applied: { ok: true } })
+  const { calls, log } = recorder()
+  const long = "d".repeat(257)
+  const reply = await answerRequest({ type: "memory_apply", id: 3, session, change_id: long, change }, handlers, worker, { log })
+  expect([reply.error, reply.message]).toEqual(["failed", "memory_apply request has a bad 'change_id'"])
+  expect(JSON.stringify(calls)).not.toContain(long)
+  expect((await changes(root)).map(([id]) => id)).toEqual([`r1/${"c".repeat(256)}`])
+})
+
+test("a reused change id is its own error kind", async () => {
+  const { handlers, worker, session } = await openNotes()
+  const apply = (text: string) => ({ type: "memory_apply", id: 2, session, change_id: "c-1", change: { ...APPEND, path: "MEMORY.md", text } })
+  expect(await answerRequest(apply("a"), handlers, worker)).toMatchObject({ applied: { ok: true } })
+  const reply = await answerRequest(apply("b"), handlers, worker)
+  expect([reply.error, reply.message]).toEqual(["change_id_reused", "change id `r1/c-1` was used for another change"])
+})
+
+test("the office binds a memory writable only with an author and a change id prefix holding no /", () => {
+  const notes = new FileMemory({ root: `${tempDir()}/notes` })
+  const writes = { notes: { author: OFFICE_AUTHOR, changePrefix: "r1" } }
+  expect(() => new BaseHandlers({ writes })).toThrow("can't bind 'notes' writable: no memory of that name")
+  for (const changePrefix of ["", "r1/", "r1/x", "/"]) {
+    expect(() => new BaseHandlers({ memories: { notes }, writes: { notes: { ...writes.notes, changePrefix } } }))
+      .toThrow("can't bind 'notes' writable: its change ids need a prefix with no /")
+  }
+})
+
+/** The handlers of run `run` binding a FileMemory `notes` at `root` writable under `changePrefix`, a worker of that
+ *  run, and the session a `memory_open` opened. */
+async function runOn(root: string, run: string, changePrefix: string) {
+  const notes = new FileMemory({ root, id: "sops/fix" })
+  const author = { kind: "agent", name: "minh", run } as const
+  const handlers = new BaseHandlers({ memories: { notes }, writes: { notes: { author, changePrefix } } })
+  const worker = workerFor(handlers, { run_id: run, writable: ["notes"] })
+  const opened = await answerRequest({ ...OPEN, memory: "notes" }, handlers, worker)
+  return { handlers, worker, session: opened.session as string }
+}
+
+test("a run can't undo another run's change whose run id starts with its own", async () => {
+  const root = `${tempDir()}/notes`
+  const victim = await runOn(root, "r12", "r12")
+  const change = { op: "append", path: "MEMORY.md", text: "victim's note" }
+  const apply = { type: "memory_apply", id: 2, session: victim.session, change_id: "/work/1/0", change }
+  expect(await answerRequest(apply, victim.handlers, victim.worker)).toMatchObject({ applied: { ok: true } })
+  await victim.handlers.memories.close()
+  const attacker = await runOn(root, "r1", "r1")
+  for (const undoes of ["2/work/1/0", "2//work/1/0", "/work/1/0"]) {
+    const undo = { type: "memory_undo", id: 3, session: attacker.session, change_id: `x${undoes}`, undoes }
+    expect(await answerRequest(undo, attacker.handlers, attacker.worker)).toMatchObject({ applied: { ok: false } })
+  }
+  expect(fs.readFileSync(`${root}/MEMORY.md`, "utf8")).toBe("victim's note")
+  expect((await changes(root)).map(([id]) => id)).toEqual(["r12//work/1/0"])
 })
 
 test("a memory call takes only the memory's read tools", async () => {

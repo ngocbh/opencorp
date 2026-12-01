@@ -577,6 +577,31 @@ test("any file in a memory folder is a hand edit named by the persons handle", a
   expect(git(company, "log", "-1", "--format=%s")).toBe("profile(@minh): hand edit")
 })
 
+test("a file in an SOP's notes folder is a hand edit named by the SOP; its .yian folder and files beside it aren't", async () => {
+  const { company, g } = setup()
+  const notes = "sops/fix-bugs/memory/MEMORY.md"
+  const deep = "sops/fix-bugs/memory/repos/opencorp.md"
+  fs.mkdirSync(path.join(company, "sops/fix-bugs/memory/repos"), { recursive: true })
+  fs.mkdirSync(path.join(company, "sops/fix-bugs/memory/.yian"))
+  fs.writeFileSync(path.join(company, notes), "# Notes\n")
+  fs.writeFileSync(path.join(company, deep), "Run the tests first.\n")
+  fs.writeFileSync(path.join(company, "sops/fix-bugs/memory/.yian/journal.jsonl"), "x\n")
+  fs.writeFileSync(path.join(company, "sops/fix-bugs/README.md"), "x\n")
+  expect((await g.pending()).handEdits).toEqual([notes, deep])
+  expect(await g.commitHandEdits()).toEqual([notes, deep])
+  expect(git(company, "log", "-2", "--format=%s").split("\n")).toEqual(Array(2).fill("notes(sops/fix-bugs): hand edit"))
+  expect(git(company, "status", "--porcelain", "--untracked-files=all")).toBe("?? sops/fix-bugs/README.md")
+})
+
+test("a hand made SOP folder name cannot forge a trailer", async () => {
+  const { company, g } = setup()
+  const rel = "sops/s\n\nCommit-Id: c-1/memory/MEMORY.md"
+  fs.mkdirSync(path.dirname(path.join(company, rel)), { recursive: true })
+  fs.writeFileSync(path.join(company, rel), "# S\n")
+  expect(await g.commitHandEdits()).toEqual([rel])
+  expect(git(company, "log", "-1", "--format=%B").trim()).toBe("notes(sops/s Commit-Id: c-1): hand edit")
+})
+
 test("yian's .yian folders and files outside a memory folder are never hand edits", async () => {
   const { company, g } = setup()
   // Even in a clone that doesn't ignore .yian/, as a company's .gitignore does.

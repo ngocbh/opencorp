@@ -2,8 +2,9 @@
 import fs from "node:fs"
 import { builtinModules } from "node:module"
 import path from "node:path"
-import { type ComposedFlow, LoadError } from "@ngocbh/yian"
+import { type ComposedFlow, FileMemory, LoadError } from "@ngocbh/yian"
 import { loadSkillDir, type Skill, SkillError } from "@ngocbh/yian/skills"
+import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
 import { errno, FlowOutsideRepo, loadConfined, outsideRoot, resolvePath, type UsedModule } from "./flows.ts"
@@ -744,5 +745,185 @@ function* checkRules(repo: CompanyRepo): Iterable<RepoIssue> {
   }
 }
 
+/** The inputs a chat's job binds. An SOP that declares all of them is a chat, which is started as a chat. */
+const CHAT_JOB_INPUTS = ["summary", "history", "turns"] as const
+
+/** The memories the office binds to an SOP, by input name: its person's profile, which it only reads, and the SOP's
+ *  own notes. */
+const SOP_MEMORIES: readonly string[] = ["profile", "notes"]
+
+/** A FileMemory's write tools, and its read tools as a message lists them. */
+const MEMORY_WRITES: ReadonlySet<string> = new Set(FileMemory.contract.tools.filter((t) => t.write).map((t) => t.name))
+const MEMORY_READS = FileMemory.contract.tools.filter((tool) => !tool.write).map((tool) => tool.name)
+
+/** A compiled flow as the profile-write check walks it; yian exports none of its classes. */
+interface Graph {
+  startId: string
+  nodes: ReadonlyMap<string, GraphNode>
+  wiring: ReadonlyMap<string, ReadonlyMap<string, { source: unknown }>>
+}
+
+/** A compiled node as the profile-write check reads it: a start node's `params`, the memory grants of a node (an
+ *  AGENT's `tools:`, a TOOL node's `call:`), and its static child flows. */
+interface GraphNode {
+  params?: readonly { name: string; contract?: { type?: { kind?: string } } | null }[]
+  memoryGrants?(): readonly { input: string; tools: readonly string[] | null }[]
+  originChildren?(): readonly unknown[]
+}
+
+/**
+ * The node paths of `flow` that may write its memory input `profile`: each node whose grant of it is whole or names a
+ * write tool, in `flow` or in a child flow (a call's, loop's or map's) whose memory input is wired to it. A child's
+ * memory input wired from anything but a plain `${input.<name>}` counts as the profile, so the check fails closed.
+ */
+function profileWriters(flow: ComposedFlow): string[] {
+  const found: string[] = []
+  const walk = (graph: Graph, aliases: ReadonlySet<string>, at: string) => {
+    if (aliases.size === 0) return
+    for (const [name, node] of graph.nodes) {
+      const here = at ? `${at}/${name}` : name
+      const writes = (node.memoryGrants?.() ?? []).some((grant) =>
+        aliases.has(grant.input) && (grant.tools === null || grant.tools.some((tool) => MEMORY_WRITES.has(tool))))
+      if (writes) found.push(here)
+      const wiring = graph.wiring.get(name)
+      for (const child of (node.originChildren?.() ?? []) as Graph[]) {
+        const params = child.nodes.get(child.startId)?.params ?? []
+        const passed = params.filter((param) => param.contract?.type?.kind === "memory"
+          && wiredFrom(wiring?.get(param.name)?.source, aliases))
+        walk(child, new Set(passed.map((param) => param.name)), here)
+      }
+    }
+  }
+  const profile = flow.input.find((p) => p.name === "profile")?.contract?.type as Shape | undefined
+  walk(flow.compiled as unknown as Graph, new Set(profile?.kind === "memory" ? ["profile"] : []), "")
+  return found
+}
+
+/** Whether a child's memory input bound to `source` may be one of `aliases`: a `${input.<name>}` naming one, or any
+ *  other source. */
+function wiredFrom(source: unknown, aliases: ReadonlySet<string>): boolean {
+  if (source === undefined) return false
+  const read = typeof source === "string" ? /^\$\{input\.([^.{}]+)\}$/u.exec(source.replace(/\s/gu, "")) : null
+  return read === null || aliases.has(read[1]!)
+}
+
+/** A flow file's repo path for a message, or `.../<file name>` outside the repo, so no folder above it shows. */
+function shownFlow(root: string, resolved: string): string {
+  return outsideRoot(root, resolved) ? `.../${path.basename(resolved)}` : path.relative(root, resolved)
+}
+
+/** `name` made an SOP name, or null when nothing of it is left: lowercase, each run of other characters a `-`. */
+function suggestedName(name: string): string | null {
+  const made = name.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "").slice(0, 64).replace(/-$/u, "")
+  return SopName.safeParse(made).success ? made : null
+}
+
+/**
+ * Each SOP has a name (its own, or its flow file's stem), which a person lists once and which names one flow across
+ * the company, since every run of one SOP shares its notes; a person who lists one flow under two names gets a
+ * warning, since each name keeps its own notes. Each SOP flow that loads isn't shaped as a chat, declares no memory
+ * but `profile` and `notes`, each a FileMemory, and never writes `profile`. A flow that doesn't load, or isn't a file
+ * in the repo, is left to `checkFlows`, which reports it.
+ */
+async function* checkSops(repo: CompanyRepo): AsyncIterable<RepoIssue> {
+  /** Each valid name, by the resolved flow it names, with the handles that list it so. */
+  const named = new Map<string, Map<string, Set<string>>>()
+  const loaded = new Map<string, ComposedFlow | null>()
+  for (const [handle, person] of sorted(repo.people)) {
+    const file = personPath(handle)
+    const base = path.join(repo.root, "people", handle)
+    const counts = new Map<string, number>()
+    const checked = new Set<string>()
+    /** Each flow this person lists, by its resolved path: the ref it is first listed by, and its valid names. */
+    const listed = new Map<string, { ref: string; names: Set<string> }>()
+    for (const sop of person.sops) {
+      const name = sopName(sop)
+      if (!SopName.safeParse(name).success) {
+        const suggested = suggestedName(name)
+        yield repoIssue(file, "sop.name_invalid", `${sop.flow} is named ${JSON.stringify(name)} after its file,`
+          + " which isn't an SOP name: lowercase letters and digits, with single - or _ between them; give the entry"
+          + ` a name${suggested === null ? "" : `, such as \`name: ${suggested}\``}`)
+      } else {
+        counts.set(name, (counts.get(name) ?? 0) + 1)
+      }
+      if (sop.flow.includes("\0")) continue
+      const resolved = resolvePath(path.resolve(base, sop.flow))
+      if (SopName.safeParse(name).success) {
+        const flows = named.get(name) ?? new Map<string, Set<string>>()
+        named.set(name, flows.set(resolved, (flows.get(resolved) ?? new Set()).add(handle)))
+        const entry = listed.get(resolved) ?? { ref: sop.flow, names: new Set<string>() }
+        listed.set(resolved, { ...entry, names: entry.names.add(name) })
+      }
+      // An absolute ref, one outside the repo and a missing one are checkFlows' to report.
+      if (checked.has(resolved) || path.isAbsolute(sop.flow) || outsideRoot(repo.root, resolved) || !isFile(resolved)) {
+        continue
+      }
+      checked.add(resolved)
+      if (!loaded.has(resolved)) loaded.set(resolved, await loadedFlow(repo.root, resolved))
+      const flow = loaded.get(resolved)
+      if (flow != null) for (const [code, message] of sopFlowProblems(sop.flow, flow)) yield repoIssue(file, code, message)
+    }
+    for (const [name, count] of counts) {
+      if (count < 2) continue
+      yield repoIssue(file, "sop.listed_twice",
+        `the SOP name ${name} is listed ${count === 2 ? "twice" : `${count} times`}; list each SOP once`)
+    }
+    for (const { ref, names } of listed.values()) {
+      if (names.size < 2) continue
+      const all = [...names]
+      yield repoIssue(file, "sop.flow_named_twice", `${ref} is listed under the names ${all.slice(0, -1).join(", ")}`
+        + ` and ${all.at(-1)}, and each name keeps its own notes; list the flow once`, "warning")
+    }
+  }
+  for (const [name, flows] of [...named].sort(([a], [b]) => a.localeCompare(b))) {
+    if (flows.size < 2) continue
+    const listed = [...flows].map(([resolved, handles]) =>
+      `${shownFlow(repo.root, resolved)} (${[...handles].map((handle) => `@${handle}`).join(", ")})`)
+    const message = `the SOP name ${name} names ${listed.slice(0, -1).join(", ")} and ${listed.at(-1)}; every run of`
+      + " one SOP shares its notes, so give each flow its own name"
+    const handles = new Set([...flows.values()].flatMap((each) => [...each]))
+    for (const handle of [...handles].sort()) yield repoIssue(personPath(handle), "sop.name_clash", message)
+  }
+}
+
+/** The flow at `file`, loaded confined to the repo at `root`, or null when it doesn't load or is a library. */
+async function loadedFlow(root: string, file: string): Promise<ComposedFlow | null> {
+  try {
+    const flow = await loadConfined(root, file)
+    return flow.library === null ? flow : null
+  } catch {
+    return null
+  }
+}
+
+/** What's wrong with `flow` as an SOP, each as `[code, message]`; `ref` is how its person names it. */
+function sopFlowProblems(ref: string, flow: ComposedFlow): [string, string][] {
+  const problems: [string, string][] = []
+  const declared = new Set(flow.input.map((parameter) => parameter.name))
+  if (CHAT_JOB_INPUTS.every((name) => declared.has(name))) {
+    problems.push(["sop.chat_shaped", `${ref} declares summary, history and turns, the inputs a chat's job binds; a`
+      + " chat is started as a chat, not as an SOP, so take it out of sops"])
+  }
+  for (const parameter of flow.input) {
+    const type = parameter.contract?.type as Shape | undefined
+    const memory = type?.kind === "memory"
+    if (SOP_MEMORIES.includes(parameter.name)) {
+      if (!memory || type.memory !== "FileMemory") {
+        problems.push(["sop.memory_input", `${ref}'s ${parameter.name} input isn't a FileMemory; the office binds a`
+          + ` FileMemory there, so declare \`${parameter.name}: !FileMemory\``])
+      }
+    } else if (memory) {
+      problems.push(["sop.memory_input", `${ref} declares the memory ${parameter.name}; the office binds only profile,`
+        + " the person's profile, and notes, the SOP's own notes, so remove it"])
+    }
+  }
+  const reads = `${MEMORY_READS.slice(0, -1).join(", ")} and ${MEMORY_READS.at(-1)}`
+  for (const node of profileWriters(flow)) {
+    problems.push(["sop.profile_write", `${ref}'s ${node} may write the profile; the profile is read-only to an SOP, so`
+      + ` grant only its ${reads} tools`])
+  }
+  return problems
+}
+
 const CHECKS: Check[] = [checkIdCase, checkLabels, checkManagers, checkCeo, checkGroups, checkPersonGroups, checkAssets,
-  checkFlows, checkSkills, checkProfiles, checkDevices, checkFolders, checkMcpServers, checkRules]
+  checkFlows, checkSkills, checkProfiles, checkDevices, checkFolders, checkMcpServers, checkRules, checkSops]

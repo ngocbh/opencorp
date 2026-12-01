@@ -30,3 +30,12 @@ export function ruleWords(pattern: string): string[] | null {
   if (pattern === "") return []
   return RulePattern.safeParse(pattern).success ? pattern.split(" ") : null
 }
+
+/** `sop`'s name: its own, or else its flow file's stem (the file name without its last extension), whatever that
+ *  holds; the office's lint reports a stem that isn't a `SopName`. */
+export function sopName(sop: { readonly flow: string; readonly name?: string | null }): string {
+  if (sop.name != null) return sop.name
+  const file = sop.flow.slice(sop.flow.lastIndexOf("/") + 1)
+  const dot = file.lastIndexOf(".")
+  return dot > 0 ? file.slice(0, dot) : file
+}

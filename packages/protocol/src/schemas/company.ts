@@ -33,9 +33,16 @@ export const HarnessPolicy = z.strictObject({
 })
 export type HarnessPolicy = z.input<typeof HarnessPolicy>
 
+/** An SOP's name: lowercase letters and digits, with single `-` or `_` between them, at most 64 characters. It names
+ *  the SOP's notes, `sops/<name>/memory/` in the company repo, so it is a plain folder name. */
+export const SopName = z.string().max(64).regex(/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/u)
+export type SopName = z.input<typeof SopName>
+
+/** An SOP a person may run: its flow, relative to the person's folder, and its name, the flow file's stem when null
+ *  (`sopName`). */
 export const Sop = z.strictObject({
   flow: z.string(),
-  gate: z.boolean().default(false),
+  name: SopName.nullable().default(null),
 })
 export type Sop = z.input<typeof Sop>
 
