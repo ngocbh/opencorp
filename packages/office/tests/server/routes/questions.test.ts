@@ -16,7 +16,8 @@ import { InvalidTransition, type QuestionRecord, type Store } from "../../../src
 import type { FakeLLM, ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { ASK_MANAGER, card, fakeLlm, makeHarness, noWorkersLeft, ROOT, status, texts } from "../../features/chat/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
-import { question, recordEvents, session } from "../../runtime/store/helpers.ts"
+import { question, recordEvents, session, workItem } from "../../runtime/store/helpers.ts"
+import { Answers } from "../../../src/runtime/questions/ask.ts"
 import { git } from "../../company/helpers.ts"
 import {
   CEO,
@@ -154,7 +155,7 @@ test("dismiss a carried discussion", async () => {
   const { sock } = await served(office)
   const s = office.store.createSession(session())
   const old = office.store.addQuestion(question(s.id))
-  const q = office.store.addQuestion(question(s.id))
+  const q = office.store.addQuestion(question(s.id, { addressee: CEO }))
   office.store.updateQuestion(q.id, { carried_from: old.id })
   const r = await post(sock, `/questions/${q.id}/carried/dismiss`, null)
   expect(r.status).toBe(200)
@@ -392,7 +393,7 @@ test("only a question's addressee answers it, chats about it, sends it back or s
   expect([r.status, (r.json() as Question).answered_by]).toEqual([200, "ava"])
 })
 
-test("the asking chat's person takes a question addressed elsewhere, once, then answers it", async () => {
+test("the asking chat's person takes a question to the manager, once, then answers it, which closes its item", async () => {
   const office = makeOffice()
   wire(office)
   const { sock } = await served(office, { tokens: true })
@@ -400,7 +401,10 @@ test("the asking chat's person takes a question addressed elsewhere, once, then 
   const token = newToken()
   giveDevice(office.paths.company, CEO, "mac", token)
   const ceo = bearer(token)
-  const q = openQuestion(office, { addressee: "ava" })
+  // As Answers' listener: an item the question filed closes once it is answered.
+  new Answers(office.store)
+  const item = office.store.createWorkItem(workItem({ kind: "question", requester: "minh", assignee: "ava" }))
+  const q = openQuestion(office, { addressee: "ava", work_item_id: item.id })
   // Only the chat's person (its opener, the CEO) may take it: not ava, its addressee.
   let r = await post(sock, `/questions/${q.id}/take`, null, ava)
   expect([r.status, errorOf(r)]).toEqual([403, "forbidden"])
@@ -416,6 +420,7 @@ test("the asking chat's person takes a question addressed elsewhere, once, then 
   expect([r.status, errorOf(r)]).toEqual([403, "forbidden"])
   r = await post(sock, `/questions/${q.id}/answer`, { answer: "pg", answer_kind: "text" }, ceo)
   expect([r.status, (r.json() as Question).answered_by]).toEqual([200, CEO])
+  expect(office.store.getWorkItem(item.id)).toMatchObject({ status: "done", resolved_by: CEO })
   r = await post(sock, `/questions/${q.id}/take`, null, ceo)
   expect([r.status, errorOf(r)]).toEqual([409, "not_open"])
   r = await post(sock, `/questions/${ULID}/take`, null, ceo)

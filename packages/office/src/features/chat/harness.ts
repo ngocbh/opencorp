@@ -463,9 +463,11 @@ export class ChatHarness implements SessionHarness {
   }
 
   async prompt(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
-    // Only a harness session waits for the check: a chat's message reaches its actor before an Esc sent after it.
-    if (this.store.getSession(sessionId)?.kind === "instrument") await this.#mayWrite(sessionId, by)
-    this.#mayDiscuss(sessionId, by)
+    // Only a harness session or a side chat waits for the check: a chat's message reaches its actor before an Esc
+    // sent after it.
+    const kind = this.store.getSession(sessionId)?.kind
+    if (kind === "instrument") await this.#mayWrite(sessionId, by)
+    if (kind === "side") await this.#mayDiscuss(sessionId, by)
     const claude = this.#claudeFor(sessionId)
     if (claude) return claude.prompt(sessionId, text, { by })
     const codex = this.#codexFor(sessionId)
@@ -473,9 +475,11 @@ export class ChatHarness implements SessionHarness {
   }
 
   async steer(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
-    // Only a harness session waits for the check: a chat's message reaches its actor before an Esc sent after it.
-    if (this.store.getSession(sessionId)?.kind === "instrument") await this.#mayWrite(sessionId, by)
-    this.#mayDiscuss(sessionId, by)
+    // Only a harness session or a side chat waits for the check: a chat's message reaches its actor before an Esc
+    // sent after it.
+    const kind = this.store.getSession(sessionId)?.kind
+    if (kind === "instrument") await this.#mayWrite(sessionId, by)
+    if (kind === "side") await this.#mayDiscuss(sessionId, by)
     const claude = this.#claudeFor(sessionId)
     if (claude) return claude.steer(sessionId, text, { by })
     const codex = this.#codexFor(sessionId)
@@ -485,8 +489,7 @@ export class ChatHarness implements SessionHarness {
   /** A message from `by` for the chat's next turn (`SessionActor.queue`); anyone who may prompt may queue. A Codex or
    *  Claude Code session keeps no queue, and refuses it `422 not_supported`. */
   async queue(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
-    this.#chatOnly(sessionId)
-    this.#mayDiscuss(sessionId, by)
+    if (this.#chatOnly(sessionId).kind === "side") await this.#mayDiscuss(sessionId, by)
     return this.#actor(sessionId).queue(text, { by })
   }
 
@@ -690,14 +693,17 @@ export class ChatHarness implements SessionHarness {
     }
   }
 
-  /** Refused 403 unless `by` (the side chat's opener when null) may discuss side session `sessionId`'s question: its
-   *  addressee (`mayAnswer`), since what is said there goes to the asker with the answer. Any other session passes. */
-  #mayDiscuss(sessionId: string, by: string | null): void {
+  /** Refused 403 unless `by` may discuss side session `sessionId`'s question: its addressee (`mayAnswer`), since what
+   *  is said there goes to the asker with the answer. `by` null is the side chat's opener, else the asking session's
+   *  approver. Any other session passes. */
+  async #mayDiscuss(sessionId: string, by: string | null): Promise<void> {
     const session = this.store.getSession(sessionId)
     if (session?.kind !== "side" || session.question_id === null) return
     const question = this.store.getQuestion(session.question_id)
-    const who = by ?? session.opened_by
-    if (question !== undefined && (who === null || !mayAnswer(question, { person: who }))) {
+    if (question === undefined) return
+    const asker = this.store.getSession(question.session_id)
+    const who = by ?? session.opened_by ?? (asker === undefined ? null : await this.#approverOf(asker))
+    if (who === null || !mayAnswer(question, { person: who })) {
       throw new HarnessError(403, "forbidden", `only @${question.addressee} may chat about this question`)
     }
   }

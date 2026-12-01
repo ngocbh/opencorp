@@ -133,6 +133,46 @@ async function refusal(action: () => Promise<unknown>): Promise<HarnessError> {
   throw new Error("expected a HarnessError")
 }
 
+test("only the addressee acts on a card in process too: anyone else is refused 403 before anything happens", async () => {
+  const office = makeOffice()
+  const { cards, actor } = wire(office)
+  const q = card(office, { addressee: "kai", options: ["Retry"], discussion: [{ role: "user", text: "why?" }] })
+  const actions: [string, () => Promise<unknown>][] = [
+    ["answer", () => cards.answer(q.id, "Retry", "option", { by: CEO })],
+    ["side", () => cards.openSide(q.id, "why?", { by: CEO })],
+    ["send back", () => cards.sendBack(q.id, "", { by: CEO })],
+    ["stop", () => cards.stop(q.id, { by: CEO })],
+    // With no one named, the chat's person (the CEO) acts: still not who it asks.
+    ["answer as the chat's person", () => cards.answer(q.id, "Retry", "option")],
+    ["stop as the chat's person", () => cards.stop(q.id)],
+  ]
+  for (const [name, action] of actions) {
+    const error = await refusal(action)
+    expect([name, error.status, error.code]).toEqual([name, 403, "forbidden"])
+  }
+  expect(() => cards.dismissCarried(q.id, { by: CEO })).toThrow(HarnessError)
+  expect([actor.answered, actor.interrupted]).toEqual([[], []])
+  expect(office.store.getQuestion(q.id)).toMatchObject({ status: "open", side_session_id: null })
+  const answered = await cards.answer(q.id, "Retry", "option", { by: "kai" })
+  expect([answered.answered_by, actor.answered]).toEqual(["kai", [[q.id, "Retry", "option", "kai"]]])
+})
+
+test("taking a question hands it to the asking chat's person only, once, and only while it is open", async () => {
+  const office = makeOffice()
+  const { cards } = wire(office)
+  const q = card(office, { addressee: "kai" })
+  for (const by of ["kai", "lan"]) {
+    const error = await refusal(() => cards.take(q.id, { by }))
+    expect([error.status, error.code]).toEqual([403, "forbidden"])
+  }
+  const taken = await cards.take(q.id, { by: CEO })
+  expect([taken.addressee, taken.fallback_note]).toEqual([CEO, `@${CEO} took the question`])
+  expect(await cards.take(q.id, { by: CEO })).toEqual(taken)
+  await cards.answer(q.id, "pg", "text", { by: CEO })
+  expect((await refusal(() => cards.take(q.id, { by: CEO }))).code).toBe("not_open")
+  expect((await refusal(() => cards.take(newId(), { by: CEO }))).code).toBe("not_found")
+})
+
 test("an ask nodes card cant be sent back or stopped and takes a record keyed by header", async () => {
   const office = makeOffice()
   const { cards, actor } = wire(office)

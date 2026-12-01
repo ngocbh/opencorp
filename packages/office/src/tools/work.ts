@@ -41,9 +41,8 @@ const SPACES = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u20
  * `repo` is the run's pinned company repo (for the thread's person, the caller's manager, the people it may ask and
  * valid assignees). `ask_question` hands `onQuestion` its question, stored once per yian call id (a call without one
  * is refused), and replies pending until its addressee answers; then the same call gets the formatted answer. Its
- * addressee comes from `to` and `repo`, never from the model's text: none, the thread's person (the session's
- * approver); `manager`, the caller's manager, with a work item for them stored in the same transaction; `@handle`, that
- * person. Refused at once: an unknown handle, the caller itself, `starter` (no thread has one here), any other `to`,
+ * addressee is who `to` names in `repo`: with none, the thread's person (the session's approver); `manager`, the
+ * caller's manager, with a work item for them stored in the same transaction; `@handle`, that person. Refused at once: an unknown handle, the caller itself, `starter` (no thread has one here), any other `to`,
  * and a thread nobody may answer for. The item is closed (or cancelled) when the answer (or the expiry) is stored,
  * not here. `comment` reaches only the work items the caller can see, by the work_items tools' rule around the
  * session's work item; any other id is "no work item", as an unknown one is. A tool's error reaches the model as

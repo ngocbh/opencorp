@@ -51,7 +51,7 @@ it is open answers it. They may also ask their manager, who gets a work item for
 handle.
 
 Only the person asked answers a card, chats about it, sends it back or stops it. Anyone else sees one line above the
-prompt, such as `Minh asks: Which database? · waiting on @kai`, and what they type is a message to the chat. In your
+prompt, such as `@minh asks: Which database? · waiting on @kai`, and what they type is a message to the chat. In your
 own chat, `/take` answers a question waiting on someone else yourself: its card comes to you, with a note that you
 took it.
 
