@@ -1,6 +1,6 @@
-/** Who may answer a question, and handing one to a person. */
+/** Who may answer a question, the starter chat a thread's question goes to, and handing one to a person. */
 import { expect, test } from "bun:test"
-import { fallBack, mayAnswer } from "../../../src/runtime/questions/addressee.ts"
+import { fallBack, mayAnswer, starterChat, starterTakesNone } from "../../../src/runtime/questions/addressee.ts"
 import { NotAddressed } from "../../../src/runtime/store/store.ts"
 import { openStore, question, session } from "../store/helpers.ts"
 
@@ -63,4 +63,45 @@ test("who answered follows from who answers: the person, the session's person, o
   expect(() => store.answerQuestion(toSession.id, "B", "text", { session: sid })).toThrow(NotAddressed)
   expect(store.answerQuestion(toSession.id, "B", "text", { session: thread.id }).answered_by).toBe("kai")
   expect(store.answerQuestion(closed.id, "[interrupted by the user]", "interrupted", "office").answered_by).toBeNull()
+})
+
+test("a thread's starter chat is its own: the employee's live yian chat whose run started it, not ending", () => {
+  const store = openStore()
+  const chat = store.createSession(session({ person: "minh", run_ids: ["run-0", "run-1"] }))
+  const thread = (over: Partial<Parameters<typeof session>[0]> = {}) =>
+    session({
+      kind: "sop",
+      started_from: { session_id: chat.id, run_id: "run-0", node_id: "reply", trusted: true },
+      ...over,
+    })
+  expect(starterChat(store, thread())?.id).toBe(chat.id)
+  // No starter; a starter gone, or another employee's chat, or a run of the chat that didn't start it.
+  expect(starterChat(store, thread({ started_from: null }))).toBeUndefined()
+  const gone = { session_id: "01JA1S000000000000000000ZZ", run_id: "run-0", node_id: null, trusted: false }
+  expect(starterChat(store, thread({ started_from: gone }))).toBeUndefined()
+  expect(starterChat(store, thread({ person: "kai" }))).toBeUndefined()
+  expect(starterChat(store, thread({ started_from: { ...thread().started_from!, run_id: "run-9" } }))).toBeUndefined()
+  // A chat that is ending or ended, an SOP thread or another harness's session takes no question.
+  for (const over of [{ status: "ending" }, { status: "ended" }, { kind: "sop" }, { harness: "codex" }] as const) {
+    store.updateSession(chat.id, over)
+    expect(starterChat(store, thread())).toBeUndefined()
+    store.updateSession(chat.id, { status: "idle", kind: "main", harness: "yian" })
+  }
+  expect(starterChat(store, thread())?.id).toBe(chat.id)
+})
+
+test("a card asked of a starter that takes no question says which and why", () => {
+  expect(starterTakesNone(undefined)).toBe("Asked of the session that started this thread, which is gone.")
+  expect(starterTakesNone(session({ status: "ended" }))).toBe("Asked of the chat that started this thread, which has ended.")
+  expect(starterTakesNone(session({ status: "ending" }))).toBe("Asked of the chat that started this thread, which has ended.")
+  expect(starterTakesNone(session({ status: "idle", person: "kai" }))).toBe(
+    "Asked of the chat that started this thread, which can't take it.",
+  )
+  const sop = { kind: "sop", name: "review r1", sop: { name: "review", inputs: {} } } as const
+  expect(starterTakesNone(session({ ...sop, status: "idle" }))).toBe(
+    "Asked of review r1, the thread that started this one: an SOP thread takes no questions.",
+  )
+  expect(starterTakesNone(session({ ...sop, status: "failed" }))).toBe(
+    "Asked of review r1, the thread that started this one, which has ended.",
+  )
 })
