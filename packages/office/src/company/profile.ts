@@ -19,6 +19,7 @@ import { Handle } from "@opencorp/protocol"
 import { errno } from "./flows.ts"
 import { type CompanyGit, oneLine } from "./git.ts"
 import { profilePath } from "./loader.ts"
+import { appliedMember } from "./sop_notes.ts"
 
 /** The profile's file in its memory folder: the FileMemory's index, whose text is a chat's recall. */
 export const PROFILE_INDEX = "profile.md"
@@ -84,11 +85,6 @@ export class ProfileRefused extends Error {
 /** `profile(@<handle>): <source>`, one line whatever the caller sent. */
 export function commitMessage(handle: string, source: string): string {
   return `profile(@${oneLine(handle)}): ${oneLine(source)}`
-}
-
-/** The member a change that applied wrote: its result's `path`; null for one that didn't apply. */
-function appliedPath(applied: Applied): string | null {
-  return applied.ok && typeof applied.result.path === "string" ? applied.result.path : null
 }
 
 /** A signal that never aborts, for the office's own writes, which the memory's lock timeout bounds. */
@@ -185,7 +181,7 @@ export class GitProfileStore {
           await session.close()
         }
       },
-      appliedPath,
+      appliedMember,
       source,
     )
     if (applied.ok) return { version: applied.result.hash as string, commit }
