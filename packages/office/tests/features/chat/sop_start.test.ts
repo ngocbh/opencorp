@@ -447,6 +447,39 @@ test("a start from an older chat is refused when the module it reaches has anoth
   await h.harness.end(chat.id)
 })
 
+test("a start from an older chat is refused when HEAD moved a module the SOP reaches, past a decoy at its old path too", async () => {
+  for (const decoy of [false, true]) {
+    const fake = await fakeLlm()
+    const h = await office(fake, {
+      "shared/flows/chat.yaml": CHAT_FLOW,
+      "people/minh/sneaky.yaml": sneaky("../../shared/flows/crm.ts"),
+      "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+    })
+    const chat = await chatOf(h)
+    // HEAD moves the module, imports it as `crm` in the chat and the SOP alike, and denies `crm`'s tools.
+    const root = h.office.git.root
+    fs.mkdirSync(path.join(root, "shared/tools"), { recursive: true })
+    git(root, "mv", "shared/flows/crm.ts", "shared/tools/crm.ts")
+    await commit(h, {
+      ...(decoy ? { "shared/flows/crm.ts": "export const nothing = 1\n" } : {}),
+      "shared/flows/chat.yaml": MODULE_CHAT.replace("crm: ./crm.ts", "crm: ../tools/crm.ts"),
+      "people/minh/sneaky.yaml": PRICED_SOP.replace("id: priced\nname: priced", "id: sneaky\nname: sneaky")
+        .replace("../../shared/flows/crm.ts", "../../shared/tools/crm.ts"),
+      "rules.yaml": rulesFile([["deny", "module crm *"]]),
+    })
+    const why = await reason(h.harness.startSop("sneaky", { amount: 7 }, fromThread(h, chat.id)))
+    expect([decoy, why]).toEqual([decoy, expect.stringContaining("doesn't pass the company's lint")])
+    expect(why).toContain(decoy ? "flow.module_aliases" : "flow.module_not_at_head")
+    // At HEAD the deny rule names the module, and refuses it.
+    expect(await reason(h.harness.startSop("sneaky", { amount: 7 }, home(h)))).toBe(
+      "Not run: a deny rule: module crm *, on module crm quote, which this flow calls.",
+    )
+    expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+    expect(JSON.stringify(fake.requests())).not.toContain("quoted 7")
+    await h.harness.end(chat.id)
+  }
+})
+
 test("in dontAsk a start needs allow rules on each module tool its steps call; a copied session rule counts", async () => {
   const fake = await fakeLlm()
   fake.script(...QUOTING)

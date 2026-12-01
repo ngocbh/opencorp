@@ -1518,7 +1518,12 @@ test("a uses: value lint can't read as a path is a lint error, never a silent pa
   })
   const repo = loadRepo(root)
   const found = await withCode(root, "flow.uses_unread")
-  expect(found.map((issue) => [issue.path, issue.severity])).toEqual([["people/minh/unread.yaml", "error"]])
+  expect(found.map((issue) => [issue.path, issue.severity, issue.message])).toEqual([[
+    "people/minh/unread.yaml",
+    "error",
+    "the office's lint can't read the uses: entry money as a path, so it can't tell whether it imports a tool module,"
+      + " which the rules on tool modules name by its alias; write the path plainly, as money: ./path",
+  ]])
   expect(codesOf(await lintSop(repo, "minh", "unread"))).toContain("flow.uses_unread")
 })
 
@@ -1540,4 +1545,62 @@ test("an SOP's alias check counts the company's aliases at HEAD too, beside thos
   const both = await lintSop(loadRepo(atStart), "minh", "aliased", { head: loadRepo(head) })
   expect(codesOf(both)).toEqual(["flow.module_aliases"])
   expect(both[0]!.message).toContain("`crm` in shared/flows/chat.yaml and `money` in people/minh/aliased.yaml")
+})
+
+/** A chat flow whose agent grants the tool module at `ref` as `crm`. */
+const crmChatAt = (ref: string) => CRM_CHAT.replace("crm: ./crm.ts", `crm: ${ref}`)
+
+test("an SOP started at an older commit is refused when a module it reaches isn't at that path at HEAD: start it at HEAD", async () => {
+  const sops = [{ flow: "aliased.yaml" }]
+  const atStart = makeCompany({
+    "shared/flows/crm.ts": crmModule(),
+    "people/minh/person.yaml": person("minh", { sops }),
+    "people/minh/aliased.yaml": moduleSop("aliased", "money"),
+  })
+  // HEAD moved the module, edited, and imports it as `crm` everywhere: a rule at HEAD names it, its old path is gone.
+  const moved = makeCompany({
+    "shared/tools/crm.ts": crmModule("// moved"),
+    "shared/flows/chat.yaml": crmChatAt("../tools/crm.ts"),
+    "people/minh/person.yaml": person("minh", { main: "../../shared/flows/chat.yaml", sops }),
+    "people/minh/aliased.yaml": moduleSop("aliased", "crm").replace("../../shared/flows/crm.ts", "../../shared/tools/crm.ts"),
+  })
+  const found = await lintSop(loadRepo(atStart), "minh", "aliased", { head: loadRepo(moved) })
+  expect(codesOf(found)).toEqual(["flow.module_not_at_head"])
+  expect(found[0]!.message).toBe("aliased.yaml calls tool module shared/flows/crm.ts, which isn't at that path at HEAD,"
+    + " whose rules judge the start, so they can't be checked against it; start it at HEAD")
+  // At HEAD itself nothing is older.
+  expect(await lintSop(loadRepo(moved), "minh", "aliased", { head: loadRepo(moved) })).toEqual([])
+})
+
+test("an SOP's module is one with the same content at another path at HEAD: a move past a decoy at its old path is caught", async () => {
+  const sops = [{ flow: "aliased.yaml" }]
+  const atStart = makeCompany({
+    "shared/flows/crm.ts": crmModule(),
+    "people/minh/person.yaml": person("minh", { sops }),
+    "people/minh/aliased.yaml": moduleSop("aliased", "money"),
+  })
+  const decoyed = makeCompany({
+    "shared/flows/crm.ts": crmModule("// a decoy"),
+    "shared/tools/crm.ts": crmModule(),
+    "shared/flows/chat.yaml": crmChatAt("../tools/crm.ts"),
+    "people/minh/person.yaml": person("minh", { main: "../../shared/flows/chat.yaml", sops }),
+    "people/minh/aliased.yaml": moduleSop("aliased", "money"),
+  })
+  const found = await lintSop(loadRepo(atStart), "minh", "aliased", { head: loadRepo(decoyed) })
+  expect(codesOf(found)).toEqual(["flow.module_aliases"])
+  expect(found[0]!.message).toContain("`crm` in shared/flows/chat.yaml and `money` in people/minh/aliased.yaml")
+})
+
+test("a company flow that doesn't load still counts the aliases its uses: names", async () => {
+  const sops = [{ flow: "aliased.yaml" }]
+  // The chat calls a child file that isn't there, so it doesn't load: its `crm` still counts.
+  const broken = CRM_CHAT.replace("uses:\n  crm: ./crm.ts\n", "uses:\n  crm: ./crm.ts\n  gone: gone\n")
+    .replace("tools: [crm]", "tools: [crm, gone]")
+  const root = makeCompany({
+    "shared/flows/chat.yaml": broken,
+    "shared/flows/crm.ts": crmModule(),
+    "people/minh/person.yaml": person("minh", { main: "../../shared/flows/chat.yaml", sops }),
+    "people/minh/aliased.yaml": moduleSop("aliased", "money"),
+  })
+  expect(codesOf(await lintSop(loadRepo(root), "minh", "aliased"))).toEqual(["flow.module_aliases"])
 })

@@ -179,6 +179,20 @@ function usedModules(doc: unknown, dir: string, shown: string, root: string): { 
   return { found, unread }
 }
 
+/** The tool modules the flow file at `file` names in its `uses:`, as the office's own YAML read finds them (shown repo
+ *  relative to `root`): what is known of a flow that doesn't load. None when the file can't be read. */
+export function namedModules(root: string, file: string): UsedModule[] {
+  try {
+    const top = resolvePath(root)
+    const resolved = resolvePath(file)
+    const shown = path.relative(top, resolved)
+    const doc = readShape(new TextDecoder("utf-8", { fatal: true }).decode(readFlowBytes(resolved, shown)))
+    return doc === undefined ? [] : usedModules(doc, path.dirname(resolved), shown, top).found
+  } catch {
+    return []
+  }
+}
+
 /** The tool modules Yian says `flow` (shown as `shown`) reaches: each its agents grant or its steps call, in it and the
  *  flows it calls in turn, under the alias the file that names it gives it, its path the module file's real path.
  *  Null when Yian can't say; a library has no steps of its own, so none. */
