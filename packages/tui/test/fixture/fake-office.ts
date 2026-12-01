@@ -480,7 +480,8 @@ export function createFakeOffice(
     updateQuestion({ ...q, discussion: [...(q.discussion ?? []), { role: "user", text }], updated_at: now() })
   }
   /**
-   * The office's prompt: to a waiting session with an open `ask_user` question it answers that question; to an idle
+   * The office's prompt: to a waiting session with an open `ask_question` addressed to the sender it answers that
+   * question (anyone else's text is a message); to an idle
    * session it starts a reply; while a reply runs (busy) it is a steer (written to the transcript, no new reply);
    * otherwise, or while an interrupted reply ends, it is queued for the next reply.
    */
@@ -495,11 +496,12 @@ export function createFakeOffice(
       return Response.json({ ok: true })
     }
     if (s.kind === "side" && SIDE_EXIT.has(body.text.trim().toLowerCase())) throw refused()
+    const typer = actor ?? human()
     const asked = Object.values(state.questions)
-      .filter((q) => q.session_id === id && q.status === "open" && q.source === "ask_user")
+      .filter((q) => q.session_id === id && q.status === "open" && q.source === "ask_question" && q.addressee === typer)
       .toSorted((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0]
     if (s.status === "waiting" && asked) {
-      close(asked.id, { answer: body.text, answer_kind: "text", answered_by: actor ?? human() })
+      close(asked.id, { answer: body.text, answer_kind: "text", answered_by: typer })
       return Response.json({ ok: true })
     }
     userMessage(id, body.text, actor)
@@ -549,13 +551,13 @@ export function createFakeOffice(
     for (const fn of prompts) fn(sessionId, { text })
   }
   /**
-   * Esc: answers the open `ask_user` questions and approval cards (of one run, when given) and stops the reply. The
+   * Esc: answers the open `ask_question` questions and approval cards (of one run, when given) and stops the reply. The
    * session stays busy until the stopped reply ends (`onInterrupt` drivers call `replyEnded`), and
    * messages sent meanwhile wait for the next reply.
    */
   function interrupt(s: Session, runId?: string) {
     if (s.status === "busy") interrupted.add(s.id)
-    const held = (q: Question) => q.source === "ask_user" || q.source === "approval"
+    const held = (q: Question) => q.source === "ask_question" || q.source === "approval"
     for (const q of Object.values(state.questions))
       if (q.session_id === s.id && q.status === "open" && held(q) && (!runId || q.run_id === runId))
         close(q.id, { answer: "[interrupted by the user]", answer_kind: "interrupted" })
@@ -634,16 +636,19 @@ export function createFakeOffice(
     if (q.source === "approval")
       throw fail(422, "approval_card", "An approval card takes only Yes or what the agent should do instead.")
   }
-  /** Opens a question in a session (the seeded one by default), as a harness `ask_user` would. */
+  /** Opens a question in a session (the seeded one by default), as an agent's `ask_question` would, addressed to the
+   *  session's opener, else the company's human, unless `fields` says. */
   function addQuestion(fields: Partial<Question>) {
     const at = now()
+    const sessionId = fields.session_id ?? state.sessions[0]?.id ?? ""
     const q: Question = {
       id: nextId(),
-      session_id: state.sessions[0]?.id ?? "",
+      session_id: sessionId,
       run_id: "run-1",
       node_id: null,
-      source: "ask_user",
+      source: "ask_question",
       asker: "minh",
+      addressee: state.sessions.find((s) => s.id === sessionId)?.opened_by ?? human(),
       question: "Proceed?",
       status: "open",
       created_at: at,
@@ -1507,14 +1512,27 @@ export function createFakeOffice(
       "/questions/:id/stop",
       ({ params }) => {
         const q = openModelQuestion(params.id, "cannot_stop")
-        // Stopping a live main chat's ask_user or approval card is Esc on that chat, for every open one of its run.
+        // Stopping a live main chat's model question or approval card is Esc on that chat, for every open one of its run.
         const asker = session(q.session_id)
-        const esc = q.source === "ask_user" || q.source === "approval"
+        const esc = q.source === "ask_question" || q.source === "approval"
         if (esc && asker.kind === "main" && LIVE.includes(asker.status)) {
           interrupt(asker, q.run_id)
           return Response.json(question(q.id))
         }
         return Response.json(close(q.id, { answer: "[interrupted by the user]", answer_kind: "interrupted" }))
+      },
+    ],
+    [
+      "POST",
+      "/questions/:id/take",
+      ({ params }) => {
+        const q = question(params.id)
+        if (q.status !== "open") throw fail(409, "not_open", `question ${q.id} is ${q.status}, not open`)
+        const by = human()
+        if (q.addressee === by) return Response.json(q)
+        const note = `@${by} took the question`
+        const taken = { ...q, addressee: by, addressee_session: null, fallback_note: note, updated_at: now() }
+        return Response.json(updateQuestion(taken))
       },
     ],
     [

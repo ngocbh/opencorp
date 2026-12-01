@@ -13,12 +13,14 @@ import { buildAnswer, cardModel } from "./answer"
 import { leaveBindings } from "./leave"
 import { QUESTION_MODE, QuestionView, type QuestionViewHandle } from "./question-view"
 import { display } from "../../util/printable"
+import { addressedTo, sessionOwner } from "../session/speakers"
 
 /**
  * The open question card for an office question, with options and a box to type an answer: `QuestionView` with who
  * asks, "Chat about this", "Send discussion back", and Esc then `y` to stop the asker. A question carried from an
  * expired one shows that discussion, which can be dismissed. It stays mounted, `hidden`, while its side chat shows,
- * so page answers survive the chat.
+ * so page answers survive the chat. Only its addressee gets the answers and actions; anyone else reads whom it waits
+ * on. A note says why a question came to its addressee from elsewhere.
  */
 export function QuestionCard(props: {
   question: Question | undefined
@@ -37,7 +39,12 @@ export function QuestionCard(props: {
   // The card stays mounted while its question is replaced by a newer copy (a reconnect re-reads
   // it); keep the last copy for the moment the question goes before the card does.
   const question = createMemo<Question>((prev) => props.question ?? prev, props.question!)
-  const model = createMemo(() => cardModel(question()))
+  // Whether this TUI's person may act on it: the office refuses anyone else.
+  const mine = createMemo(() => {
+    const session = office.state.sessions.find((s) => s.id === question().session_id)
+    return addressedTo(question(), office.person ?? sessionOwner(session, office.state.people))
+  })
+  const model = createMemo(() => (mine() ? cardModel(question()) : undefined))
   const [confirming, setConfirming] = createSignal(false)
 
   // The context header: who asks, and for which work item. The store has a work item only once
@@ -62,20 +69,26 @@ export function QuestionCard(props: {
     return id ? (office.state.questions[id] ?? earlierFetched()) : undefined
   })
   // An ask node is never interrupted, so its card has no stop.
-  const stoppable = createMemo(() => question().source !== "ask")
+  const stoppable = createMemo(() => mine() && question().source !== "ask")
   const context = createMemo(() => {
     const item = workItem()
-    return item ? `${asker()} asks · work item "${item.title}"` : `${asker()} asks`
+    const asks = item ? `${asker()} asks · work item "${item.title}"` : `${asker()} asks`
+    const note = question().fallback_note
+    return note ? `${asks} · ${display(note)}` : asks
   })
 
   // The office's own actions come after the answer rows and never count as options.
-  const actions = createMemo(() => [
-    { label: "Chat about this", key: "ctrl+o", run: () => props.onChat() },
-    ...(stoppable() && (question().discussion?.length || question().carried_from)
-      ? [{ label: "Send discussion back", key: "", run: () => sendBack() }]
-      : []),
-    ...(question().carried_from ? [{ label: "Dismiss earlier discussion", key: "", run: () => dismiss() }] : []),
-  ])
+  const actions = createMemo(() =>
+    mine()
+      ? [
+          { label: "Chat about this", key: "ctrl+o", run: () => props.onChat() },
+          ...(stoppable() && (question().discussion?.length || question().carried_from)
+            ? [{ label: "Send discussion back", key: "", run: () => sendBack() }]
+            : []),
+          ...(question().carried_from ? [{ label: "Dismiss earlier discussion", key: "", run: () => dismiss() }] : []),
+        ]
+      : [],
+  )
 
   let view: QuestionViewHandle | undefined
 
@@ -193,7 +206,7 @@ export function QuestionCard(props: {
         ...(stoppable()
           ? [{ key: "escape", desc: "Stop the asker", group: "Question", cmd: () => setConfirming(true) }]
           : []),
-        { key: "ctrl+o", desc: "Chat about this", group: "Question", cmd: () => props.onChat() },
+        ...(mine() ? [{ key: "ctrl+o", desc: "Chat about this", group: "Question", cmd: () => props.onChat() }] : []),
         // Ctrl+C on an empty box, or off the box, leaves the view as it does in the chat; it never stops the question.
         ...leaveBindings(tuiConfig.keybinds.get("app.exit")),
       ]}
@@ -230,7 +243,9 @@ export function QuestionCard(props: {
           <Show when={question().title}>
             <text fg={theme.text}>{display(question().question)}</text>
           </Show>
-          <text fg={theme.warning}>This question can't be answered here yet.</text>
+          <text fg={theme.warning}>
+            {mine() ? "This question can't be answered here yet." : `Waiting on @${question().addressee}.`}
+          </text>
         </box>
       </Show>
     </QuestionView>

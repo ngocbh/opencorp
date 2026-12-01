@@ -1,4 +1,4 @@
-import type { Person, Session } from "@opencorp/protocol"
+import type { Person, Question, Session } from "@opencorp/protocol"
 
 /**
  * The session's owner, the one person whose keys its shells take and whose word wins in it: who opened it, else the
@@ -19,4 +19,13 @@ export function speakerLabel(author: string | null | undefined, owner: string | 
   if (author && author !== owner) return `@${author}`
   if (!owner) return "the owner"
   return `${people.find((p) => p.handle === owner)?.name ?? `@${owner}`} (owner)`
+}
+
+/**
+ * Whether `person` may act on `question`'s card, as the office decides it: it is addressed to them, and to no session.
+ * Unknown (`person` undefined) counts as theirs: the office refuses anyone else, and the card says why.
+ */
+export function addressedTo(question: Pick<Question, "addressee" | "addressee_session">, person: string | undefined) {
+  if (person === undefined) return true
+  return (question.addressee_session ?? null) === null && question.addressee === person
 }

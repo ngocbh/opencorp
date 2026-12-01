@@ -8,8 +8,9 @@ function q(fields: Partial<Question>): Question {
     session_id: "s1",
     run_id: "r1",
     node_id: null,
-    source: "ask_user",
+    source: "ask_question",
     asker: "minh",
+    addressee: "ngocbh",
     question: "Proceed?",
     status: "open",
     created_at: "2026-09-30T00:00:00Z",
@@ -19,7 +20,7 @@ function q(fields: Partial<Question>): Question {
 }
 const field = (f: Partial<AnswerField>): AnswerField => ({ name: "answer", type: "str", required: true, ...f })
 
-test("an ask_user question is one page: its options, then a typed answer; the answer is the plain value", () => {
+test("an ask_question question is one page: its options, then a typed answer; the answer is the plain value", () => {
   const m = cardModel(q({ question: "Retry?", options: ["yes", "no"] }))!
   expect(m.record).toBe(false)
   expect(m.pages).toEqual([

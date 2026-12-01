@@ -250,21 +250,13 @@ async function emitAndSettle(page: import("@playwright/test").Page, request: imp
 const workItemReads = async (request: import("@playwright/test").APIRequestContext) =>
   (await (await request.get("/__fixture/log")).json()).workItems as string[]
 
-test("an ask_manager card counts for its work item's assignee, read once", async ({ page, request }) => {
+test("a card counts for its addressee, as the office named it, and reads no work item", async ({ page, request }) => {
   await expect(row(page, /Lead/).getByTestId("needs-you")).toHaveText("1")
-  const again = card("Q-lead", "S-lead", "lead", { source: "ask_manager", work_item_id: "W1", updated_at: "2026-10-19T11:00:00.000Z" })
-  await emitAndSettle(page, request, [{ type: "question.updated", data: again }])
-  expect(await workItemReads(request)).toEqual(["W1"])
-})
-
-test("a work item that doesn't exist is asked for once", async ({ page, request }) => {
-  const gone = card("Q-lead", "S-lead", "lead", { source: "ask_manager", work_item_id: "W-gone" })
-  await request.post("/__fixture/set", { data: { questions: [acme().questions[0], gone] } })
-  await page.reload()
-  const gones = async () => (await workItemReads(request)).filter((id) => id === "W-gone").length
-  await expect.poll(gones).toBe(1)
-  await emitAndSettle(page, request, [{ type: "question.updated", data: { ...gone, updated_at: "2026-10-19T11:00:00.000Z" } }])
-  expect(await gones()).toBe(1)
+  // Lead's question to its manager, the CEO, now waits on Ann: it no longer needs the CEO.
+  const moved = card("Q-lead", "S-lead", "lead", { work_item_id: "W1", addressee: "ann", updated_at: "2026-10-19T11:00:00.000Z" })
+  await emitAndSettle(page, request, [{ type: "question.updated", data: moved }])
+  await expect(row(page, /Lead/).getByTestId("needs-you")).toHaveCount(0)
+  expect(await workItemReads(request)).not.toContain("W1")
 })
 
 test("a live status change shows without a reload", async ({ page, request }) => {

@@ -35,8 +35,8 @@ export const session = (id: string, who: string, status: Session["status"], over
      created_at: T, updated_at: T, ...over })
 
 export const card = (id: string, sessionId: string, asker: string, over: Partial<Question> = {}): Question =>
-  ({ id, session_id: sessionId, run_id: "r1", node_id: null, source: "ask_user", asker, question: "Which one?",
-     status: "open", created_at: T, updated_at: T, ...over })
+  ({ id, session_id: sessionId, run_id: "r1", node_id: null, source: "ask_question", asker, addressee: "ngocbh",
+     question: "Which one?", status: "open", created_at: T, updated_at: T, ...over })
 
 export const item = (id: string, title: string, over: Partial<WorkItem> = {}): WorkItem =>
   ({ id, title, kind: "task", status: "in_progress", requester: "ngocbh", created_at: T, updated_at: T, ...over })
@@ -44,7 +44,8 @@ export const item = (id: string, title: string, over: Partial<WorkItem> = {}): W
 /**
  * Acme: the CEO @ngocbh (human); @lead (agent, head of ENG) with @minh (also in OPS) and @kai under them; @ann
  * (human); @zoe, whose manager doesn't exist (unplaced); a file that doesn't parse. @minh is busy in Codex, @kai is
- * waiting on a card for the CEO, @lead is waiting on an ask_manager card whose work item W1 the CEO is assigned.
+ * waiting on a card for the CEO, @lead is waiting on a card to its manager, the CEO, whose work item W1 they are
+ * assigned.
  */
 export function acme(): Data {
   const people = [
@@ -68,7 +69,7 @@ export function acme(): Data {
       session("S-kai", "kai", "waiting", { opened_by: "ngocbh", cost: 0.42, waiting_on: ["ngocbh"] }),
       session("S-lead", "lead", "waiting", { cost: 0, waiting_on: ["ngocbh"] }),
     ],
-    questions: [card("Q-kai", "S-kai", "kai"), card("Q-lead", "S-lead", "lead", { source: "ask_manager", work_item_id: "W1" })],
+    questions: [card("Q-kai", "S-kai", "kai"), card("Q-lead", "S-lead", "lead", { work_item_id: "W1" })],
     costs: { minh: { usd: 0, unpriced_sessions: 1 }, kai: { usd: 0.42, unpriced_sessions: 0 } },
     workItems: {
       W1: item("W1", "Pick a database", { kind: "question", requester: "lead", assignee: "ngocbh" }),

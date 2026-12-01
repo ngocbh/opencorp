@@ -338,3 +338,32 @@ test("a question taller than the screen shows its answers only once read to the 
     office.stop()
   }
 })
+
+test("a question to someone else is a line saying whom it waits on; the chat's person takes it with /take and answers", async () => {
+  const office = createFakeOffice()
+  const s = office.state.sessions[0]
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  try {
+    await app.until((f) => f.includes("@minh · idle"))
+    const q = office.addQuestion({ session_id: s.id, question: "Ship it?", options: ["Ship", "Wait"], addressee: "kai" })
+    // No card: its answers aren't this person's, and the prompt stays for a message to the chat.
+    await app.until((f) => f.includes("Ship it? · waiting on @kai · /take to answer it yourself"))
+    expect(app.frame()).not.toContain("Wait")
+    await app.input.typeText("/take")
+    await app.until((f) => f.includes("Answer it myself"))
+    app.input.pressEnter()
+    await app.until(() => office.state.questions[q.id]!.addressee !== "kai")
+    expect(office.requests.some((r) => r.path === `/questions/${q.id}/take`)).toBe(true)
+    // Now theirs: the card shows its answers and why it came to them.
+    await app.until((f) => f.includes("took the question") && f.includes("Wait"))
+    app.input.pressKey("2")
+    await app.until(() => office.state.questions[q.id]!.status === "answered")
+    expect(office.requests.find((r) => r.path === `/questions/${q.id}/answer`)?.body).toEqual({
+      answer: "Wait",
+      answer_kind: "option",
+    })
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})

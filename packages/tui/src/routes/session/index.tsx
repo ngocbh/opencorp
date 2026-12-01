@@ -83,7 +83,7 @@ import { display } from "../../util/printable"
 import { useLocal } from "../../context/local"
 import { Composer } from "./composer"
 import { busyCounts, busyTab, childState, familyQuestions, HARNESS_TITLE, harnessFamily } from "./composer/tabs"
-import { sessionOwner, speakerLabel } from "./speakers"
+import { addressedTo, sessionOwner, speakerLabel } from "./speakers"
 import { NoteLine } from "./note-line"
 import { alwaysSeparate, InlineToolRow } from "./message-parts"
 import { context, use } from "./render-context"
@@ -235,8 +235,22 @@ export function Session(props: SessionProps) {
   const local = useLocal()
   const promptRef = usePromptRef()
   const session = createMemo(() => office.state.sessions.find((s) => s.id === props.sessionID))
-  // The open cards here: this session's own first, then, in a chat, its Codex and Claude Code sessions'.
-  const cards = createMemo(() => familyQuestions(office.state, props.sessionID))
+  // Who this TUI acts as: who the office said, else the session's owner.
+  const me = createMemo(() => office.person ?? sessionOwner(session(), office.state.people))
+  // The open cards here that this TUI's person answers: this session's own first, then, in a chat, its Codex and
+  // Claude Code sessions'. The rest wait on someone else, and show as one line each (`elsewhere`).
+  const cards = createMemo(() => familyQuestions(office.state, props.sessionID).filter((q) => addressedTo(q, me())))
+  const elsewhere = createMemo(() =>
+    familyQuestions(office.state, props.sessionID).filter((q) => !addressedTo(q, me())),
+  )
+  // The first question waiting on someone else that this TUI's person may answer themselves: one asked by a session
+  // they own.
+  const takeable = createMemo(() => {
+    const person = me()
+    if (person === undefined) return undefined
+    const owner = (sid: string) => sessionOwner(office.state.sessions.find((s) => s.id === sid), office.state.people)
+    return elsewhere().find((q) => owner(q.session_id) === person)
+  })
   // A Codex session shows every open card above a prompt that stays; the first card or the prompt has the keys.
   const codex = createMemo(() => session()?.harness === "codex")
   // A Codex or Claude Code session: a harness of its own, which takes a message mid-turn into the running turn.
@@ -1078,6 +1092,24 @@ export function Session(props: SessionProps) {
       },
     },
     {
+      title: "Answer it myself",
+      value: "session.question.take",
+      category: "Session",
+      slash: { name: "take" },
+      enabled: takeable() !== undefined,
+      run: () => {
+        dialog.clear()
+        const q = takeable()
+        if (!q) return
+        office.client.questions
+          .take(q.id)
+          .then((taken) => office.putQuestion(taken))
+          .catch((error) =>
+            toast.show({ title: "Taking the question failed", message: errorMessage(error), variant: "error" }),
+          )
+      },
+    },
+    {
       title: "Set the cost cap",
       value: "session.cost_cap",
       category: "Session",
@@ -1593,6 +1625,9 @@ export function Session(props: SessionProps) {
                   onOpen={(id) => props.onOpen?.(id)}
                 />
                 <Show when={!composerVisible()}>
+                  <For each={elsewhere()}>
+                    {(q) => <ElsewhereCard question={q} take={q.id === takeable()?.id} />}
+                  </For>
                   {/* Keyed by id, so a card whose question is re-read (a reconnect) keeps its state. */}
                   <For each={lines().map((q) => q.id)}>
                     {(id, i) => (
@@ -1691,6 +1726,26 @@ export function Session(props: SessionProps) {
         </Show>
       </box>
     </context.Provider>
+  )
+}
+
+/** A question here that waits on someone else, whose card isn't this TUI's to act on: one line saying whom it waits
+ *  on, and, for the person whose chat asked it (`take`), that /take answers it themselves. Typing still goes to the
+ *  chat as a message. */
+function ElsewhereCard(props: { question: OfficeQuestion; take: boolean }) {
+  const office = useOffice()
+  const { theme } = useTheme()
+  const title = () => {
+    const q = props.question
+    if (q.source === "approval") return display(q.title ?? "Permission required")
+    return `${personLabel(office.state.people, q.asker)} asks: ${display(q.title ?? q.question)}`
+  }
+  return (
+    <box paddingLeft={2}>
+      <text fg={theme.textMuted} wrapMode="none">
+        {`${title()} · waiting on @${props.question.addressee}${props.take ? " · /take to answer it yourself" : ""}`}
+      </text>
+    </box>
   )
 }
 
@@ -2028,6 +2083,8 @@ export function toolView(
     case "workspace_shell":
     case "shell":
       return { view: "shell", input }
+    case "company_ask_question":
+    case "ask_question":
     case "ask_user":
       return { view: "question", input }
     case "claude.Bash":

@@ -281,6 +281,7 @@ const GUARDED: [string, (c: Client, bad: string) => Promise<unknown>, (bad: stri
   ["questions.side", (c, b) => c.questions.side(b, body), (b) => `no question ${b}`],
   ["questions.sendBack", (c, b) => c.questions.sendBack(b, body), (b) => `no question ${b}`],
   ["questions.stop", (c, b) => c.questions.stop(b), (b) => `no question ${b}`],
+  ["questions.take", (c, b) => c.questions.take(b), (b) => `no question ${b}`],
   ["questions.dismissCarried", (c, b) => c.questions.dismissCarried(b), (b) => `no question ${b}`],
   ["runs.get", (c, b) => c.runs.get(b), (b) => `no run ${b}`],
   ["runs.nodes", (c, b) => c.runs.nodes(b), (b) => `no run ${b}`],
