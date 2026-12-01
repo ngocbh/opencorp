@@ -499,11 +499,13 @@ test("restore ends a thread as its run ended: succeeded ends it, failed fails it
   const threads = [done.id, broke.id, stopped.id]
   for (const sid of threads) h.store.updateSession(sid, { status: "idle" })
   await h.reopen()
-  const jobs = h.kinds.length
+  const jobs = h.jobs.length
   await h.harness.restore()
   expect(threads.map((sid) => status(h, sid))).toEqual(["ended", "failed", "ended"])
   expect(threads.map((sid) => h.store.getSession(sid)!.run_ids.length)).toEqual([1, 1, 1])
-  expect(h.kinds.length).toBe(jobs)
+  // One job only reads back the output the succeeded run recorded; nothing runs again.
+  expect(h.jobs.slice(jobs).map((job) => [job.session_id, job.kind, job.deliver])).toEqual([[done.id, "advance", []]])
+  expect(fake.requests()).toHaveLength(2)
 })
 
 test("a thread whose run never started is queued again at restore, and admitted to run again as its first run", async () => {

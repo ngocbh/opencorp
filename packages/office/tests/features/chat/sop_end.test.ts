@@ -17,7 +17,7 @@ import {
   SopEnds,
   threadResult,
 } from "../../../src/features/chat/sop_end.ts"
-import { UNREAD_OUTPUT } from "../../../src/features/chat/session_actor.ts"
+import { unreadOutput } from "../../../src/features/chat/session_actor.ts"
 import { PERSON_REMOVED, STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
@@ -231,7 +231,7 @@ function companyYaml(h: HarnessOffice): { defaults: Record<string, unknown> } & 
   return parseYaml(fs.readFileSync(path.join(h.office.git.root, "company.yaml"), "utf8")) as never
 }
 
-test("restore ends a thread as its run did, with its result; one that succeeded meanwhile says its output went unread", async () => {
+test("restore ends a thread as its run did, with its result: the output its run recorded, yian's failure, or a stop", async () => {
   const fake = await fakeLlm()
   fake.script(SUMMED, { match: "Sum up badly.", error: 400, error_message: "the request is malformed" })
   const h = await office(fake)
@@ -247,13 +247,61 @@ test("restore ends a thread as its run did, with its result; one that succeeded 
   const threads = [done.id, broke.id, stopped.id]
   for (const sid of threads) h.store.updateSession(sid, { status: "idle", result: null })
   await h.reopen()
+  const requests = fake.requests().length
   await h.harness.restore()
   expect(threads.map((sid) => status(h, sid))).toEqual(["ended", "failed", "ended"])
-  const [unread, failed, cancelled] = threads.map((sid) => h.store.getSession(sid)!.result)
-  expect(unread).toBe(UNREAD_OUTPUT)
+  const [output, failed, cancelled] = threads.map((sid) => h.store.getSession(sid)!.result)
+  expect(output).toBe("Summed up.")
   expect(failed).toStartWith("Failed: ")
   expect(failed).toContain("the request is malformed")
   expect(cancelled).toBe("Stopped before it finished.")
+  // Reading the recorded output calls no model.
+  expect(fake.requests()).toHaveLength(requests)
+})
+
+test("a thread whose run succeeded while the office was down gets its output as its result at restore, which goes to its live starter", async () => {
+  const fake = await fakeLlm()
+  fake.script(SUMMED, NOTED)
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  // The chat can't take the end while the thread runs and ends, as when the office stops before it is sent.
+  h.store.updateSession(chat.id, { status: "ending" })
+  const thread = await h.harness.startSop("summarize", { task: "Sum up the week." }, fromThread(h, chat.id))
+  await until(h, thread.id, "ended")
+  await logged(h, h.store.getSession(thread.id)!.run_ids[0]!, "succeeded")
+  h.store.updateSession(thread.id, { status: "busy", result: null })
+  h.store.updateSession(chat.id, { status: "idle" })
+  expect(ends(h, chat.id)).toEqual([])
+  await h.reopen()
+  await h.harness.restore()
+  expect(h.store.getSession(thread.id)).toMatchObject({ status: "ended", result: "Summed up." })
+  await delivered(h, thread.id)
+  expect(ends(h, chat.id).map(([, key, by, text]) => [key, by, text])).toEqual([
+    [endKey(thread.id), "summarize r1", endMessage(h.store.getSession(thread.id)!)],
+  ])
+  expect(endMessage(h.store.getSession(thread.id)!)).toEndWith("Its result:\n\nSummed up.")
+  await h.harness.end(chat.id)
+})
+
+test("a succeeded run whose output can't be read at restore leaves a result that says why", async () => {
+  const fake = await fakeLlm()
+  fake.script(SUMMED)
+  const h = await office(fake)
+  const folder = tempDir()
+  const thread = await h.harness.startSop("summarize", { task: "Sum up the week." }, { by: CEO, handle: "minh", cwd: folder })
+  await until(h, thread.id, "ended")
+  h.store.updateSession(thread.id, { status: "busy", result: null })
+  // Its folder gone, its run's job can't be built to read the log.
+  fs.rmSync(folder, { recursive: true })
+  await h.reopen()
+  await h.harness.restore()
+  expect(h.store.getSession(thread.id)).toMatchObject({
+    status: "ended",
+    result: unreadOutput("cwd is not a folder"),
+  })
+  expect(unreadOutput("cwd is not a folder")).toBe(
+    "It succeeded, but its output couldn't be read from its run log (cwd is not a folder).",
+  )
 })
 
 // Its delivery.

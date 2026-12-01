@@ -256,9 +256,11 @@ interface End {
   result: string | null
 }
 
-/** The result of an SOP thread whose run succeeded while the office was stopped, before it read the run's output. */
-export const UNREAD_OUTPUT =
-  "It succeeded while the office was stopped, so the office never read its output: the thread's run log holds it."
+/** The result of an SOP thread whose run succeeded while the office was stopped, when the output it recorded can't be
+ *  read back (`#finishedResult`), and `why`. */
+export function unreadOutput(why: string): string {
+  return `It succeeded, but its output couldn't be read from its run log (${why}).`
+}
 
 /** The result of an SOP thread whose start failed with `error`: why, as its refusal says it (the folder gone or
  *  unsafe), else by its type. */
@@ -2072,9 +2074,13 @@ export class SessionActor implements LiveCalls {
       // A thread's run is the thread: it ends as its run did.
       const finished = endedFrame(runId, inspection, await this.#ranProvider(runId))
       if (status === "failed") this.#finish("failed", finished, null)
-      // Its log alone, unreplayed, doesn't give the output it succeeded with.
-      else if (status === "succeeded") this.#finish("ended", finished, null, this.#run, { result: UNREAD_OUTPUT })
-      else this.#finish("ended", finished, STOPPED)
+      else if (status === "cancelled") this.#finish("ended", finished, STOPPED)
+      else {
+        // The log's records don't hold the output it succeeded with: yian reads it back.
+        const read = await this.#finishedResult(runId)
+        if ("frame" in read) this.#finish("ended", read.frame, null)
+        else this.#finish("ended", finished, null, this.#run, { result: unreadOutput(read.why) })
+      }
       return
     }
     if (status === "succeeded" || status === "failed" || status === "cancelled") {
@@ -4747,6 +4753,51 @@ export class SessionActor implements LiveCalls {
     run.worker
       .deliver({ id, op: "cancel" })
       .catch((error) => this.#log(`session ${this.sessionId}: a cancel can't be sent (${errorName(error)})`))
+  }
+
+  /**
+   * The result run `runId` recorded, which its log says ended: one job that only reads it back, as yian's `advance`
+   * returns a finished log's recorded result (its output, or its failure), calling no model, opening no tool and
+   * appending nothing. Its result frame, the key of the provider it ran on redacted; or why it couldn't be read (the
+   * run's job can't be built, the worker can't start, or yian refuses the log), by the refusal's own words or the
+   * error's type. Never rejects.
+   */
+  async #finishedResult(runId: string): Promise<{ frame: Frame } | { why: string }> {
+    try {
+      const session = this.#session()
+      // It reads, so it calls no model: a connection that can't be resolved now doesn't stop it.
+      const provider = await this.#ranProvider(runId)
+      const job = chatJob(await this.#specOf(session), {}, {
+        kind: "advance",
+        session,
+        runId,
+        pin: await this.#ctx.git.pin(session.repo_commit),
+        log: this.#logOf(runId),
+        llmConfig: provider?.llm_config ?? null,
+        turns: session.turns,
+      })
+      let read!: (outcome: { frame: Frame } | { why: string }) => void
+      const outcome = new Promise<{ frame: Frame } | { why: string }>((resolve) => (read = resolve))
+      const handlers = new (class extends BaseHandlers {
+        override result(_worker: unknown, frame: Frame): void {
+          if (ENDING.includes(String(frame.status))) read({ frame: redactKey(frame, provider) as Frame })
+          else read({ why: `its log reads ${typeName(frame.status === "not_resumed" ? frame.error_type : frame.status)}` })
+        }
+
+        override error(_worker: unknown, frame: Frame): void {
+          read({ why: errorType(frame) })
+        }
+
+        override exited(): void {
+          read({ why: "its worker stopped" })
+        }
+      })()
+      await this.#ctx.workers.spawn(job, this.#ctx.paths.sessionDir(this.sessionId), handlers, { env: provider?.env ?? {} })
+      return await outcome
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: its run's result can't be read (${errorKind(error)})`)
+      return { why: error instanceof HarnessError ? error.message : errorName(error) }
+    }
   }
 
   /** `#stopJob` for each of `runIds`, one after another: a session has one worker at a time. Never rejects. */
