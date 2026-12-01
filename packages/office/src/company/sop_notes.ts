@@ -21,6 +21,7 @@ import { ReportedToolError } from "@ngocbh/yian/tools"
 import { SopName } from "@opencorp/protocol"
 import { errno } from "./flows.ts"
 import { type CompanyGit, oneLine, repoBusy } from "./git.ts"
+import { appliedMember } from "./memory_member.ts"
 
 /** The notes' index file: yian's default, whose text is the run's recall. */
 export const NOTES_INDEX = "MEMORY.md"
@@ -60,15 +61,6 @@ const ONLY_CHANGES = "a run only reads and changes an SOP's notes; it can't eras
 /** `notes(sops/<name>): <thread> (@<handle>)`, one line whatever the caller sent. */
 export function notesMessage(name: string, thread: string, handle: string): string {
   return `notes(sops/${oneLine(name)}): ${oneLine(thread)} (@${oneLine(handle)})`
-}
-
-/** The member a change to a FileMemory wrote: its result's `path`; null for one that didn't apply, or whose path isn't
- *  a plain member path. A replayed change's outcome comes from the memory's journal, which a person may edit, so a
- *  path with an empty, `.` or `..` segment, or a NUL, is never committed. */
-export function appliedMember(applied: Applied): string | null {
-  const member = applied.ok ? applied.result.path : null
-  if (typeof member !== "string" || member.includes("\0")) return null
-  return member.split("/").every((part) => part !== "" && part !== "." && part !== "..") ? member : null
 }
 
 /**

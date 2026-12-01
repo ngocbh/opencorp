@@ -19,7 +19,7 @@ import { Handle } from "@opencorp/protocol"
 import { errno } from "./flows.ts"
 import { type CompanyGit, oneLine } from "./git.ts"
 import { profilePath } from "./loader.ts"
-import { appliedMember } from "./sop_notes.ts"
+import { appliedMember } from "./memory_member.ts"
 
 /** The profile's file in its memory folder: the FileMemory's index, whose text is a chat's recall. */
 export const PROFILE_INDEX = "profile.md"
