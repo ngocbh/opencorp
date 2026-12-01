@@ -29,7 +29,7 @@ import { checkFolder, checkOverlap, folderOf, unsafeWorkspace } from "../../runt
 import type { Monitor } from "../../runtime/permissions/monitor.ts"
 import { MANAGER_FLOW, profileTools } from "../profile/manager.ts"
 import { GitProfileStore } from "../../company/profile.ts"
-import { mayAnswer } from "../../runtime/questions/addressee.ts"
+import { fallBack, mayAnswer, personLeft, STARTER_ENDED } from "../../runtime/questions/addressee.ts"
 import { Answers } from "../../runtime/questions/ask.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { Live, type LiveRun } from "../../runtime/runs/records.ts"
@@ -71,13 +71,14 @@ import {
   sopSpec,
 } from "./run_spec.ts"
 import { type FlowShape, flowShape, readShape } from "../../company/flow_shape.ts"
-import { type ActorContext, KEEP_MS, SessionActor, named, ownModel } from "./session_actor.ts"
+import { type ActorContext, KEEP_MS, SessionActor, named, ownModel, unanswered } from "./session_actor.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import { SopSlots, takesSlot } from "./sop_slots.ts"
 import { checkSopCycle } from "./sop_cycle.ts"
 import { callNode, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
 import { Sops } from "./sop_host.ts"
 import { SopEnds } from "./sop_end.ts"
+import { StarterAsks } from "./starter_asks.ts"
 import type { SopHost } from "../../tools/sops.ts"
 import type { AskHost } from "../../tools/work.ts"
 import type { DeliveryBy } from "../../runtime/worker/job.ts"
@@ -177,6 +178,8 @@ export class ChatHarness implements SessionHarness {
   readonly #slots = new SopSlots({ read: () => this.#limitAtHead() })
   /** Each ended SOP thread's end, sent to the thread it was started from. */
   readonly #ends: SopEnds
+  /** Each question a thread asks its starter chat, sent to that chat. */
+  readonly #starterAsks: StarterAsks
   /** Whether the restore runs: the ends wait for its end, so no actor sends before it is restored. */
   #restoring = false
   /** The offboarding under way, if any, and whether HEAD moved again meanwhile. */
@@ -278,9 +281,17 @@ export class ChatHarness implements SessionHarness {
     })
     this.#ends = new SopEnds({
       store: office.store,
-      takeEnd: (starterId, text, signed) => this.#takeEnd(starterId, text, signed),
+      takeEnd: (starterId, text, signed) => this.#takeFromThread(starterId, text, signed),
       log,
     })
+    this.#starterAsks = new StarterAsks({
+      store: office.store,
+      takeAsk: (starterId, text, signed) => this.#takeFromThread(starterId, text, signed),
+      delivered: (starterId) => this.#resettle(starterId),
+      log,
+    })
+    // A session that ended answers none of the questions addressed to it: they go to their askers' persons.
+    hooks.sessionEnded.push((session) => this.#addresseeEnded(session))
     // HEAD moved: the slots take the company's limit there, and the threads that wait get the slots a raise frees; the
     // threads of a person who left stop.
     office.store.addListener((event) => {
@@ -288,13 +299,22 @@ export class ChatHarness implements SessionHarness {
       void this.#slots.refresh()
       void this.offboard()
     })
-    // A thread that ended owes its starter its end, and a starter that lives gets what its threads owe it. A store
-    // listener must not wait: the sends go on the starters' actors' queues.
+    // A thread that ended owes its starter its end, and a starter that lives gets what its threads owe it: their ends
+    // and their questions. A store listener must not wait: the sends go on the starters' actors' queues.
     office.store.addListener((event) => {
       if (event.type !== "session.updated" || this.#closed || this.#restoring) return
       const session = event.data as SessionRecord
       if (session.result !== null && session.result_delivered_at === null) void this.#ends.deliverEnd(session)
-      else if (LIVE.includes(session.status) && session.status !== "ending") void this.#ends.deliver(session.id)
+      else if (LIVE.includes(session.status) && session.status !== "ending") {
+        void this.#ends.deliver(session.id)
+        void this.#starterAsks.deliver(session.id)
+      }
+    })
+    // A question a thread asks its starter chat goes to the chat as it is stored; one a restore stores goes once every
+    // actor is restored.
+    office.store.addListener((event) => {
+      if (event.type !== "question.created" || this.#closed || this.#restoring) return
+      void this.#starterAsks.deliverQuestion(event.data as QuestionRecord)
     })
     // A question its ask thread answered goes back to the asking run, by its actor; one that left its ask thread (the
     // asking call closed, or its person took it) stops that thread, whose answer nobody would take. A store listener
@@ -896,14 +916,46 @@ export class ChatHarness implements SessionHarness {
     return codex ? codex.prompt(sessionId, text, { by }) : this.#actor(sessionId).prompt(text, { by, inbox })
   }
 
-  /** The end of an SOP thread, `text`, for session `starterId`'s message inbox, under Yian's send key and signed as
-   *  `signed` says (`SessionActor.takeEnd`): only through the actor it has, so nothing is sent to a session no restore
-   *  picked up yet (409 `not_live`). */
-  async #takeEnd(starterId: string, text: string, signed: { key: string; by: DeliveryBy }): Promise<boolean> {
+  /** `text` from an SOP thread session `starterId` started (its end, or a question it asks), for that session's
+   *  message inbox, under Yian's send key and signed as `signed` says (`SessionActor.takeFromThread`): only through the
+   *  actor it has, so nothing is sent to a session no restore picked up yet (409 `not_live`). */
+  async #takeFromThread(starterId: string, text: string, signed: { key: string; by: DeliveryBy }): Promise<boolean> {
     this.#running()
     const actor = this.#actors.get(starterId)
     if (actor === undefined) throw new HarnessError(409, "not_live", `session ${starterId} has no live actor`)
-    return actor.takeEnd(text, signed)
+    return actor.takeFromThread(text, signed)
+  }
+
+  /** Session `sessionId` settles again (`SessionActor.resettle`), if it has an actor. Never rejects. */
+  #resettle(sessionId: string): void {
+    this.#actors.get(sessionId)?.resettle().catch((error: unknown) => {
+      // Closed or finished meanwhile: its next settle, if any, reads the questions as they are.
+      if (!(error instanceof HarnessError)) this.log(`session ${sessionId}: no state (${errorName(error)})`)
+    })
+  }
+
+  /**
+   * Each open question addressed to session `ended`, which ended, or, with none named, to any session that isn't live
+   * (as at restore, where an office stop may have come between a session's end and this), goes to its asking thread's
+   * person, with a note saying why (`fallBack`): the starter chat ended, or the ask thread did. Never rejects: a
+   * failure is logged by its type.
+   */
+  async #addresseeEnded(ended?: SessionRecord): Promise<void> {
+    try {
+      const open = this.store.listQuestions({ status: "open", ...(ended === undefined ? {} : { addresseeSession: ended.id }) })
+      for (const question of open) {
+        if (question.addressee_session === null) continue
+        const addressee = ended ?? this.store.getSession(question.addressee_session)
+        if (addressee !== undefined && LIVE.includes(addressee.status)) continue
+        const asker = this.store.getSession(question.session_id)
+        const person = asker === undefined ? null : await approverAt(this.office.git, asker)
+        if (person === null) continue
+        const note = addressee?.kind === "ask" ? unanswered(addressee.person, "It ended.") : STARTER_ENDED
+        fallBack(this.store, question.id, person, note)
+      }
+    } catch (error) {
+      this.log(`the questions of a session that ended can't be handed back (${errorName(error)})`)
+    }
   }
 
   /**
@@ -932,9 +984,10 @@ export class ChatHarness implements SessionHarness {
   /**
    * Offboarding: stops each live SOP or ask thread of a person gone from `people/` at HEAD (`personRemoved`), and each
    * one whose person they were, its run ended `person_removed` and its result saying who left (an ask thread's
-   * question goes back to its person with that note). A person whose file doesn't
-   * load isn't gone. Runs once at a time: a call while it runs (HEAD moved again, or a start was stored) runs it
-   * again after, and waits for that. A stop that fails is logged by its type, and the others go on; never rejects.
+   * question goes back to its person with that note); and hands each open question `ask_question` addressed to one of
+   * them to its asking thread's person, saying who left. A person whose file doesn't load isn't gone. Runs once at a
+   * time: a call while it runs (HEAD moved again, or a start was stored) runs it again after, and waits for that. A
+   * stop that fails is logged by its type, and the others go on; never rejects.
    */
   offboard(): Promise<void> {
     if (this.#offboarding !== null) {
@@ -955,7 +1008,11 @@ export class ChatHarness implements SessionHarness {
 
   async #offboardOnce(): Promise<void> {
     const threads = this.store.listSessions({ status: [...LIVE] }).filter((s) => takesSlot(s.kind))
-    if (threads.length === 0 || this.#closed) return
+    // A question `ask_question` addressed to a person elsewhere: one who left can't answer it.
+    const asked = this.store
+      .listQuestions({ status: "open", source: "ask_question" })
+      .filter((q) => q.asked_to !== null && q.addressee_session === null)
+    if ((threads.length === 0 && asked.length === 0) || this.#closed) return
     let repo: CompanyRepo
     try {
       repo = loadRepo(await this.office.git.pin(await this.office.git.head()))
@@ -975,6 +1032,19 @@ export class ChatHarness implements SessionHarness {
         // Ended meanwhile, or the office stops.
         if (error instanceof HarnessError) continue
         this.log(`session ${thread.id} can't be stopped for who left (${errorName(error)})`)
+      }
+    }
+    for (const question of asked) {
+      if (this.#closed) return
+      if (!personRemoved(repo, question.addressee)) continue
+      const asker = this.store.getSession(question.session_id)
+      const person = asker === undefined ? null : approverOf(asker, repo.company?.ceo ?? null)
+      // Its thread's person left too: the thread was stopped above, which closes the question.
+      if (person === null || personRemoved(repo, person)) continue
+      try {
+        fallBack(this.store, question.id, person, personLeft(question.addressee))
+      } catch (error) {
+        this.log(`question ${question.id} can't be handed back for who left (${errorName(error)})`)
       }
     }
   }
@@ -1424,7 +1494,9 @@ export class ChatHarness implements SessionHarness {
    * throw (503 `stopping`) is logged by its type and the next session goes on. Stops once the harness is closed.
    * No slot is granted until every session is restored: each SOP thread whose run must advance asks for one in turn,
    * oldest first, and the slots then go to the runs their logs show in flight or cut off by a crash (they fit, since no
-   * more ran), then to the other runs that go on, a clean stop's among them, then to queued starts (`SopSlots`).
+   * more ran), then to the other runs that go on, a clean stop's among them, then to queued starts (`SopSlots`). Once
+   * every session is restored, a question addressed to a session that isn't live goes to its asking thread's person,
+   * and the ends and questions still owed to starters go out.
    */
   async restore(): Promise<void> {
     this.#slots.pause()
@@ -1449,9 +1521,12 @@ export class ChatHarness implements SessionHarness {
       this.#restoring = false
     }
     if (this.#closed) return
-    // Every live session has its actor now: the ends still owed go out. Not awaited: one a starter holds (over its cap,
-    // say) goes once it can, and must not hold up the restore.
+    // A session that ended while its end's hand-back was still to come addresses no question.
+    await this.#addresseeEnded()
+    // Every live session has its actor now: the ends and questions still owed go out. Not awaited: one a starter holds
+    // (over its cap, say) goes once it can, and must not hold up the restore.
     void this.#ends.deliver()
+    void this.#starterAsks.deliver()
     await this.office.codex?.restore()
     if (this.#closed) return
     await this.office.claude?.restore()

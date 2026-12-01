@@ -24,7 +24,7 @@ import { loadRepo } from "../../company/loader.ts"
 import type { Bus } from "../../runtime/bus.ts"
 import type { LiveRelay } from "./live.ts"
 import { redact } from "../../util/redact.ts"
-import { fallBack, mayAnswer } from "../../runtime/questions/addressee.ts"
+import { fallBack, mayAnswer, STARTER_TURN } from "../../runtime/questions/addressee.ts"
 import {
   type Answers,
   isAskQuestionCall,
@@ -980,13 +980,14 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * Takes the end of an SOP thread this session started, `text`, for the session's message inbox: a chat's inbox, as a
-   * note goes there (no turn context), or an SOP thread's message inbox, as `#sopSend` sends it. It goes under Yian's
-   * send key `key`, signed `by` (the ended thread's run), so the run takes it once however often it is sent. Resolves
-   * true once the run has it, and false when the session has no message inbox, which never gets one. Refused as a
-   * message is: `409 not_live`, `409 ending`, `409 queued`, `409 paused`, `503 stopping`, `503 cant_wake`.
+   * Takes `text` from an SOP thread this session started, its end or a question it asks its starter, for the
+   * session's message inbox: a chat's inbox, as a note goes there (no turn context), or an SOP thread's message inbox,
+   * as `#sopSend` sends it. It goes under Yian's send key `key`, signed `by` (the thread's run), so the run takes it
+   * once however often it is sent. Resolves true once the run has it, and false when the session has no message inbox,
+   * which never gets one. Refused as a message is: `409 not_live`, `409 ending`, `409 queued`, `409 paused`, `503
+   * stopping`, `503 cant_wake`.
    */
-  async takeEnd(text: string, { key, by }: { key: string; by: DeliveryBy }): Promise<boolean> {
+  async takeFromThread(text: string, { key, by }: { key: string; by: DeliveryBy }): Promise<boolean> {
     const pending = await this.#command(async () => {
       const session = this.#live()
       const event = { role: "user", parts: [{ type: "text", text: text.toWellFormed() }], author: by.name }
@@ -2387,8 +2388,9 @@ export class SessionActor implements LiveCalls {
     return this.#command(async () => this.#overCap())
   }
 
-  /** Writes the session's run state again (`settle`), after one of its questions moved to another addressee: whom it
-   *  waits on follows the question. Nothing once finished. */
+  /** Writes the session's run state again (`settle`), after one of its questions moved to another addressee (whom it
+   *  waits on follows the question), or its run got a question a thread it started asked it (a turn may have left it
+   *  unanswered already). Nothing once finished. */
   resettle(): Promise<void> {
     return this.#command(async () => {
       if (this.#finished) return
@@ -2449,10 +2451,27 @@ export class SessionActor implements LiveCalls {
         capped: held,
         fromStarting,
       })
+      // Back at its turn, a chat has read what its run had. Its waits unknown (restore hasn't read them), it hasn't.
+      if (!running && this.#chat !== null && (run !== null || this.#waits !== null) && this.#atTurn(session)) {
+        this.#leftUnanswered(this.#pins.ceo)
+      }
       return true
     })
     if (this.#runId !== null) this.#ctx.runChanged?.(this.#runId)
     return wrote
+  }
+
+  /** The chat rests at its turn, so its run read each question a thread it started asked it that the run has
+   *  (`delivered_at`): one still open went unanswered by the turn that read it, and goes to that thread's person (its
+   *  opener, else `ceo`), with a note saying so (`fallBack`). */
+  #leftUnanswered(ceo: string | null): void {
+    const { store } = this.#ctx
+    for (const question of store.listQuestions({ addresseeSession: this.sessionId, status: "open" })) {
+      if (question.delivered_at === null) continue
+      const asker = store.getSession(question.session_id)
+      const person = asker === undefined ? null : approverOf(asker, ceo)
+      if (person !== null) fallBack(store, question.id, person, STARTER_TURN)
+    }
   }
 
   /**
