@@ -209,7 +209,7 @@ test("a store at version 16 gets only the addressee migration: a model question 
   question.run("q4", "s2", "ask", null, "open", null, null, at, at)
   question.run("q5", "s2", "ask_user", null, "answered", '"A"', "text", at, at)
   question.run("q6", "s1", "ask_manager", "w2", "open", null, null, at, at)
-  expect(migrate(db)).toBe(18)
+  expect(migrate(db)).toBe(19)
   const rows = db.prepare(
     "SELECT id, source, asked_to, addressee, addressee_session, fallback_note, status, answer FROM questions ORDER BY id",
   ).all()

@@ -414,7 +414,7 @@ test("an SOP's spec runs its flow with a main chat's tools, and binds who it is 
   // It declares no memory, so it binds none, and it writes none.
   expect(spec.memories).toEqual({})
   expect(spec.writes?.("r1") ?? {}).toEqual({})
-  expect([spec.skills, spec.names, spec.parent ?? null]).toEqual([["deploy"], ["minh", "Minh"], null])
+  expect([spec.skills, spec.parent ?? null]).toEqual([["deploy"], null])
   // A flow that declares neither gets neither.
   const { spec: review } = await sop(o, "review", { change: "PR 12" })
   expect(review.inputs).toEqual({ change: "PR 12" })

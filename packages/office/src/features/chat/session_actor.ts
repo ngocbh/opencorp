@@ -2144,7 +2144,7 @@ export class SessionActor implements LiveCalls {
       if (held) who.push(this.#capItem(session)?.assignee ?? this.#pins.manager)
       // A paused SOP thread waits on its person to put its connection back, or Stop it.
       const paused = this.#paused !== null
-      if (paused) who.push(owner)
+      if (paused) who.push(approverOf(session, this.#pins.ceo))
       const run = this.#run
       // An approved call the office runs completes its call when it ends.
       const spawning =
