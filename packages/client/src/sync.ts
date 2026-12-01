@@ -2,7 +2,7 @@
 // (re)connect re-reads state over GET: open the stream, wait for `: connected` (the office
 // subscribes before sending it), fetch while buffering stream events, apply the snapshot,
 // then replay the buffer on top.
-import type { Event, Instrument, LiveEvent, Message, MessagePage, Person, Question } from "@opencorp/protocol"
+import type { Event, Instrument, LiveEvent, Message, MessagePage, Person, Question, Session } from "@opencorp/protocol"
 import type { OfficeClient } from "./client"
 import { BadToken, failureKind, OfficeError, OfficeUnavailable, UnknownDevice } from "./errors"
 import { asInstrument } from "./live"
@@ -554,6 +554,12 @@ export function createOfficeSync(opts: {
     /** Stores a question a call returned (e.g. an answer), unless a newer copy is already in. */
     putQuestion(q: Question) {
       mutate((s) => upsertQuestion(s, q))
+    },
+    /** Stores sessions a call returned (e.g. a list of an employee's threads), each unless a newer copy is already in. */
+    putSessions(sessions: readonly Session[]) {
+      mutate((s) => {
+        for (const session of sessions) upsertSession(s, session)
+      })
     },
     /** Re-reads both people lists (there are no person events, e.g. after a hire). */
     async refreshPeople() {

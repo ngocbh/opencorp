@@ -1,6 +1,6 @@
 import { batch, createEffect, createSignal, on, onCleanup, onMount } from "solid-js"
 import { createStore, produce } from "solid-js/store"
-import type { ConnectionList, Question } from "@opencorp/protocol"
+import type { ConnectionList, Question, Session } from "@opencorp/protocol"
 import {
   createOfficeClient,
   runEach,
@@ -134,6 +134,11 @@ export const { use: useOffice, provider: OfficeProvider } = createSimpleContext(
       /** Stores a question a call returned, e.g. the answered question from an answer. */
       async putQuestion(q: Question) {
         sync.putQuestion(q)
+        await flush.settled()
+      },
+      /** Stores sessions a call returned, e.g. an employee's threads read past the snapshot's newest. */
+      async putSessions(sessions: readonly Session[]) {
+        sync.putSessions(sessions)
         await flush.settled()
       },
       /** Re-reads both people lists, e.g. after a hire (there are no person events). */
