@@ -105,7 +105,7 @@ describe.skipIf(!TMUX)("an SOP thread on a real office, in the TUI", () => {
     tui = t.pid()
     await until(async () => {
       const now = await client.sessions.get(chat.id)
-      return now.status === "idle" && now.run_ids.length > 0
+      return now.status === "idle" && (now.run_ids ?? []).length > 0
     }, "the chat at its first turn")
 
     office.llm.script(
