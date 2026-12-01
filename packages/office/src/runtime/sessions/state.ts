@@ -27,6 +27,12 @@ export const SETTLED: readonly Status[] = ["starting", "queued", "idle", "busy",
 
 /** What the run waits in decides its state: someone must act (waiting), else an SOP thread waits for a slot to run in
  *  (queued), else a node runs (busy), else idle. */
+export function runState(state: { waiting: boolean; running: boolean }): "waiting" | "busy" | "idle"
+export function runState(state: {
+  waiting: boolean
+  running: boolean
+  queued: boolean
+}): "waiting" | "queued" | "busy" | "idle"
 export function runState({
   waiting,
   running,

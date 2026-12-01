@@ -502,7 +502,7 @@ test("restore ends a thread as its run ended: succeeded ends it, failed fails it
   expect(h.kinds.length).toBe(jobs)
 })
 
-test("a thread whose run never started starts it again at restore, as its first run", async () => {
+test("a thread whose run never started is queued again at restore, and admitted to run again as its first run", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "One." }, { content: "Two." }, { content: "Again one." }, { content: "Again two." })
   const h = await office(fake)

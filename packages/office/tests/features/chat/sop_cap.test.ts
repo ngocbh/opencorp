@@ -236,3 +236,24 @@ test("a raise on a root that ended goes through a thread it left running, and wa
   for (const s of [review, nested]) expect(state(h, s.id)).toEqual({ status: "idle", waiting_on: [], capped: false })
   for (const s of [review, nested]) await h.harness.end(s.id)
 })
+
+test("a start at the cap waits on the manager, queued with no run, and runs after a raise", async () => {
+  const fake = await fakeLlm()
+  fake.script(costs(6, "Hello."), free("Summed up."))
+  const h = await office(fake)
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  await until(h, chat.id, "idle")
+  await h.harness.prompt(chat.id, "hi")
+  await waitFor(() => held(h, chat.id), { what: "the chat held at its cap" })
+  const before = h.jobs.length
+  const child = await start(h, "summarize", { task: "Sum up the week." }, { starter: chat.id })
+  // Starting it would spend past the cap: it isn't admitted, and waits with the tree.
+  expect(h.store.getSession(child.id)!).toMatchObject({ run_ids: [], status: "waiting", waiting_on: ["lan"], capped: true })
+  expect(h.jobs.length).toBe(before)
+  expect(capItems(h).map((item) => item.status)).toEqual(["open"])
+  await h.harness.setCostCap(child.id, 20, { by: "lan" })
+  await until(h, child.id, "ended")
+  expect(h.store.getSession(child.id)!.run_ids).toHaveLength(1)
+  expect(JSON.stringify(fake.requests()[1])).toContain("Sum up the week.")
+  await h.harness.end(chat.id)
+})

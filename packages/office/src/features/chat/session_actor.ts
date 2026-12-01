@@ -107,6 +107,7 @@ import { restoreHarnessNotes } from "./instrument.ts"
 import { type LiveCalls, messageId, sentUnread, type Transcript, userMessage, withdrawnSends } from "./transcript.ts"
 import { type Move, readMoves, sameMove, writeMoves } from "./moves.ts"
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
+import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
 
 /** What every actor of an office shares. */
 export interface ActorContext {
@@ -165,6 +166,9 @@ export interface ActorContext {
   /** Called when session `sessionId`'s charge found its cap tree at its cap: the chat harness stops the tree's other
    *  live threads at it too (their actors' `checkCap`). */
   readonly capReached?: (sessionId: string) => void
+  /** The office's slots: an SOP thread's run call that may advance its run takes one first. None holds no run call
+   *  back. */
+  readonly slots?: SopSlots
   /** Gets log lines; never an error's message. */
   log(line: string): void
 }
@@ -307,6 +311,9 @@ interface Pins {
   ceo: string | null
   /** Who raises the cap tree's cost cap: the manager of the root's person, else the CEO, at the root's commit. */
   manager: string | null
+  /** How many of the employee's SOP threads may have a run call in flight at once (`max_sop_threads`), as the
+   *  session's pinned company sets it. */
+  slots: number
 }
 
 /** A delivery the actor sent or will send, and the caller waiting for its answer. */
@@ -473,6 +480,16 @@ export class SessionActor implements LiveCalls {
   readonly #ctx: ActorContext
   /** Whether the session is an SOP thread, whose one run is the thread: it never gets a fresh run of its SOP. */
   readonly #thread: boolean
+  /** The session's person, whose slots an SOP thread's run calls take. */
+  readonly #person: string
+  /** Whether the session's run calls that may advance its run take a slot first (`takesSlot`, and the office has
+   *  slots). */
+  readonly #slotted: boolean
+  /** Whether the SOP thread's start waits to be admitted (`#admit`): it is queued, and no run of it has started. */
+  #unadmitted: boolean
+  /** Whether restore found a run call of the SOP thread's in flight when the office stopped: its advance asks for a
+   *  slot ahead of woken threads (`resume`), until it has one. */
+  #resuming = false
   /** Why an SOP thread is paused, as its `model_note` says: its run's connection no longer gives what the run started
    *  on (`#threadCheck`), and yian can't move a run to another. It takes no message and doesn't advance until the
    *  connection is back as it was; null while it isn't paused. */
@@ -611,7 +628,12 @@ export class SessionActor implements LiveCalls {
     this.#ctx = ctx
     this.sessionId = sessionId
     this.#thread = session.kind === "sop"
+    this.#person = session.person
+    this.#slotted = takesSlot(session.kind) && ctx.slots !== undefined
     this.#runId = session.run_ids.at(-1) ?? null
+    // Queued with no run that started: a start not yet admitted, or one queued again because its run never started.
+    this.#unadmitted =
+      this.#thread && session.status === "queued" && (this.#runId === null || !ctx.store.runStarted(this.#runId))
     this.#approvals = new ChatApprovals({
       store: ctx.store,
       workers: ctx.workers,
@@ -707,11 +729,12 @@ export class SessionActor implements LiveCalls {
   /**
    * Starts the session's run: stores the run and its row, then spawns its `chat` worker. A session with earlier runs
    * (a side chat that ended or failed, then was set back to `starting`) gets a fresh run, driven by its owner and
-   * seeded from its newest logged run, so it continues that run's history. A start that fails fails the session (a
-   * run it stored ends `COULDNT_START`) and throws: a `HarnessError` as it is (the run spec couldn't be built), else
-   * `500 start_failed`. Refused `409 live` once this actor has started, and for an SOP thread that has a run: its one
-   * run is the thread, never seeded from another. The start waits for `after` (the replaced actor's `stopped`) before
-   * it builds anything; the office's stop ends that wait.
+   * seeded from its newest logged run, so it continues that run's history. An SOP thread's start is queued, and
+   * admitted once it has a slot and its cap tree is under its cap (`#admit`): it resolves once the thread is admitted
+   * or waits. A start that fails fails the session (a run it stored ends `COULDNT_START`) and throws: a `HarnessError`
+   * as it is (the run spec couldn't be built), else `500 start_failed`. Refused `409 live` once this actor has started,
+   * and for an SOP thread that has a run: its one run is the thread, never seeded from another. The start waits for
+   * `after` (the replaced actor's `stopped`) before it builds anything; the office's stop ends that wait.
    */
   start({ after }: { after?: PromiseLike<void> } = {}): Promise<void> {
     const sid = this.sessionId
@@ -730,6 +753,12 @@ export class SessionActor implements LiveCalls {
         // The replaced actor's hard stop spawns under the session's id: this start's worker would be refused.
         if (after !== undefined) await Promise.race([after, this.#closing.promise])
         if (this.#closed) throw stopping()
+        if (this.#thread) {
+          this.#unadmitted = true
+          await this.#admit()
+          this.#trySettle("at its start")
+          return
+        }
         const session = this.#session()
         // Built first, so a spec that can't be built records no run.
         const spec = await this.#specOf(session)
@@ -748,6 +777,70 @@ export class SessionActor implements LiveCalls {
         throw new HarnessError(500, "start_failed", `session ${sid} failed to start${spawnWhy(error)}`)
       }
     })
+  }
+
+  /**
+   * Admits the SOP thread's queued start once it has a slot (`#slot`) and its cap tree is under its cap: in one
+   * transaction the thread is `starting` and its run is stored (with its link when its spec names the run that started
+   * it), then the run starts from the thread's stored inputs. At the cap it waits for a raise, the tree's manager given
+   * the item to raise it; without a slot it waits for one (`#slotGranted`). Nothing once admitted, finished or closed.
+   * Throws as a start does: a `HarnessError` when the spec can't be built, else what the spawn throws.
+   */
+  async #admit(): Promise<void> {
+    if (!this.#unadmitted || this.#finished || this.#closed) return
+    const session = this.#session()
+    await this.#pinsOf(session)
+    if (this.#capped()) {
+      this.#ensureCapItem()
+      return
+    }
+    if (!this.#slot("start")) return
+    // Built first, so a spec that can't be built records no run.
+    const spec = await this.#specOf(session)
+    const owner = await this.#owner(session)
+    if (this.#closed) throw stopping()
+    const { store } = this.#ctx
+    const runId = newId()
+    store.transaction(() => {
+      store.updateSession(this.sessionId, notWaiting("starting"))
+      this.#addRun(session, spec, owner, runId, null, now())
+    })
+    this.#unadmitted = false
+    this.#runId = runId
+    await this.#spawn("chat")
+  }
+
+  /** `#admit` for a step no caller waits on (its slot granted, a raise, a run that never started queued again): a
+   *  start that fails fails the thread, as `start`'s does, unless the office stops. Then the thread settles. */
+  async #admitQuietly(): Promise<void> {
+    try {
+      await this.#admit()
+    } catch (error) {
+      this.#log(`session ${this.sessionId} can't start (${errorKind(error)})`)
+      if (!(error instanceof RegistryClosed) && !this.#closed) this.#finish("failed", null, COULDNT_START)
+    }
+    this.#trySettle("at its start")
+  }
+
+  /** Queues the SOP thread's start again: its run never started (no log, or a log cut inside its start), so nothing of
+   *  it ran. The run ends `COULDNT_START`, and in the same transaction the thread is `queued`; what waited for the run
+   *  is refused `409 queued`, as a message to a queued start is. Its start is admitted in turn (`#admit`). */
+  #queueAgain(): void {
+    const { store } = this.#ctx
+    const runId = this.#runId
+    this.#unadmitted = true
+    this.#needsAdvance = false
+    this.#waits = null
+    this.#unresumable = null
+    this.#answerRest(this.#next.splice(0), notStarted())
+    store.transaction(() => {
+      if (runId !== null) store.endRun(runId, COULDNT_START)
+      const status = store.getSession(this.sessionId)?.status
+      if (status !== undefined && status !== "queued" && SETTLED.includes(status)) {
+        store.updateSession(this.sessionId, notWaiting("queued"))
+      }
+    })
+    if (runId !== null) this.#ctx.runChanged?.(runId)
   }
 
   /**
@@ -1540,7 +1633,7 @@ export class SessionActor implements LiveCalls {
    *  Esc; quiet ones alone wait too while no reply runs, so the owner's own act never starts a turn. None once the
    *  session is ending or finished. */
   async #sendNotes(notes: readonly Note[]): Promise<void> {
-    if (notes.length === 0 || this.#finished || this.#ending || this.#runId === null) return
+    if (notes.length === 0 || this.#finished || this.#ending || this.#runId === null || this.#unadmitted) return
     const session = this.#session()
     if (!LIVE.includes(session.status) || session.status === "ending") return
     if (this.#hushed || (!this.#replying() && notes.every((note) => note.quiet === true))) {
@@ -1689,7 +1782,8 @@ export class SessionActor implements LiveCalls {
     return this.#command(async () => {
       const session = this.#session()
       if (this.#endUnstored !== null) throw storeUnwritable()
-      if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
+      // A queued start stops with no run.
+      if (this.#finished || !LIVE.includes(session.status) || (this.#runId === null && !this.#unadmitted)) {
         throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`)
       }
       if (this.#ending) return
@@ -1801,8 +1895,9 @@ export class SessionActor implements LiveCalls {
    * type and fails the session, unless the office stops. Does nothing a second time, or once a worker runs or the
    * session finished; `503 stopping` after `close`. An SOP thread's run is the thread: a run yian ended ends it the
    * same way (succeeded ends it, failed fails it, cancelled stops it); a run that never started (no log and no start,
-   * or a log cut inside its run start) starts again as its first run; a lost or unreadable log fails it
-   * (`COULDNT_RESUME`); a run at rest has its connection checked (`#threadCheck`), so a changed one shows it paused.
+   * or a log cut inside its run start) is queued again, as is a start never admitted, and admitted in turn (`#admit`);
+   * a lost or unreadable log fails it (`COULDNT_RESUME`); a run at rest has its connection checked (`#threadCheck`),
+   * so a changed one shows it paused. Every thread whose run must advance asks for a slot first (`#slot`).
    */
   restore(): Promise<void> {
     return this.#command(async () => {
@@ -1827,6 +1922,12 @@ export class SessionActor implements LiveCalls {
     const session = this.#session()
     if (!LIVE.includes(session.status)) return
     const runId = this.#runId
+    if (this.#thread && (runId === null || this.#unadmitted)) {
+      // A start never admitted, or queued again: it asks for its slot in turn.
+      this.#queueAgain()
+      await this.#admit()
+      return
+    }
     if (runId === null) {
       // The office stopped before its first run was stored.
       this.#finish("failed", null, COULDNT_START)
@@ -1840,7 +1941,8 @@ export class SessionActor implements LiveCalls {
       this.#heldNotes.push(...owed.map((note) => ({ ...note, owed: note.key })))
     }
     if (!fs.existsSync(this.#logOf(runId)) && this.#thread && !ending) {
-      // Its run starts again when it never started, and the thread fails when its log is gone (`#threadCheck`).
+      // Its start is queued again when its run never started, and the thread fails when its log is gone
+      // (`#threadCheck`).
       await this.#threadAtRestore()
       return
     }
@@ -1867,7 +1969,7 @@ export class SessionActor implements LiveCalls {
     if (inspection?.status === "unstarted") this.#log(`session ${this.sessionId}: its run's log ends inside its run start`)
     if (inspection === null || inspection.status === "unstarted") {
       if (ending) this.#finish("failed", null, COULDNT_RESUME)
-      // Nothing of a run cut inside its start ran, so a thread's starts again; one that can't be read is lost.
+      // Nothing of a run cut inside its start ran, so a thread's start is queued again; one that can't be read is lost.
       else if (this.#thread) await this.#threadAtRestore({ why: inspection === null ? COULDNT_RESUME : COULDNT_START })
       else this.#markLost(runId)
       return
@@ -1937,6 +2039,8 @@ export class SessionActor implements LiveCalls {
       await this.#end(session, this.#chat?.turnWorks(inspection.inFlight) ?? false)
       return
     }
+    // A run call was in flight when the office stopped: it held a slot then, and asks for one first.
+    this.#resuming = status !== "waiting"
     try {
       await this.#spawn("advance")
     } catch (error) {
@@ -2055,9 +2159,13 @@ export class SessionActor implements LiveCalls {
   }
 
   /** After a raise: with no worker, an `advance` the cap held back starts now, when one was needed, deliveries wait,
-   *  a settled call waits, or the run's waits are unknown (with a worker, its exit decides); then the session
-   *  settles. A spawn or settle that fails is logged, and the raise stands. */
+   *  a settled call waits, or the run's waits are unknown (with a worker, its exit decides); a queued SOP start is
+   *  admitted (`#admit`); then the session settles. A spawn or settle that fails is logged, and the raise stands. */
   async #wakeAfterRaise(session: SessionRecord): Promise<void> {
+    if (this.#unadmitted) {
+      await this.#admitQuietly()
+      return
+    }
     const waits = this.#waits
     const held = this.#needsAdvance || this.#next.length > 0 || waits === null || waits.some((wait) => wait.settled)
     if (held && !this.hasWorker && !this.#finished && this.#runId !== null && LIVE.includes(session.status)) {
@@ -2145,8 +2253,9 @@ export class SessionActor implements LiveCalls {
    * back or stops it); else busy while a worker is being spawned or is sure to be (a re-advance, an approved call the
    * office runs, or a message or an answer held for the next job), or while a worker runs the run and it isn't at its
    * turn; else idle. A starting session moves to busy only once its reply runs: before, a run that starts is busy
-   * whether or not a turn comes; an SOP thread, once its run has started. `writeState` leaves ending and finished
-   * sessions alone. The current run is marked started in the same transaction once this actor saw it start. Whether
+   * whether or not a turn comes; an SOP thread, once its run has started. An SOP thread that isn't waiting is queued
+   * while it waits for a slot (`#queued`): its start, or what woke it, delivered but not advanced. `writeState` leaves
+   * ending and finished sessions alone. The current run is marked started in the same transaction once this actor saw it start. Whether
    * it wrote a state (false for an ending or finished session). Called inside queue jobs. Every command reads the
    * pinned company first, so it throws for missing pins only before any command; tests may call it directly when
    * nothing else runs.
@@ -2179,12 +2288,13 @@ export class SessionActor implements LiveCalls {
       const fromStarting =
         this.#thread
           ? sopStarted
-            ? (["idle", "busy", "waiting"] as const)
+            ? (["idle", "busy", "waiting", "queued"] as const)
             : []
           : this.#replying()
             ? (["idle", "busy", "waiting"] as const)
             : undefined
-      writeState(store, this.sessionId, runState({ waiting: asks.length > 0 || held || paused, running }), who, {
+      const waiting = asks.length > 0 || held || paused
+      writeState(store, this.sessionId, runState({ waiting, running, queued: this.#queued() }), who, {
         capped: held,
         fromStarting,
       })
@@ -2445,10 +2555,14 @@ export class SessionActor implements LiveCalls {
   }
 
   /** The decided reply of a message queued now: `queued` over the cost cap, where no turn runs until a raise, or
-   *  while messages wait for the next worker. An SOP thread's message is never `queued`: `steer` while its run call
-   *  works, else `turn`. */
+   *  while messages wait for the next worker. An SOP thread's message is `queued` over the cap or while its run waits
+   *  for a slot (`#wouldSlot`), `steer` while a run call that advances its run works, else `turn`. */
   #replyNow(session: SessionRecord): MessageReply {
-    if (this.#chat === null) return this.#replying() ? "steer" : "turn"
+    if (this.#chat === null) {
+      if (this.#capped()) return "queued"
+      if (this.#replying() && this.#run!.worker?.job.advance !== false) return "steer"
+      return this.#wouldSlot() ? "turn" : "queued"
+    }
     if (this.#capped()) return "queued"
     if (this.#holdsSend()) return "queued"
     if (this.#replying()) return "steer"
@@ -2504,6 +2618,68 @@ export class SessionActor implements LiveCalls {
 
   // --- spawning ---------------------------------------------------------------------------
 
+  /** Takes a slot for the session's run call that may advance its run (`SopSlots.take`), asking as `ask` (as `resume`
+   *  while restore's advance waits for one, `#resuming`): true when it holds one, or takes none (not an SOP thread, or
+   *  the office has no slots). Without one it waits, keeping its place as it asks again, and `#slotGranted` runs once a
+   *  slot is held for it. */
+  #slot(ask: SlotAsk): boolean {
+    const slots = this.#ctx.slots
+    if (!this.#slotted || slots === undefined) return true
+    const grant = () => this.#post("its slot", () => this.#slotGranted())
+    const held = slots.take(this.sessionId, this.#person, this.#resuming ? "resume" : ask, this.#slotLimit(), grant)
+    if (held) this.#resuming = false
+    return held
+  }
+
+  /** Whether the session's next run call that may advance its run would have a slot now (`#slot`), taking none. */
+  #wouldSlot(): boolean {
+    const slots = this.#ctx.slots
+    if (!this.#slotted || slots === undefined) return true
+    return slots.wouldTake(this.sessionId, this.#person, "wake", this.#slotLimit())
+  }
+
+  /** How many of the employee's SOP threads may hold a slot at once, as the pinned company sets it. */
+  #slotLimit(): number {
+    return this.#pins?.slots ?? CompanyDefaults.parse({}).max_sop_threads
+  }
+
+  /** Whether the SOP thread waits for a slot: its start, or a run call that may advance its run. */
+  #queued(): boolean {
+    return this.#unadmitted || (this.#slotted && (this.#ctx.slots?.waits(this.sessionId) ?? false))
+  }
+
+  /** Frees the session's slot, if it holds one, once no run call is in flight or being spawned: a rest, the cap, a
+   *  pause or a run call that can't start frees it, for the next thread that waits. */
+  #restSlot(): void {
+    const slots = this.#ctx.slots
+    if (slots === undefined || this.hasWorker || !slots.holds(this.sessionId)) return
+    slots.release(this.sessionId)
+  }
+
+  /**
+   * A slot is held for the SOP thread: its queued start is admitted (`#admit`), or a run whose advance waited for one
+   * advances now, unless a worker runs (its end advances it), the cap holds it or it is paused. A slot it can't use
+   * goes on to the next thread that waits (`#restSlot`); one granted once it finished or closed is freed at once.
+   */
+  async #slotGranted(): Promise<void> {
+    const slots = this.#ctx.slots
+    if (slots === undefined || !slots.holds(this.sessionId)) return
+    if (this.#finished) {
+      slots.release(this.sessionId)
+      return
+    }
+    try {
+      await this.#pinsOf(this.#session())
+      if (this.#unadmitted) await this.#admitQuietly()
+      else if (!this.hasWorker && this.#needsAdvance && this.#paused === null && !this.#capped()) {
+        await this.#spawnQuietly("advance")
+      }
+    } finally {
+      this.#restSlot()
+      this.#trySettle("with its slot")
+    }
+  }
+
   /**
    * Spawns the session's next worker, a `kind` job whose deliveries are `#next`. The connection and model are checked
    * first, before anything is written (a removed connection moves the session to the default). An `advance` whose run's
@@ -2525,10 +2701,24 @@ export class SessionActor implements LiveCalls {
    * is that fresh run (`#unresumable`); a run that moved ends `OFFICE_REPLACED` until the first advancing worker since
    * restore (`#sinceRestore`). An SOP thread never gets a fresh run of its SOP: its run that would advance is checked
    * first (`#threadCheck`, which pauses it on a changed connection), and every fresh run, whatever path asks for it,
-   * is decided by `#threadFresh` (a run that never started starts again; any other pauses or fails the thread). Whether
-   * a worker started.
+   * is decided by `#threadFresh` (a run that never started is queued again; any other pauses or fails the thread). A
+   * run call that may advance an SOP thread's run takes a slot first (`#slot`): without one it only delivers, as over
+   * the cap, and none starts without deliveries; the thread is queued until the slot is its (`#slotGranted`). Once no
+   * run call is in flight, the slot is freed (`#restSlot`). Whether a worker started.
    */
   async #spawn(
+    kind: "chat" | "advance",
+    options: { plain?: boolean; replace?: Fresh | null; moved?: string; seed?: Seed | null } = {},
+  ): Promise<boolean> {
+    try {
+      return await this.#spawnRun(kind, options)
+    } finally {
+      this.#restSlot()
+    }
+  }
+
+  /** `#spawn`'s run call, its slot freed after it by `#spawn`. */
+  async #spawnRun(
     kind: "chat" | "advance",
     {
       plain = false,
@@ -2542,7 +2732,7 @@ export class SessionActor implements LiveCalls {
     if (kind === "advance") replace ??= this.#unresumable
     if (this.#thread) {
       // Decided before anything resolves its connection or is delivered: an SOP thread's run that would advance is
-      // checked first (`#threadCheck`), and only a run that never started starts again (`#threadFresh`).
+      // checked first (`#threadCheck`), and what would be a chat's fresh run is decided by `#threadFresh`.
       let fresh = replace
       try {
         if (fresh === null && kind === "advance" && this.#heldFresh === null) fresh = await this.#threadCheck()
@@ -2550,8 +2740,7 @@ export class SessionActor implements LiveCalls {
         // The spawn below fails on it the way it fails any spawn.
         this.#log(`session ${this.sessionId}: its run's connection can't be checked (${errorName(error)})`)
       }
-      if (fresh !== null && !this.#threadFresh(fresh)) return false
-      replace = fresh
+      if (fresh !== null) return this.#threadFresh(fresh)
     }
     const { store } = this.#ctx
     const sid = this.sessionId
@@ -2576,7 +2765,13 @@ export class SessionActor implements LiveCalls {
     }
     // A job over the cap never calls the model, so no endpoint is replayed: no record check.
     const over = !this.#ending && this.#capped()
-    const advance = kind === "chat" || !over
+    let advance = kind === "chat" || !over
+    // Without a slot an SOP thread's run call only delivers, as over the cap. Only its admitted start runs a chat job,
+    // with the slot its admission took.
+    if (advance && !this.#ending && !this.#slot("wake")) {
+      if (kind === "chat") return false
+      advance = false
+    }
     if (!advance) {
       this.#needsAdvance = true
       if (this.#next.length === 0) return false
@@ -2605,7 +2800,7 @@ export class SessionActor implements LiveCalls {
       const lost = why === COULDNT_RESUME
       const fresh = replace ?? (why === null ? null : { why: why === NEW_MODEL ? moved : why, finished: null, lost })
       // Found since the check before (its connection changed meanwhile), as `#threadFresh` decides it then.
-      if (fresh !== null && this.#thread && fresh.why !== COULDNT_START) {
+      if (fresh !== null && this.#thread) {
         // Back where they waited, for the pause or the end to answer.
         this.#next = [...pendings, ...this.#next]
         if (why === NEW_MODEL) this.#pause(pauseNote(name, "changed"))
@@ -2958,13 +3153,18 @@ export class SessionActor implements LiveCalls {
   /**
    * What an SOP thread does where a chat's run call would move to the fresh run `fresh`, whatever found it (the
    * check before its run call, a lost or unreadable log, a run restore found unstarted): its run is the thread, so it
-   * never gets a fresh run of its SOP. A run that never started (`COULDNT_START`) starts again as the thread's first
-   * run, from its stored inputs: true. A run whose connection no longer gives what it started on (`NEW_MODEL`) can't go
-   * on, nor move to another: the thread stays paused (`#holdPaused`). Any other reason fails the thread with that
-   * reason, a lost log's `COULDNT_RESUME` among them, its deliveries answered `409 not_live`. Whether the run starts.
+   * never gets a fresh run of its SOP. A run that never started (`COULDNT_START`) is no run of it: the thread is queued
+   * again (`#queueAgain`), and its start admitted in turn from its stored inputs. A run whose connection no longer
+   * gives what it started on (`NEW_MODEL`) can't go on, nor move to another: the thread stays paused (`#holdPaused`).
+   * Any other reason fails the thread with that reason, a lost log's `COULDNT_RESUME` among them, its deliveries
+   * answered `409 not_live`. Always false: no run call goes on.
    */
-  #threadFresh(fresh: Fresh): boolean {
-    if (fresh.why === COULDNT_START) return true
+  #threadFresh(fresh: Fresh): false {
+    if (fresh.why === COULDNT_START) {
+      this.#queueAgain()
+      this.#post("its start", () => this.#admitQuietly())
+      return false
+    }
     if (fresh.why === NEW_MODEL) {
       this.#holdPaused()
       return false
@@ -3008,7 +3208,7 @@ export class SessionActor implements LiveCalls {
    *  paused one whose connection is back as it was goes on, advanced now. A run that never started, or whose log is
    *  gone, waits for its next run call to decide it. */
   async #recheckThread(): Promise<void> {
-    if (this.#finished || this.#closed || this.#ending || this.#runId === null) return
+    if (this.#finished || this.#closed || this.#ending || this.#runId === null || this.#unadmitted) return
     if (this.#run !== null || this.#starting !== null || !LIVE.includes(this.#session().status)) return
     const was = this.#paused
     const fresh = await this.#threadCheck()
@@ -3936,6 +4136,8 @@ export class SessionActor implements LiveCalls {
       const why = status === "error" ? (started ? WORKER_STOPPED : this.#cantStartWhy()) : null
       this.#finish("failed", outcome, why, run)
     }
+    // A run call that goes on in another kept the slot; at a rest it goes to the next thread that waits.
+    this.#restSlot()
     this.#trySettle("after a worker exit")
   }
 
@@ -4287,8 +4489,9 @@ export class SessionActor implements LiveCalls {
    * the run ended, key redacted, else null) then `sessionEnded` are notified in order, not awaited, once the end is
    * stored (`#storeEnd`, which retries a store that can't be written). Every delivery not answered gets `409
    * not_live`. A run yian may still see unfinished gets a hard stop, as does each replaced run no fresh worker
-   * cancelled. The terminal closes. The live relay forgets the session's runs now with no worker alive, else at that
-   * worker's exit. Throws `HarnessError` (`404`) when the session row is gone; any other failed store write is logged
+   * cancelled. The terminal closes. An SOP thread's slot, or its wait for one, goes to the next thread. The live relay
+   * forgets the session's runs now with no worker alive, else at that worker's exit. Throws `HarnessError` (`404`)
+   * when the session row is gone; any other failed store write is logged
    * by its type. While a fresh run is held, the run is reported with the held run's result and end reason, as the
    * fresh run would have reported it.
    */
@@ -4303,6 +4506,8 @@ export class SessionActor implements LiveCalls {
     this.#finished = true
     this.#reconcileDue = null
     this.#stopSettleRetry()
+    // Its slot, or its place in the queue for one, goes to the next thread that waits.
+    this.#ctx.slots?.release(this.sessionId)
     // The failed run is reported as its held fresh run would have reported it.
     const held = this.#heldFresh
     if (held !== null) {
@@ -4573,11 +4778,12 @@ export class SessionActor implements LiveCalls {
     return session
   }
 
-  /** The stored session, refused for a command: `503 stopping` after `close`, `409 not_live` once it finished (or
-   *  has no run), `409 ending` once End was asked. */
+  /** The stored session, refused for a command: `503 stopping` after `close`, `409 queued` while an SOP thread's
+   *  start is queued, `409 not_live` once it finished (or has no run), `409 ending` once End was asked. */
   #live(): SessionRecord {
     if (this.#closed) throw stopping()
     const session = this.#session()
+    if (!this.#finished && LIVE.includes(session.status) && this.#unadmitted) throw notStarted()
     if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
       throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`)
     }
@@ -4626,7 +4832,8 @@ export class SessionActor implements LiveCalls {
       // The cap is its tree's root's, as the root's pinned company sets it.
       const root = capRoot(store, session)
       const cap = root.repo_commit === session.repo_commit ? capPolicy(repo, root) : await capPolicyAt(git, root)
-      this.#pins = { defaults: cap.defaults, ceo: repo.company?.ceo ?? null, manager: cap.manager }
+      const slots = (repo.company?.defaults ?? CompanyDefaults.parse({})).max_sop_threads
+      this.#pins = { defaults: cap.defaults, ceo: repo.company?.ceo ?? null, manager: cap.manager, slots }
     }
     return this.#pins
   }
@@ -5013,6 +5220,12 @@ function noQueue(): HarnessError {
 /** A message, or a switch of model, to an SOP thread paused for `note`. */
 function pausedError(note: string): HarnessError {
   return new HarnessError(409, "paused", note)
+}
+
+/** A command, such as a message, to an SOP thread whose start is queued: no run of it has started to take it, and one
+ *  held in memory would be lost at a restart. */
+function notStarted(): HarnessError {
+  return new HarnessError(409, "queued", "this thread hasn't started yet: its start is queued; try again once it runs")
 }
 
 /** Why connection `name`, which an SOP thread's run started on, pauses the thread. */
