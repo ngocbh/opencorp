@@ -498,6 +498,11 @@ export class CompanyGit {
     return run
   }
 
+  /** Writes `line` where the clone reports what the office left uncommitted (`CompanyGitOptions.log`). */
+  log(line: string): void {
+    this.#log(line)
+  }
+
   /** Whether the current async context is inside one of this clone's `locked` sections. */
   #holding(): boolean {
     const current = holder.getStore()

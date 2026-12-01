@@ -50,6 +50,10 @@ export class SopNotesUnreadable extends RangeError {
   override name = "SopNotesUnreadable"
 }
 
+/** What the model reads when a change finds the company repo busy: a person's merge, rebase or conflict, or a git lock
+ *  that stays taken. */
+const BUSY = "the company repo is busy; try again later"
+
 /** Why a run can't erase the notes or list their history, and the office never resets them. */
 const ONLY_CHANGES = "a run only reads and changes an SOP's notes; it can't erase them, list their history or reset them"
 
@@ -58,10 +62,10 @@ export function notesMessage(name: string, thread: string, handle: string): stri
   return `notes(sops/${oneLine(name)}): ${oneLine(thread)} (@${oneLine(handle)})`
 }
 
-/** The member a change that applied wrote: its result's `path`; null for one that didn't apply, or whose path isn't a
- *  plain member path. A replayed change's outcome comes from the memory's journal, which a person may edit, so a path
- *  with an empty, `.` or `..` segment is never committed. */
-function appliedPath(applied: Applied): string | null {
+/** The member a change to a FileMemory wrote: its result's `path`; null for one that didn't apply, or whose path isn't
+ *  a plain member path. A replayed change's outcome comes from the memory's journal, which a person may edit, so a
+ *  path with an empty, `.` or `..` segment, or a NUL, is never committed. */
+export function appliedMember(applied: Applied): string | null {
   const member = applied.ok ? applied.result.path : null
   if (typeof member !== "string" || member.includes("\0")) return null
   return member.split("/").every((part) => part !== "" && part !== "." && part !== "..") ? member : null
@@ -73,8 +77,9 @@ function appliedPath(applied: Applied): string | null {
  *
  * A run binds `memory(thread)`. Its reads go to the FileMemory; each change or undo runs under the repo lock, after the
  * hand edits pending then are committed, and is committed alone, as `notes(sops/<name>): <thread> (@<author's
- * name>)`; a crash between a change and its commit leaves a hand edit, which `commitHandEdits` commits. The change's
- * id and author are the caller's: the office's binding of the run, never the worker's word.
+ * name>)`; a crash between a change and its commit, or a commit that fails, leaves a hand edit, which
+ * `commitHandEdits` commits without the change's author, so a failed commit is logged. The change's id and author are
+ * the caller's: the office's binding of the run, never the worker's word.
  */
 export class GitSopNotes {
   readonly git: CompanyGit
@@ -92,15 +97,18 @@ export class GitSopNotes {
 
   /** yian's FileMemory on the notes folder; with `make`, the missing folders on its path are made first, each a real
    *  folder. Throws `SopNotesUnreadable` when `sops`, the SOP's folder or the notes folder is a symlink or not a
-   *  folder: FileMemory resolves its root, so it would follow one elsewhere. */
+   *  folder, or the root FileMemory resolved isn't the notes folder: FileMemory resolves its root, so it would follow
+   *  a symlink elsewhere, one swapped in after the check too. */
   fileMemory({ make = false }: { make?: boolean } = {}): FileMemory {
     this.#checkFolders(make)
-    return new FileMemory({
+    const memory = new FileMemory({
       root: path.join(this.git.root, this.folder),
       id: `sops/${this.name}`,
       index: NOTES_INDEX,
       ...NOTES_SETTINGS,
     })
+    if (memory.root !== this.#realFolder()) throw this.#elsewhere()
+    return memory
   }
 
   /** The notes as the memory one run of the SOP binds, `thread` naming the run's session in each commit. Its folders
@@ -110,15 +118,19 @@ export class GitSopNotes {
   }
 
   /**
-   * Runs `change`, a change or undo of the notes, under the repo lock once pending hand edits are committed, then
-   * commits the member it wrote, if any, as `thread`'s change by `author`; returns the change's outcome. A commit that
-   * fails after the change leaves it on disk for `commitHandEdits`: the change happened, so the caller hears it did.
+   * Runs `change`, change `id` or an undo of the notes, under the repo lock once pending hand edits are committed,
+   * then commits the member it wrote, if any, as `thread`'s change by `author`; returns the change's outcome. A commit
+   * that fails after the change leaves it on disk for `commitHandEdits`, and is logged with the change's id, author
+   * and thread: the change happened, so the caller hears it did.
    *
-   * Throws `SopNotesUnreadable` before the change for a folder that isn't one, and, while a human's operation is in
-   * progress, the notes have an unresolved conflict or a git lock stays taken, a `ReportedToolError` the model reads,
-   * which isn't permanent: the same change may apply later.
+   * Throws `SopNotesUnreadable`, before the change or its commit, for a folder that isn't one or a notes folder that
+   * resolves elsewhere; and, while a human's operation is in progress, the notes have an unresolved conflict or a git
+   * lock stays taken, a `ReportedToolError` the model reads, which isn't permanent: the same change may apply later.
    */
-  async committed(change: () => Promise<Applied>, author: Author, thread: string): Promise<Applied> {
+  async committed(
+    change: () => Promise<Applied>,
+    { id, author, thread }: { id: string; author: Author; thread: string },
+  ): Promise<Applied> {
     try {
       return await this.git.locked(async (locked) => {
         await locked.refuseBusy([this.folder])
@@ -126,25 +138,55 @@ export class GitSopNotes {
         this.#checkFolders(false)
         await locked.commitHandEdits()
         this.#checkFolders(false)
+        this.#checkRoot()
         const applied = await change()
-        const member = appliedPath(applied)
+        const member = appliedMember(applied)
         if (member !== null) {
+          this.#checkRoot()
           try {
             await locked.commit([`${this.folder}/${member}`], notesMessage(this.name, thread, author.name))
-          } catch {
-            // Committed later as a hand edit.
+          } catch (error) {
+            this.#uncommitted(id, author, thread, error)
           }
         }
         return applied
       })
     } catch (error) {
-      const busy = repoBusy(error)
-      if (busy === null) throw error
-      throw new ReportedToolError(`the SOP's notes can't be written now: ${busy.message}. Try again later`, {
-        permanent: false,
-        cause: error,
-      })
+      if (repoBusy(error) === null) throw error
+      throw new ReportedToolError(BUSY, { permanent: false, cause: error })
     }
+  }
+
+  /** The notes folder's path in the clone with every symlink above the clone resolved: the root FileMemory must
+   *  resolve, since nothing under the clone may be a symlink. */
+  #realFolder(): string {
+    return path.join(fs.realpathSync(this.git.root), this.folder)
+  }
+
+  #elsewhere(): SopNotesUnreadable {
+    return new SopNotesUnreadable(`${this.folder} resolves to another folder through a symlink`)
+  }
+
+  /** `SopNotesUnreadable` unless the notes folder resolves to itself: no symlink on its path now. */
+  #checkRoot(): void {
+    let real: string
+    try {
+      real = fs.realpathSync(path.join(this.git.root, this.folder))
+    } catch (error) {
+      if (errno(error) === "ENOENT" || errno(error) === "ENOTDIR") throw new SopNotesUnreadable(`${this.folder} is gone`)
+      throw error
+    }
+    if (real !== this.#realFolder()) throw this.#elsewhere()
+  }
+
+  /** Logs that change `id` by `author` in `thread` stays uncommitted after `error`, naming no path below the SOP's
+   *  folder and nothing the change holds: the hand-edit sweep commits it later, without its author. */
+  #uncommitted(id: string, author: Author, thread: string, error: unknown): void {
+    const run = author.run === undefined ? "" : ` of run ${JSON.stringify(author.run)}`
+    const by = `${author.kind} ${JSON.stringify(author.name)}${run}`
+    const kind = error instanceof Error && /^[A-Za-z]\w{0,63}$/.test(error.name) ? error.name : "Error"
+    this.git.log(`notes(sops/${this.name}): change ${JSON.stringify(id)} by ${by} in ${JSON.stringify(thread)} stays`
+      + ` uncommitted (${kind}); the hand-edit sweep commits it without its author`)
   }
 
   /** `SopNotesUnreadable` if `sops`, the SOP's folder or the notes folder is a symlink or not a folder; the first
@@ -221,11 +263,11 @@ class NotesSession implements MemorySession {
   }
 
   apply(c: { id: string; change: JsonObject; author: Author; signal: AbortSignal }): Promise<Applied> {
-    return this.store.committed(() => this.inner.apply(c), c.author, this.thread)
+    return this.store.committed(() => this.inner.apply(c), { id: c.id, author: c.author, thread: this.thread })
   }
 
   undo(o: { id: string; changeId: string; author: Author; signal: AbortSignal }): Promise<Applied> {
-    return this.store.committed(() => this.inner.undo(o), o.author, this.thread)
+    return this.store.committed(() => this.inner.undo(o), { id: o.id, author: o.author, thread: this.thread })
   }
 
   async erase(_o: { id: string; target: JsonObject; author: Author; signal: AbortSignal }): Promise<Erased> {

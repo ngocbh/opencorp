@@ -2,14 +2,14 @@
  *  each change the office applies for it is committed, as the office's author. */
 import fs from "node:fs"
 import path from "node:path"
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { type Author, ChangeIdReusedError, FileMemory, type MemorySession, memoryErrorKind } from "@ngocbh/yian"
 import type { JsonObject } from "@ngocbh/yian/run"
 import { isPermanentToolError, isReportedToolError } from "@ngocbh/yian/tools"
 import { CompanyGit } from "../../src/company/git.ts"
 import { GitSopNotes, NOTES_SETTINGS, notesMessage, SopNotesUnreadable } from "../../src/company/sop_notes.ts"
 import { tempDir } from "../helpers.ts"
-import { company, git, recordingGit, stashPopConflict } from "./helpers.ts"
+import { company, failingGit, git, recordingGit, stashPopConflict } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
 
@@ -250,7 +250,7 @@ test("while the company repo is busy a change is a refusal the model reads and m
   const error = await rejection(apply(session, "r1/c-1"))
   expect([isReportedToolError(error), isPermanentToolError(error)]).toEqual([true, false])
   expect((error as Error).message).toBe(
-    "the SOP's notes can't be written now: the company repo has a merge in progress; finish or abort it. Try again later",
+    "the company repo is busy; try again later",
   )
   expect(fs.existsSync(path.join(root, FOLDER, "MEMORY.md"))).toBe(false)
   expect(git(root, "rev-parse", "HEAD")).toBe(head)
@@ -268,7 +268,7 @@ test("a change to notes with an unresolved conflict is refused and the conflict 
   const conflicted = fs.readFileSync(path.join(root, FOLDER, "MEMORY.md"))
   const error = await rejection(apply(session, "r1/c-1"))
   expect([isReportedToolError(error), isPermanentToolError(error)]).toEqual([true, false])
-  expect((error as Error).message).toContain("has an unresolved merge conflict in the company repo")
+  expect((error as Error).message).toBe("the company repo is busy; try again later")
   expect(git(root, "ls-files", "-u")).toContain(`${FOLDER}/MEMORY.md`)
   expect(fs.readFileSync(path.join(root, FOLDER, "MEMORY.md"))).toEqual(conflicted)
   await session.close()
@@ -296,14 +296,93 @@ test("commit messages are one line", () => {
 
 test("only a plain member path is ever committed, whatever a change's outcome names", async () => {
   const { root, notes } = setup()
+  await (await opened(notes)).close()
   const profile = "people/minh/memory/profile.md"
   fs.writeFileSync(path.join(root, profile), "# Minh\nedited\n")
   const head = count(root)
   for (const member of ["../../people/minh/memory/profile.md", "./MEMORY.md", "a//b.md", "/etc/hosts", "a\0b"]) {
     const outcome = { ok: true, version: "v", result: { path: member } } as const
-    expect(await notes.committed(async () => outcome, MINH, THREAD)).toEqual(outcome)
+    expect(await notes.committed(async () => outcome, { id: "r1/c-1", author: MINH, thread: THREAD })).toEqual(outcome)
   }
   // Only the profile's own hand-edit commit: the paths named were never committed.
   expect(count(root)).toBe(head + 1)
   expect(subject(root)).toBe("profile(@minh): hand edit")
+})
+
+/** Makes `fs.lstatSync` report `real`'s stat for `lied`, as if a symlink at `lied` were swapped in just after the
+ *  notes' folders were checked; undone when the test ends. */
+function lieAbout(lied: string, real: string): void {
+  const lstat = fs.lstatSync
+  const spy = spyOn(fs, "lstatSync").mockImplementation(((file: fs.PathLike, ...rest: unknown[]) =>
+    String(file) === lied ? fs.statSync(real) : (lstat as (...args: unknown[]) => unknown)(file, ...rest)) as typeof fs.lstatSync)
+  onTestFinished(() => spy.mockRestore())
+}
+
+test("a symlink the folder checks miss is caught once FileMemory resolves its root, and nothing opens there", async () => {
+  const { dir, root, notes } = setup()
+  await (await opened(notes)).close()
+  const outside = path.join(dir, "outside")
+  replace(root, FOLDER, outside, "a symlink")
+  lieAbout(path.join(root, FOLDER), outside)
+  const message = `${FOLDER} resolves to another folder through a symlink`
+  expect(() => notes.fileMemory()).toThrow(message)
+  const error = await rejection(opened(notes))
+  expect([error instanceof SopNotesUnreadable, (error as Error).message]).toEqual([true, message])
+})
+
+test("a change is refused, writing nothing, when the notes folder resolves elsewhere by the time it is made", async () => {
+  const { dir, root, notes } = setup()
+  const session = await opened(notes)
+  const outside = path.join(dir, "outside")
+  replace(root, FOLDER, outside, "a symlink")
+  lieAbout(path.join(root, FOLDER), outside)
+  const head = git(root, "rev-parse", "HEAD")
+  const error = await rejection(apply(session, "r1/c-1"))
+  expect([error instanceof SopNotesUnreadable, (error as Error).message]).toEqual([
+    true,
+    `${FOLDER} resolves to another folder through a symlink`,
+  ])
+  expect(fs.existsSync(path.join(outside, "MEMORY.md"))).toBe(false)
+  expect(git(root, "rev-parse", "HEAD")).toBe(head)
+})
+
+test("the notes work in a repo reached through a symlink", async () => {
+  const dir = tempDir()
+  const real = company(dir)
+  const link = path.join(dir, "link")
+  fs.symlinkSync(real, link)
+  const notes = new GitSopNotes(new CompanyGit(link, path.join(dir, "worktrees")), "fix-bugs")
+  const session = await opened(notes)
+  expect((await apply(session, "r1/c-1")).ok).toBe(true)
+  expect(subject(real)).toBe("notes(sops/fix-bugs): fix-bugs r1 (@minh)")
+  await session.close()
+})
+
+test("a change whose commit fails is logged with its id, author and thread, and nothing it holds", async () => {
+  const { dir, root } = setup()
+  const lines: string[] = []
+  const g = new CompanyGit(root, path.join(dir, "worktrees"), {
+    git: failingGit(dir, "--cleanup=whitespace", "echo 'fatal: boom MEMORY.md' >&2; exit 128"),
+    log: (line) => lines.push(line),
+  })
+  const session = await opened(new GitSopNotes(g, "fix-bugs"))
+  const head = count(root)
+  expect((await apply(session, "r1/c-1")).ok).toBe(true)
+  expect(count(root)).toBe(head)
+  expect(read(root)).toBe("Run the tests first.")
+  const logged = lines.filter((line) => line.startsWith("notes("))
+  expect(logged).toEqual([
+    'notes(sops/fix-bugs): change "r1/c-1" by agent "minh" of run "r1" in "fix-bugs r1" stays uncommitted'
+      + " (CompanyGitError); the hand-edit sweep commits it without its author",
+  ])
+  await session.close()
+})
+
+test("a change is refused when the notes folder is gone, and it isn't made again", async () => {
+  const { root, notes } = setup()
+  const session = await opened(notes)
+  fs.rmSync(path.join(root, "sops"), { recursive: true })
+  const error = await rejection(apply(session, "r1/c-1"))
+  expect([error instanceof SopNotesUnreadable, (error as Error).message]).toEqual([true, `${FOLDER} is gone`])
+  expect(fs.existsSync(path.join(root, "sops"))).toBe(false)
 })
