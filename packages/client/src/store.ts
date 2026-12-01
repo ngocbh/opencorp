@@ -55,6 +55,8 @@ export type OfficeState = {
   issues: RepoIssue[]
   /** Spend per person for the app's window (HQ). */
   costs: CostReport | null
+  /** The SOP threads, by id, whose flow the office said has no inbox of messages (409 `no_inbox`): they take none. */
+  noInbox: Record<string, true>
 }
 
 export function emptyState(): OfficeState {
@@ -75,6 +77,7 @@ export function emptyState(): OfficeState {
     sha: null,
     issues: [],
     costs: null,
+    noInbox: {},
   }
 }
 

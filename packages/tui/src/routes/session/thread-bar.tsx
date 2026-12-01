@@ -48,9 +48,11 @@ export function ThreadBar(props: { sessionID: string; onOpen?: (id: string) => v
             const thread = createMemo<Session>((last) => threads().find((t) => t.id === id) ?? last!)
             const state = createMemo(() => stateOf(thread(), ends))
             return (
+              // A control, not text to copy: a click opens the thread, and never starts a selection.
               <text
                 wrapMode="none"
                 flexShrink={0}
+                selectable={false}
                 onMouseOver={() => setHover(true)}
                 onMouseOut={() => setHover(false)}
                 onMouseUp={() => props.onOpen?.(id)}

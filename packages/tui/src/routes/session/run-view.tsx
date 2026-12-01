@@ -116,7 +116,7 @@ export function RunView(props: { runId: string; color: RGBA }) {
                   const node = createMemo<RunNode>((last) => list().find((n) => n.seq === seq) ?? last!)
                   return (
                     <box flexShrink={0}>
-                      <text wrapMode="none" onMouseUp={() => toggle(node())}>
+                      <text wrapMode="none" selectable={false} onMouseUp={() => toggle(node())}>
                         <span style={{ fg: markColor(node(), theme, props.color) }}>{NODE_MARK[node().status]}</span>
                         <span style={{ fg: theme.text }}>
                           {" "}

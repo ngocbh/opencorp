@@ -327,7 +327,7 @@ test("a question to the viewer shows as its card in the pane, with no chat about
   }
 })
 
-test("the box sends to the thread's inbox with no take-back; ctrl+s asks, then stops it; one whose flow has no inbox loses the box, and an ask thread has none", async () => {
+test("the box sends to the thread's inbox with no take-back; ctrl+s asks, then stops it; one whose flow has no inbox keeps what was typed and says so, and has no box again; an ask thread has none", async () => {
   const { fake, chat } = office()
   const t = thread(fake, chat, "run r1", { run_ids: ["R1"] })
   fake.putRun("R1", t.id)
@@ -371,14 +371,25 @@ test("the box sends to the thread's inbox with no take-back; ctrl+s asks, then s
     expect(pane(f)).toContain("Stopped before it finished.")
     expect(pane(f)).not.toContain("Message run r1")
     expect(pane(f)).not.toContain("ctrl+s stop")
-    // A thread whose flow has no inbox of messages: the office says so, and the box goes. A click in the chat while
-    // the pane has the keys gives them back first.
+    // A thread whose flow has no inbox of messages: the office says so, a line says it takes none, and what was typed
+    // stays in the box, which sends nothing more. A click in the chat while the pane has the keys gives them back first.
     await leader(app, "left")
     await click(app, "plain r2")
     await app.until((f) => pane(f).includes("Message plain r2"))
     app.input.typeText("Hello")
     app.input.pressEnter()
-    await app.until((f) => f.includes("takes no messages") && !pane(f).includes("Message plain r2"))
+    f = await app.until((f) => pane(f).includes("plain r2 takes no messages: its flow has no inbox"))
+    expect(pane(f)).toContain("Hello")
+    app.input.pressEnter()
+    await Bun.sleep(100)
+    expect(posts(fake, `/sessions/${plain.id}/prompt`)).toHaveLength(1)
+    // Opened again, it has no box: the office's word is kept for the thread.
+    await leader(app, "up")
+    await app.until((f) => pane(f) === "")
+    await click(app, "plain r2")
+    f = await app.until((f) => pane(f).includes("plain r2 takes no messages"))
+    expect(pane(f)).not.toContain("Message plain r2")
+    expect(pane(f)).not.toContain("Hello")
   } finally {
     await app.stop()
     fake.stop()

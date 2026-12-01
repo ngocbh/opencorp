@@ -136,6 +136,11 @@ export const { use: useOffice, provider: OfficeProvider } = createSimpleContext(
         sync.putQuestion(q)
         await flush.settled()
       },
+      /** Notes that SOP thread `id` takes no messages, as the office said: every view of it shows that. */
+      async markNoInbox(id: string) {
+        sync.markNoInbox(id)
+        await flush.settled()
+      },
       /** Stores sessions a call returned, e.g. an employee's threads read past the snapshot's newest. */
       async putSessions(sessions: readonly Session[]) {
         sync.putSessions(sessions)

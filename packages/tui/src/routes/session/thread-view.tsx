@@ -75,11 +75,12 @@ export function ThreadPane(props: {
     return !live() && t?.kind === "sop" ? (t.result ?? null) : null
   })
   const dismissable = createMemo(() => result() !== null && !thread()?.result_dismissed_at && me() === approver())
-  // The office says when its flow has no inbox of messages; the box goes then.
-  const [noInbox, setNoInbox] = createSignal(false)
-  const box = createMemo(
-    () => thread()?.kind === "sop" && live() && state() !== "queued" && !noInbox() && card() === undefined,
-  )
+  // A live SOP thread may take messages; the office says when its flow has no inbox of them, which every view of the
+  // thread then knows. The box that heard it stays, holding what was typed, but sends nothing more; the next has none.
+  const takes = createMemo(() => thread()?.kind === "sop" && live() && state() !== "queued" && card() === undefined)
+  const noInbox = () => office.state.noInbox[props.sessionID] === true
+  const [heard, setHeard] = createSignal(false)
+  const box = createMemo(() => takes() && (!noInbox() || heard()))
   createEffect(() => props.onTyping?.(box() || card() !== undefined))
 
   const [confirming, setConfirming] = createSignal(false)
@@ -246,12 +247,21 @@ export function ThreadPane(props: {
           </box>
         )}
       </Show>
+      <Show when={takes() && noInbox()}>
+        <text fg={theme.warning} wrapMode="word" flexShrink={0} paddingLeft={1} paddingRight={1}>
+          {name()} takes no messages: its flow has no inbox of them.
+        </text>
+      </Show>
       <Show when={box()}>
         <ThreadInput
           sessionID={props.sessionID}
           name={name()}
           focused={props.focused && interactive()}
-          onNoInbox={() => setNoInbox(true)}
+          closed={noInbox()}
+          onNoInbox={() => {
+            setHeard(true)
+            void office.markNoInbox(props.sessionID)
+          }}
         />
       </Show>
       <box flexDirection="row" flexShrink={0} paddingLeft={1} paddingRight={1} gap={2} overflow="hidden">
@@ -264,13 +274,13 @@ export function ThreadPane(props: {
           }
         >
           <Show when={live() && stopKey()}>
-            <text fg={theme.text} wrapMode="none" flexShrink={0} onMouseUp={() => setConfirming(true)}>
+            <text fg={theme.text} wrapMode="none" flexShrink={0} selectable={false} onMouseUp={() => setConfirming(true)}>
               {stopKey()}
               <span style={{ fg: theme.textMuted }}> stop</span>
             </text>
           </Show>
           <Show when={dismissable() && dismissKey()}>
-            <text fg={theme.text} wrapMode="none" flexShrink={0} onMouseUp={dismiss}>
+            <text fg={theme.text} wrapMode="none" flexShrink={0} selectable={false} onMouseUp={dismiss}>
               {dismissKey()}
               <span style={{ fg: theme.textMuted }}> dismiss</span>
             </text>
@@ -301,7 +311,7 @@ function WaitingLine(props: { question: Question; take?: string; onTake: () => v
       </text>
       <Show when={props.take}>
         {(key) => (
-          <text fg={theme.text} wrapMode="none" onMouseUp={() => props.onTake()}>
+          <text fg={theme.text} wrapMode="none" selectable={false} onMouseUp={() => props.onTake()}>
             {key()}
             <span style={{ fg: theme.textMuted }}> answer it myself</span>
           </text>
@@ -314,9 +324,15 @@ function WaitingLine(props: { question: Question; take?: string; onTake: () => v
 /**
  * The thread's box for its inbox of messages, as a side chat's: Enter sends what it holds, signed by the viewer, which
  * the flow reads in its own time; Ctrl+C or Esc clears it. It focuses itself whenever the pane has the keys. A refusal
- * that the flow has no inbox of messages removes it (`onNoInbox`).
+ * that the flow has no inbox of messages (`onNoInbox`) leaves what was typed in it; once `closed`, it sends nothing.
  */
-function ThreadInput(props: { sessionID: string; name: string; focused: boolean; onNoInbox: () => void }) {
+function ThreadInput(props: {
+  sessionID: string
+  name: string
+  focused: boolean
+  closed: boolean
+  onNoInbox: () => void
+}) {
   const office = useOffice()
   const { theme } = useTheme()
   const toast = useToast()
@@ -332,7 +348,7 @@ function ThreadInput(props: { sessionID: string; name: string; focused: boolean;
 
   function submit() {
     const text = textarea?.plainText.trim() ?? ""
-    if (!text || sending) return
+    if (!text || sending || props.closed) return
     sending = true
     office.client.sessions
       .prompt(props.sessionID, { text })
@@ -340,10 +356,8 @@ function ThreadInput(props: { sessionID: string; name: string; focused: boolean;
         if (textarea && !textarea.isDestroyed && textarea.plainText.trim() === text) textarea.setText("")
       })
       .catch((error) => {
-        if (error instanceof OfficeError && error.code === "no_inbox") {
-          toast.show({ message: `${props.name} takes no messages: its flow has no inbox of them`, variant: "warning" })
-          return props.onNoInbox()
-        }
+        // The text stays in the box; the pane's line says why it went nowhere.
+        if (error instanceof OfficeError && error.code === "no_inbox") return props.onNoInbox()
         if (isNotImplemented(error)) return toast.show({ message: "Messages to threads are not available yet", variant: "warning" })
         toast.show({ title: "Failed to send the message", message: errorMessage(error), variant: "error" })
       })
