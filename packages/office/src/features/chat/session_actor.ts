@@ -65,7 +65,7 @@ import {
 import type { Env } from "../../util/env.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import { type Frame, FrameTooLarge } from "../../runtime/worker/channel.ts"
-import { byPerson, type Delivery, type Job, MESSAGE_MOVED, type Seed, STOP_REASON } from "../../runtime/worker/job.ts"
+import { byPerson, type Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, type Seed, STOP_REASON } from "../../runtime/worker/job.ts"
 import {
   type AskRequest,
   BaseHandlers,
@@ -100,7 +100,7 @@ import type { SummaryProbe } from "../../models/check.ts"
 import { chatJob, perTurnModel, type RunSpec } from "./run_spec.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn } from "./gate.ts"
-import type { Mode, Where } from "../../runtime/permissions/policy.ts"
+import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
 import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../runtime/sessions/state.ts"
 import { restoreNotes } from "./terminal.ts"
 import { restoreHarnessNotes } from "./instrument.ts"
@@ -927,17 +927,36 @@ export class SessionActor implements LiveCalls {
     return (await pending.answer) as MessageReply
   }
 
+  /**
+   * Takes `text` from the thread's employee, signed `by` (an agent author: the employee, with the run whose call sent
+   * it), for the SOP thread's message inbox, under Yian's send key `key`, so the same call sent again appends nothing;
+   * resolves once the run has it, as `#sopSend` sends it. It never fills a typed inbox and never answers a question.
+   * Refused `422 not_supported` for a chat, and as `prompt` refuses a message to an SOP thread: `409 queued`, `409
+   * paused`, `409 not_live`, `409 no_inbox`, `422 refused` (text that isn't well-formed).
+   */
+  async agentMessage(text: string, { key, by }: { key: string; by: DeliveryBy }): Promise<MessageReply> {
+    const pending = await this.#command(async () => {
+      const session = this.#live()
+      if (!this.#thread) throw new HarnessError(422, "not_supported", "only an SOP thread takes its employee's messages")
+      if (!text.isWellFormed()) throw refusalOf("invalid_value")
+      const event = { role: "user", parts: [{ type: "text", text }], author: by.name }
+      return await this.#sopSend(session, null, event, null, { text: true, signed: { key, by } })
+    })
+    return (await pending.answer) as MessageReply
+  }
+
   /** Sends `event` from `by` (the owner when null) to the SOP thread's inbox `inbox` (null: its message inbox), and
    *  answers its caller with the reply decided now (`#replyNow`); with `text`, the inbox must take messages, and
-   *  without, it must take values. The notes held since a restart go to the run first. Refused `409 no_inbox` when the
-   *  thread has no such inbox, or no message inbox when `inbox` is null, and `422 refused` for text to an inbox that
-   *  takes values or a value to an inbox of messages, which takes only text the office signs. */
+   *  without, it must take values. With `signed`, it goes under that send key, signed by that author instead. The notes
+   *  held since a restart go to the run first. Refused `409 no_inbox` when the thread has no such inbox, or no message
+   *  inbox when `inbox` is null, and `422 refused` for text to an inbox that takes values or a value to an inbox of
+   *  messages, which takes only text the office signs. */
   async #sopSend(
     session: SessionRecord,
     inbox: string | null,
     event: unknown,
     by: string | null,
-    { text }: { text: boolean },
+    { text, signed = null }: { text: boolean; signed?: { key: string; by: DeliveryBy } | null },
   ): Promise<Pending> {
     const { shape } = await this.#specOf(session)
     const name = inbox ?? shape?.message ?? null
@@ -947,8 +966,10 @@ export class SessionActor implements LiveCalls {
     // A message is signed by the office as who sent it: a value made to look like one would name its own author.
     if (!text && items.message) throw new HarnessError(422, "refused", `inbox ${name} takes messages: send it text`)
     if (this.#capped()) this.#ensureCapItem()
-    const author = by ?? (await this.#owner(session))
-    const delivery: Delivery = { id: newId(), op: "send", inbox: name, event, ...byPerson(author) }
+    const delivery: Delivery =
+      signed === null
+        ? { id: newId(), op: "send", inbox: name, event, ...byPerson(by ?? (await this.#owner(session))) }
+        : { id: newId(), op: "send", inbox: name, event, key: signed.key, by: signed.by }
     await this.#releaseNotes(session, { spawn: false })
     // Its reply says whether it waits for a slot, under the limit at HEAD.
     await this.#ctx.slots?.refresh()
@@ -1231,6 +1252,18 @@ export class SessionActor implements LiveCalls {
    *  as its commands are decided by now. */
   rules(): Promise<{ rules: Rule[]; errors: RuleFileError[] }> {
     return this.#approvals.list()
+  }
+
+  /** The session's own rules as they stand now: what its approver's "don't ask again" added, and an "always" its
+   *  agent's file couldn't take. A thread started from this one copies them. */
+  sessionRules(): readonly PolicyRule[] {
+    return this.#approvals.book.list()
+  }
+
+  /** Takes `rules` as the session's own, before its start: a copy of its starter's. They live with the actor, as every
+   *  session's own rules do, and an office restart drops them. */
+  adoptRules(rules: readonly PolicyRule[]): void {
+    for (const rule of rules) this.#approvals.book.add(rule)
   }
 
   /** Removes `rule` as `by`, after the commands before it: a session rule from the session's own, an agent rule from
@@ -3282,8 +3315,8 @@ export class SessionActor implements LiveCalls {
 
   /** Adds run `runId` of `session` (built from `spec`), launched `at`, to the session and stores its row, which
    *  replaces run `old` if given and keeps its driver and flow; else the driver is `owner` (`office` without one)
-   *  and the flow the session kind's. With a `spec.parent`, also stores the run's link to it. Called inside a
-   *  transaction. */
+   *  and the flow the session kind's. With a `spec.parent`, also stores the run's link to it, with its label. Called
+   *  inside a transaction. */
   #addRun(
     session: SessionRecord,
     spec: RunSpec,
@@ -3310,7 +3343,7 @@ export class SessionActor implements LiveCalls {
     const parent = spec.parent
     if (parent) {
       const link = { childRunId: runId, parentRunId: parent.run_id, parentNodeId: parent.node, kind: parent.kind }
-      store.addRunLink({ ...link, createdAt: at })
+      store.addRunLink({ ...link, label: parent.label ?? null, createdAt: at })
     }
   }
 

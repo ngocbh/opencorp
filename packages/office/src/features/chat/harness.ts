@@ -38,6 +38,7 @@ import { capRootId, checkRaise } from "../../runtime/sessions/cap.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import {
+  DuplicateKey,
   InvalidTransition,
   LIVE,
   NotAddressed,
@@ -56,11 +57,15 @@ import { DEADLINE_MS, ListTimeout, type ModelCache } from "../../models/models.t
 import { type Provider, ProviderError } from "../../models/provider.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { defaultsOf, type RunSpec, mainSpec, managerSpec, sideSpec, sopFlow, sopInputs, sopSpec } from "./run_spec.ts"
-import { type FlowShape, readShape } from "../../company/flow_shape.ts"
-import { personFlow } from "../../runtime/worker/job.ts"
+import { type FlowShape, flowShape, readShape } from "../../company/flow_shape.ts"
 import { type ActorContext, KEEP_MS, SessionActor, named, ownModel } from "./session_actor.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import { SopSlots, takesSlot } from "./sop_slots.ts"
+import { checkSopCycle } from "./sop_cycle.ts"
+import { callNode, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
+import { Sops } from "./sop_host.ts"
+import type { SopHost } from "../../tools/sops.ts"
+import type { DeliveryBy } from "../../runtime/worker/job.ts"
 import { EmployeeTerminal } from "./terminal.ts"
 import { EmployeeCodex } from "./codex.ts"
 import { EmployeeClaude } from "./claude.ts"
@@ -144,6 +149,8 @@ export class ChatHarness implements SessionHarness {
   readonly log: (line: string) => void
   readonly models: ModelCache
   readonly chooseDeadlineMs: number
+  /** The office's side of the employees' SOP tools: the SOPs each may start, and the threads it started. */
+  readonly sops: SopHost
   readonly #ctx: ActorContext
   readonly #actors = new Map<string, SessionActor>()
   /** The slots the office's SOP threads run in, under the company's limit at HEAD (`#limitAtHead`). */
@@ -227,6 +234,15 @@ export class ChatHarness implements SessionHarness {
       slots: this.#slots,
       log,
     }
+    this.sops = new Sops({
+      store: office.store,
+      git: office.git,
+      runs: office.paths.runs,
+      startSop: (sop, inputs, starter) => this.startSop(sop, inputs, starter),
+      end: (sessionId) => this.end(sessionId),
+      agentMessage: (sessionId, text, signed) => this.agentMessage(sessionId, text, signed),
+      log,
+    })
     // A finished session's actor goes once its last worker and its hard stops have; a lingering one is dropped at
     // the next call. An active actor is a reopen's new one, already in the map, never the one that finished.
     hooks.sessionEnded.push((session) => {
@@ -331,77 +347,143 @@ export class ChatHarness implements SessionHarness {
   }
 
   /**
-   * Opens a thread of `handle`'s SOP `sop` in `cwd`, opened by `openedBy`, with `inputs`, and starts its run. It
-   * starts as a new chat does: in `auto`, with no session rules, at the company's current commit, in the folder
-   * checked as a chat's is (`#open`), on the connection and model the office chooses for the employee (`choose`). The
-   * employee must list the SOP there, its flow must load, and `inputs` may name only what the flow takes from a start
-   * (`sopInputs`). Started from session `starter`, it spends from the starter's cap tree's root (`cap_session_id`);
-   * without one it has its own cap. The thread is stored `queued`, with its inputs, no work item, named `<sop> r<n>`
-   * (`Store.createSopThread`), and its new actor admits it once it has a slot and its tree is under its cap
-   * (`SessionActor.start`); returned as it then stands. Refused as `startSession` refuses a chat, and with 404
-   * `not_found` (no starter), 422 `unknown_sop`, 422 `lint_failed` (the SOP's flow doesn't load) or 422
-   * `invalid_inputs`; a start that fails fails the thread and throws as `startSession`'s does.
+   * Starts a thread of SOP `sop` with `inputs`, as `starter` starts it (`SopStarter`), and returns it as it then
+   * stands: the one way an SOP thread starts.
+   *
+   * The employee is the starter thread's, or the one a person names. A start is refused before anything is stored,
+   * each with its reason, in this order: the SOP must be listed and pass the company's lint at the new thread's commit
+   * (422 `unknown_sop`, 422 `lint_failed`), still be listed at HEAD (422 `unknown_sop`), take only the inputs its flow
+   * takes from a start (422 `invalid_inputs`), not run up the chain it would start from (422 `sop_cycle`), and pass
+   * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
+   * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
+   * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 404 `not_found` for a
+   * starter session or run that doesn't exist, 422 `not_supported` for a starter that isn't a chat or an SOP thread,
+   * and 409 `not_live` for one that ended.
+   *
+   * Trust (`Inherited`): the employee's start, and one typed by the starter's approver, take the starter's mode, a copy
+   * of its session rules (kept with the new actor, while queued too), its folder, commit, connection and model; the
+   * thread's person is the starter's approver. Anyone else's start begins as a new chat does, in the folder given or
+   * the starter's, at HEAD, on the employee's own model, its person the one who starts it. Rules files at HEAD apply
+   * beside a copy, and the gate keeps the stricter.
+   *
+   * The thread is stored `queued` in one transaction with its inputs, name (`<sop> r<n>`), where it was started from
+   * (`started_from`: a thread's start, the run and, for the employee's, the node), and for the employee's start its
+   * key, the call (`start_key`), with the cap tree's root it spends from (the starter's root for the employee's start;
+   * a person's start has its own cap). The same call made again returns the thread its key stored, as it stands, at
+   * any point of its start. Its new actor admits it once it has a slot and its tree is under its cap
+   * (`SessionActor.start`), its run linked to the run it was started from; a start that fails fails the thread and
+   * throws as `startSession`'s does.
    */
-  async startSop(
-    handle: string,
-    sop: string,
-    inputs: Record<string, unknown>,
-    {
-      cwd,
-      openedBy = null,
-      connection = null,
-      model = null,
-      starter = null,
-    }: {
-      cwd: string
-      openedBy?: string | null
-      connection?: string | null
-      model?: string | null
-      starter?: string | null
-    },
-  ): Promise<SessionRecord> {
+  async startSop(sop: string, inputs: Record<string, unknown>, starter: SopStarter): Promise<SessionRecord> {
     this.#running()
-    const from = starter === null ? undefined : this.store.getSession(starter)
-    if (starter !== null && from === undefined) throw new HarnessError(404, "not_found", `no session ${starter}`)
-    const opened = await this.#open(handle, cwd, { connection, model })
-    const listed = opened.person.sops.find((entry) => sopName(entry) === sop)
-    if (listed === undefined || !SopName.safeParse(sop).success) {
+    const { git } = this.office
+    const fromThread = "session" in starter ? starter : null
+    const from = fromThread === null ? null : this.#starter(fromThread.session, fromThread.runId)
+    const key = "callId" in starter ? starter.callId : null
+    if (key !== null) {
+      if (callNode(fromThread!.runId, key) === null) {
+        throw new HarnessError(422, "invalid_body", "the call isn't the starter run's")
+      }
+      // The same call made again: the thread it made, as it stands.
+      const made = this.store.sessionByStartKey(key)
+      if (made !== undefined) return made
+    }
+    if (from !== null && !LIVE.includes(from.status)) {
+      throw new HarnessError(409, "not_live", `session ${from.id} has ended`)
+    }
+    const handle = from?.person ?? (starter as { handle: string }).handle
+    const inherited = await this.#inherited(starter, from)
+    const { head, repo: atHead, person } = await this.#atHead(handle)
+    const cwd = checkFolder(this.office, from?.cwd ?? (starter as { cwd: string }).cwd, this.log)
+    const commit = inherited.trusted ? from!.repo_commit : head
+    const pin = await git.pin(commit)
+    if (!SopName.safeParse(sop).success) {
       throw new HarnessError(422, "unknown_sop", `@${handle} lists no SOP ${JSON.stringify(sop)}`)
     }
-    const shape = await this.#sopShape(await this.office.git.pin(opened.head), personFlow(handle, listed.flow), sop)
-    const takes = new Set(sopInputs(shape))
+    const loaded = await sopAt(commit === head ? atHead : loadRepo(pin), pin, handle, sop, this.log)
+    if (!person.sops.some((entry) => sopName(entry) === sop)) {
+      throw new HarnessError(422, "unknown_sop", `@${handle} no longer lists the SOP ${sop}`)
+    }
+    const takes = new Set(sopInputs(flowShape(loaded)))
     const unknown = Object.keys(inputs).find((name) => !takes.has(name))
     if (unknown !== undefined) {
       throw new HarnessError(422, "invalid_inputs", `the SOP ${sop} takes no input ${JSON.stringify(unknown)}`)
     }
+    if (from !== null) checkSopCycle(this.store, sop, from, fromThread!.runId)
+    const card = key === null ? undefined : this.store.getQuestionByCall(key)
+    judgeStart(sop, loaded, inherited, await readRules(git, handle, head), { employee: key !== null, card })
+    const model = inherited.trusted
+      ? { connection: from!.connection ?? OFFICE, model: from!.model, note: null }
+      : await this.choose(person, null, null)
     // Checked again before any write: the office may have begun stopping during the checks.
     this.#running()
     const t = now()
-    const session = this.store.createSopThread(
-      Session.parse({
-        id: newId(),
-        person: handle,
-        harness: "yian",
-        office: os.hostname(),
-        cwd: opened.cwd,
-        repo_commit: opened.head,
-        status: "queued",
-        kind: "sop",
-        sop: { name: sop, inputs },
-        cap_session_id: from === undefined ? null : capRootId(from),
-        opened_by: openedBy,
-        connection: opened.connection,
-        model: opened.model,
-        model_note: opened.note,
-        created_at: t,
-        updated_at: t,
-      }),
-    )
-    this.store.touchWorkedFolder(handle, opened.cwd)
+    const startedFrom =
+      fromThread === null
+        ? null
+        : { session_id: fromThread.session, run_id: fromThread.runId, node_id: key === null ? null : callNode(fromThread.runId, key) }
+    let session: SessionRecord
+    try {
+      session = this.store.createSopThread(
+        Session.parse({
+          id: newId(),
+          person: handle,
+          harness: "yian",
+          office: os.hostname(),
+          cwd,
+          repo_commit: commit,
+          status: "queued",
+          kind: "sop",
+          sop: { name: sop, inputs },
+          cap_session_id: key === null ? null : capRootId(from!),
+          started_from: startedFrom,
+          start_key: key,
+          opened_by: inherited.person,
+          mode: inherited.mode,
+          connection: model.connection,
+          model: model.model,
+          model_note: model.note,
+          created_at: t,
+          updated_at: t,
+        }),
+      )
+    } catch (error) {
+      // The same call, made again while this one ran its checks, stored it first.
+      const made = key === null ? undefined : this.store.sessionByStartKey(key)
+      if (error instanceof DuplicateKey && made !== undefined) return made
+      throw error
+    }
+    this.store.touchWorkedFolder(handle, cwd)
     const actor = new SessionActor(this.#ctx, session.id)
+    actor.adoptRules(inherited.rules)
     this.#actors.set(session.id, actor)
     await actor.start()
     return this.store.getSession(session.id)!
+  }
+
+  /** Starter session `sessionId`, which starts an SOP from its run `runId`: 404 `not_found` when either doesn't exist
+   *  (or the run isn't the session's), and 422 `not_supported` unless it is a yian chat or SOP thread. */
+  #starter(sessionId: string, runId: string): SessionRecord {
+    const from = this.store.getSession(sessionId)
+    if (from === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
+    if (!from.run_ids.includes(runId)) throw new HarnessError(404, "not_found", `no run ${runId} of session ${sessionId}`)
+    if (from.harness !== "yian" || (from.kind !== "main" && from.kind !== "sop")) {
+      throw new HarnessError(422, "not_supported", "only a chat or an SOP thread starts an SOP")
+    }
+    return from
+  }
+
+  /** What a start by `starter` gives its new thread (`Inherited`); `from` is the starter thread, if any. Refused 403
+   *  `forbidden` for the employee's start from a thread nobody answers for. */
+  async #inherited(starter: SopStarter, from: SessionRecord | null): Promise<Inherited> {
+    if (from === null) return { trusted: false, person: (starter as { by: string }).by, mode: "auto", rules: [] }
+    const approver = await this.#approverOf(from)
+    const typedBy = "typedBy" in starter ? starter.typedBy : null
+    if (typedBy !== null && typedBy !== approver) return { trusted: false, person: typedBy, mode: "auto", rules: [] }
+    if (approver === null) throw new HarnessError(403, "forbidden", "nobody answers for this thread, so it starts nothing")
+    // A copy: what the starter's approver allows later doesn't reach the new thread.
+    const rules = [...(this.#actors.get(from.id)?.sessionRules() ?? [])]
+    return { trusted: true, person: approver, mode: from.mode, rules }
   }
 
   /** The shape of SOP `sop`'s flow at `flow` in `pin`. Throws 422 `lint_failed` when it doesn't load, logging why by
@@ -629,6 +711,16 @@ export class ChatHarness implements SessionHarness {
     if (inbox !== null && (claude || codex)) throw new HarnessError(422, "not_supported", "this session has no inboxes")
     if (claude) return claude.prompt(sessionId, text, { by })
     return codex ? codex.prompt(sessionId, text, { by }) : this.#actor(sessionId).prompt(text, { by, inbox })
+  }
+
+  /** Text from an SOP thread's employee for its message inbox, under Yian's send key and signed as `signed` says
+   *  (`SessionActor.agentMessage`). Any other session takes none: 422 `not_supported`. */
+  async agentMessage(sessionId: string, text: string, signed: { key: string; by: DeliveryBy }): Promise<string> {
+    this.#running()
+    const session = this.store.getSession(sessionId)
+    if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
+    if (session.kind !== "sop") throw new HarnessError(422, "not_supported", "only an SOP thread takes its employee's messages")
+    return this.#actor(sessionId).agentMessage(text, signed)
   }
 
   /** `value` from `by` for an SOP thread's typed `inbox` (`SessionActor.sendValue`): only from the thread's person. A
@@ -1198,6 +1290,14 @@ export class ChatHarness implements SessionHarness {
   /** Checks `handle` and `cwd` at the company's current commit, and chooses the connection and model the chat starts
    *  on; writes nothing. */
   async #open(handle: string, cwd: string, { connection, model }: { connection: string | null; model: string | null }) {
+    const { head, repo, person } = await this.#atHead(handle)
+    const real = checkFolder(this.office, cwd, this.log)
+    return { head, repo, person, cwd: real, ...(await this.choose(person, connection, model)) }
+  }
+
+  /** The company at its current commit (hand edits committed first), and employee `handle` there, who must be an agent
+   *  with a main flow that uses the yian harness: 404 `not_found`, 422 `not_an_agent` or 422 `unsupported_harness`. */
+  async #atHead(handle: string) {
     await this.office.git.commitHandEdits()
     const head = await this.office.git.head()
     const repo = loadRepo(await this.office.git.pin(head))
@@ -1208,8 +1308,7 @@ export class ChatHarness implements SessionHarness {
     const tools = person.tools.length ? person.tools : ["yian"]
     if (!tools.includes("yian"))
       throw new HarnessError(422, "unsupported_harness", "the person doesn't use the yian harness")
-    const real = checkFolder(this.office, cwd, this.log)
-    return { head, repo, person, cwd: real, ...(await this.choose(person, connection, model)) }
+    return { head, repo, person }
   }
 
   /**

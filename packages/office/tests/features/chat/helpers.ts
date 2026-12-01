@@ -14,6 +14,7 @@ import { pending } from "@ngocbh/yian/tools"
 import { type LiveEvent, type Message, now, OFFICE, Session, WorkItem } from "@opencorp/protocol"
 import { ConnectionFile } from "../../../src/models/connections.ts"
 import { ChatHarness } from "../../../src/features/chat/harness.ts"
+import type { SopStarter } from "../../../src/features/chat/sop_start.ts"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
 import { type Lister, ModelCache, ownModels } from "../../../src/models/models.ts"
 import { mainSpec, type RunSpec } from "../../../src/features/chat/run_spec.ts"
@@ -30,7 +31,7 @@ import { sameProcess, startTime } from "../../../src/util/proc.ts"
 import { Monitor } from "../../../src/runtime/permissions/monitor.ts"
 import { Answers } from "../../../src/runtime/questions/ask.ts"
 import { SecretStore } from "../../../src/runtime/secrets.ts"
-import { newId, type QuestionRecord, type SessionRecord, type WorkItemRecord } from "../../../src/runtime/store/store.ts"
+import { newId, type QuestionRecord, type SessionRecord, type Store, type WorkItemRecord } from "../../../src/runtime/store/store.ts"
 import { FakeLLM, LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
@@ -1300,4 +1301,14 @@ export async function unreadAtRestart(h: HarnessOffice, ...sids: string[]): Prom
   }
   await h.reopen()
   for (const sid of sids) h.store.updateSession(sid, { cost: 0 })
+}
+
+/** How many starts `fromThread` has made without a call number, so each is a call of its own. */
+let calls = 0
+
+/** The employee's start of an SOP from session `sid`'s newest run, as the `n`th tool call of its agent `work` there
+ *  (by default, a call no start made before). */
+export function fromThread(o: { store: Store }, sid: string, n = calls++): SopStarter {
+  const runId = o.store.getSession(sid)!.run_ids.at(-1)!
+  return { session: sid, runId, callId: `${runId}/work/1/${n}` }
 }

@@ -13,6 +13,7 @@ import { CEO } from "../../server/helpers.ts"
 import {
   fakeLlm,
   free,
+  fromThread,
   type HarnessOffice,
   LAN,
   makeHarness,
@@ -32,9 +33,11 @@ const FILES: Record<string, unknown> = {
   "people/tam/person.yaml": { handle: "tam", name: "Tam", kind: "human", title: "Writer", manager: CEO },
   "people/minh/summarize.yaml": TASK_SOP,
   "people/minh/review.yaml": REVIEW_SOP,
+  // A review under another name, which a review thread may start: a thread never starts an SOP up its own chain.
+  "people/minh/triage.yaml": REVIEW_SOP.replace("id: review\nname: review", "id: triage\nname: triage"),
   "people/minh/person.yaml": person("minh", {
     manager: "lan",
-    sops: [{ flow: "summarize.yaml" }, { flow: "review.yaml" }],
+    sops: [{ flow: "summarize.yaml" }, { flow: "review.yaml" }, { flow: "triage.yaml" }],
   }),
 }
 
@@ -51,14 +54,16 @@ function office(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   return makeHarness(fake, { files: FILES, prices: PRICES })
 }
 
-/** Starts minh's SOP `sop` with `inputs`, opened by `openedBy`, from session `starter` when given. */
+/** Starts minh's SOP `sop` with `inputs`: minh's start from session `starter` when given, else `openedBy`'s on the
+ *  home screen. */
 function start(
   h: HarnessOffice,
   sop: string,
   inputs: Record<string, unknown>,
   { starter = null, openedBy = CEO }: { starter?: string | null; openedBy?: string } = {},
 ): Promise<SessionRecord> {
-  return h.harness.startSop("minh", sop, inputs, { cwd: h.folder, openedBy, starter })
+  const from = starter === null ? { by: openedBy, handle: "minh", cwd: h.folder } : fromThread(h, starter)
+  return h.harness.startSop(sop, inputs, from)
 }
 
 /** Waits for session `sid` to be `want`. */
@@ -102,7 +107,7 @@ async function treeAtTheCap(h: HarnessOffice) {
   const summary = await start(h, "summarize", { task: "Sum up the week." }, { starter: chat.id })
   await until(h, summary.id, "ended")
   const review = await start(h, "review", { change: "PR 12" }, { starter: chat.id })
-  const nested = await start(h, "review", { change: "PR 13" }, { starter: review.id })
+  const nested = await start(h, "triage", { change: "PR 13" }, { starter: review.id })
   await until(h, review.id, "idle")
   await until(h, nested.id, "idle")
   await h.harness.prompt(chat.id, "hi")
@@ -118,15 +123,16 @@ test("a person's thread and a chat each have their own cap; a thread started fro
   const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
   const own = await start(h, "review", { change: "PR 1" })
   const child = await start(h, "review", { change: "PR 2" }, { starter: chat.id })
-  const grandchild = await start(h, "review", { change: "PR 3" }, { starter: child.id })
-  const fromOwn = await start(h, "review", { change: "PR 4" }, { starter: own.id })
-  const roots = [chat, own, child, grandchild, fromOwn].map((s) => h.store.getSession(s.id)!.cap_session_id)
-  expect(roots).toEqual([null, null, chat.id, chat.id, own.id])
-  expect(await refusal(start(h, "review", { change: "PR 5" }, { starter: "01JA1H0000000000000000000Z" }))).toEqual([
-    404,
-    "not_found",
-  ])
-  for (const s of [chat, own, child, grandchild, fromOwn]) await h.harness.end(s.id)
+  const grandchild = await start(h, "triage", { change: "PR 3" }, { starter: child.id })
+  const fromOwn = await start(h, "triage", { change: "PR 4" }, { starter: own.id })
+  // A start a person types in the chat is a person's: it has its own cap.
+  const runId = h.store.getSession(chat.id)!.run_ids.at(-1)!
+  const typed = await h.harness.startSop("triage", { change: "PR 6" }, { session: chat.id, runId, typedBy: CEO })
+  const roots = [chat, own, child, grandchild, fromOwn, typed].map((s) => h.store.getSession(s.id)!.cap_session_id)
+  expect(roots).toEqual([null, null, chat.id, chat.id, own.id, null])
+  const gone = { session: "01JA1H0000000000000000000Z", runId, callId: `${runId}/work/1/9` }
+  expect(await refusal(h.harness.startSop("review", { change: "PR 5" }, gone))).toEqual([404, "not_found"])
+  for (const s of [chat, own, child, grandchild, fromOwn, typed]) await h.harness.end(s.id)
 })
 
 test("a tree's threads share one cap: a child's spend counts, and at it the root and every live thread stop and run nothing", async () => {
@@ -188,8 +194,10 @@ test("only the root's approver or the employee's manager raises a cap, a chat's 
   const fake = await fakeLlm()
   const h = await office(fake)
   const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
-  // Opened by tam, but spending from the CEO's chat: tam answers for no cap.
-  const child = await start(h, "review", { change: "PR 2" }, { starter: chat.id, openedBy: "tam" })
+  // Its person tam, but spending from the CEO's chat: tam answers for no cap. (A start from a thread takes the
+  // thread's person, so the store is written here to make one.)
+  const child = await start(h, "review", { change: "PR 2" }, { starter: chat.id })
+  h.store.updateSession(child.id, { opened_by: "tam" })
   for (const sid of [chat.id, child.id]) {
     expect(await refusal(h.harness.setCostCap(sid, 9, { by: "tam" }))).toEqual([403, "forbidden"])
   }

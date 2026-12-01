@@ -96,11 +96,12 @@ export interface RunSpec {
   readonly parent?: SpecParent | null
 }
 
-/** The run that starts a session's fresh runs, its node if one node did, and how. */
+/** The run that starts a session's fresh runs, its node if one node did, how, and the label it knows them by. */
 export interface SpecParent {
   readonly run_id: string
   readonly node: string | null
   readonly kind: RunLinkKind
+  readonly label?: string | null
 }
 
 /** The company defaults of `repo`; the schema's defaults without any. */
@@ -286,7 +287,8 @@ export function perTurnModel(shape: FlowShape): boolean {
  * thread's person, its opener), the person's profile as `profile`, read-only, and the SOP's notes as `notes`
  * (`GitSopNotes`), which each run changes through the office as the employee, with the run, under change ids prefixed
  * with the run's id. Every other input but an inbox comes from the stored inputs it was started with (`sopInputs`).
- * Throws `HarnessError` (`422`) when the person isn't in `repo`, or lists no such SOP there.
+ * A thread started from another runs under the run it was started from (`started_from`), as an SOP link labelled
+ * with its SOP's name. Throws `HarnessError` (`422`) when the person isn't in `repo`, or lists no such SOP there.
  */
 export function sopSpec({
   store,
@@ -316,6 +318,7 @@ export function sopSpec({
   const person = personOf(repo, session)
   const flow = sopFlow(repo, session)
   const name = session.sop!.name
+  const from = session.started_from
   const declared = new Set(shape.inputs)
   const stored = session.sop!.inputs
   const inputs: Record<string, unknown> = {}
@@ -346,6 +349,7 @@ export function sopSpec({
     terminal,
     ...(codex === undefined ? {} : { codex }),
     ...(claude === undefined ? {} : { claude }),
+    parent: from === null ? null : { run_id: from.run_id, node: from.node_id, kind: "sop", label: name },
   }
 }
 
