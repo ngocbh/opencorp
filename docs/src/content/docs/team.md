@@ -119,14 +119,20 @@ employee, such as `fix-bugs r1`.
   inbox of messages, and the question stays open.
 - Stop ends a thread: its run is cancelled, and its commands and Codex or Claude Code turns are stopped.
 - A thread you start has its own cost cap, as a chat has: only you or your employee's manager raises it.
+- At most 8 of your employee's threads run at once (`defaults.max_sop_threads` in `company.yaml`). A thread runs while
+  its run works, not while it waits on you or on its inboxes. Past the limit a thread is `queued`: one you start waits
+  to start, and takes no message until it runs; one already running gets what you send, and works on it once a slot
+  frees. A free slot goes to a running thread before one waiting to start, each oldest first. Chats never wait for a
+  slot.
 - A thread never moves to a fresh run. A run that fails fails its thread, and so does a run whose log is lost. A run
-  that never started starts again.
+  that never started is queued again, to start as before.
 - Its run keeps the connection it started on, which yian replays at each step. A new key, new header values or a
   [reasoning summaries](/models/#reasoning-summaries) setting doesn't matter. Any other change to that connection
   (its endpoint, model, settings, header names, env or sign-in, or removing it) pauses the thread: it waits on you,
   with a note naming the connection, and takes no message until the connection is back as it was (a removed one never
   is). Stop ends a paused thread.
-- When the office starts again, a thread goes on where its run stands, or ends as its run ended.
+- When the office starts again, a thread goes on where its run stands, or ends as its run ended. The threads that were
+  running get their slots back first.
 
 ### What an SOP remembers
 
