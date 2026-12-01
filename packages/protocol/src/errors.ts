@@ -67,6 +67,7 @@ export const ERROR_CODES = [
   "pair_code_invalid",
   "password_changed",
   "paused",
+  "queued",
   "refused",
   "run_busy",
   "set_up_by_onboard",
