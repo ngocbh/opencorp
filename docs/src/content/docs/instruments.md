@@ -46,7 +46,8 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   `flow drive_harness`; a last `*` stands for one or more words. Starting an SOP thread names the SOP
   (`host sop start fix-bugs`), and `host sop start` names every SOP's start. Deny rules refuse in every mode, then ask
   rules ask, then allow rules run, then the table decides. A rule names a tool module by its `uses:` alias (`crm` in
-  `module crm *`), so the company's lint refuses a module file given two aliases.
+  `module crm *`), so the company's lint refuses a module file given two aliases, and a `uses:` entry it can't read
+  as a path.
 - **Auto's check** is a model call on the office's connection. It reads the command, or the tool and its arguments,
   never your employee's reason, with your secrets taken out. What it says run runs; the rest asks you, and `dontAsk`
   refuses it. A command over 1000 bytes asks without it.
@@ -356,6 +357,9 @@ a harness they use doesn't. Its lint warns about each allowed server.
   run without it: your rules see the module tools they call, but not what a CODE step does in its own code, which
   runs on a worker thread with no sandbox, as you, its imports held to the repo as a module's are. Grant only flows
   you trust.
+- **Rules name a module by its alias, not its code.** A module file that re-exports another
+  (`export * from "./crm.ts"`), or a copy of one, is a module of its own: a rule on `module crm *` doesn't name it.
+  Rule on the alias each module file has.
 - **Tool modules run as you.** A module gets nothing from the office through `ctx` (`ctx.context` is `undefined`), but
   it runs on a worker thread with no sandbox, as you: it can read the model connection's environment, the worker's
   channel to the office and everything in `~/.opencorp`. Yian holds what its imports load to the company repo, but
