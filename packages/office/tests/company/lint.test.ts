@@ -4,7 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { writeYaml } from "../../src/company/flow_yaml.ts"
 import { MAX_FLOW_FILE } from "../../src/company/flows.ts"
-import { lint } from "../../src/company/lint.ts"
+import { lint, lintSop } from "../../src/company/lint.ts"
 import { loadRepo } from "../../src/company/loader.ts"
 import { assetToolName } from "../../src/company/naming.ts"
 import { writeCompany } from "../../src/company/template.ts"
@@ -1389,4 +1389,57 @@ test("a person who lists one flow under two names gets a warning: each name keep
         + " flow once",
     ],
   ])
+})
+
+/** The codes of `issues`, in order. */
+const codesOf = (issues: readonly { code: string }[]) => issues.map((issue) => issue.code)
+
+test("one SOP's lint is the company lint's errors about that SOP, and none about the others", async () => {
+  const chatty = "  summary: !str\n  history: !list(list(Message))\n  turns: !int\n"
+  const sops = [{ flow: ref("good.yaml") }, { flow: ref("chatty.yaml") }, { flow: ref("broken.yaml") }, { flow: ref("gone.yaml") }]
+  const root = sopCompany(sops, {
+    "good.yaml": sopWith("good"),
+    "chatty.yaml": sopWith("chatty", { input: chatty }),
+    "broken.yaml": "id: broken\nnodes: [",
+  })
+  const repo = loadRepo(root)
+  expect(await lintSop(repo, "minh", "good")).toEqual([])
+  expect(codesOf(await lintSop(repo, "minh", "chatty"))).toEqual(["sop.chat_shaped"])
+  expect(codesOf(await lintSop(repo, "minh", "broken"))).toEqual(["person.flow_invalid"])
+  expect(codesOf(await lintSop(repo, "minh", "gone"))).toEqual(["person.flow_missing"])
+  // Each is what the company's lint says of it.
+  const all = await lint(repo)
+  for (const name of ["chatty", "broken", "gone"]) {
+    for (const issue of await lintSop(repo, "minh", name)) expect(all).toContainEqual(issue)
+  }
+  expect(() => lintSop(repo, "minh", "nope")).toThrow(RangeError)
+})
+
+test("one SOP's lint names a name listed twice or naming two flows, a profile write, and a flow listed under two names has its problems under both", async () => {
+  const thanh = person("minh", { handle: "thanh", name: "Thanh", sops: [{ flow: ref("b.yaml"), name: "fix" }] })
+  const writes = sopWith("w", { input: MEMORIES, tools: "[profile]" })
+  const sops = [
+    { flow: ref("a.yaml"), name: "fix" },
+    { flow: ref("w.yaml") },
+    { flow: ref("w.yaml"), name: "w-again" },
+    { flow: ref("a.yaml"), name: "twice" },
+    { flow: ref("a.yaml"), name: "twice" },
+  ]
+  const root = sopCompany(sops, { "a.yaml": sopWith("a"), "b.yaml": sopWith("b"), "w.yaml": writes }, {
+    "people/thanh/person.yaml": thanh,
+    "people/thanh/memory/profile.md": "# Thanh\n",
+  })
+  const repo = loadRepo(root)
+  expect(codesOf(await lintSop(repo, "minh", "fix"))).toEqual(["sop.name_clash"])
+  expect(codesOf(await lintSop(repo, "thanh", "fix"))).toEqual(["sop.name_clash"])
+  expect(codesOf(await lintSop(repo, "minh", "twice"))).toEqual(["sop.listed_twice"])
+  // The warning that one flow keeps two names' notes isn't an error.
+  expect(codesOf(await lintSop(repo, "minh", "w"))).toEqual(["sop.profile_write"])
+  expect(codesOf(await lintSop(repo, "minh", "w-again"))).toEqual(["sop.profile_write"])
+})
+
+test("one SOP's lint refuses an SOP whose agent grants ask_user", async () => {
+  const asks = sopWith("asks", { tools: "[ask_user]" })
+  const root = sopCompany([{ flow: ref("asks.yaml") }], { "asks.yaml": asks })
+  expect(codesOf(await lintSop(loadRepo(root), "minh", "asks"))).toEqual(["flow.ask_user"])
 })
