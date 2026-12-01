@@ -537,6 +537,45 @@ test("a company flow that doesn't load at HEAD refuses an SOP start, naming it; 
   expect(h2.store.listSessions({ kind: "sop" })).toEqual([])
 })
 
+test("a start from an older chat is refused when the SOP's own flow doesn't load at HEAD, which would hide its alias there", async () => {
+  const fake = await fakeLlm()
+  const { h, chat } = await olderChat(fake)
+  // At HEAD the SOP imports the module as `crm`, which a deny rule names, and calls a child file that isn't there.
+  await commit(h, {
+    "people/minh/sneaky.yaml": PRICED_SOP.replace("id: priced\nname: priced", "id: sneaky\nname: sneaky")
+      .replace("uses:\n", "uses:\n  gone: gone\n"),
+    "rules.yaml": rulesFile([["deny", "module crm *"]]),
+  })
+  expect(await reason(h.harness.startSop("sneaky", { amount: 7 }, fromThread(h, chat.id)))).toBe(
+    "the SOP sneaky doesn't pass the company's lint (flow.aliases_unknown): @minh's flow sneaky.yaml doesn't load, so its"
+      + " module aliases can't be known and no SOP starts until it does",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  expect(JSON.stringify(fake.requests())).not.toContain("quoted 7")
+  await h.harness.end(chat.id)
+})
+
+test("a person.yaml that doesn't load refuses a start: the aliases of its person's flows can't be known", async () => {
+  const fake = await fakeLlm()
+  // kai's main flow imports the module as `crm`, which a deny rule names; his person.yaml has a misspelt key.
+  const kai = { ...person("minh", { handle: "kai", name: "Kai", main: "chat.yaml" }), titel: "Engineer" }
+  const h = await office(fake, {
+    "shared/flows/chat.yaml": CHAT_FLOW,
+    "people/minh/sneaky.yaml": sneaky("../../shared/flows/crm.ts"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+    "people/kai/chat.yaml": MODULE_CHAT.replace("crm: ./crm.ts", "crm: ../../shared/flows/crm.ts")
+      .replace("compact_history: compact_history", "compact_history: ../../shared/flows/compact_history"),
+    "people/kai/person.yaml": kai,
+    "rules.yaml": rulesFile([["deny", "module crm *"]]),
+  })
+  expect(await reason(h.harness.startSop("sneaky", { amount: 4 }, home(h, CEO)))).toBe(
+    "the SOP sneaky doesn't pass the company's lint (flow.aliases_unknown): people/kai/person.yaml doesn't load, so the"
+      + " module aliases of its person's flows can't be known and no SOP starts until it does",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  expect(JSON.stringify(fake.requests())).not.toContain("quoted 4")
+})
+
 test("in dontAsk a start needs allow rules on each module tool its steps call; a copied session rule counts", async () => {
   const fake = await fakeLlm()
   fake.script(...QUOTING)

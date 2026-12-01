@@ -3,7 +3,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { writeYaml } from "../../src/company/flow_yaml.ts"
-import { MAX_FLOW_FILE } from "../../src/company/flows.ts"
+import { MAX_FLOW_FILE, MAX_MODULE_FILE } from "../../src/company/flows.ts"
 import { lint, lintSop } from "../../src/company/lint.ts"
 import { loadRepo } from "../../src/company/loader.ts"
 import { assetToolName } from "../../src/company/naming.ts"
@@ -1652,4 +1652,60 @@ test("a module an SOP reaches must be a regular file inside the repo: a link out
   const began = performance.now()
   expect((await lintSop(loadRepo(piped), "minh", "aliased")).length).toBeGreaterThan(0)
   expect(performance.now() - began).toBeLessThan(2500)
+})
+
+test("an SOP's own flow that doesn't load at HEAD refuses its start from an older commit: its aliases there can't be known", async () => {
+  const atStart = sopAt(moduleSop("aliased", "money"), { "shared/flows/crm.ts": crmModule() })
+  // At HEAD the SOP imports the module as `crm`, but calls a child file that isn't there.
+  const broken = moduleSop("aliased", "crm").replace("uses:\n", "uses:\n  gone: gone\n")
+  const head = sopAt(broken, { "shared/flows/crm.ts": crmModule() })
+  const found = await fromStart(atStart, head)
+  expect(found.map((issue) => [issue.code, issue.message])).toEqual([[
+    "flow.aliases_unknown",
+    "@minh's flow aliased.yaml doesn't load, so its module aliases can't be known and no SOP starts until it does",
+  ]])
+})
+
+test("a person.yaml that doesn't load refuses an SOP's start, at the commit or HEAD: that person's aliases can't be known", async () => {
+  const kai = { ...person("minh", { handle: "kai", name: "Kai" }), titel: "Engineer" }
+  const files = { "shared/flows/crm.ts": crmModule(), "people/kai/person.yaml": writeYaml(kai) }
+  const withTypo = sopAt(moduleSop("aliased", "money"), files)
+  const clean = sopAt(moduleSop("aliased", "money"), { "shared/flows/crm.ts": crmModule() })
+  const message = "people/kai/person.yaml doesn't load, so the module aliases of its person's flows can't be known and"
+    + " no SOP starts until it does"
+  for (const found of [await lintSop(loadRepo(withTypo), "minh", "aliased"), await fromStart(clean, withTypo)]) {
+    expect(found.map((issue) => [issue.code, issue.path, issue.message])).toEqual([
+      ["flow.aliases_unknown", "people/kai/person.yaml", message],
+    ])
+  }
+})
+
+test("the flows the office runs that no one lists count too: every shared flow, which must load", async () => {
+  const sideChat = crmChatAt("./crm.ts").replace("id: chat\nname: chat", "id: side_chat\nname: side_chat")
+  const root = sopAt(moduleSop("aliased", "money"), {
+    "shared/flows/crm.ts": crmModule(),
+    "shared/flows/side_chat.yaml": sideChat,
+  })
+  const found = await lintSop(loadRepo(root), "minh", "aliased")
+  expect(codesOf(found)).toEqual(["flow.module_aliases"])
+  expect(found[0]!.message).toContain("`crm` in shared/flows/side_chat.yaml and `money` in people/minh/aliased.yaml")
+  const broken = sopAt(moduleSop("aliased", "money"), {
+    "shared/flows/crm.ts": crmModule(),
+    "shared/flows/side_chat.yaml": "id: side_chat\nnodes: [",
+  })
+  expect((await lintSop(loadRepo(broken), "minh", "aliased")).map((issue) => [issue.code, issue.message])).toEqual([[
+    "flow.aliases_unknown",
+    "shared/flows/side_chat.yaml doesn't load, so its module aliases can't be known and no SOP starts until it does",
+  ]])
+})
+
+test("an SOP's module too large to compare with HEAD's refuses a start at an older commit, saying so", async () => {
+  const big = crmModule(`// ${"x".repeat(MAX_MODULE_FILE)}`)
+  const atStart = sopAt(moduleSop("aliased", "money"), { "shared/flows/crm.ts": big })
+  const head = sopAt(moduleSop("aliased", "money"), { "shared/flows/crm.ts": big })
+  expect((await fromStart(atStart, head)).map((issue) => [issue.code, issue.message])).toEqual([[
+    "flow.module_not_at_head",
+    "aliased.yaml calls tool module shared/flows/crm.ts, which is too large to compare with HEAD's (over 4 MiB); start"
+      + " it at HEAD",
+  ]])
 })
