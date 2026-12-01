@@ -982,21 +982,78 @@ async function* sopIssues(repo: CompanyRepo): AsyncIterable<SopIssue> {
  * company's lint finds of its flow file as `handle` lists it (it is a file inside the repo that loads and isn't a
  * library, no agent of it grants `ask_user`, its modules import nothing outside the repo, an agent that grants an
  * instrument reads a steer inbox) and of it as an SOP (its name, listed once and naming one flow across the company,
- * and its flow's shape, memories and profile grants). What the company's lint finds elsewhere isn't this SOP's.
+ * and its flow's shape, memories and profile grants). And the rule that a tool module has one alias across the company
+ * (`flow.module_aliases`), applied to every module the SOP reaches, in it and its child flow files, whichever file the
+ * company's lint names: a rule names a module by its alias, so another alias would be a way round it. What the
+ * company's lint finds elsewhere isn't this SOP's.
  */
 export async function lintSop(repo: CompanyRepo, handle: string, sop: string): Promise<RepoIssue[]> {
   const entry = repo.people.get(handle)?.sops.find((listed) => sopName(listed) === sop)
   if (entry === undefined) throw new RangeError(`@${handle} lists no SOP ${JSON.stringify(sop)}`)
   const found: RepoIssue[] = []
-  for await (const issue of flowRefIssues(repo, handle, entry.flow, false, { used: [], asked: new Set() })) {
+  const reached: UsedModule[] = []
+  for await (const issue of flowRefIssues(repo, handle, entry.flow, false, { used: reached, asked: new Set() })) {
     found.push(issue)
   }
+  found.push(...aliasesReached(repo, handle, entry.flow, reached, await companyModules(repo)))
   const resolved = entry.flow.includes("\0") ? null : resolvePath(path.resolve(repo.root, "people", handle, entry.flow))
   for await (const tagged of sopIssues(repo)) {
     if (tagged.handle !== handle) continue
     if (tagged.names.has(sop) || (resolved !== null && tagged.resolved === resolved)) found.push(tagged.issue)
   }
   return found.filter((issue) => issue.severity === "error")
+}
+
+/** The tool modules the flows the company's people list (main, SOPs, routines) import, each as `checkFlows` collects
+ *  them: from each flow that loads, and its child flow files. */
+async function companyModules(repo: CompanyRepo): Promise<UsedModule[]> {
+  const used: UsedModule[] = []
+  for (const [handle, person] of sorted(repo.people)) {
+    const base = path.join(repo.root, "people", handle)
+    const refs = [...(person.main ? [person.main] : []), ...[...person.sops, ...person.routines].map(({ flow }) => flow)]
+    for (const ref of refs) {
+      if (ref.includes("\0") || path.isAbsolute(ref)) continue
+      const resolved = resolvePath(path.resolve(base, ref))
+      if (outsideRoot(repo.root, resolved) || !isFile(resolved)) continue
+      const modules: UsedModule[] = []
+      try {
+        await loadConfined(repo.root, resolved, { modules })
+      } catch {
+        continue
+      }
+      used.push(...modules)
+    }
+  }
+  return used
+}
+
+/** A `flow.module_aliases` error at `handle`'s file for each module file of `reached` (the modules SOP flow `ref`
+ *  reaches) that `used` (the company's) imports under more than one alias. */
+function aliasesReached(
+  repo: CompanyRepo,
+  handle: string,
+  ref: string,
+  reached: readonly UsedModule[],
+  used: readonly UsedModule[],
+): RepoIssue[] {
+  const byFile = new Map<string, Map<string, string>>()
+  for (const module of [...reached, ...used]) {
+    const file = resolvePath(module.file)
+    const aliases = byFile.get(file) ?? new Map<string, string>()
+    byFile.set(file, aliases)
+    if (!aliases.has(module.alias)) aliases.set(module.alias, module.flow)
+  }
+  const issues: RepoIssue[] = []
+  for (const file of new Set(reached.map((module) => resolvePath(module.file)))) {
+    const aliases = [...byFile.get(file)!].sort(([a], [b]) => a.localeCompare(b))
+    if (aliases.length < 2) continue
+    const named = aliases.map(([alias, flow]) => `\`${alias}\` in ${flow}`)
+    issues.push(repoIssue(personPath(handle), "flow.module_aliases",
+      `${ref} calls tool module ${shownFlow(repo.root, file)}, which the company's flows import as`
+      + ` ${named.slice(0, -1).join(", ")} and ${named.at(-1)}; tool rules name a module by its alias, so give it one`
+      + " alias in every flow"))
+  }
+  return issues
 }
 
 /** The flow at `file`, loaded confined to the repo at `root`, or null when it doesn't load or is a library. */

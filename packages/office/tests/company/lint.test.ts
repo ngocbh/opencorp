@@ -1445,3 +1445,41 @@ test("one SOP's lint refuses an SOP whose agent grants ask_user", async () => {
   const root = sopCompany([{ flow: ref("asks.yaml") }], { "asks.yaml": asks })
   expect(codesOf(await lintSop(loadRepo(root), "minh", "asks"))).toEqual(["flow.ask_user"])
 })
+
+/** An SOP `id` whose own step calls the module at `ref` (from shared/flows/) as `alias`, or, with `child`, calls that
+ *  child flow file, which does. */
+function moduleSop(id: string, alias: string, child?: string): string {
+  const uses = child === undefined ? `  ${alias}: ../../shared/flows/crm.ts\n` : `  ${child}: ${child}\n`
+  const call = child === undefined ? `{${alias}: lookup}` : child
+  return `id: ${id}\nname: ${id}\nuses:\n${uses}nodes:\n  looked:\n    kind: call\n    call: ${call}\n`
+    + `output: \${looked.output}\n`
+}
+
+test("one SOP's lint refuses it when a module it reaches has another alias anywhere in the company, whichever file the company lint names", async () => {
+  // A child flow file of minh's SOPs, which imports the module as `money`.
+  const pricing = "id: pricing\nname: pricing\nuses:\n  money: ../../shared/flows/crm.ts\nnodes:\n  looked:\n"
+    + "    kind: call\n    call: {money: lookup}\noutput: ${looked.output}\n"
+  const sops = ["same", "aliased", "nested", "plain"].map((name) => ({ flow: `${name}.yaml` }))
+  const root = makeCompany({
+    "shared/flows/chat.yaml": CRM_CHAT,
+    "shared/flows/crm.ts": crmModule(),
+    "people/minh/person.yaml": person("minh", { main: "../../shared/flows/chat.yaml", sops }),
+    "people/minh/same.yaml": moduleSop("same", "crm"),
+    "people/minh/aliased.yaml": moduleSop("aliased", "money"),
+    "people/minh/nested.yaml": moduleSop("nested", "", "pricing"),
+    "people/minh/pricing.yaml": pricing,
+    "people/minh/plain.yaml": sopWith("plain"),
+  })
+  const repo = loadRepo(root)
+  for (const sop of ["aliased", "nested"]) expect(codesOf(await lintSop(repo, "minh", sop))).toEqual(["flow.module_aliases"])
+  // The company lint names one of the files; the SOP is refused all the same.
+  expect((await lint(repo)).some((issue) => issue.code === "flow.module_aliases")).toBe(true)
+  // An SOP that calls the module by `crm` is refused too: either alias is a way round a rule on the other. One that
+  // calls no module is clean.
+  expect(codesOf(await lintSop(repo, "minh", "same"))).toEqual(["flow.module_aliases"])
+  expect(await lintSop(repo, "minh", "plain")).toEqual([])
+  const [issue] = await lintSop(repo, "minh", "aliased")
+  expect(issue!.message).toBe("aliased.yaml calls tool module shared/flows/crm.ts, which the company's flows import as"
+    + " `crm` in shared/flows/chat.yaml and `money` in people/minh/aliased.yaml; tool rules name a module by its alias,"
+    + " so give it one alias in every flow")
+})

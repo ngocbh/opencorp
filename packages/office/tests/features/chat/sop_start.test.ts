@@ -364,6 +364,38 @@ test("a deny rule on a module tool the SOP's steps call refuses its start in eve
   await h.harness.end(chat.id)
 })
 
+test("a module the SOP reaches under another alias than the company's refuses its start, in every mode and from any starter", async () => {
+  const fake = await fakeLlm()
+  // `aliased` quotes as `money`, and `nested` through a child flow file that does: the chat imports the module as `crm`.
+  const aliased = PRICED_SOP.replace("id: priced\nname: priced", "id: aliased\nname: aliased").replaceAll("crm", "money")
+    .replace("money: ../../shared/flows/money.ts", "money: ../../shared/flows/crm.ts")
+  const nested = "id: nested\nname: nested\ninput:\n  amount: !int\nuses:\n  pricing: pricing\nnodes:\n  quoted:\n"
+    + "    kind: call\n    call: pricing\n    input:\n      amount: ${input.amount}\noutput: ${quoted.output}\n"
+  const pricing = aliased.replace("id: aliased\nname: aliased", "id: pricing\nname: pricing")
+  const h = await office(fake, {
+    "rules.yaml": rulesFile([["deny", "module crm *"]]),
+    "people/minh/aliased.yaml": aliased,
+    "people/minh/nested.yaml": nested,
+    "people/minh/pricing.yaml": pricing,
+    "people/minh/person.yaml": person("minh", {
+      sops: ["review", "aliased", "nested"].map((name) => ({ flow: `${name}.yaml` })),
+    }),
+  })
+  expect(aliased).toContain("money: ../../shared/flows/crm.ts")
+  expect(aliased).toContain("call: {money: quote}")
+  const chat = await chatOf(h)
+  for (const mode of ["auto", "default", "ask", "dontAsk"] as const) {
+    h.store.updateSession(chat.id, { mode })
+    for (const sop of ["aliased", "nested"]) {
+      for (const starter of [fromThread(h, chat.id), typed(h, chat.id, "lan"), home(h)]) {
+        expect(await refusal(h.harness.startSop(sop, { amount: 5 }, starter))).toEqual([422, "lint_failed"])
+      }
+    }
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
 test("in dontAsk a start needs allow rules on each module tool its steps call; a copied session rule counts", async () => {
   const fake = await fakeLlm()
   fake.script(...QUOTING)
