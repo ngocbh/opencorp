@@ -669,3 +669,32 @@ test("a company.yaml at HEAD that doesn't parse keeps the last limit read, not t
   await until(h, (await one.started).id, "ended")
   await until(h, two.id, "ended")
 })
+
+test("at restore a run that was in flight when the office crashed gets its slot back first, ahead of an older woken thread", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Lost.", hold: true }, { content: "Summed up." })
+  const h = await office(fake, 1)
+  const woken = await start(h, "review", { change: "PR 12" })
+  await rested(h, woken.id)
+  const crashed = await start(h, "summarize", { task: "Sum up." })
+  await fake.waitForRequests(1)
+  expect(await h.harness.sendValue(woken.id, "verdicts", VERDICT, { by: CEO })).toBe("queued")
+  await rested(h, woken.id, "queued")
+  await h.reopen()
+  fake.release()
+  // As a crash leaves it: the worker died before it recorded its stop.
+  const log = runLog(h, crashed.id)
+  const lines = fs.readFileSync(log, "utf8").trimEnd().split("\n")
+  expect(JSON.parse(lines.at(-1)!).kind).toBe("run_stopped")
+  fs.writeFileSync(log, `${lines.slice(0, -1).join("\n")}\n`)
+  expect(inspectRun(log).status).toBe("crashed")
+  const before = h.jobs.length
+  await h.harness.restore()
+  await until(h, crashed.id, "ended")
+  await rested(h, woken.id)
+  expect(jobsSince(h, before).filter(([, , advanced]) => advanced)).toEqual([
+    [crashed.id, "advance", true],
+    [woken.id, "advance", true],
+  ])
+  await h.harness.end(woken.id)
+})

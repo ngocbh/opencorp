@@ -1063,8 +1063,8 @@ export class ChatHarness implements SessionHarness {
    * fails its own session when it can't restore it, so one session never stops another or the office's start: a
    * throw (503 `stopping`) is logged by its type and the next session goes on. Stops once the harness is closed.
    * No slot is granted until every session is restored: each SOP thread whose run must advance asks for one in turn,
-   * oldest first, and the slots then go to the runs their logs show still in flight (they fit, since no more ran), then
-   * to the other runs that go on, then to queued starts (`SopSlots`).
+   * oldest first, and the slots then go to the runs their logs show in flight or cut off by a crash (they fit, since no
+   * more ran), then to the other runs that go on, a clean stop's among them, then to queued starts (`SopSlots`).
    */
   async restore(): Promise<void> {
     this.#slots.pause()
