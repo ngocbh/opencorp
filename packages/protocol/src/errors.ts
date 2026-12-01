@@ -71,6 +71,7 @@ export const ERROR_CODES = [
   "run_busy",
   "set_up_by_onboard",
   "sign_in_required",
+  "sop_cycle",
   "stale_commit",
   "start_failed",
   "stopping",
