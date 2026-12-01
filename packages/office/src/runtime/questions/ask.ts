@@ -301,7 +301,9 @@ export class Answers {
    * A TOOL `ask` call's question is rebuilt as its handler got it (`PendingCall.ask`: its title, pages and answer
    * schema), or from the node's inputs, with no title and no answer schema, when yian recorded none. An
    * `ask_question` call is made again from its arguments, so its addressee comes from the run's pinned company, never
-   * from anything stored; one to an employee stores its ask thread with it, as a live call does. A handler that throws is logged by the call id and the error's name, and the rest go on.
+   * from anything stored; one to an employee stores its ask thread with it, and one to its starter addresses the
+   * starter chat while it lives, as a live call does. A handler that throws is logged by the call id and the error's
+   * name, and the rest go on.
    */
   async reconcile(
     runId: string,

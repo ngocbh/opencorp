@@ -52,12 +52,28 @@ A session's id in your employee's reply shows as a link named after that session
 Your employee asks people with `ask_question`. A question to you, the chat's person, takes the prompt's place as a
 card: pick an answer or type one, or talk it through first with "Chat about this" (ctrl+o). In a chat, a message you
 send while it is open answers it; an SOP thread's questions are answered only on their card. They may also ask their
-manager, who gets a work item for it, or anyone in the company by handle.
+manager, who gets a work item for it, anyone in the company by handle, such as `@kai`, or, from an SOP thread, the
+chat it was started from (`starter`).
+
+- **Another employee** answers in an ask thread of their own, on their own model. It reads the asking session's
+  folder and the work items, and nothing else: whatever their `harness_policy` says, it can't change files, run
+  commands, reach the network, ask anyone or start anything. Its reply is the answer. It takes no message; you may stop
+  it. It counts toward that employee's `max_sop_threads`, and spends from the same cost cap as the chat or thread
+  that asked.
+- **The starter chat** gets the question as a message, once, and your employee answers it there with
+  `answer_question`. A thread started from another SOP thread, or from a chat that has ended, asks you instead.
+
+A question asked of someone else comes to you, the asking chat's or thread's person, as a card with a note saying
+why, when:
+
+- the ask thread ends without an answer: it failed, or you stopped it;
+- the starter chat's turn that read the question ends without an answer, or the chat ends;
+- the person asked leaves the company.
 
 Only the person asked answers a card, chats about it, sends it back or stops it. Anyone else sees one line above the
 prompt, such as `@minh asks: Which database? · waiting on @kai`, and what they type is a message to the chat. In your
 own chat, `/take` answers a question waiting on someone else yourself: its card comes to you, with a note that you
-took it.
+took it, and an ask thread working on it stops.
 
 ## Hire
 
