@@ -179,20 +179,6 @@ function usedModules(doc: unknown, dir: string, shown: string, root: string): { 
   return { found, unread }
 }
 
-/** The tool modules the flow file at `file` names in its `uses:`, as the office's own YAML read finds them (shown repo
- *  relative to `root`): what is known of a flow that doesn't load. None when the file can't be read. */
-export function namedModules(root: string, file: string): UsedModule[] {
-  try {
-    const top = resolvePath(root)
-    const resolved = resolvePath(file)
-    const shown = path.relative(top, resolved)
-    const doc = readShape(new TextDecoder("utf-8", { fatal: true }).decode(readFlowBytes(resolved, shown)))
-    return doc === undefined ? [] : usedModules(doc, path.dirname(resolved), shown, top).found
-  } catch {
-    return []
-  }
-}
-
 /** The tool modules Yian says `flow` (shown as `shown`) reaches: each its agents grant or its steps call, in it and the
  *  flows it calls in turn, under the alias the file that names it gives it, its path the module file's real path.
  *  Null when Yian can't say; a library has no steps of its own, so none. */
@@ -219,6 +205,30 @@ function declaresSystemPaths(doc: unknown): boolean {
  *   bytes.
  */
 function readFlowBytes(resolved: string, shown: string): Buffer {
+  return readCapped(resolved, shown, MAX_FLOW_FILE, `the ${LIMIT} flow size limit`)
+}
+
+/** Largest tool module file the office reads, in bytes, to compare one at two commits. */
+export const MAX_MODULE_FILE = 4 << 20
+
+/**
+ * The bytes of the file at `file`, a tool module's, which must resolve inside the repo at `root` to a regular file of
+ * at most `MAX_MODULE_FILE` bytes, read as a flow is (`readFlowBytes`): a FIFO can't hang the read, nor a device
+ * fill memory.
+ *
+ * @throws {RangeError} For a file outside the repo, missing, not a regular file, over the limit or that can't be
+ *   opened, named repo relative.
+ */
+export function readModuleBytes(root: string, file: string): Buffer {
+  const top = resolvePath(root)
+  const real = resolvePath(file)
+  const shown = path.relative(top, real)
+  if (outsideRoot(top, real)) throw new RangeError(`.../${path.basename(real)} is outside the company repo`)
+  return readCapped(real, shown, MAX_MODULE_FILE, `the ${MAX_MODULE_FILE >> 20} MiB module size limit`)
+}
+
+/** The bytes of the regular file at `resolved` (shown as `shown`), at most `cap` of them (`limit` names the cap). */
+function readCapped(resolved: string, shown: string, cap: number, limit: string): Buffer {
   const { O_RDONLY, O_NONBLOCK } = fs.constants
   // O_NONBLOCK so a FIFO in its place can't hang the open; fstat then refuses it.
   let fd: number
@@ -235,8 +245,8 @@ function readFlowBytes(resolved: string, shown: string): Buffer {
   try {
     const stats = fs.fstatSync(fd)
     if (!stats.isFile()) throw new RangeError(`${shown} is not a regular file`)
-    if (stats.size > MAX_FLOW_FILE) throw new RangeError(`${shown} is over the ${LIMIT} flow size limit`)
-    const buf = Buffer.alloc(MAX_FLOW_FILE + 1)
+    if (stats.size > cap) throw new RangeError(`${shown} is over ${limit}`)
+    const buf = Buffer.alloc(cap + 1)
     let size = 0
     while (size < buf.length) {
       const n = fs.readSync(fd, buf, size, buf.length - size, null)
@@ -244,7 +254,7 @@ function readFlowBytes(resolved: string, shown: string): Buffer {
       size += n
     }
     // The file grew after the stat.
-    if (size > MAX_FLOW_FILE) throw new RangeError(`${shown} is over the ${LIMIT} flow size limit`)
+    if (size > cap) throw new RangeError(`${shown} is over ${limit}`)
     return buf.subarray(0, size)
   } finally {
     fs.closeSync(fd)

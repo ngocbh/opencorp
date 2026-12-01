@@ -49,6 +49,11 @@ export function callNode(runId: string, callId: string): string | null {
   return node === "" ? null : node
 }
 
+/** The lint codes whose messages a refused start tells as they are: the office's own, naming repo paths. */
+const TOLD: ReadonlySet<string> = new Set([
+  "flow.module_aliases", "flow.module_not_at_head", "flow.module_unsafe", "flow.aliases_unknown", "flow.uses_unread",
+])
+
 /** The flow of SOP `sop` that `handle` lists in `repo`, the new thread's commit checked out at `pin`, loaded and
  *  linted there (`lintSop`), its modules' aliases checked against the company's at `head` too, whose rules judge the
  *  start. Refused 422 `unknown_sop` when they list none there, and 422 `lint_failed` when it doesn't pass the company's
@@ -65,7 +70,10 @@ export async function sopAt(
   const issues = await lintSop(repo, handle, sop, { head })
   if (issues.length > 0) {
     const codes = [...new Set(issues.map((issue) => issue.code))].join(", ")
-    throw new HarnessError(422, "lint_failed", `the SOP ${sop} doesn't pass the company's lint (${codes}); lint says why`)
+    // Only the office's own words about module aliases are told: other lint messages may quote a flow's load error.
+    const told = issues.filter((issue) => TOLD.has(issue.code)).map((issue) => issue.message)
+    const why = told.length > 0 ? `: ${told.join("; ")}` : "; lint says why"
+    throw new HarnessError(422, "lint_failed", `the SOP ${sop} doesn't pass the company's lint (${codes})${why}`)
   }
   try {
     return await loadConfined(pin, path.join(pin, personFlow(handle, entry.flow)))

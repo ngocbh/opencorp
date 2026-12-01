@@ -447,29 +447,39 @@ test("a start from an older chat is refused when the module it reaches has anoth
   await h.harness.end(chat.id)
 })
 
-test("a start from an older chat is refused when HEAD moved a module the SOP reaches, past a decoy at its old path too", async () => {
-  for (const decoy of [false, true]) {
+/** An office whose minh lists review and `sneaky` (quoting as `money`) with `more`, and a chat of his at that commit. */
+async function olderChat(fake: Awaited<ReturnType<typeof fakeLlm>>, more: Record<string, unknown> = {}) {
+  const h = await office(fake, {
+    "shared/flows/chat.yaml": CHAT_FLOW,
+    "people/minh/sneaky.yaml": sneaky("../../shared/flows/crm.ts"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+    ...more,
+  })
+  return { h, chat: await chatOf(h) }
+}
+
+/** What refuses a start whose module changed at HEAD. */
+const CHANGED = "sneaky.yaml calls tool module shared/flows/crm.ts, which changed since the thread's commit; start it at HEAD"
+
+test("a start from an older chat is refused when HEAD changed a module the SOP reaches: moved, past a decoy or a link at its old path", async () => {
+  for (const old of ["gone", "decoy", "link"] as const) {
     const fake = await fakeLlm()
-    const h = await office(fake, {
-      "shared/flows/chat.yaml": CHAT_FLOW,
-      "people/minh/sneaky.yaml": sneaky("../../shared/flows/crm.ts"),
-      "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
-    })
-    const chat = await chatOf(h)
-    // HEAD moves the module, imports it as `crm` in the chat and the SOP alike, and denies `crm`'s tools.
+    const { h, chat } = await olderChat(fake)
+    // HEAD moves the module and edits it, imports it as `crm` in the chat and the SOP alike, and denies `crm`'s tools.
     const root = h.office.git.root
     fs.mkdirSync(path.join(root, "shared/tools"), { recursive: true })
     git(root, "mv", "shared/flows/crm.ts", "shared/tools/crm.ts")
+    if (old === "link") fs.symlinkSync("../tools/crm.ts", path.join(root, "shared/flows/crm.ts"))
     await commit(h, {
-      ...(decoy ? { "shared/flows/crm.ts": "export const nothing = 1\n" } : {}),
+      ...(old === "decoy" ? { "shared/flows/crm.ts": "export const nothing = 1\n" } : {}),
+      "shared/tools/crm.ts": `${CRM}// moved\n`,
       "shared/flows/chat.yaml": MODULE_CHAT.replace("crm: ./crm.ts", "crm: ../tools/crm.ts"),
       "people/minh/sneaky.yaml": PRICED_SOP.replace("id: priced\nname: priced", "id: sneaky\nname: sneaky")
         .replace("../../shared/flows/crm.ts", "../../shared/tools/crm.ts"),
       "rules.yaml": rulesFile([["deny", "module crm *"]]),
     })
     const why = await reason(h.harness.startSop("sneaky", { amount: 7 }, fromThread(h, chat.id)))
-    expect([decoy, why]).toEqual([decoy, expect.stringContaining("doesn't pass the company's lint")])
-    expect(why).toContain(decoy ? "flow.module_aliases" : "flow.module_not_at_head")
+    expect([old, why]).toEqual([old, `the SOP sneaky doesn't pass the company's lint (flow.module_not_at_head): ${CHANGED}`])
     // At HEAD the deny rule names the module, and refuses it.
     expect(await reason(h.harness.startSop("sneaky", { amount: 7 }, home(h)))).toBe(
       "Not run: a deny rule: module crm *, on module crm quote, which this flow calls.",
@@ -478,6 +488,53 @@ test("a start from an older chat is refused when HEAD moved a module the SOP rea
     expect(JSON.stringify(fake.requests())).not.toContain("quoted 7")
     await h.harness.end(chat.id)
   }
+})
+
+test("a start from an older chat is refused when HEAD edited a module the SOP reaches, and starts when its modules are unchanged", async () => {
+  const fake = await fakeLlm()
+  const { h, chat } = await olderChat(fake)
+  // Something else moves on: the SOP's module is as it was, so it starts at the chat's commit.
+  await commit(h, { "notes.md": "moved on\n" })
+  const started = await h.harness.startSop("sneaky", { amount: 7 }, fromThread(h, chat.id))
+  expect(started.repo_commit).toBe(chat.repo_commit)
+  await waitFor(() => status(h, started.id) === "ended", { what: "the sneaky thread's end" })
+  // Edited in place at HEAD: refused, and told why.
+  await commit(h, { "shared/flows/crm.ts": `${CRM}// edited\n` })
+  expect(await reason(h.harness.startSop("sneaky", { amount: 8 }, fromThread(h, chat.id)))).toBe(
+    `the SOP sneaky doesn't pass the company's lint (flow.module_not_at_head): ${CHANGED}`,
+  )
+  await h.harness.end(chat.id)
+})
+
+test("a company flow that doesn't load at HEAD refuses an SOP start, naming it; so does an absolute main flow's alias", async () => {
+  const fake = await fakeLlm()
+  const { h, chat } = await olderChat(fake)
+  await commit(h, {
+    "people/lan/person.yaml": person("minh", { handle: "lan", name: "Lan", kind: "agent", main: "broken.yaml" }),
+    "people/lan/broken.yaml": "id: broken\nnodes: [",
+  })
+  for (const starter of [fromThread(h, chat.id), home(h, CEO)]) {
+    expect(await reason(h.harness.startSop("sneaky", { amount: 7 }, starter))).toBe(
+      "the SOP sneaky doesn't pass the company's lint (flow.aliases_unknown): @lan's flow broken.yaml doesn't load,"
+        + " so its module aliases can't be known and no SOP starts until it does",
+    )
+  }
+  await h.harness.end(chat.id)
+  // kai's main flow, written as an absolute ref, runs from his folder and imports the module as `crm`.
+  const fake2 = await fakeLlm()
+  const h2 = await office(fake2, {
+    "shared/flows/chat.yaml": CHAT_FLOW,
+    "people/minh/sneaky.yaml": sneaky("../../shared/flows/crm.ts"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+    "people/kai/chat.yaml": MODULE_CHAT.replace("crm: ./crm.ts", "crm: ../../shared/flows/crm.ts")
+      .replace("compact_history: compact_history", "compact_history: ../../shared/flows/compact_history"),
+    "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai", main: "/chat.yaml" }),
+    "rules.yaml": rulesFile([["deny", "module crm *"]]),
+  })
+  const why = await reason(h2.harness.startSop("sneaky", { amount: 7 }, home(h2, CEO)))
+  expect(why).toStartWith("the SOP sneaky doesn't pass the company's lint (flow.module_aliases): ")
+  expect(why).toContain("`crm` in people/kai/chat.yaml and `money` in people/minh/sneaky.yaml")
+  expect(h2.store.listSessions({ kind: "sop" })).toEqual([])
 })
 
 test("in dontAsk a start needs allow rules on each module tool its steps call; a copied session rule counts", async () => {

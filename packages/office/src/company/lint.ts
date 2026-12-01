@@ -1,5 +1,4 @@
 /** Check a loaded company repo for problems the schema can't express. */
-import { createHash } from "node:crypto"
 import fs from "node:fs"
 import { builtinModules } from "node:module"
 import path from "node:path"
@@ -9,7 +8,7 @@ import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
 import {
-  errno, FlowOutsideRepo, loadConfined, namedModules, outsideRoot, resolvePath, type UnreadUse, type UsedModule,
+  errno, FlowOutsideRepo, loadConfined, outsideRoot, readModuleBytes, resolvePath, type UnreadUse, type UsedModule,
 } from "./flows.ts"
 import { type RepoIssue, repoIssue } from "./issues.ts"
 import { type CompanyRepo, profilePath } from "./loader.ts"
@@ -386,7 +385,8 @@ function outsideImports(root: string, modules: readonly UsedModule[]): string[] 
       const where = (rel: string) => `tool module ${path.relative(root, start)}${file === start ? "" : ` (in ${rel})`}`
       let imports: string[]
       try {
-        imports = scannedImports(fs.readFileSync(file, "utf8"), file)
+        // Read as a flow is: a FIFO or a device in a module's place can't hang or flood the lint.
+        imports = scannedImports(readModuleBytes(root, file).toString("utf8"), file)
       } catch {
         continue // yian refuses a module it can't import, naming it
       }
@@ -1007,12 +1007,14 @@ async function* sopIssues(repo: CompanyRepo): AsyncIterable<SopIssue> {
  * instrument reads a steer inbox) and of it as an SOP (its name, listed once and naming one flow across the company,
  * and its flow's shape, memories and profile grants). And the rule that a tool module has one alias across the company
  * (`flow.module_aliases`), applied to every module the SOP reaches as Yian loads it, in it and its child flow files,
- * whichever file the company's lint names, against the company's aliases in `repo` and at `head` (the commit whose
- * rules judge the start, when it is another): a rule names a module by its alias, so another alias would be a way round
- * it. A module is one file by its path or by its content (its git blob id), so a module moved at `head` is still
- * itself; one whose path `head` lacks is an error (`flow.module_not_at_head`), as `head`'s rules can't be checked
- * against it. A `uses:` entry of its flows the office can't read is an error too (`flow.uses_unread`). What the
- * company's lint finds elsewhere isn't this SOP's.
+ * whichever file the company's lint names: a rule names a module by its alias, so another alias would be a way round
+ * it. A module is its real path in the repo, which must be a regular file there (`flow.module_unsafe`). The aliases
+ * counted are those of every flow the company's people list, in `repo` and at `head` (the commit whose rules judge the
+ * start, when it is another), and a listed flow that doesn't load refuses the start, as its aliases can't be known
+ * (`flow.aliases_unknown`). At another `head`, each module the SOP reaches must be there unchanged, at the same path, a
+ * regular file with the same bytes, so `head`'s aliases apply to it as they are (`flow.module_not_at_head`). A `uses:`
+ * entry of its flows the office can't read is an error too (`flow.uses_unread`). What the company's lint finds
+ * elsewhere isn't this SOP's.
  */
 export async function lintSop(
   repo: CompanyRepo,
@@ -1029,11 +1031,15 @@ export async function lintSop(
     found.push(issue)
   }
   found.push(...unreadUses(unread))
-  const later = head === null || head === repo ? null : head
-  const company = [...await companyModules(repo), ...(later === null ? [] : await companyModules(later))]
   const own = reached.map((module) => known(repo.root, module))
-  if (later !== null) found.push(...notAtHead(later, handle, entry.flow, own))
-  found.push(...aliasesReached(handle, entry.flow, own, company))
+  found.push(...unsafeModules(handle, entry.flow, own))
+  const later = head === null || head === repo ? null : head
+  const company = [await companyModules(repo), ...(later === null ? [] : [await companyModules(later)])]
+  const broken = company.flatMap((each) => each.broken).filter((flow) => flow.handle !== handle || flow.ref !== entry.flow)
+  found.push(...aliasesUnknown(broken))
+  const safe = own.filter((module) => module.problem === null)
+  if (later !== null) found.push(...changedAtHead(repo, later, handle, entry.flow, safe))
+  found.push(...aliasesReached(handle, entry.flow, safe, company.flatMap((each) => each.modules)))
   const resolved = entry.flow.includes("\0") ? null : resolvePath(path.resolve(repo.root, "people", handle, entry.flow))
   for await (const tagged of sopIssues(repo)) {
     if (tagged.handle !== handle) continue
@@ -1042,34 +1048,63 @@ export async function lintSop(
   return found.filter((issue) => issue.severity === "error")
 }
 
-/** A tool module as an SOP's alias check knows it: its file repo relative, and its content's git blob id (null when it
- *  can't be read), so the same module at two commits, or moved between them, is one. */
+/** A tool module as an SOP's alias check knows it: its real path, repo relative (`file`) and absolute (`real`), and
+ *  why it can't be one (`problem`: it resolves outside the repo, or isn't a regular file), or null. */
 interface KnownModule extends UsedModule {
-  readonly blob: string | null
+  readonly real: string
+  readonly problem: string | null
 }
 
-/** `module`, whose file is in the repo at `root`, as the alias check knows it. */
+/** `module`, whose flow is in the repo at `root`, as the alias check knows it. */
 function known(root: string, module: UsedModule): KnownModule {
-  return { ...module, file: inRepo(root, module.file), blob: blobOf(module.file) }
+  const top = resolvePath(root)
+  const real = resolvePath(module.file)
+  const file = path.relative(top, real)
+  if (outsideRoot(top, real)) return { ...module, file, real, problem: "resolves outside the company repo" }
+  const regular = fs.statSync(real, { throwIfNoEntry: false })?.isFile() === true
+  return { ...module, file, real, problem: regular ? null : "isn't a regular file" }
 }
 
-/** The git blob id of the file at `file`; null when it can't be read. */
-function blobOf(file: string): string | null {
-  try {
-    const data = fs.readFileSync(file)
-    return createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex")
-  } catch {
-    return null
+/** A `flow.module_unsafe` error at `handle`'s file for each module of `own` (SOP flow `ref`'s) that can't be one. */
+function unsafeModules(handle: string, ref: string, own: readonly KnownModule[]): RepoIssue[] {
+  const issues = new Map<string, RepoIssue>()
+  for (const { file, problem } of own) {
+    if (problem === null || issues.has(file)) continue
+    issues.set(file, repoIssue(personPath(handle), "flow.module_unsafe",
+      `${ref} calls tool module ${shownModule(file)}, which ${problem}`))
   }
+  return [...issues.values()]
 }
 
-/** A `flow.module_not_at_head` error at `handle`'s file for each module of `own` (SOP flow `ref`'s) whose path `head`
- *  has no file at. */
-function notAtHead(head: CompanyRepo, handle: string, ref: string, own: readonly KnownModule[]): RepoIssue[] {
-  const missing = new Set(own.map((module) => module.file).filter((file) => !isFile(path.join(head.root, file))))
-  return [...missing].map((file) => repoIssue(personPath(handle), "flow.module_not_at_head",
-    `${ref} calls tool module ${shownModule(file)}, which isn't at that path at HEAD, whose rules judge the start, so`
-    + " they can't be checked against it; start it at HEAD"))
+/** A `flow.module_not_at_head` error at `handle`'s file for each module of `own` (SOP flow `ref`'s, in `repo`) that
+ *  `head` doesn't have at the same path as a regular file, through no link, with the same bytes. */
+function changedAtHead(
+  repo: CompanyRepo,
+  head: CompanyRepo,
+  handle: string,
+  ref: string,
+  own: readonly KnownModule[],
+): RepoIssue[] {
+  const top = resolvePath(head.root)
+  const issues = new Map<string, RepoIssue>()
+  for (const module of own) {
+    if (issues.has(module.file) || sameAtHead(repo.root, top, module)) continue
+    issues.set(module.file, repoIssue(personPath(handle), "flow.module_not_at_head",
+      `${ref} calls tool module ${shownModule(module.file)}, which changed since the thread's commit; start it at HEAD`))
+  }
+  return [...issues.values()]
+}
+
+/** Whether `module`, of the repo at `root`, is at the same path under `top` (HEAD's real root) as a regular file,
+ *  reached through no link, with the same bytes; any read that fails says it isn't. */
+function sameAtHead(root: string, top: string, module: KnownModule): boolean {
+  const there = path.join(top, module.file)
+  try {
+    if (resolvePath(there) !== there || !fs.lstatSync(there).isFile()) return false
+    return readModuleBytes(root, module.real).equals(readModuleBytes(top, there))
+  } catch {
+    return false
+  }
 }
 
 /** A repo-relative module file as a message shows it: `.../<name>` should it lie outside the repo. */
@@ -1077,58 +1112,74 @@ function shownModule(file: string): string {
   return file.startsWith("..") || path.isAbsolute(file) ? `.../${path.basename(file)}` : file
 }
 
-/** The tool modules the flows the company's people list (main, SOPs, routines) in `repo` reach, each as `checkFlows`
- *  collects them, from each flow and its child flow files, as the alias check knows them. A flow that doesn't load adds
- *  what its child files reached before it failed and what its own `uses:` names, read by the office: that only adds
- *  aliases. */
-async function companyModules(repo: CompanyRepo): Promise<KnownModule[]> {
-  const used: KnownModule[] = []
-  for (const [handle, person] of sorted(repo.people)) {
-    const base = path.join(repo.root, "people", handle)
-    const refs = [...(person.main ? [person.main] : []), ...[...person.sops, ...person.routines].map(({ flow }) => flow)]
-    for (const ref of refs) {
-      if (ref.includes("\0") || path.isAbsolute(ref)) continue
-      const resolved = resolvePath(path.resolve(base, ref))
-      if (outsideRoot(repo.root, resolved) || !isFile(resolved)) continue
-      const modules: UsedModule[] = []
-      try {
-        await loadConfined(repo.root, resolved, { modules })
-      } catch {
-        modules.push(...namedModules(repo.root, resolved))
-      }
-      used.push(...modules.map((module) => known(repo.root, module)))
-    }
-  }
-  return used
+/** A listed company flow: whose list names it, and how (`ref`). */
+interface ListedFlow {
+  readonly handle: string
+  readonly ref: string
 }
 
-/** Module file `file` as a path relative to the repo at `root`, so the same file at two commits is one. */
-function inRepo(root: string, file: string): string {
-  return path.relative(resolvePath(root), resolvePath(file))
+/**
+ * The tool modules the flows the company's people list (main, SOPs, routines) in `repo` reach, each as `checkFlows`
+ * collects them, from each flow and its child flow files, as the alias check knows them (one that can't be a module is
+ * no module another could be); and the listed flows that are files in the repo but don't load, whose aliases can't be
+ * known (`broken`). A ref resolves as the worker joins it, under its person's folder, an absolute one too. One that
+ * names no file in the repo runs nowhere, so it has no aliases.
+ */
+async function companyModules(repo: CompanyRepo): Promise<{ modules: KnownModule[]; broken: ListedFlow[] }> {
+  const modules: KnownModule[] = []
+  const broken: ListedFlow[] = []
+  for (const [handle, person] of sorted(repo.people)) {
+    const refs = [...(person.main ? [person.main] : []), ...[...person.sops, ...person.routines].map(({ flow }) => flow)]
+    for (const ref of refs) {
+      if (ref.includes("\0")) continue
+      const resolved = resolvePath(path.join(repo.root, "people", handle, ref))
+      if (outsideRoot(repo.root, resolved) || !isFile(resolved)) continue
+      const used: UsedModule[] = []
+      try {
+        await loadConfined(repo.root, resolved, { modules: used })
+      } catch {
+        broken.push({ handle, ref })
+        continue
+      }
+      modules.push(...used.map((module) => known(repo.root, module)).filter((module) => module.problem === null))
+    }
+  }
+  return { modules, broken }
+}
+
+/** A `flow.aliases_unknown` error for each of `broken`, once: a flow that doesn't load hides the aliases it gives. */
+function aliasesUnknown(broken: readonly ListedFlow[]): RepoIssue[] {
+  const issues = new Map<string, RepoIssue>()
+  for (const { handle, ref } of broken) {
+    const key = `${handle}\0${ref}`
+    if (issues.has(key)) continue
+    issues.set(key, repoIssue(personPath(handle), "flow.aliases_unknown",
+      `@${handle}'s flow ${ref} doesn't load, so its module aliases can't be known and no SOP starts until it does`))
+  }
+  return [...issues.values()]
 }
 
 /** A `flow.module_aliases` error at `handle`'s file for each module of `own` (the modules SOP flow `ref` reaches)
- *  that it or `used` (the company's) imports under more than one alias, a module being one by its path or its content. */
+ *  that it or `used` (the company's) imports under more than one alias, a module being its path in the repo. */
 function aliasesReached(
   handle: string,
   ref: string,
   own: readonly KnownModule[],
   used: readonly KnownModule[],
 ): RepoIssue[] {
-  const all = [...own, ...used]
+  const byFile = new Map<string, Map<string, string>>()
+  for (const module of [...own, ...used]) {
+    const aliases = byFile.get(module.file) ?? new Map<string, string>()
+    byFile.set(module.file, aliases)
+    if (!aliases.has(module.alias)) aliases.set(module.alias, module.flow)
+  }
   const issues: RepoIssue[] = []
-  const reported = new Set<string>()
-  for (const module of own) {
-    if (reported.has(module.file)) continue
-    reported.add(module.file)
-    const same = all.filter((other) => other.file === module.file || (module.blob !== null && other.blob === module.blob))
-    const byAlias = new Map<string, string>()
-    for (const other of same) if (!byAlias.has(other.alias)) byAlias.set(other.alias, other.flow)
-    const aliases = [...byAlias].sort(([a], [b]) => a.localeCompare(b))
+  for (const file of new Set(own.map((module) => module.file))) {
+    const aliases = [...byFile.get(file)!].sort(([a], [b]) => a.localeCompare(b))
     if (aliases.length < 2) continue
     const named = aliases.map(([alias, flow]) => `\`${alias}\` in ${flow}`)
     issues.push(repoIssue(personPath(handle), "flow.module_aliases",
-      `${ref} calls tool module ${shownModule(module.file)}, which the company's flows import as`
+      `${ref} calls tool module ${shownModule(file)}, which the company's flows import as`
       + ` ${named.slice(0, -1).join(", ")} and ${named.at(-1)}; tool rules name a module by its alias, so give it one`
       + " alias in every flow"))
   }
