@@ -28,8 +28,10 @@ export const Session = z.strictObject({
   office: z.string(),
   cwd: z.string(),
   repo_commit: GitId,
+  /** `queued`: an SOP thread that waits for a slot to run in (`defaults.max_sop_threads`), its start not yet admitted
+   *  or what woke it delivered but not yet advanced. */
   status: z.enum([
-    "starting", "idle", "busy", "waiting", "ending", "debriefing", "ended", "failed", "interrupted",
+    "starting", "queued", "idle", "busy", "waiting", "ending", "debriefing", "ended", "failed", "interrupted",
   ]),
   /** `instrument`: a harness session an employee's chat drives as its instrument, a child session of that chat
    *  (`instrument_of`): an employee's Codex thread. `sop`: a thread of the employee that runs one of its SOPs

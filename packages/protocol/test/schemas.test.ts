@@ -672,6 +672,16 @@ test("company defaults no longer take idle end", () => {
   expect(Schemas.CompanyDefaults.safeParse({ idle_end: "2h" }).success).toBe(false)
 })
 
+test("at most 8 of an employee's SOP threads run at once unless the company sets another limit, of at least 1", () => {
+  expect(Schemas.CompanyDefaults.parse({}).max_sop_threads).toBe(8)
+  expect(Schemas.CompanyDefaults.parse({ max_sop_threads: 2 }).max_sop_threads).toBe(2)
+  for (const bad of [0, 1.5, "8"]) expect(Schemas.CompanyDefaults.safeParse({ max_sop_threads: bad }).success).toBe(false)
+})
+
+test("a session waiting for a slot to run is queued", () => {
+  expect(Schemas.Session.shape.status.options).toContain("queued")
+})
+
 /**
  * One row per pattern site: a valid fixture holding a value at `path` (or given `value` when it holds none),
  * which parses, and a `bad` value there that the pattern refuses. `invalid` lists the invalid fixtures that

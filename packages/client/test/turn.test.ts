@@ -11,4 +11,5 @@ test("statusLabel names who a waiting session waits on, and says when its cost c
   expect(statusLabel(sess({ waiting_on: ["ann", "lead"], capped: true }))).toBe("cost cap reached, waiting on @ann, @lead")
   expect(statusLabel(sess({ waiting_on: [] }))).toBe("waiting")
   expect(statusLabel(sess({ status: "busy", capped: true }))).toBe("busy")
+  expect(statusLabel(sess({ status: "queued", waiting_on: [] }))).toBe("queued")
 })

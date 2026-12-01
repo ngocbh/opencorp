@@ -127,7 +127,7 @@ const OFFICE = "office"
 /** The providers composer has a default model for; any other needs one named. */
 const DEFAULT_MODELS = new Set(["openai", "anthropic"])
 /** Statuses with a live run, which take interrupt and end. */
-const LIVE: Session["status"][] = ["starting", "idle", "busy", "waiting", "ending"]
+const LIVE: Session["status"][] = ["starting", "queued", "idle", "busy", "waiting", "ending"]
 
 /** A git blob id for `text`, so fake profile versions look like the office's. */
 export function blobId(text: string) {

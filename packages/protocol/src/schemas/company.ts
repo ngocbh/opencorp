@@ -8,6 +8,8 @@ export const CompanyDefaults = z.strictObject({
   profile_max_chars: z.int().min(1).default(32000),
   side_chat_cost_cap_usd: z.number().min(0).default(1),
   side_seed_max_chars: z.int().min(1).default(200000),
+  /** How many of one employee's SOP threads may have a run call in flight at once; a thread past it waits, queued. */
+  max_sop_threads: z.int().min(1).default(8),
 })
 export type CompanyDefaults = z.input<typeof CompanyDefaults>
 
