@@ -84,7 +84,7 @@ test("asking the manager opens their work item and returns the formatted answer"
     "Retry or back off?",
     "open",
   ])
-  store.answerQuestion(q.id, "Back off", "option", "ngocbh")
+  store.answerQuestion(q.id, "Back off", "option", { person: "ngocbh" })
   const done = store.getWorkItem(item.id)!
   expect([done.status, done.resolved_by]).toEqual(["done", "ngocbh"])
   expect(await ask()).toBe('@ngocbh chose "Back off" (option 2 of the 2 shown).')
@@ -105,7 +105,7 @@ test.each(KINDS)("a question to the manager closes their work item on any answer
   const s = store.createSession(session({ person: "minh" }))
   const desk = new Desk(store)
   await toolsFor(store, s, desk).ask_question!.call({ question: "Deploy now?", to: "manager" }, CALL)
-  store.answerQuestion(desk.asked[0]!.id, null, kind, "ngocbh")
+  store.answerQuestion(desk.asked[0]!.id, null, kind, { person: "ngocbh" })
   expect(store.getWorkItem(desk.asked[0]!.work_item_id!)!.status).toBe("done")
 })
 
@@ -152,7 +152,7 @@ test("ask_question with no `to` asks the thread's person, with its own work item
     ["ask_question", "ngocbh", null, null, null],
   ])
   expect(store.listWorkItems().map((i) => i.id)).toEqual([own.id])
-  store.answerQuestion(desk.asked[0]!.id, "pg", "text", "kai")
+  store.answerQuestion(desk.asked[0]!.id, "pg", "text", { person: "kai" })
   expect(store.getWorkItem(own.id)!.status).toBe("open")
 })
 

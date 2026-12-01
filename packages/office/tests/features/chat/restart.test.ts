@@ -143,7 +143,7 @@ test("restore advances a run with an answer that never reached it", async () => 
   await waitFor(() => status(o, sid) === "waiting" && !first.hasWorker, { what: "asleep on the question" })
   const actor = await reopen(o, first)
   // Stored just before the office died, so no complete took it to the run.
-  o.office.store.answerQuestion(q.id, "A", "text", CEO)
+  o.office.store.answerQuestion(q.id, "A", "text", { person: CEO })
   const before = o.kinds.length
   await actor.restore()
   expect(o.kinds.slice(before)).toEqual(["advance"])
@@ -221,7 +221,7 @@ test("restore sends again an answer the run took just before the office died, an
   await waitFor(() => status(o, sid) === "waiting" && !first.hasWorker, { what: "asleep on the question" })
   const actor = await reopen(o, first)
   // The worker wrote the answer to the log, as its answerer's, and the office died before it read the reply.
-  const answered = o.office.store.answerQuestion(q.id, "A", "text", CEO)
+  const answered = o.office.store.answerQuestion(q.id, "A", "text", { person: CEO })
   const job = o.jobs.at(-1)!
   const by = { kind: "user", name: CEO } as const
   const wrote = await complete(job.log, q.call_id!, { output: formatAnswer(answered) }, { ...offline(job, fake), by })
@@ -247,7 +247,7 @@ test("restore loses an answer whose call closed before the office died", async (
   const job = o.jobs.at(-1)!
   const { calls } = await interrupt(job.log, "messages", offline(job, fake))
   expect(calls.map((call) => call.callId)).toEqual([q.call_id!])
-  o.office.store.answerQuestion(q.id, "A", "text", CEO)
+  o.office.store.answerQuestion(q.id, "A", "text", { person: CEO })
   await actor.restore()
   expect(o.jobs.at(-1)!.deliver).toMatchObject([{ op: "complete", call_id: q.call_id }])
   await waitFor(() => o.office.store.getQuestion(q.id)!.status === "stale", { what: "the answer lost" })
@@ -263,7 +263,7 @@ test("an answer that never reached a run over its cap goes with the advance a ra
   const q = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting" && !first.hasWorker, { what: "asleep on the question" })
   const actor = await reopen(o, first)
-  o.office.store.answerQuestion(q.id, "A", "text", CEO)
+  o.office.store.answerQuestion(q.id, "A", "text", { person: CEO })
   // Over the company's $5 cap.
   o.office.store.updateSession(sid, { cost: 6 })
   const before = o.kinds.length

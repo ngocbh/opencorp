@@ -56,7 +56,7 @@ class StandIn implements CardActor {
       if (refusal) throw new HarnessError(422, "invalid_answer", refusal)
     this.answered.push([id, value, kind, by])
     try {
-      return this.store.answerQuestion(id, value, kind, by)
+      return this.store.answerQuestion(id, value, kind, by === null ? "office" : { person: by })
     } catch (error) {
       if (error instanceof InvalidTransition) throw new HarnessError(409, "not_open", error.message)
       throw error
@@ -170,7 +170,7 @@ test("list questions by session and status", async () => {
   const a = office.store.addQuestion(question(s1.id))
   const b = office.store.addQuestion(question(s1.id))
   const c = office.store.addQuestion(question(s2.id))
-  office.store.answerQuestion(b.id, "yes", "text")
+  office.store.answerQuestion(b.id, "yes", "text", "office")
   const get = async (query: string) => ids(await request(sock, "GET", `/questions${query}`))
   expect(await get("")).toEqual([a.id, b.id, c.id])
   expect(await get(`?session=${s1.id}`)).toEqual([a.id, b.id])
@@ -186,7 +186,7 @@ test("list questions strips statuses and ignores an empty session", async () => 
   const { sock } = await served(office)
   const a = openQuestion(office)
   const b = openQuestion(office)
-  office.store.answerQuestion(b.id, "yes", "text")
+  office.store.answerQuestion(b.id, "yes", "text", "office")
   expect(ids(await request(sock, "GET", "/questions?status=+open+%2C+answered+"))).toEqual([a.id, b.id])
   expect(ids(await request(sock, "GET", "/questions?session=&status=open"))).toEqual([a.id])
 })

@@ -74,7 +74,7 @@ class StandIn implements CardActor {
     this.answered.push([id, value, kind, by])
     await (this.answerGate ?? Promise.resolve())
     try {
-      return this.store.answerQuestion(id, value, kind, by)
+      return this.store.answerQuestion(id, value, kind, by === null ? "office" : { person: by })
     } catch (error) {
       if (error instanceof InvalidTransition) throw new HarnessError(409, "not_open", error.message)
       throw error
@@ -91,7 +91,7 @@ class StandIn implements CardActor {
     for (const q of this.store.listQuestions({ sessionId, status: "open" })) {
       if (q.source !== "ask_question" && q.source !== "approval") continue
       try {
-        this.store.answerQuestion(q.id, INTERRUPTED, "interrupted")
+        this.store.answerQuestion(q.id, INTERRUPTED, "interrupted", "office")
       } catch (error) {
         if (!(error instanceof InvalidTransition)) throw error
       }
@@ -562,8 +562,8 @@ test("a session that ends expires its open cards", async () => {
   const { actor } = wire(office)
   const s = office.store.createSession(session({ status: "failed" }))
   const open = [office.store.addQuestion(question(s.id)), office.store.addQuestion(question(s.id))]
-  const done = office.store.addQuestion(question(s.id))
-  const answered = office.store.answerQuestion(done.id, "Postgres", "text", "lan")
+  const done = office.store.addQuestion(question(s.id, { addressee: "lan" }))
+  const answered = office.store.answerQuestion(done.id, "Postgres", "text", { person: "lan" })
   const other = card(office)
   await actor.hooks.notify("sessionEnded", s)
   for (const q of open) expect(office.store.getQuestion(q.id)!.status).toBe("stale")
@@ -1093,7 +1093,7 @@ test("a discussion copy that throws still ends the side chat", async () => {
   spyOn(h.harness.transcript, "messages").mockImplementationOnce(() => {
     throw new TypeError("the side chat said why?")
   })
-  h.store.answerQuestion(q.id, "Retry", "option", null)
+  h.store.answerQuestion(q.id, "Retry", "option", "office")
   await waitFor(() => status(h, side.id) === "ended", { what: "the side session to end" })
   expect(h.logs.filter((line) => line.includes("discussion"))).toEqual([
     `question ${q.id}'s discussion can't be copied (TypeError)`,
@@ -1108,7 +1108,7 @@ test("the discussion is copied once per answer", async () => {
   const { q } = await ask(h)
   const side = await chat(h, q, "why?", 1)
   const snapshot = spyOn(h.office.cards!, "snapshot")
-  h.store.answerQuestion(q.id, "Retry", "option", null)
+  h.store.answerQuestion(q.id, "Retry", "option", "office")
   expect(snapshot).toHaveBeenCalledTimes(1)
   // Another change while it is answered copies nothing more: the record stays what the asker's model got.
   h.store.updateQuestion(q.id, { carried_from: null })
@@ -1752,7 +1752,7 @@ test("a question answered while its side chat starts ends it", async () => {
   const startRun = h.harness.startRun.bind(h.harness)
   h.harness.startRun = async (sessionId) => {
     const runId = await startRun(sessionId)
-    h.store.answerQuestion(q.id, "Retry", "option", null) // another client answered meanwhile
+    h.store.answerQuestion(q.id, "Retry", "option", "office") // another client answered meanwhile
     return runId
   }
   const prompt = spyOn(h.harness, "prompt")
@@ -1916,7 +1916,7 @@ test("a message refused because the card closed meanwhile answers 409 not open",
   const h = await sideHarness(fake)
   const { q } = await ask(h)
   spyOn(h.harness, "prompt").mockImplementationOnce(async (sid: string) => {
-    h.store.answerQuestion(q.id, "Retry", "option", null) // another client answered meanwhile
+    h.store.answerQuestion(q.id, "Retry", "option", "office") // another client answered meanwhile
     throw new HarnessError(409, "ending", `session ${sid} is ending`)
   })
   const error = await refusal(() => h.office.cards!.openSide(q.id, "why?"))
@@ -1939,7 +1939,7 @@ test("a card answered after its side runs row commits ends the side chat once", 
   await held.entered
   const sideId = h.store.getQuestion(q.id)!.side_session_id!
   expect(h.store.runsOfSession(sideId)).toHaveLength(1)
-  h.store.answerQuestion(q.id, "Retry", "option", null) // another client answered meanwhile
+  h.store.answerQuestion(q.id, "Retry", "option", "office") // another client answered meanwhile
   // The close's End waits behind the start in the side's actor.
   await waitFor(() => end.mock.calls.length > 0, { what: "the close's End", timeout: 5000 })
   expect(status(h, sideId)).toBe("starting")
@@ -1967,7 +1967,7 @@ test("a card that closes during its side chats first reply ends the side chat", 
   await fake.waitForRequests(2)
   // Its first reply runs; the model can get the request before the actor handles the reply's start.
   await waitFor(() => status(h, side.id) === "busy", { what: "busy in its first reply" })
-  h.store.answerQuestion(q.id, "Retry", "option", null) // another client answered meanwhile
+  h.store.answerQuestion(q.id, "Retry", "option", "office") // another client answered meanwhile
   await waitFor(() => status(h, side.id) === "ending", { what: "the close's End", timeout: 5000 })
   fake.release()
   await waitFor(() => status(h, side.id) === "ended" && h.registry.get(side.id) === undefined, {
@@ -2338,7 +2338,7 @@ test("a card that closes while its side chat isnt running interrupts the side ru
   const { q } = await ask(h)
   const side = await chat(h, q, "why?", 1)
   noLiveRun(h)
-  h.store.answerQuestion(q.id, "Retry", "option", null)
+  h.store.answerQuestion(q.id, "Retry", "option", "office")
   await waitFor(() => status(h, side.id) === "ended", { what: "the side chat's end" })
   const [row, ...rest] = h.store.runsOfSession(side.id)
   expect(rest).toEqual([])
@@ -2362,7 +2362,7 @@ test("a card that closes as its side chat registers leaves the side run alone", 
   // Its 409 came just before a start stored the session starting again.
   const end = noLiveRun(h, (sid) => void h.store.updateSession(sid, notWaiting("starting")))
   const abandon = spyOn(h.harness, "abandon")
-  h.store.answerQuestion(q.id, "Retry", "option", null)
+  h.store.answerQuestion(q.id, "Retry", "option", "office")
   await h.office.cards!.close()
   expect(end).toHaveBeenCalledTimes(1)
   expect(abandon).not.toHaveBeenCalled()
@@ -2383,7 +2383,7 @@ test("a closed cards side chat and its runs outcome commit together", async () =
     endRun(runId, reason, at)
     throw new Error("disk full")
   })
-  h.store.answerQuestion(q.id, "Retry", "option", null)
+  h.store.answerQuestion(q.id, "Retry", "option", "office")
   await h.office.cards!.close()
   const [row] = h.store.runsOfSession(side.id)
   expect([status(h, side.id), row!.endReason]).toEqual(["idle", null])
@@ -2400,7 +2400,7 @@ test("a card that closes while its side chat finishes leaves the run finished", 
   const ended = outcomes(h)
   // Inside the side run's own finish, before its end is stored, the card closes.
   h.hooks.endStatus.push((session) => {
-    if (session.id === side.id) h.store.answerQuestion(q.id, "Retry", "option", null)
+    if (session.id === side.id) h.store.answerQuestion(q.id, "Retry", "option", "office")
     return null
   })
   const abandon = spyOn(h.harness, "abandon")

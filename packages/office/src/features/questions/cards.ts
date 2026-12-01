@@ -307,10 +307,12 @@ export class Cards {
     if (approver === null) throw new HarnessError(403, "forbidden", "nobody may take this question")
     if (by !== approver) throw new HarnessError(403, "forbidden", `only @${approver} may take this question`)
     const taken = this.store.transaction(() => {
+      // Read with the move, after the wait above: the comment names whom it was taken from.
+      const from = this.store.getQuestion(questionId)?.addressee
       const fell = fallBack(this.store, questionId, by, `@${by} took the question`)
       const moved = fell.question
       if (fell.moved && moved !== undefined && toManager(moved)) {
-        const body = `@${by} took this question from @${question.addressee} and answers it.`
+        const body = `@${by} took this question from @${from} and answers it.`
         const comment = { id: newId(), work_item_id: moved.work_item_id, author: by, body, created_at: now() }
         this.store.addComment(Comment.parse(comment))
       }

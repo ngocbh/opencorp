@@ -30,7 +30,7 @@ test("a question falls back to a person once, only while it is open and addresse
   expect(fallBack(store, q.id, "ngoc", "another note")).toEqual({ question: moved, moved: false })
   // A closed one stays where it was.
   const answered = store.addQuestion(question(sid, { addressee: "kai" }))
-  store.answerQuestion(answered.id, "A", "text", "kai")
+  store.answerQuestion(answered.id, "A", "text", { person: "kai" })
   expect(fallBack(store, answered.id, "ngoc", "late").question!.addressee).toBe("kai")
   expect(fallBack(store, "01JA1Q0000000000000000000Z", "ngoc", "gone")).toEqual({ question: undefined, moved: false })
 })
@@ -41,11 +41,26 @@ test("the store checks who answers against the question as stored, in the answer
   const q = store.addQuestion(question(sid, { addressee: "kai" }))
   // Taken from kai before kai's answer lands: kai's answer is refused, and the question stays the taker's.
   fallBack(store, q.id, "ngoc", "@ngoc took the question")
-  expect(() => store.answerQuestion(q.id, "A", "text", "kai", { by: { person: "kai" } })).toThrow(NotAddressed)
-  expect(() => store.answerQuestion(q.id, "A", "text", "kai", { by: { person: "kai" } })).toThrow("only @ngoc")
+  expect(() => store.answerQuestion(q.id, "A", "text", { person: "kai" })).toThrow(NotAddressed)
+  expect(() => store.answerQuestion(q.id, "A", "text", { person: "kai" })).toThrow("only @ngoc")
   expect(store.getQuestion(q.id)).toMatchObject({ status: "open", addressee: "ngoc", answered_by: null })
-  expect(store.answerQuestion(q.id, "B", "text", "ngoc", { by: { person: "ngoc" } }).answered_by).toBe("ngoc")
+  expect(store.answerQuestion(q.id, "B", "text", { person: "ngoc" }).answered_by).toBe("ngoc")
   // The office's own close names no one, and isn't checked.
   const other = store.addQuestion(question(sid, { addressee: "kai" }))
-  expect(store.answerQuestion(other.id, "[interrupted by the user]", "interrupted", null).status).toBe("answered")
+  expect(store.answerQuestion(other.id, "[interrupted by the user]", "interrupted", "office").status).toBe("answered")
+})
+
+test("who answered follows from who answers: the person, the session's person, or no one for the office", () => {
+  const store = openStore()
+  const sid = store.createSession(session()).id
+  const thread = store.createSession(session({ person: "kai" }))
+  const toPerson = store.addQuestion(question(sid, { addressee: "ngoc" }))
+  const toSession = store.addQuestion(question(sid, { addressee: "kai", addressee_session: thread.id }))
+  const closed = store.addQuestion(question(sid, { addressee: "ngoc" }))
+  expect(store.answerQuestion(toPerson.id, "A", "text", { person: "ngoc" }).answered_by).toBe("ngoc")
+  // A session answers only the question addressed to it, and is credited as its person.
+  expect(() => store.answerQuestion(toSession.id, "B", "text", { person: "kai" })).toThrow(NotAddressed)
+  expect(() => store.answerQuestion(toSession.id, "B", "text", { session: sid })).toThrow(NotAddressed)
+  expect(store.answerQuestion(toSession.id, "B", "text", { session: thread.id }).answered_by).toBe("kai")
+  expect(store.answerQuestion(closed.id, "[interrupted by the user]", "interrupted", "office").answered_by).toBeNull()
 })

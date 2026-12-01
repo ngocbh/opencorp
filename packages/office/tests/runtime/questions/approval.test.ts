@@ -130,7 +130,7 @@ test("a typed answer is No with the approver's words; Yes, don't ask again and a
   const answered = (n: number, answer: string, kind: "option" | "text" | "interrupted") => {
     hold(CARD, call(n))
     const card = store.getQuestionByCall(call(n))!
-    return readAnswer(store.answerQuestion(card.id, answer, kind, "ngocbh"))
+    return readAnswer(store.answerQuestion(card.id, answer, kind, { person: "ngoc" }))
   }
   expect(answered(1, "  use rg instead\n", "text")).toEqual({ answer: "no", say: "use rg instead" })
   expect(answered(2, YES, "option")).toEqual({ answer: "yes" })
@@ -143,7 +143,7 @@ test("a call completed with its card's answer gets the No, with the approver's w
   const { store, hold } = setup()
   const answered = (n: number, value: string, kind: "option" | "text" | "interrupted") => {
     hold(CARD, call(n))
-    return approvalResult(store.answerQuestion(store.getQuestionByCall(call(n))!.id, value, kind, "ngocbh"))
+    return approvalResult(store.answerQuestion(store.getQuestionByCall(call(n))!.id, value, kind, { person: "ngoc" }))
   }
   expect(answered(1, " use rg instead\n", "text")).toBe("Not run: the user said no: use rg instead")
   expect(answered(2, " \n", "text")).toBe("Not run: the user said no.")

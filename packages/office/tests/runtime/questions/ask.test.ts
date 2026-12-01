@@ -152,7 +152,7 @@ test("the handler answers through the workers stub, and a model's ask_user reads
   expect(isPending(await ask())).toBe(true)
   const stored = store.listQuestions({ sessionId: s.id })
   expect(stored.map((q) => [q.status, q.call_id, q.addressee])).toEqual([["open", "r1/sop#0/ask", "ngoc"]])
-  store.answerQuestion(stored[0]!.id, { DB: "sqlite" }, "option")
+  store.answerQuestion(stored[0]!.id, { DB: "sqlite" }, "option", "office")
   const chosen = { DB: "sqlite" }
   expect(await ask()).toEqual(chosen)
   expect(store.getQuestion(stored[0]!.id)!.status).toBe("consumed")
@@ -310,11 +310,11 @@ function managerQuestion(sid: string, callId = CALL) {
 
 test("ask stores then blocks until answered and marks consumed", () => {
   const { store, sid, answers } = setup()
-  const q = question(sid, { call_id: CALL })
+  const q = question(sid, { call_id: CALL, addressee: "ngocbh" })
   const first = answers.ask(q)
   expect([first.id, first.status]).toEqual([q.id, "open"])
   expect(store.listQuestions({ sessionId: sid, status: "open" }).map((s) => s.id)).toEqual([q.id])
-  store.answerQuestion(q.id, "pg", "text", "ngocbh")
+  store.answerQuestion(q.id, "pg", "text", { person: "ngocbh" })
   const got = answers.ask(question(sid, { call_id: CALL }))
   expect([got.id, got.answer, got.status]).toEqual([q.id, "pg", "consumed"])
   expect(store.getQuestion(q.id)!.status).toBe("consumed")
@@ -338,7 +338,7 @@ test("a question that goes stale raises", async () => {
 test("an ask node asked again finds its stored question", () => {
   const { store, sid, answers } = setup()
   const first = store.addQuestion(question(sid, { source: "ask", node_id: "sop#0/ask", call_id: NODE_CALL }))
-  store.answerQuestion(first.id, "kept", "text")
+  store.answerQuestion(first.id, "kept", "text", "office")
   const got = answers.ask(question(sid, { source: "ask", node_id: "sop#0/ask", call_id: NODE_CALL }))
   expect(got.id).toBe(first.id)
   expect(got.answer).toBe("kept")
@@ -375,7 +375,7 @@ test("a store error after the answer does not cancel the work item", () => {
   const { store, sid, answers } = setup()
   const { item, q } = managerQuestion(sid)
   answers.ask(q, { workItem: item })
-  store.answerQuestion(q.id, "pg", "text", "ngocbh")
+  store.answerQuestion(q.id, "pg", "text", { person: "ngocbh" })
   expect(store.getWorkItem(item.id)!.status).toBe("done")
   const setQuestionStatus = store.setQuestionStatus.bind(store)
   store.setQuestionStatus = () => {
@@ -527,12 +527,12 @@ test("an answered question leaves its session's own work item open: only the man
   const own = store.createWorkItem(workItem())
   const sid = store.createSession(session({ work_item_id: own.id })).id
   const q = answers.ask(question(sid, { work_item_id: own.id, call_id: CALL }))
-  store.answerQuestion(q.id, "pg", "text", "ngoc")
+  store.answerQuestion(q.id, "pg", "text", { person: "ngoc" })
   store.setQuestionStatus(q.id, "consumed")
   expect(store.getWorkItem(own.id)!.status).toBe("open")
   const { item, q: asked } = managerQuestion(sid, "run-1/reply/2/0")
   answers.ask(asked, { workItem: item })
-  store.answerQuestion(asked.id, "pg", "text", "ngocbh")
+  store.answerQuestion(asked.id, "pg", "text", { person: "ngocbh" })
   expect([store.getWorkItem(item.id)!.status, store.getWorkItem(own.id)!.status]).toEqual(["done", "open"])
 })
 
@@ -547,7 +547,7 @@ test("a closed call of another run or an answered question changes nothing", () 
   expect(store.getQuestion(open.id)!.status).toBe("open")
   expect(store.getQuestion(other.id)!.status).toBe("open")
   expect(store.getQuestion(misnamed.id)!.status).toBe("open")
-  store.answerQuestion(open.id, "pg", "text")
+  store.answerQuestion(open.id, "pg", "text", "office")
   expect(answers.closedCall("run-1", CALL, "interrupted")!.status).toBe("answered")
   expect([store.getQuestion(open.id)!.status, store.getQuestion(open.id)!.answer]).toEqual(["answered", "pg"])
 })
@@ -576,7 +576,7 @@ test("reconcile marks an unlisted question stale and stores an unstored call", a
   const kept = answers.ask(question(sid, { call_id: "run-1/reply/4/0" }))
   const other = store.addQuestion(question(sid, { run_id: "run-2", call_id: "run-2/reply/1/0" }))
   const answered = answers.ask(question(sid, { call_id: "run-1/reply/5/0" }))
-  store.answerQuestion(answered.id, "pg", "text")
+  store.answerQuestion(answered.id, "pg", "text", "office")
   const calls = [
     pendingCall({ callId: "run-1/reply/2/0", arguments: { question: "Which city?", options: ["Paris", "Rome"] } }),
     pendingCall({ callId: "run-1/reply/4/0", arguments: { question: "Which db?" } }),

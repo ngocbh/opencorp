@@ -253,7 +253,7 @@ export class Answers {
       if (!question || question.run_id !== runId) return undefined
       if (question.status !== "open") return question
       if (reason === "interrupted" && INTERRUPTIBLE.has(question.source)) {
-        this.store.answerQuestion(question.id, INTERRUPTED, "interrupted", null)
+        this.store.answerQuestion(question.id, INTERRUPTED, "interrupted", "office")
         return this.store.setQuestionStatus(question.id, "consumed")
       }
       return this.store.setQuestionStatus(question.id, "stale")

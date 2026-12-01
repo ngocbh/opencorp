@@ -74,7 +74,7 @@ export async function answerQuestion(ctx: RequestContext, params: Params, body: 
   const harness = office.harness
   if (harness !== undefined) return harnessCall(() => harness.answer(id, answer, kind, { by }))
   try {
-    return office.store.answerQuestion(id, answer, kind, by, { by: { person: by } })
+    return office.store.answerQuestion(id, answer, kind, { person: by })
   } catch (error) {
     if (error instanceof InvalidTransition) throw new HttpError(409, "not_open", error.message)
     if (error instanceof NotAddressed) throw new HttpError(403, "forbidden", error.message)

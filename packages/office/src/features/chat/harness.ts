@@ -818,7 +818,7 @@ export class ChatHarness implements SessionHarness {
     }
     try {
       // Checked again as it is stored: the question read above may have been taken since.
-      const stored = this.store.answerQuestion(questionId, value, kind, answerer, { by: { person: answerer } })
+      const stored = this.store.answerQuestion(questionId, value, kind, { person: answerer })
       // Store listeners (the cards' discussion copy) may have written to it before `answerQuestion` returned;
       // not when called from a listener or inside a transaction.
       return this.store.getQuestion(questionId) ?? stored

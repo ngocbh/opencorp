@@ -1271,7 +1271,7 @@ test("a stored answer that never reached its run loses its answer when a fresh r
   fake.script(ASK_QUESTION, { content: "fresh" })
   const { s, q } = await asking(h)
   // Stored with no complete sent, as when the answer's spawn failed or the office died first.
-  h.store.answerQuestion(q.id, "A", "text", null)
+  h.store.answerQuestion(q.id, "A", "text", "office")
   const provider = { llm_config: { provider: "vllm", model: "stub", api_key: "sk-new-key-3f1a" }, env: fake.env() }
   await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
   expect(await tell(h, s.id, "b")).toBe("fresh")

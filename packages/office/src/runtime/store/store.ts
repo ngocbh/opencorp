@@ -1380,28 +1380,32 @@ export class Store {
     return stored
   }
 
-  /** Answers an open question and emits `question.updated`; the answer is stored as its JSON form. The first
-   *  answer wins: answering a question that is not open throws `InvalidTransition`. A person's or a session's answer
-   *  names who gives it (`by`), checked against the question as stored, in the same transaction: anyone it isn't
-   *  addressed to (`mayAnswer`) is refused with `NotAddressed`, so an answer can't land on a question taken from them
-   *  meanwhile. The office's own closes (an interrupt, an expiry) name no one. */
+  /**
+   * Answers an open question as `by` and emits `question.updated`; the answer is stored as its JSON form. The first
+   * answer wins: answering a question that is not open throws `InvalidTransition`. `by` is who answers: a person or a
+   * session, checked against the question as stored, in the same transaction, so an answer can't land on a question
+   * taken from them meanwhile (anyone it isn't addressed to, `mayAnswer`, is refused with `NotAddressed`); or
+   * `"office"`, the office's own close (an interrupt, a refusal), which no one gives. `answered_by` follows from it:
+   * the person, the session's person, or no one.
+   */
   answerQuestion(
     questionId: string,
     answer: unknown,
     answerKind: NonNullable<QuestionRecord["answer_kind"]>,
-    answeredBy?: string | null,
-    { by }: { by?: Answerer } = {},
+    by: Answerer | "office",
   ): QuestionRecord {
     return this.transaction((tx) => {
       const current = this.#must(QUESTIONS, questionId)
       checkMove("question", QUESTION_MOVES, current.status, "answered")
-      if (by !== undefined && !mayAnswer(current, by)) {
+      if (by !== "office" && !mayAnswer(current, by)) {
         throw new NotAddressed(`only @${current.addressee} may answer this question`)
       }
+      const answeredBy =
+        by === "office" ? null : "person" in by ? by.person : (this.getSession(by.session)?.person ?? null)
       const question = this.#changed(
         QUESTIONS,
         current,
-        { status: "answered", answer, answer_kind: answerKind, answered_by: answeredBy ?? null, updated_at: now() },
+        { status: "answered", answer, answer_kind: answerKind, answered_by: answeredBy, updated_at: now() },
         [],
       )
       return this.#writeQuestion(tx, question)

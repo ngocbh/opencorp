@@ -438,7 +438,7 @@ export class CodexSessions implements SessionHarness {
    *  another is 409 `not_open`, and one to a question taken meanwhile 403 `forbidden`. */
   #storeAnswer(questionId: string, value: unknown, kind: AnswerKind, by: string): QuestionRecord {
     try {
-      return this.store.answerQuestion(questionId, value, kind, by, { by: { person: by } })
+      return this.store.answerQuestion(questionId, value, kind, { person: by })
     } catch (error) {
       if (error instanceof InvalidTransition) throw new HarnessError(409, "not_open", error.message)
       if (error instanceof NotAddressed) throw new HarnessError(403, "forbidden", error.message)

@@ -28,8 +28,8 @@ type Entry = { role: string; text: string }
 /**
  * Return what the asker gets for an answered `question`.
  *
- * An `ask` node gets its answer value unchanged. A model question (`ask_question`) gets one line for
- * the choice, naming who answered, and, when the user discussed it (or `carried` holds the discussion of an earlier, expired question),
+ * An `ask` node gets its answer value unchanged. A model question (`ask_question`) gets one line for the choice, naming
+ * who answered, and, when the user discussed it (or `carried` holds the discussion of an earlier, expired question),
  * the discussion as one line of JSON, capped at `cap` code points.
  */
 export function formatAnswer(

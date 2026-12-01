@@ -810,7 +810,7 @@ export class SessionActor implements LiveCalls {
     let answered: QuestionRecord
     try {
       // Checked again as it is stored: a take since makes the text a message.
-      answered = store.answerQuestion(asked.id, text, "text", answerer, { by: { person: answerer! } })
+      answered = store.answerQuestion(asked.id, text, "text", { person: answerer! })
     } catch (error) {
       if (error instanceof InvalidTransition || error instanceof NotAddressed) return null
       throw error
@@ -1006,7 +1006,7 @@ export class SessionActor implements LiveCalls {
       let stored: QuestionRecord
       try {
         // Checked again as it is stored: the awaits above give a take time to move the question.
-        stored = store.answerQuestion(questionId, value, kind, answerer, { by: { person: answerer } })
+        stored = store.answerQuestion(questionId, value, kind, { person: answerer })
       } catch (error) {
         if (error instanceof InvalidTransition) {
           throw new HarnessError(409, "not_open", `question ${questionId} is no longer open`)

@@ -973,7 +973,7 @@ test.each([
   const o = await chatOffice(await fakeLlm())
   const { actor, q, first, workers, runId, callId } = await askedOnce(o)
   // Its answer's reply never reached the actor (the office died, or the reply was lost).
-  o.office.store.answerQuestion(q.id, "A", "text", null)
+  o.office.store.answerQuestion(q.id, "A", "text", "office")
   first.handlers.result(first.worker, waitingResult(runId))
   first.handlers.exited(first.worker, 0)
   await waitFor(() => workers.length === 2, { what: "the advance" })
@@ -1093,7 +1093,7 @@ test("end interrupts a model call whose question is answered but not taken", asy
   first.handlers.result(first.worker, waitingResult(runId, [askWait(callId)]))
   first.handlers.exited(first.worker, 0)
   await waitFor(() => !actor.hasWorker, { what: "the worker to exit" })
-  o.office.store.answerQuestion(q.id, "A", "text", null)
+  o.office.store.answerQuestion(q.id, "A", "text", "office")
   await actor.end()
   await waitFor(() => workers.length === 2, { what: "the end's advance" })
   expect(workers[1]!.job.deliver.map((d) => d.op).slice(-3)).toEqual(["interrupt", "close", "close"])
