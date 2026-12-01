@@ -341,6 +341,11 @@ test("a question names who may answer it, and comes only from the sources the of
   expect(parsed.asked_to).toBeNull()
   for (const to of ["manager", "starter", "@kai"]) expect(Schemas.Question.parse({ ...base, asked_to: to }).asked_to).toBe(to)
   for (const to of ["kai", "@", "@Kai", "boss", ""]) expect(Schemas.Question.safeParse({ ...base, asked_to: to }).success).toBe(false)
+  // A question to a starter chat says when its run got it.
+  expect(parsed.delivered_at).toBeNull()
+  const at = "2026-12-01T00:00:00.000Z"
+  expect(Schemas.Question.parse({ ...base, asked_to: "starter", delivered_at: at }).delivered_at).toBe(at)
+  expect(Schemas.Question.safeParse({ ...base, delivered_at: "yesterday" }).success).toBe(false)
 })
 
 test("a question may be an approval card, holding what it would allow", () => {

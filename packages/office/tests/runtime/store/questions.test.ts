@@ -201,6 +201,40 @@ test("list questions filters", () => {
   expect(open.map((q) => q.id)).toEqual([a.id])
   const answered = store.listQuestions({ sessionId: sid, status: ["answered", "consumed"] })
   expect(answered.map((q) => q.id)).toEqual([b.id])
+  // By the session it is addressed to.
+  const starter = store.createSession(session())
+  const c = store.addQuestion(question(sid, { addressee_session: starter.id }))
+  expect(store.listQuestions({ addresseeSession: starter.id }).map((q) => q.id)).toEqual([c.id])
+  expect(store.listQuestions({ addresseeSession: sid })).toEqual([])
+})
+
+test("the questions owed to a starter: open, asked of it, not yet delivered; each marked delivered once", () => {
+  const { store, sid } = withSession()
+  const starter = store.createSession(session())
+  const other = store.createSession(session())
+  const toStarter = (over: Partial<QuestionRecord> = {}) =>
+    store.addQuestion(question(sid, { asked_to: "starter", addressee: "minh", addressee_session: starter.id, ...over }))
+  const owed = toStarter()
+  const elsewhere = toStarter({ addressee_session: other.id })
+  // A starter that took no question gave its card to the person; an answered one is owed nothing.
+  toStarter({ addressee: "ngoc", addressee_session: null })
+  const answered = toStarter()
+  store.answerQuestion(answered.id, "pg", "text", { session: starter.id })
+  // An employee's ask thread is no starter.
+  store.addQuestion(question(sid, { asked_to: "@kai", addressee: "kai", addressee_session: other.id }))
+  expect(store.questionsOwed().map((q) => q.id)).toEqual([owed.id, elsewhere.id])
+  expect(store.questionsOwed(starter.id).map((q) => q.id)).toEqual([owed.id])
+  const events = recordEvents(store)
+  expect(store.markQuestionDelivered(owed.id, "2026-12-01T00:00:00.000Z")).toBe(true)
+  expect(store.getQuestion(owed.id)!.delivered_at).toBe("2026-12-01T00:00:00.000Z")
+  expect(events.map((e) => [e.type, e.subject_id])).toEqual([["question.updated", owed.id]])
+  // Once: a second mark keeps the first time.
+  expect(store.markQuestionDelivered(owed.id)).toBe(false)
+  expect(store.getQuestion(owed.id)!.delivered_at).toBe("2026-12-01T00:00:00.000Z")
+  expect(store.questionsOwed(starter.id)).toEqual([])
+  expect(store.markQuestionDelivered("01JA1Q0000000000000000000Z")).toBe(false)
+  // Only the mark sets it.
+  expect(thrown(() => store.updateQuestion(elsewhere.id, { delivered_at: "2026-12-01T00:00:00.000Z" }))).toBeInstanceOf(StoreError)
 })
 
 test("answer is stored as its json dump", () => {

@@ -26,6 +26,7 @@ import sessionCapTree from "./migrations/0020_session_cap_tree.sql" with { type:
 import sessionStartedFrom from "./migrations/0021_session_started_from.sql" with { type: "file" }
 import sessionResult from "./migrations/0022_session_result.sql" with { type: "file" }
 import sessionAsk from "./migrations/0023_session_ask.sql" with { type: "file" }
+import questionDelivered from "./migrations/0024_question_delivered.sql" with { type: "file" }
 
 const NAME = /^(\d{4})_[a-z0-9_]+\.sql$/
 
@@ -65,6 +66,7 @@ export const MIGRATIONS: MigrationFile[] = [
   { name: "0021_session_started_from.sql", sql: embedded(sessionStartedFrom).toString("utf8") },
   { name: "0022_session_result.sql", sql: embedded(sessionResult).toString("utf8") },
   { name: "0023_session_ask.sql", sql: embedded(sessionAsk).toString("utf8") },
+  { name: "0024_question_delivered.sql", sql: embedded(questionDelivered).toString("utf8") },
 ]
 
 /** The database's `PRAGMA user_version`: the last migration applied. */

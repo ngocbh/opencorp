@@ -102,6 +102,9 @@ export const Question = z.strictObject({
     .regex(/^(?:manager|starter|@[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)$/u)
     .nullable()
     .default(null),
+  /** For a question to the asking thread's starter chat: when that chat's run got it as a message. Null until then,
+   *  and for any other question. */
+  delivered_at: Timestamp.nullable().default(null),
   work_item_id: Ulid.nullable().default(null),
   title: z.string().nullable().default(null),
   question: z.string(),
