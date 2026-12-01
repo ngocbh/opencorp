@@ -111,6 +111,24 @@ test("refresh reads the limit again, as setLimit sets it; with nothing to read t
   expect(new SopSlots().limit).toBe(8)
 })
 
+test("a read that can't say keeps the last limit, and one begun before a newer read never overwrites it", async () => {
+  const reads: PromiseWithResolvers<number | null>[] = []
+  const slots = new SopSlots({ limit: 2, read: () => reads[reads.push(Promise.withResolvers<number | null>()) - 1]!.promise })
+  // HEAD's company.yaml doesn't parse: the limit stays the last one read.
+  const unread = slots.refresh()
+  reads[0]!.resolve(null)
+  await unread
+  expect(slots.limit).toBe(2)
+  // A slow read of an older HEAD lands after a newer one: the newer stands.
+  const older = slots.refresh()
+  const newer = slots.refresh()
+  reads[2]!.resolve(5)
+  await newer
+  reads[1]!.resolve(3)
+  await older
+  expect(slots.limit).toBe(5)
+})
+
 test("release withdraws a thread's wait, and a slot granted to one that can't use it goes on when it frees it", () => {
   const { slots, granted, ask } = fresh()
   ask("a", "minh", "wake")
@@ -635,4 +653,19 @@ test("Stop on a thread queued for a wake, while its job that only delivers runs,
   held.release()
   await until(h, queued.id, "ended")
   expect(jobsSince(h, before).filter(([sid, , advanced]) => sid === stopped.id && advanced)).toEqual([])
+})
+
+test("a company.yaml at HEAD that doesn't parse keeps the last limit read, not the default", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "One." }, { content: "Two." })
+  const h = await office(fake)
+  await limitAtHead(h, 1)
+  const one = await heldStart(h, "one")
+  // A limit of 0 isn't one: company.yaml at HEAD no longer parses.
+  await limitAtHead(h, 0)
+  const two = await start(h, "summarize", { task: "two" })
+  expect(status(h, two.id)).toBe("queued")
+  one.release()
+  await until(h, (await one.started).id, "ended")
+  await until(h, two.id, "ended")
 })

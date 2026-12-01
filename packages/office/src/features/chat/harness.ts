@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { type Scheduler, realScheduler } from "@ngocbh/yian/platform"
 import {
+  CompanyDefaults,
   type DeliveryReply,
   type Message,
   OFFICE,
@@ -18,6 +19,7 @@ import {
   sopName,
 } from "@opencorp/protocol"
 import type { CompanyGit } from "../../company/git.ts"
+import type { CompanySnapshots } from "../../company/snapshot.ts"
 import { loadRepo, missingPerson } from "../../company/loader.ts"
 import { readRules, removeRule as removeAgentRule, RulesRefused } from "../../company/rules.ts"
 import type { Bus } from "../../runtime/bus.ts"
@@ -99,6 +101,8 @@ export interface ChatOffice {
   readonly instruments: Instruments
   /** A run's status, nodes or end may have changed. */
   runChanged(runId: string): void
+  /** The company at HEAD from git objects, loaded once per commit: the limit of SOP threads is read there. */
+  readonly snapshots: Pick<CompanySnapshots, "head">
 }
 
 /** What the chat harness is built on. `workers` is the registry its runs' workers start in; `hooks` are shared with
@@ -144,8 +148,6 @@ export class ChatHarness implements SessionHarness {
   readonly #actors = new Map<string, SessionActor>()
   /** The slots the office's SOP threads run in, under the company's limit at HEAD (`#limitAtHead`). */
   readonly #slots = new SopSlots({ read: () => this.#limitAtHead() })
-  /** The company's `max_sop_threads` as last read, and the HEAD it was read at. */
-  #headLimit: { sha: string; limit: number } | null = null
   #closed = false
   /** Whether the stop has begun: no spawn, and worker exits are dropped. */
   #stopping = false
@@ -752,19 +754,17 @@ export class ChatHarness implements SessionHarness {
     return this.store.getSession(sessionId)!
   }
 
-  /** The company's `max_sop_threads` at HEAD, read again only once HEAD moved; the last one read (the slots' own
-   *  before any) when HEAD can't be read, logged by its type. Never rejects. */
-  async #limitAtHead(): Promise<number> {
-    const { git } = this.office
+  /** The company's `max_sop_threads` at HEAD, from git objects (`office.snapshots`, which loads each commit once);
+   *  null, so the last limit stays, when there is no commit, company.yaml doesn't parse there, or it can't be read
+   *  (logged by its type). Never rejects. */
+  async #limitAtHead(): Promise<number | null> {
     try {
-      const sha = await git.readHead()
-      if (this.#headLimit?.sha !== sha) {
-        this.#headLimit = { sha, limit: defaultsOf(loadRepo(await git.pin(sha))).max_sop_threads }
-      }
+      const company = (await this.office.snapshots.head())?.company ?? null
+      return company === null ? null : (company.defaults ?? CompanyDefaults.parse({})).max_sop_threads
     } catch (error) {
       this.log(`the company's limit of SOP threads can't be read at HEAD (${errorName(error)})`)
+      return null
     }
-    return this.#headLimit?.limit ?? this.#slots.limit
   }
 
   /** Stops the other live threads of session `sessionId`'s cap tree at the cap its charge found the tree at: each

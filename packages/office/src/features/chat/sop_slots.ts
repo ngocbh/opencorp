@@ -40,14 +40,16 @@ export class SopSlots {
   #seq = 0
   #paused = false
   #limit: number
-  readonly #read: (() => Promise<number>) | undefined
+  readonly #read: (() => Promise<number | null>) | undefined
+  /** How many reads `refresh` has begun: only the newest one's result counts. */
+  #reads = 0
 
   /** Slots where at most `limit` of one employee's threads hold one (the company's default unless given); `read`
-   *  reads the limit again for `refresh`, the company's at HEAD in the office. */
+   *  reads the limit again for `refresh`, the company's at HEAD in the office, or null when it can't be read. */
   constructor({
     limit = CompanyDefaults.parse({}).max_sop_threads,
     read,
-  }: { limit?: number; read?: () => Promise<number> } = {}) {
+  }: { limit?: number; read?: () => Promise<number | null> } = {}) {
     this.#limit = limit
     this.#read = read
   }
@@ -64,9 +66,13 @@ export class SopSlots {
     for (const person of new Set(this.#waiting.map((w) => w.person))) this.#grant(person)
   }
 
-  /** Reads the limit again and sets it (`setLimit`); nothing without a reader. */
+  /** Reads the limit again and sets it (`setLimit`), unless the read says nothing (the last limit stays) or a newer
+   *  read began meanwhile (it read a HEAD at least as new); nothing without a reader. */
   async refresh(): Promise<void> {
-    if (this.#read !== undefined) this.setLimit(await this.#read())
+    if (this.#read === undefined) return
+    const read = ++this.#reads
+    const limit = await this.#read()
+    if (limit !== null && read === this.#reads) this.setLimit(limit)
   }
 
   /** Whether thread `id` holds a slot. */
