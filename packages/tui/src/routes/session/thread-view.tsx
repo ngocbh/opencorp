@@ -29,7 +29,7 @@ const CONFIRM_PRIORITY = 4
  * open questions, a card for each one the viewer answers (no "Chat about this", and no Esc stop: a thread takes no
  * interrupt yet) and a line for each waiting on someone else, which the thread's person may answer themselves (ctrl+t);
  * a box for its inbox of messages while it runs (an ask thread has none, and one the office says its flow lacks goes);
- * Stop (ctrl+s, then y); and once it ends its result, which its person dismisses (ctrl+r). Moving or taking back a
+ * Stop (ctrl+s, then y), its person's alone; and once it ends its result, which its person dismisses (ctrl+r). Moving or taking back a
  * message isn't offered: a thread keeps no transcript of them. The header and footer are the instrument pane's.
  */
 export function ThreadPane(props: {
@@ -83,9 +83,11 @@ export function ThreadPane(props: {
   const box = createMemo(() => takes() && (!noInbox() || heard()))
   createEffect(() => props.onTyping?.(box() || card() !== undefined))
 
+  // Only its person stops a thread: the office refuses anyone else.
+  const stoppable = createMemo(() => live() && me() !== undefined && me() === approver())
   const [confirming, setConfirming] = createSignal(false)
   createEffect(() => {
-    if (!live()) setConfirming(false)
+    if (!stoppable()) setConfirming(false)
   })
   const fail = (title: string) => (error: unknown) => toast.show({ title, message: errorMessage(error), variant: "error" })
   function stop() {
@@ -116,7 +118,7 @@ export function ThreadPane(props: {
         name: "thread.stop",
         title: "Stop the thread",
         category: "Thread",
-        enabled: live(),
+        enabled: stoppable(),
         run: () => void setConfirming(true),
       },
       {
@@ -273,7 +275,7 @@ export function ThreadPane(props: {
             </text>
           }
         >
-          <Show when={live() && stopKey()}>
+          <Show when={stoppable() && stopKey()}>
             <text fg={theme.text} wrapMode="none" flexShrink={0} selectable={false} onMouseUp={() => setConfirming(true)}>
               {stopKey()}
               <span style={{ fg: theme.textMuted }}> stop</span>

@@ -1345,7 +1345,12 @@ export function createFakeOffice(
     [
       "POST",
       "/sessions/:id/end",
-      ({ params }) => {
+      ({ params, actor }) => {
+        // As the office: only a thread's person stops it, checked before anything else.
+        const stored = session(params.id)
+        const person = stored.opened_by ?? ceo()
+        if ((stored.kind === "sop" || stored.kind === "ask") && actor !== person)
+          throw fail(403, "forbidden", `only @${person} may stop it`)
         const s = liveSession(params.id)
         if (s.status === "ending") return Response.json({ ok: true })
         // Stop: a thread ends now, its run cancelled, and an SOP thread keeps why as its result.

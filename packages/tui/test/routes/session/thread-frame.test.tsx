@@ -311,6 +311,28 @@ test("the pane shows the thread's run: its nodes, the open and newest ones' inpu
   }
 })
 
+test("only the thread's person gets Stop: someone else's thread shows none, and ctrl+s stops nothing", async () => {
+  const { fake, chat } = office()
+  fake.state.people.push({ handle: "ava", name: "Ava", kind: "human", title: "R", manager: "ngocbh" })
+  const t = thread(fake, chat, "hers r1", { opened_by: "ava", run_ids: ["R1"] })
+  fake.putRun("R1", t.id)
+  const app = await boot(fake, chat.id)
+  try {
+    await click(app, "hers r1")
+    let f = await app.until((f) => pane(f).includes("@minh · hers r1 · running"))
+    expect(pane(f)).not.toContain("ctrl+s stop")
+    app.input.pressKey("s", { ctrl: true })
+    await Bun.sleep(150)
+    await app.setup.renderOnce()
+    f = app.frame()
+    expect(pane(f)).not.toContain("Stop hers r1?")
+    expect(posts(fake, `/sessions/${t.id}/end`)).toEqual([])
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
 test("a node whose view or model calls can't be read says why in its place, and the TUI goes on", async () => {
   const { fake, chat } = office()
   const t = thread(fake, chat, "fix r1", { run_ids: ["R1"] })
