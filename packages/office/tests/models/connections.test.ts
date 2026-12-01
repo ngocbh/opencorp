@@ -990,6 +990,11 @@ test("a run's pin leaves out its key, its reasoning summary and its header value
   expect(same({ api_key: OTHER_KEY })).toBe(pin)
   expect(same({ headers: { "X-Team": "b" } })).toBe(pin)
   expect(same({ openai: { reasoning: { summary: "auto" } } })).toBe(pin)
+  // A summary comes and goes in blocks it leaves empty, which say nothing a run replays.
+  expect(same({ openai: {} })).toBe(pin)
+  expect(same({ openai: { reasoning: {} } })).toBe(pin)
+  expect(same({ openai: { reasoning: { summary: "auto" } } })).toBe(same({ openai: {} }))
+  expect(same({ openai: { store: false, reasoning: { summary: "auto" } } })).toBe(same({ openai: { store: false } }))
   // Header names compare without case, as HTTP compares them.
   expect(same({ headers: { "x-team": "c" } })).toBe(pin)
   // Anything else it replays is another pin.

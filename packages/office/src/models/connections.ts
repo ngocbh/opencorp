@@ -773,7 +773,7 @@ export function pinHash(provider: Provider): string {
   let llm: Record<string, unknown> | null = null
   let headerNames: string[] = []
   if (provider.llm_config !== null) {
-    const { api_key: _, headers, ...rest } = withoutSummary(provider.llm_config)
+    const { api_key: _, headers, ...rest } = withoutEmptyOpenai(withoutSummary(provider.llm_config))
     llm = rest
     if (typeof headers === "object" && headers !== null) {
       headerNames = [...new Set(Object.keys(headers).map((name) => name.toLowerCase()))].sort()
@@ -781,6 +781,19 @@ export function pinHash(provider: Provider): string {
   }
   const text = sortedJson({ llm_config: llm, header_names: headerNames, env: provider.env, sign_in: signIn(provider) })
   return sha256(text)
+}
+
+/** `llm` without an empty `openai.reasoning` block, and without an `openai` block left empty: the summary comes and
+ *  goes inside them (`withSummary`, `withoutSummary`), so an empty one says nothing a run replays. */
+function withoutEmptyOpenai(llm: LlmConfig): LlmConfig {
+  const block = llm.openai
+  if (typeof block !== "object" || block === null || Array.isArray(block)) return llm
+  const { reasoning, ...rest } = block as Record<string, unknown>
+  const empty = (value: unknown) =>
+    typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0
+  const openai = reasoning === undefined || empty(reasoning) ? rest : { ...rest, reasoning }
+  const { openai: _, ...others } = llm
+  return Object.keys(openai).length > 0 ? { ...others, openai } : others
 }
 
 /** The credential id of the saved sign-in `provider`'s env names (`YIAN_AUTH_FILE`); null without one, or when it
