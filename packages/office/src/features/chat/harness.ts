@@ -414,13 +414,17 @@ export class ChatHarness implements SessionHarness {
       throw new HarnessError(422, "invalid_inputs", `the SOP ${sop} takes no input ${JSON.stringify(unknown)}`)
     }
     if (from !== null) checkSopCycle(this.store, sop, from, fromThread!.runId)
-    const card = key === null ? undefined : this.store.getQuestionByCall(key)
-    judgeStart(sop, loaded, inherited, await readRules(git, handle, head), { employee: key !== null, card })
+    const files = await readRules(git, handle, head)
     const model = inherited.trusted
       ? { connection: from!.connection ?? OFFICE, model: from!.model, note: null }
       : await this.choose(person, null, null)
     // Checked again before any write: the office may have begun stopping during the checks.
     this.#running()
+    // Nothing awaits from here to the write: the trust is the starter's as it stands now, and the judging is by it, so
+    // a mode or rule its approver tightened meanwhile holds.
+    const trust = inherited.trusted ? this.#trustNow(from!, inherited) : inherited
+    const card = key === null ? undefined : this.store.getQuestionByCall(key)
+    judgeStart(sop, loaded, trust, files, { employee: key !== null, card })
     const t = now()
     const startedFrom =
       fromThread === null
@@ -442,8 +446,8 @@ export class ChatHarness implements SessionHarness {
           cap_session_id: key === null ? null : capRootId(from!),
           started_from: startedFrom,
           start_key: key,
-          opened_by: inherited.person,
-          mode: inherited.mode,
+          opened_by: trust.person,
+          mode: trust.mode,
           connection: model.connection,
           model: model.model,
           model_note: model.note,
@@ -459,10 +463,20 @@ export class ChatHarness implements SessionHarness {
     }
     this.store.touchWorkedFolder(handle, cwd)
     const actor = new SessionActor(this.#ctx, session.id)
-    actor.adoptRules(inherited.rules)
+    actor.adoptRules(trust.rules)
     this.#actors.set(session.id, actor)
     await actor.start()
     return this.store.getSession(session.id)!
+  }
+
+  /** `inherited`, the trust starter `from` gives, with its mode and session rules as they stand now: 409 `not_live`
+   *  once it ended. */
+  #trustNow(from: SessionRecord, inherited: Inherited): Inherited {
+    const now = this.store.getSession(from.id)
+    if (now === undefined || !LIVE.includes(now.status)) throw new HarnessError(409, "not_live", `session ${from.id} has ended`)
+    // A copy: what the starter's approver allows later doesn't reach the new thread.
+    const rules = [...(this.#actors.get(from.id)?.sessionRules() ?? [])]
+    return { ...inherited, mode: now.mode, rules }
   }
 
   /** Starter session `sessionId`, which starts an SOP from its run `runId`: 404 `not_found` when either doesn't exist
@@ -485,9 +499,7 @@ export class ChatHarness implements SessionHarness {
     const typedBy = "typedBy" in starter ? starter.typedBy : null
     if (typedBy !== null && typedBy !== approver) return { trusted: false, person: typedBy, mode: "auto", rules: [] }
     if (approver === null) throw new HarnessError(403, "forbidden", "nobody answers for this thread, so it starts nothing")
-    // A copy: what the starter's approver allows later doesn't reach the new thread.
-    const rules = [...(this.#actors.get(from.id)?.sessionRules() ?? [])]
-    return { trusted: true, person: approver, mode: from.mode, rules }
+    return this.#trustNow(from, { trusted: true, person: approver, mode: from.mode, rules: [] })
   }
 
   /** The shape of SOP `sop`'s flow at `flow` in `pin`. Throws 422 `lint_failed` when it doesn't load, logging why by
