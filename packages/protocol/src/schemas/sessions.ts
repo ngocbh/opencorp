@@ -41,6 +41,12 @@ export const Session = z.strictObject({
    *  every other session. */
   sop: z.strictObject({ name: SopName, inputs: z.record(z.string(), z.unknown()) }).nullable().default(null),
   /**
+   * The root of the cap tree this session spends from: a thread started from another thread spends from its
+   * starter's root, whose cap (`cost_cap_usd`) the tree's summed `cost` counts against. Null for a session with its
+   * own cap: a chat, or a thread a person started.
+   */
+  cap_session_id: Ulid.nullable().default(null),
+  /**
    * While status is waiting: who must act (answer an open question, or raise the cost cap), in the order
    * those opened. Empty otherwise.
    */

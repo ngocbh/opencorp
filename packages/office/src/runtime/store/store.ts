@@ -1037,6 +1037,24 @@ export class Store {
     return row && this.getSession(row.session_id as string)
   }
 
+  /** The cap tree rooted at session `rootId`: the root, then every session whose `cap_session_id` names it, in the
+   *  order they were stored, whatever their status. */
+  capTree(rootId: string): SessionRecord[] {
+    return this.db
+      .prepare("SELECT * FROM sessions WHERE id = ? OR cap_session_id = ? ORDER BY id <> ?, rowid")
+      .all(rootId, rootId, rootId)
+      .map((row) => this.#session(row))
+  }
+
+  /** What the cap tree rooted at session `rootId` has spent: the summed `cost` of the root and every session that
+   *  names it, ended ones too. */
+  capTreeCost(rootId: string): number {
+    const row = this.db
+      .prepare("SELECT COALESCE(SUM(cost), 0) AS usd FROM sessions WHERE id = ? OR cap_session_id = ?")
+      .get(rootId, rootId)
+    return row!.usd as number
+  }
+
   /** Changes fields of a session and emits `session.updated` (`updated_at` defaults to now). */
   updateSession(sessionId: string, changes: Partial<SessionRecord>): SessionRecord {
     return this.transaction((tx) => {
