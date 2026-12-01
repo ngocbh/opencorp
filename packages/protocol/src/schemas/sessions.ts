@@ -21,6 +21,9 @@ export type HarnessUsage = z.input<typeof HarnessUsage>
 export const SessionMode = z.enum(["auto", "default", "ask", "dontAsk"])
 export type SessionMode = z.input<typeof SessionMode>
 
+/** The most an SOP thread's result holds, in UTF-8 bytes: the office cuts a longer one to fit, with a note. */
+export const SOP_RESULT_BYTES = 64 * 1024
+
 export const Session = z.strictObject({
   id: Ulid,
   person: Handle,
@@ -63,6 +66,17 @@ export const Session = z.strictObject({
    * person made.
    */
   start_key: z.string().min(1).nullable().default(null),
+  /**
+   * An SOP thread's result, stored as it ends: its run's output as text, or why it failed or was stopped, cut to
+   * `SOP_RESULT_BYTES` with a note that it was cut. Its starter's message inbox gets it as one message. Null while
+   * the thread runs, and for every other session.
+   */
+  result: z.string().max(SOP_RESULT_BYTES).nullable().default(null),
+  /** When the run of the thread's starter got its result; null until then, and for good when the thread has no
+   *  starter, or its starter has no message inbox or has ended. */
+  result_delivered_at: Timestamp.nullable().default(null),
+  /** When the thread's person dismissed its result, which clients then stop showing; null until then. */
+  result_dismissed_at: Timestamp.nullable().default(null),
   /**
    * While status is waiting: who must act (answer an open question, or raise the cost cap), in the order
    * those opened. Empty otherwise.

@@ -108,9 +108,9 @@ test("every migration file is in the ladder", () => {
   for (const m of MIGRATIONS) expect(m.sql).toBe(fs.readFileSync(new URL(m.name, dir), "utf8"))
 })
 
-test("the office migrations bring a fresh database to version 21", () => {
+test("the office migrations bring a fresh database to version 22", () => {
   const db = open()
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(tables(db).has("audit")).toBe(false)
   const questions = db.prepare("PRAGMA table_info(questions)").all()
   expect(questions.map((c) => c.name)).toContain("call_id")
@@ -178,12 +178,38 @@ test("the office migrations bring a fresh database to version 21", () => {
   const keyed = db.prepare("PRAGMA index_list(sessions)").all().find((i) => i.name === "sessions_start_key")
   expect(keyed?.unique).toBe(1)
   expect(db.prepare("PRAGMA index_info(sessions_start_key)").all().map((c) => c.name)).toEqual(["start_key"])
+  const result = db.prepare("PRAGMA table_info(sessions)").all().filter((c) => String(c.name).startsWith("result"))
+  expect(result.map((c) => [c.name, c.type, c.dflt_value])).toEqual([
+    ["result", "TEXT", null],
+    ["result_delivered_at", "TEXT", null],
+    ["result_dismissed_at", "TEXT", null],
+  ])
+  // The ends still owed to a starter are read by the starter.
+  const owed = db.prepare("PRAGMA index_xinfo(sessions_ends_owed)").all().filter((c) => c.key === 1)
+  expect(owed.map((c) => c.name)).toEqual([null])
 })
 
 /** The schema of `db`: each table's, index's and trigger's SQL, by name. */
 function schema(db: Sqlite): Record<string, unknown>[] {
   return db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").all()
 }
+
+test("a store at version 21 gets only the result migration: its sessions have no result, and it matches a fresh one", () => {
+  const db = open()
+  expect(migrate(db, MIGRATIONS.filter((m) => m.name < "0022"))).toBe(21)
+  const at = "2026-12-01T00:00:00.000Z"
+  db.prepare(
+    "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, created_at, updated_at) " +
+      "VALUES ('s1', 'minh', 'yian', 'mac', '/w', 'c0ffee', 'ended', 'sop', ?, ?)",
+  ).run(at, at)
+  expect(migrate(db)).toBe(22)
+  expect(db.prepare("SELECT id, result, result_delivered_at, result_dismissed_at FROM sessions").all()).toEqual([
+    { id: "s1", result: null, result_delivered_at: null, result_dismissed_at: null },
+  ])
+  const fresh = new Store(join(tempDir(), "store.sqlite"))
+  onTestFinished(() => fresh.close())
+  expect(schema(db)).toEqual(schema(fresh.db))
+})
 
 test("a store at version 20 gets only the started-from migration: its sessions were started from nothing, and it matches a fresh one", () => {
   const db = open()
@@ -193,7 +219,7 @@ test("a store at version 20 gets only the started-from migration: its sessions w
     "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, created_at, updated_at) " +
       "VALUES ('s1', 'minh', 'yian', 'mac', '/w', 'c0ffee', 'idle', 'main', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT id, started_from, start_key FROM sessions").all()).toEqual([
     { id: "s1", started_from: null, start_key: null },
   ])
@@ -210,7 +236,7 @@ test("a store at version 19 gets only the cap tree migration: its sessions keep 
     "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, created_at, updated_at) " +
       "VALUES ('s1', 'minh', 'yian', 'mac', '/w', 'c0ffee', 'idle', 'main', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT id, cap_session_id FROM sessions").all()).toEqual([{ id: "s1", cap_session_id: null }])
   const fresh = new Store(join(tempDir(), "store.sqlite"))
   onTestFinished(() => fresh.close())
@@ -225,7 +251,7 @@ test("a store at version 18 gets only the run pin migration, and its runs have n
     "INSERT INTO runs (run_id, session_id, driver, flow, flow_path, created_at) " +
       "VALUES ('r1', 's1', 'minh', 'chat', 'shared/flows/chat.yaml', ?)",
   ).run(at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT run_id, pin_sha256 FROM runs").all()).toEqual([{ run_id: "r1", pin_sha256: null }])
 })
 
@@ -256,7 +282,7 @@ test("a store at version 16 gets only the addressee migration: a model question 
   question.run("q4", "s2", "ask", null, "open", null, null, at, at)
   question.run("q5", "s2", "ask_user", null, "answered", '"A"', "text", at, at)
   question.run("q6", "s1", "ask_manager", "w2", "open", null, null, at, at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   const rows = db.prepare(
     "SELECT id, source, asked_to, addressee, addressee_session, fallback_note, status, answer FROM questions ORDER BY id",
   ).all()
@@ -281,7 +307,7 @@ test("a store at version 17 gets only the SOP thread migration, and its sessions
     "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, created_at, updated_at) " +
       "VALUES ('s1', 'minh', 'yian', 'mac', '/w', 'c0ffee', 'idle', 'main', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT id, name, sop FROM sessions").all()).toEqual([{ id: "s1", name: null, sop: null }])
 })
 
@@ -302,7 +328,7 @@ test("a store at version 15 gets only the run links index migration, and keeps i
     "INSERT INTO run_links (child_run_id, parent_run_id, parent_node_id, kind, created_at) " +
       "VALUES ('r2', 'r1', 'chat#0/ask', 'side_chat', ?)",
   ).run(at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT child_run_id, parent_run_id FROM run_links").all()).toEqual([
     { child_run_id: "r2", parent_run_id: "r1" },
   ])
@@ -321,7 +347,7 @@ test("a store at version 14 gets only the run links migration, and its runs have
     "INSERT INTO runs (run_id, session_id, driver, flow, flow_path, created_at) " +
       "VALUES ('r1', 's1', 'minh', 'chat', 'shared/flows/chat.yaml', ?)",
   ).run(at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT run_id FROM runs").all()).toEqual([{ run_id: "r1" }])
   expect(db.prepare("SELECT * FROM run_links").all()).toEqual([])
 })
@@ -334,7 +360,7 @@ test("a store at version 13 gets only the model_by migration, and its sessions h
     "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, model, created_at, updated_at) " +
       "VALUES ('s1', 'minh', 'yian', 'mac', '/w', 'c0ffee', 'idle', 'main', 'stub-2', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT id, model, model_by FROM sessions").all()).toEqual([{ id: "s1", model: "stub-2", model_by: null }])
 })
 
@@ -342,14 +368,14 @@ test("a store at version 10 gets only the usage subscription migration, and its 
   const db = open()
   expect(migrate(db, MIGRATIONS.slice(0, 10))).toBe(10)
   db.prepare("INSERT INTO usage (at, session_id, run_id, model, usd) VALUES ('t', 's1', 'r1', 'm', 0.5)").run()
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT usd, subscription FROM usage").all()).toEqual([{ usd: 0.5, subscription: 0 }])
 })
 
 test("a store already at version 6 gets only the runs started_at migration", () => {
   const db = open()
   expect(migrate(db, MIGRATIONS.slice(0, 6))).toBe(6)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   const runs = db.prepare("PRAGMA table_info(runs)").all().map((c) => c.name)
   expect(runs).toContain("started_at")
   const sessions = db.prepare("PRAGMA table_info(hq_sessions)").all().map((c) => c.name)
@@ -364,7 +390,7 @@ test("a store already at version 7 gets only the session mode migration, and its
     "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, created_at, updated_at) " +
       "VALUES ('s1', 'minh', 'composer', 'mac', '/w', 'c0ffee', 'idle', 'main', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT id, mode FROM sessions").all()).toEqual([{ id: "s1", mode: "auto" }])
   const runs = db.prepare("PRAGMA table_info(runs)").all().map((c) => c.name)
   expect(runs).toContain("started_at")
@@ -382,7 +408,7 @@ test("a store at version 8 gets only the approval migration", () => {
     "INSERT INTO questions (id, session_id, run_id, source, asker, question, status, created_at, updated_at) " +
       "VALUES ('q1', 's1', 'run-1', 'ask_user', 'minh', 'Which db?', 'open', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT id, approval FROM questions").all()).toEqual([{ id: "q1", approval: null }])
   expect(db.prepare("PRAGMA table_info(sessions)").all().map((c) => c.name)).toContain("mode")
 })
@@ -395,7 +421,7 @@ test("a store at version 9 gets only the instrument_of migration, and its sessio
     "INSERT INTO sessions (id, person, harness, office, cwd, repo_commit, status, kind, created_at, updated_at) " +
       "VALUES ('s1', 'minh', 'composer', 'mac', '/w', 'c0ffee', 'idle', 'main', ?, ?)",
   ).run(at, at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(db.prepare("SELECT id, instrument_of FROM sessions").all()).toEqual([{ id: "s1", instrument_of: null }])
 })
 
@@ -416,7 +442,7 @@ test("a store at version 11 renames its composer sessions yian, and new sessions
   db.close()
   const store = new Store(file)
   onTestFinished(() => store.close())
-  expect(userVersion(store.db)).toBe(21)
+  expect(userVersion(store.db)).toBe(22)
   const harness = (id: string) => store.db.prepare("SELECT harness FROM sessions WHERE id = ?").get(id)?.harness
   expect([harness(ids.composer), harness(ids.codex), harness(ids.claude)]).toEqual(["yian", "codex", "claude"])
   expect(store.getSession(ids.composer)?.harness).toBe("yian")
@@ -437,7 +463,7 @@ test("a store at version 12 drops its audit table, rows and index, and keeps eve
       "VALUES (?, 'minh', 's1', 'r1', 'workspace', 'terminal_run', '{}', 'ok', 'by read-only')",
   ).run(at)
   db.prepare("INSERT INTO usage (at, session_id, run_id, model, usd) VALUES (?, 's1', 'r1', 'm', 0.5)").run(at)
-  expect(migrate(db)).toBe(21)
+  expect(migrate(db)).toBe(22)
   expect(tables(db).has("audit")).toBe(false)
   expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'audit_session'").all()).toEqual([])
   expect(db.prepare("SELECT id FROM sessions").all()).toEqual([{ id: "s1" }])

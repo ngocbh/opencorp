@@ -1,7 +1,16 @@
 /** Sessions, their runs, recent sessions, and worked folders. */
 import { expect, test } from "bun:test"
 import { now } from "@opencorp/protocol"
-import { DuplicateKey, NotFound, StoreError, newId, type SessionRecord, type Store } from "../../../src/runtime/store/store.ts"
+import {
+  DuplicateKey,
+  InvalidTransition,
+  NotFound,
+  NotItsPerson,
+  StoreError,
+  newId,
+  type SessionRecord,
+  type Store,
+} from "../../../src/runtime/store/store.ts"
 import { openStore, proposal, recordEvents, session, thrown } from "./helpers.ts"
 
 const NO_SESSION = "01K6A0000000000000000000ZZ"
@@ -304,4 +313,57 @@ test("an SOP thread keeps where it was started from, and one start key names one
   const first = store.createSopThread(session({ kind: "sop", sop: { name: "triage", inputs: {} } }))
   const second = store.createSopThread(session({ kind: "sop", sop: { name: "triage", inputs: {} } }))
   expect([first.start_key, first.started_from, second.name]).toEqual([null, null, "triage r3"])
+})
+
+test("a thread's result is owed to its starter until its run gets it, which is marked once", () => {
+  const store = openStore()
+  const starter = store.createSession(session())
+  const from = { session_id: starter.id, run_id: "run-1", node_id: "work" }
+  const thread = (over: Partial<SessionRecord> = {}) =>
+    store.createSopThread(session({ kind: "sop", sop: { name: "triage", inputs: {} }, started_from: from, ...over }))
+  const done = thread({ status: "ended", result: "Done." })
+  const failed = thread({ status: "failed", result: "Failed: no reason given" })
+  // Running: no result yet. Started by a person on the home screen: no starter to owe it to.
+  thread()
+  thread({ status: "ended", result: "Done.", started_from: null })
+  // Another starter's.
+  const other = store.createSession(session())
+  const elsewhere = thread({ status: "ended", result: "Done.", started_from: { ...from, session_id: other.id } })
+  expect(store.endsOwed().map((s) => s.id)).toEqual([done.id, failed.id, elsewhere.id])
+  expect(store.endsOwed(starter.id).map((s) => s.id)).toEqual([done.id, failed.id])
+  expect(store.endsOwed(other.id).map((s) => s.id)).toEqual([elsewhere.id])
+  const events = recordEvents(store)
+  const at = "2026-12-01T10:00:00.000Z"
+  expect(store.markEndDelivered(done.id, at)).toBe(true)
+  expect(store.getSession(done.id)!.result_delivered_at).toBe(at)
+  expect(events.map((e) => [e.type, e.subject_id])).toEqual([["session.updated", done.id]])
+  // Once: a second mark changes nothing, and tells no one.
+  expect(store.markEndDelivered(done.id, "2026-12-01T11:00:00.000Z")).toBe(false)
+  expect(store.getSession(done.id)!.result_delivered_at).toBe(at)
+  expect(events).toHaveLength(1)
+  expect(store.endsOwed(starter.id).map((s) => s.id)).toEqual([failed.id])
+  // A thread with no result, or no session at all, is never marked.
+  expect(store.markEndDelivered(starter.id)).toBe(false)
+  expect(store.markEndDelivered(NO_SESSION)).toBe(false)
+})
+
+test("only a thread's person dismisses its result, once it has one", () => {
+  const store = openStore()
+  const thread = (over: Partial<SessionRecord> = {}) =>
+    store.createSopThread(session({ kind: "sop", sop: { name: "triage", inputs: {} }, opened_by: "lan", ...over }))
+  const done = thread({ status: "ended", result: "Done." })
+  for (const by of ["minh", "ngocbh", ""]) expect(thrown(() => store.dismissResult(done.id, by))).toBeInstanceOf(NotItsPerson)
+  expect(store.getSession(done.id)!.result_dismissed_at).toBeNull()
+  const at = "2026-12-01T10:00:00.000Z"
+  expect(store.dismissResult(done.id, "lan", at).result_dismissed_at).toBe(at)
+  // Again: as it stands.
+  expect(store.dismissResult(done.id, "lan", "2026-12-01T11:00:00.000Z").result_dismissed_at).toBe(at)
+  // A thread whose person isn't stored is nobody's to dismiss.
+  const nobodys = thread({ status: "ended", result: "Done.", opened_by: null })
+  expect(thrown(() => store.dismissResult(nobodys.id, "lan"))).toBeInstanceOf(NotItsPerson)
+  // Nothing to dismiss while it runs; a chat has no result; no session at all.
+  expect(thrown(() => store.dismissResult(thread().id, "lan"))).toBeInstanceOf(InvalidTransition)
+  const chat = store.createSession(session({ opened_by: "lan", status: "ended" }))
+  expect(thrown(() => store.dismissResult(chat.id, "lan"))).toBeInstanceOf(StoreError)
+  expect(thrown(() => store.dismissResult(NO_SESSION, "lan"))).toBeInstanceOf(NotFound)
 })
