@@ -118,6 +118,8 @@ employee, such as `fix-bugs r1`.
 - Its questions, and its flow's, come to its person as cards, and are answered only there: text you type goes to its
   inbox of messages, and the question stays open.
 - Stop ends a thread: its run is cancelled, and its commands and Codex or Claude Code turns are stopped.
+- A thread runs under the chat or thread it was started from in [Run Logs](/hq/#run-logs), named by its SOP. The
+  same start made again, after a crash say, gives the same thread.
 - A thread you start has its own cost cap, as a chat has: only you or your employee's manager raises it.
 - At most 8 of your employee's threads run at once (`defaults.max_sop_threads` in `company.yaml`; a change applies to
   every thread from its next start or wake). A thread runs while its run works, not while it waits on you or on its
@@ -135,6 +137,25 @@ employee, such as `fix-bugs r1`.
 - When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads whose runs a
   crash cut off get their slots back first; then the others whose runs go on, then those waiting to start, each
   oldest first.
+
+### Starting a thread
+
+A person starts a thread, or your employee starts one from any of its chats and threads.
+
+- **What it takes.** A thread your employee starts, or one that the chat's or thread's approver starts there, takes
+  that session's mode, a copy of its session rules, its folder, company commit, connection and model, and its person:
+  it never starts looser than the session it came from. Your rules files apply beside the copy, and the stricter rule
+  wins. Anyone else's start begins as a new chat does: `auto`, no session rules, the company's latest commit, your
+  employee's own model, and the person who started it as its person. Only a thread's person changes its mode or rules
+  later.
+- **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
+  thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take,
+  or already runs up the chain of threads it would start from. So does a rule: a deny rule on a tool module that the
+  flow's own steps call refuses it in every mode, and in `dontAsk` allow rules must cover each such tool, as for a
+  [granted flow](/instruments/#the-mode).
+- **Your employee's start** is also a tool call, `host sop start <name>`, decided as starting a Codex session is: a
+  deny rule refuses it, and an ask rule or `ask` mode asks the thread's person on a card before it starts. A person's
+  start asks nothing.
 
 ### What an SOP remembers
 

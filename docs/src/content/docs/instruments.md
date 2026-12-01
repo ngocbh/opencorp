@@ -36,15 +36,16 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 |---|---|---|---|---|
 | A shell command or typed line | Runs if read-only or a file operation in the project folder; else Auto's check | Runs if read-only; else asks | Asks | As in `auto`, but refused where it would ask |
 | File, company, asset and memory tools | Run | Run | Run | Run |
-| Starting a Codex or Claude Code session | Runs | Runs | Asks | Runs |
+| Starting a Codex or Claude Code session, or an SOP thread | Runs | Runs | Asks | Runs |
 | A tool module's or an MCP server's tool | Auto's check | Asks | Asks | Refused, unless an allow rule covers it |
 | A flow granted to your employee | Runs | Runs | Runs | Runs if an allow rule covers each module tool it calls |
 
 - **Rules.** The company's `rules.yaml` and your employee's `people/<handle>/rules.yaml` allow, ask or deny. A rule of
   kind `command` or `input` names shell commands or typed lines (`git status *`). One of kind `tool` names a call by
   where its tool comes from, such as `host codex start`, `mcp github create_issue`, `module crm *` or
-  `flow drive_harness`; a last `*` stands for one or more words. Deny rules refuse in every mode, then ask rules ask,
-  then allow rules run, then the table decides. A rule names a tool module by its `uses:` alias (`crm` in
+  `flow drive_harness`; a last `*` stands for one or more words. Starting an SOP thread names the SOP
+  (`host sop start fix-bugs`), and `host sop start` names every SOP's start. Deny rules refuse in every mode, then ask
+  rules ask, then allow rules run, then the table decides. A rule names a tool module by its `uses:` alias (`crm` in
   `module crm *`), so the company's lint refuses a module file given two aliases.
 - **Auto's check** is a model call on the office's connection. It reads the command, or the tool and its arguments,
   never your employee's reason, with your secrets taken out. What it says run runs; the rest asks you, and `dontAsk`
