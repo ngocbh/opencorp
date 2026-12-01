@@ -312,6 +312,43 @@ function instrumentAgents(flow: ComposedFlow): InstrumentAgent[] {
   return found
 }
 
+/** Each AGENT of `flow` (in its defs, loops, the flows it calls and the flows it grants as tools too) that grants
+ *  yian's `ask_user`, by node path, in node order. */
+function askUserAgents(flow: ComposedFlow): string[] {
+  const found: string[] = []
+  const seen = new Set<Compiled>()
+  const walk = (compiled: Compiled, at: string) => {
+    if (seen.has(compiled)) return
+    seen.add(compiled)
+    for (const [name, node] of compiled.nodes) {
+      const here = at ? `${at}/${name}` : name
+      if (node.kind === "agent") {
+        const own = new Set([...(node.memoryInputs ?? []), ...(node.flowTools ?? []).map((tool) => tool.name)])
+        const asks = (node.tools ?? []).some((grant) => {
+          const named = grant.kind === "group" ? grant.group : grant.name
+          return named === ASK_USER && !own.has(named)
+        })
+        if (asks) found.push(here)
+        for (const tool of node.flowTools ?? []) if (tool.child !== undefined) walk(tool.child, `${here}/${tool.name}`)
+      }
+      if (node.child !== undefined) walk(node.child, here)
+    }
+  }
+  walk(flow.compiled as unknown as Compiled, "")
+  return found
+}
+
+/** Yian's built-in question tool, which OpenCorp doesn't serve: its people are asked through `ask_question`. */
+const ASK_USER = "ask_user"
+
+/** The `flow.ask_user` error for flow file `rel`, each of whose agents `nodes` grants `ask_user`. */
+function askUserIssue(rel: string, nodes: readonly string[]): RepoIssue {
+  const which = nodes.length === 1 ? `agent ${nodes[0]} grants` : `agents ${nodes.join(", ")} grant`
+  return repoIssue(rel, "flow.ask_user",
+    `${which} ask_user, which the office refuses: use ask_question, the company group's company_ask_question, to ask`
+    + " the thread's person, a manager or anyone in the company")
+}
+
 /** Why a person who uses `tools` can't run the SOP or routine `ref`, whose agents grant the instrument groups
  *  `granted`, or null: it drives none of them, and the office binds an instrument's group, empty otherwise, only for a
  *  harness its person uses. A main flow isn't asked: a chat offers its instruments beside its other tools, while an
@@ -390,11 +427,14 @@ function outsideImports(root: string, modules: readonly UsedModule[]): string[] 
 }
 
 /** Agents have a main flow; every main, SOP, and routine flow is a relative path to a file inside the repo
- *  that compiles and isn't a library; an agent that grants an instrument group reads a steer inbox; an SOP or routine
- *  that drives harnesses drives one its person uses (a warning); a main flow declares the inputs the office passes it
- *  and has the template chat's shape. */
+ *  that compiles and isn't a library; no agent of it, or of the flows in `shared/flows/`, grants `ask_user` (once per
+ *  flow file); an agent that grants an instrument group reads a steer inbox; an SOP or routine that drives harnesses
+ *  drives one its person uses (a warning); a main flow declares the inputs the office passes it and has the template
+ *  chat's shape. */
 async function* checkFlows(repo: CompanyRepo): AsyncIterable<RepoIssue> {
   const used: UsedModule[] = []
+  /** The flow files whose agents were read for `ask_user`. */
+  const asked = new Set<string>()
   for (const [handle, person] of sorted(repo.people)) {
     const file = personPath(handle)
     if (person.kind === "agent" && !person.main) {
@@ -438,6 +478,11 @@ async function* checkFlows(repo: CompanyRepo): AsyncIterable<RepoIssue> {
         continue
       }
       used.push(...modules)
+      if (!asked.has(resolved)) {
+        asked.add(resolved)
+        const nodes = askUserAgents(flow)
+        if (nodes.length > 0) yield askUserIssue(path.relative(resolvePath(repo.root), resolved), nodes)
+      }
       for (const message of outsideImports(repo.root, modules)) {
         yield repoIssue(file, "person.module_import_outside", `${ref}: ${message}`)
       }
@@ -472,7 +517,27 @@ async function* checkFlows(repo: CompanyRepo): AsyncIterable<RepoIssue> {
       for (const problem of chatShapeProblems(ref, flow)) yield repoIssue(file, "person.main_chat_shape", problem)
     }
   }
+  yield* sharedAskUser(repo.root, asked)
   yield* moduleAliases(repo.root, used)
+}
+
+/** A `flow.ask_user` error for each flow in `shared/flows/` not in `asked` that grants `ask_user`, such as the flows
+ *  the office runs itself (a side chat's). A file that doesn't load is left to the checks of the flows that use it. */
+async function* sharedAskUser(root: string, asked: ReadonlySet<string>): AsyncIterable<RepoIssue> {
+  const dir = path.join(root, "shared", "flows")
+  const names = isDir(dir) ? fs.readdirSync(dir).filter((name) => /\.ya?ml$/.test(name)).sort() : []
+  for (const name of names) {
+    const resolved = resolvePath(path.join(dir, name))
+    if (asked.has(resolved) || outsideRoot(root, resolved) || !isFile(resolved)) continue
+    let flow: ComposedFlow
+    try {
+      flow = await loadConfined(root, resolved)
+    } catch {
+      continue
+    }
+    const nodes = askUserAgents(flow)
+    if (nodes.length > 0) yield askUserIssue(path.relative(resolvePath(root), resolved), nodes)
+  }
 }
 
 /**

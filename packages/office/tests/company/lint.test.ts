@@ -484,7 +484,7 @@ function withSop(flow: string): string {
   return makeCompany({ "shared/flows/drive.yaml": flow, "people/minh/person.yaml": person("minh", { sops }) })
 }
 
-test.each(["[codex]", "[ask_user, claude]", "[{codex: [send, history]}]"])(
+test.each(["[codex]", "[workspace, claude]", "[{codex: [send, history]}]"])(
   "an agent that grants an instrument group without a steer inbox is a lint error [%s]",
   async (tools) => {
     const root = withSop(sopFlow(tools, { steered: false }))
@@ -498,6 +498,63 @@ test.each(["[codex]", "[ask_user, claude]", "[{codex: [send, history]}]"])(
     expect(await codes(withSop(sopFlow(tools, { steered: true })))).toEqual(new Set())
   },
 )
+
+test("an SOP whose agent grants ask_user is a lint error at its flow file: use ask_question", async () => {
+  const root = withSop(sopFlow("[workspace, ask_user]", { steered: false }))
+  expect(await codes(root)).toEqual(new Set(["flow.ask_user"]))
+  const [issue, ...rest] = await withCode(root, "flow.ask_user")
+  expect(rest).toEqual([])
+  expect([issue!.path, issue!.severity]).toEqual(["shared/flows/drive.yaml", "error"])
+  expect(issue!.message).toStartWith("agent work grants ask_user")
+  expect(issue!.message).toContain("use ask_question")
+  expect(await codes(withSop(sopFlow("[workspace, company]", { steered: false })))).toEqual(new Set())
+})
+
+test("a main flow that grants ask_user is reported once, though every agent runs it", async () => {
+  const flow = MAIN.replace("        steer_inbox: \${input.messages}\n", "$&        tools: [company, ask_user]\n")
+  expect(flow).toContain("tools: [company, ask_user]")
+  const agent = { handle: "kai", name: "Kai", kind: "agent", title: "Engineer", manager: "ngocbh", main: "../../shared/flows/chat.yaml" }
+  const root = makeCompany({ "shared/flows/chat.yaml": flow, "people/kai/person.yaml": agent })
+  expect(await codes(root)).toEqual(new Set(["flow.ask_user"]))
+  const found = await withCode(root, "flow.ask_user")
+  expect(found.map((issue) => [issue.path, issue.message.split(",")[0]])).toEqual([
+    ["shared/flows/chat.yaml", "agent chat/reply grants ask_user"],
+  ])
+})
+
+test("a flow a main flow calls, or a shared flow no person names, that grants ask_user is a lint error", async () => {
+  const child = sopFlow("[ask_user]", { steered: false }).replace("id: drive\nname: drive", "id: helper\nname: helper")
+  const sop = `id: drive
+name: drive
+uses:
+  helper: ./helper
+input:
+  task: !str
+nodes:
+  run:
+    kind: call
+    call: helper
+    input:
+      task: \${input.task}
+output: \${run.output}
+`
+  const called = makeCompany({
+    "shared/flows/drive.yaml": sop,
+    "shared/flows/helper.yaml": child,
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "../../shared/flows/drive.yaml" }] }),
+  })
+  expect(await codes(called)).toEqual(new Set(["flow.ask_user"]))
+  const found = await withCode(called, "flow.ask_user")
+  // The caller names the agent it reaches; the helper is a shared flow of its own too.
+  expect(found.map((issue) => [issue.path, issue.message.split(",")[0]])).toEqual([
+    ["shared/flows/drive.yaml", "agent run/work grants ask_user"],
+    ["shared/flows/helper.yaml", "agent work grants ask_user"],
+  ])
+  const unnamed = makeCompany({ "shared/flows/side.yaml": sopFlow("[ask_user]", { steered: false }) })
+  const [issue, ...rest] = await withCode(unnamed, "flow.ask_user")
+  expect(rest).toEqual([])
+  expect(issue!.path).toBe("shared/flows/side.yaml")
+})
 
 test("an agent that grants no instrument group needs no steer inbox", async () => {
   expect(await codes(withSop(sopFlow("[workspace, terminal]", { steered: false })))).toEqual(new Set())
