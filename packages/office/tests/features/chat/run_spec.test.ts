@@ -449,6 +449,17 @@ test("an SOP binds its person's profile read-only and its own notes, which its r
   expect(chat.writable).toEqual([])
 })
 
+test("an SOP input named notes or profile that isn't a memory is a start's input, never bound as a memory", async () => {
+  const o = await office()
+  const { thread, shape } = await sop(o, "summarize", { task: "x", notes: "n", profile: "p" })
+  // As a flow declaring `notes: !str` and `profile: !str` is shaped: inputs, not memories.
+  const plain = { ...shape, inputs: [...shape.inputs, "notes", "profile"], memories: [] }
+  const spec = sopSpec({ ...o, session: thread, shape: plain, workspace: NO_WORKSPACE, terminal: shellsOf(o).terminal, carried: () => [] })
+  expect(spec.memories).toEqual({})
+  expect(spec.writes!("r1")).toEqual({})
+  expect(spec.inputs).toMatchObject({ task: "x", notes: "n", profile: "p" })
+})
+
 test("an SOP's stored inputs give only what its flow takes from a start", async () => {
   const o = await office()
   const names = async (name: string) => sopInputs((await sop(o, name)).shape)

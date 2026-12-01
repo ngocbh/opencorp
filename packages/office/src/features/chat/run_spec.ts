@@ -323,8 +323,10 @@ export function sopSpec({
   if (declared.has("person")) inputs.person = personInputs(repo, person)
   if (declared.has("talking_to")) inputs.talking_to = talkingTo(repo, person, session.opened_by)
   const memories: Record<string, MemoryBase> = {}
-  if (declared.has(SOP_PROFILE)) Object.assign(memories, profileMemory(git, person.handle))
-  const notes = declared.has(SOP_NOTES)
+  // By the memories the flow declares: an input of another type with one of these names is never bound as a memory.
+  const declaredMemories = new Set(shape.memories)
+  if (declaredMemories.has(SOP_PROFILE)) Object.assign(memories, profileMemory(git, person.handle))
+  const notes = declaredMemories.has(SOP_NOTES)
   if (notes) memories[SOP_NOTES] = new GitSopNotes(git, name).memory(session.name ?? name)
   return {
     flow,
