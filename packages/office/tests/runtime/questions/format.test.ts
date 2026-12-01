@@ -43,6 +43,13 @@ test("option", () => {
   expect(got).toBe('The user chose "Back off up to 30s" (option 2 of the 2 shown).')
 })
 
+test("the answer names who gave it, so the asker tells people apart", () => {
+  expect(formatAnswer(answered("Back off up to 30s", "option", { answered_by: "lan" }))).toBe(
+    '@lan chose "Back off up to 30s" (option 2 of the 2 shown).',
+  )
+  expect(formatAnswer(answered("Retry 5 times", "text", { answered_by: "kai" }))).toBe("@kai answered: Retry 5 times")
+})
+
 test("typed answer", () => {
   expect(formatAnswer(answered("Retry 5 times", "text"))).toBe("The user answered: Retry 5 times")
 })

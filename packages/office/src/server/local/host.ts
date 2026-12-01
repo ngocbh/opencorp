@@ -528,6 +528,7 @@ export class LocalHost {
         const { handle, name } = this.#spec.agent
         const question = askedQuestion(this.#record, this.#runId, callId, args, {
           addressee: OWNER,
+          askedTo: null,
           workItemId: null,
           names: [handle, name],
         })

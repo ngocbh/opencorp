@@ -335,7 +335,7 @@ test("ask_question holds a question card only the owner answers", async () => {
   expect(host.question(card!.id)?.status).toBe("open")
   await host.answer(card!.id, "beta", "option", OWNER)
   await replied(host, "Going to beta.")
-  expect(results(fake.requests(), 1)[0]).toContain('The user chose "beta"')
+  expect(results(fake.requests(), 1)[0]).toContain('@owner chose "beta"')
   await waitFor(() => host.question(card!.id)?.status === "consumed", { what: "the answer consumed" })
 })
 

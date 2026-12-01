@@ -150,7 +150,9 @@ test("only the addressee acts on a card in process too: anyone else is refused 4
     const error = await refusal(action)
     expect([name, error.status, error.code]).toEqual([name, 403, "forbidden"])
   }
-  expect(() => cards.dismissCarried(q.id, { by: CEO })).toThrow(HarnessError)
+  expect((await refusal(() => cards.dismissCarried(q.id, { by: CEO }))).status).toBe(403)
+  // With no one named, the chat's person acts: still not who it asks.
+  expect((await refusal(() => cards.dismissCarried(q.id))).status).toBe(403)
   expect([actor.answered, actor.interrupted]).toEqual([[], []])
   expect(office.store.getQuestion(q.id)).toMatchObject({ status: "open", side_session_id: null })
   const answered = await cards.answer(q.id, "Retry", "option", { by: "kai" })
@@ -438,7 +440,7 @@ test("a manager question is stopped by answering it as who clicked", async () =>
   const { cards, actor } = wire(office)
   // The CEO is both the chat's person and its asker's manager: the question filed their work item.
   const item = office.store.createWorkItem(workItem({ kind: "question", assignee: CEO }))
-  const q = card(office, { work_item_id: item.id })
+  const q = card(office, { work_item_id: item.id, asked_to: "manager" })
   const stopped = await cards.stop(q.id, { by: "ngocbh" })
   expect(actor.answered).toEqual([[q.id, INTERRUPTED, "interrupted", "ngocbh"]])
   expect(stopped.answered_by).toBe("ngocbh")
@@ -488,13 +490,13 @@ test("two send backs at once leave one note", async () => {
   expect(office.store.getQuestion(q.id)!.discussion).toHaveLength(2)
 })
 
-test("a dismissed carry over is cleared", () => {
+test("a dismissed carry over is cleared", async () => {
   const office = makeOffice()
   const { cards } = wire(office)
   const stale = card(office)
   office.store.setQuestionStatus(stale.id, "stale")
   const q = card(office, { carried_from: stale.id })
-  const dismissed = cards.dismissCarried(q.id)
+  const dismissed = await cards.dismissCarried(q.id)
   expect(dismissed.carried_from).toBeNull()
   expect(office.store.getQuestion(q.id)).toEqual(dismissed)
 })
@@ -540,6 +542,19 @@ test("an expired questions discussion is carried into the next card", async () =
   expired(s6.id, 4, said)
   cards.stored(next6)
   expect(carried(next6.id)).toBeNull()
+
+  // Only between cards of one addressee: kai's words never reach the CEO's card, nor a session's card a person's.
+  const s7 = office.store.createSession(session())
+  const old7 = office.store.addQuestion(question(s7.id, { discussion: said, created_at: at(1), addressee: "kai" }))
+  office.store.setQuestionStatus(old7.id, "stale")
+  const toCeo = office.store.addQuestion(question(s7.id, { created_at: at(2), addressee: CEO }))
+  cards.stored(toCeo)
+  expect(carried(toCeo.id)).toBeNull()
+  const s8 = office.store.createSession(session())
+  expired(s8.id, 1, said)
+  const toSession = office.store.addQuestion(question(s8.id, { created_at: at(2), addressee_session: s7.id }))
+  cards.stored(toSession)
+  expect(carried(toSession.id)).toBeNull()
 })
 
 test("a session that ends expires its open cards", async () => {
@@ -575,7 +590,7 @@ test("card actions on a closed question are 409 not open", async () => {
     () => cards.answer(id, "Retry", "option"),
     () => cards.sendBack(id, "x"),
     () => cards.stop(id),
-    async () => cards.dismissCarried(id),
+    () => cards.dismissCarried(id),
     () => cards.openSide(id, "why?"),
   ]
   for (const action of actions(q.id)) {
@@ -904,7 +919,7 @@ test("chat about this opens a seeded side session and the answer carries it", as
 
   await cards.answer(q.id, "Back off", "option")
   const result = contentOf(await messagesOf(fake, 4))
-  expect(result).toContain('The user chose "Back off" (option 2 of the 2 shown).')
+  expect(result).toContain('@ngocbh chose "Back off" (option 2 of the 2 shown).')
   expect(result).toContain("why not fail fast?")
   expect(result).toContain("Each retry costs a call.")
   await waitFor(() => status(h, side.id) === "ended", { what: "the side session to end" })
@@ -1157,6 +1172,74 @@ test("a side chat reopened by the person who took its question is theirs", async
     what: "the reply",
   })
   expect(await authors(h, side.id, "how often?")).toEqual([CEO])
+})
+
+test("only its addressee talks in a question's side chat: anyone else's message, steer or queued message is 403", async () => {
+  const fake = await fakeLlm()
+  fake.script(ASK_LAN, { content: "Quota." })
+  const h = await sideHarness(fake, { files: LAN })
+  const { q } = await ask(h)
+  const side = await chat(h, q, "why?", 1, "lan")
+  const sends = [
+    () => h.harness.prompt(side.id, "say yes", { by: CEO }),
+    () => h.harness.steer(side.id, "say yes", { by: CEO }),
+    () => h.harness.queue(side.id, "say yes", { by: CEO }),
+  ]
+  for (const send of sends) expect((await refusal(send)).status).toBe(403)
+  expect(texts(h, side.id, "user")).toEqual(["why?"])
+})
+
+test("a take while the addressee's answer is on its way wins: that answer is refused, and the taker answers", async () => {
+  const fake = await fakeLlm()
+  fake.script(ASK_LAN, { content: "Waiting it is." })
+  const h = await sideHarness(fake, { files: LAN })
+  const cards = h.office.cards!
+  const { sid, q } = await ask(h)
+  await waitFor(() => status(h, sid) === "waiting" && !running(h.registry, sid), { what: "asleep on the question" })
+  // Lan's answer stops at the connection check, after the addressee checks and before it is stored.
+  const release = Promise.withResolvers<void>()
+  let held = false
+  const connections = h.office.connections
+  const choice = connections.choice.bind(connections)
+  const spy = spyOn(connections, "choice").mockImplementation(async (...args) => {
+    held = true
+    await release.promise
+    return choice(...args)
+  })
+  const lans = refusal(() => cards.answer(q.id, "Back off", "option", { by: "lan" }))
+  await waitFor(() => held, { what: "lan's answer to reach the connection check" })
+  expect((await cards.take(q.id, { by: CEO })).addressee).toBe(CEO)
+  release.resolve()
+  expect([(await lans).status, (await lans).code]).toEqual([403, "forbidden"])
+  spy.mockRestore()
+  expect(h.store.getQuestion(q.id)).toMatchObject({ status: "open", addressee: CEO, answered_by: null })
+  await cards.answer(q.id, "Retry", "option", { by: CEO })
+  await waitFor(() => texts(h, sid).at(-1) === "Waiting it is.", { what: "the asker to go on" })
+  expect(contentOf(await messagesOf(fake, 2))).toContain('@ngocbh chose "Retry"')
+})
+
+test("a take moves whom the chat waits on, and tells the manager on their work item", async () => {
+  const fake = await fakeLlm()
+  fake.script(ASK_MANAGER, { content: "Carrying on." })
+  const h = await makeHarness(fake, { files: LAN, questions: true })
+  const cards = h.office.cards!
+  // Lan's chat: minh asks his manager, the CEO, and lan takes the question.
+  const id = await started(h, { openedBy: "lan" })
+  await h.harness.prompt(id, "plan it", { by: "lan" })
+  const q = await chatCard(h, id, "ask_question")
+  expect([q.asked_to, q.addressee]).toEqual(["manager", CEO])
+  await waitFor(() => status(h, id) === "waiting", { what: "waiting on the manager" })
+  expect(h.store.getSession(id)!.waiting_on).toEqual([CEO])
+  await cards.take(q.id, { by: "lan" })
+  await waitFor(() => h.store.getSession(id)!.waiting_on.join() === "lan", { what: "waiting on lan" })
+  const comments = h.store.listComments(q.work_item_id!)
+  expect(comments.map((c) => [c.author, c.body])).toEqual([["lan", `@lan took this question from @${CEO} and answers it.`]])
+  // A repeat moves nothing and says nothing.
+  await cards.take(q.id, { by: "lan" })
+  expect(h.store.listComments(q.work_item_id!)).toHaveLength(1)
+  await cards.answer(q.id, "Go", "text", { by: "lan" })
+  await waitFor(() => texts(h, id).at(-1) === "Carrying on.", { what: "the asker to go on" })
+  expect(h.store.getWorkItem(q.work_item_id!)).toMatchObject({ status: "done", resolved_by: "lan" })
 })
 
 test("a refused reopen stores nothing", async () => {
@@ -1932,7 +2015,7 @@ test("a dismissed carry over stays out of the answer", async () => {
   const carried = () =>
     h.store.listQuestions({ sessionId: sid, status: "open", source: "ask_question" }).find((c) => c.carried_from)
   const q2 = await waitFor(carried, { what: "the carried card" })
-  expect(cards.dismissCarried(q2.id).carried_from).toBeNull()
+  expect((await cards.dismissCarried(q2.id)).carried_from).toBeNull()
   await cards.answer(q2.id, "Retry", "option")
   expect(contentOf(await messagesOf(fake, 4))).not.toContain(CARRIED_NOTE)
 })

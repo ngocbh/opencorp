@@ -2,6 +2,8 @@
  *  (`SessionHarness`). The chat harness and the Codex sessions implement it; the routes and the cards call it.
  *  `approverOf` names who answers for a session. */
 import type { DeliveryReply, Message, RemoveRuleRequest, RuleList } from "@opencorp/protocol"
+import type { CompanyGit } from "../../company/git.ts"
+import { loadRepo } from "../../company/loader.ts"
 import type { Hooks } from "./hooks.ts"
 import type { Live } from "../runs/records.ts"
 import type { QuestionRecord, SessionRecord } from "../store/store.ts"
@@ -107,4 +109,11 @@ export interface SessionHarness extends CardActor {
 /** Who answers for `session`: approval cards, its mode and its rules. Its opener, else the company's CEO. */
 export function approverOf(session: SessionRecord, ceo: string | null): string | null {
   return session.opened_by ?? ceo
+}
+
+/** `approverOf` `session`: its opener, else the CEO at its pinned commit, which `git` reads only then; null for
+ *  nobody. */
+export async function approverAt(git: Pick<CompanyGit, "pin">, session: SessionRecord): Promise<string | null> {
+  if (session.opened_by !== null) return session.opened_by
+  return approverOf(session, loadRepo(await git.pin(session.repo_commit)).company?.ceo ?? null)
 }

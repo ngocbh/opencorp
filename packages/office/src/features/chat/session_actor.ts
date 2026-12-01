@@ -27,7 +27,6 @@ import { redact } from "../../util/redact.ts"
 import { mayAnswer } from "../../runtime/questions/addressee.ts"
 import {
   type Answers,
-  filedItem,
   isAskQuestionCall,
   makeAskUser,
   type OnQuestion,
@@ -50,9 +49,10 @@ import {
   WORKER_STOPPED,
 } from "../../runtime/runs/outcomes.ts"
 import type { LiveRun } from "../../runtime/runs/records.ts"
-import type { AnswerKind } from "../../runtime/sessions/harness.ts"
+import { type AnswerKind, approverOf } from "../../runtime/sessions/harness.ts"
 import {
   InvalidTransition,
+  NotAddressed,
   LIVE,
   newId,
   type QuestionRecord,
@@ -785,11 +785,11 @@ export class SessionActor implements LiveCalls {
     return (await sent.answer) as MessageReply
   }
 
-  /** Answers the run's first open `ask_question` to the thread's person (the session's approver) with `text`, when
-   *  `by` (the approver when null) may answer it (`mayAnswer`), and delivers the answer by `complete`, which falls
-   *  back on `fallback`; null when none is open to them, a card answered it first, Esc may be closing it, or no run
-   *  would take the answer (`#answerDropped`). A question to a manager is answered on its card, where its work item
-   *  closes. Refused `422 too_large` when the answer couldn't reach the run. */
+  /** Answers the run's first open `ask_question` asked with no `to` (the thread's person's) with `text`, when `by`
+   *  (the approver when null) may answer it (`mayAnswer`), and delivers the answer by `complete`, which falls back on
+   *  `fallback`; null when none is open to them, a card answered it first, Esc may be closing it, or no run would take
+   *  the answer (`#answerDropped`). A question asked of someone else is answered on its card, taken or not. Refused
+   *  `422 too_large` when the answer couldn't reach the run. */
   async #answerAsked(
     session: SessionRecord,
     text: string,
@@ -797,23 +797,22 @@ export class SessionActor implements LiveCalls {
     fallback: Delivery,
   ): Promise<Pending | null> {
     const { store } = this.#ctx
-    const approver = await this.#owner(session)
-    const answerer = by ?? approver
+    const answerer = by ?? (await this.#owner(session))
     // Typed text answers only the thread's person's own question, and only from them: anyone else's words are a
     // message to the chat.
-    const own = (q: QuestionRecord) => q.addressee === approver && !filedItem(store, q)
     const asked = store
       .listQuestions({ runId: this.#runId!, status: "open", source: "ask_question" })
-      .find((q) => answerer !== null && own(q) && mayAnswer(q, { person: answerer }))
+      .find((q) => answerer !== null && q.asked_to === null && mayAnswer(q, { person: answerer }))
     if (asked === undefined || asked.call_id === null || this.#interrupting()) return null
     // No run would take the answer: the text is a message, which the fresh run reads.
     if (await this.#answerDropped(asked)) return null
     this.#checkSize(asked, text, "text", answerer)
     let answered: QuestionRecord
     try {
-      answered = store.answerQuestion(asked.id, text, "text", answerer)
+      // Checked again as it is stored: a take since makes the text a message.
+      answered = store.answerQuestion(asked.id, text, "text", answerer, { by: { person: answerer! } })
     } catch (error) {
-      if (error instanceof InvalidTransition) return null
+      if (error instanceof InvalidTransition || error instanceof NotAddressed) return null
       throw error
     }
     // Store listeners (the cards' discussion copy) may have written to it before `answerQuestion` returned;
@@ -1006,11 +1005,13 @@ export class SessionActor implements LiveCalls {
       }
       let stored: QuestionRecord
       try {
-        stored = store.answerQuestion(questionId, value, kind, answerer)
+        // Checked again as it is stored: the awaits above give a take time to move the question.
+        stored = store.answerQuestion(questionId, value, kind, answerer, { by: { person: answerer } })
       } catch (error) {
         if (error instanceof InvalidTransition) {
           throw new HarnessError(409, "not_open", `question ${questionId} is no longer open`)
         }
+        if (error instanceof NotAddressed) throw new HarnessError(403, "forbidden", error.message)
         throw error
       }
       // Store listeners (the cards' discussion copy) may have written to it before `answerQuestion` returned;
@@ -1945,6 +1946,16 @@ export class SessionActor implements LiveCalls {
    *  it and the session settles; under it (a check that comes after a raise), nothing happens. */
   checkCap(): Promise<void> {
     return this.#command(async () => this.#overCap())
+  }
+
+  /** Writes the session's run state again (`settle`), after one of its questions moved to another addressee: whom it
+   *  waits on follows the question. Nothing once finished. */
+  resettle(): Promise<void> {
+    return this.#command(async () => {
+      if (this.#finished) return
+      await this.#pinsOf(this.#session())
+      this.#trySettle("after a question moved")
+    })
   }
 
   /**
@@ -4204,13 +4215,13 @@ export class SessionActor implements LiveCalls {
 
   /** Who answers for the person: the session's opener, else the pinned CEO. */
   async #owner(session: SessionRecord): Promise<string | null> {
-    return session.opened_by ?? (await this.#pinsOf(session)).ceo
+    return approverOf(session, (await this.#pinsOf(session)).ceo)
   }
 
   /** `#owner` of `session` (the stored session by default) as known now, once the pinned company is read: null
    *  before, and when nobody answers for it. */
   #approverNow(session: SessionRecord = this.#session()): string | null {
-    return session.opened_by ?? this.#pins?.ceo ?? null
+    return approverOf(session, this.#pins?.ceo ?? null)
   }
 
   /** Interrupts the workspace's file calls and cuts off the terminal's calls in flight, whose commands then stop:

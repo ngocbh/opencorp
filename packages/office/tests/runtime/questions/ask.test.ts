@@ -164,7 +164,9 @@ test("the handler answers through the workers stub, and a model's ask_user reads
 test("an ask_question call's question is the model's, flat, of its addressee", () => {
   const s = session({ work_item_id: "01J9ZZZZZZZZZZZZZZZZZZZZZZ" })
   const args = { question: "Retry or back off?", options: ["Retry", "Back off", "Chat about this", "Stop Minh"] }
-  const q = askedQuestion(s, "run-1", CALL, args, { addressee: "kai", workItemId: s.work_item_id, names: ["minh", "Minh"] })
+  const named = { addressee: "kai", askedTo: "@kai", workItemId: s.work_item_id, names: ["minh", "Minh"] }
+  const q = askedQuestion(s, "run-1", CALL, args, named)
+  expect(q.asked_to).toBe("@kai")
   expect([q.source, q.node_id, q.asker, q.addressee, q.addressee_session, q.session_id, q.run_id, q.call_id]).toEqual([
     "ask_question", null, "minh", "kai", null, s.id, "run-1", CALL,
   ])
@@ -173,13 +175,13 @@ test("an ask_question call's question is the model's, flat, of its addressee", (
   ])
   expect(Question.parse(q)).toEqual(q)
   // Options in any other shape are dropped, and the question still asks.
-  expect(askedQuestion(s, "run-1", CALL, { question: "Fine?", options: { x: 1 } }, { ...TO, workItemId: null }).options)
+  expect(askedQuestion(s, "run-1", CALL, { question: "Fine?", options: { x: 1 } }, { ...TO, askedTo: null, workItemId: null }).options)
     .toEqual([])
 })
 
 test("an ask_question call with a blank question or text that is not valid is refused without it", () => {
   const s = session()
-  const ask = (args: Record<string, unknown>) => () => askedQuestion(s, "run-1", CALL, args, { ...TO, workItemId: null })
+  const ask = (args: Record<string, unknown>) => () => askedQuestion(s, "run-1", CALL, args, { ...TO, askedTo: null, workItemId: null })
   for (const question of ["", "   ", null, 7]) {
     expect(ask({ question })).toThrow(new RangeError("the question is blank: write the question to ask"))
   }
@@ -265,7 +267,7 @@ test("an ask node from a real flow stores its pages", async () => {
 
 test("a carried discussion reaches a model question's answer, and an ask node gets its value as it is", async () => {
   const carried = () => [{ role: "user" as const, text: "before" }]
-  const q = askedQuestion(session(), "run-1", CALL, { question: "Which?" }, { ...TO, workItemId: null })
+  const q = askedQuestion(session(), "run-1", CALL, { question: "Which?" }, { ...TO, askedTo: null, workItemId: null })
   expect(reply(new Desk("x", "text").call(q), carried)).toEndWith(
     '[{"role":"note","text":"from an earlier, expired question"},{"role":"user","text":"before"}]',
   )
@@ -302,7 +304,7 @@ function setup() {
 /** An `ask_question` to the manager of session `sid`, and the work item it files for them. */
 function managerQuestion(sid: string, callId = CALL) {
   const item = workItem({ kind: "question", assignee: "ngocbh" })
-  const q = question(sid, { work_item_id: item.id, call_id: callId, addressee: "ngocbh" })
+  const q = question(sid, { work_item_id: item.id, call_id: callId, addressee: "ngocbh", asked_to: "manager" })
   return { item, q }
 }
 
@@ -520,7 +522,7 @@ test("a closed call interrupts a question to the manager and closes its item", (
   expect(lines).toEqual([])
 })
 
-test("an answered question leaves its session's own work item open: only an item the question filed is its", () => {
+test("an answered question leaves its session's own work item open: only the manager's item is its to settle", () => {
   const { store, answers } = setup()
   const own = store.createWorkItem(workItem())
   const sid = store.createSession(session({ work_item_id: own.id })).id
@@ -592,10 +594,10 @@ test("reconcile marks an unlisted question stale and stores an unstored call", a
   expect([store.getQuestion(answered.id)!.status, store.getQuestion(answered.id)!.answer]).toEqual(["answered", "pg"])
   const stored = store.listQuestions({ runId: "run-1", status: "open" })
   // Each addressee comes from the call's `to` and the pinned company: the session's approver, its CEO, or the manager.
-  expect(stored.map((q) => [q.call_id, q.source, q.question, q.options, q.addressee])).toEqual([
-    ["run-1/reply/4/0", "ask_question", "Which db?", [], "ngoc"],
-    ["run-1/reply/2/0", "ask_question", "Which city?", ["Paris", "Rome"], "ngocbh"],
-    ["run-1/reply/6/0", "ask_question", "Deploy now?", [], "ngocbh"],
+  expect(stored.map((q) => [q.call_id, q.source, q.question, q.options, q.addressee, q.asked_to])).toEqual([
+    ["run-1/reply/4/0", "ask_question", "Which db?", [], "ngoc", null],
+    ["run-1/reply/2/0", "ask_question", "Which city?", ["Paris", "Rome"], "ngocbh", null],
+    ["run-1/reply/6/0", "ask_question", "Deploy now?", [], "ngocbh", "manager"],
   ])
   const item = store.getWorkItem(stored[2]!.work_item_id!)!
   expect([item.status, item.assignee, item.kind]).toEqual(["open", "ngocbh", "question"])

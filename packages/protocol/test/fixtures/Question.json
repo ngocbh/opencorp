@@ -8,6 +8,7 @@
   "addressee": "ngocbh",
   "addressee_session": null,
   "fallback_note": null,
+  "asked_to": null,
   "work_item_id": "01JA1W0000000000000000000A",
   "title": "Project setup",
   "question": "Project setup",

@@ -29,7 +29,7 @@ type Entry = { role: string; text: string }
  * Return what the asker gets for an answered `question`.
  *
  * An `ask` node gets its answer value unchanged. A model question (`ask_question`) gets one line for
- * the choice and, when the user discussed it (or `carried` holds the discussion of an earlier, expired question),
+ * the choice, naming who answered, and, when the user discussed it (or `carried` holds the discussion of an earlier, expired question),
  * the discussion as one line of JSON, capped at `cap` code points.
  */
 export function formatAnswer(
@@ -53,15 +53,18 @@ function entriesOf(discussion: Iterable<DiscussionEntry>): Entry[] {
   return Array.from(discussion, (e) => ({ role: e.role === "assistant" ? "you" : e.role, text: e.text }))
 }
 
+/** The answer's line, naming who answered (`@lan`), so the asker tells people apart; "The user" when no one is
+ *  named. */
 function choice(question: QuestionRecord): string {
   const { answer_kind: kind, answer, options } = question
   if (kind === "sent_back") return SENT_BACK
   if (kind === "interrupted") return INTERRUPTED
+  const who = question.answered_by ? `@${question.answered_by}` : "The user"
   const index = typeof answer === "string" ? options.indexOf(answer) : -1
   if (kind === "option" && index >= 0) {
-    return `The user chose "${answer}" (option ${index + 1} of the ${options.length} shown).`
+    return `${who} chose "${answer}" (option ${index + 1} of the ${options.length} shown).`
   }
-  return `The user answered: ${typeof answer === "string" ? answer : JSON.stringify(answer)}`
+  return `${who} answered: ${typeof answer === "string" ? answer : JSON.stringify(answer)}`
 }
 
 /** Python's `json.dumps(entries, ensure_ascii=False, separators=(",", ":"))`. */

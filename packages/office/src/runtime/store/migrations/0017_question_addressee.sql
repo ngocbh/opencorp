@@ -1,9 +1,12 @@
--- Who may answer each question: a person (`addressee`) or a session (`addressee_session`), and the note a question
--- that came to its addressee from elsewhere shows. A model's question is an `ask_question` now: the model's
--- `ask_user` asked the session's opener, and `ask_manager` the manager its work item is assigned to.
+-- Who may answer each question: a person (`addressee`) or a session (`addressee_session`), the note a question
+-- that came to its addressee from elsewhere shows, and whom an `ask_question` named (`asked_to`). A model's question
+-- is an `ask_question` now: the model's `ask_user` asked the session's opener (no `to`), and `ask_manager` the manager
+-- its work item is assigned to (`to: manager`).
 ALTER TABLE questions ADD COLUMN addressee TEXT;
 ALTER TABLE questions ADD COLUMN addressee_session TEXT;
 ALTER TABLE questions ADD COLUMN fallback_note TEXT;
+ALTER TABLE questions ADD COLUMN asked_to TEXT;
+UPDATE questions SET asked_to = 'manager' WHERE source = 'ask_manager';
 UPDATE questions SET addressee = (
     SELECT work_items.assignee FROM work_items WHERE work_items.id = questions.work_item_id
 ) WHERE source = 'ask_manager';

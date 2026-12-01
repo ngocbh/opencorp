@@ -30,11 +30,9 @@ export function isAskQuestionCall(tool: string): boolean {
   return tool === ASK_QUESTION_CALL || tool === "ask_question"
 }
 
-/** Whether `question` is an `ask_question` that filed a work item of its own (its manager's): any work item but its
- *  session's, which is only its context. */
-export function filedItem(store: Store, question: QuestionRecord): boolean {
-  if (question.source !== "ask_question" || !question.work_item_id) return false
-  return store.getSession(question.session_id)?.work_item_id !== question.work_item_id
+/** Whether `question` is an `ask_question` to the manager, which filed a work item for them (`work_item_id`). */
+export function toManager(question: QuestionRecord): boolean {
+  return question.source === "ask_question" && question.asked_to === "manager" && question.work_item_id !== null
 }
 
 /** What a model's `ask_user` call gets: OpenCorp asks people through `ask_question`. */
@@ -54,16 +52,21 @@ export function reply(question: QuestionRecord, carried?: Carried): unknown {
 /**
  * The question an `ask_question` call `callId` of `session`'s run `runId` stores: `args.question` and its options
  * (normalized; `names` are the asker's names, for dropping `Stop <name>`), asked by `session.person` of `addressee`,
- * on `workItemId`. Throws a `RangeError` the model can act on for a question that is missing, blank or not
- * well-formed text, or options that aren't; no message quotes a value. A record that doesn't parse throws a
- * `TypeError` naming only the bad fields.
+ * whom `askedTo` (the call's `to`, null for none) named, on `workItemId`. Throws a `RangeError` the model can act on
+ * for a question that is missing, blank or not well-formed text, or options that aren't; no message quotes a value. A
+ * record that doesn't parse throws a `TypeError` naming only the bad fields.
  */
 export function askedQuestion(
   session: SessionRecord,
   runId: string,
   callId: string,
   args: Record<string, unknown>,
-  { addressee, workItemId, names = [] }: { addressee: string; workItemId: string | null; names?: Iterable<string> },
+  {
+    addressee,
+    askedTo,
+    workItemId,
+    names = [],
+  }: { addressee: string; askedTo: string | null; workItemId: string | null; names?: Iterable<string> },
 ): QuestionRecord {
   const question = args.question
   if (typeof question !== "string" || strip(question) === "") {
@@ -83,6 +86,7 @@ export function askedQuestion(
     source: "ask_question",
     asker: session.person,
     addressee,
+    asked_to: askedTo,
     work_item_id: workItemId,
     question,
     options,
@@ -170,20 +174,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * Store each yian call's question once, and close it when the call closes first.
  *
  * Nothing here waits: yian holds the wait, and the answer goes back by `complete`. One store listener, kept for the
- * store's life, ends the work item an `ask_question` filed (its manager's: any work item but its session's own)
- * whenever its question is answered (`done`, resolved by whoever answered) or goes stale (`cancelled`), whoever stores
- * that. An item already `done` or `cancelled`, or missing, is left as it is, where Python overwrote it. The item's
- * update is its own commit after the question's, so a crash between leaves the item open; an office stop writes
- * nothing, so the item stays open too. The listener settles the item again when the question is `consumed`, which
- * closes an item a crash left open; so an item reopened by hand between the answer and `consumed` is closed again,
- * where Python closed it once.
+ * store's life, ends the work item an `ask_question` to the manager filed for them (`toManager`) whenever its question
+ * is answered (`done`, resolved by whoever answered) or goes stale (`cancelled`), whoever stores that. An item already
+ * `done` or `cancelled`, or missing, is left as it is, where Python overwrote it. The item's update is its own commit
+ * after the question's, so a crash between leaves the item open; an office stop writes nothing, so the item stays open
+ * too. The listener settles the item again when the question is `consumed`, which closes an item a crash left open; so
+ * an item reopened by hand between the answer and `consumed` is closed again, where Python closed it once.
  */
 export class Answers {
   readonly store: Store
   readonly #log: (line: string) => void
 
-  /** `log` (default: `console.error`) gets a line when the work item an `ask_question` filed can't be updated, or a
-   *  question can't be stored by `reconcile`. */
+  /** `log` (default: `console.error`) gets a line when the manager's work item of an `ask_question` can't be
+   *  updated, or a question can't be stored by `reconcile`. */
   constructor(store: Store, options: { log?: (line: string) => void } = {}) {
     this.store = store
     this.#log = options.log ?? ((line) => console.error(line))
@@ -192,8 +195,8 @@ export class Answers {
       const question = event.data as QuestionRecord
       const ended = question.status === "answered" || question.status === "consumed"
       if (!ended && question.status !== "stale") return
+      if (!toManager(question)) return
       try {
-        if (!filedItem(store, question)) return
         const item = store.getWorkItem(question.work_item_id!)
         if (!item || item.status === "done" || item.status === "cancelled") return
         store.updateWorkItem(

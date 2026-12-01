@@ -309,7 +309,7 @@ test("stop is credited to the verified person", async () => {
   const { actor } = wire(office)
   const { sock } = await served(office, { tokens: true })
   const ava = avaHeaders(office)
-  const q = openQuestion(office, { addressee: "ava" })
+  const q = openQuestion(office, { addressee: "ava", asked_to: "@ava" })
   const r = await post(sock, `/questions/${q.id}/stop`, null, ava)
   expect(r.status).toBe(200)
   expect(r.json()).toMatchObject({ answer_kind: "interrupted", answered_by: "ava" })
@@ -404,7 +404,7 @@ test("the asking chat's person takes a question to the manager, once, then answe
   // As Answers' listener: an item the question filed closes once it is answered.
   new Answers(office.store)
   const item = office.store.createWorkItem(workItem({ kind: "question", requester: "minh", assignee: "ava" }))
-  const q = openQuestion(office, { addressee: "ava", work_item_id: item.id })
+  const q = openQuestion(office, { addressee: "ava", work_item_id: item.id, asked_to: "manager" })
   // Only the chat's person (its opener, the CEO) may take it: not ava, its addressee.
   let r = await post(sock, `/questions/${q.id}/take`, null, ava)
   expect([r.status, errorOf(r)]).toEqual([403, "forbidden"])

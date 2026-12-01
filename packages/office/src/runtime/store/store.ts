@@ -102,6 +102,24 @@ export class InvalidTransition extends StoreError {
   override name = "InvalidTransition"
 }
 
+/** An answer from someone the question isn't addressed to (`mayAnswer`); the message names who may answer it. */
+export class NotAddressed extends StoreError {
+  override name = "NotAddressed"
+}
+
+/** Who acts on a question: a person, by handle, or a session (a thread that answers for itself), by id. */
+export type Answerer = { readonly person: string } | { readonly session: string }
+
+/**
+ * Whether `by` may answer `question`, chat about it, send it back or stop it. A person may only when it is addressed to
+ * them and to no session; a session only when it is the question's `addressee_session`. Nobody else may, the asking
+ * session and its employee included.
+ */
+export function mayAnswer(question: Pick<QuestionRecord, "addressee" | "addressee_session">, by: Answerer): boolean {
+  if ("person" in by) return question.addressee_session === null && question.addressee === by.person
+  return question.addressee_session !== null && question.addressee_session === by.session
+}
+
 /** A work item update was based on an older version. */
 export class StaleVersion extends StoreError {
   override name = "StaleVersion"
@@ -1363,16 +1381,23 @@ export class Store {
   }
 
   /** Answers an open question and emits `question.updated`; the answer is stored as its JSON form. The first
-   *  answer wins: answering a question that is not open throws `InvalidTransition`. */
+   *  answer wins: answering a question that is not open throws `InvalidTransition`. A person's or a session's answer
+   *  names who gives it (`by`), checked against the question as stored, in the same transaction: anyone it isn't
+   *  addressed to (`mayAnswer`) is refused with `NotAddressed`, so an answer can't land on a question taken from them
+   *  meanwhile. The office's own closes (an interrupt, an expiry) name no one. */
   answerQuestion(
     questionId: string,
     answer: unknown,
     answerKind: NonNullable<QuestionRecord["answer_kind"]>,
     answeredBy?: string | null,
+    { by }: { by?: Answerer } = {},
   ): QuestionRecord {
     return this.transaction((tx) => {
       const current = this.#must(QUESTIONS, questionId)
       checkMove("question", QUESTION_MOVES, current.status, "answered")
+      if (by !== undefined && !mayAnswer(current, by)) {
+        throw new NotAddressed(`only @${current.addressee} may answer this question`)
+      }
       const question = this.#changed(
         QUESTIONS,
         current,
@@ -1426,6 +1451,7 @@ export class Store {
         "addressee",
         "addressee_session",
         "fallback_note",
+        "asked_to",
         "created_at",
       ])
       return this.#writeQuestion(tx, question)

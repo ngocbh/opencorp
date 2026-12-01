@@ -95,6 +95,13 @@ export const Question = z.strictObject({
   /** Why the question came to its addressee after it was asked elsewhere, which its card shows; null while it
    *  waits where it was asked. */
   fallback_note: z.string().nullable().default(null),
+  /** Whom an `ask_question` named when it was asked: `manager`, `starter` or a person's `@handle`; null for the
+   *  thread's person, and for any other source. It never changes: the addressee does. */
+  asked_to: z
+    .string()
+    .regex(/^(?:manager|starter|@[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)$/u)
+    .nullable()
+    .default(null),
   work_item_id: Ulid.nullable().default(null),
   title: z.string().nullable().default(null),
   question: z.string(),

@@ -12,11 +12,12 @@ import type { CompanyGit } from "../../company/git.ts"
 import { loadRepo, missingPerson } from "../../company/loader.ts"
 import type { Bus } from "../../runtime/bus.ts"
 import type { Tools } from "../../runtime/service/programs.ts"
-import type { AnswerKind, SessionHarness } from "../../runtime/sessions/harness.ts"
+import { type AnswerKind, type SessionHarness, approverAt } from "../../runtime/sessions/harness.ts"
 import { type EmployeePermission, gitRootOf, harnessHomes } from "../../runtime/sandbox/harness_profile.ts"
 import type { OfficePaths as SandboxOfficePaths } from "../../runtime/sandbox/policy.ts"
 import {
   InvalidTransition,
+  NotAddressed,
   LIVE,
   NotFound,
   type QuestionRecord,
@@ -433,12 +434,14 @@ export class CodexSessions implements SessionHarness {
     return this.store.getQuestion(questionId)!
   }
 
-  /** `store.answerQuestion`, with an answer that lost the race to another as 409 `not_open`. */
-  #storeAnswer(questionId: string, value: unknown, kind: AnswerKind, by: string | null): QuestionRecord {
+  /** `store.answerQuestion` as `by`, its addressee, checked again as it is stored: an answer that lost the race to
+   *  another is 409 `not_open`, and one to a question taken meanwhile 403 `forbidden`. */
+  #storeAnswer(questionId: string, value: unknown, kind: AnswerKind, by: string): QuestionRecord {
     try {
-      return this.store.answerQuestion(questionId, value, kind, by)
+      return this.store.answerQuestion(questionId, value, kind, by, { by: { person: by } })
     } catch (error) {
       if (error instanceof InvalidTransition) throw new HarnessError(409, "not_open", error.message)
+      if (error instanceof NotAddressed) throw new HarnessError(403, "forbidden", error.message)
       throw error
     }
   }
@@ -665,10 +668,8 @@ export class CodexSessions implements SessionHarness {
   }
 
   /** Who a message with no named sender is from: the session's opener, else the pinned company's CEO. */
-  async opener(session: SessionRecord): Promise<string | null> {
-    if (session.opened_by) return session.opened_by
-    const repo = loadRepo(await this.office.git.pin(session.repo_commit))
-    return repo.company?.ceo ?? null
+  opener(session: SessionRecord): Promise<string | null> {
+    return approverAt(this.office.git, session)
   }
 
   /** A copy of the live session's current turn; empty when it isn't live. */

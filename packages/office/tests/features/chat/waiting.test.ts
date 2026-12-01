@@ -597,7 +597,7 @@ test("a model question asked before a restart is answered after it", async () =>
   await waitFor(() => texts(o, sid).includes("A it is.") && status(o, sid) === "idle", { what: "the reply" })
   // One request for the answer; none for the call the run recorded.
   expect(fake.requests()).toHaveLength(asked + 1)
-  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("The user answered: A")
+  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("@ngocbh answered: A")
   expect(o.office.store.getQuestion(old.id)!.status).toBe("consumed")
 })
 

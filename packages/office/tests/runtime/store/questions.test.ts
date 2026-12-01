@@ -178,7 +178,7 @@ test("update question fields", () => {
 test("who may answer a question changes only by readdressing it while it is open", () => {
   const { store, sid } = withSession()
   const q = store.addQuestion(question(sid, { addressee: "kai" }))
-  for (const change of [{ addressee: "minh" }, { addressee_session: sid }, { fallback_note: "x" }]) {
+  for (const change of [{ addressee: "minh" }, { addressee_session: sid }, { fallback_note: "x" }, { asked_to: "manager" }]) {
     expect(thrown(() => store.updateQuestion(q.id, change))).toBeInstanceOf(StoreError)
   }
   const events: string[] = []

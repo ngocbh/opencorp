@@ -287,10 +287,14 @@ function chatShapeProblems(ref: string, flow: ComposedFlow): string[] {
 /** An AGENT that grants instrument groups: its node path, the groups, and whether it reads a steer inbox. */
 type InstrumentAgent = { node: string; groups: string[]; steered: boolean }
 
-/** Each AGENT of `flow` (in its defs, loops and the flows it grants as tools too) that grants an instrument group, in
- *  node order. */
-function instrumentAgents(flow: ComposedFlow): InstrumentAgent[] {
-  const found: InstrumentAgent[] = []
+/** An AGENT of a flow: its node path, and the tools it grants by name or group, less its own memory inputs and the
+ *  flows it grants as tools, which are never host groups or built-ins. */
+type Agent = { path: string; node: Shape; granted: string[] }
+
+/** Each AGENT of `flow`, in its defs, loops, the flows it calls and the flows it grants as tools too, in node
+ *  order. */
+function agentsOf(flow: ComposedFlow): Agent[] {
+  const found: Agent[] = []
   const seen = new Set<Compiled>()
   const walk = (compiled: Compiled, at: string) => {
     if (seen.has(compiled)) return
@@ -299,10 +303,10 @@ function instrumentAgents(flow: ComposedFlow): InstrumentAgent[] {
       const here = at ? `${at}/${name}` : name
       if (node.kind === "agent") {
         const own = new Set([...(node.memoryInputs ?? []), ...(node.flowTools ?? []).map((tool) => tool.name)])
-        const groups = (node.tools ?? [])
+        const granted = (node.tools ?? [])
           .map((grant) => (grant.kind === "group" ? grant.group : grant.name))
-          .filter((group): group is string => group !== undefined && INSTRUMENT_GROUPS.has(group) && !own.has(group))
-        if (groups.length > 0) found.push({ node: here, groups, steered: node.steerInbox === true })
+          .filter((named): named is string => named !== undefined && !own.has(named))
+        found.push({ path: here, node, granted })
         for (const tool of node.flowTools ?? []) if (tool.child !== undefined) walk(tool.child, `${here}/${tool.name}`)
       }
       if (node.child !== undefined) walk(node.child, here)
@@ -312,30 +316,17 @@ function instrumentAgents(flow: ComposedFlow): InstrumentAgent[] {
   return found
 }
 
-/** Each AGENT of `flow` (in its defs, loops, the flows it calls and the flows it grants as tools too) that grants
- *  yian's `ask_user`, by node path, in node order. */
+/** Each AGENT of `flow` (`agentsOf`) that grants an instrument group, in node order. */
+function instrumentAgents(flow: ComposedFlow): InstrumentAgent[] {
+  return agentsOf(flow).flatMap(({ path: node, node: shape, granted }) => {
+    const groups = granted.filter((group) => INSTRUMENT_GROUPS.has(group))
+    return groups.length > 0 ? [{ node, groups, steered: shape.steerInbox === true }] : []
+  })
+}
+
+/** Each AGENT of `flow` (`agentsOf`) that grants yian's `ask_user`, by node path, in node order. */
 function askUserAgents(flow: ComposedFlow): string[] {
-  const found: string[] = []
-  const seen = new Set<Compiled>()
-  const walk = (compiled: Compiled, at: string) => {
-    if (seen.has(compiled)) return
-    seen.add(compiled)
-    for (const [name, node] of compiled.nodes) {
-      const here = at ? `${at}/${name}` : name
-      if (node.kind === "agent") {
-        const own = new Set([...(node.memoryInputs ?? []), ...(node.flowTools ?? []).map((tool) => tool.name)])
-        const asks = (node.tools ?? []).some((grant) => {
-          const named = grant.kind === "group" ? grant.group : grant.name
-          return named === ASK_USER && !own.has(named)
-        })
-        if (asks) found.push(here)
-        for (const tool of node.flowTools ?? []) if (tool.child !== undefined) walk(tool.child, `${here}/${tool.name}`)
-      }
-      if (node.child !== undefined) walk(node.child, here)
-    }
-  }
-  walk(flow.compiled as unknown as Compiled, "")
-  return found
+  return agentsOf(flow).filter((agent) => agent.granted.includes(ASK_USER)).map((agent) => agent.path)
 }
 
 /** Yian's built-in question tool, which OpenCorp doesn't serve: its people are asked through `ask_question`. */

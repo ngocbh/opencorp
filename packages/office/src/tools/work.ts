@@ -39,14 +39,14 @@ const SPACES = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u20
  * The `company` tool group for `session.person`'s run `runId`.
  *
  * `repo` is the run's pinned company repo (for the thread's person, the caller's manager, the people it may ask and
- * valid assignees). `ask_question` hands `onQuestion` its question, stored once per yian call id (a call without one
- * is refused), and replies pending until its addressee answers; then the same call gets the formatted answer. Its
+ * valid assignees). `ask_question` hands `onQuestion` its question, stored once per yian call id (a call without one is
+ * refused), and replies pending until its addressee answers; then the same call gets the formatted answer. Its
  * addressee is who `to` names in `repo`: with none, the thread's person (the session's approver); `manager`, the
- * caller's manager, with a work item for them stored in the same transaction; `@handle`, that person. Refused at once: an unknown handle, the caller itself, `starter` (no thread has one here), any other `to`,
- * and a thread nobody may answer for. The item is closed (or cancelled) when the answer (or the expiry) is stored,
- * not here. `comment` reaches only the work items the caller can see, by the work_items tools' rule around the
- * session's work item; any other id is "no work item", as an unknown one is. A tool's error reaches the model as
- * `error: <message>`.
+ * caller's manager, with a work item for them stored in the same transaction; `@handle`, that person. Refused at once:
+ * an unknown handle, the caller itself, `starter` (no thread has one here), any other `to`, and a thread nobody may
+ * answer for. The item is closed (or cancelled) when the answer (or the expiry) is stored, not here. `comment` reaches
+ * only the work items the caller can see, by the work_items tools' rule around the session's work item; any other id is
+ * "no work item", as an unknown one is. A tool's error reaches the model as `error: <message>`.
  */
 export function companyTools(
   store: Store,
@@ -87,10 +87,11 @@ export function companyTools(
       call: async (args, options) => {
         const callId = options?.callId
         if (callId === undefined) throw new TypeError("ask_question needs its call id")
-        const { addressee, workItem } = addressed(repo, session, caller, args.question, args.to)
+        const { addressee, askedTo, workItem } = addressed(repo, session, caller, args.question, args.to)
         const stored = onQuestion(
           askedQuestion(session, runId, callId, args, {
             addressee,
+            askedTo,
             workItemId: workItem?.id ?? session.work_item_id,
             names,
           }),
@@ -161,9 +162,9 @@ export function companyTools(
 }
 
 /**
- * Who an `ask_question` call with `to` asks, from the pinned `repo`: its addressee, and the manager's work item to
- * file, titled by `question`, when it asks the manager. Throws a `RangeError` the model can act on for a `to` it
- * can't ask.
+ * Who an `ask_question` call with `to` asks, from the pinned `repo`: its addressee, the `to` it was asked with (null
+ * for none), and the manager's work item to file, titled by `question`, when it asks the manager. Throws a
+ * `RangeError` the model can act on for a `to` it can't ask.
  */
 function addressed(
   repo: CompanyRepo,
@@ -171,11 +172,11 @@ function addressed(
   caller: { readonly manager: string | null } | undefined,
   question: unknown,
   to: unknown,
-): { addressee: string; workItem?: WorkItemRecord } {
+): { addressee: string; askedTo: string | null; workItem?: WorkItemRecord } {
   if (to === undefined || to === null || to === "") {
     const person = approverOf(session, repo.company?.ceo ?? null)
     if (person === null) throw new RangeError("nobody here can answer a question")
-    return { addressee: person }
+    return { addressee: person, askedTo: null }
   }
   if (to === "starter") {
     throw new RangeError("this thread has no starter: leave `to` out to ask the person you work with")
@@ -194,7 +195,7 @@ function addressed(
       assignee: manager,
       parent_id: session.work_item_id,
     })
-    return { addressee: manager, workItem }
+    return { addressee: manager, askedTo: "manager", workItem }
   }
   if (typeof to !== "string" || !to.startsWith("@")) {
     throw new RangeError(
@@ -204,7 +205,7 @@ function addressed(
   const handle = to.slice(1)
   if (handle === session.person) throw new RangeError("you can't ask yourself")
   if (!repo.people.has(handle)) throw new RangeError(`no person ${repr(to)}`)
-  return { addressee: handle }
+  return { addressee: handle, askedTo: to }
 }
 
 /** A new open record's id and times. */

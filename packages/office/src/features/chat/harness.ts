@@ -29,10 +29,18 @@ import { mayAnswer } from "../../runtime/questions/addressee.ts"
 import { Answers } from "../../runtime/questions/ask.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { Live, type LiveRun } from "../../runtime/runs/records.ts"
-import { type AnswerKind, type SessionHarness, approverOf } from "../../runtime/sessions/harness.ts"
+import { type AnswerKind, type SessionHarness, approverAt } from "../../runtime/sessions/harness.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
-import { InvalidTransition, LIVE, type QuestionRecord, type SessionRecord, type Store, newId } from "../../runtime/store/store.ts"
+import {
+  InvalidTransition,
+  LIVE,
+  NotAddressed,
+  type QuestionRecord,
+  type SessionRecord,
+  type Store,
+  newId,
+} from "../../runtime/store/store.ts"
 import { WorkspaceTools } from "../../tools/workspace.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import { type JobWorker, type OfficeTool, type WorkerHandlers, errorName } from "../../runtime/worker/rpc.ts"
@@ -210,6 +218,20 @@ export class ChatHarness implements SessionHarness {
     hooks.sessionEnded.push((session) => {
       const actor = this.#actors.get(session.id)
       if (actor !== undefined && !actor.active && !actor.hasWorker) this.#drop(actor)
+    })
+    // A question that moved to another addressee (a take) leaves its chat waiting on whoever had it: the chat settles
+    // again. A store listener must not wait: the settle goes on the actor's queue.
+    office.store.addListener((event) => {
+      if (event.type !== "question.updated") return
+      const question = event.data as QuestionRecord
+      const session = this.store.getSession(question.session_id)
+      if (question.status !== "open" || session?.status !== "waiting") return
+      if (session.waiting_on.includes(question.addressee)) return
+      this.#actors.get(session.id)?.resettle().catch((error: unknown) => {
+        // Closed or finished meanwhile: its next settle, if any, reads the question as it is.
+        if (error instanceof HarnessError) return
+        this.log(`session ${session.id}: no state after a take (${errorName(error)})`)
+      })
     })
   }
 
@@ -708,10 +730,9 @@ export class ChatHarness implements SessionHarness {
     }
   }
 
-  /** Who answers for `session`: its opener, else the CEO at its pinned commit, which is read only then. */
-  async #approverOf(session: SessionRecord): Promise<string | null> {
-    const pinned = session.opened_by === null ? loadRepo(await this.office.git.pin(session.repo_commit)) : undefined
-    return approverOf(session, pinned?.company?.ceo ?? null)
+  /** Who answers for `session` (`approverAt`): its opener, else the CEO at its pinned commit. */
+  #approverOf(session: SessionRecord): Promise<string | null> {
+    return approverAt(this.office.git, session)
   }
 
   /** The session's messages: a yian chat's from its runs' logs, with its live actor's calls in flight, the live relay
@@ -796,7 +817,8 @@ export class ChatHarness implements SessionHarness {
       if (refusal) throw new HarnessError(422, "invalid_answer", String(refusal))
     }
     try {
-      const stored = this.store.answerQuestion(questionId, value, kind, answerer)
+      // Checked again as it is stored: the question read above may have been taken since.
+      const stored = this.store.answerQuestion(questionId, value, kind, answerer, { by: { person: answerer } })
       // Store listeners (the cards' discussion copy) may have written to it before `answerQuestion` returned;
       // not when called from a listener or inside a transaction.
       return this.store.getQuestion(questionId) ?? stored
@@ -804,6 +826,7 @@ export class ChatHarness implements SessionHarness {
       if (error instanceof InvalidTransition) {
         throw new HarnessError(409, "not_open", `question ${questionId} is no longer open`)
       }
+      if (error instanceof NotAddressed) throw new HarnessError(403, "forbidden", error.message)
       throw error
     }
   }

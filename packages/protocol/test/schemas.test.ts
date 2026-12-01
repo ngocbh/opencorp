@@ -244,6 +244,9 @@ test("a question names who may answer it, and comes only from the sources the of
   expect(Schemas.Question.safeParse({ ...base, addressee: null }).success).toBe(false)
   for (const source of ["ask_user", "ask_manager"]) expect(Schemas.Question.safeParse({ ...base, source }).success).toBe(false)
   expect(Schemas.Question.safeParse({ ...base, addressee_session: "not-a-ulid" }).success).toBe(false)
+  expect(parsed.asked_to).toBeNull()
+  for (const to of ["manager", "starter", "@kai"]) expect(Schemas.Question.parse({ ...base, asked_to: to }).asked_to).toBe(to)
+  for (const to of ["kai", "@", "@Kai", "boss", ""]) expect(Schemas.Question.safeParse({ ...base, asked_to: to }).success).toBe(false)
 })
 
 test("a question may be an approval card, holding what it would allow", () => {
@@ -709,6 +712,8 @@ const PATTERNS: {
     site: "RulePattern", def: "RemoveRuleRequest", path: ["pattern"], bad: "rm  -rf *",
     invalid: ["RemoveRuleRequest.doubled-space", "RuleList.trailing-newline-pattern"],
   },
+  // No valid fixture asks a person by name, so Question.json takes one.
+  { site: "Question.asked_to", def: "Question", path: ["asked_to"], value: "@kai", bad: "kai", invalid: [] },
 ]
 
 test("every pattern carries the u flag", () => {

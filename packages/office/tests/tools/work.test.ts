@@ -87,7 +87,7 @@ test("asking the manager opens their work item and returns the formatted answer"
   store.answerQuestion(q.id, "Back off", "option", "ngocbh")
   const done = store.getWorkItem(item.id)!
   expect([done.status, done.resolved_by]).toEqual(["done", "ngocbh"])
-  expect(await ask()).toBe('The user chose "Back off" (option 2 of the 2 shown).')
+  expect(await ask()).toBe('@ngocbh chose "Back off" (option 2 of the 2 shown).')
 })
 
 test("ask_question options accept any shape", async () => {
@@ -147,9 +147,9 @@ test("ask_question with no `to` asks the thread's person, with its own work item
   const call = { callId: "run-1/reply/2/0" }
   expect(isPending(await toolsFor(store, unopened, desk).ask_question!.call({ question: "Which db?", to: "" }, call)))
     .toBe(true)
-  expect(desk.asked.map((q) => [q.source, q.addressee, q.addressee_session, q.work_item_id])).toEqual([
-    ["ask_question", "kai", null, own.id],
-    ["ask_question", "ngocbh", null, null],
+  expect(desk.asked.map((q) => [q.source, q.addressee, q.addressee_session, q.work_item_id, q.asked_to])).toEqual([
+    ["ask_question", "kai", null, own.id, null],
+    ["ask_question", "ngocbh", null, null, null],
   ])
   expect(store.listWorkItems().map((i) => i.id)).toEqual([own.id])
   store.answerQuestion(desk.asked[0]!.id, "pg", "text", "kai")
@@ -165,7 +165,7 @@ test("ask_question to a person asks them; an unknown handle, oneself, a starter 
   })
   const tools = companyTools(store, loadRepo(repo), s, "run-1", desk.onQuestion)
   expect(isPending(await tools.ask_question!.call({ question: "Blue?", to: "@kai" }, CALL))).toBe(true)
-  expect(desk.asked.map((q) => [q.addressee, q.work_item_id])).toEqual([["kai", null]])
+  expect(desk.asked.map((q) => [q.addressee, q.work_item_id, q.asked_to])).toEqual([["kai", null, "@kai"]])
   const refusals: [unknown, string][] = [
     ["@nobody", "no person '@nobody'"],
     ["@minh", "you can't ask yourself"],
@@ -196,7 +196,7 @@ test("asking an employee manager files their work item and addresses the questio
   expect(isPending(await tools.ask_question!.call({ question: "Ship it?", to: "manager" }, CALL))).toBe(true)
   const q = desk.asked[0]!
   const item = store.getWorkItem(q.work_item_id!)!
-  expect([q.addressee, item.assignee, item.kind, item.requester]).toEqual(["lead", "lead", "question", "minh"])
+  expect([q.addressee, q.asked_to, item.assignee, item.kind, item.requester]).toEqual(["lead", "manager", "lead", "question", "minh"])
 })
 
 test("create work item and comment", async () => {

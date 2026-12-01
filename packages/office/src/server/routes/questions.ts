@@ -4,7 +4,7 @@ import { z } from "zod"
 import { strip } from "../../util/redact.ts"
 import type { Cards } from "../../features/questions/cards.ts"
 import { mayAnswer } from "../../runtime/questions/addressee.ts"
-import { InvalidTransition } from "../../runtime/store/store.ts"
+import { InvalidTransition, NotAddressed } from "../../runtime/store/store.ts"
 import { actingPerson } from "../auth.ts"
 import { HttpError, type Params, type Route } from "../http.ts"
 import type { RequestContext } from "../office.ts"
@@ -74,10 +74,10 @@ export async function answerQuestion(ctx: RequestContext, params: Params, body: 
   const harness = office.harness
   if (harness !== undefined) return harnessCall(() => harness.answer(id, answer, kind, { by }))
   try {
-    // Nothing awaited since the check above, which is all an office with neither cards nor a harness has.
-    return office.store.answerQuestion(id, answer, kind, by)
+    return office.store.answerQuestion(id, answer, kind, by, { by: { person: by } })
   } catch (error) {
     if (error instanceof InvalidTransition) throw new HttpError(409, "not_open", error.message)
+    if (error instanceof NotAddressed) throw new HttpError(403, "forbidden", error.message)
     throw error
   }
 }

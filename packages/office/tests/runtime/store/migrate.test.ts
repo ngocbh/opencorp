@@ -156,11 +156,13 @@ test("the office migrations bring a fresh database to version 17", () => {
   expect(linkIndexes.map((i) => i.name)).toEqual(["run_links_parent_child"])
   const parent = db.prepare("PRAGMA index_info(run_links_parent_child)").all()
   expect(parent.map((c) => c.name)).toEqual(["parent_run_id", "child_run_id"])
-  const addressed = db.prepare("PRAGMA table_info(questions)").all().filter((c) => String(c.name).match(/^(addressee|fallback)/))
+  const addressed = db.prepare("PRAGMA table_info(questions)").all()
+    .filter((c) => String(c.name).match(/^(addressee|fallback|asked_to)/))
   expect(addressed.map((c) => [c.name, c.type, c.dflt_value])).toEqual([
     ["addressee", "TEXT", null],
     ["addressee_session", "TEXT", null],
     ["fallback_note", "TEXT", null],
+    ["asked_to", "TEXT", null],
   ])
 })
 
@@ -193,16 +195,18 @@ test("a store at version 16 gets only the addressee migration: a model question 
   question.run("q6", "s1", "ask_manager", "w2", "open", null, null, at, at)
   expect(migrate(db)).toBe(17)
   const rows = db.prepare(
-    "SELECT id, source, addressee, addressee_session, fallback_note, status, answer FROM questions ORDER BY id",
+    "SELECT id, source, asked_to, addressee, addressee_session, fallback_note, status, answer FROM questions ORDER BY id",
   ).all()
+  const none = { addressee_session: null, fallback_note: null }
   expect(rows).toEqual([
-    { id: "q1", source: "ask_question", addressee: "ngoc", addressee_session: null, fallback_note: null, status: "open", answer: null },
-    { id: "q2", source: "ask_question", addressee: "kai", addressee_session: null, fallback_note: null, status: "open", answer: null },
-    { id: "q3", source: "approval", addressee: "ngoc", addressee_session: null, fallback_note: null, status: "open", answer: null },
+    // A model's ask_user asked with no `to`; an ask_manager asked the manager.
+    { id: "q1", source: "ask_question", asked_to: null, addressee: "ngoc", ...none, status: "open", answer: null },
+    { id: "q2", source: "ask_question", asked_to: "manager", addressee: "kai", ...none, status: "open", answer: null },
+    { id: "q3", source: "approval", asked_to: null, addressee: "ngoc", ...none, status: "open", answer: null },
     // No addressee can be named: an open one expires, an answered one keeps its answer, and the asker holds the column.
-    { id: "q4", source: "ask", addressee: "minh", addressee_session: null, fallback_note: null, status: "stale", answer: null },
-    { id: "q5", source: "ask_question", addressee: "minh", addressee_session: null, fallback_note: null, status: "answered", answer: '"A"' },
-    { id: "q6", source: "ask_question", addressee: "minh", addressee_session: null, fallback_note: null, status: "stale", answer: null },
+    { id: "q4", source: "ask", asked_to: null, addressee: "minh", ...none, status: "stale", answer: null },
+    { id: "q5", source: "ask_question", asked_to: null, addressee: "minh", ...none, status: "answered", answer: '"A"' },
+    { id: "q6", source: "ask_question", asked_to: "manager", addressee: "minh", ...none, status: "stale", answer: null },
   ])
 })
 
