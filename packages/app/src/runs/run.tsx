@@ -21,7 +21,7 @@ import { createStore, reconcile, unwrap } from "solid-js/store"
 import { throttle } from "../data/costs"
 import { useOffice } from "../data/office"
 import { useDesktop, useShell } from "../shell"
-import { flowText, shortId, STATUS_DOT, took, where } from "./format"
+import { flowText, isThreadRun, shortId, STATUS_DOT, threadRunKind, took, where } from "./format"
 import { CopyId, RunsUnavailable } from "./list"
 import { liveFollow, shownCalls, type LiveCall } from "./live"
 import { NodeDetail } from "./node"
@@ -80,8 +80,8 @@ const currentItem = () =>
   undefined
 
 /** `/runs/<id>[?node=<seq>]`: one run's header, log state, Overview and the Timeline with node detail, and Raw, read from
- *  the office and kept current. */
-export function RunPage(props: { id: string }) {
+ *  the office and kept current. `inThread`: it shows on its thread's page, so its header doesn't link there. */
+export function RunPage(props: { id: string; inThread?: boolean }) {
   const office = useOffice()
   // Stores reconciled by key: a refetch updates the page in place, so focus and folds stay where they were.
   const [detail, setDetail] = createStore<{ value?: RunDetail; kids?: RunSummary[] }>({})
@@ -361,6 +361,7 @@ export function RunPage(props: { id: string }) {
           {(d) => (
             <Header
               detail={d()}
+              inThread={props.inThread ?? false}
               kids={detail.kids}
               kidsError={kidsError()}
               kidsLoading={kidsLoading()}
@@ -555,6 +556,7 @@ const RunLink = (props: { id: string; label?: string }) => (
 /** The run's header: what ran and at which version, its status, who drove it, when, its links, usage and session. */
 function Header(props: {
   detail: RunDetail
+  inThread: boolean
   kids?: RunSummary[]
   kidsError?: string
   kidsLoading: boolean
@@ -663,7 +665,20 @@ function Header(props: {
         </Fact>
         <Fact label="Session">
           <span class="inline-flex flex-wrap items-center gap-1">
-            session <span class="font-mono">{shortId(run().session_id)}</span> in the TUI
+            <Show
+              when={isThreadRun(run()) && !props.inThread}
+              fallback={
+                <>
+                  {isThreadRun(run()) ? threadRunKind(run()) : "session"}{" "}
+                  <span class="font-mono">{shortId(run().session_id)}</span>
+                  {isThreadRun(run()) ? "" : " in the TUI"}
+                </>
+              }
+            >
+              <A href={`/threads/${run().session_id}`} class={LINK}>
+                {threadRunKind(run())} <span class="font-mono">{shortId(run().session_id)}</span>
+              </A>
+            </Show>
             <CopyId id={run().session_id} label="Copy session id" />
           </span>
         </Fact>

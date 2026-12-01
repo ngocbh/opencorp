@@ -7,7 +7,7 @@ import { createEffect, createSignal, createUniqueId, For, on, onCleanup, Show } 
 import { createStore, reconcile, unwrap } from "solid-js/store"
 import { useOffice } from "../data/office"
 import { matches, type RunParams } from "./query"
-import { flowText, shortId, STATUS_DOT, where } from "./format"
+import { flowText, isThreadRun, shortId, STATUS_DOT, threadRunKind, where } from "./format"
 import { readLimit, readQueue } from "./queue"
 
 const MUTED = "text-neutral-500 dark:text-neutral-400"
@@ -127,6 +127,11 @@ function Row(props: {
       </td>
       <td class={CELL}>
         <span class="block md:truncate">{flowText(r())}</span>
+        <Show when={isThreadRun(r())}>
+          <A href={`/threads/${r().session_id}`} class={`block text-xs ${MUTED} ${LINK}`}>
+            {threadRunKind(r())}
+          </A>
+        </Show>
         <Show when={r().replaces}>
           {(id) => (
             <A href={`/runs/${id()}`} class={`block text-xs ${MUTED} ${LINK}`}>

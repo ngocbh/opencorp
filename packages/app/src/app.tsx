@@ -9,6 +9,7 @@ import { Shell } from "./shell"
 const Company = lazy(() => import("./pages/company"))
 const Runs = lazy(() => import("./pages/runs"))
 const Run = lazy(() => import("./pages/run"))
+const Thread = lazy(() => import("./pages/thread"))
 
 /** The office and the shell around every screen: a parent route, so moving between screens keeps one office. */
 const Office = (props: RouteSectionProps) => (
@@ -42,6 +43,7 @@ export function App() {
         <Route path="/org" component={Company} />
         <Route path="/runs" component={Runs} />
         <Route path="/runs/:id" component={Run} />
+        <Route path="/threads/:id" component={Thread} />
         <Route path="*" component={NoPage} />
       </Route>
     </Router>
