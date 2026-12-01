@@ -96,7 +96,7 @@ export function judgeStart(
   }
   const decided = decideSopStart({ sop, wraps: ownModuleTools(loaded), employee }, policy)
   if (decided.verdict === "refuse") throw new HarnessError(422, "refused", decided.reason)
-  if (decided.verdict === "run" || approved(card)) return
+  if (decided.verdict === "run" || approved(card, sop)) return
   const why = decided.verdict === "ask" ? decided.reason : "it asks"
   throw new HarnessError(
     422,
@@ -105,9 +105,10 @@ export function judgeStart(
   )
 }
 
-/** Whether `card`, an approval card of a call, was answered Yes (once, for the session, or always) by its addressee. */
-function approved(card: QuestionRecord | undefined): boolean {
-  if (card === undefined || card.source !== "approval") return false
+/** Whether `card`, the approval card of a call, holds the start of SOP `sop` and was answered Yes (once, for the
+ *  session, or always) by its addressee. */
+function approved(card: QuestionRecord | undefined, sop: string): boolean {
+  if (card === undefined || card.source !== "approval" || card.approval?.args.sop !== sop) return false
   if (card.status !== "answered" && card.status !== "consumed") return false
   if (card.answered_by !== card.addressee) return false
   const read = readAnswer(card).answer

@@ -428,6 +428,12 @@ test("an ask rule or ask mode holds the employee's start for its person's Yes on
   expect((await refusal(h.harness.startSop("review", { change: "x" }, no)))[1]).toBe("refused")
   h.store.answerQuestion(noCard.id, "No, not now", "text", { person: CEO })
   expect((await refusal(h.harness.startSop("review", { change: "x" }, no)))[1]).toBe("refused")
+  // A Yes to a card that holds another SOP's start doesn't start this one.
+  const other = fromThread(h, chat.id)
+  const otherCard = asked(other)
+  h.store.updateQuestion(otherCard.id, { approval: { ...otherCard.approval!, args: { sop: "triage" } } })
+  h.store.answerQuestion(otherCard.id, "Yes", "option", { person: CEO })
+  expect((await refusal(h.harness.startSop("review", { change: "x" }, other)))[1]).toBe("refused")
   // Yes, by its addressee: it starts. A person's start never asks.
   const yes = fromThread(h, chat.id)
   h.store.answerQuestion(asked(yes).id, "Yes", "option", { person: CEO })
@@ -518,6 +524,9 @@ test("a start names its starter's own run and call: another session's run, an un
     [{ session: chat.id, runId, callId: `${otherRun}/work/1/0` }, [422, "invalid_body"]],
   ]
   for (const [from, refused] of tries) expect(await refusal(h.harness.startSop("review", { change: "x" }, from))).toEqual(refused)
+  // A start is the employee's call or a person's typing, never both.
+  const both = { ...fromThread(h, chat.id), typedBy: "lan" } as unknown as SopStarter
+  expect(await refusal(h.harness.startSop("review", { change: "x" }, both))).toEqual([422, "invalid_body"])
   // An ended starter starts nothing.
   await h.harness.end(other.id)
   await waitFor(() => status(h, other.id) === "ended", { what: "the chat's end" })

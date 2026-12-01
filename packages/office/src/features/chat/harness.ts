@@ -380,6 +380,10 @@ export class ChatHarness implements SessionHarness {
     const fromThread = "session" in starter ? starter : null
     const from = fromThread === null ? null : this.#starter(fromThread.session, fromThread.runId)
     const key = "callId" in starter ? starter.callId : null
+    // Exactly one of them: a start by the employee's call takes its starter's trust, and one typed by a person may not.
+    if (key !== null && "typedBy" in starter) {
+      throw new HarnessError(422, "invalid_body", "a start is the employee's call or a person's, not both")
+    }
     if (key !== null) {
       if (callNode(fromThread!.runId, key) === null) {
         throw new HarnessError(422, "invalid_body", "the call isn't the starter run's")
