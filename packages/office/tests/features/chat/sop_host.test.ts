@@ -15,7 +15,6 @@ import {
   CHAT_FLOW,
   card,
   fakeLlm,
-  fromThread,
   type HarnessOffice,
   LAN,
   makeHarness,

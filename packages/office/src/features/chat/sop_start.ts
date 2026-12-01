@@ -10,7 +10,7 @@ import { type CallPolicy, decideSopStart } from "../../runtime/permissions/gate.
 import type { Mode, Rule } from "../../runtime/permissions/policy.ts"
 import { readAnswer } from "../../runtime/questions/approval.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
-import type { QuestionRecord, SessionRecord } from "../../runtime/store/store.ts"
+import type { QuestionRecord } from "../../runtime/store/store.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { ownModuleTools } from "../../runtime/worker/wraps.ts"
