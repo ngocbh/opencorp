@@ -198,6 +198,26 @@ test("a session names the root of the cap tree it spends from, or none when it h
   expect(Schemas.Session.safeParse({ ...base, cap_session_id: "../x" }).success).toBe(false)
 })
 
+test("an SOP thread names the thread it was started from, and an employee's start keeps the key of its call", () => {
+  const base = {
+    id: "01JA1H0000000000000000000A", person: "minh", harness: "yian", office: "mac", cwd: "/w",
+    repo_commit: "c0ffee".repeat(7).slice(0, 40), status: "queued", kind: "sop", created_at: "2026-11-20T00:00:00.000Z",
+    updated_at: "2026-11-20T00:00:00.000Z",
+  }
+  expect(Schemas.Session.parse(base)).toMatchObject({ start_key: null, started_from: null })
+  const from = { session_id: "01JA1H0000000000000000000B", run_id: "01JA1H0000000000000000000C", node_id: "work" }
+  const key = "01JA1H0000000000000000000C/work/1/0"
+  expect(Schemas.Session.parse({ ...base, start_key: key, started_from: from })).toMatchObject({
+    start_key: key,
+    started_from: from,
+  })
+  // A start typed in a thread names no node.
+  expect(Schemas.Session.parse({ ...base, started_from: { ...from, node_id: null } }).started_from!.node_id).toBeNull()
+  for (const bad of [{ ...from, session_id: "../x" }, { run_id: from.run_id, node_id: null }, { ...from, extra: 1 }])
+    expect(Schemas.Session.safeParse({ ...base, started_from: bad }).success).toBe(false)
+  expect(Schemas.Session.safeParse({ ...base, start_key: "" }).success).toBe(false)
+})
+
 test("a message carries text, or a value for an SOP thread's typed inbox, which it names", () => {
   expect(Schemas.PromptRequest.parse({ text: "hi" })).toEqual({ text: "hi", inbox: null, value: null })
   expect(Schemas.PromptRequest.parse({ text: "hi", inbox: "messages" }).inbox).toBe("messages")

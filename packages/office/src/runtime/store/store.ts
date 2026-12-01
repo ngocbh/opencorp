@@ -275,7 +275,7 @@ const SESSIONS: Table<typeof Session> = {
   label: "Session",
   key: "id",
   schema: Session,
-  json: new Set(["harness_usage", "waiting_on", "sop"]),
+  json: new Set(["harness_usage", "waiting_on", "sop", "started_from"]),
   bools: new Set(["capped"]),
   derived: new Set(["run_ids"]),
 }
@@ -996,11 +996,16 @@ export class Store {
 
   /** Inserts SOP thread `session` (and its `run_ids`) named `<sop> r<n>`, where n is one more than its person's
    *  threads of that SOP, counted in the transaction that inserts it, and emits `session.created`. Throws
-   *  `StoreError` for a session that isn't an SOP thread. */
+   *  `StoreError` for a session that isn't an SOP thread, and `DuplicateKey`, having written nothing, when a thread
+   *  already has its `start_key`. */
   createSopThread(session: SessionRecord): SessionRecord {
     if (session.kind !== "sop" || session.sop === null) throw new StoreError("only an SOP thread is named for its SOP")
     const { name } = session.sop
+    const key = session.start_key
     return this.transaction(() => {
+      if (key !== null && this.sessionByStartKey(key) !== undefined) {
+        throw new DuplicateKey("a thread was already started by this call")
+      }
       const counted = this.db
         .prepare(
           "SELECT COUNT(*) AS n FROM sessions WHERE person = ? AND kind = 'sop' AND json_extract(sop, '$.name') = ?",
@@ -1008,6 +1013,12 @@ export class Store {
         .get(session.person, name)!
       return this.createSession({ ...session, name: `${name} r${Number(counted.n) + 1}` })
     })
+  }
+
+  /** The SOP thread an employee's start with `key` (its `start_key`) stored, or undefined. */
+  sessionByStartKey(key: string): SessionRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM sessions WHERE start_key = ?").get(key)
+    return row && this.#session(row)
   }
 
   /** The session with its runs, or undefined. */

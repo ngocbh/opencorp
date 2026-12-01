@@ -49,6 +49,21 @@ export const Session = z.strictObject({
    */
   cap_session_id: Ulid.nullable().default(null),
   /**
+   * The thread an SOP thread was started from: that session, the run it was started from and the node that started
+   * it (null for a start a person typed there). The thread's run is linked to that run once it is admitted. Null for
+   * a thread a person started on the home screen, and for every other session.
+   */
+  started_from: z
+    .strictObject({ session_id: Ulid, run_id: z.string().min(1), node_id: z.string().min(1).nullable() })
+    .nullable()
+    .default(null),
+  /**
+   * The key of an employee's start of this SOP thread: the call that started it (Yian's call id, which begins with the
+   * starting run's id), unique among sessions, so the same call made again finds this thread. Null for a start a
+   * person made.
+   */
+  start_key: z.string().min(1).nullable().default(null),
+  /**
    * While status is waiting: who must act (answer an open question, or raise the cost cap), in the order
    * those opened. Empty otherwise.
    */

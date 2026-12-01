@@ -285,3 +285,23 @@ test("a cap tree is its root and every session that names it, and its cost is th
   expect([store.capTree(root.id).map((s) => s.id), store.capTreeCost(root.id)]).toEqual([[child.id, ended.id], 2.25])
   expect([store.capTree(NO_SESSION), store.capTreeCost(NO_SESSION)]).toEqual([[], 0])
 })
+
+test("an SOP thread keeps where it was started from, and one start key names one thread", () => {
+  const store = openStore()
+  const from = { session_id: NO_SESSION, run_id: "run-1", node_id: "work" }
+  const key = "run-1/work/1/0"
+  const thread = store.createSopThread(
+    session({ kind: "sop", sop: { name: "triage", inputs: {} }, started_from: from, start_key: key }),
+  )
+  expect([thread.started_from, thread.start_key]).toEqual([from, key])
+  expect(store.sessionByStartKey(key)?.id).toBe(thread.id)
+  expect(store.sessionByStartKey("run-1/work/1/1")).toBeUndefined()
+  // The same call made again stores no second thread, and leaves no name used up.
+  const again = session({ kind: "sop", sop: { name: "triage", inputs: {} }, start_key: key })
+  expect(thrown(() => store.createSopThread(again))).toBeInstanceOf(DuplicateKey)
+  expect(store.getSession(again.id)).toBeUndefined()
+  // A start a person made has no key, and any number of them do.
+  const first = store.createSopThread(session({ kind: "sop", sop: { name: "triage", inputs: {} } }))
+  const second = store.createSopThread(session({ kind: "sop", sop: { name: "triage", inputs: {} } }))
+  expect([first.start_key, first.started_from, second.name]).toEqual([null, null, "triage r3"])
+})

@@ -23,6 +23,7 @@ import questionAddressee from "./migrations/0017_question_addressee.sql" with { 
 import sessionSop from "./migrations/0018_session_sop.sql" with { type: "file" }
 import runPin from "./migrations/0019_run_pin.sql" with { type: "file" }
 import sessionCapTree from "./migrations/0020_session_cap_tree.sql" with { type: "file" }
+import sessionStartedFrom from "./migrations/0021_session_started_from.sql" with { type: "file" }
 
 const NAME = /^(\d{4})_[a-z0-9_]+\.sql$/
 
@@ -59,6 +60,7 @@ export const MIGRATIONS: MigrationFile[] = [
   { name: "0018_session_sop.sql", sql: embedded(sessionSop).toString("utf8") },
   { name: "0019_run_pin.sql", sql: embedded(runPin).toString("utf8") },
   { name: "0020_session_cap_tree.sql", sql: embedded(sessionCapTree).toString("utf8") },
+  { name: "0021_session_started_from.sql", sql: embedded(sessionStartedFrom).toString("utf8") },
 ]
 
 /** The database's `PRAGMA user_version`: the last migration applied. */
