@@ -1,0 +1,324 @@
+/** The office's side of an employee's SOP tools (`Sops`, the chat harness's `SopHost`): the SOPs it may start, a start
+ *  as its call, and status, message and stop, which reach only the threads started below the calling thread. */
+import fs from "node:fs"
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { stringify } from "yaml"
+import { YES } from "../../../src/runtime/questions/approval.ts"
+import { HarnessError } from "../../../src/runtime/sessions/state.ts"
+import type { SessionRecord } from "../../../src/runtime/store/store.ts"
+import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
+import type { SopCaller, ThreadView } from "../../../src/tools/sops.ts"
+import { person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
+import { CEO } from "../../server/helpers.ts"
+import { waitFor } from "../../helpers.ts"
+import {
+  CHAT_FLOW,
+  card,
+  fakeLlm,
+  fromThread,
+  type HarnessOffice,
+  LAN,
+  makeHarness,
+  noWorkersLeft,
+  runLog,
+  running,
+  status,
+  texts,
+} from "./helpers.ts"
+
+setDefaultTimeout(90_000)
+afterAll(noWorkersLeft)
+
+/** A review under another name, with a description, which a review thread may start. */
+const TRIAGE_SOP = REVIEW_SOP.replace("id: review\nname: review", "id: triage\nname: triage\ndescription: Sort a change.")
+
+/** An SOP whose only inbox takes verdicts: it has no message inbox. */
+const VERDICT_ONLY = `id: verdict
+name: verdict
+typedefs:
+  Verdict: {approve: bool, note: str}
+input:
+  verdicts: !Inbox(Verdict)
+nodes:
+  verdict:
+    kind: call
+    call: take
+    input:
+      from: \${input.verdicts}
+      take: all
+output: \${verdict.output.events}
+`
+
+/** The template's chat flow, its agent granted the `sop` group the test binds. */
+const SOP_CHAT = CHAT_FLOW.replace(
+  "tools: [toolbox, workspace, terminal, codex, claude, company]",
+  "tools: [toolbox, workspace, terminal, codex, claude, company, sop]",
+)
+
+/** minh's SOPs; kai, another employee, who lists review too; and lan, a person. */
+const FILES: Record<string, unknown> = {
+  ...LAN,
+  "shared/flows/chat.yaml": SOP_CHAT,
+  "people/minh/review.yaml": REVIEW_SOP,
+  "people/minh/triage.yaml": TRIAGE_SOP,
+  "people/minh/summarize.yaml": TASK_SOP,
+  "people/minh/verdict.yaml": VERDICT_ONLY,
+  "people/minh/person.yaml": person("minh", {
+    sops: ["review", "triage", "summarize", "verdict"].map((name) => ({ flow: `${name}.yaml` })),
+  }),
+  "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai", sops: [{ flow: "../minh/review.yaml" }] }),
+}
+
+/**
+ * An office over `FILES` and `more`, whose runs get the `sop` group's `start`, which calls the harness's SOP host as
+ * the employee's tool will: as the calling thread, by its call id.
+ */
+async function office(
+  fake: Awaited<ReturnType<typeof fakeLlm>>,
+  more: Record<string, unknown> = {},
+  defaults: Record<string, unknown> = {},
+) {
+  let h: HarnessOffice | undefined
+  const start: OfficeTool = {
+    description: "Start one of your SOPs.",
+    parameters: {
+      type: "object",
+      properties: { sop: { type: "string" }, inputs: { type: "object" } },
+      required: ["sop", "inputs"],
+    },
+    resumable: true,
+    call: async (args, options) => {
+      const callId = options!.callId!
+      const runId = callId.split("/")[0]!
+      const caller = { session: h!.store.sessionForRun(runId)!.id, runId }
+      return h!.harness.sops.start(caller, callId, String(args.sop), args.inputs as Record<string, unknown>)
+    },
+  }
+  h = await makeHarness(fake, { files: { ...FILES, ...more }, groups: { sop: { start } }, defaults })
+  return h
+}
+
+/** A chat of `handle`'s opened by the CEO, at its first turn. */
+async function chatOf(h: HarnessOffice, handle = "minh"): Promise<SessionRecord> {
+  const chat = await h.harness.startSession(handle, h.folder, { openedBy: CEO })
+  await waitFor(() => status(h, chat.id) === "idle", { what: "the chat at its turn" })
+  return h.store.getSession(chat.id)!
+}
+
+/** Session `sid` calling, from its newest run. */
+function caller(h: HarnessOffice, sid: string): SopCaller {
+  return { session: sid, runId: h.store.getSession(sid)!.run_ids.at(-1)! }
+}
+
+/** A call id of `sid`'s newest run no other call has. */
+let calls = 0
+function callOf(h: HarnessOffice, sid: string): string {
+  return `${caller(h, sid).runId}/work/1/${100 + calls++}`
+}
+
+/** The employee's start of `sop` from session `sid`, as the host's start. */
+async function startFrom(h: HarnessOffice, sid: string, sop: string, inputs: Record<string, unknown>): Promise<SessionRecord> {
+  const view = await h.harness.sops.start(caller(h, sid), callOf(h, sid), sop, inputs)
+  return h.store.getSession(view.thread)!
+}
+
+/** The status, code and message of the `HarnessError` `call` rejects with. */
+async function refusal(call: Promise<unknown>): Promise<[number, string, string]> {
+  try {
+    await call
+  } catch (error) {
+    if (error instanceof HarnessError) return [error.status, error.code, error.message]
+    throw error
+  }
+  throw new Error("expected a refusal")
+}
+
+/** What an id of no thread answers. */
+const unknown = (id: string): [number, string, string] => [404, "not_found", `no thread ${JSON.stringify(id)} was started from here`]
+
+/** Each keyed send thread `sid`'s run took: its inbox, its key and who made it, as its log holds them. */
+function keyedSends(h: HarnessOffice, sid: string): [string, string, Record<string, unknown>][] {
+  const SENT = "__start__."
+  const log = runLog(h, sid)
+  if (!fs.existsSync(log)) return []
+  return fs
+    .readFileSync(log, "utf8")
+    .split("\n")
+    .filter((line) => line.includes('"kind":"pool_commit"'))
+    .map((line) => JSON.parse(line).payload as Record<string, unknown>)
+    .filter((payload) => String(payload.key).startsWith(SENT) && typeof payload.send_key === "string")
+    .map((payload) => [String(payload.key).slice(SENT.length), payload.send_key as string, payload.by as Record<string, unknown>])
+}
+
+test("status, message and stop reach only the threads started below the caller; any other id answers as no thread does", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const mine = await startFrom(h, chat.id, "review", { change: "PR 1" })
+  const sibling = await startFrom(h, chat.id, "review", { change: "PR 2" })
+  const grandchild = await startFrom(h, mine.id, "triage", { change: "PR 3" })
+  const nephew = await startFrom(h, sibling.id, "triage", { change: "PR 4" })
+  const other = await chatOf(h)
+  const cousin = await startFrom(h, other.id, "review", { change: "PR 5" })
+  const kai = await chatOf(h, "kai")
+  const kais = await startFrom(h, kai.id, "review", { change: "PR 6" })
+  const personal = await h.harness.startSop("review", { change: "PR 7" }, { by: "lan", handle: "minh", cwd: h.folder })
+  // The chat reaches everything started below it, its grandchildren too.
+  const seen = (await h.harness.sops.status(caller(h, chat.id))) as ThreadView[]
+  expect(seen.map((view) => view.thread).sort()).toEqual([mine.id, sibling.id, grandchild.id, nephew.id].sort())
+  expect(((await h.harness.sops.status(caller(h, chat.id), nephew.id)) as ThreadView).thread).toBe(nephew.id)
+  // The first review reaches its own child alone: not a sibling's child, a sibling, its starter, itself, another
+  // chat's thread, another employee's, or a thread a person started.
+  const from = caller(h, mine.id)
+  expect(((await h.harness.sops.status(from)) as ThreadView[]).map((view) => view.thread)).toEqual([grandchild.id])
+  const outside = [nephew, sibling, chat, mine, cousin, kai, kais, personal].map((s) => s.id)
+  for (const id of [...outside, "01JA1H0000000000000000000Z", "summarize r1", ""]) {
+    expect(await refusal(h.harness.sops.status(from, id))).toEqual(unknown(id))
+    expect(await refusal(h.harness.sops.message(from, callOf(h, mine.id), id, "stop that"))).toEqual(unknown(id))
+    expect(await refusal(h.harness.sops.stop(from, id))).toEqual(unknown(id))
+  }
+  // Nothing outside was stopped or sent to.
+  for (const id of outside) expect(status(h, id)).not.toBe("ended")
+  for (const s of [nephew, sibling, cousin, kais, personal]) expect(keyedSends(h, s.id)).toEqual([])
+  for (const s of [chat, other, kai, mine, sibling, grandchild, nephew, cousin, kais, personal]) {
+    await h.harness.end(s.id).catch(() => {})
+  }
+})
+
+test("a message goes to the thread's message inbox, signed as the employee with the calling run, and the same call sends it once", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Reviewed." })
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const review = await startFrom(h, chat.id, "review", { change: "PR 1" })
+  await waitFor(() => status(h, review.id) === "idle" && !running(h.registry, review.id), { what: "the review at rest" })
+  const from = caller(h, chat.id)
+  const call = callOf(h, chat.id)
+  expect(await h.harness.sops.message(from, call, review.id, "Look at the tests first.")).toEqual({
+    thread: review.id,
+    sent: true,
+    as: "turn",
+  })
+  await waitFor(() => keyedSends(h, review.id).length === 1 && !running(h.registry, review.id), { what: "the message" })
+  // The same call again appends nothing.
+  await h.harness.sops.message(from, call, review.id, "Look at the tests first.")
+  await waitFor(() => !running(h.registry, review.id), { what: "the run at rest" })
+  expect(keyedSends(h, review.id)).toEqual([
+    ["messages", `sop:${call}`, { kind: "agent", name: "minh", run: from.runId, node: "work" }],
+  ])
+  await h.harness.sendValue(review.id, "verdicts", { approve: true, note: "fine" }, { by: CEO })
+  await waitFor(() => status(h, review.id) === "ended", { what: "the review's end" })
+  expect(JSON.stringify(fake.requests()[0])).toContain("Look at the tests first.")
+  // An ended thread isn't sent to, and says so.
+  expect(await h.harness.sops.message(from, callOf(h, chat.id), review.id, "And the docs.")).toEqual({
+    thread: review.id,
+    sent: false,
+    why: "it has ended: it is ended",
+  })
+  await h.harness.end(chat.id)
+})
+
+test("a message never reaches a typed inbox: a thread with no message inbox refuses it, and a queued thread isn't sent to", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, {}, { max_sop_threads: 1 })
+  const chat = await chatOf(h)
+  const verdict = await startFrom(h, chat.id, "verdict", {})
+  await waitFor(() => !running(h.registry, verdict.id), { what: "the verdict thread at rest" })
+  const from = caller(h, chat.id)
+  const [code, name] = await refusal(h.harness.sops.message(from, callOf(h, chat.id), verdict.id, '{"approve": true}'))
+  expect([code, name]).toEqual([409, "no_inbox"])
+  expect(keyedSends(h, verdict.id)).toEqual([])
+  // One thread holds the only slot while its run call runs: the next is queued, with no run to read a message.
+  const hold = h.hold()
+  const busy = startFrom(h, chat.id, "summarize", { task: "Sum up." })
+  await hold.entered
+  const queued = await startFrom(h, chat.id, "review", { change: "PR 1" })
+  expect(status(h, queued.id)).toBe("queued")
+  expect(await h.harness.sops.message(from, callOf(h, chat.id), queued.id, "Hello")).toEqual({
+    thread: queued.id,
+    sent: false,
+    why: "it is queued: it waits for a slot to run in, so nothing reads messages yet; send it again once it runs",
+  })
+  expect(((await h.harness.sops.status(from, queued.id)) as ThreadView).status).toBe("queued")
+  hold.release()
+  await busy.catch(() => {})
+  for (const s of [chat, verdict, queued]) await h.harness.end(s.id).catch(() => {})
+})
+
+test("stop ends a thread below the caller, and stopping it again says it had already stopped", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const review = await startFrom(h, chat.id, "review", { change: "PR 1" })
+  const from = caller(h, chat.id)
+  expect(await h.harness.sops.stop(from, review.id)).toEqual({ thread: review.id, stopped: true, why: null })
+  expect(status(h, review.id)).toBe("ended")
+  expect(await h.harness.sops.stop(from, review.id)).toEqual({
+    thread: review.id,
+    stopped: false,
+    why: "it had already stopped: it is ended",
+  })
+  await h.harness.end(chat.id)
+})
+
+test("status reads a thread's row and its run's log: where its run is, and who it waits on", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const review = await startFrom(h, chat.id, "review", { change: "PR 1" })
+  await waitFor(() => status(h, review.id) === "idle" && !running(h.registry, review.id), { what: "the review at rest" })
+  const view = (await h.harness.sops.status(caller(h, chat.id), review.id)) as ThreadView
+  expect(view).toEqual({
+    thread: review.id,
+    name: "review r1",
+    sop: "review",
+    status: "idle",
+    waiting_on: [],
+    note: null,
+    run: { status: "waiting", at: ["verdict", "heard"], failure: null },
+  })
+  for (const s of [chat, review]) await h.harness.end(s.id)
+})
+
+test("list names the SOPs the employee may start from the caller, with their descriptions, never one up its chain", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const all = ["review", "triage", "summarize", "verdict"]
+  const listed = await h.harness.sops.list(caller(h, chat.id))
+  expect(listed.map((each) => each.sop)).toEqual(all)
+  expect(listed.find((each) => each.sop === "triage")?.description).toBe("Sort a change.")
+  const review = await startFrom(h, chat.id, "review", { change: "PR 1" })
+  expect((await h.harness.sops.list(caller(h, review.id))).map((each) => each.sop)).toEqual(["triage", "summarize", "verdict"])
+  for (const s of [chat, review]) await h.harness.end(s.id)
+})
+
+test("the employee's sop_start held by an ask rule waits on its person's card: Yes starts the thread, No starts nothing", async () => {
+  const fake = await fakeLlm()
+  const call = (change: string) => ({ tool_calls: [{ name: "sop_start", arguments: { sop: "review", inputs: { change } } }] })
+  fake.script(
+    { match: "approve this one", ...call("PR 1") },
+    { match: "review r1", content: "Started." },
+    { match: "and this one", ...call("PR 2") },
+    { match: "the user said no", content: "Not started." },
+  )
+  const rules = stringify({ rules: [{ effect: "ask", kind: "tool", pattern: "host sop start review" }] })
+  const h = await office(fake, { "rules.yaml": rules })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "approve this one", { by: CEO })
+  const yes = await card(h, chat.id, "approval")
+  expect([yes.addressee, yes.approval?.reason]).toEqual([CEO, "an ask rule: host sop start review"])
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.answer(yes.id, YES, "option", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Started.") && status(h, chat.id) === "idle", { what: "the start" })
+  const [thread] = h.store.listSessions({ kind: "sop" })
+  expect(thread).toMatchObject({ opened_by: CEO, start_key: yes.call_id, started_from: { session_id: chat.id } })
+  await h.harness.prompt(chat.id, "and this one", { by: CEO })
+  const no = await waitFor(() => h.store.listQuestions({ sessionId: chat.id, status: "open", source: "approval" })[0], {
+    what: "the second card",
+  })
+  await h.harness.answer(no.id, "No, not now", "text", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Not started.") && status(h, chat.id) === "idle", { what: "the refusal" })
+  expect(h.store.listSessions({ kind: "sop" })).toHaveLength(1)
+  for (const s of [chat, thread!]) await h.harness.end(s.id)
+})
