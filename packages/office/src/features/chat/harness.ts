@@ -496,9 +496,10 @@ export class ChatHarness implements SessionHarness {
     const actor = new SessionActor(this.#ctx, session.id)
     actor.adoptRules(trust.rules)
     this.#actors.set(session.id, actor)
-    // HEAD moved since the checks read it: whoever left meanwhile is caught now that the thread is stored, before it
-    // runs, as offboarding catches them at a move.
-    if ((await git.head()) !== head) await this.offboard()
+    // HEAD moved since the checks read it (or can't be read now): whoever left meanwhile is caught now that the thread
+    // is stored, before it runs, as offboarding catches them at a move.
+    const moved = await git.head().then((now) => now !== head, () => true)
+    if (moved) await this.offboard()
     await actor.start()
     return this.store.getSession(session.id)!
   }
@@ -799,10 +800,10 @@ export class ChatHarness implements SessionHarness {
   /**
    * Offboarding: stops each live SOP thread of a person gone from `people/` at HEAD (`personRemoved`), and each one
    * whose person they were, its run ended `person_removed` and its result saying who left. A person whose file doesn't
-   * load isn't gone. Runs once at a time: HEAD moving meanwhile runs it again after. A stop that fails is logged by its
-   * type, and the others go on; never rejects.
+   * load isn't gone. Runs once at a time: a call while it runs (HEAD moved again, or a start was stored) runs it
+   * again after, and waits for that. A stop that fails is logged by its type, and the others go on; never rejects.
    */
-  offboard({ restoring = false }: { restoring?: boolean } = {}): Promise<void> {
+  offboard(): Promise<void> {
     if (this.#offboarding !== null) {
       this.#offboardAgain = true
       return this.#offboarding
@@ -810,14 +811,14 @@ export class ChatHarness implements SessionHarness {
     const run = async () => {
       do {
         this.#offboardAgain = false
-        await this.#offboardOnce(restoring)
+        await this.#offboardOnce()
       } while (this.#offboardAgain && !this.#closed)
     }
     this.#offboarding = run().finally(() => (this.#offboarding = null))
     return this.#offboarding
   }
 
-  async #offboardOnce(restoring: boolean): Promise<void> {
+  async #offboardOnce(): Promise<void> {
     const threads = this.store.listSessions({ status: [...LIVE], kind: "sop" })
     if (threads.length === 0 || this.#closed) return
     let repo: CompanyRepo
@@ -832,7 +833,9 @@ export class ChatHarness implements SessionHarness {
       if (left === undefined || left === null || this.#closed) continue
       const whose = left === thread.person ? `@${left}, its employee,` : `@${left}, its person,`
       try {
-        await this.#actor(thread.id, { restoring }).stop(PERSON_REMOVED, `Stopped: ${whose} left the company.`)
+        // At restore, before the thread's own restore picks it up.
+        const actor = this.#actor(thread.id, { restoring: this.#restoring })
+        await actor.stop(PERSON_REMOVED, `Stopped: ${whose} left the company.`)
       } catch (error) {
         // Ended meanwhile, or the office stops.
         if (error instanceof HarnessError) continue
@@ -1294,7 +1297,7 @@ export class ChatHarness implements SessionHarness {
     try {
       await this.#slots.refresh()
       // First, so no thread of a person who left resumes or starts.
-      await this.offboard({ restoring: true })
+      await this.offboard()
       for (const session of restoreOrder(this.store.listSessions({ status: [...LIVE] }))) {
         if (this.#closed) return
         if (session.harness !== "yian") continue
