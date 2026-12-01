@@ -712,26 +712,25 @@ export class ChatHarness implements SessionHarness {
   }
 
   /**
-   * Sets the cost cap of session `sessionId`'s cap tree, its root's, to `usd` as `by` (the root's approver when null),
-   * who must be the root's approver or the manager of its person (`checkRaise`): 403 `forbidden` for anyone else,
-   * before anything else happens. A yian session raises it through its actor (`SessionActor.setCostCap`), else, once
-   * it ended, through a live thread of its tree; then the tree's other live threads wake (`capRaised`). A Codex
+   * Sets the cost cap of session `sessionId`'s cap tree, its root's, to `usd` as `by`, who must be the root's approver
+   * or the manager of its person (`checkRaise`): 403 `forbidden` for anyone else, before anything else happens. A yian
+   * session raises it through its actor (`SessionActor.setCostCap`), else, once it ended, through the first live
+   * thread of its tree; then the tree's other live threads wake (`capRaised`). A Codex
    * session's cap is the Codex sessions', and a Claude Code session has none (422 `not_supported`). Returns the stored
    * session `sessionId`; 404 `not_found` for no session, and 409 `not_live` when no thread of the tree is live.
    */
-  async setCostCap(sessionId: string, usd: number, { by = null }: { by?: string | null } = {}): Promise<SessionRecord> {
+  async setCostCap(sessionId: string, usd: number, { by }: { by: string }): Promise<SessionRecord> {
     this.#running()
     const session = this.store.getSession(sessionId)
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
-    if (by !== null) await checkRaise(this.office.git, this.store, session, by)
+    await checkRaise(this.office.git, this.store, session, by)
     const claude = this.#claudeFor(sessionId)
     if (claude) return claude.notSupported(sessionId)
     const codex = this.#codexFor(sessionId, notSupported)
     if (codex) return codex.setCostCap(sessionId, usd)
     const live = this.store.capTree(capRootId(session)).filter((s) => s.harness === "yian" && LIVE.includes(s.status))
-    // A root that ended still takes a raise for the threads it left running: one of theirs raises it.
-    const through = LIVE.includes(session.status) ? undefined : live.find((s) => this.#actors.has(s.id))
-    const raiser = this.#actor(through?.id ?? sessionId)
+    // A root that ended still takes a raise for the threads it left running: the first of them raises it.
+    const raiser = this.#actor(LIVE.includes(session.status) ? sessionId : (live[0]?.id ?? sessionId))
     await raiser.setCostCap(usd)
     await Promise.all(
       live

@@ -18,6 +18,7 @@ import type { Delivery } from "../../../src/runtime/worker/job.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
 import { person } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
+import { CEO } from "../../server/helpers.ts"
 import {
   ACCESS,
   ASK_QUESTION,
@@ -1225,7 +1226,7 @@ test("over the cap a switch with a question open waits for a raise", async () =>
   const refused = await rejection(h.harness.answer(q.id, "A", "option"))
   expect([refused.status, refused.code]).toEqual([409, "not_open"])
   expect(h.store.getQuestion(q.id)?.status).toBe("open")
-  await h.harness.setCostCap(s.id, 10)
+  await h.harness.setCostCap(s.id, 10, { by: CEO })
   await waitFor(() => h.store.getQuestion(q.id)?.status === "stale" && status(h, s.id) === "idle", {
     what: "the fresh run after the raise",
   })

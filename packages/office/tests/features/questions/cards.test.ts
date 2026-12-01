@@ -1525,7 +1525,7 @@ test("a side chat opened at its cap answers nothing until its cap is raised", as
   const side = await h.office.cards!.openSide(q.id, "why?")
   await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
   expect(fake.requests()).toHaveLength(1)
-  await h.harness.setCostCap(side.id, 1)
+  await h.harness.setCostCap(side.id, 1, { by: CEO })
   await waitFor(() => texts(h, side.id).length === 1 && status(h, side.id) === "idle", { what: "the side reply" })
   expect(texts(h, side.id)).toEqual(["Quota."])
   // The first message, after the seed.
@@ -1546,7 +1546,7 @@ test("a side chat reopened at its cap gets no turn until its cap is raised", asy
   expect(again.id).toBe(side.id)
   await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
   expect(fake.requests()).toHaveLength(2)
-  await h.harness.setCostCap(side.id, 20)
+  await h.harness.setCostCap(side.id, 20, { by: CEO })
   await waitFor(() => texts(h, side.id).length === 2 && status(h, side.id) === "idle", { what: "the side reply" })
   expect(await lastUser(fake, 3)).toBe("how often?")
 })
