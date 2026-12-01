@@ -1,0 +1,121 @@
+/** What the office reads of a flow it runs as a session's, from the flow loaded at the session's pinned commit: its
+ *  inputs, its inboxes and their item types, its message inbox, and the inboxes its agents steer from. */
+import path from "node:path"
+import type { ComposedFlow } from "@ngocbh/yian"
+import { loadConfined } from "./flows.ts"
+
+/** An inbox input's items: whether they are messages (`Inbox(Message)`), which take text, and their type as Yian
+ *  resolved it, which Yian's `send` checks a value against. */
+export interface InboxShape {
+  readonly message: boolean
+  readonly item: unknown
+}
+
+/**
+ * A flow's shape. `inputs` are the names it declares, in order; `memories` those that are memories. `inboxes` are its
+ * inbox inputs, by name. `message` is its message inbox: the input `messages` when it is an `Inbox(Message)`, else
+ * null. `steer` are the inboxes its agents read as steer inboxes (`steer_inbox:`), each once, in node order, a
+ * child's own inbox input counted as the input it is passed.
+ */
+export interface FlowShape {
+  readonly inputs: readonly string[]
+  readonly memories: readonly string[]
+  readonly inboxes: ReadonlyMap<string, InboxShape>
+  readonly message: string | null
+  readonly steer: readonly string[]
+}
+
+/** The input a flow's message inbox is, when it is an inbox of messages. */
+const MESSAGE_INBOX = "messages"
+
+/** yian's reserved wiring key an agent's `steer_inbox:` rides (`STEER_INBOX_KEY`), which yian doesn't export. Only
+ *  `steer_inbox:` sets it: yian refuses a flow's own input or variable named with a leading `__`. */
+const STEER_INBOX_KEY = "__steer_inbox"
+
+/** A resolved type as the shape reads it; yian exports none of its classes. */
+interface Type {
+  kind?: string
+  element?: Type
+  required?: ReadonlySet<string>
+}
+
+/** A compiled node as the shape reads it: its kind, whether it reads a steer inbox, a start node's params, and its
+ *  static child flows (a call's, loop's or map's, and an agent's flow tools). */
+interface Node {
+  kind?: string
+  steerInbox?: boolean
+  params?: readonly { name: string; contract?: { type?: Type } | null }[]
+  originChildren?(): readonly unknown[]
+}
+
+/** A compiled flow as the shape walks it. */
+interface Compiled {
+  startId: string
+  nodes: ReadonlyMap<string, Node>
+  wiring: ReadonlyMap<string, ReadonlyMap<string, { source: unknown }>>
+}
+
+/** The shape of the flow at `flow`, relative to `pin`, loaded confined to it (`loadConfined`). Throws what the load
+ *  throws: the flow doesn't load, or isn't a file inside `pin`. */
+export async function readShape(pin: string, flow: string): Promise<FlowShape> {
+  return flowShape(await loadConfined(pin, path.join(pin, flow)))
+}
+
+/** The shape of the loaded `flow`. */
+export function flowShape(flow: ComposedFlow): FlowShape {
+  const inputs: string[] = []
+  const memories: string[] = []
+  const inboxes = new Map<string, InboxShape>()
+  for (const parameter of flow.input) {
+    inputs.push(parameter.name)
+    const type = parameter.contract?.type as Type | undefined
+    if (type?.kind === "memory") memories.push(parameter.name)
+    if (type?.kind === "inbox") inboxes.set(parameter.name, { message: isMessage(type.element), item: type.element })
+  }
+  const message = inboxes.get(MESSAGE_INBOX)?.message === true ? MESSAGE_INBOX : null
+  const top = new Map([...inboxes.keys()].map((name) => [name, name]))
+  return { inputs, memories, inboxes, message, steer: steerInboxes(flow.compiled as unknown as Compiled, top) }
+}
+
+/** Whether `item` is a message: a record with a role and parts, as yian's `Message` is. */
+function isMessage(item: Type | undefined): boolean {
+  return item?.kind === "object" && item.required?.has("role") === true && item.required.has("parts")
+}
+
+/**
+ * The flow's inboxes each agent of `graph` reads as its steer inbox, each once, in node order. `aliases` names, by
+ * each inbox input of `graph`, the flow's inbox it is: a child's inbox input wired from a plain `${input.<name>}` of
+ * its parent's is the parent's inbox. A steer inbox read from anything else names no inbox of the flow.
+ */
+function steerInboxes(graph: Compiled, aliases: ReadonlyMap<string, string>): string[] {
+  const found: string[] = []
+  const walk = (at: Compiled, names: ReadonlyMap<string, string>) => {
+    for (const [id, node] of at.nodes) {
+      const wiring = at.wiring.get(id)
+      if (node.kind === "agent" && node.steerInbox === true) {
+        const inbox = aliasOf(wiring?.get(STEER_INBOX_KEY)?.source, names)
+        if (inbox !== null && !found.includes(inbox)) found.push(inbox)
+      }
+      for (const child of (node.originChildren?.() ?? []) as Compiled[]) {
+        const params = child.nodes.get(child.startId)?.params ?? []
+        const passed = new Map<string, string>()
+        for (const param of params) {
+          if (param.contract?.type?.kind !== "inbox") continue
+          const inbox = aliasOf(wiring?.get(param.name)?.source, names)
+          if (inbox !== null) passed.set(param.name, inbox)
+        }
+        if (passed.size > 0) walk(child, passed)
+      }
+    }
+  }
+  walk(graph, aliases)
+  return found
+}
+
+/** The flow's inbox a wiring `source` reads: a `${input.<name>}` (yian accepts spaces inside the braces) of an inbox
+ *  input in `names`; else null. */
+function aliasOf(source: unknown, names: ReadonlyMap<string, string>): string | null {
+  if (typeof source !== "string") return null
+  const read = /^\$\{input\.([^.{}]+)\}$/u.exec(source.replace(/\s/gu, ""))
+  return read === null ? null : (names.get(read[1]!) ?? null)
+}

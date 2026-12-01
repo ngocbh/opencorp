@@ -382,3 +382,124 @@ export function envGit(dir: string) {
     },
   }
 }
+
+// SOP flows: none is shaped as a chat. Each declares only what it reads.
+
+/** The record type of the `person` input the office binds, as the chat flow declares it. */
+const PERSON_TYPEDEF = "  Person: {name: str, handle: str, title: str, company: str, reports_to: str}\n"
+
+/** An SOP with no inbox: its agent does the task it was started with, as its person, for who it talks with, and
+ *  ends. */
+export const TASK_SOP = `id: summarize
+name: summarize
+typedefs:
+${PERSON_TYPEDEF}input:
+  task: !str
+  person: !Person
+  talking_to: !str
+nodes:
+  work:
+    kind: agent
+    input:
+      task: \${input.task}
+      person: \${input.person}
+      talking_to: \${input.talking_to}
+    output: !str
+    system_prompt: "You are \${person.name}. \${talking_to}"
+    prompt: "\${task}"
+output: \${work.output}
+`
+
+/** An SOP with a typed inbox and a message inbox: it takes a verdict and what people said, then its agent, which
+ *  steers from the messages, reviews the change it was started with. */
+export const REVIEW_SOP = `id: review
+name: review
+typedefs:
+  Verdict: {approve: bool, note: str}
+input:
+  change: !str
+  messages: !Inbox(Message)
+  verdicts: !Inbox(Verdict)
+nodes:
+  verdict:
+    kind: call
+    call: take
+    input:
+      from: \${input.verdicts}
+      take: all
+  heard:
+    kind: call
+    call: take
+    input:
+      from: \${input.messages}
+      take: all
+  work:
+    kind: agent
+    steer_inbox: \${input.messages}
+    input:
+      change: \${input.change}
+      verdicts: \${verdict.output.events}
+      said: \${heard.output.events}
+    output: !Optional(str)
+    system_prompt: "Review \${change}. Verdicts: \${verdicts}"
+    prompt:
+      - \${said}
+output: \${work.output}
+`
+
+/** An SOP that takes its model per turn, as the chat does: a `model` input, and a `queued` inbox the person's
+ *  `/model` action goes to. It takes what was sent to either inbox once, then its agent does the task. */
+export const STEADY_SOP = `id: steady
+name: steady
+typedefs:
+  Model: {provider: str, model: str}
+input:
+  task: !str
+  messages: !Inbox(Message)
+  queued: !Inbox(Message)
+  model: !Optional(Model) null
+nodes:
+  heard:
+    kind: call
+    call: take
+    input:
+      from:
+        - \${input.messages}
+        - \${input.queued}
+      take: all
+  work:
+    kind: agent
+    llm_config:
+      provider: \${input.model?.provider}
+      model: \${input.model?.model}
+    input:
+      task: \${input.task}
+      said: \${[e.event for e in heard.output.events]}
+    output: !Optional(str)
+    system_prompt: "\${task}"
+    prompt:
+      - \${said}
+output: \${work.output}
+`
+
+/** An SOP whose agent keeps notes: it may read and append to the SOP's notes, and tries to append to its person's
+ *  profile, which an SOP only reads. */
+export const NOTES_SOP = `id: noted
+name: noted
+input:
+  task: !str
+  notes: !FileMemory
+  profile: !FileMemory
+nodes:
+  work:
+    kind: agent
+    tools: [{notes: [read, append]}, {profile: [read, append]}]
+    input:
+      notes: \${input.notes}
+      profile: \${input.profile}
+      task: \${input.task}
+    output: !str
+    system_prompt: "<memory name=\\"notes\\">\${notes}</memory><memory name=\\"profile\\">\${profile}</memory>"
+    prompt: "\${task}"
+output: \${work.output}
+`
