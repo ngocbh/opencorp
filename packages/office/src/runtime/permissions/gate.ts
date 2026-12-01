@@ -101,7 +101,7 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
     policy.mode === "dontAsk"
       ? { verdict: "refuse", reason: dontAskRefusal(reason) }
       : { verdict: "ask", reason, rules }
-  const words = toolWords(source)
+  const words = toolWords(source, call.arguments)
   if (words === null) return asks(UNNAMED)
   const own = policy.rules.filter((r) => r.kind === "tool" && toolRuleMatches(r.pattern, words))
   const denied = own.find((r) => r.effect === "deny")
@@ -135,6 +135,9 @@ function row(
     if ((source.group === "codex" || source.group === "claude") && source.tool === "start") {
       return mode === "ask" ? asks("Ask mode", exact) : { verdict: "run", note: HARNESS }
     }
+    if (source.group === SOP_START.group && source.tool === SOP_START.tool) {
+      return mode === "ask" ? asks("Ask mode", exact) : { verdict: "run", note: null }
+    }
     return { verdict: "run", note: null }
   }
   if (source.kind === "memory") return { verdict: "run", note: null }
@@ -150,6 +153,32 @@ function row(
 }
 
 const UNREAD_WRAPS = "the module tools this flow calls can't be read"
+
+/** Where an employee's start of an SOP comes from, as a call: its `sop` group's `start`, whose arguments name the SOP. */
+const SOP_START = { kind: "host", group: "sop", tool: "start" } as const
+
+/**
+ * What a start of SOP `sop`, whose own steps call module tools `wraps` (null: every module tool), is judged to do
+ * under `policy`, the new thread's: as granting its flow is, since its steps' calls run ungated. A deny rule on a
+ * module tool it calls refuses it in every mode, and in `dontAsk` each must be covered by an allow rule. An
+ * `employee`'s start is also its host call, `host sop start <sop>`, decided as `decideCall` decides it: a deny rule
+ * refuses it, and an ask rule, `ask` mode or a rules file that doesn't load asks (`dontAsk` refuses). A person's start
+ * runs once its modules pass, as the person is the approver whom it would ask; but while a rules file doesn't load it
+ * is refused, since that file's deny rules can't be known and it has no card to ask on.
+ */
+export function decideSopStart(
+  { sop, wraps, employee }: { sop: string; wraps: readonly WrappedTool[] | null; employee: boolean },
+  policy: CallPolicy,
+): CallDecision {
+  const wrapped = refusedWraps(wraps, policy)
+  if (wrapped !== null) return wrapped
+  if (employee) return decideCall({ tool: "sop_start", source: SOP_START, arguments: { sop }, attempt: 1 }, policy)
+  // A file's deny rules can't be known while it doesn't load, and a person's start has no card to ask on.
+  if (policy.blocked !== null) {
+    return { verdict: "refuse", reason: `Not started: ${policy.blocked}, so its rules can't be weighed; fix it first.` }
+  }
+  return { verdict: "run", note: null }
+}
 
 /** A granted flow's note when it calls module tools: granting the flow approved them. */
 function wrapsNote(wraps: readonly WrappedTool[] | null): string | null {

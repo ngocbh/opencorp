@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { ConnectionName, GitId, Handle, MessageText, ModelName, Timestamp, Ulid } from "./common"
 import { SopName } from "./company"
+import { SOP_RESULT_BYTES } from "../constants"
 
 /**
  * A harness session's token counts as the harness reports them, on the harness's own login; the office
@@ -48,6 +49,39 @@ export const Session = z.strictObject({
    * own cap: a chat, or a thread a person started.
    */
   cap_session_id: Ulid.nullable().default(null),
+  /**
+   * The thread an SOP thread was started from: that session, the run it was started from and the node that started
+   * it (null for a start a person typed there), and whether the start took that thread's trust (`trusted`: its
+   * employee's call, or a start its approver typed). The thread's run is linked to that run once it is admitted, and
+   * only a trusted start puts it below that thread for the employee's SOP tools. Null for a thread a person started on
+   * the home screen, and for every other session.
+   */
+  started_from: z
+    .strictObject({
+      session_id: Ulid,
+      run_id: z.string().min(1),
+      node_id: z.string().min(1).nullable(),
+      trusted: z.boolean().default(false),
+    })
+    .nullable()
+    .default(null),
+  /**
+   * The key of an employee's start of this SOP thread: the call that started it (Yian's call id, which begins with the
+   * starting run's id), unique among sessions, so the same call made again finds this thread. Null for a start a
+   * person made.
+   */
+  start_key: z.string().min(1).nullable().default(null),
+  /**
+   * An SOP thread's result, stored as it ends: its run's output as text, or why it failed or was stopped, cut to
+   * `SOP_RESULT_BYTES` with a note that it was cut. Its starter's message inbox gets it as one message. Null while
+   * the thread runs, and for every other session.
+   */
+  result: z.string().max(SOP_RESULT_BYTES).nullable().default(null),
+  /** When the run of the thread's starter got its result; null until then, and for good when the thread has no
+   *  starter, or its starter has no message inbox or has ended. */
+  result_delivered_at: Timestamp.nullable().default(null),
+  /** When the thread's person dismissed its result, which clients then stop showing; null until then. */
+  result_dismissed_at: Timestamp.nullable().default(null),
   /**
    * While status is waiting: who must act (answer an open question, or raise the cost cap), in the order
    * those opened. Empty otherwise.

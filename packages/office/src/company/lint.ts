@@ -7,7 +7,10 @@ import { loadSkillDir, type Skill, SkillError } from "@ngocbh/yian/skills"
 import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
-import { errno, FlowOutsideRepo, loadConfined, outsideRoot, resolvePath, type UsedModule } from "./flows.ts"
+import {
+  errno, FlowOutsideRepo, loadConfined, MAX_MODULE_FILE, outsideRoot, readModuleBytes, resolvePath, type UnreadUse,
+  type UsedModule,
+} from "./flows.ts"
 import { type RepoIssue, repoIssue } from "./issues.ts"
 import { type CompanyRepo, profilePath } from "./loader.ts"
 import { labelProblems, MCP_SERVER_NAME, shownAssetToolName, TOOL_NAME } from "./naming.ts"
@@ -383,7 +386,8 @@ function outsideImports(root: string, modules: readonly UsedModule[]): string[] 
       const where = (rel: string) => `tool module ${path.relative(root, start)}${file === start ? "" : ` (in ${rel})`}`
       let imports: string[]
       try {
-        imports = scannedImports(fs.readFileSync(file, "utf8"), file)
+        // Read as a flow is: a FIFO or a device in a module's place can't hang or flood the lint.
+        imports = scannedImports(readModuleBytes(root, file).toString("utf8"), file)
       } catch {
         continue // yian refuses a module it can't import, naming it
       }
@@ -424,92 +428,126 @@ function outsideImports(root: string, modules: readonly UsedModule[]): string[] 
  *  chat's shape. */
 async function* checkFlows(repo: CompanyRepo): AsyncIterable<RepoIssue> {
   const used: UsedModule[] = []
+  const unread: UnreadUse[] = []
   /** The flow files whose agents were read for `ask_user`. */
   const asked = new Set<string>()
   for (const [handle, person] of sorted(repo.people)) {
-    const file = personPath(handle)
     if (person.kind === "agent" && !person.main) {
-      yield repoIssue(file, "person.no_main", "agents need a main flow")
+      yield repoIssue(personPath(handle), "person.no_main", "agents need a main flow")
     }
-    const base = path.join(repo.root, "people", handle)
     const refs: [ref: string, isMain: boolean][] = person.main ? [[person.main, true]] : []
     for (const { flow } of [...person.sops, ...person.routines]) refs.push([flow, false])
-    for (const [ref, isMain] of refs) {
-      if (ref.includes("\0")) {
-        yield repoIssue(file, "person.flow_invalid", `${JSON.stringify(ref)}: embedded null byte`)
-        continue
-      }
-      const resolved = resolvePath(path.resolve(base, ref))
-      // The worker joins the ref under the session's pinned worktree, where an absolute path names no file; read
-      // as absolute, it would name the live clone rather than the pinned commit. The message shows only the file
-      // name, never the folders above the repo. An absolute ref outside the repo is reported below as outside it.
-      if (path.isAbsolute(ref) && !outsideRoot(repo.root, resolved)) {
-        yield repoIssue(file, "person.flow_invalid",
-          `flow path .../${path.basename(ref)} is absolute; write it relative to people/${handle}/`)
-        continue
-      }
-      if (!outsideRoot(repo.root, resolved) && !isFile(resolved)) {
-        yield repoIssue(file, "person.flow_missing", `${ref} does not exist`)
-        continue
-      }
-      let flow: ComposedFlow
-      const modules: UsedModule[] = []
-      try {
-        flow = await loadConfined(repo.root, resolved, { modules })
-      } catch (error) {
-        if (error instanceof FlowOutsideRepo) {
-          yield repoIssue(file, "person.flow_outside_repo", `${ref}: ${error.message}`)
-        } else if (error instanceof LoadError) {
-          yield repoIssue(file, "person.flow_invalid", `${ref}: ${error.message}`)
-        } else {
-          // A system error or RangeError from a child file, or a surprise.
-          const what = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-          yield repoIssue(file, "person.flow_invalid", `${ref}: ${what}`)
-        }
-        continue
-      }
-      used.push(...modules)
-      if (!asked.has(resolved)) {
-        asked.add(resolved)
-        const nodes = askUserAgents(flow)
-        if (nodes.length > 0) yield askUserIssue(path.relative(resolvePath(repo.root), resolved), nodes)
-      }
-      for (const message of outsideImports(repo.root, modules)) {
-        yield repoIssue(file, "person.module_import_outside", `${ref}: ${message}`)
-      }
-      // yian loads a library (a file of defs) but won't run one.
-      if (flow.library !== null) {
-        yield repoIssue(file, "person.flow_invalid",
-          `${ref} is a library (defs: and no nodes:), which can't run; import it with uses: and call a def`)
-        continue
-      }
-      const instruments = instrumentAgents(flow)
-      for (const { node, groups } of instruments.filter((agent) => !agent.steered)) {
-        yield repoIssue(file, "person.instrument_unsteered",
-          `${ref}'s agent ${node} grants ${groups.join(" and ")} but reads no steer inbox, so Esc can't reach a turn`
-          + " of the harness it waits on; set `steer_inbox:` on it, as the template's shared/flows/chat.yaml does")
-      }
-      if (!isMain) {
-        const unused = unusedHarnesses(ref, handle, new Set(instruments.flatMap((agent) => agent.groups)), person.tools)
-        if (unused !== null) yield repoIssue(file, "person.harness_not_used", unused, "warning")
-        continue
-      }
-      const declared = new Set(flow.input.map((parameter) => parameter.name))
-      const missing = MAIN_INPUTS.filter((name) => !declared.has(name))
-      if (missing.length > 0) {
-        const names = missing.length > 1 ? `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)}` : missing[0]
-        const [them, s] = missing.length > 1 ? ["them", "s"] : ["it", ""]
-        yield repoIssue(file, "person.main_inputs_missing",
-          `${ref} doesn't declare the ${names} input${s}; the office passes ${them} to a main flow and Yian refuses`
-          + ` inputs a flow doesn't declare, so declare ${them} under input: as the template's`
-          + " shared/flows/chat.yaml does")
-        continue
-      }
-      for (const problem of chatShapeProblems(ref, flow)) yield repoIssue(file, "person.main_chat_shape", problem)
-    }
+    for (const [ref, isMain] of refs) yield* flowRefIssues(repo, handle, ref, isMain, { used, asked, unread })
   }
   yield* sharedAskUser(repo.root, asked)
   yield* moduleAliases(repo.root, used)
+  yield* unreadUses(unread)
+}
+
+/** A `flow.uses_unread` error for each of `unread`, once: a module the office can't see could get round a rule on the
+ *  alias it has elsewhere. */
+function* unreadUses(unread: readonly UnreadUse[]): Iterable<RepoIssue> {
+  const seen = new Set<string>()
+  for (const { flow, alias } of unread) {
+    const key = `${flow}\0${alias}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    yield repoIssue(flow, "flow.uses_unread", alias === null
+      ? "the office's lint can't list the tool modules this flow's steps and agents reach, so the rules on tool"
+        + " modules can't be checked against it"
+      : `the office's lint can't read the uses: entry ${alias} as a path, so it can't tell whether it imports a tool`
+        + ` module, which the rules on tool modules name by its alias; write the path plainly, as ${alias}: ./path`)
+  }
+}
+
+/**
+ * The problems of flow `ref`, which `handle` lists in `repo` (as their main flow when `isMain`), as `checkFlows` finds
+ * them. The tool modules it reaches go into `used`, and the `uses:` entries the office can't read into `unread`; its
+ * agents are read for `ask_user` unless `asked` has its file, which then joins `asked`.
+ */
+async function* flowRefIssues(
+  repo: CompanyRepo,
+  handle: string,
+  ref: string,
+  isMain: boolean,
+  { used, asked, unread }: { used: UsedModule[]; asked: Set<string>; unread: UnreadUse[] },
+): AsyncIterable<RepoIssue> {
+  const person = repo.people.get(handle)!
+  const file = personPath(handle)
+  const base = path.join(repo.root, "people", handle)
+  if (ref.includes("\0")) {
+    yield repoIssue(file, "person.flow_invalid", `${JSON.stringify(ref)}: embedded null byte`)
+    return
+  }
+  const resolved = resolvePath(path.resolve(base, ref))
+  // The worker joins the ref under the session's pinned worktree, where an absolute path names no file; read
+  // as absolute, it would name the live clone rather than the pinned commit. The message shows only the file
+  // name, never the folders above the repo. An absolute ref outside the repo is reported below as outside it.
+  if (path.isAbsolute(ref) && !outsideRoot(repo.root, resolved)) {
+    yield repoIssue(file, "person.flow_invalid",
+      `flow path .../${path.basename(ref)} is absolute; write it relative to people/${handle}/`)
+    return
+  }
+  if (!outsideRoot(repo.root, resolved) && !isFile(resolved)) {
+    yield repoIssue(file, "person.flow_missing", `${ref} does not exist`)
+    return
+  }
+  let flow: ComposedFlow
+  const modules: UsedModule[] = []
+  const unreadHere: UnreadUse[] = []
+  try {
+    flow = await loadConfined(repo.root, resolved, { modules, unread: unreadHere })
+  } catch (error) {
+    if (error instanceof FlowOutsideRepo) {
+      yield repoIssue(file, "person.flow_outside_repo", `${ref}: ${error.message}`)
+    } else if (error instanceof LoadError) {
+      yield repoIssue(file, "person.flow_invalid", `${ref}: ${error.message}`)
+    } else {
+      // A system error or RangeError from a child file, or a surprise.
+      const what = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+      yield repoIssue(file, "person.flow_invalid", `${ref}: ${what}`)
+    }
+    return
+  }
+  used.push(...modules)
+  unread.push(...unreadHere)
+  if (!asked.has(resolved)) {
+    asked.add(resolved)
+    const nodes = askUserAgents(flow)
+    if (nodes.length > 0) yield askUserIssue(path.relative(resolvePath(repo.root), resolved), nodes)
+  }
+  for (const message of outsideImports(repo.root, modules)) {
+    yield repoIssue(file, "person.module_import_outside", `${ref}: ${message}`)
+  }
+  // yian loads a library (a file of defs) but won't run one.
+  if (flow.library !== null) {
+    yield repoIssue(file, "person.flow_invalid",
+      `${ref} is a library (defs: and no nodes:), which can't run; import it with uses: and call a def`)
+    return
+  }
+  const instruments = instrumentAgents(flow)
+  for (const { node, groups } of instruments.filter((agent) => !agent.steered)) {
+    yield repoIssue(file, "person.instrument_unsteered",
+      `${ref}'s agent ${node} grants ${groups.join(" and ")} but reads no steer inbox, so Esc can't reach a turn`
+      + " of the harness it waits on; set `steer_inbox:` on it, as the template's shared/flows/chat.yaml does")
+  }
+  if (!isMain) {
+    const unused = unusedHarnesses(ref, handle, new Set(instruments.flatMap((agent) => agent.groups)), person.tools)
+    if (unused !== null) yield repoIssue(file, "person.harness_not_used", unused, "warning")
+    return
+  }
+  const declared = new Set(flow.input.map((parameter) => parameter.name))
+  const missing = MAIN_INPUTS.filter((name) => !declared.has(name))
+  if (missing.length > 0) {
+    const names = missing.length > 1 ? `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)}` : missing[0]
+    const [them, s] = missing.length > 1 ? ["them", "s"] : ["it", ""]
+    yield repoIssue(file, "person.main_inputs_missing",
+      `${ref} doesn't declare the ${names} input${s}; the office passes ${them} to a main flow and Yian refuses`
+      + ` inputs a flow doesn't declare, so declare ${them} under input: as the template's`
+      + " shared/flows/chat.yaml does")
+    return
+  }
+  for (const problem of chatShapeProblems(ref, flow)) yield repoIssue(file, "person.main_chat_shape", problem)
 }
 
 /** A `flow.ask_user` error for each flow in `shared/flows/` not in `asked` that grants `ask_user`, such as the flows
@@ -874,6 +912,15 @@ function suggestedName(name: string): string | null {
   return SopName.safeParse(made).success ? made : null
 }
 
+/** An SOP issue and what it is about: the person whose file it is in, and the SOP names (or the resolved flow) it
+ *  concerns there, so one SOP's lint (`lintSop`) can pick its own. */
+interface SopIssue {
+  readonly issue: RepoIssue
+  readonly handle: string
+  readonly names: ReadonlySet<string>
+  readonly resolved: string | null
+}
+
 /**
  * Each SOP has a name (its own, or its flow file's stem), which a person lists once and which names one flow across
  * the company, since every run of one SOP shares its notes; a person who lists one flow under two names gets a
@@ -882,12 +929,19 @@ function suggestedName(name: string): string | null {
  * in the repo, is left to `checkFlows`, which reports it.
  */
 async function* checkSops(repo: CompanyRepo): AsyncIterable<RepoIssue> {
+  for await (const { issue } of sopIssues(repo)) yield issue
+}
+
+/** `checkSops`'s issues, each with what it is about. */
+async function* sopIssues(repo: CompanyRepo): AsyncIterable<SopIssue> {
   /** Each valid name, by the resolved flow it names, with the handles that list it so. */
   const named = new Map<string, Map<string, Set<string>>>()
   const loaded = new Map<string, ComposedFlow | null>()
   for (const [handle, person] of sorted(repo.people)) {
     const file = personPath(handle)
     const base = path.join(repo.root, "people", handle)
+    const about = (issue: RepoIssue, names: Iterable<string>, resolved: string | null = null): SopIssue =>
+      ({ issue, handle, names: new Set(names), resolved })
     const counts = new Map<string, number>()
     const checked = new Set<string>()
     /** Each flow this person lists, by its resolved path: the ref it is first listed by, and its valid names. */
@@ -896,9 +950,9 @@ async function* checkSops(repo: CompanyRepo): AsyncIterable<RepoIssue> {
       const name = sopName(sop)
       if (!SopName.safeParse(name).success) {
         const suggested = suggestedName(name)
-        yield repoIssue(file, "sop.name_invalid", `${sop.flow} is named ${JSON.stringify(name)} after its file,`
+        yield about(repoIssue(file, "sop.name_invalid", `${sop.flow} is named ${JSON.stringify(name)} after its file,`
           + " which isn't an SOP name: lowercase letters and digits, with single - or _ between them; give the entry"
-          + ` a name${suggested === null ? "" : `, such as \`name: ${suggested}\``}`)
+          + ` a name${suggested === null ? "" : `, such as \`name: ${suggested}\``}`), [name])
       } else {
         counts.set(name, (counts.get(name) ?? 0) + 1)
       }
@@ -917,18 +971,21 @@ async function* checkSops(repo: CompanyRepo): AsyncIterable<RepoIssue> {
       checked.add(resolved)
       if (!loaded.has(resolved)) loaded.set(resolved, await loadedFlow(repo.root, resolved))
       const flow = loaded.get(resolved)
-      if (flow != null) for (const [code, message] of sopFlowProblems(sop.flow, flow)) yield repoIssue(file, code, message)
+      if (flow == null) continue
+      for (const [code, message] of sopFlowProblems(sop.flow, flow)) {
+        yield about(repoIssue(file, code, message), [name], resolved)
+      }
     }
     for (const [name, count] of counts) {
       if (count < 2) continue
-      yield repoIssue(file, "sop.listed_twice",
-        `the SOP name ${name} is listed ${count === 2 ? "twice" : `${count} times`}; list each SOP once`)
+      yield about(repoIssue(file, "sop.listed_twice",
+        `the SOP name ${name} is listed ${count === 2 ? "twice" : `${count} times`}; list each SOP once`), [name])
     }
-    for (const { ref, names } of listed.values()) {
+    for (const [resolved, { ref, names }] of listed) {
       if (names.size < 2) continue
       const all = [...names]
-      yield repoIssue(file, "sop.flow_named_twice", `${ref} is listed under the names ${all.slice(0, -1).join(", ")}`
-        + ` and ${all.at(-1)}, and each name keeps its own notes; list the flow once`, "warning")
+      yield about(repoIssue(file, "sop.flow_named_twice", `${ref} is listed under the names ${all.slice(0, -1).join(", ")}`
+        + ` and ${all.at(-1)}, and each name keeps its own notes; list the flow once`, "warning"), names, resolved)
     }
   }
   for (const [name, flows] of [...named].sort(([a], [b]) => a.localeCompare(b))) {
@@ -938,8 +995,223 @@ async function* checkSops(repo: CompanyRepo): AsyncIterable<RepoIssue> {
     const message = `the SOP name ${name} names ${listed.slice(0, -1).join(", ")} and ${listed.at(-1)}; every run of`
       + " one SOP shares its notes, so give each flow its own name"
     const handles = new Set([...flows.values()].flatMap((each) => [...each]))
-    for (const handle of [...handles].sort()) yield repoIssue(personPath(handle), "sop.name_clash", message)
+    for (const handle of [...handles].sort()) {
+      yield { issue: repoIssue(personPath(handle), "sop.name_clash", message), handle, names: new Set([name]), resolved: null }
+    }
   }
+}
+
+/**
+ * The lint errors of SOP `sop`, which `handle` lists in `repo` (`RangeError` when they list none): the errors the
+ * company's lint finds of its flow file as `handle` lists it (it is a file inside the repo that loads and isn't a
+ * library, no agent of it grants `ask_user`, its modules import nothing outside the repo, an agent that grants an
+ * instrument reads a steer inbox) and of it as an SOP (its name, listed once and naming one flow across the company,
+ * and its flow's shape, memories and profile grants). And the rule that a tool module has one alias across the company
+ * (`flow.module_aliases`), applied to every module the SOP reaches as Yian loads it, in it and its child flow files,
+ * whichever file the company's lint names: a rule names a module by its alias, so another alias would be a way round
+ * it. A module is its real path in the repo, which must be a regular file there (`flow.module_unsafe`). The aliases
+ * counted are those of every flow the company's people list or the office runs (each in `shared/flows/`), in `repo`
+ * and at `head` (the commit whose rules judge the start, when it is another), and such a flow that doesn't load, or a
+ * `person.yaml` that doesn't, refuses the start, as its aliases can't be known (`flow.aliases_unknown`). At another `head`, each module the SOP reaches must be there unchanged, at the same path, a
+ * regular file with the same bytes, so `head`'s aliases apply to it as they are (`flow.module_not_at_head`). A `uses:`
+ * entry of its flows the office can't read is an error too (`flow.uses_unread`). What the company's lint finds
+ * elsewhere isn't this SOP's.
+ */
+export async function lintSop(
+  repo: CompanyRepo,
+  handle: string,
+  sop: string,
+  { head = null }: { head?: CompanyRepo | null } = {},
+): Promise<RepoIssue[]> {
+  const entry = repo.people.get(handle)?.sops.find((listed) => sopName(listed) === sop)
+  if (entry === undefined) throw new RangeError(`@${handle} lists no SOP ${JSON.stringify(sop)}`)
+  const found: RepoIssue[] = []
+  const reached: UsedModule[] = []
+  const unread: UnreadUse[] = []
+  for await (const issue of flowRefIssues(repo, handle, entry.flow, false, { used: reached, asked: new Set(), unread })) {
+    found.push(issue)
+  }
+  found.push(...unreadUses(unread))
+  const own = reached.map((module) => known(repo.root, module))
+  found.push(...unsafeModules(handle, entry.flow, own))
+  const later = head === null || head === repo ? null : head
+  const company = [await companyModules(repo), ...(later === null ? [] : [await companyModules(later)])]
+  // The SOP's own flow that doesn't load at its commit is its own lint error; at HEAD it hides HEAD's aliases.
+  const own_ = (flow: ListedFlow) => flow.handle === handle && flow.ref === entry.flow
+  const broken = [...company[0]!.broken.filter((flow) => !own_(flow)), ...(company[1]?.broken ?? [])]
+  found.push(...aliasesUnknown(broken))
+  const safe = own.filter((module) => module.problem === null)
+  if (later !== null) found.push(...changedAtHead(repo, later, handle, entry.flow, safe))
+  found.push(...aliasesReached(handle, entry.flow, safe, company.flatMap((each) => each.modules)))
+  const resolved = entry.flow.includes("\0") ? null : resolvePath(path.resolve(repo.root, "people", handle, entry.flow))
+  for await (const tagged of sopIssues(repo)) {
+    if (tagged.handle !== handle) continue
+    if (tagged.names.has(sop) || (resolved !== null && tagged.resolved === resolved)) found.push(tagged.issue)
+  }
+  return found.filter((issue) => issue.severity === "error")
+}
+
+/** A tool module as an SOP's alias check knows it: its real path, repo relative (`file`) and absolute (`real`), and
+ *  why it can't be one (`problem`: it resolves outside the repo, or isn't a regular file), or null. */
+interface KnownModule extends UsedModule {
+  readonly real: string
+  readonly problem: string | null
+}
+
+/** `module`, whose flow is in the repo at `root`, as the alias check knows it. */
+function known(root: string, module: UsedModule): KnownModule {
+  const top = resolvePath(root)
+  const real = resolvePath(module.file)
+  const file = path.relative(top, real)
+  if (outsideRoot(top, real)) return { ...module, file, real, problem: "resolves outside the company repo" }
+  const regular = fs.statSync(real, { throwIfNoEntry: false })?.isFile() === true
+  return { ...module, file, real, problem: regular ? null : "isn't a regular file" }
+}
+
+/** A `flow.module_unsafe` error at `handle`'s file for each module of `own` (SOP flow `ref`'s) that can't be one. */
+function unsafeModules(handle: string, ref: string, own: readonly KnownModule[]): RepoIssue[] {
+  const issues = new Map<string, RepoIssue>()
+  for (const { file, problem } of own) {
+    if (problem === null || issues.has(file)) continue
+    issues.set(file, repoIssue(personPath(handle), "flow.module_unsafe",
+      `${ref} calls tool module ${shownModule(file)}, which ${problem}`))
+  }
+  return [...issues.values()]
+}
+
+/** A `flow.module_not_at_head` error at `handle`'s file for each module of `own` (SOP flow `ref`'s, in `repo`) that
+ *  `head` doesn't have at the same path as a regular file, through no link, with the same bytes. */
+function changedAtHead(
+  repo: CompanyRepo,
+  head: CompanyRepo,
+  handle: string,
+  ref: string,
+  own: readonly KnownModule[],
+): RepoIssue[] {
+  const top = resolvePath(head.root)
+  const issues = new Map<string, RepoIssue>()
+  for (const module of own) {
+    if (issues.has(module.file)) continue
+    const at = sameAtHead(repo.root, top, module)
+    if (at === "same") continue
+    const why = at === "too_large"
+      ? `is too large to compare with HEAD's (over ${MAX_MODULE_FILE >> 20} MiB)`
+      : "changed since the thread's commit"
+    issues.set(module.file, repoIssue(personPath(handle), "flow.module_not_at_head",
+      `${ref} calls tool module ${shownModule(module.file)}, which ${why}; start it at HEAD`))
+  }
+  return [...issues.values()]
+}
+
+/** Whether `module`, of the repo at `root`, is at the same path under `top` (HEAD's real root) as a regular file,
+ *  reached through no link, with the same bytes (`same`); else `changed`, or `too_large` when either side is over
+ *  `MAX_MODULE_FILE`, which the office doesn't read. Any read that fails says it changed. */
+function sameAtHead(root: string, top: string, module: KnownModule): "same" | "changed" | "too_large" {
+  const there = path.join(top, module.file)
+  try {
+    if (resolvePath(there) !== there || !fs.lstatSync(there).isFile()) return "changed"
+    if (fs.statSync(module.real).size > MAX_MODULE_FILE || fs.statSync(there).size > MAX_MODULE_FILE) return "too_large"
+    return readModuleBytes(root, module.real).equals(readModuleBytes(top, there)) ? "same" : "changed"
+  } catch {
+    return "changed"
+  }
+}
+
+/** A repo-relative module file as a message shows it: `.../<name>` should it lie outside the repo. */
+function shownModule(file: string): string {
+  return file.startsWith("..") || path.isAbsolute(file) ? `.../${path.basename(file)}` : file
+}
+
+/** A company flow whose aliases count: whose list names it, and how (`ref`); or, with `handle` null, a flow the office
+ *  runs by its repo path (`ref`), or a `person.yaml` that doesn't load (`person` true). */
+interface ListedFlow {
+  readonly handle: string | null
+  readonly ref: string
+  readonly person?: boolean
+}
+
+/**
+ * The tool modules the flows the company's people list (main, SOPs, routines) in `repo` reach, each as `checkFlows`
+ * collects them, from each flow and its child flow files, as the alias check knows them (one that can't be a module is
+ * no module another could be); and the listed flows that are files in the repo but don't load, whose aliases can't be
+ * known (`broken`). A ref resolves as the worker joins it, under its person's folder, an absolute one too. One that
+ * names no file in the repo runs nowhere, so it has no aliases.
+ */
+async function companyModules(repo: CompanyRepo): Promise<{ modules: KnownModule[]; broken: ListedFlow[] }> {
+  const modules: KnownModule[] = []
+  // A person whose person.yaml doesn't load lists flows nobody can read.
+  const broken: ListedFlow[] = repo.errors
+    .filter(({ path: rel }) => rel === "people" || /^people\/[^/]+(\/person\.yaml)?$/u.test(rel))
+    .map(({ path: rel }) => ({ handle: null, ref: rel, person: true }))
+  /** The flow files counted, so a shared flow someone lists counts once, as theirs. */
+  const counted = new Set<string>()
+  const count = async (resolved: string, flow: ListedFlow) => {
+    if (counted.has(resolved) || outsideRoot(repo.root, resolved) || !isFile(resolved)) return
+    counted.add(resolved)
+    const used: UsedModule[] = []
+    try {
+      await loadConfined(repo.root, resolved, { modules: used })
+    } catch {
+      broken.push(flow)
+      return
+    }
+    modules.push(...used.map((module) => known(repo.root, module)).filter((module) => module.problem === null))
+  }
+  for (const [handle, person] of sorted(repo.people)) {
+    const refs = [...(person.main ? [person.main] : []), ...[...person.sops, ...person.routines].map(({ flow }) => flow)]
+    for (const ref of refs) {
+      if (!ref.includes("\0")) await count(resolvePath(path.join(repo.root, "people", handle, ref)), { handle, ref })
+    }
+  }
+  // The flows the office runs itself (a side chat's, the profile manager's), which no one lists.
+  const dir = path.join(repo.root, "shared", "flows")
+  for (const name of isDir(dir) ? fs.readdirSync(dir).filter((name) => /\.ya?ml$/u.test(name)).sort() : []) {
+    await count(resolvePath(path.join(dir, name)), { handle: null, ref: `shared/flows/${name}` })
+  }
+  return { modules, broken }
+}
+
+/** A `flow.aliases_unknown` error for each of `broken`, once: a flow that doesn't load hides the aliases it gives. */
+function aliasesUnknown(broken: readonly ListedFlow[]): RepoIssue[] {
+  const issues = new Map<string, RepoIssue>()
+  for (const { handle, ref, person } of broken) {
+    const key = `${handle}\0${ref}`
+    if (issues.has(key)) continue
+    const until = "can't be known and no SOP starts until it does"
+    issues.set(key, person === true
+      ? repoIssue(ref, "flow.aliases_unknown", `${ref} doesn't load, so the module aliases of its person's flows ${until}`)
+      : handle === null
+        ? repoIssue(ref, "flow.aliases_unknown", `${ref} doesn't load, so its module aliases ${until}`)
+        : repoIssue(personPath(handle), "flow.aliases_unknown", `@${handle}'s flow ${ref} doesn't load, so its module aliases ${until}`))
+  }
+  return [...issues.values()]
+}
+
+/** A `flow.module_aliases` error at `handle`'s file for each module of `own` (the modules SOP flow `ref` reaches)
+ *  that it or `used` (the company's) imports under more than one alias, a module being its path in the repo. */
+function aliasesReached(
+  handle: string,
+  ref: string,
+  own: readonly KnownModule[],
+  used: readonly KnownModule[],
+): RepoIssue[] {
+  const byFile = new Map<string, Map<string, string>>()
+  for (const module of [...own, ...used]) {
+    const aliases = byFile.get(module.file) ?? new Map<string, string>()
+    byFile.set(module.file, aliases)
+    if (!aliases.has(module.alias)) aliases.set(module.alias, module.flow)
+  }
+  const issues: RepoIssue[] = []
+  for (const file of new Set(own.map((module) => module.file))) {
+    const aliases = [...byFile.get(file)!].sort(([a], [b]) => a.localeCompare(b))
+    if (aliases.length < 2) continue
+    const named = aliases.map(([alias, flow]) => `\`${alias}\` in ${flow}`)
+    issues.push(repoIssue(personPath(handle), "flow.module_aliases",
+      `${ref} calls tool module ${shownModule(file)}, which the company's flows import as`
+      + ` ${named.slice(0, -1).join(", ")} and ${named.at(-1)}; tool rules name a module by its alias, so give it one`
+      + " alias in every flow"))
+  }
+  return issues
 }
 
 /** The flow at `file`, loaded confined to the repo at `root`, or null when it doesn't load or is a library. */

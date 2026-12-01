@@ -1,0 +1,781 @@
+/** Starting an SOP thread (`ChatHarness.startSop`): who starts it and what the new thread inherits, the checks that
+ *  refuse a start before anything is stored, its link to the run it was started from, and a start made again. */
+import fs from "node:fs"
+import path from "node:path"
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { stringify } from "yaml"
+import { now, OFFICE, Session } from "@opencorp/protocol"
+import { callNode, type SopStarter } from "../../../src/features/chat/sop_start.ts"
+import { toolCard } from "../../../src/runtime/permissions/gate.ts"
+import { holdApproval, sessionOption } from "../../../src/runtime/questions/approval.ts"
+import { HarnessError } from "../../../src/runtime/sessions/state.ts"
+import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
+import { git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
+import { CEO } from "../../server/helpers.ts"
+import { waitFor } from "../../helpers.ts"
+import {
+  CHAT_FLOW,
+  card,
+  fakeLlm,
+  fromThread,
+  type HarnessOffice,
+  LAN,
+  makeHarness,
+  neverStarted,
+  noWorkersLeft,
+  running,
+  status,
+  texts,
+} from "./helpers.ts"
+
+setDefaultTimeout(90_000)
+afterAll(noWorkersLeft)
+
+/** The company's tool module: `quote` quotes a price. */
+const CRM = `export const quote = {
+  name: "quote",
+  description: "Quote a price.",
+  parameters: { type: "object", properties: { amount: { type: "integer" } }, required: ["amount"] },
+  execute: async (args) => \`quoted \${args.amount}\`,
+}
+`
+
+/** The template's chat flow, its agent granted the module's tools as `crm`. */
+const MODULE_CHAT = CHAT_FLOW.replace(
+  "uses:\n  compact_history: compact_history",
+  "uses:\n  crm: ./crm.ts\n  compact_history: compact_history",
+).replace(
+  "tools: [toolbox, workspace, terminal, codex, claude, company]",
+  "tools: [toolbox, workspace, terminal, codex, claude, company, crm]",
+)
+
+/** An SOP whose own step quotes its amount with the module, so starting it approves that call. */
+const PRICED_SOP = `id: priced
+name: priced
+input:
+  amount: !int
+uses:
+  crm: ../../shared/flows/crm.ts
+nodes:
+  quoted:
+    kind: call
+    call: {crm: quote}
+    input:
+      amount: \${input.amount}
+output: \${quoted.output}
+`
+
+/** A review under another name, which a review thread may start: a thread never starts an SOP up its own chain. */
+const TRIAGE_SOP = REVIEW_SOP.replace("id: review\nname: review", "id: triage\nname: triage")
+
+/** minh's SOPs, the chat flow that grants the module, and lan, a person who may prompt minh's chats. */
+const FILES: Record<string, unknown> = {
+  ...LAN,
+  "shared/flows/chat.yaml": MODULE_CHAT,
+  "shared/flows/crm.ts": CRM,
+  "people/minh/review.yaml": REVIEW_SOP,
+  "people/minh/triage.yaml": TRIAGE_SOP,
+  "people/minh/summarize.yaml": TASK_SOP,
+  "people/minh/priced.yaml": PRICED_SOP,
+  "people/minh/person.yaml": person("minh", {
+    sops: ["review", "triage", "summarize", "priced"].map((name) => ({ flow: `${name}.yaml` })),
+  }),
+}
+
+/** Where an employee's SOP start comes from, as a call. */
+const SOP_START = { kind: "host", group: "sop", tool: "start" } as const
+
+/** A verdict for a review thread's typed inbox. */
+const VERDICT = { approve: true, note: "fine" }
+
+/** Tool `rules` (`[effect, pattern]`) as a rules file holds them. */
+function rulesFile(rules: [string, string][]): string {
+  return stringify({ rules: rules.map(([effect, pattern]) => ({ effect, kind: "tool", pattern })) })
+}
+
+/** An office over `FILES` and `more`, with a second connection `other` on the fake. */
+function office(fake: Awaited<ReturnType<typeof fakeLlm>>, more: Record<string, unknown> = {}) {
+  return makeHarness(fake, { files: { ...FILES, ...more }, connections: { other: "stub" } })
+}
+
+/** Commits `files` (by repo path; null removes one, an object is written as YAML) to the company repo: HEAD moves. */
+async function commit(h: HarnessOffice, files: Record<string, unknown>): Promise<string> {
+  const root = h.office.git.root
+  for (const [rel, content] of Object.entries(files)) {
+    const file = path.join(root, rel)
+    if (content === null) {
+      fs.rmSync(file)
+      continue
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, typeof content === "string" ? content : stringify(content))
+  }
+  git(root, "add", "-A")
+  git(root, "commit", "-qm", "the company moves on")
+  return h.office.git.head()
+}
+
+/** A chat of minh's opened by the CEO, at its first turn. */
+async function chatOf(h: HarnessOffice, options: { connection?: string } = {}): Promise<SessionRecord> {
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO, ...options })
+  await waitFor(() => status(h, chat.id) === "idle", { what: "the chat at its turn" })
+  return h.store.getSession(chat.id)!
+}
+
+/** A start on the home screen: `by` starts minh's SOP in the office's folder. */
+function home(h: HarnessOffice, by = "lan"): SopStarter {
+  return { by, handle: "minh", cwd: h.folder }
+}
+
+/** A start `typedBy` types in session `sid`, from its newest run. */
+function typed(h: HarnessOffice, sid: string, typedBy: string): SopStarter {
+  return { session: sid, runId: h.store.getSession(sid)!.run_ids.at(-1)!, typedBy }
+}
+
+/** The status and code of the `HarnessError` `call` rejects with. */
+async function refusal(call: Promise<unknown>): Promise<[number, string]> {
+  try {
+    await call
+  } catch (error) {
+    if (error instanceof HarnessError) return [error.status, error.code]
+    throw error
+  }
+  throw new Error("expected a refusal")
+}
+
+/** The message of the `HarnessError` `call` rejects with. */
+async function reason(call: Promise<unknown>): Promise<string> {
+  try {
+    await call
+  } catch (error) {
+    if (error instanceof HarnessError) return error.message
+    throw error
+  }
+  throw new Error("expected a refusal")
+}
+
+/** Session `sid`'s own rules (source `session`), as its harness lists them. */
+async function sessionRules(h: HarnessOffice, sid: string): Promise<string[]> {
+  const { rules } = await h.harness.rules(sid)
+  return rules.filter((rule) => rule.source === "session").map((rule) => `${rule.effect} ${rule.kind} ${rule.pattern}`)
+}
+
+/** Gives chat `chat` (in `ask` mode for it) the session rule `allow tool module crm quote`: its employee quotes with
+ *  the module, and its approver answers the card "don't ask again". The chat then switches to `mode`. */
+async function allowQuotes(h: HarnessOffice, chat: SessionRecord, mode: SessionRecord["mode"]): Promise<void> {
+  h.store.updateSession(chat.id, { mode: "ask" })
+  await h.harness.prompt(chat.id, "quote it", { by: CEO })
+  const asked = await card(h, chat.id, "approval")
+  await h.harness.answer(asked.id, sessionOption(["module crm quote"]), "option", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Quoted.") && status(h, chat.id) === "idle", { what: "the reply" })
+  await h.harness.setMode(chat.id, mode, { by: CEO })
+}
+
+/** The quote the chat's employee asks for, and its reply once the module quoted. */
+const QUOTING = [
+  { match: "You work in the office alongside", tool_calls: [{ name: "crm_quote", arguments: { amount: 5 } }] },
+  { match: "quoted 5", content: "Quoted." },
+]
+
+// Who starts it, and what it inherits.
+
+test("a person's start begins as a new chat does: auto, no session rules, HEAD, their folder, the employee's own model, its own cap, no link", async () => {
+  const fake = await fakeLlm()
+  fake.script(...QUOTING)
+  const h = await office(fake)
+  const chat = await chatOf(h, { connection: "other" })
+  await allowQuotes(h, chat, "default")
+  const head = await commit(h, { "notes.md": "moved\n" })
+  const thread = await h.harness.startSop("review", { change: "PR 1" }, home(h))
+  expect(thread).toMatchObject({
+    mode: "auto",
+    opened_by: "lan",
+    repo_commit: head,
+    cwd: fs.realpathSync(h.folder),
+    connection: OFFICE,
+    model: null,
+    cap_session_id: null,
+    started_from: null,
+    start_key: null,
+  })
+  expect(await sessionRules(h, thread.id)).toEqual([])
+  expect(h.store.runLink(thread.run_ids[0]!)).toBeUndefined()
+  for (const s of [chat, thread]) await h.harness.end(s.id)
+})
+
+test("the employee's start from its chat takes the chat's mode, a copy of its rules, its folder, commit and model, and its approver", async () => {
+  const fake = await fakeLlm()
+  fake.script(...QUOTING)
+  const h = await office(fake)
+  const chat = await chatOf(h, { connection: "other" })
+  await allowQuotes(h, chat, "default")
+  await commit(h, { "notes.md": "moved\n" })
+  const from = fromThread(h, chat.id)
+  const thread = await h.harness.startSop("review", { change: "PR 1" }, from)
+  const runId = h.store.getSession(chat.id)!.run_ids.at(-1)!
+  expect(thread).toMatchObject({
+    mode: "default",
+    opened_by: CEO,
+    repo_commit: chat.repo_commit,
+    cwd: chat.cwd,
+    connection: "other",
+    model: null,
+    cap_session_id: chat.id,
+    started_from: { session_id: chat.id, run_id: runId, node_id: "work", trusted: true },
+    start_key: (from as { callId: string }).callId,
+  })
+  expect(await sessionRules(h, thread.id)).toEqual(["allow tool module crm quote"])
+  // Its run is the chat's run's child, linked as an SOP by its name.
+  expect(h.store.runLink(thread.run_ids[0]!)).toMatchObject({ parentRunId: runId, parentNodeId: "work", kind: "sop", label: "review" })
+  // A copy: the chat's rule taken away later stays the thread's.
+  await h.harness.removeRule(chat.id, { effect: "allow", kind: "tool", pattern: "module crm quote", source: "session" }, { by: CEO })
+  expect([await sessionRules(h, chat.id), await sessionRules(h, thread.id)]).toEqual([[], ["allow tool module crm quote"]])
+  for (const s of [chat, thread]) await h.harness.end(s.id)
+})
+
+test("the employee's start from an SOP thread takes that thread's person, mode, commit and folder, and runs under its run", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const review = await h.harness.startSop("review", { change: "PR 1" }, home(h))
+  h.store.updateSession(review.id, { mode: "default" })
+  const child = await h.harness.startSop("triage", { change: "PR 2" }, fromThread(h, review.id))
+  expect(child).toMatchObject({
+    opened_by: "lan",
+    mode: "default",
+    repo_commit: review.repo_commit,
+    cwd: review.cwd,
+    cap_session_id: review.id,
+  })
+  expect(h.store.runLink(child.run_ids[0]!)).toMatchObject({ parentRunId: review.run_ids[0], kind: "sop", label: "triage" })
+  for (const s of [review, child]) await h.harness.end(s.id)
+})
+
+test("a start typed in a chat by its approver is trusted; by anyone else it begins as from the home screen, in the chat's folder", async () => {
+  const fake = await fakeLlm()
+  fake.script(...QUOTING)
+  const h = await office(fake)
+  const chat = await chatOf(h, { connection: "other" })
+  await allowQuotes(h, chat, "default")
+  const head = await commit(h, { "notes.md": "moved\n" })
+  const runId = chat.run_ids.at(-1)!
+  const byApprover = await h.harness.startSop("review", { change: "PR 1" }, typed(h, chat.id, CEO))
+  expect(byApprover).toMatchObject({
+    opened_by: CEO,
+    mode: "default",
+    repo_commit: chat.repo_commit,
+    connection: "other",
+    cap_session_id: null,
+    started_from: { session_id: chat.id, run_id: runId, node_id: null, trusted: true },
+    start_key: null,
+  })
+  expect(await sessionRules(h, byApprover.id)).toEqual(["allow tool module crm quote"])
+  // lan may prompt the chat, but its grants are the CEO's: lan's start copies none of them.
+  const byLan = await h.harness.startSop("triage", { change: "PR 2" }, typed(h, chat.id, "lan"))
+  expect(byLan).toMatchObject({
+    opened_by: "lan",
+    mode: "auto",
+    repo_commit: head,
+    cwd: chat.cwd,
+    connection: OFFICE,
+    cap_session_id: null,
+    started_from: { session_id: chat.id, run_id: runId, node_id: null, trusted: false },
+  })
+  expect(await sessionRules(h, byLan.id)).toEqual([])
+  expect(h.store.runLink(byLan.run_ids[0]!)).toMatchObject({ parentRunId: runId, parentNodeId: null, kind: "sop" })
+  for (const s of [chat, byApprover, byLan]) await h.harness.end(s.id)
+})
+
+test("only the thread's approver changes its mode or rules afterwards; a typed start by anyone else answers to them", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const thread = await h.harness.startSop("review", { change: "PR 1" }, fromThread(h, chat.id))
+  expect(await refusal(h.harness.setMode(thread.id, "auto", { by: "lan" }))).toEqual([403, "forbidden"])
+  expect((await h.harness.setMode(thread.id, "dontAsk", { by: CEO })).mode).toBe("dontAsk")
+  const rule = { effect: "allow", kind: "tool", pattern: "module crm quote", source: "session" } as const
+  expect(await refusal(h.harness.removeRule(thread.id, rule, { by: "lan" }))).toEqual([403, "forbidden"])
+  const lans = await h.harness.startSop("triage", { change: "PR 2" }, typed(h, chat.id, "lan"))
+  expect(await refusal(h.harness.setMode(lans.id, "dontAsk", { by: CEO }))).toEqual([403, "forbidden"])
+  expect((await h.harness.setMode(lans.id, "default", { by: "lan" })).mode).toBe("default")
+  for (const s of [chat, thread, lans]) await h.harness.end(s.id)
+})
+
+test("only a person of the company starts a thread as its person: an agent's handle or someone unknown is refused", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  for (const who of ["minh", "nobody"]) {
+    expect(await refusal(h.harness.startSop("review", { change: "x" }, home(h, who)))).toEqual([403, "forbidden"])
+    expect(await refusal(h.harness.startSop("review", { change: "x" }, typed(h, chat.id, who)))).toEqual([403, "forbidden"])
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+// The checks before any row.
+
+test("a start is refused when its SOP doesn't pass lint at the new thread's commit, isn't listed there, or is no longer listed at HEAD", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const count = () => h.store.listSessions({ kind: "sop" }).length
+  // Fixed at HEAD, but the chat's commit is where the employee's start runs it.
+  await commit(h, { "people/minh/review.yaml": "id: review\nnodes: [" })
+  const atChat = await chatOf(h)
+  await commit(h, { "people/minh/review.yaml": REVIEW_SOP })
+  expect(await refusal(h.harness.startSop("review", { change: "x" }, fromThread(h, atChat.id)))).toEqual([422, "lint_failed"])
+  const fixed = await h.harness.startSop("review", { change: "x" }, home(h))
+  expect(count()).toBe(1)
+  // Listed only at HEAD: the chat's commit runs no such SOP.
+  await commit(h, {
+    "people/minh/later.yaml": REVIEW_SOP.replace("id: review\nname: review", "id: later\nname: later"),
+    "people/minh/person.yaml": person("minh", {
+      sops: ["review", "triage", "summarize", "priced", "later"].map((name) => ({ flow: `${name}.yaml` })),
+    }),
+  })
+  expect(await refusal(h.harness.startSop("later", { change: "x" }, fromThread(h, chat.id)))).toEqual([422, "unknown_sop"])
+  // Listed at the chat's commit but removed at HEAD: an older chat can't start it.
+  await commit(h, { "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }] }) })
+  expect(await reason(h.harness.startSop("triage", { change: "x" }, fromThread(h, chat.id)))).toBe(
+    "@minh no longer lists the SOP triage",
+  )
+  // A lint error of the SOP alone counts: a name it shares with another flow.
+  await commit(h, {
+    "people/lan/review.yaml": TRIAGE_SOP,
+    "people/lan/person.yaml": person("minh", { handle: "lan", name: "Lan", sops: [{ flow: "review.yaml", name: "review" }] }),
+  })
+  expect(await refusal(h.harness.startSop("review", { change: "x" }, home(h, CEO)))).toEqual([422, "lint_failed"])
+  expect(count()).toBe(1)
+  for (const s of [chat, atChat, fixed]) await h.harness.end(s.id)
+})
+
+test("a thread can't start an SOP up the chain it would start from", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const review = await h.harness.startSop("review", { change: "PR 1" }, home(h))
+  const triage = await h.harness.startSop("triage", { change: "PR 2" }, fromThread(h, review.id))
+  for (const [sop, from] of [["review", review], ["review", triage], ["triage", triage]] as const) {
+    expect(await refusal(h.harness.startSop(sop, { change: "x" }, fromThread(h, from.id)))).toEqual([422, "sop_cycle"])
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toHaveLength(2)
+  for (const s of [review, triage]) await h.harness.end(s.id)
+})
+
+test("a deny rule on a module tool the SOP's steps call refuses its start in every mode, whoever starts it", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, { "rules.yaml": rulesFile([["deny", "module crm *"], ["allow", "*"]]) })
+  const chat = await chatOf(h)
+  for (const mode of ["auto", "default", "ask", "dontAsk"] as const) {
+    h.store.updateSession(chat.id, { mode })
+    for (const starter of [fromThread(h, chat.id), typed(h, chat.id, CEO), typed(h, chat.id, "lan"), home(h)]) {
+      const why = await reason(h.harness.startSop("priced", { amount: 5 }, starter))
+      expect(why).toBe("Not run: a deny rule: module crm *, on module crm quote, which this flow calls.")
+    }
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+test("a module the SOP reaches under another alias than the company's refuses its start, in every mode and from any starter", async () => {
+  const fake = await fakeLlm()
+  // `aliased` quotes as `money`, and `nested` through a child flow file that does: the chat imports the module as `crm`.
+  const aliased = PRICED_SOP.replace("id: priced\nname: priced", "id: aliased\nname: aliased").replaceAll("crm", "money")
+    .replace("money: ../../shared/flows/money.ts", "money: ../../shared/flows/crm.ts")
+  const nested = "id: nested\nname: nested\ninput:\n  amount: !int\nuses:\n  pricing: pricing\nnodes:\n  quoted:\n"
+    + "    kind: call\n    call: pricing\n    input:\n      amount: ${input.amount}\noutput: ${quoted.output}\n"
+  const pricing = aliased.replace("id: aliased\nname: aliased", "id: pricing\nname: pricing")
+  const h = await office(fake, {
+    "rules.yaml": rulesFile([["deny", "module crm *"]]),
+    "people/minh/aliased.yaml": aliased,
+    "people/minh/nested.yaml": nested,
+    "people/minh/pricing.yaml": pricing,
+    "people/minh/person.yaml": person("minh", {
+      sops: ["review", "aliased", "nested"].map((name) => ({ flow: `${name}.yaml` })),
+    }),
+  })
+  expect(aliased).toContain("money: ../../shared/flows/crm.ts")
+  expect(aliased).toContain("call: {money: quote}")
+  const chat = await chatOf(h)
+  for (const mode of ["auto", "default", "ask", "dontAsk"] as const) {
+    h.store.updateSession(chat.id, { mode })
+    for (const sop of ["aliased", "nested"]) {
+      for (const starter of [fromThread(h, chat.id), typed(h, chat.id, "lan"), home(h)]) {
+        expect(await refusal(h.harness.startSop(sop, { amount: 5 }, starter))).toEqual([422, "lint_failed"])
+      }
+    }
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+/** An SOP that quotes as `money`, its `uses:` entry for the module written as `uses`. */
+const sneaky = (uses: string) => PRICED_SOP.replace("id: priced\nname: priced", "id: sneaky\nname: sneaky")
+  .replace("crm: ../../shared/flows/crm.ts", `money: ${uses}`).replace("call: {crm: quote}", "call: {money: quote}")
+
+test("a module reached through a uses: entry lint can't read as a path is still known by its alias: the start is refused", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, {
+    "rules.yaml": rulesFile([["deny", "module crm *"]]),
+    "people/minh/money.ref": "../../shared/flows/crm.ts",
+    "people/minh/sneaky.yaml": sneaky("!include(str) money.ref"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+  })
+  expect(sneaky("x")).toContain("call: {money: quote}")
+  const chat = await chatOf(h)
+  for (const starter of [home(h), fromThread(h, chat.id), typed(h, chat.id, CEO)]) {
+    expect(await refusal(h.harness.startSop("sneaky", { amount: 5 }, starter))).toEqual([422, "lint_failed"])
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+test("a start from an older chat is refused when the module it reaches has another alias at HEAD, whose rules judge it", async () => {
+  const fake = await fakeLlm()
+  // At the chat's commit only the SOP imports the module, as `money`.
+  const h = await office(fake, {
+    "shared/flows/chat.yaml": CHAT_FLOW,
+    "people/minh/sneaky.yaml": sneaky("../../shared/flows/crm.ts"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+  })
+  const chat = await chatOf(h)
+  // HEAD imports it as `crm`, and denies `crm`'s tools.
+  await commit(h, { "shared/flows/chat.yaml": MODULE_CHAT, "rules.yaml": rulesFile([["deny", "module crm *"]]) })
+  for (const starter of [fromThread(h, chat.id), typed(h, chat.id, CEO), home(h)]) {
+    expect(await refusal(h.harness.startSop("sneaky", { amount: 7 }, starter))).toEqual([422, "lint_failed"])
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+/** An office whose minh lists review and `sneaky` (quoting as `money`) with `more`, and a chat of his at that commit. */
+async function olderChat(fake: Awaited<ReturnType<typeof fakeLlm>>, more: Record<string, unknown> = {}) {
+  const h = await office(fake, {
+    "shared/flows/chat.yaml": CHAT_FLOW,
+    "people/minh/sneaky.yaml": sneaky("../../shared/flows/crm.ts"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+    ...more,
+  })
+  return { h, chat: await chatOf(h) }
+}
+
+/** What refuses a start whose module changed at HEAD. */
+const CHANGED = "sneaky.yaml calls tool module shared/flows/crm.ts, which changed since the thread's commit; start it at HEAD"
+
+test("a start from an older chat is refused when HEAD changed a module the SOP reaches: moved, past a decoy or a link at its old path", async () => {
+  for (const old of ["gone", "decoy", "link"] as const) {
+    const fake = await fakeLlm()
+    const { h, chat } = await olderChat(fake)
+    // HEAD moves the module and edits it, imports it as `crm` in the chat and the SOP alike, and denies `crm`'s tools.
+    const root = h.office.git.root
+    fs.mkdirSync(path.join(root, "shared/tools"), { recursive: true })
+    git(root, "mv", "shared/flows/crm.ts", "shared/tools/crm.ts")
+    if (old === "link") fs.symlinkSync("../tools/crm.ts", path.join(root, "shared/flows/crm.ts"))
+    await commit(h, {
+      ...(old === "decoy" ? { "shared/flows/crm.ts": "export const nothing = 1\n" } : {}),
+      "shared/tools/crm.ts": `${CRM}// moved\n`,
+      "shared/flows/chat.yaml": MODULE_CHAT.replace("crm: ./crm.ts", "crm: ../tools/crm.ts"),
+      "people/minh/sneaky.yaml": PRICED_SOP.replace("id: priced\nname: priced", "id: sneaky\nname: sneaky")
+        .replace("../../shared/flows/crm.ts", "../../shared/tools/crm.ts"),
+      "rules.yaml": rulesFile([["deny", "module crm *"]]),
+    })
+    const why = await reason(h.harness.startSop("sneaky", { amount: 7 }, fromThread(h, chat.id)))
+    expect([old, why]).toEqual([old, `the SOP sneaky doesn't pass the company's lint (flow.module_not_at_head): ${CHANGED}`])
+    // At HEAD the deny rule names the module, and refuses it.
+    expect(await reason(h.harness.startSop("sneaky", { amount: 7 }, home(h)))).toBe(
+      "Not run: a deny rule: module crm *, on module crm quote, which this flow calls.",
+    )
+    expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+    expect(JSON.stringify(fake.requests())).not.toContain("quoted 7")
+    await h.harness.end(chat.id)
+  }
+})
+
+test("a start from an older chat is refused when HEAD edited a module the SOP reaches, and starts when its modules are unchanged", async () => {
+  const fake = await fakeLlm()
+  const { h, chat } = await olderChat(fake)
+  // Something else moves on: the SOP's module is as it was, so it starts at the chat's commit.
+  await commit(h, { "notes.md": "moved on\n" })
+  const started = await h.harness.startSop("sneaky", { amount: 7 }, fromThread(h, chat.id))
+  expect(started.repo_commit).toBe(chat.repo_commit)
+  await waitFor(() => status(h, started.id) === "ended", { what: "the sneaky thread's end" })
+  // Edited in place at HEAD: refused, and told why.
+  await commit(h, { "shared/flows/crm.ts": `${CRM}// edited\n` })
+  expect(await reason(h.harness.startSop("sneaky", { amount: 8 }, fromThread(h, chat.id)))).toBe(
+    `the SOP sneaky doesn't pass the company's lint (flow.module_not_at_head): ${CHANGED}`,
+  )
+  await h.harness.end(chat.id)
+})
+
+test("a company flow that doesn't load at HEAD refuses an SOP start, naming it; so does an absolute main flow's alias", async () => {
+  const fake = await fakeLlm()
+  const { h, chat } = await olderChat(fake)
+  await commit(h, {
+    "people/lan/person.yaml": person("minh", { handle: "lan", name: "Lan", kind: "agent", main: "broken.yaml" }),
+    "people/lan/broken.yaml": "id: broken\nnodes: [",
+  })
+  for (const starter of [fromThread(h, chat.id), home(h, CEO)]) {
+    expect(await reason(h.harness.startSop("sneaky", { amount: 7 }, starter))).toBe(
+      "the SOP sneaky doesn't pass the company's lint (flow.aliases_unknown): @lan's flow broken.yaml doesn't load,"
+        + " so its module aliases can't be known and no SOP starts until it does",
+    )
+  }
+  await h.harness.end(chat.id)
+  // kai's main flow, written as an absolute ref, runs from his folder and imports the module as `crm`.
+  const fake2 = await fakeLlm()
+  const h2 = await office(fake2, {
+    "shared/flows/chat.yaml": CHAT_FLOW,
+    "people/minh/sneaky.yaml": sneaky("../../shared/flows/crm.ts"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+    "people/kai/chat.yaml": MODULE_CHAT.replace("crm: ./crm.ts", "crm: ../../shared/flows/crm.ts")
+      .replace("compact_history: compact_history", "compact_history: ../../shared/flows/compact_history"),
+    "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai", main: "/chat.yaml" }),
+    "rules.yaml": rulesFile([["deny", "module crm *"]]),
+  })
+  const why = await reason(h2.harness.startSop("sneaky", { amount: 7 }, home(h2, CEO)))
+  expect(why).toStartWith("the SOP sneaky doesn't pass the company's lint (flow.module_aliases): ")
+  expect(why).toContain("`crm` in people/kai/chat.yaml and `money` in people/minh/sneaky.yaml")
+  expect(h2.store.listSessions({ kind: "sop" })).toEqual([])
+})
+
+test("a start from an older chat is refused when the SOP's own flow doesn't load at HEAD, which would hide its alias there", async () => {
+  const fake = await fakeLlm()
+  const { h, chat } = await olderChat(fake)
+  // At HEAD the SOP imports the module as `crm`, which a deny rule names, and calls a child file that isn't there.
+  await commit(h, {
+    "people/minh/sneaky.yaml": PRICED_SOP.replace("id: priced\nname: priced", "id: sneaky\nname: sneaky")
+      .replace("uses:\n", "uses:\n  gone: gone\n"),
+    "rules.yaml": rulesFile([["deny", "module crm *"]]),
+  })
+  expect(await reason(h.harness.startSop("sneaky", { amount: 7 }, fromThread(h, chat.id)))).toBe(
+    "the SOP sneaky doesn't pass the company's lint (flow.aliases_unknown): @minh's flow sneaky.yaml doesn't load, so its"
+      + " module aliases can't be known and no SOP starts until it does",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  expect(JSON.stringify(fake.requests())).not.toContain("quoted 7")
+  await h.harness.end(chat.id)
+})
+
+test("a person.yaml that doesn't load refuses a start: the aliases of its person's flows can't be known", async () => {
+  const fake = await fakeLlm()
+  // kai's main flow imports the module as `crm`, which a deny rule names; his person.yaml has a misspelt key.
+  const kai = { ...person("minh", { handle: "kai", name: "Kai", main: "chat.yaml" }), titel: "Engineer" }
+  const h = await office(fake, {
+    "shared/flows/chat.yaml": CHAT_FLOW,
+    "people/minh/sneaky.yaml": sneaky("../../shared/flows/crm.ts"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "sneaky.yaml" }] }),
+    "people/kai/chat.yaml": MODULE_CHAT.replace("crm: ./crm.ts", "crm: ../../shared/flows/crm.ts")
+      .replace("compact_history: compact_history", "compact_history: ../../shared/flows/compact_history"),
+    "people/kai/person.yaml": kai,
+    "rules.yaml": rulesFile([["deny", "module crm *"]]),
+  })
+  expect(await reason(h.harness.startSop("sneaky", { amount: 4 }, home(h, CEO)))).toBe(
+    "the SOP sneaky doesn't pass the company's lint (flow.aliases_unknown): people/kai/person.yaml doesn't load, so the"
+      + " module aliases of its person's flows can't be known and no SOP starts until it does",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  expect(JSON.stringify(fake.requests())).not.toContain("quoted 4")
+})
+
+test("in dontAsk a start needs allow rules on each module tool its steps call; a copied session rule counts", async () => {
+  const fake = await fakeLlm()
+  fake.script(...QUOTING)
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  h.store.updateSession(chat.id, { mode: "dontAsk" })
+  expect(await reason(h.harness.startSop("priced", { amount: 5 }, fromThread(h, chat.id)))).toBe(
+    "Not run: this session doesn't ask (dontAsk mode): no allow rule covers module crm quote, which this flow calls.",
+  )
+  await allowQuotes(h, chat, "dontAsk")
+  const priced = await h.harness.startSop("priced", { amount: 5 }, fromThread(h, chat.id))
+  await waitFor(() => status(h, priced.id) === "ended", { what: "the priced thread's end" })
+  await h.harness.end(chat.id)
+})
+
+test("a copy never loosens: a rules file's deny at HEAD beats a copied allow", async () => {
+  const fake = await fakeLlm()
+  fake.script(...QUOTING)
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  await allowQuotes(h, chat, "dontAsk")
+  await commit(h, { "people/minh/rules.yaml": rulesFile([["deny", "module crm quote"]]) })
+  expect(await reason(h.harness.startSop("priced", { amount: 5 }, fromThread(h, chat.id)))).toBe(
+    "Not run: a deny rule: module crm quote, on module crm quote, which this flow calls.",
+  )
+  await h.harness.end(chat.id)
+})
+
+test("the employee's start is its host call host sop start <name>: a deny rule refuses it, and a person's start isn't one", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, { "people/minh/rules.yaml": rulesFile([["deny", "host sop start review"]]) })
+  const chat = await chatOf(h)
+  expect(await reason(h.harness.startSop("review", { change: "x" }, fromThread(h, chat.id)))).toBe(
+    "Not run: a deny rule: host sop start review.",
+  )
+  // Another SOP's start isn't named by it.
+  const triage = await h.harness.startSop("triage", { change: "x" }, fromThread(h, chat.id))
+  const typedOne = await h.harness.startSop("review", { change: "x" }, typed(h, chat.id, CEO))
+  const homeOne = await h.harness.startSop("review", { change: "y" }, home(h))
+  for (const s of [chat, triage, typedOne, homeOne]) await h.harness.end(s.id)
+})
+
+test("an ask rule or ask mode holds the employee's start for its person's Yes on its call's card: Yes starts it, No refuses it", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, { "rules.yaml": rulesFile([["ask", "host sop start"]]) })
+  const chat = await chatOf(h)
+  // The card the gate holds the call on, addressed to the chat's approver.
+  const asked = (from: SopStarter) => {
+    const { runId, callId } = from as { runId: string; callId: string }
+    const call = { tool: "sop_start", source: SOP_START, arguments: { sop: "review", inputs: { change: "x" } }, attempt: 1 }
+    const held = toolCard(call, { reason: "an ask rule: host sop start", rules: [] })
+    return holdApproval(chat, runId, (q) => h.store.addQuestion(q), { always: true, addressee: CEO })(held, callId)
+  }
+  // No card of the call: the gate never held it, so nobody said Yes.
+  const unheld = fromThread(h, chat.id)
+  expect(await reason(h.harness.startSop("review", { change: "x" }, unheld))).toBe(
+    "Not started: starting review asks @ngocbh first (an ask rule: host sop start), and they haven't said Yes to this call",
+  )
+  // Its card open, then answered No: still refused.
+  const no = fromThread(h, chat.id)
+  const noCard = asked(no)
+  expect((await refusal(h.harness.startSop("review", { change: "x" }, no)))[1]).toBe("refused")
+  h.store.answerQuestion(noCard.id, "No, not now", "text", { person: CEO })
+  expect((await refusal(h.harness.startSop("review", { change: "x" }, no)))[1]).toBe("refused")
+  // A Yes to a card that holds another SOP's start doesn't start this one.
+  const other = fromThread(h, chat.id)
+  const otherCard = asked(other)
+  h.store.updateQuestion(otherCard.id, { approval: { ...otherCard.approval!, args: { sop: "triage" } } })
+  h.store.answerQuestion(otherCard.id, "Yes", "option", { person: CEO })
+  expect((await refusal(h.harness.startSop("review", { change: "x" }, other)))[1]).toBe("refused")
+  // Nor does a Yes to a card of another tool's call, or one that offers another call's words.
+  for (const approval of [{ tool: "crm_quote" }, { kind: "command" as const }, { rules: ["module sop start"] }]) {
+    const odd = fromThread(h, chat.id)
+    const oddCard = asked(odd)
+    h.store.updateQuestion(oddCard.id, { approval: { ...oddCard.approval!, ...approval } })
+    h.store.answerQuestion(oddCard.id, "Yes", "option", { person: CEO })
+    expect((await refusal(h.harness.startSop("review", { change: "x" }, odd)))[1]).toBe("refused")
+  }
+  // Yes, by its addressee: it starts. A person's start never asks.
+  const yes = fromThread(h, chat.id)
+  h.store.answerQuestion(asked(yes).id, "Yes", "option", { person: CEO })
+  const started = await h.harness.startSop("review", { change: "x" }, yes)
+  const homeOne = await h.harness.startSop("triage", { change: "y" }, home(h))
+  expect(h.store.listSessions({ kind: "sop" }).map((s) => s.id).sort()).toEqual([started.id, homeOne.id].sort())
+  // Ask mode asks too, with no rule.
+  await commit(h, { "rules.yaml": rulesFile([]) })
+  h.store.updateSession(chat.id, { mode: "ask" })
+  expect(await reason(h.harness.startSop("triage", { change: "z" }, fromThread(h, chat.id)))).toBe(
+    "Not started: starting triage asks @ngocbh first (Ask mode), and they haven't said Yes to this call",
+  )
+  for (const s of [chat, started, homeOne]) await h.harness.end(s.id)
+})
+
+test("while a rules file doesn't load, a person's start is refused saying why, and the employee's asks its person", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, { "people/minh/rules.yaml": "rules: [" })
+  const chat = await chatOf(h)
+  for (const starter of [home(h), typed(h, chat.id, "lan"), typed(h, chat.id, CEO)]) {
+    const why = await reason(h.harness.startSop("review", { change: "x" }, starter))
+    expect(why).toStartWith("Not started: people/minh/rules.yaml doesn't load: ")
+    expect(why).toEndWith(", so its rules can't be weighed; fix it first.")
+  }
+  expect(await reason(h.harness.startSop("review", { change: "x" }, fromThread(h, chat.id)))).toStartWith(
+    "Not started: starting review asks @ngocbh first (people/minh/rules.yaml doesn't load: ",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+// A start made again.
+
+test("the same call made again returns its thread as it stands, at each point of its start", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const from = fromThread(h, chat.id)
+  const count = () => h.store.listSessions({ kind: "sop" }).length
+  // Two at once store one thread.
+  const [first, second] = await Promise.all([
+    h.harness.startSop("review", { change: "PR 1" }, from),
+    h.harness.startSop("review", { change: "PR 1" }, from),
+  ])
+  expect([first.id, second.id, count()]).toEqual([first.id, first.id, 1])
+  // Running: the thread as it stands, nothing new started.
+  const jobs = h.jobs.length
+  expect((await h.harness.startSop("review", { change: "PR 1" }, from)).id).toBe(first.id)
+  expect([h.jobs.length, count()]).toEqual([jobs, 1])
+  // Admitted with no run started, then the office stopped: queued again at restore, and the same thread again.
+  await waitFor(() => !running(h.registry, first.id), { what: "the run at rest" })
+  neverStarted(h.office, h.store.getSession(first.id)!.run_ids[0]!)
+  await h.reopen()
+  expect((await h.harness.startSop("review", { change: "PR 1" }, from)).id).toBe(first.id)
+  await h.harness.restore()
+  await waitFor(() => status(h, first.id) === "idle", { what: "the thread admitted again" })
+  expect(h.store.getSession(first.id)!.run_ids).toHaveLength(2)
+  expect((await h.harness.startSop("review", { change: "PR 1" }, from)).id).toBe(first.id)
+  expect(count()).toBe(1)
+  // Ended: still that thread, never a second.
+  await h.harness.end(first.id)
+  expect(await h.harness.startSop("review", { change: "PR 1" }, from)).toMatchObject({ id: first.id, status: "ended" })
+  expect(count()).toBe(1)
+  await h.harness.end(chat.id)
+})
+
+test("a start whose row was stored when the office stopped is admitted at restore, linked, and the same call returns it", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const from = fromThread(h, chat.id) as { session: string; runId: string; callId: string }
+  // What the start's one transaction stores, and nothing after it.
+  const t = now()
+  const thread = h.store.createSopThread(
+    Session.parse({
+      id: newId(), person: "minh", harness: "yian", office: "test", cwd: chat.cwd, repo_commit: chat.repo_commit,
+      status: "queued", kind: "sop", sop: { name: "review", inputs: { change: "PR 1" } }, cap_session_id: chat.id,
+      started_from: { session_id: chat.id, run_id: from.runId, node_id: "work", trusted: true }, start_key: from.callId,
+      opened_by: CEO, connection: OFFICE, created_at: t, updated_at: t,
+    }),
+  )
+  await h.reopen()
+  expect(await h.harness.startSop("review", { change: "PR 1" }, from)).toMatchObject({ id: thread.id, status: "queued" })
+  await h.harness.restore()
+  await waitFor(() => status(h, thread.id) === "idle", { what: "the start admitted" })
+  const [runId] = h.store.getSession(thread.id)!.run_ids
+  expect(h.store.runLink(runId!)).toMatchObject({ parentRunId: from.runId, parentNodeId: "work", kind: "sop", label: "review" })
+  expect((await h.harness.startSop("review", { change: "PR 1" }, from)).id).toBe(thread.id)
+  expect(h.store.listSessions({ kind: "sop" })).toHaveLength(1)
+  await h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: CEO })
+  for (const s of [chat, thread]) await h.harness.end(s.id).catch(() => {})
+})
+
+test("a start names its starter's own run and call: another session's run, an unknown run or a call of another run is refused", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const other = await chatOf(h)
+  const runId = chat.run_ids.at(-1)!
+  const otherRun = other.run_ids.at(-1)!
+  const tries: [SopStarter, [number, string]][] = [
+    [{ session: chat.id, runId: otherRun, callId: `${otherRun}/work/1/0` }, [404, "not_found"]],
+    [{ session: chat.id, runId: "01JA1H0000000000000000000Z", callId: "01JA1H0000000000000000000Z/work/1/0" }, [404, "not_found"]],
+    [{ session: chat.id, runId, callId: `${otherRun}/work/1/0` }, [422, "invalid_body"]],
+  ]
+  for (const [from, refused] of tries) expect(await refusal(h.harness.startSop("review", { change: "x" }, from))).toEqual(refused)
+  // A start is the employee's call or a person's typing, never both.
+  const both = { ...fromThread(h, chat.id), typedBy: "lan" } as unknown as SopStarter
+  expect(await refusal(h.harness.startSop("review", { change: "x" }, both))).toEqual([422, "invalid_body"])
+  // An ended starter starts nothing.
+  await h.harness.end(other.id)
+  await waitFor(() => status(h, other.id) === "ended", { what: "the chat's end" })
+  expect(await refusal(h.harness.startSop("review", { change: "x" }, fromThread(h, other.id)))).toEqual([409, "not_live"])
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+test("a call's node is its path between the run and the call's own numbers", () => {
+  expect(callNode("r1", "r1/work/1/0")).toBe("work")
+  expect(callNode("r1", "r1/loop#3/inner/reply/2/1")).toBe("loop#3/inner/reply")
+  // A TOOL node's call is the run and the node.
+  expect(callNode("r1", "r1/loop#3/place")).toBe("loop#3/place")
+  expect(callNode("r1", "r2/work/1/0")).toBeNull()
+  expect(callNode("r1", "r1/")).toBeNull()
+})

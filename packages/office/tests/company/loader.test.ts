@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { loadFlow } from "@ngocbh/yian"
-import { type CompanyRepo, loadRepo, missingPerson, personFileBroken } from "../../src/company/loader.ts"
+import { type CompanyRepo, loadRepo, missingPerson, personFileBroken, personRemoved } from "../../src/company/loader.ts"
 import { company, makeCompany, person } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
@@ -181,4 +181,23 @@ test("missing groups and assets, a file in people and a dangling person link are
   fs.writeFileSync(path.join(root, "people", "README.md"), "people\n")
   fs.symlinkSync(path.join(root, "nowhere"), path.join(root, "people", "gone"))
   expect(loadRepo(root).errors).toEqual([])
+})
+
+test("a person is removed only when their person file is gone, never when it or the people folder doesn't load", () => {
+  const repo = loadRepo(makeCompany())
+  expect([personRemoved(repo, "minh"), personRemoved(repo, "ngocbh"), personRemoved(repo, "kai")]).toEqual([false, false, true])
+  const gone = loadRepo(makeCompany({ "people/minh/person.yaml": null }))
+  expect(personRemoved(gone, "minh")).toBe(true)
+  // A typo, or a file of another handle, is someone whose file doesn't load, not someone who left.
+  expect(personRemoved(loadRepo(makeCompany({ "people/minh/person.yaml": "tools: [yian\n" })), "minh")).toBe(false)
+  expect(personRemoved(loadRepo(makeCompany({ "people/minh/person.yaml": person("minh", { handle: "ava" }) })), "minh")).toBe(false)
+  // Nor is a folder named in other case, which doesn't load either.
+  expect(personRemoved(loadRepo(makeCompany({ "people/minh/person.yaml": null, "people/Minh/person.yaml": person("minh") })), "minh")).toBe(false)
+  // Another person's broken file says nothing of minh.
+  expect(personRemoved({ ...gone, errors: [{ path: "people/kai/person.yaml", code: "x", message: "", severity: "error" }] }, "minh")).toBe(true)
+  // A folder that can't be listed says nothing of who is in it.
+  expect(personRemoved({ ...gone, errors: [{ path: "people/minh", code: "repo.unreadable", message: "", severity: "error" }] }, "minh")).toBe(false)
+  expect(personRemoved({ ...gone, errors: [{ path: "people", code: "repo.unreadable", message: "", severity: "error" }] }, "minh")).toBe(false)
+  // A company where no one loads is one that can't be read, not one everyone left.
+  expect(personRemoved({ ...gone, people: new Map() }, "ngocbh")).toBe(false)
 })

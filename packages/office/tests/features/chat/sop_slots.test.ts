@@ -19,6 +19,7 @@ import { CEO } from "../../server/helpers.ts"
 import {
   capGate,
   fakeLlm,
+  fromThread,
   makeActor,
   runLog,
   free,
@@ -211,8 +212,8 @@ const FILES: Record<string, unknown> = {
   "people/minh/person.yaml": person("minh", {
     sops: [{ flow: "summarize.yaml" }, { flow: "review.yaml" }, { flow: "parent.yaml" }, { flow: "tooled.yaml" }],
   }),
-  "people/kai/summarize.yaml": TASK_SOP,
-  "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai", sops: [{ flow: "summarize.yaml" }] }),
+  // One SOP name names one flow across the company: kai lists minh's.
+  "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai", sops: [{ flow: "../minh/summarize.yaml" }] }),
 }
 
 /** A verdict for a review thread's typed inbox. */
@@ -223,14 +224,16 @@ function office(fake: Awaited<ReturnType<typeof fakeLlm>>, limit: number | null 
   return makeHarness(fake, { files: FILES, ...(limit === null ? {} : { defaults: { max_sop_threads: limit } }) })
 }
 
-/** Starts `handle`'s SOP `sop` with `inputs`, opened by the CEO, from session `starter` when given. */
+/** Starts `handle`'s SOP `sop` with `inputs`: the employee's start from session `starter` when given, else the CEO's
+ *  on the home screen. */
 function start(
   h: HarnessOffice,
   sop: string,
   inputs: Record<string, unknown>,
   { handle = "minh", starter = null }: { handle?: string; starter?: string | null } = {},
 ): Promise<SessionRecord> {
-  return h.harness.startSop(handle, sop, inputs, { cwd: h.folder, openedBy: CEO, starter })
+  const from = starter === null ? { by: CEO, handle, cwd: h.folder } : fromThread(h, starter)
+  return h.harness.startSop(sop, inputs, from)
 }
 
 /** Starts a summarize thread whose run's spawn is held, so it holds its slot; resolves once the spawn is held, with
@@ -410,9 +413,9 @@ test("a parent waiting on a queued child holds no slot: the child runs once the 
   // The parent's plan is done and it waits for its messages: at rest, it frees its slot for the child.
   await rested(h, parent.id)
   await until(h, child.id, "ended")
-  // The child's end reaches the parent, which finishes.
-  expect(await h.harness.prompt(parent.id, "summarize r1 ended: Summed up.", { by: CEO })).toBe("turn")
+  // The child's end reaches the parent's messages, which it takes, and it finishes.
   await until(h, parent.id, "ended")
+  expect(h.store.getSession(child.id)!.result_delivered_at).not.toBeNull()
 })
 
 test("a start stored queued when the office stopped is admitted in turn at restore", async () => {

@@ -145,6 +145,27 @@ test("a tool rule matches a call's words exactly, or with a last * for one or mo
   expect(toolRuleMatches("*", toolWords({ kind: "mcp", server: "github", tool: "create issue" }))).toBe(false)
 })
 
+test("an SOP's start is a host call that names the SOP, so a rule can name one SOP's starts or all of them", () => {
+  const start = toolWords({ kind: "host", group: "sop", tool: "start" }, { sop: "review" })
+  expect(start).toEqual(["host", "sop", "start", "review"])
+  expect(toolRuleMatches("host sop start review", start)).toBe(true)
+  expect(toolRuleMatches("host sop start *", start)).toBe(true)
+  expect(toolRuleMatches("host sop *", start)).toBe(true)
+  expect(toolRuleMatches("host sop start triage", start)).toBe(false)
+  // A rule on the start alone names every SOP's start.
+  expect(toolRuleMatches("host sop start", start)).toBe(true)
+  expect(toolRuleMatches("host sop start review *", start)).toBe(false)
+  expect(toolRuleMatches("host sop stop", start)).toBe(false)
+  expect(toolRuleMatches("host sop start", ["host", "sop", "stop", "review"])).toBe(false)
+  // A name a rule's word can't hold names no SOP: the start's words stop at the tool, and the start refuses it.
+  for (const sop of ["two words", "", 12, null, undefined]) {
+    expect(toolWords({ kind: "host", group: "sop", tool: "start" }, { sop })).toEqual(["host", "sop", "start"])
+  }
+  // Only an SOP's start takes a word from its arguments.
+  expect(toolWords({ kind: "host", group: "codex", tool: "start" }, { sop: "review" })).toEqual(["host", "codex", "start"])
+  expect(toolWords({ kind: "host", group: "sop", tool: "stop" }, { sop: "review" })).toEqual(["host", "sop", "stop"])
+})
+
 test("removing a rule commits the agent's file without it", async () => {
   const { root, g } = setup({
     [MINH]: file({ ...allow("git status *"), by: "ngocbh", at: AT }, { effect: "deny", kind: "command", pattern: "rm *" }),

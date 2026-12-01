@@ -65,7 +65,7 @@ import {
 import type { Env } from "../../util/env.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import { type Frame, FrameTooLarge } from "../../runtime/worker/channel.ts"
-import { byPerson, type Delivery, type Job, MESSAGE_MOVED, type Seed, STOP_REASON } from "../../runtime/worker/job.ts"
+import { byPerson, type Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, type Seed, STOP_REASON } from "../../runtime/worker/job.ts"
 import {
   type AskRequest,
   BaseHandlers,
@@ -100,7 +100,7 @@ import type { SummaryProbe } from "../../models/check.ts"
 import { chatJob, perTurnModel, type RunSpec } from "./run_spec.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn } from "./gate.ts"
-import type { Mode, Where } from "../../runtime/permissions/policy.ts"
+import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
 import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../runtime/sessions/state.ts"
 import { restoreNotes } from "./terminal.ts"
 import { restoreHarnessNotes } from "./instrument.ts"
@@ -108,6 +108,7 @@ import { type LiveCalls, messageId, sentUnread, type Transcript, userMessage, wi
 import { type Move, readMoves, sameMove, writeMoves } from "./moves.ts"
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
+import { cutResult, threadResult } from "./sop_end.ts"
 
 /** What every actor of an office shares. */
 export interface ActorContext {
@@ -244,14 +245,27 @@ interface Fresh {
 }
 
 /** A finished session's end, as `#finish` stores it: the session's final status, the work item it marks done (if
- *  any), the office end reason of run `runId` (null when yian ended the run), and the result frame `runFinished`
- *  gets. */
+ *  any), the office end reason of run `runId` (null when yian ended the run), the result frame `runFinished` gets,
+ *  and an SOP thread's result (null for any other session). */
 interface End {
   final: SessionRecord["status"]
   workItem: string | null
   why: string | null
   runId: string | null
   frame: Frame | null
+  result: string | null
+}
+
+/** The result of an SOP thread whose run succeeded while the office was stopped, when the output it recorded can't be
+ *  read back (`#finishedResult`), and `why`. */
+export function unreadOutput(why: string): string {
+  return `It succeeded, but its output couldn't be read from its run log (${why}).`
+}
+
+/** The result of an SOP thread whose start failed with `error`: why, as its refusal says it (the folder gone or
+ *  unsafe), else by its type. */
+function cantStart(error: unknown): string {
+  return `Failed: it couldn't start (${error instanceof HarnessError ? error.message : errorKind(error)}).`
 }
 
 /** What the session is told when a reply's run log went from under it. */
@@ -771,7 +785,7 @@ export class SessionActor implements LiveCalls {
         // The office stops: the session stays as it was, for the next office to start.
         if (error instanceof RegistryClosed || this.#closed) throw stopping()
         // A run stored ends `COULDNT_START`; with none, only the session fails.
-        this.#finish("failed", null, COULDNT_START)
+        this.#finish("failed", null, COULDNT_START, this.#run, { result: cantStart(error) })
         if (error instanceof HarnessError) throw error
         throw new HarnessError(500, "start_failed", `session ${sid} failed to start${spawnWhy(error)}`)
       }
@@ -816,7 +830,9 @@ export class SessionActor implements LiveCalls {
       await this.#admit()
     } catch (error) {
       this.#log(`session ${this.sessionId} can't start (${errorKind(error)})`)
-      if (!(error instanceof RegistryClosed) && !this.#closed) this.#finish("failed", null, COULDNT_START)
+      if (!(error instanceof RegistryClosed) && !this.#closed) {
+        this.#finish("failed", null, COULDNT_START, this.#run, { result: cantStart(error) })
+      }
     }
     this.#trySettle("at its start")
   }
@@ -927,17 +943,62 @@ export class SessionActor implements LiveCalls {
     return (await pending.answer) as MessageReply
   }
 
+  /**
+   * Takes `text` from the thread's employee, signed `by` (an agent author: the employee, with the run whose call sent
+   * it), for the SOP thread's message inbox, under Yian's send key `key`, so the same call sent again appends nothing;
+   * resolves once the run has it, as `#sopSend` sends it. It never fills a typed inbox and never answers a question.
+   * Refused `422 not_supported` for a chat, and as `prompt` refuses a message to an SOP thread: `409 queued`, `409
+   * paused`, `409 not_live`, `409 no_inbox`, `422 refused` (text that isn't well-formed).
+   */
+  async agentMessage(text: string, { key, by }: { key: string; by: DeliveryBy }): Promise<MessageReply> {
+    const pending = await this.#command(async () => {
+      const session = this.#live()
+      if (!this.#thread) throw new HarnessError(422, "not_supported", "only an SOP thread takes its employee's messages")
+      if (!text.isWellFormed()) throw refusalOf("invalid_value")
+      const event = { role: "user", parts: [{ type: "text", text }], author: by.name }
+      return await this.#sopSend(session, null, event, null, { text: true, signed: { key, by } })
+    })
+    return (await pending.answer) as MessageReply
+  }
+
+  /**
+   * Takes the end of an SOP thread this session started, `text`, for the session's message inbox: a chat's inbox, as a
+   * note goes there (no turn context), or an SOP thread's message inbox, as `#sopSend` sends it. It goes under Yian's
+   * send key `key`, signed `by` (the ended thread's run), so the run takes it once however often it is sent. Resolves
+   * true once the run has it, and false when the session has no message inbox, which never gets one. Refused as a
+   * message is: `409 not_live`, `409 ending`, `409 queued`, `409 paused`, `503 stopping`, `503 cant_wake`.
+   */
+  async takeEnd(text: string, { key, by }: { key: string; by: DeliveryBy }): Promise<boolean> {
+    const pending = await this.#command(async () => {
+      const session = this.#live()
+      const event = { role: "user", parts: [{ type: "text", text: text.toWellFormed() }], author: by.name }
+      const { chat, shape } = await this.#specOf(session)
+      if (chat === null) {
+        if (shape?.message == null) return null
+        return await this.#sopSend(session, null, event, null, { text: true, signed: { key, by } })
+      }
+      // As a person's message: over the cap the manager gets the item to raise it.
+      if (this.#capped()) this.#ensureCapItem()
+      const delivery: Delivery = { id: newId(), op: "send", inbox: chat.inbox, event, key, by }
+      return await this.#send(delivery, this.#replyNow(session))
+    })
+    if (pending === null) return false
+    await pending.answer
+    return true
+  }
+
   /** Sends `event` from `by` (the owner when null) to the SOP thread's inbox `inbox` (null: its message inbox), and
    *  answers its caller with the reply decided now (`#replyNow`); with `text`, the inbox must take messages, and
-   *  without, it must take values. The notes held since a restart go to the run first. Refused `409 no_inbox` when the
-   *  thread has no such inbox, or no message inbox when `inbox` is null, and `422 refused` for text to an inbox that
-   *  takes values or a value to an inbox of messages, which takes only text the office signs. */
+   *  without, it must take values. With `signed`, it goes under that send key, signed by that author instead. The notes
+   *  held since a restart go to the run first. Refused `409 no_inbox` when the thread has no such inbox, or no message
+   *  inbox when `inbox` is null, and `422 refused` for text to an inbox that takes values or a value to an inbox of
+   *  messages, which takes only text the office signs. */
   async #sopSend(
     session: SessionRecord,
     inbox: string | null,
     event: unknown,
     by: string | null,
-    { text }: { text: boolean },
+    { text, signed = null }: { text: boolean; signed?: { key: string; by: DeliveryBy } | null },
   ): Promise<Pending> {
     const { shape } = await this.#specOf(session)
     const name = inbox ?? shape?.message ?? null
@@ -947,8 +1008,10 @@ export class SessionActor implements LiveCalls {
     // A message is signed by the office as who sent it: a value made to look like one would name its own author.
     if (!text && items.message) throw new HarnessError(422, "refused", `inbox ${name} takes messages: send it text`)
     if (this.#capped()) this.#ensureCapItem()
-    const author = by ?? (await this.#owner(session))
-    const delivery: Delivery = { id: newId(), op: "send", inbox: name, event, ...byPerson(author) }
+    const delivery: Delivery =
+      signed === null
+        ? { id: newId(), op: "send", inbox: name, event, ...byPerson(by ?? (await this.#owner(session))) }
+        : { id: newId(), op: "send", inbox: name, event, key: signed.key, by: signed.by }
     await this.#releaseNotes(session, { spawn: false })
     // Its reply says whether it waits for a slot, under the limit at HEAD.
     await this.#ctx.slots?.refresh()
@@ -1231,6 +1294,18 @@ export class SessionActor implements LiveCalls {
    *  as its commands are decided by now. */
   rules(): Promise<{ rules: Rule[]; errors: RuleFileError[] }> {
     return this.#approvals.list()
+  }
+
+  /** The session's own rules as they stand now: what its approver's "don't ask again" added, and an "always" its
+   *  agent's file couldn't take. A thread started from this one copies them. */
+  sessionRules(): readonly PolicyRule[] {
+    return this.#approvals.book.list()
+  }
+
+  /** Takes `rules` as the session's own, before its start: a copy of its starter's. They live with the actor, as every
+   *  session's own rules do, and an office restart drops them. */
+  adoptRules(rules: readonly PolicyRule[]): void {
+    for (const rule of rules) this.#approvals.book.add(rule)
   }
 
   /** Removes `rule` as `by`, after the commands before it: a session rule from the session's own, an agent rule from
@@ -1794,15 +1869,29 @@ export class SessionActor implements LiveCalls {
     })
   }
 
+  /** The office stops the SOP thread, not a person: as Stop (`end`), its run's office end reason `why` and its result
+   *  `result`. A queued start stops with no run. Refused `422 not_supported` for a chat, and as `end` is. */
+  stop(why: string, result: string): Promise<void> {
+    return this.#command(async () => {
+      if (!this.#thread) throw new HarnessError(422, "not_supported", "only an SOP thread is stopped so")
+      const session = this.#session()
+      if (this.#endUnstored !== null) throw storeUnwritable()
+      if (this.#finished || !LIVE.includes(session.status) || (this.#runId === null && !this.#unadmitted)) {
+        throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`)
+      }
+      this.#stopThread(why, result)
+    })
+  }
+
   /** Stop: the SOP thread ends now. Its workspace is interrupted, its terminal and instruments closed and its office
-   *  tool calls in flight answered, as End does; then the session ends with its run's office end reason `STOPPED`, and
-   *  the run gets the hard stop's `cancel` (`#finish`). */
-  #stopThread(): void {
+   *  tool calls in flight answered, as End does; then the session ends with its run's office end reason `why`
+   *  (`STOPPED` by default) and `result` if given, and the run gets the hard stop's `cancel` (`#finish`). */
+  #stopThread(why = STOPPED, result: string | null = null): void {
     this.#interruptShells()
     void this.#closeShells()
     this.#approvals.stop()
     this.#answerCalls()
-    this.#finish("ended", null, STOPPED)
+    this.#finish("ended", null, why, this.#run, { result })
   }
 
   /** Marks the session ending, interrupts the workspace, closes the terminal and answers the office tool calls in
@@ -1915,7 +2004,9 @@ export class SessionActor implements LiveCalls {
         this.#log(`session ${this.sessionId} can't be restored (${errorName(error)})`)
         // The office stops: the session stays as it was, for the next office.
         const stops = error instanceof RegistryClosed || (error instanceof HarnessError && error.code === "stopping")
-        if (!stops && !this.#closed) this.#finish("failed", null, this.#cantStartWhy())
+        // A thread whose start can't be admitted (its folder gone or unsafe) tells its starter why.
+        const result = this.#unadmitted ? cantStart(error) : null
+        if (!stops && !this.#closed) this.#finish("failed", null, this.#cantStartWhy(), this.#run, { result })
       } finally {
         this.#restoring = false
         this.#trySettle("at restore")
@@ -1983,7 +2074,13 @@ export class SessionActor implements LiveCalls {
       // A thread's run is the thread: it ends as its run did.
       const finished = endedFrame(runId, inspection, await this.#ranProvider(runId))
       if (status === "failed") this.#finish("failed", finished, null)
-      else this.#finish("ended", finished, status === "cancelled" ? STOPPED : null)
+      else if (status === "cancelled") this.#finish("ended", finished, STOPPED)
+      else {
+        // The log's records don't hold the output it succeeded with: yian reads it back.
+        const read = await this.#finishedResult(runId)
+        if ("frame" in read) this.#finish("ended", read.frame, null)
+        else this.#finish("ended", finished, null, this.#run, { result: unreadOutput(read.why) })
+      }
       return
     }
     if (status === "succeeded" || status === "failed" || status === "cancelled") {
@@ -3282,8 +3379,8 @@ export class SessionActor implements LiveCalls {
 
   /** Adds run `runId` of `session` (built from `spec`), launched `at`, to the session and stores its row, which
    *  replaces run `old` if given and keeps its driver and flow; else the driver is `owner` (`office` without one)
-   *  and the flow the session kind's. With a `spec.parent`, also stores the run's link to it. Called inside a
-   *  transaction. */
+   *  and the flow the session kind's. With a `spec.parent`, also stores the run's link to it, with its label. Called
+   *  inside a transaction. */
   #addRun(
     session: SessionRecord,
     spec: RunSpec,
@@ -3310,7 +3407,7 @@ export class SessionActor implements LiveCalls {
     const parent = spec.parent
     if (parent) {
       const link = { childRunId: runId, parentRunId: parent.run_id, parentNodeId: parent.node, kind: parent.kind }
-      store.addRunLink({ ...link, createdAt: at })
+      store.addRunLink({ ...link, label: parent.label ?? null, createdAt: at })
     }
   }
 
@@ -4489,7 +4586,9 @@ export class SessionActor implements LiveCalls {
   /**
    * Finishes the session with `status` (`ended`: the first `endStatus` result, its work item done; or `failed`) in
    * one transaction with the run's office end reason `why`, written only when no yian outcome ended the run (`outcome`,
-   * else the one `run`'s worker recorded, else the end restore found); its open cost cap item is cancelled first. A
+   * else the one `run`'s worker recorded, else the end restore found), and an SOP thread's result: `result` when
+   * given, else as `threadResult` words its end (the output its run succeeded with, or why it failed or was
+   * stopped); its open cost cap item is cancelled first. A
    * failed session is told why ("The session failed (…). Start a new chat."; an SOP thread's "The thread failed (…).",
    * with `hint` in place of the second sentence when given). `runFinished` (the result frame of how
    * the run ended, key redacted, else null) then `sessionEnded` are notified in order, not awaited, once the end is
@@ -4506,7 +4605,7 @@ export class SessionActor implements LiveCalls {
     outcome: Frame | null,
     why: string | null,
     run = this.#run,
-    { hint = null }: { hint?: string | null } = {},
+    { hint = null, result = null }: { hint?: string | null; result?: string | null } = {},
   ): void {
     if (this.#finished) return
     this.#finished = true
@@ -4544,20 +4643,28 @@ export class SessionActor implements LiveCalls {
       } catch (error) {
         this.#log(`session ${this.sessionId}: can't cancel its cap item (${errorName(error)})`)
       }
+      const failed = whyFailed(reported, run?.provider ?? null)
       if (status === "failed") {
-        const failed = whyFailed(reported, run?.provider ?? null)
         // A thread is started again, not chatted with.
         const after = hint ?? (this.#thread ? null : "Start a new chat.")
         this.#notice(`The ${this.#thread ? "thread" : "session"} failed (${failed}).${after === null ? "" : ` ${after}`}`)
       }
       let final: SessionRecord["status"] = status
       if (status === "ended") final = hooks.fire("endStatus", session).find((result) => !!result) ?? "ended"
+      const frame = reported?.type === "result" ? (redactKey(reported, run?.provider ?? null) as Frame) : null
+      // The office's own reason when no yian outcome says why.
+      const said = reported === null && why !== null ? why : failed
       this.#storeEnd({
         final,
         workItem: status === "ended" ? session.work_item_id : null,
         why: why !== null && !ended ? why : null,
         runId,
-        frame: reported?.type === "result" ? (redactKey(reported, run?.provider ?? null) as Frame) : null,
+        frame,
+        result: !this.#thread
+          ? null
+          : result !== null
+            ? cutResult(result)
+            : threadResult({ status, frame, why, failed: said, hint }),
       })
       // With a worker alive, its last frames would show the runs again: its exit forgets them.
       if (this.#run === null || this.#run.exited || this.#run.parked) this.#forgetRuns(this.#finishedRuns)
@@ -4589,7 +4696,8 @@ export class SessionActor implements LiveCalls {
     try {
       finished = store.transaction(() => {
         if (end.workItem) store.updateWorkItem(end.workItem, { status: "done" })
-        const updated = store.updateSession(this.sessionId, notWaiting(end.final))
+        const result = end.result === null ? {} : { result: end.result }
+        const updated = store.updateSession(this.sessionId, { ...notWaiting(end.final), ...result })
         if (end.why !== null && end.runId !== null) store.endRun(end.runId, end.why)
         return updated
       })
@@ -4645,6 +4753,51 @@ export class SessionActor implements LiveCalls {
     run.worker
       .deliver({ id, op: "cancel" })
       .catch((error) => this.#log(`session ${this.sessionId}: a cancel can't be sent (${errorName(error)})`))
+  }
+
+  /**
+   * The result run `runId` recorded, which its log says ended: one job that only reads it back, as yian's `advance`
+   * returns a finished log's recorded result (its output, or its failure), calling no model, opening no tool and
+   * appending nothing. Its result frame, the key of the provider it ran on redacted; or why it couldn't be read (the
+   * run's job can't be built, the worker can't start, or yian refuses the log), by the refusal's own words or the
+   * error's type. Never rejects.
+   */
+  async #finishedResult(runId: string): Promise<{ frame: Frame } | { why: string }> {
+    try {
+      const session = this.#session()
+      // It reads, so it calls no model: a connection that can't be resolved now doesn't stop it.
+      const provider = await this.#ranProvider(runId)
+      const job = chatJob(await this.#specOf(session), {}, {
+        kind: "advance",
+        session,
+        runId,
+        pin: await this.#ctx.git.pin(session.repo_commit),
+        log: this.#logOf(runId),
+        llmConfig: provider?.llm_config ?? null,
+        turns: session.turns,
+      })
+      let read!: (outcome: { frame: Frame } | { why: string }) => void
+      const outcome = new Promise<{ frame: Frame } | { why: string }>((resolve) => (read = resolve))
+      const handlers = new (class extends BaseHandlers {
+        override result(_worker: unknown, frame: Frame): void {
+          if (ENDING.includes(String(frame.status))) read({ frame: redactKey(frame, provider) as Frame })
+          else read({ why: `its log reads ${typeName(frame.status === "not_resumed" ? frame.error_type : frame.status)}` })
+        }
+
+        override error(_worker: unknown, frame: Frame): void {
+          read({ why: errorType(frame) })
+        }
+
+        override exited(): void {
+          read({ why: "its worker stopped" })
+        }
+      })()
+      await this.#ctx.workers.spawn(job, this.#ctx.paths.sessionDir(this.sessionId), handlers, { env: provider?.env ?? {} })
+      return await outcome
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: its run's result can't be read (${errorKind(error)})`)
+      return { why: error instanceof HarnessError ? error.message : errorName(error) }
+    }
   }
 
   /** `#stopJob` for each of `runIds`, one after another: a session has one worker at a time. Never rejects. */

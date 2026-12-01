@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { z } from "zod"
-import { ruleWords, sopName } from "@opencorp/protocol"
+import { ruleWords, SOP_RESULT_BYTES, sopName } from "@opencorp/protocol"
 import * as Schemas from "@opencorp/protocol/schemas"
 
 const FIXTURES = new URL("./fixtures/", import.meta.url)
@@ -196,6 +196,47 @@ test("a session names the root of the cap tree it spends from, or none when it h
   const root = "01JA1H0000000000000000000B"
   expect(Schemas.Session.parse({ ...base, cap_session_id: root }).cap_session_id).toBe(root)
   expect(Schemas.Session.safeParse({ ...base, cap_session_id: "../x" }).success).toBe(false)
+})
+
+test("an SOP thread names the thread it was started from, and an employee's start keeps the key of its call", () => {
+  const base = {
+    id: "01JA1H0000000000000000000A", person: "minh", harness: "yian", office: "mac", cwd: "/w",
+    repo_commit: "c0ffee".repeat(7).slice(0, 40), status: "queued", kind: "sop", created_at: "2026-11-20T00:00:00.000Z",
+    updated_at: "2026-11-20T00:00:00.000Z",
+  }
+  expect(Schemas.Session.parse(base)).toMatchObject({ start_key: null, started_from: null })
+  const from = { session_id: "01JA1H0000000000000000000B", run_id: "01JA1H0000000000000000000C", node_id: "work" }
+  const key = "01JA1H0000000000000000000C/work/1/0"
+  expect(Schemas.Session.parse({ ...base, start_key: key, started_from: from })).toMatchObject({
+    start_key: key,
+    started_from: { ...from, trusted: false },
+  })
+  // A start typed in a thread names no node.
+  expect(Schemas.Session.parse({ ...base, started_from: { ...from, node_id: null } }).started_from!.node_id).toBeNull()
+  // A start that took no trust from its thread unless it says so.
+  expect(Schemas.Session.parse({ ...base, started_from: from }).started_from!.trusted).toBe(false)
+  expect(Schemas.Session.parse({ ...base, started_from: { ...from, trusted: true } }).started_from!.trusted).toBe(true)
+  for (const bad of [{ ...from, session_id: "../x" }, { run_id: from.run_id, node_id: null }, { ...from, extra: 1 }])
+    expect(Schemas.Session.safeParse({ ...base, started_from: bad }).success).toBe(false)
+  expect(Schemas.Session.safeParse({ ...base, start_key: "" }).success).toBe(false)
+})
+
+test("an SOP thread keeps its result once it ends, when its starter got it, and when its person dismissed it", () => {
+  const base = {
+    id: "01JA1H0000000000000000000A", person: "minh", harness: "yian", office: "mac", cwd: "/w",
+    repo_commit: "c0ffee".repeat(7).slice(0, 40), status: "ended", kind: "sop", created_at: "2026-11-20T00:00:00.000Z",
+    updated_at: "2026-11-20T00:00:00.000Z",
+  }
+  expect(Schemas.Session.parse(base)).toMatchObject({ result: null, result_delivered_at: null, result_dismissed_at: null })
+  const at = "2026-11-20T01:00:00.000Z"
+  const ended = { ...base, result: "Done.", result_delivered_at: at, result_dismissed_at: at }
+  expect(Schemas.Session.parse(ended)).toMatchObject({ result: "Done.", result_delivered_at: at, result_dismissed_at: at })
+  // At most 64 KiB, which the office cuts it to.
+  expect(SOP_RESULT_BYTES).toBe(64 * 1024)
+  expect(Schemas.Session.safeParse({ ...base, result: "x".repeat(64 * 1024) }).success).toBe(true)
+  expect(Schemas.Session.safeParse({ ...base, result: "x".repeat(64 * 1024 + 1) }).success).toBe(false)
+  for (const field of ["result_delivered_at", "result_dismissed_at"])
+    expect(Schemas.Session.safeParse({ ...base, [field]: "yesterday" }).success).toBe(false)
 })
 
 test("a message carries text, or a value for an SOP thread's typed inbox, which it names", () => {

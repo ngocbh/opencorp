@@ -80,6 +80,10 @@ export interface SessionHarness extends CardActor {
   /** Sets the cost cap of the session's cap tree, its root's, as `by`, who must be the root's approver or the manager
    *  of its person (`checkRaise`): 403 forbidden for anyone else. */
   setCostCap(sessionId: string, usd: number, options: { by: string }): Promise<SessionRecord>
+  /** Dismisses an ended SOP thread's result as `by`, who must be the thread's person (`approverOf`): 403 forbidden for
+   *  anyone else, 409 live while it has no result, 422 not_supported for any other session. The chat harness
+   *  implements it. */
+  dismissResult?(sessionId: string, options: { by: string }): Promise<SessionRecord>
   /** Switches the session's connection and model for its next turn, as `by` (the opener when null). */
   setModel(sessionId: string, connection: string, model: string, options?: { by?: string | null }): Promise<SessionRecord>
   /** Switches the session's mode as `by`, who must be its approver (`approverOf`); throws `HarnessError` 404

@@ -31,6 +31,9 @@ export function ruleWords(pattern: string): string[] | null {
   return RulePattern.safeParse(pattern).success ? pattern.split(" ") : null
 }
 
+/** The most an SOP thread's result holds, in UTF-8 bytes: the office cuts a longer one to fit, with a note. */
+export const SOP_RESULT_BYTES = 64 * 1024
+
 /** `sop`'s name: its own, or else its flow file's stem (the file name without its last extension), whatever that
  *  holds; the office's lint reports a stem that isn't a `SopName`. */
 export function sopName(sop: { readonly flow: string; readonly name?: string | null }): string {
