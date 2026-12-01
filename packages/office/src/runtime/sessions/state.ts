@@ -23,11 +23,26 @@ export function notAnAgent(): HarnessError {
 }
 
 /** The statuses the run state replaces; ending, debriefing and finished ones are written only by their own steps. */
-export const SETTLED: readonly Status[] = ["starting", "idle", "busy", "waiting"]
+export const SETTLED: readonly Status[] = ["starting", "queued", "idle", "busy", "waiting"]
 
-/** What the run waits in decides its state: someone must act (waiting), else a node runs (busy), else idle. */
-export function runState({ waiting, running }: { waiting: boolean; running: boolean }): "waiting" | "busy" | "idle" {
-  return waiting ? "waiting" : running ? "busy" : "idle"
+/** What the run waits in decides its state: someone must act (waiting), else an SOP thread waits for a slot to run in
+ *  (queued), else a node runs (busy), else idle. */
+export function runState(state: { waiting: boolean; running: boolean }): "waiting" | "busy" | "idle"
+export function runState(state: {
+  waiting: boolean
+  running: boolean
+  queued: boolean
+}): "waiting" | "queued" | "busy" | "idle"
+export function runState({
+  waiting,
+  running,
+  queued = false,
+}: {
+  waiting: boolean
+  running: boolean
+  queued?: boolean
+}): "waiting" | "queued" | "busy" | "idle" {
+  return waiting ? "waiting" : queued ? "queued" : running ? "busy" : "idle"
 }
 
 /** The fields that store `status` outside the run state (ending, debriefing or a finished one): nobody is waited

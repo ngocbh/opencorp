@@ -6,7 +6,7 @@ import type { Session } from "@opencorp/protocol"
 import { type OfficeClient, OfficeUnavailable } from "@opencorp/client"
 
 // An ending session is already on its way out, and a debriefing or later one is not live.
-const ENDABLE = new Set<Session["status"]>(["starting", "idle", "busy", "waiting"])
+const ENDABLE = new Set<Session["status"]>(["starting", "queued", "idle", "busy", "waiting"])
 
 /**
  * Ends session `id`, or else (no `id`) the most recently updated live main session in `cwd`; resolves

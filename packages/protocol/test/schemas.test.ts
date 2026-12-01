@@ -186,6 +186,18 @@ test("an SOP thread is a session of kind sop, named for its SOP, holding the inp
     expect(Schemas.Session.safeParse({ ...base, kind: "sop", sop: bad }).success).toBe(false)
 })
 
+test("a session names the root of the cap tree it spends from, or none when it has its own cap", () => {
+  const base = {
+    id: "01JA1H0000000000000000000A", person: "minh", harness: "yian", office: "mac", cwd: "/w",
+    repo_commit: "c0ffee".repeat(7).slice(0, 40), status: "idle", kind: "sop", created_at: "2026-11-20T00:00:00.000Z",
+    updated_at: "2026-11-20T00:00:00.000Z",
+  }
+  expect(Schemas.Session.parse(base).cap_session_id).toBeNull()
+  const root = "01JA1H0000000000000000000B"
+  expect(Schemas.Session.parse({ ...base, cap_session_id: root }).cap_session_id).toBe(root)
+  expect(Schemas.Session.safeParse({ ...base, cap_session_id: "../x" }).success).toBe(false)
+})
+
 test("a message carries text, or a value for an SOP thread's typed inbox, which it names", () => {
   expect(Schemas.PromptRequest.parse({ text: "hi" })).toEqual({ text: "hi", inbox: null, value: null })
   expect(Schemas.PromptRequest.parse({ text: "hi", inbox: "messages" }).inbox).toBe("messages")
@@ -658,6 +670,16 @@ test("message and part ids may be derived from the run log", () => {
 
 test("company defaults no longer take idle end", () => {
   expect(Schemas.CompanyDefaults.safeParse({ idle_end: "2h" }).success).toBe(false)
+})
+
+test("at most 8 of an employee's SOP threads run at once unless the company sets another limit, of at least 1", () => {
+  expect(Schemas.CompanyDefaults.parse({}).max_sop_threads).toBe(8)
+  expect(Schemas.CompanyDefaults.parse({ max_sop_threads: 2 }).max_sop_threads).toBe(2)
+  for (const bad of [0, 1.5, "8"]) expect(Schemas.CompanyDefaults.safeParse({ max_sop_threads: bad }).success).toBe(false)
+})
+
+test("a session waiting for a slot to run is queued", () => {
+  expect(Schemas.Session.shape.status.options).toContain("queued")
 })
 
 /**

@@ -28,8 +28,10 @@ export const Session = z.strictObject({
   office: z.string(),
   cwd: z.string(),
   repo_commit: GitId,
+  /** `queued`: an SOP thread that waits for a slot to run in (`defaults.max_sop_threads`), its start not yet admitted
+   *  or what woke it delivered but not yet advanced. */
   status: z.enum([
-    "starting", "idle", "busy", "waiting", "ending", "debriefing", "ended", "failed", "interrupted",
+    "starting", "queued", "idle", "busy", "waiting", "ending", "debriefing", "ended", "failed", "interrupted",
   ]),
   /** `instrument`: a harness session an employee's chat drives as its instrument, a child session of that chat
    *  (`instrument_of`): an employee's Codex thread. `sop`: a thread of the employee that runs one of its SOPs
@@ -40,6 +42,12 @@ export const Session = z.strictObject({
   /** What an SOP thread runs: the SOP's name, as its employee lists it, and the inputs it was started with. Null for
    *  every other session. */
   sop: z.strictObject({ name: SopName, inputs: z.record(z.string(), z.unknown()) }).nullable().default(null),
+  /**
+   * The root of the cap tree this session spends from: a thread started from another thread spends from its
+   * starter's root, whose cap (`cost_cap_usd`) the tree's summed `cost` counts against. Null for a session with its
+   * own cap: a chat, or a thread a person started.
+   */
+  cap_session_id: Ulid.nullable().default(null),
   /**
    * While status is waiting: who must act (answer an open question, or raise the cost cap), in the order
    * those opened. Empty otherwise.

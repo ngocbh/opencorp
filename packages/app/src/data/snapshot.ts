@@ -1,8 +1,9 @@
 import { applyCompany, upsertSession, type OfficeState, type Snapshot } from "@opencorp/client"
 import type { Session } from "@opencorp/protocol"
 
-/** Current work, which HQ fetches, counts and lists. An idle session is history, reopened with /sessions in the TUI. */
-export const ACTIVE: Session["status"][] = ["starting", "busy", "waiting", "ending", "debriefing"]
+/** Current work, which HQ fetches, counts and lists; a queued SOP thread waits for a slot to run in. An idle session
+ *  is history, reopened with /sessions in the TUI. */
+export const ACTIVE: Session["status"][] = ["starting", "queued", "busy", "waiting", "ending", "debriefing"]
 
 /**
  * HQ's snapshot on every (re)connect: the company at HEAD, active sessions, open questions, and costs since `from()`.

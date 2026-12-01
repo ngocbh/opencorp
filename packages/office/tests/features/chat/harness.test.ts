@@ -957,9 +957,13 @@ test.each(["setCostCap", "setModel"] as const)(
   "a codex sessions cost cap and model are not supported without the codex sessions [%s]",
   async (call) => {
     const h = await makeHarness(await fakeLlm())
-    const stored = h.store.createSession(session({ harness: "codex", harness_session_id: "thr_1" }))
+    // At a real commit: a raise is checked against who answers for the session there.
+    const repo_commit = await h.office.git.head()
+    const stored = h.store.createSession(session({ harness: "codex", harness_session_id: "thr_1", repo_commit }))
     const error = await rejection(
-      call === "setCostCap" ? h.harness.setCostCap(stored.id, 5) : h.harness.setModel(stored.id, "default", "gpt-x"),
+      call === "setCostCap"
+        ? h.harness.setCostCap(stored.id, 5, { by: CEO })
+        : h.harness.setModel(stored.id, "default", "gpt-x"),
     )
     expect([error.status, error.code]).toEqual([422, "not_supported"])
   },
@@ -1223,9 +1227,9 @@ test("the cost cap holds turns until raised", async () => {
   const before = h.jobs.length
   expect(await h.harness.prompt(id, "held")).toBe("queued")
   expect(h.jobs.slice(before)).toMatchObject([{ kind: "advance", advance: false, deliver: [{ op: "send" }] }])
-  const low = await rejection(h.harness.setCostCap(id, 6))
+  const low = await rejection(h.harness.setCostCap(id, 6, { by: CEO }))
   expect(low.code).toBe("cap_too_low")
-  await h.harness.setCostCap(id, 20)
+  await h.harness.setCostCap(id, 20, { by: CEO })
   await waitFor(() => same(texts(h, id).slice(-1), ["after the raise"]) && status(h, id) === "idle", {
     what: "the held turn",
   })
@@ -1241,7 +1245,7 @@ test("over the cap a message sent as the run starts waits for a raise", async ()
   expect(await h.harness.prompt(s.id, "hi")).toBe("queued")
   await waitFor(() => atTheHold(h, s.id, 0), { what: "the hold at the cap" })
   expect(fake.requests()).toEqual([])
-  await h.harness.setCostCap(s.id, 1)
+  await h.harness.setCostCap(s.id, 1, { by: CEO })
   await waitFor(() => same(texts(h, s.id), ["Answered."]) && status(h, s.id) === "idle", {
     what: "the reply after the raise",
   })
@@ -1260,7 +1264,7 @@ test("esc over the cap right after a queued message leaves its reply to the rais
   const sent = h.harness.prompt(id, "please answer this")
   await h.harness.interrupt(id)
   expect(await sent).toBe("queued")
-  await h.harness.setCostCap(id, 20)
+  await h.harness.setCostCap(id, 20, { by: CEO })
   await waitFor(() => same(texts(h, id).slice(-1), ["Answered."]) && status(h, id) === "idle", {
     what: "the held turn",
   })
@@ -1286,7 +1290,7 @@ test("raising the cap closes its work item and going over again opens one", asyn
     else {
       // Held at the cap: sent, not advanced.
       expect(await h.harness.prompt(id, `more ${n}`)).toBe("queued")
-      await h.harness.setCostCap(id, cap)
+      await h.harness.setCostCap(id, cap, { by: CEO })
       // Raising it closes the item.
       expect(statuses()).toEqual(Array(n).fill("done"))
     }
@@ -1469,7 +1473,7 @@ test("a held session keeps a queued message until the cap is raised", async () =
   expect(h.jobs.slice(before)).toMatchObject([{ kind: "advance", advance: false, deliver: [{ op: "send" }] }])
   expect(state(h, id)).toEqual({ status: "waiting", waiting_on: [CEO], capped: true })
   expect(fake.requests()).toHaveLength(1)
-  await h.harness.setCostCap(id, 20)
+  await h.harness.setCostCap(id, 20, { by: CEO })
   await waitFor(() => same(texts(h, id).slice(-1), ["after the raise"]) && status(h, id) === "idle", {
     what: "the held turn",
   })
@@ -1490,7 +1494,7 @@ test("a turn that opens held keeps the messages queued before it", async () => {
   fake.release()
   await waitFor(() => atTheHold(h, id, 6), { what: "the stop at the cap" })
   expect(fake.requests()).toHaveLength(1)
-  await h.harness.setCostCap(id, 20)
+  await h.harness.setCostCap(id, 20, { by: CEO })
   await waitFor(() => same(texts(h, id).slice(-1), ["after the raise"]) && status(h, id) === "idle", {
     what: "the held turn",
   })

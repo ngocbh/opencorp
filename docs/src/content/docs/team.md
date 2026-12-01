@@ -40,15 +40,19 @@ conversation, and so does one the office asks for [reasoning summaries](/models/
 ask the chat's model, or the other way round. The first pick of an OpenAI model waits a moment while the office checks
 it.
 
+A chat stops at its cost cap (`defaults.cost_cap_usd` in `company.yaml`, $5 unless set) and waits on your employee's
+manager, who gets a work item to raise it. `/cost-cap` sets a new cap, above what the chat has spent. Only whoever
+opened the chat, or your employee's manager, may set it.
+
 A session's id in your employee's reply shows as a link named after that session, such as `@minh · codex 1` or
 `@minh · chat`; one of the chat's Codex or Claude Code sessions opens in [the pane](/instruments/#the-pane).
 
 ## When your employee asks
 
 Your employee asks people with `ask_question`. A question to you, the chat's person, takes the prompt's place as a
-card: pick an answer or type one, or talk it through first with "Chat about this" (ctrl+o). A message you send while
-it is open answers it. They may also ask their manager, who gets a work item for it, or anyone in the company by
-handle.
+card: pick an answer or type one, or talk it through first with "Chat about this" (ctrl+o). In a chat, a message you
+send while it is open answers it; an SOP thread's questions are answered only on their card. They may also ask their
+manager, who gets a work item for it, or anyone in the company by handle.
 
 Only the person asked answers a card, chats about it, sends it back or stops it. Anyone else sees one line above the
 prompt, such as `@minh asks: Which database? · waiting on @kai`, and what they type is a message to the chat. In your
@@ -111,15 +115,26 @@ employee, such as `fix-bugs r1`.
 - What you send goes to an inbox its flow declares: text to an inbox of messages (`messages` unless you name
   another), and a value to any other, which only the thread's person may send. A thread whose flow has no inbox can
   only be watched and stopped.
+- Its questions, and its flow's, come to its person as cards, and are answered only there: text you type goes to its
+  inbox of messages, and the question stays open.
 - Stop ends a thread: its run is cancelled, and its commands and Codex or Claude Code turns are stopped.
+- A thread you start has its own cost cap, as a chat has: only you or your employee's manager raises it.
+- At most 8 of your employee's threads run at once (`defaults.max_sop_threads` in `company.yaml`; a change applies to
+  every thread from its next start or wake). A thread runs while its run works, not while it waits on you or on its
+  inboxes. Past the limit a thread is `queued`: one you start waits
+  to start, and takes no message until it runs; one already running gets what you send, and works on it once a slot
+  frees. A free slot goes to a running thread before one waiting to start, each oldest first. Chats never wait for a
+  slot.
 - A thread never moves to a fresh run. A run that fails fails its thread, and so does a run whose log is lost. A run
-  that never started starts again.
+  that never started is queued again, to start as before.
 - Its run keeps the connection it started on, which yian replays at each step. A new key, new header values or a
   [reasoning summaries](/models/#reasoning-summaries) setting doesn't matter. Any other change to that connection
   (its endpoint, model, settings, header names, env or sign-in, or removing it) pauses the thread: it waits on you,
   with a note naming the connection, and takes no message until the connection is back as it was (a removed one never
   is). Stop ends a paused thread.
-- When the office starts again, a thread goes on where its run stands, or ends as its run ended.
+- When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads whose runs a
+  crash cut off get their slots back first; then the others whose runs go on, then those waiting to start, each
+  oldest first.
 
 ### What an SOP remembers
 

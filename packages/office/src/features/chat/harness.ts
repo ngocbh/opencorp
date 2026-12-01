@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { type Scheduler, realScheduler } from "@ngocbh/yian/platform"
 import {
+  CompanyDefaults,
   type DeliveryReply,
   type Message,
   OFFICE,
@@ -18,6 +19,7 @@ import {
   sopName,
 } from "@opencorp/protocol"
 import type { CompanyGit } from "../../company/git.ts"
+import type { CompanySnapshots } from "../../company/snapshot.ts"
 import { loadRepo, missingPerson } from "../../company/loader.ts"
 import { readRules, removeRule as removeAgentRule, RulesRefused } from "../../company/rules.ts"
 import type { Bus } from "../../runtime/bus.ts"
@@ -32,6 +34,7 @@ import { Answers } from "../../runtime/questions/ask.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { Live, type LiveRun } from "../../runtime/runs/records.ts"
 import { type AnswerKind, type SessionHarness, approverAt } from "../../runtime/sessions/harness.ts"
+import { capRootId, checkRaise } from "../../runtime/sessions/cap.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import {
@@ -57,6 +60,7 @@ import { type FlowShape, readShape } from "../../company/flow_shape.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
 import { type ActorContext, KEEP_MS, SessionActor, named, ownModel } from "./session_actor.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
+import { SopSlots, takesSlot } from "./sop_slots.ts"
 import { EmployeeTerminal } from "./terminal.ts"
 import { EmployeeCodex } from "./codex.ts"
 import { EmployeeClaude } from "./claude.ts"
@@ -97,6 +101,8 @@ export interface ChatOffice {
   readonly instruments: Instruments
   /** A run's status, nodes or end may have changed. */
   runChanged(runId: string): void
+  /** The company at HEAD from git objects, loaded once per commit: the limit of SOP threads is read there. */
+  readonly snapshots: Pick<CompanySnapshots, "head">
 }
 
 /** What the chat harness is built on. `workers` is the registry its runs' workers start in; `hooks` are shared with
@@ -140,6 +146,8 @@ export class ChatHarness implements SessionHarness {
   readonly chooseDeadlineMs: number
   readonly #ctx: ActorContext
   readonly #actors = new Map<string, SessionActor>()
+  /** The slots the office's SOP threads run in, under the company's limit at HEAD (`#limitAtHead`). */
+  readonly #slots = new SopSlots({ read: () => this.#limitAtHead() })
   #closed = false
   /** Whether the stop has begun: no spawn, and worker exits are dropped. */
   #stopping = false
@@ -215,6 +223,8 @@ export class ChatHarness implements SessionHarness {
       environ: workers.environ,
       runIndex: office.runIndex,
       runChanged: (runId) => office.runChanged(runId),
+      capReached: (sessionId) => this.#capReached(sessionId),
+      slots: this.#slots,
       log,
     }
     // A finished session's actor goes once its last worker and its hard stops have; a lingering one is dropped at
@@ -222,6 +232,10 @@ export class ChatHarness implements SessionHarness {
     hooks.sessionEnded.push((session) => {
       const actor = this.#actors.get(session.id)
       if (actor !== undefined && !actor.active && !actor.hasWorker) this.#drop(actor)
+    })
+    // HEAD moved: the slots take the company's limit there, and the threads that wait get the slots a raise frees.
+    office.store.addListener((event) => {
+      if (event.type === "company.updated" && !this.#closed) void this.#slots.refresh()
     })
     // A question that moved to another addressee (a take) leaves its chat waiting on whoever had it: the chat settles
     // again. A store listener must not wait: the settle goes on the actor's queue.
@@ -321,10 +335,12 @@ export class ChatHarness implements SessionHarness {
    * starts as a new chat does: in `auto`, with no session rules, at the company's current commit, in the folder
    * checked as a chat's is (`#open`), on the connection and model the office chooses for the employee (`choose`). The
    * employee must list the SOP there, its flow must load, and `inputs` may name only what the flow takes from a start
-   * (`sopInputs`). The thread is stored `starting`, with no work item, named `<sop> r<n>` (`Store.createSopThread`),
-   * and started by its new actor. Refused as `startSession` refuses a chat, and with 422 `unknown_sop`, 422
-   * `lint_failed` (the SOP's flow doesn't load) or 422 `invalid_inputs`; a start that fails fails the thread and throws
-   * as `startSession`'s does.
+   * (`sopInputs`). Started from session `starter`, it spends from the starter's cap tree's root (`cap_session_id`);
+   * without one it has its own cap. The thread is stored `queued`, with its inputs, no work item, named `<sop> r<n>`
+   * (`Store.createSopThread`), and its new actor admits it once it has a slot and its tree is under its cap
+   * (`SessionActor.start`); returned as it then stands. Refused as `startSession` refuses a chat, and with 404
+   * `not_found` (no starter), 422 `unknown_sop`, 422 `lint_failed` (the SOP's flow doesn't load) or 422
+   * `invalid_inputs`; a start that fails fails the thread and throws as `startSession`'s does.
    */
   async startSop(
     handle: string,
@@ -335,9 +351,18 @@ export class ChatHarness implements SessionHarness {
       openedBy = null,
       connection = null,
       model = null,
-    }: { cwd: string; openedBy?: string | null; connection?: string | null; model?: string | null },
+      starter = null,
+    }: {
+      cwd: string
+      openedBy?: string | null
+      connection?: string | null
+      model?: string | null
+      starter?: string | null
+    },
   ): Promise<SessionRecord> {
     this.#running()
+    const from = starter === null ? undefined : this.store.getSession(starter)
+    if (starter !== null && from === undefined) throw new HarnessError(404, "not_found", `no session ${starter}`)
     const opened = await this.#open(handle, cwd, { connection, model })
     const listed = opened.person.sops.find((entry) => sopName(entry) === sop)
     if (listed === undefined || !SopName.safeParse(sop).success) {
@@ -360,9 +385,10 @@ export class ChatHarness implements SessionHarness {
         office: os.hostname(),
         cwd: opened.cwd,
         repo_commit: opened.head,
-        status: "starting",
+        status: "queued",
         kind: "sop",
         sop: { name: sop, inputs },
+        cap_session_id: from === undefined ? null : capRootId(from),
         opened_by: openedBy,
         connection: opened.connection,
         model: opened.model,
@@ -693,11 +719,68 @@ export class ChatHarness implements SessionHarness {
     return codex ? codex.interrupt(sessionId) : this.#actor(sessionId).interrupt(options)
   }
 
-  async setCostCap(sessionId: string, usd: number): Promise<SessionRecord> {
+  /**
+   * Sets the cost cap of session `sessionId`'s cap tree, its root's, to `usd` as `by`, who must be the root's approver
+   * or the manager of its person (`checkRaise`): 403 `forbidden` for anyone else, before anything else happens. A yian
+   * session raises it through its actor (`SessionActor.setCostCap`), else, once it ended, through the first live
+   * thread of its tree that has an actor; then the tree's other live threads wake (`capRaised`). A Codex
+   * session's cap is the Codex sessions', and a Claude Code session has none (422 `not_supported`). Returns the stored
+   * session `sessionId`; 404 `not_found` for no session, and 409 `not_live` when no thread of the tree is live.
+   */
+  async setCostCap(sessionId: string, usd: number, { by }: { by: string }): Promise<SessionRecord> {
+    this.#running()
+    const session = this.store.getSession(sessionId)
+    if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
+    await checkRaise(this.office.git, this.store, session, by)
     const claude = this.#claudeFor(sessionId)
     if (claude) return claude.notSupported(sessionId)
     const codex = this.#codexFor(sessionId, notSupported)
-    return codex ? codex.setCostCap(sessionId, usd) : this.#actor(sessionId).setCostCap(usd)
+    if (codex) return codex.setCostCap(sessionId, usd)
+    const live = this.store.capTree(capRootId(session)).filter((s) => s.harness === "yian" && LIVE.includes(s.status))
+    // A root that ended still takes a raise for the threads it left running: the first of them with an actor raises
+    // it (a thread still starting with none would be refused).
+    const through = LIVE.includes(session.status) ? undefined : live.find((s) => this.#actors.has(s.id))
+    const raiser = this.#actor(through?.id ?? sessionId)
+    await raiser.setCostCap(usd)
+    await Promise.all(
+      live
+        .filter((s) => s.id !== raiser.sessionId)
+        .map((s) =>
+          this.#actors.get(s.id)?.capRaised().catch((error: unknown) => {
+            // Finished or closed meanwhile: nothing is left to wake.
+            if (error instanceof HarnessError) return
+            this.log(`session ${s.id}: no wake after a raise (${errorName(error)})`)
+          }),
+        ),
+    )
+    return this.store.getSession(sessionId)!
+  }
+
+  /** The company's `max_sop_threads` at HEAD, from git objects (`office.snapshots`, which loads each commit once);
+   *  null, so the last limit stays, when there is no commit, company.yaml doesn't parse there, or it can't be read
+   *  (logged by its type). Never rejects. */
+  async #limitAtHead(): Promise<number | null> {
+    try {
+      const company = (await this.office.snapshots.head())?.company ?? null
+      return company === null ? null : (company.defaults ?? CompanyDefaults.parse({})).max_sop_threads
+    } catch (error) {
+      this.log(`the company's limit of SOP threads can't be read at HEAD (${errorName(error)})`)
+      return null
+    }
+  }
+
+  /** Stops the other live threads of session `sessionId`'s cap tree at the cap its charge found the tree at: each
+   *  actor checks the cap (`SessionActor.checkCap`) on its own queue. */
+  #capReached(sessionId: string): void {
+    const session = this.store.getSession(sessionId)
+    if (session === undefined) return
+    for (const other of this.store.capTree(capRootId(session))) {
+      if (other.id === sessionId || !LIVE.includes(other.status)) continue
+      this.#actors.get(other.id)?.checkCap().catch((error: unknown) => {
+        // Finished or closed meanwhile: it spends nothing more.
+        if (!(error instanceof HarnessError)) this.log(`session ${other.id}: no cap check (${errorName(error)})`)
+      })
+    }
   }
 
   /**
@@ -981,16 +1064,25 @@ export class ChatHarness implements SessionHarness {
    * Claude Code sessions end theirs. An actor
    * fails its own session when it can't restore it, so one session never stops another or the office's start: a
    * throw (503 `stopping`) is logged by its type and the next session goes on. Stops once the harness is closed.
+   * No slot is granted until every session is restored: each SOP thread whose run must advance asks for one in turn,
+   * oldest first, and the slots then go to the runs their logs show in flight or cut off by a crash (they fit, since no
+   * more ran), then to the other runs that go on, a clean stop's among them, then to queued starts (`SopSlots`).
    */
   async restore(): Promise<void> {
-    for (const session of this.store.listSessions({ status: [...LIVE] })) {
-      if (this.#closed) return
-      if (session.harness !== "yian") continue
-      try {
-        await this.#actor(session.id, { restoring: true }).restore()
-      } catch (error) {
-        this.log(`session ${session.id} can't be restored (${errorName(error)})`)
+    this.#slots.pause()
+    try {
+      await this.#slots.refresh()
+      for (const session of restoreOrder(this.store.listSessions({ status: [...LIVE] }))) {
+        if (this.#closed) return
+        if (session.harness !== "yian") continue
+        try {
+          await this.#actor(session.id, { restoring: true }).restore()
+        } catch (error) {
+          this.log(`session ${session.id} can't be restored (${errorName(error)})`)
+        }
       }
+    } finally {
+      this.#slots.resume()
     }
     if (this.#closed) return
     await this.office.codex?.restore()
@@ -1307,6 +1399,15 @@ export class ChatHarness implements SessionHarness {
   #running(): void {
     if (this.#closed) throw new HarnessError(503, "stopping", "the office is stopping")
   }
+}
+
+/** `sessions` in the order a restart restores them: those that take no slot as listed, then the SOP threads, oldest
+ *  first, so each kind of ask for a slot is granted oldest first. */
+function restoreOrder(sessions: readonly SessionRecord[]): SessionRecord[] {
+  const threads = sessions
+    .filter((s) => takesSlot(s.kind))
+    .toSorted((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
+  return [...sessions.filter((s) => !takesSlot(s.kind)), ...threads]
 }
 
 function unsupported(harness: string): HarnessError {

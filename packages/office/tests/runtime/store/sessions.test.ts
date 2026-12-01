@@ -268,3 +268,20 @@ test("an SOP thread is named for its SOP, numbered per person and SOP as it is s
   expect(thrown(() => store.createSopThread(session({ kind: "sop" })))).toBeInstanceOf(StoreError)
   expect(store.listSessions({ kind: "sop" })).toHaveLength(5)
 })
+
+test("a cap tree is its root and every session that names it, and its cost is theirs summed, ended ones too", () => {
+  const store = openStore()
+  const root = store.createSession(session({ cost: 1.5 }))
+  const child = store.createSession(session({ kind: "sop", cap_session_id: root.id, cost: 2 }))
+  const ended = store.createSession(session({ kind: "sop", cap_session_id: root.id, cost: 0.25, status: "ended" }))
+  const own = store.createSession(session({ kind: "sop", cost: 7 }))
+  expect(store.getSession(child.id)!.cap_session_id).toBe(root.id)
+  expect(store.capTree(root.id).map((s) => s.id)).toEqual([root.id, child.id, ended.id])
+  expect(store.capTreeCost(root.id)).toBe(3.75)
+  // A session with its own cap is a tree of one.
+  expect([store.capTree(own.id).map((s) => s.id), store.capTreeCost(own.id)]).toEqual([[own.id], 7])
+  // A root that is gone leaves its threads' cost, and no tree at all is nothing.
+  store.db.prepare("DELETE FROM sessions WHERE id = ?").run(root.id)
+  expect([store.capTree(root.id).map((s) => s.id), store.capTreeCost(root.id)]).toEqual([[child.id, ended.id], 2.25])
+  expect([store.capTree(NO_SESSION), store.capTreeCost(NO_SESSION)]).toEqual([[], 0])
+})

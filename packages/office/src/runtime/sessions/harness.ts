@@ -77,8 +77,9 @@ export interface SessionHarness extends CardActor {
   end(sessionId: string): Promise<void>
   /** Continues an ended session as a new one opened by `by`. */
   continueSession(sessionId: string, options?: { by?: string | null }): Promise<SessionRecord>
-  /** Sets the session's cost cap. */
-  setCostCap(sessionId: string, usd: number): Promise<SessionRecord>
+  /** Sets the cost cap of the session's cap tree, its root's, as `by`, who must be the root's approver or the manager
+   *  of its person (`checkRaise`): 403 forbidden for anyone else. */
+  setCostCap(sessionId: string, usd: number, options: { by: string }): Promise<SessionRecord>
   /** Switches the session's connection and model for its next turn, as `by` (the opener when null). */
   setModel(sessionId: string, connection: string, model: string, options?: { by?: string | null }): Promise<SessionRecord>
   /** Switches the session's mode as `by`, who must be its approver (`approverOf`); throws `HarnessError` 404

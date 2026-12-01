@@ -147,8 +147,8 @@ export interface WorkedFolder {
 /** A stored session, defaults filled. */
 export type SessionRecord = z.output<typeof Session>
 
-/** Session statuses that have (or should have) a live run. */
-export const LIVE: readonly SessionRecord["status"][] = ["starting", "idle", "busy", "waiting", "ending"]
+/** Session statuses that have (or should have) a live run; a queued SOP thread's waits for a slot to run in. */
+export const LIVE: readonly SessionRecord["status"][] = ["starting", "queued", "idle", "busy", "waiting", "ending"]
 
 /** A stored question, defaults filled. */
 export type QuestionRecord = z.output<typeof Question>
@@ -1035,6 +1035,24 @@ export class Store {
   sessionForRun(runId: string): SessionRecord | undefined {
     const row = this.db.prepare("SELECT session_id FROM session_runs WHERE run_id = ?").get(runId)
     return row && this.getSession(row.session_id as string)
+  }
+
+  /** The cap tree rooted at session `rootId`: the root, then every session whose `cap_session_id` names it, in the
+   *  order they were stored, whatever their status. */
+  capTree(rootId: string): SessionRecord[] {
+    return this.db
+      .prepare("SELECT * FROM sessions WHERE id = ? OR cap_session_id = ? ORDER BY id <> ?, rowid")
+      .all(rootId, rootId, rootId)
+      .map((row) => this.#session(row))
+  }
+
+  /** What the cap tree rooted at session `rootId` has spent: the summed `cost` of the root and every session that
+   *  names it, ended ones too. */
+  capTreeCost(rootId: string): number {
+    const row = this.db
+      .prepare("SELECT COALESCE(SUM(cost), 0) AS usd FROM sessions WHERE id = ? OR cap_session_id = ?")
+      .get(rootId, rootId)
+    return row!.usd as number
   }
 
   /** Changes fields of a session and emits `session.updated` (`updated_at` defaults to now). */

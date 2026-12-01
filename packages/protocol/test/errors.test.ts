@@ -114,6 +114,14 @@ test("the codex session codes are protocol error codes", () => {
     expect(codes).toContain(code)
 })
 
+test("a start of an SOP that runs up its starter's chain has a protocol error code", () => {
+  expect<readonly string[]>(ERROR_CODES).toContain("sop_cycle")
+})
+
+test("a message to an SOP thread whose start is queued has a protocol error code", () => {
+  expect<readonly string[]>(ERROR_CODES).toContain("queued")
+})
+
 test("a company repo mid-merge, mid-rebase or locked has a protocol error code", () => {
   expect<readonly string[]>(ERROR_CODES).toContain("company_repo_busy")
 })

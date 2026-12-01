@@ -1072,7 +1072,7 @@ test("ending a busy session interrupts its turn first", async () => {
 test("model and cost cap are refused on a codex session", async () => {
   const { harness, codex: h } = await makeHarness(await fakeLlm(), { codex: true })
   const sid = await start(h!, h!.workspace)
-  for (const call of [() => harness.setModel(sid, "office", "gpt-4o"), () => harness.setCostCap(sid, 50)]) {
+  for (const call of [() => harness.setModel(sid, "office", "gpt-4o"), () => harness.setCostCap(sid, 50, { by: "ngocbh" })]) {
     const e = await rejection(call())
     expect(e).toBeInstanceOf(HarnessError)
     expect([e.status, e.code]).toEqual([422, "not_supported"])

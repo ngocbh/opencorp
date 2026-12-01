@@ -36,6 +36,8 @@ const SESSION_STATE: Record<Session["status"], ChildState> = {
   busy: "running",
   waiting: "running",
   idle: "idle",
+  // Only an SOP thread is queued: it runs nothing until it has a slot.
+  queued: "idle",
   // Ending takes no message either.
   ending: "ended",
   debriefing: "ended",
