@@ -382,7 +382,8 @@ export class ChatHarness implements SessionHarness {
    * takes from a start (422 `invalid_inputs`), not run up the chain it would start from (422 `sop_cycle`), and pass
    * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
    * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
-   * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 404 `not_found` for a
+   * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 403 `forbidden` for a
+   * person's start by someone who isn't a human of the company at HEAD, 404 `not_found` for a
    * starter session or run that doesn't exist, 422 `not_supported` for a starter that isn't a chat or an SOP thread,
    * 409 `not_live` for one that ended, and 403 `forbidden` when the thread's person has left the company (gone from
    * `people/` at HEAD); a person who leaves while it starts is caught once it is stored (`offboard`).
@@ -425,6 +426,11 @@ export class ChatHarness implements SessionHarness {
     const handle = from?.person ?? (starter as { handle: string }).handle
     const inherited = await this.#inherited(starter, from)
     const { head, repo: atHead, person } = await this.#atHead(handle)
+    // Who starts it as a person becomes, or may become, its person: an agent or someone the company lacks never does.
+    const by = "by" in starter ? starter.by : "typedBy" in starter ? starter.typedBy : null
+    if (by !== null && atHead.people.get(by)?.kind !== "human") {
+      throw new HarnessError(403, "forbidden", `only a person of the company starts @${handle}'s SOPs`)
+    }
     const cwd = checkFolder(this.office, from?.cwd ?? (starter as { cwd: string }).cwd, this.log)
     const commit = inherited.trusted ? from!.repo_commit : head
     const pin = await git.pin(commit)

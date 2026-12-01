@@ -300,6 +300,18 @@ test("only the thread's approver changes its mode or rules afterwards; a typed s
   for (const s of [chat, thread, lans]) await h.harness.end(s.id)
 })
 
+test("only a person of the company starts a thread as its person: an agent's handle or someone unknown is refused", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  for (const who of ["minh", "nobody"]) {
+    expect(await refusal(h.harness.startSop("review", { change: "x" }, home(h, who)))).toEqual([403, "forbidden"])
+    expect(await refusal(h.harness.startSop("review", { change: "x" }, typed(h, chat.id, who)))).toEqual([403, "forbidden"])
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
 // The checks before any row.
 
 test("a start is refused when its SOP doesn't pass lint at the new thread's commit, isn't listed there, or is no longer listed at HEAD", async () => {
