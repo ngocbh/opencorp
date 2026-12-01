@@ -26,7 +26,8 @@ providers are as the connection gives them.
 - `/model` keeps the chat's run when the office asks both models for a summary, or neither. When it asks only one of
   them, the chat moves to a fresh run, which keeps the conversation.
 - A refusal can still reach a reply, when a check couldn't tell or the provider changes its answer. That reply fails
-  once: the chat says so, and the fresh run that replaces it asks for none.
+  once: the chat says so, and the fresh run that replaces it asks for none. An [SOP thread](/team/#how-an-sop-runs)
+  gets no fresh run, so it fails, saying so; new runs on that model ask for none.
 
 The office remembers what each model's provider said by the connection's key, endpoint and model, in
 `~/.opencorp/office/connections/_summaries.json`. Delete the file to check every model again.

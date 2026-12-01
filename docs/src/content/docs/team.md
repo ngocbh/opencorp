@@ -100,6 +100,27 @@ sops:
 
 OpenCorp doesn't start SOPs yet; `opencorp doctor` checks the ones listed.
 
+### How an SOP runs
+
+Each run of an SOP is a thread: a session of your employee's beside their chats, named for its SOP and numbered per
+employee, such as `fix-bugs r1`.
+
+- A thread runs its SOP's flow once, from the inputs it was started with. It has no transcript: you follow its run
+  node by node, as [Run Logs](/hq/#run-logs) shows it, and "Chat about this" on one of its questions starts from that
+  run.
+- What you send goes to an inbox its flow declares: text to an inbox of messages (`messages` unless you name
+  another), and a value to any other, which only the thread's person may send. A thread whose flow has no inbox can
+  only be watched and stopped.
+- Stop ends a thread: its run is cancelled, and its commands and Codex or Claude Code turns are stopped.
+- A thread never moves to a fresh run. A run that fails fails its thread, and so does a run whose log is lost. A run
+  that never started starts again.
+- Its run keeps the connection it started on, which yian replays at each step. A new key, new header values or a
+  [reasoning summaries](/models/#reasoning-summaries) setting doesn't matter. Any other change to that connection
+  (its endpoint, model, settings, header names, env or sign-in, or removing it) pauses the thread: it waits on you,
+  with a note naming the connection, and takes no message until the connection is back as it was (a removed one never
+  is). Stop ends a paused thread.
+- When the office starts again, a thread goes on where its run stands, or ends as its run ended.
+
 ### What an SOP remembers
 
 An SOP's flow may declare two memories, and no other: `profile: !FileMemory`, the employee's profile, which an SOP
