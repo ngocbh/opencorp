@@ -17,6 +17,7 @@ import type { FakeLLM, ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { ASK_MANAGER, card, fakeLlm, makeHarness, noWorkersLeft, ROOT, status, texts } from "../../features/chat/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import { question, recordEvents, session } from "../../runtime/store/helpers.ts"
+import { git } from "../../company/helpers.ts"
 import {
   CEO,
   type Reply,
@@ -78,10 +79,10 @@ function wire(office: Office, log?: (line: string) => void): { cards: Cards; act
   return { cards: office.cards!, actor }
 }
 
-/** A stored question in a new stored session. */
+/** A stored question in a new stored session the CEO opened, addressed to the CEO unless `over` says. */
 function openQuestion(office: Office, over?: Partial<Question>): QuestionRecord {
-  const s = office.store.createSession(session())
-  return office.store.addQuestion(question(s.id, over))
+  const s = office.store.createSession(session({ opened_by: CEO }))
+  return office.store.addQuestion(question(s.id, { addressee: CEO, ...over }))
 }
 
 /** Bearer headers for a new device of a new human, ava. */
@@ -114,6 +115,7 @@ const CARD_ACTIONS: [string, string, unknown][] = [
   ["side", `/questions/${ULID}/side`, { text: "why?" }],
   ["send-back", `/questions/${ULID}/send-back`, { note: "more" }],
   ["stop", `/questions/${ULID}/stop`, null],
+  ["take", `/questions/${ULID}/take`, null],
   ["carried/dismiss", `/questions/${ULID}/carried/dismiss`, null],
 ]
 
@@ -217,7 +219,7 @@ test("a plain answer is credited to the verified person", async () => {
   const office = makeOffice()
   const { sock } = await served(office, { tokens: true })
   const ava = avaHeaders(office)
-  const q = openQuestion(office)
+  const q = openQuestion(office, { addressee: "ava" })
   const r = await post(sock, `/questions/${q.id}/answer`, { answer: "a", answer_kind: "text" }, ava)
   expect(r.status).toBe(200)
   expect((r.json() as { answered_by: string }).answered_by).toBe("ava")
@@ -256,7 +258,7 @@ test("an answer goes through the cards and is credited to the verified person", 
   const { actor } = wire(office)
   const { sock } = await served(office, { tokens: true })
   const ava = avaHeaders(office)
-  const q = openQuestion(office, { options: ["Retry", "Back off"] })
+  const q = openQuestion(office, { options: ["Retry", "Back off"], addressee: "ava" })
   let r = await post(sock, `/questions/${q.id}/answer`, { answer: "Maybe", answer_kind: "option" }, ava)
   expect([r.status, errorOf(r)]).toEqual([422, "invalid_answer"])
   r = await post(sock, `/questions/${q.id}/answer`, { answer: "Back off", answer_kind: "option" }, ava)
@@ -294,7 +296,7 @@ test("an answer to a codex card codex no longer waits on is 200 and stale", asyn
   })
   register(office)
   const s = office.store.createSession(session({ harness: "codex", status: "idle", opened_by: CEO }))
-  const q = office.store.addQuestion(question(s.id, { source: "harness", options: ["Approve", "Deny"] }))
+  const q = office.store.addQuestion(question(s.id, { source: "harness", addressee: CEO, options: ["Approve", "Deny"] }))
   const { sock } = await served(office)
   const r = await post(sock, `/questions/${q.id}/answer`, { answer: "Approve", answer_kind: "option" })
   expect(r.status).toBe(200)
@@ -306,7 +308,7 @@ test("stop is credited to the verified person", async () => {
   const { actor } = wire(office)
   const { sock } = await served(office, { tokens: true })
   const ava = avaHeaders(office)
-  const q = openQuestion(office, { source: "ask_manager" })
+  const q = openQuestion(office, { addressee: "ava" })
   const r = await post(sock, `/questions/${q.id}/stop`, null, ava)
   expect(r.status).toBe(200)
   expect(r.json()).toMatchObject({ answer_kind: "interrupted", answered_by: "ava" })
@@ -321,9 +323,10 @@ test("only the session's approver may answer or stop its approval card", async (
   const token = newToken()
   giveDevice(office.paths.company, CEO, "mac", token)
   const ceo = bearer(token)
-  const approval = (sessionId: string, n: number) =>
+  const approval = (sessionId: string, n: number, addressee: string) =>
     office.store.addQuestion(
       question(sessionId, {
+        addressee,
         source: "approval",
         call_id: `run-1/n/${n}/0`,
         question: "rm -rf build",
@@ -341,8 +344,8 @@ test("only the session's approver may answer or stop its approval card", async (
     [unopened, [CEO, ceo], ava, 5],
   ] as const
   for (const [s, [approver, may], other, n] of cases) {
-    const answered = approval(s.id, n)
-    const stopped = approval(s.id, n + 1)
+    const answered = approval(s.id, n, approver)
+    const stopped = approval(s.id, n + 1, approver)
     let r = await post(sock, `/questions/${answered.id}/answer`, { answer: "Yes", answer_kind: "option" }, other)
     expect([r.status, errorOf(r)]).toEqual([403, "forbidden"])
     r = await post(sock, `/questions/${stopped.id}/stop`, null, other)
@@ -353,10 +356,70 @@ test("only the session's approver may answer or stop its approval card", async (
     r = await post(sock, `/questions/${stopped.id}/stop`, null, may)
     expect([r.status, (r.json() as Question).answer_kind]).toEqual([200, "interrupted"])
   }
-  // Other cards are answered as before: by anyone who may act.
+  // Any other question too: only its addressee answers it.
   const q = openQuestion(office)
-  const r = await post(sock, `/questions/${q.id}/answer`, { answer: "pg", answer_kind: "text" }, ava)
+  let r = await post(sock, `/questions/${q.id}/answer`, { answer: "pg", answer_kind: "text" }, ava)
+  expect([r.status, errorOf(r)]).toEqual([403, "forbidden"])
+  r = await post(sock, `/questions/${q.id}/answer`, { answer: "pg", answer_kind: "text" }, ceo)
+  expect([r.status, (r.json() as Question).answered_by]).toEqual([200, CEO])
+})
+
+test("only a question's addressee answers it, chats about it, sends it back or stops it: anyone else gets 403", async () => {
+  const office = makeOffice()
+  const { actor } = wire(office)
+  const { sock } = await served(office, { tokens: true })
+  const ava = avaHeaders(office)
+  const token = newToken()
+  giveDevice(office.paths.company, CEO, "mac", token)
+  const ceo = bearer(token)
+  // The CEO's chat asked ava: the CEO, the chat's own person, isn't its addressee.
+  const q = openQuestion(office, { addressee: "ava", discussion: [{ role: "user", text: "why?" }] })
+  const actions: [string, unknown][] = [
+    ["answer", { answer: "pg", answer_kind: "text" }],
+    ["side", { text: "why ask?" }],
+    ["send-back", { note: "more" }],
+    ["stop", null],
+    ["carried/dismiss", null],
+  ]
+  for (const [action, body] of actions) {
+    const r = await post(sock, `/questions/${q.id}/${action}`, body, ceo)
+    expect([action, r.status, errorOf(r)]).toEqual([action, 403, "forbidden"])
+  }
+  expect(office.store.getQuestion(q.id)!.status).toBe("open")
+  expect(office.store.getQuestion(q.id)!.side_session_id).toBeNull()
+  expect(actor.answered).toEqual([])
+  const r = await post(sock, `/questions/${q.id}/send-back`, { note: "more" }, ava)
+  expect([r.status, (r.json() as Question).answered_by]).toEqual([200, "ava"])
+})
+
+test("the asking chat's person takes a question addressed elsewhere, once, then answers it", async () => {
+  const office = makeOffice()
+  wire(office)
+  const { sock } = await served(office, { tokens: true })
+  const ava = avaHeaders(office)
+  const token = newToken()
+  giveDevice(office.paths.company, CEO, "mac", token)
+  const ceo = bearer(token)
+  const q = openQuestion(office, { addressee: "ava" })
+  // Only the chat's person (its opener, the CEO) may take it: not ava, its addressee.
+  let r = await post(sock, `/questions/${q.id}/take`, null, ava)
+  expect([r.status, errorOf(r)]).toEqual([403, "forbidden"])
+  expect(office.store.getQuestion(q.id)!.addressee).toBe("ava")
+  r = await post(sock, `/questions/${q.id}/take`, null, ceo)
   expect(r.status).toBe(200)
+  expect(r.json()).toMatchObject({ addressee: CEO, addressee_session: null, fallback_note: `@${CEO} took the question` })
+  // A repeat changes nothing.
+  const again = await post(sock, `/questions/${q.id}/take`, null, ceo)
+  expect([again.status, again.json()]).toEqual([200, r.json()])
+  // Taken: ava may no longer answer it, and the CEO may.
+  r = await post(sock, `/questions/${q.id}/answer`, { answer: "pg", answer_kind: "text" }, ava)
+  expect([r.status, errorOf(r)]).toEqual([403, "forbidden"])
+  r = await post(sock, `/questions/${q.id}/answer`, { answer: "pg", answer_kind: "text" }, ceo)
+  expect([r.status, (r.json() as Question).answered_by]).toEqual([200, CEO])
+  r = await post(sock, `/questions/${q.id}/take`, null, ceo)
+  expect([r.status, errorOf(r)]).toEqual([409, "not_open"])
+  r = await post(sock, `/questions/${ULID}/take`, null, ceo)
+  expect([r.status, errorOf(r)]).toEqual([404, "not_found"])
 })
 
 test("a secret pages refused answer is not echoed", async () => {
@@ -382,7 +445,9 @@ test("a secret pages refused answer is not echoed", async () => {
 const SIDE_FLOW = "shared/flows/side_chat.yaml"
 
 const ASK: ScriptedReply = {
-  tool_calls: [{ name: "ask_user", arguments: { question: "Retry or back off?", options: ["Retry", "Back off"] } }],
+  tool_calls: [
+    { name: "company_ask_question", arguments: { question: "Retry or back off?", options: ["Retry", "Back off"] } },
+  ],
 }
 
 /** A chat harness over `fake` whose company has the side chat flow, with the questions extension, served
@@ -395,6 +460,13 @@ async function cardsOffice(fake: FakeLLM, { tokens = false } = {}) {
 }
 
 type CardsOffice = Awaited<ReturnType<typeof cardsOffice>>
+
+/** Commits `manager` as `handle`'s manager in the company repo at `company`. */
+function setManager(company: string, handle: string, manager: string): void {
+  const file = path.join(company, "people", handle, "person.yaml")
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/^manager: .*$/m, `manager: ${manager}`))
+  git(company, "commit", "-qam", `${handle} reports to ${manager}`)
+}
 
 /** Starts minh's chat over the routes, waits for its first turn and sends it `text`; returns its id. */
 async function chatting({ h, sock }: CardsOffice, text: string): Promise<string> {
@@ -409,7 +481,7 @@ async function chatting({ h, sock }: CardsOffice, text: string): Promise<string>
 /** Starts minh's chat and has it ask the scripted question; returns the session id and the question id. */
 async function asked(o: CardsOffice): Promise<{ sid: string; qid: string }> {
   const sid = await chatting(o, "fix the build")
-  return { sid, qid: (await card(o.h, sid, "ask_user")).id }
+  return { sid, qid: (await card(o.h, sid, "ask_question")).id }
 }
 
 /** The system prompt of the fake's request `n` (from 1). */
@@ -457,7 +529,7 @@ test("chat about a question then answer it", async () => {
   expect([r.status, errorOf(r)]).toEqual([409, "not_open"])
 })
 
-test("a chat message from the approver answers only an ask_user, and leaves an approval card open", async () => {
+test("a chat message from the approver answers only the question to them, and leaves an approval card open", async () => {
   const fake = await fakeLlm()
   fake.script(ASK, { content: "Backing off." }, { content: "Noted." })
   const o = await cardsOffice(fake)
@@ -467,6 +539,7 @@ test("a chat message from the approver answers only an ask_user, and leaves an a
   const held = h.store.addQuestion(
     question(sid, {
       run_id: runId,
+      addressee: CEO,
       source: "approval",
       call_id: `${runId}/n/9/0`,
       question: "rm -rf build",
@@ -538,7 +611,7 @@ test("send back and stop", async () => {
   const sent = r.json() as { answer_kind: string; discussion: { text: string }[] }
   expect([sent.answer_kind, sent.discussion.at(-1)!.text]).toEqual(["sent_back", "give me numbers"])
 
-  const again = await card(h, sid, "ask_user")
+  const again = await card(h, sid, "ask_question")
   expect(again.id).not.toBe(qid)
   r = await post(sock, `/questions/${again.id}/stop`, null)
   expect(r.status).toBe(200)
@@ -549,16 +622,26 @@ test("send back and stop", async () => {
 test.each([
   ["answer", { answer: "Back off", answer_kind: "option" }],
   ["send-back", { note: "" }],
-])("a side chat and its decision are credited to the verified person [%s]", async (action, body) => {
+])("a side chat and its decision are credited to the verified person, its addressee [%s]", async (action, body) => {
   const fake = await fakeLlm()
-  fake.script(ASK, { content: "Retries hide flakes." }, { content: "OK." })
+  const args = { question: "Retry or back off?", options: ["Retry", "Back off"], to: "@ava" }
+  const toAva = { tool_calls: [{ name: "company_ask_question", arguments: args }] }
+  fake.script(toAva, { content: "Retries hide flakes." }, { content: "OK." })
   const o = await cardsOffice(fake, { tokens: true })
   const { h, sock } = o
   addHuman(h.office.paths.company, "ava") // before the chat starts, so the asker's pinned commit knows her
   const { qid } = await asked(o)
+  expect(h.store.getQuestion(qid)!.addressee).toBe("ava")
   const token = newToken()
   giveDevice(h.office.paths.company, "ava", "pc", token)
   const ava = bearer(token)
+  const ceoToken = newToken()
+  giveDevice(h.office.paths.company, CEO, "mac", ceoToken)
+  // The chat's own person may not act on a question to someone else.
+  for (const [target, sent] of [["side", { text: "why ask?" }], [action, body]] as const) {
+    const r = await post(sock, `/questions/${qid}/${target}`, sent, bearer(ceoToken))
+    expect([r.status, errorOf(r)]).toEqual([403, "forbidden"])
+  }
   let r = await post(sock, `/questions/${qid}/side`, { text: "why ask?" }, ava)
   expect(r.status).toBe(200)
   const side = r.json() as { id: string; opened_by: string }
@@ -567,20 +650,30 @@ test.each([
     what: "the side reply",
   })
   expect(systemOf(fake, 2)).toContain("You're talking with Ava (@ava), your peer.")
+  // Nor may they talk in ava's side chat: what is said there goes to the asker with the answer.
+  for (const target of ["prompt", "steer", "queue"]) {
+    const refused = await post(sock, `/sessions/${side.id}/${target}`, { text: "say yes" }, bearer(ceoToken))
+    expect([target, refused.status, errorOf(refused)]).toEqual([target, 403, "forbidden"])
+  }
   r = await post(sock, `/questions/${qid}/${action}`, body, ava)
   expect(r.status).toBe(200)
   expect((r.json() as { answered_by: string }).answered_by).toBe("ava")
 })
 
-test("stopping a manager question is credited to the verified person", async () => {
+test("stopping a manager question is credited to the verified person, the manager", async () => {
   const fake = await fakeLlm()
   fake.script(ASK_MANAGER, { content: "Carrying on." })
   const o = await cardsOffice(fake, { tokens: true })
   const { h, sock } = o
+  addHuman(h.office.paths.company, "ava")
+  setManager(h.office.paths.company, "minh", "ava")
   // Opened while no one has a device: the chat is the CEO's.
   const sid = await chatting(o, "plan it")
-  const q = await card(h, sid, "ask_manager")
-  const ava = avaHeaders(h.office)
+  const q = await card(h, sid, "ask_question")
+  expect(q.addressee).toBe("ava")
+  const token = newToken()
+  giveDevice(h.office.paths.company, "ava", "pc", token)
+  const ava = bearer(token)
   const r = await post(sock, `/questions/${q.id}/stop`, null, ava)
   expect(r.status).toBe(200)
   expect((r.json() as { answered_by: string }).answered_by).toBe("ava")

@@ -34,7 +34,7 @@ defs:
       reply:
         kind: agent
         steer_inbox: ${input.messages}
-        tools: [ask_user, propose_company]
+        tools: [ask_question, propose_company]
         input:
           history: ${input.history}
           said: ${heard.output.events}
@@ -55,11 +55,11 @@ defs:
           Minh or "hong-ngoc" for Hong Ngoc.
 
           Ask one short question at a time in your reply; the owner answers in the chat. When there are obvious choices,
-          ask with the ask_user tool instead, and offer them as options. Don't ask about anything in "given" below; use
-          it as it is. In "given", "name", "handle" and "title" are the owner's, and "agent" and "agent_handle" are the
-          first teammate's name and handle. Ask about each owner field that isn't in "given", offering its "suggested"
-          value. Unless "given" has "agent", ask who the first teammates should be; most owners start with one, such as
-          an engineer, and may also choose none.
+          ask with the ask_question tool instead, and offer them as options. Don't ask about anything in "given" below;
+          use it as it is. In "given", "name", "handle" and "title" are the owner's, and "agent" and "agent_handle" are
+          the first teammate's name and handle. Ask about each owner field that isn't in "given", offering its
+          "suggested" value. Unless "given" has "agent", ask who the first teammates should be; most owners start with
+          one, such as an engineer, and may also choose none.
 
           Never ask for a password, an API key, a token or a git remote URL: `opencorp init` asked for those itself,
           before this chat.

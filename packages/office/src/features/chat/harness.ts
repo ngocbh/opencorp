@@ -25,6 +25,7 @@ import { checkFolder, checkOverlap, folderOf, unsafeWorkspace } from "../../runt
 import type { Monitor } from "../../runtime/permissions/monitor.ts"
 import { MANAGER_FLOW, profileTools } from "../profile/manager.ts"
 import { GitProfileStore } from "../../company/profile.ts"
+import { mayAnswer } from "../../runtime/questions/addressee.ts"
 import { Answers } from "../../runtime/questions/ask.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { Live, type LiveRun } from "../../runtime/runs/records.ts"
@@ -464,6 +465,7 @@ export class ChatHarness implements SessionHarness {
   async prompt(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
     // Only a harness session waits for the check: a chat's message reaches its actor before an Esc sent after it.
     if (this.store.getSession(sessionId)?.kind === "instrument") await this.#mayWrite(sessionId, by)
+    this.#mayDiscuss(sessionId, by)
     const claude = this.#claudeFor(sessionId)
     if (claude) return claude.prompt(sessionId, text, { by })
     const codex = this.#codexFor(sessionId)
@@ -473,6 +475,7 @@ export class ChatHarness implements SessionHarness {
   async steer(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
     // Only a harness session waits for the check: a chat's message reaches its actor before an Esc sent after it.
     if (this.store.getSession(sessionId)?.kind === "instrument") await this.#mayWrite(sessionId, by)
+    this.#mayDiscuss(sessionId, by)
     const claude = this.#claudeFor(sessionId)
     if (claude) return claude.steer(sessionId, text, { by })
     const codex = this.#codexFor(sessionId)
@@ -483,6 +486,7 @@ export class ChatHarness implements SessionHarness {
    *  Claude Code session keeps no queue, and refuses it `422 not_supported`. */
   async queue(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
     this.#chatOnly(sessionId)
+    this.#mayDiscuss(sessionId, by)
     return this.#actor(sessionId).queue(text, { by })
   }
 
@@ -686,6 +690,18 @@ export class ChatHarness implements SessionHarness {
     }
   }
 
+  /** Refused 403 unless `by` (the side chat's opener when null) may discuss side session `sessionId`'s question: its
+   *  addressee (`mayAnswer`), since what is said there goes to the asker with the answer. Any other session passes. */
+  #mayDiscuss(sessionId: string, by: string | null): void {
+    const session = this.store.getSession(sessionId)
+    if (session?.kind !== "side" || session.question_id === null) return
+    const question = this.store.getQuestion(session.question_id)
+    const who = by ?? session.opened_by
+    if (question !== undefined && (who === null || !mayAnswer(question, { person: who }))) {
+      throw new HarnessError(403, "forbidden", `only @${question.addressee} may chat about this question`)
+    }
+  }
+
   /** Who answers for `session`: its opener, else the CEO at its pinned commit, which is read only then. */
   async #approverOf(session: SessionRecord): Promise<string | null> {
     const pinned = session.opened_by === null ? loadRepo(await this.office.git.pin(session.repo_commit)) : undefined
@@ -741,9 +757,10 @@ export class ChatHarness implements SessionHarness {
   }
 
   /**
-   * Answers question `questionId` as `by`: a Codex session's card goes to the Codex sessions, a live session's
-   * question to its actor. Any other question is stored answered (by `by`, else its session's opener, else the
-   * pinned CEO), after the `answerCheck` hooks; refused with 409 `not_open` when it isn't open.
+   * Answers question `questionId` as `by` (its session's approver when null): a Codex session's card goes to the Codex
+   * sessions, a live session's question to its actor. Any other question is stored answered, after the `answerCheck`
+   * hooks; refused with 409 `not_open` when it isn't open. Refused first with 403 `forbidden` unless the answerer may
+   * answer it (`mayAnswer`).
    */
   async answer(
     questionId: string,
@@ -756,6 +773,10 @@ export class ChatHarness implements SessionHarness {
     if (question === undefined) throw new HarnessError(404, "not_found", `no question ${questionId}`)
     const sid = question.session_id
     const session = sid ? this.store.getSession(sid) : undefined
+    const answerer = by ?? (session === undefined ? null : await this.#approverOf(session))
+    if (answerer === null || !mayAnswer(question, { person: answerer })) {
+      throw new HarnessError(403, "forbidden", `only @${question.addressee} may answer this question`)
+    }
     if (session?.harness === "codex") return this.#codexFor(session.id)!.answer(questionId, value, kind, { by })
     // A Claude Code session asks nothing, so no card of its is answered here.
     if (session?.harness === "claude") throw new HarnessError(409, "not_open", `question ${questionId} isn't open`)
@@ -767,10 +788,6 @@ export class ChatHarness implements SessionHarness {
     }
     for (const refusal of this.hooks.fire("answerCheck", question, value, kind)) {
       if (refusal) throw new HarnessError(422, "invalid_answer", String(refusal))
-    }
-    let answerer = by
-    if (answerer === null && session !== undefined) {
-      answerer = session.opened_by ?? loadRepo(await this.office.git.pin(session.repo_commit)).company?.ceo ?? null
     }
     try {
       const stored = this.store.answerQuestion(questionId, value, kind, answerer)

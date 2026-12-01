@@ -177,7 +177,7 @@ test(
     fake.script(
       {
         tool_calls: [
-          { name: "ask_user", arguments: { question: "Which database?", options: ["Postgres", "SQLite"] } },
+          { name: "company_ask_question", arguments: { question: "Which database?", options: ["Postgres", "SQLite"] } },
         ],
       },
       { content: "Going with it." },
@@ -186,7 +186,7 @@ test(
     const asks = await waitFor(
       async () => {
         const open: { id: string; source: string }[] = await office.get("/questions", { session: sid, status: "open" })
-        const found = open.filter((q) => q.source === "ask_user")
+        const found = open.filter((q) => q.source === "ask_question")
         return found.length ? found : null
       },
       { timeout: 40_000, what: "Minh's question" },

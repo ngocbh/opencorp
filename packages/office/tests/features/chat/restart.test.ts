@@ -29,7 +29,9 @@ import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import { makeRegistry } from "../../runtime/worker/helpers.ts"
 import {
-  ASK_USER,
+  ASK_QUESTION,
+  PICK,
+  TIMED_CHAT,
   asleep,
   card,
   type ChatOffice,
@@ -133,11 +135,11 @@ test("a message to a waiting run survives an office restart and is answered afte
 
 test("restore advances a run with an answer that never reached it", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "A it is." })
+  fake.script(ASK_QUESTION, { content: "A it is." })
   const o = await chatOffice(fake)
   const { actor: first, sid } = await startActor(o)
   await first.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting" && !first.hasWorker, { what: "asleep on the question" })
   const actor = await reopen(o, first)
   // Stored just before the office died, so no complete took it to the run.
@@ -211,11 +213,11 @@ function offline(job: { pin: string }, fake: Awaited<ReturnType<typeof fakeLlm>>
 
 test("restore sends again an answer the run took just before the office died, and it is consumed", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "A it is." })
+  fake.script(ASK_QUESTION, { content: "A it is." })
   const o = await chatOffice(fake)
   const { actor: first, sid } = await startActor(o)
   await first.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting" && !first.hasWorker, { what: "asleep on the question" })
   const actor = await reopen(o, first)
   // The worker wrote the answer to the log, as its answerer's, and the office died before it read the reply.
@@ -234,11 +236,11 @@ test("restore sends again an answer the run took just before the office died, an
 
 test("restore loses an answer whose call closed before the office died", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "spare" })
+  fake.script(ASK_QUESTION, { content: "spare" })
   const o = await chatOffice(fake)
   const { actor: first, sid } = await startActor(o)
   await first.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting" && !first.hasWorker, { what: "asleep on the question" })
   const actor = await reopen(o, first)
   // An Esc closed the call in the log; the answer was stored, and the office died before either was read.
@@ -254,11 +256,11 @@ test("restore loses an answer whose call closed before the office died", async (
 
 test("an answer that never reached a run over its cap goes with the advance a raise starts", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "A it is." })
+  fake.script(ASK_QUESTION, { content: "A it is." })
   const o = await chatOffice(fake)
   const { actor: first, sid } = await startActor(o)
   await first.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting" && !first.hasWorker, { what: "asleep on the question" })
   const actor = await reopen(o, first)
   o.office.store.answerQuestion(q.id, "A", "text", CEO)
@@ -296,7 +298,7 @@ test("a capped session is not advanced at restore", async () => {
 
 test("restore reconciles a waiting runs questions with its pending calls", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER)
+  fake.script(ASK_QUESTION)
   const o = await chatOffice(fake)
   const { actor: first, sid } = await startActor(o)
   const runId = first.runId!
@@ -315,8 +317,9 @@ test("restore reconciles a waiting runs questions with its pending calls", async
       run_id: runId,
       node_id: null,
       call_id: `${runId}/gone`,
-      source: "ask_user",
+      source: "ask_question",
       asker: "minh",
+      addressee: CEO,
       question: "Gone?",
       status: "open",
       created_at: t,
@@ -329,18 +332,15 @@ test("restore reconciles a waiting runs questions with its pending calls", async
   expect(o.kinds.length).toBe(before)
   expect(o.office.store.getQuestion(gone.id)!.status).toBe("stale")
   const open = o.office.store.listQuestions({ sessionId: sid, status: "open" })
-  expect(open.map((q) => [q.source, q.question])).toEqual([["ask_user", "Which?"]])
+  expect(open.map((q) => [q.source, q.question])).toEqual([["ask_question", "Which?"]])
   expect(open[0]!.call_id!.startsWith(`${runId}/`)).toBe(true)
   expect(state(o, sid)).toEqual({ status: "waiting", waiting_on: [CEO], capped: false })
 })
 
 test("restore arms the wake at timer of a waiting run", async () => {
   const fake = await fakeLlm()
-  fake.script(
-    { tool_calls: [{ name: "ask_user", arguments: { question: "Which?", timeout: "1s" } }] },
-    { content: "No answer, so A." },
-  )
-  const o = await chatOffice(fake)
+  fake.script(PICK, { content: "No answer, so A." })
+  const o = await chatOffice(fake, { files: { "shared/flows/chat.yaml": TIMED_CHAT } })
   // The first office's timer never fires.
   const frozen = {
     now: () => Date.now(),
@@ -352,7 +352,7 @@ test("restore arms the wake at timer of a waiting run", async () => {
   await first.start()
   await waitFor(() => status(o, sid) === "idle", { what: "the first turn" })
   await first.prompt("hi")
-  await card(o, sid, "ask_user")
+  await card(o, sid, "ask")
   await waitFor(() => status(o, sid) === "waiting" && !first.hasWorker, { what: "asleep on the question" })
   first.close()
   // The office's own clock: the worker times the call out by the real time.
@@ -695,7 +695,7 @@ test("an unsafe folder at restore leaves the session asleep", async () => {
 
 test("a waiting runs questions are reconciled at the first message once its folder is back", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER)
+  fake.script(ASK_QUESTION)
   const o = await chatOffice(fake)
   const { actor: first, sid } = await startActor(o)
   const runId = first.runId!
@@ -713,8 +713,9 @@ test("a waiting runs questions are reconciled at the first message once its fold
       run_id: runId,
       node_id: null,
       call_id: `${runId}/gone`,
-      source: "ask_user",
+      source: "ask_question",
       asker: "minh",
+      addressee: CEO,
       question: "Gone?",
       status: "open",
       created_at: t,
@@ -885,8 +886,9 @@ test("a question open on a run yian ended goes stale at restore and the session 
       run_id: old,
       node_id: null,
       call_id: `${old}/ask`,
-      source: "ask_user",
+      source: "ask_question",
       asker: "minh",
+      addressee: CEO,
       question: "Which?",
       status: "open",
       created_at: t,

@@ -71,7 +71,7 @@ test("a call after close all is refused as the office stopping", async () => {
   actor.close()
   await o.registry.closeAll()
   const { worker, handlers } = workers[0]!
-  await expect(Promise.resolve().then(() => handlers.askUser(worker, ASKED, "c1"))).rejects.toThrow(
+  await expect(Promise.resolve().then(() => handlers.toolCall(worker, "company", "ask_question", ASKED, "c1"))).rejects.toThrow(
     "the office is stopping",
   )
   await expect(

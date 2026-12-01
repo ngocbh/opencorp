@@ -359,7 +359,7 @@ test("only records an advance writes count as appended", async () => {
   expect(advanceAppended(waiting.log, null)).toBe(true)
 })
 
-test("an ask_manager call a crash cut off is sent again, and gets the question and work item it stored", async () => {
+test("an ask_question to the manager a crash cut off is sent again, and gets the question and work item it stored", async () => {
   const fake = await fakeLlm()
   const where = base()
   writeFiles(where.pin, { "flows/managed.yaml": agentFlow("managed", { node: "    tools: [company]\n" }) })
@@ -382,7 +382,7 @@ test("an ask_manager call a crash cut off is sent again, and gets the question a
     }
   }
   const job = makeJob(where, "flows/managed.yaml", {}, new CrashAfterAsking({ tools }))
-  fake.script({ tool_calls: [{ name: "company_ask_manager", arguments: { question: "Deploy now?" } }] })
+  fake.script({ tool_calls: [{ name: "company_ask_question", arguments: { question: "Deploy now?", to: "manager" } }] })
   const worker = await registry.spawn(job, sessionDir, new CrashAfterAsking({ tools }), { env: fake.env() })
   expect(await worker.wait(30_000)).toBe(-9)
   expect(inspectRun(job.log).status).toBe("crashed")

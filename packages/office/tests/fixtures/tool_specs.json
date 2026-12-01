@@ -296,25 +296,38 @@
   ],
   "company": [
     {
-      "name": "ask_manager",
-      "description": "Ask your manager a question and wait for the answer.\n\nUse it for a decision or information your manager must give. Put the context\nthey need in one or two sentences.",
+      "name": "ask_question",
+      "description": "Ask a person a question and wait for the answer.\n\nLeave `to` out to ask the person you work with here. `to` may name someone else:\n`manager` for your manager (it files a work item for them), or `@handle` for a\nperson in the company. Put the context they need in one or two sentences.",
       "parameters": {
-        "description": "Ask your manager a question and wait for the answer.\n\nUse it for a decision or information your manager must give. Put the context\nthey need in one or two sentences.",
+        "description": "Ask a person a question and wait for the answer.\n\nLeave `to` out to ask the person you work with here. `to` may name someone else:\n`manager` for your manager (it files a work item for them), or `@handle` for a\nperson in the company. Put the context they need in one or two sentences.",
         "properties": {
           "question": {
             "title": "Question",
             "type": "string"
           },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Who to ask: leave it out for the person you work with here, `manager`, or `@handle`.",
+            "title": "To"
+          },
           "options": {
             "default": null,
-            "description": "Optional 2-4 short answer choices. Your manager can always type a different answer.",
+            "description": "Optional 2-4 short answer choices. They can always type a different answer.",
             "title": "Options"
           }
         },
         "required": [
           "question"
         ],
-        "title": "ask_manager",
+        "title": "ask_question",
         "type": "object"
       },
       "resumable": true

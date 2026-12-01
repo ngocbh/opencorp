@@ -23,6 +23,8 @@ import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import {
   ASK_MANAGER,
   card as chatCard,
+  PICK,
+  TIMED_CHAT,
   fakeLlm,
   GATE,
   GATE_ANSWER,
@@ -37,7 +39,7 @@ import {
 } from "../chat/helpers.ts"
 import { CEO, makeOffice, standInHarness } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
-import { question, recordEvents, session } from "../../runtime/store/helpers.ts"
+import { question, recordEvents, session, workItem } from "../../runtime/store/helpers.ts"
 
 setDefaultTimeout(60_000)
 afterAll(noWorkersLeft)
@@ -87,7 +89,7 @@ class StandIn implements CardActor {
     if (!this.interruptCloses) return
     // The interrupt closes the run's held calls, which answers their model questions and approval cards.
     for (const q of this.store.listQuestions({ sessionId, status: "open" })) {
-      if (q.source !== "ask_user" && q.source !== "ask_manager" && q.source !== "approval") continue
+      if (q.source !== "ask_question" && q.source !== "approval") continue
       try {
         this.store.answerQuestion(q.id, INTERRUPTED, "interrupted")
       } catch (error) {
@@ -109,10 +111,10 @@ function wire(office: Office, log?: (line: string) => void): { cards: Cards; act
   return { cards: office.cards!, actor }
 }
 
-/** A stored question in a new stored session. */
+/** A stored question in a new stored session the CEO opened, addressed to them unless `over` says. */
 function card(office: Office, over?: Partial<Question>): QuestionRecord {
-  const s = office.store.createSession(session())
-  return office.store.addQuestion(question(s.id, over))
+  const s = office.store.createSession(session({ opened_by: CEO }))
+  return office.store.addQuestion(question(s.id, { addressee: CEO, ...over }))
 }
 
 /** A fixed timestamp `n` seconds after 2026-01-01, so cards made in one test have a known order. */
@@ -262,9 +264,10 @@ test("a secret pages answer is never in a refusal or a log line", async () => {
 test("a harness card takes only an answer", async () => {
   const office = makeOffice()
   const { cards } = wire(office)
-  const s = office.store.createSession(session({ harness: "codex" }))
+  const s = office.store.createSession(session({ harness: "codex", opened_by: CEO }))
   const q = office.store.addQuestion(
     question(s.id, {
+      addressee: CEO,
       run_id: "turn_1",
       node_id: "1",
       source: "harness",
@@ -306,7 +309,7 @@ test("an approval card has no side chat or send back", async () => {
   expect([yes.answer, yes.answer_kind, yes.answered_by]).toEqual(["Yes", "option", CEO])
 })
 
-test("stopping an approval card interrupts its asker, as an ask_user card's stop does", async () => {
+test("stopping an approval card interrupts its asker, as a model question's card stop does", async () => {
   const office = makeOffice()
   const { cards, actor } = wire(office)
   const q = approvalCard(office)
@@ -327,7 +330,7 @@ test("stop on a live main chats model question is esc on that chat", async () =>
   const office = makeOffice()
   const { cards, actor } = wire(office)
   const q = card(office)
-  const stopped = await cards.stop(q.id, { by: "lan" })
+  const stopped = await cards.stop(q.id, { by: CEO })
   expect(actor.interrupted).toEqual([q.session_id])
   expect(actor.answered).toEqual([])
   expect([stopped.answer, stopped.answer_kind, stopped.answered_by]).toEqual([INTERRUPTED, "interrupted", null])
@@ -358,9 +361,9 @@ test("a stop whose interrupt leaves the question open answers it", async () => {
   const { cards, actor } = wire(office)
   actor.interruptCloses = false
   const q = card(office)
-  const stopped = await cards.stop(q.id, { by: "lan" })
+  const stopped = await cards.stop(q.id, { by: CEO })
   expect(actor.interrupted).toEqual([q.session_id])
-  expect(actor.answered).toEqual([[q.id, INTERRUPTED, "interrupted", "lan"]])
+  expect(actor.answered).toEqual([[q.id, INTERRUPTED, "interrupted", CEO]])
   expect([stopped.status, stopped.answer_kind]).toEqual(["answered", "interrupted"])
 })
 
@@ -379,21 +382,23 @@ test("stop answers the question when the asking chat has no run to interrupt", a
   const { cards, actor } = wire(office)
   actor.interruptFails = true
   const q = card(office)
-  const stopped = await cards.stop(q.id, { by: "lan" })
-  expect([stopped.answer, stopped.answer_kind, stopped.answered_by]).toEqual([INTERRUPTED, "interrupted", "lan"])
+  const stopped = await cards.stop(q.id, { by: CEO })
+  expect([stopped.answer, stopped.answer_kind, stopped.answered_by]).toEqual([INTERRUPTED, "interrupted", CEO])
 
   actor.interruptFails = false
-  const ended = office.store.createSession(session({ status: "ended" }))
-  const q2 = office.store.addQuestion(question(ended.id))
-  const answered = await cards.stop(q2.id, { by: "lan" })
-  expect([answered.answer, answered.answer_kind, answered.answered_by]).toEqual([INTERRUPTED, "interrupted", "lan"])
+  const ended = office.store.createSession(session({ status: "ended", opened_by: CEO }))
+  const q2 = office.store.addQuestion(question(ended.id, { addressee: CEO }))
+  const answered = await cards.stop(q2.id, { by: CEO })
+  expect([answered.answer, answered.answer_kind, answered.answered_by]).toEqual([INTERRUPTED, "interrupted", CEO])
   expect(actor.interrupted).toEqual([])
 })
 
 test("a manager question is stopped by answering it as who clicked", async () => {
   const office = makeOffice()
   const { cards, actor } = wire(office)
-  const q = card(office, { source: "ask_manager" })
+  // The CEO is both the chat's person and its asker's manager: the question filed their work item.
+  const item = office.store.createWorkItem(workItem({ kind: "question", assignee: CEO }))
+  const q = card(office, { work_item_id: item.id })
   const stopped = await cards.stop(q.id, { by: "ngocbh" })
   expect(actor.answered).toEqual([[q.id, INTERRUPTED, "interrupted", "ngocbh"]])
   expect(stopped.answered_by).toBe("ngocbh")
@@ -421,7 +426,7 @@ test("send back adds a non blank note and answers undecided as who acted", async
     { role: "user" as const, text: "why?" },
     { role: "assistant" as const, text: "quota" },
   ]
-  const q = card(office, { discussion })
+  const q = card(office, { discussion, addressee: "lan" })
   const sent = await cards.sendBack(q.id, " list them ", { by: "lan" })
   expect(sent.discussion).toEqual([...discussion, { role: "user", text: " list them " }])
   expect(actor.answered).toEqual([[q.id, null, "sent_back", "lan"]])
@@ -623,7 +628,7 @@ test("a manager question is stopped by answering it", async () => {
   const h = await makeHarness(fake, { questions: true })
   const id = await started(h)
   await h.harness.prompt(id, "plan it")
-  const q = await chatCard(h, id, "ask_manager")
+  const q = await chatCard(h, id, "ask_question")
   await h.office.cards!.stop(q.id)
   expect(JSON.stringify((await fake.waitForRequests(2))[1]!.messages)).toContain(INTERRUPTED)
   await waitFor(() => texts(h, id).at(-1) === "Carrying on.", { what: "the asker to carry on" })
@@ -635,7 +640,7 @@ test("stopping a manager question is credited to who clicked", async () => {
   const h = await makeHarness(fake, { files: LAN, questions: true })
   const id = await started(h, { openedBy: "lan" })
   await h.harness.prompt(id, "plan it", { by: "lan" })
-  const q = await chatCard(h, id, "ask_manager")
+  const q = await chatCard(h, id, "ask_question")
   // Minh's manager clicks Stop on a chat Lan opened: the manager is credited, not the opener.
   expect((await h.office.cards!.stop(q.id, { by: "ngocbh" })).answered_by).toBe("ngocbh")
   await waitFor(() => h.store.getWorkItem(q.work_item_id!)!.resolved_by === "ngocbh", { what: "the item to close" })
@@ -722,7 +727,9 @@ const SIDE_FILES = {
 }
 
 const ASK: ScriptedReply = {
-  tool_calls: [{ name: "ask_user", arguments: { question: "Retry or back off?", options: ["Retry", "Back off"] } }],
+  tool_calls: [
+    { name: "company_ask_question", arguments: { question: "Retry or back off?", options: ["Retry", "Back off"] } },
+  ],
 }
 
 /** A harness over `fake` whose company has the side chat flow (and `files`), with the questions extension. */
@@ -730,12 +737,16 @@ function sideHarness(fake: FakeLLM, options: Parameters<typeof makeHarness>[1] =
   return makeHarness(fake, { ...options, files: { ...SIDE_FILES, ...options.files }, questions: true })
 }
 
-/** Starts minh's chat (`options` as `startSession`'s) and has its reply ask the scripted question; returns the
- *  session id and the question. */
-async function ask(h: Harness, options: Parameters<Harness["harness"]["startSession"]>[2] = {}) {
+/** Starts minh's chat (`options` as `startSession`'s) and has its reply ask the scripted question, of `source`;
+ *  returns the session id and the question. */
+async function ask(
+  h: Harness,
+  options: Parameters<Harness["harness"]["startSession"]>[2] = {},
+  source = "ask_question",
+) {
   const sid = await started(h, options)
   await h.harness.prompt(sid, "fix the build")
-  return { sid, q: await chatCard(h, sid, "ask_user") }
+  return { sid, q: await chatCard(h, sid, source) }
 }
 
 /** Sends `text` from `by` in the question's side chat and waits for its reply number `replies`. */
@@ -823,7 +834,9 @@ test("chat about this opens a seeded side session and the answer carries it", as
   expect(first).toStartWith(FRAMING)
   expect(first).toEndWith("why not fail fast?")
   expect(first).toBe(firstMessage(seed, "why not fail fast?"))
-  expect(JSON.stringify((await fake.waitForRequests(2))[1]!.tools ?? [])).not.toContain("ask_user")
+  const sideTools = JSON.stringify((await fake.waitForRequests(2))[1]!.tools ?? [])
+  expect(sideTools).not.toContain("ask_user")
+  expect(sideTools).not.toContain("ask_question")
 
   await chat(h, q, "and retries?", 2)
   expect(await lastUser(fake, 3)).toBe("and retries?")
@@ -1048,17 +1061,30 @@ test("the discussion is copied once per answer", async () => {
   await waitFor(() => status(h, side.id) === "ended", { what: "the side session to end" })
 })
 
+/** The question `ASK` asks, of lan. */
+const ASK_LAN: ScriptedReply = {
+  tool_calls: [
+    {
+      name: "company_ask_question",
+      arguments: { question: "Retry or back off?", options: ["Retry", "Back off"], to: "@lan" },
+    },
+  ],
+}
+
 const DECIDE: [string, (cards: Cards, q: QuestionRecord) => Promise<QuestionRecord>][] = [
   ["answer", (cards, q) => cards.answer(q.id, "Back off", "option", { by: "lan" })],
   ["send_back", (cards, q) => cards.sendBack(q.id, "", { by: "lan" })],
 ]
 
-test.each(DECIDE)("a side chat and the decision are credited to who acted [%s]", async (_name, decide) => {
+test.each(DECIDE)("a side chat and the decision are credited to who acted, its addressee [%s]", async (_name, decide) => {
   const fake = await fakeLlm()
-  fake.script(ASK, { content: "Rate limits." }, { content: "OK." })
+  fake.script(ASK_LAN, { content: "Rate limits." }, { content: "OK." })
   const h = await sideHarness(fake, { files: LAN })
   const cards = h.office.cards!
   const { q } = await ask(h)
+  // The chat's own person isn't who it asks.
+  expect((await refusal(() => cards.openSide(q.id, "why?", { by: CEO }))).status).toBe(403)
+  expect(h.store.getQuestion(q.id)!.side_session_id).toBeNull()
   const side = await cards.openSide(q.id, "why?", { by: "lan" })
   expect(side.opened_by).toBe("lan")
   await waitFor(() => texts(h, side.id).join() === "Rate limits." && status(h, side.id) === "idle", {
@@ -1070,25 +1096,27 @@ test.each(DECIDE)("a side chat and the decision are credited to who acted [%s]",
   expect((await decide(cards, q)).answered_by).toBe("lan")
 })
 
-test("a side chat reopened by someone else is theirs", async () => {
+test("a side chat reopened by the person who took its question is theirs", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK, { content: "Quota." }, { content: "Per hour." })
+  fake.script(ASK_LAN, { content: "Quota." }, { content: "Per hour." })
   const h = await sideHarness(fake, { files: LAN })
   const cards = h.office.cards!
   const { q } = await ask(h)
-  const side = await cards.openSide(q.id, "why?", { by: "ngocbh" })
+  const side = await cards.openSide(q.id, "why?", { by: "lan" })
   await waitFor(() => texts(h, side.id).join() === "Quota." && status(h, side.id) === "idle", {
     what: "the side reply",
   })
   await h.harness.end(side.id)
   await waitFor(() => status(h, side.id) === "ended", { what: "the side session to end" })
-  const again = await cards.openSide(q.id, "how often?", { by: "lan" })
-  expect([again.id, again.opened_by]).toEqual([side.id, "lan"])
+  // The chat's person takes the question from lan, who may no longer open its side chat.
+  expect((await cards.take(q.id, { by: CEO })).addressee).toBe(CEO)
+  expect((await refusal(() => cards.openSide(q.id, "and?", { by: "lan" }))).status).toBe(403)
+  const again = await cards.openSide(q.id, "how often?", { by: CEO })
+  expect([again.id, again.opened_by]).toEqual([side.id, CEO])
   await waitFor(() => texts(h, side.id).at(-1) === "Per hour." && status(h, side.id) === "idle", {
     what: "the reply",
   })
-  expect(contentText((await messagesOf(fake, 3))[0]!)).toContain("You're talking with Lan (@lan), your peer.")
-  expect(await authors(h, side.id, "how often?")).toEqual(["lan"])
+  expect(await authors(h, side.id, "how often?")).toEqual([CEO])
 })
 
 test("a refused reopen stores nothing", async () => {
@@ -1102,7 +1130,7 @@ test("a refused reopen stores nothing", async () => {
   await waitFor(() => status(h, side.id) === "ended", { what: "the side session to end" })
   const before = h.store.getSession(side.id)!
   fs.rmSync(h.folder, { recursive: true })
-  const error = await refusal(() => cards.openSide(q.id, "how often?", { by: "lan" }))
+  const error = await refusal(() => cards.openSide(q.id, "how often?", { by: "ngocbh" }))
   expect(error.status).toBe(422)
   const after = h.store.getSession(side.id)!
   expect([after.status, after.opened_by, after.run_ids]).toEqual(["ended", "ngocbh", before.run_ids])
@@ -1352,7 +1380,8 @@ test("the seed goes once when no ceo answers for the human", async () => {
   const fake = await fakeLlm()
   fake.script(ASK, { content: "Quota." }, { content: "Per hour." })
   const h = await sideHarness(fake, { files: { "company.yaml": "ceo: [unclosed\n" } })
-  const { q } = await ask(h)
+  // Its opener is who its questions ask: with no CEO, a chat nobody opened has nobody to ask.
+  const { q } = await ask(h, { openedBy: CEO })
   await chat(h, q, "why?", 1)
   expect(await lastUser(fake, 2)).toStartWith(FRAMING)
   await chat(h, q, "how often?", 2)
@@ -1528,15 +1557,10 @@ test("each side chat run nests under the cards run with its opener as driver", a
 
 // --- side chats closing with their cards ----------------------------------------------------------
 
-/** The question `ASK` asks, waiting at most a second for its answer. */
-const ASK_TIMED: ScriptedReply = {
-  tool_calls: [
-    {
-      name: "ask_user",
-      arguments: { question: "Retry or back off?", options: ["Retry", "Back off"], timeout: "1s" },
-    },
-  ],
-}
+/** A question that waits at most a second for its answer: `TIMED_CHAT`'s `pick`, whose flow asks. */
+const ASK_TIMED = PICK
+/** The files of a company whose chat asks through `ASK_TIMED`. */
+const TIMED_FILES = { "shared/flows/chat.yaml": TIMED_CHAT }
 
 /** A scheduler on the real clock whose sleeps wait for the next `release()`, then sleep for real: a wake-at timer
  *  fires only once the test lets it. `held()` counts the sleeps waiting for a release and not aborted. */
@@ -1837,13 +1861,13 @@ test("an expired question hands its discussion to the next card", async () => {
   const fake = await fakeLlm()
   fake.script(ASK_TIMED, { content: "Retries hide flakes." }, ASK, { content: "OK." })
   const timers = heldTimers()
-  const h = await sideHarness(fake, { scheduler: timers.scheduler })
+  const h = await sideHarness(fake, { scheduler: timers.scheduler, files: TIMED_FILES })
   const cards = h.office.cards!
-  const { sid, q } = await ask(h)
+  const { sid, q } = await ask(h, {}, "ask")
   const side = await chat(h, q, "why ask?", 1)
   await releaseHeld(timers) // its call times out, and the agent asks again
   await waitFor(() => h.store.getQuestion(q.id)!.status === "stale", { what: "the old question to expire" })
-  const q2 = await waitFor(() => h.store.listQuestions({ sessionId: sid, status: "open", source: "ask_user" })[0], {
+  const q2 = await waitFor(() => h.store.listQuestions({ sessionId: sid, status: "open", source: "ask_question" })[0], {
     what: "the new question",
   })
   await waitFor(() => h.store.getQuestion(q2.id)!.carried_from === q.id, { what: "the carry-over" })
@@ -1860,13 +1884,13 @@ test("a dismissed carry over stays out of the answer", async () => {
   const fake = await fakeLlm()
   fake.script(ASK_TIMED, { content: "Retries hide flakes." }, ASK, { content: "OK." })
   const timers = heldTimers()
-  const h = await sideHarness(fake, { scheduler: timers.scheduler })
+  const h = await sideHarness(fake, { scheduler: timers.scheduler, files: TIMED_FILES })
   const cards = h.office.cards!
-  const { sid, q } = await ask(h)
+  const { sid, q } = await ask(h, {}, "ask")
   await chat(h, q, "why ask?", 1)
   await releaseHeld(timers)
   const carried = () =>
-    h.store.listQuestions({ sessionId: sid, status: "open", source: "ask_user" }).find((c) => c.carried_from)
+    h.store.listQuestions({ sessionId: sid, status: "open", source: "ask_question" }).find((c) => c.carried_from)
   const q2 = await waitFor(carried, { what: "the carried card" })
   expect(cards.dismissCarried(q2.id).carried_from).toBeNull()
   await cards.answer(q2.id, "Retry", "option")
@@ -1877,11 +1901,11 @@ test("a session that fails for good leaves a stale card with its discussion", as
   const fake = await fakeLlm()
   fake.script(ASK_TIMED, { content: "Because." }, ASK_TIMED)
   const timers = heldTimers()
-  const h = await sideHarness(fake, { scheduler: timers.scheduler })
-  const { sid, q } = await ask(h)
+  const h = await sideHarness(fake, { scheduler: timers.scheduler, files: TIMED_FILES })
+  const { sid, q } = await ask(h, {}, "ask")
   const side = await chat(h, q, "why?", 1)
   await releaseHeld(timers)
-  const q2 = await waitFor(() => h.store.listQuestions({ sessionId: sid, status: "open", source: "ask_user" })[0], {
+  const q2 = await waitFor(() => h.store.listQuestions({ sessionId: sid, status: "open", source: "ask" })[0], {
     what: "q2",
   })
   await waitFor(

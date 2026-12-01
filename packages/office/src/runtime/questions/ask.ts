@@ -1,5 +1,5 @@
-/** The office side of a run's `ask_user`: one stored question per yian call, answered later, and the endings of a
- *  call that closes before its answer. */
+/** The office side of a run's questions (an agent's `ask_question`, a flow's `ask` node): one stored question per
+ *  yian call, answered later, and the endings of a call that closes before its answer. */
 import type { PendingCall } from "@ngocbh/yian/run"
 import { pending } from "@ngocbh/yian/tools"
 import { type DiscussionEntry, Question, now, validationMessage } from "@opencorp/protocol"
@@ -19,15 +19,26 @@ export type Carried = (question: QuestionRecord) => Iterable<DiscussionEntry>
 
 /** The questions an interrupted call answers `INTERRUPTED`, as Esc on their chat does: the model's, and approval
  *  cards. */
-const INTERRUPTIBLE: ReadonlySet<QuestionRecord["source"]> = new Set(["ask_user", "ask_manager", "approval"])
+const INTERRUPTIBLE: ReadonlySet<QuestionRecord["source"]> = new Set(["ask_question", "approval"])
 
-/** The name a model calls, and yian records, the company group's `ask_manager` by when a flow grants the group. */
-export const ASK_MANAGER_CALL = groupToolName("company", "ask_manager")
+/** The name a model calls, and yian records, the company group's `ask_question` by when a flow grants the group. */
+export const ASK_QUESTION_CALL = groupToolName("company", "ask_question")
 
-/** Whether yian recorded `tool` for a call of `ask_manager`: granted through the company group, or by its own name. */
-export function isAskManagerCall(tool: string): boolean {
-  return tool === ASK_MANAGER_CALL || tool === "ask_manager"
+/** Whether yian recorded `tool` for a call of `ask_question`: granted through the company group, or by its own name
+ *  (the no-office host's). */
+export function isAskQuestionCall(tool: string): boolean {
+  return tool === ASK_QUESTION_CALL || tool === "ask_question"
 }
+
+/** Whether `question` is an `ask_question` that filed a work item of its own (its manager's): any work item but its
+ *  session's, which is only its context. */
+export function filedItem(store: Store, question: QuestionRecord): boolean {
+  if (question.source !== "ask_question" || !question.work_item_id) return false
+  return store.getSession(question.session_id)?.work_item_id !== question.work_item_id
+}
+
+/** What a model's `ask_user` call gets: OpenCorp asks people through `ask_question`. */
+export const USE_ASK_QUESTION = "ask_user isn't served here: use ask_question"
 
 /**
  * What a question handler returns for its stored `question`: yian's `pending()` while it is open, and the formatted
@@ -41,35 +52,76 @@ export function reply(question: QuestionRecord, carried?: Carried): unknown {
 }
 
 /**
- * Return a run's question handler: the six `ASK_KEYS` and the yian call id in, `reply` out.
+ * The question an `ask_question` call `callId` of `session`'s run `runId` stores: `args.question` and its options
+ * (normalized; `names` are the asker's names, for dropping `Stop <name>`), asked by `session.person` of `addressee`,
+ * on `workItemId`. Throws a `RangeError` the model can act on for a question that is missing, blank or not
+ * well-formed text, or options that aren't; no message quotes a value. A record that doesn't parse throws a
+ * `TypeError` naming only the bad fields.
+ */
+export function askedQuestion(
+  session: SessionRecord,
+  runId: string,
+  callId: string,
+  args: Record<string, unknown>,
+  { addressee, workItemId, names = [] }: { addressee: string; workItemId: string | null; names?: Iterable<string> },
+): QuestionRecord {
+  const question = args.question
+  if (typeof question !== "string" || strip(question) === "") {
+    throw new RangeError("the question is blank: write the question to ask")
+  }
+  const options = normalizeOptions(args.options, { names })
+  if (!question.isWellFormed() || !options.every((option) => option.isWellFormed())) {
+    throw new RangeError("the question and its options must be valid text")
+  }
+  const t = now()
+  const data = {
+    id: newId(),
+    session_id: session.id,
+    run_id: runId,
+    node_id: null,
+    call_id: callId,
+    source: "ask_question",
+    asker: session.person,
+    addressee,
+    work_item_id: workItemId,
+    question,
+    options,
+    status: "open",
+    created_at: t,
+    updated_at: t,
+  }
+  const parsed = Question.safeParse(data)
+  // Only validationMessage's text leaves: the ZodError and its issues can quote the call's values.
+  if (!parsed.success) throw new TypeError(validationMessage(Question, parsed.error, data))
+  return parsed.data
+}
+
+/**
+ * Return a run's handler for yian's ask slot: the six `ASK_KEYS` and the yian call id in, `reply` out.
  *
  * One question per call id: `onQuestion` stores the first call's question, and a call again with that id reuses it,
  * so an open one replies pending and an answered one returns its answer. The answer goes back to yian by `complete`
  * on the call id, or inline when the call comes again.
  *
- * A call with a `node_id` is a flow's `ask` node: its pages and answer schema are kept, and it gets the answer value.
- * Each page that is a plain object keeps only `question`, `header`, `options` (default `[]`), `multi_select` (or
- * yian's `multiSelect`, default `false`) and `secret`; other keys are dropped. A call without one is the model's: its
- * options are normalized (`names` are the asker's names, for dropping `Stop <name>`), and it gets the answer as text.
- * The question is asked by `session.person` on `session.work_item_id`. A model's call whose question is missing or
- * blank, or whose question or options aren't well-formed text, rejects with `AskRefused`, which the model reads as
- * the call's result; a flow's `ask` node may have an empty question, since its pages carry the text. A request that
- * doesn't make a valid question rejects with a `TypeError` naming only the bad fields.
+ * Only a flow's `ask` node (a call with a `node_id`) is served: its pages and answer schema are kept, and it gets the
+ * answer value. Each page that is a plain object keeps only `question`, `header`, `options` (default `[]`),
+ * `multi_select` (or yian's `multiSelect`, default `false`) and `secret`; other keys are dropped. Its question may be
+ * empty, since its pages carry the text. The question is asked by `session.person` on `session.work_item_id`, of
+ * `addressee`, the thread's person; with none (null), nobody may answer it, and it rejects with an `Error`. A model's
+ * `ask_user` call (no `node_id`) rejects with `AskRefused` (`USE_ASK_QUESTION`), which the model reads as the call's
+ * result: people are asked through `ask_question`. A request that doesn't make a valid question rejects with a
+ * `TypeError` naming only the bad fields.
  */
 export function makeAskUser(
   session: SessionRecord,
   runId: string,
   onQuestion: OnQuestion,
-  options: { names?: Iterable<string>; carried?: Carried } = {},
+  { addressee, carried }: { addressee: string | null; carried?: Carried },
 ): (request: AskRequest, callId: string) => Promise<unknown> {
-  const names = [...(options.names ?? [])]
-  const carried = options.carried
   return async (request, callId) => {
     const nodeId = request.node_id ?? null
-    const fields = nodeId
-      ? { source: "ask", questions: pages(request.questions), answer_schema: request.answer_schema ?? [] }
-      : { source: "ask_user", options: normalizeOptions(request.options, { names }) }
-    if (!nodeId) refuseModelQuestion(request.question, fields.options!)
+    if (!nodeId) throw new AskRefused(USE_ASK_QUESTION)
+    if (addressee === null) throw new Error("nobody may answer this session's questions")
     const t = now()
     const data = {
       id: newId(),
@@ -77,30 +129,22 @@ export function makeAskUser(
       run_id: runId,
       node_id: nodeId,
       call_id: callId,
+      source: "ask",
       asker: session.person,
+      addressee,
       work_item_id: session.work_item_id,
       title: request.title,
       question: request.question || "",
+      questions: pages(request.questions),
+      answer_schema: request.answer_schema ?? [],
       status: "open",
       created_at: t,
       updated_at: t,
-      ...fields,
     }
     const parsed = Question.safeParse(data)
     // Only validationMessage's text leaves: the ZodError and its issues can quote the request's values.
     if (!parsed.success) throw new TypeError(validationMessage(Question, parsed.error, data))
     return reply(onQuestion(parsed.data), carried)
-  }
-}
-
-/** Throws `AskRefused` for a model question with no text to show, or with text that isn't well-formed (a lone
- *  surrogate); neither message quotes a value. */
-function refuseModelQuestion(question: unknown, options: readonly string[]): void {
-  if (typeof question !== "string" || strip(question) === "") {
-    throw new AskRefused("ask_user question is blank: write the question to ask the user")
-  }
-  if (!question.isWellFormed() || !options.every((option) => option.isWellFormed())) {
-    throw new AskRefused("ask_user question and options must be valid text")
   }
 }
 
@@ -126,18 +170,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * Store each yian call's question once, and close it when the call closes first.
  *
  * Nothing here waits: yian holds the wait, and the answer goes back by `complete`. One store listener, kept for the
- * store's life, ends an `ask_manager` question's work item whenever its question is answered (`done`, resolved by
- * whoever answered) or goes stale (`cancelled`), whoever stores that. An item already `done` or `cancelled`, or
- * missing, is left as it is, where Python overwrote it. The item's update is its own commit after the question's, so
- * a crash between leaves the item open; an office stop writes nothing, so the item stays open too. The listener
- * settles the item again when the question is `consumed`, which closes an item a crash left open; so an item reopened
- * by hand between the answer and `consumed` is closed again, where Python closed it once.
+ * store's life, ends the work item an `ask_question` filed (its manager's: any work item but its session's own)
+ * whenever its question is answered (`done`, resolved by whoever answered) or goes stale (`cancelled`), whoever stores
+ * that. An item already `done` or `cancelled`, or missing, is left as it is, where Python overwrote it. The item's
+ * update is its own commit after the question's, so a crash between leaves the item open; an office stop writes
+ * nothing, so the item stays open too. The listener settles the item again when the question is `consumed`, which
+ * closes an item a crash left open; so an item reopened by hand between the answer and `consumed` is closed again,
+ * where Python closed it once.
  */
 export class Answers {
   readonly store: Store
   readonly #log: (line: string) => void
 
-  /** `log` (default: `console.error`) gets a line when an `ask_manager` question's work item can't be updated, or a
+  /** `log` (default: `console.error`) gets a line when the work item an `ask_question` filed can't be updated, or a
    *  question can't be stored by `reconcile`. */
   constructor(store: Store, options: { log?: (line: string) => void } = {}) {
     this.store = store
@@ -145,11 +190,11 @@ export class Answers {
     store.addListener((event) => {
       if (event.type !== "question.updated") return
       const question = event.data as QuestionRecord
-      if (question.source !== "ask_manager" || !question.work_item_id) return
       const ended = question.status === "answered" || question.status === "consumed"
       if (!ended && question.status !== "stale") return
       try {
-        const item = store.getWorkItem(question.work_item_id)
+        if (!filedItem(store, question)) return
+        const item = store.getWorkItem(question.work_item_id!)
         if (!item || item.status === "done" || item.status === "cancelled") return
         store.updateWorkItem(
           item.id,
@@ -193,7 +238,7 @@ export class Answers {
    * Close the question of yian call `callId` of run `runId`, which closed with `reason` (`crashed`, `interrupted`,
    * `timed_out`, `cancelled` or `failed`) before it was answered; return the question.
    *
-   * An `interrupted` `ask_user`, `ask_manager` or approval question is answered `INTERRUPTED` (kind `interrupted`, by
+   * An `interrupted` `ask_question` or approval question is answered `INTERRUPTED` (kind `interrupted`, by
    * no one) and marked `consumed`, since no call will take the answer. Any other reason, or an interrupted flow
    * `ask`, makes it `stale`: a `timed_out` call closes its card too. A question no longer open is returned
    * unchanged. Undefined unless `callId` is of `runId` and a question of `runId` is stored for it.
@@ -218,19 +263,21 @@ export class Answers {
    * Call only for a `waiting` run while no worker runs it (a crashed run's questions may belong to calls yian hasn't
    * recorded yet, which a resume re-invokes). Call ids outside `${runId}/` are skipped. An `answered` question whose
    * call yian settled is left as it is: the actor sends its answer again, which settles it. Only question calls
-   * (`ask`, `ask_user`, and `ask_manager` by either name, `isAskManagerCall`) are rebuilt: a pending step names a
-   * tool, and re-running any other tool from it would skip the job's grant check.
+   * (`ask`, and `ask_question` by either name, `isAskQuestionCall`) are rebuilt: a pending step names a tool, and
+   * re-running any other tool from it would skip the job's grant check. A model's `ask_user` call is no question here
+   * (`USE_ASK_QUESTION`).
    *
    * A TOOL `ask` call's question is rebuilt as its handler got it (`PendingCall.ask`: its title, pages and answer
-   * schema), or from the node's inputs, with no title and no answer schema, when yian recorded none. A handler that
-   * throws is logged by the call id and the error's name, and the rest go on.
+   * schema), or from the node's inputs, with no title and no answer schema, when yian recorded none. An
+   * `ask_question` call is made again from its arguments, so its addressee comes from the run's pinned company, never
+   * from anything stored. A handler that throws is logged by the call id and the error's name, and the rest go on.
    */
   async reconcile(
     runId: string,
     calls: readonly PendingCall[],
     handlers: {
       askUser: (request: AskRequest, callId: string) => unknown
-      askManager?: (args: Record<string, unknown>, callId: string) => unknown
+      askQuestion?: (args: Record<string, unknown>, callId: string) => unknown
     },
   ): Promise<void> {
     const own = calls.filter((call) => call.callId.startsWith(`${runId}/`))
@@ -248,19 +295,7 @@ export class Answers {
       if (this.store.getQuestionByCall(call.callId)) continue
       const args: Record<string, unknown> = call.arguments ?? {}
       try {
-        if (call.tool === "ask_user") {
-          await handlers.askUser(
-            {
-              question: args.question ?? null,
-              options: args.options ?? null,
-              questions: null,
-              answer_schema: null,
-              title: null,
-              node_id: null,
-            },
-            call.callId,
-          )
-        } else if (call.tool === "ask") {
+        if (call.tool === "ask") {
           // yian gives the question its handler got; a call it recorded none for has only the node's inputs.
           const ask = call.ask
           await handlers.askUser(
@@ -274,8 +309,8 @@ export class Answers {
             },
             call.callId,
           )
-        } else if (isAskManagerCall(call.tool)) {
-          await handlers.askManager?.(args, call.callId)
+        } else if (isAskQuestionCall(call.tool)) {
+          await handlers.askQuestion?.(args, call.callId)
         }
       } catch (error) {
         // Only the error's name: its message may quote the question or its arguments.

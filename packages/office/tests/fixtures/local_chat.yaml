@@ -1,6 +1,6 @@
 # A built-in agent's chat, for the no-office host's tests, in the chat flow's shape: one LOOP iteration per turn.
 # Each turn takes everything sent to `messages` since the last one, and the reply answers it with the terminal and
-# ask_user; messages sent while the reply works steer it. Closing `messages` ends the chat.
+# ask_question; messages sent while the reply works steer it. Closing `messages` ends the chat.
 id: local_chat
 name: local_chat
 description: Chat with OpenCorp's built-in agent.
@@ -30,7 +30,7 @@ defs:
       reply:
         kind: agent
         steer_inbox: ${input.messages}
-        tools: [terminal, ask_user]
+        tools: [terminal, ask_question]
         input:
           history: ${input.history}
           said: ${heard.output.events}

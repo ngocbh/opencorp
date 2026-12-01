@@ -32,7 +32,7 @@ test("init loads from its embedded bytes", async () => {
   expect(flow.input.map((p) => p.name)).toEqual(["messages", "known"])
 })
 
-test("init loads with the chat flow's shape, grants ask_user and propose_company, steers from messages, and its prompt never asks for a password, a key, a token or a remote", () => {
+test("init loads with the chat flow's shape, grants ask_question and propose_company, steers from messages, and its prompt never asks for a password, a key, a token or a remote", () => {
   const flow = read("init.yaml")
   // No remote: a remote URL can hold credentials, so it never reaches the model.
   expect(Object.keys(flow.input)).toEqual(["messages", "known"])
@@ -46,7 +46,7 @@ test("init loads with the chat flow's shape, grants ask_user and propose_company
   const reply = turn.nodes.reply
   expect(reply.kind).toBe("agent")
   expect(reply.steer_inbox).toBe("${input.messages}")
-  expect(reply.tools).toEqual(["ask_user", "propose_company"])
+  expect(reply.tools).toEqual(["ask_question", "propose_company"])
   expect(reply.prompt).toEqual(["${history}", "${said}"])
   expect(Object.keys(reply.input).sort()).toEqual(["history", "known", "said"])
   // `accepted` is propose_company's own result, never the model's words.

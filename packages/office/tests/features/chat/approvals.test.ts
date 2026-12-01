@@ -310,6 +310,7 @@ test("the chat's permissions hold nothing: its terminal acts only on what the ga
       release: never,
       completeCall: never,
       onQuestion: never,
+      approver: never,
       released: never,
       secretValues: never,
     },
@@ -802,7 +803,7 @@ test("a session's rules files are read again only once HEAD moves", async () => 
     log: never,
     host: {
       liveRun: never, completeWithAnswer: never, post: never, notice: never, settle: never, planCommand: never,
-      release: never, completeCall: never, onQuestion: never,
+      release: never, completeCall: never, onQuestion: never, approver: never,
       released: never, secretValues: never,
     },
   })

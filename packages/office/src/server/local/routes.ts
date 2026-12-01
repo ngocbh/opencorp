@@ -16,6 +16,7 @@ import {
   SetModeRequest,
 } from "@opencorp/protocol"
 import { z } from "zod"
+import { mayAnswer } from "../../runtime/questions/addressee.ts"
 import type { SessionRecord } from "../../runtime/store/store.ts"
 import { strip } from "../../util/redact.ts"
 import { HttpError, type Params, type Route } from "../http.ts"
@@ -174,8 +175,9 @@ export function localRoutes({ pingMs }: { pingMs?: number } = {}): Route<LocalCo
       guard: (ctx, params) => {
         const found = ctx.host.question(params.id!)
         if (found === undefined) throw new HttpError(404, "not_found", `no question ${params.id}`)
-        const approver = ctx.host.approver(ctx.host.session()!)
-        if (ctx.person !== approver) throw new HttpError(403, "forbidden", `only @${approver} may answer this card`)
+        if (!mayAnswer(found, { person: ctx.person })) {
+          throw new HttpError(403, "forbidden", `only @${found.addressee} may answer this card`)
+        }
       },
       body: AnswerRequest,
       reply: Question,

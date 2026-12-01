@@ -133,6 +133,7 @@ const TABLE: [string, string, string, unknown][] = [
   ["POST", "/questions/:id/side", `/questions/${ULID}/side`, { text: "why?" }],
   ["POST", "/questions/:id/send-back", `/questions/${ULID}/send-back`, { note: "more" }],
   ["POST", "/questions/:id/stop", `/questions/${ULID}/stop`, null],
+  ["POST", "/questions/:id/take", `/questions/${ULID}/take`, null],
   ["POST", "/questions/:id/carried/dismiss", `/questions/${ULID}/carried/dismiss`, null],
   ["GET", "/profiles/:handle", "/profiles/minh", null],
   ["PUT", "/profiles/:handle", "/profiles/minh", { text: "x", base_version: "a".repeat(40) }],

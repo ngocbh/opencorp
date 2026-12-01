@@ -12,11 +12,12 @@ import type { CompanyGit } from "../../company/git.ts"
 import { loadRepo } from "../../company/loader.ts"
 import { strip } from "../../util/redact.ts"
 import { CARD_CLOSED, OFFICE_STOPPED, SIDE_OPEN_FAILED } from "../../runtime/runs/outcomes.ts"
-import type { AnswerKind, CardActor } from "../../runtime/sessions/harness.ts"
+import { type AnswerKind, type CardActor, approverOf } from "../../runtime/sessions/harness.ts"
 import { InvalidTransition, LIVE, type QuestionRecord, type SessionRecord, type Store, newId } from "../../runtime/store/store.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
-import type { Answers } from "../../runtime/questions/ask.ts"
+import { fallBack, mayAnswer } from "../../runtime/questions/addressee.ts"
+import { type Answers, filedItem } from "../../runtime/questions/ask.ts"
 import { InvalidAnswer, checkAnswer } from "../../runtime/questions/checker.ts"
 import { INTERRUPTED } from "../../runtime/questions/format.ts"
 import { buildSeed, FIRST_MESSAGE } from "./seed.ts"
@@ -72,6 +73,9 @@ export interface CardOffice {
 /**
  * What a question card can do, and the side chats behind "Chat about this". `register` wires its hook methods into
  * the actor's hooks.
+ *
+ * Only a question's addressee acts on its card (`mayAnswer`): `by` null stands for its session's approver. Anyone else
+ * is refused `403 forbidden` before anything happens.
  *
  * A side chat is a `kind: side` session of the person who asked, in the asker's folder at the asker's pinned
  * commit. Its messages get the seed (kept in its session dir, not on the session) before them until a reply
@@ -129,6 +133,8 @@ export class Cards {
     { by = null }: { by?: string | null } = {},
   ): Promise<QuestionRecord> {
     const question = this.#open(questionId)
+    const addressed = this.#addressed(question, by)
+    if (addressed !== undefined) await addressed
     let value: unknown
     try {
       value = checkAnswer(question, answer, kind)
@@ -151,6 +157,8 @@ export class Cards {
    */
   async openSide(questionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<SessionRecord> {
     const question = this.#open(questionId)
+    const addressed = this.#addressed(question, by)
+    if (addressed !== undefined) await addressed
     this.#offers(question, "side chat")
     const actor = sideActor(this.actor)
     if (actor === undefined) throw new HarnessError(501, "not_implemented", "this office has no side chats")
@@ -224,6 +232,8 @@ export class Cards {
     { by = null }: { by?: string | null } = {},
   ): Promise<QuestionRecord> {
     const question = this.#open(questionId)
+    const addressed = this.#addressed(question, by)
+    if (addressed !== undefined) await addressed
     this.#offers(question, "send back")
     if (question.source === "ask") {
       throw new HarnessError(422, "cannot_send_back", "a flow's own question can't be sent back")
@@ -244,14 +254,17 @@ export class Cards {
   /**
    * Stop the asker from the card: it gets `[interrupted by the user]` with the discussion.
    *
-   * An `ask_user` question or an approval card in a live main chat is Esc on that chat (the reply stops too), and is
-   * credited to no one when the interrupt closes it; when the interrupt leaves it open (nothing ran to close it), or
-   * the chat has no run to interrupt, it is answered `interrupted` as for any other model question: as `by`, and its
-   * run carries on. Refused 409 `not_open` while another stop of it, an answer that came first or another Esc is
-   * under way, and 409 `ending` while its chat ends.
+   * An approval card, or a model question to its live main chat's approver (not one to a manager), is Esc on that chat
+   * (the reply stops too), and is credited to no one when the interrupt closes it; when the interrupt leaves it open
+   * (nothing ran to close it), or the chat has no run to interrupt, it is answered `interrupted` as for any other model
+   * question: as `by`, and its run carries on. A question to anyone else, or to a manager, never stops the chat: it is
+   * answered `interrupted` so. Refused 409 `not_open` while another stop of it, an answer that came first or another
+   * Esc is under way, and 409 `ending` while its chat ends.
    */
   async stop(questionId: string, { by = null }: { by?: string | null } = {}): Promise<QuestionRecord> {
     const question = this.#open(questionId)
+    const addressed = this.#addressed(question, by)
+    if (addressed !== undefined) await addressed
     this.#offers(question, "stop")
     if (question.source === "ask") throw new HarnessError(422, "cannot_stop", "a flow's own question can't be stopped")
     if (this.#stopping.has(questionId)) {
@@ -261,7 +274,12 @@ export class Cards {
     try {
       const asker = this.store.getSession(question.session_id)
       const main = asker !== undefined && asker.kind === "main" && LIVE.includes(asker.status)
-      if ((question.source === "ask_user" || question.source === "approval") && main) {
+      // Esc on the chat is its approver's, for their own question: a question to a manager is only answered.
+      const approver = asker === undefined ? null : await this.#approverOf(asker)
+      const own =
+        question.source === "approval" ||
+        (question.source === "ask_question" && question.addressee === approver && !filedItem(this.store, question))
+      if (main && own) {
         try {
           await this.actor.interrupt(asker.id, { question: questionId })
         } catch (error) {
@@ -280,9 +298,33 @@ export class Cards {
     }
   }
 
-  /** Stop carrying an expired question's discussion into this card and its answer. */
-  dismissCarried(questionId: string): QuestionRecord {
-    this.#open(questionId)
+  /**
+   * "Answer it myself": hands open question `questionId`, addressed to someone else, to `by`, its session's approver,
+   * with a note on its card that they took it (`fallBack`); `by` then answers it as its addressee. A question already
+   * theirs is returned as it is, so a repeat does nothing. Refused `404 not_found`, `403 forbidden` for anyone but the
+   * approver, and `409 not_open` when it isn't open.
+   */
+  async take(questionId: string, { by }: { by: string }): Promise<QuestionRecord> {
+    const question = this.store.getQuestion(questionId)
+    if (question === undefined) throw new HarnessError(404, "not_found", `no question ${questionId}`)
+    const asker = this.store.getSession(question.session_id)
+    const approver = asker === undefined ? null : await this.#approverOf(asker)
+    if (approver === null) throw new HarnessError(403, "forbidden", "nobody may take this question")
+    if (by !== approver) throw new HarnessError(403, "forbidden", `only @${approver} may take this question`)
+    const taken = fallBack(this.store, questionId, by, `@${by} took the question`)
+    if (taken === undefined || taken.status !== "open") {
+      throw new HarnessError(409, "not_open", `question ${questionId} is ${taken?.status ?? "gone"}`)
+    }
+    return taken
+  }
+
+  /** Stop carrying an expired question's discussion into this card and its answer, as `by`, who must be its addressee
+   *  (`403 forbidden`); `by` null is the office's own. */
+  dismissCarried(questionId: string, { by = null }: { by?: string | null } = {}): QuestionRecord {
+    const question = this.#open(questionId)
+    if (by !== null && !mayAnswer(question, { person: by })) {
+      throw new HarnessError(403, "forbidden", `only @${question.addressee} may answer this question`)
+    }
     return this.store.updateQuestion(questionId, { carried_from: null })
   }
 
@@ -593,6 +635,27 @@ export class Cards {
     this.store.updateQuestion(question.id, { side_session_id: side.id })
     await actor.startRun(side.id)
     return created
+  }
+
+  /** Refuses `403 forbidden` unless `by` (`question`'s session's approver when null) may act on `question`'s card
+   *  (`mayAnswer`). It checks at once, so a refused action never queues; only a null `by` for a session nobody opened
+   *  returns a promise, which reads the pinned CEO. */
+  #addressed(question: QuestionRecord, by: string | null): Promise<void> | undefined {
+    const check = (who: string | null) => {
+      if (who === null || !mayAnswer(question, { person: who })) {
+        throw new HarnessError(403, "forbidden", `only @${question.addressee} may answer this question`)
+      }
+    }
+    const session = by === null ? this.store.getSession(question.session_id) : undefined
+    if (by === null && session !== undefined && session.opened_by === null) return this.#approverOf(session).then(check)
+    check(by ?? session?.opened_by ?? null)
+    return undefined
+  }
+
+  /** Who answers for `session` (`approverOf`): its opener, else the CEO at its pinned commit, read only then. */
+  async #approverOf(session: SessionRecord): Promise<string | null> {
+    const pinned = session.opened_by === null ? loadRepo(await this.office.git.pin(session.repo_commit)) : undefined
+    return approverOf(session, pinned?.company?.ceo ?? null)
   }
 
   #open(questionId: string): QuestionRecord {

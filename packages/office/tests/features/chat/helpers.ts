@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url"
 import { HttpResponse } from "@ngocbh/yian/llm_clients"
 import { realScheduler, type Scheduler } from "@ngocbh/yian/platform"
 import { agentCall, agentCalls, type AgentToolResult, iterRunRecords, type RunLogEntry } from "@ngocbh/yian/run"
+import { pending } from "@ngocbh/yian/tools"
 import { type LiveEvent, type Message, now, OFFICE, Session, WorkItem } from "@opencorp/protocol"
 import { ConnectionFile } from "../../../src/models/connections.ts"
 import { ChatHarness } from "../../../src/features/chat/harness.ts"
@@ -186,11 +187,22 @@ export const ROOT = fileURLToPath(new URL("../../../src/company/template/", impo
 /** The person a template run plays. */
 export const PERSON = { name: "Minh", handle: "minh", title: "Engineer", company: "Acme", reports_to: "" }
 
-/** The groups each template flow names; `ask_user` is the worker's own tool. */
+/** The groups each template flow names. */
 export const GROUPS: Record<string, string[]> = {
   chat: ["toolbox", "workspace", "terminal", "codex", "claude", "company"],
   side_chat: ["workspace", "work_items"],
   profile_manager: ["profile"],
+}
+
+/** The company group's `ask_question` as a model sees it, with no body. */
+const ASK_TOOL = {
+  description: "Ask a person.",
+  parameters: {
+    type: "object",
+    properties: { question: { type: "string" }, to: { type: "string" } },
+    required: ["question"],
+  },
+  resumable: true,
 }
 
 /** A tool's schema that takes no arguments. */
@@ -239,6 +251,8 @@ export class TemplateOffice extends Recorder {
         { stub: { description: "Does nothing.", parameters: EMPTY, call: () => "ok" } },
       ]),
     )
+    // A question the model asks waits for its answer, as the office's `ask_question` does.
+    if (tools.company !== undefined) tools.company.ask_question = { ...ASK_TOOL, call: () => pending() }
     for (const [group, named] of Object.entries(extra)) tools[group] = { ...tools[group], ...named }
     super({ tools })
   }
@@ -440,25 +454,47 @@ export function logPrefix(log: string, keep: (entry: RunLogEntry) => boolean, ru
 
 // The session actor over an office, real worker processes and the fake LLM (Python's `make_harness` and friends).
 
-/** A model turn that asks the user to pick A or B. */
-export const ASK_USER: ScriptedReply = {
-  tool_calls: [{ name: "ask_user", arguments: { question: "Which?", options: ["A", "B"] } }],
+/** A model turn that asks the thread's person to pick A or B. */
+export const ASK_QUESTION: ScriptedReply = {
+  tool_calls: [{ name: "company_ask_question", arguments: { question: "Which?", options: ["A", "B"] } }],
 }
 
-/** A model question's `ask_user` request, as a worker sends it. */
-export const ASKED = {
-  question: "Which?",
-  questions: null,
-  answer_schema: null,
-  title: null,
-  node_id: null,
-  options: null,
-}
+/** A model question's `ask_question` arguments, as a worker sends them in a `tool_call` of the company group. */
+export const ASKED: Record<string, unknown> = { question: "Which?" }
 
 /** A model turn that asks the person's manager. */
 export const ASK_MANAGER: ScriptedReply = {
-  tool_calls: [{ name: "company_ask_manager", arguments: { question: "Budget?" } }],
+  tool_calls: [{ name: "company_ask_question", arguments: { question: "Budget?", to: "manager" } }],
 }
+
+/** The template chat with a `pick` def the reply may call as a tool, whose `ask` asks the thread's person and gives up
+ *  after a second: the run waits on a question with a deadline. */
+export const TIMED_CHAT = CHAT_FLOW
+  .replace("\ndefs:\n", [
+    "",
+    "defs:",
+    "  pick:",
+    "    description: Ask which one.",
+    "    input:",
+    "      topic: !str",
+    "    nodes:",
+    "      asked:",
+    "        kind: call",
+    "        call: ask",
+    "        input:",
+    "          prompt: Which ${input.topic}?",
+    "          timeout: 1s",
+    "        output: !Optional(str)",
+    "    output: '${asked.output :- \"timed out: no answer\"}'",
+    "",
+  ].join("\n"))
+  .replace(
+    "tools: [toolbox, workspace, terminal, codex, claude, company]",
+    "tools: [toolbox, workspace, terminal, codex, claude, company, pick]",
+  )
+
+/** A model turn that asks through `TIMED_CHAT`'s `pick`. */
+export const PICK: ScriptedReply = { tool_calls: [{ name: "pick", arguments: { topic: "one" } }] }
 
 /** A human designer, lan, managed by the CEO. */
 export const LAN = {

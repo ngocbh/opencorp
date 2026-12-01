@@ -3,7 +3,6 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { iterRunRecords, type LiveViewCall, type PoolCommitRecord, type RunLogEntry } from "@ngocbh/yian/run"
-import { pending } from "@ngocbh/yian/tools"
 import { Message, type ToolPart } from "@opencorp/protocol"
 import {
   type LiveCalls,
@@ -480,17 +479,12 @@ test("a tool call whose arguments did not parse shows no tool part", async () =>
   ])
 })
 
-test("a waiting ask user call shows running while the session sleeps", async () => {
+test("a waiting model question shows running while the session sleeps", async () => {
   const fake = await fakeLlm()
-  fake.script({ content: "", tool_calls: [{ id: "q1", name: "ask_user", arguments: { question: "Which?" } }] })
-  class Asking extends TemplateOffice {
-    override askUser(): unknown {
-      return pending()
-    }
-  }
+  fake.script({ content: "", tool_calls: [{ id: "q1", name: "company_ask_question", arguments: { question: "Which?" } }] })
   const runs = tempDir()
   const job = await waitingChat(fake, "chat", {}, { runs })
-  const rec = await run(advanceJob(job, { deliver: [send("s1", "pick one")] }), new Asking(), { env: fake.env() })
+  const rec = await run(advanceJob(job, { deliver: [send("s1", "pick one")] }), new TemplateOffice(), { env: fake.env() })
   expect(waitingAt(rec)).toEqual(["chat#0/reply"])
   expect(tools(messages(runs, newId(), ["r1"]))).toEqual([["q1", "running", {}, null]])
   await apply(job, fake, [{ id: "x", op: "cancel" }])

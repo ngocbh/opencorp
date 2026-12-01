@@ -25,7 +25,7 @@ import { tempDir, waitFor } from "../../helpers.ts"
 import { question, session } from "../../runtime/store/helpers.ts"
 import {
   ASK_MANAGER,
-  ASK_USER,
+  ASK_QUESTION,
   ASKED,
   CHAT_FLOW,
   EMPTY,
@@ -314,11 +314,11 @@ test("a steer the reply never reads is the next turn", async () => {
 
 test("esc answers the models question and keeps the run", async () => {
   const fake = await fakeLlm()
-  fake.script({ tool_calls: [{ name: "ask_user", arguments: { question: "Which?" } }] }, { content: "Next." })
+  fake.script({ tool_calls: [{ name: "company_ask_question", arguments: { question: "Which?" } }] }, { content: "Next." })
   const h = await makeHarness(fake)
   const { id } = await start(h)
   await h.harness.prompt(id, "first-turn-text")
-  const q = await card(h, id, "ask_user")
+  const q = await card(h, id, "ask_question")
   await h.harness.interrupt(id)
   expect(h.store.getQuestion(q.id)!.answer_kind).toBe("interrupted")
   await waitFor(() => status(h, id) === "idle", { what: "the next turn" })
@@ -419,14 +419,17 @@ test("a message is authored by the sessions opener", async () => {
   expect(await authors(h, id)).toEqual({ hi: "lan" })
 })
 
-test("an answer off a live run is credited to the opener else the ceo", async () => {
+test("an answer off a live run is credited to the opener else the ceo, its addressee, and refused anyone else", async () => {
   const h = await makeHarness(await fakeLlm(), { files: LAN })
   for (const [openedBy, credited] of [
     ["lan", "lan"],
     [null, "ngocbh"],
   ] as const) {
     const s = await stored(h, { opened_by: openedBy })
-    const q = h.store.addQuestion(question(s.id))
+    const q = h.store.addQuestion(question(s.id, { addressee: credited }))
+    const other = credited === "lan" ? CEO : "lan"
+    const refused = await rejection(h.harness.answer(q.id, "yes", "text", { by: other }))
+    expect([refused.status, refused.code]).toEqual([403, "forbidden"])
     expect((await h.harness.answer(q.id, "yes", "text")).answered_by).toBe(credited)
   }
 })
@@ -450,24 +453,28 @@ test("a chat nobody opened takes its mode from the ceo of the pinned company, an
   expect((await h.harness.setMode(opened.id, "dontAsk", { by: "lan" })).mode).toBe("dontAsk")
 })
 
-test("messages and answers are credited to who sent them", async () => {
+test("messages and answers are credited to who sent them, and only the question's addressee answers by typing", async () => {
   const fake = await fakeLlm()
   fake.script(
-    { tool_calls: [{ name: "ask_user", arguments: { question: "Which?" } }] },
+    { tool_calls: [{ name: "company_ask_question", arguments: { question: "Which?" } }] },
     { content: "Done." },
     { content: "Bye." },
   )
   const h = await makeHarness(fake)
-  // Opened by no one: the owner is the CEO.
+  // Opened by no one: the owner is the CEO, whom the question asks.
   const { id } = await start(h)
   expect(await h.harness.prompt(id, "pick one", { by: "lan" })).toBe("turn")
-  const q = await card(h, id, "ask_user")
-  expect(await h.harness.prompt(id, "A", { by: "lan" })).toBe("answer")
+  const q = await card(h, id, "ask_question")
+  expect(q.addressee).toBe(CEO)
+  // Lan isn't asked: her text is a message to the chat, and the question stays open.
+  expect(await h.harness.prompt(id, "A", { by: "lan" })).not.toBe("answer")
+  expect(h.store.getQuestion(q.id)!.status).toBe("open")
+  expect(await h.harness.prompt(id, "B", { by: CEO })).toBe("answer")
   await waitFor(() => same(texts(h, id).slice(-1), ["Done."]) && status(h, id) === "idle", { what: "the reply" })
   expect(await h.harness.prompt(id, "thanks", { by: "kai" })).toBe("turn")
   await waitFor(() => same(texts(h, id).slice(-1), ["Bye."]), { what: "the last reply" })
-  expect(await authors(h, id)).toEqual({ "pick one": "lan", thanks: "kai" })
-  expect(h.store.getQuestion(q.id)!.answered_by).toBe("lan")
+  expect(await authors(h, id)).toEqual({ "pick one": "lan", A: "lan", thanks: "kai" })
+  expect([h.store.getQuestion(q.id)!.answer, h.store.getQuestion(q.id)!.answered_by]).toEqual(["B", CEO])
 })
 
 test.each([
@@ -517,10 +524,10 @@ test("hooks see the session", async () => {
   h.hooks.runFinished.push((_s, _runId, result) => void seen.push(["runFinished", result?.status]))
   h.hooks.sessionEnded.push((s) => void seen.push(["sessionEnded", s.status]))
   h.hooks.answerCheck.push((_q, answer) => (answer === "darn" ? "no swearing" : null))
-  fake.script(ASK_USER, { content: "ok" })
+  fake.script(ASK_QUESTION, { content: "ok" })
   const { id } = await start(h)
   await h.harness.prompt(id, "hi")
-  const q = await card(h, id, "ask_user")
+  const q = await card(h, id, "ask_question")
   const refused = await rejection(h.harness.answer(q.id, "darn", "text"))
   expect([refused.code, refused.message]).toEqual(["invalid_answer", "no swearing"])
   await h.harness.answer(q.id, "A", "option")
@@ -533,7 +540,7 @@ test("hooks see the session", async () => {
     ["runFinished", "succeeded"],
     ["sessionEnded", "ended"],
   ])
-  expect(seen).toContainEqual(["questionStored", "ask_user"])
+  expect(seen).toContainEqual(["questionStored", "ask_question"])
 })
 
 test("esc racing the end of a reply leaves the run at its turn", async () => {
@@ -576,7 +583,7 @@ test("ask manager opens a work item and waits for the answer", async () => {
   const h = await makeHarness(fake)
   const { id } = await start(h)
   await h.harness.prompt(id, "hi")
-  const q = await card(h, id, "ask_manager")
+  const q = await card(h, id, "ask_question")
   expect(h.store.getWorkItem(q.work_item_id!)!.assignee).toBe("ngocbh")
   await h.harness.answer(q.id, "Yes", "text")
   await waitFor(() => same(texts(h, id).slice(-1), ["Thanks."]), { what: "the reply" })
@@ -649,7 +656,7 @@ test("a main run offers toolbox workspace terminal codex claude and company in t
     // Empty: minh uses neither the codex harness nor the claude one.
     ["codex", []],
     ["claude", []],
-    ["company", ["ask_manager", "create_work_item", "comment"]],
+    ["company", ["ask_question", "create_work_item", "comment"]],
   ])
 })
 
@@ -1044,11 +1051,11 @@ test("a stopping harness refuses new worker requests", async () => {
   const s = await h.harness.startSession("minh", h.folder)
   const { worker, handlers } = workers[0]!
   await h.harness.closeAll()
-  const asked = request(() => handlers.askUser(worker, ASKED, `${s.run_ids[0]}/c1`))
+  const asked = request(() => handlers.toolCall(worker, "company", "ask_question", ASKED, `${s.run_ids[0]}/c1`))
   await expect(asked).rejects.toThrow("the office is stopping")
   const echoed = request(() => handlers.toolCall(worker, "toolbox", "fake__echo", { text: "x" }, `${s.run_ids[0]}/c2`))
   await expect(echoed).rejects.toThrow("the office is stopping")
-  expect(h.store.listQuestions({ sessionId: s.id, source: "ask_user" })).toEqual([])
+  expect(h.store.listQuestions({ sessionId: s.id, source: "ask_question" })).toEqual([])
 })
 
 test("an office stop leaves its sessions live for the next office", async () => {

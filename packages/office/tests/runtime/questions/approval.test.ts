@@ -26,7 +26,7 @@ function setup({ always = false }: { always?: boolean } = {}) {
   const store = openStore()
   const s = store.createSession(session())
   const answers = new Answers(store, { log: () => {} })
-  const hold = holdApproval(s, RUN, (q, o) => answers.ask(q, o), { always })
+  const hold = holdApproval(s, RUN, (q, o) => answers.ask(q, o), { always, addressee: "ngoc" })
   return { store, s, hold }
 }
 
@@ -83,6 +83,7 @@ test("holding a call stores one card for its call id, asked by the agent, and re
   expect(result).toEqual(card)
   expect(card.call_id).toBe("run-1/n/1/0")
   expect(card.asker).toBe(s.person)
+  expect([card.addressee, card.addressee_session]).toEqual(["ngoc", null])
   expect([card.source, card.session_id, card.run_id, card.node_id, card.status]).toEqual([
     "approval",
     s.id,
@@ -150,4 +151,13 @@ test("a call completed with its card's answer gets the No, with the approver's w
   // A Yes releases its call where yian holds it: one completed instead never ran.
   expect(answered(4, YES, "option")).toBe("Not run: its approval didn't reach the held call.")
   expect(answered(5, sessionOption(RULES), "option")).toBe("Not run: its approval didn't reach the held call.")
+})
+
+test("a card nobody may answer isn't made: its call is refused", () => {
+  const store = openStore()
+  const s = store.createSession(session())
+  const answers = new Answers(store, { log: () => {} })
+  const hold = holdApproval(s, RUN, (q, o) => answers.ask(q, o), { always: false, addressee: null })
+  expect(() => hold(CARD, call())).toThrow("nobody may approve this session's calls")
+  expect(store.listQuestions({ sessionId: s.id })).toEqual([])
 })

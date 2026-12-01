@@ -48,6 +48,8 @@ export interface ApprovalHost {
   completeCall(callId: string, output: string): Promise<void>
   /** Stores a card of the run's calls (the actor's `onQuestion`). */
   onQuestion: OnQuestion
+  /** Who answers the session's cards (`approverOf`), as known now; null when nobody may. */
+  approver(): string | null
   /** Whether run `runId`'s log records that call `callId` was released. */
   released(runId: string, callId: string): boolean
   /** The secret values no model may read: run `runId`'s model key, and the company's asset secrets. Rejects when
@@ -180,7 +182,8 @@ export class ChatApprovals {
         answer: (card, value, kind, by) => this.#answer(card, value, kind, by),
         open: (runId) => this.#store.listQuestions({ runId, status: "open", source: "approval" }),
         hold: (card, runId, callId) => {
-          holdApproval(this.#session(), runId, host.onQuestion, { always: true })(card, callId)
+          const addressee = host.approver()
+          holdApproval(this.#session(), runId, host.onQuestion, { always: true, addressee })(card, callId)
         },
       },
       log: (line) => this.#log(`session ${this.#session().id}: ${line}`),

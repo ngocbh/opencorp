@@ -20,7 +20,7 @@ import {
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { PING } from "../../../src/runtime/bus.ts"
-import { ASK_MANAGER_CALL } from "../../../src/runtime/questions/ask.ts"
+import { ASK_QUESTION_CALL } from "../../../src/runtime/questions/ask.ts"
 import { INTERRUPTED, MAX_ANSWER_BYTES } from "../../../src/runtime/questions/format.ts"
 import {
   CARD_CLOSED,
@@ -44,8 +44,10 @@ import { fold } from "../codex/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import {
   advance as advanceChat,
-  ASK_USER,
+  ASK_QUESTION,
   ASKED,
+  PICK,
+  TIMED_CHAT,
   asleep,
   capGate,
   capItem,
@@ -59,6 +61,7 @@ import {
   fakeLlm,
   free,
   interrupts,
+  LAN,
   livingWorkers,
   logPrefix,
   makeActor,
@@ -284,12 +287,12 @@ const LOOKUP_CHAT = CHAT_FLOW
     "",
   ].join("\n"))
   .replace(
-    "tools: [toolbox, workspace, terminal, codex, claude, company, ask_user]",
-    "tools: [toolbox, workspace, terminal, codex, claude, company, ask_user, lookup]",
+    "tools: [toolbox, workspace, terminal, codex, claude, company]",
+    "tools: [toolbox, workspace, terminal, codex, claude, company, lookup]",
   )
 
 test("a message sent while a real reply's flow call runs steers the reply, on the events yian sends", async () => {
-  expect(LOOKUP_CHAT).toContain("ask_user, lookup]")
+  expect(LOOKUP_CHAT).toContain("company, lookup]")
   expect(LOOKUP_CHAT).toContain("\ndefs:\n  lookup:\n")
   const fake = await fakeLlm()
   fake.script(
@@ -696,11 +699,11 @@ test("turn text changes what the turn gets but not the transcript", async () => 
 
 test("esc on a session asleep while its agent waits on a call spawns one advance that cuts it", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "spare" })
+  fake.script(ASK_QUESTION, { content: "spare" })
   const o = await chatOffice(fake)
   const { actor: first, sid } = await startActor(o)
   await first.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting", { what: "waiting on the question" })
   const actor = await reopen(o, first)
   const before = o.kinds.length
@@ -713,13 +716,38 @@ test("esc on a session asleep while its agent waits on a call spawns one advance
   expect(o.kinds.slice(before)).toEqual(["advance"])
 })
 
+test("only the question's addressee answers it: anyone else is refused, and their message leaves it open", async () => {
+  const fake = await fakeLlm()
+  const toLan = { tool_calls: [{ name: "company_ask_question", arguments: { question: "Which?", to: "@lan" } }] }
+  fake.script(toLan, { content: "Lan says A." })
+  const o = await chatOffice(fake, { files: LAN })
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("hi")
+  const q = await card(o, sid, "ask_question")
+  // Its work item is the chat's own, the question's context: it files none for lan.
+  expect([q.addressee, q.addressee_session, q.work_item_id]).toEqual(["lan", null, session(o, sid).work_item_id])
+  await waitFor(() => !actor.hasWorker && status(o, sid) === "waiting", { what: "asleep on the question" })
+  expect(state(o, sid).waiting_on).toEqual(["lan"])
+  // The chat's own person (the CEO, its opener) isn't asked: refused, and their typed text is a message.
+  for (const by of [CEO, "kai", null]) {
+    await expect(actor.answer(q.id, "B", "text", { by })).rejects.toMatchObject({ status: 403, code: "forbidden" })
+  }
+  expect(await actor.prompt("B")).not.toBe("answer")
+  expect(await actor.prompt("C", { by: "lan" })).not.toBe("answer")
+  expect(o.office.store.getQuestion(q.id)!.status).toBe("open")
+  const answered = await actor.answer(q.id, "A", "text", { by: "lan" })
+  expect([answered.answer, answered.answered_by]).toEqual(["A", "lan"])
+  await waitFor(() => texts(o, sid).includes("Lan says A.") && status(o, sid) === "idle", { what: "the reply" })
+  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("The user answered: A")
+})
+
 test("a message answers the models open question", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "A it is." })
+  fake.script(ASK_QUESTION, { content: "A it is." })
   const o = await chatOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   // The worker exits after its waiting result, so the answer goes to the next job.
   await waitFor(() => status(o, sid) === "waiting" && !actor.hasWorker, { what: "asleep on the question" })
   expect(await actor.prompt("A")).toBe("answer")
@@ -734,14 +762,29 @@ test("a message answers the models open question", async () => {
 
 test("a blank model question is a tool error the model reads, and the reply goes on", async () => {
   const fake = await fakeLlm()
-  fake.script({ tool_calls: [{ name: "ask_user", arguments: { question: "  ", options: [] } }] }, { content: "Asked." })
+  const blank = { name: "company_ask_question", arguments: { question: "  ", options: [] } }
+  fake.script({ tool_calls: [blank] }, { content: "Asked." })
   const o = await chatOffice(fake)
   const { actor, sid } = await startActor(o)
   expect(await say(o, actor, sid, "hi")).toBe("Asked.")
   expect(o.office.store.listQuestions({ sessionId: sid })).toEqual([])
   const messages = fake.requests().at(-1)!.messages as { role: string }[]
   const tool = messages.find((message) => message.role === "tool")
-  expect(JSON.stringify(tool)).toContain("ask_user question is blank: write the question to ask the user")
+  expect(JSON.stringify(tool)).toContain("the question is blank: write the question to ask")
+})
+
+test("a model's ask_user, from a flow that still grants it, is refused: the model reads to use ask_question", async () => {
+  const fake = await fakeLlm()
+  fake.script({ tool_calls: [{ name: "ask_user", arguments: { question: "Which?" } }] }, { content: "Asked." })
+  const granted = CHAT_FLOW.replace("claude, company]", "claude, company, ask_user]")
+  expect(granted).toContain("company, ask_user]")
+  const o = await chatOffice(fake, { files: { "shared/flows/chat.yaml": granted } })
+  const { actor, sid } = await startActor(o)
+  expect(await say(o, actor, sid, "hi")).toBe("Asked.")
+  expect(o.office.store.listQuestions({ sessionId: sid })).toEqual([])
+  const messages = fake.requests().at(-1)!.messages as { role: string }[]
+  const tool = messages.find((message) => message.role === "tool")
+  expect(JSON.stringify(tool)).toContain("use ask_question")
 })
 
 test("a message with text that is not valid is refused before anything sees it", async () => {
@@ -758,7 +801,7 @@ test("a message with text that is not valid is refused before anything sees it",
   // With no question open, and with one the message would answer.
   await expect(actor.prompt("x\ud800y")).rejects.toMatchObject({ status: 422, code: "refused" })
   const callId = `${actor.runId}/c1`
-  await handlers.askUser(worker, ASKED, callId)
+  await handlers.toolCall(worker, "company", "ask_question", ASKED, callId)
   const refusal = await actor.prompt("x\ud800y").catch((error: Error) => error)
   expect(refusal).toMatchObject({ status: 422, code: "refused" })
   expect((refusal as Error).message.isWellFormed()).toBe(true)
@@ -776,7 +819,7 @@ test("a message that loses the question to a card answer is the next message", a
   await actor.start()
   const callId = `${actor.runId}/c1`
   const { worker, handlers, deliveries } = workers[0]!
-  await handlers.askUser(worker, { ...ASKED, options: ["A", "B"] }, callId)
+  await handlers.toolCall(worker, "company", "ask_question", { ...ASKED, options: ["A", "B"] }, callId)
   const sent = actor.prompt("A")
   await waitFor(() => deliveries.length === 1, { what: "the answer" })
   expect(deliveries[0]).toMatchObject({ op: "complete", call_id: callId })
@@ -799,14 +842,14 @@ async function askedOnce(o: ChatOffice) {
   const runId = actor.runId!
   const callId = `${runId}/c1`
   const first = workers[0]!
-  await first.handlers.askUser(first.worker, ASKED, callId)
+  await first.handlers.toolCall(first.worker, "company", "ask_question", ASKED, callId)
   const q = o.office.store.getQuestionByCall(callId)!
   return { workers, sid, actor, runId, callId, q, first }
 }
 
-/** The run's unsettled wait on the model's `ask_user` call `callId`. */
+/** The run's unsettled wait on the model's `ask_question` call `callId`. */
 function askWait(callId: string): Wait {
-  return { ...TAKE, node: "chat#0/reply", call_id: callId, tool: "ask_user", inbox: null }
+  return { ...TAKE, node: "chat#0/reply", call_id: callId, tool: ASK_QUESTION_CALL, inbox: null }
 }
 
 /** `scripted`'s reply to `delivery`. */
@@ -1027,7 +1070,7 @@ test("a card's stop interrupts only while its question is open and no esc is und
   await cut
   await expect(actor.interrupt({ question: q.id })).rejects.toMatchObject({ status: 409, code: "not_open" })
   expect(first.deliveries).toHaveLength(1)
-  await first.handlers.askUser(first.worker, ASKED, `${runId}/c2`)
+  await first.handlers.toolCall(first.worker, "company", "ask_question", ASKED, `${runId}/c2`)
   const q2 = o.office.store.getQuestionByCall(`${runId}/c2`)!
   await actor.end()
   await expect(actor.interrupt({ question: q2.id })).rejects.toMatchObject({ status: 409, code: "ending" })
@@ -1058,11 +1101,11 @@ test("end interrupts a model call whose question is answered but not taken", asy
 
 test("a card answer is completed and consumed", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "B it is." })
+  fake.script(ASK_QUESTION, { content: "B it is." })
   const o = await chatOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   // The worker exits after its waiting result, so the answer goes to the next job.
   await waitFor(() => status(o, sid) === "waiting" && !actor.hasWorker, { what: "asleep on the question" })
   const before = o.kinds.length
@@ -1084,7 +1127,7 @@ test("a message whose answer is unanswered at close is refused as stopping", asy
   const actor = makeActor(o, sid)
   await actor.start()
   const { worker, handlers, deliveries } = workers[0]!
-  await handlers.askUser(worker, { ...ASKED, options: ["A", "B"] }, `${actor.runId}/c1`)
+  await handlers.toolCall(worker, "company", "ask_question", { ...ASKED, options: ["A", "B"] }, `${actor.runId}/c1`)
   const sent = actor.prompt("A")
   await waitFor(() => deliveries.length === 1, { what: "the answer" })
   expect(deliveries[0]).toMatchObject({ op: "complete" })
@@ -1094,11 +1137,11 @@ test("a message whose answer is unanswered at close is refused as stopping", asy
 
 test("an answer whose spawn failed goes with the next advance and is consumed", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "B it is." }, { content: "spare" })
+  fake.script(ASK_QUESTION, { content: "B it is." }, { content: "spare" })
   const o = await chatOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting" && !actor.hasWorker, { what: "asleep on the question" })
   o.failNextSpawn()
   await actor.answer(q.id, "B", "option", { by: CEO })
@@ -1322,13 +1365,13 @@ test("end answers an office call in flight and interrupts the workspace", async 
 
 test("a stored question fires question stored once", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "A it is." })
+  fake.script(ASK_QUESTION, { content: "A it is." })
   const o = await chatOffice(fake)
   const stored: string[] = []
   o.hooks.questionStored.push((q) => void stored.push(q.id))
   const { actor, sid } = await startActor(o)
   await actor.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => status(o, sid) === "waiting", { what: "waiting on the question" })
   expect(stored).toEqual([q.id])
   await actor.prompt("A")
@@ -2160,7 +2203,7 @@ test("a settled wait is re-advanced once without progress", async () => {
   const actor = makeActor(o, sid)
   await actor.start()
   const runId = actor.runId!
-  const asked = { node: "chat#0/reply", call_id: "q1", tool: "ask_user", inbox: null, deadline: null, settled: true }
+  const asked = { node: "chat#0/reply", call_id: "q1", tool: ASK_QUESTION_CALL, inbox: null, deadline: null, settled: true }
   const later = { ...asked, call_id: "q2" }
   /** Ends worker `n` waiting on `waits`. */
   const waitOn = (n: number, waits: Wait[]) => {
@@ -2239,12 +2282,9 @@ test("a busy run is retried once then answered run busy", async () => {
 
 test("the wake at timer advances a timed out question once", async () => {
   const fake = await fakeLlm()
-  fake.script(
-    { tool_calls: [{ name: "ask_user", arguments: { question: "Which?", timeout: "1s" } }] },
-    { content: "No answer, so A." },
-    { content: "spare" },
-  )
-  const o = await chatOffice(fake)
+  fake.script(PICK, { content: "No answer, so A." }, { content: "spare" })
+  expect(TIMED_CHAT).toContain("company, pick]")
+  const o = await chatOffice(fake, { files: { "shared/flows/chat.yaml": TIMED_CHAT } })
   const { actor, sid } = await startActor(o)
   // A worker still at the first turn could take the message after its result, and its exit would spawn the
   // message's advance after the prompt returns.
@@ -2257,7 +2297,7 @@ test("the wake at timer advances a timed out question once", async () => {
     what: "the reply after the timeout",
   })
   expect(o.kinds.slice(before)).toEqual(["advance"])
-  const asked = o.office.store.listQuestions({ sessionId: sid, source: "ask_user" })
+  const asked = o.office.store.listQuestions({ sessionId: sid, source: "ask" })
   expect(asked.map((q) => q.status)).toEqual(["stale"])
   expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("timed out: no answer")
   await new Promise((resolve) => setTimeout(resolve, 3000))
@@ -2474,7 +2514,7 @@ test("the wake at timer is armed in chunks and never advances early", async () =
   const actor = makeActor(o, sid, { scheduler })
   await actor.start()
   const deadline = new Date(start + 30 * 86_400_000).toISOString()
-  const asked = { node: "chat#0/reply", call_id: "q1", tool: "ask_user", inbox: null, deadline, settled: false }
+  const asked = { node: "chat#0/reply", call_id: "q1", tool: ASK_QUESTION_CALL, inbox: null, deadline, settled: false }
   workers[0]!.handlers.result(workers[0]!.worker, waitingResult(actor.runId!, [asked]))
   workers[0]!.handlers.exited(workers[0]!.worker, 0)
   await waitFor(() => sleeps.length === 1, { what: "the timer" })
@@ -2617,7 +2657,7 @@ test("an error after a run started whose log is gone sleeps; the next message st
   const { actor, sid, workers } = await startedScripted(o)
   const old = actor.runId!
   const first = workers[0]!
-  await first.handlers.askUser(first.worker, ASKED, `${old}/c1`)
+  await first.handlers.toolCall(first.worker, "company", "ask_question", ASKED, `${old}/c1`)
   loseLogThenFail(o, first, old)
   await waitFor(() => !actor.hasWorker && errors(o, sid).length > 0, { what: "the notice" })
   expect(status(o, sid)).toBe("idle")
@@ -2844,13 +2884,12 @@ test("a not resumed advance starts a fresh run with the deliveries it never appl
   const first = workers[0]!
   // The model asks the user twice and its manager once, each on its own call.
   for (const n of [1, 2]) {
-    await first.handlers.askUser(first.worker, { ...ASKED, question: `Which ${n}?` }, `${old}/c${n}`)
+    await first.handlers.toolCall(first.worker, "company", "ask_question", { ...ASKED, question: `Which ${n}?` }, `${old}/c${n}`)
   }
-  await first.handlers.toolCall(first.worker, "company", "ask_manager", { question: "Budget?" }, `${old}/c3`)
+  await first.handlers.toolCall(first.worker, "company", "ask_question", { question: "Budget?", to: "manager" }, `${old}/c3`)
   const asked = o.office.store.listQuestions({ sessionId: sid })
   expect(asked).toHaveLength(3)
-  const tool = (q: QuestionRecord) => (q.source === "ask_manager" ? ASK_MANAGER_CALL : q.source)
-  const waits = asked.map((q) => ({ ...TAKE, node: "chat#0/reply", call_id: q.call_id!, tool: tool(q), inbox: null }))
+  const waits = asked.map((q) => ({ ...TAKE, node: "chat#0/reply", call_id: q.call_id!, tool: ASK_QUESTION_CALL, inbox: null }))
   first.handlers.result(first.worker, waitingResult(old, waits))
   first.handlers.exited(first.worker, 0)
   await waitFor(() => !actor.hasWorker, { what: "the worker to exit" })
@@ -3024,8 +3063,8 @@ test("a fresh run carries a message answer as its message", async () => {
   await actor.start()
   const old = actor.runId!
   const first = workers[0]!
-  await first.handlers.askUser(first.worker, ASKED, `${old}/c1`)
-  const waits = [{ ...TAKE, node: "chat#0/reply", call_id: `${old}/c1`, tool: "ask_user", inbox: null }]
+  await first.handlers.toolCall(first.worker, "company", "ask_question", ASKED, `${old}/c1`)
+  const waits = [{ ...TAKE, node: "chat#0/reply", call_id: `${old}/c1`, tool: ASK_QUESTION_CALL, inbox: null }]
   first.handlers.result(first.worker, waitingResult(old, waits))
   first.handlers.exited(first.worker, 0)
   await waitFor(() => !actor.hasWorker, { what: "the worker to exit" })
@@ -3053,7 +3092,7 @@ test("the wake at timer fires again after a busy run fails twice", async () => {
   await actor.start()
   const runId = actor.runId!
   const deadline = new Date(start + 3_600_000).toISOString()
-  const asked = { node: "chat#0/reply", call_id: "q1", tool: "ask_user", inbox: null, deadline, settled: false }
+  const asked = { node: "chat#0/reply", call_id: "q1", tool: ASK_QUESTION_CALL, inbox: null, deadline, settled: false }
   workers[0]!.handlers.result(workers[0]!.worker, waitingResult(runId, [asked]))
   workers[0]!.handlers.exited(workers[0]!.worker, 0)
   await waitFor(() => sleeps.length === 1, { what: "the timer" })
@@ -3721,7 +3760,7 @@ test("end over the cap with a lingering worker and a settled wait ends the sessi
   await actor.end()
   expect(stops()).toBe(1)
   // The run came to rest before the stop, with a call settled: an advance would wake the agent and spend.
-  const settled = { node: "chat#0/reply", call_id: "q1", tool: "ask_user", inbox: null, deadline: null, settled: true }
+  const settled = { node: "chat#0/reply", call_id: "q1", tool: ASK_QUESTION_CALL, inbox: null, deadline: null, settled: true }
   first.handlers.result(first.worker, waitingResult(runId, [settled]))
   first.handlers.exited(first.worker, 0)
   await waitFor(() => status(o, sid) === "ended", { what: "the end" })
@@ -4014,11 +4053,11 @@ test("over the cap a message goes as an advance false job and a raise advances o
 
 test("esc while the agent waits on a question interrupts through the parked worker", async () => {
   const fake = await fakeLlm()
-  fake.script(ASK_USER, { content: "spare" })
+  fake.script(ASK_QUESTION, { content: "spare" })
   const o = await chatOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   const parked = await parkedWorker(o, sid)
   const reused = o.reused()
   await actor.interrupt()
@@ -4032,14 +4071,11 @@ test("esc while the agent waits on a question interrupts through the parked work
 
 test("the wake at timer advances on the parked worker", async () => {
   const fake = await fakeLlm()
-  fake.script(
-    { tool_calls: [{ name: "ask_user", arguments: { question: "Which?", timeout: "1s" } }] },
-    { content: "No answer, so A." },
-  )
-  const o = await chatOffice(fake)
+  fake.script(PICK, { content: "No answer, so A." })
+  const o = await chatOffice(fake, { files: { "shared/flows/chat.yaml": TIMED_CHAT } })
   const { actor, sid } = await startActor(o)
   await actor.prompt("hi")
-  await card(o, sid, "ask_user")
+  await card(o, sid, "ask")
   const parked = await parkedWorker(o, sid)
   const reused = o.reused()
   await waitFor(() => texts(o, sid).includes("No answer, so A.") && status(o, sid) === "idle", {

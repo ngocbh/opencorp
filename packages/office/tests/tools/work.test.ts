@@ -1,4 +1,4 @@
-/** Company tools bound to the caller: ask_manager, create_work_item, comment. */
+/** Company tools bound to the caller: ask_question, create_work_item, comment. */
 import { isPending, ToolSet } from "@ngocbh/yian/tools"
 import { expect, test } from "bun:test"
 import { loadRepo } from "../../src/company/loader.ts"
@@ -8,9 +8,10 @@ import { companyTools, tools as workTools } from "../../src/tools/work.ts"
 import { groupSpecs, toolSpec } from "../../src/runtime/worker/job.ts"
 import { answerRequest, BaseHandlers, modelFromSchema, remoteTool } from "../../src/runtime/worker/rpc.ts"
 import { officeEnd, workerFor } from "../runtime/worker/helpers.ts"
-import { company, openStore, session, workItem } from "./helpers.ts"
+import { person } from "../company/helpers.ts"
+import { company, makeCompany, openStore, session, workItem } from "./helpers.ts"
 
-/** The yian call of an `ask_manager` call in the tools' run. */
+/** The yian call of an `ask_question` call in the tools' run. */
 const CALL = { callId: "run-1/reply/1/0" }
 
 /** An `onQuestion` that stores through an `Answers` on `store` and records each question it is handed. */
@@ -45,9 +46,11 @@ function toolsFor(store: Store, s: SessionRecord, desk: Desk) {
 
 test("the group has three tools and no ask user", async () => {
   const { tools } = setup()
-  expect(new Set(Object.keys(tools))).toEqual(new Set(["ask_manager", "create_work_item", "comment"]))
-  const [spec] = groupSpecs({ company: tools }).company!.filter((s) => s.name === "ask_manager")
+  expect(new Set(Object.keys(tools))).toEqual(new Set(["ask_question", "create_work_item", "comment"]))
+  const [spec] = groupSpecs({ company: tools }).company!.filter((s) => s.name === "ask_question")
   expect(spec!.parameters.required).toEqual(["question"])
+  expect(Object.keys(spec!.parameters.properties as object)).toEqual(["question", "to", "options"])
+  expect(spec!.resumable).toBe(true)
   const rpc = await officeEnd(new BaseHandlers({ tools: { company: tools } }))
   const set = new ToolSet({
     company: Object.entries(tools).map(([name, tool]) => remoteTool(rpc, "company", toolSpec(name, tool))),
@@ -55,16 +58,17 @@ test("the group has three tools and no ask user", async () => {
   expect(set.groups).toEqual(["company"])
 })
 
-test("ask manager opens a work item and returns the formatted answer", async () => {
+test("asking the manager opens their work item and returns the formatted answer", async () => {
   const { store, s, item: parent, desk, tools } = setup()
   const options = ["Retry", "Back off", "Stop minh"]
-  const ask = () => tools.ask_manager!.call({ question: "Retry or back off?", options }, CALL)
+  const ask = () => tools.ask_question!.call({ question: "Retry or back off?", to: "manager", options }, CALL)
   expect(isPending(await ask())).toBe(true)
   expect(desk.asked).toHaveLength(1)
   const q = desk.asked[0]!
-  expect([q.source, q.asker, q.node_id, q.session_id, q.run_id, q.call_id]).toEqual([
-    "ask_manager",
+  expect([q.source, q.asker, q.addressee, q.node_id, q.session_id, q.run_id, q.call_id]).toEqual([
+    "ask_question",
     "minh",
+    "ngocbh",
     null,
     s.id,
     "run-1",
@@ -86,49 +90,113 @@ test("ask manager opens a work item and returns the formatted answer", async () 
   expect(await ask()).toBe('The user chose "Back off" (option 2 of the 2 shown).')
 })
 
-test("ask manager options accept any shape", async () => {
+test("ask_question options accept any shape", async () => {
   const { desk, tools } = setup()
-  const spec = groupSpecs({ company: tools }).company!.find((s) => s.name === "ask_manager")!
-  const args = modelFromSchema("ask_manager_args", spec.parameters).parse({ question: "q?", options: { bad: 1 } })
-  await tools.ask_manager!.call(args, CALL)
+  const spec = groupSpecs({ company: tools }).company!.find((s) => s.name === "ask_question")!
+  const args = modelFromSchema("ask_question_args", spec.parameters).parse({ question: "q?", options: { bad: 1 } })
+  await tools.ask_question!.call(args, CALL)
   expect(desk.asked[0]!.options).toEqual([])
 })
 
 const KINDS = ["sent_back", "interrupted"] as const
 
-test.each(KINDS)("ask manager closes its work item on any answer [%s]", async (kind) => {
+test.each(KINDS)("a question to the manager closes their work item on any answer [%s]", async (kind) => {
   const store = openStore()
   const s = store.createSession(session({ person: "minh" }))
   const desk = new Desk(store)
-  await toolsFor(store, s, desk).ask_manager!.call({ question: "Deploy now?" }, CALL)
+  await toolsFor(store, s, desk).ask_question!.call({ question: "Deploy now?", to: "manager" }, CALL)
   store.answerQuestion(desk.asked[0]!.id, null, kind, "ngocbh")
   expect(store.getWorkItem(desk.asked[0]!.work_item_id!)!.status).toBe("done")
 })
 
-test("ask manager leaves no work item when its question cannot be stored", async () => {
+test("a question to the manager leaves no work item when it cannot be stored", async () => {
   const store = openStore()
   const unstored = session({ person: "minh" })
-  const call = toolsFor(store, unstored, new Desk(store)).ask_manager!.call({ question: "Deploy now?" }, CALL)
+  const call = toolsFor(store, unstored, new Desk(store)).ask_question!.call({ question: "Deploy now?", to: "manager" }, CALL)
   await expect(call).rejects.toThrow(NotFound)
   expect(store.listWorkItems()).toEqual([])
 })
 
-test("ask manager cancels its work item when its question expires", async () => {
+test("a question to the manager cancels their work item when it expires", async () => {
   const store = openStore()
   const s = store.createSession(session({ person: "minh" }))
   const desk = new Desk(store)
-  await toolsFor(store, s, desk).ask_manager!.call({ question: "Deploy now?" }, CALL)
+  await toolsFor(store, s, desk).ask_question!.call({ question: "Deploy now?", to: "manager" }, CALL)
   // As a card's `ended` does.
   store.setQuestionStatus(desk.asked[0]!.id, "stale")
   expect(store.getWorkItem(desk.asked[0]!.work_item_id!)!.status).toBe("cancelled")
 })
 
-test("ask manager with no manager is an error", async () => {
+test("asking the manager with no manager is an error", async () => {
   const store = openStore()
   const s = store.createSession(session({ person: "ngocbh" }))
-  const call = toolsFor(store, s, new Desk(store)).ask_manager!.call({ question: "anyone?" }, CALL)
+  const call = toolsFor(store, s, new Desk(store)).ask_question!.call({ question: "anyone?", to: "manager" }, CALL)
   await expect(call).rejects.toThrow(RangeError)
   await expect(call).rejects.toThrow("no manager")
+})
+
+test("ask_question with no `to` asks the thread's person, with its own work item as context and none filed", async () => {
+  const store = openStore()
+  const own = store.createWorkItem(workItem({ requester: "minh" }))
+  const desk = new Desk(store)
+  const opened = store.createSession(session({ person: "minh", work_item_id: own.id, opened_by: "kai" }))
+  // Anyone the session names as its opener: the office checked who may open it.
+  expect(isPending(await toolsFor(store, opened, desk).ask_question!.call({ question: "Which db?" }, CALL))).toBe(true)
+  // Opened by nobody: its approver is the CEO at the pinned commit.
+  const unopened = store.createSession(session({ person: "minh" }))
+  const call = { callId: "run-1/reply/2/0" }
+  expect(isPending(await toolsFor(store, unopened, desk).ask_question!.call({ question: "Which db?", to: "" }, call)))
+    .toBe(true)
+  expect(desk.asked.map((q) => [q.source, q.addressee, q.addressee_session, q.work_item_id])).toEqual([
+    ["ask_question", "kai", null, own.id],
+    ["ask_question", "ngocbh", null, null],
+  ])
+  expect(store.listWorkItems().map((i) => i.id)).toEqual([own.id])
+  store.answerQuestion(desk.asked[0]!.id, "pg", "text", "kai")
+  expect(store.getWorkItem(own.id)!.status).toBe("open")
+})
+
+test("ask_question to a person asks them; an unknown handle, oneself, a starter or any other `to` is refused", async () => {
+  const store = openStore()
+  const desk = new Desk(store)
+  const s = store.createSession(session({ person: "minh", opened_by: "ngocbh" }))
+  const repo = makeCompany({
+    "people/kai/person.yaml": { handle: "kai", name: "Kai", kind: "human", title: "Designer", manager: "ngocbh" },
+  })
+  const tools = companyTools(store, loadRepo(repo), s, "run-1", desk.onQuestion)
+  expect(isPending(await tools.ask_question!.call({ question: "Blue?", to: "@kai" }, CALL))).toBe(true)
+  expect(desk.asked.map((q) => [q.addressee, q.work_item_id])).toEqual([["kai", null]])
+  const refusals: [unknown, string][] = [
+    ["@nobody", "no person '@nobody'"],
+    ["@minh", "you can't ask yourself"],
+    ["starter", "this thread has no starter"],
+    ["kai", '`to` must be "manager" or a person\'s "@handle"'],
+    [7, '`to` must be "manager" or a person\'s "@handle"'],
+  ]
+  for (const [to, message] of refusals) {
+    const call = tools.ask_question!.call({ question: "Blue?", to }, { callId: "run-1/reply/9/0" })
+    await expect(call).rejects.toThrow(RangeError)
+    await expect(call).rejects.toThrow(message)
+  }
+  expect(store.listQuestions({ sessionId: s.id })).toHaveLength(1)
+  expect(store.listWorkItems()).toEqual([])
+})
+
+test("asking an employee manager files their work item and addresses the question to them", async () => {
+  const store = openStore()
+  const desk = new Desk(store)
+  const repo = makeCompany({
+    "people/lead/person.yaml": {
+      handle: "lead", name: "Lead", kind: "agent", title: "Lead", manager: "ngocbh", main: "../../shared/flows/chat.yaml",
+    },
+    "people/minh/person.yaml": person("minh", { manager: "lead" }),
+  })
+  const s = store.createSession(session({ person: "minh", opened_by: "ngocbh" }))
+  const tools = companyTools(store, loadRepo(repo), s, "run-1", desk.onQuestion)
+  expect(isPending(await tools.ask_question!.call({ question: "Ship it?", to: "manager" }, CALL))).toBe(true)
+  const q = desk.asked[0]!
+  const item = store.getWorkItem(q.work_item_id!)!
+  expect([q.addressee, item.assignee, item.kind, item.requester]).toEqual(["lead", "lead", "question", "minh"])
 })
 
 test("create work item and comment", async () => {
@@ -253,17 +321,18 @@ test("company tool arguments of the wrong type store nothing", async () => {
   expect(() => tools.create_work_item!.call({ title: "x", assignee: V })).toThrow("no person")
   typeError(() => tools.create_work_item!.call({ title: V }), "title")
   typeError(() => tools.create_work_item!.call({ title: "x", summary: V }), "summary")
-  await expect(tools.ask_manager!.call({ question: V }, CALL)).rejects.toThrow(TypeError)
+  await expect(tools.ask_question!.call({ question: V }, CALL)).rejects.toThrow(RangeError)
+  await expect(tools.ask_question!.call({ question: V, to: "manager" }, CALL)).rejects.toThrow("question is blank")
   expect(store.listWorkItems().map((i) => i.id)).toEqual([item.id])
   expect(store.listComments(item.id)).toEqual([])
   expect(store.listQuestions({ sessionId: s.id })).toEqual([])
 })
 
-test("ask manager titles its work item with the question on one line", async () => {
+test("a question to the manager titles their work item with the question on one line", async () => {
   const { store, desk, tools } = setup()
   let calls = 0
   const titleOf = async (question: string) => {
-    await tools.ask_manager!.call({ question }, { callId: `run-1/reply/${++calls}/0` })
+    await tools.ask_question!.call({ question, to: "manager" }, { callId: `run-1/reply/${++calls}/0` })
     return store.getWorkItem(desk.asked.at(-1)!.work_item_id!)!.title
   }
   expect(await titleOf("  Retry\n\tor  back off?  ")).toBe("Retry or back off?")
@@ -272,51 +341,52 @@ test("ask manager titles its work item with the question on one line", async () 
   const title = await titleOf(long)
   expect([...title]).toHaveLength(80)
   expect(title).toBe("a".repeat(40) + "😀" + "b".repeat(39))
-  expect(await titleOf(" \n\t ")).toBe("Question")
+  // A blank question asks nothing, so it files nothing.
+  await expect(titleOf(" \n\t ")).rejects.toThrow("the question is blank")
 })
 
-test("ask manager without an on question callback stores nothing", async () => {
+test("ask_question without an on question callback stores nothing", async () => {
   const { store, repo, s, item } = setup()
   const tools = workTools({ store, repo, session: s, runId: "run-1" })
-  await expect(tools.ask_manager!.call({ question: "Deploy now?" }, CALL)).rejects.toThrow("nobody is here to answer")
+  await expect(tools.ask_question!.call({ question: "Deploy now?", to: "manager" }, CALL)).rejects.toThrow("nobody is here to answer")
   expect(store.listWorkItems().map((i) => i.id)).toEqual([item.id])
   expect(store.listQuestions()).toEqual([])
 })
 
-test("ask manager called twice with one call id stores one question and one work item", async () => {
+test("ask_question called twice with one call id stores one question and one work item", async () => {
   const { store, s, item, tools } = setup()
-  expect(isPending(await tools.ask_manager!.call({ question: "Deploy now?" }, CALL))).toBe(true)
-  expect(isPending(await tools.ask_manager!.call({ question: "Deploy now?" }, CALL))).toBe(true)
+  expect(isPending(await tools.ask_question!.call({ question: "Deploy now?", to: "manager" }, CALL))).toBe(true)
+  expect(isPending(await tools.ask_question!.call({ question: "Deploy now?", to: "manager" }, CALL))).toBe(true)
   const questions = store.listQuestions({ sessionId: s.id })
   expect(questions.map((q) => q.call_id)).toEqual([CALL.callId])
   expect(store.listWorkItems().map((i) => i.id).sort()).toEqual([item.id, questions[0]!.work_item_id!].sort())
 })
 
-test("ask manager without a call id stores nothing", async () => {
+test("ask_question without a call id stores nothing", async () => {
   const { store, item, tools } = setup()
-  await expect(tools.ask_manager!.call({ question: "Deploy now?" })).rejects.toThrow(TypeError)
-  await expect(tools.ask_manager!.call({ question: "Deploy now?" })).rejects.toThrow("call id")
+  await expect(tools.ask_question!.call({ question: "Deploy now?", to: "manager" })).rejects.toThrow(TypeError)
+  await expect(tools.ask_question!.call({ question: "Deploy now?", to: "manager" })).rejects.toThrow("call id")
   expect(store.listQuestions()).toEqual([])
   expect(store.listWorkItems().map((i) => i.id)).toEqual([item.id])
 })
 
-test("an office stop leaves an ask manager item open", async () => {
+test("an office stop leaves the manager's item open", async () => {
   const { store, desk, tools } = setup()
   // Nothing waits on the answer: with no answer and no expiry stored, the item stays as it was stored.
-  expect(isPending(await tools.ask_manager!.call({ question: "Deploy now?" }, CALL))).toBe(true)
+  expect(isPending(await tools.ask_question!.call({ question: "Deploy now?", to: "manager" }, CALL))).toBe(true)
   expect(store.getQuestion(desk.asked[0]!.id)!.status).toBe("open")
   expect(store.getWorkItem(desk.asked[0]!.work_item_id!)!.status).toBe("open")
 })
 
-test("ask manager replies pending through the office handlers", async () => {
+test("ask_question replies pending through the office handlers", async () => {
   const { store, s, tools } = setup()
   const handlers = new BaseHandlers({ tools: { company: tools } })
   const frame = {
     type: "tool_call",
     id: 1,
     group: "company",
-    name: "ask_manager",
-    args: { question: "Deploy now?" },
+    name: "ask_question",
+    args: { question: "Deploy now?", to: "manager" },
     call_id: CALL.callId,
   }
   const got = await answerRequest(frame, handlers, workerFor(handlers, { run_id: "run-1" }))

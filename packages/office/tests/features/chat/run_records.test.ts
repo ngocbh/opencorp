@@ -13,8 +13,9 @@ import { writePrivate } from "../../../src/util/private_files.ts"
 import type { Job } from "../../../src/runtime/worker/job.ts"
 import type { Worker } from "../../../src/runtime/worker/spawn.ts"
 import { waitFor } from "../../helpers.ts"
+import { CEO } from "../../server/helpers.ts"
 import {
-  ASK_USER,
+  ASK_QUESTION,
   type ChatOffice,
   card,
   chatOffice,
@@ -525,6 +526,7 @@ test("a fresh run that cant be recorded leaves the old runs questions open", asy
       node_id: "gate",
       source: "ask",
       asker: "minh",
+      addressee: CEO,
       question: "Which db?",
       status: "open",
       created_at: t,
@@ -542,9 +544,9 @@ test("a switch with a question open ends the run on the new model at once", asyn
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { connections: { second: "stub-2" } })
   const { actor, sid } = await startActor(o)
-  fake.script(ASK_USER)
+  fake.script(ASK_QUESTION)
   await actor.prompt("hi")
-  const q = await card(o, sid, "ask_user")
+  const q = await card(o, sid, "ask_question")
   await waitFor(() => !actor.hasWorker, { what: "the run call that asked to end" })
   const old = actor.runId!
   await actor.setModel("second", null)

@@ -89,7 +89,7 @@ test("the seed frames the chat then gives context and the card", () => {
     "[user] fix the build",
     "[you] Looking.",
     "[tool read_file, completed]",
-    "# The question you asked (with ask_user)",
+    "# The question you asked (with company_ask_question)",
     "Retry or back off?",
     "1. Retry",
     "2. Back off",

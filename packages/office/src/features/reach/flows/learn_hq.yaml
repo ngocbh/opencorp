@@ -41,7 +41,7 @@ defs:
       reply:
         kind: agent
         steer_inbox: ${input.messages}
-        tools: [terminal, ask_user, save_access]
+        tools: [terminal, ask_question, save_access]
         env:
           max_tool_iterations: 30  # a smooth turn takes 10-15
         input:
@@ -71,7 +71,7 @@ defs:
             your commands into that remote shell with terminal_type, rather than running `ssh <host> <command>` for
             each step. Where the cluster uses Duo, ask the owner first to connect from their own terminal, so your ssh
             rides their connection.
-          - ask_user asks the owner one short question; offer options when there are obvious answers.
+          - ask_question asks the owner one short question; offer options when there are obvious answers.
           - save_access shows the owner the script, the notes and the risks on a card, and once they choose to test and
             save, tests the whole chain in OpenCorp's own connection shell: it runs the script, logs in to the host it
             names, runs `opencorp hq --check --json` there, forwards HQ's socket and checks HQ's health through it.

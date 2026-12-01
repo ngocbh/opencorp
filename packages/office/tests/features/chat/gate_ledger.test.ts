@@ -55,6 +55,7 @@ async function approvals(mode: "auto" | "default" | "ask" = "auto", plans: Recor
     release: async (callId, note) => void released.push({ callId, note }),
     completeCall: async (callId, output) => void completed.push({ callId, output }),
     onQuestion: (question, options) => answers.ask(question, options),
+    approver: () => "ngocbh",
     released: () => false,
     secretValues: async () => [],
   }
@@ -82,7 +83,7 @@ async function approvals(mode: "auto" | "default" | "ask" = "auto", plans: Recor
       kind: "command" as const, tool: "terminal_run", action: command, args: { command, why: "as asked", cwd: "/w" },
       why: "as asked", reason: "Ask mode", rules: [], partial: false, into: null,
     }
-    holdApproval(session(), RUN, host.onQuestion, { always: true })(approval, callId)
+    holdApproval(session(), RUN, host.onQuestion, { always: true, addressee: "ngocbh" })(approval, callId)
     return o.office.store.getQuestionByCall(callId)!
   }
   return { o, chat, perms, drain, released, completed, between, card }
