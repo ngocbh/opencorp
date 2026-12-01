@@ -20,7 +20,7 @@ import { fallBack, mayAnswer } from "../../runtime/questions/addressee.ts"
 import { type Answers, toManager } from "../../runtime/questions/ask.ts"
 import { InvalidAnswer, checkAnswer } from "../../runtime/questions/checker.ts"
 import { INTERRUPTED } from "../../runtime/questions/format.ts"
-import { buildSeed, FIRST_MESSAGE } from "./seed.ts"
+import { buildSeed, FIRST_MESSAGE, runEvents, type ThreadRuns } from "./seed.ts"
 import { BACK_HINT, EXIT_WORDS, discussion, isLive, readSeed, writeSeed } from "./side.ts"
 
 /** What side chats ask of the session actor besides the card actions: the chat harness has it; a stand-in or the
@@ -63,11 +63,13 @@ export const SIDE_END_WAIT_MS = 30_000
 const HARNESS_ONLY_ANSWER = "a Codex card takes only an answer; press Esc in the chat to interrupt Codex's turn"
 const APPROVAL_ONLY_ANSWER = "An approval card takes only Yes or what the agent should do instead."
 
-/** What the cards use of the office: its paths, the company git and the store. */
+/** What the cards use of the office: its paths, the company git and the store, and the run reader an SOP thread's
+ *  side chat is seeded from (without it, the seed holds none of the thread's work). */
 export interface CardOffice {
   readonly paths: OfficePaths
   readonly git: CompanyGit
   readonly store: Store
+  readonly runs?: ThreadRuns
 }
 
 /**
@@ -595,11 +597,20 @@ export class Cards {
     if (asker === undefined) throw new HarnessError(409, "not_open", `question ${question.id} has no session`)
     const repo = loadRepo(await this.office.git.pin(asker.repo_commit))
     const defaults = repo.company?.defaults ?? CompanyDefaults.parse({})
+    // An SOP thread has no transcript: what it did is its runs, as the run reader shows them.
+    const runs = this.office.runs
+    const events =
+      asker.kind !== "sop"
+        ? undefined
+        : runs === undefined
+          ? []
+          : await runEvents(runs, asker.run_ids, question.created_at, actor.scheduler)
     // Read on first without holding the event loop, so the seed's synchronous read takes only what was added since.
-    await actor.transcript.refresh(asker.run_ids)
+    if (events === undefined) await actor.transcript.refresh(asker.run_ids)
     const seed = buildSeed(this.store, actor.transcript, repo, question, {
       maxChars: defaults.side_seed_max_chars,
       carried: actor.answers.carried(question),
+      ...(events === undefined ? {} : { events }),
     })
     const t = now()
     const side = Session.parse({

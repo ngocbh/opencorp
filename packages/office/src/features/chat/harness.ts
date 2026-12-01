@@ -861,7 +861,8 @@ export class ChatHarness implements SessionHarness {
 
   /** The session's messages: a yian chat's from its runs' logs, with its live actor's calls in flight, the live relay
    *  told which show unread while the session is live. The logs are read on first in slices that yield to the event loop (`Transcript.refresh`),
-   *  so a long log doesn't hold it; 404 `not_found` without the session. */
+   *  so a long log doesn't hold it; none for an SOP thread, which has no transcript (a client reads its run, the last
+   *  of its `run_ids`, with the run reader); 404 `not_found` without the session. */
   async messages(sessionId: string): Promise<Message[]> {
     const claude = this.#claudeFor(sessionId)
     if (claude) return claude.messages(sessionId)
@@ -869,6 +870,7 @@ export class ChatHarness implements SessionHarness {
     if (codex) return codex.messages(sessionId)
     const before = this.store.getSession(sessionId)
     if (before === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
+    if (before.kind === "sop") return []
     await this.transcript.refresh(before.run_ids)
     // Read again after the wait: a run may have been replaced, or the session handed on, meanwhile.
     const handed = this.#codexFor(sessionId)
@@ -885,9 +887,9 @@ export class ChatHarness implements SessionHarness {
   }
 
   /** A page of the session's messages (`pageOf`'s): a yian chat's read from its runs' logs' ends (`Transcript.page`),
-   *  newest run first, once what is cached of them is read on in slices; null when `before` names no message of the
-   *  session. As `messages`, the live relay is told which of the page show unread; 404 `not_found` without the
-   *  session. */
+   *  newest run first, once what is cached of them is read on in slices; an empty page for an SOP thread; null when
+   *  `before` names no message of the session. As `messages`, the live relay is told which of the page show unread;
+   *  404 `not_found` without the session. */
   async messagesPage(sessionId: string, limit: number, before: string | null): Promise<TranscriptPage | null> {
     const claude = this.#claudeFor(sessionId)
     if (claude) return pageOf(claude.messages(sessionId), limit, before)
@@ -895,6 +897,7 @@ export class ChatHarness implements SessionHarness {
     if (codex) return pageOf(codex.messages(sessionId), limit, before)
     const ran = this.store.getSession(sessionId)
     if (ran === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
+    if (ran.kind === "sop") return pageOf([], limit, before)
     await this.transcript.refresh(ran.run_ids, { cached: true })
     const handed = this.#codexFor(sessionId)
     if (handed) return pageOf(handed.messages(sessionId), limit, before)

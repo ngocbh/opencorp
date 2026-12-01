@@ -9,10 +9,12 @@ import { COULDNT_RESUME, COULDNT_START, STOPPED } from "../../../src/runtime/run
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
 import { NO_SUMMARIES } from "../../../src/features/chat/session_actor.ts"
+import { SEED_FILE } from "../../../src/features/questions/side.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
 import { git, NOTES_SOP, person, REVIEW_SOP, STEADY_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
+  card,
   errors,
   fakeLlm,
   type HarnessOffice,
@@ -21,6 +23,7 @@ import {
   makeHarness,
   neverStarted,
   noWorkersLeft,
+  ROOT,
   runLog,
   running,
   status,
@@ -599,4 +602,28 @@ test("a model that refuses a reasoning summary mid-run fails the thread, and new
   expect(notice).toEndWith(NO_SUMMARIES)
   expect(h.store.getSession(thread.id)!.run_ids).toHaveLength(1)
   expect(h.office.connections.asksSummary(openaiAt(fake))).toBe(false)
+})
+
+// The view: a thread has no transcript; its run is read by the run reader.
+
+test("a thread shows no transcript; a client reads its run, and chat about its card is seeded from the run's view", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "the version bump" }, { content: "It asks whether to ship the bump." })
+  const side = "shared/flows/side_chat.yaml"
+  const files = { ...FILES, [side]: fs.readFileSync(path.join(ROOT, side), "utf8") }
+  const h = await makeHarness(fake, { files, questions: true })
+  const thread = await start(h, "decide", { task: "Plan the release." })
+  const asked = await card(h, thread.id, "ask")
+  expect(await h.harness.messages(thread.id)).toEqual([])
+  expect((await h.harness.messagesPage(thread.id, 50, null))?.messages).toEqual([])
+  // The session names its run, which the run reader reads.
+  const [runId] = h.store.getSession(thread.id)!.run_ids
+  const nodes = await h.office.runs.nodes(runId!, { before: null, limit: 10 })
+  expect(nodes.nodes.map((node) => node.node_id)).toEqual(expect.arrayContaining(["work", "ship"]))
+  const opened = await h.office.cards!.openSide(asked.id, "why ask?", { by: "ngocbh" })
+  const seed = fs.readFileSync(path.join(h.office.paths.sessionDir(opened.id), SEED_FILE), "utf8")
+  expect(seed).toContain("# Your instructions: the flow people/minh/decide.yaml")
+  expect(seed).toContain("[you, node work] the version bump")
+  expect(seed).toContain("Ship the version bump?")
+  expect(seed).toContain('"task": "Plan the release."')
 })
