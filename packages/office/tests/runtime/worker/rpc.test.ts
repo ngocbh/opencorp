@@ -256,7 +256,7 @@ const OFFICE_AUTHOR = { kind: "agent", name: "minh", run: "r1" } as const
  *  `memory_open` opened on it. */
 async function openNotes(root = `${tempDir()}/notes`) {
   const notes = new FileMemory({ root, id: "sops/fix" })
-  const writes = { notes: { author: OFFICE_AUTHOR, changePrefix: "r1/" } }
+  const writes = { notes: { author: OFFICE_AUTHOR, changePrefix: "r1" } }
   const handlers = new BaseHandlers({ memories: { notes }, writes })
   const worker = workerFor(handlers, { writable: ["notes"] })
   const opened = await answerRequest({ ...OPEN, memory: "notes" }, handlers, worker)
@@ -302,7 +302,7 @@ test("a run undoes only its own changes, and never another run's under its chang
   await first.handlers.memories.close()
   // Run r2 names run r1's change, as stored and as sent.
   const notes = new FileMemory({ root, id: "sops/fix" })
-  const writes = { notes: { author: { ...OFFICE_AUTHOR, run: "r2" }, changePrefix: "r2/" } }
+  const writes = { notes: { author: { ...OFFICE_AUTHOR, run: "r2" }, changePrefix: "r2" } }
   const handlers = new BaseHandlers({ memories: { notes }, writes })
   const worker = workerFor(handlers, { run_id: "r2", writable: ["notes"] })
   const { session } = await answerRequest({ ...OPEN, memory: "notes" }, handlers, worker)
@@ -326,12 +326,41 @@ test("a reused change id is its own error kind", async () => {
   expect([reply.error, reply.message]).toEqual(["change_id_reused", "change id `r1/c-1` was used for another change"])
 })
 
-test("the office binds a memory writable only with an author and a change id prefix", () => {
+test("the office binds a memory writable only with an author and a change id prefix holding no /", () => {
   const notes = new FileMemory({ root: `${tempDir()}/notes` })
-  const writes = { notes: { author: OFFICE_AUTHOR, changePrefix: "r1/" } }
+  const writes = { notes: { author: OFFICE_AUTHOR, changePrefix: "r1" } }
   expect(() => new BaseHandlers({ writes })).toThrow("can't bind 'notes' writable: no memory of that name")
-  expect(() => new BaseHandlers({ memories: { notes }, writes: { notes: { ...writes.notes, changePrefix: "" } } }))
-    .toThrow("can't bind 'notes' writable: its change ids need a prefix")
+  for (const changePrefix of ["", "r1/", "r1/x", "/"]) {
+    expect(() => new BaseHandlers({ memories: { notes }, writes: { notes: { ...writes.notes, changePrefix } } }))
+      .toThrow("can't bind 'notes' writable: its change ids need a prefix with no /")
+  }
+})
+
+/** The handlers of run `run` binding a FileMemory `notes` at `root` writable under `changePrefix`, a worker of that
+ *  run, and the session a `memory_open` opened. */
+async function runOn(root: string, run: string, changePrefix: string) {
+  const notes = new FileMemory({ root, id: "sops/fix" })
+  const author = { kind: "agent", name: "minh", run } as const
+  const handlers = new BaseHandlers({ memories: { notes }, writes: { notes: { author, changePrefix } } })
+  const worker = workerFor(handlers, { run_id: run, writable: ["notes"] })
+  const opened = await answerRequest({ ...OPEN, memory: "notes" }, handlers, worker)
+  return { handlers, worker, session: opened.session as string }
+}
+
+test("a run can't undo another run's change whose run id starts with its own", async () => {
+  const root = `${tempDir()}/notes`
+  const victim = await runOn(root, "r12", "r12")
+  const change = { op: "append", path: "MEMORY.md", text: "victim's note" }
+  const apply = { type: "memory_apply", id: 2, session: victim.session, change_id: "/work/1/0", change }
+  expect(await answerRequest(apply, victim.handlers, victim.worker)).toMatchObject({ applied: { ok: true } })
+  await victim.handlers.memories.close()
+  const attacker = await runOn(root, "r1", "r1")
+  for (const undoes of ["2/work/1/0", "2//work/1/0", "/work/1/0"]) {
+    const undo = { type: "memory_undo", id: 3, session: attacker.session, change_id: `x${undoes}`, undoes }
+    expect(await answerRequest(undo, attacker.handlers, attacker.worker)).toMatchObject({ applied: { ok: false } })
+  }
+  expect(fs.readFileSync(`${root}/MEMORY.md`, "utf8")).toBe("victim's note")
+  expect((await changes(root)).map(([id]) => id)).toEqual(["r12//work/1/0"])
 })
 
 test("a memory call takes only the memory's read tools", async () => {

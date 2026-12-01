@@ -197,7 +197,7 @@ async function notesRemote({ writable = true, bound = true } = {}) {
   const dir = tempDir()
   const root = company(dir)
   const store = new GitSopNotes(new CompanyGit(root, path.join(dir, "worktrees")), "fix-bugs")
-  const writes: Record<string, MemoryWrites> = bound ? { notes: { author: OFFICE_AUTHOR, changePrefix: "r1/" } } : {}
+  const writes: Record<string, MemoryWrites> = bound ? { notes: { author: OFFICE_AUTHOR, changePrefix: "r1" } } : {}
   const handlers = new BaseHandlers({ memories: { notes: store.memory("fix-bugs r1") }, writes })
   const memory = new RemoteMemory(await officeEnd(handlers), "notes", { writable })
   return { root, store, handlers, memory }

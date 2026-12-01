@@ -16,8 +16,9 @@ export type MemoryRequest =
   | { op: "undo"; session: string; changeId: string; undoes: string }
   | { op: "close"; session: string }
 
-/** How the office lets a worker change a memory it binds: every change is `author`'s, and its change id is the one the
- *  worker sent with `changePrefix` before it, so a worker names only its own run's changes. */
+/** How the office lets a worker change a memory it binds: every change is `author`'s, and its change id is
+ *  `<changePrefix>/<the id the worker sent>`. The prefix, such as the run's id, holds no `/`, so the first `/` ends it
+ *  and a worker names only its own run's changes. */
 export interface MemoryWrites {
   readonly author: Author
   readonly changePrefix: string
@@ -50,16 +51,16 @@ export class MemoryHost {
   /** Aborts the calls in flight when `close` runs; a fresh one serves the requests after. */
   #live = new AbortController()
 
-  /** Throws a RangeError when `writes` names a memory `memories` doesn't, or gives an empty change id prefix, which
-   *  would let a worker name another run's changes. */
+  /** Throws a RangeError when `writes` names a memory `memories` doesn't, or gives a change id prefix that is empty or
+   *  holds a `/`: either would let a worker name another run's changes. */
   constructor(memories: Record<string, MemoryBase> = {}, writes: Record<string, MemoryWrites> = {}) {
     this.memories = { ...memories }
     const bound = new Map<string, MemoryWrites>()
     for (const [name, { author, changePrefix }] of Object.entries(writes)) {
       const refused = `can't bind ${repr(name)} writable`
       if (!Object.hasOwn(this.memories, name)) throw new RangeError(`${refused}: no memory of that name`)
-      if (typeof changePrefix !== "string" || changePrefix === "") {
-        throw new RangeError(`${refused}: its change ids need a prefix`)
+      if (typeof changePrefix !== "string" || changePrefix === "" || changePrefix.includes("/")) {
+        throw new RangeError(`${refused}: its change ids need a prefix with no /`)
       }
       bound.set(name, Object.freeze({ author: Object.freeze({ ...author }), changePrefix }))
     }
@@ -102,13 +103,13 @@ export class MemoryHost {
       }
       case "apply": {
         const { session, writes } = this.#writable(request.session)
-        const id = writes.changePrefix + request.changeId
+        const id = `${writes.changePrefix}/${request.changeId}`
         return { applied: await session.apply({ id, change: request.change, author: { ...writes.author }, signal }) }
       }
       case "undo": {
         const { session, writes } = this.#writable(request.session)
-        const { changePrefix: prefix } = writes
-        const undo = { id: prefix + request.changeId, changeId: prefix + request.undoes, author: { ...writes.author } }
+        const ours = (id: string) => `${writes.changePrefix}/${id}`
+        const undo = { id: ours(request.changeId), changeId: ours(request.undoes), author: { ...writes.author } }
         return { applied: await session.undo({ ...undo, signal }) }
       }
       case "close": {
