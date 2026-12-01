@@ -1,6 +1,6 @@
 // What HQ shows of SOP and ask threads: their names, which a person's list holds, a pause, who may stop one, and its
 // inputs.
-import { isThread, type ThreadState } from "@opencorp/client"
+import { isThread, type ThreadState, threadNote } from "@opencorp/client"
 import type { Question, Session } from "@opencorp/protocol"
 
 /** Statuses of a thread that has ended. */
@@ -29,15 +29,12 @@ export function personThreads(sessions: readonly Session[], person: string): Ses
   )
 }
 
-/**
- * Why `thread` is paused, or null: a thread whose run's connection changed waits on its person with the office's note
- * in `model_note`, while none of its questions is open and its cost cap doesn't hold it. Any other model note says
- * why the thread runs on the model it does.
- */
+/** Why `thread` is paused, or null (`threadNote`): its model note while it waits under its cost cap and none of its
+ *  `questions` is open. */
 export function pausedNote(thread: Session, questions: Iterable<Question>): string | null {
-  if (thread.status !== "waiting" || thread.capped || !thread.model_note) return null
-  for (const q of questions) if (q.session_id === thread.id && q.status === "open") return null
-  return thread.model_note
+  let asking = false
+  for (const q of questions) if (q.session_id === thread.id && q.status === "open") asking = true
+  return threadNote(thread, asking)
 }
 
 /** Who answers for `thread`: its opener, else the CEO. */
