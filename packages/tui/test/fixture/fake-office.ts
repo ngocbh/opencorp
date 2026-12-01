@@ -38,6 +38,10 @@ import type {
   RepoIssue,
   Question,
   RuleList,
+  RunCallEntry,
+  RunNode,
+  RunNodeView,
+  RunSummary,
   Session,
   WorkItem,
 } from "@opencorp/protocol"
@@ -102,6 +106,15 @@ export type FakeState = {
   rules: Record<string, RuleList>
   /** Each chat's live instruments, oldest first, by session id; their output is kept beside them. */
   instruments: Record<string, Instrument[]>
+}
+
+/** A run the fake's run reader serves: its summary, its node attempts oldest first, each attempt's view by its start
+ *  seq, and each agent node's model calls. */
+export type FakeRun = {
+  summary: RunSummary
+  nodes: RunNode[]
+  views: Record<number, RunNodeView>
+  calls: Record<string, RunCallEntry[]>
 }
 
 const now = () => new Date().toISOString()
@@ -272,6 +285,9 @@ export function createFakeOffice(
   const moveFailures: ("back" | "lost")[] = []
   // Sessions whose reply was interrupted and hasn't ended yet.
   const interrupted = new Set<string>()
+  // The runs the run reader serves, by id, and the SOP threads whose flow has no inbox of messages.
+  const runs = new Map<string, FakeRun>()
+  const noInbox = new Set<string>()
   const streams = new Set<Stream>()
   const encoder = new TextEncoder()
 
@@ -496,6 +512,12 @@ export function createFakeOffice(
       return Response.json({ ok: true })
     }
     if (s.kind === "side" && SIDE_EXIT.has(body.text.trim().toLowerCase())) throw refused()
+    // A thread's message goes to its flow's inbox of messages, which it reads in its own time; it answers no question.
+    if (s.kind === "sop" || s.kind === "ask") {
+      if (s.kind === "ask" || noInbox.has(id)) throw fail(409, "no_inbox", "this thread's flow has no message inbox")
+      if (s.status === "queued") throw fail(409, "queued", "this thread waits for a slot to run in")
+      return Response.json({ ok: true })
+    }
     const typer = actor ?? human()
     const asked = Object.values(state.questions)
       .filter((q) => q.session_id === id && q.status === "open" && q.source === "ask_question" && q.addressee === typer)
@@ -638,6 +660,52 @@ export function createFakeOffice(
   }
   /** Opens a question in a session (the seeded one by default), as an agent's `ask_question` would, addressed to the
    *  session's opener, else the company's human, unless `fields` says. */
+  const run = (id: string) => need(runs.get(id), `run ${id}`)
+  /** A run's header, as `GET /runs/{id}` gives it. */
+  function runDetail(r: FakeRun) {
+    return {
+      run: r.summary,
+      parent: null,
+      repo_commit: blobId("company"),
+      flow_fingerprint: null,
+      models: {},
+      usage: null,
+      log_state: "ok",
+      log_message: null,
+    }
+  }
+  /** Adds run `id` of session `sessionId`, or changes it, and publishes `run.updated`, as the office does. */
+  function putRun(id: string, sessionId: string, fields: Partial<Omit<FakeRun, "summary">> & { summary?: Partial<RunSummary> } = {}) {
+    const was = runs.get(id)
+    const summary: RunSummary = {
+      run_id: id,
+      session_id: sessionId,
+      flow: "sop",
+      flow_path: "people/minh/sop.yaml",
+      person: session(sessionId).person,
+      driver: "office",
+      status: "running",
+      launched_at: now(),
+      ...was?.summary,
+      ...fields.summary,
+    }
+    const next: FakeRun = {
+      nodes: fields.nodes ?? was?.nodes ?? [],
+      views: fields.views ?? was?.views ?? {},
+      calls: fields.calls ?? was?.calls ?? {},
+      summary,
+    }
+    runs.set(id, next)
+    publish("run.updated", id, {
+      run_id: id,
+      session_id: sessionId,
+      parent_run_id: summary.parent_run_id ?? null,
+      status: summary.status,
+      current_nodes: summary.current_nodes ?? [],
+    })
+    return next
+  }
+
   function addQuestion(fields: Partial<Question>) {
     const at = now()
     const sessionId = fields.session_id ?? state.sessions[0]?.id ?? ""
@@ -1280,6 +1348,14 @@ export function createFakeOffice(
       ({ params }) => {
         const s = liveSession(params.id)
         if (s.status === "ending") return Response.json({ ok: true })
+        // Stop: a thread ends now, its run cancelled, and an SOP thread keeps why as its result.
+        if (s.kind === "sop" || s.kind === "ask") {
+          const last = s.run_ids?.at(-1)
+          if (last && runs.has(last)) putRun(last, s.id, { summary: { status: "interrupted", reason: "stopped" } })
+          const result = s.kind === "sop" ? { result: "Stopped before it finished." } : {}
+          upsertSession({ ...s, status: "ended", waiting_on: [], ...result, updated_at: now() })
+          return Response.json({ ok: true })
+        }
         setStatus(s.id, "ending")
         setTimeout(() => session(s.id).status === "ending" && setStatus(s.id, "ended"), 20)
         return Response.json({ ok: true })
@@ -1300,6 +1376,36 @@ export function createFakeOffice(
         }
         return Response.json(servedSession(upsertSession({ ...s, cost_cap_usd: body.cost_cap_usd, updated_at: now() })))
       },
+    ],
+    [
+      "POST",
+      "/sessions/:id/result/dismiss",
+      ({ params, actor }) => {
+        const s = session(params.id)
+        // As the office: only the thread's person, checked first.
+        const person = s.opened_by ?? ceo()
+        if (actor !== person) throw fail(403, "forbidden", `only @${person} may dismiss its result`)
+        if (s.kind !== "sop") throw fail(422, "not_supported", "only an SOP thread has a result")
+        if (s.result == null) throw fail(409, "live", "this thread has no result yet")
+        return Response.json(servedSession(upsertSession({ ...s, result_dismissed_at: now(), updated_at: now() })))
+      },
+    ],
+    ["GET", "/runs/:id", ({ params }) => Response.json(runDetail(run(params.id)))],
+    [
+      "GET",
+      "/runs/:id/nodes",
+      ({ params }) =>
+        Response.json({ nodes: run(params.id).nodes.toReversed(), dividers: [], next_before: null, dropped: false }),
+    ],
+    [
+      "GET",
+      "/runs/:id/nodes/:seq/view",
+      ({ params }) => Response.json(need(run(params.id).views[Number(params.seq)], `node attempt ${params.seq}`)),
+    ],
+    [
+      "GET",
+      "/runs/:id/calls",
+      ({ params, query }) => Response.json({ calls: run(params.id).calls[query.get("node") ?? ""] ?? [] }),
     ],
     ["POST", "/sessions/:id/model", ({ params, body }) => Response.json(servedSession(setModel(params.id, body)))],
     ["POST", "/sessions/:id/mode", ({ params, body }) => Response.json(servedSession(setMode(params.id, body)))],
@@ -1744,6 +1850,10 @@ export function createFakeOffice(
     live,
     addQuestion,
     addApproval,
+    /** Adds or changes a run the run reader serves, and publishes its `run.updated`. */
+    putRun,
+    /** The SOP threads, by id, whose flow has no inbox of messages: a message to one is refused `409 no_inbox`. */
+    noInbox,
     newSession,
     addInstrument,
     instrumentOutput,

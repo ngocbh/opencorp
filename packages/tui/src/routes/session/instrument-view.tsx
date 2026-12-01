@@ -61,13 +61,6 @@ export function InstrumentPanel(props: {
 }) {
   const { theme } = useTheme()
   const office = useOffice()
-  const panels = usePanel()
-  const leftKey = useCommandShortcut("pane.focus.left")
-  const rightKey = useCommandShortcut("pane.focus.right")
-  const closeKey = useCommandShortcut("pane.close")
-  const escKey = useCommandShortcut("pane.dismiss")
-  const fullKey = useCommandShortcut("pane.fullscreen")
-  const docked = () => panels.presentation() === "panel"
   // A Codex or Claude Code instrument is its own session, whose status says how its harness is doing.
   const child = createMemo(() =>
     props.instrument.kind === "terminal" ? undefined : office.state.sessions.find((s) => s.id === props.instrument.id),
@@ -86,12 +79,6 @@ export function InstrumentPanel(props: {
     return STATUS_LABEL[props.instrument.status]
   }
   const command = createMemo(() => display(props.instrument.command ?? "").replace(/\s+/g, " ").trim())
-  const close = () => (props.dismissable ? escKey() : closeKey()).replace(/\bescape\b/, "esc")
-  // Docked, the keys move between the chat and the pane; full screen leaves no chat, so closing is the way back.
-  const hint = () => {
-    if (!docked()) return { key: close(), label: "close" }
-    return props.focused ? { key: leftKey(), label: "focus chat" } : { key: rightKey(), label: "focus pane" }
-  }
   const held = () => props.approver && props.focused && !!props.instrument.owner_typing
 
   return (
@@ -132,31 +119,59 @@ export function InstrumentPanel(props: {
             </text>
           }
         >
-          <text
-            fg={props.focused ? theme.primary : theme.textMuted}
-            attributes={props.focused ? 0 : TextAttributes.DIM}
-            wrapMode="none"
-            flexGrow={1}
-            minWidth={0}
-          >
-            {hint().key}
-            <span style={{ fg: theme.textMuted }}> {hint().label}</span>
-          </text>
-          <Show when={docked()}>
-            <text fg={theme.text} wrapMode="none" flexShrink={0}>
-              {close()}
-              <span style={{ fg: theme.textMuted }}> close</span>
-            </text>
-          </Show>
-          <Show when={panels.canSplit() && fullKey()}>
-            <text fg={theme.text} wrapMode="none" flexShrink={0}>
-              {fullKey()}
-              <span style={{ fg: theme.textMuted }}>{docked() ? " full screen" : " split"}</span>
-            </text>
-          </Show>
+          <PaneKeys focused={props.focused} dismissable={props.dismissable} />
         </Show>
       </box>
     </box>
+  )
+}
+
+/**
+ * The pane's keys, as its footer row shows them: docked, the key that moves the keys between the chat and the pane,
+ * then close and full screen; full screen, close is the way back. `dismissable` panes, which take no typing, close with
+ * Esc. Any `children` (a pane's own actions) come between.
+ */
+export function PaneKeys(props: { focused: boolean; dismissable: boolean; children?: JSX.Element }) {
+  const { theme } = useTheme()
+  const panels = usePanel()
+  const leftKey = useCommandShortcut("pane.focus.left")
+  const rightKey = useCommandShortcut("pane.focus.right")
+  const closeKey = useCommandShortcut("pane.close")
+  const escKey = useCommandShortcut("pane.dismiss")
+  const fullKey = useCommandShortcut("pane.fullscreen")
+  const docked = () => panels.presentation() === "panel"
+  const close = () => (props.dismissable ? escKey() : closeKey()).replace(/\bescape\b/, "esc")
+  // Docked, the keys move between the chat and the pane; full screen leaves no chat, so closing is the way back.
+  const hint = () => {
+    if (!docked()) return { key: close(), label: "close" }
+    return props.focused ? { key: leftKey(), label: "focus chat" } : { key: rightKey(), label: "focus pane" }
+  }
+  return (
+    <>
+      <text
+        fg={props.focused ? theme.primary : theme.textMuted}
+        attributes={props.focused ? 0 : TextAttributes.DIM}
+        wrapMode="none"
+        flexGrow={1}
+        minWidth={0}
+      >
+        {hint().key}
+        <span style={{ fg: theme.textMuted }}> {hint().label}</span>
+      </text>
+      {props.children}
+      <Show when={docked()}>
+        <text fg={theme.text} wrapMode="none" flexShrink={0}>
+          {close()}
+          <span style={{ fg: theme.textMuted }}> close</span>
+        </text>
+      </Show>
+      <Show when={panels.canSplit() && fullKey()}>
+        <text fg={theme.text} wrapMode="none" flexShrink={0}>
+          {fullKey()}
+          <span style={{ fg: theme.textMuted }}>{docked() ? " full screen" : " split"}</span>
+        </text>
+      </Show>
+    </>
   )
 }
 
