@@ -1,0 +1,143 @@
+/** What HQ's thread page does: read a session, Stop a thread as its person, dismiss its result, and answer an SOP
+ *  thread's question as its addressee. */
+import { expect, setDefaultTimeout, test } from "bun:test"
+import type { Office } from "../../../src/server/office.ts"
+import type { Hq } from "../../../src/server/hq/core.ts"
+import { CEO, addHuman, makeOffice, standInHarness } from "../helpers.ts"
+import { question, session } from "../../runtime/store/helpers.ts"
+import { PORT, makeHq, signedIn, web } from "./helpers.ts"
+
+// Sign-in commits a person and hashes with git; under a busy machine's load that has taken over 5 s.
+setDefaultTimeout(30_000)
+
+type Body = Record<string, unknown>
+
+/** `web` signed in as human `handle`, whom it first commits to the company. */
+async function signedInAs(hq: Hq, handle: string) {
+  addHuman(hq.office.paths.company, handle)
+  const client = await web(hq)
+  const [, cookie] = await hq.sessions.issue(handle, { issuedBy: handle, label: null })
+  client.cookies.set(`opencorp_hq_${PORT}`, cookie)
+  return client
+}
+
+/** An SOP thread of minh's whose person is `person`, stored in `office`. */
+function thread(office: Office, person: string, over: Parameters<typeof session>[0] = {}) {
+  return office.store.createSession(
+    session({ kind: "sop", name: "triage r1", sop: { name: "triage", inputs: {} }, opened_by: person, ...over }),
+  )
+}
+
+test("a session is read by its id behind sign-in, every kind of it", async () => {
+  const office = makeOffice()
+  const hq = await makeHq(office)
+  const sop = thread(office, CEO)
+  const chat = office.store.createSession(session({ opened_by: CEO }))
+  expect((await (await web(hq)).get(`/api/sessions/${sop.id}`)).status).toBe(401)
+  const client = await signedIn(hq)
+  for (const s of [sop, chat]) {
+    const r = await client.get(`/api/sessions/${s.id}`)
+    expect([r.status, (r.json() as Body).id, (r.json() as Body).kind]).toEqual([200, s.id, s.kind])
+  }
+  const missing = await client.get("/api/sessions/01JA1H0000000000000000000A")
+  expect([missing.status, (missing.json() as Body).error]).toEqual([404, "not_found"])
+})
+
+test("stop ends an SOP or ask thread for its person alone, and no other session", async () => {
+  const office = makeOffice()
+  const ended: string[] = []
+  office.harness = standInHarness({ end: async (id) => void ended.push(id) })
+  const hq = await makeHq(office)
+  const sop = thread(office, "ava")
+  const ask = office.store.createSession(session({ kind: "ask", opened_by: "ava", question_id: null }))
+  const chat = office.store.createSession(session({ opened_by: CEO }))
+  const ceo = await signedIn(hq)
+  // The CEO answers for a session nobody opened, but these threads are ava's. A browser sends every write a JSON
+  // body.
+  for (const s of [sop, ask]) {
+    const r = await ceo.post(`/api/sessions/${s.id}/end`, {})
+    expect([r.status, (r.json() as Body).error]).toEqual([403, "forbidden"])
+  }
+  const notOne = await ceo.post(`/api/sessions/${chat.id}/end`, {})
+  expect([notOne.status, (notOne.json() as Body).error]).toEqual([422, "not_supported"])
+  const missing = await ceo.post("/api/sessions/01JA1H0000000000000000000A/end", {})
+  expect([missing.status, (missing.json() as Body).error]).toEqual([404, "not_found"])
+  expect(ended).toEqual([])
+  const ava = await signedInAs(hq, "ava")
+  for (const s of [sop, ask]) expect((await ava.post(`/api/sessions/${s.id}/end`, {})).json()).toEqual({ ok: true })
+  expect(ended).toEqual([sop.id, ask.id])
+})
+
+test("a stop from another site is refused before anything happens", async () => {
+  const office = makeOffice()
+  const ended: string[] = []
+  office.harness = standInHarness({ end: async (id) => void ended.push(id) })
+  const hq = await makeHq(office)
+  const sop = thread(office, CEO)
+  const client = await signedIn(hq)
+  const cross = await client.post(`/api/sessions/${sop.id}/end`, {}, { headers: { "sec-fetch-site": "cross-site" } })
+  expect([cross.status, (cross.json() as Body).error]).toEqual([403, "cross_site"])
+  const text = await client.request("POST", `/api/sessions/${sop.id}/end`, {
+    headers: { "content-type": "text/plain" },
+    body: "{}",
+  })
+  expect([text.status, (text.json() as Body).error]).toEqual([415, "json_required"])
+  expect(ended).toEqual([])
+})
+
+test("dismiss takes a thread's result away for its person alone", async () => {
+  const office = makeOffice()
+  const dismissed: [string, string][] = []
+  office.harness = standInHarness({
+    dismissResult: async (id, { by }) => {
+      dismissed.push([id, by])
+      return office.store.getSession(id)!
+    },
+  })
+  const hq = await makeHq(office)
+  const sop = thread(office, "ava", { status: "ended", result: "Done." })
+  const refused = await (await signedIn(hq)).post(`/api/sessions/${sop.id}/result/dismiss`, {})
+  expect([refused.status, (refused.json() as Body).error]).toEqual([403, "forbidden"])
+  const ok = await (await signedInAs(hq, "ava")).post(`/api/sessions/${sop.id}/result/dismiss`, {})
+  expect([ok.status, (ok.json() as Body).id]).toEqual([200, sop.id])
+  expect(dismissed).toEqual([[sop.id, "ava"]])
+})
+
+test("an answer goes to an SOP thread's question from its addressee alone, never to a card hq doesn't show whole", async () => {
+  const office = makeOffice()
+  const answered: [string, unknown, string, string | null][] = []
+  office.harness = standInHarness({
+    answer: async (id, answer, kind, { by = null } = {}) => {
+      answered.push([id, answer, kind, by])
+      return office.store.getQuestion(id)!
+    },
+  })
+  const hq = await makeHq(office)
+  const sop = thread(office, CEO)
+  const chat = office.store.createSession(session({ opened_by: CEO }))
+  const asked = office.store.addQuestion(question(sop.id, { addressee: "ava", options: ["Postgres", "SQLite"] }))
+  const flowAsk = office.store.addQuestion(question(sop.id, { source: "ask", addressee: "ava", node_id: "pick" }))
+  const approval = office.store.addQuestion(question(sop.id, { source: "approval", addressee: "ava" }))
+  const codex = office.store.addQuestion(question(sop.id, { source: "harness", addressee: "ava" }))
+  const chats = office.store.addQuestion(question(chat.id, { addressee: "ava" }))
+  const answer = (client: Awaited<ReturnType<typeof web>>, id: string) =>
+    client.post(`/api/questions/${id}/answer`, { answer: "Postgres", answer_kind: "option" })
+  const ceo = await signedIn(hq)
+  const notTheirs = await answer(ceo, asked.id)
+  expect([notTheirs.status, (notTheirs.json() as Body).error]).toEqual([403, "forbidden"])
+  const ava = await signedInAs(hq, "ava")
+  for (const q of [approval, codex, chats]) {
+    const r = await answer(ava, q.id)
+    expect([r.status, (r.json() as Body).error, q.source]).toEqual([422, "not_supported", q.source])
+  }
+  const missing = await answer(ava, "01JA1H0000000000000000000A")
+  expect([missing.status, (missing.json() as Body).error]).toEqual([404, "not_found"])
+  const bad = await ava.post(`/api/questions/${asked.id}/answer`, { answer: "x", answer_kind: "interrupted" })
+  expect([bad.status, (bad.json() as Body).error]).toEqual([422, "invalid_body"])
+  expect(answered).toEqual([])
+  for (const q of [asked, flowAsk]) expect((await answer(ava, q.id)).status).toBe(200)
+  expect(answered).toEqual([
+    [asked.id, "Postgres", "option", "ava"],
+    [flowAsk.id, "Postgres", "option", "ava"],
+  ])
+})

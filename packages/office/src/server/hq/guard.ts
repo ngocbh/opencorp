@@ -20,7 +20,7 @@ export const HEADERS: Readonly<Record<string, string>> = {
 
 const SECURITY_NAMES = Object.keys(HEADERS)
 
-/** The largest /api request body; the only writes are pairing and logging out. */
+/** The largest /api request body; the only writes are signing in and out, and a thread page's. */
 export const MAX_API_BODY = 16 * 1024
 
 /** How long a whole request may take to arrive, in milliseconds: HQ's listeners pass it as `requestTimeout`, so a
