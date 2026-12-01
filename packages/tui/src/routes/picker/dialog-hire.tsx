@@ -10,7 +10,7 @@ import { useDialog } from "../../ui/dialog"
 import { useToast } from "../../ui/toast"
 import { errorMessage } from "../../util/error"
 import { display } from "../../util/printable"
-import { blocks, confirmRequest, hireRequest, type HireForm } from "./people"
+import { blocks, confirmRequest, defaultManager, hireRequest, type HireForm } from "./people"
 
 /** The color of a unified diff line: added, removed, or neither. */
 export const diffColor = (theme: ReturnType<typeof useTheme>["theme"], line: string) =>
@@ -35,10 +35,10 @@ export function DialogHire() {
   const { theme } = useTheme()
   const [form, setForm] = createStore<HireForm>({ name: "", handle: "", title: "", manager: "" })
   let managerTyped = false
-  // The manager defaults to the first human (the CEO), as soon as people are loaded.
+  // The manager defaults as soon as people are loaded.
   createEffect(() => {
-    const human = office.state.people.find((p) => p.kind === "human")
-    if (human && !managerTyped && !form.manager) setForm("manager", `@${human.handle}`)
+    const handle = defaultManager(office.state.people, office.person)
+    if (handle && !managerTyped && !form.manager) setForm("manager", `@${handle}`)
   })
   const [focused, setFocused] = createSignal(0)
   const [preview, setPreview] = createSignal<{ request: HireRequest; response: HireResponse }>()

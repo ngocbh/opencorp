@@ -52,6 +52,16 @@ export function hireRequest(form: HireForm, people: readonly Person[]): { reques
   return { request: { name, handle, title, manager: who, confirm: false } }
 }
 
+/**
+ * Who the hire form offers as Manager: the acting person when they are a human who isn't the CEO
+ * (the office refuses a hire outside their own chain), else the first human. Undefined with no human.
+ */
+export function defaultManager(people: readonly Person[], actor: string | undefined): string | undefined {
+  const humans = people.filter((p) => p.kind === "human")
+  const self = humans.find((p) => p.handle === actor)
+  return (self?.manager ? self : humans[0])?.handle
+}
+
 /** Whether lint found an error that blocks the hire; warnings don't. */
 export const blocks = (issues: readonly RepoIssue[]) => issues.some((i) => (i.severity ?? "error") === "error")
 

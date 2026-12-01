@@ -15,13 +15,13 @@ function fieldFocused(app: Awaited<ReturnType<typeof bootFrame>>, filter: Render
 }
 
 /** Boots in a folder nobody has worked in, so the picker opens, and picks "Hire new…". */
-async function openHire(office: ReturnType<typeof createFakeOffice>) {
-  const app = await bootFrame({ ...createStub(office), cwd: "/tmp/new" })
+async function openHire(office: ReturnType<typeof createFakeOffice>, stub: Partial<ReturnType<typeof createStub>> = {}) {
+  const app = await bootFrame({ ...createStub(office), ...stub, cwd: "/tmp/new" })
   await app.until((f) => f.includes("Hire new…"))
   await typeInto(app, "hire")
   const filter = app.setup.renderer.currentFocusedRenderable
   app.input.pressEnter()
-  await app.until((f) => f.includes("Hire a new person") && f.includes("@ngocbh") && fieldFocused(app, filter))
+  await app.until((f) => f.includes("Hire a new person") && f.includes("Manager  @") && fieldFocused(app, filter))
   return app
 }
 
@@ -47,6 +47,23 @@ test("Enter previews the hire, Enter again hires and selects the new person", as
     const [preview, confirm] = office.requests.filter((r) => r.method === "POST").map((r) => r.body as any)
     expect(preview).toEqual({ name: "Lan Tran", handle: "lan", title: "QA engineer", manager: "ngocbh", confirm: false })
     expect(confirm).toEqual({ ...preview, confirm: true })
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("a human who isn't the CEO hires under themselves by default", async () => {
+  const office = createFakeOffice()
+  office.state.people.push({ handle: "huy", name: "Huy", kind: "human", title: "Lead", manager: "ngocbh" })
+  const app = await openHire(office, { person: "huy" })
+  try {
+    expect(await app.until((f) => f.includes("Manager  @huy"))).not.toContain("Manager  @ngocbh")
+    await fill(app, "Lan Tran", "lan", "QA engineer")
+    app.input.pressEnter()
+    await app.until((f) => f.includes("+handle: lan"))
+    const [preview] = office.requests.filter((r) => r.method === "POST").map((r) => r.body as any)
+    expect(preview.manager).toBe("huy")
   } finally {
     await app.stop()
     office.stop()
