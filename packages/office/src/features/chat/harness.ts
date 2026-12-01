@@ -142,8 +142,10 @@ export class ChatHarness implements SessionHarness {
   readonly chooseDeadlineMs: number
   readonly #ctx: ActorContext
   readonly #actors = new Map<string, SessionActor>()
-  /** The slots the office's SOP threads run in. */
-  readonly #slots = new SopSlots()
+  /** The slots the office's SOP threads run in, under the company's limit at HEAD (`#limitAtHead`). */
+  readonly #slots = new SopSlots({ read: () => this.#limitAtHead() })
+  /** The company's `max_sop_threads` as last read, and the HEAD it was read at. */
+  #headLimit: { sha: string; limit: number } | null = null
   #closed = false
   /** Whether the stop has begun: no spawn, and worker exits are dropped. */
   #stopping = false
@@ -228,6 +230,10 @@ export class ChatHarness implements SessionHarness {
     hooks.sessionEnded.push((session) => {
       const actor = this.#actors.get(session.id)
       if (actor !== undefined && !actor.active && !actor.hasWorker) this.#drop(actor)
+    })
+    // HEAD moved: the slots take the company's limit there, and the threads that wait get the slots a raise frees.
+    office.store.addListener((event) => {
+      if (event.type === "company.updated" && !this.#closed) void this.#slots.refresh()
     })
     // A question that moved to another addressee (a take) leaves its chat waiting on whoever had it: the chat settles
     // again. A store listener must not wait: the settle goes on the actor's queue.
@@ -746,6 +752,21 @@ export class ChatHarness implements SessionHarness {
     return this.store.getSession(sessionId)!
   }
 
+  /** The company's `max_sop_threads` at HEAD, read again only once HEAD moved; the last one read (the slots' own
+   *  before any) when HEAD can't be read, logged by its type. Never rejects. */
+  async #limitAtHead(): Promise<number> {
+    const { git } = this.office
+    try {
+      const sha = await git.readHead()
+      if (this.#headLimit?.sha !== sha) {
+        this.#headLimit = { sha, limit: defaultsOf(loadRepo(await git.pin(sha))).max_sop_threads }
+      }
+    } catch (error) {
+      this.log(`the company's limit of SOP threads can't be read at HEAD (${errorName(error)})`)
+    }
+    return this.#headLimit?.limit ?? this.#slots.limit
+  }
+
   /** Stops the other live threads of session `sessionId`'s cap tree at the cap its charge found the tree at: each
    *  actor checks the cap (`SessionActor.checkCap`) on its own queue. */
   #capReached(sessionId: string): void {
@@ -1048,6 +1069,7 @@ export class ChatHarness implements SessionHarness {
   async restore(): Promise<void> {
     this.#slots.pause()
     try {
+      await this.#slots.refresh()
       for (const session of restoreOrder(this.store.listSessions({ status: [...LIVE] }))) {
         if (this.#closed) return
         if (session.harness !== "yian") continue

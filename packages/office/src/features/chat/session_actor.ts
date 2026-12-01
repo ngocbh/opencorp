@@ -311,9 +311,6 @@ interface Pins {
   ceo: string | null
   /** Who raises the cap tree's cost cap: the manager of the root's person, else the CEO, at the root's commit. */
   manager: string | null
-  /** How many of the employee's SOP threads may have a run call in flight at once (`max_sop_threads`), as the
-   *  session's pinned company sets it. */
-  slots: number
 }
 
 /** A delivery the actor sent or will send, and the caller waiting for its answer. */
@@ -794,7 +791,7 @@ export class SessionActor implements LiveCalls {
       this.#ensureCapItem()
       return
     }
-    if (!this.#slot("start")) return
+    if (!(await this.#slot("start"))) return
     // Built first, so a spec that can't be built records no run.
     const spec = await this.#specOf(session)
     const owner = await this.#owner(session)
@@ -951,6 +948,8 @@ export class SessionActor implements LiveCalls {
     const author = by ?? (await this.#owner(session))
     const delivery: Delivery = { id: newId(), op: "send", inbox: name, event, ...byPerson(author) }
     await this.#releaseNotes(session, { spawn: false })
+    // Its reply says whether it waits for a slot, under the limit at HEAD.
+    await this.#ctx.slots?.refresh()
     return await this.#send(delivery, this.#replyNow(session))
   }
 
@@ -2621,27 +2620,25 @@ export class SessionActor implements LiveCalls {
 
   // --- spawning ---------------------------------------------------------------------------
 
-  /** Takes a slot for the session's run call that may advance its run (`SopSlots.take`), asking as `ask` (as `resume`
-   *  while restore's advance waits for one, `#resuming`): true when it holds one, or takes none (not an SOP thread, or
-   *  the office has no slots). Without one it waits, keeping its place as it asks again, and `#slotGranted` runs once a
-   *  slot is held for it. */
-  #slot(ask: SlotAsk): boolean {
+  /** Takes a slot for the session's run call that may advance its run (`SopSlots.take`), under the limit the company
+   *  sets at HEAD (read again first, `SopSlots.refresh`), asking as `ask` (as `resume` while restore's advance waits
+   *  for one, `#resuming`): true when it holds one, or takes none (not an SOP thread, or the office has no slots).
+   *  Without one it waits, keeping its place as it asks again, and `#slotGranted` runs once a slot is held for it. */
+  async #slot(ask: SlotAsk): Promise<boolean> {
     const slots = this.#ctx.slots
     if (!this.#slotted || slots === undefined) return true
+    if (slots.holds(this.sessionId)) return true
+    await slots.refresh()
     const grant = () => this.#post("its slot", () => this.#slotGranted())
-    return slots.take(this.sessionId, this.#person, this.#resuming ? "resume" : ask, this.#slotLimit(), grant)
+    return slots.take(this.sessionId, this.#person, this.#resuming ? "resume" : ask, grant)
   }
 
-  /** Whether the session's next run call that may advance its run would have a slot now (`#slot`), taking none. */
+  /** Whether the session's next run call that may advance its run would have a slot now (`#slot`), taking none, under
+   *  the limit as last read. */
   #wouldSlot(): boolean {
     const slots = this.#ctx.slots
     if (!this.#slotted || slots === undefined) return true
-    return slots.wouldTake(this.sessionId, this.#person, "wake", this.#slotLimit())
-  }
-
-  /** How many of the employee's SOP threads may hold a slot at once, as the pinned company sets it. */
-  #slotLimit(): number {
-    return this.#pins?.slots ?? CompanyDefaults.parse({}).max_sop_threads
+    return slots.wouldTake(this.sessionId, this.#person, "wake")
   }
 
   /** Whether the SOP thread waits for a slot: its start, or a run call that may advance its run. */
@@ -2769,7 +2766,7 @@ export class SessionActor implements LiveCalls {
     let advance = kind === "chat" || !over
     // Without a slot an SOP thread's run call only delivers, as over the cap. Only its admitted start runs a chat job,
     // with the slot its admission took.
-    if (advance && !this.#ending && !this.#slot("wake")) {
+    if (advance && !this.#ending && !(await this.#slot("wake"))) {
       if (kind === "chat") return false
       advance = false
     }
@@ -4833,8 +4830,7 @@ export class SessionActor implements LiveCalls {
       // The cap is its tree's root's, as the root's pinned company sets it.
       const root = capRoot(store, session)
       const cap = root.repo_commit === session.repo_commit ? capPolicy(repo, root) : await capPolicyAt(git, root)
-      const slots = (repo.company?.defaults ?? CompanyDefaults.parse({})).max_sop_threads
-      this.#pins = { defaults: cap.defaults, ceo: repo.company?.ceo ?? null, manager: cap.manager, slots }
+      this.#pins = { defaults: cap.defaults, ceo: repo.company?.ceo ?? null, manager: cap.manager }
     }
     return this.#pins
   }

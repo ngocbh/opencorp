@@ -1,14 +1,16 @@
-/** The slots an employee's SOP threads run in: at most the company's limit of one employee's threads have a run call
- *  in flight, woken threads go before starts, each oldest first, and a restart's threads ask in turn before any is
- *  granted. */
+/** The slots an employee's SOP threads run in: at most the company's limit at HEAD of one employee's threads have a
+ *  run call in flight, woken threads go before starts, each oldest first, and a restart's threads ask in turn before
+ *  any is granted. */
 import fs from "node:fs"
+import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { parse as parseYaml, stringify } from "yaml"
 import { now, OFFICE, Session } from "@opencorp/protocol"
 import { type SlotAsk, SopSlots, takesSlot } from "../../../src/features/chat/sop_slots.ts"
 import { COULDNT_START } from "../../../src/runtime/runs/outcomes.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
-import { person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
+import { git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { fakeLlm, type HarnessOffice, makeHarness, noWorkersLeft, running, state, status } from "./helpers.ts"
@@ -16,19 +18,15 @@ import { fakeLlm, type HarnessOffice, makeHarness, noWorkersLeft, running, state
 setDefaultTimeout(60_000)
 afterAll(noWorkersLeft)
 
-/** Slots, the grants each thread got in order, and a thread's ask (under a limit of 2 unless given). */
-function fresh(): {
+/** Slots under a limit of `limit`, the grants each thread got in order, and a thread's ask. */
+function fresh(limit = 2): {
   slots: SopSlots
   granted: string[]
-  ask: (id: string, person: string, kind: SlotAsk, limit?: number) => boolean
+  ask: (id: string, person: string, kind: SlotAsk) => boolean
 } {
-  const s = new SopSlots()
+  const s = new SopSlots({ limit })
   const granted: string[] = []
-  return {
-    slots: s,
-    granted,
-    ask: (id, person, kind, limit = 2) => s.take(id, person, kind, limit, () => granted.push(id)),
-  }
+  return { slots: s, granted, ask: (id, person, kind) => s.take(id, person, kind, () => granted.push(id)) }
 }
 
 test("only an SOP thread takes a slot; chats and side chats never do", () => {
@@ -65,16 +63,36 @@ test("a freed slot goes to woken threads first, then starts, each oldest first",
   expect(granted).toEqual(["w1", "w2", "s1", "s2"])
 })
 
-test("a new thread never takes a free slot ahead of one that waits before it", () => {
-  const { slots, granted, ask } = fresh()
-  ask("a", "minh", "wake")
-  ask("b", "minh", "wake")
-  expect(ask("s1", "minh", "start")).toBe(false)
-  // A limit raised meanwhile frees a slot, but s1 waits ahead of the next start; a wake goes before both.
-  expect(slots.wouldTake("s2", "minh", "start", 3)).toBe(false)
-  expect(slots.wouldTake("w", "minh", "wake", 3)).toBe(true)
-  expect(ask("w", "minh", "wake", 3)).toBe(true)
-  expect(granted).toEqual([])
+test("one limit holds every thread of an employee, whichever commit it started at: a lower one holds the next grants until enough slots free, a higher one grants the waiters at once", () => {
+  const { slots, granted, ask } = fresh(3)
+  for (const id of ["a", "b", "c"]) expect(ask(id, "minh", "start")).toBe(true)
+  expect([ask("s", "minh", "start"), ask("w", "minh", "wake")]).toEqual([false, false])
+  // Lowered, running threads keep their slots, and a freed one goes to no one while as many still run.
+  slots.setLimit(2)
+  slots.release("a")
+  expect([granted, slots.held("minh"), slots.wouldTake("x", "minh", "wake")]).toEqual([[], 2, false])
+  slots.release("b")
+  expect(granted).toEqual(["w"])
+  // Raised, the threads that wait get the slots now free, in order.
+  slots.setLimit(4)
+  expect(granted).toEqual(["w", "s"])
+  expect(slots.held("minh")).toBe(3)
+  expect([slots.limit, ask("t", "minh", "start"), ask("u", "minh", "start")]).toEqual([4, true, false])
+})
+
+test("refresh reads the limit again, as setLimit sets it; with nothing to read the limit stays", async () => {
+  let at = 1
+  const granted: string[] = []
+  const slots = new SopSlots({ limit: 1, read: async () => at })
+  expect(slots.take("a", "minh", "wake", () => granted.push("a"))).toBe(true)
+  expect(slots.take("b", "minh", "start", () => granted.push("b"))).toBe(false)
+  at = 2
+  await slots.refresh()
+  expect([slots.limit, granted]).toEqual([2, ["b"]])
+  const fixed = new SopSlots({ limit: 3 })
+  await fixed.refresh()
+  expect(fixed.limit).toBe(3)
+  expect(new SopSlots().limit).toBe(8)
 })
 
 test("release withdraws a thread's wait, and a slot granted to one that can't use it goes on when it frees it", () => {
@@ -99,7 +117,7 @@ test("paused, no slot is granted: each thread asks in turn, and resume grants th
   slots.pause()
   const asks = [ask("queued", "minh", "start"), ask("woken", "minh", "wake"), ask("running", "minh", "resume")]
   expect(asks).toEqual([false, false, false])
-  expect(slots.wouldTake("x", "minh", "resume", 2)).toBe(false)
+  expect(slots.wouldTake("x", "minh", "resume")).toBe(false)
   slots.resume()
   // A run that ran when the office stopped first, then a woken thread, then a start.
   expect(granted).toEqual(["running", "woken"])
@@ -190,6 +208,18 @@ async function refusal(call: Promise<unknown>): Promise<[number, string]> {
     throw error
   }
   throw new Error("expected a refusal")
+}
+
+/** Commits `max_sop_threads: limit` to the company, and tells the office HEAD moved, as its watcher does. */
+async function limitAtHead(h: HarnessOffice, limit: number): Promise<void> {
+  const root = h.office.git.root
+  const file = path.join(root, "company.yaml")
+  const data = parseYaml(fs.readFileSync(file, "utf8")) as { defaults: Record<string, unknown> }
+  data.defaults.max_sop_threads = limit
+  fs.writeFileSync(file, stringify(data))
+  git(root, "commit", "-qam", `at most ${limit} SOP threads each`)
+  const sha = await h.office.git.head()
+  h.store.emit("company.updated", sha, { sha })
 }
 
 /** The jobs after the first `from`, as which session ran each, its kind and whether it advanced; a held spawn's job is
@@ -383,4 +413,27 @@ test("restore drains in order: a run that ran when the office stopped, then a wo
   const runs = h.store.getSession(never.id)!.run_ids
   expect(runs).toEqual([old, runs[1]!])
   await h.harness.end(woken.id)
+})
+
+test("the limit is the company's at HEAD: lowered, running threads keep their slots and the next grants wait; raised, the queued threads run", async () => {
+  const fake = await fakeLlm()
+  fake.script(...Array.from({ length: 4 }, (_, i) => ({ content: `Done ${i}.` })))
+  const h = await office(fake)
+  const one = await heldStart(h, "one")
+  const two = await heldStart(h, "two")
+  const third = await start(h, "summarize", { task: "three" })
+  await limitAtHead(h, 1)
+  // A start reads the limit at HEAD before it asks for a slot.
+  const fourth = await start(h, "summarize", { task: "four" })
+  expect([third, fourth].map((s) => status(h, s.id))).toEqual(["queued", "queued"])
+  one.release()
+  await until(h, (await one.started).id, "ended")
+  // One thread still runs, as many as the lowered limit lets run: the freed slot goes to no one.
+  expect([third, fourth].map((s) => status(h, s.id))).toEqual(["queued", "queued"])
+  expect(h.store.getSession(third.id)!.run_ids).toEqual([])
+  await limitAtHead(h, 3)
+  await until(h, third.id, "ended")
+  await until(h, fourth.id, "ended")
+  two.release()
+  await until(h, (await two.started).id, "ended")
 })

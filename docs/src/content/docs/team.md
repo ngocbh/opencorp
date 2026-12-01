@@ -119,8 +119,9 @@ employee, such as `fix-bugs r1`.
   inbox of messages, and the question stays open.
 - Stop ends a thread: its run is cancelled, and its commands and Codex or Claude Code turns are stopped.
 - A thread you start has its own cost cap, as a chat has: only you or your employee's manager raises it.
-- At most 8 of your employee's threads run at once (`defaults.max_sop_threads` in `company.yaml`). A thread runs while
-  its run works, not while it waits on you or on its inboxes. Past the limit a thread is `queued`: one you start waits
+- At most 8 of your employee's threads run at once (`defaults.max_sop_threads` in `company.yaml`; a change applies to
+  every thread from its next start or wake). A thread runs while its run works, not while it waits on you or on its
+  inboxes. Past the limit a thread is `queued`: one you start waits
   to start, and takes no message until it runs; one already running gets what you send, and works on it once a slot
   frees. A free slot goes to a running thread before one waiting to start, each oldest first. Chats never wait for a
   slot.

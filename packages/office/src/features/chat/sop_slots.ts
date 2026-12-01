@@ -1,6 +1,7 @@
-/** The slots an employee's SOP threads run in: at most the company's `max_sop_threads` of one employee's threads have a
- *  run call in flight that may advance their run. One per office, its counts in memory; the store keeps only
- *  `queued`. */
+/** The slots an employee's SOP threads run in: at most the company's `max_sop_threads` at HEAD of one employee's
+ *  threads have a run call in flight that may advance their run. One per office, its counts in memory; the store keeps
+ *  only `queued`. */
+import { CompanyDefaults } from "@opencorp/protocol"
 import type { SessionRecord } from "../../runtime/store/store.ts"
 
 /** Whether a session of `kind` takes a slot for each run call that may advance its run: an SOP thread. Chats and side
@@ -17,13 +18,11 @@ export type SlotAsk = "resume" | "wake" | "start"
 /** The order asks are granted in. */
 const ORDER: readonly SlotAsk[] = ["resume", "wake", "start"]
 
-/** A thread that waits for a slot: its person, why it asks, the limit its company sets, what tells it the slot is its,
- *  and when it first asked. */
+/** A thread that waits for a slot: its person, why it asks, what tells it the slot is its, and when it first asked. */
 interface Waiter {
   id: string
   person: string
   ask: SlotAsk
-  limit: number
   grant: () => void
   seq: number
 }
@@ -40,6 +39,35 @@ export class SopSlots {
   #waiting: Waiter[] = []
   #seq = 0
   #paused = false
+  #limit: number
+  readonly #read: (() => Promise<number>) | undefined
+
+  /** Slots where at most `limit` of one employee's threads hold one (the company's default unless given); `read`
+   *  reads the limit again for `refresh`, the company's at HEAD in the office. */
+  constructor({
+    limit = CompanyDefaults.parse({}).max_sop_threads,
+    read,
+  }: { limit?: number; read?: () => Promise<number> } = {}) {
+    this.#limit = limit
+    this.#read = read
+  }
+
+  /** How many of one employee's threads may hold a slot at once. */
+  get limit(): number {
+    return this.#limit
+  }
+
+  /** Sets the limit for every employee. Threads that hold a slot keep it under a lower one, and the next grants wait
+   *  until enough are freed; under a higher one, the threads that wait get the slots now free, in order. */
+  setLimit(limit: number): void {
+    this.#limit = limit
+    for (const person of new Set(this.#waiting.map((w) => w.person))) this.#grant(person)
+  }
+
+  /** Reads the limit again and sets it (`setLimit`); nothing without a reader. */
+  async refresh(): Promise<void> {
+    if (this.#read !== undefined) this.setLimit(await this.#read())
+  }
 
   /** Whether thread `id` holds a slot. */
   holds(id: string): boolean {
@@ -59,31 +87,30 @@ export class SopSlots {
   }
 
   /**
-   * Takes a slot for thread `id` of `person`, asking as `ask`, where at most `limit` of `person`'s threads hold one:
-   * true when it holds one now (it held one already, or one is free and no thread of `person`'s waits ahead of it).
-   * Else it waits, and `grant` is called once a slot is held for it. Asking again while it waits keeps its place,
-   * with the new `grant`.
+   * Takes a slot for thread `id` of `person`, asking as `ask`: true when it holds one now (it held one already, or one
+   * is free and no thread of `person`'s waits ahead of it). Else it waits, and `grant` is called once a slot is held
+   * for it. Asking again while it waits keeps its place, with the new `grant`.
    */
-  take(id: string, person: string, ask: SlotAsk, limit: number, grant: () => void): boolean {
+  take(id: string, person: string, ask: SlotAsk, grant: () => void): boolean {
     if (this.#held.has(id)) return true
     const waiting = this.#waiting.find((w) => w.id === id)
     if (waiting !== undefined) {
       waiting.grant = grant
       return false
     }
-    if (this.wouldTake(id, person, ask, limit)) {
+    if (this.wouldTake(id, person, ask)) {
       this.#held.set(id, person)
       return true
     }
-    this.#waiting.push({ id, person, ask, limit, grant, seq: ++this.#seq })
+    this.#waiting.push({ id, person, ask, grant, seq: ++this.#seq })
     return false
   }
 
   /** Whether `take` would give thread `id` a slot now, taking none: it holds one, or one is free and no thread of
    *  `person`'s waits ahead of it. */
-  wouldTake(id: string, person: string, ask: SlotAsk, limit: number): boolean {
+  wouldTake(id: string, person: string, ask: SlotAsk): boolean {
     if (this.#held.has(id)) return true
-    if (this.#paused || this.held(person) >= limit) return false
+    if (this.#paused || this.held(person) >= this.#limit) return false
     // A thread waits ahead of each whose ask comes after its own, and of each that asks as it did, after it.
     return !this.#waiting.some((w) => w.person === person && ORDER.indexOf(w.ask) <= ORDER.indexOf(ask))
   }
@@ -108,14 +135,14 @@ export class SopSlots {
     for (const person of new Set(this.#waiting.map((w) => w.person))) this.#grant(person)
   }
 
-  /** Holds a slot for each thread of `person`'s that waits, in order, while one is free under its limit. */
+  /** Holds a slot for each thread of `person`'s that waits, in order, while one is free under the limit. */
   #grant(person: string): void {
     if (this.#paused) return
     for (;;) {
       const next = this.#waiting
         .filter((w) => w.person === person)
         .sort((a, b) => ORDER.indexOf(a.ask) - ORDER.indexOf(b.ask) || a.seq - b.seq)[0]
-      if (next === undefined || this.held(person) >= next.limit) return
+      if (next === undefined || this.held(person) >= this.#limit) return
       this.#waiting = this.#waiting.filter((w) => w !== next)
       this.#held.set(next.id, person)
       next.grant()
