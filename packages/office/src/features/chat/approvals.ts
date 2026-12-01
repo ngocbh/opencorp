@@ -15,7 +15,7 @@ import {
   Check, type CheckRecord, type CheckRunner, type CheckWorkers, inWorker,
 } from "../../runtime/permissions/classifier.ts"
 import type { CallPolicy } from "../../runtime/permissions/gate.ts"
-import { type Permissions, type Rule, RuleBook, type Where } from "../../runtime/permissions/policy.ts"
+import { type Mode, type Permissions, type Rule, RuleBook, type Where } from "../../runtime/permissions/policy.ts"
 import { holdApproval, readAnswer } from "../../runtime/questions/approval.ts"
 import type { OnQuestion } from "../../runtime/questions/ask.ts"
 import type { AnswerKind } from "../../runtime/sessions/harness.ts"
@@ -201,7 +201,7 @@ export class ChatApprovals {
   async permissions(_runId: string, _onQuestion: OnQuestion): Promise<Permissions> {
     await this.reload()
     return {
-      mode: () => this.#session().mode,
+      mode: () => this.#mode(),
       rules: () => this.#rules(),
       where: () => this.#where(),
       decided: (callId) => this.#gate.take(callId),
@@ -319,7 +319,14 @@ export class ChatApprovals {
 
   /** What the gate decides by now: the session's mode, its rules and why every call asks, if one does. */
   #policy(): CallPolicy {
-    return { mode: this.#session().mode, rules: this.#rules(), blocked: this.#blocked() }
+    return { mode: this.#mode(), rules: this.#rules(), blocked: this.#blocked() }
+  }
+
+  /** The session's mode as its calls are decided: an ask thread's is `dontAsk` whatever its row says, since it asks
+   *  no one. */
+  #mode(): Mode {
+    const session = this.#session()
+    return session.kind === "ask" ? "dontAsk" : session.mode
   }
 
   /** Stores `value` as open card `card`'s answer, as the approver `by` decided it (a rule, a No, a switch to

@@ -662,3 +662,33 @@ test("a company's ask.yaml with a code step never runs", async () => {
   ].join("\n")
   await officeFlowAnswers(companyAsk({ nodes }), {}, marked)
 })
+
+test("an ask thread stays in dontAsk: its person can't switch it, and its gate asks no one whatever its row says", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    asking("ask kai", "@kai"),
+    { match: ASKS_YOU, tool_calls: [{ name: "workspace_list", arguments: {} }], hold: true },
+    { match: ASKS_YOU, content: "Postgres." },
+    { match: "ask kai", content: "Thanks." },
+  )
+  // A company rule that would ask before any listing.
+  const rules = stringify({ rules: [{ effect: "ask", kind: "tool", pattern: "host workspace list" }] })
+  const h = await office(fake, { "rules.yaml": rules })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { q, thread } = await asked(h, chat.id)
+  await fake.waitForRequests(2)
+  const refused = await rejection(h.harness.setMode(thread.id, "default", { by: CEO }))
+  expect([refused.status, refused.code]).toEqual([409, "mode_fixed"])
+  expect(h.store.getSession(thread.id)!.mode).toBe("dontAsk")
+  // Even with its row changed under it, the gate refuses what a rule would ask.
+  h.store.updateSession(thread.id, { mode: "default" })
+  fake.release()
+  await until(h, thread.id, "ended")
+  expect(h.store.listQuestions({ sessionId: thread.id })).toEqual([])
+  const [listed] = await toolResults(h, thread.id)
+  expect([listed!.name, listed!.isError]).toEqual(["workspace_list", true])
+  expect(String(listed!.output)).toContain("dontAsk")
+  expect(h.store.getQuestion(q.id)).toMatchObject({ answer: "Postgres.", answered_by: "kai" })
+  await h.harness.end(chat.id)
+})

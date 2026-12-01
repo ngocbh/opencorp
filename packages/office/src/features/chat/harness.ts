@@ -1266,7 +1266,8 @@ export class ChatHarness implements SessionHarness {
    * Switches the session's mode as `by`, who must be its approver (its opener, else the CEO at its pinned commit),
    * and tells its live actor (`SessionActor.modeChanged`): a switch to `dontAsk` answers its open approval cards with
    * that mode's refusal. A Codex session's mode is refused 422 `not_supported`, as Codex doesn't follow it yet. 404
-   * for no session, 409 `not_live` for one that isn't live, 403 `forbidden` for anyone but the approver.
+   * for no session, 409 `not_live` for one that isn't live, 409 `mode_fixed` for an ask thread, which stays in
+   * `dontAsk` since it asks no one, 403 `forbidden` for anyone but the approver.
    */
   async setMode(
     sessionId: string,
@@ -1285,6 +1286,7 @@ export class ChatHarness implements SessionHarness {
       return session
     }
     const session = live()
+    if (session.kind === "ask") throw new HarnessError(409, "mode_fixed", "an ask thread asks no one: it stays in dontAsk")
     const approver = await this.#approverOf(session)
     if (approver === null) throw new HarnessError(403, "forbidden", "nobody may change this chat's mode")
     if (by !== approver) throw new HarnessError(403, "forbidden", `only @${approver} may change this chat's mode`)
