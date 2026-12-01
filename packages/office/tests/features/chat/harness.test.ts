@@ -656,7 +656,7 @@ test("a main run offers toolbox workspace terminal codex claude and company in t
     // Empty: minh uses neither the codex harness nor the claude one.
     ["codex", []],
     ["claude", []],
-    ["company", ["ask_question", "create_work_item", "comment"]],
+    ["company", ["ask_question", "answer_question", "create_work_item", "comment"]],
   ])
 })
 

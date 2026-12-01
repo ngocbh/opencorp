@@ -1,8 +1,10 @@
-/** Company tools bound to the caller: ask_question, create_work_item, comment. */
+/** Company tools bound to the caller: ask_question, answer_question, create_work_item, comment. */
 import { isPending, ToolSet } from "@ngocbh/yian/tools"
 import { expect, test } from "bun:test"
 import { loadRepo } from "../../src/company/loader.ts"
 import { Answers, type OnQuestion } from "../../src/runtime/questions/ask.ts"
+import { fallBack, starterTakesNone } from "../../src/runtime/questions/addressee.ts"
+import { MAX_ANSWER_BYTES } from "../../src/runtime/questions/format.ts"
 import { NotFound, type QuestionRecord, type SessionRecord, type Store } from "../../src/runtime/store/store.ts"
 import { type AskHost, companyTools, tools as workTools } from "../../src/tools/work.ts"
 import { groupSpecs, toolSpec } from "../../src/runtime/worker/job.ts"
@@ -44,9 +46,9 @@ function toolsFor(store: Store, s: SessionRecord, desk: Desk) {
   return companyTools(store, loadRepo(company()), s, "run-1", desk.onQuestion)
 }
 
-test("the group has three tools and no ask user", async () => {
+test("the group has four tools and no ask user", async () => {
   const { tools } = setup()
-  expect(new Set(Object.keys(tools))).toEqual(new Set(["ask_question", "create_work_item", "comment"]))
+  expect(Object.keys(tools)).toEqual(["ask_question", "answer_question", "create_work_item", "comment"])
   const [spec] = groupSpecs({ company: tools }).company!.filter((s) => s.name === "ask_question")
   expect(spec!.parameters.required).toEqual(["question"])
   expect(Object.keys(spec!.parameters.properties as object)).toEqual(["question", "to", "options"])
@@ -170,8 +172,8 @@ test("ask_question to a person asks them; an unknown handle, oneself, a starter 
     ["@nobody", "no person '@nobody'"],
     ["@minh", "you can't ask yourself"],
     ["starter", "this thread has no starter"],
-    ["kai", '`to` must be "manager" or a person\'s "@handle"'],
-    [7, '`to` must be "manager" or a person\'s "@handle"'],
+    ["kai", '`to` must be "manager", "starter" or a person\'s "@handle"'],
+    [7, '`to` must be "manager", "starter" or a person\'s "@handle"'],
   ]
   for (const [to, message] of refusals) {
     const call = tools.ask_question!.call({ question: "Blue?", to }, { callId: "run-1/reply/9/0" })
@@ -272,6 +274,178 @@ test("an ask thread that doesn't name its question is never stored", () => {
     TypeError,
   )
   expect([store.listQuestions(), store.listSessions({ kind: "ask" })]).toEqual([[], []])
+})
+
+// Questions to the thread's starter, and their answers.
+
+/** Minh's chat (`run-0` its run) and an SOP thread of minh's it started, opened by the CEO, in `store`; `chat` and
+ *  `thread` change each before it is stored. */
+function started(store: Store, chat: Partial<SessionRecord> = {}, thread: Partial<SessionRecord> = {}) {
+  const from = store.createSession(session({ person: "minh", run_ids: ["run-0"], opened_by: "ngocbh", ...chat }))
+  const sop = store.createSession(
+    session({
+      person: "minh",
+      kind: "sop",
+      name: "triage r1",
+      sop: { name: "triage", inputs: {} },
+      opened_by: "ngocbh",
+      started_from: { session_id: from.id, run_id: "run-0", node_id: "reply", trusted: true },
+      ...thread,
+    }),
+  )
+  return { chat: from, thread: sop }
+}
+
+test("asking the starter, a live chat of the thread's employee, addresses the question to that chat, and no ask thread", async () => {
+  const store = openStore()
+  const desk = new Desk(store)
+  const asks = new Threads()
+  const { chat, thread } = started(store)
+  const tools = companyTools(store, loadRepo(employees()), thread, "run-1", desk.onQuestion, { asks })
+  expect(isPending(await tools.ask_question!.call({ question: "Which db?", to: "starter" }, CALL))).toBe(true)
+  const q = store.getQuestionByCall(CALL.callId)!
+  expect([q.addressee, q.addressee_session, q.asked_to, q.fallback_note, q.delivered_at]).toEqual([
+    "minh", chat.id, "starter", null, null,
+  ])
+  expect([asks.made, store.listSessions({ kind: "ask" })]).toEqual([[], []])
+  expect(store.questionsOwed(chat.id).map((each) => each.id)).toEqual([q.id])
+  // No person answers it, the thread's person included: only the chat does.
+  expect(() => store.answerQuestion(q.id, "pg", "text", { person: "ngocbh" })).toThrow("only @minh may answer")
+})
+
+test.each([
+  ["an SOP thread", { kind: "sop", sop: { name: "review", inputs: {} }, name: "review r1" }, "review r1"],
+  ["a chat that ended", { status: "ended" }, "ended"],
+  ["a chat that is ending", { status: "ending" }, "ended"],
+  ["another employee's chat", { person: "kai" }, "chat"],
+  ["a chat whose run didn't start the thread", { run_ids: ["run-9"] }, "chat"],
+])("asking a starter that takes no question (%s) gives the thread's person a card, saying why", async (_, over, says) => {
+  const store = openStore()
+  const desk = new Desk(store)
+  const { chat, thread } = started(store, over as Partial<SessionRecord>)
+  const tools = companyTools(store, loadRepo(employees()), thread, "run-1", desk.onQuestion)
+  expect(isPending(await tools.ask_question!.call({ question: "Which db?", to: "starter" }, CALL))).toBe(true)
+  const q = store.getQuestionByCall(CALL.callId)!
+  expect([q.addressee, q.addressee_session, q.asked_to]).toEqual(["ngocbh", null, "starter"])
+  expect(q.fallback_note).toBe(starterTakesNone(store.getSession(chat.id)))
+  expect(q.fallback_note).toContain(says)
+  expect(store.questionsOwed()).toEqual([])
+})
+
+test("a starter that is gone gives the thread's person a card", async () => {
+  const store = openStore()
+  const thread = store.createSession(
+    session({
+      kind: "sop",
+      sop: { name: "triage", inputs: {} },
+      opened_by: "ngocbh",
+      started_from: { session_id: "01JA1S000000000000000000ZZ", run_id: "run-0", node_id: null, trusted: false },
+    }),
+  )
+  const tools = companyTools(store, loadRepo(employees()), thread, "run-1", new Desk(store).onQuestion)
+  await tools.ask_question!.call({ question: "Which db?", to: "starter" }, CALL)
+  const q = store.getQuestionByCall(CALL.callId)!
+  expect([q.addressee, q.addressee_session, q.fallback_note]).toEqual(["ngocbh", null, starterTakesNone(undefined)])
+})
+
+/** The question a thread of `store` asked its starter chat by `ask_question`, the chat's tools, and the thread's. */
+async function askedStarter(store: Store) {
+  const desk = new Desk(store)
+  const { chat, thread } = started(store)
+  const repo = loadRepo(employees())
+  const threadTools = companyTools(store, repo, thread, "run-1", desk.onQuestion)
+  await threadTools.ask_question!.call({ question: "Which db?", to: "starter", options: ["pg", "sqlite"] }, CALL)
+  const chatTools = companyTools(store, repo, chat, "run-0", desk.onQuestion)
+  return { q: store.getQuestionByCall(CALL.callId)!, chat, thread, chatTools, threadTools }
+}
+
+test("the starter chat answers with answer_question; the asking call gets the answer, and the same answer again the same reply", async () => {
+  const store = openStore()
+  const { q, chatTools, threadTools } = await askedStarter(store)
+  const spec = groupSpecs({ company: chatTools }).company!.find((each) => each.name === "answer_question")!
+  expect(spec.parameters.required).toEqual(["question_id", "answer"])
+  expect(spec.resumable).toBe(true)
+  const answer = () => chatTools.answer_question!.call({ question_id: q.id, answer: "Postgres, since v2." })
+  expect(await answer()).toBe(`answered question ${q.id}`)
+  expect(store.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "Postgres, since v2.", answer_kind: "text", answered_by: "minh" })
+  expect(await threadTools.ask_question!.call({ question: "Which db?", to: "starter" }, CALL)).toBe(
+    "@minh answered: Postgres, since v2.",
+  )
+  // A call sent again after a crash, once consumed too: the same reply, and nothing changes.
+  expect(await answer()).toBe(`answered question ${q.id}`)
+  expect(store.getQuestion(q.id)!.status).toBe("consumed")
+  // Another answer is refused.
+  await expect(chatTools.answer_question!.call({ question_id: q.id, answer: "SQLite" })).rejects.toThrow("already answered")
+  expect(store.getQuestion(q.id)!.answer).toBe("Postgres, since v2.")
+})
+
+test("an answer that is one of the question's options is that option", async () => {
+  const store = openStore()
+  const { q, chatTools, threadTools } = await askedStarter(store)
+  await chatTools.answer_question!.call({ question_id: q.id, answer: "sqlite" })
+  expect(store.getQuestion(q.id)!.answer_kind).toBe("option")
+  expect(await threadTools.ask_question!.call({ question: "Which db?", to: "starter" }, CALL)).toBe(
+    '@minh chose "sqlite" (option 2 of the 2 shown).',
+  )
+})
+
+test("only the session a question is addressed to answers it with answer_question", async () => {
+  const store = openStore()
+  const { q, thread } = await askedStarter(store)
+  const repo = loadRepo(employees())
+  const desk = new Desk(store)
+  // Another chat of minh's, the asking thread itself, and kai's chat: each as if it never heard of the question.
+  const other = store.createSession(session({ person: "minh", opened_by: "ngocbh" }))
+  const kai = store.createSession(session({ person: "kai", opened_by: "ngocbh" }))
+  for (const s of [other, thread, kai]) {
+    const call = companyTools(store, repo, s, "run-2", desk.onQuestion).answer_question!.call({ question_id: q.id, answer: "pg" })
+    await expect(call).rejects.toThrow(RangeError)
+    await expect(call).rejects.toThrow(`no question '${q.id}' is asked of you`)
+  }
+  expect(store.getQuestion(q.id)!.status).toBe("open")
+})
+
+test("a late answer_question, after its question went to the thread's person, is told where it went", async () => {
+  const store = openStore()
+  const { q, chatTools } = await askedStarter(store)
+  fallBack(store, q.id, "ngocbh", "The chat's turn ended without an answer.")
+  const late = chatTools.answer_question!.call({ question_id: q.id, answer: "pg" })
+  await expect(late).rejects.toThrow(RangeError)
+  await expect(late).rejects.toThrow("the question went to @ngocbh")
+  // Answered by its person, it is still theirs.
+  store.answerQuestion(q.id, "SQLite", "text", { person: "ngocbh" })
+  await expect(chatTools.answer_question!.call({ question_id: q.id, answer: "SQLite" })).rejects.toThrow(
+    "the question went to @ngocbh",
+  )
+})
+
+test.each([["interrupted"], ["cancelled"]])("a question the asking call closed (%s) takes no answer", async (reason) => {
+  const store = openStore()
+  const { q, chatTools } = await askedStarter(store)
+  new Answers(store).closedCall("run-1", CALL.callId, reason)
+  await expect(chatTools.answer_question!.call({ question_id: q.id, answer: "pg" })).rejects.toThrow(
+    `question ${q.id} was closed before it was answered`,
+  )
+})
+
+test("answer_question refuses a missing, blank, malformed or too long answer, and an id that isn't one", async () => {
+  const store = openStore()
+  const { q, chatTools } = await askedStarter(store)
+  const refusals: [Record<string, unknown>, string][] = [
+    [{ question_id: q.id }, "the answer is blank"],
+    [{ question_id: q.id, answer: " \n " }, "the answer is blank"],
+    [{ question_id: q.id, answer: 7 }, "the answer is blank"],
+    [{ question_id: q.id, answer: "a\uD800b" }, "valid text"],
+    [{ question_id: q.id, answer: "x".repeat(MAX_ANSWER_BYTES) }, "too long"],
+    [{ question_id: "nope", answer: "pg" }, "no question 'nope' is asked of you"],
+    [{ question_id: { id: q.id }, answer: "pg" }, "no question"],
+  ]
+  for (const [args, message] of refusals) {
+    const call = chatTools.answer_question!.call(args)
+    await expect(call).rejects.toThrow(RangeError)
+    await expect(call).rejects.toThrow(message)
+  }
+  expect(store.getQuestion(q.id)!.status).toBe("open")
 })
 
 test("create work item and comment", async () => {

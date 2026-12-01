@@ -54,8 +54,9 @@ export function reply(question: QuestionRecord, carried?: Carried): unknown {
 
 /**
  * The question an `ask_question` call `callId` of `session`'s run `runId` stores: `args.question` and its options
- * (normalized; `names` are the asker's names, for dropping `Stop <name>`), asked by `session.person` of `addressee`,
- * whom `askedTo` (the call's `to`, null for none) named, on `workItemId`. Throws a `RangeError` the model can act on
+ * (normalized; `names` are the asker's names, for dropping `Stop <name>`), asked by `session.person` of `addressee`
+ * (and of session `addresseeSession`, which answers instead, when given), whom `askedTo` (the call's `to`, null for
+ * none) named, on `workItemId`; `note`, when given, says why it came to `addressee` in place of whom `to` named. Throws a `RangeError` the model can act on
  * for a question that is missing, blank or not well-formed text, or options that aren't; no message quotes a value. A
  * record that doesn't parse throws a `TypeError` naming only the bad fields.
  */
@@ -69,7 +70,16 @@ export function askedQuestion(
     askedTo,
     workItemId,
     names = [],
-  }: { addressee: string; askedTo: string | null; workItemId: string | null; names?: Iterable<string> },
+    addresseeSession,
+    note,
+  }: {
+    addressee: string
+    askedTo: string | null
+    workItemId: string | null
+    names?: Iterable<string>
+    addresseeSession?: string
+    note?: string
+  },
 ): QuestionRecord {
   const question = args.question
   if (typeof question !== "string" || strip(question) === "") {
@@ -89,6 +99,8 @@ export function askedQuestion(
     source: "ask_question",
     asker: session.person,
     addressee,
+    addressee_session: addresseeSession ?? null,
+    fallback_note: note ?? null,
     asked_to: askedTo,
     work_item_id: workItemId,
     question,

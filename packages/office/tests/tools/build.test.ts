@@ -70,7 +70,7 @@ test("build returns the named groups in order with their tools", () => {
     ["toolbox", ["fake__echo"]],
     ["workspace", [...TOOL_NAMES]],
     ["terminal", [...TERMINAL_TOOLS]],
-    ["company", ["ask_question", "create_work_item", "comment"]],
+    ["company", ["ask_question", "answer_question", "create_work_item", "comment"]],
     ["work_items", ["list_work_items", "read_work_item"]],
   ])
   expect(Object.keys(build(["company", "toolbox"], c))).toEqual(["company", "toolbox"])
