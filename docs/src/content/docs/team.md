@@ -200,6 +200,32 @@ A person starts a thread, or your employee starts one from any of its chats and 
   they are an employee, and every thread whose person they were, with the reason `person_removed`. It checks again
   each time it starts. A person file that doesn't load isn't someone leaving.
 
+### Follow a thread
+
+In the TUI, the threads started from a chat show in a bar under its prompt, each with a mark: `●` running, `?`
+waiting, `✓` done, `✗` failed, `○` queued and `■` stopped, such as `● review r1  ✓ fix-bugs r2  ? ask @kai`. An ask
+thread, in which an employee you asked answers, shows while it runs. A finished thread stays in the bar until its person
+dismisses its result. The picker (↓ at the end of the prompt) lists them too, after the chat's Codex and Claude Code
+sessions, with how each stands: queued, running or waiting on you (a paused one with its note), and under ctrl+a done,
+failed or stopped.
+
+Click a thread in the bar, or pick it, to open it in [the pane](/instruments/#the-pane), which shows:
+
+- its run, node by node as it runs, with each node's kind; the open node and the newest also show their inputs and
+  outputs, and an agent's model calls with their tool calls. Click a node to show or hide its own;
+- a card for each of its questions to you, answered there, and a line for each waiting on someone else, such as
+  `@minh asks: Which db? · waiting on @kai`;
+- a box that sends to its inbox of messages while it runs. An ask thread, or a thread whose flow has none, has no box;
+- its result once it ends.
+
+| Key, in the pane | What it does |
+|---|---|
+| ctrl+s, then y | Stops the thread |
+| ctrl+t | Answers a question waiting on someone else yourself, if the thread is yours |
+| ctrl+r | Dismisses its result; only the thread's person may |
+
+Esc doesn't interrupt a thread, and its cards have no "Chat about this".
+
 ### What an SOP remembers
 
 An SOP's flow may declare two memories, and no other: `profile: !FileMemory`, the employee's profile, which an SOP

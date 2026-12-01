@@ -9,8 +9,8 @@ doesn't cover.
 
 ## The pane
 
-What you open from the picker (↓ at the end of the prompt) shows in one pane to the right of the chat: a shell, or
-a Codex or Claude Code session. It sits in a box in the colour of whoever is at the controls, your employee's while
+What you open from the picker (↓ at the end of the prompt) shows in one pane to the right of the chat: a shell, a
+Codex or Claude Code session, or a thread started from the chat ([follow a thread](/team/#follow-a-thread)). It sits in a box in the colour of whoever is at the controls, your employee's while
 they work and yours while you type, and its header says so: `@thanh is driving`, with a spinner while the shell or
 the harness works, or `you are driving`. The box is bright while the pane has your keys and dim while the chat has
 them.
