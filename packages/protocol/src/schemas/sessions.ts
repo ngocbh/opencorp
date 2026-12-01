@@ -51,11 +51,18 @@ export const Session = z.strictObject({
   cap_session_id: Ulid.nullable().default(null),
   /**
    * The thread an SOP thread was started from: that session, the run it was started from and the node that started
-   * it (null for a start a person typed there). The thread's run is linked to that run once it is admitted. Null for
-   * a thread a person started on the home screen, and for every other session.
+   * it (null for a start a person typed there), and whether the start took that thread's trust (`trusted`: its
+   * employee's call, or a start its approver typed). The thread's run is linked to that run once it is admitted, and
+   * only a trusted start puts it below that thread for the employee's SOP tools. Null for a thread a person started on
+   * the home screen, and for every other session.
    */
   started_from: z
-    .strictObject({ session_id: Ulid, run_id: z.string().min(1), node_id: z.string().min(1).nullable() })
+    .strictObject({
+      session_id: Ulid,
+      run_id: z.string().min(1),
+      node_id: z.string().min(1).nullable(),
+      trusted: z.boolean().default(false),
+    })
     .nullable()
     .default(null),
   /**

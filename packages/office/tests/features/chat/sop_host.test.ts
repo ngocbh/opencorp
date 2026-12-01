@@ -321,3 +321,33 @@ test("the employee's sop_start held by an ask rule waits on its person's card: Y
   expect(h.store.listSessions({ kind: "sop" })).toHaveLength(1)
   for (const s of [chat, thread!]) await h.harness.end(s.id)
 })
+
+test("a start typed in a chat by anyone but its approver is outside the chat's subtree, its own starts too; the approver's and the employee's are inside", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  h.store.updateSession(chat.id, { mode: "ask" })
+  const runId = h.store.getSession(chat.id)!.run_ids.at(-1)!
+  // lan's start answers to lan, in auto: the chat's employee must not reach it from an ask-mode chat.
+  const lans = await h.harness.startSop("review", { change: "PR 1" }, { session: chat.id, runId, typedBy: "lan" })
+  const below = await startFrom(h, lans.id, "triage", { change: "PR 2" })
+  const ceos = await h.harness.startSop("review", { change: "PR 3" }, { session: chat.id, runId, typedBy: CEO })
+  h.store.updateSession(chat.id, { mode: "default" })
+  const mine = await startFrom(h, chat.id, "review", { change: "PR 4" })
+  h.store.updateSession(chat.id, { mode: "ask" })
+  const from = caller(h, chat.id)
+  const seen = (await h.harness.sops.status(from)) as ThreadView[]
+  expect(seen.map((view) => view.thread).sort()).toEqual([ceos.id, mine.id].sort())
+  for (const id of [lans.id, below.id]) {
+    expect(await refusal(h.harness.sops.status(from, id))).toEqual(unknown(id))
+    expect(await refusal(h.harness.sops.message(from, callOf(h, chat.id), id, "stop that"))).toEqual(unknown(id))
+    expect(await refusal(h.harness.sops.stop(from, id))).toEqual(unknown(id))
+    expect(status(h, id)).not.toBe("ended")
+    expect(keyedSends(h, id)).toEqual([])
+  }
+  // Its own employee starts are below it.
+  expect(((await h.harness.sops.status(caller(h, lans.id))) as ThreadView[]).map((view) => view.thread)).toEqual([below.id])
+  // Still linked to the chat, so the chat hears its end.
+  expect(h.store.getSession(lans.id)!.started_from).toMatchObject({ session_id: chat.id, trusted: false })
+  for (const s of [chat, lans, below, ceos, mine]) await h.harness.end(s.id).catch(() => {})
+})

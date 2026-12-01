@@ -209,10 +209,13 @@ test("an SOP thread names the thread it was started from, and an employee's star
   const key = "01JA1H0000000000000000000C/work/1/0"
   expect(Schemas.Session.parse({ ...base, start_key: key, started_from: from })).toMatchObject({
     start_key: key,
-    started_from: from,
+    started_from: { ...from, trusted: false },
   })
   // A start typed in a thread names no node.
   expect(Schemas.Session.parse({ ...base, started_from: { ...from, node_id: null } }).started_from!.node_id).toBeNull()
+  // A start that took no trust from its thread unless it says so.
+  expect(Schemas.Session.parse({ ...base, started_from: from }).started_from!.trusted).toBe(false)
+  expect(Schemas.Session.parse({ ...base, started_from: { ...from, trusted: true } }).started_from!.trusted).toBe(true)
   for (const bad of [{ ...from, session_id: "../x" }, { run_id: from.run_id, node_id: null }, { ...from, extra: 1 }])
     expect(Schemas.Session.safeParse({ ...base, started_from: bad }).success).toBe(false)
   expect(Schemas.Session.safeParse({ ...base, start_key: "" }).success).toBe(false)

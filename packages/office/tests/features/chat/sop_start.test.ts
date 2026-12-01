@@ -221,7 +221,7 @@ test("the employee's start from its chat takes the chat's mode, a copy of its ru
     connection: "other",
     model: null,
     cap_session_id: chat.id,
-    started_from: { session_id: chat.id, run_id: runId, node_id: "work" },
+    started_from: { session_id: chat.id, run_id: runId, node_id: "work", trusted: true },
     start_key: (from as { callId: string }).callId,
   })
   expect(await sessionRules(h, thread.id)).toEqual(["allow tool module crm quote"])
@@ -265,7 +265,7 @@ test("a start typed in a chat by its approver is trusted; by anyone else it begi
     repo_commit: chat.repo_commit,
     connection: "other",
     cap_session_id: null,
-    started_from: { session_id: chat.id, run_id: runId, node_id: null },
+    started_from: { session_id: chat.id, run_id: runId, node_id: null, trusted: true },
     start_key: null,
   })
   expect(await sessionRules(h, byApprover.id)).toEqual(["allow tool module crm quote"])
@@ -278,7 +278,7 @@ test("a start typed in a chat by its approver is trusted; by anyone else it begi
     cwd: chat.cwd,
     connection: OFFICE,
     cap_session_id: null,
-    started_from: { session_id: chat.id, run_id: runId, node_id: null },
+    started_from: { session_id: chat.id, run_id: runId, node_id: null, trusted: false },
   })
   expect(await sessionRules(h, byLan.id)).toEqual([])
   expect(h.store.runLink(byLan.run_ids[0]!)).toMatchObject({ parentRunId: runId, parentNodeId: null, kind: "sop" })
@@ -527,7 +527,7 @@ test("a start whose row was stored when the office stopped is admitted at restor
     Session.parse({
       id: newId(), person: "minh", harness: "yian", office: "test", cwd: chat.cwd, repo_commit: chat.repo_commit,
       status: "queued", kind: "sop", sop: { name: "review", inputs: { change: "PR 1" } }, cap_session_id: chat.id,
-      started_from: { session_id: chat.id, run_id: from.runId, node_id: "work" }, start_key: from.callId,
+      started_from: { session_id: chat.id, run_id: from.runId, node_id: "work", trusted: true }, start_key: from.callId,
       opened_by: CEO, connection: OFFICE, created_at: t, updated_at: t,
     }),
   )

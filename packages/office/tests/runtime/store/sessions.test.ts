@@ -297,7 +297,7 @@ test("a cap tree is its root and every session that names it, and its cost is th
 
 test("an SOP thread keeps where it was started from, and one start key names one thread", () => {
   const store = openStore()
-  const from = { session_id: NO_SESSION, run_id: "run-1", node_id: "work" }
+  const from = { session_id: NO_SESSION, run_id: "run-1", node_id: "work", trusted: true }
   const key = "run-1/work/1/0"
   const thread = store.createSopThread(
     session({ kind: "sop", sop: { name: "triage", inputs: {} }, started_from: from, start_key: key }),
@@ -318,7 +318,7 @@ test("an SOP thread keeps where it was started from, and one start key names one
 test("a thread's result is owed to its starter until its run gets it, which is marked once", () => {
   const store = openStore()
   const starter = store.createSession(session())
-  const from = { session_id: starter.id, run_id: "run-1", node_id: "work" }
+  const from = { session_id: starter.id, run_id: "run-1", node_id: "work", trusted: true }
   const thread = (over: Partial<SessionRecord> = {}) =>
     store.createSopThread(session({ kind: "sop", sop: { name: "triage", inputs: {} }, started_from: from, ...over }))
   const done = thread({ status: "ended", result: "Done." })

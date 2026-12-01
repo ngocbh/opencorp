@@ -34,8 +34,8 @@ export interface SopThreads {
 /**
  * The SOP host the chat harness serves. A caller is a live thread and its run (404 `not_found` otherwise), and a call
  * id one of that run's (422 `invalid_body`). `status`, `message` and `stop` reach only the caller's started-from
- * subtree: the SOP threads whose chain of starts (each thread's `started_from`, its run linked so once admitted) leads
- * to one of the caller's runs. Any other id, the caller's own too, answers exactly as an id of no thread does.
+ * subtree: the SOP threads whose chain of trusted starts (each thread's `started_from`, its run linked so once
+ * admitted) leads to one of the caller's runs. Any other id, the caller's own too, answers exactly as an id of no thread does.
  */
 export class Sops implements SopHost {
   readonly #office: SopThreads
@@ -179,14 +179,15 @@ export class Sops implements SopHost {
   }
 }
 
-/** Whether `thread` is in `from`'s started-from subtree: its chain of starts leads to one of `from`'s runs. A chain
- *  that loops, or that leaves the store, leads nowhere. */
+/** Whether `thread` is in `from`'s started-from subtree: its chain of trusted starts (each its employee's call, or
+ *  typed by its starter's approver) leads to one of `from`'s runs. A start anyone else typed answers to them, not to
+ *  the thread it was typed in, so the chain stops there. A chain that loops, or that leaves the store, leads nowhere. */
 function below(store: Pick<Store, "sessionForRun">, from: SessionRecord, thread: SessionRecord): boolean {
   const runs = new Set(from.run_ids)
   const seen = new Set<string>()
   for (let at: SessionRecord | undefined = thread; at !== undefined && !seen.has(at.id); ) {
     seen.add(at.id)
-    if (at.kind !== "sop" || at.started_from === null) return false
+    if (at.kind !== "sop" || at.started_from === null || !at.started_from.trusted) return false
     if (runs.has(at.started_from.run_id)) return true
     at = store.sessionForRun(at.started_from.run_id)
   }

@@ -457,10 +457,11 @@ export class ChatHarness implements SessionHarness {
     const card = key === null ? undefined : this.store.getQuestionByCall(key)
     judgeStart(sop, loaded, trust, files, { employee: key !== null, card })
     const t = now()
+    const node = key === null ? null : callNode(fromThread!.runId, key)
     const startedFrom =
       fromThread === null
         ? null
-        : { session_id: fromThread.session, run_id: fromThread.runId, node_id: key === null ? null : callNode(fromThread.runId, key) }
+        : { session_id: fromThread.session, run_id: fromThread.runId, node_id: node, trusted: trust.trusted }
     let session: SessionRecord
     try {
       session = this.store.createSopThread(

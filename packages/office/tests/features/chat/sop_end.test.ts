@@ -384,7 +384,7 @@ test("an end owed when the office stopped is sent at restore, once, and a stop b
     Session.parse({
       id: newId(), person: "minh", harness: "yian", office: "test", cwd: chat.cwd, repo_commit: chat.repo_commit,
       status: "ended", kind: "sop", sop: { name: "summarize", inputs: { task: "x" } }, cap_session_id: chat.id,
-      started_from: { session_id: chat.id, run_id: from.runId, node_id: "work" }, opened_by: CEO, connection: OFFICE,
+      started_from: { session_id: chat.id, run_id: from.runId, node_id: "work", trusted: true }, opened_by: CEO, connection: OFFICE,
       result: "Done elsewhere.", created_at: t, updated_at: t,
     }),
   )
@@ -419,16 +419,16 @@ test("the delivery sends only to the thread's own starter, as its row names it, 
         sop: { name: "triage", inputs: {} },
         status: "ended",
         result: "Done.",
-        started_from: { session_id: starter.id, run_id: "run-1", node_id: "work" },
+        started_from: { session_id: starter.id, run_id: "run-1", node_id: "work", trusted: true },
         ...over,
       }),
     )
   // Named by a row no start writes: another employee's session, a run not the starter's, a Codex session.
   const kais = store.createSession(session({ person: "kai", run_ids: ["run-2"] }))
-  thread({ started_from: { session_id: kais.id, run_id: "run-2", node_id: null } })
-  thread({ started_from: { session_id: starter.id, run_id: "run-9", node_id: null } })
+  thread({ started_from: { session_id: kais.id, run_id: "run-2", node_id: null, trusted: false } })
+  thread({ started_from: { session_id: starter.id, run_id: "run-9", node_id: null, trusted: false } })
   const codex = store.createSession(session({ harness: "codex", run_ids: ["run-3"] }))
-  thread({ started_from: { session_id: codex.id, run_id: "run-3", node_id: null } })
+  thread({ started_from: { session_id: codex.id, run_id: "run-3", node_id: null, trusted: false } })
   await ends.deliver()
   expect(sent).toEqual([])
   const own = thread({})
@@ -461,7 +461,7 @@ test("a starter that can't take the end now leaves it owed; one with no message 
       sop: { name: "triage", inputs: {} },
       status: "failed",
       result: "Failed: no reason given",
-      started_from: { session_id: starter.id, run_id: "run-1", node_id: null },
+      started_from: { session_id: starter.id, run_id: "run-1", node_id: null, trusted: false },
     }),
   )
   await ends.deliver(starter.id)
