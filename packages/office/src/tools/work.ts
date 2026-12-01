@@ -318,7 +318,7 @@ function answerAsked(
   if (question.status !== "open") {
     throw new RangeError(`question ${question.id} was closed before it was answered: the thread that asked no longer waits`)
   }
-  const kind = question.options.includes(answer) ? "option" : "text"
+  const kind: "option" | "text" = question.options.includes(answer) ? "option" : "text"
   const answered = { ...question, status: "answered" as const, answer, answer_kind: kind, answered_by: session.person }
   // The thread that asked takes it by Yian's `complete`, which refuses a result over this.
   if (Buffer.byteLength(JSON.stringify(formatAnswer(answered, carried?.(question) ?? [])) ?? "") > MAX_ANSWER_BYTES) {
