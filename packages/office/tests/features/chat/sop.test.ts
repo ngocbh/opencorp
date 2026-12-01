@@ -5,17 +5,21 @@ import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { inspectRun } from "@ngocbh/yian/run"
 import { now, OFFICE, Session } from "@opencorp/protocol"
-import { STOPPED } from "../../../src/runtime/runs/outcomes.ts"
+import { COULDNT_RESUME, COULDNT_START, STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
+import { NO_SUMMARIES } from "../../../src/features/chat/session_actor.ts"
+import { writePrivate } from "../../../src/util/private_files.ts"
 import { git, NOTES_SOP, person, REVIEW_SOP, STEADY_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
+  errors,
   fakeLlm,
   type HarnessOffice,
   LAN,
   makeActor,
   makeHarness,
+  neverStarted,
   noWorkersLeft,
   runLog,
   running,
@@ -25,12 +29,37 @@ import {
 setDefaultTimeout(60_000)
 afterAll(noWorkersLeft)
 
+/** An SOP whose agent drafts a plan for its task, then asks its person whether to ship the draft. */
+const DECIDE_SOP = `id: decide
+name: decide
+input:
+  task: !str
+nodes:
+  work:
+    kind: agent
+    input:
+      task: \${input.task}
+    output: !str
+    system_prompt: "Draft a plan."
+    prompt: "\${task}"
+  ship:
+    kind: call
+    call: ask
+    input:
+      questions:
+        - question: "Ship \${work.output}?"
+          header: ship
+          options: [{label: "yes"}, {label: "no"}]
+output: \${ship.output}
+`
+
 /** minh's SOPs, each a flow in his folder he lists by its file's stem. */
 const SOPS: Record<string, string> = {
   "summarize.yaml": TASK_SOP,
   "review.yaml": REVIEW_SOP,
   "steady.yaml": STEADY_SOP,
   "noted.yaml": NOTES_SOP,
+  "decide.yaml": DECIDE_SOP,
 }
 
 /** The company files: minh's SOPs, which kai lists summarize of too, and lan, a person who may prompt minh's chats. */
@@ -351,4 +380,223 @@ test("an SOP's notes are written through the office, committed as the thread's; 
   expect(JSON.stringify(fake.requests()[1])).toContain("the office keeps this memory; a run only reads it")
   const [job] = h.jobs
   expect([job!.memory.sort(), job!.writable]).toEqual([["notes", "profile"], ["notes"]])
+})
+
+// A thread's run is the thread: it never gets a fresh run of its SOP.
+
+/** A verdict for the review SOP's typed inbox. */
+const VERDICT = { approve: true, note: "looks right" }
+
+/** Waits until thread `sid`'s run `runId` is `want` in its log. */
+function logged(h: HarnessOffice, runId: string, want: string): Promise<unknown> {
+  return waitFor(() => fs.existsSync(path.join(h.office.paths.runs, runId, "log.jsonl")) && ended(h, runId)[0] === want, {
+    what: `the run to be ${want}`,
+  })
+}
+
+test("a run that fails fails its thread with yian's outcome, and the thread gets no fresh run", async () => {
+  const fake = await fakeLlm()
+  fake.script({ error: 400, error_message: "the request is malformed" })
+  const h = await office(fake)
+  const thread = await start(h, "summarize", { task: "Sum up." })
+  await until(h, thread.id, "failed")
+  const runs = h.store.getSession(thread.id)!.run_ids
+  expect(runs).toHaveLength(1)
+  // Yian ended the run, so the office writes no end reason of its own.
+  expect(ended(h, runs[0]!)).toEqual(["failed", null])
+  const [notice] = errors(h, thread.id)
+  expect(notice).toStartWith("The thread failed (")
+  expect(notice).toContain("the request is malformed")
+  expect(h.kinds).toEqual(["chat"])
+})
+
+test("a thread whose run log is lost fails couldn't resume, whether it finds it so at a message or at restore", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const woken = await start(h, "review", { change: "PR 12" })
+  const restored = await start(h, "review", { change: "PR 13" })
+  await rested(h, woken.id)
+  await rested(h, restored.id)
+  fs.rmSync(runLog(h, woken.id))
+  expect(await refusal(h.harness.sendValue(woken.id, "verdicts", VERDICT, { by: "ngocbh" }))).toEqual([409, "not_live"])
+  expect(status(h, woken.id)).toBe("failed")
+  await h.reopen()
+  fs.rmSync(runLog(h, restored.id))
+  await h.harness.restore()
+  expect(status(h, restored.id)).toBe("failed")
+  for (const sid of [woken.id, restored.id]) {
+    const [runId, ...more] = h.store.getSession(sid)!.run_ids
+    expect([more, h.store.getRun(runId!)!.endReason]).toEqual([[], COULDNT_RESUME])
+  }
+  // Only the two starts ran a job.
+  expect(h.kinds).toEqual(["chat", "chat"])
+})
+
+test("restore ends a thread as its run ended: succeeded ends it, failed fails it, cancelled stops it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up." }, { error: 400, error_message: "the request is malformed" })
+  const h = await office(fake)
+  const done = await start(h, "summarize", { task: "Sum up." })
+  await until(h, done.id, "ended")
+  const broke = await start(h, "summarize", { task: "Sum up again." })
+  await until(h, broke.id, "failed")
+  const stopped = await start(h, "review", { change: "PR 12" })
+  await rested(h, stopped.id)
+  await h.harness.end(stopped.id)
+  await logged(h, h.store.getSession(stopped.id)!.run_ids[0]!, "cancelled")
+  // The office died after each run ended, before the thread's end was stored.
+  const threads = [done.id, broke.id, stopped.id]
+  for (const sid of threads) h.store.updateSession(sid, { status: "idle" })
+  await h.reopen()
+  const jobs = h.kinds.length
+  await h.harness.restore()
+  expect(threads.map((sid) => status(h, sid))).toEqual(["ended", "failed", "ended"])
+  expect(threads.map((sid) => h.store.getSession(sid)!.run_ids.length)).toEqual([1, 1, 1])
+  expect(h.kinds.length).toBe(jobs)
+})
+
+test("a thread whose run never started starts it again at restore, as its first run", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "One." }, { content: "Two." }, { content: "Again one." }, { content: "Again two." })
+  const h = await office(fake)
+  const never = await start(h, "summarize", { task: "Sum up." })
+  const cut = await start(h, "summarize", { task: "Sum up the rest." })
+  await until(h, never.id, "ended")
+  await until(h, cut.id, "ended")
+  const [first] = h.store.getSession(never.id)!.run_ids
+  const [second] = h.store.getSession(cut.id)!.run_ids
+  // As the office found them after it died: one run's worker never started it, the other's log ends inside its
+  // run start.
+  for (const sid of [never.id, cut.id]) h.store.updateSession(sid, { status: "busy" })
+  await h.reopen()
+  neverStarted(h.office, first!)
+  const log = path.join(h.office.paths.runs, second!, "log.jsonl")
+  fs.writeFileSync(log, `${fs.readFileSync(log, "utf8").split("\n")[0]!}\n`)
+  await h.harness.restore()
+  for (const [sid, old] of [[never.id, first!], [cut.id, second!]] as const) {
+    await until(h, sid, "ended")
+    const runs = h.store.getSession(sid)!.run_ids
+    expect(runs).toEqual([old, runs[1]!])
+    expect(h.store.getRun(old)!.endReason).toBe(COULDNT_START)
+    expect(ended(h, runs[1]!)).toEqual(["succeeded", null])
+  }
+  // Each starts again as its first run did: its inputs, no seed.
+  const again = h.jobs.slice(-2).map((job) => [job.kind, job.seed, job.inputs.task])
+  expect(again).toHaveLength(2)
+  expect(again).toContainEqual(["chat", null, "Sum up."])
+  expect(again).toContainEqual(["chat", null, "Sum up the rest."])
+})
+
+test("restore resumes a thread's live run by advance", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Lost.", hold: true }, { content: "Summed up." })
+  const h = await office(fake)
+  const thread = await start(h, "summarize", { task: "Sum up." })
+  await fake.waitForRequests(1)
+  // The office stops while the agent's model call runs.
+  await h.reopen()
+  fake.release()
+  const jobs = h.kinds.length
+  await h.harness.restore()
+  await until(h, thread.id, "ended")
+  expect(h.kinds.slice(jobs)).toEqual(["advance"])
+  const runs = h.store.getSession(thread.id)!.run_ids
+  expect(runs).toHaveLength(1)
+  expect(ended(h, runs[0]!)).toEqual(["succeeded", null])
+})
+
+// Connections: a thread's run keeps the connection it started on, which yian replays on each advance.
+
+/** OpenAI's API on the fake, with a key: runs on it ask for a reasoning summary. */
+function openaiAt(fake: { baseUrl: string }, over: Record<string, unknown> = {}) {
+  return { provider: "openai", base_url: `${fake.baseUrl}/v1`, api_key: "sk-test-pin-0000", model: "gpt-5.5", ...over }
+}
+
+/** An office over `FILES` whose `office` connection is `openaiAt(fake)`, with a second connection `other` on it. */
+function openaiOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
+  return makeHarness(fake, { files: FILES, llmConfig: openaiAt(fake), connections: { other: "gpt-5.5" } })
+}
+
+/** Writes the office connection as `llm_config` on the fake, and tells the office it changed. */
+async function connect(h: HarnessOffice, fake: { env(): Record<string, string> }, llm_config: unknown): Promise<void> {
+  const provider = { llm_config, env: fake.env(), prices: {} }
+  await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
+  await h.harness.connectionsChanged()
+}
+
+test("a key rotation and a summary-setting change both advance the thread's run, which keeps the request it recorded", async () => {
+  const fake = await fakeLlm()
+  fake.script({ api: "responses", content: "Approved." })
+  const h = await openaiOffice(fake)
+  const thread = await start(h, "review", { change: "PR 12" })
+  await rested(h, thread.id)
+  await connect(h, fake, openaiAt(fake, { api_key: "sk-test-pin-1111" }))
+  expect(await h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" })).toBe("turn")
+  await rested(h, thread.id)
+  fs.writeFileSync(path.join(h.office.paths.office, "models.json"), JSON.stringify({ reasoning_summaries: false }))
+  await h.harness.connectionsChanged()
+  expect(await h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" })).toBe("turn")
+  await until(h, thread.id, "ended")
+  const stored = h.store.getSession(thread.id)!
+  expect([stored.run_ids.length, stored.model_note]).toEqual([1, null])
+  expect(ended(h, stored.run_ids[0]!)).toEqual(["succeeded", null])
+  // The model call went on the new key, asking for the summary the run recorded.
+  expect(fake.authorizations()).toEqual(["Bearer sk-test-pin-1111"])
+  expect(fake.requests().map((request) => request.reasoning ?? null)).toEqual([{ summary: "auto" }])
+})
+
+test("an endpoint change pauses the thread on its person with a note, until the connection is put back; Stop ends a paused one", async () => {
+  const fake = await fakeLlm()
+  fake.script({ api: "responses", content: "Approved." })
+  const h = await openaiOffice(fake)
+  const thread = await start(h, "review", { change: "PR 12" })
+  await rested(h, thread.id)
+  const moved = openaiAt(fake, { base_url: "http://127.0.0.1:9/v1" })
+  await connect(h, fake, moved)
+  await until(h, thread.id, "waiting")
+  const paused = h.store.getSession(thread.id)!
+  expect(paused.waiting_on).toEqual(["ngocbh"])
+  expect(paused.model_note).toStartWith("Connection 'office' changed since this thread's run started")
+  expect(errors(h, thread.id)).toEqual([paused.model_note!])
+  // It takes no message while it is paused: its run can't go on.
+  expect(await refusal(h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" }))).toEqual([409, "paused"])
+  expect(await refusal(h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" }))).toEqual([409, "paused"])
+  await connect(h, fake, openaiAt(fake))
+  await rested(h, thread.id)
+  expect(h.store.getSession(thread.id)!.model_note).toBeNull()
+  expect(await h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" })).toBe("turn")
+  await rested(h, thread.id)
+  expect(await h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" })).toBe("turn")
+  await until(h, thread.id, "ended")
+  expect(h.store.getSession(thread.id)!.run_ids).toHaveLength(1)
+  expect(fake.requests()).toHaveLength(1)
+  // A removed connection pauses a thread too, and Stop ends a paused thread.
+  const options = { cwd: h.folder, openedBy: "ngocbh", connection: "other" }
+  const second = await h.harness.startSop("minh", "review", { change: "PR 13" }, options)
+  await rested(h, second.id)
+  await h.office.connections.remove("other")
+  await h.harness.connectionsChanged()
+  await until(h, second.id, "waiting")
+  const removed = h.store.getSession(second.id)!
+  expect([removed.connection, removed.waiting_on]).toEqual(["other", ["ngocbh"]])
+  expect(removed.model_note).toBe("Connection 'other' was removed, and a run can't move to another: Stop ends this thread.")
+  await h.harness.end(second.id)
+  expect(status(h, second.id)).toBe("ended")
+  const [runId] = h.store.getSession(second.id)!.run_ids
+  await logged(h, runId!, "cancelled")
+  expect(ended(h, runId!)).toEqual(["cancelled", STOPPED])
+})
+
+test("a model that refuses a reasoning summary mid-run fails the thread, and new runs ask it for none", async () => {
+  const fake = await fakeLlm()
+  const refused = "Unsupported parameter: 'reasoning.summary' is not supported with this model."
+  fake.script({ api: "responses", match: '"summary":"auto"', error: 400, error_message: refused })
+  const h = await openaiOffice(fake)
+  const thread = await start(h, "summarize", { task: "Sum up." })
+  await until(h, thread.id, "failed")
+  const notice = errors(h, thread.id).at(-1)!
+  expect(notice).toContain("reasoning.summary")
+  expect(notice).toEndWith(NO_SUMMARIES)
+  expect(h.store.getSession(thread.id)!.run_ids).toHaveLength(1)
+  expect(h.office.connections.asksSummary(openaiAt(fake))).toBe(false)
 })
