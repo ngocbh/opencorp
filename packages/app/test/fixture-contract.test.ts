@@ -150,6 +150,7 @@ async function script(hq: Browser, code: string): Promise<Seen[]> {
   await step("dismiss a chat's result", hq.post(`/api/sessions/${chat}/result/dismiss`))
   await step("answer an unknown question", hq.post("/api/questions/NOPE/answer", { answer: "x", answer_kind: "text" }))
   await step("answer with a bad kind", hq.post("/api/questions/NOPE/answer", { answer: "x", answer_kind: "sent_back" }))
+  await step("take an unknown question", hq.post("/api/questions/NOPE/take"))
   // Schema only on the real side: an open question needs a model's ask_question call, which the chat doesn't make.
   await step("questions", hq.get("/api/questions"), readableIds(Question.array()))
   await step("costs", hq.get(`/api/costs?since=${encodeURIComponent(day)}`), CostReport, (b) => Object.values(b.people)[0])
@@ -220,6 +221,7 @@ const EXPECTED: [string, number, string | null][] = [
   ["dismiss a chat's result", 422, "not_supported"],
   ["answer an unknown question", 404, "not_found"],
   ["answer with a bad kind", 422, "invalid_body"],
+  ["take an unknown question", 404, "not_found"],
   ["questions", 200, null],
   ["costs", 200, null],
   ["tree", 200, null],

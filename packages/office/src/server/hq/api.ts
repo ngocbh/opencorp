@@ -66,7 +66,7 @@ import type { Hq } from "./core.ts"
 import { hqGuard, isApi, requestPath } from "./guard.ts"
 import { BadCredentials, Busy, Throttled, UnreadablePerson } from "./login.ts"
 import { serveApp } from "./static.ts"
-import { answerThreadQuestion, stopThread } from "./threads.ts"
+import { answerThreadQuestion, stopThread, takeThreadQuestion } from "./threads.ts"
 
 /** What an HQ route sees: the socket's context plus HQ, the raw request, and the browser session. */
 export interface HqContext extends RequestContext {
@@ -303,8 +303,8 @@ export const ROUTES: readonly Route<HqContext>[] = [
   { method: "GET", path: "/api/sessions", reply: z.array(Session), handler: listSessions },
   { method: "GET", path: "/api/sessions/:id", reply: Session, handler: getSession },
   { method: "GET", path: "/api/questions", reply: z.array(Question), handler: listQuestions },
-  // A thread's page: Stop, its result's dismiss and an answer to its question, each as the signed-in person and only
-  // theirs to give.
+  // A thread's page: Stop, its result's dismiss, an answer to its question and "Answer it myself", each as the
+  // signed-in person and only theirs to give.
   { method: "POST", path: "/api/sessions/:id/end", reply: Ack, handler: stopThread },
   { method: "POST", path: "/api/sessions/:id/result/dismiss", reply: Session, handler: dismissResult },
   {
@@ -314,6 +314,7 @@ export const ROUTES: readonly Route<HqContext>[] = [
     reply: Question,
     handler: answerThreadQuestion,
   },
+  { method: "POST", path: "/api/questions/:id/take", reply: Question, handler: takeThreadQuestion },
   // Run Logs: every signed-in human reads every run, its records and its log as stored.
   { method: "GET", path: "/api/runs", reply: RunPage, handler: listRuns },
   { method: "GET", path: "/api/runs/:id", reply: RunDetail, handler: getRun },

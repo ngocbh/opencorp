@@ -326,20 +326,37 @@ const changed = (type: string, data: Session | Question) => write(frame({ type, 
 
 /**
  * A thread page's writes, as the office's guard and HQ's routes answer them, or null for any other path: Stop (only an
- * SOP or ask thread's person), its result's dismiss (only its person), and an answer to an SOP thread's question that
- * HQ shows whole (only its addressee). Each one that acts sends its session's or question's update.
+ * SOP or ask thread's person), its result's dismiss (only its person), an answer to an SOP thread's question that HQ
+ * shows whole (only its addressee), and "Answer it myself" (only the thread's person). Each one that acts sends its
+ * session's or question's update.
  */
 async function threadWrite(req: Request, p: string): Promise<Response | null> {
   const stop = /^\/api\/sessions\/([^/]+)\/end$/.exec(p)?.[1]
   const dismiss = /^\/api\/sessions\/([^/]+)\/result\/dismiss$/.exec(p)?.[1]
   const answer = /^\/api\/questions\/([^/]+)\/answer$/.exec(p)?.[1]
-  if (!stop && !dismiss && !answer) return null
+  const take = /^\/api\/questions\/([^/]+)\/take$/.exec(p)?.[1]
+  if (!stop && !dismiss && !answer && !take) return null
   if (!req.headers.get("origin")) return json({ error: "origin_not_allowed", message: "HQ's API answers only its own pages" }, 403)
   if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json")
     return json({ error: "json_required", message: "HQ's API takes only JSON bodies" }, 415)
   const body = await req.json().catch(() => null)
   log.writes.push({ method: req.method, path: p, body })
   const me = state.whoami.person
+  if (take) {
+    const at = state.questions.findIndex((q) => q.id === take)
+    const q = state.questions[at]
+    if (!q) return json({ error: "not_found", message: `no question ${take}` }, 404)
+    const asker = state.sessions.find((x) => x.id === q.session_id)
+    if (asker?.kind !== "sop") return json({ error: "not_supported", message: "HQ acts only on an SOP thread's questions" }, 422)
+    const person = personOf(asker)
+    if (person !== me) return json({ error: "forbidden", message: `only @${person} may take this question` }, 403)
+    if (q.status !== "open") return json({ error: "not_open", message: `question ${take} is ${q.status}` }, 409)
+    const taken: Question = { ...q, addressee: me, addressee_session: null, fallback_note: `@${me} took the question`,
+      updated_at: new Date().toISOString() }
+    state.questions[at] = taken
+    changed("question.updated", taken)
+    return json(taken)
+  }
   if (answer) {
     const kinds = ["option", "text"]
     if (!body || typeof body !== "object" || !("answer" in body) || !kinds.includes(body.answer_kind))
@@ -348,7 +365,7 @@ async function threadWrite(req: Request, p: string): Promise<Response | null> {
     const q = state.questions[at]
     if (!q) return json({ error: "not_found", message: `no question ${answer}` }, 404)
     if (state.sessions.find((x) => x.id === q.session_id)?.kind !== "sop")
-      return json({ error: "not_supported", message: "HQ answers only an SOP thread's questions" }, 422)
+      return json({ error: "not_supported", message: "HQ acts only on an SOP thread's questions" }, 422)
     if (q.source === "approval" || q.source === "harness")
       return json({ error: "not_supported", message: "answer this card in the TUI, which shows the whole call" }, 422)
     if (q.addressee !== me || q.addressee_session) return json({ error: "forbidden", message: `only @${q.addressee} may answer this question` }, 403)

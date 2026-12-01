@@ -1,11 +1,12 @@
-/** What HQ's thread page does besides reading: Stop an SOP or ask thread as its person, and answer an SOP thread's
- *  question that HQ shows whole as its addressee. Each refusal comes before anything else happens; the socket's
- *  handlers they hand on to check again. */
+/** What HQ's thread page does besides reading: Stop an SOP or ask thread as its person, answer an SOP thread's
+ *  question that HQ shows whole as its addressee, and take one addressed elsewhere as the thread's person. Each
+ *  refusal comes before anything else happens; the socket's handlers they hand on to check again. */
 import type { Question, Session } from "@opencorp/protocol"
+import type { QuestionRecord } from "../../runtime/store/store.ts"
 import { actingPerson } from "../auth.ts"
 import { HttpError, type Params } from "../http.ts"
 import type { RequestContext } from "../office.ts"
-import { answerQuestion } from "../routes/questions.ts"
+import { answerQuestion, take } from "../routes/questions.ts"
 import { end } from "../routes/sessions.ts"
 
 /** The sessions HQ stops: the threads its pages show. A chat is stopped in the TUI, where its person talks to it. */
@@ -29,15 +30,27 @@ export async function stopThread(ctx: RequestContext, params: Params) {
   return end(ctx, params)
 }
 
-/** An answer from HQ to question `id` of an SOP thread, as the socket's answer route takes it (only its addressee,
- *  403 `forbidden`). 404 `not_found` without the question, 422 `not_supported` for a question of any other session,
- *  and for an approval or a Codex card. */
-export async function answerThreadQuestion(ctx: RequestContext, params: Params, body: unknown) {
-  const question = ctx.office.store.getQuestion(params.id!)
-  if (question === undefined) throw new HttpError(404, "not_found", `no question ${params.id}`)
+/** Question `id`, of an SOP thread: 404 `not_found` without it, 422 `not_supported` for a question of any other
+ *  session. */
+function threadQuestion(ctx: RequestContext, id: string): QuestionRecord {
+  const question = ctx.office.store.getQuestion(id)
+  if (question === undefined) throw new HttpError(404, "not_found", `no question ${id}`)
   if (ctx.office.store.getSession(question.session_id)?.kind !== "sop")
-    throw new HttpError(422, "not_supported", "HQ answers only an SOP thread's questions")
-  if (!ANSWERED.has(question.source))
+    throw new HttpError(422, "not_supported", "HQ acts only on an SOP thread's questions")
+  return question
+}
+
+/** An answer from HQ to question `id` of an SOP thread (`threadQuestion`), as the socket's answer route takes it (only
+ *  its addressee, 403 `forbidden`). 422 `not_supported` for an approval or a Codex card. */
+export async function answerThreadQuestion(ctx: RequestContext, params: Params, body: unknown) {
+  if (!ANSWERED.has(threadQuestion(ctx, params.id!).source))
     throw new HttpError(422, "not_supported", "answer this card in the TUI, which shows the whole call")
   return answerQuestion(ctx, params, body)
+}
+
+/** "Answer it myself" from HQ: the thread's person takes question `id` of an SOP thread (`threadQuestion`), addressed
+ *  to someone else, as the socket's take does (only that person, 403 `forbidden`; 409 `not_open`). */
+export async function takeThreadQuestion(ctx: RequestContext, params: Params) {
+  threadQuestion(ctx, params.id!)
+  return take(ctx, params)
 }

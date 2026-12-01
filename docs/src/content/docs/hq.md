@@ -79,14 +79,15 @@ question, show in HQ.
 
 - **A person's panel** on the Org page lists their threads: the live ones, and the SOP threads that ended with a result
   nobody has dismissed. Each says how it stands: `queued` (waiting for one of the employee's slots), `running`,
-  `waiting on you` (or on whoever must act), `done`, `failed` or `stopped`. A thread paused because its run's
-  connection changed is waiting on you, with the office's note.
+  `waiting on you` (or on whoever must act), or how its run ended: `done`, `failed` or `stopped`. A thread paused
+  because its run's connection changed is waiting on you, with the office's note. A running thread makes its employee
+  busy on the Org page, and one waiting on someone makes them waiting.
 - **A thread's page** (`/threads/<id>`) shows what it is and how it stands, the run it was started from, its SOP and the
   inputs it was started with, its open questions, its result once it ends, and its run as Run Logs shows it. An ask
   thread's page shows the question it answers.
 - **A question's addressee** answers it on the page: pick an option, or type an answer. Approval cards, Codex's cards
   and cards of several pages or picks are answered in the TUI, which shows them whole. Anyone else sees who the
-  question waits on.
+  question waits on, and the thread's person can take it with **Answer it myself**, then answer it.
 - **The thread's person** (see [Starting a thread](/team/#starting-a-thread)) sees **Stop**, which asks once more and
   then ends the thread, and **Dismiss** on its result, which takes it out of the panel's list. The page keeps showing a
   dismissed result.

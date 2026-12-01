@@ -144,6 +144,27 @@ test("anyone else sees who a question waits on, and neither Stop nor Dismiss", a
   await expect(thread(page).getByRole("button", { name: "Dismiss" })).toHaveCount(0)
 })
 
+test("the thread's person takes a question waiting on an employee, then answers it; nobody else may", async ({ page, request }) => {
+  const toKai = card("Q-kai2", "T-triage", "minh", { run_id: rid(72), question: "Which branch?", options: ["main", "dev"],
+                                                    addressee: "kai", addressee_session: "T-ask", asked_to: "@kai" })
+  await request.post("/__fixture/set", { data: { questions: [toKai] } })
+  await page.goto("/threads/T-triage")
+  const question = thread(page).getByRole("group", { name: "Question" })
+  await expect(question).toContainText("Waiting on @kai.")
+  await question.getByRole("button", { name: "Answer it myself" }).click()
+  await expect(question).toContainText("@ngocbh took the question")
+  await question.getByRole("button", { name: "dev" }).click()
+  await expect(question).toHaveCount(0)
+  expect((await writes(request)).map((w: { path: string }) => w.path)).toEqual([
+    "/api/questions/Q-kai2/take",
+    "/api/questions/Q-kai2/answer",
+  ])
+  await request.post("/__fixture/set", { data: { questions: [toKai], whoami: { person: "ann", device: "web-abc123" } } })
+  await page.reload()
+  await expect(question).toContainText("Waiting on @kai.")
+  await expect(question.getByRole("button")).toHaveCount(0)
+})
+
 test("an approval card is answered in the TUI, which shows the whole call", async ({ page, request }) => {
   await request.post("/__fixture/set", { data: { questions: [
     card("Q-run", "T-triage", "minh", { source: "approval", title: "Run a command?", question: "rm -rf build", options: ["Yes", "No"] }),

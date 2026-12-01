@@ -1,6 +1,7 @@
 /** What HQ's thread page does: read a session, Stop a thread as its person, dismiss its result, and answer an SOP
  *  thread's question as its addressee. */
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { register } from "../../../src/features/questions/extension.ts"
 import type { Office } from "../../../src/server/office.ts"
 import type { Hq } from "../../../src/server/hq/core.ts"
 import { CEO, addHuman, makeOffice, standInHarness } from "../helpers.ts"
@@ -140,4 +141,28 @@ test("an answer goes to an SOP thread's question from its addressee alone, never
     [asked.id, "Postgres", "option", "ava"],
     [flowAsk.id, "Postgres", "option", "ava"],
   ])
+})
+
+test("answer it myself takes an SOP thread's question for the thread's person alone, and no other session's", async () => {
+  const office = makeOffice()
+  office.harness = standInHarness()
+  // The cards, which take a question as the socket's route does.
+  register(office)
+  const hq = await makeHq(office)
+  const sop = thread(office, "ava")
+  const chat = office.store.createSession(session({ opened_by: "ava" }))
+  const asked = office.store.addQuestion(question(sop.id, { addressee: "kai", asked_to: "@kai" }))
+  const chats = office.store.addQuestion(question(chat.id, { addressee: "kai", asked_to: "@kai" }))
+  const take = (client: Awaited<ReturnType<typeof web>>, id: string) => client.post(`/api/questions/${id}/take`, {})
+  const refused = await take(await signedIn(hq), asked.id)
+  expect([refused.status, (refused.json() as Body).error]).toEqual([403, "forbidden"])
+  expect(office.store.getQuestion(asked.id)!.addressee).toBe("kai")
+  const ava = await signedInAs(hq, "ava")
+  const notOne = await take(ava, chats.id)
+  expect([notOne.status, (notOne.json() as Body).error]).toEqual([422, "not_supported"])
+  const missing = await take(ava, "01JA1H0000000000000000000A")
+  expect([missing.status, (missing.json() as Body).error]).toEqual([404, "not_found"])
+  const ok = await take(ava, asked.id)
+  expect(ok.status).toBe(200)
+  expect(ok.json()).toMatchObject({ id: asked.id, addressee: "ava", addressee_session: null, fallback_note: "@ava took the question" })
 })

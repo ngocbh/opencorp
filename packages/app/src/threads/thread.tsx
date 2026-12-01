@@ -207,7 +207,7 @@ function Thread(props: { thread: Session; onRead: (session: Session) => void }) 
         </Show>
         <Show when={questions().length}>
           <Part title="Questions">
-            <For each={questions()}>{(q) => <QuestionCard question={q} />}</For>
+            <For each={questions()}>{(q) => <QuestionCard question={q} person={person()} />}</For>
           </Part>
         </Show>
         <Show when={t().result != null}>
@@ -279,12 +279,13 @@ function Stop(props: { thread: Session }) {
 }
 
 /** An open question of the thread: its addressee answers it here when HQ can show it whole; anyone else sees who it
- *  waits on. */
-function QuestionCard(props: { question: Question }) {
+ *  waits on, and the thread's `person` may take it ("Answer it myself"). */
+function QuestionCard(props: { question: Question; person: string | null }) {
   const office = useOffice()
   const q = () => props.question
   const card = () => cardOf(q())
   const mine = () => office.me() !== undefined && recipient(q()) === office.me()
+  const mayTake = () => !mine() && office.me() !== undefined && props.person === office.me()
   const headingId = createUniqueId()
   return (
     <div role="group" aria-labelledby={headingId} class="space-y-2 rounded border border-neutral-200 p-3 dark:border-neutral-800">
@@ -296,10 +297,12 @@ function QuestionCard(props: { question: Question }) {
       <Show
         when={mine()}
         fallback={
-          <p class={`text-sm ${MUTED}`}>
-            Waiting on @{q().addressee}
-            {q().addressee_session ? ", who answers it in an ask thread" : ""}.
-          </p>
+          <div class="space-y-2">
+            <p class={`text-sm ${MUTED}`}>Waiting on @{q().addressee}.</p>
+            <Show when={mayTake()}>
+              <Take question={q()} />
+            </Show>
+          </div>
         }
       >
         <Show
@@ -310,6 +313,32 @@ function QuestionCard(props: { question: Question }) {
         </Show>
       </Show>
     </div>
+  )
+}
+
+/** "Answer it myself": the thread's person takes a question addressed to someone else, which then waits on them. */
+function Take(props: { question: Question }) {
+  const office = useOffice()
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<string>()
+  async function take() {
+    setBusy(true)
+    try {
+      await office.client.questions.take(props.question.id)
+      setError(undefined)
+    } catch (e) {
+      setError(`Couldn't take it: ${why(e)}.`)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <button type="button" class={BUTTON} disabled={busy()} onClick={() => void take()}>
+        Answer it myself
+      </button>
+      <Show when={error()}>{(message) => <p role="alert" class={ALERT}>{message()}</p>}</Show>
+    </>
   )
 }
 
