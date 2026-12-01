@@ -19,7 +19,7 @@ import { PaneKeys } from "./instrument-view"
 import { PermissionPrompt } from "./permission"
 import { RunView } from "./run-view"
 import { addressedTo, sessionOwner } from "./speakers"
-import { liveThread, stateOf, statusOf, threadName, threadNote, useRunEnds } from "./threads"
+import { liveThread, pauseNote, stateOf, statusOf, threadName, useRunEnds } from "./threads"
 
 /** The pane's keys while a thread's Stop waits for a y or an n. */
 const CONFIRM_PRIORITY = 4
@@ -59,9 +59,10 @@ export function ThreadPane(props: {
   const people = () => office.state.people
   const approver = createMemo(() => sessionOwner(thread(), people()))
   const me = createMemo(() => office.person ?? approver())
+  // The frame opens only a thread the state holds; until then it reads as ended.
   const state = createMemo(() => {
     const t = thread()
-    return t ? stateOf(t, ends) : null
+    return t ? stateOf(t, ends) : "ended"
   })
   const live = createMemo(() => liveThread(state()))
   const questions = createMemo(() => openQuestions(office.state, props.sessionID))
@@ -223,7 +224,7 @@ export function ThreadPane(props: {
           )}
         </Show>
       </scrollbox>
-      <Show when={thread() && threadNote(thread()!)}>
+      <Show when={thread() && pauseNote(office.state, thread()!)}>
         {(note) => (
           <text fg={theme.warning} wrapMode="word" flexShrink={0} paddingLeft={1}>
             {note()}

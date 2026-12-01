@@ -6,10 +6,9 @@ import { emptyState } from "@opencorp/client"
 import {
   barThreads,
   THREAD_MARK,
+  pauseNote,
   threadName,
-  threadNote,
   threadsFrom,
-  threadStatus,
 } from "../../../src/routes/session/threads"
 
 const AT = "2026-12-01T10:00:00.000Z"
@@ -69,23 +68,16 @@ describe("threads", () => {
   })
 
   test("each state has its mark", () => {
-    expect(THREAD_MARK).toEqual({ queued: "○", running: "●", waiting: "?", done: "✓", failed: "✗", stopped: "■" })
+    expect(THREAD_MARK).toEqual({ queued: "○", running: "●", waiting: "?", ended: "·", done: "✓", failed: "✗", stopped: "■" })
   })
 
-  test("a waiting thread says whom it waits on, you first by name; a paused one's note is its model note", () => {
+  test("a paused thread's note shows while it waits with no open question; a thread's name is its own, or whom it asks", () => {
     const people = [{ handle: "minh" }, { handle: "ngocbh" }, { handle: "kai" }]
-    const waiting = session({ status: "waiting", waiting_on: ["ngocbh"] })
-    expect(threadStatus(waiting, "ngocbh", null)).toBe("waiting on you")
-    expect(threadStatus(session({ status: "waiting", waiting_on: ["kai", "ngocbh"] }), "ngocbh", null)).toBe(
-      "waiting on @kai, you",
-    )
-    expect(threadStatus(session({ status: "waiting", waiting_on: [] }), "ngocbh", null)).toBe("waiting")
-    expect(threadStatus(session({ status: "queued" }), "ngocbh", null)).toBe("queued")
-    expect(threadStatus(session({ status: "ended", run_ids: ["R1"] }), "ngocbh", "interrupted")).toBe("stopped")
-    expect(threadStatus(session({ status: "ended", run_ids: ["R1"] }), "ngocbh", undefined)).toBe("ended")
+    const state = emptyState()
     const paused = session({ status: "waiting", waiting_on: ["ngocbh"], model_note: "Connection 'office' changed." })
-    expect(threadNote(paused)).toBe("Connection 'office' changed.")
-    expect(threadNote(session({ status: "busy", model_note: "Not on gpt-5." }))).toBe(null)
+    expect(pauseNote(state, paused)).toBe("Connection 'office' changed.")
+    state.questions = { Q1: { id: "Q1", session_id: paused.id, status: "open", created_at: AT } as Question }
+    expect(pauseNote(state, paused)).toBe(null)
     expect(threadName(session({ name: "review r1" }), people)).toBe("review r1")
     expect(threadName(session({ kind: "ask", person: "kai" }), people)).toBe("ask @kai")
   })

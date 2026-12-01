@@ -19,7 +19,7 @@ export function ThreadBar(props: { sessionID: string; onOpen?: (id: string) => v
   const { theme } = useTheme()
   const ends = useRunEnds(office)
   const threads = createMemo(() => barThreads(office.state, props.sessionID))
-  const tone = (state: ThreadState | null): RGBA => {
+  const tone = (state: ThreadState): RGBA => {
     if (state === "running") return theme.primary
     if (state === "waiting") return theme.warning
     if (state === "done") return theme.success
@@ -55,7 +55,7 @@ export function ThreadBar(props: { sessionID: string; onOpen?: (id: string) => v
                 onMouseOut={() => setHover(false)}
                 onMouseUp={() => props.onOpen?.(id)}
               >
-                <span style={{ fg: tone(state()) }}>{state() === null ? "·" : THREAD_MARK[state()!]}</span>
+                <span style={{ fg: tone(state()) }}>{THREAD_MARK[state()]}</span>
                 <span style={{ fg: hover() ? theme.text : theme.textMuted }}> {threadName(thread(), office.state.people)}</span>
               </text>
             )

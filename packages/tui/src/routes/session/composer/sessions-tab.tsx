@@ -12,7 +12,7 @@ import { display } from "../../../util/printable"
 import { useComposerTab } from "./context"
 import { filterMemory, HARNESS_TITLE, harnessFamily, type ChildState } from "./tabs"
 import { sessionOwner } from "../speakers"
-import { liveThread, stateOf, statusOf, threadName, threadNote, threadsFrom, useRunEnds } from "../threads"
+import { liveThread, pauseNote, stateOf, statusOf, threadName, threadsFrom, useRunEnds } from "../threads"
 
 /** A row of the tab: one of the chat's Codex or Claude Code sessions, or a thread started from it. `title` names it,
  *  `status` says how it stands and `note` why it waits, when it is paused; `running` marks a session whose turn ctrl+d
@@ -78,7 +78,7 @@ export function SessionsTab(props: { sessionID: string; visibleID?: string; onOp
         prefix: "",
         title: thread.kind === "ask" ? `Ask: @${display(thread.person)}` : `SOP: ${threadName(thread, office.state.people)}`,
         status: capitalized(statusOf(thread, me, ends)),
-        note: threadNote(thread),
+        note: pauseNote(office.state, thread),
         running: false,
         live: liveThread(stateOf(thread, ends)),
         current: current(thread.id),

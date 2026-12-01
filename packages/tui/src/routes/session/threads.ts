@@ -1,4 +1,12 @@
-import { type OfficeClient, type OfficeState, threadState, type ThreadState } from "@opencorp/client"
+import {
+  type OfficeClient,
+  type OfficeState,
+  openQuestions,
+  threadLabel,
+  threadNote,
+  threadState,
+  type ThreadState,
+} from "@opencorp/client"
 import type { Person, RunSummary, Session } from "@opencorp/protocol"
 import { createStore } from "solid-js/store"
 import { display } from "../../util/printable"
@@ -11,13 +19,15 @@ export const THREAD_MARK: Record<ThreadState, string> = {
   queued: "○",
   running: "●",
   waiting: "?",
+  // Ended, its run's end not read yet.
+  ended: "·",
   done: "✓",
   failed: "✗",
   stopped: "■",
 }
 
 /** Whether a thread in `state` is still going, so it takes messages, Stop, and a place among the picker's live rows. */
-export const liveThread = (state: ThreadState | null) => state === "queued" || state === "running" || state === "waiting"
+export const liveThread = (state: ThreadState) => state === "queued" || state === "running" || state === "waiting"
 
 /**
  * The threads started from chat `chatId`, oldest first: its SOP threads (`started_from`), and the ask threads that
@@ -44,20 +54,11 @@ export function barThreads(state: Pick<OfficeState, "sessions" | "questions">, c
 
 const ENDED: readonly Session["status"][] = ["ended", "failed", "interrupted"]
 
-/** What a thread's status says: its state, a waiting one naming whom it waits on (`you` for `me`), and an ended one
- *  whose run's end isn't read yet `ended`. */
-export function threadStatus(session: Session, me: string | undefined, ended?: RunSummary["status"] | null): string {
-  const state = threadState(session, ended)
-  if (state === null) return "ended"
-  if (state !== "waiting") return state
-  const who = (session.waiting_on ?? []).map((h) => (h === me ? "you" : `@${h}`))
-  const on = who.length ? `waiting on ${who.join(", ")}` : "waiting"
-  return session.capped ? `cost cap reached, ${on}` : on
-}
-
-/** A waiting thread's note: why it is paused, as its model note says. Null for any other. */
-export function threadNote(session: Session): string | null {
-  return session.status === "waiting" && session.model_note ? display(session.model_note) : null
+/** Why thread `session` is paused (`threadNote`), shown as text: null unless it waits with no open question that the
+ *  state holds, under its cap. */
+export function pauseNote(state: Pick<OfficeState, "questions">, session: Session): string | null {
+  const note = threadNote(session, openQuestions(state as OfficeState, session.id).length > 0)
+  return note === null ? null : display(note)
 }
 
 /** A thread's name: an SOP thread's (`review r1`), or the employee an ask thread asks (`ask @kai`). */
@@ -115,14 +116,14 @@ export function useRunEnds(office: RunReader): RunEnds {
 
 /** How thread `session`'s run ended, read with `ends` once the thread has ended; undefined before. */
 const endOf = (session: Session, ends: RunEnds) =>
-  ENDED.includes(session.status) ? ends(session.run_ids?.at(-1)) : undefined
+  ENDED.includes(session.status) ? (ends(session.run_ids?.at(-1)) ?? undefined) : undefined
 
 /** How thread `session` stands, its run's end read with `ends` once it has ended. */
-export function stateOf(session: Session, ends: RunEnds): ThreadState | null {
+export function stateOf(session: Session, ends: RunEnds): ThreadState {
   return threadState(session, endOf(session, ends))
 }
 
-/** What thread `session`'s status says to `me` (`threadStatus`), its run's end read with `ends` once it has ended. */
+/** What thread `session`'s status says to `me` (`threadLabel`), its run's end read with `ends` once it has ended. */
 export function statusOf(session: Session, me: string | undefined, ends: RunEnds): string {
-  return threadStatus(session, me, endOf(session, ends))
+  return threadLabel(session, me, endOf(session, ends))
 }
