@@ -478,6 +478,14 @@ test("an ask rule or ask mode holds the employee's start for its person's Yes on
   h.store.updateQuestion(otherCard.id, { approval: { ...otherCard.approval!, args: { sop: "triage" } } })
   h.store.answerQuestion(otherCard.id, "Yes", "option", { person: CEO })
   expect((await refusal(h.harness.startSop("review", { change: "x" }, other)))[1]).toBe("refused")
+  // Nor does a Yes to a card of another tool's call, or one that offers another call's words.
+  for (const approval of [{ tool: "crm_quote" }, { kind: "command" as const }, { rules: ["module sop start"] }]) {
+    const odd = fromThread(h, chat.id)
+    const oddCard = asked(odd)
+    h.store.updateQuestion(oddCard.id, { approval: { ...oddCard.approval!, ...approval } })
+    h.store.answerQuestion(oddCard.id, "Yes", "option", { person: CEO })
+    expect((await refusal(h.harness.startSop("review", { change: "x" }, odd)))[1]).toBe("refused")
+  }
   // Yes, by its addressee: it starts. A person's start never asks.
   const yes = fromThread(h, chat.id)
   h.store.answerQuestion(asked(yes).id, "Yes", "option", { person: CEO })

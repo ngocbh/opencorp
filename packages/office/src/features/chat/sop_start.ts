@@ -105,10 +105,17 @@ export function judgeStart(
   )
 }
 
-/** Whether `card`, the approval card of a call, holds the start of SOP `sop` and was answered Yes (once, for the
- *  session, or always) by its addressee. */
+/** The name the model calls an SOP's start by: the `sop` group's `start`. */
+const SOP_START_TOOL = "sop_start"
+
+/** Whether `card`, the approval card of a call, holds that call as the start of SOP `sop` (a tool card of
+ *  `sop_start` naming `sop`, offering no rule but `host sop start <sop>`) and was answered Yes (once, for the session,
+ *  or always) by its addressee. */
 function approved(card: QuestionRecord | undefined, sop: string): boolean {
-  if (card === undefined || card.source !== "approval" || card.approval?.args.sop !== sop) return false
+  const held = card?.approval
+  if (card === undefined || card.source !== "approval" || held == null) return false
+  if (held.kind !== "tool" || held.tool !== SOP_START_TOOL || held.args.sop !== sop) return false
+  if (!held.rules.every((rule) => rule === `host sop start ${sop}`)) return false
   if (card.status !== "answered" && card.status !== "consumed") return false
   if (card.answered_by !== card.addressee) return false
   const read = readAnswer(card).answer
