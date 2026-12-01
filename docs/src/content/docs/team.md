@@ -176,9 +176,10 @@ A person starts a thread, or your employee starts one from any of its chats and 
   counts as the file it leads to, which must be a regular file in the repo). A start is refused when a module the SOP
   reaches is imported under another alias by any flow the company lists or the office runs (those in `shared/flows/`),
   at the thread's commit or at your latest commit, whose rules judge it; and while such a flow, or a `person.yaml`,
-  doesn't load, since its aliases can't be known. A thread that starts at an older commit is refused when a module it
-  reaches changed since, or is over 4 MiB: each must be in your latest commit at the same path, as a plain file with
-  the same contents. Start it from your latest commit instead.
+  doesn't load, since its aliases can't be known; `opencorp doctor` names each such file and why it doesn't load. A
+  thread that starts at an older commit is refused when a module it reaches changed since, or is over 4 MiB: each must
+  be in your latest commit at the same path, as a plain file with the same contents. Start it from your latest commit
+  instead.
 - **Your employee's start** is also a tool call, `host sop start <name>`, decided as starting a Codex session is: a
   deny rule refuses it, and an ask rule or `ask` mode asks the thread's person on a card before it starts. A person's
   start asks nothing, so while a rules file doesn't load it is refused, saying which.
