@@ -41,7 +41,8 @@ function limit(raw: string | undefined): number {
 /** Sessions, most recently updated first, optionally for one person, kind and folder, and in the given statuses.
  *
  *  `status` may repeat or be comma-separated (`?status=busy,idle`), as on `/questions`. `cwd` is a folder's resolved
- *  path, as sessions store it. A repeated `person`, `kind`, `cwd` or `limit` counts its last value, as Starlette's
+ *  path, as sessions store it. `result=undismissed` keeps only the threads whose result waits to be dismissed (422 for
+ *  any other value). A repeated `person`, `kind`, `cwd`, `result` or `limit` counts its last value, as Starlette's
  *  `get` reads it. */
 export function listSessions(ctx: RequestContext) {
   const q = ctx.query
@@ -53,11 +54,15 @@ export function listSessions(ctx: RequestContext) {
   // An empty value is passed on as Python's was (`?person=` matches no session), unlike `/questions`' empty
   // `session`.
   const last = (name: string) => q.getAll(name).at(-1)
+  const result = last("result")
+  if (result !== undefined && result !== "undismissed")
+    throw new HttpError(422, "invalid_body", "result must be undismissed")
   return ctx.office.store.listSessions({
     person: last("person"),
     status: statuses.length > 0 ? statuses : undefined,
     kind: last("kind"),
     cwd: last("cwd"),
+    undismissed: result === "undismissed",
     limit: limit(last("limit")),
   })
 }

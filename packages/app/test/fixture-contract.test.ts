@@ -139,6 +139,8 @@ async function script(hq: Browser, code: string): Promise<Seen[]> {
   await step("company", hq.get("/api/company"), CompanyView)
   const sessions = await step("sessions", hq.get("/api/sessions"), readableIds(Session.array()))
   await step("busy sessions", hq.get("/api/sessions?status=busy"), readableIds(Session.array()))
+  await step("undismissed results", hq.get("/api/sessions?result=undismissed"), readableIds(Session.array()))
+  await step("a bad result filter", hq.get("/api/sessions?result=dismissed"))
   // A thread page's reads and writes, on the first session: a chat on both sides, which isn't a thread.
   const chat = (JSON.parse(sessions.text)[0]?.id as string | undefined) ?? "NOPE"
   await step("session", hq.get(`/api/sessions/${chat}`), readableIds(Session))
@@ -209,6 +211,8 @@ const EXPECTED: [string, number, string | null][] = [
   ["company", 200, null],
   ["sessions", 200, null],
   ["busy sessions", 200, null],
+  ["undismissed results", 200, null],
+  ["a bad result filter", 422, "invalid_body"],
   ["session", 200, null],
   ["unknown session", 404, "not_found"],
   ["stop a chat", 422, "not_supported"],

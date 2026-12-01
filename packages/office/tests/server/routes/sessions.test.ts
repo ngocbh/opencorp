@@ -9,6 +9,7 @@ import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { pageOf as cut, Transcript } from "../../../src/features/chat/transcript.ts"
 import type { Office } from "../../../src/server/office.ts"
+import type { SessionRecord } from "../../../src/runtime/store/store.ts"
 import { register } from "../../../src/features/questions/extension.ts"
 import * as fc from "../../../src/testing/fake_codex.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
@@ -143,6 +144,24 @@ test("list sessions filters by kind and folder", async () => {
   const r = await get(sock, "/sessions" + query([["kind", "main"], ["cwd", "/w/app"], ["limit", "500"]]))
   expect(r.status).toBe(200)
   expect(ids(r)).toEqual([here.id])
+})
+
+test("list sessions keeps only the threads whose result waits to be dismissed, when asked", async () => {
+  const office = makeOffice()
+  const sop = (over: Partial<SessionRecord>) =>
+    office.store.createSession(session({ kind: "sop", sop: { name: "triage", inputs: {} }, ...over }))
+  const waiting = sop({ status: "ended", result: "Done." })
+  const failed = sop({ status: "failed", result: "Failed: no model." })
+  sop({ status: "ended", result: "Done.", result_dismissed_at: "2026-10-19T10:00:00.000Z" })
+  sop({ status: "busy" })
+  office.store.createSession(session({ status: "ended" }))
+  const { sock } = await served(office)
+  const r = await get(sock, "/sessions" + query([["kind", "sop"], ["result", "undismissed"]]))
+  expect(r.status).toBe(200)
+  expect(new Set(ids(r))).toEqual(new Set([waiting.id, failed.id]))
+  const bad = await get(sock, "/sessions" + query([["result", "dismissed"]]))
+  expect(bad.status).toBe(422)
+  expect(bad.json()).toEqual({ error: "invalid_body", message: "result must be undismissed" })
 })
 
 test("list sessions defaults to fifty", async () => {

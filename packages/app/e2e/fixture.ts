@@ -291,8 +291,12 @@ async function api(req: Request, url: URL): Promise<Response> {
       return json(state.view)
     case "/api/sessions": {
       const wanted = url.searchParams.getAll("status").flatMap((x) => x.split(","))
-      const kind = url.searchParams.get("kind")
-      return json(state.sessions.filter((x) => (!wanted.length || wanted.includes(x.status)) && (!kind || x.kind === kind)))
+      const [kind, result] = [url.searchParams.get("kind"), url.searchParams.get("result")]
+      if (result !== null && result !== "undismissed")
+        return json({ error: "invalid_body", message: "result must be undismissed" }, 422)
+      const waits = (x: Session) => (x.result ?? null) !== null && (x.result_dismissed_at ?? null) === null
+      return json(state.sessions.filter((x) =>
+        (!wanted.length || wanted.includes(x.status)) && (!kind || x.kind === kind) && (!result || waits(x))))
     }
     case "/api/questions":
       return json(state.questions.filter((q) => q.status === "open"))

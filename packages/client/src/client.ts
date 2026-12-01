@@ -277,7 +277,8 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
         call<Person>("DELETE", `${person(handle)}/devices/${part(name, `@${handle} has no device by that name`)}`),
     },
     sessions: {
-      /** Sessions, newest updated first; several statuses are sent comma-separated. */
+      /** Sessions, newest updated first; several statuses are sent comma-separated. `result: "undismissed"` keeps
+       *  only the threads whose result waits to be dismissed. */
       list: (
         opts: {
           person?: string
@@ -285,6 +286,7 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
           status?: Session["status"] | Session["status"][]
           kind?: Session["kind"]
           cwd?: string
+          result?: "undismissed"
         } = {},
       ) =>
         get<Session[]>(
@@ -294,6 +296,7 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
             kind: opts.kind,
             cwd: opts.cwd,
             status: joined(opts.status),
+            result: opts.result,
           })}`,
         ),
       // Starting a chat may wait up to 8 s for the connections' model lists, so it gets a limit of its own.
