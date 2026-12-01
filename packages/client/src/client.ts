@@ -60,6 +60,7 @@ import type {
   SetPasswordRequest,
   SideChatRequest,
   StartLoginRequest,
+  StartSopRequest,
   WorkItem,
 } from "@opencorp/protocol"
 import { OfficeError, OfficeTimeout, UnknownDevice } from "./errors"
@@ -335,6 +336,9 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
       costCap: async (id: string, req: CostCapRequest) => post<Session>(`${s(id)}/cost-cap`, req),
       /** Dismisses an ended SOP thread's result, which clients then stop showing; only the thread's person may. */
       dismissResult: async (id: string) => post<Session>(`${s(id)}/result/dismiss`),
+      /** Starts an SOP thread of the session's employee from it, as this person typing there; resolves with the thread,
+       *  stored queued. Fails with not_live while the session has no run, and as the office refuses a start. */
+      startSop: async (id: string, req: StartSopRequest) => post<Session>(`${s(id)}/sops`, req),
       /** Switches a live chat's connection and model; its next reply runs on them. */
       setModel: async (id: string, req: SetModelRequest) => post<Session>(`${s(id)}/model`, req),
       /** Switches a session's mode (auto, default, ask or dontAsk); only its approver may. */

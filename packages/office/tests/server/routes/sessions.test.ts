@@ -879,6 +879,46 @@ test("only an SOP thread's person dismisses its result; anyone else is refused b
   await h.harness.end(chat.id)
 })
 
+test("a person starts an SOP thread from a chat's newest run, typed there; the body is checked first, and a chat with no run, or an SOP the employee doesn't list, is refused", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up." })
+  const h = await makeHarness(fake, {
+    files: {
+      "people/ava/person.yaml": { handle: "ava", name: "Ava", kind: "human", title: "R", manager: CEO },
+      "people/minh/summarize.yaml": TASK_SOP,
+      "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }] }),
+    },
+  })
+  const company = h.office.paths.company
+  const [ceo, ava] = [newToken(), newToken()]
+  giveDevice(company, CEO, "mac", ceo)
+  giveDevice(company, "ava", "pc", ava)
+  const { sock } = await served(h.office, { tokens: true })
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  await waitFor(() => chatStatus(h, chat.id) === "idle", { what: "the chat at its turn" })
+  const start = (sid: string, body: unknown, token = ceo) => post(sock, `/sessions/${sid}/sops`, body, bearer(token))
+  const bad = await start(chat.id, { inputs: {} })
+  expect([bad.status, errorOf(bad)]).toEqual([422, "invalid_body"])
+  const missing = await start(ULID, { sop: "summarize" })
+  expect([missing.status, errorOf(missing)]).toEqual([404, "not_found"])
+  const unlisted = await start(chat.id, { sop: "review", inputs: {} })
+  expect([unlisted.status, errorOf(unlisted)]).toEqual([422, "unknown_sop"])
+  // Typed by Ava, who isn't the chat's approver: the thread answers to her, and starts as a new chat would.
+  const r = await start(chat.id, { sop: "summarize", inputs: { task: "Sum up." } }, ava)
+  expect(r.status).toBe(200)
+  const thread = r.json() as { id: string; kind: string; opened_by: string; started_from: unknown }
+  const run = h.store.getSession(chat.id)!.run_ids.at(-1)
+  expect([thread.kind, thread.opened_by]).toEqual(["sop", "ava"])
+  expect(thread.started_from).toEqual({ session_id: chat.id, run_id: run, node_id: null, trusted: false })
+  await waitFor(() => chatStatus(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe("Summed up.")
+  // A chat stored with no run yet has nothing to start from.
+  const fresh = h.store.createSession(session({ person: "minh", cwd: h.folder, status: "starting", run_ids: [] }))
+  const early = await start(fresh.id, { sop: "summarize", inputs: { task: "Sum up." } })
+  expect([early.status, errorOf(early)]).toEqual([409, "not_live"])
+  await h.harness.end(chat.id)
+})
+
 test("a chat starts on the requested connection and model", async () => {
   const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" } })
   const { sock } = await served(h.office)

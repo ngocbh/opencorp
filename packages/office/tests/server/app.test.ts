@@ -112,6 +112,7 @@ const TABLE: [string, string, string, unknown][] = [
   ["POST", "/sessions/:id/continue", `/sessions/${ULID}/continue`, null],
   ["POST", "/sessions/:id/cost-cap", `/sessions/${ULID}/cost-cap`, { cost_cap_usd: 10 }],
   ["POST", "/sessions/:id/result/dismiss", `/sessions/${ULID}/result/dismiss`, null],
+  ["POST", "/sessions/:id/sops", `/sessions/${ULID}/sops`, { sop: "summarize", inputs: {} }],
   ["POST", "/sessions/:id/model", `/sessions/${ULID}/model`, { connection: "office", model: "stub" }],
   ["POST", "/sessions/:id/mode", `/sessions/${ULID}/mode`, { mode: "ask" }],
   ["GET", "/sessions/:id/rules", `/sessions/${ULID}/rules`, null],

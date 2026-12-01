@@ -12,6 +12,7 @@ import {
   SetDeliveryRequest,
   SetModeRequest,
   SetModelRequest,
+  StartSopRequest,
   Ulid,
 } from "@opencorp/protocol"
 import { z } from "zod"
@@ -284,6 +285,20 @@ export async function dismissResult(ctx: RequestContext, params: Params) {
   return harnessCall(() => actor.dismissResult!(params.id!, { by }))
 }
 
+/** Start an SOP thread of the session's employee from it, as the request's person typing there, from the session's
+ *  newest run (`startSop`): the new thread, stored queued. 409 `not_live` while the session has no run to start from;
+ *  the harness refuses as a start is refused. */
+export function startSop(ctx: RequestContext, params: Params, body: unknown) {
+  const { sop, inputs } = body as z.output<typeof StartSopRequest>
+  const actor = harness(ctx, "POST /sessions/:id/sops")
+  const session = stored(ctx, params.id!)
+  if (actor.startSop === undefined) throw new HttpError(422, "not_supported", "this office starts no SOP threads")
+  const runId = session.run_ids.at(-1)
+  if (runId === undefined) throw new HttpError(409, "not_live", `session ${session.id} has no run to start from yet`)
+  const typedBy = actingPerson(ctx)
+  return harnessCall(() => actor.startSop!(sop, inputs, { session: session.id, runId, typedBy }))
+}
+
 /** Switch the session's connection and model; its next turn runs on them. Anyone who may chat may switch. */
 export function setModel(ctx: RequestContext, params: Params, body: unknown) {
   const { connection, model } = body as z.output<typeof SetModelRequest>
@@ -326,6 +341,7 @@ export const ROUTES: readonly Route<RequestContext>[] = [
   { method: "POST", path: "/sessions/:id/continue", reply: Session, handler: continueSession },
   { method: "POST", path: "/sessions/:id/cost-cap", body: CostCapRequest, reply: Session, handler: costCap },
   { method: "POST", path: "/sessions/:id/result/dismiss", reply: Session, handler: dismissResult },
+  { method: "POST", path: "/sessions/:id/sops", body: StartSopRequest, reply: Session, handler: startSop },
   { method: "POST", path: "/sessions/:id/model", body: SetModelRequest, reply: Session, handler: setModel },
   { method: "POST", path: "/sessions/:id/mode", body: SetModeRequest, reply: Session, handler: setMode },
 ]
