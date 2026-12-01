@@ -270,6 +270,26 @@ test("the pane shows the thread's run: its nodes, the open and newest ones' inpu
   }
 })
 
+test("a node whose view or model calls can't be read says why in its place, and the TUI goes on", async () => {
+  const { fake, chat } = office()
+  const t = thread(fake, chat, "fix r1", { run_ids: ["R1"] })
+  // No view of the open node, as when its attempt is gone; and its calls answer with an error.
+  fake.putRun("R1", t.id, { nodes: [{ seq: 1, node_id: "work", kind: "agent", status: "open" }], views: {} })
+  fake.broken.add("GET /runs/:id/calls")
+  const app = await boot(fake, chat.id)
+  try {
+    await click(app, "fix r1")
+    const f = await app.until((f) => pane(f).includes("no node attempt 1"))
+    expect(pane(f)).toContain("● work agent")
+    expect(f).not.toContain("crashed")
+    // The calls' failure says so too.
+    expect(pane(f)).toMatch(/calls: .*failed/)
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
 test("a question to the viewer shows as its card in the pane, with no chat about it and no Esc stop; one waiting on @kai says so, and ctrl+t answers it myself", async () => {
   const { fake, chat } = office()
   const t = thread(fake, chat, "ask r1", { status: "waiting", waiting_on: ["kai"], run_ids: ["R1"] })

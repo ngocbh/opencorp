@@ -153,7 +153,9 @@ function markColor(node: RunNode, theme: ReturnType<typeof useTheme>["theme"], c
   return theme.textMuted
 }
 
-/** One node attempt's detail: its inputs and outputs, then, for an agent, its model calls. Read again as it ends. */
+/** One node attempt's detail: its inputs and outputs, then, for an agent, its model calls. Read again as it ends. A read
+ *  that fails (the attempt gone, the office stopping or out of reach) says why in its place: a failed resource throws
+ *  where it is read, so each is read only once it is ready. */
 function NodeDetail(props: { runId: string; node: RunNode }) {
   const office = useOffice()
   const { theme } = useTheme()
@@ -185,10 +187,10 @@ function NodeDetail(props: { runId: string; node: RunNode }) {
   return (
     <box paddingLeft={2} flexShrink={0}>
       <Show
-        when={view()}
+        when={view.state === "ready" ? view() : undefined}
         fallback={
-          <text fg={view.error ? theme.error : theme.textMuted}>
-            {view.error ? errorMessage(view.error) : "Reading its inputs and outputs…"}
+          <text fg={view.state === "errored" ? theme.error : theme.textMuted} wrapMode="word">
+            {view.state === "errored" ? errorMessage(view.error) : "Reading its inputs and outputs…"}
           </text>
         }
       >
@@ -200,7 +202,12 @@ function NodeDetail(props: { runId: string; node: RunNode }) {
           </>
         )}
       </Show>
-      <Show when={agent() && calls()}>
+      <Show when={agent() && calls.state === "errored"}>
+        <text fg={theme.error} wrapMode="word">
+          calls: {errorMessage(calls.error)}
+        </text>
+      </Show>
+      <Show when={agent() && calls.state === "ready" ? calls() : undefined}>
         {(list) => (
           <For each={list()}>
             {(call) => (
