@@ -195,9 +195,9 @@ export interface RunRow {
   createdAt: string
 }
 
-/** How a run came to be started by another: a side chat about a question of its parent's, or an SOP its parent runs.
- *  Not CHECKed, like the store's other enums. */
-export type RunLinkKind = "side_chat" | "sop"
+/** How a run came to be started by another: a side chat about a question of its parent's, an SOP its parent runs, or
+ *  an ask thread that answers a question its parent's call asked. Not CHECKed, like the store's other enums. */
+export type RunLinkKind = "side_chat" | "sop" | "ask"
 
 /** Which run started a run: its parent, the parent's node that did when one did, how, and for an SOP the label its
  *  owner knows it by. */
@@ -1026,6 +1026,13 @@ export class Store {
     return row && this.#session(row)
   }
 
+  /** The ask thread that answers question `questionId`: the session of kind `ask` naming it (one at most), or
+   *  undefined. */
+  askThreadOf(questionId: string): SessionRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM sessions WHERE kind = 'ask' AND question_id = ?").get(questionId)
+    return row && this.#session(row)
+  }
+
   /** The SOP threads whose result is still owed to the thread they were started from: ended with a result its
    *  starter's run hasn't got, oldest first; only those started from session `starterId` when given. */
   endsOwed(starterId?: string): SessionRecord[] {
@@ -1461,20 +1468,51 @@ export class Store {
     return row && this.#entity(QUESTIONS, row)
   }
 
-  /** Questions, oldest first, optionally filtered (by any of several run ids or statuses). */
+  /** Questions, oldest first, optionally filtered (by any of several run ids or statuses, and by the session they are
+   *  addressed to). */
   listQuestions(filter?: {
     sessionId?: string
     runId?: string | string[]
     status?: string | string[]
     source?: string
+    addresseeSession?: string
   }): QuestionRecord[] {
     const where = {
       session_id: filter?.sessionId,
       run_id: filter?.runId,
       status: filter?.status,
       source: filter?.source,
+      addressee_session: filter?.addresseeSession,
     }
     return this.#list(QUESTIONS, where, "created_at, rowid")
+  }
+
+  /** The questions still owed to a starter chat: open, asked of the asking thread's starter (`asked_to` `starter`) and
+   *  addressed to it, and not yet delivered to its run, oldest first; only those addressed to session `starterId` when
+   *  given. */
+  questionsOwed(starterId?: string): QuestionRecord[] {
+    const owed = "status = 'open' AND asked_to = 'starter' AND addressee_session IS NOT NULL AND delivered_at IS NULL"
+    const by = starterId === undefined ? "" : " AND addressee_session = ?"
+    return this.db
+      .prepare(`SELECT * FROM questions WHERE ${owed}${by} ORDER BY created_at, rowid`)
+      .all(...(starterId === undefined ? [] : [starterId]))
+      .map((row) => this.#entity(QUESTIONS, row))
+  }
+
+  /** Marks question `questionId` delivered to its starter's run at `at` (default now), once, and emits
+   *  `question.updated`: whether this call marked it. */
+  markQuestionDelivered(questionId: string, at: string = now()): boolean {
+    return this.transaction((tx) => {
+      const marked = tx.run(
+        "UPDATE questions SET delivered_at = ?, updated_at = ? WHERE id = ? AND delivered_at IS NULL",
+        at,
+        now(),
+        questionId,
+      )
+      if (marked === 0) return false
+      tx.emit("question.updated", questionId, this.#must(QUESTIONS, questionId))
+      return true
+    })
   }
 
   #writeQuestion(tx: Tx, question: QuestionRecord): QuestionRecord {
@@ -1542,7 +1580,8 @@ export class Store {
   }
 
   /** Changes non-status fields (discussion, side_session_id, ...) and emits `question.updated` (`updated_at`
-   *  defaults to now). Who may answer it changes only through `readdressQuestion`. */
+   *  defaults to now). Who may answer it changes only through `readdressQuestion`, and when its starter got it only
+   *  through `markQuestionDelivered`. */
   updateQuestion(questionId: string, changes: Partial<QuestionRecord>): QuestionRecord {
     return this.transaction((tx) => {
       const current = this.#must(QUESTIONS, questionId)
@@ -1560,6 +1599,7 @@ export class Store {
         "addressee_session",
         "fallback_note",
         "asked_to",
+        "delivered_at",
         "created_at",
       ])
       return this.#writeQuestion(tx, question)

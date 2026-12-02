@@ -6,6 +6,7 @@ import { Hiring } from "../company/hire.ts"
 import { Logins, type LoginsOptions } from "../models/logins.ts"
 import { ModelCache, type ModelCacheOptions } from "../models/models.ts"
 import type { Transcript } from "../features/chat/transcript.ts"
+import { runCodeRoot } from "../features/chat/run_spec.ts"
 import { type CompanyGit, PIN_GRACE_MS } from "../company/git.ts"
 import { CompanySnapshots } from "../company/snapshot.ts"
 import type { CodexSessions } from "../features/codex/sessions.ts"
@@ -186,7 +187,7 @@ export class Office {
       live: () => this.harness?.live?.() ?? new Live(),
       // The rows the index thread read after the last update: no SQLite read or lock probe on this thread.
       index: () => this.runIndex.rows(),
-      pin: (commit) => git.pin(commit),
+      codeRoot: (session) => runCodeRoot({ git, paths }, session),
       log,
     })
     this.runNotifier = new RunNotifier((event) => this.bus.publishMeta(event), { log })

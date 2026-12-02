@@ -1699,6 +1699,41 @@ test("the flows the office runs that no one lists count too: every shared flow, 
   ]])
 })
 
+/** Each lint error in the repo at `root`, as `[code, path]`, duplicates kept. */
+async function errorsAt(root: string): Promise<[string, string][]> {
+  return (await lint(loadRepo(root))).filter((issue) => issue.severity === "error").map((issue) => [issue.code, issue.path])
+}
+
+test("a shared flow no one lists that doesn't load fails the company's lint once, as it refuses every SOP's start", async () => {
+  const root = sopAt(moduleSop("aliased", "money"), {
+    "shared/flows/crm.ts": crmModule(),
+    "shared/flows/side_chat.yaml": "id: side_chat\nnodes: [",
+  })
+  // A second name for the file is the same flow.
+  fs.symlinkSync("side_chat.yaml", path.join(root, "shared/flows/side_link.yaml"))
+  const unknown: [string, string][] = [["flow.aliases_unknown", "shared/flows/side_chat.yaml"]]
+  expect(await errorsAt(root)).toEqual(unknown)
+  const started = await lintSop(loadRepo(root), "minh", "aliased")
+  expect(started.map((issue) => [issue.code, issue.path])).toEqual(unknown)
+  // The company's lint also says why it doesn't load, which a refused start doesn't tell.
+  const [linted] = await withCode(root, "flow.aliases_unknown")
+  expect(linted!.message).toStartWith(`${started[0]!.message}: `)
+  expect(linted!.message.length).toBeGreaterThan(started[0]!.message.length + 2)
+  expect(linted!.message).not.toContain(root)
+})
+
+test("a flow someone lists that doesn't load is their error alone, though it lies in shared/flows", async () => {
+  const broken = "id: chat\nnodes: ["
+  expect(await errorsAt(makeCompany({ "shared/flows/chat.yaml": broken }))).toEqual([
+    ["person.flow_invalid", "people/minh/person.yaml"],
+  ])
+  const sop = makeCompany({
+    "shared/flows/drive.yaml": broken,
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "../../shared/flows/drive.yaml" }] }),
+  })
+  expect(await errorsAt(sop)).toEqual([["person.flow_invalid", "people/minh/person.yaml"]])
+})
+
 test("an SOP's module too large to compare with HEAD's refuses a start at an older commit, saying so", async () => {
   const big = crmModule(`// ${"x".repeat(MAX_MODULE_FILE)}`)
   const atStart = sopAt(moduleSop("aliased", "money"), { "shared/flows/crm.ts": big })

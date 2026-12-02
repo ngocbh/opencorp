@@ -186,6 +186,21 @@ test("an SOP thread is a session of kind sop, named for its SOP, holding the inp
     expect(Schemas.Session.safeParse({ ...base, kind: "sop", sop: bad }).success).toBe(false)
 })
 
+test("an ask thread is a session of kind ask, naming the question it answers and the cap tree it spends from", () => {
+  const base = {
+    id: "01JA1H0000000000000000000A", person: "kai", harness: "yian", office: "mac", cwd: "/w",
+    repo_commit: "c0ffee".repeat(7).slice(0, 40), status: "queued", created_at: "2026-11-20T00:00:00.000Z",
+    updated_at: "2026-11-20T00:00:00.000Z",
+  }
+  const thread = Schemas.Session.parse({
+    ...base, kind: "ask", question_id: "01JA1H0000000000000000000Q", cap_session_id: "01JA1H0000000000000000000B",
+    opened_by: "ngoc",
+  })
+  expect([thread.kind, thread.question_id, thread.cap_session_id, thread.name, thread.sop]).toEqual([
+    "ask", "01JA1H0000000000000000000Q", "01JA1H0000000000000000000B", null, null,
+  ])
+})
+
 test("a session names the root of the cap tree it spends from, or none when it has its own cap", () => {
   const base = {
     id: "01JA1H0000000000000000000A", person: "minh", harness: "yian", office: "mac", cwd: "/w",
@@ -326,6 +341,11 @@ test("a question names who may answer it, and comes only from the sources the of
   expect(parsed.asked_to).toBeNull()
   for (const to of ["manager", "starter", "@kai"]) expect(Schemas.Question.parse({ ...base, asked_to: to }).asked_to).toBe(to)
   for (const to of ["kai", "@", "@Kai", "boss", ""]) expect(Schemas.Question.safeParse({ ...base, asked_to: to }).success).toBe(false)
+  // A question to a starter chat says when its run got it.
+  expect(parsed.delivered_at).toBeNull()
+  const at = "2026-12-01T00:00:00.000Z"
+  expect(Schemas.Question.parse({ ...base, asked_to: "starter", delivered_at: at }).delivered_at).toBe(at)
+  expect(Schemas.Question.safeParse({ ...base, delivered_at: "yesterday" }).success).toBe(false)
 })
 
 test("a question may be an approval card, holding what it would allow", () => {

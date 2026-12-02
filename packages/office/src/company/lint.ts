@@ -422,24 +422,29 @@ function outsideImports(root: string, modules: readonly UsedModule[]): string[] 
 }
 
 /** Agents have a main flow; every main, SOP, and routine flow is a relative path to a file inside the repo
- *  that compiles and isn't a library; no agent of it, or of the flows in `shared/flows/`, grants `ask_user` (once per
- *  flow file); an agent that grants an instrument group reads a steer inbox; an SOP or routine that drives harnesses
- *  drives one its person uses (a warning); a main flow declares the inputs the office passes it and has the template
- *  chat's shape. */
+ *  that compiles and isn't a library; every flow in `shared/flows/` that no one lists loads, since an SOP's start
+ *  counts its module aliases (`flow.aliases_unknown`); no agent of these flows grants `ask_user` (once per flow file);
+ *  an agent that grants an instrument group reads a steer inbox; an SOP or routine that drives harnesses drives one its
+ *  person uses (a warning); a main flow declares the inputs the office passes it and has the template chat's shape. */
 async function* checkFlows(repo: CompanyRepo): AsyncIterable<RepoIssue> {
   const used: UsedModule[] = []
   const unread: UnreadUse[] = []
   /** The flow files whose agents were read for `ask_user`. */
   const asked = new Set<string>()
+  /** The flow files people list, each checked as theirs. */
+  const listed = new Set<string>()
   for (const [handle, person] of sorted(repo.people)) {
     if (person.kind === "agent" && !person.main) {
       yield repoIssue(personPath(handle), "person.no_main", "agents need a main flow")
     }
     const refs: [ref: string, isMain: boolean][] = person.main ? [[person.main, true]] : []
     for (const { flow } of [...person.sops, ...person.routines]) refs.push([flow, false])
-    for (const [ref, isMain] of refs) yield* flowRefIssues(repo, handle, ref, isMain, { used, asked, unread })
+    for (const [ref, isMain] of refs) {
+      if (!ref.includes("\0")) listed.add(resolvePath(path.resolve(repo.root, "people", handle, ref)))
+      yield* flowRefIssues(repo, handle, ref, isMain, { used, asked, unread })
+    }
   }
-  yield* sharedAskUser(repo.root, asked)
+  yield* sharedFlows(repo.root, listed)
   yield* moduleAliases(repo.root, used)
   yield* unreadUses(unread)
 }
@@ -498,15 +503,8 @@ async function* flowRefIssues(
   try {
     flow = await loadConfined(repo.root, resolved, { modules, unread: unreadHere })
   } catch (error) {
-    if (error instanceof FlowOutsideRepo) {
-      yield repoIssue(file, "person.flow_outside_repo", `${ref}: ${error.message}`)
-    } else if (error instanceof LoadError) {
-      yield repoIssue(file, "person.flow_invalid", `${ref}: ${error.message}`)
-    } else {
-      // A system error or RangeError from a child file, or a surprise.
-      const what = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-      yield repoIssue(file, "person.flow_invalid", `${ref}: ${what}`)
-    }
+    const code = error instanceof FlowOutsideRepo ? "person.flow_outside_repo" : "person.flow_invalid"
+    yield repoIssue(file, code, `${ref}: ${loadProblem(error)}`)
     return
   }
   used.push(...modules)
@@ -550,18 +548,38 @@ async function* flowRefIssues(
   for (const problem of chatShapeProblems(ref, flow)) yield repoIssue(file, "person.main_chat_shape", problem)
 }
 
-/** A `flow.ask_user` error for each flow in `shared/flows/` not in `asked` that grants `ask_user`, such as the flows
- *  the office runs itself (a side chat's). A file that doesn't load is left to the checks of the flows that use it. */
-async function* sharedAskUser(root: string, asked: ReadonlySet<string>): AsyncIterable<RepoIssue> {
+/** Why a flow didn't load, as lint tells it: the message of yian's `LoadError` or of `FlowOutsideRepo`, else the
+ *  error's type and message (a system error or RangeError from a child file, or a surprise). */
+function loadProblem(error: unknown): string {
+  if (error instanceof FlowOutsideRepo || error instanceof LoadError) return error.message
+  return error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+}
+
+/** The repo paths of the flows in `shared/flows/`, sorted: those the office runs itself (a side chat's, the profile
+ *  manager's), which no one lists, among them. */
+function sharedFlowRefs(root: string): string[] {
   const dir = path.join(root, "shared", "flows")
-  const names = isDir(dir) ? fs.readdirSync(dir).filter((name) => /\.ya?ml$/.test(name)).sort() : []
-  for (const name of names) {
-    const resolved = resolvePath(path.join(dir, name))
-    if (asked.has(resolved) || outsideRoot(root, resolved) || !isFile(resolved)) continue
+  const names = isDir(dir) ? fs.readdirSync(dir).filter((name) => /\.ya?ml$/u.test(name)).sort() : []
+  return names.map((name) => `shared/flows/${name}`)
+}
+
+/** The problems of each flow file in `shared/flows/` not in `listed` (the files people list, checked as theirs), such
+ *  as the flows the office runs itself, once per file under its first name: one that doesn't load gets the
+ *  `flow.aliases_unknown` error that refuses every SOP's start, as its module aliases can't be known, with why it
+ *  doesn't load; one that loads, a `flow.ask_user` error when an agent of it grants `ask_user`. */
+async function* sharedFlows(root: string, listed: ReadonlySet<string>): AsyncIterable<RepoIssue> {
+  const seen = new Set(listed)
+  for (const ref of sharedFlowRefs(root)) {
+    const resolved = resolvePath(path.join(root, ref))
+    if (seen.has(resolved) || outsideRoot(root, resolved) || !isFile(resolved)) continue
+    seen.add(resolved)
     let flow: ComposedFlow
     try {
       flow = await loadConfined(root, resolved)
-    } catch {
+    } catch (error) {
+      const [unknown] = aliasesUnknown([{ handle: null, ref }])
+      // A refused start tells its message as it is, never a load error; here lint says why.
+      yield { ...unknown!, message: `${unknown!.message}: ${loadProblem(error)}` }
       continue
     }
     const nodes = askUserAgents(flow)
@@ -1164,10 +1182,7 @@ async function companyModules(repo: CompanyRepo): Promise<{ modules: KnownModule
     }
   }
   // The flows the office runs itself (a side chat's, the profile manager's), which no one lists.
-  const dir = path.join(repo.root, "shared", "flows")
-  for (const name of isDir(dir) ? fs.readdirSync(dir).filter((name) => /\.ya?ml$/u.test(name)).sort() : []) {
-    await count(resolvePath(path.join(dir, name)), { handle: null, ref: `shared/flows/${name}` })
-  }
+  for (const ref of sharedFlowRefs(repo.root)) await count(resolvePath(path.join(repo.root, ref)), { handle: null, ref })
   return { modules, broken }
 }
 

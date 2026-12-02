@@ -11,7 +11,7 @@ import { refresh, RunLogReader, UnreadableLog, UnsupportedSchema } from "../../.
 import { RunIndexer } from "../../../src/runtime/runs/indexer.ts"
 import { Inspections, Live, type LiveRun } from "../../../src/runtime/runs/records.ts"
 import { LOG_GONE, NoLog, NOT_STARTED, NOT_STARTED_YET, RunLogs } from "../../../src/runtime/runs/service.ts"
-import { NotFound, newId, type RunRow, type Store } from "../../../src/runtime/store/store.ts"
+import { NotFound, newId, type RunRow, type SessionRecord, type Store } from "../../../src/runtime/store/store.ts"
 import { tempDir } from "../../helpers.ts"
 import { openStore, session } from "../store/helpers.ts"
 import {
@@ -197,13 +197,13 @@ test("the timeline is node attempts newest first with their kinds", async () => 
   const o = office(path.join(dir, "runs"))
   const row = aRun(o)
   const { codeRoot } = await realRun(dir, LOOP_FLOW, {}, row.runId)
-  const pinned: string[] = []
-  const pin = async (commit: string) => {
-    pinned.push(commit)
+  const asked: string[] = []
+  const rootOf = async (of: SessionRecord) => {
+    asked.push(of.id)
     return codeRoot
   }
-  const page = await runsFor(o, { pin }).nodes(row.runId, { before: null, limit: 1000 })
-  expect(pinned).toEqual([o.store.getSession(row.sessionId)!.repo_commit])
+  const page = await runsFor(o, { codeRoot: rootOf }).nodes(row.runId, { before: null, limit: 1000 })
+  expect(asked).toEqual([row.sessionId])
   const seqs = page.nodes.map((n) => n.seq)
   expect(seqs).toEqual([...seqs].sort((a, b) => b - a))
   expect(page.nodes.map((n) => [n.node_id, n.status, n.kind])).toEqual([
@@ -218,15 +218,15 @@ test("the timeline is node attempts newest first with their kinds", async () => 
     ["__start__", "succeeded", "start"],
   ])
   expect(page.nodes.every((n) => (n.end_seq ?? -1) > n.seq)).toBe(true)
-  // Without a pinned worktree, or when pinning fails, kinds are unknown.
+  // Without a code root, or when it can't be had (its commit can't be pinned), kinds are unknown.
   const logged: string[] = []
   const failing = runsFor(o, {
-    pin: () => Promise.reject(new RangeError(`no commit ${KEY}`)),
+    codeRoot: () => Promise.reject(new RangeError(`no commit ${KEY}`)),
     log: (l) => logged.push(l),
   })
   const unknown = await failing.nodes(row.runId, { before: null, limit: 1000 })
   expect(new Set(unknown.nodes.map((n) => n.kind))).toEqual(new Set([null]))
-  expect(logged).toEqual(["pin for a run page failed (RangeError)"])
+  expect(logged).toEqual(["the code root for a run page failed (RangeError)"])
   expect(new Set((await runsFor(o).nodes(row.runId, { before: null, limit: 3 })).nodes.map((n) => n.kind))).toEqual(
     new Set([null]),
   )

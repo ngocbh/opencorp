@@ -297,9 +297,9 @@
   "company": [
     {
       "name": "ask_question",
-      "description": "Ask a person a question and wait for the answer.\n\nLeave `to` out to ask the person you work with here. `to` may name someone else:\n`manager` for your manager (it files a work item for them), or `@handle` for a\nperson in the company. Put the context they need in one or two sentences.",
+      "description": "Ask a person a question and wait for the answer.\n\nLeave `to` out to ask the person you work with here. `to` may name someone else:\n`manager` for your manager (it files a work item for them), `starter` for the chat\nthat started this thread, or `@handle` for a person in the company. Put the context\nthey need in one or two sentences.",
       "parameters": {
-        "description": "Ask a person a question and wait for the answer.\n\nLeave `to` out to ask the person you work with here. `to` may name someone else:\n`manager` for your manager (it files a work item for them), or `@handle` for a\nperson in the company. Put the context they need in one or two sentences.",
+        "description": "Ask a person a question and wait for the answer.\n\nLeave `to` out to ask the person you work with here. `to` may name someone else:\n`manager` for your manager (it files a work item for them), `starter` for the chat\nthat started this thread, or `@handle` for a person in the company. Put the context\nthey need in one or two sentences.",
         "properties": {
           "question": {
             "title": "Question",
@@ -315,7 +315,7 @@
               }
             ],
             "default": null,
-            "description": "Who to ask: leave it out for the person you work with here, `manager`, or `@handle`.",
+            "description": "Who to ask: leave it out for the person you work with here, `manager`, `starter`, or `@handle`.",
             "title": "To"
           },
           "options": {
@@ -328,6 +328,30 @@
           "question"
         ],
         "title": "ask_question",
+        "type": "object"
+      },
+      "resumable": true
+    },
+    {
+      "name": "answer_question",
+      "description": "Answer a question a thread you started asked you, by the question id its message gives.\n\nYour answer goes back to that thread as you write it.",
+      "parameters": {
+        "description": "Answer a question a thread you started asked you, by the question id its message gives.\n\nYour answer goes back to that thread as you write it.",
+        "properties": {
+          "question_id": {
+            "title": "Question Id",
+            "type": "string"
+          },
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question_id",
+          "answer"
+        ],
+        "title": "answer_question",
         "type": "object"
       },
       "resumable": true

@@ -6,6 +6,7 @@ import type { Carried, OnQuestion } from "../runtime/questions/ask.ts"
 import type { QuestionRecord, SessionRecord, Store } from "../runtime/store/store.ts"
 import type { OfficeTool } from "../runtime/worker/rpc.ts"
 import type { Terminal } from "./terminal/terminal.ts"
+import type { AskHost } from "./work.ts"
 import type { WorkspaceTools } from "./workspace.ts"
 
 /**
@@ -13,7 +14,8 @@ import type { WorkspaceTools } from "./workspace.ts"
  *
  * `session.person` is who the tools act for. `repo` is the run's pinned company repo. `monitor` holds the asset
  * grants. `readOnly` limits `workspace` to its read tools. `question` is what a side chat is about. `terminal` is the
- * session's shells, as its host binds them: their sandbox and permissions.
+ * session's shells, as its host binds them: their sandbox and permissions. `asks` makes the ask threads in which the
+ * employees `ask_question` asks answer.
  */
 export interface ToolContext {
   readonly store?: Store
@@ -22,6 +24,7 @@ export interface ToolContext {
   readonly runId?: string | null
   readonly onQuestion?: OnQuestion
   readonly carried?: Carried
+  readonly asks?: AskHost
   readonly monitor?: Monitor
   /** The workspace's file tools, by name: `WorkspaceTools.call`, so a stand-in fits. */
   readonly workspace?: Pick<WorkspaceTools, "call">

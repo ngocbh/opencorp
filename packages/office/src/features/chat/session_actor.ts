@@ -24,7 +24,7 @@ import { loadRepo } from "../../company/loader.ts"
 import type { Bus } from "../../runtime/bus.ts"
 import type { LiveRelay } from "./live.ts"
 import { redact } from "../../util/redact.ts"
-import { mayAnswer } from "../../runtime/questions/addressee.ts"
+import { fallBack, mayAnswer, STARTER_TURN } from "../../runtime/questions/addressee.ts"
 import {
   type Answers,
   isAskQuestionCall,
@@ -97,7 +97,7 @@ import { capPolicy, capPolicyAt, capRoot, capRootId } from "../../runtime/sessio
 import { type Price, type Provider, ProviderError } from "../../models/provider.ts"
 import { mentionsReasoning, summaryOf } from "../../models/summaries.ts"
 import type { SummaryProbe } from "../../models/check.ts"
-import { chatJob, perTurnModel, type RunSpec } from "./run_spec.ts"
+import { chatJob, perTurnModel, type RunSpec, runCodeRoot } from "./run_spec.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn } from "./gate.ts"
 import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
@@ -108,7 +108,7 @@ import { type LiveCalls, messageId, sentUnread, type Transcript, userMessage, wi
 import { type Move, readMoves, sameMove, writeMoves } from "./moves.ts"
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
-import { cutResult, threadResult } from "./sop_end.ts"
+import { cutResult, outputText, threadResult } from "./sop_end.ts"
 
 /** What every actor of an office shares. */
 export interface ActorContext {
@@ -246,7 +246,8 @@ interface Fresh {
 
 /** A finished session's end, as `#finish` stores it: the session's final status, the work item it marks done (if
  *  any), the office end reason of run `runId` (null when yian ended the run), the result frame `runFinished` gets,
- *  and an SOP thread's result (null for any other session). */
+ *  an SOP thread's result (null for any other session), and what an ask thread's end does to its question (null for
+ *  any other session). */
 interface End {
   final: SessionRecord["status"]
   workItem: string | null
@@ -254,6 +255,19 @@ interface End {
   runId: string | null
   frame: Frame | null
   result: string | null
+  ask: AskEnd | null
+}
+
+/** What an ask thread's end does to the question it answers: answers it with `answer`, as the thread; or hands it to
+ *  `person`, the thread's person, with `note` saying why. */
+type AskEnd =
+  | { readonly question: string; readonly answer: string }
+  | { readonly question: string; readonly person: string; readonly note: string }
+
+/** The note an ask thread's question comes back to its person with when the thread, employee `handle`'s, ended
+ *  unanswered, `how` saying how it ended. */
+export function unanswered(handle: string, how: string): string {
+  return `@${handle}'s ask thread ended without an answer. ${how}`
 }
 
 /** The result of an SOP thread whose run succeeded while the office was stopped, when the output it recorded can't be
@@ -489,8 +503,11 @@ class WorkerRun {
 export class SessionActor implements LiveCalls {
   readonly sessionId: string
   readonly #ctx: ActorContext
-  /** Whether the session is an SOP thread, whose one run is the thread: it never gets a fresh run of its SOP. */
+  /** Whether the session is a thread, an SOP thread or an ask thread, whose one run is the thread: it never gets a
+   *  fresh run of its flow. */
   readonly #thread: boolean
+  /** Whether the session is an ask thread, whose end answers its question or hands it back. */
+  readonly #ask: boolean
   /** The session's person, whose slots an SOP thread's run calls take. */
   readonly #person: string
   /** Whether the session's run calls that may advance its run take a slot first (`takesSlot`, and the office has
@@ -640,7 +657,8 @@ export class SessionActor implements LiveCalls {
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
     this.#ctx = ctx
     this.sessionId = sessionId
-    this.#thread = session.kind === "sop"
+    this.#thread = session.kind === "sop" || session.kind === "ask"
+    this.#ask = session.kind === "ask"
     this.#person = session.person
     this.#slotted = takesSlot(session.kind) && ctx.slots !== undefined
     this.#runId = session.run_ids.at(-1) ?? null
@@ -753,8 +771,8 @@ export class SessionActor implements LiveCalls {
     const sid = this.sessionId
     if (this.#started) return Promise.reject(new HarnessError(409, "live", `session ${sid} already has a run`))
     const stored = this.#ctx.store.getSession(sid)
-    if (stored?.kind === "sop" && stored.run_ids.length > 0) {
-      return Promise.reject(new HarnessError(409, "live", `SOP thread ${sid} has run; a thread runs once`))
+    if (this.#thread && stored !== undefined && stored.run_ids.length > 0) {
+      return Promise.reject(new HarnessError(409, "live", `thread ${sid} has run; a thread runs once`))
     }
     // Claimed before the job is queued, so `active` holds at once for a caller that checks it.
     this.#started = true
@@ -962,13 +980,14 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * Takes the end of an SOP thread this session started, `text`, for the session's message inbox: a chat's inbox, as a
-   * note goes there (no turn context), or an SOP thread's message inbox, as `#sopSend` sends it. It goes under Yian's
-   * send key `key`, signed `by` (the ended thread's run), so the run takes it once however often it is sent. Resolves
-   * true once the run has it, and false when the session has no message inbox, which never gets one. Refused as a
-   * message is: `409 not_live`, `409 ending`, `409 queued`, `409 paused`, `503 stopping`, `503 cant_wake`.
+   * Takes `text` from an SOP thread this session started, its end or a question it asks its starter, for the
+   * session's message inbox: a chat's inbox, as a note goes there (no turn context), or an SOP thread's message inbox,
+   * as `#sopSend` sends it. It goes under Yian's send key `key`, signed `by` (the thread's run), so the run takes it
+   * once however often it is sent. Resolves true once the run has it, and false when the session has no message inbox,
+   * which never gets one. Refused as a message is: `409 not_live`, `409 ending`, `409 queued`, `409 paused`, `503
+   * stopping`, `503 cant_wake`.
    */
-  async takeEnd(text: string, { key, by }: { key: string; by: DeliveryBy }): Promise<boolean> {
+  async takeFromThread(text: string, { key, by }: { key: string; by: DeliveryBy }): Promise<boolean> {
     const pending = await this.#command(async () => {
       const session = this.#live()
       const event = { role: "user", parts: [{ type: "text", text: text.toWellFormed() }], author: by.name }
@@ -1263,6 +1282,33 @@ export class SessionActor implements LiveCalls {
       this.#trySettle("after an answer")
       return stored
     })
+  }
+
+  /**
+   * The session's question `questionId` was answered by the session it is addressed to (its ask thread): its call of
+   * the current run takes the answer by `complete`, as an answer through `answer` does, and the notes held since Esc
+   * go with it. Nothing when it isn't answered now (consumed, or gone stale), isn't a call of the current run, is on
+   * its way already, or the session finished or is ending: a later spawn sends a stored answer again
+   * (`#storedAnswers`). Refused `503 stopping` after `close`.
+   */
+  answered(questionId: string): Promise<void> {
+    return this.#command(async () => {
+      const question = this.#ctx.store.getQuestion(questionId)
+      if (question === undefined || question.session_id !== this.sessionId || question.status !== "answered") return
+      if (question.call_id === null || question.run_id !== this.#runId || this.#finished || this.#ending) return
+      if (this.#sending(questionId)) return
+      await this.#deliver(this.#complete(question, undefined))
+      await this.#releaseNotes(this.#session())
+      this.#trySettle("after an answer")
+    })
+  }
+
+  /** Whether an answer to question `questionId` is on its way to the run: a spawn sent it again and no reply settled
+   *  it, or a delivery not yet answered carries it. */
+  #sending(questionId: string): boolean {
+    if (this.#resent.has(questionId)) return true
+    const given = [...this.#next, ...(this.#starting?.given ?? []), ...(this.#run?.given ?? [])]
+    return given.some((p) => p.questionId === questionId && !p.done)
   }
 
   /** Throws `422 too_large` when `value`, `question`'s answer of `kind` by `answerer`, makes a result over
@@ -2201,11 +2247,11 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** The handler of yian's ask slot for run `runId` of `session`: its flow's `ask` nodes ask the thread's person.
-   *  Called once the pinned company is read. */
+  /** The handler of yian's ask slot for run `runId` of `session`: its flow's `ask` nodes ask the thread's person; an
+   *  ask thread's ask no one, since it only explains. Called once the pinned company is read. */
   #askUser(session: SessionRecord, runId: string): (request: AskRequest, callId: string) => Promise<unknown> {
     return makeAskUser(session, runId, this.#onQuestion, {
-      addressee: this.#approverNow(session),
+      addressee: this.#ask ? null : this.#approverNow(session),
       carried: (question) => this.#ctx.answers.carried(question),
     })
   }
@@ -2342,8 +2388,9 @@ export class SessionActor implements LiveCalls {
     return this.#command(async () => this.#overCap())
   }
 
-  /** Writes the session's run state again (`settle`), after one of its questions moved to another addressee: whom it
-   *  waits on follows the question. Nothing once finished. */
+  /** Writes the session's run state again (`settle`), after one of its questions moved to another addressee (whom it
+   *  waits on follows the question), or its run got a question a thread it started asked it (a turn may have left it
+   *  unanswered already). Nothing once finished. */
   resettle(): Promise<void> {
     return this.#command(async () => {
       if (this.#finished) return
@@ -2404,10 +2451,27 @@ export class SessionActor implements LiveCalls {
         capped: held,
         fromStarting,
       })
+      // Back at its turn, a chat has read what its run had. Its waits unknown (restore hasn't read them), it hasn't.
+      if (!running && this.#chat !== null && (run !== null || this.#waits !== null) && this.#atTurn(session)) {
+        this.#leftUnanswered(this.#pins.ceo)
+      }
       return true
     })
     if (this.#runId !== null) this.#ctx.runChanged?.(this.#runId)
     return wrote
+  }
+
+  /** The chat rests at its turn, so its run read each question a thread it started asked it that the run has
+   *  (`delivered_at`): one still open went unanswered by the turn that read it, and goes to that thread's person (its
+   *  opener, else `ceo`), with a note saying so (`fallBack`). */
+  #leftUnanswered(ceo: string | null): void {
+    const { store } = this.#ctx
+    for (const question of store.listQuestions({ addresseeSession: this.sessionId, status: "open" })) {
+      if (question.delivered_at === null) continue
+      const asker = store.getSession(question.session_id)
+      const person = asker === undefined ? null : approverOf(asker, ceo)
+      if (person !== null) fallBack(store, question.id, person, STARTER_TURN)
+    }
   }
 
   /**
@@ -2959,7 +3023,7 @@ export class SessionActor implements LiveCalls {
         kind: run.kind,
         session,
         runId,
-        pin: await this.#ctx.git.pin(session.repo_commit),
+        pin: await runCodeRoot(this.#ctx, session),
         log: this.#logOf(runId),
         llmConfig: provider.llm_config,
         turns: session.turns,
@@ -4654,17 +4718,16 @@ export class SessionActor implements LiveCalls {
       const frame = reported?.type === "result" ? (redactKey(reported, run?.provider ?? null) as Frame) : null
       // The office's own reason when no yian outcome says why.
       const said = reported === null && why !== null ? why : failed
+      const ending = { status, frame, why, failed: said, hint }
       this.#storeEnd({
         final,
-        workItem: status === "ended" ? session.work_item_id : null,
+        // An ask thread works on its asker's item, which goes on.
+        workItem: status === "ended" && !this.#ask ? session.work_item_id : null,
         why: why !== null && !ended ? why : null,
         runId,
         frame,
-        result: !this.#thread
-          ? null
-          : result !== null
-            ? cutResult(result)
-            : threadResult({ status, frame, why, failed: said, hint }),
+        result: !this.#thread || this.#ask ? null : result !== null ? cutResult(result) : threadResult(ending),
+        ask: this.#ask ? this.#askEnd(session, ending, result) : null,
       })
       // With a worker alive, its last frames would show the runs again: its exit forgets them.
       if (this.#run === null || this.#run.exited || this.#run.parked) this.#forgetRuns(this.#finishedRuns)
@@ -4699,6 +4762,7 @@ export class SessionActor implements LiveCalls {
         const result = end.result === null ? {} : { result: end.result }
         const updated = store.updateSession(this.sessionId, { ...notWaiting(end.final), ...result })
         if (end.why !== null && end.runId !== null) store.endRun(end.runId, end.why)
+        if (end.ask !== null) this.#settleAsked(end.ask)
         return updated
       })
     } catch (error) {
@@ -4724,6 +4788,40 @@ export class SessionActor implements LiveCalls {
       if (end.runId !== null) await hooks.notify("runFinished", finished, end.runId, end.frame)
       await hooks.notify("sessionEnded", finished)
     })()
+  }
+
+  /** What the ask thread's end, as `ending` says it (and `result`, when its end says why in place of its run), does to
+   *  its question: a run that succeeded with an answer (its output as text, cut to `SOP_RESULT_BYTES`) answers it;
+   *  anything else, a blank answer included, hands it to the thread's person with a note saying how the thread
+   *  ended. */
+  #askEnd(
+    session: SessionRecord,
+    ending: { status: "ended" | "failed"; frame: Frame | null; why: string | null; failed: string; hint: string | null },
+    result: string | null,
+  ): AskEnd | null {
+    const question = session.question_id
+    if (question === null) return null
+    const { frame } = ending
+    const output = frame?.type === "result" && frame.status === "succeeded" ? frame.output : undefined
+    if (result === null && typeof output === "string" && output.trim() !== "") {
+      return { question, answer: cutResult(outputText(output)) }
+    }
+    const how = result ?? (output === undefined ? threadResult(ending) : "It gave no answer.")
+    const person = this.#approverNow(session)
+    return person === null ? null : { question, person, note: unanswered(session.person, how) }
+  }
+
+  /** Answers the ask thread's question, or hands it to its person, as `ask` says, inside the end's transaction; only
+   *  while the question is open and still this thread's: one the asking call closed, another answered or the person
+   *  took is left as it is. */
+  #settleAsked(ask: AskEnd): void {
+    const { store } = this.#ctx
+    const question = store.getQuestion(ask.question)
+    if (question === undefined || question.status !== "open" || !mayAnswer(question, { session: this.sessionId })) {
+      return
+    }
+    if ("answer" in ask) store.answerQuestion(question.id, ask.answer, "text", { session: this.sessionId })
+    else fallBack(store, question.id, ask.person, ask.note)
   }
 
   /** Drops what the transcript cache and the live relay hold of runs `runIds`. */
@@ -4771,7 +4869,7 @@ export class SessionActor implements LiveCalls {
         kind: "advance",
         session,
         runId,
-        pin: await this.#ctx.git.pin(session.repo_commit),
+        pin: await runCodeRoot(this.#ctx, session),
         log: this.#logOf(runId),
         llmConfig: provider?.llm_config ?? null,
         turns: session.turns,
@@ -4819,7 +4917,7 @@ export class SessionActor implements LiveCalls {
         kind: "advance",
         session,
         runId,
-        pin: await this.#ctx.git.pin(session.repo_commit),
+        pin: await runCodeRoot(this.#ctx, session),
         log,
         llmConfig: provider?.llm_config ?? null,
         turns: session.turns,

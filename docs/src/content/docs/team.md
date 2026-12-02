@@ -52,12 +52,29 @@ A session's id in your employee's reply shows as a link named after that session
 Your employee asks people with `ask_question`. A question to you, the chat's person, takes the prompt's place as a
 card: pick an answer or type one, or talk it through first with "Chat about this" (ctrl+o). In a chat, a message you
 send while it is open answers it; an SOP thread's questions are answered only on their card. They may also ask their
-manager, who gets a work item for it, or anyone in the company by handle.
+manager, who gets a work item for it, anyone in the company by handle, such as `@kai`, or, from an SOP thread, the
+chat it was started from (`starter`).
+
+- **Another employee** answers in an ask thread of their own, on their own model. It reads the asking session's
+  folder and the work items, and nothing else: whatever their `harness_policy` says, it can't change files, run
+  commands, reach the network, ask anyone or start anything. It runs OpenCorp's own ask flow, never a file in your
+  company repo, and its mode stays `dontAsk`. Its reply is the answer. It takes no message; you may stop
+  it. It counts toward that employee's `max_sop_threads`, and spends from the same cost cap as the chat or thread
+  that asked.
+- **The starter chat** gets the question as a message, once, and your employee answers it there with
+  `answer_question`. A thread started from another SOP thread, or from a chat that has ended, asks you instead.
+
+A question asked of someone else comes to you, the asking chat's or thread's person, as a card with a note saying
+why, when:
+
+- the ask thread ends without an answer: it failed, or you stopped it;
+- the starter chat's turn that read the question ends without an answer, or the chat ends;
+- the person asked leaves the company.
 
 Only the person asked answers a card, chats about it, sends it back or stops it. Anyone else sees one line above the
 prompt, such as `@minh asks: Which database? · waiting on @kai`, and what they type is a message to the chat. In your
 own chat, `/take` answers a question waiting on someone else yourself: its card comes to you, with a note that you
-took it.
+took it, and an ask thread working on it stops.
 
 ## Hire
 
@@ -159,9 +176,10 @@ A person starts a thread, or your employee starts one from any of its chats and 
   counts as the file it leads to, which must be a regular file in the repo). A start is refused when a module the SOP
   reaches is imported under another alias by any flow the company lists or the office runs (those in `shared/flows/`),
   at the thread's commit or at your latest commit, whose rules judge it; and while such a flow, or a `person.yaml`,
-  doesn't load, since its aliases can't be known. A thread that starts at an older commit is refused when a module it
-  reaches changed since, or is over 4 MiB: each must be in your latest commit at the same path, as a plain file with
-  the same contents. Start it from your latest commit instead.
+  doesn't load, since its aliases can't be known; `opencorp doctor` names each such file and why it doesn't load. A
+  thread that starts at an older commit is refused when a module it reaches changed since, or is over 4 MiB: each must
+  be in your latest commit at the same path, as a plain file with the same contents. Start it from your latest commit
+  instead.
 - **Your employee's start** is also a tool call, `host sop start <name>`, decided as starting a Codex session is: a
   deny rule refuses it, and an ask rule or `ask` mode asks the thread's person on a card before it starts. A person's
   start asks nothing, so while a rules file doesn't load it is refused, saying which.

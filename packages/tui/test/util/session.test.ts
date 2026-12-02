@@ -41,6 +41,8 @@ describe("util.session", () => {
         { id: "profile", person: "minh", kind: "profile_manager", harness: "yian" },
         // An SOP thread by its name.
         { id: "sop", person: "minh", kind: "sop", harness: "yian", name: "issue-to-pr r1" },
+        // An ask thread, in which an employee answers another thread's question, by its kind.
+        { id: "ask", person: "kai", kind: "ask", harness: "yian" },
         // Someone the office no longer lists, by their bare handle, as the session list names them.
         { id: "gone", person: "thanh", kind: "main", harness: "yian" },
       ],
@@ -53,6 +55,7 @@ describe("util.session", () => {
       side: "@minh · side chat",
       profile: "@minh · profile",
       sop: "@minh · issue-to-pr r1",
+      ask: "kai · ask thread",
       gone: "thanh · chat",
     })
   })

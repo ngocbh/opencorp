@@ -904,6 +904,7 @@ export function createFakeOffice(
     // As the office: Codex doesn't follow the mode yet.
     if (session(id).harness === "codex")
       throw fail(422, "not_supported", "a Codex session runs on Codex's own model and login")
+    if (session(id).kind === "ask") throw fail(409, "mode_fixed", "an ask thread asks no one: it stays in dontAsk")
     const s = liveSession(id)
     return upsertSession({ ...s, mode: body.mode, updated_at: now() })
   }

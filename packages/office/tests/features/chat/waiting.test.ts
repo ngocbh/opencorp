@@ -23,7 +23,6 @@ import {
   GATE_ANSWER,
   GATE_FILES,
   free,
-  KAI,
   LAN,
   makeActor,
   makeHarness,
@@ -333,18 +332,6 @@ test("ask user waits on the opener else the pinned ceo", async () => {
   expect(await a.actor.prompt("A")).toBe("answer")
   await waitFor(() => status(o, a.sid) !== "waiting" && state(o, a.sid).waiting_on.length === 0, {
     what: "no longer waiting",
-  })
-})
-
-test("ask manager waits on its items assignee even an agent", async () => {
-  const fake = await fakeLlm()
-  fake.script(ASK_MANAGER)
-  const o = await chatOffice(fake, { files: KAI })
-  const { actor, sid } = await startActor(o)
-  await actor.prompt("hi")
-  await card(o, sid, "ask_question")
-  await waitFor(() => JSON.stringify(waits(o, sid)) === JSON.stringify(["waiting", ["kai"]]), {
-    what: "waiting on kai",
   })
 })
 

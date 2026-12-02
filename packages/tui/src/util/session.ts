@@ -55,6 +55,7 @@ const KIND_NAME: Record<Exclude<Session["kind"], "instrument">, string> = {
   side: "side chat",
   profile_manager: "profile",
   sop: "SOP thread",
+  ask: "ask thread",
 }
 
 /**

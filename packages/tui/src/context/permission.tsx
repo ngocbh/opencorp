@@ -30,11 +30,12 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
     }
 
     /** The session's mode while it can be switched, else null: a Codex or Claude Code session (which runs under its
-     *  employee's permission and asks nothing) or one with no live run. */
+     *  employee's permission and asks nothing), an ask thread (which stays in dontAsk: it asks no one) or one with no
+     *  live run. */
     function mode(sessionID: string): SessionMode | null {
       const session = latest(sessionID)
-      if (!session || session.harness === "codex" || session.harness === "claude" || !LIVE.includes(session.status))
-        return null
+      if (!session || session.harness === "codex" || session.harness === "claude" || session.kind === "ask") return null
+      if (!LIVE.includes(session.status)) return null
       return session.mode ?? "auto"
     }
 
