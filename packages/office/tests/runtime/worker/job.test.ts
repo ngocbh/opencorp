@@ -160,6 +160,7 @@ test("a bad job error holds no input value", () => {
     "sk-extra-key": "sk-value",
     groups: { ask_user: [] },
   }
+  const injected = ["sk-secret-0123456789", "sk-relative-pin", "sk-extra-key", "sk-value"]
   let caught: unknown
   try {
     parseJob(data)
@@ -169,7 +170,8 @@ test("a bad job error holds no input value", () => {
   expect(caught).toBeInstanceOf(JobError)
   const error = caught as JobError
   expect(error.message).not.toContain("sk-")
-  expect(inspect(error)).not.toContain("sk-")
+  // Value by value: the inspected stack names the checkout's path, which may hold "sk-" itself.
+  for (const value of injected) expect(inspect(error)).not.toContain(value)
   expect(error.message).toContain("pin")
   expect(error.cause).toBeUndefined()
   expect("cause" in error).toBe(false)
