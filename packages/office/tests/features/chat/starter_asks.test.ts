@@ -31,6 +31,7 @@ import {
   LAN,
   makeHarness,
   noWorkersLeft,
+  replyRunning,
   running,
   status,
   texts,
@@ -325,6 +326,9 @@ test("a starter chat that ends with the question hands it to the thread's person
   const thread = await consult(h, chat)
   const q = await questionOf(h, thread.id)
   await fake.waitForRequests(2)
+  // End cuts only a reply its actor has seen start: one it hasn't seen yet runs on, so the chat would end only once
+  // the held model call is released.
+  await replyRunning(h)
   await h.harness.end(chat.id)
   await until(h, chat.id, "ended")
   fake.release()
