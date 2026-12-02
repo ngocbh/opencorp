@@ -47,10 +47,11 @@ test("a session is read by its id behind sign-in, every kind of it", async () =>
 test("stop ends an SOP or ask thread for its person alone, and no other session", async () => {
   const office = makeOffice()
   const ended: string[] = []
-  office.harness = standInHarness({ end: async (id) => void ended.push(id) })
+  office.harness = standInHarness({ end: async (id, options) => void ended.push(`${id} ${options?.by}`) })
   const hq = await makeHq(office)
-  const sop = thread(office, "ava")
-  const ask = office.store.createSession(session({ kind: "ask", opened_by: "ava", question_id: null }))
+  const head = await office.git.head()
+  const sop = thread(office, "ava", { repo_commit: head })
+  const ask = office.store.createSession(session({ kind: "ask", opened_by: "ava", question_id: null, repo_commit: head }))
   const chat = office.store.createSession(session({ opened_by: CEO }))
   const ceo = await signedIn(hq)
   // The CEO answers for a session nobody opened, but these threads are ava's. A browser sends every write a JSON
@@ -66,7 +67,8 @@ test("stop ends an SOP or ask thread for its person alone, and no other session"
   expect(ended).toEqual([])
   const ava = await signedInAs(hq, "ava")
   for (const s of [sop, ask]) expect((await ava.post(`/api/sessions/${s.id}/end`, {})).json()).toEqual({ ok: true })
-  expect(ended).toEqual([sop.id, ask.id])
+  // As who stopped it.
+  expect(ended).toEqual([`${sop.id} ava`, `${ask.id} ava`])
 })
 
 test("a stop from another site is refused before anything happens", async () => {
@@ -96,7 +98,7 @@ test("dismiss takes a thread's result away for its person alone", async () => {
     },
   })
   const hq = await makeHq(office)
-  const sop = thread(office, "ava", { status: "ended", result: "Done." })
+  const sop = thread(office, "ava", { status: "ended", result: "Done.", repo_commit: await office.git.head() })
   const refused = await (await signedIn(hq)).post(`/api/sessions/${sop.id}/result/dismiss`, {})
   expect([refused.status, (refused.json() as Body).error]).toEqual([403, "forbidden"])
   const ok = await (await signedInAs(hq, "ava")).post(`/api/sessions/${sop.id}/result/dismiss`, {})

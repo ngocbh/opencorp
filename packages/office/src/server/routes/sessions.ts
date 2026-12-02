@@ -18,7 +18,8 @@ import {
 import { z } from "zod"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 import { strip } from "../../util/redact.ts"
-import { approverAt, type SessionHarness } from "../../runtime/sessions/harness.ts"
+import type { SessionHarness } from "../../runtime/sessions/harness.ts"
+import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../../runtime/sessions/people.ts"
 import { checkRaise } from "../../runtime/sessions/cap.ts"
 import { pageOf, type TranscriptPage } from "../../features/chat/transcript.ts"
 import type { SessionRecord } from "../../runtime/store/store.ts"
@@ -238,38 +239,35 @@ export async function withdraw(ctx: RequestContext, params: Params) {
   return { ok: true }
 }
 
-/** Esc: stop the running reply and its calls; the session stays open. Refused as `mayStop` says. */
+/** Esc, as the request's person, who must be one of the session's people (`mayAct`): stop the running reply and its
+ *  calls; the session stays open. */
 export async function interrupt(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "POST /sessions/:id/interrupt")
-  await mayStop(ctx, params.id!, "interrupt")
-  await harnessCall(() => actor.interrupt(params.id!))
+  const by = actingPerson(ctx)
+  await mayAct(ctx, params.id!, by, "press Esc on")
+  await harnessCall(() => actor.interrupt(params.id!, { by }))
   return { ok: true }
 }
 
-/** The sessions only their person stops: an SOP or ask thread, whose End is Stop. */
-const STOPPED_BY_PERSON: ReadonlySet<string> = new Set(["sop", "ask"])
-
-/** Refused 403 `forbidden`, before anything else happens, unless the request's person may `what` (stop or interrupt)
- *  session `id`: an SOP or ask thread, and a Codex or Claude Code session of one, only the thread's person; a chat and
- *  its sessions anyone who may chat. A session that doesn't exist passes, for the harness's 404. */
-async function mayStop(ctx: RequestContext, id: string, what: string): Promise<void> {
-  const { store } = ctx.office
+/**
+ * Refused before anything else happens unless `by` is one of the people of session `id` (`checkAct`): a chat's
+ * opener and the CEO, the employee's approver (else 403 `not_your_chat`); an SOP or ask thread's person (else 403
+ * `forbidden`). A Codex or Claude Code session does the work of the chat or thread it is an instrument of, whose
+ * people act on it. A session that doesn't exist passes, for the harness's 404; the harness checks again.
+ */
+async function mayAct(ctx: RequestContext, id: string, by: string, what: string): Promise<void> {
+  const { store, git } = ctx.office
   const session = store.getSession(id)
-  // A thread's Codex or Claude Code session does the thread's work: stopping it stops part of the thread.
-  const thread = session?.instrument_of == null ? session : store.getSession(session.instrument_of)
-  if (thread === undefined || !STOPPED_BY_PERSON.has(thread.kind)) return
-  const person = await ctx.office.approver(thread)
-  if (person !== actingPerson(ctx)) {
-    throw new HttpError(403, "forbidden", `only ${person === null ? "the thread's person" : `@${person}`} may ${what} it`)
-  }
+  if (session !== undefined) await harnessCall(() => checkAct(git, store, session, by, what))
 }
 
-/** End the session (interrupting a busy reply first); a session already ending is left as it is. Refused as `mayStop`
- *  says. */
+/** End the session as the request's person, who must be one of its people (`mayAct`), interrupting a busy reply
+ *  first; a session already ending is left as it is. An SOP or ask thread's End is its Stop. */
 export async function end(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "POST /sessions/:id/end")
-  await mayStop(ctx, params.id!, "stop")
-  await harnessCall(() => actor.end(params.id!))
+  const by = actingPerson(ctx)
+  await mayAct(ctx, params.id!, by, "end")
+  await harnessCall(() => actor.end(params.id!, { by }))
   return { ok: true }
 }
 
@@ -294,29 +292,30 @@ export async function costCap(ctx: RequestContext, params: Params, body: unknown
   return harnessCall(() => actor.setCostCap(params.id!, cost_cap_usd, { by }))
 }
 
-/** Dismiss an ended SOP thread's result, which clients then stop showing. Only the thread's person may (403
- *  `forbidden`, before anything else happens); the harness and the store check again. */
+/** Dismiss an ended SOP thread's result, which clients then stop showing. Only the thread's person, or one of the
+ *  people of the chat or thread it was started from, may (`checkDismiss`: 403 `not_your_chat` or `forbidden`, before
+ *  anything else happens); the harness and the store check again. */
 export async function dismissResult(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "POST /sessions/:id/result/dismiss")
   const by = actingPerson(ctx)
-  const session = ctx.office.store.getSession(params.id!)
-  // A session that doesn't exist passes, for the harness's 404.
-  if (session !== undefined) {
-    const person = await approverAt(ctx.office.git, session)
-    if (person !== by) {
-      throw new HttpError(403, "forbidden", `only ${person === null ? "the thread's person" : `@${person}`} may dismiss its result`)
-    }
+  const { store, git } = ctx.office
+  const session = store.getSession(params.id!)
+  // A session that doesn't exist passes, for the harness's 404; one that isn't a thread is its 422.
+  if (session?.kind === "sop") {
+    const people = await dismissersAt(git, store, session)
+    await harnessCall(() => checkDismiss(store, session, people, by))
   }
   if (actor.dismissResult === undefined) throw new HttpError(422, "not_supported", "this office's sessions have no results")
   return harnessCall(() => actor.dismissResult!(params.id!, { by }))
 }
 
-/** Start an SOP thread of the session's employee from it, as the request's person typing there, from the session's
- *  newest run (`startSop`): the new thread, stored queued. 409 `not_live` while the session has no run to start from;
+/** Start an SOP thread of the session's employee from it, as the request's person typing there, who must be one of its
+ *  people (403 `not_your_chat`, `forbidden` for a thread's), from the session's newest run (`startSop`): the new
+ *  thread, stored queued. 409 `not_live` while the session has no run to start from;
  *  the harness refuses as a start is refused. Only input names its flow doesn't take are refused here: until a start
  *  form checks them against the flow's input types, a missing input or one of the wrong type is found only when the run
  *  binds it, and the thread then fails. */
-export function startSop(ctx: RequestContext, params: Params, body: unknown) {
+export async function startSop(ctx: RequestContext, params: Params, body: unknown) {
   const { sop, inputs } = body as z.output<typeof StartSopRequest>
   const actor = harness(ctx, "POST /sessions/:id/sops")
   const session = stored(ctx, params.id!)
@@ -324,6 +323,10 @@ export function startSop(ctx: RequestContext, params: Params, body: unknown) {
   const runId = session.run_ids.at(-1)
   if (runId === undefined) throw new HttpError(409, "not_live", `session ${session.id} has no run to start from yet`)
   const typedBy = actingPerson(ctx)
+  if (typedBy !== session.opened_by) {
+    const people = await peopleAt(ctx.office.git, session)
+    await harnessCall(() => checkPeople(session, people, typedBy, "start SOP threads from"))
+  }
   return harnessCall(() => actor.startSop!(sop, inputs, { session: session.id, runId, typedBy }))
 }
 

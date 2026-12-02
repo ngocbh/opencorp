@@ -65,6 +65,7 @@ export const ERROR_CODES = [
   "not_open",
   "not_resumable",
   "not_supported",
+  "not_your_chat",
   "origin_not_allowed",
   "pair_code_invalid",
   "password_changed",

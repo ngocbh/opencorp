@@ -7,7 +7,7 @@ import { useTheme } from "../../context/theme"
 import { clearFirst, useBindings, useOpenCorpModeStack } from "../../keymap"
 import { EmptyBorder } from "../../ui/border"
 import { useToast } from "../../ui/toast"
-import { OfficeError, OfficeUnavailable, isNotImplemented, statusLabel } from "@opencorp/client"
+import { OfficeError, OfficeUnavailable, isNotImplemented, isNotYourChat, statusLabel } from "@opencorp/client"
 import { errorMessage } from "../../util/error"
 import { interruptible, LIVE } from "../../util/status"
 import { costCapArgument, dollars, useCostCap } from "../../component/cost-cap"
@@ -64,7 +64,9 @@ export function SideChat(props: {
   onBack: () => void
   /** Called as a message is sent, before the office answers; returns an undo for a send that fails. */
   onSend: () => (() => void) | void
-  onInterrupt: () => void
+  /** Called as Esc interrupts, before the office is asked; returns an undo for an Esc the office refuses because the
+   *  viewer isn't one of the side chat's people. */
+  onInterrupt: () => (() => void) | void
 }) {
   const office = useOffice()
   const toast = useToast()
@@ -152,8 +154,11 @@ export function SideChat(props: {
   function interrupt() {
     const s = props.session
     if (!s || !interruptible(s.status)) return
-    props.onInterrupt()
-    office.client.sessions.interrupt(s.id).catch(fail)
+    const undo = props.onInterrupt()
+    office.client.sessions.interrupt(s.id).catch((error: unknown) => {
+      if (isNotYourChat(error)) undo?.()
+      fail(error)
+    })
   }
 
   /** Empties the box; false when it is empty or its text is on its way to the office. */

@@ -4,6 +4,7 @@ import {
   endedRun,
   inputRows,
   isLive,
+  mayDismiss,
   mayStop,
   newest,
   pausedNote,
@@ -63,6 +64,25 @@ test("only a live thread's person may stop it: its opener, else the CEO", () => 
   expect(mayStop(s("1", { status: "ended", result: "Done." }), "ann", "ceo")).toBe(false)
   expect(mayStop(s("1"), undefined, "ceo")).toBe(false)
   expect([isLive(s("1", { status: "waiting" })), isLive(s("1", { status: "failed" }))]).toEqual([true, false])
+})
+
+test("a thread's result is dismissed by its person or by one of the people of the chat it was started from", () => {
+  const chat = s("C", { kind: "main", opened_by: "lan" })
+  const from = { session_id: "C", run_id: "R0", node_id: null, trusted: false }
+  const ended = s("1", { status: "ended", result: "Done.", started_from: from })
+  const sessions = [chat, ended]
+  expect(["ann", "lan", "ceo", "bo"].map((who) => mayDismiss(ended, who, "ceo", sessions))).toEqual([
+    true,
+    true,
+    true,
+    false,
+  ])
+  // Its chat not in the state: its person alone.
+  expect(["ann", "lan"].map((who) => mayDismiss(ended, who, "ceo", [ended]))).toEqual([true, false])
+  // Nothing to dismiss once dismissed, nor while it runs, nor for nobody.
+  expect(mayDismiss({ ...ended, result_dismissed_at: T }, "ann", "ceo", sessions)).toBe(false)
+  expect(mayDismiss(s("2", { result: null }), "ann", "ceo", sessions)).toBe(false)
+  expect(mayDismiss(ended, undefined, "ceo", sessions)).toBe(false)
 })
 
 test("an input shows a string as it is and anything else as JSON", () => {

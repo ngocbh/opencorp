@@ -1,4 +1,4 @@
-import { isNotImplemented, OfficeError, openQuestions } from "@opencorp/client"
+import { dismissers, isNotImplemented, OfficeError, openQuestions } from "@opencorp/client"
 import type { Question, Session } from "@opencorp/protocol"
 import type { RGBA, TextareaRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
@@ -18,7 +18,7 @@ import { QuestionCard } from "../chat/card"
 import { PaneKeys } from "./instrument-view"
 import { PermissionPrompt } from "./permission"
 import { RunView } from "./run-view"
-import { addressedTo, sessionOwner } from "./speakers"
+import { addressedTo, ceoOf, sessionOwner } from "./speakers"
 import { liveThread, pauseNote, stateOf, statusOf, threadName, useRunEnds } from "./threads"
 
 /** The pane's keys while a thread's Stop waits for a y or an n. */
@@ -29,8 +29,9 @@ const CONFIRM_PRIORITY = 4
  * open questions, a card for each one the viewer answers (no "Chat about this", and no Esc stop: a thread takes no
  * interrupt yet) and a line for each waiting on someone else, which the thread's person may answer themselves (ctrl+t);
  * a box for its inbox of messages while it runs (an ask thread has none, and one the office says its flow lacks goes);
- * Stop (ctrl+s, then y), its person's alone; and once it ends its result, which its person dismisses (ctrl+r). Moving or taking back a
- * message isn't offered: a thread keeps no transcript of them. The header and footer are the instrument pane's.
+ * Stop (ctrl+s, then y), its person's alone; and once it ends its result, which its person, or one of the people of the
+ * chat it was started from, dismisses (ctrl+r). Moving or taking back a message isn't offered: a thread keeps no
+ * transcript of them. The header and footer are the instrument pane's.
  */
 export function ThreadPane(props: {
   sessionID: string
@@ -74,7 +75,16 @@ export function ThreadPane(props: {
     const t = thread()
     return !live() && t?.kind === "sop" ? (t.result ?? null) : null
   })
-  const dismissable = createMemo(() => result() !== null && !thread()?.result_dismissed_at && me() === approver())
+  // Its people dismiss it, and those of the chat it was started from.
+  const starter = createMemo(() => {
+    const from = thread()?.started_from?.session_id
+    return from ? office.state.sessions.find((s) => s.id === from) : undefined
+  })
+  const dismissable = createMemo(() => {
+    const t = thread()
+    if (!t || result() === null || t.result_dismissed_at) return false
+    return me() !== undefined && dismissers(t, ceoOf(people()), starter()).includes(me()!)
+  })
   // A live SOP thread may take messages; the office says when its flow has no inbox of them, which every view of the
   // thread then knows. The box that heard it stays, holding what was typed, but sends nothing more; the next has none.
   const takes = createMemo(() => thread()?.kind === "sop" && live() && state() !== "queued" && card() === undefined)

@@ -6,6 +6,11 @@ import type { Person, Question, Session } from "@opencorp/protocol"
  */
 export function sessionOwner(session: Pick<Session, "opened_by"> | undefined, people: readonly Person[]) {
   if (session?.opened_by) return session.opened_by
+  return ceoOf(people)
+}
+
+/** The company's CEO as far as `people` tell: its one human with no manager, else undefined. */
+export function ceoOf(people: readonly Person[]): string | undefined {
   const top = people.filter((p) => p.kind === "human" && !p.manager)
   return top.length === 1 ? top[0]!.handle : undefined
 }

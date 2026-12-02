@@ -13,6 +13,7 @@ import { answerOf, cardOf, type Card } from "./card"
 import {
   endedRun,
   inputRows,
+  mayDismiss,
   mayStop,
   newest,
   pausedNote,
@@ -419,7 +420,7 @@ function Result(props: { thread: Session; onRead: (session: Session) => void }) 
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string>()
   const dismissed = () => (props.thread.result_dismissed_at ?? null) !== null
-  const mine = () => office.me() !== undefined && personOf(props.thread, office.state.company?.ceo) === office.me()
+  const mine = () => mayDismiss(props.thread, office.me(), office.state.company?.ceo, office.state.sessions)
   async function dismiss() {
     setBusy(true)
     try {

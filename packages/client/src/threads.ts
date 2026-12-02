@@ -62,3 +62,35 @@ export function threadNote(
   if (thread.status !== "waiting" || asking || thread.capped) return null
   return thread.model_note ?? null
 }
+
+/**
+ * `session`'s people, as the office counts them, each once: a chat's opener and the CEO, `ceo`, who answers for every
+ * session nobody opened; an SOP or ask thread's person. Only they press Esc on it, end it, start SOP threads from it
+ * and dismiss the threads started there. The office decides: a client uses this to offer only what they may do.
+ */
+export function sessionPeople(session: Pick<Session, "kind" | "opened_by">, ceo: string | null | undefined): string[] {
+  const opener = session.opened_by ?? null
+  if (isThread(session)) return [opener ?? ceo].filter((handle): handle is string => !!handle)
+  return [...new Set([opener, ceo].filter((handle): handle is string => !!handle))]
+}
+
+/** Who may dismiss `thread`'s result, each once: its people, and those of `from`, the session it was started from,
+ *  when the client holds it. */
+export function dismissers(
+  thread: Pick<Session, "kind" | "opened_by">,
+  ceo: string | null | undefined,
+  from?: Pick<Session, "kind" | "opened_by">,
+): string[] {
+  return [...new Set([...sessionPeople(thread, ceo), ...(from ? sessionPeople(from, ceo) : [])])]
+}
+
+/** The statuses of a session that has stopped or is stopping. */
+const OVER: ReadonlySet<Session["status"]> = new Set(["ending", "ended", "failed", "interrupted"])
+
+/** Who stopped `session`, a thread (`stopped by @lan`), or ended it, a chat (`ended by @lan`), `you` when that was
+ *  `viewer`; null while it runs, and when nobody did. */
+export function endedBy(session: Pick<Session, "kind" | "status" | "ended_by">, viewer?: string): string | null {
+  const by = session.ended_by ?? null
+  if (by === null || !OVER.has(session.status)) return null
+  return `${isThread(session) ? "stopped" : "ended"} by ${by === viewer ? "you" : `@${by}`}`
+}

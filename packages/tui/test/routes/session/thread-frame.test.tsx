@@ -8,6 +8,7 @@
 // message.
 import type { RunNode, RunNodeView, Session } from "@opencorp/protocol"
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { newToken, tokenSha256 } from "@opencorp/client/node"
 import { createFakeOffice, createStub, type FakeOffice } from "../../fixture/fake-office"
 import { bootFrame } from "../../fixture/frame"
 import { until } from "../../fixture/until"
@@ -327,6 +328,37 @@ test("only the thread's person gets Stop: someone else's thread shows none, and 
     f = app.frame()
     expect(pane(f)).not.toContain("Stop hers r1?")
     expect(posts(fake, `/sessions/${t.id}/end`)).toEqual([])
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
+test("the chat's opener dismisses the result of a thread the CEO started there, and who did is kept", async () => {
+  const { fake, chat } = office()
+  const token = newToken()
+  fake.state.people.push({
+    handle: "ava",
+    name: "Ava",
+    kind: "human",
+    title: "R",
+    manager: "ngocbh",
+    devices: [{ name: "pc", token_sha256: tokenSha256(token) }],
+  })
+  chat.opened_by = "ava"
+  // The CEO's start in ava's chat: the thread answers to the CEO.
+  const from = { session_id: chat.id, run_id: "RCHAT", node_id: null, trusted: false }
+  const done = thread(fake, chat, "done r5", { status: "ended", result: "Merged PR 7.", started_from: from })
+  ended(fake, done, "R5", "finished")
+  const app = await bootFrame({ ...createStub(fake), person: "ava", token }, { sessionID: chat.id }, { width: 120, height: 34 })
+  try {
+    await app.until((f) => f.includes("@minh auto ·") && f.includes("✓ done r5"))
+    await click(app, "done r5")
+    let f = await app.until((f) => pane(f).includes("Merged PR 7."))
+    expect(pane(f)).toContain("ctrl+r dismiss")
+    app.input.pressKey("r", { ctrl: true })
+    f = await app.until((f) => pane(f).includes("Result · dismissed"))
+    expect(fake.state.sessions.find((s) => s.id === done.id)!.result_dismissed_by).toBe("ava")
   } finally {
     await app.stop()
     fake.stop()

@@ -32,6 +32,11 @@ your prompt. A message they read just before you take it back or delete it stays
 | Ctrl+C | While your employee works, stops them and keeps what you typed. Otherwise it clears what you typed |
 | ↑ at the top of the prompt | Takes back your newest message they haven't read, then the one before it, each on its own line ahead of what you typed. With none, brings back what you sent or cleared |
 
+A chat's people are whoever opened it and your CEO, who answers for your employees. Only they stop your employee
+with Esc, end the chat (`/end`, `/exit` or `opencorp end`), start SOP threads from it, and dismiss the results of the
+threads started there; anyone else who writes in the chat is told whose chat it is. The office keeps who did each: a
+toast says when someone else pressed Esc, and an ended chat says who ended it.
+
 `/model` picks the model of your employee's next replies, from the office's connections. Another model of the chat's
 connection takes over at the next reply, in the same chat run: a reply under way finishes on its model, and the
 commands and Codex or Claude Code turns your employee started keep running. Your employee reads the switch as
@@ -160,14 +165,15 @@ employee, such as `fix-bugs r1`.
 
 ### Starting a thread
 
-A person starts a thread, or your employee starts one from any of its chats and threads.
+A person starts a thread, or your employee starts one from any of its chats and threads. Only a chat's or
+thread's people start threads from it.
 
 - **What it takes.** A thread your employee starts, or one that the chat's or thread's approver starts there, takes
   that session's mode, a copy of its session rules, its folder, company commit, connection and model, and its person:
   it never starts looser than the session it came from. Your rules files apply beside the copy, and the stricter rule
-  wins. Anyone else's start begins as a new chat does: `auto`, no session rules, the company's latest commit, your
-  employee's own model, and the person who started it as its person. Only a thread's person changes its mode or rules
-  later.
+  wins. Your CEO's start in a chat someone else opened begins as a new chat does: `auto`, no session rules, the
+  company's latest commit, your employee's own model, and your CEO as its person. Only a thread's person changes its
+  mode or rules later.
 - **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
   thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take,
   or already runs up the chain of threads it would start from; or the thread's person isn't, or is no longer, a person
@@ -197,7 +203,8 @@ A person starts a thread, or your employee starts one from any of its chats and 
   gets it.
 - When someone other than that chat's or thread's approver started the thread there, its result, and any question it
   asks the chat, says who did: `started here by @lan`.
-- The result stays with the thread until its person dismisses it.
+- The result stays with the thread until its person, or one of the people of the chat it was started from,
+  dismisses it.
 - Ending the chat a thread was started from leaves the thread running.
 - When someone leaves the company (their folder goes from `people/`), the office stops the threads of theirs, if
   they are an employee, and every thread whose person they were, with the reason `person_removed`. It checks again

@@ -51,6 +51,7 @@ import {
 } from "../../runtime/runs/outcomes.ts"
 import type { LiveRun } from "../../runtime/runs/records.ts"
 import { type AnswerKind, approverOf } from "../../runtime/sessions/harness.ts"
+import { checkPeople, peopleOf } from "../../runtime/sessions/people.ts"
 import {
   InvalidTransition,
   NotAddressed,
@@ -878,7 +879,8 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Takes a message from `by` (the owner when null) and resolves once the run has it. The flow's exit command
-   * (`/exit`) is End, and gets `turn`. The notes held since Esc go to the run with the message.
+   * (`/exit`) is End, and gets `turn`: only from one of the chat's people (`checkPeople`, 403 `not_your_chat`), who is
+   * kept as who ended it. The notes held since Esc go to the run with the message.
    *
    * While the model asks the thread's person on the run (`ask_question` with no `to`), the person's message answers
    * it (`answer`); anyone else's is only a message, and the question stays open. Otherwise it goes
@@ -909,9 +911,14 @@ export class SessionActor implements LiveCalls {
       }
       if (inbox !== null) throw new HarnessError(422, "not_supported", "a chat takes messages only in its own inbox")
       if (text === (await this.#chatOf(session)).exit) {
+        // Only the chat's people end it.
+        if (by !== null && by !== session.opened_by) {
+          checkPeople(session, peopleOf(session, (await this.#pinsOf(session)).ceo), by, "end")
+        }
         // The chat ends: the notes held since Esc have no one left to tell.
         this.#heldNotes.length = 0
         await this.#end(session)
+        if (by !== null) this.#ctx.store.endedBy(this.sessionId, by)
         return null
       }
       // A session capped with no charge (a cap of 0, or a side chat reopened at its cap) has no item yet.

@@ -1,6 +1,6 @@
 // What HQ shows of SOP and ask threads: their names, which a person's list holds, a pause, who may stop one, and its
 // inputs.
-import { isThread, type ThreadState, threadNote } from "@opencorp/client"
+import { dismissers, isThread, sessionPeople, type ThreadState, threadNote } from "@opencorp/client"
 import type { Question, Session } from "@opencorp/protocol"
 
 /** Statuses of a thread that has ended. */
@@ -41,9 +41,23 @@ export function pausedNote(thread: Session, questions: Iterable<Question>): stri
 export const personOf = (thread: Pick<Session, "opened_by">, ceo: string | null | undefined) =>
   thread.opened_by ?? ceo ?? null
 
-/** Whether `viewer` may stop `thread`: it is live and theirs. The office checks again. */
+/** Whether `viewer` may stop `thread`: it is live, and they are one of its people (`sessionPeople`). The office checks
+ *  again. */
 export const mayStop = (thread: Session, viewer: string | undefined, ceo: string | null | undefined) =>
-  viewer !== undefined && isLive(thread) && personOf(thread, ceo) === viewer
+  viewer !== undefined && isLive(thread) && sessionPeople(thread, ceo).includes(viewer)
+
+/** Whether `viewer` may dismiss `thread`'s result: it has one not yet dismissed, and they are one of its people or of
+ *  the people of the session it was started from, when `sessions` holds it (`dismissers`). The office checks again. */
+export function mayDismiss(
+  thread: Session,
+  viewer: string | undefined,
+  ceo: string | null | undefined,
+  sessions: readonly Session[],
+): boolean {
+  if (viewer === undefined || (thread.result ?? null) === null || (thread.result_dismissed_at ?? null) !== null) return false
+  const from = thread.started_from ? sessions.find((x) => x.id === thread.started_from!.session_id) : undefined
+  return dismissers(thread, ceo, from).includes(viewer)
+}
 
 /** An SOP thread's inputs as rows of name and text: a string as it is, anything else as indented JSON. */
 export function inputRows(inputs: Record<string, unknown>): [string, string][] {

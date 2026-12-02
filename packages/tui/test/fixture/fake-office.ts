@@ -489,14 +489,22 @@ export function createFakeOffice(
     if (!LIVE.includes(s.status)) throw fail(409, "not_live", `session ${id} has no live run`)
     return s
   }
-  /** As the office, before anything else: only a thread's person may `what` (stop or interrupt) it, or a Codex or
-   *  Claude Code session of it, else `403 forbidden`. */
-  function mayStop(id: string, actor: string, what: string) {
+  /** As the office: a session's people. A chat's are its opener and the CEO; a thread's, its person. */
+  function peopleOf(s: Session): string[] {
+    if (s.kind === "sop" || s.kind === "ask") return [s.opened_by ?? ceo()]
+    return [...new Set([s.opened_by ?? ceo(), ceo()])]
+  }
+  /** `@a or @b`, as the office's refusals name them. */
+  const named = (people: string[]) => `only ${people.map((p) => `@${p}`).join(" or ")}`
+  /** As the office, before anything else: only a session's people may `what` (end, press Esc on) it, or a Codex or
+   *  Claude Code session of it: else `403 not_your_chat` for a chat, `403 forbidden` for a thread, whose act is Stop. */
+  function mayAct(id: string, actor: string, what: string) {
     const stored = session(id)
-    const thread = stored.instrument_of ? state.sessions.find((s) => s.id === stored.instrument_of) : stored
-    if (thread?.kind !== "sop" && thread?.kind !== "ask") return
-    const person = thread.opened_by ?? ceo()
-    if (actor !== person) throw fail(403, "forbidden", `only @${person} may ${what} it`)
+    const target = (stored.instrument_of && state.sessions.find((s) => s.id === stored.instrument_of)) || stored
+    const people = peopleOf(target)
+    if (people.includes(actor)) return
+    if (target.kind === "sop" || target.kind === "ask") throw fail(403, "forbidden", `${named(people)} may stop this thread`)
+    throw fail(403, "not_your_chat", `${named(people)} may ${what} this chat`)
   }
   /** Adds a side chat's user message to its question's discussion. */
   function discuss(side: Session, text: string) {
@@ -1347,8 +1355,10 @@ export function createFakeOffice(
       "POST",
       "/sessions/:id/interrupt",
       ({ params, actor }) => {
-        mayStop(params.id, actor, "interrupt")
-        interrupt(liveSession(params.id))
+        mayAct(params.id, actor, "press Esc on")
+        const s = liveSession(params.id)
+        interrupt(s)
+        upsertSession({ ...session(s.id), interrupted_by: actor, interrupted_at: now(), updated_at: now() })
         return Response.json({ ok: true })
       },
     ],
@@ -1356,17 +1366,20 @@ export function createFakeOffice(
       "POST",
       "/sessions/:id/end",
       ({ params, actor }) => {
-        mayStop(params.id, actor, "stop")
+        mayAct(params.id, actor, "end")
         const s = liveSession(params.id)
         if (s.status === "ending") return Response.json({ ok: true })
+        // Kept as who ended it, unless someone already is.
+        const by = { ended_by: s.ended_by ?? actor }
         // Stop: a thread ends now, its run cancelled, and an SOP thread keeps why as its result.
         if (s.kind === "sop" || s.kind === "ask") {
           const last = s.run_ids?.at(-1)
           if (last && runs.has(last)) putRun(last, s.id, { summary: { status: "interrupted", reason: "stopped" } })
           const result = s.kind === "sop" ? { result: "Stopped before it finished." } : {}
-          upsertSession({ ...s, status: "ended", waiting_on: [], ...result, updated_at: now() })
+          upsertSession({ ...s, status: "ended", waiting_on: [], ...result, ...by, updated_at: now() })
           return Response.json({ ok: true })
         }
+        upsertSession({ ...s, ...by, updated_at: now() })
         setStatus(s.id, "ending")
         setTimeout(() => session(s.id).status === "ending" && setStatus(s.id, "ended"), 20)
         return Response.json({ ok: true })
@@ -1393,12 +1406,18 @@ export function createFakeOffice(
       "/sessions/:id/result/dismiss",
       ({ params, actor }) => {
         const s = session(params.id)
-        // As the office: only the thread's person, checked first.
-        const person = s.opened_by ?? ceo()
-        if (actor !== person) throw fail(403, "forbidden", `only @${person} may dismiss its result`)
+        // As the office: only the thread's person, or one of the people of the chat it was started from, checked
+        // first.
+        const from = s.started_from ? state.sessions.find((x) => x.id === s.started_from!.session_id) : undefined
+        const people = [...new Set([...peopleOf(s), ...(from ? peopleOf(from) : [])])]
+        if (s.kind === "sop" && !people.includes(actor)) {
+          const code = from && from.kind !== "sop" && from.kind !== "ask" ? "not_your_chat" : "forbidden"
+          throw fail(403, code, `${named(people)} may dismiss its result`)
+        }
         if (s.kind !== "sop") throw fail(422, "not_supported", "only an SOP thread has a result")
         if (s.result == null) throw fail(409, "live", "this thread has no result yet")
-        return Response.json(servedSession(upsertSession({ ...s, result_dismissed_at: now(), updated_at: now() })))
+        const dismissed = { result_dismissed_at: now(), result_dismissed_by: actor }
+        return Response.json(servedSession(upsertSession({ ...s, ...dismissed, updated_at: now() })))
       },
     ],
     ["GET", "/runs/:id", ({ params }) => Response.json(runDetail(run(params.id)))],

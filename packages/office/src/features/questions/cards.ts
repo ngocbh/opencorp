@@ -277,7 +277,7 @@ export class Cards {
       const own = question.source === "approval" || (question.source === "ask_question" && question.asked_to === null)
       if (main && own) {
         try {
-          await this.actor.interrupt(asker.id, { question: questionId })
+          await this.actor.interrupt(asker.id, { question: questionId, by })
         } catch (error) {
           // Its run is gone: answer the question alone. An answer or End that came first wins.
           if (!(error instanceof HarnessError) || error.code === "not_open" || error.code === "ending") throw error

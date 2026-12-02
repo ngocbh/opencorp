@@ -66,8 +66,11 @@ import { usePathFormatter } from "../../context/path-format"
 import { useOffice } from "../../context/office"
 import { usePermission } from "../../context/permission"
 import {
+  endedBy,
   isAlreadyRead,
   isNotImplemented,
+  isNotYourChat,
+  isThread,
   modelLabel,
   OfficeError,
   OfficeUnavailable,
@@ -398,12 +401,36 @@ export function Session(props: SessionProps) {
       { defer: true },
     ),
   )
-  /** Esc: freezes the view; the turn after the stopped one starts from what it shows now. */
+  /** Esc: freezes the view; the turn after the stopped one starts from what it shows now. Returns an undo for an Esc
+   *  the office refuses, which leaves the view as it was unless something has replaced the freeze since. */
   function interrupt() {
+    const [was, start, view] = [frozen(), turnStart(), viewID()]
     // A harness steer joins the live turn, so the next message after it can still be the stopped turn's.
-    setFrozen(freeze(messages(), frozen(), harnessed() ? undefined : turnStart()))
+    const now = freeze(messages(), frozen(), harnessed() ? undefined : turnStart())
+    setFrozen(now)
     setTurnStart(assistantIds(messages()))
+    return () => {
+      if (viewID() !== view || frozen() !== now) return
+      setFrozen(was)
+      setTurnStart(start)
+    }
   }
+  // Someone else's Esc on the viewed session, said as it lands: its reply stopped though the viewer didn't stop it.
+  createEffect(
+    on(
+      () => [viewID(), viewSession()?.interrupted_at, viewSession()?.interrupted_by] as const,
+      ([id, at, by], prev) => {
+        if (!prev || prev[0] !== id || !at || at === prev[1] || !by || by === me()) return
+        toast.show({ message: `@${by} pressed Esc: the reply stopped`, variant: "info" })
+      },
+      { defer: true },
+    ),
+  )
+  /** Who ended the chat, once it has ended: `ended by @lan`. */
+  const ended = createMemo(() => {
+    const s = session()
+    return s && !isThread(s) ? endedBy(s, me()) : null
+  })
   /**
    * Ends the freeze as the user sends, before the office answers, so the new reply's first
    * message shows even if it streams in first; returns an undo for a send that fails.
@@ -1088,7 +1115,9 @@ export function Session(props: SessionProps) {
           .catch((error) =>
             isNotImplemented(error)
               ? toast.show({ message: "Ending a session is not available yet", variant: "warning" })
-              : toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }),
+              : isNotYourChat(error)
+                ? toast.show({ title: "Not your chat", message: errorMessage(error), variant: "warning" })
+                : toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }),
           )
       },
     },
@@ -1596,6 +1625,13 @@ export function Session(props: SessionProps) {
                 <text fg={theme.warning} flexShrink={0} wrapMode="word">
                   The {props.keysDropped} closed: keys are dropped until Enter
                 </text>
+              </Show>
+              <Show when={ended()}>
+                {(by) => (
+                  <text fg={theme.textMuted} flexShrink={0} wrapMode="word">
+                    This chat was {by()}.
+                  </text>
+                )}
               </Show>
               {/* A card may shrink to what the chat leaves it: its body scrolls in what remains. */}
               <box flexShrink={card() && !composerVisible() ? 1 : 0}>

@@ -16,17 +16,14 @@ const STOPPED: ReadonlySet<Session["kind"]> = new Set(["sop", "ask"])
  *  or a Codex card is answered in the TUI, which shows the whole call. */
 const ANSWERED: ReadonlySet<Question["source"]> = new Set(["ask_question", "ask"])
 
-/** Stop from HQ: ends SOP or ask thread `id`, by `cancel`, as the TUI's Stop does. 404 `not_found` without the
- *  session, 422 `not_supported` for any other kind, 403 `forbidden` for anyone but the thread's person. */
+/** Stop from HQ: ends SOP or ask thread `id`, by `cancel`, as the TUI's Stop does, as the socket's End does it: only
+ *  by one of the thread's people (403 `forbidden`), who is kept as who stopped it. 404 `not_found` without the
+ *  session, 422 `not_supported` for any other kind. */
 export async function stopThread(ctx: RequestContext, params: Params) {
-  const by = actingPerson(ctx)
+  actingPerson(ctx)
   const session = ctx.office.store.getSession(params.id!)
   if (session === undefined) throw new HttpError(404, "not_found", `no session ${params.id}`)
   if (!STOPPED.has(session.kind)) throw new HttpError(422, "not_supported", "HQ stops only SOP and ask threads")
-  const person = await ctx.office.approver(session)
-  if (person !== by) {
-    throw new HttpError(403, "forbidden", `only ${person === null ? "the thread's person" : `@${person}`} may stop it`)
-  }
   return end(ctx, params)
 }
 

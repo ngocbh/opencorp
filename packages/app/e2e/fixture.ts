@@ -321,12 +321,20 @@ async function api(req: Request, url: URL): Promise<Response> {
 /** Who answers for `session`: its opener, else the CEO. */
 const personOf = (session: Session) => session.opened_by ?? state.view.company?.ceo ?? null
 
+/** Who may dismiss `thread`'s result, as the office has it: its person, and the people of the session it was started
+ *  from, a chat's opener and the CEO. */
+function dismissers(thread: Session): string[] {
+  const from = thread.started_from ? state.sessions.find((x) => x.id === thread.started_from!.session_id) : undefined
+  const theirs = from ? [personOf(from), state.view.company?.ceo ?? null] : []
+  return [...new Set([personOf(thread), ...theirs].filter((who): who is string => who !== null))]
+}
+
 /** Sends `type` for `data` on the event streams, as the office does once it changed. */
 const changed = (type: string, data: Session | Question) => write(frame({ type, data: data as Record<string, unknown> }))
 
 /**
  * A thread page's writes, as the office's guard and HQ's routes answer them, or null for any other path: Stop (only an
- * SOP or ask thread's person), its result's dismiss (only its person), an answer to an SOP thread's question that HQ
+ * SOP or ask thread's person), its result's dismiss (`dismissers`), an answer to an SOP thread's question that HQ
  * shows whole (only its addressee), and "Answer it myself" (only the thread's person). Each one that acts sends its
  * session's or question's update.
  */
@@ -399,9 +407,13 @@ async function threadWrite(req: Request, p: string): Promise<Response | null> {
     }
     return json({ ok: true })
   }
-  if (person !== me) return json({ error: "forbidden", message: `only @${person} may dismiss its result` }, 403)
+  const may = dismissers(session)
+  if (session.kind === "sop" && !may.includes(me)) {
+    return json({ error: "forbidden", message: `only ${may.map((who) => `@${who}`).join(" or ")} may dismiss its result` }, 403)
+  }
   if (session.kind !== "sop") return json({ error: "not_supported", message: "this session has no result" }, 422)
-  const kept: Session = { ...session, result_dismissed_at: new Date().toISOString(), updated_at: new Date().toISOString() }
+  const at2 = new Date().toISOString()
+  const kept: Session = { ...session, result_dismissed_at: at2, result_dismissed_by: me, updated_at: at2 }
   state.sessions[at] = kept
   changed("session.updated", kept)
   return json(kept)

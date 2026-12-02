@@ -255,6 +255,22 @@ test("an SOP thread keeps its result once it ends, when its starter got it, and 
     expect(Schemas.Session.safeParse({ ...base, [field]: "yesterday" }).success).toBe(false)
 })
 
+test("a session records who ended it, who last pressed Esc on it and when, and who dismissed its result", () => {
+  const base = {
+    id: "01JA1H0000000000000000000A", person: "minh", harness: "yian", office: "mac", cwd: "/w",
+    repo_commit: "c0ffee".repeat(7).slice(0, 40), status: "ended", kind: "sop", created_at: "2026-11-20T00:00:00.000Z",
+    updated_at: "2026-11-20T00:00:00.000Z",
+  }
+  const none = { ended_by: null, interrupted_by: null, interrupted_at: null, result_dismissed_by: null }
+  expect(Schemas.Session.parse(base)).toMatchObject(none)
+  const at = "2026-11-20T01:00:00.000Z"
+  const acted = { ended_by: "ngoc", interrupted_by: "lan", interrupted_at: at, result_dismissed_by: "lan" }
+  expect(Schemas.Session.parse({ ...base, ...acted })).toMatchObject(acted)
+  for (const field of ["ended_by", "interrupted_by", "result_dismissed_by"])
+    expect(Schemas.Session.safeParse({ ...base, [field]: "not a handle" }).success).toBe(false)
+  expect(Schemas.Session.safeParse({ ...base, interrupted_at: "yesterday" }).success).toBe(false)
+})
+
 test("a message carries text, or a value for an SOP thread's typed inbox, which it names", () => {
   expect(Schemas.PromptRequest.parse({ text: "hi" })).toEqual({ text: "hi", inbox: null, value: null })
   expect(Schemas.PromptRequest.parse({ text: "hi", inbox: "messages" }).inbox).toBe("messages")

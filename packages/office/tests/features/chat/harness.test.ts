@@ -384,6 +384,45 @@ test("end while busy interrupts then exits", async () => {
   expect(fake.requests()).toHaveLength(1)
 })
 
+test("only a chat's people press Esc on it or end it, /exit too, and who did is kept", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Hello." })
+  const h = await makeHarness(fake, {
+    files: { ...LAN, "people/bo/person.yaml": { handle: "bo", name: "Bo", kind: "human", title: "R", manager: CEO } },
+  })
+  const s = await start(h, { openedBy: "lan" })
+  // bo is neither its opener nor the CEO: refused, and nothing is kept.
+  for (const act of [
+    () => h.harness.interrupt(s.id, { by: "bo" }),
+    () => h.harness.end(s.id, { by: "bo" }),
+    () => h.harness.prompt(s.id, "/exit", { by: "bo" }),
+  ]) {
+    const refused = await rejection(act())
+    expect([refused.status, refused.code, refused.message]).toEqual([
+      403,
+      "not_your_chat",
+      expect.stringMatching(/^only @lan or @ngocbh may (press Esc on|end) this chat$/),
+    ])
+  }
+  expect(h.store.getSession(s.id)).toMatchObject({ status: "idle", ended_by: null, interrupted_by: null })
+  // The CEO, the employee's approver, presses Esc; lan, its opener, ends it by typing /exit.
+  await h.harness.interrupt(s.id, { by: CEO })
+  expect(h.store.getSession(s.id)).toMatchObject({ interrupted_by: CEO, interrupted_at: expect.any(String) })
+  expect(await h.harness.prompt(s.id, "/exit", { by: "lan" })).toBe("turn")
+  await waitFor(() => status(h, s.id) === "ended", { what: "the end" })
+  expect(h.store.getSession(s.id)!.ended_by).toBe("lan")
+  // End, by the CEO, of a chat lan opened.
+  const other = await start(h, { openedBy: "lan" })
+  await h.harness.end(other.id, { by: CEO })
+  await waitFor(() => status(h, other.id) === "ended", { what: "the other end" })
+  expect(h.store.getSession(other.id)!.ended_by).toBe(CEO)
+  // The office's own End keeps nobody.
+  const office = await start(h, { openedBy: "lan" })
+  await h.harness.end(office.id)
+  await waitFor(() => status(h, office.id) === "ended", { what: "the office's end" })
+  expect(h.store.getSession(office.id)!.ended_by).toBeNull()
+})
+
 test("a send that fails leaves the next message the turn", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Hello." })
