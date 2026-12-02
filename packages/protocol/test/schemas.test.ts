@@ -20,6 +20,7 @@ const NAMES = [
   "QuestionPage",
   "AnswerField", "DiscussionEntry", "Approval", "Question", "Profile", "ProfileProposal", "Event", "LiveEvent",
   "CreateSessionRequest", "PromptRequest", "Ack", "CostCapRequest", "SetModeRequest", "SetDeliveryRequest",
+  "StartSopRequest",
   "DeliveryReply", "RepoIssue", "CompanyView", "CommitInfo", "CompanyTreeEntry", "CompanyTree", "CompanyFile", "RunSummary",
   "RunPage", "RunUsage", "RunDetail", "RunNode", "RunDivider", "RunNodePage", "RunNodeValue", "RunNodeFailure",
   "RunNodeDetail", "RunLoading", "RunNodeView", "RunEvent", "RunEventPage", "RunLiveRecord", "RunLiveCall",
@@ -136,7 +137,7 @@ const BODIES = [
   "HqLoginRequest", "CompanyTree", "CompanyFile", "RunPage", "RunDetail", "RunNodePage", "RunNodeDetail", "RunNodeView",
   "RunLoading", "RunEventPage",
   "RunEvent", "RunCallList", "RunCall", "OfficeInfo", "RuleList", "RemoveRuleRequest", "InstrumentKeysRequest",
-  "InstrumentSizeRequest", "InstrumentScreen", "MessagePage", "SetDeliveryRequest", "DeliveryReply",
+  "InstrumentSizeRequest", "InstrumentScreen", "MessagePage", "SetDeliveryRequest", "DeliveryReply", "StartSopRequest",
 ]
 
 test("every route body has a fixture", () => {
@@ -323,6 +324,15 @@ test("a delivery request takes only steer or queue", () => {
     expect(Schemas.SetDeliveryRequest.safeParse({ delivery }).success).toBe(false)
   }
   expect(Schemas.SetDeliveryRequest.safeParse({}).success).toBe(false)
+})
+
+test("a start of an SOP thread names the SOP by its folder name and takes inputs, none by default", () => {
+  expect(Schemas.StartSopRequest.parse({ sop: "issue-to-pr" })).toEqual({ sop: "issue-to-pr", inputs: {} })
+  const inputs = { issue: 12, repo: "acme/app" }
+  expect(Schemas.StartSopRequest.parse({ sop: "issue-to-pr", inputs }).inputs).toEqual(inputs)
+  // No name, a name that isn't a folder's, inputs that aren't an object, or a field the route doesn't take.
+  const bad = [{}, { sop: "../x" }, { sop: "x", inputs: [1] }, { sop: "x", inputs: "a" }, { sop: "x", flow: "y" }]
+  for (const body of bad) expect(Schemas.StartSopRequest.safeParse(body).success).toBe(false)
 })
 
 test("a question names who may answer it, and comes only from the sources the office serves", () => {
