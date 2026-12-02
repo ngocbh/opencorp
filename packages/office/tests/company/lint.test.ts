@@ -2,6 +2,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { writeYaml } from "../../src/company/flow_yaml.ts"
 import { MAX_FLOW_FILE, MAX_MODULE_FILE } from "../../src/company/flows.ts"
 import { lint, lintSop } from "../../src/company/lint.ts"
@@ -10,6 +11,9 @@ import { assetToolName } from "../../src/company/naming.ts"
 import { writeCompany } from "../../src/company/template.ts"
 import { fifo, tempDir } from "../helpers.ts"
 import { baseFiles, CHAT, CHILD, company, MAIN, makeCompany, parentFlow, person } from "./helpers.ts"
+
+/** The folder of the office's own chat flows, which a company never gets. */
+const OFFICE_FLOWS = fileURLToPath(new URL("../../src/features/chat/flows/", import.meta.url))
 
 setDefaultTimeout(30_000)
 
@@ -1231,10 +1235,12 @@ test("an SOP shaped as a chat is a lint error: a chat is started as a chat", asy
   expect(await codes(root)).toEqual(new Set(["sop.chat_shaped"]))
 })
 
-test("the template's chats are refused as SOPs", async () => {
+test("the template's chat, and copies of the office's own chats, are refused as SOPs", async () => {
   const dir = tempDir()
   const root = path.join(dir, "company")
   await writeCompany(root, path.join(dir, "worktrees"), { company: "Acme", owner: { handle: "ngocbh", name: "Ngoc" } })
+  for (const name of ["side_chat", "profile_manager"])
+    fs.copyFileSync(path.join(OFFICE_FLOWS, `${name}.yaml`), path.join(root, "shared/flows", `${name}.yaml`))
   const sops = ["chat", "side_chat", "profile_manager"].map((name) => ({ flow: ref(`${name}.yaml`) }))
   const agent = { handle: "minh", name: "Minh", kind: "agent", title: "Engineer", manager: "ngocbh", sops }
   fs.mkdirSync(path.join(root, "people/minh"), { recursive: true })

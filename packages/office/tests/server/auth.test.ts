@@ -49,7 +49,7 @@ test("without devices an unauthenticated request acts as the ceo", async () => {
   const office = makeOffice()
   const { sock } = await served(office, { tokens: true })
   const r = await request(sock, "GET", "/whoami")
-  expect([r.status, r.json()]).toEqual([200, { person: "ngocbh", device: null }])
+  expect([r.status, r.json()]).toEqual([200, { person: "ngocbh", device: null, ceo: "ngocbh" }])
 })
 
 test("without enforcement a token is still checked", async () => {
@@ -84,9 +84,11 @@ test("a token acts as its person", async () => {
   addHuman(company, "ava")
   const ava = newToken()
   giveDevice(company, "ava", "pc", ava)
+  // It names the company's CEO at HEAD too, who has the CEO's say over every chat and thread.
   expect((await request(sock, "GET", "/whoami", { headers: bearer(ava) })).json()).toEqual({
     person: "ava",
     device: "pc",
+    ceo: "ngocbh",
   })
   expect((await request(sock, "GET", "/people", { headers: bearer(ava) })).status).toBe(200)
   const r = await request(sock, "GET", "/people", { headers: bearer(newToken()) })
@@ -327,6 +329,7 @@ test("an unreadable head refuses everything but the open routes", async () => {
   expect((await request(sock, "GET", "/whoami", { headers: bearer(token) })).json()).toEqual({
     person: "ngocbh",
     device: "mac",
+    ceo: "ngocbh",
   })
 })
 
@@ -337,7 +340,7 @@ test("an unreadable head without devices is refused too", async () => {
   const r = await request(sock, "GET", "/people")
   expect([r.status, r.json()]).toEqual([401, NO_HEAD])
   unhide()
-  expect((await request(sock, "GET", "/whoami")).json()).toEqual({ person: "ngocbh", device: null })
+  expect((await request(sock, "GET", "/whoami")).json()).toEqual({ person: "ngocbh", device: null, ceo: "ngocbh" })
 })
 
 /** The office log lines from `opencorp.daemon.auth`. */
@@ -634,7 +637,7 @@ test("removing the last device turns enforcement off", async () => {
   const r = await request(sock, "DELETE", "/people/ngocbh/devices/mac", { headers: bearer(token) })
   expect(r.status).toBe(200)
   expect(devices(company, "ngocbh")).toBeUndefined()
-  expect((await request(sock, "GET", "/whoami")).json()).toEqual({ person: "ngocbh", device: null })
+  expect((await request(sock, "GET", "/whoami")).json()).toEqual({ person: "ngocbh", device: null, ceo: "ngocbh" })
 })
 
 test("the liveness probe works once tokens are needed", async () => {
@@ -675,6 +678,7 @@ test("a password logs a new device in without a token", async () => {
   expect((await request(sock, "GET", "/whoami", { headers: bearer(laptop) })).json()).toEqual({
     person: "ngocbh",
     device: "laptop",
+    ceo: "ngocbh",
   })
 })
 

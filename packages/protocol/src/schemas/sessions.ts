@@ -81,8 +81,11 @@ export const Session = z.strictObject({
   /** When the run of the thread's starter got its result; null until then, and for good when the thread has no
    *  starter, or its starter has no message inbox or has ended. */
   result_delivered_at: Timestamp.nullable().default(null),
-  /** When the thread's person dismissed its result, which clients then stop showing; null until then. */
+  /** When the thread's result was dismissed, which clients then stop showing; null until then. */
   result_dismissed_at: Timestamp.nullable().default(null),
+  /** Who dismissed the thread's result: the thread's person, or one of the people of the session it was started from;
+   *  null until someone did. */
+  result_dismissed_by: Handle.nullable().default(null),
   /**
    * While status is waiting: who must act (answer an open question, or raise the cost cap), in the order
    * those opened. Empty otherwise.
@@ -150,6 +153,12 @@ export const Session = z.strictObject({
    * instrument's id in the chat's list is this session's id. Null for every session a person opened.
    */
   instrument_of: Ulid.nullable().default(null),
+  /** The person who ended the chat, or stopped the thread; null while it runs, and once it ended when nobody did: it
+   *  finished or failed on its own, or the office stopped it. */
+  ended_by: Handle.nullable().default(null),
+  /** Who last pressed Esc on the session, stopping its reply, and when; null until someone did. */
+  interrupted_by: Handle.nullable().default(null),
+  interrupted_at: Timestamp.nullable().default(null),
   /** Finished replies: the next fresh run's `turns` input; `0` means no reply has finished yet. */
   turns: z.int().min(0).default(0),
   /** What the agent may do without its approver; new and older sessions are in auto. Only the approver (the

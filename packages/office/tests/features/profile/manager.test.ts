@@ -8,7 +8,6 @@ import { loadConfined } from "../../../src/company/flows.ts"
 import { CompanyGit } from "../../../src/company/git.ts"
 import {
   applyProposal,
-  MANAGER_FLOW,
   ProposalNotFound,
   ProposalNotOpen,
   profileTools,
@@ -16,9 +15,10 @@ import {
   STALE_EDIT,
 } from "../../../src/features/profile/manager.ts"
 import { GitProfileStore, ProfileConflict } from "../../../src/company/profile.ts"
+import { MANAGER_FLOW } from "../../../src/features/chat/run_spec.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
-import { fakeLlm, makeHarness, ROOT, running, status, texts } from "../chat/helpers.ts"
+import { fakeLlm, makeHarness, OFFICE_FLOWS, running, status, texts } from "../chat/helpers.ts"
 import { company, git } from "../../company/helpers.ts"
 import { CEO, request, served } from "../../server/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -55,8 +55,8 @@ async function readProfile(tools: ReturnType<typeof profileTools>): Promise<{ te
   return (await tools.read.call({})) as { text: string; version: string }
 }
 
-test("the profile manager template loads", async () => {
-  const flow = await loadConfined(ROOT, path.join(ROOT, MANAGER_FLOW))
+test("the office's profile manager flow loads from its folder", async () => {
+  const flow = await loadConfined(OFFICE_FLOWS, path.join(OFFICE_FLOWS, MANAGER_FLOW))
   expect(flow.name).toBe("profile_manager")
 })
 
@@ -249,11 +249,10 @@ test("a proposal made while another is applied waits for the apply", async () =>
 
 const MINH = "# Minh, Engineer\n"
 
-/** A chat harness over the fake LLM whose company has the template's profile manager flow, and a second
- *  connection on model `stub-2`. */
+/** A chat harness over the fake LLM, whose profile manager runs the office's own flow, and a second connection on
+ *  model `stub-2`. */
 function managerHarness(fake: FakeLLM) {
-  const files = { [MANAGER_FLOW]: fs.readFileSync(path.join(ROOT, MANAGER_FLOW), "utf8") }
-  return makeHarness(fake, { files, connections: { second: "stub-2" } })
+  return makeHarness(fake, { connections: { second: "stub-2" } })
 }
 
 type ManagerHarness = Awaited<ReturnType<typeof managerHarness>>
@@ -410,22 +409,23 @@ test("the profile manager needs a known person", async () => {
 })
 
 test("the profile manager names a person whose file doesnt load", async () => {
-  const files = {
-    [MANAGER_FLOW]: fs.readFileSync(path.join(ROOT, MANAGER_FLOW), "utf8"),
-    "people/minh/person.yaml": "handle: [\n",
-  }
+  const files = { "people/minh/person.yaml": "handle: [\n" }
   const h = await makeHarness(await fakeLlm(), { files })
   const error = (await rejection(h.harness.startManager("minh", "hi"))) as HarnessError
   expect([error.status, error.code, error.message]).toEqual([404, "not_found", "@minh's person.yaml doesn't load; run `opencorp doctor`"])
   expect(h.store.listSessions({ kind: "profile_manager" })).toEqual([])
 })
 
-test("the profile manager needs the manager flow", async () => {
-  const h = await makeHarness(await fakeLlm())
-  const error = await rejection(h.harness.startManager("minh", "hi"))
-  expect(error).toBeInstanceOf(HarnessError)
-  expect([(error as HarnessError).status, (error as HarnessError).code]).toEqual([422, "no_manager_flow"])
-  expect(h.store.listSessions({ kind: "profile_manager" })).toEqual([])
+test("the profile manager runs the office's own flow, in a company with no copy of it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "What should change?" })
+  const h = await makeHarness(fake)
+  expect(fs.existsSync(path.join(h.office.paths.company, "shared/flows/profile_manager.yaml"))).toBe(false)
+  const s = await h.harness.startManager("minh", "hi")
+  await waitFor(() => status(h, s.id) === "idle" && fake.requests().length === 1, { what: "the manager's reply" })
+  const flow = path.join(h.office.paths.sessionDir(s.id), "flow")
+  expect(fs.readdirSync(flow).filter((name) => name.endsWith(".yaml")).sort()).toEqual(["compact_history.yaml", MANAGER_FLOW])
+  await h.harness.end(s.id)
 })
 
 test("a store error while applying is not a not open conflict", async () => {

@@ -65,7 +65,7 @@ test(
 
     // The TUI's client: requests and the event stream, with the token from identity.json.
     expect(await tuiClient(owned)).toEqual({
-      whoami: { person: "ngocbh", device: me.device },
+      whoami: { person: "ngocbh", device: me.device, ceo: "ngocbh" },
       people: ["minh", "ngocbh"],
       stream: "connected",
     })

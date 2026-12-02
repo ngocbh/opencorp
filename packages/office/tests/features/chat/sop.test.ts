@@ -24,7 +24,6 @@ import {
   makeHarness,
   neverStarted,
   noWorkersLeft,
-  ROOT,
   runLog,
   running,
   status,
@@ -659,9 +658,7 @@ test("a model that refuses a reasoning summary mid-run fails the thread, and new
 test("a thread shows no transcript; a client reads its run, and chat about its card is seeded from the run's view", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "the version bump" }, { content: "It asks whether to ship the bump." })
-  const side = "shared/flows/side_chat.yaml"
-  const files = { ...FILES, [side]: fs.readFileSync(path.join(ROOT, side), "utf8") }
-  const h = await makeHarness(fake, { files, questions: true })
+  const h = await makeHarness(fake, { files: FILES, questions: true })
   const thread = await start(h, "decide", { task: "Plan the release." })
   const asked = await card(h, thread.id, "ask")
   expect(await h.harness.messages(thread.id)).toEqual([])

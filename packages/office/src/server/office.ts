@@ -19,6 +19,7 @@ import { RunNotifier } from "../runtime/runs/notify.ts"
 import { Live } from "../runtime/runs/records.ts"
 import { RunLogs } from "../runtime/runs/service.ts"
 import { approverAt, type SessionHarness } from "../runtime/sessions/harness.ts"
+import { peopleAt } from "../runtime/sessions/people.ts"
 import { Instruments } from "../runtime/sessions/instruments.ts"
 import type { OfficePaths as SandboxOfficePaths } from "../runtime/sandbox/policy.ts"
 import { SecretStore } from "../runtime/secrets.ts"
@@ -279,6 +280,11 @@ export class Office {
    *  then; null for nobody. */
   approver(session: SessionRecord): Promise<string | null> {
     return approverAt(this.git, session)
+  }
+
+  /** `session`'s people (`peopleAt`): its opener and the CEO at HEAD, who may close its shells. */
+  sessionPeople(session: SessionRecord): Promise<string[]> {
+    return peopleAt(this.snapshots, session)
   }
 
   /** A run's status, nodes or end may have changed: publishes its run.updated, coalesced per run. */

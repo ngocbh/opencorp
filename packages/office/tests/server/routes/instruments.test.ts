@@ -335,17 +335,26 @@ test("a pipes shell takes the owner's Ctrl-C as an interrupt, and refuses other 
   expect(read.output).toStartWith("after the agent's read\n")
 })
 
-test("only the approver closes a shell, as themselves; one starting or ended is 409, and an instrument with no close is 409", async () => {
+test("only the chat's people, its opener and the CEO, close a shell, as themselves; one starting or ended is 409, and an instrument with no close is 409", async () => {
   const t = await office()
-  // A chat's opener closes its shells, even over the CEO.
+  addHuman(t.office.paths.company, "bo")
+  const boToken = newToken()
+  giveDevice(t.office.paths.company, "bo", "pc", boToken)
+  const bo = bearer(boToken)
+  // Ava's chat: its people are ava, its opener, and the CEO.
   const s = t.office.store.createSession(session({ opened_by: "ava" }))
   const pipes = pipesShell(t.office, s.id)
   const close = `/sessions/${s.id}/instruments/${pipes.id}/close`
   const closing = (headers: Record<string, string>) => request(t.sock, "POST", close, { headers })
-  expect(errorOf(await closing(t.ceo))).toEqual([403, "forbidden"])
-  expect((await closing(t.ceo)).json()).toMatchObject({ message: "only @ava may close this session's shells" })
+  expect(errorOf(await closing(bo))).toEqual([403, "not_your_chat"])
+  expect((await closing(bo)).json()).toMatchObject({ message: `only @ava or @${CEO} may close the shells of this chat` })
   expect(errorOf(await closing({}))).toEqual([401, "unauthenticated"])
   expect([pipes.closedBy, pipes.shell.state().status]).toEqual([[], "idle"])
+  // The CEO closes one, as themselves.
+  const ceos = pipesShell(t.office, s.id)
+  const closeCeos = `/sessions/${s.id}/instruments/${ceos.id}/close`
+  expect((await request(t.sock, "POST", closeCeos, { headers: t.ceo })).json()).toEqual({ ok: true })
+  expect([ceos.closedBy, ceos.shell.state().status]).toEqual([[CEO], "ended"])
   expect((await closing(t.ava)).json()).toEqual({ ok: true })
   expect([pipes.closedBy, pipes.shell.state().status]).toEqual([["ava"], "ended"])
   // An ended one stays listed, and takes no second close.
@@ -363,6 +372,17 @@ test("only the approver closes a shell, as themselves; one starting or ended is 
   expect(errorOf(r)).toEqual([409, "not_supported"])
   r = await request(t.sock, "POST", `/sessions/${s.id}/instruments/${newId()}/close`, { headers: t.ava })
   expect(errorOf(r)).toEqual([404, "not_found"])
+})
+
+test("a chat's shells take keys only from its approver, its opener: not from the CEO, who may close them", async () => {
+  const t = await office()
+  const s = t.office.store.createSession(session({ opened_by: "ava" }))
+  const pipes = pipesShell(t.office, s.id)
+  const keys = `/sessions/${s.id}/instruments/${pipes.id}/keys`
+  expect(errorOf(await post(t.sock, keys, { data: "\x03" }, t.ceo))).toEqual([403, "forbidden"])
+  expect((await post(t.sock, keys, { data: "\x03" }, t.ceo)).json()).toMatchObject({
+    message: "only @ava may type into or resize this session's shells",
+  })
 })
 
 test("only the approver resizes a shell, and the instrument carries its new size", async () => {

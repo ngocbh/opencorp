@@ -20,7 +20,7 @@ import { useClipboard } from "../../context/clipboard"
 import { useRoute } from "../../context/route"
 import { useOffice } from "../../context/office"
 import { usePermission } from "../../context/permission"
-import { HARNESS_NAMES, sessionModel } from "@opencorp/client"
+import { HARNESS_NAMES, isNotYourChat, sessionModel } from "@opencorp/client"
 import { MessageText } from "@opencorp/protocol"
 import { usePromptRef } from "../../context/prompt"
 import { normalizePromptContent, openEditor } from "../../editor"
@@ -65,8 +65,9 @@ export type PromptProps = {
   onSubmit?: () => void
   /** Called just before the text goes to the office; returns an undo for a send that fails. */
   onSend?: () => (() => void) | void
-  /** Called when Esc interrupts the session, before the office is asked to. */
-  onInterrupt?: () => void
+  /** Called when Esc interrupts the session, before the office is asked to; returns an undo for an Esc the office
+   *  refuses because the viewer isn't one of the chat's people. */
+  onInterrupt?: () => (() => void) | void
   /** Enter on an empty prompt, as upstream's: steers the first queued message; true when it did. */
   onEmptySubmit?: () => Promise<boolean>
   /** Whether the viewer has unread messages of their own in the chat, which ↑ at the top of the prompt takes back. */
@@ -737,12 +738,18 @@ export function Prompt(props: PromptProps) {
     }
   }
 
-  /** Interrupts the session, as Esc does: the view freezes first (`onInterrupt`), then the office is asked. */
+  /** Interrupts the session, as Esc does: the view freezes first (`onInterrupt`), then the office is asked. One the
+   *  office refuses, the viewer not being one of the chat's people, thaws the view again and says whose chat it is. */
   function interruptSession() {
     const sessionID = props.sessionID
     if (!sessionID) return
-    props.onInterrupt?.()
-    office.client.sessions.interrupt(sessionID).catch(showError("Interrupting failed"))
+    const undo = props.onInterrupt?.()
+    office.client.sessions.interrupt(sessionID).catch((error: unknown) => {
+      if (!isNotYourChat(error)) return showError("Interrupting failed")(error)
+      // The reply goes on: the view follows it again.
+      undo?.()
+      toast.show({ title: "Not your chat", message: errorMessage(error), variant: "warning" })
+    })
     dialog.clear()
   }
 
@@ -1063,7 +1070,7 @@ export function Prompt(props: PromptProps) {
     if (s?.instrument_of) {
       const harness = HARNESS_NAMES[s.harness] ?? s.harness
       const listed = office.state.instruments[s.instrument_of]?.find((i) => i.id === s.id)
-      const owner = office.person ?? sessionOwner(s, office.state.people)
+      const owner = office.person ?? sessionOwner(s, office.state.ceo)
       return {
         name: listed ? display(listed.name) : harness,
         harness: listed ? harness : undefined,

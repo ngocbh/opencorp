@@ -1,7 +1,7 @@
 // One SOP or ask thread's page: what it is and how it stands (a paused one with its note), Stop for its person, its
 // inputs, its open questions (answered here by their addressee), its result with Dismiss, and its run as Run Logs
 // shows it.
-import { isMissingRoute, isThread, OfficeError, threadLabel, threadState } from "@opencorp/client"
+import { dismissedBy, isMissingRoute, isThread, lastEsc, OfficeError, threadLabel, threadState } from "@opencorp/client"
 import type { Question, Session } from "@opencorp/protocol"
 import { A } from "@solidjs/router"
 import { createEffect, createSignal, createUniqueId, For, on, onCleanup, onMount, Show, type ParentProps } from "solid-js"
@@ -13,6 +13,7 @@ import { answerOf, cardOf, type Card } from "./card"
 import {
   endedRun,
   inputRows,
+  mayDismiss,
   mayStop,
   newest,
   pausedNote,
@@ -32,6 +33,9 @@ const ALERT = "text-sm text-red-700 dark:text-red-400"
 
 /** A failed request's message. */
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** `words` as the start of a sentence: its first letter capitalised. */
+const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 
 /** One part of the thread's page, named by its heading. */
 function Part(props: ParentProps<{ title: string }>) {
@@ -143,6 +147,7 @@ function Thread(props: { thread: Session; onRead: (session: Session) => void }) 
               {label()}
             </span>
             <Show when={paused()}>{(note) => <p class={`mt-1 ${MUTED}`}>Paused: {note()}</p>}</Show>
+            <Show when={lastEsc(t(), me())}>{(esc) => <p class={`mt-1 ${MUTED}`}>{sentence(esc())}.</p>}</Show>
           </dd>
           <Show when={t().sop}>
             {(sop) => (
@@ -419,7 +424,7 @@ function Result(props: { thread: Session; onRead: (session: Session) => void }) 
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string>()
   const dismissed = () => (props.thread.result_dismissed_at ?? null) !== null
-  const mine = () => office.me() !== undefined && personOf(props.thread, office.state.company?.ceo) === office.me()
+  const mine = () => mayDismiss(props.thread, office.me(), office.state.company?.ceo, office.state.sessions)
   async function dismiss() {
     setBusy(true)
     try {
@@ -440,7 +445,11 @@ function Result(props: { thread: Session; onRead: (session: Session) => void }) 
       </pre>
       <Show
         when={!dismissed()}
-        fallback={<p class={`text-sm ${MUTED}`}>Dismissed: it no longer shows in its employee's list.</p>}
+        fallback={
+          <p class={`text-sm ${MUTED}`}>
+            {sentence(dismissedBy(props.thread, office.me()) ?? "dismissed")}: it no longer shows in its employee's list.
+          </p>
+        }
       >
         <Show when={mine()}>
           <button type="button" class={BUTTON} disabled={busy()} onClick={() => void dismiss()}>

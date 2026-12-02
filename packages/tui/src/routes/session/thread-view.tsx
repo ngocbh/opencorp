@@ -1,4 +1,4 @@
-import { isNotImplemented, OfficeError, openQuestions } from "@opencorp/client"
+import { dismissers, isNotImplemented, OfficeError, openQuestions, sessionPeople } from "@opencorp/client"
 import type { Question, Session } from "@opencorp/protocol"
 import type { RGBA, TextareaRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
@@ -29,8 +29,9 @@ const CONFIRM_PRIORITY = 4
  * open questions, a card for each one the viewer answers (no "Chat about this", and no Esc stop: a thread takes no
  * interrupt yet) and a line for each waiting on someone else, which the thread's person may answer themselves (ctrl+t);
  * a box for its inbox of messages while it runs (an ask thread has none, and one the office says its flow lacks goes);
- * Stop (ctrl+s, then y), its person's alone; and once it ends its result, which its person dismisses (ctrl+r). Moving or taking back a
- * message isn't offered: a thread keeps no transcript of them. The header and footer are the instrument pane's.
+ * Stop (ctrl+s, then y), its person's or the CEO's alone, and once stopped who stopped it; and once it ends its result,
+ * which its person, the CEO, or one of the people of the chat it was started from, dismisses (ctrl+r). Moving or taking back a message isn't offered: a thread keeps no
+ * transcript of them. The header and footer are the instrument pane's.
  */
 export function ThreadPane(props: {
   sessionID: string
@@ -57,7 +58,7 @@ export function ThreadPane(props: {
   onMount(() => void office.syncSession(props.sessionID).catch(() => {}))
 
   const people = () => office.state.people
-  const approver = createMemo(() => sessionOwner(thread(), people()))
+  const approver = createMemo(() => sessionOwner(thread(), office.state.ceo))
   const me = createMemo(() => office.person ?? approver())
   // The frame opens only a thread the state holds; until then it reads as ended.
   const state = createMemo(() => {
@@ -74,7 +75,16 @@ export function ThreadPane(props: {
     const t = thread()
     return !live() && t?.kind === "sop" ? (t.result ?? null) : null
   })
-  const dismissable = createMemo(() => result() !== null && !thread()?.result_dismissed_at && me() === approver())
+  // Its people dismiss it, and those of the chat it was started from.
+  const starter = createMemo(() => {
+    const from = thread()?.started_from?.session_id
+    return from ? office.state.sessions.find((s) => s.id === from) : undefined
+  })
+  const dismissable = createMemo(() => {
+    const t = thread()
+    if (!t || result() === null || t.result_dismissed_at) return false
+    return me() !== undefined && dismissers(t, office.state.ceo, starter()).includes(me()!)
+  })
   // A live SOP thread may take messages; the office says when its flow has no inbox of them, which every view of the
   // thread then knows. The box that heard it stays, holding what was typed, but sends nothing more; the next has none.
   const takes = createMemo(() => thread()?.kind === "sop" && live() && state() !== "queued" && card() === undefined)
@@ -83,8 +93,11 @@ export function ThreadPane(props: {
   const box = createMemo(() => takes() && (!noInbox() || heard()))
   createEffect(() => props.onTyping?.(box() || card() !== undefined))
 
-  // Only its person stops a thread: the office refuses anyone else.
-  const stoppable = createMemo(() => live() && me() !== undefined && me() === approver())
+  // Only its people stop a thread, its person and the CEO: the office refuses anyone else.
+  const stoppable = createMemo(() => {
+    const t = thread()
+    return !!t && live() && me() !== undefined && sessionPeople(t, office.state.ceo).includes(me()!)
+  })
   const [confirming, setConfirming] = createSignal(false)
   createEffect(() => {
     if (!stoppable()) setConfirming(false)

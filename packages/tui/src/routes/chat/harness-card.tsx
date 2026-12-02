@@ -44,7 +44,7 @@ export function HarnessCard(props: {
   // Whether this TUI's person may answer it: the office refuses anyone else.
   const mine = createMemo(() => {
     const session = office.state.sessions.find((s) => s.id === props.question.session_id)
-    return addressedTo(props.question, office.person ?? sessionOwner(session, office.state.people))
+    return addressedTo(props.question, office.person ?? sessionOwner(session, office.state.ceo))
   })
   const model = createMemo(() => (mine() ? cardModel(props.question) : undefined))
   const title = () => display(props.question.title ?? props.question.question)

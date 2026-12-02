@@ -504,7 +504,7 @@ test("a working tree file the daemon reads that wont load fails the company chec
   expect(committed.detail.split(`${rel}: repo.unreadable: `)).toHaveLength(2)
 })
 
-const SIDE_CHAT = "shared/flows/side_chat.yaml"
+const SIDE_CHAT = "shared/flows/drive_harness.yaml"
 
 test("a company missing template files is told to onboard again", async () => {
   const dir = tempDir()

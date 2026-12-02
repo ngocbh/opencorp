@@ -86,8 +86,8 @@ function office(fake: Awaited<ReturnType<typeof fakeLlm>>, more: Record<string, 
 }
 
 /** A chat of minh's opened by the CEO in `cwd` (the office's folder by default), at its first turn. */
-async function chatOf(h: HarnessOffice, cwd = h.folder): Promise<SessionRecord> {
-  const chat = await h.harness.startSession("minh", cwd, { openedBy: CEO })
+async function chatOf(h: HarnessOffice, cwd = h.folder, openedBy = CEO): Promise<SessionRecord> {
+  const chat = await h.harness.startSession("minh", cwd, { openedBy })
   await waitFor(() => status(h, chat.id) === "idle", { what: "the chat at its turn" })
   return h.store.getSession(chat.id)!
 }
@@ -342,22 +342,23 @@ test("a thread's end goes to its starter chat's inbox once, keyed by the thread 
 
 test("the end of a thread someone other than its starter's approver typed there names who did, and is still signed by its run", async () => {
   const fake = await fakeLlm()
-  fake.script(SUMMED, { match: "started here by @lan, has", content: "Noted." })
+  fake.script(SUMMED, { match: `started here by @${CEO}, has`, content: "Noted." })
   const h = await office(fake)
-  const chat = await chatOf(h)
-  const typed = { session: chat.id, runId: chat.run_ids.at(-1)!, typedBy: "lan" }
+  // lan's chat, where the CEO, one of its people but not its approver, types the start.
+  const chat = await chatOf(h, h.folder, "lan")
+  const typed = { session: chat.id, runId: chat.run_ids.at(-1)!, typedBy: CEO }
   const thread = await h.harness.startSop("summarize", { task: "Sum up the week." }, typed)
   await until(h, thread.id, "ended")
   await delivered(h, thread.id)
   const ended = h.store.getSession(thread.id)!
-  expect([ended.opened_by, ended.started_from?.trusted]).toEqual(["lan", false])
+  expect([ended.opened_by, ended.started_from?.trusted]).toEqual([CEO, false])
   expect(ends(h, chat.id)).toEqual([["messages", endKey(thread.id), "summarize r1", endMessage(ended)]])
   expect(endMessage(ended)).toBe(
-    `The SOP thread summarize r1 (${thread.id}), started here by @lan, has ended. Its result:\n\nSummed up.`,
+    `The SOP thread summarize r1 (${thread.id}), started here by @${CEO}, has ended. Its result:\n\nSummed up.`,
   )
   await waitFor(() => texts(h, chat.id).includes("Noted."), { what: "the chat's turn on the thread's end" })
   // The approver's own start, or the employee's, says only where it came from.
-  const trusted = { ...ended, started_from: { ...ended.started_from!, trusted: true }, opened_by: CEO }
+  const trusted = { ...ended, started_from: { ...ended.started_from!, trusted: true }, opened_by: "lan" }
   expect(endMessage(trusted)).toContain(`summarize r1 (${thread.id}), started from here, has ended.`)
   await h.harness.end(chat.id)
 })
@@ -503,7 +504,7 @@ test("a starter that can't take the end now leaves it owed; one with no message 
 
 // Its dismiss.
 
-test("only the thread's person dismisses its result, once it has one", async () => {
+test("only the thread's people, its person and the CEO, dismiss its result, once it has one", async () => {
   const fake = await fakeLlm()
   fake.script(SUMMED)
   const h = await office(fake)
@@ -520,10 +521,10 @@ test("only the thread's person dismisses its result, once it has one", async () 
   const review = await home(h, "review", { change: "PR 1" }, "lan")
   expect(await refusal(h.harness.dismissResult(review.id, { by: "lan" }))).toEqual([409, "live"])
   await until(h, thread.id, "ended")
-  for (const by of [CEO, "minh"]) expect(await refusal(h.harness.dismissResult(thread.id, { by }))).toEqual([403, "forbidden"])
+  for (const by of ["minh", "kai"]) expect(await refusal(h.harness.dismissResult(thread.id, { by }))).toEqual([403, "forbidden"])
   expect(h.store.getSession(thread.id)!.result_dismissed_at).toBeNull()
   const dismissed = await h.harness.dismissResult(thread.id, { by: "lan" })
-  expect(dismissed.result_dismissed_at).not.toBeNull()
+  expect([dismissed.result_dismissed_at, dismissed.result_dismissed_by]).toEqual([expect.any(String), "lan"])
   expect((await h.harness.dismissResult(thread.id, { by: "lan" })).result_dismissed_at).toBe(dismissed.result_dismissed_at)
   const chat = await chatOf(h)
   expect(await refusal(h.harness.dismissResult(chat.id, { by: CEO }))).toEqual([422, "not_supported"])

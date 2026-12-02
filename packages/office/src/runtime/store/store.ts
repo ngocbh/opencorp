@@ -107,7 +107,7 @@ export class NotAddressed extends StoreError {
   override name = "NotAddressed"
 }
 
-/** An act on an SOP thread that only its person (its `opened_by`) may do, by anyone else. */
+/** An act on an SOP thread that only its people may do, by anyone else. */
 export class NotItsPerson extends StoreError {
   override name = "NotItsPerson"
 }
@@ -1061,25 +1061,51 @@ export class Store {
     })
   }
 
-  /** Dismisses SOP thread `threadId`'s result as `by` at `at` (default now), and emits `session.updated`; one already
-   *  dismissed is returned as it stands. Only the thread's person (`opened_by`) may: `NotItsPerson` for anyone else,
-   *  and for every one when it names none. `NotFound` for no session, `StoreError` for one that isn't an SOP thread,
-   *  `InvalidTransition` while it has no result. */
-  dismissResult(threadId: string, by: string, at: string = now()): SessionRecord {
+  /** Dismisses SOP thread `threadId`'s result as `by` at `at` (default now), keeping who did, and emits
+   *  `session.updated`; one already dismissed is returned as it stands. Only one of `people`, those its caller found
+   *  may (the thread's and its starter's), may: `NotItsPerson` for anyone else, and for every one when there are none.
+   *  `NotFound` for no session, `StoreError` for one that isn't an SOP thread, `InvalidTransition` while it has no
+   *  result. */
+  dismissResult(threadId: string, by: string, people: readonly string[], at: string = now()): SessionRecord {
     return this.transaction((tx) => {
       const thread = this.#mustSession(threadId)
       if (thread.kind !== "sop") throw new StoreError("only an SOP thread has a result")
-      if (thread.opened_by === null || thread.opened_by !== by) {
-        const who = thread.opened_by === null ? "the thread's person" : `@${thread.opened_by}`
-        throw new NotItsPerson(`only ${who} may dismiss its result`)
+      if (!people.includes(by)) {
+        const who = people.length === 0 ? "nobody" : `only ${people.map((p) => `@${p}`).join(" or ")}`
+        throw new NotItsPerson(`${who} may dismiss its result`)
       }
       if (thread.result === null) throw new InvalidTransition("the thread has no result yet: it hasn't ended")
       if (thread.result_dismissed_at !== null) return thread
-      tx.run("UPDATE sessions SET result_dismissed_at = ?, updated_at = ? WHERE id = ?", at, now(), threadId)
+      tx.run(
+        "UPDATE sessions SET result_dismissed_at = ?, result_dismissed_by = ?, updated_at = ? WHERE id = ?",
+        at,
+        by,
+        now(),
+        threadId,
+      )
       const stored = this.#mustSession(threadId)
       tx.emit("session.updated", threadId, stored)
       return stored
     })
+  }
+
+  /** Keeps `by` as the person who ended session `sessionId`, unless someone already is, and emits `session.updated`:
+   *  whether this call kept it. A session that doesn't exist keeps nothing. */
+  endedBy(sessionId: string, by: string): boolean {
+    return this.transaction((tx) => {
+      const sql = "UPDATE sessions SET ended_by = ?, updated_at = ? WHERE id = ? AND ended_by IS NULL"
+      const kept = tx.run(sql, by, now(), sessionId)
+      if (kept === 0) return false
+      tx.emit("session.updated", sessionId, this.#mustSession(sessionId))
+      return true
+    })
+  }
+
+  /** Keeps `by` as who last pressed Esc on session `sessionId`, at `at` (default now), and emits `session.updated`:
+   *  the session as stored, undefined when it doesn't exist. */
+  interruptedBy(sessionId: string, by: string, at: string = now()): SessionRecord | undefined {
+    if (this.getSession(sessionId) === undefined) return undefined
+    return this.updateSession(sessionId, { interrupted_by: by, interrupted_at: at })
   }
 
   /** The session with its runs, or undefined. */

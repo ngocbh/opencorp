@@ -1029,9 +1029,9 @@ test("a shell the office removes mid-password drops the rest of the owner's line
   await closedMidPassword((office, sid, id) => office.removeInstrument(sid, id))
 })
 
-test("with no opener and two humans at the top of the org chart, a waiting shell doesn't open itself", async () => {
+test("with no opener and no CEO the office names, a waiting shell doesn't open itself", async () => {
   const office = createFakeOffice()
-  office.state.people.push({ handle: "lan", name: "Lan", kind: "human", title: "Founder", manager: null })
+  office.state.headCeo = null
   const sid = office.state.sessions[0].id
   const app = await bootFrame(createStub(office), { sessionID: sid }, { width: 120, height: 30 })
   try {

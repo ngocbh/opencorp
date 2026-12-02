@@ -8,6 +8,7 @@
 // message.
 import type { RunNode, RunNodeView, Session } from "@opencorp/protocol"
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { newToken, tokenSha256 } from "@opencorp/client/node"
 import { createFakeOffice, createStub, type FakeOffice } from "../../fixture/fake-office"
 import { bootFrame } from "../../fixture/frame"
 import { until } from "../../fixture/until"
@@ -311,13 +312,23 @@ test("the pane shows the thread's run: its nodes, the open and newest ones' inpu
   }
 })
 
-test("only the thread's person gets Stop: someone else's thread shows none, and ctrl+s stops nothing", async () => {
+test("only the thread's person or the CEO gets Stop: anyone else's view shows none, and ctrl+s stops nothing", async () => {
   const { fake, chat } = office()
   fake.state.people.push({ handle: "ava", name: "Ava", kind: "human", title: "R", manager: "ngocbh" })
+  const token = newToken()
+  fake.state.people.push({
+    handle: "bo",
+    name: "Bo",
+    kind: "human",
+    title: "R",
+    manager: "ngocbh",
+    devices: [{ name: "pc", token_sha256: tokenSha256(token) }],
+  })
   const t = thread(fake, chat, "hers r1", { opened_by: "ava", run_ids: ["R1"] })
   fake.putRun("R1", t.id)
-  const app = await boot(fake, chat.id)
+  const app = await bootFrame({ ...createStub(fake), person: "bo", token }, { sessionID: chat.id }, { width: 120, height: 34 })
   try {
+    await app.until((f) => f.includes("@minh auto ·") && f.includes("hers r1"))
     await click(app, "hers r1")
     let f = await app.until((f) => pane(f).includes("@minh · hers r1 · running"))
     expect(pane(f)).not.toContain("ctrl+s stop")
@@ -327,6 +338,88 @@ test("only the thread's person gets Stop: someone else's thread shows none, and 
     f = app.frame()
     expect(pane(f)).not.toContain("Stop hers r1?")
     expect(posts(fake, `/sessions/${t.id}/end`)).toEqual([])
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
+test("the CEO the office names at HEAD gets Stop, whoever tops the org chart", async () => {
+  const { fake, chat } = office()
+  const token = newToken()
+  // Ava reports to ngocbh, yet HEAD names her the CEO.
+  fake.state.people.push({
+    handle: "ava",
+    name: "Ava",
+    kind: "human",
+    title: "CEO",
+    manager: "ngocbh",
+    devices: [{ name: "pc", token_sha256: tokenSha256(token) }],
+  })
+  fake.state.people.push({ handle: "bo", name: "Bo", kind: "human", title: "R", manager: "ngocbh" })
+  fake.state.headCeo = "ava"
+  const t = thread(fake, chat, "his r1", { opened_by: "bo", run_ids: ["R1"] })
+  fake.putRun("R1", t.id)
+  const app = await bootFrame({ ...createStub(fake), person: "ava", token }, { sessionID: chat.id }, { width: 120, height: 34 })
+  try {
+    await app.until((f) => f.includes("@minh auto ·") && f.includes("his r1"))
+    await click(app, "his r1")
+    const f = await app.until((f) => pane(f).includes("@minh · his r1 · running"))
+    expect(pane(f)).toContain("ctrl+s stop")
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
+test("the CEO stops a thread whose person is someone else, and the pane says who stopped it", async () => {
+  const { fake, chat } = office()
+  fake.state.people.push({ handle: "ava", name: "Ava", kind: "human", title: "R", manager: "ngocbh" })
+  const t = thread(fake, chat, "hers r1", { opened_by: "ava", run_ids: ["R1"] })
+  fake.putRun("R1", t.id)
+  const app = await boot(fake, chat.id)
+  try {
+    await click(app, "hers r1")
+    let f = await app.until((f) => pane(f).includes("@minh · hers r1 · running"))
+    expect(pane(f)).toContain("ctrl+s stop")
+    app.input.pressKey("s", { ctrl: true })
+    await app.until((f) => pane(f).includes("Stop hers r1?"))
+    app.input.pressKey("y")
+    f = await app.until((f) => pane(f).includes("@minh · hers r1 · stopped by you"))
+    expect(posts(fake, `/sessions/${t.id}/end`)).toHaveLength(1)
+    // Its person reads who stopped it.
+    expect(fake.state.sessions.find((s) => s.id === t.id)!.ended_by).toBe("ngocbh")
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
+test("the chat's opener dismisses the result of a thread the CEO started there, and who did is kept", async () => {
+  const { fake, chat } = office()
+  const token = newToken()
+  fake.state.people.push({
+    handle: "ava",
+    name: "Ava",
+    kind: "human",
+    title: "R",
+    manager: "ngocbh",
+    devices: [{ name: "pc", token_sha256: tokenSha256(token) }],
+  })
+  chat.opened_by = "ava"
+  // The CEO's start in ava's chat: the thread answers to the CEO.
+  const from = { session_id: chat.id, run_id: "RCHAT", node_id: null, trusted: false }
+  const done = thread(fake, chat, "done r5", { status: "ended", result: "Merged PR 7.", started_from: from })
+  ended(fake, done, "R5", "finished")
+  const app = await bootFrame({ ...createStub(fake), person: "ava", token }, { sessionID: chat.id }, { width: 120, height: 34 })
+  try {
+    await app.until((f) => f.includes("@minh auto ·") && f.includes("✓ done r5"))
+    await click(app, "done r5")
+    let f = await app.until((f) => pane(f).includes("Merged PR 7."))
+    expect(pane(f)).toContain("ctrl+r dismiss")
+    app.input.pressKey("r", { ctrl: true })
+    f = await app.until((f) => pane(f).includes("Result · dismissed"))
+    expect(fake.state.sessions.find((s) => s.id === done.id)!.result_dismissed_by).toBe("ava")
   } finally {
     await app.stop()
     fake.stop()

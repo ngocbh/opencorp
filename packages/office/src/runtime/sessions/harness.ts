@@ -25,8 +25,10 @@ export interface CardActor {
   ): Promise<QuestionRecord>
   /** Esc on a live session: its model questions are answered interrupted and the reply stops; throws
    *  `HarnessError` when the session has no run to stop. A card's stop names its `question`: refused 409
-   *  `not_open` unless it is open with no other interrupt under way, and 409 `ending` while the session ends. */
-  interrupt(sessionId: string, options?: { question?: string | null }): Promise<void>
+   *  `not_open` unless it is open with no other interrupt under way, and 409 `ending` while the session ends. `by`,
+   *  when given, is the person who pressed it, kept as who last did; without a `question` they must be one of the
+   *  session's people (`checkPeople`: 403 `not_your_chat` or `forbidden`). */
+  interrupt(sessionId: string, options?: { question?: string | null; by?: string | null }): Promise<void>
 }
 
 /** The office's harness for the session routes: the card actions, plus what the session routes call. Each call
@@ -73,8 +75,10 @@ export interface SessionHarness extends CardActor {
     delivery: "steer" | "queue",
     options: { by: string },
   ): Promise<DeliveryReply>
-  /** Ends the session, interrupting a busy reply first; ending one already ending is a no-op. */
-  end(sessionId: string): Promise<void>
+  /** Ends the session, interrupting a busy reply first; ending one already ending is a no-op. `by`, when given, is the
+   *  person who ends it, who must be one of its people (`checkPeople`: 403 `not_your_chat`, or `forbidden` for a
+   *  thread), and is kept as who ended it; without one the office ends it. */
+  end(sessionId: string, options?: { by?: string | null }): Promise<void>
   /** Continues an ended session as a new one opened by `by`. */
   continueSession(sessionId: string, options?: { by?: string | null }): Promise<SessionRecord>
   /** Sets the cost cap of the session's cap tree, its root's, as `by`, who must be the root's approver or the manager

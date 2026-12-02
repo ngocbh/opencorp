@@ -5,7 +5,7 @@ import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { readFlow } from "../../../src/company/flow_yaml.ts"
 import { loadConfined } from "../../../src/company/flows.ts"
-import { ASK_FLOW, writeAskFlow } from "../../../src/features/chat/run_spec.ts"
+import { ASK_FLOW, writeOfficeFlow } from "../../../src/features/chat/run_spec.ts"
 import { tempDir } from "../../helpers.ts"
 import { makeJob, run } from "../../runtime/worker/helpers.ts"
 import { fakeLlm, MEMORIES, PERSON, TemplateOffice } from "./helpers.ts"
@@ -22,7 +22,7 @@ const ASKED_INPUTS = {
 
 /** The office's ask flow written to a fresh private folder, as an ask thread's session gets it; returns that folder. */
 async function written(): Promise<string> {
-  return writeAskFlow(path.join(tempDir(), "flow"))
+  return writeOfficeFlow(path.join(tempDir(), "flow"), "ask")
 }
 
 test("the office writes its ask flow to a private folder, again whenever asked, and it loads there", async () => {
@@ -32,7 +32,7 @@ test("the office writes its ask flow to a private folder, again whenever asked, 
   expect(fs.statSync(file).mode & 0o777).toBe(0o600)
   // An edit there is undone by the next write: the flow is the office's.
   fs.writeFileSync(file, "id: edited\n")
-  expect(await writeAskFlow(dir)).toBe(dir)
+  expect(await writeOfficeFlow(dir, "ask")).toBe(dir)
   expect((await loadConfined(dir, file)).name).toBe("ask")
 })
 
@@ -52,7 +52,7 @@ test("the ask flow answers in one reply, which is its output, telling the model 
   const fake = await fakeLlm()
   fake.script({ content: "Looking.", tool_calls: [{ name: "workspace_stub" }] }, { content: "Postgres, since v2." })
   const root = tempDir()
-  const pin = await writeAskFlow(path.join(root, "pin"))
+  const pin = await writeOfficeFlow(path.join(root, "pin"), "ask")
   const rec = new TemplateOffice("ask")
   const job = makeJob({ pin, runs: path.join(root, "runs") }, ASK_FLOW, { inputs: ASKED_INPUTS, memory: MEMORIES.ask }, rec)
   await run(job, rec, { env: fake.env() })

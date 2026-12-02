@@ -24,12 +24,16 @@ function wordmark(pad = "") {
   })
 }
 
-export function sessionEpilogue(input: { title: string; sessionID?: string }) {
+/** What the TUI prints as it leaves a session: its title, who acted on it (`acted`, as `whoActed` says it), and how
+ *  to continue it. */
+export function sessionEpilogue(input: { title: string; sessionID?: string; acted?: readonly string[] }) {
   const weak = (text: string) => `${dim}${text.padEnd(10, " ")}${reset}`
+  const acted = input.acted ?? []
   return [
     ...wordmark("  "),
     "",
     `  ${weak("Session")}${bold}${display(input.title)}${reset}`,
+    ...(acted.length > 0 ? [`  ${weak("")}${display(acted.join(" · "))}`] : []),
     `  ${weak("")}Saved. ${bold}/sessions${reset} in this folder brings it back.`,
     `  ${weak("Continue")}${bold}opencorp -s ${input.sessionID}${reset}`,
     "",

@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import path from "node:path"
 import { createOfficeClient } from "@opencorp/client"
+import { newToken, tokenSha256 } from "@opencorp/client/node"
 import { createFakeOffice } from "@opencorp/tui/fake-office"
 import { endSession } from "../src/commands/end"
 import { main } from "../src/main"
@@ -93,7 +94,45 @@ test("opencorp end ID ends that session; no office exits 3, its refusal 1", asyn
     expect(office.state.sessions[0].status).toBe("ending")
     office.setStatus(id, "ended")
     const again = await capture(["end", id])
-    expect([again.code, again.err]).toEqual([1, `opencorp end: session ${id} has no live run`])
+    // It says who ended it: this device's CEO, whose End above began it.
+    expect([again.code, again.err]).toEqual([1, `opencorp end: session ${id} has no live run; ended by @ngocbh`])
+    // One someone else ended, or pressed Esc on, says who.
+    office.updateSession(id, { ended_by: "lan", interrupted_by: "ngocbh", interrupted_at: new Date().toISOString() })
+    const theirs = await capture(["end", id])
+    expect([theirs.code, theirs.err]).toEqual([
+      1,
+      `opencorp end: session ${id} has no live run; ended by @lan, last Esc by @ngocbh`,
+    ])
+  } finally {
+    office.stop()
+  }
+})
+
+test("opencorp end with no id ends the newest chat of the person's own, and the office's refusal of another's says whose", async () => {
+  const office = createFakeOffice()
+  try {
+    const [mine] = office.state.sessions
+    office.updateSession(mine.id, { opened_by: "ava" })
+    // A newer chat in the folder that the CEO opened.
+    const later = new Date(Date.parse(mine.updated_at) + 60_000).toISOString()
+    const theirs = { ...mine, id: office.nextId(), opened_by: "ngocbh", updated_at: later }
+    office.state.sessions.unshift(theirs)
+    const token = newToken()
+    office.state.people.push({
+      handle: "ava",
+      name: "Ava",
+      kind: "human",
+      title: "R",
+      manager: "ngocbh",
+      devices: [{ name: "pc", token_sha256: tokenSha256(token) }],
+    })
+    const client = createOfficeClient({ socket: office.socket, token })
+    expect((await endSession({ client, cwd: mine.cwd, me: "ava" })).id).toBe(mine.id)
+    // The CEO's chat by id: ava isn't one of its people.
+    await expect(endSession({ client, cwd: mine.cwd, id: theirs.id })).rejects.toThrow(
+      "only @ngocbh may end this chat",
+    )
+    expect(office.state.sessions.find((s) => s.id === theirs.id)!.status).toBe("idle")
   } finally {
     office.stop()
   }

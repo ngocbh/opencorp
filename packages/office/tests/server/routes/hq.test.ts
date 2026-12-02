@@ -43,7 +43,7 @@ test("no device mode pairs as the ceo and stays unenforced", async () => {
   expect(r.json().url).toBeNull()
   expect(hq.codes.redeem(r.json().path.split("#")[1])!.issuer).toBe(CEO)
   // Still no token needed.
-  expect((await sock.get("/whoami")).json()).toEqual({ person: CEO, device: null })
+  expect((await sock.get("/whoami")).json()).toEqual({ person: CEO, device: null, ceo: CEO })
 })
 
 test("pairing never logs the code", async () => {

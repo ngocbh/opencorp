@@ -227,7 +227,7 @@ test("--from on a home that has a company says it was ignored", async () => {
   // Nor is a missing template file's line silent about it.
   const other = path.join(dir, "other")
   const root = await company(other)
-  fs.unlinkSync(path.join(root, "shared/flows/side_chat.yaml"))
+  fs.unlinkSync(path.join(root, "shared/flows/drive_harness.yaml"))
   git(root, "commit", "-qam", "drop a flow")
   const running = await onboardRunning(dir, other, { source: "https://example.com/acme.git" })
   expect(running.filter((line) => line.startsWith("Company repo:"))[0]).toEndWith(
@@ -269,9 +269,9 @@ test("a running office is not topped up behind its back", async () => {
   const dir = tempDir()
   const home = path.join(dir, "home")
   const root = await company(home)
-  fs.unlinkSync(path.join(root, "shared/flows/side_chat.yaml"))
-  fs.unlinkSync(path.join(root, "shared/flows/profile_manager.yaml"))
-  git(root, "commit", "-qam", "drop two flows")
+  fs.unlinkSync(path.join(root, "shared/flows/drive_harness.yaml"))
+  fs.unlinkSync(path.join(root, ".gitignore"))
+  git(root, "commit", "-qam", "drop two template files")
   const head = git(root, "rev-parse", "HEAD")
   const ask = new Script()
   await onboard(home, ask, {
@@ -282,7 +282,7 @@ test("a running office is not topped up behind its back", async () => {
   expect(ask.seen.join("\n")).toContain(
     "The office is running; run `opencorp stop`, then `opencorp onboard` again to add 2 template files.",
   )
-  expect(fs.existsSync(path.join(root, "shared/flows/side_chat.yaml"))).toBe(false)
+  expect(fs.existsSync(path.join(root, "shared/flows/drive_harness.yaml"))).toBe(false)
   expect(git(root, "rev-parse", "HEAD")).toBe(head)
 })
 
@@ -303,7 +303,7 @@ test("onboard over a locked office that doesnt answer writes nothing", async () 
   const dir = tempDir()
   const home = path.join(dir, "home")
   const root = await company(home)
-  fs.unlinkSync(path.join(root, "shared/flows/side_chat.yaml"))
+  fs.unlinkSync(path.join(root, "shared/flows/drive_harness.yaml"))
   git(root, "commit", "-qam", "drop a flow")
   const head = git(root, "rev-parse", "HEAD")
   const ask = new Script()
@@ -318,7 +318,7 @@ test("onboard over a locked office that doesnt answer writes nothing", async () 
   await onboard(home, ask, { ...base(dir), stdin: provider(), host }).catch(() => {})
   expect(seen).toEqual([path.join(fs.realpathSync(home), "office", "office.lock")])
   expect(ask.seen.join("\n")).toContain(stopToTopUp(1))
-  expect(fs.existsSync(path.join(root, "shared/flows/side_chat.yaml"))).toBe(false)
+  expect(fs.existsSync(path.join(root, "shared/flows/drive_harness.yaml"))).toBe(false)
   expect(git(root, "rev-parse", "HEAD")).toBe(head)
 
   const fresh = path.join(dir, "fresh")
@@ -332,7 +332,7 @@ test("a lock that cant be checked stops onboard", async () => {
   const dir = tempDir()
   const home = path.join(dir, "home")
   const root = await company(home)
-  fs.unlinkSync(path.join(root, "shared/flows/side_chat.yaml"))
+  fs.unlinkSync(path.join(root, "shared/flows/drive_harness.yaml"))
   git(root, "commit", "-qam", "drop a flow")
   const head = git(root, "rev-parse", "HEAD")
   const host = makeHost(dir, new Runner(), {
@@ -904,7 +904,8 @@ test(
       const sock = path.join(dir, "office", "office.sock")
       expect((await request(sock, "GET", "/people")).status).toBe(401)
       const whoami = await request(sock, "GET", "/whoami", { headers: me.headers() })
-      expect(whoami.json()).toEqual({ person: "lan", device: me.device })
+      // It names the cloned company's CEO at HEAD too.
+      expect(whoami.json()).toEqual({ person: "lan", device: me.device, ceo: "ceo" })
     } finally {
       await fallback.stopProcess(launch(dir, { environ, userHome: dir }))
     }

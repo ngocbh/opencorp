@@ -27,7 +27,7 @@ import type { LiveRelay } from "./live.ts"
 import { type CodexSessions, notSupported } from "../codex/sessions.ts"
 import { checkFolder, checkOverlap, folderOf, unsafeWorkspace } from "../../runtime/sessions/folder.ts"
 import type { Monitor } from "../../runtime/permissions/monitor.ts"
-import { MANAGER_FLOW, profileTools } from "../profile/manager.ts"
+import { profileTools } from "../profile/manager.ts"
 import { GitProfileStore } from "../../company/profile.ts"
 import { fallBack, mayAnswer, personLeft, STARTER_ENDED } from "../../runtime/questions/addressee.ts"
 import { Answers } from "../../runtime/questions/ask.ts"
@@ -36,6 +36,7 @@ import { Live, type LiveRun } from "../../runtime/runs/records.ts"
 import { PERSON_REMOVED, STOPPED } from "../../runtime/runs/outcomes.ts"
 import { type AnswerKind, type SessionHarness, approverAt, approverOf } from "../../runtime/sessions/harness.ts"
 import { capRootId, checkRaise } from "../../runtime/sessions/cap.ts"
+import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../../runtime/sessions/people.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import {
@@ -60,9 +61,9 @@ import { type Provider, ProviderError } from "../../models/provider.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import {
   ASK_FLOW,
-  askFlowDir,
+  officeFlowDir,
   askSpec,
-  writeAskFlow,
+  writeOfficeFlow,
   defaultsOf,
   type RunSpec,
   mainSpec,
@@ -238,6 +239,7 @@ export class ChatHarness implements SessionHarness {
     this.#ctx = {
       store: office.store,
       git: office.git,
+      snapshots: office.snapshots,
       paths: office.paths,
       bus: office.bus,
       connections: office.connections,
@@ -437,7 +439,8 @@ export class ChatHarness implements SessionHarness {
    * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
    * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
    * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 403 `forbidden` for a
-   * person's start by someone who isn't a human of the company at HEAD, 404 `not_found` for a
+   * person's start by someone who isn't a human of the company at HEAD, 403 `not_your_chat` (`forbidden` from a
+   * thread) for one typed by someone who isn't one of the starter's people (`checkPeople`), 404 `not_found` for a
    * starter session or run that doesn't exist, 422 `not_supported` for a starter that isn't a chat or an SOP thread,
    * 409 `not_live` for one that ended, and 403 `forbidden` when the thread's person has left the company (gone from
    * `people/` at HEAD); a person who leaves while it starts is caught once it is stored (`offboard`).
@@ -476,6 +479,10 @@ export class ChatHarness implements SessionHarness {
     }
     if (from !== null && !LIVE.includes(from.status)) {
       throw new HarnessError(409, "not_live", `session ${from.id} has ended`)
+    }
+    // Only the people of a chat or thread start threads from it by typing there.
+    if (from !== null && "typedBy" in starter && starter.typedBy !== from.opened_by) {
+      checkPeople(from, await peopleAt(this.office.snapshots, from), starter.typedBy, "start SOP threads from")
     }
     const handle = from?.person ?? (starter as { handle: string }).handle
     const inherited = await this.#inherited(starter, from)
@@ -737,8 +744,8 @@ export class ChatHarness implements SessionHarness {
    * Opens a profile-manager session over `handle`'s profile, opened by `by`, with `text` as its first message: stored
    * `starting` at the company's current commit on the office's default connection and its own model (with a note when
    * that is `office` only because the default can't be read or used), with no work item, then started by `startRun` and
-   * prompted. Refused 404 `not_found` for no person, 422 `no_manager_flow` when the company has no
-   * profile manager flow, 503 once closed; a start that fails is `startRun`'s.
+   * prompted; it runs the office's own profile manager flow. Refused 404 `not_found` for no person, 503 once closed; a
+   * start that fails is `startRun`'s.
    */
   async startManager(handle: string, text: string, { by = null }: { by?: string | null } = {}): Promise<SessionRecord> {
     this.#running()
@@ -748,9 +755,6 @@ export class ChatHarness implements SessionHarness {
     const pin = await git.pin(head)
     const repo = loadRepo(pin)
     if (!repo.people.has(handle)) throw new HarnessError(404, "not_found", missingPerson(repo, handle))
-    if (!isFile(path.join(pin, MANAGER_FLOW))) {
-      throw new HarnessError(422, "no_manager_flow", `the company has no ${MANAGER_FLOW}`)
-    }
     const [connection, broken] = await this.#default()
     const uses = broken === null ? null : await named(this.office.connections, OFFICE, null)
     const note = uses === null ? null : `${broken}; this chat uses ${uses}.`
@@ -803,11 +807,12 @@ export class ChatHarness implements SessionHarness {
   async spec(session: SessionRecord): Promise<RunSpec> {
     const pin = await this.office.git.pin(session.repo_commit)
     const built = await this.#built(session, pin)
-    return built.shape !== null ? built : { ...built, shape: await this.#chatShape(session, pin, built.flow) }
+    if (built.shape !== null) return built
+    return { ...built, shape: await this.#chatShape(session, built.root ?? pin, built.flow) }
   }
 
-  /** The shape of chat `session`'s flow at `flow` in `pin`; null when it doesn't load, logged by its type, so the chat
-   *  runs as if its flow kept no queue and took no model, and its worker says why. */
+  /** The shape of chat `session`'s flow at `flow` in `pin` (its code root); null when it doesn't load, logged by its
+   *  type, so the chat runs as if its flow kept no queue and took no model, and its worker says why. */
   async #chatShape(session: SessionRecord, pin: string, flow: string): Promise<FlowShape | null> {
     try {
       return await readShape(pin, flow)
@@ -821,25 +826,26 @@ export class ChatHarness implements SessionHarness {
   async #built(session: SessionRecord, pin: string): Promise<RunSpec> {
     const { store, git } = this.office
     const repo = loadRepo(pin)
+    // The office's own flow, never the company's copy, whose code would run outside every sandbox.
+    const own = () => writeOfficeFlow(officeFlowDir(this.office.paths, session.id), session.kind)
     if (session.kind === "profile_manager") {
       const profile = new GitProfileStore(git, session.person)
       const tools = profileTools(store, profile, session, { maxChars: defaultsOf(repo).profile_max_chars })
-      return managerSpec({ repo, tools })
+      return managerSpec({ repo, tools, root: await own() })
     }
     const monitor = this.monitor
     if (session.kind === "side") {
       // A side chat explains, it doesn't act.
       const workspace = this.#workspace(session, { writable: false, network: false })
       const question = session.question_id === null ? undefined : store.getQuestion(session.question_id)
-      return sideSpec({ store, git, repo, session, workspace, question })
+      return sideSpec({ store, git, repo, session, workspace, question, root: await own() })
     }
     if (session.kind === "ask") {
       const question = session.question_id === null ? undefined : store.getQuestion(session.question_id)
       if (question === undefined) throw new HarnessError(422, "not_found", `ask thread ${session.id} has no question`)
       // An ask thread explains, it doesn't act, whatever the employee's policy says.
       const workspace = this.#workspace(session, { writable: false, network: false })
-      // The office's own flow, never the company's copy, whose code would run outside every sandbox.
-      const root = await writeAskFlow(askFlowDir(this.office.paths, session.id))
+      const root = await own()
       const shape = await this.#flowShape(root, ASK_FLOW, "the ask flow")
       return askSpec({ store, git, repo, session, workspace, question, root, shape })
     }
@@ -979,8 +985,9 @@ export class ChatHarness implements SessionHarness {
   }
 
   /**
-   * Dismisses ended SOP thread `sessionId`'s result as `by`, who must be the thread's person (`approverOf`): 403
-   * `forbidden` for anyone else, before anything changes, and the store checks it again. 404 `not_found`, 422
+   * Dismisses ended SOP thread `sessionId`'s result as `by`, who must be the thread's person or one of the people of the
+   * chat or thread it was started from (`dismissersAt`): 403 `not_your_chat` (`forbidden` for one not started from a
+   * chat) for anyone else, before anything changes, and the store checks it again. 404 `not_found`, 422
    * `not_supported` for a session that isn't an SOP thread, and 409 `live` while it has no result. A result already
    * dismissed stays as it was.
    */
@@ -988,12 +995,10 @@ export class ChatHarness implements SessionHarness {
     const session = this.store.getSession(sessionId)
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
     if (session.kind !== "sop") throw new HarnessError(422, "not_supported", "only an SOP thread has a result")
-    const person = await this.#approverOf(session)
-    if (person === null || by !== person) {
-      throw new HarnessError(403, "forbidden", `only ${person === null ? "the thread's person" : `@${person}`} may dismiss its result`)
-    }
+    const people = await dismissersAt(this.office.snapshots, this.store, session)
+    checkDismiss(this.store, session, people, by)
     try {
-      return this.store.dismissResult(sessionId, by)
+      return this.store.dismissResult(sessionId, by, people)
     } catch (error) {
       if (error instanceof NotItsPerson) throw new HarnessError(403, "forbidden", error.message)
       if (error instanceof InvalidTransition) throw new HarnessError(409, "live", error.message)
@@ -1151,20 +1156,43 @@ export class ChatHarness implements SessionHarness {
     if (by !== approver) throw new HarnessError(403, "forbidden", `only @${approver} may ${what} in this chat`)
   }
 
-  async end(sessionId: string): Promise<void> {
+  /** Ends the session (the Claude Code, Codex or chat actor's End; an SOP or ask thread's is its Stop). `by`, a
+   *  person, must be one of its people (`checkAct`: 403 `not_your_chat`, or `forbidden` for a thread), and is kept
+   *  as who ended it once the End is taken, unless the session was already ending: whoever began its end, the office
+   *  or a person, stays the one who did. Without `by` the office ends it. */
+  async end(sessionId: string, { by = null }: { by?: string | null } = {}): Promise<void> {
+    if (by !== null) await this.#mayAct(sessionId, by, "end")
+    const ending = this.store.getSession(sessionId)?.status === "ending"
     const claude = this.#claudeFor(sessionId)
-    if (claude) return claude.end(sessionId)
-    const codex = this.#codexFor(sessionId)
-    return codex ? codex.end(sessionId) : this.#actor(sessionId).end()
+    const codex = claude ? undefined : this.#codexFor(sessionId)
+    if (claude) await claude.end(sessionId)
+    else if (codex) await codex.end(sessionId)
+    else await this.#actor(sessionId).end()
+    if (by !== null && !ending) this.store.endedBy(sessionId, by)
   }
 
-  async interrupt(sessionId: string, options: { question?: string | null } = {}): Promise<void> {
+  /** Esc (the Claude Code, Codex or chat actor's interrupt). `by`, the person who pressed it, must be one of the
+   *  session's people (`checkAct`) unless it is a card's stop, which names its `question` and is its addressee's; once
+   *  the interrupt is taken they are kept as who last pressed Esc on it. */
+  async interrupt(
+    sessionId: string,
+    { question = null, by = null }: { question?: string | null; by?: string | null } = {},
+  ): Promise<void> {
+    if (by !== null && question === null) await this.#mayAct(sessionId, by, "press Esc on")
     const claude = this.#claudeFor(sessionId)
-    // A Claude Code session has no cards, so no question reaches it.
-    if (claude) return claude.interrupt(sessionId)
-    const codex = this.#codexFor(sessionId)
-    // A Codex card has no stop, so no question reaches Codex.
-    return codex ? codex.interrupt(sessionId) : this.#actor(sessionId).interrupt(options)
+    const codex = claude ? undefined : this.#codexFor(sessionId)
+    // A Claude Code session has no cards, so no question reaches it; nor does a Codex card have a stop.
+    if (claude) await claude.interrupt(sessionId)
+    else if (codex) await codex.interrupt(sessionId)
+    else await this.#actor(sessionId).interrupt({ question })
+    if (by !== null) this.store.interruptedBy(sessionId, by)
+  }
+
+  /** Refuses `by`'s act `what` on session `sessionId` unless they are one of its people (`checkAct`); a session that
+   *  doesn't exist is left to the act's own 404. */
+  async #mayAct(sessionId: string, by: string, what: string): Promise<void> {
+    const session = this.store.getSession(sessionId)
+    if (session !== undefined) await checkAct(this.office.snapshots, this.store, session, by, what)
   }
 
   /**

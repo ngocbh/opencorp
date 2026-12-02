@@ -20,3 +20,12 @@ test("the epilogue's title loses control characters, which would reach the termi
   expect(epilogue).toContain("@minh · /tmp/ab")
   expect(epilogue).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/)
 })
+
+test("the epilogue says who acted on the session, under its title, and nothing when nobody did", () => {
+  const acted = ["ended by @lan", "last Esc by you"]
+  const plain = stripAnsi(sessionEpilogue({ title: "A session", sessionID: "ses_123", acted }))
+  expect(plain).toContain("ended by @lan · last Esc by you")
+  expect(plain.indexOf("A session")).toBeLessThan(plain.indexOf("ended by @lan"))
+  expect(plain.indexOf("ended by @lan")).toBeLessThan(plain.indexOf("Saved."))
+  expect(stripAnsi(sessionEpilogue({ title: "A session", sessionID: "ses_123", acted: [] }))).not.toContain(" by ")
+})

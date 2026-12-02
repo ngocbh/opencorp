@@ -136,6 +136,14 @@ test("a message to an SOP thread whose start is queued has a protocol error code
   expect<readonly string[]>(ERROR_CODES).toContain("queued")
 })
 
+test("no code says a company lacks the profile manager's flow, which is the office's own", () => {
+  expect<readonly string[]>(ERROR_CODES).not.toContain("no_manager_flow")
+})
+
+test("Esc, End, a start or a dismiss by someone who isn't one of the chat's people has a protocol error code", () => {
+  expect<readonly string[]>(ERROR_CODES).toContain("not_your_chat")
+})
+
 test("a company repo mid-merge, mid-rebase or locked has a protocol error code", () => {
   expect<readonly string[]>(ERROR_CODES).toContain("company_repo_busy")
 })

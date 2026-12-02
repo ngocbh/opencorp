@@ -14,7 +14,7 @@ import { INTERRUPTED } from "../../../src/runtime/questions/format.ts"
 import type { AnswerKind, CardActor } from "../../../src/runtime/sessions/harness.ts"
 import { InvalidTransition, type QuestionRecord, type Store } from "../../../src/runtime/store/store.ts"
 import type { FakeLLM, ScriptedReply } from "../../../src/testing/fake_llm.ts"
-import { ASK_MANAGER, card, fakeLlm, makeHarness, noWorkersLeft, ROOT, status, texts } from "../../features/chat/helpers.ts"
+import { ASK_MANAGER, card, fakeLlm, makeHarness, noWorkersLeft, status, texts } from "../../features/chat/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import { question, recordEvents, session, workItem } from "../../runtime/store/helpers.ts"
 import { Answers } from "../../../src/runtime/questions/ask.ts"
@@ -447,19 +447,16 @@ test("a secret pages refused answer is not echoed", async () => {
 
 // --- card actions on a real chat harness over the fake LLM ------------------------------------------
 
-const SIDE_FLOW = "shared/flows/side_chat.yaml"
-
 const ASK: ScriptedReply = {
   tool_calls: [
     { name: "company_ask_question", arguments: { question: "Retry or back off?", options: ["Retry", "Back off"] } },
   ],
 }
 
-/** A chat harness over `fake` whose company has the side chat flow, with the questions extension, served
- *  (`tokens` as `served`'s). */
+/** A chat harness over `fake`, with the questions extension, served (`tokens` as `served`'s); its side chats run the
+ *  office's own flow. */
 async function cardsOffice(fake: FakeLLM, { tokens = false } = {}) {
-  const files = { [SIDE_FLOW]: fs.readFileSync(path.join(ROOT, SIDE_FLOW), "utf8") }
-  const h = await makeHarness(fake, { files, questions: true })
+  const h = await makeHarness(fake, { questions: true })
   const { sock } = await served(h.office, { tokens })
   return { h, sock }
 }

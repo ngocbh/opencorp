@@ -1,5 +1,5 @@
 import type { Group, Person, RunSummary } from "@opencorp/protocol"
-import { isMissingRoute, statusLabel, threadLabel } from "@opencorp/client"
+import { isMissingRoute, lastEsc, statusLabel, threadLabel } from "@opencorp/client"
 import { A } from "@solidjs/router"
 import {
   createEffect,
@@ -223,6 +223,7 @@ export function Panel(props: {
                   <Show when={x.work_item_id ? office.state.workItems[x.work_item_id] : undefined}>
                     {(w) => <> · now doing: {w().title}</>}
                   </Show>
+                  <Show when={lastEsc(x, office.me())}>{(esc) => <> · {esc()}</>}</Show>
                 </li>
               )}
             </For>

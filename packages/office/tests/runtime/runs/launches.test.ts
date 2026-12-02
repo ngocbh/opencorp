@@ -4,7 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
-import { MANAGER_FLOW } from "../../../src/features/profile/manager.ts"
+import { MANAGER_FLOW } from "../../../src/features/chat/run_spec.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Worker } from "../../../src/runtime/worker/spawn.ts"
 import {
@@ -16,7 +16,6 @@ import {
   makeHarness,
   newSession,
   noWorkersLeft,
-  ROOT,
   session,
   startActor,
   status,
@@ -60,13 +59,13 @@ test("the opener drives the run", async () => {
 test("the profile manager is driven by who opened it", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Noted." })
-  const files = { [MANAGER_FLOW]: fs.readFileSync(path.join(ROOT, MANAGER_FLOW), "utf8") }
-  const h = await makeHarness(fake, { files })
+  const h = await makeHarness(fake)
   const s = await h.harness.startManager("minh", "tighten the profile", { by: "lan" })
   const [row, ...rest] = h.store.runsOfSession(s.id)
   expect(rest).toEqual([])
   expect([row!.flow, row!.flowPath, row!.driver]).toEqual(["profile_manager", MANAGER_FLOW, "lan"])
-  expect(MANAGER_FLOW).toBe("shared/flows/profile_manager.yaml")
+  // The office's own flow, from the session's folder.
+  expect(MANAGER_FLOW).toBe("profile_manager.yaml")
   await waitFor(() => texts(h, s.id).join() === "Noted." && status(h, s.id) === "idle", { what: "the reply" })
   // The manager's run starts no other's, and none starts it.
   expect(h.store.runLink(row!.runId)).toBeUndefined()

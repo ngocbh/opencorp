@@ -32,6 +32,12 @@ your prompt. A message they read just before you take it back or delete it stays
 | Ctrl+C | While your employee works, stops them and keeps what you typed. Otherwise it clears what you typed |
 | ↑ at the top of the prompt | Takes back your newest message they haven't read, then the one before it, each on its own line ahead of what you typed. With none, brings back what you sent or cleared |
 
+A chat's people are whoever opened it and your CEO, who answers for your employees. Only they stop your employee
+with Esc, end the chat (`/end`, `/exit` or `opencorp end`), start SOP threads from it, and dismiss the results of the
+threads started there; anyone else who writes in the chat is told whose chat it is. The office keeps who did each: a
+toast says when someone else pressed Esc, an ended chat says who ended it, and so do the lines the TUI prints as you
+leave and `opencorp end`.
+
 `/model` picks the model of your employee's next replies, from the office's connections. Another model of the chat's
 connection takes over at the next reply, in the same chat run: a reply under way finishes on its model, and the
 commands and Codex or Claude Code turns your employee started keep running. Your employee reads the switch as
@@ -134,8 +140,9 @@ employee, such as `fix-bugs r1`.
   only be watched and stopped.
 - Its questions, and its flow's, come to its person as cards, and are answered only there: text you type goes to its
   inbox of messages, and the question stays open.
-- Stop ends a thread, and only its person stops it: its run is cancelled, and its commands and Codex or Claude
-  Code turns are stopped. Only they interrupt or end the thread's Codex and Claude Code sessions, too.
+- Stop ends a thread, and only its person or your CEO stops it: its run is cancelled, and its commands and Codex or
+  Claude Code turns are stopped. Only they interrupt or end the thread's Codex and Claude Code sessions, too. A stopped
+  thread says who stopped it: `stopped by @ngoc`.
 - A thread runs under the chat or thread it was started from in [Run Logs](/hq/#run-logs), named by its SOP. The
   same start made again, after a crash say, gives the same thread.
 - A thread you start has its own cost cap, as a chat has. A thread your employee starts spends from the cap of the
@@ -160,14 +167,15 @@ employee, such as `fix-bugs r1`.
 
 ### Starting a thread
 
-A person starts a thread, or your employee starts one from any of its chats and threads.
+A person starts a thread, or your employee starts one from any of its chats and threads. Only a chat's or
+thread's people start threads from it.
 
 - **What it takes.** A thread your employee starts, or one that the chat's or thread's approver starts there, takes
   that session's mode, a copy of its session rules, its folder, company commit, connection and model, and its person:
   it never starts looser than the session it came from. Your rules files apply beside the copy, and the stricter rule
-  wins. Anyone else's start begins as a new chat does: `auto`, no session rules, the company's latest commit, your
-  employee's own model, and the person who started it as its person. Only a thread's person changes its mode or rules
-  later.
+  wins. Your CEO's start in a chat someone else opened begins as a new chat does: `auto`, no session rules, the
+  company's latest commit, your employee's own model, and your CEO as its person. Only a thread's person changes its
+  mode or rules later.
 - **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
   thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take,
   or already runs up the chain of threads it would start from; or the thread's person isn't, or is no longer, a person
@@ -175,7 +183,7 @@ A person starts a thread, or your employee starts one from any of its chats and 
   mode, and in `dontAsk` allow rules must cover each such tool, as for a [granted flow](/instruments/#the-mode).
 - **A tool module's alias.** Rules name a module by its alias, and a module is its file in the company repo (a link
   counts as the file it leads to, which must be a regular file in the repo). A start is refused when a module the SOP
-  reaches is imported under another alias by any flow the company lists or the office runs (those in `shared/flows/`),
+  reaches is imported under another alias by any flow the company lists or keeps in `shared/flows/`,
   at the thread's commit or at your latest commit, whose rules judge it; and while such a flow, or a `person.yaml`,
   doesn't load, since its aliases can't be known; `opencorp doctor` names each such file and why it doesn't load. A
   thread that starts at an older commit is refused when a module it reaches changed since, or is over 4 MiB: each must
@@ -197,7 +205,8 @@ A person starts a thread, or your employee starts one from any of its chats and 
   gets it.
 - When someone other than that chat's or thread's approver started the thread there, its result, and any question it
   asks the chat, says who did: `started here by @lan`.
-- The result stays with the thread until its person dismisses it.
+- The result stays with the thread until its person, or one of the people of the chat it was started from,
+  dismisses it.
 - Ending the chat a thread was started from leaves the thread running.
 - When someone leaves the company (their folder goes from `people/`), the office stops the threads of theirs, if
   they are an employee, and every thread whose person they were, with the reason `person_removed`. It checks again
@@ -207,8 +216,8 @@ A person starts a thread, or your employee starts one from any of its chats and 
 
 In the TUI, the threads started from a chat show in a bar under its prompt, each with a mark: `●` running, `?`
 waiting, `✓` done, `✗` failed, `○` queued and `■` stopped, such as `● review r1  ✓ fix-bugs r2  ? ask @kai`. An ask
-thread, in which an employee you asked answers, shows while it runs. A finished thread stays in the bar until its person
-dismisses its result. The picker (↓ at the end of the prompt) lists them, and every other SOP and ask thread of the
+thread, in which an employee you asked answers, shows while it runs. A finished thread stays in the bar until its result
+is dismissed. The picker (↓ at the end of the prompt) lists them, and every other SOP and ask thread of the
 chat's employee, after the chat's Codex and Claude Code sessions, with how each stands: queued, running or waiting on
 you, and under ctrl+a done, failed or stopped. A paused thread, waiting with no question open, shows its note.
 
@@ -224,9 +233,9 @@ Click a thread in the bar, or pick it, to open it in [the pane](/instruments/#th
 
 | Key, in the pane | What it does |
 |---|---|
-| ctrl+s, then y | Stops the thread; only its person may |
+| ctrl+s, then y | Stops the thread; only its person or your CEO may |
 | ctrl+t | Answers a question waiting on someone else yourself, if the thread is yours |
-| ctrl+r | Dismisses its result; only the thread's person may |
+| ctrl+r | Dismisses its result; only the thread's person, your CEO, or whoever opened the chat it was started from may |
 
 Esc doesn't interrupt a thread, and its cards have no "Chat about this".
 

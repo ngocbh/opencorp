@@ -66,7 +66,7 @@ type Fixture = Data & {
   codes: Record<string, string>
   /** Overrides for /api/health: another office key, another build, or no build at all. */
   health: { officeApi?: string; build?: string; app?: null }
-  whoami: { person: string; device: string | null }
+  whoami: { person: string; device: string | null; ceo?: string | null }
   /** Milliseconds to hold a route's answer, by path ("/api/runs?parent" for reads of one run's children only). */
   delay: Record<string, number>
   /** A status to fail a route with (an `internal` error), or the whole error to answer, by path (as `delay`). */
@@ -286,7 +286,7 @@ async function api(req: Request, url: URL): Promise<Response> {
   if (runPath) return runRoute(url, runPath[1]!, runPath[2] ?? "", runPath[5], runPath[3], !!runPath[4])
   switch (p) {
     case "/api/whoami":
-      return json(state.whoami)
+      return json({ ceo: state.view.company?.ceo ?? null, ...state.whoami })
     case "/api/company":
       return json(state.view)
     case "/api/sessions": {
@@ -321,12 +321,22 @@ async function api(req: Request, url: URL): Promise<Response> {
 /** Who answers for `session`: its opener, else the CEO. */
 const personOf = (session: Session) => session.opened_by ?? state.view.company?.ceo ?? null
 
+/** A session's people, as the office has them: its opener (a thread's person) and the CEO. */
+const peopleOf = (session: Session) =>
+  [...new Set([personOf(session), state.view.company?.ceo ?? null])].filter((who): who is string => who !== null)
+
+/** Who may dismiss `thread`'s result, as the office has it: its people, and those of the session it was started from. */
+function dismissers(thread: Session): string[] {
+  const from = thread.started_from ? state.sessions.find((x) => x.id === thread.started_from!.session_id) : undefined
+  return [...new Set([...peopleOf(thread), ...(from ? peopleOf(from) : [])])]
+}
+
 /** Sends `type` for `data` on the event streams, as the office does once it changed. */
 const changed = (type: string, data: Session | Question) => write(frame({ type, data: data as Record<string, unknown> }))
 
 /**
  * A thread page's writes, as the office's guard and HQ's routes answer them, or null for any other path: Stop (only an
- * SOP or ask thread's person), its result's dismiss (only its person), an answer to an SOP thread's question that HQ
+ * SOP or ask thread's people, kept as who stopped it), its result's dismiss (`dismissers`), an answer to an SOP thread's question that HQ
  * shows whole (only its addressee), and "Answer it myself" (only the thread's person). Each one that acts sends its
  * session's or question's update.
  */
@@ -380,13 +390,14 @@ async function threadWrite(req: Request, p: string): Promise<Response | null> {
   const at = state.sessions.findIndex((x) => x.id === id)
   const session = state.sessions[at]
   if (!session) return json({ error: "not_found", message: `no session ${id}` }, 404)
-  const person = personOf(session)
   if (stop) {
     if (session.kind !== "sop" && session.kind !== "ask")
       return json({ error: "not_supported", message: "HQ stops only SOP and ask threads" }, 422)
-    if (person !== me) return json({ error: "forbidden", message: `only @${person} may stop it` }, 403)
+    const may = peopleOf(session)
+    if (!may.includes(me))
+      return json({ error: "forbidden", message: `only ${may.map((who) => `@${who}`).join(" or ")} may stop this thread` }, 403)
     const ended: Session = { ...session, status: "ended", waiting_on: [], capped: false, updated_at: new Date().toISOString(),
-      result: session.kind === "sop" ? "Stopped before it finished." : null }
+      result: session.kind === "sop" ? "Stopped before it finished." : null, ended_by: me }
     state.sessions[at] = ended
     changed("session.updated", ended)
     // Its run is cancelled, which Run Logs shows as interrupted.
@@ -399,9 +410,13 @@ async function threadWrite(req: Request, p: string): Promise<Response | null> {
     }
     return json({ ok: true })
   }
-  if (person !== me) return json({ error: "forbidden", message: `only @${person} may dismiss its result` }, 403)
+  const may = dismissers(session)
+  if (session.kind === "sop" && !may.includes(me)) {
+    return json({ error: "forbidden", message: `only ${may.map((who) => `@${who}`).join(" or ")} may dismiss its result` }, 403)
+  }
   if (session.kind !== "sop") return json({ error: "not_supported", message: "this session has no result" }, 422)
-  const kept: Session = { ...session, result_dismissed_at: new Date().toISOString(), updated_at: new Date().toISOString() }
+  const at2 = new Date().toISOString()
+  const kept: Session = { ...session, result_dismissed_at: at2, result_dismissed_by: me, updated_at: at2 }
   state.sessions[at] = kept
   changed("session.updated", kept)
   return json(kept)

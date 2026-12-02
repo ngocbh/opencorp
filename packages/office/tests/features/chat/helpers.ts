@@ -186,6 +186,17 @@ export function testScheduler(): Scheduler {
 /** The company template's root. */
 export const ROOT = fileURLToPath(new URL("../../../src/company/template/", import.meta.url))
 
+/** The folder of the office's own flows: the ask thread's, the side chat's and the profile manager's. */
+export const OFFICE_FLOWS = fileURLToPath(new URL("../../../src/features/chat/flows/", import.meta.url))
+
+/** A copy of the template at `pin` with the office's own chat flows beside its shared flows, so a flow contract test
+ *  runs any chat flow, the office's or the company's, by its name in `shared/flows/`. */
+export function templatePin(pin: string): void {
+  fs.cpSync(ROOT, pin, { recursive: true })
+  for (const name of ["side_chat.yaml", "profile_manager.yaml"])
+    fs.copyFileSync(path.join(OFFICE_FLOWS, name), path.join(pin, "shared", "flows", name))
+}
+
 /** The person a template run plays. */
 export const PERSON = { name: "Minh", handle: "minh", title: "Engineer", company: "Acme", reports_to: "" }
 
@@ -300,7 +311,7 @@ export function templateJob(
   if (where === undefined) {
     const root = tempDir()
     where = { pin: path.join(root, "pin"), runs: runs ?? path.join(root, "runs") }
-    fs.cpSync(ROOT, where.pin, { recursive: true })
+    templatePin(where.pin)
   }
   const who = name === "profile_manager" ? {} : { person: PERSON, talking_to: "" }
   const fields: Partial<JobInput> = {
@@ -841,6 +852,7 @@ export async function chatOffice(
   const ctx: ActorContext = {
     store,
     git,
+    snapshots: office.snapshots,
     paths: office.paths,
     bus: office.bus,
     connections: office.connections,

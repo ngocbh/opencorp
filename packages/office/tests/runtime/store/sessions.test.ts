@@ -347,25 +347,51 @@ test("a thread's result is owed to its starter until its run gets it, which is m
   expect(store.markEndDelivered(NO_SESSION)).toBe(false)
 })
 
-test("only a thread's person dismisses its result, once it has one", () => {
+test("only a thread's people dismiss its result, once it has one, and who did is kept", () => {
   const store = openStore()
   const thread = (over: Partial<SessionRecord> = {}) =>
     store.createSopThread(session({ kind: "sop", sop: { name: "triage", inputs: {} }, opened_by: "lan", ...over }))
+  const people = ["lan", "ngocbh"]
   const done = thread({ status: "ended", result: "Done." })
-  for (const by of ["minh", "ngocbh", ""]) expect(thrown(() => store.dismissResult(done.id, by))).toBeInstanceOf(NotItsPerson)
+  for (const by of ["minh", "kai", ""])
+    expect(thrown(() => store.dismissResult(done.id, by, people))).toBeInstanceOf(NotItsPerson)
   expect(store.getSession(done.id)!.result_dismissed_at).toBeNull()
   const at = "2026-12-01T10:00:00.000Z"
-  expect(store.dismissResult(done.id, "lan", at).result_dismissed_at).toBe(at)
+  expect(store.dismissResult(done.id, "ngocbh", people, at)).toMatchObject({
+    result_dismissed_at: at,
+    result_dismissed_by: "ngocbh",
+  })
   // Again: as it stands.
-  expect(store.dismissResult(done.id, "lan", "2026-12-01T11:00:00.000Z").result_dismissed_at).toBe(at)
-  // A thread whose person isn't stored is nobody's to dismiss.
+  expect(store.dismissResult(done.id, "lan", people, "2026-12-01T11:00:00.000Z")).toMatchObject({
+    result_dismissed_at: at,
+    result_dismissed_by: "ngocbh",
+  })
+  // A thread with no people is nobody's to dismiss.
   const nobodys = thread({ status: "ended", result: "Done.", opened_by: null })
-  expect(thrown(() => store.dismissResult(nobodys.id, "lan"))).toBeInstanceOf(NotItsPerson)
+  expect(thrown(() => store.dismissResult(nobodys.id, "lan", []))).toBeInstanceOf(NotItsPerson)
   // Nothing to dismiss while it runs; a chat has no result; no session at all.
-  expect(thrown(() => store.dismissResult(thread().id, "lan"))).toBeInstanceOf(InvalidTransition)
+  expect(thrown(() => store.dismissResult(thread().id, "lan", people))).toBeInstanceOf(InvalidTransition)
   const chat = store.createSession(session({ opened_by: "lan", status: "ended" }))
-  expect(thrown(() => store.dismissResult(chat.id, "lan"))).toBeInstanceOf(StoreError)
-  expect(thrown(() => store.dismissResult(NO_SESSION, "lan"))).toBeInstanceOf(NotFound)
+  expect(thrown(() => store.dismissResult(chat.id, "lan", people))).toBeInstanceOf(StoreError)
+  expect(thrown(() => store.dismissResult(NO_SESSION, "lan", people))).toBeInstanceOf(NotFound)
+})
+
+test("the first person to end a session is kept as who ended it, and each Esc as who last pressed it", () => {
+  const store = openStore()
+  const chat = store.createSession(session({ opened_by: "lan" }))
+  const events = recordEvents(store)
+  expect(store.endedBy(chat.id, "ngocbh")).toBe(true)
+  expect(store.getSession(chat.id)!.ended_by).toBe("ngocbh")
+  expect(events.map((e) => e.type)).toEqual(["session.updated"])
+  // An End of a session already ending changes nothing, and tells no one.
+  expect(store.endedBy(chat.id, "lan")).toBe(false)
+  expect(store.getSession(chat.id)!.ended_by).toBe("ngocbh")
+  expect(events).toHaveLength(1)
+  expect(store.endedBy(NO_SESSION, "lan")).toBe(false)
+  const at = "2026-12-01T10:00:00.000Z"
+  expect(store.interruptedBy(chat.id, "lan", at)).toMatchObject({ interrupted_by: "lan", interrupted_at: at })
+  expect(store.interruptedBy(chat.id, "ngocbh")!.interrupted_by).toBe("ngocbh")
+  expect(store.interruptedBy(NO_SESSION, "lan")).toBeUndefined()
 })
 
 test("an ask thread names the question it answers, one thread per question, and a side chat of that question is no ask thread", () => {

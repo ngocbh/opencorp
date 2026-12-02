@@ -92,8 +92,9 @@ export const ADD_CONNECTION_TIMEOUT_MS = 120_000
  */
 export const START_LOGIN_TIMEOUT_MS = 30_000
 
-/** Who the office takes a request to be from: `GET /whoami`. */
-export type WhoAmI = { person: string; device: string | null }
+/** Who the office takes a request to be from (`GET /whoami`): who it acts as, from which device, and the company's CEO
+ *  at HEAD; an office without the field names no CEO. */
+export type WhoAmI = { person: string; device: string | null; ceo?: string | null }
 
 /**
  * A typed client for the office's HTTP API over its socket or a base URL, sending `token` (this

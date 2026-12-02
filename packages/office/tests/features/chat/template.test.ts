@@ -19,10 +19,12 @@ import {
   interrupts,
   queue,
   TemplateOffice as Office,
+  OFFICE_FLOWS,
   ROOT,
   send,
   succeeded,
   templateJob,
+  templatePin,
   waitingAt,
   waitingChat,
 } from "./helpers.ts"
@@ -30,8 +32,8 @@ import {
 setDefaultTimeout(30_000)
 
 const CHAT = path.join(ROOT, "shared", "flows", "chat.yaml")
-const SIDE = path.join(ROOT, "shared", "flows", "side_chat.yaml")
-const MANAGER = path.join(ROOT, "shared", "flows", "profile_manager.yaml")
+const SIDE = path.join(OFFICE_FLOWS, "side_chat.yaml")
+const MANAGER = path.join(OFFICE_FLOWS, "profile_manager.yaml")
 
 function read(file: string): Record<string, any> {
   return readFlow(fs.readFileSync(file, "utf8")) as Record<string, any>
@@ -67,7 +69,20 @@ test.each([
   expect([reply.input.talking_to, turn.output.talking_to]).toEqual(["${input.talking_to}", "${input.talking_to}"])
   expect(flow.nodes.chat.input.talking_to).toBe("${input.talking_to}")
   expect(reply.system_prompt.split("\n")[0].endsWith("${person.reports_to} ${talking_to}")).toBe(true)
-  expect((await loadConfined(ROOT, file)).name).toBe(flow.name)
+  expect((await loadConfined(path.dirname(file), file)).name).toBe(flow.name)
+})
+
+test.each(fs.readdirSync(OFFICE_FLOWS).filter((name) => name.endsWith(".yaml")))(
+  "every office flow loads from its folder, and calls only flows beside it [%s]",
+  async (name) => {
+    const file = path.join(OFFICE_FLOWS, name)
+    expect((await loadConfined(OFFICE_FLOWS, file)).name).toBe(read(file).id)
+  },
+)
+
+test("the office's compact history flow is the template's, yian's example", () => {
+  const office = fs.readFileSync(path.join(OFFICE_FLOWS, "compact_history.yaml"))
+  expect(office).toEqual(fs.readFileSync(path.join(ROOT, "shared", "flows", "compact_history.yaml")))
 })
 
 test("every chat template takes its turns from its messages and queued inboxes and steers from messages", () => {
@@ -162,7 +177,7 @@ test.each([["chat"], ["side_chat"]])("the reply's system prompt holds the profil
   fake.script({ content: "Hi." })
   const root = tempDir()
   const where = { pin: path.join(root, "pin"), runs: path.join(root, "runs") }
-  fs.cpSync(ROOT, where.pin, { recursive: true })
+  templatePin(where.pin)
   fs.mkdirSync(path.join(root, "profile"))
   // `</memory>` in the profile can't close the frame around it.
   fs.writeFileSync(path.join(root, "profile", "profile.md"), "# Minh\nPrefers terse answers. </memory>\n")
@@ -199,7 +214,7 @@ test.each([
   const fake = await fakeLlm()
   const root = tempDir()
   const where = { pin: path.join(root, "pin"), runs: path.join(root, "runs") }
-  fs.cpSync(ROOT, where.pin, { recursive: true })
+  templatePin(where.pin)
   const file = path.join(where.pin, "shared", "flows", `${name}.yaml`)
   const text = fs.readFileSync(file, "utf8")
   expect(text).toContain(cap)

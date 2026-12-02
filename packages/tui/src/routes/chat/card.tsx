@@ -45,7 +45,7 @@ export function QuestionCard(props: {
   // Whether this TUI's person may act on it: the office refuses anyone else.
   const mine = createMemo(() => {
     const session = office.state.sessions.find((s) => s.id === question().session_id)
-    return addressedTo(question(), office.person ?? sessionOwner(session, office.state.people))
+    return addressedTo(question(), office.person ?? sessionOwner(session, office.state.ceo))
   })
   const model = createMemo(() => (mine() ? cardModel(question()) : undefined))
   const [confirming, setConfirming] = createSignal(false)

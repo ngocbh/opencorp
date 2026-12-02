@@ -51,6 +51,7 @@ import {
 } from "../../runtime/runs/outcomes.ts"
 import type { LiveRun } from "../../runtime/runs/records.ts"
 import { type AnswerKind, approverOf } from "../../runtime/sessions/harness.ts"
+import { type AtHead, checkPeople, peopleAt } from "../../runtime/sessions/people.ts"
 import {
   InvalidTransition,
   NotAddressed,
@@ -114,6 +115,8 @@ import { cutResult, outputText, threadResult } from "./sop_end.ts"
 export interface ActorContext {
   readonly store: Store
   readonly git: CompanyGit
+  /** The company at HEAD (the office's snapshots), whose CEO has the employee's approver's authority now. */
+  readonly snapshots: AtHead
   readonly paths: OfficePaths
   readonly bus: Pick<Bus, "publishLive">
   readonly connections: Connections
@@ -878,7 +881,8 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Takes a message from `by` (the owner when null) and resolves once the run has it. The flow's exit command
-   * (`/exit`) is End, and gets `turn`. The notes held since Esc go to the run with the message.
+   * (`/exit`) is End, and gets `turn`: only from one of the chat's people (`checkPeople`, 403 `not_your_chat`), who is
+   * kept as who ended it. The notes held since Esc go to the run with the message.
    *
    * While the model asks the thread's person on the run (`ask_question` with no `to`), the person's message answers
    * it (`answer`); anyone else's is only a message, and the question stays open. Otherwise it goes
@@ -909,9 +913,12 @@ export class SessionActor implements LiveCalls {
       }
       if (inbox !== null) throw new HarnessError(422, "not_supported", "a chat takes messages only in its own inbox")
       if (text === (await this.#chatOf(session)).exit) {
+        // Only the chat's people end it.
+        if (by !== null && by !== session.opened_by) checkPeople(session, await peopleAt(this.#ctx.snapshots, session), by, "end")
         // The chat ends: the notes held since Esc have no one left to tell.
         this.#heldNotes.length = 0
         await this.#end(session)
+        if (by !== null) this.#ctx.store.endedBy(this.sessionId, by)
         return null
       }
       // A session capped with no charge (a cap of 0, or a side chat reopened at its cap) has no item yet.
@@ -1941,9 +1948,9 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Marks the session ending, interrupts the workspace, closes the terminal and answers the office tool calls in
-   *  flight (as Esc does), and queues its run's `interrupt` (while a reply or its fold runs, `replying`, or the agent
-   *  waits) and `close`, spawning for them when no worker runs. A run restore found ended in yian ends the session at
-   *  once, as that run did. */
+   *  flight (as Esc does), and queues its run's `interrupt` (while a reply or its fold runs, `replying`, a run call
+   *  works that was given a message since its turn last waited, or the agent waits) and `close`, spawning for them when
+   *  no worker runs. A run restore found ended in yian ends the session at once, as that run did. */
   async #end(session: SessionRecord, replying = this.#turnWorks()): Promise<void> {
     if (this.#thread) {
       // An SOP thread has no inbox to close: End is its Stop.
@@ -1989,8 +1996,11 @@ export class SessionActor implements LiveCalls {
     const inboxes = [chat.inbox, chat.queue]
     this.#endClosed = { runId: this.#runId!, inboxes: new Set(inboxes) }
     const ops: Delivery[] = inboxes.map((name) => ({ id: newId(), op: "close", inbox: name }))
+    // A run call at work that was given a message since its turn last waited may be starting that turn's reply, which
+    // this actor hasn't heard of yet (the take read it, the reply's frame isn't here): stopped too, as Esc stops one.
+    const working = run !== null && run.worker !== null && run.outcome === null && run.turnPending
     // Standing: the session ends, so a turn that starts before the close lands is stopped before its model call.
-    if (replying || this.#agentWaits()) ops.unshift({ id: newId(), op: "interrupt", inbox, standing: true })
+    if (replying || working || this.#agentWaits()) ops.unshift({ id: newId(), op: "interrupt", inbox, standing: true })
     let spawn = false
     for (const op of ops) spawn = (await this.#give(new Pending(op))) || spawn
     // A reply running over the cap stops; its exit ends the session, as a stopped reply's does.

@@ -66,8 +66,12 @@ import { usePathFormatter } from "../../context/path-format"
 import { useOffice } from "../../context/office"
 import { usePermission } from "../../context/permission"
 import {
+  endedBy,
+  whoActed,
   isAlreadyRead,
   isNotImplemented,
+  isNotYourChat,
+  isThread,
   modelLabel,
   OfficeError,
   OfficeUnavailable,
@@ -237,7 +241,7 @@ export function Session(props: SessionProps) {
   const promptRef = usePromptRef()
   const session = createMemo(() => office.state.sessions.find((s) => s.id === props.sessionID))
   // Who this TUI acts as: who the office said, else the session's owner.
-  const me = createMemo(() => office.person ?? sessionOwner(session(), office.state.people))
+  const me = createMemo(() => office.person ?? sessionOwner(session(), office.state.ceo))
   // The open cards here that this TUI's person answers: this session's own first, then, in a chat, its Codex and
   // Claude Code sessions'. The rest wait on someone else, and show as one line each (`elsewhere`).
   const cards = createMemo(() => familyQuestions(office.state, props.sessionID).filter((q) => addressedTo(q, me())))
@@ -249,7 +253,7 @@ export function Session(props: SessionProps) {
   const takeable = createMemo(() => {
     const person = me()
     if (person === undefined) return undefined
-    const owner = (sid: string) => sessionOwner(office.state.sessions.find((s) => s.id === sid), office.state.people)
+    const owner = (sid: string) => sessionOwner(office.state.sessions.find((s) => s.id === sid), office.state.ceo)
     return elsewhere().find((q) => owner(q.session_id) === person)
   })
   // A Codex session shows every open card above a prompt that stays; the first card or the prompt has the keys.
@@ -353,7 +357,7 @@ export function Session(props: SessionProps) {
    *  approver's own unread messages. */
   const mine = (message: Message) => {
     if (office.local) return false
-    const approver = sessionOwner(office.state.sessions.find((s) => s.id === viewID()), office.state.people)
+    const approver = sessionOwner(office.state.sessions.find((s) => s.id === viewID()), office.state.ceo)
     const me = office.person ?? approver
     return !!me && message.author === me && me === approver
   }
@@ -398,12 +402,36 @@ export function Session(props: SessionProps) {
       { defer: true },
     ),
   )
-  /** Esc: freezes the view; the turn after the stopped one starts from what it shows now. */
+  /** Esc: freezes the view; the turn after the stopped one starts from what it shows now. Returns an undo for an Esc
+   *  the office refuses, which leaves the view as it was unless something has replaced the freeze since. */
   function interrupt() {
+    const [was, start, view] = [frozen(), turnStart(), viewID()]
     // A harness steer joins the live turn, so the next message after it can still be the stopped turn's.
-    setFrozen(freeze(messages(), frozen(), harnessed() ? undefined : turnStart()))
+    const now = freeze(messages(), frozen(), harnessed() ? undefined : turnStart())
+    setFrozen(now)
     setTurnStart(assistantIds(messages()))
+    return () => {
+      if (viewID() !== view || frozen() !== now) return
+      setFrozen(was)
+      setTurnStart(start)
+    }
   }
+  // Someone else's Esc on the viewed session, said as it lands: its reply stopped though the viewer didn't stop it.
+  createEffect(
+    on(
+      () => [viewID(), viewSession()?.interrupted_at, viewSession()?.interrupted_by] as const,
+      ([id, at, by], prev) => {
+        if (!prev || prev[0] !== id || !at || at === prev[1] || !by || by === me()) return
+        toast.show({ message: `@${by} pressed Esc: the reply stopped`, variant: "info" })
+      },
+      { defer: true },
+    ),
+  )
+  /** Who ended the chat, once it has ended: `ended by @lan`. */
+  const ended = createMemo(() => {
+    const s = session()
+    return s && !isThread(s) ? endedBy(s, me()) : null
+  })
   /**
    * Ends the freeze as the user sends, before the office answers, so the new reply's first
    * message shows even if it streams in first; returns an undo for a send that fails.
@@ -433,7 +461,8 @@ export function Session(props: SessionProps) {
   if (!props.pane) {
     createEffect(() => {
       const current = session()
-      setEpilogue(sessionEpilogue({ title: current ? `${person()} · ${current.cwd}` : "", sessionID: current?.id }))
+      const title = current ? `${person()} · ${current.cwd}` : ""
+      setEpilogue(sessionEpilogue({ title, sessionID: current?.id, acted: current ? whoActed(current, me()) : [] }))
     })
     onCleanup(() => setEpilogue())
   }
@@ -521,7 +550,7 @@ export function Session(props: SessionProps) {
       ? undefined
       : harnessFamily(office.state, props.sessionID).find((entry) => entry.sessionID === sessionID)?.name
   // The session's approver, whose word wins in it (`sessionOwner`).
-  const approver = () => sessionOwner(session(), office.state.people)
+  const approver = () => sessionOwner(session(), office.state.ceo)
   // In a Codex or Claude Code session an employee's chat drives, both the owner and the employee write to the
   // harness: each message is labelled with who sent it.
   const speaker = (message: Message) =>
@@ -1088,7 +1117,9 @@ export function Session(props: SessionProps) {
           .catch((error) =>
             isNotImplemented(error)
               ? toast.show({ message: "Ending a session is not available yet", variant: "warning" })
-              : toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }),
+              : isNotYourChat(error)
+                ? toast.show({ title: "Not your chat", message: errorMessage(error), variant: "warning" })
+                : toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }),
           )
       },
     },
@@ -1596,6 +1627,13 @@ export function Session(props: SessionProps) {
                 <text fg={theme.warning} flexShrink={0} wrapMode="word">
                   The {props.keysDropped} closed: keys are dropped until Enter
                 </text>
+              </Show>
+              <Show when={ended()}>
+                {(by) => (
+                  <text fg={theme.textMuted} flexShrink={0} wrapMode="word">
+                    This chat was {by()}.
+                  </text>
+                )}
               </Show>
               {/* A card may shrink to what the chat leaves it: its body scrolls in what remains. */}
               <box flexShrink={card() && !composerVisible() ? 1 : 0}>

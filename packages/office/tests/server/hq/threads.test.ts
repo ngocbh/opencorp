@@ -44,19 +44,20 @@ test("a session is read by its id behind sign-in, every kind of it", async () =>
   expect([missing.status, (missing.json() as Body).error]).toEqual([404, "not_found"])
 })
 
-test("stop ends an SOP or ask thread for its person alone, and no other session", async () => {
+test("stop ends an SOP or ask thread for its person or the CEO alone, and no other session", async () => {
   const office = makeOffice()
   const ended: string[] = []
-  office.harness = standInHarness({ end: async (id) => void ended.push(id) })
+  office.harness = standInHarness({ end: async (id, options) => void ended.push(`${id} ${options?.by}`) })
   const hq = await makeHq(office)
-  const sop = thread(office, "ava")
-  const ask = office.store.createSession(session({ kind: "ask", opened_by: "ava", question_id: null }))
+  const head = await office.git.head()
+  const sop = thread(office, "ava", { repo_commit: head })
+  const ask = office.store.createSession(session({ kind: "ask", opened_by: "ava", question_id: null, repo_commit: head }))
   const chat = office.store.createSession(session({ opened_by: CEO }))
   const ceo = await signedIn(hq)
-  // The CEO answers for a session nobody opened, but these threads are ava's. A browser sends every write a JSON
-  // body.
+  const bo = await signedInAs(hq, "bo")
+  // Bo is neither the threads' person nor the CEO. A browser sends every write a JSON body.
   for (const s of [sop, ask]) {
-    const r = await ceo.post(`/api/sessions/${s.id}/end`, {})
+    const r = await bo.post(`/api/sessions/${s.id}/end`, {})
     expect([r.status, (r.json() as Body).error]).toEqual([403, "forbidden"])
   }
   const notOne = await ceo.post(`/api/sessions/${chat.id}/end`, {})
@@ -65,8 +66,11 @@ test("stop ends an SOP or ask thread for its person alone, and no other session"
   expect([missing.status, (missing.json() as Body).error]).toEqual([404, "not_found"])
   expect(ended).toEqual([])
   const ava = await signedInAs(hq, "ava")
-  for (const s of [sop, ask]) expect((await ava.post(`/api/sessions/${s.id}/end`, {})).json()).toEqual({ ok: true })
-  expect(ended).toEqual([sop.id, ask.id])
+  expect((await ava.post(`/api/sessions/${sop.id}/end`, {})).json()).toEqual({ ok: true })
+  // The CEO, the employee's approver, stops ava's threads too.
+  expect((await ceo.post(`/api/sessions/${ask.id}/end`, {})).json()).toEqual({ ok: true })
+  // As who stopped it.
+  expect(ended).toEqual([`${sop.id} ava`, `${ask.id} ${CEO}`])
 })
 
 test("a stop from another site is refused before anything happens", async () => {
@@ -86,7 +90,7 @@ test("a stop from another site is refused before anything happens", async () => 
   expect(ended).toEqual([])
 })
 
-test("dismiss takes a thread's result away for its person alone", async () => {
+test("dismiss takes a thread's result away for its people alone", async () => {
   const office = makeOffice()
   const dismissed: [string, string][] = []
   office.harness = standInHarness({
@@ -96,8 +100,8 @@ test("dismiss takes a thread's result away for its person alone", async () => {
     },
   })
   const hq = await makeHq(office)
-  const sop = thread(office, "ava", { status: "ended", result: "Done." })
-  const refused = await (await signedIn(hq)).post(`/api/sessions/${sop.id}/result/dismiss`, {})
+  const sop = thread(office, "ava", { status: "ended", result: "Done.", repo_commit: await office.git.head() })
+  const refused = await (await signedInAs(hq, "bo")).post(`/api/sessions/${sop.id}/result/dismiss`, {})
   expect([refused.status, (refused.json() as Body).error]).toEqual([403, "forbidden"])
   const ok = await (await signedInAs(hq, "ava")).post(`/api/sessions/${sop.id}/result/dismiss`, {})
   expect([ok.status, (ok.json() as Body).id]).toEqual([200, sop.id])
