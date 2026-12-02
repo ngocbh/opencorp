@@ -1,11 +1,13 @@
-/** Instrument routes: a session's live instruments, an instrument's screen for a client joining late, and the
- *  approver's keys, size and close for a shell. Anyone who may read the session may watch them; only its approver may
- *  type, resize or close, so other people's clients never fight over a shell's size.
+/** Instrument routes: a session's live instruments, an instrument's screen for a client joining late, the approver's
+ *  keys and size for a shell, and its people's close. Anyone who may read the session may watch them; only its approver
+ *  may type or resize, so other people's clients never fight over a shell's size, and typing is acting as its owner;
+ *  its people (its opener and the CEO) may close one, as they may end the chat.
  *
  *  The keys' body is never logged, recorded or kept: it goes straight to the instrument, and the pipeline logs no
  *  request body. A refused request is refused in the guard, before a byte of it is read. */
 import {
   Ack,
+  type ErrorCode,
   Instrument,
   InstrumentKeysRequest,
   InstrumentScreen,
@@ -14,6 +16,8 @@ import {
 import { z } from "zod"
 import type { Instruments, LiveInstrument } from "../../runtime/sessions/instruments.ts"
 import type { SessionRecord } from "../../runtime/store/store.ts"
+import { checkPeople } from "../../runtime/sessions/people.ts"
+import { HarnessError } from "../../runtime/sessions/state.ts"
 import { actingPerson } from "../auth.ts"
 import { HttpError, type Params, type Route } from "../http.ts"
 import type { RequestContext } from "../office.ts"
@@ -25,6 +29,8 @@ export interface InstrumentsHost {
   session(id: string): SessionRecord | undefined
   /** Who may type into and resize `session`'s shells: its approver, or null for nobody. */
   approver(session: SessionRecord): string | null | Promise<string | null>
+  /** Who may close `session`'s shells: its people (`peopleAt`). A host without it lets its approver alone. */
+  sessionPeople?(session: SessionRecord): readonly string[] | Promise<readonly string[]>
   readonly instruments: Pick<Instruments, "list" | "get" | "screen" | "updated">
 }
 
@@ -68,6 +74,23 @@ export function instrumentRoutes<C extends InstrumentsRequest>(of: (ctx: C) => I
     live(host, params)
   }
 
+  /** A guard that refuses, before a byte is read, unless the request's person is one of the session's people
+   *  (`InstrumentsHost.sessionPeople`; its approver alone on a host without): 403 `not_your_chat` on a chat, `forbidden` on a
+   *  thread, then 404 unless the session lists the instrument. */
+  const onlyPeople = (what: string) => async (ctx: C, params: Params): Promise<void> => {
+    const host = of(ctx)
+    if (host.sessionPeople === undefined) return onlyApprover(what)(ctx, params)
+    const session = stored(host, params.id!)
+    const people = await host.sessionPeople(session)
+    try {
+      checkPeople(session, people, actingPerson(ctx), `${what} the shells of`)
+    } catch (error) {
+      if (error instanceof HarnessError) throw new HttpError(error.status, error.code as ErrorCode, error.message)
+      throw error
+    }
+    live(host, params)
+  }
+
   /** The session's instruments, oldest first; their output comes as `instrument.output` events. */
   const listInstruments = (ctx: C, params: Params) => {
     const host = of(ctx)
@@ -96,7 +119,8 @@ export function instrumentRoutes<C extends InstrumentsRequest>(of: (ctx: C) => I
     return { ok: true }
   }
 
-  /** The approver's close: the shell ends as the agent's close ends it, signed by them, and the agent is told. A shell
+  /** A close by one of the session's people: the shell ends as the agent's close ends it, signed by them, and the agent
+   *  is told. A shell
    *  still starting, or one that ended, is 409 `not_live`; an instrument its host doesn't let the owner close (a
    *  Codex session, OpenCorp's own connection shell) is 409 `not_supported`. */
   const close = async (ctx: C, params: Params) => {
@@ -143,7 +167,7 @@ export function instrumentRoutes<C extends InstrumentsRequest>(of: (ctx: C) => I
     {
       method: "POST",
       path: "/sessions/:id/instruments/:iid/close",
-      guard: onlyApprover("close"),
+      guard: onlyPeople("close"),
       reply: Ack,
       handler: close,
     },
