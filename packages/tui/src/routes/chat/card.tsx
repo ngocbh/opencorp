@@ -27,8 +27,6 @@ export function QuestionCard(props: {
   hidden?: boolean
   /** "Chat about this": none without it. */
   onChat?: () => void
-  /** False where Esc can't stop the asker: an SOP thread takes no interrupt yet. */
-  stoppable?: boolean
   /** Called when the card closes under the owner's typing without their answer or stop from here (the run restarted,
    *  or it was answered elsewhere): the rest of their line must go nowhere. */
   onLost?: () => void
@@ -72,7 +70,7 @@ export function QuestionCard(props: {
     return id ? (office.state.questions[id] ?? earlierFetched()) : undefined
   })
   // An ask node is never interrupted, so its card has no stop.
-  const stoppable = createMemo(() => props.stoppable !== false && mine() && question().source !== "ask")
+  const stoppable = createMemo(() => mine() && question().source !== "ask")
   const context = createMemo(() => {
     const item = workItem()
     const asks = item ? `${asker()} asks · work item "${item.title}"` : `${asker()} asks`

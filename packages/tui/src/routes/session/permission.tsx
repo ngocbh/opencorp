@@ -70,8 +70,6 @@ function wrapLines(lines: readonly Line[], width: number): Row[] {
  */
 export function PermissionPrompt(props: {
   question: Question | undefined
-  /** False where Esc can't stop the agent: an SOP thread takes no interrupt yet. */
-  stoppable?: boolean
 }) {
   const office = useOffice()
   const permission = usePermission()
@@ -249,11 +247,11 @@ export function PermissionPrompt(props: {
         options={options()}
         start="no"
         fullscreen
-        hints={props.stoppable === false ? [] : [{ key: "esc", label: `stop ${asker()}` }]}
+        hints={[{ key: "esc", label: `stop ${asker()}` }]}
         notice={confirming() ? `Stop ${asker()}? y/N` : undefined}
         enabled={!confirming()}
         hidden={store.stage !== "permission"}
-        onEscape={() => props.stoppable !== false && setConfirming(true)}
+        onEscape={() => setConfirming(true)}
         onSelect={(option) => {
           if (option === "yes") return send({ answer: choices().yes!, answer_kind: "option" })
           if (option === "session" || option === "always") return setStore({ stage: "always", always: option })

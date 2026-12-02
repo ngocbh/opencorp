@@ -237,7 +237,10 @@ Click a thread in the bar, or pick it, to open it in [the pane](/instruments/#th
 | ctrl+t | Answers a question waiting on someone else yourself, if the thread is yours |
 | ctrl+r | Dismisses its result; only the thread's person, your CEO, or whoever opened the chat it was started from may |
 
-Esc doesn't interrupt a thread, and its cards have no "Chat about this".
+A running SOP thread's row in the picker offers ctrl+d, and Esc on one of its cards asks to stop it: either stops the
+turn of the agents that read its messages as they work, as Esc stops your employee in a chat, and the thread goes on.
+A thread whose agents read none, such as an ask thread, has nothing Esc stops. A thread's cards have no "Chat about
+this".
 
 ### What an SOP remembers
 

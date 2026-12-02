@@ -1,8 +1,9 @@
 // A chat's SOP and ask threads in the TUI. The picker (↓) lists them after the chat's Codex and Claude Code sessions,
 // each with how it stands: queued, running, waiting on you (a paused one with its note), and under ctrl+a done, failed
-// and stopped; none offers ctrl+d. The bar under the chat's prompt marks each (● ? ✓ ✗ ○ ■) and keeps a finished SOP
-// thread until its result is dismissed; a click opens one in the right pane. The pane shows the run reader's view of its
-// run, its questions (a card for the viewer's, with no chat about it and no Esc stop; a line for one waiting on someone
+// and stopped; an SOP thread at work offers ctrl+d, its Esc, an ask thread none. The bar under the chat's prompt marks
+// each (● ? ✓ ✗ ○ ■) and keeps a finished SOP thread until its result is dismissed; a click opens one in the right pane.
+// The pane shows the run reader's view of its run, its questions (a card for the viewer's, with no chat about it, whose
+// Esc stop is Esc on the thread; a line for one waiting on someone
 // else, which ctrl+t takes), a box for its inbox of messages (none for an ask thread, nor once the office says its flow
 // has none), Stop (ctrl+s, then y), and its result, which ctrl+r dismisses. It never offers to move or take back a
 // message.
@@ -113,10 +114,10 @@ async function click(app: App, text: string) {
 
 const posts = (fake: FakeOffice, path: string) => fake.requests.filter((r) => r.method === "POST" && r.path === path)
 
-test("the picker lists the chat's threads with how each stands, a paused one with its note; ctrl+a shows the finished ones; none offers ctrl+d", async () => {
+test("the picker lists the chat's threads with how each stands, a paused one with its note; ctrl+a shows the finished ones; an SOP thread at work takes ctrl+d", async () => {
   const { fake, chat } = office()
   thread(fake, chat, "queue r1", { status: "queued" })
-  thread(fake, chat, "run r2", { run_ids: ["R2"] })
+  const run = thread(fake, chat, "run r2", { run_ids: ["R2"] })
   thread(fake, chat, "wait r3", { status: "waiting", waiting_on: ["ngocbh"], run_ids: ["R3"] })
   thread(fake, chat, "pause r4", { status: "waiting", waiting_on: ["ngocbh"], model_note: PAUSE, run_ids: ["R4"] })
   askThread(fake, chat)
@@ -133,13 +134,22 @@ test("the picker lists the chat's threads with how each stands, a paused one wit
     expect(row(f, "SOP: pause r4")).toMatch(/SOP: pause r4 · Connection 'office' changed.* Waiting on you/)
     expect(row(f, "Ask: @kai")).toMatch(/Ask: @kai +Running/)
     expect(f).not.toContain("SOP: done r5")
-    // A running thread takes no interrupt here: its row offers none, and ctrl+d sends none.
-    await press(app, "down")
+    // A queued thread isn't at work: its row offers no interrupt, and ctrl+d sends none.
     f = await app.until((f) => f.includes("show inactive ctrl+a"))
     expect(f).not.toContain("interrupt ctrl+d")
     app.input.pressKey("d", { ctrl: true })
     await Bun.sleep(100)
     expect(fake.requests.filter((r) => r.path.endsWith("/interrupt"))).toEqual([])
+    // A running SOP thread takes Esc from its row; its pane shows no transcript, so the Esc names no message.
+    await press(app, "down")
+    f = await app.until((f) => f.includes("interrupt ctrl+d"))
+    app.input.pressKey("d", { ctrl: true })
+    await until(() => fake.requests.some((r) => r.path.endsWith("/interrupt")))
+    const [esc] = fake.requests.filter((r) => r.path.endsWith("/interrupt"))
+    expect([esc!.path, esc!.body]).toEqual([`/sessions/${run.id}/interrupt`, { seen: null }])
+    // An ask thread has no steer inbox to stop: its row offers none.
+    for (let i = 0; i < 3; i++) await press(app, "down")
+    f = await app.until((f) => f.includes("show inactive ctrl+a") && !f.includes("interrupt ctrl+d"))
     app.input.pressKey("a", { ctrl: true })
     f = await app.until((f) => f.includes("SOP: done r5") && f.includes("SOP: stop r7"))
     expect(row(f, "SOP: done r5")).toMatch(/SOP: done r5 +Done/)
@@ -446,7 +456,7 @@ test("a node whose view or model calls can't be read says why in its place, and 
   }
 })
 
-test("a question to the viewer shows as its card in the pane, with no chat about it and no Esc stop; one waiting on @kai says so, and ctrl+t answers it myself", async () => {
+test("a question to the viewer shows as its card in the pane, with no chat about it, and Esc asks to stop the thread; one waiting on @kai says so, and ctrl+t answers it myself", async () => {
   const { fake, chat } = office()
   const t = thread(fake, chat, "ask r1", { status: "waiting", waiting_on: ["kai"], run_ids: ["R1"] })
   fake.putRun("R1", t.id, { nodes: [{ seq: 1, node_id: "work", kind: "agent", status: "open" }], views: { 1: VIEWS[9]! } })
@@ -463,15 +473,16 @@ test("a question to the viewer shows as its card in the pane, with no chat about
     expect(posts(fake, `/questions/${q.id}/take`)).toHaveLength(1)
     expect(pane(f)).toContain("Which database?")
     expect(pane(f)).not.toContain("Chat about this")
-    expect(pane(f)).not.toContain("esc stop")
+    expect(pane(f)).toContain("esc stop @minh")
     expect(pane(f)).not.toContain("Which database? · waiting on @kai")
     expect(pane(f)).toContain("@ngocbh took the question")
     // The card has the box's place.
     expect(pane(f)).not.toContain("Message ask r1")
+    // Esc asks to stop the thread, Esc on it; n keeps the question.
     app.input.pressEscape()
-    await Bun.sleep(150)
-    await app.setup.renderOnce()
-    expect(app.frame()).not.toContain("Stop @minh?")
+    f = await app.until((f) => f.includes("Stop @minh? y/N"))
+    app.input.pressKey("n")
+    f = await app.until((f) => !f.includes("Stop @minh? y/N"))
     expect(posts(fake, `/questions/${q.id}/stop`)).toEqual([])
     app.input.typeText("Postgres")
     app.input.pressEnter()
