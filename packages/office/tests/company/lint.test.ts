@@ -1235,6 +1235,37 @@ test("an SOP shaped as a chat is a lint error: a chat is started as a chat", asy
   expect(await codes(root)).toEqual(new Set(["sop.chat_shaped"]))
 })
 
+test("an SOP with an input whose type has no JSON Schema is a lint error: its start's form couldn't be built", async () => {
+  const defs = "typedefs:\n  Verdict: {approve: bool, none: None}\n"
+  const root = sopCompany([{ flow: ref("none.yaml") }, { flow: ref("inbox.yaml") }, { flow: ref("fine.yaml") }], {
+    "none.yaml": sopWith("none", { input: "  nothing: !None\n" }),
+    // An inbox's items, which a typed inbox's form is built from, count too.
+    "inbox.yaml": sopWith("inbox", {
+      input: "  verdicts: !Inbox(Verdict)\n",
+      defs,
+      extra: "  heard:\n    kind: call\n    call: take\n    input:\n      from: ${input.verdicts}\n      take: all\n",
+    }),
+    "fine.yaml": sopWith("fine", { input: "  rounds: !int 3\n  note: !Optional(str)\n" }),
+  })
+  const found = await withCode(root, "sop.input_schema")
+  expect(found.map((issue) => [issue.path, issue.severity, issue.message])).toEqual([
+    [
+      "people/minh/person.yaml",
+      "error",
+      "../../shared/flows/none.yaml's input 'nothing' has no JSON Schema, so no form or tool can give it; give it a"
+        + " type JSON describes",
+    ],
+    [
+      "people/minh/person.yaml",
+      "error",
+      "../../shared/flows/inbox.yaml's input 'verdicts' has no JSON Schema, so no form or tool can give it; give it a"
+        + " type JSON describes",
+    ],
+  ])
+  expect(codesOf(await lintSop(loadRepo(root), "minh", "none"))).toEqual(["sop.input_schema"])
+  expect(await lintSop(loadRepo(root), "minh", "fine")).toEqual([])
+})
+
 test("the template's chat, and copies of the office's own chats, are refused as SOPs", async () => {
   const dir = tempDir()
   const root = path.join(dir, "company")
