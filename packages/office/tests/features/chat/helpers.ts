@@ -852,6 +852,7 @@ export async function chatOffice(
   const ctx: ActorContext = {
     store,
     git,
+    snapshots: office.snapshots,
     paths: office.paths,
     bus: office.bus,
     connections: office.connections,

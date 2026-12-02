@@ -32,7 +32,7 @@ import {
   status,
   texts,
 } from "../../features/codex/helpers.ts"
-import { person, TASK_SOP } from "../../company/helpers.ts"
+import { git, person, TASK_SOP } from "../../company/helpers.ts"
 import { tempDir, unusableFolders, waitFor } from "../../helpers.ts"
 import { session } from "../../runtime/store/helpers.ts"
 import {
@@ -966,6 +966,45 @@ test("only an SOP thread's people end or interrupt its Codex and Claude Code ses
       ...threads.flatMap((sid) => [`${action} ${sid} ava`, `${action} ${sid} ${CEO}`]),
       ...chats.map((sid) => `${action} ${sid} ${CEO}`),
     ]),
+  )
+})
+
+test("the CEO with a chat's and a thread's authority is the CEO at HEAD, not the one at the session's commit", async () => {
+  const office = makeOffice()
+  const calls: string[] = []
+  office.harness = standInHarness({
+    end: async (id, options) => void calls.push(`end ${id} ${options?.by}`),
+    interrupt: async (id, options) => void calls.push(`interrupt ${id} ${options?.by}`),
+  })
+  const ava = withToken(office)
+  addHuman(office.paths.company, "bo")
+  const [ceo, bo] = [newToken(), newToken()]
+  giveDevice(office.paths.company, CEO, "mac", ceo)
+  giveDevice(office.paths.company, "bo", "pc", bo)
+  // Both sessions are at the commit whose CEO is ngocbh.
+  const before = await office.git.head()
+  const chat = office.store.createSession(session({ opened_by: "ava", repo_commit: before }))
+  const thread = office.store.createSession(session({ kind: "sop", opened_by: "ava", repo_commit: before }))
+  // Bo becomes the CEO at HEAD.
+  const company = path.join(office.paths.company, "company.yaml")
+  fs.writeFileSync(company, fs.readFileSync(company, "utf8").replace(`ceo: ${CEO}`, "ceo: bo"))
+  git(office.paths.company, "commit", "-qam", "bo is the CEO")
+  expect(await office.git.head()).not.toBe(before)
+  const { sock } = await served(office, { tokens: true })
+  const act = (action: string, sid: string, token: string) => post(sock, `/sessions/${sid}/${action}`, null, bearer(token))
+  for (const action of ["interrupt", "end"]) {
+    // The CEO that was has no say any more.
+    const chatRefused = await act(action, chat.id, ceo)
+    expect([action, chatRefused.status, errorOf(chatRefused)]).toEqual([action, 403, "not_your_chat"])
+    expect((chatRefused.json() as { message: string }).message).toContain("only @ava or @bo may")
+    const threadRefused = await act(action, thread.id, ceo)
+    expect([action, threadRefused.status, errorOf(threadRefused)]).toEqual([action, 403, "forbidden"])
+    // The CEO now has, and the opener keeps it.
+    for (const sid of [chat.id, thread.id]) expect((await act(action, sid, bo)).status).toBe(200)
+    expect((await act(action, chat.id, ava)).status).toBe(200)
+  }
+  expect(calls).toEqual(
+    ["interrupt", "end"].flatMap((action) => [`${action} ${chat.id} bo`, `${action} ${thread.id} bo`, `${action} ${chat.id} ava`]),
   )
 })
 

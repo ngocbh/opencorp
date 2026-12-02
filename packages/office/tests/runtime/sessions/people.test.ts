@@ -1,6 +1,7 @@
 /** A session's people: its opener and the employee's approver, the CEO; who may dismiss a thread's result. */
 import { expect, test } from "bun:test"
 import {
+  type AtHead,
   actsFor,
   checkDismiss,
   checkPeople,
@@ -10,13 +11,11 @@ import {
   peopleOf,
 } from "../../../src/runtime/sessions/people.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
-import { makeCompany } from "../../company/helpers.ts"
 import { openStore, session } from "../store/helpers.ts"
 
-/** A git whose every commit pins the base company, whose CEO is @ngocbh. */
-function companyGit() {
-  const root = makeCompany()
-  return { pin: async () => root }
+/** The company at HEAD as the office's snapshots read it: its CEO is `ceo`. */
+function head(ceo: string | null = "ngocbh"): AtHead {
+  return { head: async () => ({ company: ceo === null ? null : { ceo } }) as never }
 }
 
 /** The status, code and message `act` was refused with, or "ok". */
@@ -46,8 +45,10 @@ test("a session's people are its opener, a thread's person, and the CEO, each on
 })
 
 
-test("the CEO among a session's people is read at its pinned commit", async () => {
-  expect(await peopleAt(companyGit(), session({ opened_by: "lan" }))).toEqual(["lan", "ngocbh"])
+test("the CEO among a session's people is the CEO at HEAD, whatever the session's commit named", async () => {
+  expect(await peopleAt(head(), session({ opened_by: "lan" }))).toEqual(["lan", "ngocbh"])
+  expect(await peopleAt(head("bo"), session({ opened_by: "lan" }))).toEqual(["lan", "bo"])
+  expect(await peopleAt(head(null), session({ opened_by: null }))).toEqual([])
 })
 
 test("an instrument's people are those of the chat or thread it works for", () => {
@@ -79,7 +80,7 @@ test("anyone but a session's people is refused: not_your_chat on a chat, forbidd
 
 test("a thread's result is dismissed by its people and those of the chat it was started from", async () => {
   const store = openStore()
-  const git = companyGit()
+  const git = head()
   const chat = store.createSession(session({ opened_by: "ann" }))
   const from = { session_id: chat.id, run_id: "run-1", node_id: null, trusted: false }
   const thread = store.createSopThread(

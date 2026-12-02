@@ -239,6 +239,7 @@ export class ChatHarness implements SessionHarness {
     this.#ctx = {
       store: office.store,
       git: office.git,
+      snapshots: office.snapshots,
       paths: office.paths,
       bus: office.bus,
       connections: office.connections,
@@ -481,7 +482,7 @@ export class ChatHarness implements SessionHarness {
     }
     // Only the people of a chat or thread start threads from it by typing there.
     if (from !== null && "typedBy" in starter && starter.typedBy !== from.opened_by) {
-      checkPeople(from, await peopleAt(git, from), starter.typedBy, "start SOP threads from")
+      checkPeople(from, await peopleAt(this.office.snapshots, from), starter.typedBy, "start SOP threads from")
     }
     const handle = from?.person ?? (starter as { handle: string }).handle
     const inherited = await this.#inherited(starter, from)
@@ -994,7 +995,7 @@ export class ChatHarness implements SessionHarness {
     const session = this.store.getSession(sessionId)
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
     if (session.kind !== "sop") throw new HarnessError(422, "not_supported", "only an SOP thread has a result")
-    const people = await dismissersAt(this.office.git, this.store, session)
+    const people = await dismissersAt(this.office.snapshots, this.store, session)
     checkDismiss(this.store, session, people, by)
     try {
       return this.store.dismissResult(sessionId, by, people)
@@ -1189,7 +1190,7 @@ export class ChatHarness implements SessionHarness {
    *  doesn't exist is left to the act's own 404. */
   async #mayAct(sessionId: string, by: string, what: string): Promise<void> {
     const session = this.store.getSession(sessionId)
-    if (session !== undefined) await checkAct(this.office.git, this.store, session, by, what)
+    if (session !== undefined) await checkAct(this.office.snapshots, this.store, session, by, what)
   }
 
   /**

@@ -251,14 +251,14 @@ export async function interrupt(ctx: RequestContext, params: Params) {
 
 /**
  * Refused before anything else happens unless `by` is one of the people of session `id` (`checkAct`): a chat's
- * opener and the CEO, the employee's approver (else 403 `not_your_chat`); an SOP or ask thread's person (else 403
+ * opener and the CEO at HEAD, the employee's approver (else 403 `not_your_chat`); an SOP or ask thread's person and the CEO (else 403
  * `forbidden`). A Codex or Claude Code session does the work of the chat or thread it is an instrument of, whose
  * people act on it. A session that doesn't exist passes, for the harness's 404; the harness checks again.
  */
 async function mayAct(ctx: RequestContext, id: string, by: string, what: string): Promise<void> {
-  const { store, git } = ctx.office
+  const { store, snapshots } = ctx.office
   const session = store.getSession(id)
-  if (session !== undefined) await harnessCall(() => checkAct(git, store, session, by, what))
+  if (session !== undefined) await harnessCall(() => checkAct(snapshots, store, session, by, what))
 }
 
 /** End the session as the request's person, who must be one of its people (`mayAct`), interrupting a busy reply
@@ -298,11 +298,11 @@ export async function costCap(ctx: RequestContext, params: Params, body: unknown
 export async function dismissResult(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "POST /sessions/:id/result/dismiss")
   const by = actingPerson(ctx)
-  const { store, git } = ctx.office
+  const { store, snapshots } = ctx.office
   const session = store.getSession(params.id!)
   // A session that doesn't exist passes, for the harness's 404; one that isn't a thread is its 422.
   if (session?.kind === "sop") {
-    const people = await dismissersAt(git, store, session)
+    const people = await dismissersAt(snapshots, store, session)
     await harnessCall(() => checkDismiss(store, session, people, by))
   }
   if (actor.dismissResult === undefined) throw new HttpError(422, "not_supported", "this office's sessions have no results")
@@ -324,7 +324,7 @@ export async function startSop(ctx: RequestContext, params: Params, body: unknow
   if (runId === undefined) throw new HttpError(409, "not_live", `session ${session.id} has no run to start from yet`)
   const typedBy = actingPerson(ctx)
   if (typedBy !== session.opened_by) {
-    const people = await peopleAt(ctx.office.git, session)
+    const people = await peopleAt(ctx.office.snapshots, session)
     await harnessCall(() => checkPeople(session, people, typedBy, "start SOP threads from"))
   }
   return harnessCall(() => actor.startSop!(sop, inputs, { session: session.id, runId, typedBy }))
