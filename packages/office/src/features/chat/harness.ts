@@ -1158,15 +1158,17 @@ export class ChatHarness implements SessionHarness {
 
   /** Ends the session (the Claude Code, Codex or chat actor's End; an SOP or ask thread's is its Stop). `by`, a
    *  person, must be one of its people (`checkAct`: 403 `not_your_chat`, or `forbidden` for a thread), and is kept
-   *  as who ended it once the End is taken; without one the office ends it. */
+   *  as who ended it once the End is taken, unless the session was already ending: whoever began its end, the office
+   *  or a person, stays the one who did. Without `by` the office ends it. */
   async end(sessionId: string, { by = null }: { by?: string | null } = {}): Promise<void> {
     if (by !== null) await this.#mayAct(sessionId, by, "end")
+    const ending = this.store.getSession(sessionId)?.status === "ending"
     const claude = this.#claudeFor(sessionId)
     const codex = claude ? undefined : this.#codexFor(sessionId)
     if (claude) await claude.end(sessionId)
     else if (codex) await codex.end(sessionId)
     else await this.#actor(sessionId).end()
-    if (by !== null) this.store.endedBy(sessionId, by)
+    if (by !== null && !ending) this.store.endedBy(sessionId, by)
   }
 
   /** Esc (the Claude Code, Codex or chat actor's interrupt). `by`, the person who pressed it, must be one of the

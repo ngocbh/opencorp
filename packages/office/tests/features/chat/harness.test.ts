@@ -423,6 +423,36 @@ test("only a chat's people press Esc on it or end it, /exit too, and who did is 
   expect(h.store.getSession(office.id)!.ended_by).toBeNull()
 })
 
+test("an End of a chat already ending keeps who began its end: nobody, when the office did", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Working", tool_calls: [ECHO], hold: 30 }, { content: "never" })
+  const h = await makeHarness(fake, { files: LAN })
+  const s = await start(h, { openedBy: "lan" })
+  await h.harness.prompt(s.id, "hi")
+  await fake.waitForRequests(1)
+  await replyRunning(h)
+  // The office ends it; the reply is held, so it stays ending.
+  await h.harness.end(s.id)
+  expect(status(h, s.id)).toBe("ending")
+  // A person's End then changes nothing, and isn't kept as who ended it.
+  await h.harness.end(s.id, { by: "lan" })
+  expect(h.store.getSession(s.id)!.ended_by).toBeNull()
+  fake.release()
+  await waitFor(() => status(h, s.id) === "ended", { what: "the end" })
+  expect(h.store.getSession(s.id)!.ended_by).toBeNull()
+  // A person who began it is kept, and a second End by someone else doesn't replace them.
+  fake.script({ content: "Working", tool_calls: [ECHO], hold: 30 }, { content: "never" })
+  const other = await start(h, { openedBy: "lan" })
+  await h.harness.prompt(other.id, "hi")
+  await fake.waitForRequests(2)
+  await replyRunning(h, 2)
+  await h.harness.end(other.id, { by: "lan" })
+  await h.harness.end(other.id, { by: CEO })
+  expect(h.store.getSession(other.id)!.ended_by).toBe("lan")
+  fake.release()
+  await waitFor(() => status(h, other.id) === "ended", { what: "the other end" })
+})
+
 test("a send that fails leaves the next message the turn", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Hello." })
