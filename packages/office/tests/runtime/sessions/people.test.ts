@@ -36,8 +36,8 @@ function refused(error: unknown): string {
   return `${status} ${code}: ${message}`
 }
 
-test("a chat's people are its opener and the CEO, each once, and nobody's when neither is known", () => {
-  const chat = (opened_by: string | null) => ({ kind: "main" as const, opened_by })
+test("a session's people are its opener, a thread's person, and the CEO, each once, and nobody's when neither is known", () => {
+  const chat = (opened_by: string | null) => ({ opened_by })
   expect(peopleOf(chat("lan"), "ngocbh")).toEqual(["lan", "ngocbh"])
   expect(peopleOf(chat("ngocbh"), "ngocbh")).toEqual(["ngocbh"])
   expect(peopleOf(chat(null), "ngocbh")).toEqual(["ngocbh"])
@@ -45,10 +45,6 @@ test("a chat's people are its opener and the CEO, each once, and nobody's when n
   expect(peopleOf(chat(null), null)).toEqual([])
 })
 
-test("a thread's people are its person alone", () => {
-  expect(peopleOf({ kind: "sop", opened_by: "lan" }, "ngocbh")).toEqual(["lan"])
-  expect(peopleOf({ kind: "ask", opened_by: null }, "ngocbh")).toEqual(["ngocbh"])
-})
 
 test("the CEO among a session's people is read at its pinned commit", async () => {
   expect(await peopleAt(companyGit(), session({ opened_by: "lan" }))).toEqual(["lan", "ngocbh"])
@@ -90,14 +86,16 @@ test("a thread's result is dismissed by its people and those of the chat it was 
     session({ kind: "sop", sop: { name: "triage", inputs: {} }, opened_by: "lan", started_from: from }),
   )
   const people = await dismissersAt(git, store, thread)
-  expect(people).toEqual(["lan", "ann", "ngocbh"])
+  expect(people).toEqual(["lan", "ngocbh", "ann"])
   expect(refusal(() => checkDismiss(store, thread, people, "ann"))).toBe("ok")
   expect(refusal(() => checkDismiss(store, thread, people, "minh"))).toBe(
-    "403 not_your_chat: only @lan or @ann or @ngocbh may dismiss its result",
+    "403 not_your_chat: only @lan or @ngocbh or @ann may dismiss its result",
   )
   // One started on the home screen has only its own people, and refuses as a thread does.
   const home = store.createSopThread(session({ kind: "sop", sop: { name: "triage", inputs: {} }, opened_by: "lan" }))
   const own = await dismissersAt(git, store, home)
-  expect(own).toEqual(["lan"])
-  expect(refusal(() => checkDismiss(store, home, own, "ann"))).toBe("403 forbidden: only @lan may dismiss its result")
+  expect(own).toEqual(["lan", "ngocbh"])
+  expect(refusal(() => checkDismiss(store, home, own, "ann"))).toBe(
+    "403 forbidden: only @lan or @ngocbh may dismiss its result",
+  )
 })

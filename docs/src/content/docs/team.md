@@ -139,8 +139,9 @@ employee, such as `fix-bugs r1`.
   only be watched and stopped.
 - Its questions, and its flow's, come to its person as cards, and are answered only there: text you type goes to its
   inbox of messages, and the question stays open.
-- Stop ends a thread, and only its person stops it: its run is cancelled, and its commands and Codex or Claude
-  Code turns are stopped. Only they interrupt or end the thread's Codex and Claude Code sessions, too.
+- Stop ends a thread, and only its person or your CEO stops it: its run is cancelled, and its commands and Codex or
+  Claude Code turns are stopped. Only they interrupt or end the thread's Codex and Claude Code sessions, too. A stopped
+  thread says who stopped it: `stopped by @ngoc`.
 - A thread runs under the chat or thread it was started from in [Run Logs](/hq/#run-logs), named by its SOP. The
   same start made again, after a crash say, gives the same thread.
 - A thread you start has its own cost cap, as a chat has. A thread your employee starts spends from the cap of the
@@ -214,8 +215,8 @@ thread's people start threads from it.
 
 In the TUI, the threads started from a chat show in a bar under its prompt, each with a mark: `●` running, `?`
 waiting, `✓` done, `✗` failed, `○` queued and `■` stopped, such as `● review r1  ✓ fix-bugs r2  ? ask @kai`. An ask
-thread, in which an employee you asked answers, shows while it runs. A finished thread stays in the bar until its person
-dismisses its result. The picker (↓ at the end of the prompt) lists them, and every other SOP and ask thread of the
+thread, in which an employee you asked answers, shows while it runs. A finished thread stays in the bar until its result
+is dismissed. The picker (↓ at the end of the prompt) lists them, and every other SOP and ask thread of the
 chat's employee, after the chat's Codex and Claude Code sessions, with how each stands: queued, running or waiting on
 you, and under ctrl+a done, failed or stopped. A paused thread, waiting with no question open, shows its note.
 
@@ -231,9 +232,9 @@ Click a thread in the bar, or pick it, to open it in [the pane](/instruments/#th
 
 | Key, in the pane | What it does |
 |---|---|
-| ctrl+s, then y | Stops the thread; only its person may |
+| ctrl+s, then y | Stops the thread; only its person or your CEO may |
 | ctrl+t | Answers a question waiting on someone else yourself, if the thread is yours |
-| ctrl+r | Dismisses its result; only the thread's person may |
+| ctrl+r | Dismisses its result; only the thread's person, your CEO, or whoever opened the chat it was started from may |
 
 Esc doesn't interrupt a thread, and its cards have no "Chat about this".
 

@@ -504,7 +504,7 @@ test("a starter that can't take the end now leaves it owed; one with no message 
 
 // Its dismiss.
 
-test("only the thread's person dismisses its result, once it has one", async () => {
+test("only the thread's people, its person and the CEO, dismiss its result, once it has one", async () => {
   const fake = await fakeLlm()
   fake.script(SUMMED)
   const h = await office(fake)
@@ -521,7 +521,7 @@ test("only the thread's person dismisses its result, once it has one", async () 
   const review = await home(h, "review", { change: "PR 1" }, "lan")
   expect(await refusal(h.harness.dismissResult(review.id, { by: "lan" }))).toEqual([409, "live"])
   await until(h, thread.id, "ended")
-  for (const by of [CEO, "minh"]) expect(await refusal(h.harness.dismissResult(thread.id, { by }))).toEqual([403, "forbidden"])
+  for (const by of ["minh", "kai"]) expect(await refusal(h.harness.dismissResult(thread.id, { by }))).toEqual([403, "forbidden"])
   expect(h.store.getSession(thread.id)!.result_dismissed_at).toBeNull()
   const dismissed = await h.harness.dismissResult(thread.id, { by: "lan" })
   expect([dismissed.result_dismissed_at, dismissed.result_dismissed_by]).toEqual([expect.any(String), "lan"])

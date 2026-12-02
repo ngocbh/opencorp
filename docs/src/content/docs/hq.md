@@ -88,9 +88,10 @@ question, show in HQ.
 - **A question's addressee** answers it on the page: pick an option, or type an answer. Approval cards, Codex's cards
   and cards of several pages or picks are answered in the TUI, which shows them whole. Anyone else sees who the
   question waits on, and the thread's person can take it with **Answer it myself**, then answer it.
-- **The thread's person** (see [Starting a thread](/team/#starting-a-thread)) sees **Stop**, which asks once more and
-  then ends the thread, and **Dismiss** on its result, which takes it out of the panel's list. The page keeps showing a
-  dismissed result.
+- **The thread's person** (see [Starting a thread](/team/#starting-a-thread)) and the CEO see **Stop**, which asks once
+  more and then ends the thread, and **Dismiss** on its result, which takes it out of the panel's list; so does whoever
+  opened the chat it was started from. The page keeps showing a dismissed result, and a stopped thread's status says
+  who stopped it.
 - **Run Logs** lists a thread's run under the run that started it (an ask thread's under the run that asked), with a
   link to the thread's page.
 

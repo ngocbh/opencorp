@@ -312,13 +312,23 @@ test("the pane shows the thread's run: its nodes, the open and newest ones' inpu
   }
 })
 
-test("only the thread's person gets Stop: someone else's thread shows none, and ctrl+s stops nothing", async () => {
+test("only the thread's person or the CEO gets Stop: anyone else's view shows none, and ctrl+s stops nothing", async () => {
   const { fake, chat } = office()
   fake.state.people.push({ handle: "ava", name: "Ava", kind: "human", title: "R", manager: "ngocbh" })
+  const token = newToken()
+  fake.state.people.push({
+    handle: "bo",
+    name: "Bo",
+    kind: "human",
+    title: "R",
+    manager: "ngocbh",
+    devices: [{ name: "pc", token_sha256: tokenSha256(token) }],
+  })
   const t = thread(fake, chat, "hers r1", { opened_by: "ava", run_ids: ["R1"] })
   fake.putRun("R1", t.id)
-  const app = await boot(fake, chat.id)
+  const app = await bootFrame({ ...createStub(fake), person: "bo", token }, { sessionID: chat.id }, { width: 120, height: 34 })
   try {
+    await app.until((f) => f.includes("@minh auto ·") && f.includes("hers r1"))
     await click(app, "hers r1")
     let f = await app.until((f) => pane(f).includes("@minh · hers r1 · running"))
     expect(pane(f)).not.toContain("ctrl+s stop")
@@ -328,6 +338,29 @@ test("only the thread's person gets Stop: someone else's thread shows none, and 
     f = app.frame()
     expect(pane(f)).not.toContain("Stop hers r1?")
     expect(posts(fake, `/sessions/${t.id}/end`)).toEqual([])
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
+test("the CEO stops a thread whose person is someone else, and the pane says who stopped it", async () => {
+  const { fake, chat } = office()
+  fake.state.people.push({ handle: "ava", name: "Ava", kind: "human", title: "R", manager: "ngocbh" })
+  const t = thread(fake, chat, "hers r1", { opened_by: "ava", run_ids: ["R1"] })
+  fake.putRun("R1", t.id)
+  const app = await boot(fake, chat.id)
+  try {
+    await click(app, "hers r1")
+    let f = await app.until((f) => pane(f).includes("@minh · hers r1 · running"))
+    expect(pane(f)).toContain("ctrl+s stop")
+    app.input.pressKey("s", { ctrl: true })
+    await app.until((f) => pane(f).includes("Stop hers r1?"))
+    app.input.pressKey("y")
+    f = await app.until((f) => pane(f).includes("@minh · hers r1 · stopped by you"))
+    expect(posts(fake, `/sessions/${t.id}/end`)).toHaveLength(1)
+    // Its person reads who stopped it.
+    expect(fake.state.sessions.find((s) => s.id === t.id)!.ended_by).toBe("ngocbh")
   } finally {
     await app.stop()
     fake.stop()

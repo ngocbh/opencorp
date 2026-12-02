@@ -321,12 +321,14 @@ async function api(req: Request, url: URL): Promise<Response> {
 /** Who answers for `session`: its opener, else the CEO. */
 const personOf = (session: Session) => session.opened_by ?? state.view.company?.ceo ?? null
 
-/** Who may dismiss `thread`'s result, as the office has it: its person, and the people of the session it was started
- *  from, a chat's opener and the CEO. */
+/** A session's people, as the office has them: its opener (a thread's person) and the CEO. */
+const peopleOf = (session: Session) =>
+  [...new Set([personOf(session), state.view.company?.ceo ?? null])].filter((who): who is string => who !== null)
+
+/** Who may dismiss `thread`'s result, as the office has it: its people, and those of the session it was started from. */
 function dismissers(thread: Session): string[] {
   const from = thread.started_from ? state.sessions.find((x) => x.id === thread.started_from!.session_id) : undefined
-  const theirs = from ? [personOf(from), state.view.company?.ceo ?? null] : []
-  return [...new Set([personOf(thread), ...theirs].filter((who): who is string => who !== null))]
+  return [...new Set([...peopleOf(thread), ...(from ? peopleOf(from) : [])])]
 }
 
 /** Sends `type` for `data` on the event streams, as the office does once it changed. */
@@ -334,7 +336,7 @@ const changed = (type: string, data: Session | Question) => write(frame({ type, 
 
 /**
  * A thread page's writes, as the office's guard and HQ's routes answer them, or null for any other path: Stop (only an
- * SOP or ask thread's person), its result's dismiss (`dismissers`), an answer to an SOP thread's question that HQ
+ * SOP or ask thread's people, kept as who stopped it), its result's dismiss (`dismissers`), an answer to an SOP thread's question that HQ
  * shows whole (only its addressee), and "Answer it myself" (only the thread's person). Each one that acts sends its
  * session's or question's update.
  */
@@ -388,13 +390,14 @@ async function threadWrite(req: Request, p: string): Promise<Response | null> {
   const at = state.sessions.findIndex((x) => x.id === id)
   const session = state.sessions[at]
   if (!session) return json({ error: "not_found", message: `no session ${id}` }, 404)
-  const person = personOf(session)
   if (stop) {
     if (session.kind !== "sop" && session.kind !== "ask")
       return json({ error: "not_supported", message: "HQ stops only SOP and ask threads" }, 422)
-    if (person !== me) return json({ error: "forbidden", message: `only @${person} may stop it` }, 403)
+    const may = peopleOf(session)
+    if (!may.includes(me))
+      return json({ error: "forbidden", message: `only ${may.map((who) => `@${who}`).join(" or ")} may stop this thread` }, 403)
     const ended: Session = { ...session, status: "ended", waiting_on: [], capped: false, updated_at: new Date().toISOString(),
-      result: session.kind === "sop" ? "Stopped before it finished." : null }
+      result: session.kind === "sop" ? "Stopped before it finished." : null, ended_by: me }
     state.sessions[at] = ended
     changed("session.updated", ended)
     // Its run is cancelled, which Run Logs shows as interrupted.

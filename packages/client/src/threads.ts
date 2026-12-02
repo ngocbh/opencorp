@@ -37,15 +37,17 @@ export function threadState(thread: Pick<Session, "status" | "run_ids">, run?: R
 }
 
 /** What `thread`'s state says to `viewer` (its last run's status `run` as `threadState` takes it): a waiting one
- *  names who must act, the viewer as `you`, after `cost cap reached` while its cap holds it (`waiting on @kai, you`). */
+ *  names who must act, the viewer as `you`, after `cost cap reached` while its cap holds it (`waiting on @kai, you`);
+ *  a stopped one who stopped it, when someone did (`stopped by @ngoc`). */
 export function threadLabel(
-  thread: Pick<Session, "status" | "run_ids" | "waiting_on" | "capped">,
+  thread: Pick<Session, "status" | "run_ids" | "waiting_on" | "capped" | "ended_by">,
   viewer?: string,
   run?: RunSummary["status"],
 ): string {
   const state = threadState(thread, run)
+  if (state === "stopped" && thread.ended_by) return `stopped by ${named(thread.ended_by, viewer)}`
   if (state !== "waiting") return state
-  const who = (thread.waiting_on ?? []).map((h) => (h === viewer ? "you" : `@${h}`)).join(", ")
+  const who = (thread.waiting_on ?? []).map((h) => named(h, viewer)).join(", ")
   const on = who ? `waiting on ${who}` : "waiting"
   return thread.capped ? `cost cap reached, ${on}` : on
 }
@@ -64,22 +66,20 @@ export function threadNote(
 }
 
 /**
- * `session`'s people, as the office counts them, each once: a chat's opener and the CEO, `ceo`, who answers for every
- * session nobody opened; an SOP or ask thread's person. Only they press Esc on it, end it, start SOP threads from it
- * and dismiss the threads started there. The office decides: a client uses this to offer only what they may do.
+ * `session`'s people, as the office counts them, each once: its opener (a thread's person) and the CEO, `ceo`, who
+ * answers for every session nobody opened. Only they press Esc on it, end it or stop it, start SOP threads from it and
+ * dismiss the threads started there. The office decides: a client uses this to offer only what they may do.
  */
-export function sessionPeople(session: Pick<Session, "kind" | "opened_by">, ceo: string | null | undefined): string[] {
-  const opener = session.opened_by ?? null
-  if (isThread(session)) return [opener ?? ceo].filter((handle): handle is string => !!handle)
-  return [...new Set([opener, ceo].filter((handle): handle is string => !!handle))]
+export function sessionPeople(session: Pick<Session, "opened_by">, ceo: string | null | undefined): string[] {
+  return [...new Set([session.opened_by ?? null, ceo].filter((handle): handle is string => !!handle))]
 }
 
 /** Who may dismiss `thread`'s result, each once: its people, and those of `from`, the session it was started from,
  *  when the client holds it. */
 export function dismissers(
-  thread: Pick<Session, "kind" | "opened_by">,
+  thread: Pick<Session, "opened_by">,
   ceo: string | null | undefined,
-  from?: Pick<Session, "kind" | "opened_by">,
+  from?: Pick<Session, "opened_by">,
 ): string[] {
   return [...new Set([...sessionPeople(thread, ceo), ...(from ? sessionPeople(from, ceo) : [])])]
 }
@@ -92,5 +92,8 @@ const OVER: ReadonlySet<Session["status"]> = new Set(["ending", "ended", "failed
 export function endedBy(session: Pick<Session, "kind" | "status" | "ended_by">, viewer?: string): string | null {
   const by = session.ended_by ?? null
   if (by === null || !OVER.has(session.status)) return null
-  return `${isThread(session) ? "stopped" : "ended"} by ${by === viewer ? "you" : `@${by}`}`
+  return `${isThread(session) ? "stopped" : "ended"} by ${named(by, viewer)}`
 }
+
+/** `handle` as a label shows it to `viewer`: `you` when it is them, else `@handle`. */
+const named = (handle: string, viewer: string | undefined) => (handle === viewer ? "you" : `@${handle}`)

@@ -56,9 +56,10 @@ test("a paused thread waits on its person with its note and no question open; a 
   expect(pausedNote({ ...paused, model_note: null }, [])).toBeNull()
 })
 
-test("only a live thread's person may stop it: its opener, else the CEO", () => {
+test("only a live thread's people may stop it: its opener and the CEO", () => {
   expect(mayStop(s("1"), "ann", "ceo")).toBe(true)
-  expect(mayStop(s("1"), "ceo", "ceo")).toBe(false)
+  expect(mayStop(s("1"), "ceo", "ceo")).toBe(true)
+  expect(mayStop(s("1"), "bo", "ceo")).toBe(false)
   expect(mayStop(s("1", { opened_by: null }), "ceo", "ceo")).toBe(true)
   expect(mayStop(s("1", { status: "queued" }), "ann", "ceo")).toBe(true)
   expect(mayStop(s("1", { status: "ended", result: "Done." }), "ann", "ceo")).toBe(false)
@@ -77,8 +78,8 @@ test("a thread's result is dismissed by its person or by one of the people of th
     true,
     false,
   ])
-  // Its chat not in the state: its person alone.
-  expect(["ann", "lan"].map((who) => mayDismiss(ended, who, "ceo", [ended]))).toEqual([true, false])
+  // Its chat not in the state: its own people alone.
+  expect(["ann", "ceo", "lan"].map((who) => mayDismiss(ended, who, "ceo", [ended]))).toEqual([true, true, false])
   // Nothing to dismiss once dismissed, nor while it runs, nor for nobody.
   expect(mayDismiss({ ...ended, result_dismissed_at: T }, "ann", "ceo", sessions)).toBe(false)
   expect(mayDismiss(s("2", { result: null }), "ann", "ceo", sessions)).toBe(false)

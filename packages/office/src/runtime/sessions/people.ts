@@ -21,12 +21,11 @@ export function actsFor(store: Pick<Store, "getSession">, session: SessionRecord
 }
 
 /**
- * `session`'s people, each once: a chat's opener, and the employee's approver, who answers for every session nobody
- * opened (`approverOf` with no opener): the company's CEO, `ceo`, at the session's pinned commit. An SOP or ask
- * thread's is its person alone (`approverOf`).
+ * `session`'s people, each once: its opener (a thread's person), and the employee's approver, who answers for every
+ * session nobody opened (`approverOf` with no opener): the company's CEO, `ceo`, at the session's pinned commit. So the
+ * CEO may stop any of an employee's SOP and ask threads.
  */
-export function peopleOf(session: Pick<SessionRecord, "kind" | "opened_by">, ceo: string | null): string[] {
-  if (isThread(session)) return session.opened_by !== null ? [session.opened_by] : ceo !== null ? [ceo] : []
+export function peopleOf(session: Pick<SessionRecord, "opened_by">, ceo: string | null): string[] {
   return [...new Set([session.opened_by, ceo].filter((handle) => handle !== null))]
 }
 

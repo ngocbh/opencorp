@@ -184,7 +184,7 @@ test("Stop asks once more, then stops the thread; its result shows, and Dismiss 
   await expect(status(page)).toHaveText("waiting on you")
   await thread(page).getByRole("button", { name: "Stop" }).click()
   await confirm.getByRole("button", { name: "Stop thread" }).click()
-  await expect(status(page)).toHaveText("stopped")
+  await expect(status(page)).toHaveText("stopped by you")
   await expect(result(page)).toHaveText("Stopped before it finished.")
   await expect(thread(page).getByRole("button", { name: "Stop" })).toHaveCount(0)
   await thread(page).getByRole("button", { name: "Dismiss" }).click()
@@ -195,6 +195,20 @@ test("Stop asks once more, then stops the thread; its result shows, and Dismiss 
   ])
   await openPanel(page, "Minh")
   await expect(listed(page, "Minh")).toHaveText(["triage r2 · queued", /^deploy r1/, "triage r0 · stopped", "release r1 · done"])
+})
+
+test("the CEO stops a thread whose person is someone else, and its page says who stopped it", async ({ page, request }) => {
+  await request.post("/__fixture/set", { data: { sessions: [...threads().sessions, sop("T-ann", "busy", "triage r3", { opened_by: "ann" })] } })
+  await page.goto("/threads/T-ann")
+  await thread(page).getByRole("button", { name: "Stop" }).click()
+  await thread(page).getByRole("group", { name: "Stop this thread?" }).getByRole("button", { name: "Stop thread" }).click()
+  await expect(status(page)).toHaveText("stopped by you")
+  expect((await writes(request)).map((w: { path: string }) => w.path)).toEqual(["/api/sessions/T-ann/end"])
+  // Its person reads who stopped it, and sees no Stop on the stopped thread.
+  await request.post("/__fixture/set", { data: { whoami: { person: "ann", device: "web-abc123" } } })
+  await page.reload()
+  await expect(status(page)).toHaveText("stopped by @ngocbh")
+  await expect(thread(page).getByRole("button", { name: "Stop" })).toHaveCount(0)
 })
 
 test("an ask thread's page names the question it answers; a queued thread's says its run waits for a slot", async ({ page }) => {

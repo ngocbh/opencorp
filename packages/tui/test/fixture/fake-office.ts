@@ -489,9 +489,8 @@ export function createFakeOffice(
     if (!LIVE.includes(s.status)) throw fail(409, "not_live", `session ${id} has no live run`)
     return s
   }
-  /** As the office: a session's people. A chat's are its opener and the CEO; a thread's, its person. */
+  /** As the office: a session's people, its opener (a thread's person) and the CEO. */
   function peopleOf(s: Session): string[] {
-    if (s.kind === "sop" || s.kind === "ask") return [s.opened_by ?? ceo()]
     return [...new Set([s.opened_by ?? ceo(), ceo()])]
   }
   /** `@a or @b`, as the office's refusals name them. */
