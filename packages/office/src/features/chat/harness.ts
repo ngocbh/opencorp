@@ -27,7 +27,7 @@ import type { LiveRelay } from "./live.ts"
 import { type CodexSessions, notSupported } from "../codex/sessions.ts"
 import { checkFolder, checkOverlap, folderOf, unsafeWorkspace } from "../../runtime/sessions/folder.ts"
 import type { Monitor } from "../../runtime/permissions/monitor.ts"
-import { MANAGER_FLOW, profileTools } from "../profile/manager.ts"
+import { profileTools } from "../profile/manager.ts"
 import { GitProfileStore } from "../../company/profile.ts"
 import { fallBack, mayAnswer, personLeft, STARTER_ENDED } from "../../runtime/questions/addressee.ts"
 import { Answers } from "../../runtime/questions/ask.ts"
@@ -61,9 +61,9 @@ import { type Provider, ProviderError } from "../../models/provider.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import {
   ASK_FLOW,
-  askFlowDir,
+  officeFlowDir,
   askSpec,
-  writeAskFlow,
+  writeOfficeFlow,
   defaultsOf,
   type RunSpec,
   mainSpec,
@@ -743,8 +743,8 @@ export class ChatHarness implements SessionHarness {
    * Opens a profile-manager session over `handle`'s profile, opened by `by`, with `text` as its first message: stored
    * `starting` at the company's current commit on the office's default connection and its own model (with a note when
    * that is `office` only because the default can't be read or used), with no work item, then started by `startRun` and
-   * prompted. Refused 404 `not_found` for no person, 422 `no_manager_flow` when the company has no
-   * profile manager flow, 503 once closed; a start that fails is `startRun`'s.
+   * prompted; it runs the office's own profile manager flow. Refused 404 `not_found` for no person, 503 once closed; a
+   * start that fails is `startRun`'s.
    */
   async startManager(handle: string, text: string, { by = null }: { by?: string | null } = {}): Promise<SessionRecord> {
     this.#running()
@@ -754,9 +754,6 @@ export class ChatHarness implements SessionHarness {
     const pin = await git.pin(head)
     const repo = loadRepo(pin)
     if (!repo.people.has(handle)) throw new HarnessError(404, "not_found", missingPerson(repo, handle))
-    if (!isFile(path.join(pin, MANAGER_FLOW))) {
-      throw new HarnessError(422, "no_manager_flow", `the company has no ${MANAGER_FLOW}`)
-    }
     const [connection, broken] = await this.#default()
     const uses = broken === null ? null : await named(this.office.connections, OFFICE, null)
     const note = uses === null ? null : `${broken}; this chat uses ${uses}.`
@@ -809,11 +806,12 @@ export class ChatHarness implements SessionHarness {
   async spec(session: SessionRecord): Promise<RunSpec> {
     const pin = await this.office.git.pin(session.repo_commit)
     const built = await this.#built(session, pin)
-    return built.shape !== null ? built : { ...built, shape: await this.#chatShape(session, pin, built.flow) }
+    if (built.shape !== null) return built
+    return { ...built, shape: await this.#chatShape(session, built.root ?? pin, built.flow) }
   }
 
-  /** The shape of chat `session`'s flow at `flow` in `pin`; null when it doesn't load, logged by its type, so the chat
-   *  runs as if its flow kept no queue and took no model, and its worker says why. */
+  /** The shape of chat `session`'s flow at `flow` in `pin` (its code root); null when it doesn't load, logged by its
+   *  type, so the chat runs as if its flow kept no queue and took no model, and its worker says why. */
   async #chatShape(session: SessionRecord, pin: string, flow: string): Promise<FlowShape | null> {
     try {
       return await readShape(pin, flow)
@@ -827,25 +825,26 @@ export class ChatHarness implements SessionHarness {
   async #built(session: SessionRecord, pin: string): Promise<RunSpec> {
     const { store, git } = this.office
     const repo = loadRepo(pin)
+    // The office's own flow, never the company's copy, whose code would run outside every sandbox.
+    const own = () => writeOfficeFlow(officeFlowDir(this.office.paths, session.id), session.kind)
     if (session.kind === "profile_manager") {
       const profile = new GitProfileStore(git, session.person)
       const tools = profileTools(store, profile, session, { maxChars: defaultsOf(repo).profile_max_chars })
-      return managerSpec({ repo, tools })
+      return managerSpec({ repo, tools, root: await own() })
     }
     const monitor = this.monitor
     if (session.kind === "side") {
       // A side chat explains, it doesn't act.
       const workspace = this.#workspace(session, { writable: false, network: false })
       const question = session.question_id === null ? undefined : store.getQuestion(session.question_id)
-      return sideSpec({ store, git, repo, session, workspace, question })
+      return sideSpec({ store, git, repo, session, workspace, question, root: await own() })
     }
     if (session.kind === "ask") {
       const question = session.question_id === null ? undefined : store.getQuestion(session.question_id)
       if (question === undefined) throw new HarnessError(422, "not_found", `ask thread ${session.id} has no question`)
       // An ask thread explains, it doesn't act, whatever the employee's policy says.
       const workspace = this.#workspace(session, { writable: false, network: false })
-      // The office's own flow, never the company's copy, whose code would run outside every sandbox.
-      const root = await writeAskFlow(askFlowDir(this.office.paths, session.id))
+      const root = await own()
       const shape = await this.#flowShape(root, ASK_FLOW, "the ask flow")
       return askSpec({ store, git, repo, session, workspace, question, root, shape })
     }

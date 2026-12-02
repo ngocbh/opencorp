@@ -6,9 +6,6 @@ import { InvalidTransition, newId, type ProfileProposalRecord, type SessionRecor
 import type { OfficeTool } from "../../runtime/worker/rpc.ts"
 import { GitProfileStore, ProfileConflict } from "../../company/profile.ts"
 
-/** The profile manager's flow, relative to the session's pinned commit. */
-export const MANAGER_FLOW = "shared/flows/profile_manager.yaml"
-
 /** No profile proposal has the id. */
 export class ProposalNotFound extends Error {
   override name = "ProposalNotFound"

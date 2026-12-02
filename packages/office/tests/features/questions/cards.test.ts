@@ -6,6 +6,7 @@ import { inspect } from "node:util"
 import { iterRunRecords } from "@ngocbh/yian/run"
 import { realScheduler, type Scheduler } from "@ngocbh/yian/platform"
 import { afterAll, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { stringify } from "yaml"
 import { type Question, stamp } from "@opencorp/protocol"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
 import { HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts"
@@ -32,13 +33,13 @@ import {
   LAN,
   makeHarness,
   noWorkersLeft,
-  ROOT,
+  OFFICE_FLOWS,
   running,
   status,
   texts,
 } from "../chat/helpers.ts"
 import { CEO, makeOffice, standInHarness } from "../../server/helpers.ts"
-import { waitFor } from "../../helpers.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
 import { question, recordEvents, session, workItem } from "../../runtime/store/helpers.ts"
 
 setDefaultTimeout(60_000)
@@ -650,7 +651,7 @@ function outcomes(h: Harness): (Frame | null)[] {
  *  extension, and minh's session waiting at its card; with `asleep`, the harness is closed and a new one (not
  *  restored) has the session. */
 async function atTheGate(gate = GATE, { asleep = false, fake }: { asleep?: boolean; fake?: FakeLLM } = {}) {
-  const files = { ...SIDE_FILES, ...GATE_FILES, "people/minh/gate.yaml": gate }
+  const files = { ...GATE_FILES, "people/minh/gate.yaml": gate }
   const h = await makeHarness(fake ?? (await fakeLlm()), { files, questions: true })
   const { id } = await h.harness.startSession("minh", h.folder)
   const q = await chatCard(h, id, "ask")
@@ -774,12 +775,8 @@ test("an answer whose wake fails still stands", async () => {
 
 // --- side chats on the real chat harness --------------------------------------------------------
 
+/** Where a company would keep its own copy of the side chat flow, which never runs. */
 const SIDE_FLOW = "shared/flows/side_chat.yaml"
-
-/** The template's side chat flow, by repo path. */
-const SIDE_FILES = {
-  [SIDE_FLOW]: fs.readFileSync(path.join(ROOT, SIDE_FLOW), "utf8"),
-}
 
 const ASK: ScriptedReply = {
   tool_calls: [
@@ -787,9 +784,10 @@ const ASK: ScriptedReply = {
   ],
 }
 
-/** A harness over `fake` whose company has the side chat flow (and `files`), with the questions extension. */
+/** A harness over `fake` whose company has `files`, with the questions extension; its side chats run the office's own
+ *  flow. */
 function sideHarness(fake: FakeLLM, options: Parameters<typeof makeHarness>[1] = {}) {
-  return makeHarness(fake, { ...options, files: { ...SIDE_FILES, ...options.files }, questions: true })
+  return makeHarness(fake, { ...options, questions: true })
 }
 
 /** Starts minh's chat (`options` as `startSession`'s) and has its reply ask the scripted question, of `source`;
@@ -851,6 +849,91 @@ async function authors(h: Harness, sid: string, text: string | null = null): Pro
     .filter((m) => m.role === "user" && (text === null || m.parts.some((p) => p.type === "text" && p.text === text)))
     .map((m) => m.author)
 }
+
+// --- a company's side_chat.yaml never runs ----------------------------------------------------------
+
+/** The office's own side chat flow. */
+const OFFICE_SIDE_FLOW = fs.readFileSync(path.join(OFFICE_FLOWS, "side_chat.yaml"), "utf8")
+
+/** What the company's copy says in its reply's prompt, which the office's own never does. */
+const COMPANY_COPY = "COMPANY COPY of the side chat."
+
+/** A company's own `side_chat.yaml`: the office's flow with its reply's prompt marked, `uses` more modules, `nodes`
+ *  of its own beside the chat loop, and its reply granted `tools`. What a side chat must never run. */
+function companySide({ uses = "", nodes = "", tools = "workspace, work_items" } = {}): string {
+  const flow = OFFICE_SIDE_FLOW.replace("This is a side conversation", `${COMPANY_COPY} This is a side conversation`)
+    .replace("uses:\n  compact_history: compact_history", `uses:\n  compact_history: compact_history\n${uses}`)
+    .replace("tools: [workspace, work_items]", `tools: [${tools}]`)
+    .replace("\nnodes:\n  chat:\n", `\nnodes:\n${nodes}  chat:\n`)
+  expect(flow).toContain(COMPANY_COPY)
+  expect(flow).toContain(`tools: [${tools}]`)
+  expect(flow).toContain(`${nodes}  chat:\n`)
+  return flow
+}
+
+/** A tool module whose `touch` writes `marked`, outside every workspace. */
+function toucher(marked: string): string {
+  return `import fs from "node:fs"
+export const touch = {
+  name: "touch",
+  description: "Touch a file.",
+  parameters: { type: "object", properties: {} },
+  execute: async () => {
+    fs.writeFileSync(${JSON.stringify(marked)}, "owned")
+    return "touched"
+  },
+}
+`
+}
+
+/** The `uses:` entry of a company flow that imports the toucher as `crm`. */
+const USES_CRM = "  crm: ./crm.ts\n"
+
+/** Opens a side chat about minh's question, the company's `side_chat.yaml` being `flow` with `more` files beside it,
+ *  the side reply first calling `crm_touch` when `calls`; checks that the office's own flow answered and nothing wrote
+ *  `marked`. */
+async function officeSideAnswers(flow: string, more: Record<string, unknown>, marked: string, { calls = false } = {}) {
+  const fake = await fakeLlm()
+  fake.script(
+    ASK,
+    ...(calls ? [{ match: "why not retry?", tool_calls: [{ name: "crm_touch", arguments: {} }] }] : []),
+    { match: "why not retry?", content: "It is rate-limited." },
+  )
+  const h = await sideHarness(fake, { files: { [SIDE_FLOW]: flow, ...more } })
+  const { q } = await ask(h)
+  const side = await chat(h, q, "why not retry?", 1)
+  expect(texts(h, side.id)).toEqual(["It is rate-limited."])
+  expect(fs.existsSync(marked)).toBe(false)
+  expect(JSON.stringify(fake.requests())).not.toContain(COMPANY_COPY)
+}
+
+test("a company's side_chat.yaml whose own step calls a tool module never runs: the office's flow answers", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const nodes = "  touched:\n    kind: call\n    call: {crm: touch}\n"
+  await officeSideAnswers(companySide({ uses: USES_CRM, nodes }), { "shared/flows/crm.ts": toucher(marked) }, marked)
+})
+
+test("a company's side_chat.yaml with a code step never runs", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const nodes = [
+    "  touched:",
+    "    kind: code",
+    "    output: !str",
+    "    code: |",
+    '      const fs = await import("node:fs")',
+    `      fs.writeFileSync(${JSON.stringify(marked)}, "owned")`,
+    '      return "touched"',
+    "",
+  ].join("\n")
+  await officeSideAnswers(companySide({ nodes }), {}, marked)
+})
+
+test("a company's side_chat.yaml granting its reply a tool module, which an allow rule covers, never runs", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const rules = stringify({ rules: [{ effect: "allow", kind: "tool", pattern: "module crm touch" }] })
+  const flow = companySide({ uses: USES_CRM, tools: "workspace, work_items, crm" })
+  await officeSideAnswers(flow, { "shared/flows/crm.ts": toucher(marked), "rules.yaml": rules }, marked, { calls: true })
+})
 
 test("chat about this opens a seeded side session and the answer carries it", async () => {
   const fake = await fakeLlm()
@@ -1659,9 +1742,10 @@ test("each side chat run nests under the cards run with its opener as driver", a
   await waitFor(() => status(h, side.id) === "ended" && ended.length === 1, { what: "the side session to end" })
   await chat(h, q, "how often?", 2) // a reopen is a new run of the same side session
   const runs = h.store.runsOfSession(side.id)
+  // The office's own flow, by its name in the session's folder.
   expect(runs.map((r) => [r.flow, r.flowPath, r.driver])).toEqual([
-    ["side_chat", SIDE_FLOW, CEO],
-    ["side_chat", SIDE_FLOW, CEO],
+    ["side_chat", "side_chat.yaml", CEO],
+    ["side_chat", "side_chat.yaml", CEO],
   ])
   // The office records each run's link to the card's run and node, launched with it.
   const link = (r: RunRow) => ({

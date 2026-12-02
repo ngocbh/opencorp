@@ -9,7 +9,6 @@ import type { CompanyGit } from "../../company/git.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
 import type { Monitor } from "../../runtime/permissions/monitor.ts"
 import type { Permissions } from "../../runtime/permissions/policy.ts"
-import { MANAGER_FLOW } from "../profile/manager.ts"
 import { GitProfileStore } from "../../company/profile.ts"
 import { GitSopNotes } from "../../company/sop_notes.ts"
 import type { FlowShape } from "../../company/flow_shape.ts"
@@ -38,10 +37,30 @@ import { embedded } from "../../platform.ts"
 import { makePrivateFolder, writePrivate } from "../../util/private_files.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import askYaml from "./flows/ask.yaml" with { type: "file" }
+import compactHistoryYaml from "./flows/compact_history.yaml" with { type: "file" }
+import profileManagerYaml from "./flows/profile_manager.yaml" with { type: "file" }
+import sideChatYaml from "./flows/side_chat.yaml" with { type: "file" }
 
-const SIDE_CHAT_FLOW = "shared/flows/side_chat.yaml"
-/** The flow an ask thread runs, relative to the folder the office writes it to (`writeAskFlow`). */
+/** The flow an ask thread runs, relative to the folder the office writes it to (`writeOfficeFlow`). */
 export const ASK_FLOW = "ask.yaml"
+/** The flow a side chat runs, as `ASK_FLOW` is. */
+export const SIDE_CHAT_FLOW = "side_chat.yaml"
+/** The flow the profile manager runs, as `ASK_FLOW` is. */
+export const MANAGER_FLOW = "profile_manager.yaml"
+
+/** The sessions that run a flow of the office's own, never a company's copy, whose code would run outside every
+ *  sandbox: each kind's flow and the child flows it calls, by file name, and their embedded files. */
+const OFFICE_FLOWS: Readonly<Record<string, readonly [string, string][]>> = {
+  ask: [[ASK_FLOW, askYaml]],
+  side: [
+    [SIDE_CHAT_FLOW, sideChatYaml],
+    ["compact_history.yaml", compactHistoryYaml],
+  ],
+  profile_manager: [
+    [MANAGER_FLOW, profileManagerYaml],
+    ["compact_history.yaml", compactHistoryYaml],
+  ],
+}
 /** The tool groups of a side chat's runs and of an ask thread's: read-only lookups. */
 const LOOKUP_GROUPS = ["workspace", "work_items"] as const
 /** The tool groups of a main chat's runs, and of an SOP thread's. */
@@ -80,8 +99,8 @@ export interface GroupContext {
  * How to start (and restart) a session's runs.
  *
  * `flow` is relative to `root`, the folder it is read from and its runs' code root, when the flow is the office's own
- * (an ask thread's), else to the session's pinned commit. `chat` names the turn and reply nodes of the conversation
- * flow; null for an SOP thread's flow, which has no chat shape. `shape` is what the flow declares, read once from it at
+ * (an ask thread's, a side chat's or the profile manager's), else to the session's pinned commit. `chat` names the turn
+ * and reply nodes of the conversation flow; null for an SOP thread's flow, which has no chat shape. `shape` is what the flow declares, read once from it at
  * the pinned commit (`FlowShape`): an SOP thread's spec is built from it, and a chat's has it attached once built, null
  * when its flow doesn't load (its worker then says why). `groups` builds the office tools of one run, `{group: {tool
  * name: tool}}`. `memories` are the office memories the worker binds to the flow's memory inputs of the same names, on
@@ -202,11 +221,12 @@ export function mainSpec({
 /**
  * The run spec of a side chat about `question`, `repo` being the session's pinned commit.
  *
- * The side chat flow, who the asker is and who they're talking with, their profile as its `profile` memory, and
- * read-only lookups: the workspace's read tools and the work items. The caller passes a `workspace` built read-only
- * and offline whatever the person's `harness_policy` says: a side chat explains, it doesn't act. Its history budget
- * leaves room for the seed, the first turn. Its runs nest under the question's run and node; with no question, under
- * none. Throws `HarnessError` (`422`) when the asker isn't in `repo`.
+ * The office's side chat flow, from `root`, the folder the office wrote it to (`writeOfficeFlow`), who the asker is and
+ * who they're talking with, their profile as its `profile` memory, and read-only lookups: the workspace's read tools
+ * and the work items. The caller passes a `workspace` built read-only and offline whatever the person's
+ * `harness_policy` says: a side chat explains, it doesn't act. Its history budget leaves room for the seed, the first
+ * turn. Its runs nest under the question's run and node; with no question, under none. Throws `HarnessError` (`422`)
+ * when the asker isn't in `repo`.
  */
 export function sideSpec({
   store,
@@ -215,6 +235,7 @@ export function sideSpec({
   session,
   workspace,
   question,
+  root,
 }: {
   store: Store
   git: CompanyGit
@@ -222,11 +243,13 @@ export function sideSpec({
   session: SessionRecord
   workspace: Workspace
   question: QuestionRecord | undefined
+  root: string
 }): RunSpec {
   const person = personOf(repo, session)
   const defaults = defaultsOf(repo)
   return {
     flow: SIDE_CHAT_FLOW,
+    root,
     chat: MAIN_CHAT,
     shape: null,
     inputs: {
@@ -244,39 +267,47 @@ export function sideSpec({
   }
 }
 
-/** Writes the office's own ask flow, as it is embedded, to `<dir>/ask.yaml`, `dir` made private if it is missing, and
- *  returns `dir`. An ask thread runs it from there, never a company's copy, which could run code outside every
- *  sandbox: its own module or code steps, or a module granted to its agent. */
-export async function writeAskFlow(dir: string): Promise<string> {
+/** Whether a session of `kind` runs a flow of the office's own (`writeOfficeFlow`): an ask thread, a side chat and the
+ *  profile manager. */
+function runsOfficeFlow(kind: SessionRecord["kind"]): boolean {
+  return Object.hasOwn(OFFICE_FLOWS, kind)
+}
+
+/** Writes the office's own flow of a session of `kind` and the child flows it calls, as they are embedded, to `dir`,
+ *  made private if it is missing, and returns `dir`. Such a session runs it from there, never a company's copy, which
+ *  could run code outside every sandbox: its own module or code steps, or a module granted to its agent. */
+export async function writeOfficeFlow(dir: string, kind: SessionRecord["kind"]): Promise<string> {
   makePrivateFolder(dir)
-  await writePrivate(path.join(dir, ASK_FLOW), embedded(askYaml))
+  for (const [name, file] of OFFICE_FLOWS[kind] ?? []) await writePrivate(path.join(dir, name), embedded(file))
   return dir
 }
 
-/** The folder ask thread `sessionId` runs the office's own ask flow from (`writeAskFlow`): `flow` in its session's
+/** The folder session `sessionId` runs the office's own flow from (`writeOfficeFlow`): `flow` in its session's
  *  folder. */
-export function askFlowDir(paths: OfficePaths, sessionId: string): string {
+export function officeFlowDir(paths: OfficePaths, sessionId: string): string {
   return path.join(paths.sessionDir(sessionId), "flow")
 }
 
 /**
  * The code root of `session`'s runs: the folder their jobs run the flow from, which yian records with each run and
- * holds every later read or advance of its log to. An ask thread's is the folder of the office's own ask flow
- * (`askFlowDir`), the flow written there again from the office's copy when it is gone, as a pin's worktree is made
- * again; every other session's is its commit's pinned worktree (`git.pin`, which rejects a commit it can't pin).
+ * holds every later read or advance of its log to. An ask thread's, a side chat's and the profile manager's is the
+ * folder of the office's own flow (`officeFlowDir`), the flows written there again from the office's copy when one is
+ * gone, as a pin's worktree is made again; every other session's is its commit's pinned worktree (`git.pin`, which
+ * rejects a commit it can't pin).
  */
 export async function runCodeRoot(
   { git, paths }: { git: CompanyGit; paths: OfficePaths },
   session: SessionRecord,
 ): Promise<string> {
-  if (session.kind !== "ask") return git.pin(session.repo_commit)
-  const dir = askFlowDir(paths, session.id)
-  return fs.existsSync(path.join(dir, ASK_FLOW)) ? dir : writeAskFlow(dir)
+  if (!runsOfficeFlow(session.kind)) return git.pin(session.repo_commit)
+  const dir = officeFlowDir(paths, session.id)
+  const whole = OFFICE_FLOWS[session.kind]!.every(([name]) => fs.existsSync(path.join(dir, name)))
+  return whole ? dir : writeOfficeFlow(dir, session.kind)
 }
 
 /**
  * The run spec of an ask thread answering `question`, `repo` being the session's pinned commit (the asking thread's),
- * `root` the folder the office wrote its own ask flow to (`writeAskFlow`) and `shape` that flow's.
+ * `root` the folder the office wrote its own ask flow to (`writeOfficeFlow`) and `shape` that flow's.
  *
  * The office's `ask.yaml`, in which the asked employee, the session's person, answers in one reply: who they are, who asks and for
  * whom (`asked_by`: the question's asker, and the thread's person, its opener), the question and its options, their
@@ -341,7 +372,8 @@ function askedBy(repo: CompanyRepo, question: QuestionRecord, opener: string | n
 }
 
 /**
- * The run spec of a profile-manager session, `repo` being the session's pinned commit.
+ * The run spec of a profile-manager session, `repo` being the session's pinned commit: the office's profile manager
+ * flow, from `root`, the folder the office wrote it to (`writeOfficeFlow`).
  *
  * Its only group is `profile`, the given profile tools, which already carry the person whose profile they edit and
  * the session. It has no memory: it edits the profile rather than learning from it.
@@ -349,12 +381,15 @@ function askedBy(repo: CompanyRepo, question: QuestionRecord, opener: string | n
 export function managerSpec({
   repo,
   tools,
+  root,
 }: {
   repo: CompanyRepo
   tools: Record<string, OfficeTool>
+  root: string
 }): RunSpec {
   return {
     flow: MANAGER_FLOW,
+    root,
     chat: MAIN_CHAT,
     shape: null,
     inputs: { max_turns: defaultsOf(repo).max_turns },

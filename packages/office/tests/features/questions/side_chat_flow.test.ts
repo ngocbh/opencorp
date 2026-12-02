@@ -1,4 +1,4 @@
-/** The company template's side-chat flow (Python's `tests/questions/test_side_chat_flow.py`). */
+/** The office's own side-chat flow (Python's `tests/questions/test_side_chat_flow.py`). */
 import { expect, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
@@ -9,15 +9,16 @@ import { loadConfined } from "../../../src/company/flows.ts"
 setDefaultTimeout(30_000)
 
 const ROOT = fileURLToPath(new URL("../../../src/company/template/", import.meta.url))
-const SIDE_CHAT = path.join(ROOT, "shared", "flows", "side_chat.yaml")
+const OFFICE_FLOWS = fileURLToPath(new URL("../../../src/features/chat/flows/", import.meta.url))
+const SIDE_CHAT = path.join(OFFICE_FLOWS, "side_chat.yaml")
 const CHAT = path.join(ROOT, "shared", "flows", "chat.yaml")
 
 function read(file = SIDE_CHAT): Record<string, any> {
   return readFlow(fs.readFileSync(file, "utf8")) as Record<string, any>
 }
 
-test("side chat template loads and has the chat shape", async () => {
-  expect((await loadConfined(ROOT, SIDE_CHAT)).name).toBe("side_chat")
+test("the side chat flow loads and has the chat shape", async () => {
+  expect((await loadConfined(OFFICE_FLOWS, SIDE_CHAT)).name).toBe("side_chat")
   const flow = read()
   const turn = flow.defs.turn.nodes
   expect(flow.nodes.chat.kind).toBe("loop")

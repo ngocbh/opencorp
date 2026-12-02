@@ -31,7 +31,8 @@ const PACKAGED_FLOWS = fs
   .filter((name) => name.endsWith(".yaml"))
   .sort()
   .map((name) => `shared/flows/${name}`)
-const MANAGER_FLOW = "shared/flows/profile_manager.yaml"
+/** A template file a company may lack, which writing again adds. */
+const DROPPED = "shared/flows/drive_harness.yaml"
 
 /** Commits every tracked change in `root` with `message`. */
 function commitAll(root: string, message: string): void {
@@ -104,9 +105,11 @@ test("extra files go in a new companys first commit only", async () => {
 test("a new company gets every packaged flow so it can chat", async () => {
   const { root, worktrees } = dirs()
   const written = await writeCompany(root, worktrees, { company: "Acme", owner: OWNER })
-  for (const name of ["chat", "side_chat", "profile_manager"]) {
+  for (const name of ["chat", "compact_history", "drive_harness"]) {
     expect(PACKAGED_FLOWS).toContain(`shared/flows/${name}.yaml`)
   }
+  // The office runs its own side chat and profile manager flows: a company never gets a copy to edit.
+  for (const name of ["side_chat", "profile_manager", "ask"]) expect(PACKAGED_FLOWS).not.toContain(`shared/flows/${name}.yaml`)
   for (const rel of PACKAGED_FLOWS) expect(written).toContain(rel)
   expect(written).not.toContain("shared/flows/debrief.yaml")
   expect(fs.existsSync(path.join(root, "shared/flows/debrief.yaml"))).toBe(false)
@@ -155,14 +158,14 @@ test("writing again adds only missing template files", async () => {
   expect(loadRepo(root).company?.name).toBe("Acme Two")
 })
 
-test("a company from before the profile manager flow gets it and keeps its edits", async () => {
+test("a company from before the harness SOP gets it and keeps its edits", async () => {
   const { root, worktrees } = dirs()
   await writeCompany(root, worktrees, { company: "Acme", owner: OWNER })
-  fs.unlinkSync(path.join(root, MANAGER_FLOW))
+  fs.unlinkSync(path.join(root, DROPPED))
   const chat = path.join(root, "shared/flows/chat.yaml")
   fs.writeFileSync(chat, read(chat) + "# the owner's edit\n")
   commitAll(root, "an old company")
-  expect(await writeCompany(root, worktrees)).toEqual([MANAGER_FLOW])
+  expect(await writeCompany(root, worktrees)).toEqual([DROPPED])
   expect(read(chat).endsWith("# the owner's edit\n")).toBe(true)
   expect(git(root, "status", "--porcelain")).toBe("")
   expect(await lint(loadRepo(root))).toEqual([])
@@ -171,11 +174,11 @@ test("a company from before the profile manager flow gets it and keeps its edits
 test("uncommitted edits are neither overwritten nor committed", async () => {
   const { root, worktrees } = dirs()
   await writeCompany(root, worktrees, { company: "Acme", owner: OWNER })
-  fs.unlinkSync(path.join(root, MANAGER_FLOW))
-  commitAll(root, "drop the profile manager")
+  fs.unlinkSync(path.join(root, DROPPED))
+  commitAll(root, "drop the harness SOP")
   const company = path.join(root, "company.yaml")
   fs.writeFileSync(company, read(company) + "# not committed\n")
-  expect(await writeCompany(root, worktrees)).toEqual([MANAGER_FLOW])
+  expect(await writeCompany(root, worktrees)).toEqual([DROPPED])
   expect(git(root, "status", "--porcelain")).toBe("M company.yaml")
 })
 
@@ -207,10 +210,10 @@ test("missing files names what writing again would add", async () => {
   const { root, worktrees } = dirs()
   await writeCompany(root, worktrees, { company: "Acme", owner: OWNER })
   expect(missingFiles(root)).toEqual([])
-  fs.unlinkSync(path.join(root, MANAGER_FLOW))
-  commitAll(root, "drop the profile manager")
-  expect(missingFiles(root)).toEqual([MANAGER_FLOW])
-  expect(await writeCompany(root, worktrees)).toEqual([MANAGER_FLOW])
+  fs.unlinkSync(path.join(root, DROPPED))
+  commitAll(root, "drop the harness SOP")
+  expect(missingFiles(root)).toEqual([DROPPED])
+  expect(await writeCompany(root, worktrees)).toEqual([DROPPED])
 })
 
 /** Writes every template file into a new repo at `root` without committing, as a first write that stopped. */
@@ -485,8 +488,6 @@ test("every template flow loads and lints on ts yian", async () => {
     manager: "ngocbh",
     main: "../../shared/flows/chat.yaml",
     sops: [{ flow: "../../shared/flows/drive_harness.yaml" }],
-    // The office's own chats can't be SOPs, which lint refuses as chat-shaped; as routines lint still checks them.
-    routines: ["side_chat", "profile_manager"].map((name) => ({ name, flow: `../../shared/flows/${name}.yaml` })),
     tools: ["yian", "codex", "claude"],
   }
   fs.writeFileSync(path.join(root, "people", "minh", "person.yaml"), writeYaml(minh))

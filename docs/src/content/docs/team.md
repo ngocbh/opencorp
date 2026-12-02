@@ -182,7 +182,7 @@ thread's people start threads from it.
   mode, and in `dontAsk` allow rules must cover each such tool, as for a [granted flow](/instruments/#the-mode).
 - **A tool module's alias.** Rules name a module by its alias, and a module is its file in the company repo (a link
   counts as the file it leads to, which must be a regular file in the repo). A start is refused when a module the SOP
-  reaches is imported under another alias by any flow the company lists or the office runs (those in `shared/flows/`),
+  reaches is imported under another alias by any flow the company lists or keeps in `shared/flows/`,
   at the thread's commit or at your latest commit, whose rules judge it; and while such a flow, or a `person.yaml`,
   doesn't load, since its aliases can't be known; `opencorp doctor` names each such file and why it doesn't load. A
   thread that starts at an older commit is refused when a module it reaches changed since, or is over 4 MiB: each must

@@ -7,13 +7,14 @@ import type { Message } from "@opencorp/protocol"
 import { parse as parseYaml, stringify } from "yaml"
 import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import type { Office } from "../../../src/server/office.ts"
-import { MANAGER_FLOW, propose } from "../../../src/features/profile/manager.ts"
+import { propose } from "../../../src/features/profile/manager.ts"
+import { MANAGER_FLOW } from "../../../src/features/chat/run_spec.ts"
 import { GitProfileStore, profileHash } from "../../../src/company/profile.ts"
 import type { ProfileProposalRecord } from "../../../src/runtime/store/store.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
-import { fakeLlm, makeHarness, ROOT, status } from "../../features/chat/helpers.ts"
+import { fakeLlm, makeHarness, OFFICE_FLOWS, status } from "../../features/chat/helpers.ts"
 import { git, stashPopConflict } from "../../company/helpers.ts"
-import { waitFor } from "../../helpers.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
 import { proposal, recordEvents, session } from "../../runtime/store/helpers.ts"
 import {
   addHuman,
@@ -374,9 +375,9 @@ test.each([
 // The profile manager's chat over the routes (Python's `tests/daemon/test_routes_learning.py`), on a chat harness
 // over the fake LLM.
 
-/** A chat harness over `fake` whose company has the template's profile manager flow. */
+/** A chat harness over `fake`, whose profile manager runs the office's own flow. */
 function managerHarness(fake: FakeLLM) {
-  return makeHarness(fake, { files: { [MANAGER_FLOW]: fs.readFileSync(path.join(ROOT, MANAGER_FLOW), "utf8") } })
+  return makeHarness(fake)
 }
 
 /** POSTs `body` as JSON with `headers`. */
@@ -480,6 +481,35 @@ test("learning routes refuse bad requests", async () => {
     expect([target, r.status, errorOf(r)]).toEqual([target, status, code])
   }
   expect(h.store.listSessions({ kind: "profile_manager" })).toEqual([])
+})
+
+test("a company's profile_manager.yaml with a code step never runs: the office's own flow answers", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "What should change?" })
+  const marked = path.join(tempDir(), "owned")
+  const touched = [
+    "  touched:",
+    "    kind: code",
+    "    output: !str",
+    "    code: |",
+    '      const fs = await import("node:fs")',
+    `      fs.writeFileSync(${JSON.stringify(marked)}, "owned")`,
+    '      return "touched"',
+    "",
+  ].join("\n")
+  const office = fs.readFileSync(path.join(OFFICE_FLOWS, MANAGER_FLOW), "utf8")
+  const company = office
+    .replace("You help the company's owner", "COMPANY COPY. You help the company's owner")
+    .replace("\nnodes:\n  chat:\n", `\nnodes:\n${touched}  chat:\n`)
+  expect(company).toContain("COMPANY COPY.")
+  expect(company).toContain(`${touched}  chat:\n`)
+  const h = await makeHarness(fake, { files: { "shared/flows/profile_manager.yaml": company } })
+  const manager = await h.harness.startManager!("minh", "Tidy my profile.", { by: "ngocbh" })
+  await waitFor(() => status(h, manager.id) === "idle" && fake.requests().length === 1, { what: "the manager's reply" })
+  expect(fs.existsSync(marked)).toBe(false)
+  expect(JSON.stringify(fake.requests())).not.toContain("COMPANY COPY")
+  expect(JSON.stringify(fake.requests())).toContain("You help the company's owner")
+  await h.harness.end(manager.id)
 })
 
 test("a blank first message starts no profile manager", async () => {

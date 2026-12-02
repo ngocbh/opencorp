@@ -25,10 +25,12 @@ There's no migration, so a company whose logs are of schema 39 or earlier starts
 of a later schema, which doctor counts too: update OpenCorp (run the installer again), then
 `opencorp restart`, and the office reads them again.
 
-Your company repo keeps its own copy of the flows its chats run, in `shared/flows/`, as `opencorp init` wrote them; an
-update doesn't change them. To take an update's flows, start clean as above, or copy
+Your company repo keeps its own copy of the flows your employees' chats run, in `shared/flows/`, as `opencorp init`
+wrote them; an update doesn't change them. To take an update's flows, start clean as above, or copy
 `packages/office/src/company/template/shared/flows/` from OpenCorp's repo into your company repo and commit them. A chat
-on flows that take no model of their own moves to a fresh run whenever `/model` picks another model.
+on flows that take no model of their own moves to a fresh run whenever `/model` picks another model. "Chat about this",
+the profile manager and an employee's answer to another employee run OpenCorp's own flows, which an update brings and
+your company repo never holds: a copy there, edited or not, never runs.
 
 OpenCorp needs Codex 0.167.0 or later. For an older one doctor fails and says to update Codex:
 `npm install -g @openai/codex@latest` (or `brew upgrade codex`), then `opencorp doctor`. With Codex

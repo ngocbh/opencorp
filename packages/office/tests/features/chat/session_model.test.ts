@@ -34,7 +34,6 @@ import {
   newSession,
   noWorkersLeft,
   REFRESH,
-  ROOT,
   replyRunning,
   running,
   type ScriptedWorker,
@@ -49,7 +48,6 @@ setDefaultTimeout(60_000)
 afterAll(noWorkersLeft)
 
 /** The template's side chat flow, by repo path. */
-const SIDE_FLOW = "shared/flows/side_chat.yaml"
 
 /** The template's chat flow as a company's copy of an older template has it: it takes no `model` input. */
 const MODELLESS_CHAT_FLOW = [
@@ -757,8 +755,7 @@ test("a switch to another connection takes effect on the next turn with a fresh 
 
 test("a side chat switched to another connection keeps its link to the card's run in its fresh run", async () => {
   const fake = await fakeLlm()
-  const side = { [SIDE_FLOW]: fs.readFileSync(path.join(ROOT, SIDE_FLOW), "utf8") }
-  const h = await makeHarness(fake, { connections: { second: "stub-2" }, files: side, questions: true })
+  const h = await makeHarness(fake, { connections: { second: "stub-2" }, questions: true })
   fake.script(ASK_QUESTION, { content: "Quota." }, { content: "Per hour." })
   const { q } = await asking(h)
   const opened = await h.office.cards!.openSide(q.id, "why?")

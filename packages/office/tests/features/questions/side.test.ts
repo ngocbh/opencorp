@@ -7,7 +7,6 @@ import type { Message, Part, Session } from "@opencorp/protocol"
 import { type RunSpec, sideSpec } from "../../../src/features/chat/run_spec.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
-import { FlowOutsideRepo, loadConfined } from "../../../src/company/flows.ts"
 import { CompanyGit } from "../../../src/company/git.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { discussion, readSeed, SEED_FILE, writeSeed } from "../../../src/features/questions/side.ts"
@@ -15,7 +14,7 @@ import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
 import { READ_TOOLS } from "../../../src/tools/workspace.ts"
 import { PrivateFileError } from "../../../src/util/private_files.ts"
 import type { Delivery } from "../../../src/runtime/worker/job.ts"
-import { fakeLlm, logPrefix, makeHarness, ROOT, send, TemplateOffice, waitingChat } from "../chat/helpers.ts"
+import { fakeLlm, logPrefix, makeHarness, OFFICE_FLOWS, send, TemplateOffice, waitingChat } from "../chat/helpers.ts"
 import { baseFiles, person, writeRepo } from "../../company/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import { sandboxAvailable } from "../../runtime/sandbox/helpers.ts"
@@ -184,7 +183,7 @@ test("a seed is a private file read back as written", () => {
   expect(fs.readFileSync(path.join(real, SEED_FILE), "utf8")).toBe("REAL")
 })
 
-const SIDE_CHAT_FLOW = "shared/flows/side_chat.yaml"
+const SIDE_CHAT_FLOW = "side_chat.yaml"
 
 /** Stands in for `WorkspaceTools`: building a spec's tools never runs the workspace. */
 const NO_WORKSPACE = {
@@ -220,7 +219,7 @@ async function office() {
     const s = store.createSession(
       session({ repo_commit: head, kind: "side", question_id: asked.id, status: "starting", ...over }),
     )
-    const spec = sideSpec({ store, git, repo, session: s, workspace: NO_WORKSPACE, question: asked })
+    const spec = sideSpec({ store, git, repo, session: s, workspace: NO_WORKSPACE, question: asked, root: OFFICE_FLOWS })
     return { session: s, spec }
   }
   return { dir, git, head, repo, side }
@@ -252,22 +251,6 @@ test("a side run offers read tools then work items", async () => {
   ])
 })
 
-const LINKS = [SIDE_CHAT_FLOW, "shared/flows"]
-
-test.each(LINKS)("a side chat flow linked from outside the pin is refused [%s]", async (link) => {
-  const o = await office()
-  const pin = await o.git.pin(o.head)
-  const flows = path.join(o.dir, "outside", "flows")
-  fs.cpSync(path.join(pin, "shared/flows"), flows, { recursive: true }) // the other flows stay reachable
-  fs.writeFileSync(path.join(flows, "side_chat.yaml"), fs.readFileSync(path.join(ROOT, SIDE_CHAT_FLOW)))
-  // A pin's folders stay writable; only its files are read-only.
-  if (link === "shared/flows") fs.rmSync(path.join(pin, "shared/flows"), { recursive: true })
-  fs.symlinkSync(link === SIDE_CHAT_FLOW ? path.join(flows, "side_chat.yaml") : flows, path.join(pin, link))
-  await expect(loadConfined(pin, path.join(pin, SIDE_CHAT_FLOW))).rejects.toBeInstanceOf(FlowOutsideRepo)
-})
-
-const SIDE_FLOW = fs.readFileSync(path.join(ROOT, SIDE_CHAT_FLOW), "utf8")
-
 type Harness = Awaited<ReturnType<typeof makeHarness>>
 
 /** A `starting` side session in `cwd` about a question from a main chat of minh's, both at the company's head, with
@@ -296,12 +279,12 @@ async function curl(spec: RunSpec, session: SessionRecord, url: string): Promise
   return String(reply.output).split("\n")[1]!
 }
 
-/** A harness whose company gives minh a workspace-write, online `harness_policy` and ships the side chat flow, a
- *  `notes.txt` in its folder, and a `starting` side session there. */
+/** A harness whose company gives minh a workspace-write, online `harness_policy`, a `notes.txt` in its folder, and a
+ *  `starting` side session there. */
 async function sideInFolder(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   const minh = person("minh", { harness_policy: { sandbox: "workspace-write", network: true } })
   const h = await makeHarness(fake, {
-    files: { [SIDE_CHAT_FLOW]: SIDE_FLOW, "people/minh/person.yaml": minh },
+    files: { "people/minh/person.yaml": minh },
     defaults: { side_seed_max_chars: 1000 },
   })
   const notes = path.join(h.folder, "notes.txt")
@@ -315,6 +298,8 @@ test("a side run reads the workspace but cannot change it", async () => {
   const { h, side } = await sideInFolder(await fakeLlm())
   const spec = await h.harness.spec(side)
   expect([spec.flow, spec.chat?.turn]).toEqual([SIDE_CHAT_FLOW, "chat/heard"])
+  // The office's own flow, written to the session's folder: its runs' code root.
+  expect(spec.root).toBe(path.join(h.office.paths.sessionDir(side.id), "flow"))
   expect(spec.inputs.history_budget).toBe(1000 + 32000)
   const groups = spec.groups({ session: side, runId: "run-1" })
   expect(Object.keys(groups).sort()).toEqual(["work_items", "workspace"])
@@ -340,7 +325,7 @@ test.if(sandboxAvailable())("a side chats workspace refuses the writes and netwo
 })
 
 test("a side run in the office files is refused", async () => {
-  const h = await makeHarness(await fakeLlm(), { files: { [SIDE_CHAT_FLOW]: SIDE_FLOW } })
+  const h = await makeHarness(await fakeLlm())
   const error = await h.harness.spec(await sideOf(h, h.office.paths.company)).catch((e: unknown) => e)
   expect(error).toBeInstanceOf(HarnessError)
   expect([(error as HarnessError).status, (error as HarnessError).code]).toEqual([422, "unsafe_workspace"])

@@ -555,8 +555,8 @@ function loadProblem(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error)
 }
 
-/** The repo paths of the flows in `shared/flows/`, sorted: those the office runs itself (a side chat's, the profile
- *  manager's), which no one lists, among them. */
+/** The repo paths of the flows in `shared/flows/`, sorted: those no one lists, such as the chat's child flows, among
+ *  them. */
 function sharedFlowRefs(root: string): string[] {
   const dir = path.join(root, "shared", "flows")
   const names = isDir(dir) ? fs.readdirSync(dir).filter((name) => /\.ya?ml$/u.test(name)).sort() : []
@@ -564,7 +564,7 @@ function sharedFlowRefs(root: string): string[] {
 }
 
 /** The problems of each flow file in `shared/flows/` not in `listed` (the files people list, checked as theirs), such
- *  as the flows the office runs itself, once per file under its first name: one that doesn't load gets the
+ *  as the chat's child flows, once per file under its first name: one that doesn't load gets the
  *  `flow.aliases_unknown` error that refuses every SOP's start, as its module aliases can't be known, with why it
  *  doesn't load; one that loads, a `flow.ask_user` error when an agent of it grants `ask_user`. */
 async function* sharedFlows(root: string, listed: ReadonlySet<string>): AsyncIterable<RepoIssue> {
@@ -1028,7 +1028,7 @@ async function* sopIssues(repo: CompanyRepo): AsyncIterable<SopIssue> {
  * (`flow.module_aliases`), applied to every module the SOP reaches as Yian loads it, in it and its child flow files,
  * whichever file the company's lint names: a rule names a module by its alias, so another alias would be a way round
  * it. A module is its real path in the repo, which must be a regular file there (`flow.module_unsafe`). The aliases
- * counted are those of every flow the company's people list or the office runs (each in `shared/flows/`), in `repo`
+ * counted are those of every flow the company's people list or keep in `shared/flows/`, in `repo`
  * and at `head` (the commit whose rules judge the start, when it is another), and such a flow that doesn't load, or a
  * `person.yaml` that doesn't, refuses the start, as its aliases can't be known (`flow.aliases_unknown`). At another `head`, each module the SOP reaches must be there unchanged, at the same path, a
  * regular file with the same bytes, so `head`'s aliases apply to it as they are (`flow.module_not_at_head`). A `uses:`
@@ -1181,7 +1181,7 @@ async function companyModules(repo: CompanyRepo): Promise<{ modules: KnownModule
       if (!ref.includes("\0")) await count(resolvePath(path.join(repo.root, "people", handle, ref)), { handle, ref })
     }
   }
-  // The flows the office runs itself (a side chat's, the profile manager's), which no one lists.
+  // The shared flows no one lists, such as the chat's child flows.
   for (const ref of sharedFlowRefs(repo.root)) await count(resolvePath(path.join(repo.root, ref)), { handle: null, ref })
   return { modules, broken }
 }

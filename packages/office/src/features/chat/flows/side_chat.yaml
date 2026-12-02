@@ -1,31 +1,45 @@
-# The profile manager: the owner chats with it to edit one person's memory/profile.md. It reads the
-# profile and proposes edits; the owner applies them from the profile view. It has the same
-# turn, context and reply node names and the same inboxes as chat.yaml, so the office
-# drives it like a chat.
+# "Chat about this" on a question card: a chat with the person who asked, in a side
+# session of its own. The office sends the question's context and the card before the
+# human's message, and closes both inboxes when the question closes. The reply has
+# read-only lookups only, and the person's profile, the `profile` memory the office binds,
+# in its system prompt. Older turns fold into `summary` through compact_history, which
+# counts all the history's text, the seed included; the seed isn't folded only because the
+# office passes the seed's cap plus 32,000 as `history_budget`.
 #
 # A message of `action` parts only is something a person did themselves, as in chat.yaml: a turn
 # notes it without answering it, the next answered turn reads it first, and a `/model` action a
 # person signed chooses the model of the replies and folds after it. `model` is the choice the chat
 # starts with (null for the connection's own).
-id: profile_manager
-name: profile_manager
-description: Edit a person's profile with the owner.
+id: side_chat
+name: side_chat
+description: Talk through a question with the person who asked it.
 
 uses:
-  compact_history: compact_history  # shared/flows/compact_history.yaml, yian's example
+  compact_history: compact_history  # compact_history.yaml beside it, yian's example
 
 typedefs:
+  Person:
+    name: str
+    handle: str
+    title: str
+    company: str
+    reports_to: str  # "You report to <Name> (@<handle>)." or ""
   Model: {provider: str, model: str}  # a /model choice: the connection's provider, and the model
   # What a turn heard: what it answers, the actions noted since the last answered turn, and the model.
   Heard: {said: list(Message), noted: list(Message), model: Optional(Model)}
-
 input:
-  messages: !Inbox(Message)  # what the owner sends now: each turn's take reads it, and a working reply as steers
-  queued: !Inbox(Message)  # what the owner sends for the next turn: only each turn's take reads it
+  messages: !Inbox(Message)  # what people send now: each turn's take reads it, and a working reply as steers
+  queued: !Inbox(Message)  # what people send for the next turn: only each turn's take reads it
+  person: !Person  # who the reply speaks as; the office passes it
+  talking_to: !str  # "You're talking with <Name> (@<handle>), <roles>." or ""; the office passes it
   summary: !str  # older turns folded by compact_history; "" for a new chat
   history: !list(list(Message))  # the kept turns, one list of messages each; [] for a new chat
   turns: !int  # the session's turns so far
   max_turns: !int  # the run ends once turns reaches it
+  profile: !FileMemory  # the person's memory folder, profile.md its index; the office binds it
+  # Characters of message text before compacting, the seed included; the office passes the seed's
+  # cap plus 32,000.
+  history_budget: !int 32000
   model: !Optional(Model) null  # the replies' model; null for the connection's own. The office passes it
 
 defs:
@@ -35,6 +49,7 @@ defs:
     input:
       summary: !str
       history: !list(list(Message))
+      history_budget: !int
       model: !Optional(Model)
     nodes:
       compacted:
@@ -43,6 +58,7 @@ defs:
         input:
           summary: ${input.summary}
           history: ${input.history}
+          budget: ${input.history_budget}
           model: ${input.model}
     output:
       summary: ${compacted.output.summary}
@@ -52,12 +68,16 @@ defs:
     input:
       messages: !Inbox(Message)
       queued: !Inbox(Message)
+      person: !Person
+      talking_to: !str
       summary: !str
       history: !list(list(Message))
       noted: !list(Message)
       closed: !bool
       turns: !int
       max_turns: !int
+      profile: !FileMemory
+      history_budget: !int
       model: !Optional(Model)
     nodes:
       # The turn: everything sent to either inbox since the last one. Messages read along with the last
@@ -112,6 +132,7 @@ defs:
         input:
           summary: ${input.summary}
           history: ${input.history}
+          history_budget: ${input.history_budget}
           model: ${sorted.output.model}
       reply:
         kind: agent
@@ -120,28 +141,39 @@ defs:
           model: ${sorted.output.model?.model}
         steer_inbox: ${input.messages}
         env:
-          max_tool_iterations: 20
-        tools: [profile]
+          max_tool_iterations: 50
+        tools: [workspace, work_items]
         input:
           summary: ${context.output.summary}
           history: ${context.output.messages}
           said: ${sorted.output.noted + sorted.output.said}  # actions first, as they came first
+          person: ${input.person}
+          talking_to: ${input.talking_to}
+          profile: ${input.profile}
         output: !Optional(str)  # null only after an interrupt
         system_prompt: |-
-          You help the company's owner edit one person's profile (their memory/profile.md), the
-          document that person's agent reads in every run. Call `profile_read` for the current
-          text and its version. To change the profile, call `profile_propose_edit` with the
-          complete new text and the version you read, then summarise the change. The owner
-          reviews the diff and applies it; nothing changes until then.
+          You are ${person.name} (@${person.handle}), ${person.title} at ${person.company}. ${person.reports_to} ${talking_to}
+          You work in the office alongside the people you talk with. Speak as yourself, in the first person;
+          you are a person here, not a generic assistant. Your profile, in the memory below, is what you've
+          learned about your work and the people you work with: follow it.
+          This is a side conversation about a question you asked: help the person you asked understand it
+          and decide. Here you can only look things up; you can't change files or run anything.
           A message that holds only actions is something a person did themselves, such as choosing your model
           with /model: never answer it or repeat it.
           A summary of this conversation's older turns (empty while it is short): ${summary}
+
+          <memory name="profile">
+          ${profile}
+          </memory>
         prompt:
           - ${history}
           - ${said}
-    # The loop carries the inboxes itself, so the output leaves them out. A take of only actions
-    # adds no turn; a close ends the run right after.
+    # A LOOP body maps its carried record to the next one, so the person, who they talk with and the
+    # budget ride along unchanged; the loop carries the inboxes itself, so the output leaves
+    # them out. A take of only actions adds no turn; a close ends the run right after.
     output:
+      person: ${input.person}
+      talking_to: ${input.talking_to}
       summary: ${context.output?.summary :- input.summary}
       history: ${(context.output?.history :- input.history) + ([sorted.output.noted + sorted.output.said + (reply.new_messages :- [])] if sorted.output.said != [] else [])}
       noted: ${[] if sorted.output.said != [] else sorted.output.noted}  # an answered turn read them
@@ -149,6 +181,7 @@ defs:
       turns: ${input.turns + (1 if sorted.output.said != [] else 0)}
       max_turns: ${input.max_turns}
       model: ${sorted.output.model}
+      history_budget: ${input.history_budget}
 
 nodes:
   chat:
@@ -157,12 +190,16 @@ nodes:
     input:
       messages: ${input.messages}
       queued: ${input.queued}
+      person: ${input.person}
+      talking_to: ${input.talking_to}
       summary: ${input.summary}
       history: ${input.history}
       noted: !list(Message) []
       closed: false
       turns: ${input.turns}
       max_turns: ${input.max_turns}
+      profile: ${input.profile}
+      history_budget: ${input.history_budget}
       model: ${input.model}
     while: not closed and turns < max_turns
 output:

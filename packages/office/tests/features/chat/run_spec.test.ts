@@ -211,8 +211,9 @@ test("the side spec has read only lookups and room for its seed", async () => {
   // A question about someone else's work item: the side chat's work items show it only through the question.
   const item = o.store.createWorkItem(workItem({ title: "Ship v2", requester: "ngocbh", assignee: "lan" }))
   const asked = o.store.addQuestion(question(o.session.id, { work_item_id: item.id }))
-  const spec = sideSpec({ ...o, workspace: NO_WORKSPACE, question: asked })
-  expect(spec.flow).toBe("shared/flows/side_chat.yaml")
+  const spec = sideSpec({ ...o, workspace: NO_WORKSPACE, question: asked, root: "/office/flow" })
+  // The office's own flow, from the folder it wrote it to.
+  expect([spec.flow, spec.root]).toEqual(["side_chat.yaml", "/office/flow"])
   expect(spec.chat).toBe(MAIN_CHAT)
   const groups = spec.groups({ session: o.session, runId: "r1" })
   expect(Object.keys(groups)).toEqual(["workspace", "work_items"])
@@ -228,7 +229,7 @@ test("the side spec has read only lookups and room for its seed", async () => {
     history_budget: o.defaults.side_seed_max_chars + 32000,
   })
   const nobody = o.store.createSession(session({ person: "nobody" }))
-  const missing = () => sideSpec({ ...o, session: nobody, workspace: NO_WORKSPACE, question: undefined })
+  const missing = () => sideSpec({ ...o, session: nobody, workspace: NO_WORKSPACE, question: undefined, root: "/f" })
   expect(missing).toThrow(HarnessError)
   expect(refusal(missing)).toEqual([422, "not_found"])
 })
@@ -236,7 +237,7 @@ test("the side spec has read only lookups and room for its seed", async () => {
 test("the side specs parent is the cards run and node, as a side chat, and no job carries it", async () => {
   const o = await office()
   const asked = o.store.addQuestion(question(o.session.id, { run_id: "run-card", node_id: "chat#0/ask" }))
-  const spec = sideSpec({ ...o, workspace: NO_WORKSPACE, question: asked })
+  const spec = sideSpec({ ...o, workspace: NO_WORKSPACE, question: asked, root: "/f" })
   expect(spec.parent).toEqual({ run_id: "run-card", node: "chat#0/ask", kind: "side_chat" })
   // How the runs relate is the office's record, which the session actor writes: the run itself names no parent.
   const tools = spec.groups({ session: o.session, runId: "r1" })
@@ -252,17 +253,18 @@ test("the side specs parent is the cards run and node, as a side chat, and no jo
   })
   expect(advance.kind).toBe("advance")
   expect(Object.hasOwn(advance, "parent")).toBe(false)
-  const unasked = sideSpec({ ...o, workspace: NO_WORKSPACE, question: undefined })
+  const unasked = sideSpec({ ...o, workspace: NO_WORKSPACE, question: undefined, root: "/f" })
   expect(unasked.parent).toBeNull()
   expect(main(o).parent ?? null).toBeNull()
-  expect(managerSpec({ repo: o.repo, tools: {} }).parent ?? null).toBeNull()
+  expect(managerSpec({ repo: o.repo, tools: {}, root: "/f" }).parent ?? null).toBeNull()
 })
 
 test("the manager spec has only the profile tools", async () => {
   const o = await office()
   const profile: Record<string, OfficeTool> = { read_profile: { description: "Reads.", call: () => "" } }
-  const spec = managerSpec({ repo: o.repo, tools: profile })
-  expect(spec.flow).toBe("shared/flows/profile_manager.yaml")
+  const spec = managerSpec({ repo: o.repo, tools: profile, root: "/office/flow" })
+  // The office's own flow, from the folder it wrote it to.
+  expect([spec.flow, spec.root]).toEqual(["profile_manager.yaml", "/office/flow"])
   expect(spec.chat).toBe(MAIN_CHAT)
   expect(spec.groups({ session: o.session, runId: "r1" })).toEqual({ profile })
   expect([spec.memories, spec.skills]).toEqual([{}, []])
