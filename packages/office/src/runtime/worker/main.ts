@@ -22,9 +22,9 @@ import {
   iterRunRecordsBackwards,
   LiveChannel,
   type LiveFollowFrame,
+  PoolCommitRecord,
   type RunInspection,
   type RunResult,
-  PoolCommitRecord,
   runLogPath,
 } from "@ngocbh/yian/run"
 import { AuthError } from "@ngocbh/yian/llm_clients"
@@ -262,7 +262,8 @@ function applier(
         }
         case "interrupt": {
           const by = delivery.by ?? null
-          const seen = delivery.seen === undefined ? {} : { seen: by === null ? delivery.seen : seenOwnSend(log, delivery.seen, by) }
+          const fence = delivery.seen === undefined || by === null ? delivery.seen : seenOwnSend(log, delivery.seen, by)
+          const seen = fence === undefined ? {} : { seen: fence }
           const cut = await interrupt(log, delivery.inbox, { ...options, until: delivery.until, by, ...seen })
           const over = cut.turnOver === undefined ? {} : { turn_over: cut.turnOver }
           return { seq: cut.seq, closed: cut.calls.map((call) => call.callId), ...over }

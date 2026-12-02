@@ -414,7 +414,8 @@ export function requestListener<C>(
       if (route.body) {
         const buf = given ?? (await readBody(req, controller.signal, res))
         unread = {}
-        body = route.optionalBody && buf.length === 0 ? parseBody(route.body, Buffer.from("{}")) : parseBody(route.body, buf)
+        // A route whose body is optional reads none as `{}`.
+        body = parseBody(route.body, route.optionalBody && buf.length === 0 ? Buffer.from("{}") : buf)
       }
       const value = await route.handler(ctx, params!, body)
       if (value instanceof RawReply) {
