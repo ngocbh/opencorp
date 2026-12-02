@@ -97,3 +97,26 @@ export function endedBy(session: Pick<Session, "kind" | "status" | "ended_by">, 
 
 /** `handle` as a label shows it to `viewer`: `you` when it is them, else `@handle`. */
 const named = (handle: string, viewer: string | undefined) => (handle === viewer ? "you" : `@${handle}`)
+
+/** Who last pressed Esc on `session`, stopping its reply (`last Esc by @lan`, `you` when that was `viewer`); null when
+ *  nobody has. */
+export function lastEsc(session: Pick<Session, "interrupted_by">, viewer?: string): string | null {
+  return session.interrupted_by ? `last Esc by ${named(session.interrupted_by, viewer)}` : null
+}
+
+/** Who dismissed `thread`'s result (`dismissed by @lan`, `you` when that was `viewer`); null while nobody has. */
+export function dismissedBy(thread: Pick<Session, "result_dismissed_by">, viewer?: string): string | null {
+  return thread.result_dismissed_by ? `dismissed by ${named(thread.result_dismissed_by, viewer)}` : null
+}
+
+/** Everything people did to `session` that it keeps, each as words to `viewer`: who ended or stopped it (`endedBy`),
+ *  who last pressed Esc on it (`lastEsc`) and who dismissed its result; empty when nobody did any. */
+export function whoActed(
+  session: Pick<Session, "kind" | "status" | "ended_by" | "interrupted_by" | "result_dismissed_by">,
+  viewer?: string,
+): string[] {
+  const dismissed = dismissedBy(session, viewer)
+  return [endedBy(session, viewer), lastEsc(session, viewer), dismissed && `result ${dismissed}`].filter(
+    (line): line is string => line !== null,
+  )
+}

@@ -90,8 +90,8 @@ question, show in HQ.
   question waits on, and the thread's person can take it with **Answer it myself**, then answer it.
 - **The thread's person** (see [Starting a thread](/team/#starting-a-thread)) and the CEO see **Stop**, which asks once
   more and then ends the thread, and **Dismiss** on its result, which takes it out of the panel's list; so does whoever
-  opened the chat it was started from. The page keeps showing a dismissed result, and a stopped thread's status says
-  who stopped it.
+  opened the chat it was started from. The page keeps showing a dismissed result, and says who stopped the thread, who
+  last pressed Esc on it and who dismissed its result. A person's panel says who last pressed Esc on each chat.
 - **Run Logs** lists a thread's run under the run that started it (an ask thread's under the run that asked), with a
   link to the thread's page.
 

@@ -3,7 +3,7 @@ import { parseArgs } from "node:util"
 import type { CommandRun } from "../main"
 import { localIdentity, officeClient, officeNotRunning } from "../office"
 import type { Session } from "@opencorp/protocol"
-import { type OfficeClient, OfficeUnavailable } from "@opencorp/client"
+import { type OfficeClient, OfficeError, OfficeUnavailable, whoActed } from "@opencorp/client"
 
 // An ending session is already on its way out, and a debriefing or later one is not live.
 const ENDABLE = new Set<Session["status"]>(["starting", "queued", "idle", "busy", "waiting"])
@@ -11,7 +11,8 @@ const ENDABLE = new Set<Session["status"]>(["starting", "queued", "idle", "busy"
 /**
  * Ends session `id`, or else (no `id`) the most recently updated live main session in `cwd`, the newest that `me`
  * opened when there is one; resolves to the session. An empty `id` is refused. The office interrupts a busy session
- * first, and refuses (403 `not_your_chat`) anyone but the chat's people: its opener and the CEO.
+ * first, and refuses (403 `not_your_chat`) anyone but the chat's people: its opener and the CEO. A session that has
+ * no live run says who ended it, or last pressed Esc on it, when someone did.
  */
 export async function endSession(opts: { client: OfficeClient; cwd: string; id?: string; me?: string }): Promise<Session> {
   const { client, cwd, me } = opts
@@ -27,7 +28,15 @@ export async function endSession(opts: { client: OfficeClient; cwd: string; id?:
   }
   const session = opts.id !== undefined ? await client.sessions.get(opts.id) : await newest()
   if (!session) throw new Error("no live session in this folder")
-  await client.sessions.end(session.id)
+  try {
+    await client.sessions.end(session.id)
+  } catch (e) {
+    // One that has ended, or that someone pressed Esc on, says who did.
+    if (!(e instanceof OfficeError) || e.code !== "not_live") throw e
+    const acted = whoActed(await client.sessions.get(session.id).catch(() => session), me)
+    if (acted.length > 0) e.message += `; ${acted.join(", ")}`
+    throw e
+  }
   return session
 }
 

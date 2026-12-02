@@ -35,7 +35,8 @@ your prompt. A message they read just before you take it back or delete it stays
 A chat's people are whoever opened it and your CEO, who answers for your employees. Only they stop your employee
 with Esc, end the chat (`/end`, `/exit` or `opencorp end`), start SOP threads from it, and dismiss the results of the
 threads started there; anyone else who writes in the chat is told whose chat it is. The office keeps who did each: a
-toast says when someone else pressed Esc, and an ended chat says who ended it.
+toast says when someone else pressed Esc, an ended chat says who ended it, and so do the lines the TUI prints as you
+leave and `opencorp end`.
 
 `/model` picks the model of your employee's next replies, from the office's connections. Another model of the chat's
 connection takes over at the next reply, in the same chat run: a reply under way finishes on its model, and the

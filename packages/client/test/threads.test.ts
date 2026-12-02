@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test"
 import type { Session } from "@opencorp/protocol"
-import { dismissers, endedBy, isThread, sessionPeople, threadLabel, threadNote, threadState } from "../src/threads"
+import {
+  dismissedBy,
+  dismissers,
+  endedBy,
+  isThread,
+  lastEsc,
+  sessionPeople,
+  threadLabel,
+  threadNote,
+  threadState,
+  whoActed,
+} from "../src/threads"
 
 const thread = (over: Partial<Session> = {}): Session => ({
   id: "01JB0000000000000000000001",
@@ -114,4 +125,24 @@ test("who ended a session reads as who stopped a thread or ended a chat, you whe
   expect(endedBy(thread({ status: "ended" }))).toBeNull()
   // A live session nobody ended says nothing, whatever it holds.
   expect(endedBy(thread({ status: "busy", ended_by: "lan" }))).toBeNull()
+})
+
+test("who acted on a session: who ended or stopped it, who last pressed Esc on it, and who dismissed its result", () => {
+  const acted = thread({
+    status: "ended",
+    run_ids: ["R1"],
+    ended_by: "ngocbh",
+    interrupted_by: "lan",
+    interrupted_at: "t2",
+    result: "Done.",
+    result_dismissed_at: "t3",
+    result_dismissed_by: "lan",
+  })
+  expect(lastEsc(acted, "ngocbh")).toBe("last Esc by @lan")
+  expect(lastEsc(acted, "lan")).toBe("last Esc by you")
+  expect(dismissedBy(acted, "ngocbh")).toBe("dismissed by @lan")
+  expect(whoActed(acted, "lan")).toEqual(["stopped by @ngocbh", "last Esc by you", "result dismissed by you"])
+  expect(whoActed(thread({ kind: "main", status: "ending", ended_by: "lan" }))).toEqual(["ended by @lan"])
+  // Nobody acted: nothing to say.
+  expect([lastEsc(thread()), dismissedBy(thread()), whoActed(thread())]).toEqual([null, null, []])
 })

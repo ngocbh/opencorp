@@ -67,6 +67,7 @@ import { useOffice } from "../../context/office"
 import { usePermission } from "../../context/permission"
 import {
   endedBy,
+  whoActed,
   isAlreadyRead,
   isNotImplemented,
   isNotYourChat,
@@ -460,7 +461,8 @@ export function Session(props: SessionProps) {
   if (!props.pane) {
     createEffect(() => {
       const current = session()
-      setEpilogue(sessionEpilogue({ title: current ? `${person()} · ${current.cwd}` : "", sessionID: current?.id }))
+      const title = current ? `${person()} · ${current.cwd}` : ""
+      setEpilogue(sessionEpilogue({ title, sessionID: current?.id, acted: current ? whoActed(current, me()) : [] }))
     })
     onCleanup(() => setEpilogue())
   }

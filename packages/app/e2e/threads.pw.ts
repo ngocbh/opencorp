@@ -188,7 +188,7 @@ test("Stop asks once more, then stops the thread; its result shows, and Dismiss 
   await expect(result(page)).toHaveText("Stopped before it finished.")
   await expect(thread(page).getByRole("button", { name: "Stop" })).toHaveCount(0)
   await thread(page).getByRole("button", { name: "Dismiss" }).click()
-  await expect(thread(page)).toContainText("Dismissed: it no longer shows in its employee's list.")
+  await expect(thread(page)).toContainText("Dismissed by you: it no longer shows in its employee's list.")
   expect((await writes(request)).map((w: { path: string }) => w.path)).toEqual([
     "/api/sessions/T-triage/end",
     "/api/sessions/T-triage/result/dismiss",
@@ -209,6 +209,24 @@ test("the CEO stops a thread whose person is someone else, and its page says who
   await page.reload()
   await expect(status(page)).toHaveText("stopped by @ngocbh")
   await expect(thread(page).getByRole("button", { name: "Stop" })).toHaveCount(0)
+})
+
+test("a thread's page says who last pressed Esc on it and who dismissed its result; a person's chats who pressed Esc", async ({ page, request }) => {
+  const sessions = threads().sessions.map((x) =>
+    x.id === "T-done"
+      ? { ...x, interrupted_by: "ann", interrupted_at: T, result_dismissed_at: T, result_dismissed_by: "ann" }
+      : x.id === "S-minh"
+        ? { ...x, interrupted_by: "ann", interrupted_at: T }
+        : x,
+  )
+  await request.post("/__fixture/set", { data: { sessions } })
+  await page.goto("/threads/T-done")
+  await expect(thread(page)).toContainText("Last Esc by @ann.")
+  await expect(thread(page)).toContainText("Dismissed by @ann: it no longer shows in its employee's list.")
+  await openPanel(page, "Minh")
+  await expect(panel(page, "Minh").getByRole("list", { name: "Active sessions" }).getByRole("listitem")).toContainText(
+    "last Esc by @ann",
+  )
 })
 
 test("an ask thread's page names the question it answers; a queued thread's says its run waits for a slot", async ({ page }) => {

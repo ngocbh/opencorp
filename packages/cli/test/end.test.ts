@@ -94,7 +94,15 @@ test("opencorp end ID ends that session; no office exits 3, its refusal 1", asyn
     expect(office.state.sessions[0].status).toBe("ending")
     office.setStatus(id, "ended")
     const again = await capture(["end", id])
-    expect([again.code, again.err]).toEqual([1, `opencorp end: session ${id} has no live run`])
+    // It says who ended it: this device's CEO, whose End above began it.
+    expect([again.code, again.err]).toEqual([1, `opencorp end: session ${id} has no live run; ended by @ngocbh`])
+    // One someone else ended, or pressed Esc on, says who.
+    office.updateSession(id, { ended_by: "lan", interrupted_by: "ngocbh", interrupted_at: new Date().toISOString() })
+    const theirs = await capture(["end", id])
+    expect([theirs.code, theirs.err]).toEqual([
+      1,
+      `opencorp end: session ${id} has no live run; ended by @lan, last Esc by @ngocbh`,
+    ])
   } finally {
     office.stop()
   }
