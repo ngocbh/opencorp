@@ -352,6 +352,46 @@ export const StartSopRequest = z.strictObject({
 })
 export type StartSopRequest = z.input<typeof StartSopRequest>
 
+/** An SOP thread of employee `handle` to start from the home screen (`POST /people/{handle}/sops`), as the request's
+ *  person: the SOP's name, as the employee lists it, the inputs its flow takes from a start, and the folder it works
+ *  in. */
+export const NewSopRequest = z.strictObject({
+  sop: SopName,
+  inputs: z.record(z.string(), z.unknown()).default(() => ({})),
+  cwd: z.string().min(1),
+})
+export type NewSopRequest = z.input<typeof NewSopRequest>
+
+/** A JSON Schema, as the office reads it from a flow: plain JSON, its `$ref`s into its own `$defs`. */
+const JsonSchema = z.record(z.string(), z.unknown())
+
+/** An SOP a person may start, with its start's form (`GET /people/{handle}/sops`, `GET /sessions/{id}/sops`): its name
+ *  as the employee lists it, what its flow says it does, and `inputs`, the JSON Schema of the inputs a start gives (the
+ *  flow's inputs less its inboxes, its memories and those the office binds: a closed object). */
+export const SopForm = z.strictObject({
+  name: SopName,
+  description: z.string().nullable().default(null),
+  inputs: JsonSchema,
+})
+export type SopForm = z.input<typeof SopForm>
+
+/** One inbox of an SOP thread: its name, and what it takes. An inbox of messages takes `text`; a typed one takes a
+ *  `value` (`PromptRequest.value`) of the JSON Schema `items`, from the thread's person alone. */
+export const ThreadInbox = z.strictObject({
+  name: z.string().min(1),
+  takes: z.enum(["text", "value"]),
+  items: JsonSchema.nullable().default(null),
+})
+export type ThreadInbox = z.input<typeof ThreadInbox>
+
+/** An SOP thread's inboxes, in its flow's order (`GET /sessions/{id}/inboxes`), and `message`, its message inbox, where
+ *  text that names no inbox goes; null when it has none. A thread with no inbox can only be watched and stopped. */
+export const ThreadInboxes = z.strictObject({
+  message: z.string().min(1).nullable().default(null),
+  inboxes: z.array(ThreadInbox),
+})
+export type ThreadInboxes = z.input<typeof ThreadInboxes>
+
 export const SideChatRequest = z.strictObject({
   text: MessageText,
 })

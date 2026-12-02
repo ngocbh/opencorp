@@ -1,0 +1,16 @@
+{
+  "message": "messages",
+  "inboxes": [
+    { "name": "messages", "takes": "text", "items": null },
+    {
+      "name": "verdicts",
+      "takes": "value",
+      "items": {
+        "additionalProperties": false,
+        "properties": { "approve": { "title": "Approve", "type": "boolean" }, "note": { "title": "Note", "type": "string" } },
+        "required": ["approve", "note"],
+        "type": "object"
+      }
+    }
+  ]
+}

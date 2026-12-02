@@ -20,7 +20,7 @@ const NAMES = [
   "QuestionPage",
   "AnswerField", "DiscussionEntry", "Approval", "Question", "Profile", "ProfileProposal", "Event", "LiveEvent",
   "CreateSessionRequest", "PromptRequest", "Ack", "CostCapRequest", "SetModeRequest", "SetDeliveryRequest",
-  "StartSopRequest", "InterruptRequest",
+  "StartSopRequest", "NewSopRequest", "SopForm", "ThreadInbox", "ThreadInboxes", "InterruptRequest",
   "DeliveryReply", "RepoIssue", "CompanyView", "CommitInfo", "CompanyTreeEntry", "CompanyTree", "CompanyFile", "RunSummary",
   "RunPage", "RunUsage", "RunDetail", "RunNode", "RunDivider", "RunNodePage", "RunNodeValue", "RunNodeFailure",
   "RunNodeDetail", "RunLoading", "RunNodeView", "RunEvent", "RunEventPage", "RunLiveRecord", "RunLiveCall",
@@ -138,7 +138,7 @@ const BODIES = [
   "RunLoading", "RunEventPage",
   "RunEvent", "RunCallList", "RunCall", "OfficeInfo", "RuleList", "RemoveRuleRequest", "InstrumentKeysRequest",
   "InstrumentSizeRequest", "InstrumentScreen", "MessagePage", "SetDeliveryRequest", "DeliveryReply", "StartSopRequest",
-  "InterruptRequest",
+  "NewSopRequest", "SopForm", "ThreadInboxes", "InterruptRequest",
 ]
 
 test("every route body has a fixture", () => {
@@ -357,6 +357,20 @@ test("a start of an SOP thread names the SOP by its folder name and takes inputs
   // No name, a name that isn't a folder's, inputs that aren't an object, or a field the route doesn't take.
   const bad = [{}, { sop: "../x" }, { sop: "x", inputs: [1] }, { sop: "x", inputs: "a" }, { sop: "x", flow: "y" }]
   for (const body of bad) expect(Schemas.StartSopRequest.safeParse(body).success).toBe(false)
+})
+
+test("a start from the home screen names the folder too, and a form or an inbox carries its JSON Schema as given", () => {
+  expect(Schemas.NewSopRequest.parse({ sop: "issue-to-pr", cwd: "/w" })).toEqual({ sop: "issue-to-pr", inputs: {}, cwd: "/w" })
+  for (const body of [{ sop: "x" }, { sop: "x", cwd: "" }, { sop: "x", cwd: "/w", session: "s" }]) {
+    expect(Schemas.NewSopRequest.safeParse(body).success).toBe(false)
+  }
+  const inputs = { $defs: { change: { type: "object" } }, properties: { change: { $ref: "#/$defs/change" } }, type: "object" }
+  expect(Schemas.SopForm.parse({ name: "review", inputs })).toEqual({ name: "review", description: null, inputs })
+  expect(Schemas.ThreadInboxes.parse({ inboxes: [{ name: "messages", takes: "text" }] })).toEqual({
+    message: null,
+    inboxes: [{ name: "messages", takes: "text", items: null }],
+  })
+  expect(Schemas.ThreadInbox.safeParse({ name: "verdicts", takes: "json" }).success).toBe(false)
 })
 
 test("a question names who may answer it, and comes only from the sources the office serves", () => {
