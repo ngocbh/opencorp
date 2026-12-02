@@ -126,10 +126,11 @@ function ends(h: HarnessOffice, sid: string): [string, string, string | null, st
   })
 }
 
-/** Waits for run `runId`'s log to say it is `want`. */
+/** Waits for run `runId`'s log to say it is `want`; a log nothing is written to yet says nothing. */
 function logged(h: HarnessOffice, runId: string, want: string): Promise<unknown> {
   const log = path.join(h.office.paths.runs, runId, "log.jsonl")
-  return waitFor(() => fs.existsSync(log) && inspectRun(log).status === want, { what: `run ${runId} ${want}` })
+  const written = () => fs.existsSync(log) && fs.statSync(log).size > 0
+  return waitFor(() => written() && inspectRun(log).status === want, { what: `run ${runId} ${want}` })
 }
 
 /** Every session's sends under a thread's end key, by session id; sessions with none are left out. */
@@ -211,6 +212,9 @@ test("each end stores the thread's result: its output, why it failed, a Stop, an
   expect(h.store.getSession(review.id)!.result).toBeNull()
   await h.harness.end(review.id)
   expect(h.store.getSession(review.id)).toMatchObject({ status: "ended", result: "Stopped before it finished." })
+  // Stop resolves before its hard stop is done: a cancel job spawned after the hold below would take it, and the
+  // blocking start, unheld, could end and free its slot before the next start asks.
+  await logged(h, h.store.getSession(review.id)!.run_ids[0]!, "cancelled")
   // Queued at the limit, it stops with no run, and has its result all the same.
   await commit(h, { "company.yaml": { ...companyYaml(h), defaults: { ...companyYaml(h).defaults, max_sop_threads: 1 } } })
   const hold = h.hold()
