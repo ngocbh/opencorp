@@ -50,7 +50,6 @@ export const ERROR_CODES = [
   "no_file",
   "no_inbox",
   "no_log",
-  "no_manager_flow",
   "no_password",
   "no_route",
   "not_a_card",
