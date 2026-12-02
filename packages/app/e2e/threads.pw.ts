@@ -1,0 +1,229 @@
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test"
+import type { Question, Session } from "@opencorp/protocol"
+import { acme, card, session, T } from "./company"
+import { node, rid, run } from "./runs"
+
+const NOTE =
+  "Connection 'work' changed since this thread's run started: its endpoint, model, settings, header names, env or " +
+  "sign-in. A run can't move to another connection, so this thread waits until it is back as it was; Stop ends it."
+
+/** An SOP thread of @minh's for the CEO, its SOP and inputs given. */
+const sop = (id: string, status: Session["status"], name: string, over: Partial<Session> = {}) =>
+  session(id, "minh", status, { kind: "sop", name, sop: { name: name.split(" ")[0]!, inputs: {} }, opened_by: "ngocbh", ...over })
+
+/** @minh's chat (run 70), which started the triage SOP thread (run 72) and asked @kai, who answers in an ask thread
+ *  (run 71); a release thread that ran on its own (run 73) and ended. */
+function threads(): { sessions: Session[]; questions: Question[] } {
+  const from = { session_id: "S-chat", run_id: rid(70), node_id: "chat#1/reply", trusted: true }
+  return {
+    sessions: [
+      ...acme().sessions,
+      sop("T-triage", "waiting", "triage r1", {
+        sop: { name: "triage", inputs: { task: "Fix the flaky test.", issue: 12 } },
+        waiting_on: ["ngocbh"], started_from: from, run_ids: [rid(72)],
+      }),
+      sop("T-queued", "queued", "triage r2"),
+      sop("T-paused", "waiting", "deploy r1", { waiting_on: ["ngocbh"], model_note: NOTE, run_ids: [rid(74)] }),
+      // Its run finished: its output only reads like a stop.
+      sop("T-done", "ended", "release r1", { result: "Stopped: nginx on web-3.\nStarted: nginx on web-4.", run_ids: [rid(73)] }),
+      // Stopped before its run started.
+      sop("T-early", "ended", "triage r0", { result: "Stopped before it finished." }),
+      sop("T-gone", "ended", "release r0", { result: "Released v1.1.", result_dismissed_at: T }),
+      session("T-ask", "kai", "busy", { kind: "ask", question_id: "Q-ask", opened_by: "ngocbh", run_ids: [rid(71)] }),
+    ],
+    questions: [
+      ...acme().questions,
+      card("Q-pick", "T-triage", "minh", { run_id: rid(72), question: "Which database?", options: ["Postgres", "SQLite"] }),
+      card("Q-ask", "S-chat", "minh", { run_id: rid(70), question: "Is the flaky test known?", addressee: "kai",
+                                        addressee_session: "T-ask", asked_to: "@kai" }),
+    ],
+  }
+}
+
+/** The fixture with the threads, their runs (the chat's two nested under it) and the triage run's page. */
+async function seed(request: APIRequestContext, over: Record<string, unknown> = {}) {
+  const chat = run(70, { person: "minh", participants: ["minh"], status: "idle", ended_at: null, session_id: "S-chat" })
+  const triage = run(72, { flow: "sop", flow_path: "people/minh/triage.yaml", person: "minh", parent_run_id: rid(70),
+                           session_id: "T-triage", status: "waiting", ended_at: null, current_nodes: ["pick"] })
+  const ask = run(71, { flow: "ask", flow_path: "shared/flows/ask.yaml", person: "kai", parent_run_id: rid(70),
+                        session_id: "T-ask", status: "running", ended_at: null })
+  const release = run(73, { flow: "sop", flow_path: "people/minh/release.yaml", person: "minh", session_id: "T-done" })
+  const runs = { runs: [release, { ...chat, children_total: 2 }], children: { [rid(70)]: [triage, ask] } }
+  await request.post("/__fixture/set", { data: { signedIn: true, runs, ...threads(), ...over } })
+  await request.post("/__fixture/run", { data: { id: rid(72), add: [node(3, "pick", { status: "open", end_seq: null })] } })
+  await request.post("/__fixture/run", { data: { id: rid(73), add: [node(1, "release")] } })
+}
+
+test.beforeEach(async ({ request }) => {
+  await request.post("/__fixture/reset")
+  await seed(request)
+})
+
+const panel = (page: Page, name: string) => page.getByRole("complementary", { name })
+const listed = (page: Page, name: string) => panel(page, name).getByRole("list", { name: "Threads" }).getByRole("listitem")
+const thread = (page: Page) => page.getByRole("region", { name: "Thread" })
+const status = (page: Page) => thread(page).getByTestId("thread-status")
+const result = (page: Page) => thread(page).getByRole("region", { name: "Result" }).locator("pre")
+const writes = async (request: APIRequestContext) => (await (await request.get("/__fixture/log")).json()).writes
+
+/** Opens `name`'s panel from the Org list. */
+async function openPanel(page: Page, name: string) {
+  await page.goto("/")
+  if (page.viewportSize()!.width >= 768) await page.getByRole("radio", { name: "List" }).click()
+  await page.getByRole("treeitem", { name: new RegExp(name) }).click()
+}
+
+test("a person's panel lists their threads and how each stands; a dismissed result and their chats aren't there", async ({ page }) => {
+  await openPanel(page, "Minh")
+  await expect(listed(page, "Minh")).toHaveText([
+    "triage r1 · waiting on you",
+    "triage r2 · queued",
+    `deploy r1 · waiting on youPaused: ${NOTE}`,
+    "triage r0 · stopped",
+    "release r1 · done",
+  ])
+  await expect(panel(page, "Minh").getByRole("list", { name: "Active sessions" }).getByRole("listitem")).toHaveCount(1)
+  await openPanel(page, "Kai")
+  await expect(listed(page, "Kai")).toHaveText(["ask thread · running"])
+  await listed(page, "Kai").getByRole("link", { name: "ask thread" }).click()
+  await expect(page).toHaveURL(/\/threads\/T-ask$/)
+})
+
+test("a thread's page: how it stands, its SOP, where it started, its inputs, and its run", async ({ page }) => {
+  await openPanel(page, "Minh")
+  await listed(page, "Minh").getByRole("link", { name: "triage r1" }).click()
+  await expect(page).toHaveURL(/\/threads\/T-triage$/)
+  await expect(thread(page).getByRole("heading", { name: "triage r1" })).toBeVisible()
+  await expect(thread(page)).toContainText("@minh · SOP thread · for @ngocbh")
+  await expect(status(page)).toHaveText("waiting on you")
+  await expect(thread(page).getByRole("link", { name: rid(70).slice(-8) })).toHaveAttribute("href", `/runs/${rid(70)}`)
+  const inputs = thread(page).getByRole("region", { name: "Inputs" })
+  await expect(inputs.getByRole("term")).toHaveText(["task", "issue"])
+  await expect(inputs.getByRole("definition")).toHaveText(["Fix the flaky test.", "12"])
+  // Its run, as Run Logs shows it, with no link back to this page.
+  const header = page.getByRole("region", { name: "Run" })
+  await expect(header.getByRole("heading", { name: "sop", exact: true })).toBeVisible()
+  await expect(header).toContainText("SOP thread")
+  await expect(header.getByRole("link", { name: /SOP thread/ })).toHaveCount(0)
+  await expect(page.getByRole("tree", { name: "Overview" }).getByRole("treeitem")).toHaveText([/pick/])
+})
+
+test("its addressee answers a thread's question on its page; the card goes once it is answered", async ({ page, request }) => {
+  await page.goto("/threads/T-triage")
+  const question = thread(page).getByRole("group", { name: "Question" })
+  await expect(question).toContainText("Which database?")
+  await question.getByRole("button", { name: "SQLite" }).click()
+  await expect(question).toHaveCount(0)
+  await page.goto("/threads/T-paused")
+  // A typed answer, on a card that offers no options.
+  await request.post("/__fixture/set", { data: { questions: [
+    ...threads().questions, card("Q-why", "T-paused", "minh", { question: "Why deploy now?" }),
+  ] } })
+  await page.reload()
+  const typed = thread(page).getByRole("group", { name: "Question" })
+  await typed.getByLabel("Your answer").fill("  The fix is in.  ")
+  await typed.getByRole("button", { name: "Send" }).click()
+  await expect(typed).toHaveCount(0)
+  expect((await writes(request)).map((w: { path: string; body: unknown }) => [w.path, w.body])).toEqual([
+    ["/api/questions/Q-pick/answer", { answer: "SQLite", answer_kind: "option" }],
+    ["/api/questions/Q-why/answer", { answer: "The fix is in.", answer_kind: "text" }],
+  ])
+})
+
+test("anyone else sees who a question waits on, and neither Stop nor Dismiss", async ({ page, request }) => {
+  await request.post("/__fixture/set", { data: { whoami: { person: "ann", device: "web-abc123" } } })
+  await page.goto("/threads/T-triage")
+  await expect(status(page)).toHaveText("waiting on @ngocbh")
+  const question = thread(page).getByRole("group", { name: "Question" })
+  await expect(question).toContainText("Waiting on @ngocbh.")
+  await expect(question.getByRole("button")).toHaveCount(0)
+  await expect(thread(page).getByRole("button", { name: "Stop" })).toHaveCount(0)
+  await page.goto("/threads/T-done")
+  await expect(status(page)).toHaveText("done")
+  await expect(result(page)).toHaveText("Stopped: nginx on web-3.\nStarted: nginx on web-4.")
+  await expect(thread(page).getByRole("button", { name: "Dismiss" })).toHaveCount(0)
+})
+
+test("the thread's person takes a question waiting on an employee, then answers it; nobody else may", async ({ page, request }) => {
+  const toKai = card("Q-kai2", "T-triage", "minh", { run_id: rid(72), question: "Which branch?", options: ["main", "dev"],
+                                                    addressee: "kai", addressee_session: "T-ask", asked_to: "@kai" })
+  await request.post("/__fixture/set", { data: { questions: [toKai] } })
+  await page.goto("/threads/T-triage")
+  const question = thread(page).getByRole("group", { name: "Question" })
+  await expect(question).toContainText("Waiting on @kai.")
+  await question.getByRole("button", { name: "Answer it myself" }).click()
+  await expect(question).toContainText("@ngocbh took the question")
+  await question.getByRole("button", { name: "dev" }).click()
+  await expect(question).toHaveCount(0)
+  expect((await writes(request)).map((w: { path: string }) => w.path)).toEqual([
+    "/api/questions/Q-kai2/take",
+    "/api/questions/Q-kai2/answer",
+  ])
+  await request.post("/__fixture/set", { data: { questions: [toKai], whoami: { person: "ann", device: "web-abc123" } } })
+  await page.reload()
+  await expect(question).toContainText("Waiting on @kai.")
+  await expect(question.getByRole("button")).toHaveCount(0)
+})
+
+test("an approval card is answered in the TUI, which shows the whole call", async ({ page, request }) => {
+  await request.post("/__fixture/set", { data: { questions: [
+    card("Q-run", "T-triage", "minh", { source: "approval", title: "Run a command?", question: "rm -rf build", options: ["Yes", "No"] }),
+  ] } })
+  await page.goto("/threads/T-triage")
+  const approval = thread(page).getByRole("group", { name: "Run a command?" })
+  await expect(approval).toContainText("rm -rf build")
+  await expect(approval).toContainText("Answer it in the TUI, which shows the whole card.")
+  await expect(approval.getByRole("button")).toHaveCount(0)
+})
+
+test("Stop asks once more, then stops the thread; its result shows, and Dismiss takes it out of the list", async ({ page, request }) => {
+  await page.goto("/threads/T-triage")
+  await thread(page).getByRole("button", { name: "Stop" }).click()
+  const confirm = thread(page).getByRole("group", { name: "Stop this thread?" })
+  await confirm.getByRole("button", { name: "Cancel" }).click()
+  await expect(status(page)).toHaveText("waiting on you")
+  await thread(page).getByRole("button", { name: "Stop" }).click()
+  await confirm.getByRole("button", { name: "Stop thread" }).click()
+  await expect(status(page)).toHaveText("stopped")
+  await expect(result(page)).toHaveText("Stopped before it finished.")
+  await expect(thread(page).getByRole("button", { name: "Stop" })).toHaveCount(0)
+  await thread(page).getByRole("button", { name: "Dismiss" }).click()
+  await expect(thread(page)).toContainText("Dismissed: it no longer shows in its employee's list.")
+  expect((await writes(request)).map((w: { path: string }) => w.path)).toEqual([
+    "/api/sessions/T-triage/end",
+    "/api/sessions/T-triage/result/dismiss",
+  ])
+  await openPanel(page, "Minh")
+  await expect(listed(page, "Minh")).toHaveText(["triage r2 · queued", /^deploy r1/, "triage r0 · stopped", "release r1 · done"])
+})
+
+test("an ask thread's page names the question it answers; a queued thread's says its run waits for a slot", async ({ page }) => {
+  await page.goto("/threads/T-ask")
+  await expect(thread(page).getByRole("heading", { name: "ask thread" })).toBeVisible()
+  await expect(thread(page)).toContainText("Is the flaky test known?")
+  await expect(thread(page).getByRole("region", { name: "Inputs" })).toHaveCount(0)
+  await page.goto("/threads/T-queued")
+  await expect(status(page)).toHaveText("queued")
+  await expect(page.getByText("Its run starts once one of its employee's slots is free.")).toBeVisible()
+  await page.goto("/threads/T-paused")
+  await expect(thread(page)).toContainText(`Paused: ${NOTE}`)
+})
+
+test("a thread that isn't there says so", async ({ page }) => {
+  await page.goto("/threads/NOPE")
+  await expect(page.getByRole("alert")).toHaveText("There's no thread NOPE.")
+})
+
+test("Run Logs nests a chat's SOP and ask threads under it, each linking to its thread's page", async ({ page }) => {
+  await page.goto("/runs")
+  const table = page.getByRole("table", { name: "Runs" })
+  await table.getByRole("button", { name: `2 runs under ${rid(70).slice(-8)}` }).click()
+  const nested = table.locator('tr[aria-level="2"]')
+  await expect(nested).toHaveCount(2)
+  await expect(nested.nth(0)).toContainText("sop")
+  await expect(nested.nth(1)).toContainText("ask")
+  await expect(nested.nth(1).getByRole("link", { name: "ask thread" })).toHaveAttribute("href", "/threads/T-ask")
+  await nested.nth(0).getByRole("link", { name: "SOP thread" }).click()
+  await expect(page).toHaveURL(/\/threads\/T-triage$/)
+  await expect(status(page)).toHaveText("waiting on you")
+})

@@ -43,6 +43,12 @@ export function where(run: RunSummary): string {
 /** The flow column: the run's flow. */
 export const flowText = (run: Pick<RunSummary, "flow">) => run.flow
 
+/** Whether `run` is an SOP or ask thread's: the office labels a thread's run by its kind. */
+export const isThreadRun = (run: Pick<RunSummary, "flow">) => run.flow === "sop" || run.flow === "ask"
+
+/** What a thread run's session is: an SOP thread, or an ask thread. */
+export const threadRunKind = (run: Pick<RunSummary, "flow">) => (run.flow === "ask" ? "ask thread" : "SOP thread")
+
 /** Each status's dot, in the Org page's colors (company/person.tsx); waiting keeps its halo. */
 export const STATUS_DOT: Record<RunSummary["status"], string> = {
   running: "bg-green-600 motion-safe:animate-pulse dark:bg-green-500",

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { RunSummary } from "@opencorp/protocol"
-import { flowText, nodesText, shortId, took, where } from "../src/runs/format"
+import { flowText, isThreadRun, nodesText, shortId, threadRunKind, took, where } from "../src/runs/format"
 
 const run = (over: Partial<RunSummary>): RunSummary =>
   ({ run_id: "01JA1H0000000000000000A1B2", session_id: "S", flow: "chat", flow_path: "shared/flows/chat.yaml",
@@ -37,4 +37,9 @@ test("where / took by status", () => {
 test("the flow column is the run's flow", () => {
   expect(flowText(run({ flow: "debrief", codex: true }))).toBe("debrief")
   expect(flowText(run({ flow: "side_chat" }))).toBe("side_chat")
+})
+
+test("an SOP or ask thread's run is labelled by its kind, and goes to its thread's page", () => {
+  expect(["chat", "side_chat", "sop", "ask", "debrief"].filter((flow) => isThreadRun(run({ flow })))).toEqual(["sop", "ask"])
+  expect([threadRunKind(run({ flow: "sop" })), threadRunKind(run({ flow: "ask" }))]).toEqual(["SOP thread", "ask thread"])
 })

@@ -1,5 +1,5 @@
 import type { Group, Person, RunSummary } from "@opencorp/protocol"
-import { isMissingRoute, statusLabel } from "@opencorp/client"
+import { isMissingRoute, statusLabel, threadLabel } from "@opencorp/client"
 import { A } from "@solidjs/router"
 import {
   createEffect,
@@ -17,6 +17,7 @@ import { useOffice } from "../data/office"
 import { ACTIVE } from "../data/snapshot"
 import { DEFAULT_QUERY, hrefOf } from "../runs/query"
 import { flowText, shortId } from "../runs/format"
+import { endedRun, pausedNote, personThreads, threadName } from "../threads/threads"
 import { sourceHref } from "./address"
 import { sessionCost } from "./format"
 
@@ -40,7 +41,7 @@ const RECENT = 5
 
 /**
  * A person's side panel, read-only: their fields from person.yaml, manager and reports, groups, active sessions with
- * what each is doing, and their recent runs. Beside the list it's a complementary region; on a phone it's a full-width modal sheet over it.
+ * what each is doing, their SOP and ask threads, and their recent runs. Beside the list it's a complementary region; on a phone it's a full-width modal sheet over it.
  */
 export function Panel(props: {
   person: Person
@@ -61,6 +62,15 @@ export function Panel(props: {
       (x) => x.person === props.person.handle && (x.kind === "main" || x.kind === "side") && ACTIVE.includes(x.status),
     ),
   )
+  /** Their SOP and ask threads: the live ones, and those whose result waits to be dismissed. */
+  const threads = createMemo(() => personThreads(office.state.sessions, props.person.handle))
+  // An ended thread ended as its last run did: read once.
+  createEffect(() => {
+    for (const x of threads()) {
+      const run = endedRun(x)
+      if (run) office.loadRunEnd(run)
+    }
+  })
   /** Their work item ids, as one string: unchanged by updates that don't change the set. */
   const workItemIds = createMemo(() =>
     [...new Set(sessions().flatMap((x) => (x.work_item_id ? [x.work_item_id] : [])))].sort().join(" "),
@@ -212,6 +222,25 @@ export function Panel(props: {
                   {x.office}
                   <Show when={x.work_item_id ? office.state.workItems[x.work_item_id] : undefined}>
                     {(w) => <> · now doing: {w().title}</>}
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+      </Section>
+      <Section title="Threads">
+        <Show when={threads().length} fallback={<p class="text-sm">None</p>}>
+          <ul aria-label="Threads" class="space-y-1 text-sm">
+            <For each={threads()}>
+              {(x) => (
+                <li>
+                  <A href={`/threads/${x.id}`} class="rounded underline outline-none focus-visible:ring-2">
+                    {threadName(x)}
+                  </A>{" "}
+                  · {threadLabel(x, office.me(), office.runEnds[endedRun(x) ?? ""])}
+                  <Show when={pausedNote(x, Object.values(office.state.questions))}>
+                    {(note) => <p class={`text-xs ${MUTED}`}>Paused: {note()}</p>}
                   </Show>
                 </li>
               )}

@@ -5,8 +5,9 @@ export type Status = "waiting" | "busy" | "idle" | "away"
 /** Most urgent first. */
 export const URGENCY: readonly Status[] = ["waiting", "busy", "idle", "away"]
 const BUSY = new Set<Session["status"]>(["starting", "busy", "ending", "debriefing"])
-/** profile_manager sessions are the office's work, not the person's. */
-const COUNTED = new Set<Session["kind"]>(["main", "side"])
+/** A person's own work: their chats and threads. profile_manager sessions are the office's work, and an instrument
+ *  session is its chat's. */
+const COUNTED = new Set<Session["kind"]>(["main", "side", "sop", "ask"])
 
 const urgent = (a: Status, b: Status) => (URGENCY.indexOf(a) <= URGENCY.indexOf(b) ? a : b)
 
@@ -21,8 +22,8 @@ export const inOffice = (sessions: Session[], office: OfficeFilter) =>
 export const cards = (questions: Iterable<Question>) => [...questions].filter((q) => q.status === "open")
 
 /**
- * Each person's status by their active main and side sessions and their cards; idle sessions don't count, so a person
- * with only idle sessions is away. A person not in the map is away.
+ * Each person's status by their active main and side sessions and threads, and their cards; idle sessions and queued
+ * threads don't count, so a person with only those is away. A person not in the map is away.
  */
 export function statusByPerson(sessions: Session[], questions: Iterable<Question>): Map<string, Status> {
   const out = new Map<string, Status>()

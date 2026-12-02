@@ -1094,9 +1094,15 @@ export class Store {
     status?: string | string[]
     kind?: string
     cwd?: string
+    /** Only the threads whose result waits to be dismissed: one stored, and no dismiss. */
+    undismissed?: boolean
     limit?: number
   }): SessionRecord[] {
     const where = whereSql({ person: filter?.person, status: filter?.status, kind: filter?.kind, cwd: filter?.cwd })
+    if (filter?.undismissed) {
+      const kept = "result IS NOT NULL AND result_dismissed_at IS NULL"
+      where.sql += where.sql ? ` AND ${kept}` : ` WHERE ${kept}`
+    }
     return this.db
       .prepare(`SELECT * FROM sessions${where.sql} ORDER BY updated_at DESC, rowid DESC LIMIT ?`)
       .all(...where.params, filter?.limit ?? -1)

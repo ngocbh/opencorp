@@ -10,7 +10,7 @@ const q = (id: string, session: string, over: Partial<Question> = {}) =>
   ({ id, session_id: session, status: "open", source: "ask_question", node_id: null, asker: "x", addressee: "ceo",
      addressee_session: null, ...over }) as Question
 
-test("first match wins: waiting, busy, away; only active main and side sessions count", () => {
+test("first match wins: waiting, busy, away; only active main and side sessions and threads count", () => {
   const m = statusByPerson(
     [s("1", "ann", "idle"), s("2", "ann", "busy"), s("3", "bo", "idle"), s("4", "cy", "busy", "profile_manager"),
      s("5", "dee", "idle"), s("6", "eve", "debriefing", "side"), s("7", "fay", "ended"), s("8", "fay", "failed"),
@@ -18,6 +18,15 @@ test("first match wins: waiting, busy, away; only active main and side sessions 
     [q("q1", "5")],
   )
   expect(Object.fromEntries(m)).toEqual({ ann: "busy", dee: "waiting", eve: "busy", gus: "waiting" })
+})
+
+test("an employee's SOP and ask threads count as their work: running is busy, and a card or a wait on them is waiting", () => {
+  const m = statusByPerson(
+    [s("1", "ann", "busy", "sop"), s("2", "bo", "queued", "sop"), s("3", "cy", "idle", "sop"), s("4", "dee", "ended", "sop"),
+     s("5", "eve", "starting", "ask"), s("6", "fay", "waiting", "sop"), s("7", "gus", "idle", "sop")],
+    [q("q1", "7")],
+  )
+  expect(Object.fromEntries(m)).toEqual({ ann: "busy", eve: "busy", fay: "waiting", gus: "waiting" })
 })
 
 test("only open questions count, and not on the office's own sessions", () => {
