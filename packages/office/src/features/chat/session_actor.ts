@@ -1948,9 +1948,9 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Marks the session ending, interrupts the workspace, closes the terminal and answers the office tool calls in
-   *  flight (as Esc does), and queues its run's `interrupt` (while a reply or its fold runs, `replying`, or the agent
-   *  waits) and `close`, spawning for them when no worker runs. A run restore found ended in yian ends the session at
-   *  once, as that run did. */
+   *  flight (as Esc does), and queues its run's `interrupt` (while a reply or its fold runs, `replying`, a run call
+   *  works that was given a message since its turn last waited, or the agent waits) and `close`, spawning for them when
+   *  no worker runs. A run restore found ended in yian ends the session at once, as that run did. */
   async #end(session: SessionRecord, replying = this.#turnWorks()): Promise<void> {
     if (this.#thread) {
       // An SOP thread has no inbox to close: End is its Stop.
@@ -1996,8 +1996,11 @@ export class SessionActor implements LiveCalls {
     const inboxes = [chat.inbox, chat.queue]
     this.#endClosed = { runId: this.#runId!, inboxes: new Set(inboxes) }
     const ops: Delivery[] = inboxes.map((name) => ({ id: newId(), op: "close", inbox: name }))
+    // A run call at work that was given a message since its turn last waited may be starting that turn's reply, which
+    // this actor hasn't heard of yet (the take read it, the reply's frame isn't here): stopped too, as Esc stops one.
+    const working = run !== null && run.worker !== null && run.outcome === null && run.turnPending
     // Standing: the session ends, so a turn that starts before the close lands is stopped before its model call.
-    if (replying || this.#agentWaits()) ops.unshift({ id: newId(), op: "interrupt", inbox, standing: true })
+    if (replying || working || this.#agentWaits()) ops.unshift({ id: newId(), op: "interrupt", inbox, standing: true })
     let spawn = false
     for (const op of ops) spawn = (await this.#give(new Pending(op))) || spawn
     // A reply running over the cap stops; its exit ends the session, as a stopped reply's does.

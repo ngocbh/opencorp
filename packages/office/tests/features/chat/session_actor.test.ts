@@ -267,6 +267,33 @@ test("End while the reply waits on its flow call interrupts the reply before clo
   expect(deliveries.map((d) => d.op)).toEqual(["interrupt", "close", "close"])
 })
 
+test("End after a message, before the actor sees the turn's reply start, interrupts as well as closes", async () => {
+  const { actor, deliveries, frame, sent } = await flowCalls()
+  frame("NodeWaiting", { node_id: "chat#0/heard", call_ids: ["c1"] })
+  // The take has the message; no frame says yet that the reply started.
+  expect(await sent("one more thing")).toBe("turn")
+  await actor.end()
+  expect(deliveries.map((d) => [d.op, (d as { standing?: boolean }).standing ?? null])).toEqual([
+    ["interrupt", true],
+    ["close", null],
+    ["close", null],
+  ])
+})
+
+test("End as a turn starts stops its reply before it runs on: the session ends without it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "The whole reply.", hold: true })
+  const o = await chatOffice(fake)
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("hi")
+  // End right away: the actor has seen nothing of the turn the message starts. The held reply is stopped, never
+  // released: without the interrupt it would hold the session open.
+  await actor.end()
+  await waitFor(() => status(o, sid) === "ended", { what: "the end" })
+  expect(texts(o, sid)).not.toContain("The whole reply.")
+  fake.release()
+})
+
 /** The template chat with a `lookup` def the reply may call as a tool, whose own agent answers. */
 const LOOKUP_CHAT = CHAT_FLOW
   .replace("\ndefs:\n", [
