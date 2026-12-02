@@ -325,6 +325,15 @@ export const CostCapRequest = z.strictObject({
 })
 export type CostCapRequest = z.input<typeof CostCapRequest>
 
+/** An SOP thread of the session's employee to start from a chat or thread (`POST /sessions/{id}/sops`), as the
+ *  request's person typing there: the SOP's name, as the employee lists it, and the inputs its flow takes from a
+ *  start. */
+export const StartSopRequest = z.strictObject({
+  sop: SopName,
+  inputs: z.record(z.string(), z.unknown()).default(() => ({})),
+})
+export type StartSopRequest = z.input<typeof StartSopRequest>
+
 export const SideChatRequest = z.strictObject({
   text: MessageText,
 })

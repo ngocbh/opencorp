@@ -12,6 +12,7 @@ import {
   SetDeliveryRequest,
   SetModeRequest,
   SetModelRequest,
+  StartSopRequest,
   Ulid,
 } from "@opencorp/protocol"
 import { z } from "zod"
@@ -232,16 +233,37 @@ export async function withdraw(ctx: RequestContext, params: Params) {
   return { ok: true }
 }
 
-/** Esc: stop the running reply and its calls; the session stays open. */
+/** Esc: stop the running reply and its calls; the session stays open. Refused as `mayStop` says. */
 export async function interrupt(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "POST /sessions/:id/interrupt")
+  await mayStop(ctx, params.id!, "interrupt")
   await harnessCall(() => actor.interrupt(params.id!))
   return { ok: true }
 }
 
-/** End the session (interrupting a busy reply first); a session already ending is left as it is. */
+/** The sessions only their person stops: an SOP or ask thread, whose End is Stop. */
+const STOPPED_BY_PERSON: ReadonlySet<string> = new Set(["sop", "ask"])
+
+/** Refused 403 `forbidden`, before anything else happens, unless the request's person may `what` (stop or interrupt)
+ *  session `id`: an SOP or ask thread, and a Codex or Claude Code session of one, only the thread's person; a chat and
+ *  its sessions anyone who may chat. A session that doesn't exist passes, for the harness's 404. */
+async function mayStop(ctx: RequestContext, id: string, what: string): Promise<void> {
+  const { store } = ctx.office
+  const session = store.getSession(id)
+  // A thread's Codex or Claude Code session does the thread's work: stopping it stops part of the thread.
+  const thread = session?.instrument_of == null ? session : store.getSession(session.instrument_of)
+  if (thread === undefined || !STOPPED_BY_PERSON.has(thread.kind)) return
+  const person = await ctx.office.approver(thread)
+  if (person !== actingPerson(ctx)) {
+    throw new HttpError(403, "forbidden", `only ${person === null ? "the thread's person" : `@${person}`} may ${what} it`)
+  }
+}
+
+/** End the session (interrupting a busy reply first); a session already ending is left as it is. Refused as `mayStop`
+ *  says. */
 export async function end(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "POST /sessions/:id/end")
+  await mayStop(ctx, params.id!, "stop")
   await harnessCall(() => actor.end(params.id!))
   return { ok: true }
 }
@@ -282,6 +304,22 @@ export async function dismissResult(ctx: RequestContext, params: Params) {
   }
   if (actor.dismissResult === undefined) throw new HttpError(422, "not_supported", "this office's sessions have no results")
   return harnessCall(() => actor.dismissResult!(params.id!, { by }))
+}
+
+/** Start an SOP thread of the session's employee from it, as the request's person typing there, from the session's
+ *  newest run (`startSop`): the new thread, stored queued. 409 `not_live` while the session has no run to start from;
+ *  the harness refuses as a start is refused. Only input names its flow doesn't take are refused here: until a start
+ *  form checks them against the flow's input types, a missing input or one of the wrong type is found only when the run
+ *  binds it, and the thread then fails. */
+export function startSop(ctx: RequestContext, params: Params, body: unknown) {
+  const { sop, inputs } = body as z.output<typeof StartSopRequest>
+  const actor = harness(ctx, "POST /sessions/:id/sops")
+  const session = stored(ctx, params.id!)
+  if (actor.startSop === undefined) throw new HttpError(422, "not_supported", "this office starts no SOP threads")
+  const runId = session.run_ids.at(-1)
+  if (runId === undefined) throw new HttpError(409, "not_live", `session ${session.id} has no run to start from yet`)
+  const typedBy = actingPerson(ctx)
+  return harnessCall(() => actor.startSop!(sop, inputs, { session: session.id, runId, typedBy }))
 }
 
 /** Switch the session's connection and model; its next turn runs on them. Anyone who may chat may switch. */
@@ -326,6 +364,7 @@ export const ROUTES: readonly Route<RequestContext>[] = [
   { method: "POST", path: "/sessions/:id/continue", reply: Session, handler: continueSession },
   { method: "POST", path: "/sessions/:id/cost-cap", body: CostCapRequest, reply: Session, handler: costCap },
   { method: "POST", path: "/sessions/:id/result/dismiss", reply: Session, handler: dismissResult },
+  { method: "POST", path: "/sessions/:id/sops", body: StartSopRequest, reply: Session, handler: startSop },
   { method: "POST", path: "/sessions/:id/model", body: SetModelRequest, reply: Session, handler: setModel },
   { method: "POST", path: "/sessions/:id/mode", body: SetModeRequest, reply: Session, handler: setMode },
 ]

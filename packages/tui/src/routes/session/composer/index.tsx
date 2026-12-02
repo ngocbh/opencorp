@@ -19,13 +19,14 @@ export type ComposerProps = {
   shells: readonly Instrument[]
   /** The instrument the right pane shows, whose row is marked. */
   visibleID?: string
-  /** Opens instrument `id`, a shell or a Codex or Claude Code session, in the right pane. */
+  /** Opens `id`, a shell, a Codex or Claude Code session or a thread started from the chat, in the right pane. */
   onOpen: (id: string) => void
 }
 
 /**
  * The picker in the prompt's place: one tab per kind of thing the chat has going, Sessions (its Codex and Claude Code
- * sessions) and Shell (its shells); ←/→ switch tabs, and Esc or Ctrl-C close it. The upstream TUI's composer picker.
+ * sessions, and the threads started from it) and Shell (its shells); ←/→ switch tabs, and Esc or Ctrl-C close it. The
+ * upstream TUI's composer picker.
  */
 export function Composer(props: ComposerProps) {
   const { theme } = useTheme()

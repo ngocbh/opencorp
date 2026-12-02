@@ -68,7 +68,11 @@ function wrapLines(lines: readonly Line[], width: number): Row[] {
  * Ctrl+C leaves as on any card. The options page stays mounted, hidden, while those pages show, so the owner comes
  * back to it as they left it: read, scrolled, and full screen or not.
  */
-export function PermissionPrompt(props: { question: Question | undefined }) {
+export function PermissionPrompt(props: {
+  question: Question | undefined
+  /** False where Esc can't stop the agent: an SOP thread takes no interrupt yet. */
+  stoppable?: boolean
+}) {
   const office = useOffice()
   const permission = usePermission()
   const toast = useToast()
@@ -243,11 +247,11 @@ export function PermissionPrompt(props: { question: Question | undefined }) {
         options={options()}
         start="no"
         fullscreen
-        hints={[{ key: "esc", label: `stop ${asker()}` }]}
+        hints={props.stoppable === false ? [] : [{ key: "esc", label: `stop ${asker()}` }]}
         notice={confirming() ? `Stop ${asker()}? y/N` : undefined}
         enabled={!confirming()}
         hidden={store.stage !== "permission"}
-        onEscape={() => setConfirming(true)}
+        onEscape={() => props.stoppable !== false && setConfirming(true)}
         onSelect={(option) => {
           if (option === "yes") return send({ answer: choices().yes!, answer_kind: "option" })
           if (option === "session" || option === "always") return setStore({ stage: "always", always: option })

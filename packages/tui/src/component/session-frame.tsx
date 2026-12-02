@@ -7,7 +7,7 @@ import {
   type ScrollBoxRenderable,
 } from "@opentui/core"
 import { useRenderer, useTerminalDimensions } from "@opentui/solid"
-import type { Instrument, Message } from "@opencorp/protocol"
+import type { Instrument, Message, Session as OfficeSession } from "@opencorp/protocol"
 import { isInstrumentNote } from "@opencorp/protocol"
 import { openQuestions } from "@opencorp/client"
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, Show, untrack } from "solid-js"
@@ -27,6 +27,8 @@ import { endsLine } from "../routes/session/keys"
 import { Sidebar } from "../routes/session/sidebar"
 import { sessionOwner } from "../routes/session/speakers"
 import { LIVE } from "../routes/session/terminal-pane"
+import { ThreadPane } from "../routes/session/thread-view"
+import { pickerThreads, readThreads, threadName } from "../routes/session/threads"
 import { useDialog } from "../ui/dialog"
 import { clampSessionPaneWidth, SESSION_SIDEBAR_WIDTH } from "../ui/layout"
 import { createPaneResize } from "../ui/pane-resize"
@@ -38,7 +40,7 @@ import { PanelHost } from "./panel-host"
 
 /**
  * A chat and its one right pane, the upstream TUI's session frame. The pane shows an instrument of the chat, a shell
- * or a Codex or Claude Code session, else the sidebar. It is docked beside the chat, its width dragged with the handle
+ * or a Codex or Claude Code session, or a thread started from it (`ThreadPane`), else the sidebar. It is docked beside the chat, its width dragged with the handle
  * on the divider and kept on disk for every pane, or full screen, which a screen under 108 columns forces. The keys
  * go to one side at a time: a click, or <leader>left and <leader>right, moves them, and a pane never takes them while
  * the owner types elsewhere. Under 108 columns a pane without the keys waits, so it never covers a draft or a card.
@@ -107,8 +109,18 @@ export function SessionFrame(props: { sessionID: string }) {
       },
     ),
   )
-  // What the pane can show: the chat's shells and its Codex and Claude Code sessions.
+  // What the pane can show: the chat's shells and its Codex and Claude Code sessions, and the threads its picker lists.
   const instruments = createMemo(() => [...shells(), ...listed().filter((i) => i.kind !== "terminal")])
+  const threads = createMemo(() => pickerThreads(office.state, props.sessionID))
+  // A chat reads its employee's threads as it opens; the session events keep them current.
+  createEffect(
+    on(
+      () => session()?.kind === "main" && !office.local,
+      (chat) => {
+        if (chat) void readThreads(office, props.sessionID)
+      },
+    ),
+  )
 
   const activePanel = createMemo(() => {
     const current = panels.current()
@@ -120,6 +132,14 @@ export function SessionFrame(props: { sessionID: string }) {
     if (!id) return undefined
     return instruments().find((i) => i.id === id) ?? (last?.id === id ? last : undefined)
   })
+  // The open thread, kept while it closes.
+  const panelThread = createMemo<OfficeSession | undefined>((last) => {
+    const id = activePanel()?.id
+    if (!id) return undefined
+    return threads().find((t) => t.id === id) ?? (last?.id === id ? last : undefined)
+  })
+  // Whether the open thread takes typing now, as it says: its message box, or a card the viewer answers.
+  const [threadTyping, setThreadTyping] = createSignal(false)
   // Under 108 columns the pane can only show full screen, which would hide the chat: without the keys, it waits.
   const parked = createMemo(() => activePanel() !== undefined && !panels.canSplit() && activePane() !== "right")
   const shown = () => activePanel() !== undefined && !parked()
@@ -235,7 +255,7 @@ export function SessionFrame(props: { sessionID: string }) {
    *  frame shows goes to the chat that lists it, with it in that chat's pane. A session no chat lists (one that ended
    *  before the office restarted) opens as its own chat, read-only once it has ended. */
   function openInstrument(id: string) {
-    if (instruments().some((i) => i.id === id)) return openPanel(id)
+    if (instruments().some((i) => i.id === id) || threads().some((t) => t.id === id)) return openPanel(id)
     const chat = Object.keys(office.state.instruments).find((sid) =>
       office.state.instruments[sid]?.some((i) => i.id === id),
     )
@@ -266,7 +286,7 @@ export function SessionFrame(props: { sessionID: string }) {
   // It closes when it leaves the list: its host removed it, or its turn ended after it did.
   createEffect(() => {
     const id = activePanel()?.id
-    if (id && !instruments().some((i) => i.id === id)) untrack(closePanel)
+    if (id && !instruments().some((i) => i.id === id) && !threads().some((t) => t.id === id)) untrack(closePanel)
   })
 
   // A PTY shell waiting for the approver's password opens itself when no pane is open. It takes the keys only while
@@ -342,8 +362,10 @@ export function SessionFrame(props: { sessionID: string }) {
     const owner = approver()
     return !!last && (!last.author || last.author === owner)
   }
-  // Whether the open instrument takes typing: a live terminal, or a session whose prompt is still open.
+  // Whether the open instrument takes typing: a live terminal, or a session whose prompt is still open; or the open
+  // thread, as it says.
   const takesTyping = () => {
+    if (panelThread()) return threadTyping()
     const instrument = panelInstrument()
     if (!instrument) return false
     if (instrument.kind === "terminal") return instrument.interactive && LIVE.includes(instrument.status)
@@ -356,8 +378,10 @@ export function SessionFrame(props: { sessionID: string }) {
   if (untrack(activePanel)) setActivePane("right")
   /** The line in the chat for a pane that waits. */
   const paneNote = () => {
-    const instrument = parked() ? panelInstrument() : undefined
-    return instrument && `${display(instrument.name)} is open in the pane: ${showKey()} shows it`
+    if (!parked()) return undefined
+    const thread = panelThread()
+    const name = thread ? threadName(thread, office.state.people) : display(panelInstrument()?.name ?? "")
+    return name && `${name} is open in the pane: ${showKey()} shows it`
   }
 
   /** Focuses the chat and opens its picker, as the upstream TUI's terminal select does. */
@@ -530,7 +554,34 @@ export function SessionFrame(props: { sessionID: string }) {
             fallback={
               <Show keyed when={shown() ? activePanel() : undefined}>
                 {(item) => (
-                  <Show when={panelInstrument()}>
+                  <Show
+                    when={panelInstrument()}
+                    fallback={
+                      <Show when={panelThread()}>
+                        {(thread) => (
+                          <PanelHost
+                            width={fullscreen() ? availableWidth() : paneResize.size()}
+                            focused={activePane() === "right"}
+                            color={local.person.color(thread().person)}
+                            onFocus={focusRightPane}
+                            onClose={closePanel}
+                            onTarget={(node) => {
+                              panelNode = node
+                              if (node && activePane() === "right") focusRightPane()
+                            }}
+                          >
+                            <ThreadPane
+                              sessionID={item.id}
+                              color={local.person.color(thread().person)}
+                              // A dialog over it has the keys while it shows.
+                              focused={activePane() === "right" && dialog.stack.length === 0}
+                              onTyping={setThreadTyping}
+                            />
+                          </PanelHost>
+                        )}
+                      </Show>
+                    }
+                  >
                     {(instrument) => (
                       <PanelHost
                         width={fullscreen() ? availableWidth() : paneResize.size()}

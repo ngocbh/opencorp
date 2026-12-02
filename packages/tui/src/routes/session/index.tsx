@@ -85,6 +85,7 @@ import { Composer } from "./composer"
 import { busyCounts, busyTab, childState, familyQuestions, HARNESS_TITLE, harnessFamily } from "./composer/tabs"
 import { addressedTo, sessionOwner, speakerLabel } from "./speakers"
 import { NoteLine } from "./note-line"
+import { ThreadBar } from "./thread-bar"
 import { alwaysSeparate, InlineToolRow } from "./message-parts"
 import { context, use } from "./render-context"
 import { SessionGroupView } from "./group-view"
@@ -204,7 +205,7 @@ export type SessionProps = {
   shells?: readonly Instrument[]
   /** The instrument the pane shows, which the picker marks. */
   visibleID?: string
-  /** Opens instrument `id`, a shell or a Codex or Claude Code session, in the right pane. */
+  /** Opens `id`, a shell, a Codex or Claude Code session or a thread started from the chat, in the right pane. */
   onOpen?: (id: string) => void
   /** Takes what opens the picker on its busiest tab, for the pane's key that goes back to it. */
   onPicker?: (show: (() => void) | undefined) => void
@@ -1719,6 +1720,10 @@ export function Session(props: SessionProps) {
                       sessionID={props.sessionID}
                     />
                   </Show>
+                </Show>
+                {/* A chat's threads, under whatever holds the prompt's place. */}
+                <Show when={current().kind === "main"}>
+                  <ThreadBar sessionID={props.sessionID} onOpen={props.onOpen} />
                 </Show>
               </box>
             </>

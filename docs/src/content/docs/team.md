@@ -134,7 +134,8 @@ employee, such as `fix-bugs r1`.
   only be watched and stopped.
 - Its questions, and its flow's, come to its person as cards, and are answered only there: text you type goes to its
   inbox of messages, and the question stays open.
-- Stop ends a thread: its run is cancelled, and its commands and Codex or Claude Code turns are stopped.
+- Stop ends a thread, and only its person stops it: its run is cancelled, and its commands and Codex or Claude
+  Code turns are stopped. Only they interrupt or end the thread's Codex and Claude Code sessions, too.
 - A thread runs under the chat or thread it was started from in [Run Logs](/hq/#run-logs), named by its SOP. The
   same start made again, after a crash say, gives the same thread.
 - A thread you start has its own cost cap, as a chat has. A thread your employee starts spends from the cap of the
@@ -194,11 +195,40 @@ A person starts a thread, or your employee starts one from any of its chats and 
   reads as a turn. No other session gets it. One that can't take it yet (queued, or paused) gets it once it can, and
   a restart sends it again only if it never arrived. One that has ended, or whose flow has no inbox of messages, never
   gets it.
+- When someone other than that chat's or thread's approver started the thread there, its result, and any question it
+  asks the chat, says who did: `started here by @lan`.
 - The result stays with the thread until its person dismisses it.
 - Ending the chat a thread was started from leaves the thread running.
 - When someone leaves the company (their folder goes from `people/`), the office stops the threads of theirs, if
   they are an employee, and every thread whose person they were, with the reason `person_removed`. It checks again
   each time it starts. A person file that doesn't load isn't someone leaving.
+
+### Follow a thread
+
+In the TUI, the threads started from a chat show in a bar under its prompt, each with a mark: `●` running, `?`
+waiting, `✓` done, `✗` failed, `○` queued and `■` stopped, such as `● review r1  ✓ fix-bugs r2  ? ask @kai`. An ask
+thread, in which an employee you asked answers, shows while it runs. A finished thread stays in the bar until its person
+dismisses its result. The picker (↓ at the end of the prompt) lists them, and every other SOP and ask thread of the
+chat's employee, after the chat's Codex and Claude Code sessions, with how each stands: queued, running or waiting on
+you, and under ctrl+a done, failed or stopped. A paused thread, waiting with no question open, shows its note.
+
+Click a thread in the bar, or pick it, to open it in [the pane](/instruments/#the-pane), which shows:
+
+- its run, node by node as it runs, with each node's kind; the open node and the newest also show their inputs and
+  outputs, and an agent's model calls with their tool calls. Click a node to show or hide its own;
+- a card for each of its questions to you, answered there, and a line for each waiting on someone else, such as
+  `@minh asks: Which db? · waiting on @kai`;
+- a box that sends to its inbox of messages while it runs. An ask thread has none. A thread whose flow has no inbox of
+  messages says so when you send, keeps what you typed, and shows no box after that;
+- its result once it ends.
+
+| Key, in the pane | What it does |
+|---|---|
+| ctrl+s, then y | Stops the thread; only its person may |
+| ctrl+t | Answers a question waiting on someone else yourself, if the thread is yours |
+| ctrl+r | Dismisses its result; only the thread's person may |
+
+Esc doesn't interrupt a thread, and its cards have no "Chat about this".
 
 ### What an SOP remembers
 

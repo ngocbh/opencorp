@@ -844,6 +844,80 @@ test("only a chat's approver or its employee's manager raises its cost cap; anyo
   await waitFor(() => chatStatus(h, sid) === "ended", { what: "the session to end" })
 })
 
+test("only a thread's person stops it; anyone else is refused before anything else, and a chat ends as before", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up.", hold: true })
+  const h = await makeHarness(fake, {
+    files: {
+      "people/ava/person.yaml": { handle: "ava", name: "Ava", kind: "human", title: "R", manager: CEO },
+      "people/minh/summarize.yaml": TASK_SOP,
+      "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }] }),
+    },
+  })
+  const company = h.office.paths.company
+  const [ceo, ava] = [newToken(), newToken()]
+  giveDevice(company, CEO, "mac", ceo)
+  giveDevice(company, "ava", "pc", ava)
+  const { sock } = await served(h.office, { tokens: true })
+  const stop = (sid: string, token: string) => post(sock, `/sessions/${sid}/end`, null, bearer(token))
+  const thread = await h.harness.startSop("summarize", { task: "Sum up." }, { by: "ava", handle: "minh", cwd: h.folder })
+  await waitFor(() => fake.requests().length > 0, { what: "the thread's model call" })
+  // The CEO answers for a chat nobody opened, but this thread is ava's.
+  const refused = await stop(thread.id, ceo)
+  expect([refused.status, errorOf(refused)]).toEqual([403, "forbidden"])
+  expect(chatStatus(h, thread.id)).not.toBe("ended")
+  // An ask thread too, whichever session it answers for.
+  const ask = h.store.createSession(session({ person: "minh", cwd: h.folder, kind: "ask", opened_by: "ava" }))
+  const askRefused = await stop(ask.id, ceo)
+  expect([askRefused.status, errorOf(askRefused)]).toEqual([403, "forbidden"])
+  const ok = await stop(thread.id, ava)
+  expect(ok.status).toBe(200)
+  await waitFor(() => chatStatus(h, thread.id) === "ended", { what: "the thread's stop" })
+  fake.release()
+  // A chat is ended by anyone who may chat, as before.
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  expect((await stop(chat.id, ava)).status).toBe(200)
+  await waitFor(() => chatStatus(h, chat.id) === "ended", { what: "the chat's end" })
+})
+
+test("only an SOP thread's person ends or interrupts its Codex and Claude Code sessions; a chat's are ended and interrupted as before", async () => {
+  const office = makeOffice()
+  const calls: string[] = []
+  office.harness = standInHarness({
+    end: async (id) => void calls.push(`end ${id}`),
+    interrupt: async (id) => void calls.push(`interrupt ${id}`),
+  })
+  const ava = withToken(office)
+  const ceo = newToken()
+  giveDevice(office.paths.company, CEO, "mac", ceo)
+  const { sock } = await served(office, { tokens: true })
+  const { store } = office
+  // A thread's sessions are opened by its person, as the thread was.
+  const thread = store.createSession(session({ kind: "sop", opened_by: "ava" }))
+  const instrument = (of: string, harness: "codex" | "claude", opened_by: string) =>
+    store.createSession(session({ kind: "instrument", harness, instrument_of: of, opened_by })).id
+  const threads = [instrument(thread.id, "codex", "ava"), instrument(thread.id, "claude", "ava")]
+  const chat = store.createSession(session({ opened_by: CEO }))
+  const chats = [instrument(chat.id, "codex", CEO), instrument(chat.id, "claude", CEO)]
+  const act = (action: string, sid: string, token: string) => post(sock, `/sessions/${sid}/${action}`, null, bearer(token))
+  for (const action of ["interrupt", "end"]) {
+    for (const sid of threads) {
+      // The CEO answers for a chat nobody opened, but this thread is ava's.
+      const refused = await act(action, sid, ceo)
+      expect([action, refused.status, errorOf(refused)]).toEqual([action, 403, "forbidden"])
+      expect((await act(action, sid, ava)).status).toBe(200)
+    }
+    // A chat's, by someone who didn't open it.
+    for (const sid of chats) expect((await act(action, sid, ava)).status).toBe(200)
+  }
+  // The thread's own interrupt is its person's too.
+  const refused = await act("interrupt", thread.id, ceo)
+  expect([refused.status, errorOf(refused)]).toEqual([403, "forbidden"])
+  expect(calls).toEqual(
+    ["interrupt", "end"].flatMap((action) => [...threads, ...chats].map((sid) => `${action} ${sid}`)),
+  )
+})
+
 test("only an SOP thread's person dismisses its result; anyone else is refused before anything else", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Summed up." })
@@ -876,6 +950,46 @@ test("only an SOP thread's person dismisses its result; anyone else is refused b
   const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
   const notOne = await dismiss(chat.id, ceo)
   expect([notOne.status, errorOf(notOne)]).toEqual([422, "not_supported"])
+  await h.harness.end(chat.id)
+})
+
+test("a person starts an SOP thread from a chat's newest run, typed there; the body is checked first, and a chat with no run, or an SOP the employee doesn't list, is refused", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up." })
+  const h = await makeHarness(fake, {
+    files: {
+      "people/ava/person.yaml": { handle: "ava", name: "Ava", kind: "human", title: "R", manager: CEO },
+      "people/minh/summarize.yaml": TASK_SOP,
+      "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }] }),
+    },
+  })
+  const company = h.office.paths.company
+  const [ceo, ava] = [newToken(), newToken()]
+  giveDevice(company, CEO, "mac", ceo)
+  giveDevice(company, "ava", "pc", ava)
+  const { sock } = await served(h.office, { tokens: true })
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  await waitFor(() => chatStatus(h, chat.id) === "idle", { what: "the chat at its turn" })
+  const start = (sid: string, body: unknown, token = ceo) => post(sock, `/sessions/${sid}/sops`, body, bearer(token))
+  const bad = await start(chat.id, { inputs: {} })
+  expect([bad.status, errorOf(bad)]).toEqual([422, "invalid_body"])
+  const missing = await start(ULID, { sop: "summarize" })
+  expect([missing.status, errorOf(missing)]).toEqual([404, "not_found"])
+  const unlisted = await start(chat.id, { sop: "review", inputs: {} })
+  expect([unlisted.status, errorOf(unlisted)]).toEqual([422, "unknown_sop"])
+  // Typed by Ava, who isn't the chat's approver: the thread answers to her, and starts as a new chat would.
+  const r = await start(chat.id, { sop: "summarize", inputs: { task: "Sum up." } }, ava)
+  expect(r.status).toBe(200)
+  const thread = r.json() as { id: string; kind: string; opened_by: string; started_from: unknown }
+  const run = h.store.getSession(chat.id)!.run_ids.at(-1)
+  expect([thread.kind, thread.opened_by]).toEqual(["sop", "ava"])
+  expect(thread.started_from).toEqual({ session_id: chat.id, run_id: run, node_id: null, trusted: false })
+  await waitFor(() => chatStatus(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe("Summed up.")
+  // A chat stored with no run yet has nothing to start from.
+  const fresh = h.store.createSession(session({ person: "minh", cwd: h.folder, status: "starting", run_ids: [] }))
+  const early = await start(fresh.id, { sop: "summarize", inputs: { task: "Sum up." } })
+  expect([early.status, errorOf(early)]).toEqual([409, "not_live"])
   await h.harness.end(chat.id)
 })
 

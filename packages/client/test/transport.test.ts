@@ -264,6 +264,7 @@ const GUARDED: [string, (c: Client, bad: string) => Promise<unknown>, (bad: stri
   ["sessions.continue", (c, b) => c.sessions.continue(b), (b) => `no session ${b}`],
   ["sessions.costCap", (c, b) => c.sessions.costCap(b, body), (b) => `no session ${b}`],
   ["sessions.dismissResult", (c, b) => c.sessions.dismissResult(b), (b) => `no session ${b}`],
+  ["sessions.startSop", (c, b) => c.sessions.startSop(b, body), (b) => `no session ${b}`],
   ["sessions.setModel", (c, b) => c.sessions.setModel(b, body), (b) => `no session ${b}`],
   ["sessions.setMode", (c, b) => c.sessions.setMode(b, body), (b) => `no session ${b}`],
   ["sessions.rules", (c, b) => c.sessions.rules(b), (b) => `no session ${b}`],

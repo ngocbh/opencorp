@@ -10,18 +10,35 @@ import { useToast } from "../../../ui/toast"
 import { errorMessage } from "../../../util/error"
 import { display } from "../../../util/printable"
 import { useComposerTab } from "./context"
-import { filterMemory, HARNESS_TITLE, harnessFamily, type ChildState, type FamilyEntry } from "./tabs"
+import { filterMemory, HARNESS_TITLE, harnessFamily, type ChildState } from "./tabs"
+import { sessionOwner } from "../speakers"
+import { liveThread, pauseNote, pickerThreads, stateOf, statusOf, threadName, useRunEnds } from "../threads"
 
-interface SessionEntry extends FamilyEntry {
+/** A row of the tab: one of the chat's Codex or Claude Code sessions, or a thread started from it. `title` names it,
+ *  `status` says how it stands and `note` why it waits, when it is paused; `running` marks a session whose turn ctrl+d
+ *  interrupts, and `live` one the tab lists before ctrl+a. */
+interface SessionEntry {
+  sessionID: string
+  prefix: string
+  title: string
+  status: string
+  note: string | null
+  running: boolean
+  live: boolean
   current: boolean
 }
 
 const STATUS: Record<ChildState, string> = { running: "Running", idle: "Idle", ended: "Ended" }
 
+/** `text` with its first letter capitalized, as the tab's statuses are. */
+const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
 const useFilter = filterMemory()
 
-/** The picker's Sessions tab: the chat's Codex and Claude Code sessions, each its child session. Enter or a click
- *  opens one in the right pane and closes the picker, as the upstream TUI's Terminals tab opens a terminal. */
+/** The picker's Sessions tab: the chat's Codex and Claude Code sessions, each its child session, then its employee's
+ *  SOP and ask threads and the threads started from it (`pickerThreads`), with how each stands. Enter or a click opens one in the right pane and closes the picker, as
+ *  the upstream TUI's Terminals tab opens a terminal. Only a Codex or Claude Code session's running turn is
+ *  interrupted here: a thread takes no Esc yet. */
 export function SessionsTab(props: { sessionID: string; visibleID?: string; onOpen: (id: string) => void }) {
   const renderer = useRenderer()
   const office = useOffice()
@@ -35,17 +52,41 @@ export function SessionsTab(props: { sessionID: string; visibleID?: string; onOp
   const [store, setStore] = createStore({ selected: 0 })
   const [filter, setFilter] = useFilter(renderer)
 
-  const entries = createMemo<SessionEntry[]>(() =>
-    harnessFamily(office.state, props.sessionID)
-      .map((entry) => ({
-        ...entry,
-        current: entry.sessionID === props.sessionID || entry.sessionID === props.visibleID,
-      }))
-      // Active is live, running or idle: a harness session stays open for messages between turns, where the upstream
-      // TUI's subagent is done once idle. The session you're in, or the one the pane shows, always shows, so a child's
-      // picker has its own row.
-      .filter((entry) => entry.current || filter().active === (entry.state !== "ended")),
-  )
+  const ends = useRunEnds(office)
+  // The chat the threads were started from: a child's picker lists its chat's.
+  const chat = createMemo(() => office.state.sessions.find((s) => s.id === props.sessionID)?.instrument_of ?? props.sessionID)
+  const entries = createMemo<SessionEntry[]>(() => {
+    const current = (id: string) => id === props.sessionID || id === props.visibleID
+    const harness = harnessFamily(office.state, props.sessionID).map(
+      (entry): SessionEntry => ({
+        sessionID: entry.sessionID,
+        prefix: entry.prefix,
+        title: `${HARNESS_TITLE[entry.harness]}: ${display(entry.name)}`,
+        status: STATUS[entry.state],
+        note: null,
+        running: entry.state === "running",
+        // Active is live, running or idle: a harness session stays open for messages between turns, where the
+        // upstream TUI's subagent is done once idle.
+        live: entry.state !== "ended",
+        current: current(entry.sessionID),
+      }),
+    )
+    const threads = pickerThreads(office.state, chat()).map((thread): SessionEntry => {
+      const me = office.person ?? sessionOwner(thread, office.state.people)
+      return {
+        sessionID: thread.id,
+        prefix: "",
+        title: thread.kind === "ask" ? `Ask: @${display(thread.person)}` : `SOP: ${threadName(thread, office.state.people)}`,
+        status: capitalized(statusOf(thread, me, ends)),
+        note: pauseNote(office.state, thread),
+        running: false,
+        live: liveThread(stateOf(thread, ends)),
+        current: current(thread.id),
+      }
+    })
+    // The session you're in, or the one the pane shows, always shows, so a child's picker has its own row.
+    return [...harness, ...threads].filter((entry) => entry.current || filter().active === entry.live)
+  })
 
   /** Opens `entry` in the right pane, closing the picker first; the session you're in is open already. */
   function open(entry: SessionEntry | undefined) {
@@ -112,7 +153,7 @@ export function SessionsTab(props: { sessionID: string; visibleID?: string; onOp
       hints: () => {
         const entry = selectedEntry()
         return [
-          ...(entry?.state === "running" ? [{ label: "interrupt", shortcut: interruptKey() }] : []),
+          ...(entry?.running ? [{ label: "interrupt", shortcut: interruptKey() }] : []),
           { label: `show ${filter().active ? "inactive" : "active"}`, shortcut: toggleKey() },
         ]
       },
@@ -171,7 +212,7 @@ export function SessionsTab(props: { sessionID: string; visibleID?: string; onOp
         category: "Composer",
         run() {
           const entry = selectedEntry()
-          if (entry?.state !== "running") return
+          if (!entry?.running) return
           office.client.sessions
             .interrupt(entry.sessionID)
             .catch((error) => toast.show({ message: errorMessage(error), variant: "error" }))
@@ -216,18 +257,28 @@ export function SessionsTab(props: { sessionID: string; visibleID?: string; onOp
                     open(entry)
                   }}
                 >
-                  <box flexGrow={1} minWidth={0} flexDirection="row">
+                  <box flexGrow={1} minWidth={0} flexDirection="row" overflow="hidden">
                     <text
                       fg={active() ? selectedForeground(theme) : theme.text}
                       attributes={active() ? TextAttributes.BOLD : undefined}
                       wrapMode="none"
+                      flexShrink={0}
                     >
                       {entry.prefix}
-                      {HARNESS_TITLE[entry.harness]}: {display(entry.name)}
+                      {entry.title}
                     </text>
+                    <Show when={entry.note}>
+                      {(note) => (
+                        <text fg={active() ? selectedForeground(theme) : theme.warning} wrapMode="none" minWidth={0}>
+                          {" · "}
+                          {note()}
+                        </text>
+                      )}
+                    </Show>
                   </box>
-                  <text fg={active() ? selectedForeground(theme) : theme.textMuted} wrapMode="none">
-                    {STATUS[entry.state]}
+                  <text fg={active() ? selectedForeground(theme) : theme.textMuted} wrapMode="none" flexShrink={0}>
+                    {" "}
+                    {entry.status}
                   </text>
                 </box>
               )

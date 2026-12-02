@@ -49,6 +49,8 @@ type Answer = { status: number; error?: string; keys?: string[]; picked?: unknow
 
 /** A well-formed session id that neither office has. */
 const NO_SESSION = "01JZZZZZZZZZZZZZZZZZZZZZZZ"
+/** A well-formed run id that neither office has. */
+const NO_RUN = "01JZZZZZZZZZZZZZZZZZZZZZZX"
 /** A well-formed instrument id that neither office has. */
 const NO_INSTRUMENT = "01JZZZZZZZZZZZZZZZZZZZZZZY"
 const lan = { name: "Lan", handle: "lan", title: "QA", manager: "ngocbh" }
@@ -274,6 +276,12 @@ const STEPS: Step[] = [
     idle: true,
     schema: Ack,
   },
+  { name: "dismiss a chat's result", method: "POST", path: (c) => `/sessions/${c.id}/result/dismiss`, idle: true },
+  { name: "dismiss the result of a session neither office has", method: "POST", path: () => `/sessions/${NO_SESSION}/result/dismiss` },
+  { name: "read a run neither office has", method: "GET", path: () => `/runs/${NO_RUN}` },
+  { name: "the nodes of a run neither office has", method: "GET", path: () => `/runs/${NO_RUN}/nodes` },
+  { name: "a node view of a run neither office has", method: "GET", path: () => `/runs/${NO_RUN}/nodes/1/view` },
+  { name: "the model calls of a run neither office has", method: "GET", path: () => `/runs/${NO_RUN}/calls?node=work` },
   { name: "end a chat", method: "POST", path: (c) => `/sessions/${c.id}/end`, idle: true, schema: Ack },
   { name: "no such route", method: "GET", path: () => "/no/such/route" },
   { name: "a wrong method", method: "DELETE", path: () => "/people" },

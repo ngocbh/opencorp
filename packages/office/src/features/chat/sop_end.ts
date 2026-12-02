@@ -71,11 +71,21 @@ export function endAuthor(thread: SessionRecord): DeliveryBy {
   return { kind: "run", name: thread.name ?? thread.id, ...(run === undefined ? {} : { run }) }
 }
 
-/** The message ended thread `thread`'s starter gets: which thread it is, how it ended, and its result. Read from its
- *  row alone, so every send of it is the same send. */
+/** How thread `thread`'s messages to its starter say it came from: `started from here`, or `started here by @lan` for a
+ *  start someone other than the starter's approver typed there. Those messages are signed by the thread's run, whose
+ *  words they are, not by whoever started it, so only the text names them. Read from its row alone. */
+export function startedHere(thread: SessionRecord): string {
+  const by = thread.started_from?.trusted === false ? thread.opened_by : null
+  return by === null ? "started from here" : `started here by @${by}`
+}
+
+/** The message ended thread `thread`'s starter gets: which thread it is, who started it there when that isn't the
+ *  starter's approver (`startedHere`), how it ended, and its result. Read from its row alone, so every send of it is
+ *  the same send. */
 export function endMessage(thread: SessionRecord): string {
   const how = thread.status === "failed" ? "failed" : "ended"
-  return `The SOP thread ${thread.name ?? thread.id} (${thread.id}), started from here, has ${how}. Its result:\n\n${thread.result}`
+  const name = `${thread.name ?? thread.id} (${thread.id})`
+  return `The SOP thread ${name}, ${startedHere(thread)}, has ${how}. Its result:\n\n${thread.result}`
 }
 
 /** What the delivery of the threads' ends uses. */
