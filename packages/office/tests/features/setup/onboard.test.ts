@@ -904,7 +904,8 @@ test(
       const sock = path.join(dir, "office", "office.sock")
       expect((await request(sock, "GET", "/people")).status).toBe(401)
       const whoami = await request(sock, "GET", "/whoami", { headers: me.headers() })
-      expect(whoami.json()).toEqual({ person: "lan", device: me.device })
+      // It names the cloned company's CEO at HEAD too.
+      expect(whoami.json()).toEqual({ person: "lan", device: me.device, ceo: "ceo" })
     } finally {
       await fallback.stopProcess(launch(dir, { environ, userHome: dir }))
     }
