@@ -1070,7 +1070,7 @@ export function Prompt(props: PromptProps) {
     if (s?.instrument_of) {
       const harness = HARNESS_NAMES[s.harness] ?? s.harness
       const listed = office.state.instruments[s.instrument_of]?.find((i) => i.id === s.id)
-      const owner = office.person ?? sessionOwner(s, office.state.people)
+      const owner = office.person ?? sessionOwner(s, office.state.ceo)
       return {
         name: listed ? display(listed.name) : harness,
         harness: listed ? harness : undefined,

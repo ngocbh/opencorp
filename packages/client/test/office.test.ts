@@ -50,7 +50,7 @@ const reach = (id: string, status: Session["status"]) =>
   until(async () => Session.parse(await client().sessions.get(id)).status === status)
 
 test("who the office takes the client to be, its health, the people and the people in a folder", async () => {
-  expect(await client().whoami()).toEqual({ person: "ngocbh", device: null })
+  expect(await client().whoami()).toEqual({ person: "ngocbh", device: null, ceo: "ngocbh" })
   expect(Ack.parse(await client().health())).toEqual({ ok: true })
   const people = Person.array().parse(await client().people.list())
   expect(people.map((p) => p.handle)).toEqual(expect.arrayContaining(["minh", "ngocbh"]))

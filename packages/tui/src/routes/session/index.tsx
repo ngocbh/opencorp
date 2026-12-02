@@ -240,7 +240,7 @@ export function Session(props: SessionProps) {
   const promptRef = usePromptRef()
   const session = createMemo(() => office.state.sessions.find((s) => s.id === props.sessionID))
   // Who this TUI acts as: who the office said, else the session's owner.
-  const me = createMemo(() => office.person ?? sessionOwner(session(), office.state.people))
+  const me = createMemo(() => office.person ?? sessionOwner(session(), office.state.ceo))
   // The open cards here that this TUI's person answers: this session's own first, then, in a chat, its Codex and
   // Claude Code sessions'. The rest wait on someone else, and show as one line each (`elsewhere`).
   const cards = createMemo(() => familyQuestions(office.state, props.sessionID).filter((q) => addressedTo(q, me())))
@@ -252,7 +252,7 @@ export function Session(props: SessionProps) {
   const takeable = createMemo(() => {
     const person = me()
     if (person === undefined) return undefined
-    const owner = (sid: string) => sessionOwner(office.state.sessions.find((s) => s.id === sid), office.state.people)
+    const owner = (sid: string) => sessionOwner(office.state.sessions.find((s) => s.id === sid), office.state.ceo)
     return elsewhere().find((q) => owner(q.session_id) === person)
   })
   // A Codex session shows every open card above a prompt that stays; the first card or the prompt has the keys.
@@ -356,7 +356,7 @@ export function Session(props: SessionProps) {
    *  approver's own unread messages. */
   const mine = (message: Message) => {
     if (office.local) return false
-    const approver = sessionOwner(office.state.sessions.find((s) => s.id === viewID()), office.state.people)
+    const approver = sessionOwner(office.state.sessions.find((s) => s.id === viewID()), office.state.ceo)
     const me = office.person ?? approver
     return !!me && message.author === me && me === approver
   }
@@ -548,7 +548,7 @@ export function Session(props: SessionProps) {
       ? undefined
       : harnessFamily(office.state, props.sessionID).find((entry) => entry.sessionID === sessionID)?.name
   // The session's approver, whose word wins in it (`sessionOwner`).
-  const approver = () => sessionOwner(session(), office.state.people)
+  const approver = () => sessionOwner(session(), office.state.ceo)
   // In a Codex or Claude Code session an employee's chat drives, both the owner and the employee write to the
   // harness: each message is labelled with who sent it.
   const speaker = (message: Message) =>

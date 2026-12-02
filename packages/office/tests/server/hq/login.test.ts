@@ -78,7 +78,7 @@ test("the right password signs in", async () => {
   expect(r.status).toBe(200)
   expect(body).toMatchObject({ person: CEO, via: "login", issued_by: CEO, label: "Firefox on Linux" })
   expect(body).not.toHaveProperty("secret_sha256")
-  expect((await client.get("/api/whoami")).json()).toEqual({ person: CEO, device: body.name })
+  expect((await client.get("/api/whoami")).json()).toEqual({ person: CEO, device: body.name, ceo: CEO })
 })
 
 test("the cookie is the one pairing sets", async () => {

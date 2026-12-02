@@ -66,7 +66,7 @@ type Fixture = Data & {
   codes: Record<string, string>
   /** Overrides for /api/health: another office key, another build, or no build at all. */
   health: { officeApi?: string; build?: string; app?: null }
-  whoami: { person: string; device: string | null }
+  whoami: { person: string; device: string | null; ceo?: string | null }
   /** Milliseconds to hold a route's answer, by path ("/api/runs?parent" for reads of one run's children only). */
   delay: Record<string, number>
   /** A status to fail a route with (an `internal` error), or the whole error to answer, by path (as `delay`). */
@@ -286,7 +286,7 @@ async function api(req: Request, url: URL): Promise<Response> {
   if (runPath) return runRoute(url, runPath[1]!, runPath[2] ?? "", runPath[5], runPath[3], !!runPath[4])
   switch (p) {
     case "/api/whoami":
-      return json(state.whoami)
+      return json({ ceo: state.view.company?.ceo ?? null, ...state.whoami })
     case "/api/company":
       return json(state.view)
     case "/api/sessions": {

@@ -72,7 +72,7 @@ export function SessionsTab(props: { sessionID: string; visibleID?: string; onOp
       }),
     )
     const threads = pickerThreads(office.state, chat()).map((thread): SessionEntry => {
-      const me = office.person ?? sessionOwner(thread, office.state.people)
+      const me = office.person ?? sessionOwner(thread, office.state.ceo)
       return {
         sessionID: thread.id,
         prefix: "",

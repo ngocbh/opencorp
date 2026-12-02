@@ -106,6 +106,8 @@ export type FakeState = {
   rules: Record<string, RuleList>
   /** Each chat's live instruments, oldest first, by session id; their output is kept beside them. */
   instruments: Record<string, Instrument[]>
+  /** The company's CEO at HEAD as `/whoami` names them (null: none); the one human with no manager when unset. */
+  headCeo?: string | null
 }
 
 /** A run the fake's run reader serves: its summary, its node attempts oldest first, each attempt's view by its start
@@ -317,6 +319,8 @@ export function createFakeOffice(
   }
   const human = () => state.people.find((p) => p.kind === "human")?.handle ?? "ngocbh"
   const ceo = () => state.people.find((p) => p.kind === "human" && !p.manager)?.handle ?? human()
+  /** The CEO at HEAD, with the CEO's say over every chat and thread, as `/whoami` names them. */
+  const headCeo = () => (state.headCeo === undefined ? ceo() : state.headCeo)
 
   /**
    * Who a request with `header` acts as, as the office decides: a token must be one a human lists;
@@ -489,9 +493,9 @@ export function createFakeOffice(
     if (!LIVE.includes(s.status)) throw fail(409, "not_live", `session ${id} has no live run`)
     return s
   }
-  /** As the office: a session's people, its opener (a thread's person) and the CEO. */
+  /** As the office: a session's people, its opener (a thread's person) and the CEO at HEAD. */
   function peopleOf(s: Session): string[] {
-    return [...new Set([s.opened_by ?? ceo(), ceo()])]
+    return [...new Set([s.opened_by, headCeo()].filter((who): who is string => !!who))]
   }
   /** `@a or @b`, as the office's refusals name them. */
   const named = (people: string[]) => `only ${people.map((p) => `@${p}`).join(" or ")}`
@@ -1163,7 +1167,11 @@ export function createFakeOffice(
 
   const routes: [string, string, Handler][] = [
     ["GET", "/health", () => Response.json({ ok: true })],
-    ["GET", "/whoami", ({ actor, device }) => Response.json({ person: actor, device })],
+    [
+      "GET",
+      "/whoami",
+      ({ actor, device }) => Response.json({ person: actor, device, ceo: headCeo() }),
+    ],
     ["GET", "/hq", () => Response.json(hqStatus())],
     ["POST", "/hq/pair", ({ body, actor }) => Response.json(mintPair(body ?? {}, actor))],
     [

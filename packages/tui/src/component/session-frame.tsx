@@ -164,7 +164,7 @@ export function SessionFrame(props: { sessionID: string }) {
 
   // The session's approver, the one person whose keys its shells take (`sessionOwner`). Whether that is who this TUI
   // acts as.
-  const approver = () => sessionOwner(session(), office.state.people)
+  const approver = () => sessionOwner(session(), office.state.ceo)
   const approving = () => !!office.person && office.person === approver()
   // Whether the owner has typed text into the open shell since their last Enter, Ctrl-C or Ctrl-D, or until the office
   // gave their line back.

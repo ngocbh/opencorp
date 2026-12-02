@@ -2,17 +2,10 @@ import type { Person, Question, Session } from "@opencorp/protocol"
 
 /**
  * The session's owner, the one person whose keys its shells take and whose word wins in it: who opened it, else the
- * CEO, the company's human at the top of the org chart; with more than one there, it isn't known.
+ * company's CEO, `ceo`, as the office names them at HEAD (`OfficeState.ceo`); undefined when neither is known.
  */
-export function sessionOwner(session: Pick<Session, "opened_by"> | undefined, people: readonly Person[]) {
-  if (session?.opened_by) return session.opened_by
-  return ceoOf(people)
-}
-
-/** The company's CEO as far as `people` tell: its one human with no manager, else undefined. */
-export function ceoOf(people: readonly Person[]): string | undefined {
-  const top = people.filter((p) => p.kind === "human" && !p.manager)
-  return top.length === 1 ? top[0]!.handle : undefined
+export function sessionOwner(session: Pick<Session, "opened_by"> | undefined, ceo: string | null | undefined) {
+  return session?.opened_by || ceo || undefined
 }
 
 /**

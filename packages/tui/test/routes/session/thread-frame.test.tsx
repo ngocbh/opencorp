@@ -344,6 +344,34 @@ test("only the thread's person or the CEO gets Stop: anyone else's view shows no
   }
 })
 
+test("the CEO the office names at HEAD gets Stop, whoever tops the org chart", async () => {
+  const { fake, chat } = office()
+  const token = newToken()
+  // Ava reports to ngocbh, yet HEAD names her the CEO.
+  fake.state.people.push({
+    handle: "ava",
+    name: "Ava",
+    kind: "human",
+    title: "CEO",
+    manager: "ngocbh",
+    devices: [{ name: "pc", token_sha256: tokenSha256(token) }],
+  })
+  fake.state.people.push({ handle: "bo", name: "Bo", kind: "human", title: "R", manager: "ngocbh" })
+  fake.state.headCeo = "ava"
+  const t = thread(fake, chat, "his r1", { opened_by: "bo", run_ids: ["R1"] })
+  fake.putRun("R1", t.id)
+  const app = await bootFrame({ ...createStub(fake), person: "ava", token }, { sessionID: chat.id }, { width: 120, height: 34 })
+  try {
+    await app.until((f) => f.includes("@minh auto ·") && f.includes("his r1"))
+    await click(app, "his r1")
+    const f = await app.until((f) => pane(f).includes("@minh · his r1 · running"))
+    expect(pane(f)).toContain("ctrl+s stop")
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
 test("the CEO stops a thread whose person is someone else, and the pane says who stopped it", async () => {
   const { fake, chat } = office()
   fake.state.people.push({ handle: "ava", name: "Ava", kind: "human", title: "R", manager: "ngocbh" })

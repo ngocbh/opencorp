@@ -287,10 +287,14 @@ export function createOfficeSync(opts: {
     }
   }
 
-  /** The TUI's snapshot: everyone, who worked in `cwd`, the latest sessions, and `cwd`'s main sessions. */
+  /** The company's CEO at HEAD, as `/whoami` names them; null when it can't be read or names none. */
+  const readCeo = () => client.whoami().then((me) => me.ceo ?? null, () => null)
+
+  /** The TUI's snapshot: everyone, the CEO, who worked in `cwd`, the latest sessions, and `cwd`'s main sessions. */
   const defaultSnapshot: Snapshot = async () => {
-    const [people, folderPeople, sessions, here] = await Promise.all([
+    const [people, ceo, folderPeople, sessions, here] = await Promise.all([
       client.people.list(),
+      readCeo(),
       readFolderPeople(),
       client.sessions.list({ limit: SESSION_LIMIT }),
       // This folder's main sessions, so /sessions and --continue find older ones too.
@@ -298,6 +302,7 @@ export function createOfficeSync(opts: {
     ])
     return (s) => {
       s.people = cleanPeople(people)
+      s.ceo = ceo
       if (folderPeople) s.folderPeople = folderPeople
       for (const session of [...sessions, ...here]) upsertSession(s, session)
     }
@@ -565,11 +570,12 @@ export function createOfficeSync(opts: {
         for (const session of sessions) upsertSession(s, session)
       })
     },
-    /** Re-reads both people lists (there are no person events, e.g. after a hire). */
+    /** Re-reads both people lists and the CEO (there are no person events, e.g. after a hire). */
     async refreshPeople() {
-      const [people, folderPeople] = await Promise.all([client.people.list(), readFolderPeople()])
+      const [people, folderPeople, ceo] = await Promise.all([client.people.list(), readFolderPeople(), readCeo()])
       mutate((s) => {
         s.people = cleanPeople(people)
+        s.ceo = ceo
         if (folderPeople) s.folderPeople = folderPeople
       })
     },

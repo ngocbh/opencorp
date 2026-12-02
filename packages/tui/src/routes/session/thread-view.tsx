@@ -18,7 +18,7 @@ import { QuestionCard } from "../chat/card"
 import { PaneKeys } from "./instrument-view"
 import { PermissionPrompt } from "./permission"
 import { RunView } from "./run-view"
-import { addressedTo, ceoOf, sessionOwner } from "./speakers"
+import { addressedTo, sessionOwner } from "./speakers"
 import { liveThread, pauseNote, stateOf, statusOf, threadName, useRunEnds } from "./threads"
 
 /** The pane's keys while a thread's Stop waits for a y or an n. */
@@ -58,7 +58,7 @@ export function ThreadPane(props: {
   onMount(() => void office.syncSession(props.sessionID).catch(() => {}))
 
   const people = () => office.state.people
-  const approver = createMemo(() => sessionOwner(thread(), people()))
+  const approver = createMemo(() => sessionOwner(thread(), office.state.ceo))
   const me = createMemo(() => office.person ?? approver())
   // The frame opens only a thread the state holds; until then it reads as ended.
   const state = createMemo(() => {
@@ -83,7 +83,7 @@ export function ThreadPane(props: {
   const dismissable = createMemo(() => {
     const t = thread()
     if (!t || result() === null || t.result_dismissed_at) return false
-    return me() !== undefined && dismissers(t, ceoOf(people()), starter()).includes(me()!)
+    return me() !== undefined && dismissers(t, office.state.ceo, starter()).includes(me()!)
   })
   // A live SOP thread may take messages; the office says when its flow has no inbox of them, which every view of the
   // thread then knows. The box that heard it stays, holding what was typed, but sends nothing more; the next has none.
@@ -96,7 +96,7 @@ export function ThreadPane(props: {
   // Only its people stop a thread, its person and the CEO: the office refuses anyone else.
   const stoppable = createMemo(() => {
     const t = thread()
-    return !!t && live() && me() !== undefined && sessionPeople(t, ceoOf(people())).includes(me()!)
+    return !!t && live() && me() !== undefined && sessionPeople(t, office.state.ceo).includes(me()!)
   })
   const [confirming, setConfirming] = createSignal(false)
   createEffect(() => {

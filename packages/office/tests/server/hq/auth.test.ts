@@ -147,7 +147,7 @@ test("a valid cookie acts as its person", async () => {
   const client = await web(hq)
   const [session, cookie] = await hq.sessions.issue(CEO, { issuedBy: CEO, label: null })
   client.cookies.set(`opencorp_hq_${PORT}`, cookie)
-  expect((await client.get("/api/whoami")).json()).toEqual({ person: CEO, device: session.name })
+  expect((await client.get("/api/whoami")).json()).toEqual({ person: CEO, device: session.name, ceo: CEO })
 })
 
 test("a cookie named for another port doesnt count", async () => {

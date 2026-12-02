@@ -12,6 +12,7 @@ import { VERSION } from "@opencorp/protocol/version"
 import type { z } from "zod"
 import { DeviceRefused, addDevice, login, mayChangePerson, removeDevice, setPassword } from "../../runtime/auth/devices.ts"
 import { BUILT_FROM } from "../../util/checkout.ts"
+import { ceoAtHead } from "../../runtime/sessions/people.ts"
 import { actingPerson } from "../auth.ts"
 import { HttpError, type Route } from "../http.ts"
 import type { RequestContext } from "../office.ts"
@@ -19,9 +20,13 @@ import { served } from "./people.ts"
 
 type Person = z.output<typeof PersonSchema>
 
-/** `{person: handle, device: name | null}`: who this request acts as, and from which device. */
-export function whoami(ctx: RequestContext): { person: string; device: string | null } {
-  return { person: actingPerson(ctx), device: ctx.device }
+/** `{person: handle, device: name | null, ceo: handle | null}`: who this request acts as, from which device, and the
+ *  company's CEO at HEAD (`ceoAtHead`), who has the CEO's say over every chat and thread. */
+export async function whoami(
+  ctx: RequestContext,
+): Promise<{ person: string; device: string | null; ceo: string | null }> {
+  const person = actingPerson(ctx)
+  return { person, device: ctx.device, ceo: await ceoAtHead(ctx.office.snapshots) }
 }
 
 /** The person `change` leaves, as served; a `DeviceRefused` is its HTTP error. */
