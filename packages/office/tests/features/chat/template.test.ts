@@ -3,6 +3,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { inspectRun } from "@ngocbh/yian/run"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { readFlow } from "../../../src/company/flow_yaml.ts"
 import { loadConfined } from "../../../src/company/flows.ts"
@@ -409,11 +410,11 @@ test("an interrupted reply with no text adds no empty assistant message to the n
   expect(assistants.filter((m) => !m.content && !m.tool_calls)).toEqual([])
 })
 
-test("a standing interrupt after a send and before its reply starts stops that reply and the next message is answered", async () => {
+test("an interrupt for the turn after a send and before its reply starts stops that reply and the next message is answered", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Answering both." })
   const job = await waitingChat(fake)
-  const stop = { id: "cut", op: "interrupt", inbox: "messages", standing: true } as const
+  const stop = { id: "cut", op: "interrupt", inbox: "messages", until: "turn" } as const
   const stopped = await advance(job, fake, [send("s1", "one"), stop])
   expect(stopped.replies.find((reply) => reply.id === "cut")).toEqual({
     type: "deliver_reply",
@@ -438,21 +439,23 @@ test.each([
   ["a steer", send],
   ["a queued message", queue],
 ] as const)(
-  "Esc's interrupt landing after the turn took %s and before its reply starts appends nothing, and the turn runs in full",
+  "Esc's interrupt fenced before the turn took %s appends nothing, and the turn runs in full",
   async (_, message) => {
     const fake = await fakeLlm()
     fake.script({ content: "Booked." })
     const job = await waitingChat(fake)
     const before = interrupts(job.log)
-    // As when the reply ended just before Esc reached the run: the next turn's take has the message, its reply not
-    // yet started, and no agent reads the inbox.
-    const esc = { id: "cut", op: "interrupt", inbox: "messages", standing: false } as const
+    // As when the reply ended just before Esc reached the run: the view showed the turn before, and the next turn's
+    // take has the message since.
+    const seen = inspectRun(job.log).lastSeq!
+    const esc = { id: "cut", op: "interrupt", inbox: "messages", until: "turn", seen } as const
     const rec = await advance(job, fake, [message("m1", "Then book the hotel."), esc])
     expect(rec.replies.find((reply) => reply.id === "cut")).toEqual({
       type: "deliver_reply",
       id: "cut",
       seq: null,
       closed: [],
+      turn_over: true,
     })
     expect(interrupts(job.log)).toEqual(before)
     expect(fake.requests()).toHaveLength(1)
@@ -463,6 +466,37 @@ test.each([
     expect(waitingAt(rec)).toEqual(["chat#1/heard"])
   },
 )
+
+test("Esc fenced before the presser's own send, which their view hadn't shown, stops the turn that send starts", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Answering after all." })
+  const job = await waitingChat(fake)
+  // The view showed the run waiting; the person's message reached the office before their Esc, which carries who
+  // pressed it.
+  const seen = inspectRun(job.log).lastSeq!
+  const lan = { kind: "user", name: "lan" } as const
+  const sent = { ...send("s1", "Book it.", "lan"), by: lan }
+  const esc = { id: "cut", op: "interrupt", inbox: "messages", until: "turn", seen, by: lan } as const
+  const stopped = await advance(job, fake, [sent, esc])
+  expect(stopped.replies.find((reply) => reply.id === "cut")).toEqual({
+    type: "deliver_reply",
+    id: "cut",
+    seq: expect.any(Number),
+    closed: [],
+    turn_over: false,
+  })
+  expect(fake.requests()).toEqual([])
+  expect(succeeded(stopped, "chat#0/reply").map((reply) => [reply.interrupted, reply.output])).toEqual([[true, null]])
+  // Anyone else's Esc with the same fence finds that turn over: it wasn't theirs, and their view didn't show it.
+  const other = await waitingChat(fake)
+  const before = inspectRun(other.log).lastSeq!
+  const bo = { id: "cut", op: "interrupt", inbox: "messages", until: "turn", seen: before, by: { kind: "user", name: "bo" } } as const
+  const rec = await advance(other, fake, [{ ...send("s1", "Book it.", "lan"), by: lan }, bo])
+  expect(rec.replies.find((reply) => reply.id === "cut")).toMatchObject({ seq: null, turn_over: true })
+  expect(succeeded(rec, "chat#0/reply").map((reply) => [reply.interrupted, reply.output])).toEqual([
+    [false, "Answering after all."],
+  ])
+})
 
 test("the author of a message reaches the request", async () => {
   const fake = await fakeLlm()
@@ -554,7 +588,7 @@ test("an interrupt sent with a message over budget folds once and stops that tur
   const fake = await fakeLlm()
   fake.script({ content: "SUMMARY-OF-TURN-0" }, { content: "SUMMARY-OF-TURN-1" }, { content: "Hello." })
   const job = await waitingChat(fake, "chat", { history: LONG })
-  const stop = { id: "cut", op: "interrupt", inbox: "messages", standing: true } as const
+  const stop = { id: "cut", op: "interrupt", inbox: "messages", until: "turn" } as const
   const stopped = await advance(job, fake, [send("s1", "next"), stop])
   expect(fake.requests().length).toBe(1)
   expect(summarizes(fake, 0)).toBe(true)

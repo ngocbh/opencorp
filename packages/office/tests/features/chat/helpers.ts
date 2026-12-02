@@ -402,7 +402,7 @@ export async function interruptMidReply(
   }
   expect(await worker.deliver(send("queued", "queued"))).toBe(true)
   await waitFor(() => cut.replies.some((reply) => reply.id === "queued"), { timeout: 10_000, what: "the send" })
-  expect(await worker.deliver({ id: "cut", op: "interrupt", inbox: "messages", standing: false })).toBe(true)
+  expect(await worker.deliver({ id: "cut", op: "interrupt", inbox: "messages", until: "turn" })).toBe(true)
   await waitFor(() => cut.replies.some((reply) => reply.id === "cut"), { timeout: 10_000, what: "the interrupt" })
   fake.release()
   expect(await worker.wait()).not.toBeNull()

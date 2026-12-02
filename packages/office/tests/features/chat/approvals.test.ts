@@ -524,8 +524,8 @@ test("Esc closes an open approval card as interrupted, and nothing runs", async 
   expect(h.store.getQuestion(q!.id)).toMatchObject({ status: "consumed", answer: INTERRUPTED, answer_kind: "interrupted" })
   await waitFor(() => status(h, id) === "idle", { what: "the turn's end" })
   expect(await calls(h, id)).toEqual([["interrupted", null]])
-  // The turn waiting on the card was cut, with no Stop left standing: the next message's turn answers in full.
-  expect(interrupts(runLog(h, id))).toEqual([{ inbox: "messages", nodes: [expect.stringMatching(/\/reply$/)], standing: false }])
+  // The turn waiting on the card was cut, which used its interrupt up: the next message's turn answers in full.
+  expect(interrupts(runLog(h, id))).toEqual([{ inbox: "messages", nodes: [expect.stringMatching(/\/reply$/)] }])
   await h.harness.prompt(id, "fine, skip it")
   await replied(h, id, "Not listed, then.")
 })

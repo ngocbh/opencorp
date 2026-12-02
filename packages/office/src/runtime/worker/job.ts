@@ -40,16 +40,18 @@ export function byPerson(handle: string | null | undefined): { by?: DeliveryBy }
 }
 
 /** One yian host call the worker makes on the run, with the id its `deliver_reply` answers, and `by`, who makes it,
- *  for a send, a complete, a release or a withdraw. A `send` with a `key` appends nothing when the run already has a
+ *  for a send, a complete, a release, a withdraw or an interrupt. A `send` with a `key` appends nothing when the run already has a
  *  send with that key, value and `by`, so a send retried or sent again by a new worker isn't doubled. A `withdraw`
  *  takes back every send of the inbox nothing has read yet, or with `events` those of the sends it names that `by`
  *  made and nothing has read yet, and its reply lists them (`withdrawn`: each one's seq and value), in send order;
  *  with `events`, it also lists those already read (`already_read`) and those an earlier withdraw took back
  *  (`already_withdrawn`), and a seq that is no send of `by`'s to the inbox is refused `unknown_send`. A `release` runs a
  *  call the office's gate held, once, with `note` kept in the run log; a second release of it appends nothing
- *  (`seq: null`). An `interrupt` cuts the agents reading `inbox` now; with `standing`, its Stop also stands for one
- *  that opens the inbox before the run next picks up from it, and without, it appends nothing when none reads it
- *  (`seq: null`). */
+ *  (`seq: null`). An `interrupt` is yian's: `until: "turn"` cuts the agents reading `inbox`, or with none the first to
+ *  open it before the run's next take, and `until: "now"` only those reading it now. `seen`, when given, is the seq of
+ *  the last record the person's view showed, raised to their own newest send after it (`by`'s): when a take came
+ *  after it, the turn they meant is over, only its agents still reading are cut, and with none nothing is appended
+ *  (`seq: null`, `turn_over`). */
 export const Delivery = z.discriminatedUnion("op", [
   z.strictObject({
     id: deliveryId,
@@ -81,7 +83,14 @@ export const Delivery = z.discriminatedUnion("op", [
     events: z.array(z.number().int().positive()).min(1).readonly().optional(),
     by: DeliveryBy.optional(),
   }),
-  z.strictObject({ id: deliveryId, op: z.literal("interrupt"), inbox: z.string(), standing: z.boolean() }),
+  z.strictObject({
+    id: deliveryId,
+    op: z.literal("interrupt"),
+    inbox: z.string(),
+    until: z.enum(["turn", "now"]),
+    seen: z.number().int().min(0).optional(),
+    by: DeliveryBy.optional(),
+  }),
   z.strictObject({ id: deliveryId, op: z.literal("cancel") }),
 ])
 export type Delivery = z.output<typeof Delivery>

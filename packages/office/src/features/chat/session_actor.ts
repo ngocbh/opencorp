@@ -5,7 +5,6 @@ import path from "node:path"
 import { type Scheduler, SLEEP_CHUNK_MS } from "@ngocbh/yian/platform"
 import {
   inspectRun,
-  iterRunRecordsBackwards,
   type LiveViewCall,
   pendingCalls,
   type RunInspection,
@@ -1370,7 +1369,7 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Esc: interrupts the workspace and the terminal (a command the agent waits on stops), answers the office tool
-   * calls in flight `INTERRUPTED_CALL`, and interrupts the turn at work (`escStands`): through its worker while one
+   * calls in flight `INTERRUPTED_CALL`, and interrupts the turn at work, for that turn only: through its worker while one
    * runs the run (over the cost cap, unless ending, only while a reply node runs), else, while the agent waits on a
    * model question, through a worker spawned for it; else nothing runs to stop. Notes that come after it wait for the
    * next person's message.
@@ -1422,12 +1421,7 @@ export class SessionActor implements LiveCalls {
         withdrawal.answer.catch(() => this.#post("a withdraw's end", () => this.#withdrawEnded(withdrawal)))
         for (const p of withdraws) await this.#give(p)
       }
-      const p = new Pending({
-        id: newId(),
-        op: "interrupt",
-        inbox: chat.inbox,
-        standing: escStands(this.#logOf(this.#runId!), chat) ?? !(this.#replying() || this.#agentWaits()),
-      })
+      const p = new Pending({ id: newId(), op: "interrupt", inbox: chat.inbox, until: "turn" })
       this.#interrupt = p
       await this.#deliver(p)
       return p
@@ -1999,8 +1993,9 @@ export class SessionActor implements LiveCalls {
     // A run call at work that was given a message since its turn last waited may be starting that turn's reply, which
     // this actor hasn't heard of yet (the take read it, the reply's frame isn't here): stopped too, as Esc stops one.
     const working = run !== null && run.worker !== null && run.outcome === null && run.turnPending
-    // Standing: the session ends, so a turn that starts before the close lands is stopped before its model call.
-    if (replying || working || this.#agentWaits()) ops.unshift({ id: newId(), op: "interrupt", inbox, standing: true })
+    // For the turn, with no fence: the session ends, so a turn that starts before the close lands is stopped before
+    // its model call.
+    if (replying || working || this.#agentWaits()) ops.unshift({ id: newId(), op: "interrupt", inbox, until: "turn" })
     let spawn = false
     for (const op of ops) spawn = (await this.#give(new Pending(op))) || spawn
     // A reply running over the cap stops; its exit ends the session, as a stopped reply's does.
@@ -5302,37 +5297,6 @@ function nodePath(id: unknown, provider: Provider | null): string {
 function failedAt(outcome: Frame, provider: Provider | null): string {
   const failure = failureOf(outcome)
   return `failed at ${nodePath(failure.node_id, provider)}: ${typeName(redactKey(failure.cause_type, provider))}`
-}
-
-/** How far back from its end `escStands` reads a run's log for its turn's phase. */
-const PHASE_BYTES = 16 << 20
-
-/**
- * Whether Esc's interrupt of the chat run at `log` stands, by the phase of its latest turn as the log's newest start
- * of one of the turn's nodes says; null when the log can't say within `PHASE_BYTES` or can't be read.
- *
- * Before the turn's reply has started (its take, route and context, the fold's own model call among them), it stands:
- * none of those reads the inbox, so an interrupt that didn't stand would cut nothing and the turn would run on. The
- * Stop cuts the reply as it opens, before its model call, and the fold's result is kept. Once the reply has started,
- * or has ended, it doesn't stand: it cuts the reply at work, and a turn that ended can't leave a Stop that swallows
- * the next turn, one a message sent meanwhile starts. The phase is the log's as Esc reads it, so one race is left: a
- * reply that starts and ends between this read and the interrupt landing leaves the Stop for the next turn's reply.
- * A stop scoped to one turn would close it (yian#1853).
- */
-export function escStands(log: string, chat: ChatFlow): boolean | null {
-  try {
-    let end: number | null = null
-    for (const entry of iterRunRecordsBackwards(log, { kinds: ["node_started"], payloads: false, maxLineBytes: LINE_CAP })) {
-      end ??= entry.end
-      if (end - entry.offset > PHASE_BYTES) return null
-      if (chat.isReply(entry.nodeId)) return false
-      if (chat.isTurn(entry.nodeId) || chat.inContext(entry.nodeId)) return true
-    }
-    // No turn has started yet: the first one's reply is ahead.
-    return true
-  } catch {
-    return null
-  }
 }
 
 /** `frame` with its `refused` reason kept only when it reads as one (else `refused`) and its `failed` only when it
