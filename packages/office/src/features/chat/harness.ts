@@ -1173,10 +1173,11 @@ export class ChatHarness implements SessionHarness {
 
   /** Esc (the Claude Code, Codex or chat actor's interrupt). `by`, the person who pressed it, must be one of the
    *  session's people (`checkAct`) unless it is a card's stop, which names its `question` and is its addressee's; once
-   *  the interrupt is taken they are kept as who last pressed Esc on it. */
+   *  the interrupt is taken they are kept as who last pressed Esc on it. `seen`, the newest message their view shows,
+   *  fences a chat's or an SOP thread's interrupt (`SessionActor.interrupt`). */
   async interrupt(
     sessionId: string,
-    { question = null, by = null }: { question?: string | null; by?: string | null } = {},
+    { question = null, by = null, seen = null }: { question?: string | null; by?: string | null; seen?: string | null } = {},
   ): Promise<void> {
     if (by !== null && question === null) await this.#mayAct(sessionId, by, "press Esc on")
     const claude = this.#claudeFor(sessionId)
@@ -1184,7 +1185,7 @@ export class ChatHarness implements SessionHarness {
     // A Claude Code session has no cards, so no question reaches it; nor does a Codex card have a stop.
     if (claude) await claude.interrupt(sessionId)
     else if (codex) await codex.interrupt(sessionId)
-    else await this.#actor(sessionId).interrupt({ question })
+    else await this.#actor(sessionId).interrupt({ question, by, seen })
     if (by !== null) this.store.interruptedBy(sessionId, by)
   }
 

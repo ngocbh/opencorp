@@ -30,9 +30,24 @@ const failure = (p: Promise<unknown>): Promise<any> =>
 
 test("a browser write with no body sends {} as JSON", async () => {
   const { seen, base } = serve()
-  await createOfficeClient({ baseUrl: base }).sessions.interrupt("S1")
+  await createOfficeClient({ baseUrl: base }).sessions.end("S1")
   expect(seen).toEqual([
-    { method: "POST", path: "/api/sessions/S1/interrupt", query: "", type: "application/json", body: "{}" },
+    { method: "POST", path: "/api/sessions/S1/end", query: "", type: "application/json", body: "{}" },
+  ])
+})
+
+test("Esc and a card's stop send what the view saw, or an empty body", async () => {
+  const { seen, base } = serve()
+  const client = createOfficeClient({ baseUrl: base })
+  await client.sessions.interrupt("S1", { seen: "R1:000000000007" })
+  await client.sessions.interrupt("S1")
+  await client.questions.stop("Q1", { seen: "R1:000000000007" })
+  await client.questions.stop("Q1")
+  expect(seen.map((r) => [r.path, r.body])).toEqual([
+    ["/api/sessions/S1/interrupt", '{"seen":"R1:000000000007"}'],
+    ["/api/sessions/S1/interrupt", "{}"],
+    ["/api/questions/Q1/stop", '{"seen":"R1:000000000007"}'],
+    ["/api/questions/Q1/stop", "{}"],
   ])
 })
 
@@ -46,8 +61,8 @@ test("a socket write with no body still sends none", async () => {
   const dir = mkdtempSync("/tmp/oct-")
   onStop(() => rmSync(dir, { recursive: true, force: true }))
   const { seen } = serve({ unix: path.join(dir, "o.sock") })
-  await createOfficeClient({ socket: path.join(dir, "o.sock") }).sessions.interrupt("S1")
-  expect(seen).toEqual([{ method: "POST", path: "/sessions/S1/interrupt", query: "", type: null, body: "" }])
+  await createOfficeClient({ socket: path.join(dir, "o.sock") }).sessions.end("S1")
+  expect(seen).toEqual([{ method: "POST", path: "/sessions/S1/end", query: "", type: null, body: "" }])
 })
 
 test("a base URL's trailing slashes are dropped", async () => {

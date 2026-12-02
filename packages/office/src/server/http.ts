@@ -37,6 +37,8 @@ export interface Route<C> {
   guard?(ctx: C, params: Params): void | Promise<void>
   /** The request body's schema; the body is read after the guard, and the handler gets the parsed value. */
   body?: z.ZodType
+  /** The request may send no body, which `body` then reads as `{}`: a route whose body only adds to what it does. */
+  optionalBody?: true
   /** The reply schema; its `parse` fills defaults. */
   reply?: z.ZodType
   /** Returns a JSON value or a `RawReply`: `undefined` (without a reply schema) is a 500. */
@@ -412,7 +414,7 @@ export function requestListener<C>(
       if (route.body) {
         const buf = given ?? (await readBody(req, controller.signal, res))
         unread = {}
-        body = parseBody(route.body, buf)
+        body = route.optionalBody && buf.length === 0 ? parseBody(route.body, Buffer.from("{}")) : parseBody(route.body, buf)
       }
       const value = await route.handler(ctx, params!, body)
       if (value instanceof RawReply) {

@@ -538,6 +538,55 @@ test("a user message mid reply comes before what the model says after reading it
   ])
 })
 
+test("what a view showed with its newest message: where a person's message was read, else that message's own record", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    { content: "Working", tool_calls: [{ id: "c1", name: "toolbox_stub" }] },
+    { content: "Planned." },
+    { content: "Booked." },
+  )
+  const runs = tempDir()
+  const job = await waitingChat(fake, "chat", {}, { runs })
+  // During the reply's tool call: a steer it reads, and a queued message the next turn's take reads once it ends.
+  class Sending extends TemplateOffice {
+    override async toolCall(worker: TestWorker, group: string, name: string, args: Record<string, unknown>) {
+      for (const delivery of [send("during", "Also mention Rome."), queue("q1", "Then book it.")]) {
+        await worker.deliver(delivery)
+        await waitFor(() => this.replies.some((reply) => reply.id === delivery.id), { what: "the send" })
+      }
+      return await super.toolCall(worker, group, name, args)
+    }
+  }
+  await run(advanceJob(job, { deliver: [send("s1", "Plan the trip.")] }), new Sending(), { env: fake.env() })
+  await apply(job, fake, [queue("q2", "And a car.")])
+  const transcript = new Transcript(runs)
+  const read = transcript.messages(newId(), ["r1"])
+  expect(texts(read).map(([, t]) => t[0])).toEqual([
+    "Plan the trip.", "Working", "Also mention Rome.", "Planned.", "Then book it.", "Booked.", "And a car.",
+  ])
+  const [plan, working, rome, planned, book, booked, car] = read as [Message, Message, Message, Message, Message, Message, Message]
+  const seqOf = (m: Message) => Number(m.id.split(":")[1])
+  const takes = [...iterRunRecords(job.log, { kinds: ["pool_commit"] })]
+    .filter((entry) => (entry.envelope.record as PoolCommitRecord).take != null)
+    .map((entry) => entry.seq)
+  const steer = [...iterRunRecords(job.log, { kinds: ["node_step"] })].find(
+    (entry) => (entry.envelope.record as unknown as { step: Step }).step.kind === "steer",
+  )!
+  // Each person's message at the record that read it: a turn's take commit (the second turn's read it unsent to a
+  // waiting take, after the send), or the reply's steer step.
+  expect(transcript.shown("r1", plan.id)).toBe(takes[0]!)
+  expect(transcript.shown("r1", rome.id)).toBe(steer.seq)
+  expect(transcript.shown("r1", book.id)).toBe(takes[1]!)
+  expect(takes[1]!).toBeGreaterThan(seqOf(book))
+  // An assistant message at its own record, and a send no one has read at its send.
+  for (const m of [working, planned, booked]) expect(transcript.shown("r1", m.id)).toBe(seqOf(m))
+  expect(car.unread).toBe(true)
+  expect(transcript.shown("r1", car.id)).toBe(seqOf(car))
+  // Another run's message, or no message id, says nothing.
+  expect(transcript.shown("r2", plan.id)).toBeNull()
+  expect(transcript.shown("r1", "r1:plan")).toBeNull()
+})
+
 test("a send stays unread until a take or a steer reads it, and a withdrawn one shows no more", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Working", tool_calls: [{ id: "c1", name: "toolbox_stub" }] }, { content: "Rome." })

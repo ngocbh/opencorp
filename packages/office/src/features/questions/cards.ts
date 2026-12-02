@@ -259,9 +259,13 @@ export class Cards {
    * (nothing ran to close it), or the chat has no run to interrupt, it is answered `interrupted` as for any other model
    * question: as `by`, and its run carries on. A question asked of someone else never stops the chat, taken or not: it
    * is answered `interrupted` so. Refused 409 `not_open` while another stop of it, an answer that came first or another
-   * Esc is under way, and 409 `ending` while its chat ends.
+   * Esc is under way, and 409 `ending` while its chat ends. `seen`, the newest message the stopping view shows, fences
+   * the Esc as it fences Esc on the chat.
    */
-  async stop(questionId: string, { by = null }: { by?: string | null } = {}): Promise<QuestionRecord> {
+  async stop(
+    questionId: string,
+    { by = null, seen = null }: { by?: string | null; seen?: string | null } = {},
+  ): Promise<QuestionRecord> {
     const question = this.#open(questionId)
     await this.#answerer(question, by)
     this.#offers(question, "stop")
@@ -277,7 +281,7 @@ export class Cards {
       const own = question.source === "approval" || (question.source === "ask_question" && question.asked_to === null)
       if (main && own) {
         try {
-          await this.actor.interrupt(asker.id, { question: questionId, by })
+          await this.actor.interrupt(asker.id, { question: questionId, by, seen })
         } catch (error) {
           // Its run is gone: answer the question alone. An answer or End that came first wins.
           if (!(error instanceof HarnessError) || error.code === "not_open" || error.code === "ending") throw error

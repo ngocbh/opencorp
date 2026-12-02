@@ -27,8 +27,13 @@ export interface CardActor {
    *  `HarnessError` when the session has no run to stop. A card's stop names its `question`: refused 409
    *  `not_open` unless it is open with no other interrupt under way, and 409 `ending` while the session ends. `by`,
    *  when given, is the person who pressed it, kept as who last did; without a `question` they must be one of the
-   *  session's people (`checkPeople`: 403 `not_your_chat` or `forbidden`). */
-  interrupt(sessionId: string, options?: { question?: string | null; by?: string | null }): Promise<void>
+   *  session's people (`checkPeople`: 403 `not_your_chat` or `forbidden`). `seen` is the id of the newest message the
+   *  view they pressed it in shows that isn't unread: only the turn it showed, or one their own message started since,
+   *  is stopped. */
+  interrupt(
+    sessionId: string,
+    options?: { question?: string | null; by?: string | null; seen?: string | null },
+  ): Promise<void>
 }
 
 /** The office's harness for the session routes: the card actions, plus what the session routes call. Each call

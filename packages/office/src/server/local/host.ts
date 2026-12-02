@@ -589,12 +589,16 @@ export class LocalHost {
     return this.prompt(text, by)
   }
 
-  /** Esc: stops the running reply, its calls, Auto's checks on held calls and the feature acts still running; its
-   *  held calls close, their cards answered interrupted. The session stays open. */
-  async interrupt(): Promise<void> {
+  /** Esc by `by`: stops the running reply, its calls, Auto's checks on held calls and the feature acts still running;
+   *  its held calls close, their cards answered interrupted. The interrupt lasts the turn, fenced as the office's is by
+   *  `seen`, the newest message `by`'s view shows that isn't unread (`Transcript.shown`). The session stays open. */
+  async interrupt({ seen = null, by = null }: { seen?: string | null; by?: string | null } = {}): Promise<void> {
     this.#live()
     this.#stopCalls()
-    await this.#deliver({ id: newId(), op: "interrupt", inbox: MAIN_CHAT.inbox, until: "turn" }, (frame) => {
+    const shown = seen === null ? null : this.#transcript.shown(this.#runId, seen)
+    const fence = shown === null ? {} : { seen: shown }
+    const esc: Delivery = { id: newId(), op: "interrupt", inbox: MAIN_CHAT.inbox, until: "turn", ...fence, ...byPerson(by) }
+    await this.#deliver(esc, (frame) => {
       if (!Array.isArray(frame.closed)) return
       for (const callId of frame.closed) {
         this.#closedCall(String(callId), "interrupted")
@@ -694,17 +698,18 @@ export class LocalHost {
     return { ...answered }
   }
 
-  /** Stops the asker of open question `id` as `by`, who must be its addressee, the owner: Esc on the chat, which
-   *  closes its held calls, so the card is answered interrupted; a card the interrupt left open is answered so as
-   *  `by`. Throws `HarnessError` 404 `not_found`, 403 `forbidden`, or 409 `not_open` or `ending`/`not_live`. */
-  async stopQuestion(id: string, by: string): Promise<QuestionRecord> {
+  /** Stops the asker of open question `id` as `by`, who must be its addressee, the owner: Esc on the chat, fenced by
+   *  `seen` as Esc is, which closes its held calls, so the card is answered interrupted; a card the interrupt left open
+   *  is answered so as `by`. Throws `HarnessError` 404 `not_found`, 403 `forbidden`, or 409 `not_open` or
+   *  `ending`/`not_live`. */
+  async stopQuestion(id: string, by: string, seen: string | null = null): Promise<QuestionRecord> {
     const held = this.#held.get(id)
     if (held === undefined) throw new HarnessError(404, "not_found", `no question ${id}`)
     if (!mayAnswer(held.question, { person: by })) {
       throw new HarnessError(403, "forbidden", `only @${held.question.addressee} may stop this card`)
     }
     if (held.question.status !== "open") throw new HarnessError(409, "not_open", `question ${id} is not open`)
-    await this.interrupt()
+    await this.interrupt({ seen, by })
     await waitUntil(() => held.question.status !== "open", STOP_WAIT_MS)
     if (held.question.status === "open") this.#answer(held, INTERRUPTED, "interrupted", by)
     return { ...held.question }

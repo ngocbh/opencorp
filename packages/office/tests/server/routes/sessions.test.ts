@@ -1387,6 +1387,26 @@ test("a queued message is the next turn's, whether the reply ends or Esc stops i
   ])
 })
 
+test("Esc names the newest message its view shows: a turn that ended before it landed leaves the next one to answer", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake)
+  const { sock } = await served(h.office)
+  fake.script({ content: "Working", hold: 30 }, { content: "Booked.", hold: 30 })
+  const sid = await open(h, sock)
+  expect((await post(sock, `/sessions/${sid}/prompt`, { text: "Plan the trip." })).json()).toEqual({ ok: true })
+  await fake.waitForRequests(1, 30_000)
+  expect((await post(sock, `/sessions/${sid}/queue`, { text: "Then book it." })).json()).toEqual({ ok: true })
+  // The view shows the reply at work, and the queued message unread; the reply ends before the Esc lands.
+  const seen = (await messagesOf(sock, sid)).findLast((m) => !m.unread)!.id
+  fake.release()
+  await fake.waitForRequests(2, 30_000)
+  expect((await post(sock, `/sessions/${sid}/interrupt`, { seen })).json()).toEqual({ ok: true })
+  fake.release()
+  await waitFor(() => chatStatus(h, sid) === "idle", { what: "the queued turn" })
+  const replies = (await messagesOf(sock, sid)).filter((m) => m.role === "assistant")
+  expect(replies.map((m) => (m.parts.at(-1) as { text: string }).text)).toEqual(["Working", "Booked."])
+})
+
 test("a chat whose flow keeps no queue refuses a queued message, and a move there leaves the steer a steer", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { files: { "shared/flows/chat.yaml": UNQUEUED_CHAT_FLOW } })
@@ -1531,6 +1551,7 @@ const BAD_CHAT_REQUESTS: [string, string, unknown, number, string][] = [
   ["prompt missing 404", `/sessions/${ULID}/prompt`, { text: "hi" }, 404, "not_found"],
   ["prompt empty 422", `/sessions/${ULID}/prompt`, { text: "" }, 422, "invalid_body"],
   ["interrupt missing 404", `/sessions/${ULID}/interrupt`, null, 404, "not_found"],
+  ["interrupt seen a number 422", `/sessions/${ULID}/interrupt`, { seen: 7 }, 422, "invalid_body"],
   ["end missing 404", `/sessions/${ULID}/end`, null, 404, "not_found"],
   ["cost cap missing 404", `/sessions/${ULID}/cost-cap`, { cost_cap_usd: 1 }, 404, "not_found"],
   ["model missing 404", `/sessions/${ULID}/model`, { connection: "office", model: "stub" }, 404, "not_found"],

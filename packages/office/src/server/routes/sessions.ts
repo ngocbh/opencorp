@@ -5,6 +5,7 @@ import {
   CreateSessionRequest,
   DeliveryReply,
   type ErrorCode,
+  InterruptRequest,
   Message,
   MessagePage,
   PromptRequest,
@@ -240,12 +241,13 @@ export async function withdraw(ctx: RequestContext, params: Params) {
 }
 
 /** Esc, as the request's person, who must be one of the session's people (`mayAct`): stop the running reply and its
- *  calls; the session stays open. */
-export async function interrupt(ctx: RequestContext, params: Params) {
+ *  calls, of the turn the view that names `seen`, its newest message, showed; the session stays open. */
+export async function interrupt(ctx: RequestContext, params: Params, body: unknown) {
+  const { seen } = body as z.output<typeof InterruptRequest>
   const actor = harness(ctx, "POST /sessions/:id/interrupt")
   const by = actingPerson(ctx)
   await mayAct(ctx, params.id!, by, "press Esc on")
-  await harnessCall(() => actor.interrupt(params.id!, { by }))
+  await harnessCall(() => actor.interrupt(params.id!, { by, seen }))
   return { ok: true }
 }
 
@@ -367,7 +369,14 @@ export const ROUTES: readonly Route<RequestContext>[] = [
     handler: setDelivery,
   },
   { method: "DELETE", path: "/sessions/:id/inbox/:message", reply: Ack, handler: withdraw },
-  { method: "POST", path: "/sessions/:id/interrupt", reply: Ack, handler: interrupt },
+  {
+    method: "POST",
+    path: "/sessions/:id/interrupt",
+    body: InterruptRequest,
+    optionalBody: true,
+    reply: Ack,
+    handler: interrupt,
+  },
   { method: "POST", path: "/sessions/:id/end", reply: Ack, handler: end },
   { method: "POST", path: "/sessions/:id/continue", reply: Session, handler: continueSession },
   { method: "POST", path: "/sessions/:id/cost-cap", body: CostCapRequest, reply: Session, handler: costCap },

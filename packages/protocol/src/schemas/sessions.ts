@@ -314,6 +314,15 @@ export const SetDeliveryRequest = z.strictObject({
 })
 export type SetDeliveryRequest = z.input<typeof SetDeliveryRequest>
 
+/** Esc on a session (`POST /sessions/{id}/interrupt`), or a card's stop (`POST /questions/{id}/stop`): `seen` is the
+ *  id of the newest message the view shows that isn't unread (`Message.id`), null when it shows none. The office stops
+ *  only the turn that view showed, or one the pressing person's own message started since; a turn that ended before
+ *  the press landed was the view's, and the one after it, which a message the view showed unread started, runs on. */
+export const InterruptRequest = z.strictObject({
+  seen: ItemId.max(256).nullable().default(null),
+})
+export type InterruptRequest = z.input<typeof InterruptRequest>
+
 /** What a move of an unread message did. `moved`: it went where it was asked to, or was there already. Otherwise the
  *  run took it back but the send there failed (`why`, in words for a person): it went back where it was, under a new
  *  id, or, when that failed too, nowhere, and `text` gives it back for the prompt. */

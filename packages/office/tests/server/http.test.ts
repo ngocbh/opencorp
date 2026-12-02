@@ -929,6 +929,26 @@ describe("bodies", () => {
     expect(message).toBe("colour: isn't an allowed value; pet: isn't an allowed value")
   })
 
+  test("a route whose body is optional reads none as {}, and checks one it is sent", async () => {
+    const Esc = z.strictObject({ seen: z.string().nullable().default(null) })
+    const got: unknown[] = []
+    const esc: Route<Ctx> = {
+      method: "POST",
+      path: "/esc",
+      body: Esc,
+      optionalBody: true,
+      handler: (_, __, body) => (got.push(body), { ok: true }),
+    }
+    const { sock } = await serveBodies([esc])
+    expect((await request(sock, "POST", "/esc")).status).toBe(200)
+    expect((await request(sock, "POST", "/esc", { body: '{"seen": "r1:7"}' })).status).toBe(200)
+    expect(got).toEqual([{ seen: null }, { seen: "r1:7" }])
+    expect((await request(sock, "POST", "/esc", { body: '{"seen": 7}' })).status).toBe(422)
+    // A route whose body isn't optional still needs one.
+    const r = await request(sock, "POST", ANSWER)
+    expect([r.status, r.json()]).toEqual([422, { error: "invalid_body", message: "the body isn't JSON" }])
+  })
+
   test("a body that isnt json is 422", async () => {
     const { sock } = await serveBodies()
     const r = await request(sock, "POST", ANSWER, { body: "{" + SENTINEL })

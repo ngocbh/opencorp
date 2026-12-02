@@ -113,8 +113,9 @@ interface Rest {
 interface Fold {
   /** Every send, by seq, in seq order. */
   sends: Map<number, Send>
-  /** The seqs of the sends an accepted take consumed. */
-  read: Set<number>
+  /** The sends an accepted take or a reply's steer read, by seq, each to the seq of the record that read it: the take's
+   *  commit, or the steer's step. */
+  read: Map<number, number>
   /** The keys of every send to the chat's inbox or its queue that was sent under one. */
   keys: Set<string>
   /** The sends a withdraw took back, by seq: whether each had gone to the queue, and who sent it. */
@@ -148,7 +149,7 @@ interface Fold {
 function emptyFold(from: Rest | null = null): Fold {
   return {
     sends: new Map(),
-    read: new Set(),
+    read: new Map(),
     keys: new Set(),
     withdrawn: new Map(),
     takes: new Map(),
@@ -183,6 +184,16 @@ function sendIn(segments: readonly Fold[], seq: number): Send | undefined {
 /** Whether a take or a steer in one of `segments` read the send at `seq`. */
 function readIn(segments: readonly Fold[], seq: number): boolean {
   return segments.some((segment) => segment.read.has(seq))
+}
+
+/** The seq of the record in one of `segments` that read the send at `seq` (a take's commit or a steer's step), or
+ *  undefined when none did. */
+function readerIn(segments: readonly Fold[], seq: number): number | undefined {
+  for (const segment of segments) {
+    const reader = segment.read.get(seq)
+    if (reader !== undefined) return reader
+  }
+  return undefined
 }
 
 /** True for a run id that names a folder directly under the runs folder. */
@@ -385,6 +396,19 @@ export class Transcript {
     if (read === null) return null
     // A read from the end holds every send still unread: none before a rest point is.
     return sendIn(read, seq) !== undefined && !readIn(read, seq)
+  }
+
+  /**
+   * The seq of the last record a view of the run `runId` showed when the message `id` was the newest it showed, read
+   * on from its log: a person's message, or an instrument's note, that a turn's take or a reply's steer has read was
+   * shown where it was read, so the record that read it (a view shows a message as read only once it is); any other
+   * message, at the record that opens it (an assistant message's reply start, a send no one read). Null for an id of
+   * no message of the run.
+   */
+  shown(runId: string, id: string): number | null {
+    const seq = safeRunId(runId) ? seqOf(id, runId) : null
+    if (seq === null) return null
+    return readerIn(this.covering(runId, seq), seq) ?? seq
   }
 
   /** The user message of the send at `seq` of the run `runId` (session `sessionId`'s), unread or not as its log says;
@@ -972,7 +996,7 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
     if (take !== undefined) {
       state.takes.delete(commit)
       state.items.push({ kind: "take", events: take })
-      for (const event of take) state.read.add(event)
+      for (const event of take) state.read.set(event, commit)
     }
     if (reply !== null) state.settled.add(keep(state, reply))
   } else if (kind === "node_failed") {
@@ -991,7 +1015,7 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
     if (reply !== null && kept !== null) {
       state.items.push(keep(state, { kind: "step", node: reply, n, seq, at, step: kept }))
       if (kept.kind === "steer") {
-        for (const event of kept.from as readonly number[]) state.read.add(event)
+        for (const event of kept.from as readonly number[]) state.read.set(event, seq)
         if (before(kept.from as readonly number[])) state.undecided = true
       }
     }

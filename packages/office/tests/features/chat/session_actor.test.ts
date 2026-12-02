@@ -640,6 +640,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     send: (runId, seq) => o.transcript.send(runId, seq),
     withdrawn: (runId, inbox, seq) => o.transcript.withdrawn(runId, inbox, seq),
     keyed: (runId, key) => o.transcript.keyed(runId, key),
+    shown: (runId, id) => o.transcript.shown(runId, id),
   }
 }
 
@@ -1213,6 +1214,64 @@ async function slowCallOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   return { o, called, replies }
 }
 
+/** The id of the newest message of session `sid` a view shows that isn't unread, as a client sends it with Esc. */
+function newestSeen(o: ChatOffice, sid: string): string {
+  return o.transcript.messages(sid, session(o, sid).run_ids).findLast((m) => !m.unread)!.id
+}
+
+test("Esc right after a send, from a view with no id for it yet, stops the turn that send starts", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "One." }, { content: "never" })
+  const o = await chatOffice(fake)
+  const { actor, sid } = await startActor(o)
+  expect(await say(o, actor, sid, "one")).toBe("One.")
+  // The view shows the first reply; the person's next message reaches the office just before their Esc.
+  const seen = newestSeen(o, sid)
+  const sent = actor.prompt("two")
+  await actor.interrupt({ seen })
+  expect(await sent).toBe("turn")
+  await waitFor(() => texts(o, sid).includes("[interrupted]") && status(o, sid) === "idle", { what: "the stopped turn" })
+  expect(fake.requests()).toHaveLength(1)
+  expect(texts(o, sid, "user")).toEqual(["one", "two"])
+})
+
+/** A session whose first reply ended, unseen, just before Esc from a view of it lands: a message queued during that
+ *  reply has started the next turn, whose reply holds. Returns the actor, the session and the view's newest message. */
+async function turnEndedBeforeEsc(fake: Awaited<ReturnType<typeof fakeLlm>>) {
+  fake.script({ content: "One.", hold: true }, { content: "Booked.", hold: true }, { content: "spare" })
+  const o = await chatOffice(fake)
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("Plan the trip.")
+  await fake.waitForRequests(1)
+  await replyRunning(o)
+  expect(await actor.queue("Then book it.")).toBe("queued")
+  // The view shows the reply at work, and the queued message unread.
+  const seen = newestSeen(o, sid)
+  fake.release()
+  await fake.waitForRequests(2)
+  return { o, actor, sid, seen }
+}
+
+test("Esc landing after the turn its view showed ended leaves the queued message's turn to answer in full", async () => {
+  const fake = await fakeLlm()
+  const { o, actor, sid, seen } = await turnEndedBeforeEsc(fake)
+  await actor.interrupt({ seen })
+  fake.release()
+  await waitFor(() => texts(o, sid).includes("Booked.") && status(o, sid) === "idle", { what: "the queued turn" })
+  expect(texts(o, sid)).toEqual(["One.", "Booked."])
+  // The interrupt found that turn over: it appended nothing.
+  expect(interrupts(runLog(o, sid))).toEqual([])
+})
+
+test("Esc from a view of another run is no fence: it stops the turn at work when it lands", async () => {
+  const fake = await fakeLlm()
+  const { o, actor, sid } = await turnEndedBeforeEsc(fake)
+  await actor.interrupt({ seen: "01JF3Q8Z5V7W2X4Y6Z8A0B1C2D:000000000004" })
+  fake.release()
+  await waitFor(() => texts(o, sid).includes("[interrupted]") && status(o, sid) === "idle", { what: "the cut turn" })
+  expect(texts(o, sid)).toEqual(["One.", "[interrupted]"])
+})
+
 test("esc answers an office call in flight", async () => {
   const fake = await fakeLlm()
   fake.script({ tool_calls: [{ name: "toolbox_slow", arguments: {} }] }, { content: "spare" }, { content: "spare too" })
@@ -1333,8 +1392,9 @@ test("Esc while the turn runs a tool cuts only that turn: the interrupt leaves n
   await called
   await actor.interrupt()
   await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "the turn's end" })
-  // Only the reply reading the inbox as Esc landed was cut: its turn's interrupt is used up.
-  expect(interrupts(runLog(o, sid))).toEqual([{ inbox: "messages", nodes: ["chat#0/reply"] }])
+  // Only the reply reading the inbox as Esc landed was cut: its turn's interrupt is used up. It is the owner's.
+  const by = { kind: "user", name: CEO }
+  expect(interrupts(runLog(o, sid))).toEqual([{ inbox: "messages", nodes: ["chat#0/reply"], by }])
   expect(fake.requests()).toHaveLength(1)
   await actor.prompt("and now?")
   await waitFor(() => texts(o, sid).includes("On it.") && status(o, sid) === "idle", { what: "the next turn" })
@@ -1408,6 +1468,7 @@ async function movingChat(o: ChatOffice) {
     withdrawn: (_runId, inbox, seq) =>
       logged.taken && inbox === "messages" && seq === 7 ? { message: ROME, by: CEO } : null,
     keyed: (runId, key) => o.transcript.keyed(runId, key),
+    shown: (runId, id) => o.transcript.shown(runId, id),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()

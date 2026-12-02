@@ -20,7 +20,7 @@ import { useClipboard } from "../../context/clipboard"
 import { useRoute } from "../../context/route"
 import { useOffice } from "../../context/office"
 import { usePermission } from "../../context/permission"
-import { HARNESS_NAMES, isNotYourChat, sessionModel } from "@opencorp/client"
+import { escFence, HARNESS_NAMES, isNotYourChat, sessionModel } from "@opencorp/client"
 import { MessageText } from "@opencorp/protocol"
 import { usePromptRef } from "../../context/prompt"
 import { normalizePromptContent, openEditor } from "../../editor"
@@ -738,13 +738,16 @@ export function Prompt(props: PromptProps) {
     }
   }
 
-  /** Interrupts the session, as Esc does: the view freezes first (`onInterrupt`), then the office is asked. One the
-   *  office refuses, the viewer not being one of the chat's people, thaws the view again and says whose chat it is. */
+  /** Interrupts the session, as Esc does: the view freezes first (`onInterrupt`), then the office is asked, with the
+   *  newest message the view shows (`escFence`), so a turn that ended as the key was pressed isn't followed by a cut of
+   *  the next one. One the office refuses, the viewer not being one of the chat's people, thaws the view again and says
+   *  whose chat it is. */
   function interruptSession() {
     const sessionID = props.sessionID
     if (!sessionID) return
+    const fence = escFence(office.state.messages[sessionID] ?? [])
     const undo = props.onInterrupt?.()
-    office.client.sessions.interrupt(sessionID).catch((error: unknown) => {
+    office.client.sessions.interrupt(sessionID, fence).catch((error: unknown) => {
       if (!isNotYourChat(error)) return showError("Interrupting failed")(error)
       // The reply goes on: the view follows it again.
       undo?.()

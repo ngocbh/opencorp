@@ -4,6 +4,7 @@ import { TextAttributes, ScrollBoxRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import { useOffice } from "../../../context/office"
 import { selectedForeground, useTheme } from "../../../context/theme"
+import { escFence } from "@opencorp/client"
 import { useBindings, useCommandShortcut } from "../../../keymap"
 import { useTuiConfig } from "../../../config"
 import { useToast } from "../../../ui/toast"
@@ -214,7 +215,7 @@ export function SessionsTab(props: { sessionID: string; visibleID?: string; onOp
           const entry = selectedEntry()
           if (!entry?.running) return
           office.client.sessions
-            .interrupt(entry.sessionID)
+            .interrupt(entry.sessionID, escFence(office.state.messages[entry.sessionID] ?? []))
             .catch((error) => toast.show({ message: errorMessage(error), variant: "error" }))
         },
       },

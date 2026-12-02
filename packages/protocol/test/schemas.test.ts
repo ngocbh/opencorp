@@ -20,7 +20,7 @@ const NAMES = [
   "QuestionPage",
   "AnswerField", "DiscussionEntry", "Approval", "Question", "Profile", "ProfileProposal", "Event", "LiveEvent",
   "CreateSessionRequest", "PromptRequest", "Ack", "CostCapRequest", "SetModeRequest", "SetDeliveryRequest",
-  "StartSopRequest",
+  "StartSopRequest", "InterruptRequest",
   "DeliveryReply", "RepoIssue", "CompanyView", "CommitInfo", "CompanyTreeEntry", "CompanyTree", "CompanyFile", "RunSummary",
   "RunPage", "RunUsage", "RunDetail", "RunNode", "RunDivider", "RunNodePage", "RunNodeValue", "RunNodeFailure",
   "RunNodeDetail", "RunLoading", "RunNodeView", "RunEvent", "RunEventPage", "RunLiveRecord", "RunLiveCall",
@@ -138,6 +138,7 @@ const BODIES = [
   "RunLoading", "RunEventPage",
   "RunEvent", "RunCallList", "RunCall", "OfficeInfo", "RuleList", "RemoveRuleRequest", "InstrumentKeysRequest",
   "InstrumentSizeRequest", "InstrumentScreen", "MessagePage", "SetDeliveryRequest", "DeliveryReply", "StartSopRequest",
+  "InterruptRequest",
 ]
 
 test("every route body has a fixture", () => {
@@ -340,6 +341,13 @@ test("a delivery request takes only steer or queue", () => {
     expect(Schemas.SetDeliveryRequest.safeParse({ delivery }).success).toBe(false)
   }
   expect(Schemas.SetDeliveryRequest.safeParse({}).success).toBe(false)
+})
+
+test("an Esc names the newest message its view shows, or none", () => {
+  expect(Schemas.InterruptRequest.parse({})).toEqual({ seen: null })
+  expect(Schemas.InterruptRequest.parse({ seen: "R1:000000000012" })).toEqual({ seen: "R1:000000000012" })
+  for (const seen of ["", "x".repeat(257), 12]) expect(Schemas.InterruptRequest.safeParse({ seen }).success).toBe(false)
+  expect(Schemas.InterruptRequest.safeParse({ seen: null, standing: true }).success).toBe(false)
 })
 
 test("a start of an SOP thread names the SOP by its folder name and takes inputs, none by default", () => {

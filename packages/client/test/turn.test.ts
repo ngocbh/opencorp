@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import type { Session } from "@opencorp/protocol"
-import { statusLabel } from "../src/turn"
+import type { Message, Session } from "@opencorp/protocol"
+import { escFence, statusLabel } from "../src/turn"
 
 const sess = (over: Partial<Session>) => ({ id: "S", status: "waiting", waiting_on: ["ann"], ...over }) as Session
 
@@ -12,4 +12,11 @@ test("statusLabel names who a waiting session waits on, and says when its cost c
   expect(statusLabel(sess({ waiting_on: [] }))).toBe("waiting")
   expect(statusLabel(sess({ status: "busy", capped: true }))).toBe("busy")
   expect(statusLabel(sess({ status: "queued", waiting_on: [] }))).toBe("queued")
+})
+
+test("escFence names the newest message the view shows that isn't unread, or none", () => {
+  const msg = (id: string, unread = false) => ({ id, unread }) as Message
+  expect(escFence([msg("R1:01"), msg("R1:02"), msg("R1:03", true)])).toEqual({ seen: "R1:02" })
+  expect(escFence([msg("R1:01", true)])).toEqual({ seen: null })
+  expect(escFence([])).toEqual({ seen: null })
 })

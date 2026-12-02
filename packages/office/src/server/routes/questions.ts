@@ -1,5 +1,5 @@
 /** Question routes: listing, reading, and answering questions, and question-card actions. */
-import { AnswerRequest, Question, SendBackRequest, Session, SideChatRequest } from "@opencorp/protocol"
+import { AnswerRequest, InterruptRequest, Question, SendBackRequest, Session, SideChatRequest } from "@opencorp/protocol"
 import { z } from "zod"
 import { strip } from "../../util/redact.ts"
 import type { Cards } from "../../features/questions/cards.ts"
@@ -103,12 +103,13 @@ export function sendBack(ctx: RequestContext, params: Params, body: unknown) {
 }
 
 /** Stop the asker from its card: it gets `[interrupted by the user]` with the discussion. Only its addressee may (403
- *  `forbidden`). */
-export function stop(ctx: RequestContext, params: Params) {
+ *  `forbidden`). `seen` fences the Esc on its chat as Esc's does. */
+export function stop(ctx: RequestContext, params: Params, body: unknown) {
+  const { seen } = body as z.output<typeof InterruptRequest>
   const found = cards(ctx, "/questions/:id/stop")
   const by = actingPerson(ctx)
   onlyAddressee(ctx, params.id!, by)
-  return harnessCall(() => found.stop(params.id!, { by }))
+  return harnessCall(() => found.stop(params.id!, { by, seen }))
 }
 
 /** "Answer it myself": the asking session's approver takes a question addressed to someone else, and may then answer
@@ -133,7 +134,14 @@ export const ROUTES: readonly Route<RequestContext>[] = [
   { method: "POST", path: "/questions/:id/answer", body: AnswerRequest, reply: Question, handler: answerQuestion },
   { method: "POST", path: "/questions/:id/side", body: SideChatRequest, reply: Session, handler: sideChat },
   { method: "POST", path: "/questions/:id/send-back", body: SendBackRequest, reply: Question, handler: sendBack },
-  { method: "POST", path: "/questions/:id/stop", reply: Question, handler: stop },
+  {
+    method: "POST",
+    path: "/questions/:id/stop",
+    body: InterruptRequest,
+    optionalBody: true,
+    reply: Question,
+    handler: stop,
+  },
   { method: "POST", path: "/questions/:id/take", reply: Question, handler: take },
   { method: "POST", path: "/questions/:id/carried/dismiss", reply: Question, handler: dismissCarried },
 ]

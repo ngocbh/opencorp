@@ -5,6 +5,7 @@
 import {
   Ack,
   AnswerRequest,
+  InterruptRequest,
   Message,
   MessagePage,
   Person,
@@ -113,18 +114,29 @@ export function localRoutes({ pingMs }: { pingMs?: number } = {}): Route<LocalCo
         },
       }),
     ),
-    ...(["interrupt", "end"] as const).map(
-      (action): Route<LocalContext> => ({
-        method: "POST",
-        path: `/sessions/:id/${action}`,
-        reply: Ack,
-        handler: async (ctx, params) => {
-          stored(ctx, params)
-          await harnessCall(() => ctx.host[action]())
-          return { ok: true }
-        },
-      }),
-    ),
+    {
+      method: "POST",
+      path: "/sessions/:id/interrupt",
+      body: InterruptRequest,
+      optionalBody: true,
+      reply: Ack,
+      handler: async (ctx, params, body) => {
+        stored(ctx, params)
+        const { seen } = body as z.output<typeof InterruptRequest>
+        await harnessCall(() => ctx.host.interrupt({ seen, by: ctx.person }))
+        return { ok: true }
+      },
+    },
+    {
+      method: "POST",
+      path: "/sessions/:id/end",
+      reply: Ack,
+      handler: async (ctx, params) => {
+        stored(ctx, params)
+        await harnessCall(() => ctx.host.end())
+        return { ok: true }
+      },
+    },
     {
       method: "POST",
       path: "/sessions/:id/mode",
@@ -194,8 +206,13 @@ export function localRoutes({ pingMs }: { pingMs?: number } = {}): Route<LocalCo
       // A card's stop is Esc on its chat, as in the office.
       method: "POST",
       path: "/questions/:id/stop",
+      body: InterruptRequest,
+      optionalBody: true,
       reply: Question,
-      handler: (ctx, params) => harnessCall(() => ctx.host.stopQuestion(params.id!, ctx.person)),
+      handler: (ctx, params, body) => {
+        const { seen } = body as z.output<typeof InterruptRequest>
+        return harnessCall(() => ctx.host.stopQuestion(params.id!, ctx.person, seen))
+      },
     },
   ]
 }

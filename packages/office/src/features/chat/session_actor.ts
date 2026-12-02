@@ -150,7 +150,7 @@ export interface ActorContext {
   readonly checkMs?: number
   readonly hooks: Hooks
   readonly answers: Answers
-  readonly transcript: Pick<Transcript, "forget" | "unread" | "sentMessage" | "send" | "withdrawn" | "keyed">
+  readonly transcript: Pick<Transcript, "forget" | "unread" | "sentMessage" | "send" | "withdrawn" | "keyed" | "shown">
   /** The office's live relay, fed each worker's live frames; the actor's `calls` reads it. */
   readonly live: Pick<LiveRelay, "frame" | "detach" | "calls" | "forget" | "unreadShown">
   /** The run spec of `session` (Python's restorers); may throw a `HarnessError`. */
@@ -1373,12 +1373,17 @@ export class SessionActor implements LiveCalls {
    * runs the run (over the cost cap, unless ending, only while a reply node runs), else, while the agent waits on a
    * model question, through a worker spawned for it; else nothing runs to stop. Notes that come after it wait for the
    * next person's message.
+   * The interrupt lasts the turn and is fenced by `seen`, the id of the newest message the view of `by` (who pressed
+   * it, the owner when null) shows that isn't unread (`#fence`): a turn that ended before it lands is left alone, and
+   * so is the next one, unless `by`'s own message started it.
    * Resolves once the interrupt's reply is handled (the calls it closed are answered) or it was dropped. A card's stop
    * names its `question`, which must still be open with no other interrupt unanswered. Refused with `404 not_found`,
    * `409 not_live`, `409 not_open` and `409 ending` (with a `question`), `503 stopping` or `503 cant_wake`, and `422
    * not_supported` for an SOP thread, whose agents can't be stopped for one turn yet (yian#1853).
    */
-  async interrupt({ question = null }: { question?: string | null } = {}): Promise<void> {
+  async interrupt(
+    { question = null, seen = null, by = null }: { question?: string | null; seen?: string | null; by?: string | null } = {},
+  ): Promise<void> {
     const pending = await this.#command(async () => {
       const session = this.#session()
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
@@ -1421,12 +1426,31 @@ export class SessionActor implements LiveCalls {
         withdrawal.answer.catch(() => this.#post("a withdraw's end", () => this.#withdrawEnded(withdrawal)))
         for (const p of withdraws) await this.#give(p)
       }
-      const p = new Pending({ id: newId(), op: "interrupt", inbox: chat.inbox, until: "turn" })
+      // Who pressed it, the owner when no one is named, as a message is theirs: the turn their own send started counts
+      // as seen.
+      const presser = by ?? (await this.#owner(session))
+      const fence = this.#fence(seen)
+      const p = new Pending({ id: newId(), op: "interrupt", inbox: chat.inbox, until: "turn", ...fence, ...byPerson(presser) })
       this.#interrupt = p
       await this.#deliver(p)
       return p
     })
     if (pending !== null) await pending.answer
+  }
+
+  /** The fence of an Esc from a view whose newest message is `seen`: the seq of the last record that view showed of
+   *  the current run (`Transcript.shown`), which the worker raises to the pressing person's own send since. A message
+   *  of another run, or none, is no fence: the interrupt stops the turn current when it lands. */
+  #fence(seen: string | null): { seen?: number } {
+    const runId = this.#runId
+    if (seen === null || runId === null) return {}
+    try {
+      const shown = this.#ctx.transcript.shown(runId, seen)
+      return shown === null ? {} : { seen: shown }
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: an Esc's fence can't be read (${errorName(error)})`)
+      return {}
+    }
   }
 
   /** Whether Esc's last `interrupt` has no answer yet: its reply, or the closing rule, settles it. */

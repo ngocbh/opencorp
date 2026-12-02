@@ -116,6 +116,24 @@ test("a message during the reply steers it, and Esc interrupts it", async () => 
   expect(cuts.map(({ envelope }) => (envelope.record as unknown as { nodes: string[] }).nodes)).toEqual([[expect.stringMatching(/^chat#\d+\/reply$/)]])
 })
 
+test("Esc right after a send, from a view with no id for it yet, stops the turn that send starts", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "One.", match: AGENT }, { content: "never", match: AGENT })
+  const { host } = await startHost(fake)
+  await until(host, "idle")
+  await host.prompt("one", OWNER)
+  await replied(host, "One.")
+  await until(host, "idle")
+  // The view shows the first reply; the owner's next message reaches the host just before their Esc.
+  const seen = (await host.messages()).findLast((m) => !m.unread)!.id
+  const sent = host.prompt("two", OWNER)
+  await host.interrupt({ seen, by: OWNER })
+  await sent
+  await until(host, "idle")
+  expect(fake.requests().filter((r) => JSON.stringify(r).includes("two"))).toEqual([])
+  expect((await said(host)).at(-1)).toEqual(["assistant", ["[interrupted]"]])
+})
+
 test("a terminal command the mode asks about holds on an approval card; Yes runs it once and completes the call; No completes it with the owner's words and settles the reply's later calls", async () => {
   const fake = await fakeLlm()
   fake.script(

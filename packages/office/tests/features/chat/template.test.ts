@@ -18,6 +18,7 @@ import {
   fakeLlm,
   interruptMidReply,
   interrupts,
+  message,
   queue,
   TemplateOffice as Office,
   OFFICE_FLOWS,
@@ -475,7 +476,7 @@ test("Esc fenced before the presser's own send, which their view hadn't shown, s
   // pressed it.
   const seen = inspectRun(job.log).lastSeq!
   const lan = { kind: "user", name: "lan" } as const
-  const sent = { ...send("s1", "Book it.", "lan"), by: lan }
+  const sent = { id: "s1", op: "send", inbox: "messages", event: message("Book it.", "lan"), by: lan } as const
   const esc = { id: "cut", op: "interrupt", inbox: "messages", until: "turn", seen, by: lan } as const
   const stopped = await advance(job, fake, [sent, esc])
   expect(stopped.replies.find((reply) => reply.id === "cut")).toEqual({
@@ -491,7 +492,7 @@ test("Esc fenced before the presser's own send, which their view hadn't shown, s
   const other = await waitingChat(fake)
   const before = inspectRun(other.log).lastSeq!
   const bo = { id: "cut", op: "interrupt", inbox: "messages", until: "turn", seen: before, by: { kind: "user", name: "bo" } } as const
-  const rec = await advance(other, fake, [{ ...send("s1", "Book it.", "lan"), by: lan }, bo])
+  const rec = await advance(other, fake, [sent, bo])
   expect(rec.replies.find((reply) => reply.id === "cut")).toMatchObject({ seq: null, turn_over: true })
   expect(succeeded(rec, "chat#0/reply").map((reply) => [reply.interrupted, reply.output])).toEqual([
     [false, "Answering after all."],

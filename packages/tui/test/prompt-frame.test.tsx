@@ -76,6 +76,8 @@ test("one Esc while busy interrupts, and the reply stops showing at once", async
     await app.until((f) => f.includes("@minh · busy") && f.includes("Looking") && f.includes("esc to interrupt"))
     app.input.pressEscape()
     await app.until(() => office.requests.some((r) => r.path === `/sessions/${id}/interrupt`))
+    // The Esc names the newest message the view showed: the reply at work.
+    expect(office.requests.find((r) => r.path === `/sessions/${id}/interrupt`)!.body).toEqual({ seen: first!.id })
     // The office's reply only stops at its next safe point; what it streams meanwhile stays hidden.
     const part = first!.parts[0].id
     office.live({ type: "part.delta", session_id: id, data: { message_id: first!.id, part_id: part, text: " at it" } })

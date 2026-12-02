@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Sw
 import { Portal, useTerminalDimensions } from "@opentui/solid"
 import type { BoxRenderable, TextareaRenderable } from "@opentui/core"
 import type { AnswerRequest, Question } from "@opencorp/protocol"
-import { OfficeError, isNotImplemented } from "@opencorp/client"
+import { escFence, OfficeError, isNotImplemented } from "@opencorp/client"
 import { useTheme, selectedForeground } from "../../context/theme"
 import { SplitBorder } from "../../ui/border"
 import { useOffice } from "../../context/office"
@@ -195,12 +195,14 @@ export function PermissionPrompt(props: {
     )
   }
 
-  /** The card's stop: the office interrupts the agent, which answers its open cards. */
+  /** The card's stop: the office interrupts the agent, which answers its open cards, fenced by the newest message the
+   *  asker's view shows (`escFence`). */
   function stop() {
     setConfirming(false)
+    const fence = escFence(office.state.messages[question().session_id] ?? [])
     call(() =>
       office.client.questions
-        .stop(question().id)
+        .stop(question().id, fence)
         .then((q) => office.putQuestion(q))
         .catch((error) => {
           if (isNotImplemented(error))
