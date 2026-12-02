@@ -272,10 +272,12 @@ test("End after a message, before the actor sees the turn's reply start, interru
   // The take has the message; no frame says yet that the reply started.
   expect(await sent("one more thing")).toBe("turn")
   await actor.end()
-  expect(deliveries.map((d) => [d.op, (d as { until?: string }).until ?? null])).toEqual([
-    ["interrupt", "turn"],
-    ["close", null],
-    ["close", null],
+  // No frame has shown the reply at work, so its fold may be ahead: the fold's steer inbox is interrupted too.
+  expect(deliveries.map((d) => [d.op, (d as { inbox?: string }).inbox, (d as { until?: string }).until ?? null])).toEqual([
+    ["interrupt", "messages", "turn"],
+    ["interrupt", "fold_stop", "turn"],
+    ["close", "messages", null],
+    ["close", "queued", null],
   ])
 })
 
@@ -2183,9 +2185,10 @@ test("a lost ack is resent and a lost interrupt is dropped", async () => {
   const sent = actor.prompt("hi")
   await waitFor(() => first.deliveries.length === 1, { what: "the send" })
   const cut = actor.interrupt()
-  await waitFor(() => first.deliveries.length === 2, { what: "the interrupt" })
-  expect(first.deliveries.map((d) => d.op)).toEqual(["send", "interrupt"])
-  // The worker ends without answering either.
+  // The chat's inbox's interrupt, then its fold's: no frame has shown the reply at work.
+  await waitFor(() => first.deliveries.length === 3, { what: "the interrupts" })
+  expect(first.deliveries.map((d) => d.op)).toEqual(["send", "interrupt", "interrupt"])
+  // The worker ends without answering any.
   first.handlers.result(first.worker, waitingResult(runId))
   first.handlers.exited(first.worker, 0)
   await cut
@@ -2211,16 +2214,18 @@ test("an esc its worker never answered is resent when the worker dies", async ()
   expect(await sent).toBe("queued")
   let answered = false
   const cut = actor.interrupt().then(() => void (answered = true))
-  await waitFor(() => first.deliveries.length === 2, { what: "the interrupt" })
-  // The worker dies before it answers the interrupt, with no outcome.
+  // The chat's inbox's interrupt, then its fold's.
+  await waitFor(() => first.deliveries.length === 3, { what: "the interrupts" })
+  // The worker dies before it answers the interrupts, with no outcome.
   first.handlers.exited(first.worker, 1)
   await waitFor(() => workers.length === 2, { what: "the next worker" })
   const second = workers[1]!
-  // Its advance resumes the reply the interrupt was meant to cut, so the interrupt goes again.
+  // Its advance resumes the reply the interrupts were meant to cut, so they go again.
   expect(second.job).toMatchObject({ kind: "advance", advance: true })
-  expect(second.job.deliver).toEqual([first.deliveries[1]!])
+  expect(second.job.deliver).toEqual(first.deliveries.slice(1))
   expect(answered).toBe(false)
   second.handlers.deliverReply(second.worker, { type: "deliver_reply", id: first.deliveries[1]!.id, seq: 6 })
+  second.handlers.deliverReply(second.worker, { type: "deliver_reply", id: first.deliveries[2]!.id, seq: null })
   await cut
   expect(answered).toBe(true)
 })
@@ -2307,7 +2312,8 @@ test("a busy run is retried once then answered run busy", async () => {
   const b = outcome(actor.prompt("b"))
   await waitFor(() => workers[1]!.deliveries.length === 1, { what: "the second send" })
   const cut = actor.interrupt()
-  await waitFor(() => workers[1]!.deliveries.length === 2, { what: "the interrupt" })
+  // The chat's inbox's interrupt, then its fold's.
+  await waitFor(() => workers[1]!.deliveries.length === 3, { what: "the interrupts" })
   /** Worker `n` finds the run held by another process: each send fails, then its advance; `between` runs after
    *  its error, before its exit. */
   const busy = (n: number, between = () => {}) => {
@@ -3396,7 +3402,7 @@ test("after a raise in the start window esc stops the held message's reply as ri
   rests(workers[0]!, runId)
   await waitFor(() => workers.length === 2, { what: "the advance" })
   expect(workers[1]!.job).toMatchObject({ kind: "advance", advance: true })
-  expect(ops(workers[1]!)).toEqual(["send", "interrupt"])
+  expect(ops(workers[1]!)).toEqual(["send", "interrupt", "interrupt"])
   rests(workers[1]!, runId)
   expect(await sent).toBe("queued")
   await cut
@@ -3411,8 +3417,8 @@ test("after a raise while a delivering worker runs esc reaches it after the send
   await waitFor(() => workers.length === 2, { what: "the delivering job" })
   await actor.setCostCap(20)
   const cut = actor.interrupt()
-  await waitFor(() => workers[1]!.deliveries.length === 1, { what: "the interrupt" })
-  expect(ops(workers[1]!)).toEqual(["send", "interrupt"])
+  await waitFor(() => workers[1]!.deliveries.length === 2, { what: "the interrupts" })
+  expect(ops(workers[1]!)).toEqual(["send", "interrupt", "interrupt"])
   rests(workers[1]!, runId)
   expect(await sent).toBe("queued")
   await cut

@@ -4,7 +4,8 @@
 # the messages' text parts, and of each person's action (an `action` part) as JSON; the
 # summarizer reads those text parts, and each action as `<author> <tool>: <summary>` (its
 # arguments without a summary) and ` -> <result>` when it has one (tool calls, their results and
-# reasoning are left out).
+# reasoning are left out). Nothing is sent to `stop`: the summarizer reads it as its steer inbox,
+# so a host's interrupt of it cuts the summary short, and the history comes back as it was.
 id: compact_history
 name: compact_history
 description: Keep a chat history's text under a budget by folding older turns into a rolling summary.
@@ -16,6 +17,7 @@ typedefs:
 input:
   summary: !str
   history: !list(list(Message))
+  stop: !Inbox(Message)   # nothing is sent here; a host's interrupt of it stops the summarizer
   budget: !int 32000      # characters of message text before compacting
   keep: !int 4            # whole turns kept verbatim; 0 (or less) folds every turn
   model: !Optional(Model) null   # the summarizer's model; null for the run's defaults
@@ -27,14 +29,16 @@ defs:
       older: !list(list(Message))
       recent: !list(list(Message))
       model: !Optional(Model)
+      stop: !Inbox(Message)
     nodes:
       summarize:          # never `reply`: `yian run`'s chat prints any node named `reply`
         kind: agent
+        steer_inbox: ${input.stop}
         input: {summary: "${input.summary}", older: "${input.older}"}
         llm_config:
           provider: ${input.model?.provider}
           model: ${input.model?.model}
-        output: !str
+        output: !Optional(str)   # null when an interrupt cut it
         system_prompt: |-
           You keep a running summary of a conversation between a user and an assistant, so the
           assistant can continue it without the older messages.
@@ -54,9 +58,10 @@ defs:
               + (": " + (p.summary :- str(p.arguments)) if p.summary != null or p.arguments != null else "")
               + (" -> " + p.result if p.result != null else ""))
             for t in older for m in t for p in m.parts if p.type == "text" or p.type == "action"])}
+    # A cut summary keeps the old one and every turn: nothing half-folded is kept.
     output: !Compacted
-      summary: ${summarize.output}
-      history: ${input.recent}
+      summary: ${summarize.output :- input.summary}
+      history: ${input.recent if summarize.output != null else input.older + input.recent}
 
 nodes:
   over:
@@ -72,6 +77,7 @@ nodes:
       older: "${input.history[:len(input.history) - input.keep]}"    # folded into the summary
       recent: "${input.history[len(input.history) - input.keep:]}"   # kept verbatim
       model: ${input.model}
+      stop: ${input.stop}
 output: !Compacted
   summary: ${folded.output?.summary :- input.summary}
   history: ${folded.output?.history :- input.history}

@@ -1444,14 +1444,17 @@ export class SessionActor implements LiveCalls {
     await Promise.all(pendings.map((p) => p.answer))
   }
 
-  /** The inboxes Esc and End interrupt, each a steer inbox: a chat's inbox, then the others its flow's agents steer
-   *  from (its fold's summarizer's), each read once; an SOP thread's, as its flow's agents name them (none when they
-   *  read none). The chat's inbox first, so the reply's Stop is in place before a fold it cuts ends. A flow whose shape
-   *  can't be read steers only from a chat's inbox. */
+  /** The inboxes Esc and End interrupt, each a steer inbox: an SOP thread's, as its flow's agents name them (none when
+   *  they read none); a chat's inbox, then, until its reply is seen at work or waiting on a call, the others its flow's
+   *  agents steer from (its fold's summarizer's), each read once. The chat's inbox first, so the reply's Stop is in
+   *  place before a fold it cuts ends. A flow whose shape can't be read steers only from a chat's inbox. */
   async #escInboxes(session: SessionRecord): Promise<string[]> {
     const { chat, shape } = await this.#specOf(session)
     const steer = shape?.steer ?? []
-    return chat === null ? [...steer] : [chat.inbox, ...steer.filter((inbox) => inbox !== chat.inbox)]
+    if (chat === null) return [...steer]
+    // The turn's fold comes before its reply: once this actor has seen the reply at work, the fold is over.
+    if (this.#replying() || this.#agentWaits()) return [chat.inbox]
+    return [chat.inbox, ...steer.filter((inbox) => inbox !== chat.inbox)]
   }
 
   /** Sends `pendings` as `#deliver` sends one, in order: each to the worker, or to the next spawn's job, which starts
@@ -2027,7 +2030,6 @@ export class SessionActor implements LiveCalls {
     } catch (error) {
       throw this.#cantEnd(error)
     }
-    const inbox = chat.inbox
     const run = this.#run
     const capped = this.#capped()
     const rests = this.#rested && !this.#wakesAgent(this.#waits ?? [])
@@ -2040,9 +2042,8 @@ export class SessionActor implements LiveCalls {
     }
     // The turn's take reads the queue too, and ends only once both are closed; it reads what it holds with them, so a
     // message it holds is never answered. A flow that keeps no queue refuses its close, and a take of other inboxes
-    // gets them closed once it waits on them. The fold's steer inbox closes with them.
-    const steer = await this.#escInboxes(session)
-    const inboxes = [chat.inbox, chat.queue, ...steer.filter((name) => name !== inbox)]
+    // gets them closed once it waits on them. No take reads the fold's steer inbox, so it needs no close.
+    const inboxes = [chat.inbox, chat.queue]
     this.#endClosed = { runId: this.#runId!, inboxes: new Set(inboxes) }
     const ops: Delivery[] = inboxes.map((name) => ({ id: newId(), op: "close", inbox: name }))
     // A run call at work that was given a message since its turn last waited may be starting that turn's reply, which
@@ -2051,6 +2052,7 @@ export class SessionActor implements LiveCalls {
     // For the turn, with no fence, on each inbox Esc interrupts: the session ends, so a fold at work stops now, and a
     // reply that starts before the close lands is stopped before its model call.
     if (replying || working || this.#agentWaits()) {
+      const steer = await this.#escInboxes(session)
       ops.unshift(...steer.map((name): Delivery => ({ id: newId(), op: "interrupt", inbox: name, until: "turn" })))
     }
     let spawn = false
@@ -5540,9 +5542,6 @@ function noInbox(inbox: string | null): HarnessError {
   const what = inbox === null ? "no message inbox" : `no inbox ${inbox}`
   return new HarnessError(409, "no_inbox", `this thread's flow has ${what}`)
 }
-
-/** Esc on an SOP thread: an interrupt of its steer inboxes would stand past the turn it meant to stop, until Yian
- *  scopes one to a turn (yian#1853). */
 
 /** A take-back or move of a message, which only a chat's transcript has. */
 function notAChat(): HarnessError {

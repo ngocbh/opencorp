@@ -203,8 +203,11 @@ test("Esc while the gate decides a call leaves no card: yian writes no hold for 
   const g = await gated("default")
   expect(isPending(await g.gate(MCP))).toBe(true)
   const stopped = g.actor.interrupt()
-  const interrupt = await waitFor(() => g.deliveries.find((d) => d.op === "interrupt"), { what: "the interrupt" })
-  g.handlers.deliverReply(g.worker, { type: "deliver_reply", id: interrupt.id, seq: null, closed: [] })
+  // No frame has shown the reply at work here: the fold's steer inbox is interrupted too, after the chat's.
+  const sent = () => g.deliveries.filter((d) => d.op === "interrupt")
+  await waitFor(() => sent().length === 2, { what: "the interrupts" })
+  expect(sent().map((d) => (d as { inbox: string }).inbox)).toEqual(["messages", "fold_stop"])
+  for (const { id } of sent()) g.handlers.deliverReply(g.worker, { type: "deliver_reply", id, seq: null, closed: [] })
   await stopped
   await Bun.sleep(100)
   expect(g.cards()).toEqual([])
@@ -368,9 +371,14 @@ test("Esc while Auto's check runs closes the hold for good: nothing runs, and no
   g.held()
   await waitFor(() => check.judged.length === 1, { what: "the check" })
   const stopped = g.actor.interrupt()
-  const interrupt = await waitFor(() => g.deliveries.find((d) => d.op === "interrupt"), { what: "the interrupt" })
+  // No frame has shown the reply at work here: the fold's steer inbox is interrupted too, after the chat's.
+  const sent = () => g.deliveries.filter((d) => d.op === "interrupt")
+  await waitFor(() => sent().length === 2, { what: "the interrupts" })
+  const [interrupt, fold] = sent()
+  expect([interrupt, fold].map((d) => (d as { inbox: string }).inbox)).toEqual(["messages", "fold_stop"])
   // A waiting run's interrupt closes the hold in its reply, with no CallClosed event.
-  g.handlers.deliverReply(g.worker, { type: "deliver_reply", id: interrupt.id, seq: null, closed: [g.callId(0)] })
+  g.handlers.deliverReply(g.worker, { type: "deliver_reply", id: interrupt!.id, seq: null, closed: [g.callId(0)] })
+  g.handlers.deliverReply(g.worker, { type: "deliver_reply", id: fold!.id, seq: null, closed: [] })
   await stopped
   await g.actor.removeRule({ effect: "allow", kind: "tool", pattern: "host toolbox x", source: "agent" }, CEO)
   await Bun.sleep(100)

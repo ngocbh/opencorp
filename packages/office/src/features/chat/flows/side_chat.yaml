@@ -4,7 +4,9 @@
 # read-only lookups only, and the person's profile, the `profile` memory the office binds,
 # in its system prompt. Older turns fold into `summary` through compact_history, which
 # counts all the history's text, the seed included; the seed isn't folded only because the
-# office passes the seed's cap plus 32,000 as `history_budget`.
+# office passes the seed's cap plus 32,000 as `history_budget`. Nothing is sent to `fold_stop`: the
+# fold's summarizer reads it as its steer inbox, so Esc, which interrupts it beside `messages`, stops
+# a fold at work, keeping the history as it was.
 #
 # A message of `action` parts only is something a person did themselves, as in chat.yaml: a turn
 # notes it without answering it, the next answered turn reads it first, and a `/model` action a
@@ -30,6 +32,7 @@ typedefs:
 input:
   messages: !Inbox(Message)  # what people send now: each turn's take reads it, and a working reply as steers
   queued: !Inbox(Message)  # what people send for the next turn: only each turn's take reads it
+  fold_stop: !Inbox(Message)  # nothing is sent here: Esc interrupts it to stop a fold at work
   person: !Person  # who the reply speaks as; the office passes it
   talking_to: !str  # "You're talking with <Name> (@<handle>), <roles>." or ""; the office passes it
   summary: !str  # older turns folded by compact_history; "" for a new chat
@@ -47,6 +50,7 @@ defs:
   # `${name}`, so the flattening sits in this derived binding rather than on the reply.
   context:
     input:
+      fold_stop: !Inbox(Message)
       summary: !str
       history: !list(list(Message))
       history_budget: !int
@@ -58,6 +62,7 @@ defs:
         input:
           summary: ${input.summary}
           history: ${input.history}
+          stop: ${input.fold_stop}
           budget: ${input.history_budget}
           model: ${input.model}
     output:
@@ -68,6 +73,7 @@ defs:
     input:
       messages: !Inbox(Message)
       queued: !Inbox(Message)
+      fold_stop: !Inbox(Message)
       person: !Person
       talking_to: !str
       summary: !str
@@ -130,6 +136,7 @@ defs:
         kind: call
         call: context
         input:
+          fold_stop: ${input.fold_stop}
           summary: ${input.summary}
           history: ${input.history}
           history_budget: ${input.history_budget}
@@ -190,6 +197,7 @@ nodes:
     input:
       messages: ${input.messages}
       queued: ${input.queued}
+      fold_stop: ${input.fold_stop}
       person: ${input.person}
       talking_to: ${input.talking_to}
       summary: ${input.summary}

@@ -38,10 +38,12 @@ import {
   errors,
   fakeLlm,
   free,
+  interrupts,
   livingWorkers,
   makeHarness,
   noWorkersLeft,
   replyRunning,
+  runLog,
   running,
   scriptedWorker,
   state,
@@ -1898,9 +1900,11 @@ test("a finished turn over budget leaves the session idle", async () => {
   expect(fake.requests()).toHaveLength(5)
 })
 
-test("esc during a fold stops the turn", async () => {
+test("esc during a fold stops it at once: the summary and the history stay as they were, and the reply calls no model", async () => {
   const fake = await fakeLlm()
-  fake.script(...OKS, { match: SUMMARIZER, content: "S", hold: true }, { content: "spare" })
+  fake.script(...OKS, { match: SUMMARIZER, content: "S", hold: true }, { match: SUMMARIZER, content: "SUMMARY" }, {
+    content: "Back.",
+  })
   const h = await makeHarness(fake)
   const { id } = await start(h)
   await longTurns(h, id, 5)
@@ -1908,11 +1912,25 @@ test("esc during a fold stops the turn", async () => {
   await folding(h, id)
   expect(status(h, id)).toBe("busy")
   await h.harness.interrupt(id)
-  fake.release()
+  // The summarizer's call is cut, never released.
   await waitFor(() => same(texts(h, id).slice(-1), ["[interrupted]"]) && status(h, id) === "idle", {
     what: "the stopped turn",
   })
   expect(fake.requests()).toHaveLength(6)
+  // The reply's Stop first, then the summarizer's cut, then the reply cut by that Stop as it opened.
+  const cuts = interrupts(runLog(h, id)).map((cut) => [cut.inbox, cut.nodes])
+  expect(cuts).toEqual([
+    ["messages", []],
+    ["fold_stop", ["chat#5/context/compacted/folded/summarize"]],
+    ["messages", ["chat#5/reply"]],
+  ])
+  // Nothing was folded: the next turn's fold reads the first turn again, with no summary yet.
+  await h.harness.prompt(id, "again")
+  await waitFor(() => same(texts(h, id).slice(-1), ["Back."]), { what: "the next reply" })
+  const fold = JSON.stringify(fake.requests()[6]!.messages)
+  expect(fold).toContain("You keep a running summary")
+  expect(fold).toContain("p0")
+  expect(String((fake.requests()[7]!.messages as { content: unknown }[])[0]!.content)).toContain("SUMMARY")
 })
 
 test("end during a fold ends without a reply call", async () => {

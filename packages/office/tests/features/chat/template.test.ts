@@ -130,6 +130,17 @@ test("every chat template takes its turns from its messages and queued inboxes a
       "!int",
       "!int",
     ])
+    // Nothing is sent to the fold's steer inbox: Esc interrupts it, and the loop and the turn pass it to the fold.
+    expect([flow.input.fold_stop, turn.input.fold_stop, flow.nodes.chat.input.fold_stop]).toEqual([
+      "!Inbox(Message)",
+      "!Inbox(Message)",
+      "${input.fold_stop}",
+    ])
+    expect([turn.nodes.context.input.fold_stop, flow.defs.context.input.fold_stop]).toEqual([
+      "${input.fold_stop}",
+      "!Inbox(Message)",
+    ])
+    expect(flow.defs.context.nodes.compacted.input.stop).toBe("${input.fold_stop}")
     expect(Object.keys(turn.nodes)).toEqual(["heard", "sorted", "route", "context", "reply"])
     expect(turn.nodes.route.cases[0].then).toBe("context")
     expect(turn.output.summary).toBe("${context.output?.summary :- input.summary}")
@@ -143,9 +154,30 @@ test("the template ends no session by time and its chats have no loop cap", () =
   for (const file of [CHAT, SIDE, MANAGER]) expect(fs.readFileSync(file, "utf8")).not.toContain("max:")
 })
 
-test("the template compacts history with yians compact history flow", () => {
-  const yian = fileURLToPath(new URL("../../../../yian/examples/compact_history.yaml", import.meta.url))
-  expect(fs.readFileSync(path.join(ROOT, "shared", "flows", "compact_history.yaml"))).toEqual(fs.readFileSync(yian))
+test("the template compacts history with yian's compact history flow, its summarizer stopped through a steer inbox", () => {
+  const yian = read(fileURLToPath(new URL("../../../../yian/examples/compact_history.yaml", import.meta.url)))
+  const ours = read(path.join(ROOT, "shared", "flows", "compact_history.yaml"))
+  // Yian's example, but for `stop`, the summarizer's steer inbox Esc interrupts, and a summary cut short keeping the
+  // old summary and every turn.
+  const fold = ours.defs.fold
+  expect([ours.input.stop, fold.input.stop, fold.nodes.summarize.steer_inbox, ours.nodes.folded.input.stop]).toEqual([
+    "!Inbox(Message)",
+    "!Inbox(Message)",
+    "${input.stop}",
+    "${input.stop}",
+  ])
+  expect([fold.nodes.summarize.output, fold.output.summary, fold.output.history]).toEqual([
+    "!Optional(str)",
+    "${summarize.output :- input.summary}",
+    "${input.recent if summarize.output != null else input.older + input.recent}",
+  ])
+  delete ours.input.stop
+  delete fold.input.stop
+  delete fold.nodes.summarize.steer_inbox
+  delete ours.nodes.folded.input.stop
+  fold.nodes.summarize.output = "!str"
+  Object.assign(fold.output, { summary: "${summarize.output}", history: "${input.recent}" })
+  expect(ours).toEqual(yian)
   expect(read(CHAT).uses.compact_history).toBe("compact_history")
 })
 
@@ -585,25 +617,31 @@ test.each([
   ])
 })
 
-test("an interrupt sent with a message over budget folds once and stops that turns reply", async () => {
-  const fake = await fakeLlm()
-  fake.script({ content: "SUMMARY-OF-TURN-0" }, { content: "SUMMARY-OF-TURN-1" }, { content: "Hello." })
-  const job = await waitingChat(fake, "chat", { history: LONG })
-  const stop = { id: "cut", op: "interrupt", inbox: "messages", until: "turn" } as const
-  const stopped = await advance(job, fake, [send("s1", "next"), stop])
-  expect(fake.requests().length).toBe(1)
-  expect(summarizes(fake, 0)).toBe(true)
-  expect(succeeded(stopped, "chat#0/reply").map((reply) => [reply.interrupted, reply.output])).toEqual([[true, null]])
-  expect(waitingAt(stopped)).toEqual(["chat#1/heard"])
-  // The interrupted turn kept its fold: the next turn, still over budget, folds onto that summary.
-  const rec = await advance(job, fake, [send("s2", "two")])
-  expect(fake.requests().length).toBe(3)
-  expect(summarizes(fake, 1)).toBe(true)
-  expect(json(requestMessages(fake, 1))).toContain("SUMMARY-OF-TURN-0")
-  expect(String(requestMessages(fake, 2)[0]!.content)).toContain("SUMMARY-OF-TURN-1")
-  expect(requestMessages(fake, 2).at(-1)).toEqual({ role: "user", content: "two" })
-  expect(waitingAt(rec)).toEqual(["chat#2/heard"])
-})
+test.each([["chat"], ["side_chat"], ["profile_manager"]])(
+  "Esc's interrupts sent with a message over budget cut the fold before its model call and the reply before its own; the summary and history stay whole [%s]",
+  async (name) => {
+    const fake = await fakeLlm()
+    fake.script({ content: "SUMMARY-OF-TURN-0" }, { content: "Hello." })
+    const job = await waitingChat(fake, name, { history: LONG })
+    const stop = (inbox: string) => ({ id: `cut-${inbox}`, op: "interrupt", inbox, until: "turn" }) as const
+    const stopped = await advance(job, fake, [send("s1", "next"), stop("messages"), stop("fold_stop")], name)
+    expect(fake.requests()).toEqual([])
+    const cut = (node: string) => succeeded(stopped, node).map((done) => [done.interrupted, done.output])
+    expect(cut("chat#0/context/compacted/folded/summarize")).toEqual([[true, null]])
+    expect(cut("chat#0/reply")).toEqual([[true, null]])
+    expect(waitingAt(stopped)).toEqual(["chat#1/heard"])
+    // The cut fold kept every turn and no summary: the next turn folds the oldest ones onto none.
+    const rec = await advance(job, fake, [send("s2", "two")], name)
+    expect(fake.requests().length).toBe(2)
+    expect(summarizes(fake, 0)).toBe(true)
+    const folded = String(requestMessages(fake, 0).at(-1)!.content)
+    expect(folded).toContain("u0")
+    expect(folded).toMatch(/empty before the first fold\):\s*New messages/)
+    expect(String(requestMessages(fake, 1)[0]!.content)).toContain("SUMMARY-OF-TURN-0")
+    expect(requestMessages(fake, 1).at(-1)).toEqual({ role: "user", content: "two" })
+    expect(waitingAt(rec)).toEqual(["chat#2/heard"])
+  },
+)
 
 test("a close with a long history makes no model call", async () => {
   const fake = await fakeLlm()

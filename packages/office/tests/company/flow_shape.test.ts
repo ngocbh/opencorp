@@ -27,13 +27,17 @@ async function shapeOf(text: string): Promise<FlowShape> {
   return readShape(pin, "flow.yaml")
 }
 
-test("the chat's shape: both inboxes take messages, and its reply, inside the loop's turn, steers from messages", async () => {
+test("the chat's shape: its inboxes take messages, its reply steers from messages, and its fold, inside compact_history, from fold_stop", async () => {
   expect(plain(await readShape(TEMPLATE, "shared/flows/chat.yaml"))).toEqual({
-    inputs: ["messages", "queued", "person", "talking_to", "summary", "history", "turns", "max_turns", "profile", "model"],
+    inputs: [
+      "messages", "queued", "fold_stop", "person", "talking_to", "summary", "history", "turns", "max_turns", "profile",
+      "model",
+    ],
     memories: ["profile"],
-    inboxes: { messages: true, queued: true },
+    inboxes: { messages: true, queued: true, fold_stop: true },
     message: "messages",
-    steer: ["messages"],
+    // In node order: the turn's context, which folds, comes before its reply.
+    steer: ["fold_stop", "messages"],
   })
 })
 
