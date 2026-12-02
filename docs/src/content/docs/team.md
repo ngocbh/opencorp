@@ -28,7 +28,7 @@ your prompt. A message they read just before you take it back or delete it stays
 
 | Key | What it does |
 |---|---|
-| Esc | While your employee works, stops them and keeps what you typed; what you sent that they hadn't read, queued or not, is their next turn. Otherwise Esc twice clears what you typed |
+| Esc | While your employee works, stops them and keeps what you typed; if they were summarizing older messages, those stay as they were. What you sent that they hadn't read, queued or not, is their next turn. Esc stops the turn you see: if it ended just before, the next one goes on, unless your own message started it. Otherwise Esc twice clears what you typed |
 | Ctrl+C | While your employee works, stops them and keeps what you typed. Otherwise it clears what you typed |
 | ↑ at the top of the prompt | Takes back your newest message they haven't read, then the one before it, each on its own line ahead of what you typed. With none, brings back what you sent or cleared |
 
