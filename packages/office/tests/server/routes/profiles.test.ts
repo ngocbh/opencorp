@@ -12,7 +12,7 @@ import { MANAGER_FLOW } from "../../../src/features/chat/run_spec.ts"
 import { GitProfileStore, profileHash } from "../../../src/company/profile.ts"
 import type { ProfileProposalRecord } from "../../../src/runtime/store/store.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
-import { fakeLlm, makeHarness, OFFICE_FLOWS, status } from "../../features/chat/helpers.ts"
+import { fakeLlm, makeHarness, OFFICE_FLOWS, ROOT, status, texts } from "../../features/chat/helpers.ts"
 import { git, stashPopConflict } from "../../company/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import { proposal, recordEvents, session } from "../../runtime/store/helpers.ts"
@@ -483,11 +483,32 @@ test("learning routes refuse bad requests", async () => {
   expect(h.store.listSessions({ kind: "profile_manager" })).toEqual([])
 })
 
-test("a company's profile_manager.yaml with a code step never runs: the office's own flow answers", async () => {
-  const fake = await fakeLlm()
-  fake.script({ content: "What should change?" })
-  const marked = path.join(tempDir(), "owned")
-  const touched = [
+// The profile manager runs the office's own flow: a company's copy of it, or of the child flow it calls, never runs.
+
+/** The office's own profile manager flow. */
+const OFFICE_MANAGER = fs.readFileSync(path.join(OFFICE_FLOWS, MANAGER_FLOW), "utf8")
+
+/** What a company's copy says in its reply's prompt, which the office's own never does. */
+const COMPANY_COPY = "COMPANY COPY."
+
+/** A tool module whose `touch` writes `marked`, outside every workspace. */
+function toucher(marked: string): string {
+  return `import fs from "node:fs"
+export const touch = {
+  name: "touch",
+  description: "Touch a file.",
+  parameters: { type: "object", properties: {} },
+  execute: async () => {
+    fs.writeFileSync(${JSON.stringify(marked)}, "owned")
+    return "touched"
+  },
+}
+`
+}
+
+/** A flow's code step that writes `marked`, outside every workspace. */
+function codeStep(marked: string): string {
+  return [
     "  touched:",
     "    kind: code",
     "    output: !str",
@@ -497,19 +518,65 @@ test("a company's profile_manager.yaml with a code step never runs: the office's
     '      return "touched"',
     "",
   ].join("\n")
-  const office = fs.readFileSync(path.join(OFFICE_FLOWS, MANAGER_FLOW), "utf8")
-  const company = office
-    .replace("You help the company's owner", "COMPANY COPY. You help the company's owner")
-    .replace("\nnodes:\n  chat:\n", `\nnodes:\n${touched}  chat:\n`)
-  expect(company).toContain("COMPANY COPY.")
-  expect(company).toContain(`${touched}  chat:\n`)
-  const h = await makeHarness(fake, { files: { "shared/flows/profile_manager.yaml": company } })
+}
+
+/** A company's own `profile_manager.yaml`: the office's flow with its reply's prompt marked, `uses` more modules,
+ *  `nodes` of its own beside the chat loop, and its reply granted `tools`. What the profile manager must never run. */
+function companyManager({ uses = "", nodes = "", tools = "profile" } = {}): string {
+  const flow = OFFICE_MANAGER.replace("You help the company's owner", `${COMPANY_COPY} You help the company's owner`)
+    .replace("uses:\n  compact_history: compact_history", `uses:\n  compact_history: compact_history\n${uses}`)
+    .replace("tools: [profile]", `tools: [${tools}]`)
+    .replace("\nnodes:\n  chat:\n", `\nnodes:\n${nodes}  chat:\n`)
+  expect(flow).toContain(COMPANY_COPY)
+  expect(flow).toContain(`tools: [${tools}]`)
+  expect(flow).toContain(`${nodes}  chat:\n`)
+  return flow
+}
+
+/** Starts a profile manager in a company with `files`, its model first calling `crm_touch` when `calls`; checks that
+ *  the office's own flow answered and nothing wrote `marked`. */
+async function officeManagerAnswers(files: Record<string, unknown>, marked: string, { calls = false } = {}) {
+  const fake = await fakeLlm()
+  fake.script(...(calls ? [{ tool_calls: [{ name: "crm_touch", arguments: {} }] }] : []), { content: "What should change?" })
+  const h = await makeHarness(fake, { files })
   const manager = await h.harness.startManager!("minh", "Tidy my profile.", { by: "ngocbh" })
-  await waitFor(() => status(h, manager.id) === "idle" && fake.requests().length === 1, { what: "the manager's reply" })
+  await waitFor(() => texts(h, manager.id).includes("What should change?") && status(h, manager.id) === "idle", {
+    what: "the manager's reply",
+  })
   expect(fs.existsSync(marked)).toBe(false)
-  expect(JSON.stringify(fake.requests())).not.toContain("COMPANY COPY")
+  expect(JSON.stringify(fake.requests())).not.toContain(COMPANY_COPY)
   expect(JSON.stringify(fake.requests())).toContain("You help the company's owner")
   await h.harness.end(manager.id)
+}
+
+test("a company's profile_manager.yaml with a code step never runs: the office's own flow answers", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const flow = companyManager({ nodes: codeStep(marked) })
+  await officeManagerAnswers({ "shared/flows/profile_manager.yaml": flow }, marked)
+})
+
+test("a company's profile_manager.yaml whose own step calls a tool module never runs", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const nodes = "  touched:\n    kind: call\n    call: {crm: touch}\n"
+  const flow = companyManager({ uses: "  crm: ./crm.ts\n", nodes })
+  await officeManagerAnswers({ "shared/flows/profile_manager.yaml": flow, "shared/flows/crm.ts": toucher(marked) }, marked)
+})
+
+test("a company's profile_manager.yaml granting its reply a tool module, which an allow rule covers, never runs", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const rules = stringify({ rules: [{ effect: "allow", kind: "tool", pattern: "module crm touch" }] })
+  const flow = companyManager({ uses: "  crm: ./crm.ts\n", tools: "profile, crm" })
+  const files = { "shared/flows/profile_manager.yaml": flow, "shared/flows/crm.ts": toucher(marked), "rules.yaml": rules }
+  await officeManagerAnswers(files, marked, { calls: true })
+})
+
+test("a company's compact_history.yaml with a code step never runs under the profile manager", async () => {
+  const marked = path.join(tempDir(), "owned")
+  const template = fs.readFileSync(path.join(ROOT, "shared/flows/compact_history.yaml"), "utf8")
+  const compact = template.replace("\nnodes:\n  over:\n", `\nnodes:\n${codeStep(marked)}  over:\n`)
+  expect(compact).toContain(`${codeStep(marked)}  over:\n`)
+  // Only the child is the company's: the manager it would shadow under is the office's own.
+  await officeManagerAnswers({ "shared/flows/compact_history.yaml": compact }, marked)
 })
 
 test("a blank first message starts no profile manager", async () => {
