@@ -105,7 +105,8 @@ what `harness_policy` lets it touch, and where that permission stops.
 
 To let your employee's Codex and Claude Code use one of your MCP servers, name it in their `harness_policy`
 (`mcp_servers: [github]`). An allowed server runs as you, outside their folder fence: allowing `github` lets them do
-whatever your GitHub token can. See [MCP servers](/instruments/#mcp-servers).
+whatever your GitHub token can. See [MCP servers](/instruments/#mcp-servers), and
+[Give an employee GitHub](/github/) to set up GitHub's server.
 
 ## SOPs
 

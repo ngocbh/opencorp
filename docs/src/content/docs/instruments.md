@@ -350,7 +350,8 @@ token can.
   one (`${GITHUB_TOKEN}`, say) doesn't get it there.
 
 `opencorp doctor` lists each employee's allowed servers and whether Codex and Claude Code define each, and warns when
-a harness they use doesn't. Its lint warns about each allowed server.
+a harness they use doesn't. Its lint warns about each allowed server. [Give an employee GitHub](/github/) sets up
+GitHub's server.
 
 ## Where the permission stops
 
