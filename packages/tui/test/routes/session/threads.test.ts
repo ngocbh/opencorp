@@ -2,9 +2,10 @@
 // what its mark and status say.
 import { describe, expect, test } from "bun:test"
 import type { Question, Session } from "@opencorp/protocol"
-import { emptyState } from "@opencorp/client"
+import { emptyState, formValue } from "@opencorp/client"
 import {
   barThreads,
+  inboxForm,
   THREAD_MARK,
   pauseNote,
   pickerThreads,
@@ -95,5 +96,35 @@ describe("threads", () => {
     expect(pauseNote(state, paused)).toBe(null)
     expect(threadName(session({ name: "review r1" }), people)).toBe("review r1")
     expect(threadName(session({ kind: "ask", person: "kai" }), people)).toBe("ask @kai")
+  })
+})
+
+describe("a typed inbox's form", () => {
+  test("a record takes a field per property and sends the record", () => {
+    const items = {
+      $defs: { level: { enum: ["low", "high"], type: "string" } },
+      properties: { approve: { title: "Approve", type: "boolean" }, level: { $ref: "#/$defs/level" } },
+      required: ["approve"],
+      type: "object",
+    }
+    const form = inboxForm("decision", items)
+    expect(form.fields.map((f) => [f.name, f.label, f.kind, f.required])).toEqual([
+      ["approve", "Approve", "boolean", true],
+      ["level", "level", "choice", false],
+    ])
+    const { value } = formValue(form.fields, { approve: "true", level: "high" })
+    expect(form.toValue(value)).toEqual({ approve: true, level: "high" })
+  })
+
+  test("any other value takes one field, labelled by its title or the inbox's name, and sends what it holds", () => {
+    const form = inboxForm("budget", { minimum: 1, type: "integer" })
+    const fields = form.fields.map((f) => [f.name, f.label, f.kind, f.required])
+    expect(fields).toEqual([["budget", "budget", "integer", true]])
+    const { value, errors } = formValue(form.fields, { budget: "5" })
+    expect(errors).toEqual({})
+    expect(form.toValue(value)).toBe(5)
+    const list = inboxForm("tags", { $defs: {}, items: { type: "string" }, title: "Tags", type: "array" })
+    expect(list.fields.map((f) => [f.label, f.kind, f.hint])).toEqual([["Tags", "json", '["…"]']])
+    expect(list.toValue(formValue(list.fields, { tags: '["a"]' }).value)).toEqual(["a"])
   })
 })

@@ -1,4 +1,6 @@
 import {
+  type FormField,
+  formFields,
   isThread,
   type OfficeClient,
   type OfficeState,
@@ -176,4 +178,22 @@ export function stateOf(session: Session, ends: RunEnds): ThreadState {
 /** What thread `session`'s status says to `me` (`threadLabel`), its run's end read with `ends` once it has ended. */
 export function statusOf(session: Session, me: string | undefined, ends: RunEnds): string {
   return threadLabel(session, me, endOf(session, ends))
+}
+
+/**
+ * The form of a value for a thread's typed inbox `name`, whose items have JSON Schema `items`: a record takes a field
+ * per property and sends the record; any other value takes one field, labelled by its title or the inbox's name, and
+ * sends what it holds. `toValue` turns the form's value (`formValue`) into the one the inbox takes.
+ */
+export function inboxForm(
+  name: string,
+  items: Record<string, unknown>,
+): { fields: FormField[]; toValue: (filled: Record<string, unknown>) => unknown } {
+  const properties = items.properties
+  if (typeof properties === "object" && properties !== null && !Array.isArray(properties)) {
+    return { fields: formFields(items), toValue: (filled) => filled }
+  }
+  const { $defs, ...item } = items
+  const wrapped = { type: "object", properties: { [name]: item }, required: [name], ...($defs ? { $defs } : {}) }
+  return { fields: formFields(wrapped), toValue: (filled) => filled[name] }
 }
