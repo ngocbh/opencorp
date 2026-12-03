@@ -485,13 +485,17 @@ test("the cost hold waits on the cap item then the manager and raising the cap f
   const { actor, sid } = await startActor(o)
   gate.watch(o)
   await actor.prompt("hi")
-  // Held from the charge on: the reply's worker is stopped, not interrupted, and its run waits for a raise.
+  // Held from the charge on: the chat's reply is cut, never its run stopped (a stop would end its background calls),
+  // and the session waits for a raise.
   const held = JSON.stringify(["waiting", [CEO]])
   await waitFor(() => capItem(o) !== undefined && !actor.hasWorker && JSON.stringify(waits(o, sid)) === held, {
     what: "the hold",
   })
-  expect(gate.stops()).toBe(1)
-  expect(session(o, sid)).toMatchObject({ capped: true, turns: 0 })
+  expect(gate.cuts()).toBe(1)
+  expect(gate.stops()).toBe(0)
+  // The cut reply ended, interrupted, after its one paid call.
+  expect(session(o, sid)).toMatchObject({ capped: true, turns: 1 })
+  expect(fake.requests()).toHaveLength(1)
   o.office.store.updateWorkItem(capItem(o)!.id, { assignee: "lan" })
   actor.settle()
   expect(waits(o, sid)).toEqual(["waiting", ["lan"]])
@@ -501,9 +505,10 @@ test("the cost hold waits on the cap item then the manager and raising the cap f
   // The manager at the pinned commit.
   expect(waits(o, sid)).toEqual(["waiting", [CEO]])
   await actor.setCostCap(20)
-  // The raise advances the stopped reply, which then finishes once.
+  // The raise frees the session; the cut reply stays ended, so no model call follows.
   await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "idle after the raise" })
   expect(session(o, sid)).toMatchObject({ capped: false, turns: 1 })
+  expect(fake.requests()).toHaveLength(1)
 })
 
 test("raising the cap of a sleeping session frees it without a worker", async () => {
@@ -519,10 +524,11 @@ test("raising the cap of a sleeping session frees it without a worker", async ()
   const actor = await reopen(o, first.actor)
   const before = o.kinds.length
   await actor.setCostCap(20)
-  // One advance resumes the stopped reply.
+  // The reopened actor doesn't know the run's waits: one advance reads them, and the cut reply stays ended.
   await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "idle after the raise" })
   expect(o.kinds.slice(before)).toEqual(["advance"])
   expect(state(o, sid)).toEqual({ status: "idle", waiting_on: [], capped: false })
+  expect(fake.requests()).toHaveLength(1)
 })
 
 test("a cap raise whose settle fails still stands", async () => {
