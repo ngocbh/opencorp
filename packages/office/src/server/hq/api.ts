@@ -12,8 +12,10 @@ import {
   type ErrorCode,
   Health,
   HqLoginRequest,
+  NewSopRequest,
   PairRequest,
   Person,
+  PromptRequest,
   Question,
   RunCall,
   RunCallList,
@@ -25,6 +27,8 @@ import {
   RunNodeView,
   RunPage,
   Session,
+  SopForm,
+  ThreadInboxes,
   WorkItem,
 } from "@opencorp/protocol"
 import { z } from "zod"
@@ -59,14 +63,21 @@ import {
   runNodes,
   runNodeView,
 } from "../routes/runs.ts"
-import { dismissResult, getSession, listSessions } from "../routes/sessions.ts"
+import {
+  dismissResult,
+  getSession,
+  listSessions,
+  newSop,
+  personSops,
+  threadInboxes,
+} from "../routes/sessions.ts"
 import { getWorkItem } from "../routes/work_items.ts"
 import { SIGN_IN, browserAuth, cookieName, cookieValue } from "./auth.ts"
 import type { Hq } from "./core.ts"
 import { hqGuard, isApi, requestPath } from "./guard.ts"
 import { BadCredentials, Busy, Throttled, UnreadablePerson } from "./login.ts"
 import { serveApp } from "./static.ts"
-import { answerThreadQuestion, stopThread, takeThreadQuestion } from "./threads.ts"
+import { answerThreadQuestion, promptThread, stopThread, takeThreadQuestion } from "./threads.ts"
 
 /** What an HQ route sees: the socket's context plus HQ, the raw request, and the browser session. */
 export interface HqContext extends RequestContext {
@@ -304,8 +315,13 @@ export const ROUTES: readonly Route<HqContext>[] = [
   { method: "GET", path: "/api/sessions/:id", reply: Session, handler: getSession },
   { method: "GET", path: "/api/questions", reply: z.array(Question), handler: listQuestions },
   // A thread's page: Stop, its result's dismiss, an answer to its question and "Answer it myself", each as the
-  // signed-in person and only theirs to give.
+  // signed-in person and only theirs to give; its inboxes, and what goes to them.
   { method: "POST", path: "/api/sessions/:id/end", reply: Ack, handler: stopThread },
+  { method: "GET", path: "/api/sessions/:id/inboxes", reply: ThreadInboxes, handler: threadInboxes },
+  { method: "POST", path: "/api/sessions/:id/prompt", body: PromptRequest, reply: Ack, handler: promptThread },
+  // A person's start of an SOP thread, from its form, as the home screen starts one.
+  { method: "GET", path: "/api/people/:handle/sops", reply: z.array(SopForm), handler: personSops },
+  { method: "POST", path: "/api/people/:handle/sops", body: NewSopRequest, reply: Session, handler: newSop },
   { method: "POST", path: "/api/sessions/:id/result/dismiss", reply: Session, handler: dismissResult },
   {
     method: "POST",

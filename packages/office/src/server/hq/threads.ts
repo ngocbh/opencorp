@@ -1,13 +1,14 @@
 /** What HQ's thread page does besides reading: Stop an SOP or ask thread as its person, answer an SOP thread's
- *  question that HQ shows whole as its addressee, and take one addressed elsewhere as the thread's person. Each
- *  refusal comes before anything else happens; the socket's handlers they hand on to check again. */
+ *  question that HQ shows whole as its addressee, take one addressed elsewhere as the thread's person, and send to an
+ *  SOP thread's inboxes. Each refusal comes before anything else happens; the socket's handlers they hand on to check
+ *  again. */
 import type { Question, Session } from "@opencorp/protocol"
 import type { QuestionRecord } from "../../runtime/store/store.ts"
 import { actingPerson } from "../auth.ts"
 import { HttpError, type Params } from "../http.ts"
 import type { RequestContext } from "../office.ts"
 import { answerQuestion, take } from "../routes/questions.ts"
-import { end } from "../routes/sessions.ts"
+import { end, prompt } from "../routes/sessions.ts"
 
 /** The sessions HQ stops: the threads its pages show. A chat is stopped in the TUI, where its person talks to it. */
 const STOPPED: ReadonlySet<Session["kind"]> = new Set(["sop", "ask"])
@@ -50,4 +51,15 @@ export async function answerThreadQuestion(ctx: RequestContext, params: Params, 
 export async function takeThreadQuestion(ctx: RequestContext, params: Params) {
   threadQuestion(ctx, params.id!)
   return take(ctx, params)
+}
+
+/** A message from HQ to SOP thread `id`'s inbox, as the socket's prompt takes it: text from any signed-in person, a
+ *  typed inbox's value from the thread's person alone (403 `forbidden`). 404 `not_found` without the session, 422
+ *  `not_supported` for any other kind: a chat is talked to in the TUI. */
+export async function promptThread(ctx: RequestContext, params: Params, body: unknown) {
+  actingPerson(ctx)
+  const session = ctx.office.store.getSession(params.id!)
+  if (session === undefined) throw new HttpError(404, "not_found", `no session ${params.id}`)
+  if (session.kind !== "sop") throw new HttpError(422, "not_supported", "HQ sends only to SOP threads")
+  return prompt(ctx, params, body)
 }

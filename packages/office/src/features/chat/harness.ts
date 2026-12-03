@@ -13,7 +13,9 @@ import {
   type RemoveRuleRequest,
   type RuleList,
   Session,
+  type SopForm,
   SopName,
+  type ThreadInboxes,
   WorkItem,
   now,
   sopName,
@@ -22,6 +24,7 @@ import type { CompanyGit } from "../../company/git.ts"
 import type { CompanySnapshots } from "../../company/snapshot.ts"
 import { type CompanyRepo, loadRepo, missingPerson, personRemoved } from "../../company/loader.ts"
 import { readRules, removeRule as removeAgentRule, RulesRefused } from "../../company/rules.ts"
+import { loadConfined } from "../../company/flows.ts"
 import type { Bus } from "../../runtime/bus.ts"
 import type { LiveRelay } from "./live.ts"
 import { type CodexSessions, notSupported } from "../codex/sessions.ts"
@@ -34,7 +37,13 @@ import { Answers } from "../../runtime/questions/ask.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { Live, type LiveRun } from "../../runtime/runs/records.ts"
 import { PERSON_REMOVED, STOPPED } from "../../runtime/runs/outcomes.ts"
-import { type AnswerKind, type SessionHarness, approverAt, approverOf } from "../../runtime/sessions/harness.ts"
+import {
+  type AnswerKind,
+  type FormsFor,
+  type SessionHarness,
+  approverAt,
+  approverOf,
+} from "../../runtime/sessions/harness.ts"
 import { capRootId, checkRaise } from "../../runtime/sessions/cap.ts"
 import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../../runtime/sessions/people.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
@@ -81,7 +90,7 @@ import { SopSlots, takesSlot } from "./sop_slots.ts"
 import { checkSopCycle } from "./sop_cycle.ts"
 import { callNode, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
 import { Sops } from "./sop_host.ts"
-import { checkStartInputs, sopForms as formsOf } from "./sop_inputs.ts"
+import { checkStartInputs, inboxSchemas, sopForms as formsOf } from "./sop_inputs.ts"
 import { SopEnds } from "./sop_end.ts"
 import { StarterAsks } from "./starter_asks.ts"
 import type { SopHost } from "../../tools/sops.ts"
@@ -1110,6 +1119,69 @@ export class ChatHarness implements SessionHarness {
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
     if (session.harness !== "yian") throw new HarnessError(422, "not_supported", "this session takes no values")
     return this.#actor(sessionId).sendValue(inbox, value, { by })
+  }
+
+  /**
+   * The forms of the SOPs `starter` may start, each as its start would load it (`SopForm`). A person on the home screen
+   * (`by` naming employee `handle`): the SOPs the employee lists at HEAD. A person typing in thread `session`, from its
+   * run `runId` (`typedBy`): those listed at the commit the start would take (the thread's for its approver, HEAD for
+   * anyone else) and still listed at HEAD, but none up the thread's chain. An SOP whose flow doesn't load, or whose
+   * inputs have no JSON Schema, has no form; its start would be refused. Refused first as that person's start is: 403
+   * `forbidden` for someone who isn't a human of the company at HEAD, 403 `not_your_chat` (`forbidden` for a thread's)
+   * for one who isn't one of the thread's people, 404, 409 `not_live`, and as `#atHead` refuses the employee.
+   */
+  async sopForms(starter: FormsFor): Promise<SopForm[]> {
+    this.#running()
+    const { git } = this.office
+    const log = (line: string) => this.log(line)
+    if ("by" in starter) {
+      const { head, repo } = await this.#atHead(starter.handle)
+      if (repo.people.get(starter.by)?.kind !== "human") {
+        throw new HarnessError(403, "forbidden", `only a person of the company starts @${starter.handle}'s SOPs`)
+      }
+      return formsOf(repo, await git.pin(head), starter.handle, log)
+    }
+    const from = this.#starter(starter.session, starter.runId)
+    if (!LIVE.includes(from.status)) throw new HarnessError(409, "not_live", `session ${from.id} has ended`)
+    if (starter.typedBy !== from.opened_by) {
+      checkPeople(from, await peopleAt(this.office.snapshots, from), starter.typedBy, "start SOP threads from")
+    }
+    const inherited = await this.#inherited(starter, from)
+    const { head, repo: atHead } = await this.#atHead(from.person)
+    const commit = inherited.trusted ? from.repo_commit : head
+    const pin = await git.pin(commit)
+    const listed = new Set(atHead.people.get(from.person)!.sops.map(sopName))
+    const forms = await formsOf(commit === head ? atHead : loadRepo(pin), pin, from.person, log)
+    return forms.filter((form) => listed.has(form.name) && !this.#cycles(form.name, from, starter.runId))
+  }
+
+  /** Whether a start of SOP `sop` from thread `from`'s run `runId` would run up its chain (`checkSopCycle`). */
+  #cycles(sop: string, from: SessionRecord, runId: string): boolean {
+    try {
+      checkSopCycle(this.store, sop, from, runId)
+      return false
+    } catch (error) {
+      if (error instanceof HarnessError && error.code === "sop_cycle") return true
+      throw error
+    }
+  }
+
+  /** SOP thread `sessionId`'s inboxes, read from its SOP's flow at its commit (`inboxSchemas`): what each takes, and
+   *  which is its message inbox. 404 `not_found`; 422 `not_supported` for a session that isn't an SOP thread, and
+   *  `lint_failed` when its flow doesn't load there (logged by the error's type). */
+  async inboxes(sessionId: string): Promise<ThreadInboxes> {
+    const session = this.store.getSession(sessionId)
+    if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
+    if (session.kind !== "sop") throw new HarnessError(422, "not_supported", "only an SOP thread has inboxes to show")
+    const pin = await this.office.git.pin(session.repo_commit)
+    const flow = sopFlow(loadRepo(pin), session)
+    const what = `the SOP ${session.sop!.name}`
+    try {
+      return inboxSchemas(await loadConfined(pin, path.join(pin, flow)))
+    } catch (error) {
+      this.log(`session ${session.id}: ${what}'s inboxes can't be read (${errorName(error)})`)
+      throw new HarnessError(422, "lint_failed", `${what}'s flow doesn't load; the company's lint says why`)
+    }
   }
 
   async steer(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
