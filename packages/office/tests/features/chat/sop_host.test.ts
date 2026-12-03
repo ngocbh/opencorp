@@ -3,8 +3,8 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
-import { stringify } from "yaml"
-import { YES } from "../../../src/runtime/questions/approval.ts"
+import { parse, stringify } from "yaml"
+import { alwaysOption, YES } from "../../../src/runtime/questions/approval.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
 import type { SopCaller, ThreadView } from "../../../src/tools/sops.ts"
@@ -258,11 +258,30 @@ test("list names the SOPs the employee may start from the caller, with their des
   const chat = await chatOf(h)
   const all = ["review", "triage", "summarize", "verdict"]
   const listed = await h.harness.sops.list(caller(h, chat.id))
-  expect(listed.map((each) => each.sop)).toEqual(all)
-  expect(listed.find((each) => each.sop === "triage")?.description).toBe("Sort a change.")
+  expect(listed.sops.map((each) => each.sop)).toEqual(all)
+  expect(listed.sops.find((each) => each.sop === "triage")?.description).toBe("Sort a change.")
+  expect(listed.note).toBeUndefined()
   const review = await startFrom(h, chat.id, "review", { change: "PR 1" })
-  expect((await h.harness.sops.list(caller(h, review.id))).map((each) => each.sop)).toEqual(["triage", "summarize", "verdict"])
+  expect((await h.harness.sops.list(caller(h, review.id))).sops.map((each) => each.sop)).toEqual(["triage", "summarize", "verdict"])
   for (const s of [chat, review]) await h.harness.end(s.id)
+})
+
+/** Ann, a person beside lan under the CEO: off minh's chain, she may chat with minh but not start his SOPs. */
+const ANN = { "people/ann/person.yaml": { handle: "ann", name: "Ann", kind: "human", title: "Designer", manager: CEO } }
+
+/** What minh is told when he would start an SOP for ann. */
+const FOR_ANN =
+  "you act here for @ann, who may not start your SOPs: only the CEO or someone you report to, directly or up the " +
+  `chain, may (@lan or @${CEO}). Tell @ann to ask one of them.`
+
+test("list from a chat whose person is off the employee's chain still names its SOPs, and says none starts for them", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, ANN)
+  const hers = await chatOf(h, "minh", "ann")
+  const listed = await h.harness.sops.list(caller(h, hers.id))
+  expect(listed.sops.map((each) => each.sop)).toEqual(["review", "triage", "summarize", "verdict"])
+  expect(listed.note).toBe(`None of these can start from here: ${FOR_ANN}`)
+  await h.harness.end(hers.id)
 })
 
 test("the employee's sop_start held by an ask rule waits on its person's card: Yes starts the thread, No starts nothing", async () => {
@@ -399,22 +418,79 @@ test("inputs that don't fit come back to the model as sop_start's error, and not
   await h.harness.end(chat.id)
 })
 
+test("in ask mode or under an ask rule, the employee's sop_start for a person off its chain asks no card: the chain's error, no rule", async () => {
+  const fake = await fakeLlm()
+  const call = { tool_calls: [{ name: "sop_start", arguments: { sop: "review", inputs: { change: "PR 1" } } }] }
+  fake.script(
+    { match: "start a review", ...call },
+    { match: "may not start your SOPs", content: "I'll tell Ann." },
+    { match: "start one more", ...call },
+    { match: "may not start your SOPs", content: "I'll tell Ann again." },
+  )
+  const rules = stringify({ rules: [{ effect: "ask", kind: "tool", pattern: "host sop start review" }] })
+  const h = await office(fake, { ...ANN, "rules.yaml": rules })
+  const head = await h.office.git.head()
+  const hers = await chatOf(h, "minh", "ann")
+  // Under the ask rule, in auto; then in ask mode, whose card would offer "always".
+  await h.harness.prompt(hers.id, "start a review", { by: "ann" })
+  await waitFor(() => texts(h, hers.id).includes("I'll tell Ann.") && status(h, hers.id) === "idle", { what: "the refusal" })
+  await h.harness.setMode(hers.id, "ask", { by: "ann" })
+  await h.harness.prompt(hers.id, "start one more", { by: "ann" })
+  await waitFor(() => texts(h, hers.id).includes("I'll tell Ann again.") && status(h, hers.id) === "idle", {
+    what: "the second refusal",
+  })
+  // Both calls came back with the chain's error, which the last request holds.
+  expect(JSON.stringify(fake.requests().at(-1)).split(FOR_ANN)).toHaveLength(3)
+  expect(h.store.listQuestions({ sessionId: hers.id, source: "approval" })).toEqual([])
+  expect(await h.office.git.head()).toBe(head)
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(hers.id)
+})
+
+test("in ask mode the employee's sop_start for a person on its chain, or the CEO, still asks them, and always writes the rule", async () => {
+  const fake = await fakeLlm()
+  const call = (sop: string) => ({ tool_calls: [{ name: "sop_start", arguments: { sop, inputs: { change: "PR 1" } } }] })
+  fake.script(
+    { match: "start a review", ...call("review") },
+    { match: "review r1", content: "Started." },
+    { match: "start a triage", ...call("triage") },
+    { match: "triage r1", content: "Started too." },
+  )
+  const h = await office(fake)
+  const company = h.office.git.root
+  for (const [by, sop, prompt, reply] of [
+    ["lan", "review", "start a review", "Started."],
+    [CEO, "triage", "start a triage", "Started too."],
+  ] as const) {
+    const chat = await chatOf(h, "minh", by)
+    await h.harness.setMode(chat.id, "ask", { by })
+    await h.harness.prompt(chat.id, prompt, { by })
+    const asked = await card(h, chat.id, "approval")
+    expect([asked.addressee, asked.approval?.reason]).toEqual([by, "Ask mode"])
+    await h.harness.answer(asked.id, alwaysOption([`host sop start ${sop}`]), "option", { by })
+    await waitFor(() => texts(h, chat.id).includes(reply) && status(h, chat.id) === "idle", { what: "the start" })
+    const rules = parse(git(company, "show", "HEAD:people/minh/rules.yaml")) as { rules: Record<string, unknown>[] }
+    expect(rules.rules.at(-1)).toMatchObject({ effect: "allow", kind: "tool", pattern: `host sop start ${sop}`, by })
+    await h.harness.end(chat.id)
+  }
+  expect(h.store.listSessions({ kind: "sop" }).map((s) => [s.sop?.name, s.opened_by]).sort()).toEqual([
+    ["review", "lan"],
+    ["triage", CEO],
+  ])
+  for (const s of h.store.listSessions({ kind: "sop" })) await h.harness.end(s.id).catch(() => {})
+})
+
 test("the employee's sop_start from a chat whose person is off its chain comes back as its error, saying who may, and nothing starts", async () => {
   const fake = await fakeLlm()
   fake.script(
     { match: "start a review", tool_calls: [{ name: "sop_start", arguments: { sop: "review", inputs: { change: "PR 1" } } }] },
     { match: "may not start your SOPs", content: "I'll tell Ann." },
   )
-  // ann reports to the CEO beside lan, minh's manager: she chats with minh, but isn't up minh's chain.
-  const ann = { handle: "ann", name: "Ann", kind: "human", title: "Designer", manager: CEO }
-  const h = await office(fake, { "people/ann/person.yaml": ann })
+  const h = await office(fake, ANN)
   const chat = await chatOf(h, "minh", "ann")
   await h.harness.prompt(chat.id, "start a review", { by: "ann" })
   await waitFor(() => texts(h, chat.id).includes("I'll tell Ann.") && status(h, chat.id) === "idle", { what: "the refusal" })
-  expect(JSON.stringify(fake.requests().at(-1))).toContain(
-    "error: you act here for @ann, who may not start your SOPs: only the CEO or someone you report to, directly or up " +
-      `the chain, may (@lan or @${CEO}). Tell @ann to ask one of them.`,
-  )
+  expect(JSON.stringify(fake.requests().at(-1))).toContain(`error: ${FOR_ANN}`)
   expect(h.store.listSessions({ kind: "sop" })).toEqual([])
   await h.harness.end(chat.id)
 })
