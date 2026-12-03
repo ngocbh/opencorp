@@ -166,6 +166,8 @@ async function script(hq: Browser, code: string, cwd: string): Promise<Seen[]> {
   await step("start an unknown sop", hq.post("/api/people/minh/sops", { sop: "nope", inputs: {}, cwd }))
   await step("start in a relative folder", hq.post("/api/people/minh/sops", { sop: "nope", inputs: {}, cwd: "proj" }))
   await step("start without a folder", hq.post("/api/people/minh/sops", { sop: "nope" }))
+  await step("start in a mode the office lacks", hq.post("/api/people/minh/sops", { sop: "nope", cwd, mode: "yolo" }))
+  await step("start an unknown sop in a mode", hq.post("/api/people/minh/sops", { sop: "nope", cwd, mode: "dontAsk" }))
   // Schema only on the real side: an open question needs a model's ask_question call, which the chat doesn't make.
   await step("questions", hq.get("/api/questions"), readableIds(Question.array()))
   await step("costs", hq.get(`/api/costs?since=${encodeURIComponent(day)}`), CostReport, (b) => Object.values(b.people)[0])
@@ -248,6 +250,8 @@ const EXPECTED: [string, number, string | null][] = [
   ["start an unknown sop", 422, "unknown_sop"],
   ["start in a relative folder", 422, "invalid_body"],
   ["start without a folder", 422, "invalid_body"],
+  ["start in a mode the office lacks", 422, "invalid_body"],
+  ["start an unknown sop in a mode", 422, "unknown_sop"],
   ["questions", 200, null],
   ["costs", 200, null],
   ["tree", 200, null],

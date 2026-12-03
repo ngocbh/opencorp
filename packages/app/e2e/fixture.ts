@@ -352,13 +352,31 @@ function dismissers(thread: Session): string[] {
 const inboxesOfThread = (id: string): ThreadInboxes => state.inboxes[id] ?? { message: null, inboxes: [] }
 
 /** Why the signed-in person may not start employee `handle`'s SOPs, in the office's order, as a response; null when
- *  they may: 404 for no such person, 422 `not_an_agent` for a human, 403 `forbidden` for a starter who isn't human. */
+ *  they may: 404 for no such person, 422 `not_an_agent` for a human, 403 `not_allowed` for a starter who isn't a human
+ *  who is the CEO or up the employee's manager chain (an agent on it passed, never counted). */
 function employeeRefusal(handle: string): Response | null {
-  const employee = state.view.people.find((x) => x.handle === handle)
+  const people = state.view.people
+  const employee = people.find((x) => x.handle === handle)
   if (!employee) return json({ error: "not_found", message: `there's no @${handle} in the company` }, 404)
   if (employee.kind !== "agent") return json({ error: "not_an_agent", message: "the person has no main flow to chat with" }, 422)
-  if (state.view.people.find((x) => x.handle === state.whoami.person)?.kind !== "human")
-    return json({ error: "forbidden", message: `only a person of the company starts @${handle}'s SOPs` }, 403)
+  const me = state.whoami.person
+  const seen = new Set<string>()
+  let up = false
+  for (let at = employee.manager; at !== null && !seen.has(at); ) {
+    seen.add(at)
+    const above = people.find((x) => x.handle === at)
+    if (!above) break
+    if (at === me) {
+      up = above.kind === "human"
+      break
+    }
+    at = above.manager
+  }
+  const human = people.find((x) => x.handle === me)?.kind === "human"
+  if (!human || (me !== state.view.company?.ceo && !up)) {
+    const message = `only the CEO or someone @${handle} reports to, directly or up the chain, may start @${handle}'s SOPs`
+    return json({ error: "not_allowed", message }, 403)
+  }
   return null
 }
 
@@ -398,21 +416,23 @@ function prompt(id: string, body: any): Response {
 }
 
 /**
- * POST /api/people/{handle}/sops as the office answers it: a start of the SOP the employee lists, in an absolute folder
- * that isn't `/`, with only the inputs its form takes and every one it requires; the new thread is queued, numbered
- * per employee and SOP, its person the signed-in person.
+ * POST /api/people/{handle}/sops as the office answers it: a start of the SOP the employee lists, by the CEO or someone
+ * up its chain, in an absolute folder that isn't `/` and the mode given (auto unless given), with only the inputs its
+ * form takes and every one it requires; the new thread is queued, numbered per employee and SOP, its person the
+ * signed-in person.
  */
 function startSop(handle: string, body: any): Response {
   if (
-    !body || typeof body !== "object" || Object.keys(body).some((k) => !["sop", "inputs", "cwd"].includes(k)) ||
+    !body || typeof body !== "object" || Object.keys(body).some((k) => !["sop", "inputs", "cwd", "mode"].includes(k)) ||
     typeof body.sop !== "string" || !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(body.sop) ||
     (body.inputs !== undefined && (typeof body.inputs !== "object" || body.inputs === null || Array.isArray(body.inputs))) ||
-    typeof body.cwd !== "string" || !body.cwd
+    typeof body.cwd !== "string" || !body.cwd ||
+    (body.mode !== undefined && !["auto", "default", "ask", "dontAsk"].includes(body.mode))
   )
     return json({ error: "invalid_body", message: "the body isn't a NewSopRequest" }, 422)
   const refused = employeeRefusal(handle)
   if (refused) return refused
-  const { sop, cwd } = body as { sop: string; cwd: string }
+  const { sop, cwd, mode = "auto" } = body as { sop: string; cwd: string; mode?: Session["mode"] }
   const inputs: Record<string, unknown> = body.inputs ?? {}
   if (!cwd.startsWith("/")) return json({ error: "invalid_body", message: "cwd is not an absolute path" }, 422)
   if (cwd === "/")
@@ -429,7 +449,7 @@ function startSop(handle: string, body: any): Response {
   const n = state.sessions.filter((x) => x.person === handle && x.kind === "sop" && x.sop?.name === sop).length + 1
   const at = new Date().toISOString()
   const made = sessionOf(`T-${sop}-r${n}`, handle, "queued", { kind: "sop", name: `${sop} r${n}`, sop: { name: sop, inputs },
-    opened_by: state.whoami.person, cwd, created_at: at, updated_at: at })
+    opened_by: state.whoami.person, cwd, mode, created_at: at, updated_at: at })
   state.sessions.push(made)
   changed("session.created", made)
   return json(made)
