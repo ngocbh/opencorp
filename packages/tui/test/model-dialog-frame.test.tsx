@@ -292,6 +292,72 @@ test("a refused switch shows the office's message and leaves the dialog open", a
   })
 })
 
+/** The frame with each line's border and padding gone, so a wrapped message reads whole. */
+const flat = (f: string) => f.replace(/\s*┃\s*/g, " ").replace(/\s+/g, " ")
+
+/** The office's refusal of a switch to another connection while @minh's one background call runs. */
+const REFUSAL =
+  "@minh has a background call running (shell 1 cmd 1), which a switch to another connection would stop: it starts a " +
+  "fresh run. Switch once they end, or cancel them first (Ctrl+X Ctrl+K) and then switch."
+
+/** The background-call requests and switches the TUI sent for session `id`, in order. */
+const sent = (office: Office, id: string) =>
+  office.requests
+    .filter((r) => r.method === "POST" && (r.path === `/sessions/${id}/model` || r.path.startsWith(`/sessions/${id}/background`)))
+    .map((r) => r.path.slice(`/sessions/${id}`.length))
+
+/** Opens /model with a background call open in session `id`, picks azure-2's o3-mini, and waits for the refusal. */
+async function refused(app: App, office: Office, id: string) {
+  office.background.set(id, [{ handle: "R1:bg:1", label: "shell 1 cmd 1" }])
+  await openDialog(app)
+  await search(app, "o3", (f) => f.includes("o3-mini") && !f.includes("gpt-4.1"))
+  app.input.pressEnter()
+  const f = await app.until((f) => f.includes("Keep them"))
+  expect(flat(f)).toContain(REFUSAL)
+  expect(f).toContain("Cancel them and switch")
+  expect(f).not.toContain("Select model")
+  return f
+}
+
+test("a switch to another connection while background calls run: cancel them and switch cancels, then switches", async () => {
+  const office = createFakeOffice()
+  await run(office, async (app, id) => {
+    await refused(app, office, id)
+    // The first choice is highlighted.
+    app.input.pressEnter()
+    await app.until((f) => !f.includes("Keep them") && f.includes("Next reply uses azure-2/o3-mini"))
+    expect(sent(office, id)).toEqual(["/model", "/background/cancel", "/model"])
+    expect(office.background.get(id)).toBeUndefined()
+    expect(office.state.sessions[0]).toMatchObject({ connection: "azure-2" })
+  })
+})
+
+test("a switch to another connection while background calls run: keep them closes the dialog and changes nothing", async () => {
+  const office = createFakeOffice()
+  await run(office, async (app, id) => {
+    await refused(app, office, id)
+    app.input.pressArrow("down")
+    app.input.pressEnter()
+    await app.until((f) => !f.includes("Keep them") && !f.includes("Select model"))
+    expect(sent(office, id)).toEqual(["/model"])
+    expect(office.background.get(id)).toEqual([{ handle: "R1:bg:1", label: "shell 1 cmd 1" }])
+    expect(office.state.sessions[0]).not.toMatchObject({ connection: "azure-2" })
+    expect(saved()).toBe("")
+  })
+})
+
+test("another model of the chat's connection switches while background calls run, with no question", async () => {
+  const office = createFakeOffice()
+  await run(office, async (app, id) => {
+    office.background.set(id, [{ handle: "R1:bg:1", label: "shell 1 cmd 1" }])
+    await openDialog(app)
+    await search(app, "gpt-4.1", (f) => f.includes("gpt-4.1") && !f.includes("o3-mini"))
+    app.input.pressEnter()
+    await app.until((f) => f.includes("Next reply uses office/gpt-4.1"))
+    expect(sent(office, id)).toEqual(["/model"])
+  })
+})
+
 test("a session that is ending refuses the switch, and the dialog stays open", async () => {
   const office = createFakeOffice()
   await run(office, async (app, id) => {

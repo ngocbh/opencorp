@@ -169,7 +169,7 @@ test("the picker's keys are the upstream TUI's: ↓ toggles it, ↑ goes to the 
   expect(TuiKeybind.unknownKeys({ session_child_cycle: "none", session_child_cycle_reverse: "none" })).toHaveLength(2)
 })
 
-test("Esc, Ctrl+C and ↑ in a chat are Claude Code's keys: Esc interrupts, Ctrl+C interrupts or clears, then leaves", () => {
+test("Esc, Ctrl+C, ↑ and ctrl+x ctrl+k in a chat are Claude Code's keys: Esc interrupts, Ctrl+C interrupts or clears, then leaves, and ctrl+x ctrl+k cancels the background calls", () => {
   const config = createResolvedKeymapConfig()
   const keys = (command: string) => config.keybinds.get(command).map((binding) => binding.key)
   // Esc interrupts while the employee works or waits; idle, the prompt's own Esc Esc clears a draft.
@@ -180,8 +180,12 @@ test("Esc, Ctrl+C and ↑ in a chat are Claude Code's keys: Esc interrupts, Ctrl
   expect(config.keybinds.get("prompt.clear")[0]?.desc).toBe("Interrupt the session, or clear the input field")
   // ↑ takes back unread messages first, then walks the history.
   expect(keys("prompt.history.previous")).toEqual(["up"])
-  // Nothing has Claude Code's ctrl+x ctrl+k yet.
-  expect(config.keybinds.bindings.filter((binding) => binding.key === "<leader>ctrl+k")).toEqual([])
+  // Claude Code's ctrl+x ctrl+k cancels the employee's background calls, and nothing else has it; Esc stops only the
+  // turn.
+  expect(keys("session.background.cancel")).toEqual(["<leader>ctrl+k"])
+  expect(
+    config.keybinds.bindings.filter((binding) => binding.key === "<leader>ctrl+k").map((binding) => binding.cmd),
+  ).toEqual(["session.background.cancel"])
 })
 
 test("the pane's keys are the upstream TUI's: ctrl+x ←/→ move the keys, ctrl+x ↑ closes it and ctrl+x ↓ opens the picker; ctrl+x f shows it split or full", () => {

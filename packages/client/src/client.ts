@@ -4,7 +4,9 @@ import type {
   Attachment,
   AddConnectionRequest,
   AnswerRequest,
+  BackgroundCalls,
   BrowserSession,
+  CancelBackgroundReply,
   Comment,
   CompanyFile,
   CompanyTree,
@@ -356,6 +358,12 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
        * turn current when it lands.
        */
       interrupt: async (id: string, req: InterruptRequest = {}) => post<Ack>(`${s(id)}/interrupt`, req),
+      /** The background calls of the session's run still open: the commands and Codex or Claude Code turns its
+       *  employee left running, which `cancelBackground` would cancel. Only the session's people may read them. */
+      backgroundCalls: async (id: string) => get<BackgroundCalls>(`${s(id)}/background`),
+      /** Ctrl+X Ctrl+K: cancels every background call of the session's run still open, and says how many; the reply
+       *  goes on, as Esc stops only the turn. Only the session's people may, as Esc. */
+      cancelBackground: async (id: string) => post<CancelBackgroundReply>(`${s(id)}/background/cancel`),
       end: async (id: string) => post<Ack>(`${s(id)}/end`),
       /** Continues an ended Codex session on its thread, as a new session. */
       continue: async (id: string) =>

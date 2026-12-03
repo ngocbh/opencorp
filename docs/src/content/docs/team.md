@@ -30,6 +30,7 @@ your prompt. A message they read just before you take it back or delete it stays
 |---|---|
 | Esc | While your employee works, stops them and keeps what you typed; if they were summarizing older messages, those stay as they were. What you sent that they hadn't read, queued or not, is their next turn. Esc stops the turn you see: if it ended just before, the next one goes on, unless your own message started it. Otherwise Esc twice clears what you typed |
 | Ctrl+C | While your employee works, stops them and keeps what you typed. Otherwise it clears what you typed |
+| Ctrl+X Ctrl+K | Twice within 3 seconds, cancels your employee's background calls: the [commands](/instruments/#the-shell) and Codex or Claude Code turns that moved to the background. They stop, and no note follows. The first press only says how many run, and which. Esc stops only the turn |
 | â†‘ at the top of the prompt | Takes back your newest message they haven't read, then the one before it, each on its own line ahead of what you typed. With none, brings back what you sent or cleared |
 
 To add an image to a message, press ctrl+v with an image on the clipboard, or paste or drop the path of a PNG, JPEG,
@@ -47,7 +48,7 @@ and a toast says so. The history and the stash keep only a message's text, and â
 that had an image.
 
 A chat's people are whoever opened it and your CEO, who answers for your employees. Only they stop your employee
-with Esc, end the chat (`/end`, `/exit` or `opencorp end`), start SOP threads from it, and dismiss the results of the
+with Esc, cancel their background calls, end the chat (`/end`, `/exit` or `opencorp end`), start SOP threads from it, and dismiss the results of the
 threads started there; anyone else who writes in the chat is told whose chat it is. The office keeps who did each: a
 toast says when someone else pressed Esc, an ended chat says who ended it, and so do the lines the TUI prints as you
 leave and `opencorp end`.
@@ -57,8 +58,9 @@ connection takes over at the next reply, in the same chat run: a reply under way
 commands and Codex or Claude Code turns your employee started keep running. Your employee reads the switch as
 something you did, and doesn't answer it. A model of another connection moves the chat to a fresh run, which keeps the
 conversation, and so does one the office asks for [reasoning summaries](/models/#reasoning-summaries) when it doesn't
-ask the chat's model, or the other way round. The first pick of an OpenAI model waits a moment while the office checks
-it.
+ask the chat's model, or the other way round. The office refuses a switch to a fresh run while your employee has
+background calls running, since it would stop them: the TUI names them and offers "Cancel them and switch", or "Keep
+them", which leaves the chat as it is. The first pick of an OpenAI model waits a moment while the office checks it.
 
 A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in
 `company.yaml`; a side chat's is `defaults.side_chat_cost_cap_usd`). A chat stops at its cap and waits on your

@@ -109,6 +109,8 @@ const TABLE: [string, string, string, unknown][] = [
   ["DELETE", "/sessions/:id/inbox/:message", `/sessions/${ULID}/inbox/${ULID}%3A000000000007`, null],
   ["GET", "/sessions/:id/messages/:message/files/:k", `/sessions/${ULID}/messages/${ULID}%3A000000000007/files/1`, null],
   ["POST", "/sessions/:id/interrupt", `/sessions/${ULID}/interrupt`, null],
+  ["GET", "/sessions/:id/background", `/sessions/${ULID}/background`, null],
+  ["POST", "/sessions/:id/background/cancel", `/sessions/${ULID}/background/cancel`, null],
   ["POST", "/sessions/:id/end", `/sessions/${ULID}/end`, null],
   ["POST", "/sessions/:id/continue", `/sessions/${ULID}/continue`, null],
   ["POST", "/sessions/:id/cost-cap", `/sessions/${ULID}/cost-cap`, { cost_cap_usd: 10 }],

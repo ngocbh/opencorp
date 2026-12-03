@@ -123,6 +123,9 @@ function answers(question: QuestionRecord, thread: SessionRecord): boolean {
 /** Why a chat is on `office`: the office's default can't be read. */
 const UNREAD_DEFAULT = "The office's default connection can't be read"
 
+/** Why a Codex or Claude Code session lists or cancels no background calls. */
+const NO_BACKGROUND = "a Codex or Claude Code session runs its own turns, with no background calls"
+
 /** The connection and model a new chat starts on (`model` null: the connection's own), and a note when it isn't what
  *  was asked for. */
 export type Choice = { connection: string; model: string | null; note: string | null }
@@ -1383,6 +1386,23 @@ export class ChatHarness implements SessionHarness {
     else if (codex) await codex.interrupt(sessionId)
     else sent = await this.#actor(sessionId).interrupt({ question, by, seen })
     if (by !== null && sent) this.store.interruptedBy(sessionId, by)
+  }
+
+  /** The background calls of the chat's or thread's run still open (`SessionActor.backgroundOpen`). 404 for no
+   *  session, 422 `not_supported` for a Codex or Claude Code session, which runs its own turns, and 409 `not_live` for
+   *  one with no live run. */
+  async backgroundCalls(sessionId: string): Promise<{ handle: string; label: string }[]> {
+    if (this.#claudeFor(sessionId) || this.#codexFor(sessionId)) throw new HarnessError(422, "not_supported", NO_BACKGROUND)
+    return this.#actor(sessionId).backgroundOpen().map(({ handle, label }) => ({ handle, label }))
+  }
+
+  /** Ctrl+X Ctrl+K (`SessionActor.cancelBackground`): cancels every background call of the chat's or thread's run
+   *  still open. `by`, the person who pressed it, must be one of the session's people (`checkAct`); refused as
+   *  `backgroundCalls` is. */
+  async cancelBackground(sessionId: string, { by = null }: { by?: string | null } = {}): Promise<{ cancelled: number }> {
+    if (by !== null) await this.#mayAct(sessionId, by, "cancel the background calls of")
+    if (this.#claudeFor(sessionId) || this.#codexFor(sessionId)) throw new HarnessError(422, "not_supported", NO_BACKGROUND)
+    return this.#actor(sessionId).cancelBackground({ by })
   }
 
   /** Refuses `by`'s act `what` on session `sessionId` unless they are one of its people (`checkAct`); a session that

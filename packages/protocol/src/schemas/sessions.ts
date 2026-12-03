@@ -362,6 +362,28 @@ export const DeliveryReply = z.strictObject({
 })
 export type DeliveryReply = z.input<typeof DeliveryReply>
 
+/** One of a chat's background calls still open: work its employee left running while their reply goes on, such as a
+ *  shell command or a Codex or Claude Code turn. `handle` is the call's id in the chat's run; `label` names the work as
+ *  the chat's notes sign it (`shell 1 cmd 2`, `codex 1 turn 1`). */
+export const BackgroundCall = z.strictObject({
+  handle: z.string().min(1),
+  label: z.string().min(1),
+})
+export type BackgroundCall = z.input<typeof BackgroundCall>
+
+/** The background calls of a session's run still open (`GET /sessions/{id}/background`). */
+export const BackgroundCalls = z.strictObject({
+  calls: z.array(BackgroundCall),
+})
+export type BackgroundCalls = z.input<typeof BackgroundCalls>
+
+/** What a cancel of a session's background calls did (`POST /sessions/{id}/background/cancel`): how many it
+ *  cancelled, none when none was open. */
+export const CancelBackgroundReply = z.strictObject({
+  cancelled: z.int().min(0),
+})
+export type CancelBackgroundReply = z.input<typeof CancelBackgroundReply>
+
 export const SetModeRequest = z.strictObject({
   mode: SessionMode,
 })

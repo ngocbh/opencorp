@@ -1,0 +1,6 @@
+{
+  "calls": [
+    { "handle": "R1:bg:1", "label": "shell 1 cmd 2" },
+    { "handle": "R1:bg:2", "label": "codex 1 turn 1" }
+  ]
+}

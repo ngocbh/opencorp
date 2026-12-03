@@ -36,7 +36,7 @@ const NAMES = [
   "ModelList", "SetModelRequest", "AddConnectionRequest", "SetDefaultConnectionRequest", "StartLoginRequest",
   "ConnectionLogin", "OfficeInfo", "MessageText", "ModelName", "Rule", "RuleFileError", "RuleList", "RemoveRuleRequest",
   "RulePattern", "Instrument", "InstrumentOutput", "InstrumentRemoved", "InstrumentKeysRequest", "InstrumentSizeRequest",
-  "InstrumentScreen",
+  "InstrumentScreen", "BackgroundCall", "BackgroundCalls", "CancelBackgroundReply",
 ]
 
 /** The zod schema exported under `name`. */
@@ -138,7 +138,7 @@ const BODIES = [
   "RunLoading", "RunEventPage",
   "RunEvent", "RunCallList", "RunCall", "OfficeInfo", "RuleList", "RemoveRuleRequest", "InstrumentKeysRequest",
   "InstrumentSizeRequest", "InstrumentScreen", "MessagePage", "SetDeliveryRequest", "DeliveryReply", "StartSopRequest",
-  "NewSopRequest", "SopForm", "ThreadInboxes", "InterruptRequest",
+  "NewSopRequest", "SopForm", "ThreadInboxes", "InterruptRequest", "BackgroundCalls", "CancelBackgroundReply",
 ]
 
 test("every route body has a fixture", () => {
@@ -379,6 +379,17 @@ test("an Esc names the newest message its view shows, or none", () => {
   expect(Schemas.InterruptRequest.parse({ seen: "R1:000000000012" })).toEqual({ seen: "R1:000000000012" })
   for (const seen of ["", "x".repeat(257), 12]) expect(Schemas.InterruptRequest.safeParse({ seen }).success).toBe(false)
   expect(Schemas.InterruptRequest.safeParse({ seen: null, standing: true }).success).toBe(false)
+})
+
+test("a chat's background calls each have a handle and a label, and a cancel says how many it cancelled", () => {
+  const call = { handle: "R1:bg:1", label: "shell 1 cmd 2" }
+  expect(Schemas.BackgroundCalls.parse({ calls: [call] })).toEqual({ calls: [call] })
+  expect(Schemas.BackgroundCalls.parse({ calls: [] })).toEqual({ calls: [] })
+  for (const bad of [{}, { calls: [{ handle: "", label: "x" }] }, { calls: [{ ...call, inbox: "messages" }] }])
+    expect(Schemas.BackgroundCalls.safeParse(bad).success).toBe(false)
+  expect(Schemas.CancelBackgroundReply.parse({ cancelled: 0 })).toEqual({ cancelled: 0 })
+  for (const cancelled of [-1, 1.5, "2", null])
+    expect(Schemas.CancelBackgroundReply.safeParse({ cancelled }).success).toBe(false)
 })
 
 test("a start of an SOP thread names the SOP by its folder name and takes inputs, none by default", () => {

@@ -378,6 +378,7 @@ const NEED_A_HARNESS: [string, string, unknown][] = [
   ["prompt", `/sessions/${ULID}/prompt`, { text: "hi" }],
   ["steer", `/sessions/${ULID}/steer`, { text: "hi" }],
   ["interrupt", `/sessions/${ULID}/interrupt`, null],
+  ["background cancel", `/sessions/${ULID}/background/cancel`, null],
   ["end", `/sessions/${ULID}/end`, null],
   ["continue", `/sessions/${ULID}/continue`, null],
   ["cost-cap", `/sessions/${ULID}/cost-cap`, { cost_cap_usd: 10 }],
@@ -457,6 +458,9 @@ test("a codex session over the routes", async () => {
     what: "the reply",
   })
   await waitFor(() => status(c, sid) === "idle", { what: "the turn to end" })
+  // Codex runs its own turns: the session has no run of the office's to leave calls in the background.
+  for (const r of [await get(sock, `/sessions/${sid}/background`), await post(sock, `/sessions/${sid}/background/cancel`, null)])
+    expect([r.status, errorOf(r)]).toEqual([422, "not_supported"])
   expect((await post(sock, `/sessions/${sid}/interrupt`, null)).json()).toEqual({ ok: true })
   expect((await post(sock, `/sessions/${sid}/end`, null)).json()).toEqual({ ok: true })
   await waitFor(() => status(c, sid) === "ended", { what: "the session to end" })
@@ -911,6 +915,9 @@ test("a chat over the routes", async () => {
   expect([low.status, errorOf(low)]).toEqual([422, "cap_too_low"])
   const capped = await post(sock, `/sessions/${sid}/cost-cap`, { cost_cap_usd: 9 })
   expect((capped.json() as { cost_cap_usd: number }).cost_cap_usd).toBe(9)
+  // The chat left nothing running in the background, so there is nothing to cancel.
+  expect((await get(sock, `/sessions/${sid}/background`)).json()).toEqual({ calls: [] })
+  expect((await post(sock, `/sessions/${sid}/background/cancel`, null)).json()).toEqual({ cancelled: 0 })
   expect((await post(sock, `/sessions/${sid}/interrupt`, null)).json()).toEqual({ ok: true })
   expect((await post(sock, `/sessions/${sid}/end`, null)).json()).toEqual({ ok: true })
   await waitFor(() => chatStatus(h, sid) === "ended", { what: "the session to end" })
@@ -1162,6 +1169,65 @@ test("only a chat's people, its opener and the CEO, press Esc on it or end it; a
       `${action} ${ULID} bo`,
     ]),
   )
+})
+
+test("only a chat's people read or cancel its background calls; anyone else, or no one, is refused first", async () => {
+  const office = makeOffice()
+  const calls: string[] = []
+  office.harness = standInHarness({
+    backgroundCalls: async (id) => {
+      calls.push(`list ${id}`)
+      return [{ handle: "R1:bg:1", label: "shell 1 cmd 2" }]
+    },
+    cancelBackground: async (id, options) => {
+      calls.push(`cancel ${id} ${options.by}`)
+      return { cancelled: 1 }
+    },
+  })
+  const ava = withToken(office)
+  addHuman(office.paths.company, "bo")
+  const [ceo, bo] = [newToken(), newToken()]
+  giveDevice(office.paths.company, CEO, "mac", ceo)
+  giveDevice(office.paths.company, "bo", "pc", bo)
+  const head = await office.git.head()
+  const { sock } = await served(office, { tokens: true })
+  const chat = office.store.createSession(session({ opened_by: "ava", repo_commit: head }))
+  const list = (sid: string, headers: Record<string, string>) =>
+    request(sock, "GET", `/sessions/${sid}/background`, { headers })
+  const cancel = (sid: string, headers: Record<string, string>) =>
+    post(sock, `/sessions/${sid}/background/cancel`, null, headers)
+  for (const token of [ava, ceo]) {
+    const listed = await list(chat.id, bearer(token))
+    expect([listed.status, listed.json()]).toEqual([200, { calls: [{ handle: "R1:bg:1", label: "shell 1 cmd 2" }] }])
+    const cancelled = await cancel(chat.id, bearer(token))
+    expect([cancelled.status, cancelled.json()]).toEqual([200, { cancelled: 1 }])
+  }
+  for (const act of [list, cancel]) {
+    // A third person, as Esc refuses them.
+    const refused = await act(chat.id, bearer(bo))
+    expect([refused.status, errorOf(refused)]).toEqual([403, "not_your_chat"])
+    // No acting person at all.
+    const nobody = await act(chat.id, {})
+    expect([nobody.status, errorOf(nobody)]).toEqual([401, "unauthenticated"])
+    // A session that doesn't exist goes on to the harness, whose 404 it is.
+    expect((await act(ULID, bearer(bo))).status).toBe(200)
+  }
+  expect(calls).toEqual([
+    `list ${chat.id}`,
+    `cancel ${chat.id} ava`,
+    `list ${chat.id}`,
+    `cancel ${chat.id} ${CEO}`,
+    `list ${ULID}`,
+    `cancel ${ULID} bo`,
+  ])
+})
+
+test("an office whose sessions run no background calls answers their routes 422 not supported", async () => {
+  const office = makeOffice()
+  office.harness = standInHarness()
+  const { sock } = await served(office)
+  for (const r of [await get(sock, `/sessions/${ULID}/background`), await post(sock, `/sessions/${ULID}/background/cancel`, null)])
+    expect([r.status, errorOf(r)]).toEqual([422, "not_supported"])
 })
 
 test("an SOP thread's person or the CEO dismisses its result; anyone else is refused before anything else", async () => {

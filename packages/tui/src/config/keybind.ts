@@ -69,9 +69,13 @@ export const Definitions = {
   session_copy: keybind("none", "Copy session transcript"),
   session_new: keybind("<leader>n", "Create a new session"),
   session_list: keybind("<leader>l", "List all sessions"),
-  // Esc stops only the employee's turn, as Claude Code's does. Claude Code's ctrl+x ctrl+k, pressed twice within 3 s,
-  // goes here once Yian can cancel an agent's background calls without an interrupt: it will cancel the employee's.
+  // Esc stops only the employee's turn, as Claude Code's does; ctrl+x ctrl+k, pressed twice within 3 s, as Claude
+  // Code's, cancels the work they left running in the background.
   session_interrupt: keybind("escape", "Interrupt current session"),
+  session_background_cancel: keybind(
+    "<leader>ctrl+k",
+    "Cancel the employee's background calls: the first press says how many, a second within 3 s cancels them",
+  ),
   session_card_focus: keybind("ctrl+t", "Move between the open card and the prompt"),
   session_mode_cycle: keybind("shift+tab", "Cycle the chat's mode: auto, default, ask, dontAsk"),
   session_child_first: keybind("down", "Toggle the picker of the chat's Codex and Claude Code sessions and shells"),
@@ -246,6 +250,7 @@ export const CommandMap = {
   session_new: "session.new",
   session_list: "session.list",
   session_interrupt: "session.interrupt",
+  session_background_cancel: "session.background.cancel",
   session_card_focus: "session.card.focus",
   session_mode_cycle: "session.mode.cycle",
   session_child_first: "session.child.first",

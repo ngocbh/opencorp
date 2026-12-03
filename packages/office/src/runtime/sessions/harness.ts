@@ -37,6 +37,9 @@ export interface CardActor {
   ): Promise<void>
 }
 
+/** One of a session's background calls still open: its handle in the run, and the label its notes are signed with. */
+export type BackgroundCall = { readonly handle: string; readonly label: string }
+
 /** The office's harness for the session routes: the card actions, plus what the session routes call. Each call
  *  throws `HarnessError` for an API error (404 not_found, 409 not_live, 422 refused, 501 not_implemented, ...). */
 export interface SessionHarness extends CardActor {
@@ -99,6 +102,15 @@ export interface SessionHarness extends CardActor {
   /** The `k`th image of `by`'s message `messageId`, unread, read or taken back: 404 not_found for no such session,
    *  message of `by`'s or image, and 404 media_gone once its file is gone. The chat harness implements it. */
   file?(sessionId: string, messageId: string, k: number, options: { by: string }): Promise<Attachment>
+  /** The background calls of the session's run still open: the commands and Codex or Claude Code turns its employee
+   *  left running while the reply went on. 404 not_found, 409 not_live for a session with no live run, 422
+   *  not_supported for a Codex or Claude Code session. The chat harness implements it. */
+  backgroundCalls?(sessionId: string): Promise<BackgroundCall[]>
+  /** Ctrl+X Ctrl+K: cancels every background call of the session's run still open, as `by` (the owner when null),
+   *  who must be one of its people (`checkPeople`: 403 `not_your_chat`, or `forbidden` for a thread), and resolves with
+   *  how many it cancelled. Their work stops and no note of them follows; the reply goes on. Refused as
+   *  `backgroundCalls` is. The chat harness implements it. */
+  cancelBackground?(sessionId: string, options: { by: string | null }): Promise<{ cancelled: number }>
   /** Ends the session, interrupting a busy reply first; ending one already ending is a no-op. `by`, when given, is the
    *  person who ends it, who must be one of its people (`checkPeople`: 403 `not_your_chat`, or `forbidden` for a
    *  thread), and is kept as who ended it; without one the office ends it. */
