@@ -1252,14 +1252,14 @@ test("an SOP with an input whose type has no JSON Schema is a lint error: its st
     [
       "people/minh/person.yaml",
       "error",
-      "../../shared/flows/none.yaml's input 'nothing' has no JSON Schema, so no form or tool can give it; give it a"
-        + " type JSON describes",
+      "../../shared/flows/none.yaml: input 'nothing' has no JSON Schema: type_to_schema: no structured mapping for"
+        + " segment type None; no form or tool can give it, so give it a type JSON describes",
     ],
     [
       "people/minh/person.yaml",
       "error",
-      "../../shared/flows/inbox.yaml's input 'verdicts' has no JSON Schema, so no form or tool can give it; give it a"
-        + " type JSON describes",
+      "../../shared/flows/inbox.yaml: input 'verdicts' has no JSON Schema: type_to_schema: no structured mapping for"
+        + " segment type None; no form or tool can give it, so give it a type JSON describes",
     ],
   ])
   expect(codesOf(await lintSop(loadRepo(root), "minh", "none"))).toEqual(["sop.input_schema"])

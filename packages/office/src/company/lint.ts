@@ -1265,9 +1265,9 @@ function sopFlowProblems(ref: string, flow: ComposedFlow): [string, string][] {
     inputSchema(flow)
   } catch (error) {
     if (!(error instanceof RangeError)) throw error
-    // Yian names the first input with no schema before saying why, which only its own types' words would add.
-    problems.push(["sop.input_schema", `${ref}'s ${error.message.split(": ")[0]}, so no form or tool can give it;`
-      + " give it a type JSON describes"])
+    // Yian's words name the first input with no schema, and why.
+    problems.push(["sop.input_schema", `${ref}: ${error.message}; no form or tool can give it, so give it a type JSON`
+      + " describes"])
   }
   const reads = `${MEMORY_READS.slice(0, -1).join(", ")} and ${MEMORY_READS.at(-1)}`
   for (const node of profileWriters(flow)) {
