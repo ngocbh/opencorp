@@ -8,7 +8,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
-import { isInstrumentNote } from "@opencorp/protocol"
+import { isInstrumentNote, type Message } from "@opencorp/protocol"
 import { type SessionActor, settlesKeptWork } from "../../../src/features/chat/session_actor.ts"
 import type { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
@@ -112,6 +112,13 @@ test("a long command moves to the background; its end note wakes the resting age
   const shown = notes(o, sid)
   expect(shown).toHaveLength(1)
   expect(shown[0]![0]).toBe("shell 1 cmd 1")
+  // Clients are shown it as it lands, unread, as the note it is, before the run reads it.
+  const live = o.lives.flatMap((event) => {
+    const message = event.data as Message
+    return event.type === "message.updated" && isInstrumentNote(message) ? [[message.instrument!.name, message.unread]] : []
+  })
+  expect(live[0]).toEqual(["shell 1 cmd 1", true])
+  expect(new Set(live.map(([name]) => name))).toEqual(new Set(["shell 1 cmd 1"]))
   expect(shown[0]![1]).toContain(heading("shell 1", "make all", 2))
   expect(shown[0]![1]).toContain("error: no rule")
 })

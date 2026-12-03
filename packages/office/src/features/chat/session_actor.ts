@@ -1878,18 +1878,42 @@ export class SessionActor implements LiveCalls {
   /**
    * One of run `runId`'s background notes landed (yian's `onNote`, from the worker that runs the call, parked or not).
    * A call yian settled at a re-attach with its work possibly still running here (`settlesKeptWork`) has that work
-   * stopped. For the session's current run, an end or a loud note wakes the agent as a message does (`#wakeForNote`);
-   * a quiet one, a hold's, a refusal or a take waits for the agent's next turn. A note of a run a fresh run replaced
-   * wakes nothing. Nothing once the session is ending, finished or closed.
+   * stopped. An end or a loud note is shown to clients as it lands, and a note a withdraw took is dropped from their
+   * view (`#showNote`). For the session's current run, an end or a loud note wakes the agent as a message does
+   * (`#wakeForNote`); a quiet one, a hold's, a refusal or a take waits for the agent's next turn. A note of a run a
+   * fresh run replaced wakes nothing. Nothing once the session is ending, finished or closed.
    */
   async #backgroundNote(runId: string, frame: Frame): Promise<void> {
     // The spec is built by then: a worker ran the run.
     if (settlesKeptWork(frame) && typeof frame.handle === "string" && this.#spec !== null) {
       this.#stopDetached(this.#spec, [{ handle: frame.handle }])
     }
+    this.#showNote(runId, frame)
     if (runId !== this.#runId) return
     if ((frame.kind !== "end" && frame.kind !== "note") || frame.quiet === true) return
     await this.#wakeForNote()
+  }
+
+  /** Shows clients background note `frame` of run `runId`, one of the session's runs, which yian sent into the run
+   *  itself: an end or a loud note, as the transcript shows it (an instrument's note, named by its label), unread until
+   *  the run reads it, when the live relay shows it again; a note a withdraw took (`taken`) is dropped from their view.
+   *  A quiet note is an action, which the chat doesn't show. */
+  #showNote(runId: string, frame: Frame): void {
+    if (!Number.isSafeInteger(frame.seq) || !this.#ctx.store.getSession(this.sessionId)?.run_ids.includes(runId)) return
+    const seq = frame.seq as number
+    if (frame.kind === "taken") {
+      this.#publishRemoved(messageId(runId, seq))
+      return
+    }
+    if ((frame.kind !== "end" && frame.kind !== "note") || frame.quiet === true) return
+    try {
+      const message = this.#ctx.transcript.sentMessage(this.sessionId, runId, seq)
+      if (message === null) return
+      if (message.unread) this.#ctx.live.unreadShown(runId, message.id)
+      this.#ctx.bus.publishLive({ type: "message.updated", session_id: this.sessionId, data: message })
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: a background note can't be shown (${errorName(error)})`)
+    }
   }
 
   /**
