@@ -1274,6 +1274,25 @@ test("Esc from a view of another run is no fence: it stops the turn at work when
   expect(texts(o, sid)).toEqual(["One.", "[interrupted]"])
 })
 
+test("Esc with nothing to stop returns quietly, its chat's spec never built", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { actor: first, sid } = await startActor(o)
+  await waitFor(() => !first.hasWorker, { what: "the worker to exit" })
+  first.close()
+  await waitFor(() => o.registry.get(sid) === undefined, { what: "the parked worker to exit" })
+  let built = 0
+  const actor = makeActor(o, sid, {
+    spec: (session) => {
+      built++
+      return o.ctx.spec(session)
+    },
+  })
+  await actor.interrupt()
+  expect(built).toBe(0)
+  expect(o.kinds).toEqual(["chat"])
+})
+
 test("esc answers an office call in flight", async () => {
   const fake = await fakeLlm()
   fake.script({ tool_calls: [{ name: "toolbox_slow", arguments: {} }] }, { content: "spare" }, { content: "spare too" })

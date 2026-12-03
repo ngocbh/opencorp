@@ -1377,13 +1377,14 @@ export class SessionActor implements LiveCalls {
    * Each interrupt lasts the turn and is fenced by `seen`, the id of the newest message the view of `by` (who pressed
    * it, the owner when null) shows that isn't unread (`#fence`): a turn that ended before it lands is left alone, and
    * so is the next one, unless `by`'s own message started it.
-   * Resolves once the interrupts' replies are handled (the calls they closed are answered) or they were dropped. A
-   * card's stop names its `question`, which must still be open with no other interrupt unanswered. Refused with `404
-   * not_found`, `409 not_live`, `409 not_open` and `409 ending` (with a `question`), `503 stopping` or `503 cant_wake`.
+   * Resolves once the interrupts' replies are handled (the calls they closed are answered) or they were dropped, with
+   * whether any was sent. A card's stop names its `question`, which must still be open with no other interrupt
+   * unanswered. Refused with `404 not_found`, `409 not_live`, `409 not_open` and `409 ending` (with a `question`), `503
+   * stopping` or `503 cant_wake`.
    */
   async interrupt(
     { question = null, seen = null, by = null }: { question?: string | null; seen?: string | null; by?: string | null } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const pendings = await this.#command(async () => {
       const session = this.#session()
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
@@ -1395,8 +1396,13 @@ export class SessionActor implements LiveCalls {
         if (status !== "open") throw new HarnessError(409, "not_open", `question ${question} is ${status ?? "gone"}`)
         if (this.#interrupting()) throw new HarnessError(409, "not_open", `question ${question} is being interrupted`)
       }
-      const inboxes = await this.#escInboxes(session)
-      if (inboxes.length === 0) return []
+      if (this.#thread) {
+        // A thread at rest, or whose agents read no steer inbox, has nothing Esc stops: its shells and calls go on.
+        const run = this.#run
+        const atWork = run !== null && run.worker !== null && run.outcome === null
+        if (!atWork && !this.#agentWaits()) return []
+        if ((await this.#escInboxes(session)).length === 0) return []
+      }
       if (!this.#thread) {
         // Esc means stop working: notes wait for the person's next message or answer, those not yet sent included.
         // A thread's may never get one, so its notes go on.
@@ -1415,6 +1421,7 @@ export class SessionActor implements LiveCalls {
       // Over the cap no reply is about to start: only a reply node still in flight is stopped.
       const running = live && (this.#ending || !this.#capped() || this.#replying())
       if (!running && !this.#agentWaits()) return []
+      const inboxes = await this.#escInboxes(session)
       // Taken back first, so the turn after the stopped reply reads no note queued in the inbox; the people's messages
       // among them go back after the interrupt (`#withdrawn`).
       if (!this.#thread && this.#notesUnread) {
@@ -1442,6 +1449,7 @@ export class SessionActor implements LiveCalls {
       return escs
     })
     await Promise.all(pendings.map((p) => p.answer))
+    return pendings.length > 0
   }
 
   /** The inboxes Esc and End interrupt, each a steer inbox: an SOP thread's, as its flow's agents name them (none when

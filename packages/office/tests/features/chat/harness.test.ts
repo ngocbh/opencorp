@@ -388,7 +388,7 @@ test("end while busy interrupts then exits", async () => {
 
 test("only a chat's people press Esc on it or end it, /exit too, and who did is kept", async () => {
   const fake = await fakeLlm()
-  fake.script({ content: "Hello." })
+  fake.script({ content: "Hello.", hold: true })
   const h = await makeHarness(fake, {
     files: { ...LAN, "people/bo/person.yaml": { handle: "bo", name: "Bo", kind: "human", title: "R", manager: CEO } },
   })
@@ -407,9 +407,15 @@ test("only a chat's people press Esc on it or end it, /exit too, and who did is 
     ])
   }
   expect(h.store.getSession(s.id)).toMatchObject({ status: "idle", ended_by: null, interrupted_by: null })
-  // The CEO, the employee's approver, presses Esc; lan, its opener, ends it by typing /exit.
+  // An Esc with nothing to stop stops nothing, and keeps nobody.
+  await h.harness.interrupt(s.id, { by: CEO })
+  expect(h.store.getSession(s.id)).toMatchObject({ interrupted_by: null, interrupted_at: null })
+  // The CEO, the employee's approver, presses Esc on a reply at work; lan, its opener, ends it by typing /exit.
+  await h.harness.prompt(s.id, "hi", { by: "lan" })
+  await fake.waitForRequests(1)
   await h.harness.interrupt(s.id, { by: CEO })
   expect(h.store.getSession(s.id)).toMatchObject({ interrupted_by: CEO, interrupted_at: expect.any(String) })
+  await waitFor(() => status(h, s.id) === "idle", { what: "the stopped reply" })
   expect(await h.harness.prompt(s.id, "/exit", { by: "lan" })).toBe("turn")
   await waitFor(() => status(h, s.id) === "ended", { what: "the end" })
   expect(h.store.getSession(s.id)!.ended_by).toBe("lan")

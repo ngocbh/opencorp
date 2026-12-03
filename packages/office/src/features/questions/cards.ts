@@ -254,10 +254,10 @@ export class Cards {
   /**
    * Stop the asker from the card: it gets `[interrupted by the user]` with the discussion.
    *
-   * An approval card, or a model question asked with no `to` (its live main chat's or SOP thread's person's), is Esc
-   * on that chat or thread (the reply stops too), and is credited to no one when the interrupt closes it; when the
-   * interrupt leaves it open (nothing ran to close it, or the thread's agent reads no steer inbox), or the chat has no
-   * run to interrupt, it is answered `interrupted` as for any other model question: as `by`, and its run carries on. A question asked of someone else never stops the chat, taken or not: it
+   * An approval card, or a model question asked with no `to` (its live main chat's person's), is Esc on that chat (the
+   * reply stops too), and is credited to no one when the interrupt closes it; when the interrupt leaves it open
+   * (nothing ran to close it), or the chat has no run to interrupt, it is answered `interrupted` as for any other model
+   * question: as `by`, and its run carries on. An SOP thread's card is only answered so: the thread's Esc is its own. A question asked of someone else never stops the chat, taken or not: it
    * is answered `interrupted` so. Refused 409 `not_open` while another stop of it, an answer that came first or another
    * Esc is under way, and 409 `ending` while its chat ends. `seen`, the newest message the stopping view shows, fences
    * the Esc as it fences Esc on the chat.
@@ -276,10 +276,10 @@ export class Cards {
     this.#stopping.add(questionId)
     try {
       const asker = this.store.getSession(question.session_id)
-      const escapes = asker !== undefined && (asker.kind === "main" || asker.kind === "sop") && LIVE.includes(asker.status)
+      const main = asker !== undefined && asker.kind === "main" && LIVE.includes(asker.status)
       // Esc on the chat is for its person's own question: one asked of anyone else is only answered, taken or not.
       const own = question.source === "approval" || (question.source === "ask_question" && question.asked_to === null)
-      if (escapes && own) {
+      if (main && own) {
         try {
           await this.actor.interrupt(asker.id, { question: questionId, by, seen })
         } catch (error) {

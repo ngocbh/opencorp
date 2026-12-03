@@ -277,21 +277,19 @@ test("Esc on an SOP thread cuts the turn of the agents reading its steer inboxes
   expect(fake.requests()).toHaveLength(1)
 })
 
-test("a card's stop on an SOP thread's own question is Esc on the thread: its asking agent is cut", async () => {
+test("a card's stop on an SOP thread's own question only answers it interrupted: the asking agent goes on", async () => {
   const fake = await fakeLlm()
   fake.script({ tool_calls: [{ name: "company_ask_question", arguments: { question: "Which database?" } }] }, {
-    content: "spare",
+    content: "Postgres, then.",
   })
   const h = await makeHarness(fake, { files: FILES, questions: true })
   const thread = await start(h, "consult", { task: "Pick a database." })
   const q = await card(h, thread.id, "ask_question")
   const stopped = await h.office.cards!.stop(q.id, { by: "ngocbh" })
-  expect(stopped).toMatchObject({ answer_kind: "interrupted", answered_by: null })
+  expect(stopped).toMatchObject({ answer_kind: "interrupted", answered_by: "ngocbh" })
   await until(h, thread.id, "ended")
-  expect(interrupts(runLog(h, thread.id))).toEqual([
-    { inbox: "messages", nodes: ["work"], by: { kind: "user", name: "ngocbh" } },
-  ])
-  expect(fake.requests()).toHaveLength(1)
+  expect(interrupts(runLog(h, thread.id))).toEqual([])
+  expect(h.store.getSession(thread.id)!.result).toBe("Postgres, then.")
 })
 
 test("Esc on an SOP thread whose agents read no steer inbox stops nothing", async () => {
@@ -304,7 +302,8 @@ test("Esc on an SOP thread whose agents read no steer inbox stops nothing", asyn
   fake.release()
   await until(h, thread.id, "ended")
   expect(interrupts(runLog(h, thread.id))).toEqual([])
-  expect(h.store.getSession(thread.id)!.result).toBe("Summed up.")
+  // No interrupt was sent, so nobody pressed Esc on it.
+  expect(h.store.getSession(thread.id)!).toMatchObject({ result: "Summed up.", interrupted_by: null })
 })
 
 test("a note goes to the thread's message inbox, and is dropped when it has none", async () => {

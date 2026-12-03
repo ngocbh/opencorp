@@ -2,8 +2,8 @@
 // each with how it stands: queued, running, waiting on you (a paused one with its note), and under ctrl+a done, failed
 // and stopped; an SOP thread at work offers ctrl+d, its Esc, an ask thread none. The bar under the chat's prompt marks
 // each (● ? ✓ ✗ ○ ■) and keeps a finished SOP thread until its result is dismissed; a click opens one in the right pane.
-// The pane shows the run reader's view of its run, its questions (a card for the viewer's, with no chat about it, whose
-// Esc stop is Esc on the thread; a line for one waiting on someone
+// The pane shows the run reader's view of its run, its questions (a card for the viewer's, with no chat about it and no
+// Esc stop; a line for one waiting on someone
 // else, which ctrl+t takes), a box for its inbox of messages (none for an ask thread, nor once the office says its flow
 // has none), Stop (ctrl+s, then y), and its result, which ctrl+r dismisses. It never offers to move or take back a
 // message.
@@ -456,7 +456,7 @@ test("a node whose view or model calls can't be read says why in its place, and 
   }
 })
 
-test("a question to the viewer shows as its card in the pane, with no chat about it, and Esc asks to stop the thread; one waiting on @kai says so, and ctrl+t answers it myself", async () => {
+test("a question to the viewer shows as its card in the pane, with no chat about it and no Esc stop; one waiting on @kai says so, and ctrl+t answers it myself", async () => {
   const { fake, chat } = office()
   const t = thread(fake, chat, "ask r1", { status: "waiting", waiting_on: ["kai"], run_ids: ["R1"] })
   fake.putRun("R1", t.id, { nodes: [{ seq: 1, node_id: "work", kind: "agent", status: "open" }], views: { 1: VIEWS[9]! } })
@@ -473,16 +473,15 @@ test("a question to the viewer shows as its card in the pane, with no chat about
     expect(posts(fake, `/questions/${q.id}/take`)).toHaveLength(1)
     expect(pane(f)).toContain("Which database?")
     expect(pane(f)).not.toContain("Chat about this")
-    expect(pane(f)).toContain("esc stop @minh")
+    expect(pane(f)).not.toContain("esc stop")
     expect(pane(f)).not.toContain("Which database? · waiting on @kai")
     expect(pane(f)).toContain("@ngocbh took the question")
     // The card has the box's place.
     expect(pane(f)).not.toContain("Message ask r1")
-    // Esc asks to stop the thread, Esc on it; n keeps the question.
     app.input.pressEscape()
-    f = await app.until((f) => f.includes("Stop @minh? y/N"))
-    app.input.pressKey("n")
-    f = await app.until((f) => !f.includes("Stop @minh? y/N"))
+    await Bun.sleep(150)
+    await app.setup.renderOnce()
+    expect(app.frame()).not.toContain("Stop @minh?")
     expect(posts(fake, `/questions/${q.id}/stop`)).toEqual([])
     app.input.typeText("Postgres")
     app.input.pressEnter()

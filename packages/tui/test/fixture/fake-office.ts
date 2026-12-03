@@ -1656,11 +1656,10 @@ export function createFakeOffice(
       "/questions/:id/stop",
       ({ params }) => {
         const q = openModelQuestion(params.id, "cannot_stop")
-        // Stopping a live main chat's or SOP thread's model question or approval card is Esc on it, for every open one
-        // of its run.
+        // Stopping a live main chat's model question or approval card is Esc on that chat, for every open one of its run.
         const asker = session(q.session_id)
         const esc = q.source === "ask_question" || q.source === "approval"
-        if (esc && (asker.kind === "main" || asker.kind === "sop") && LIVE.includes(asker.status)) {
+        if (esc && asker.kind === "main" && LIVE.includes(asker.status)) {
           interrupt(asker, q.run_id)
           return Response.json(question(q.id))
         }

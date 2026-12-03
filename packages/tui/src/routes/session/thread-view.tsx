@@ -26,8 +26,8 @@ const CONFIRM_PRIORITY = 4
 
 /**
  * An SOP or ask thread in the right pane, which has no transcript: the run reader's view of its run (`RunView`); its
- * open questions, a card for each one the viewer answers (no "Chat about this"; its Esc stop is Esc on the thread) and
- * a line for each waiting on someone else, which the thread's person may answer themselves (ctrl+t);
+ * open questions, a card for each one the viewer answers (no "Chat about this", and no Esc stop: a thread's Esc is the
+ * picker's ctrl+d) and a line for each waiting on someone else, which the thread's person may answer themselves (ctrl+t);
  * a box for its inbox of messages while it runs (an ask thread has none, and one the office says its flow lacks goes);
  * Stop (ctrl+s, then y), its person's or the CEO's alone, and once stopped who stopped it; and once it ends its result,
  * which its person, the CEO, or one of the people of the chat it was started from, dismisses (ctrl+r). Moving or taking back a message isn't offered: a thread keeps no
@@ -255,9 +255,9 @@ export function ThreadPane(props: {
           // A card may shrink to what the pane leaves it: its body scrolls in what remains.
           <box flexShrink={1} minHeight={0}>
             {q.source === "approval" ? (
-              <PermissionPrompt question={office.state.questions[q.id] ?? q} />
+              <PermissionPrompt question={office.state.questions[q.id] ?? q} stoppable={false} />
             ) : (
-              <QuestionCard question={office.state.questions[q.id] ?? q} />
+              <QuestionCard question={office.state.questions[q.id] ?? q} stoppable={false} />
             )}
           </box>
         )}
