@@ -125,6 +125,8 @@ test("the form starts it in the mode picked, auto to begin with, each mode sayin
   await expect(mode).toHaveAccessibleDescription("Refuses whatever would ask: for runs with nobody to answer")
   await form(page).getByRole("button", { name: "Start" }).click()
   await expect(page).toHaveURL(/\/threads\/T-release-r1$/)
+  // Who started it is its person.
+  await expect(page.getByRole("region", { name: "Thread" })).toContainText("@minh · SOP thread · for @ngocbh")
   expect(await writes(request)).toEqual([["/api/people/minh/sops", { sop: "release", inputs: {}, cwd: "/work", mode: "dontAsk" }]])
 })
 
