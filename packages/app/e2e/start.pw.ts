@@ -39,6 +39,9 @@ const panel = (page: Page, name: string) => page.getByRole("complementary", { na
 const form = (page: Page) => page.getByRole("form", { name: "Start an SOP" })
 const writes = async (request: APIRequestContext) =>
   (await (await request.get("/__fixture/log")).json()).writes.map((w: { path: string; body: unknown }) => [w.path, w.body])
+/** How many times HQ asked for @minh's SOPs. */
+const reads = async (request: APIRequestContext) =>
+  ((await (await request.get("/__fixture/log")).json()).api as string[]).filter((p) => p === "/api/people/minh/sops").length
 
 /** Opens `name`'s panel from the Org list. */
 async function openPanel(page: Page, name: string) {
@@ -57,6 +60,8 @@ test("an employee's panel starts one of their SOPs: pick it, its folder prefille
   // Where @minh's newest session works.
   await expect(form(page).getByLabel("Folder")).toHaveValue("/work")
   await expect(form(page).getByLabel("Task")).toHaveAccessibleDescription("What to fix.")
+  // The panel asked for them once, and the form opened with what it read.
+  expect(await reads(request)).toBe(1)
   await form(page).getByLabel("Issue (optional)").fill("twelve")
   await form(page).getByRole("button", { name: "Start" }).click()
   await expect(form(page).getByLabel("Task")).toHaveAccessibleDescription("What to fix. Required")
@@ -154,4 +159,14 @@ test("a start the office refuses for who starts it replaces the form with why", 
   )
   await expect(form(page)).toHaveCount(0)
   await expect(page).not.toHaveURL(/\/threads\//)
+})
+
+test("while the panel asks whether this person may start the employee's SOPs, it says it is reading", async ({ page, request }) => {
+  await request.post("/__fixture/set", { data: { delay: { "/api/people/minh/sops": 1500 } } })
+  await openPanel(page, "Minh")
+  const threads = panel(page, "Minh").getByRole("group", { name: "Threads" })
+  await expect(threads.getByText("Reading…")).toBeVisible()
+  await expect(threads.getByRole("button", { name: "Start an SOP" })).toHaveCount(0)
+  await expect(threads.getByRole("button", { name: "Start an SOP" })).toBeVisible()
+  await expect(threads.getByText("Reading…")).toHaveCount(0)
 })

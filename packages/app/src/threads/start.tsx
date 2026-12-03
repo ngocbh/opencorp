@@ -5,7 +5,7 @@
 import { formFields, formValue, OfficeError } from "@opencorp/client"
 import type { SessionMode, SopForm } from "@opencorp/protocol"
 import { useNavigate } from "@solidjs/router"
-import { createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, onMount, Show } from "solid-js"
 import { useOffice } from "../data/office"
 import { Fields } from "./fields"
 import { recentFolder } from "./forms"
@@ -26,27 +26,37 @@ function refusalOf(e: unknown): string | undefined {
 }
 
 /** "Start an SOP" for employee `handle`, which opens the form, once the office lists their SOPs for this person; in its
- *  place, why not when it refuses them. */
+ *  place, why not when it refuses them. The list is read once, when it shows, and again only on Retry. */
 export function StartSop(props: { handle: string }) {
   const office = useOffice()
   const [open, setOpen] = createSignal(false)
   const [asked, setAsked] = createSignal(false)
+  const [forms, setForms] = createSignal<SopForm[]>()
+  const [failure, setFailure] = createSignal<string>()
   const [refused, setRefused] = createSignal<string>()
   let disposed = false
   onCleanup(() => (disposed = true))
-  // Whether this person may start them: no button that can only fail. A read that fails otherwise leaves the button,
-  // whose form says why and retries.
-  onMount(async () => {
+
+  // Whether this person may start them, with their forms: no button that can only fail. A read that fails otherwise
+  // leaves the button, whose form says why and retries.
+  async function read() {
+    setFailure(undefined)
     try {
-      await office.client.people.sops(props.handle)
+      const sops = await office.client.people.sops(props.handle)
+      if (!disposed) setForms(sops)
     } catch (e) {
-      if (!disposed) setRefused(refusalOf(e))
+      if (disposed) return
+      const no = refusalOf(e)
+      if (no) setRefused(no)
+      else setFailure(`Couldn't read @${props.handle}'s SOPs: ${why(e)}.`)
     } finally {
       if (!disposed) setAsked(true)
     }
-  })
+  }
+  onMount(() => void read())
+
   return (
-    <Show when={asked()}>
+    <Show when={asked()} fallback={<p class={`text-sm ${MUTED}`}>Reading…</p>}>
       <Show
         when={!refused()}
         fallback={
@@ -63,21 +73,35 @@ export function StartSop(props: { handle: string }) {
             </button>
           }
         >
-          <StartForm handle={props.handle} onCancel={() => setOpen(false)} onRefused={setRefused} />
+          <StartForm
+            handle={props.handle}
+            forms={forms()}
+            failure={failure()}
+            onRetry={() => void read()}
+            onCancel={() => setOpen(false)}
+            onRefused={setRefused}
+          />
         </Show>
       </Show>
     </Show>
   )
 }
 
-/** The start's form: `handle`'s SOPs this person may start, read when it opens, each with what it does; the folder,
- *  prefilled with where their newest session works; the mode, `auto` to begin with; and the picked SOP's inputs. A
- *  refusal of this person, as the read's or the start's, goes to `onRefused`. */
-function StartForm(props: { handle: string; onCancel: () => void; onRefused: (why: string) => void }) {
+/** The start's form: `forms`, `handle`'s SOPs this person may start, each with what it does (or `failure`, why they
+ *  couldn't be read, with Retry); the folder, prefilled with where their newest session works; the mode, `auto` to
+ *  begin with; and the picked SOP's inputs. A refusal of this person at the start goes to `onRefused`. */
+function StartForm(props: {
+  handle: string
+  forms: SopForm[] | undefined
+  failure: string | undefined
+  onRetry: () => void
+  onCancel: () => void
+  onRefused: (why: string) => void
+}) {
   const office = useOffice()
   const navigate = useNavigate()
-  const [forms, setForms] = createSignal<SopForm[]>()
-  const [failure, setFailure] = createSignal<string>()
+  const forms = () => props.forms
+  const failure = () => props.failure
   const [picked, setPicked] = createSignal<string>()
   const [folder, setFolder] = createSignal(recentFolder(office.state.sessions, props.handle))
   const [typed, setTyped] = createSignal<Record<string, string>>({})
@@ -88,22 +112,8 @@ function StartForm(props: { handle: string; onCancel: () => void; onRefused: (wh
   const [error, setError] = createSignal<string>()
   let disposed = false
   onCleanup(() => (disposed = true))
-
-  async function read() {
-    setFailure(undefined)
-    try {
-      const sops = await office.client.people.sops(props.handle)
-      if (disposed) return
-      setForms(sops)
-      setPicked(sops[0]?.name)
-    } catch (e) {
-      if (disposed) return
-      const refused = refusalOf(e)
-      if (refused) return props.onRefused(refused)
-      setFailure(`Couldn't read @${props.handle}'s SOPs: ${why(e)}.`)
-    }
-  }
-  onMount(() => void read())
+  // The first SOP to begin with, once its list is read.
+  createEffect(on(forms, (list) => setPicked(list?.[0]?.name)))
 
   const form = () => forms()?.find((f) => f.name === picked())
   const fields = createMemo(() => {
@@ -167,7 +177,7 @@ function StartForm(props: { handle: string; onCancel: () => void; onRefused: (wh
             <p role="alert" class={ALERT}>
               {text()}
             </p>
-            <button type="button" class={`text-sm ${LINK}`} onClick={() => void read()}>
+            <button type="button" class={`text-sm ${LINK}`} onClick={() => props.onRetry()}>
               Retry
             </button>
           </div>
