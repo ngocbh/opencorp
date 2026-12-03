@@ -70,8 +70,9 @@ export function inboxForm(inbox: Pick<ThreadInbox, "name" | "items">): {
 }
 
 /** The value of a form of `fields` that a person filled with `typed`, by field name, and what doesn't fit, by field
- *  name. A field left blank is left out, for the flow's default or null, unless it must be filled. Text goes as typed;
- *  a number, a boolean, a choice and JSON are read from it. */
+ *  name. A field left blank is left out, for the flow's default or null, unless it must be filled; text that must be
+ *  filled is what was typed, empty too, so only a field never filled in is missing. Text goes as typed; a number, a
+ *  boolean, a choice and JSON are read from it. */
 export function formValue(
   fields: readonly FormField[],
   typed: Readonly<Record<string, string>>,
@@ -79,8 +80,9 @@ export function formValue(
   const value: Record<string, unknown> = {}
   const errors: Record<string, string> = {}
   for (const field of fields) {
-    const raw = Object.hasOwn(typed, field.name) ? typed[field.name]! : ""
-    if (raw.trim() === "") {
+    const given = Object.hasOwn(typed, field.name)
+    const raw = given ? typed[field.name]! : ""
+    if (raw.trim() === "" && !(given && field.required && field.kind === "text")) {
       if (field.required) errors[field.name] = "required"
       continue
     }

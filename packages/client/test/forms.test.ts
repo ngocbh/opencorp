@@ -66,12 +66,14 @@ test("what was typed becomes the value: text as it is, numbers and booleans pars
     errors: {},
   })
   expect(formValue(fields, { ...typed, rounds: "4", note: "short" }).value).toMatchObject({ rounds: 4, note: "short" })
+  // Text that must be filled is what was typed, empty too: only a field never filled in is missing.
+  expect(formValue(fields, { ...typed, task: "" })).toMatchObject({ value: { task: "" }, errors: {} })
+  expect(formValue(fields, { ...typed, task: "  " }).value).toMatchObject({ task: "  " })
 })
 
 test("what doesn't fit is named by field, and nothing is sent for it", () => {
   const fields = formFields(START)
   const { errors } = formValue(fields, {
-    task: "",
     rounds: "1.5",
     ratio: "half",
     size: "medium",
