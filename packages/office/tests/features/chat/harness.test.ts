@@ -1882,6 +1882,31 @@ test("messages the cap takes back go after a raise in the order they were sent, 
   for (const text of ["steer one", "queued two", "steer three"]) expect(await times(fake, 2, text)).toBe(1)
 })
 
+test("the cap's cut takes back a queued message an earlier job of the run delivered, so no turn answers it over the cap", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Working", hold: true }, PRICEY, free("after the raise"), free("spare"))
+  const { h, gate } = await cappedHarness(fake)
+  const { id } = await start(h)
+  gate.watch(h)
+  await h.harness.prompt(id, "hi")
+  await fake.waitForRequests(1)
+  await replyRunning(h)
+  expect(await h.harness.queue(id, "queued two", { by: CEO })).toBe("queued")
+  await waitFor(() => texts(h, id, "user").includes("queued two"), { what: "the queued message in the run" })
+  // The worker dies: its retry resumes the reply, delivers nothing, and its charge crosses the cap.
+  gate.watch(h)
+  process.kill(-h.registry.get(id)!.pgid, "SIGKILL")
+  await waitFor(() => atTheHold(h, id, 6), { what: "the hold" })
+  await Bun.sleep(500)
+  expect(fake.requests()).toHaveLength(2)
+  await h.harness.setCostCap(id, 20, { by: CEO })
+  await waitFor(() => same(texts(h, id).slice(-1), ["after the raise"]) && status(h, id) === "idle", {
+    what: "the held turn",
+  })
+  expect(fake.requests()).toHaveLength(3)
+  expect(await times(fake, 3, "queued two")).toBe(1)
+})
+
 test("a message the reply read before the cap cut it stays read, and isn't sent again", async () => {
   const fake = await fakeLlm()
   const echoes = { tool_calls: [ECHO], usage: { prompt_tokens: 0, completion_tokens: 0 }, hold: 30 }

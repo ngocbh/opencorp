@@ -4054,10 +4054,12 @@ export class SessionActor implements LiveCalls {
     })
   }
 
-  /** Before the cap's cut of `run`'s reply: takes back the people's messages its worker took for the chat's inbox and
-   *  queue that nothing has read yet (yian's `withdraw` of each sender's sends; never a note, whose sender is its
-   *  call, nor what the reply or a turn read), so the turn after the cut has none to answer over the cap. They wait
-   *  for the raise (`#takenBack`). */
+  /** Before the cap's cut of `run`'s reply: takes back the people's messages in the chat's inbox and queue that
+   *  nothing has read yet (yian's `withdraw` of each sender's sends; never a note, whose sender is its call, nor what
+   *  the reply or a turn read), so the turn after the cut has none to answer over the cap. Their senders are those of
+   *  the unread sends the log holds, whichever job delivered them (an earlier one, before its worker died, say), and
+   *  those `run`'s worker took and may not have written yet; each withdraw goes after their sends. They wait for the
+   *  raise (`#takenBack`). */
   async #takeBack(run: WorkerRun): Promise<void> {
     const session = this.#session()
     const chat = this.#chat
@@ -4067,6 +4069,14 @@ export class SessionActor implements LiveCalls {
     for (const { delivery } of run.given) {
       if (delivery.op !== "send" || !inboxes.includes(delivery.inbox) || delivery.by?.kind !== "user") continue
       senders.set(delivery.by.name, delivery.by)
+    }
+    try {
+      for (const { inbox, by } of inspectRun(this.#logOf(run.runId), { maxLineBytes: LINE_CAP }).unread) {
+        if (inboxes.includes(inbox) && by?.kind === "user") senders.set(by.name, byPerson(by.name).by!)
+      }
+    } catch (error) {
+      // Those this job took are still taken back.
+      this.#log(`session ${this.sessionId}: the run's unread messages can't be read (${errorName(error)})`)
     }
     if (senders.size === 0) return
     const withdraws = [...senders.values()].flatMap((by) =>
