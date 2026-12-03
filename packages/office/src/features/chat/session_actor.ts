@@ -107,7 +107,7 @@ import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../r
 import type { Image } from "../../runtime/sessions/attachments.ts"
 import { imageRefusal, imagesLabel, writtenText } from "./images.ts"
 import { type LiveCalls, messageId, sentUnread, type Transcript, userMessage, withdrawnSends } from "./transcript.ts"
-import { type Move, readMoves, sameMove, writeMoves } from "./moves.ts"
+import { type Move, readMoves, readTakenBack, sameMove, writeMoves, writeTakenBack } from "./moves.ts"
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
 import { cutResult, outputText, threadResult } from "./sop_end.ts"
@@ -2115,9 +2115,13 @@ export class SessionActor implements LiveCalls {
         // A start queued, or queued again here, asks for its slot within the restore, so the starts keep their order.
         if (this.#unadmitted) await this.#admit()
         this.#resumeMoves()
-        // Over the cap, what the cap's cut took back just before the office stopped goes back now, shown unread. Only
-        // then: no other session's log is read for it.
-        if (this.#runId !== null && !this.#finished && this.#capped()) await this.#takenBack(this.#runId)
+        // What the cap's cut took back just before the office stopped goes back now, shown unread: over the cap, or
+        // when the session's folder says some may not have gone back (a raise came first). No other session's log is
+        // read for it.
+        const runId = this.#runId
+        if (runId !== null && !this.#finished && (this.#capped() || this.#takenBackRun() === runId)) {
+          await this.#takenBack(runId)
+        }
       } catch (error) {
         this.#log(`session ${this.sessionId} can't be restored (${errorName(error)})`)
         // The office stops: the session stays as it was, for the next office.
@@ -4084,6 +4088,7 @@ export class SessionActor implements LiveCalls {
     )
     // The last one's answer comes after the others': what they took back goes back then, or once its worker went.
     const runId = run.runId
+    this.#recordTakenBack(runId)
     const back = () => this.#post("the cap's withdraws", () => this.#takenBack(runId))
     withdraws.at(-1)!.answer.then(back, back)
     this.#takingBack = { withdraws, arrived: Promise.withResolvers<void>() }
@@ -4147,9 +4152,15 @@ export class SessionActor implements LiveCalls {
       return
     }
     const back: Pending[] = []
+    // Whether one is on its way back and not in the run yet.
+    let going = false
     for (const { seq, message, by, inbox } of taken) {
       const key = `cap_held:${runId}:${seq}`
-      if (this.#rehomed.has(key) || this.#ctx.transcript.keyed(runId, key)) continue
+      if (this.#ctx.transcript.keyed(runId, key)) continue
+      if (this.#rehomed.has(key)) {
+        going ||= !modelAction(message, chat)
+        continue
+      }
       this.#rehomed.add(key)
       if (modelAction(message, chat)) {
         this.#retell = true
@@ -4158,7 +4169,14 @@ export class SessionActor implements LiveCalls {
       const again: Delivery = { id: newId(), op: "send", inbox, event: message, key, ...byPerson(by!.name) }
       back.push(new Pending(again))
     }
-    if (back.length === 0) return
+    if (back.length === 0) {
+      // All back in the run: nothing is left for a restart to send again.
+      if (!going && this.#takenBackRun() === runId) this.#recordTakenBack(null)
+      return
+    }
+    // Once they are answered, a pass finds them in the run and clears the record.
+    const answered = () => this.#post("the cap's sends back", () => this.#takenBack(runId, { ending }))
+    Promise.all(back.map((p) => p.answer)).then(answered, answered)
     if (!ending) {
       this.#next.unshift(...back)
       await this.#flushNext()
@@ -4169,6 +4187,22 @@ export class SessionActor implements LiveCalls {
     const held = this.#next.splice(0)
     for (const p of back) await this.#give(p)
     this.#next.push(...held)
+  }
+
+  /** The run whose cap's cut took people's messages back that may not all have gone back, as the session's folder
+   *  records it (`readTakenBack`). */
+  #takenBackRun(): string | null {
+    return readTakenBack(this.#ctx.paths.sessionDir(this.sessionId))
+  }
+
+  /** Records that the cap's cut of run `runId` takes people's messages back, or that all went back (null). A record
+   *  that can't be written is logged: only an office stop before they go back can lose them then. */
+  #recordTakenBack(runId: string | null): void {
+    try {
+      writeTakenBack(this.#ctx.paths.sessionDir(this.sessionId), runId)
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: the cap's take-back can't be recorded (${errorName(error)})`)
+    }
   }
 
   /** The open "raise the cost cap" work item of the session's cap tree, its root's, if any. */

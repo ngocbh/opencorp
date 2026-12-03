@@ -7,6 +7,7 @@ import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from
 import type { Scheduler } from "@ngocbh/yian/platform"
 import { iterRunRecords, staticPathOf } from "@ngocbh/yian/run"
 import { type LiveEvent, type Message, type RunUpdated, WorkItem, now } from "@opencorp/protocol"
+import * as moves from "../../../src/features/chat/moves.ts"
 import { INTERRUPTED_CALL, SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { pageOf, Transcript } from "../../../src/features/chat/transcript.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
@@ -1886,6 +1887,8 @@ test("the cap's cut takes back a queued message an earlier job of the run delive
   const fake = await fakeLlm()
   fake.script({ content: "Working", hold: true }, PRICEY, free("after the raise"), free("spare"))
   const { h, gate } = await cappedHarness(fake)
+  const records = spyOn(moves, "writeTakenBack")
+  onTestFinished(() => records.mockRestore())
   const { id } = await start(h)
   gate.watch(h)
   await h.harness.prompt(id, "hi")
@@ -1899,6 +1902,10 @@ test("the cap's cut takes back a queued message an earlier job of the run delive
   await waitFor(() => atTheHold(h, id, 6), { what: "the hold" })
   await Bun.sleep(500)
   expect(fake.requests()).toHaveLength(2)
+  // Recorded before the withdraws until it is back in the run, shown unread, so an office stop meanwhile loses none.
+  const folder = h.office.paths.sessionDir(id)
+  await waitFor(() => moves.readTakenBack(folder) === null, { what: "the record cleared" })
+  expect(records.mock.calls).toEqual([[folder, h.store.getSession(id)!.run_ids.at(-1)!], [folder, null]])
   await h.harness.setCostCap(id, 20, { by: CEO })
   await waitFor(() => same(texts(h, id).slice(-1), ["after the raise"]) && status(h, id) === "idle", {
     what: "the held turn",

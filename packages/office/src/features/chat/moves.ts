@@ -1,4 +1,5 @@
-/** The moves of a chat's unread messages between its inbox and its queue that may not have finished. */
+/** The moves of a chat's unread messages between its inbox and its queue that may not have finished, and the run whose
+ *  cost cap's cut took people's messages back that may not have gone back yet. */
 import fs from "node:fs"
 import path from "node:path"
 import { z } from "zod"
@@ -49,4 +50,32 @@ export function writeMoves(folder: string, moves: readonly Move[]): void {
 /** Whether `a` and `b` are the move of the same send. */
 export function sameMove(a: Move, b: Move): boolean {
   return a.run_id === b.run_id && a.seq === b.seq
+}
+
+/** The file in a session's folder that names the run whose cap's cut took people's messages back. */
+const TAKEN_BACK = "taken_back.json"
+
+/** The run whose cost cap's cut took people's messages back and may not have sent them all again, as session folder
+ *  `folder` records it; null when none does, or the file isn't a record of one. */
+export function readTakenBack(folder: string): string | null {
+  try {
+    const parsed = z.strictObject({ run_id: z.string().min(1) }).safeParse(
+      JSON.parse(fs.readFileSync(path.join(folder, TAKEN_BACK), "utf8")),
+    )
+    return parsed.success ? parsed.data.run_id : null
+  } catch {
+    return null
+  }
+}
+
+/** Records in session folder `folder` that the cap's cut of run `runId` takes people's messages back, before its
+ *  withdraws, so an office stop before they go back sends them at the next start; null once all went back. The actor
+ *  is its only writer. */
+export function writeTakenBack(folder: string, runId: string | null): void {
+  if (runId === null) {
+    fs.rmSync(path.join(folder, TAKEN_BACK), { force: true })
+    return
+  }
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
+  replaceFile(folder, TAKEN_BACK, JSON.stringify({ run_id: runId }))
 }

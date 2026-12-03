@@ -4,6 +4,7 @@ import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { withdraw } from "@ngocbh/yian/run"
 import { now, Question } from "@opencorp/protocol"
+import { readTakenBack, writeTakenBack } from "../../../src/features/chat/moves.ts"
 import { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
 import { ASK_QUESTION_CALL } from "../../../src/runtime/questions/ask.ts"
@@ -566,6 +567,38 @@ test("a message the cap took back just before an office stop shows again at rest
   await waitFor(() => texts(o, sid).includes("after the raise") && status(o, sid) === "idle", { what: "the turn" })
   expect(fake.requests()).toHaveLength(2)
   expect(JSON.stringify(fake.requests()[1]!.messages).split("one more thing")).toHaveLength(2)
+})
+
+test("a message the cap took back goes back at restore though a raise came before the office stopped", async () => {
+  const fake = await fakeLlm()
+  fake.script(PRICEY, free("after the raise"), free("spare"))
+  const gate = capGate()
+  const o = await chatOffice(fake, { prices: PRICES, groups: gate.groups })
+  const first = await startActor(o)
+  gate.watch(o)
+  await first.actor.prompt("hi")
+  const { sid } = first
+  await waitFor(() => status(o, sid) === "waiting" && capItem(o) !== undefined && !first.actor.hasWorker, {
+    what: "the hold",
+  })
+  await first.actor.prompt("one more thing")
+  await waitFor(() => texts(o, sid, "user").includes("one more thing") && !first.actor.hasWorker, {
+    what: "the held message",
+  })
+  const actor = await reopen(o, first.actor)
+  // The cap's cut took the message back, as its record says, and the raise was stored; the office stopped before the
+  // message went back.
+  const log = path.join(o.office.paths.runs, actor.runId!, "log.jsonl")
+  expect(await withdraw(log, "messages", { by: { kind: "user", name: CEO } })).toHaveLength(1)
+  const folder = o.office.paths.sessionDir(sid)
+  writeTakenBack(folder, actor.runId!)
+  o.office.store.updateSession(sid, { cost_cap_usd: 20 })
+  await actor.restore()
+  await waitFor(() => texts(o, sid).includes("after the raise") && status(o, sid) === "idle", { what: "the turn" })
+  expect(fake.requests()).toHaveLength(2)
+  expect(JSON.stringify(fake.requests()[1]!.messages).split("one more thing")).toHaveLength(2)
+  // Back in the run: nothing is left to send again.
+  await waitFor(() => readTakenBack(folder) === null, { what: "the record cleared" })
 })
 
 test("a cap raise whose settle fails still stands", async () => {
