@@ -70,6 +70,7 @@ import {
   managerSpec,
   sideSpec,
   sopFlow,
+  sopBound,
   sopInputs,
   sopSpec,
 } from "./run_spec.ts"
@@ -80,6 +81,7 @@ import { SopSlots, takesSlot } from "./sop_slots.ts"
 import { checkSopCycle } from "./sop_cycle.ts"
 import { callNode, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
 import { Sops } from "./sop_host.ts"
+import { checkStartInputs } from "./sop_inputs.ts"
 import { SopEnds } from "./sop_end.ts"
 import { StarterAsks } from "./starter_asks.ts"
 import type { SopHost } from "../../tools/sops.ts"
@@ -435,7 +437,8 @@ export class ChatHarness implements SessionHarness {
    * The employee is the starter thread's, or the one a person names. A start is refused before anything is stored,
    * each with its reason, in this order: the SOP must be listed and pass the company's lint at the new thread's commit
    * (422 `unknown_sop`, 422 `lint_failed`), still be listed at HEAD (422 `unknown_sop`), take only the inputs its flow
-   * takes from a start (422 `invalid_inputs`), not run up the chain it would start from (422 `sop_cycle`), and pass
+   * takes from a start, each fitting its type and its flow's asserts as its run will check them (`checkStartInputs`,
+   * 422 `invalid_inputs`), not run up the chain it would start from (422 `sop_cycle`), and pass
    * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
    * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
    * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 403 `forbidden` for a
@@ -451,7 +454,8 @@ export class ChatHarness implements SessionHarness {
    * the starter's, at HEAD, on the employee's own model, its person the one who starts it. Rules files at HEAD apply
    * beside a copy, and the gate keeps the stricter.
    *
-   * The thread is stored `queued` in one transaction with its inputs, name (`<sop> r<n>`), where it was started from
+   * The thread is stored `queued` in one transaction with its inputs as given (its run converts them as the check
+   * did), name (`<sop> r<n>`), where it was started from
    * (`started_from`: a thread's start, the run and, for the employee's, the node), and for the employee's start its
    * key, the call (`start_key`), with the cap tree's root it spends from (the starter's root for the employee's start;
    * a person's start has its own cap). The same call made again returns the thread its key stored, as it stands, at
@@ -498,15 +502,20 @@ export class ChatHarness implements SessionHarness {
     if (!SopName.safeParse(sop).success) {
       throw new HarnessError(422, "unknown_sop", `@${handle} lists no SOP ${JSON.stringify(sop)}`)
     }
-    const loaded = await sopAt(commit === head ? atHead : loadRepo(pin), pin, handle, sop, { head: atHead, log: this.log })
+    const repo = commit === head ? atHead : loadRepo(pin)
+    const loaded = await sopAt(repo, pin, handle, sop, { head: atHead, log: this.log })
     if (!person.sops.some((entry) => sopName(entry) === sop)) {
       throw new HarnessError(422, "unknown_sop", `@${handle} no longer lists the SOP ${sop}`)
     }
-    const takes = new Set(sopInputs(flowShape(loaded)))
+    const shape = flowShape(loaded)
+    const takes = new Set(sopInputs(shape))
     const unknown = Object.keys(inputs).find((name) => !takes.has(name))
     if (unknown !== undefined) {
       throw new HarnessError(422, "invalid_inputs", `the SOP ${sop} takes no input ${JSON.stringify(unknown)}`)
     }
+    // The SOP is listed at the thread's commit (`sopAt`), so its person is there.
+    const bound = sopBound(repo, repo.people.get(handle)!, inherited.person, shape)
+    await checkStartInputs(sop, loaded, shape, inputs, bound)
     if (from !== null) checkSopCycle(this.store, sop, from, fromThread!.runId)
     const files = await readRules(git, handle, head)
     const model = inherited.trusted

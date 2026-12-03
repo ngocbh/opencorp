@@ -5,7 +5,7 @@ import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { loadConfined } from "../../../src/company/flows.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
-import { inboxSchemas, sopForms, startSchema } from "../../../src/features/chat/sop_schema.ts"
+import { inboxSchemas, sopForms, startSchema } from "../../../src/features/chat/sop_inputs.ts"
 import { tempDir } from "../../helpers.ts"
 import { makeCompany, person, REVIEW_SOP, STEADY_SOP, TASK_SOP } from "../../company/helpers.ts"
 

@@ -1,19 +1,23 @@
-/** An SOP's forms, from its flow: the JSON Schema of the inputs a start gives (Yian's `inputSchema`, less what the
- *  office binds), and of the values each typed inbox of its thread takes, as plain JSON for a client's form or a
- *  model's tool. */
+/** An SOP's inputs, from its flow: the forms of a start (the JSON Schema of the inputs it gives, Yian's `inputSchema`
+ *  less what the office binds) and of each typed inbox of its thread, as plain JSON for a client's form or a model's
+ *  tool; and the check of a start's inputs, Yian's `checkInputs`, before anything is stored. */
 import path from "node:path"
-import { type ComposedFlow, inputSchema } from "@ngocbh/yian"
+import { checkInputs, type ComposedFlow, inputSchema } from "@ngocbh/yian"
 import { logJson } from "@ngocbh/yian/run"
 import { type SopForm, sopName, type ThreadInboxes } from "@opencorp/protocol"
 import { type FlowShape, flowShape } from "../../company/flow_shape.ts"
 import { loadConfined } from "../../company/flows.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
+import { HarnessError } from "../../runtime/sessions/state.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { refs, withDefs } from "../../util/json_schema.ts"
-import { sopInputs } from "./run_spec.ts"
+import { perTurnModel, sopInputs } from "./run_spec.ts"
 
 type Json = Record<string, unknown>
+
+/** Code points of Yian's words a refused start quotes, all its errors together. */
+const WHY_CHARS = 2000
 
 /** The JSON Schema of the inputs a start of `flow`, of shape `shape`, gives (`sopInputs`): Yian's `inputSchema` with
  *  those properties alone, in order, those of them it requires, and the `$defs` they reach. Plain JSON: an int is a
@@ -69,6 +73,28 @@ export async function sopForms(
     }
   }
   return forms
+}
+
+/**
+ * Checks `inputs`, a start's of SOP `sop`, whose flow `loaded` has shape `shape`, as its run will check them (Yian's
+ * `checkInputs`): beside `bound`, the inputs the office binds (`sopBound`), with the model of an SOP that takes one per
+ * turn as null, as a thread starts on its connection's own, and its memories bound later, under no `YIAN_*` values, as
+ * the office runs flows. Refused 422 `invalid_inputs` naming each input that doesn't fit and each assert that fails, in
+ * Yian's words. An input a start doesn't give (`sopInputs`) is the caller's to refuse first.
+ */
+export async function checkStartInputs(
+  sop: string,
+  loaded: ComposedFlow,
+  shape: FlowShape,
+  inputs: Readonly<Record<string, unknown>>,
+  bound: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const given = { ...inputs, ...bound, ...(perTurnModel(shape) ? { model: null } : {}) }
+  const check = await checkInputs(loaded, given, { env: () => undefined, memoriesBoundLater: true })
+  if (check.ok) return
+  const why = [...check.errors.map((error) => error.message).join("; ")]
+  const told = why.length > WHY_CHARS ? `${why.slice(0, WHY_CHARS).join("")}…` : why.join("")
+  throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${told}`)
 }
 
 /** `value`, a schema Yian made, as plain JSON: its ints, which Yian makes `bigint`s, as numbers. */

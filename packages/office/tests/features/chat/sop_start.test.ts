@@ -365,6 +365,90 @@ test("a start is refused when its SOP doesn't pass lint at the new thread's comm
   for (const s of [chat, atChat, fixed]) await h.harness.end(s.id)
 })
 
+/** An SOP whose start must give its inputs right: a change, rounds that must be positive, an Optional note; the office
+ *  binds who it works as and with. */
+const CHECKED_SOP = `id: checked
+name: checked
+typedefs:
+  Person: {name: str, handle: str, title: str, company: str, reports_to: str}
+input:
+  change: !str
+  rounds: !int 2
+  note: !Optional(str)
+  person: !Person
+  talking_to: !str
+asserts:
+  - \${input.rounds > 0}
+nodes:
+  work:
+    kind: code
+    input:
+      change: \${input.change}
+      rounds: \${input.rounds}
+      who: \${input.person.handle}
+    output: !str
+    code: |
+      return inputs.who + ": " + inputs.change + " x" + inputs.rounds
+output: \${work.output}
+`
+
+/** `FILES` with minh's checked SOP listed too. */
+const CHECKED = {
+  "people/minh/checked.yaml": CHECKED_SOP,
+  "people/minh/person.yaml": person("minh", {
+    sops: ["review", "triage", "summarize", "priced", "checked"].map((name) => ({ flow: `${name}.yaml` })),
+  }),
+}
+
+test("a start's inputs are checked as its run would check them, before anything is stored: missing, wrong, an assert", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, CHECKED)
+  const start = (inputs: Record<string, unknown>) => h.harness.startSop("checked", inputs, home(h))
+  expect(await refusal(start({}))).toEqual([422, "invalid_inputs"])
+  expect(await reason(start({}))).toBe("the SOP checked's inputs don't fit: required input 'change' is unbound")
+  expect(await reason(start({ change: 5 }))).toBe(
+    "the SOP checked's inputs don't fit: input 'change': 5 does not match declared type str",
+  )
+  expect(await reason(start({ change: "PR 1", rounds: 0 }))).toBe(
+    "the SOP checked's inputs don't fit: node '__start__' post-assert failed: ${input.rounds > 0}",
+  )
+  // Every input that doesn't fit is named.
+  const both = await reason(start({ change: 5, note: 7 }))
+  for (const name of ["'change'", "'note'"]) expect(both).toContain(name)
+  // The inputs the office binds, an inbox and a memory aren't a start's to give.
+  expect(await reason(start({ change: "PR 1", person: { name: "Eve" } }))).toBe('the SOP checked takes no input "person"')
+  expect(await reason(h.harness.startSop("review", { change: "PR 1", verdicts: [] }, home(h)))).toBe(
+    'the SOP review takes no input "verdicts"',
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+})
+
+test("a start that passes keeps its inputs as given, and its run reads them as the check did, with what the office binds", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, CHECKED)
+  // Text that converts is taken, as the run takes it; a default fills in.
+  const thread = await h.harness.startSop("checked", { change: "PR 1", rounds: "3" }, home(h))
+  expect(thread.sop).toEqual({ name: "checked", inputs: { change: "PR 1", rounds: "3" } })
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe("minh: PR 1 x3")
+  const defaulted = await h.harness.startSop("checked", { change: "PR 2" }, home(h))
+  await waitFor(() => status(h, defaulted.id) === "ended", { what: "the second thread's end" })
+  expect(h.store.getSession(defaulted.id)!.result).toBe("minh: PR 2 x2")
+})
+
+test("the employee's start is checked the same way, and a refused one stores nothing and holds no key", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, CHECKED)
+  const chat = await chatOf(h)
+  const from = fromThread(h, chat.id)
+  expect(await refusal(h.harness.startSop("checked", { rounds: -1 }, from))).toEqual([422, "invalid_inputs"])
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  // The same call with inputs that fit starts the thread: the refusal kept nothing of it.
+  const thread = await h.harness.startSop("checked", { change: "PR 1" }, from)
+  expect(thread.start_key).toBe((from as { callId: string }).callId)
+  for (const s of [chat, thread]) await h.harness.end(s.id).catch(() => {})
+})
+
 test("a thread can't start an SOP up the chain it would start from", async () => {
   const fake = await fakeLlm()
   const h = await office(fake)

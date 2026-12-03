@@ -419,6 +419,20 @@ export function sopInputs(shape: FlowShape): string[] {
   return shape.inputs.filter((name) => !shape.inboxes.has(name) && !shape.memories.includes(name) && !bound.has(name))
 }
 
+/** The inputs the office binds to a thread of an SOP of `shape` that `person` of `repo` runs for `openedBy`, its
+ *  person: who the employee is (`person`) and who it works with (`talking_to`), each when the flow declares it. */
+export function sopBound(
+  repo: CompanyRepo,
+  person: Person,
+  openedBy: string | null,
+  shape: FlowShape,
+): Record<string, unknown> {
+  const bound: Record<string, unknown> = {}
+  if (shape.inputs.includes("person")) bound.person = personInputs(repo, person)
+  if (shape.inputs.includes("talking_to")) bound.talking_to = talkingTo(repo, person, openedBy)
+  return bound
+}
+
 /** Whether a flow of `shape` takes a per-turn model as the chat does: a `model` input it starts on, and a queue
  *  (`MAIN_CHAT.queue`), where a person's `/model` action waits for its next turn. */
 export function perTurnModel(shape: FlowShape): boolean {
@@ -469,12 +483,10 @@ export function sopSpec({
   const flow = sopFlow(repo, session)
   const name = session.sop!.name
   const from = session.started_from
-  const declared = new Set(shape.inputs)
   const stored = session.sop!.inputs
   const inputs: Record<string, unknown> = {}
   for (const input of sopInputs(shape)) if (Object.hasOwn(stored, input)) inputs[input] = stored[input]
-  if (declared.has("person")) inputs.person = personInputs(repo, person)
-  if (declared.has("talking_to")) inputs.talking_to = talkingTo(repo, person, session.opened_by)
+  Object.assign(inputs, sopBound(repo, person, session.opened_by, shape))
   const memories: Record<string, MemoryBase> = {}
   // By the memories the flow declares: an input of another type with one of these names is never bound as a memory.
   const declaredMemories = new Set(shape.memories)
