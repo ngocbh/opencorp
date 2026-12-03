@@ -1,6 +1,8 @@
 import { formFields, OfficeError } from "@opencorp/client"
-import type { Session, SopForm } from "@opencorp/protocol"
+import { type Session, SessionMode, type SopForm } from "@opencorp/protocol"
+import { onMount } from "solid-js"
 import { useOffice } from "../context/office"
+import { MODE_MEANING } from "../routes/session/dialog-mode"
 import { useTheme } from "../context/theme"
 import { useDialog } from "../ui/dialog"
 import { DialogPrompt } from "../ui/dialog-prompt"
@@ -16,10 +18,11 @@ export type SopFrom = { session: string; onStarted: (thread: Session) => void } 
 
 /**
  * `/sop`: returns what starts an SOP thread from `SopFrom`. It reads the SOPs the person may start there, each with its
- * start's form (a list that can't be read, or is empty, says so in a toast); a dialog picks one, then on the home screen
- * the folder, then a form takes its inputs (`DialogForm`), and the office starts the thread. A start from a session
- * hands the thread to `onStarted`; one from the home screen, where no view shows threads, names it in a toast and says
- * where to find it.
+ * start's form (a list that can't be read, or is empty, says so in a toast: on the home screen, only the CEO or someone
+ * up the employee's chain may start one, and the office says so to anyone else); a dialog picks one, then on the home
+ * screen the folder and the mode (`auto` to begin with), then a form takes its inputs (`DialogForm`), and the office
+ * starts the thread. A start from a session hands the thread to `onStarted`; one from the home screen, where no view
+ * shows threads, names it in a toast and says where to find it.
  */
 export function useSopStart() {
   const office = useOffice()
@@ -27,7 +30,7 @@ export function useSopStart() {
   const toast = useToast()
   const { theme } = useTheme()
 
-  function start(from: SopFrom, form: SopForm, cwd?: string) {
+  function start(from: SopFrom, form: SopForm, home?: { cwd: string; mode: SessionMode }) {
     dialog.replace(() => (
       <DialogForm
         title={`Start ${form.name}`}
@@ -38,7 +41,7 @@ export function useSopStart() {
           const thread =
             "session" in from
               ? await office.client.sessions.startSop(from.session, { sop: form.name, inputs })
-              : await office.client.people.startSop(from.person, { sop: form.name, inputs, cwd: cwd! })
+              : await office.client.people.startSop(from.person, { sop: form.name, inputs, ...home! })
           dialog.clear()
           await office.putSessions([thread])
           if ("session" in from) return from.onStarted(thread)
@@ -61,9 +64,15 @@ export function useSopStart() {
         value={from.cwd}
         onConfirm={(value) => {
           const cwd = value.trim()
-          if (cwd) start(from, form, cwd)
+          if (cwd) mode(from, form, cwd)
         }}
       />
+    ))
+  }
+
+  function mode(from: SopFrom, form: SopForm, cwd: string) {
+    dialog.replace(() => (
+      <DialogSopMode name={form.name} onPick={(picked) => start(from, form, { cwd, mode: picked })} />
     ))
   }
 
@@ -95,4 +104,19 @@ export function useSopStart() {
       />
     ))
   }
+}
+
+/** Picks the mode a thread of SOP `name` starts in, from the four, `auto` marked to begin with. */
+function DialogSopMode(props: { name: string; onPick: (mode: SessionMode) => void }) {
+  const dialog = useDialog()
+  // Wide enough for each mode's line on a 100-column terminal.
+  onMount(() => dialog.setSize("xlarge"))
+  return (
+    <DialogSelect<SessionMode>
+      title={`Mode for ${display(props.name)}`}
+      options={SessionMode.options.map((mode) => ({ title: mode, value: mode, description: MODE_MEANING[mode] }))}
+      current="auto"
+      onSelect={(option) => props.onPick(option.value)}
+    />
+  )
 }

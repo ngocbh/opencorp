@@ -123,6 +123,18 @@ const STEPS: Step[] = [
     path: () => "/people/minh/sops",
     body: (c) => ({ sop: "nope", inputs: {}, cwd: c.cwd }),
   },
+  {
+    name: "start an SOP from the home screen in a mode the office lacks",
+    method: "POST",
+    path: () => "/people/minh/sops",
+    body: (c) => ({ sop: "nope", inputs: {}, cwd: c.cwd, mode: "yolo" }),
+  },
+  {
+    name: "start an SOP the employee doesn't list from the home screen in a mode",
+    method: "POST",
+    path: () => "/people/minh/sops",
+    body: (c) => ({ sop: "nope", inputs: {}, cwd: c.cwd, mode: "dontAsk" }),
+  },
   { name: "the inboxes of a chat", method: "GET", path: (c) => `/sessions/${c.id}/inboxes` },
   { name: "the inboxes of a session neither office has", method: "GET", path: () => `/sessions/${NO_SESSION}/inboxes` },
   {

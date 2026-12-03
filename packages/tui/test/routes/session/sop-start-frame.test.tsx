@@ -1,8 +1,9 @@
 // Starting SOP threads in the TUI. `/sop` in a chat reads the SOPs its person may start there; a picker shows each with
 // what it does, then a form takes its inputs: what doesn't fit shows under its field and sends nothing, and the
 // office's refusal shows under the form, keeping what was typed. The started thread opens in the chat's right pane. On
-// the home screen `/sop` starts one of the picked employee's SOPs, in a folder it asks for first, and a toast names the
-// thread and where to find it. A list that can't be read, or is empty, says so in a toast.
+// the home screen `/sop` starts one of the picked employee's SOPs, in a folder and a mode it asks for first, and a toast
+// names the thread and where to find it. A list that can't be read, or is empty, says so in a toast, as does the
+// office's refusal of someone neither the CEO nor up the employee's chain.
 import type { Session, SopForm } from "@opencorp/protocol"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { createFakeOffice, createStub, type FakeOffice } from "../../fixture/fake-office"
@@ -206,7 +207,7 @@ test("the palette starts an SOP thread from the thread in the pane, which then s
   }
 })
 
-test("/sop on the home screen starts one of the picked employee's SOPs in the folder asked for, and a toast names it", async () => {
+test("/sop on the home screen starts one of the picked employee's SOPs in the folder and mode asked for, and a toast names it", async () => {
   const { fake } = office()
   const app = await bootFrame(createStub(fake), {}, { width: 140, height: 40 })
   try {
@@ -220,13 +221,43 @@ test("/sop on the home screen starts one of the picked employee's SOPs in the fo
     // The folder, the home screen's to begin with.
     f = await app.until((f) => f.includes("Folder for summary") && f.includes("/tmp/proj"))
     app.input.pressEnter()
+    // The mode, auto to begin with, each saying what it lets the agent do.
+    f = await app.until((f) => f.includes("Mode for summary") && f.includes("dontAsk"))
+    expect(f).toContain("Auto's check judges the rest")
+    expect(f).toContain("Runs read-only commands; asks before anything else")
+    app.input.pressArrow("down")
+    await app.setup.renderOnce()
+    app.input.pressEnter()
     f = await app.until((f) => f.includes("Start summary") && f.includes("It takes no inputs."))
     app.input.pressEnter()
     f = await app.until((f) => f.includes("summary r1"))
     const started = posts(fake, "/people/minh/sops").map((r) => r.body)
-    expect(started).toEqual([{ sop: "summary", inputs: {}, cwd: "/tmp/proj" }])
+    expect(started).toEqual([{ sop: "summary", inputs: {}, cwd: "/tmp/proj", mode: "default" }])
+    expect(fake.state.sessions.find((x) => x.name === "summary r1")?.mode).toBe("default")
     expect(f).not.toContain("Start summary")
     expect(f).toContain("Find it in the picker of a chat with @minh")
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
+test("/sop on the home screen says in a toast why the office refuses someone neither the CEO nor up the employee's chain", async () => {
+  const { fake } = office()
+  // Lan heads the company now and manages minh; the one using the TUI is neither.
+  fake.state.people.push({ handle: "lan", name: "Lan", kind: "human", title: "CEO", manager: null })
+  fake.state.people.find((p) => p.handle === "minh")!.manager = "lan"
+  fake.state.headCeo = "lan"
+  const app = await bootFrame(createStub(fake), {}, { width: 140, height: 40 })
+  try {
+    await app.until((f) => f.includes("@minh") && f.includes("Software engineer"))
+    await slashSop(app)
+    const f = await app.until((f) => f.includes("No SOP thread can start here"))
+    // The toast wraps its message inside its border.
+    const text = f.replace(/[┃\s]+/g, " ")
+    expect(text).toContain("only the CEO or someone @minh reports to, directly or up the chain, may start @minh's SOPs")
+    expect(f).not.toContain("Start an SOP thread of")
+    expect(posts(fake, "/people/minh/sops")).toEqual([])
   } finally {
     await app.stop()
     fake.stop()

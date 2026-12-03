@@ -132,7 +132,8 @@ function StartForm(props: { handle: string; onCancel: () => void; onRefused: (wh
     if (!cwd || Object.keys(wrong).length) return
     setBusy(true)
     try {
-      const thread = await office.client.people.startSop(props.handle, { sop: f.name, inputs: value, cwd, mode: mode() })
+      const req = { sop: f.name, inputs: value, cwd, mode: mode() }
+      const thread = await office.client.people.startSop(props.handle, req)
       navigate(`/threads/${thread.id}`)
     } catch (e) {
       if (disposed) return
