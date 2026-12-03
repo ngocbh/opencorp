@@ -318,7 +318,8 @@ export async function dismissResult(ctx: RequestContext, params: Params) {
 /** Start an SOP thread of the session's employee from it, as the request's person typing there, who must be one of its
  *  people (403 `not_your_chat`, `forbidden` for a thread's), from the session's newest run (`startSop`): the new
  *  thread, stored queued. 409 `not_live` while the session has no run to start from; the harness refuses as a start is
- *  refused, inputs that don't fit the SOP's flow with 422 `invalid_inputs`. */
+ *  refused, anyone but the CEO or a human up the employee's chain with 403 `not_allowed`, and inputs that don't fit
+ *  the SOP's flow with 422 `invalid_inputs`. */
 export async function startSop(ctx: RequestContext, params: Params, body: unknown) {
   const { sop, inputs } = body as z.output<typeof StartSopRequest>
   const actor = harness(ctx, "POST /sessions/:id/sops")
@@ -336,7 +337,8 @@ export async function startSop(ctx: RequestContext, params: Params, body: unknow
 
 /** The SOPs `/sop` typed in the session by the request's person would start, from its newest run, each with its start's
  *  form (`sopForms`); refused first as that start would be: 403 `not_your_chat` (`forbidden` for a thread's) for
- *  someone who isn't one of its people, 409 `not_live` while it has no run to start from. */
+ *  someone who isn't one of its people, 403 `not_allowed` for anyone but the CEO or a human up the employee's chain,
+ *  409 `not_live` while it has no run to start from. */
 export async function sessionSops(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "GET /sessions/:id/sops")
   const session = stored(ctx, params.id!)

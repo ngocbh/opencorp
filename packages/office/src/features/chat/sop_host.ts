@@ -73,7 +73,8 @@ export class Sops implements SopHost {
   }
 
   /** Starts SOP `sop` with `inputs` as the employee's call `callId` of the caller's run (`ChatHarness.startSop`), and
-   *  the thread as it then stands; the same call again returns that thread as it stands. */
+   *  the thread as it then stands; the same call again returns that thread as it stands. Refused, saying who may, unless
+   *  the person it acts for there, the caller's approver, is the CEO or up the employee's chain. */
   async start(caller: SopCaller, callId: string, sop: string, inputs: Record<string, unknown>): Promise<ThreadView> {
     this.#call(caller, callId)
     const thread = await this.#office.startSop(sop, inputs, { session: caller.session, runId: caller.runId, callId })

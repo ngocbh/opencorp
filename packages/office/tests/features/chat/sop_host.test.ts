@@ -399,6 +399,26 @@ test("inputs that don't fit come back to the model as sop_start's error, and not
   await h.harness.end(chat.id)
 })
 
+test("the employee's sop_start from a chat whose person is off its chain comes back as its error, saying who may, and nothing starts", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    { match: "start a review", tool_calls: [{ name: "sop_start", arguments: { sop: "review", inputs: { change: "PR 1" } } }] },
+    { match: "may not start your SOPs", content: "I'll tell Ann." },
+  )
+  // ann reports to the CEO beside lan, minh's manager: she chats with minh, but isn't up minh's chain.
+  const ann = { handle: "ann", name: "Ann", kind: "human", title: "Designer", manager: CEO }
+  const h = await office(fake, { "people/ann/person.yaml": ann })
+  const chat = await chatOf(h, "minh", "ann")
+  await h.harness.prompt(chat.id, "start a review", { by: "ann" })
+  await waitFor(() => texts(h, chat.id).includes("I'll tell Ann.") && status(h, chat.id) === "idle", { what: "the refusal" })
+  expect(JSON.stringify(fake.requests().at(-1))).toContain(
+    "error: you act here for @ann, who may not start your SOPs: only the CEO or someone you report to, directly or up " +
+      `the chain, may (@lan or @${CEO}). Tell @ann to ask one of them.`,
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
 test("an employee who lists no SOP has an empty sop group: its chat offers no SOP tool", async () => {
   const fake = await fakeLlm()
   fake.script({ match: "hello", content: "Hi." })

@@ -1205,7 +1205,7 @@ async function sopOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   return { h, sock, ceo, ava, bo }
 }
 
-/** Who may start minh's SOPs outside a chat, said when anyone else tries. */
+/** Who may start minh's SOPs, said when anyone else tries. */
 const NOT_ALLOWED = "only the CEO or someone @minh reports to, directly or up the chain, may start @minh's SOPs"
 
 /** GETs `target` as the person `token` names. */
@@ -1249,6 +1249,38 @@ test("the SOPs a person may start come with their forms: outside a chat at HEAD,
   const missing = await getAs(sock, `/sessions/${ULID}/sops`, ceo)
   expect([missing.status, errorOf(missing)]).toEqual([404, "not_found"])
   await h.harness.end(chat.id)
+})
+
+test("in a chat too, only the CEO or a person up the employee's chain reads its SOPs' forms and starts one; anyone else 403 not_allowed", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up." })
+  const { h, sock, ceo, ava, bo } = await sopOffice(fake)
+  const chatOf = async (by: string) => {
+    const chat = await h.harness.startSession("minh", h.folder, { openedBy: by })
+    await waitFor(() => chatStatus(h, chat.id) === "idle", { what: "the chat at its turn" })
+    return chat
+  }
+  const start = (sid: string, token: string) =>
+    post(sock, `/sessions/${sid}/sops`, { sop: "summarize", inputs: { task: "Sum up." } }, bearer(token))
+  // bo, minh's peer, chats with minh but neither reads the forms nor starts one there.
+  const bos = await chatOf("bo")
+  for (const refused of [await getAs(sock, `/sessions/${bos.id}/sops`, bo), await start(bos.id, bo)]) {
+    expect([refused.status, errorOf(refused), (refused.json() as { message: string }).message]).toEqual([
+      403,
+      "not_allowed",
+      NOT_ALLOWED,
+    ])
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  // The CEO, one of bo's chat's people, reads them there; ava, minh's manager, starts one in her own chat.
+  expect((await getAs(sock, `/sessions/${bos.id}/sops`, ceo)).status).toBe(200)
+  const avas = await chatOf("ava")
+  const r = await start(avas.id, ava)
+  expect(r.status).toBe(200)
+  const thread = Session.parse(r.json())
+  expect([thread.opened_by, thread.started_from?.session_id]).toEqual(["ava", avas.id])
+  await waitFor(() => chatStatus(h, thread.id) === "ended", { what: "the thread's end" })
+  for (const chat of [bos, avas]) await h.harness.end(chat.id)
 })
 
 test("a person starts an SOP thread outside a chat in a folder; its inputs are checked first, and it answers to them", async () => {

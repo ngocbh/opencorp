@@ -359,11 +359,12 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
       /** Dismisses an ended SOP thread's result, which clients then stop showing; only the thread's person may. */
       dismissResult: async (id: string) => post<Session>(`${s(id)}/result/dismiss`),
       /** Starts an SOP thread of the session's employee from it, as this person typing there; resolves with the thread,
-       *  stored queued. Fails with not_live while the session has no run, and as the office refuses a start. */
+       *  stored queued. Fails with not_allowed unless this person is the CEO or up the employee's chain, with not_live
+       *  while the session has no run, and as the office refuses a start. */
       startSop: async (id: string, req: StartSopRequest) => post<Session>(`${s(id)}/sops`, req),
       /** The SOPs `/sop` typed in the session by this person would start, each with its start's form. Fails with
-       *  not_your_chat (forbidden for a thread's) for someone who isn't one of its people, and not_live while it has no
-       *  run. */
+       *  not_your_chat (forbidden for a thread's) for someone who isn't one of its people, not_allowed unless this
+       *  person is the CEO or up the employee's chain, and not_live while it has no run. */
       sops: async (id: string) => get<SopForm[]>(`${s(id)}/sops`),
       /** An SOP thread's inboxes: which take text, which take values of what JSON Schema, and its message inbox. */
       inboxes: async (id: string) => get<ThreadInboxes>(`${s(id)}/inboxes`),

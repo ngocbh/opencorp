@@ -458,14 +458,15 @@ export class ChatHarness implements SessionHarness {
    * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
    * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 422 `invalid_body` for
    * a mode the office doesn't have or a start from a session that is neither the employee's call nor a person's typing,
-   * 403 `not_allowed` for a start outside a chat by anyone but the CEO or a human up the
-   * employee's manager chain at HEAD (`checkStarts`), before its folder is looked at and again at HEAD as it stands
-   * just before the write, nothing awaited between that check and the write, 403 `forbidden` for one typed in
-   * a chat or thread by someone who isn't a human of the company at HEAD, 403 `not_your_chat` (`forbidden` from a
-   * thread) for one typed by someone who isn't one of the starter's people (`checkPeople`), 404 `not_found` for a
-   * starter session or run that doesn't exist, 422 `not_supported` for a starter that isn't a chat or an SOP thread,
-   * 409 `not_live` for one that ended, and 403 `forbidden` when the thread's person has left the company (gone from
-   * `people/` at HEAD); a person who leaves while it starts is caught once it is stored (`offboard`).
+   * 403 `not_allowed` unless the new thread's person (`Inherited.person`: who starts it outside a chat or types it in a
+   * chat or thread, or the starter's approver, whom the employee's start acts for) is the CEO or a human up the
+   * employee's manager chain at HEAD (`checkStarts`), so a person who left the company is refused too; checked before
+   * its folder is looked at and again at HEAD as it stands just before the write, nothing awaited between that check
+   * and the write. 403 `not_your_chat` (`forbidden` from a thread) for one typed by someone who isn't one of the
+   * starter's people (`checkPeople`), 404 `not_found` for a starter session or run that doesn't exist, 422
+   * `not_supported` for a starter that isn't a chat or an SOP thread, 409 `not_live` for one that ended, and 403
+   * `forbidden` for the employee's start from a thread nobody answers for; a person who leaves after the check at the
+   * write is caught once it is stored (`offboard`).
    *
    * Trust (`Inherited`): the employee's start, and one typed by the starter's approver, take the starter's mode, a copy
    * of its session rules (kept with the new actor, while queued too), its folder, commit, connection and model; the
@@ -516,12 +517,10 @@ export class ChatHarness implements SessionHarness {
     const handle = from?.person ?? (starter as { handle: string }).handle
     const inherited = await this.#inherited(starter, from)
     const { head, repo: atHead, person } = await this.#atHead(handle)
-    // Outside a chat only the CEO or a human up the employee's chain starts its SOPs.
-    if (from === null) checkStarts(atHead, (starter as { by?: unknown }).by, handle)
-    // Who types a start in a chat becomes, or may become, its person: an agent or someone the company lacks never does.
-    if ("typedBy" in starter && atHead.people.get(starter.typedBy)?.kind !== "human") {
-      throw new HarnessError(403, "forbidden", `only a person of the company starts @${handle}'s SOPs`)
-    }
+    // Only the CEO or a human up the employee's chain runs its SOPs, in a chat or outside one: the person who starts
+    // it, or the one the employee's start acts for, its new thread's person.
+    const employee = key !== null
+    checkStarts(atHead, inherited.person, handle, { employee })
     const cwd = checkFolder(this.office, from?.cwd ?? (starter as { cwd: string }).cwd, this.log)
     const commit = inherited.trusted ? from!.repo_commit : head
     const pin = await git.pin(commit)
@@ -547,21 +546,17 @@ export class ChatHarness implements SessionHarness {
     const model = inherited.trusted
       ? { connection: from!.connection ?? OFFICE, model: from!.model, note: null }
       : await this.choose(person, null, null)
-    // HEAD may have moved during the checks: a start outside a chat is checked again at HEAD as it stands now, with
-    // nothing awaited from that check to the write.
-    const atWrite = from === null ? await this.#repoNow(head, atHead) : atHead
+    // HEAD may have moved during the checks: the start is checked again at HEAD as it stands now, with nothing awaited
+    // from that check to the write.
+    const atWrite = await this.#repoNow(head, atHead)
     // Checked again before any write: the office may have begun stopping during the checks.
     this.#running()
-    if (from === null) checkStarts(atWrite, (starter as { by?: unknown }).by, handle)
+    checkStarts(atWrite, inherited.person, handle, { employee })
     // Nothing awaits from here to the write: the trust is the starter's as it stands now, and the judging is by it, so
     // a mode or rule its approver tightened meanwhile holds.
     const trust = inherited.trusted ? this.#trustNow(from!, inherited) : inherited
-    // A thread answers to its person: one who left the company (gone from people/ at HEAD) is the person of none.
-    if (personRemoved(atHead, trust.person)) {
-      throw new HarnessError(403, "forbidden", `@${trust.person} has left the company, so no thread may answer to them`)
-    }
     const card = key === null ? undefined : this.store.getQuestionByCall(key)
-    judgeStart(sop, loaded, trust, files, { employee: key !== null, card })
+    judgeStart(sop, loaded, trust, files, { employee, card })
     const t = now()
     const node = key === null ? null : callNode(fromThread!.runId, key)
     const startedFrom =
@@ -1159,9 +1154,9 @@ export class ChatHarness implements SessionHarness {
    * run `runId` (`typedBy`): those listed at the commit the start would take (the thread's for its approver, HEAD for
    * anyone else) and still listed at HEAD, but none up the thread's chain. An SOP whose flow doesn't load, or whose
    * inputs have no JSON Schema, has no form; its start would be refused. Refused first as that person's start is: as
-   * `#atHead` refuses the employee, 403 `not_allowed` outside a chat for anyone but the CEO or a human up the employee's
-   * chain at HEAD (`checkStarts`), 403 `not_your_chat` (`forbidden` for a thread's) for one who isn't one of the
-   * thread's people, 404, and 409 `not_live`.
+   * `#atHead` refuses the employee, 403 `not_your_chat` (`forbidden` for a thread's) for one who isn't one of the
+   * thread's people, 403 `not_allowed`, outside a chat or in one, for anyone but the CEO or a human up the employee's
+   * chain at HEAD (`checkStarts`), 404, and 409 `not_live`.
    */
   async sopForms(starter: FormsFor): Promise<SopForm[]> {
     this.#running()
@@ -1179,6 +1174,7 @@ export class ChatHarness implements SessionHarness {
     }
     const inherited = await this.#inherited(starter, from)
     const { head, repo: atHead } = await this.#atHead(from.person, read)
+    checkStarts(atHead, starter.typedBy, from.person)
     const commit = inherited.trusted ? from.repo_commit : head
     const listed = new Set(atHead.people.get(from.person)!.sops.map(sopName))
     const forms = await this.#formsAt(commit, from.person, commit === head ? { repo: atHead } : {})

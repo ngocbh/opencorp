@@ -3,7 +3,7 @@
 import path from "node:path"
 import type { ComposedFlow } from "@ngocbh/yian"
 import { type RuleFileError, sopName } from "@opencorp/protocol"
-import { mayStartSops } from "../../company/access.ts"
+import { mayStartSops, sopStarters } from "../../company/access.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { lintSop } from "../../company/lint.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
@@ -41,15 +41,27 @@ export interface Inherited {
   readonly rules: readonly Rule[]
 }
 
-/** Refuses `by`'s start of employee `handle`'s SOPs outside a chat, and the read of their forms, unless `by` may
- *  (`mayStartSops` in `repo`, the company at HEAD): 403 `not_allowed`, saying who may, for anyone else, a `by` that is
- *  missing, empty or names nobody among them. */
-export function checkStarts(repo: CompanyRepo, by: unknown, handle: string): void {
-  if (typeof by === "string" && mayStartSops(repo, by, handle)) return
+/**
+ * Refuses a start of employee `handle`'s SOPs, and the read of their forms, unless `person` may (`mayStartSops` in
+ * `repo`, the company at HEAD): the person who starts it outside a chat or types it in a chat or thread, or, for the
+ * employee's own start (`employee`), the person it acts for there, its starter's approver (`Inherited.person`). 403
+ * `not_allowed`, saying who may, for anyone else, a `person` that is missing, empty or names nobody among them. The
+ * employee is told whom it acts for and names who may (`sopStarters`), so it can tell them.
+ */
+export function checkStarts(repo: CompanyRepo, person: unknown, handle: string, { employee = false } = {}): void {
+  if (typeof person === "string" && mayStartSops(repo, person, handle)) return
+  if (!employee) {
+    const who = `only the CEO or someone @${handle} reports to, directly or up the chain`
+    throw new HarnessError(403, "not_allowed", `${who}, may start @${handle}'s SOPs`)
+  }
+  const starters = sopStarters(repo, handle).map((starter) => `@${starter}`)
+  const last = starters.pop()
+  const names = last === undefined ? "" : ` (${starters.length === 0 ? last : `${starters.join(", ")} or ${last}`})`
   throw new HarnessError(
     403,
     "not_allowed",
-    `only the CEO or someone @${handle} reports to, directly or up the chain, may start @${handle}'s SOPs`,
+    `you act here for @${person}, who may not start your SOPs: only the CEO or someone you report to, directly or up ` +
+      `the chain, may${names}. Tell @${person}${last === undefined ? "" : " to ask one of them"}.`,
   )
 }
 
