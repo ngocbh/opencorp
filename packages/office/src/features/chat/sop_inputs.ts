@@ -90,8 +90,9 @@ export async function sopForms(
  * `checkInputs`), and returns the inputs to store. Checked beside `bound`, the inputs the office binds (`sopBound`),
  * with the model of an SOP that takes one per turn as null, as a thread starts on its connection's own, and its
  * memories bound later, under no `YIAN_*` values, as the office runs flows. Refused 422 `invalid_inputs` naming each
- * input that doesn't fit and each assert that fails, in Yian's words, and naming an input that holds a file, at any
- * depth, given or its default, outside `folder`, the real path of the folder the thread works in (`insideFolder`).
+ * input that doesn't fit and each assert that fails, in Yian's words, and naming an input that holds a file at any
+ * depth, given or its default, outside `folder`, the real path of the folder the thread works in (`insideFolder`): a
+ * file is a value at a `file` slot of the input's type (`placeFiles`).
  *
  * The inputs to store are those given, but that an input holding a file, given or by its default, is stored as Yian
  * reads it with each file's uri its real path: the run then reads the file that was checked, never one its worker
@@ -112,10 +113,12 @@ export async function checkStartInputs(
     const told = why.length > WHY_CHARS ? `${why.slice(0, WHY_CHARS).join("")}…` : why.join("")
     throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${told}`)
   }
+  const schema = plain(inputSchema(loaded))
+  const slots = { defs: (schema.$defs ?? {}) as Json, folder }
   const stored: Record<string, unknown> = { ...inputs }
   for (const [name, value] of Object.entries(check.inputs)) {
     if (Object.hasOwn(fixed, name)) continue
-    const placed = placeFiles(value, folder)
+    const placed = placeFiles((schema.properties as Record<string, Json>)[name] ?? {}, value, slots)
     if (placed === null) {
       throw new HarnessError(
         422,
@@ -128,38 +131,99 @@ export async function checkStartInputs(
   return stored
 }
 
-/** The keys of a file's JSON form, which a mapping holds only these of, its `uri` text, to be taken for a file. */
+/** The keys of a file's JSON form, which a mapping holds only these of, its `uri` text, to be a file's value. */
 const FILE_KEYS: ReadonlySet<string> = new Set(["uri", "mime", "name"])
 
 /**
  * `value`, an input as Yian reads it, as JSON, each file in it, at any depth, with its uri the real path inside
- * `folder` it names (`insideFolder`), and how many files it holds; null when one is outside. A file is a `FileRef`
- * (a given `file` slot's value) or a mapping of a file's keys with a text `uri` (a default's, or one in an `object`
- * slot). An int Yian made a `bigint` is a number, or its digits past what a number holds exactly, which Yian reads as
- * the int again.
+ * `folder` it names (`insideFolder`), and how many files it holds; null when one is outside. A file is found by the
+ * input's type, walked beside the value through `schema`, the input's JSON Schema (refs into `defs`, unions, lists,
+ * records): a value at a `file` slot (`x-yian-kind: file`), as a `FileRef` when given or the mapping of its JSON form
+ * when it is a default. A record or an object that only looks like a file is no file. An int Yian made a `bigint` is a
+ * number, or its digits past what a number holds exactly, which Yian reads as the int again.
  */
-function placeFiles(value: unknown, folder: string): { value: unknown; files: number } | null {
+function placeFiles(
+  schema: Json,
+  value: unknown,
+  { defs, folder }: { defs: Json; folder: string },
+): { value: unknown; files: number } | null {
   let files = 0
   let outside = false
-  const place = (at: unknown): unknown => {
-    const file = FileRef.isFileRef(at) ? at : fileMapping(at)
+  const place = (raw: Json, at: unknown): unknown => {
+    const slot = resolved(raw, defs)
+    const file = FileRef.isFileRef(at) ? at : slot["x-yian-kind"] === "file" ? fileMapping(at) : null
     if (file !== null) {
       files += 1
       const real = insideFolder(file.uri, folder)
       if (real === null) outside = true
       return { uri: real ?? file.uri, mime: file.mime ?? null, name: file.name ?? null }
     }
+    if (Array.isArray(slot.anyOf) && at !== null) {
+      const branch = slot.anyOf.map((option) => resolved(asJson(option), defs)).find((option) => fits(option, at))
+      return place(branch ?? {}, at)
+    }
     if (typeof at === "bigint") return Number.isSafeInteger(Number(at)) ? Number(at) : at.toString()
-    if (Array.isArray(at)) return at.map(place)
+    if (Array.isArray(at)) {
+      const prefix = Array.isArray(slot.prefixItems) ? slot.prefixItems : []
+      return at.map((item, i) => place(asJson(i < prefix.length ? prefix[i] : slot.items), item))
+    }
     if (typeof at === "object" && at !== null) {
+      const properties = asJson(slot.properties)
       const out: Record<string, unknown> = {}
-      for (const [key, inner] of Object.entries(at)) put(out, key, place(inner))
+      for (const [key, inner] of Object.entries(at)) {
+        const sub = Object.hasOwn(properties, key) ? properties[key] : slot.additionalProperties
+        put(out, key, place(asJson(sub), inner))
+      }
       return out
     }
     return at
   }
-  const placed = place(value)
+  const placed = place(schema, value)
   return outside ? null : { value: placed, files }
+}
+
+/** Whether `value` may be a value of `option`, a member of a union, resolved: the member a value is walked by. */
+function fits(option: Json, value: unknown): boolean {
+  if (option["x-yian-kind"] === "file") return FileRef.isFileRef(value) || fileMapping(value) !== null
+  switch (option.type) {
+    case "null":
+      return value === null
+    case "string":
+      return typeof value === "string"
+    case "boolean":
+      return typeof value === "boolean"
+    case "integer":
+      return typeof value === "bigint" || Number.isInteger(value)
+    case "number":
+      return typeof value === "bigint" || typeof value === "number"
+    case "array":
+      return Array.isArray(value)
+    case "object": {
+      if (typeof value !== "object" || value === null || Array.isArray(value) || FileRef.isFileRef(value)) return false
+      // A tagged record's tag, and a closed record's keys, tell its members apart.
+      const properties = asJson(option.properties)
+      for (const [key, property] of Object.entries(properties)) {
+        const tag = asJson(property).const
+        if (tag !== undefined && (value as Json)[key] !== tag) return false
+      }
+      return option.additionalProperties !== false || Object.keys(value).every((key) => Object.hasOwn(properties, key))
+    }
+    default:
+      return true
+  }
+}
+
+/** `schema` with its `$ref` into `defs`, if it is one, as the entry it names. */
+function resolved(schema: Json, defs: Json): Json {
+  const ref = schema.$ref
+  if (typeof ref !== "string") return schema
+  const [key] = refs({ $ref: ref })
+  return key !== undefined && Object.hasOwn(defs, key) ? resolved(asJson(defs[key]), defs) : {}
+}
+
+/** `value` when it is a JSON object (a schema), else an empty one. */
+function asJson(value: unknown): Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {}
 }
 
 /** Sets `record[key]` to `value`, defined rather than assigned, so a key named `__proto__` is a key. */

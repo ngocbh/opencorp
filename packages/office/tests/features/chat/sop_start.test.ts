@@ -525,6 +525,59 @@ test("a file input's default is checked as a given one, and kept by its real pat
   expect(h.store.getSession(thread.id)!.result).toBe(notes)
 })
 
+/** An SOP that takes a link, a record that names a uri but isn't a file; maybe an object; and attachments, each a
+ *  record holding a file. */
+const LINKED_SOP = `id: linked
+name: linked
+typedefs:
+  Link: {uri: str, name: str}
+  Attachment: {title: str, doc: file}
+input:
+  link: !Link
+  meta: !Optional(object)
+  attachments: !list(Attachment) []
+nodes:
+  done:
+    kind: code
+    input:
+      link: \${input.link}
+    output: !str
+    code: |
+      return inputs.link.uri
+output: \${done.output}
+`
+
+test("only a file slot holds a file: a record or an object that names a uri is kept as given, one in a list is checked", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, {
+    "people/minh/linked.yaml": LINKED_SOP,
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "linked.yaml" }] }),
+  })
+  const folder = fs.realpathSync(h.folder)
+  const start = (inputs: Record<string, unknown>) => h.harness.startSop("linked", inputs, home(h))
+  const link = { uri: "https://github.com/acme/app/issues/1", name: "issue" }
+  const inputs = { link, meta: { uri: "https://example.com", note: "x" } }
+  const thread = await start(inputs)
+  expect(thread.sop!.inputs).toEqual(inputs)
+  // A relative uri in a record that isn't a file stays as it is.
+  const relative = await start({ link: { uri: "notes.md", name: "notes" }, meta: { uri: "notes.md" } })
+  expect(relative.sop!.inputs).toEqual({ link: { uri: "notes.md", name: "notes" }, meta: { uri: "notes.md" } })
+  // A file in a record in a list is a file: checked, and kept by its real path.
+  const file = (uri: string) => ({ uri, mime: null, name: null })
+  expect(await reason(start({ link, attachments: [{ title: "hosts", doc: file("/etc/hosts") }] }))).toBe(
+    "the SOP linked's input 'attachments' names a file outside the folder the thread works in; give a file there",
+  )
+  const attached = await start({ link, attachments: [{ title: "notes", doc: file("notes.md") }] })
+  expect(attached.sop!.inputs).toEqual({
+    link,
+    attachments: [{ title: "notes", doc: file(path.join(folder, "notes.md")) }],
+  })
+  for (const s of [thread, relative, attached]) {
+    await waitFor(() => status(h, s.id) === "ended", { what: "the thread's end" })
+  }
+  expect(h.store.getSession(relative.id)!.result).toBe("notes.md")
+})
+
 test("a thread can't start an SOP up the chain it would start from", async () => {
   const fake = await fakeLlm()
   const h = await office(fake)
