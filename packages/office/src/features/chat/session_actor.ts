@@ -1349,7 +1349,7 @@ export class SessionActor implements LiveCalls {
   }
 
   /** The session's own rules as they stand now: what its approver's "don't ask again" added, and an "always" its
-   *  agent's file couldn't take. A thread started from this one copies them. */
+   *  agent's file didn't take. A thread started from this one copies them. */
   sessionRules(): readonly PolicyRule[] {
     return this.#approvals.book.list()
   }

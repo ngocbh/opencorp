@@ -61,9 +61,10 @@ function wrapLines(lines: readonly Line[], width: number): Row[] {
 /**
  * The open approval card `question`: what the call acts on, when its tool says (its gate target, shown first, as
  * `yian chat`'s held-call card shows it), what the agent wants to run, why, and why policy asks, then Yes, "don't ask
- * again this session" and "always" when the card offers them, and No with what to do instead. Its choices appear only
- * once the card's last row has been on screen, and a card that can't show its target whole offers only No: nothing
- * is approved from a card not shown whole. The selection starts on No, a digit only selects, and Enter confirms.
+ * again this session" and "always" for the agent when the card offers them (the office offers "always" only to an
+ * approver who may save it to the agent's rules file), and No with what to do instead. Its choices appear only once
+ * the card's last row has been on screen, and a card that can't show its target whole offers only No: nothing is
+ * approved from a card not shown whole. The selection starts on No, a digit only selects, and Enter confirms.
  * "Don't ask again" and "always" show the exact rules on a page of their own first. Esc asks to stop the agent, and
  * Ctrl+C leaves as on any card. The options page stays mounted, hidden, while those pages show, so the owner comes
  * back to it as they left it: read, scrolled, and full screen or not.
@@ -93,8 +94,12 @@ export function PermissionPrompt(props: {
     permissionPresentation(question().approval ?? { tool: "?" }, display(question().question)),
   )
   const choices = createMemo(() =>
-    presentation().target?.more ? {} : permissionOptions(question().options ?? [], question().approval?.rules ?? []),
+    presentation().target?.more
+      ? {}
+      : permissionOptions(question().options ?? [], question().approval?.rules ?? [], question().asker),
   )
+  // "Always" keeps the rules in the agent's file, so it names the agent.
+  const alwaysLabel = createMemo(() => `Always allow for @${display(question().asker)}`)
   // Its place among the session's open approval cards, oldest first.
   const count = createMemo(() => {
     const open = permission.cards(question().session_id)
@@ -150,7 +155,7 @@ export function PermissionPrompt(props: {
   })
   const alwaysHeader = createMemo((): Line[] => [
     {
-      text: `△ ${store.always === "session" ? "Don't ask again this session" : "Always allow"}`,
+      text: `△ ${store.always === "session" ? "Don't ask again this session" : alwaysLabel()}`,
       tone: "text",
       mark: { len: 1, tone: "warning" },
     },
@@ -166,7 +171,7 @@ export function PermissionPrompt(props: {
     (): Record<string, string> => ({
       ...(choices().yes ? { yes: "Yes" } : {}),
       ...(choices().session ? { session: "Don't ask again this session" } : {}),
-      ...(choices().always ? { always: "Always allow" } : {}),
+      ...(choices().always ? { always: alwaysLabel() } : {}),
       no: "No",
     }),
   )

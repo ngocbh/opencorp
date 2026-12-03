@@ -33,16 +33,16 @@ function setup({ always = false }: { always?: boolean } = {}) {
 /** The call id of the `n`th call of the run's node `n`. */
 const call = (n = 1) => `${RUN}/n/${n}/0`
 
-test("an approval card offers Yes, then don't ask again this session and always, with the rules it would add", () => {
-  expect(approvalOptions(RULES, true)).toEqual([
+test("an approval card offers Yes, then don't ask again this session and always for its agent, with the rules it would add", () => {
+  expect(approvalOptions(RULES, "minh")).toEqual([
     "Yes",
     "Yes, and don't ask again this session for: git status *, ls *",
-    "Yes, and always allow: git status *, ls *",
+    "Yes, and always allow for @minh: git status *, ls *",
   ])
   const { store, hold } = setup({ always: true })
   hold(CARD, call())
   const card = store.getQuestionByCall(call())!
-  expect([card.title, card.options]).toEqual(["@minh wants to run a command", approvalOptions(RULES, true)])
+  expect([card.title, card.options]).toEqual(["@minh wants to run a command", approvalOptions(RULES, "minh")])
   expect(NO_TYPED).toBe("No, and tell the agent what to do instead")
 })
 
@@ -56,21 +56,21 @@ test("a tool card asks to call a tool, shows its action and offers its tool rule
   expect([card.title, card.question, card.options]).toEqual([
     "@minh wants to call a tool",
     action,
-    approvalOptions(rules, true),
+    approvalOptions(rules, "minh"),
   ])
   expect(card.approval).toMatchObject({ kind: "tool", tool: "crm_quote", rules })
 })
 
 test("a card with no rules to add offers only Yes", () => {
-  expect(approvalOptions([], true)).toEqual([YES])
-  expect(approvalOptions([], false)).toEqual([YES])
+  expect(approvalOptions([], "minh")).toEqual([YES])
+  expect(approvalOptions([], null)).toEqual([YES])
   const { store, hold } = setup({ always: true })
   hold({ ...CARD, rules: [] }, call())
   expect(store.getQuestionByCall(call())!.options).toEqual([YES])
 })
 
-test("a card offers always only where always-rules are kept", () => {
-  expect(approvalOptions(RULES, false)).toEqual([YES, sessionOption(RULES)])
+test("a card offers always only where its approver may keep always-rules", () => {
+  expect(approvalOptions(RULES, null)).toEqual([YES, sessionOption(RULES)])
   const { store, hold } = setup({ always: false })
   hold(CARD, call())
   expect(store.getQuestionByCall(call())!.options).toEqual([YES, sessionOption(RULES)])
@@ -135,8 +135,18 @@ test("a typed answer is No with the approver's words; Yes, don't ask again and a
   expect(answered(1, "  use rg instead\n", "text")).toEqual({ answer: "no", say: "use rg instead" })
   expect(answered(2, YES, "option")).toEqual({ answer: "yes" })
   expect(answered(3, sessionOption(RULES), "option")).toEqual({ answer: "session" })
-  expect(answered(4, alwaysOption(RULES), "option")).toEqual({ answer: "always" })
+  expect(answered(4, alwaysOption(RULES, "minh"), "option")).toEqual({ answer: "always" })
   expect(answered(5, INTERRUPTED, "interrupted")).toEqual({ answer: "interrupted" })
+  // Always for another agent is no answer to this card's.
+  expect(answered(6, alwaysOption(RULES, "ava"), "option")).toEqual({ answer: "no", say: "" })
+})
+
+test("a stored card's always that names no agent still reads as always", () => {
+  const { store, hold } = setup({ always: true })
+  const old = "Yes, and always allow: git status *, ls *"
+  hold(CARD, call())
+  const card = store.updateQuestion(store.getQuestionByCall(call())!.id, { options: [YES, sessionOption(RULES), old] })
+  expect(readAnswer(store.answerQuestion(card.id, old, "option", { person: "ngoc" }))).toEqual({ answer: "always" })
 })
 
 test("a call completed with its card's answer gets the No, with the approver's words, or the interrupt; a Yes never completes one", () => {

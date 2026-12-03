@@ -32,10 +32,15 @@ export interface GateCards {
   answer(card: QuestionRecord, value: unknown, kind: AnswerKind, by: string | null): QuestionRecord | null
   /** Run `runId`'s open approval cards, oldest first. */
   open(runId: string): readonly QuestionRecord[]
-  /** Holds call `callId` of run `runId` on approval card `card`: stored and shown, one per call id. Throws when the
-   *  card can't be stored. */
-  hold(card: HeldCard, runId: string, callId: string): void
+  /** Holds call `callId` of run `runId` on approval card `card`: stored and shown, one per call id, offering "always"
+   *  when the host keeps its rules for the card's approver (`always`, from `asking`). Throws when the card can't be
+   *  stored. */
+  hold(card: HeldCard, runId: string, callId: string, always: boolean): void
 }
+
+/** What the host makes of a held call that would ask, before its card is made (`GateHost.asking`): refused in the
+ *  card's place, or held on a card that offers "always" or not. */
+export type Asking = { readonly refused: string } | { readonly always: boolean }
 
 /** What the gate needs of the session's host. Each is called on the host's serial queue, as the answer, switch or
  *  frame that leads to it is. */
@@ -67,10 +72,11 @@ export interface GateHost {
   secretValues(runId: string): Promise<string[]>
   /** Adds the rules answered `card`'s "don't ask again" (or "always") chose; whether it added any. */
   remember(card: QuestionRecord): Promise<boolean>
-  /** Why held call `call`, which would ask, is refused without a card, since the host would refuse it once run (the
-   *  employee's SOP start for a person who may not start its SOPs): its approver's answer, and any rule it would add,
-   *  would change nothing for them. Null to ask; none asks every such call. */
-  refusedAsk?(call: ToolCall): Promise<string | null>
+  /** What held call `call`, which would ask, gets: refused without a card (`refused`), since the host would refuse it
+   *  once run (the employee's SOP start for a person who may not start its SOPs), so its approver's answer, and any
+   *  rule it would add, would change nothing for them; or a card, whose "always" the host keeps for its approver or
+   *  doesn't offer (`always`). None holds every such call on a card that offers no "always". */
+  asking?(call: ToolCall): Promise<Asking>
   readonly cards: GateCards
   /** Gets log lines, never a call's arguments. */
   log(line: string): void
@@ -321,8 +327,7 @@ export class CallGate {
   }
 
   /** Acts on `decision` for held call `hold`, which has no card: releases it, completes it with its refusal, makes its
-   *  card (`dontAsk` by then refuses it) unless the host refuses it first (`refusedAsk`), or starts Auto's check on
-   *  it. */
+   *  card (`dontAsk` by then refuses it), as the host says first (`asking`), or starts Auto's check on it. */
   async #act(hold: Hold, decision: CallDecision): Promise<void> {
     switch (decision.verdict) {
       case "run":
@@ -335,18 +340,20 @@ export class CallGate {
         this.#judge(hold, decision.input, decision.rules)
         return
       case "ask": {
-        if (this.#host.refusedAsk !== undefined) {
-          const refused = await this.#refusedAsk(hold)
+        let always = false
+        if (this.#host.asking !== undefined) {
+          const asking = await this.#asking(hold)
           // Closed, or its run ended, while the host looked.
           if (this.#holds.get(hold.callId) !== hold || this.#host.liveRun() !== hold.runId) return
-          if (refused !== null) {
+          if ("refused" in asking) {
             this.#holds.delete(hold.callId)
-            return this.#host.completeCall(hold.callId, refused)
+            return this.#host.completeCall(hold.callId, asking.refused)
           }
+          always = asking.always
         }
         try {
           const card = hold.command === null ? toolCard(hold.call, decision) : commandCard(hold.command, decision)
-          this.#host.cards.hold(card, hold.runId, hold.callId)
+          this.#host.cards.hold(card, hold.runId, hold.callId, always)
         } catch (error) {
           // A card that can't be stored would leave the call waiting for nobody.
           this.#host.log(`a held call's card can't be made (${errorName(error)})`)
@@ -357,14 +364,14 @@ export class CallGate {
     }
   }
 
-  /** The host's refusal of held call `hold` in place of its card (`refusedAsk`), or null to ask; when the host can't
-   *  say, it is refused, so no answer goes to someone the host would refuse. */
-  async #refusedAsk(hold: Hold): Promise<string | null> {
+  /** What the host makes of held call `hold` before its card (`asking`); when the host can't say, it is refused, so no
+   *  answer goes to someone the host would refuse. */
+  async #asking(hold: Hold): Promise<Asking> {
     try {
-      return (await this.#host.refusedAsk?.(hold.call)) ?? null
+      return (await this.#host.asking?.(hold.call)) ?? { always: false }
     } catch (error) {
       this.#host.log(`whether a held call may ask can't be read (${errorName(error)})`)
-      return CANT_JUDGE
+      return { refused: CANT_JUDGE }
     }
   }
 
