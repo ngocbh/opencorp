@@ -99,6 +99,7 @@ import { type Price, type Provider, ProviderError } from "../../models/provider.
 import { mentionsReasoning, summaryOf } from "../../models/summaries.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { chatJob, perTurnModel, type RunSpec, runCodeRoot } from "./run_spec.ts"
+import type { ClosedShell } from "./terminal.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn } from "./gate.ts"
 import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
@@ -3506,6 +3507,21 @@ export class SessionActor implements LiveCalls {
     void hooks.notify("runFinished", this.#session(), old, finished)
   }
 
+  /** Records in the run that `shell.by` closed `shell` from their client, as their own act signed by them (yian's
+   *  person's action, `terminal_close`), on the chat's inbox: a reply at work reads it before its next model call, and
+   *  a run at rest notes it in its next turn without answering it, so it never causes a model call. Keyed by the shell,
+   *  so the run takes it once. Nothing for an SOP thread, which learns it from its next call on the shell, nor once the
+   *  session ends. */
+  async #tellClosed(shell: ClosedShell): Promise<void> {
+    const chat = this.#chat
+    if (chat === null || this.#finished || this.#closed || this.#ending || this.#runId === null) return
+    const action = { type: "action", tool: "terminal_close", summary: `@${shell.by} closed ${shell.name}` }
+    const event = { role: "user", author: shell.by, parts: [action] }
+    const key = `terminal_close:${shell.id}`
+    const send: Delivery = { id: newId(), op: "send", inbox: chat.inbox, event, key, ...byPerson(shell.by) }
+    await this.#deliverAll([new Pending(send)])
+  }
+
   /** Stops the work of background calls `open` of a run that a fresh run replaced, which yian cancelled with it: a
    *  command, or a Codex or Claude Code turn the employee started, whose call's worker let it go has no call left to
    *  stop it (`stopDetached`), and would run on with its end dropped. A call whose worker still has it stops its own.
@@ -5154,6 +5170,7 @@ export class SessionActor implements LiveCalls {
       spec.terminal?.onUnattached(unattached)
       spec.codex?.onUnattached(unattached)
       spec.claude?.onUnattached(unattached)
+      spec.terminal?.onOwnerClose((shell) => this.#post("a shell's close", () => this.#tellClosed(shell)))
       const due = this.#reconcileDue
       this.#reconcileDue = null
       if (due !== null && due === this.#runId && !this.#finished && !this.#closed) {

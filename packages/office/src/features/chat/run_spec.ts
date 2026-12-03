@@ -83,7 +83,16 @@ type Workspace = Pick<WorkspaceTools, "call" | "interrupt">
 /** What the session actor and the approvals use of a main chat's terminal. */
 type Shells = Pick<
   EmployeeTerminal,
-  "tools" | "bind" | "plan" | "where" | "interruptWaits" | "close" | "onUnattached" | "ran" | "stopDetached"
+  | "tools"
+  | "bind"
+  | "plan"
+  | "where"
+  | "interruptWaits"
+  | "close"
+  | "onUnattached"
+  | "onOwnerClose"
+  | "ran"
+  | "stopDetached"
 >
 /** What the session actor uses of a main chat's Codex or Claude Code instrument. */
 type Harnessed = Pick<

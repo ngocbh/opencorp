@@ -115,8 +115,9 @@ program from typing into the terminal, ends an x32 program, or a 32-bit one on a
 - **Closing a shell.** In the Shell tab, ctrl+d on an idle shell closes it, as your employee's own close does; on a
   running one it stops the command. If the idle shell has output you haven't seen in the pane, OpenCorp asks first.
   Only the chat's people, whoever opened it and your CEO, close its shells; only whoever opened it types into them.
-  The shell's record says you closed it; a command of your employee's it stopped ends saying you closed its shell, and
-  a later call on the shell is refused, saying who closed it.
+  The shell's record says you closed it; your employee is told you closed it, as your own act, which starts no reply; a
+  command of your employee's it stopped ends saying you closed its shell, and a later call on the shell is refused,
+  saying who closed it.
   ctrl+d leaves an ended shell alone: it is the record of what ran. A prompt that isn't the shell's own (a
   sub-shell's, or one after `exec`) never ends a command, so the shell shows running. After a few seconds the pane
   says so: type `exit` until the shell's own prompt is back (after `exec`, that ends the shell), or have your

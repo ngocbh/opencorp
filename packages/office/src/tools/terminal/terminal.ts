@@ -49,7 +49,7 @@
  *
  *  **The owner's close** (`ownerClose`) ends a shell as the agent's close does, signed by the owner: the shell's record
  *  says who closed it, the end of a command it stopped says so, and a later call on the shell, but a read, is refused
- *  with who closed it. */
+ *  with who closed it. The host tells the agent, as the owner's own act. */
 import { type Action, type Basis, type Decided, type Permissions, type Where } from "../../runtime/permissions/policy.ts"
 import fs from "node:fs"
 import { backgroundEnd, type BackgroundEnd } from "@ngocbh/yian"
@@ -445,14 +445,14 @@ export class Terminal {
   }
 
   /** The owner, `by`, closes shell `id` from their client, as the agent's close does: the shell ends, and so does its
-   *  command, whose end says who closed it. Its record says who closed it. Nothing for a shell still starting, or one
-   *  that has ended. */
-  async ownerClose(id: string, by: string): Promise<void> {
+   *  command, whose end says who closed it. Its record says who closed it. Resolves with whether it closed the shell:
+   *  nothing for a shell still starting, or one that has ended. */
+  async ownerClose(id: string, by: string): Promise<boolean> {
     const entry = this.entries.find((e) => e.id === id)
     const shell = entry?.shell
-    if (entry === undefined || shell == null || entry.closedBy !== null) return
+    if (entry === undefined || shell == null || entry.closedBy !== null) return false
     const { status } = shell.state()
-    if (status === "starting" || status === "ended" || status === "failed") return
+    if (status === "starting" || status === "ended" || status === "failed") return false
     entry.closedBy = by
     try {
       entry.record.closedBy(by)
@@ -461,6 +461,7 @@ export class Terminal {
     }
     if (entry.running !== null) entry.running.stopped ??= `@${by} closed its shell`
     await shell.close()
+    return true
   }
 
   /** Whether a `run` may move to the background. */

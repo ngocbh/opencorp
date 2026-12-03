@@ -434,3 +434,36 @@ test("End stops the command of a background call whose worker let it go", async 
   expect(fake.requests()).toHaveLength(2)
   expect(notes(o, sid)).toEqual([])
 })
+
+test("the owner's close of a shell reaches the agent once, as the owner's own act, and causes no model call", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    run("make all"),
+    { content: "Started." },
+    { match: heading("shell 1", "make all", 0), content: "Built." },
+    { match: "what now?", content: "I'll open a new shell." },
+  )
+  const { o, end } = await backgroundOffice(fake)
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  end("make all", 0)
+  await waitFor(() => texts(o, sid).includes("Built.") && status(o, sid) === "idle", { what: "the woken reply" })
+  const [shell] = o.office.instruments.list(sid)
+  await o.office.instruments.get(sid, shell!.id)!.close!("ngocbh")
+  // Sent once, under the shell's key, signed by the owner.
+  const closes = () =>
+    fs.readFileSync(path.join(o.office.paths.runs, actor.runId!, "log.jsonl"), "utf8")
+      .split("\n")
+      .filter((line) => line.includes('"kind":"pool_commit"') && line.includes(`"send_key":"terminal_close:${shell!.id}"`))
+  await waitFor(() => closes().length === 1 && status(o, sid) === "idle", { what: "the close in the run" })
+  await Bun.sleep(500)
+  expect(fake.requests()).toHaveLength(3)
+  await actor.prompt("what now?")
+  await waitFor(() => texts(o, sid).includes("I'll open a new shell.") && status(o, sid) === "idle", { what: "the reply" })
+  expect(fake.requests()).toHaveLength(4)
+  const action = 'action: {"tool":"terminal_close","summary":"@ngocbh closed shell 1"}'
+  expect(asked(fake, 4, action) && asked(fake, 4, "what now?")).toBe(true)
+  expect(JSON.stringify(fake.requests()[3]!.messages).split(JSON.stringify(action).slice(1, -1))).toHaveLength(2)
+  expect(closes()).toHaveLength(1)
+})

@@ -470,14 +470,15 @@ test("the owner's close ends a shell, its record says who closed it, a backgroun
   expect(json(endOf(await t.call("run", { command: "echo hi", why: "x" }, { background: true })).reply)).toMatchObject({
     status: "idle", exit: 0,
   })
-  await t.terminal.ownerClose("sh_1", "ngocbh")
+  expect(await t.terminal.ownerClose("sh_1", "ngocbh")).toBe(true)
   expect(t.terminal.shells()[0]!.state.status).toBe("ended")
   expect(t.record("sh_1")).toMatchObject({ state: "ended", closedBy: "ngocbh" })
   const refused = "@ngocbh closed this shell; run with no shell to start a new one"
   expect(json(await t.call("run", { command: "echo again", why: "x", shell: "shell 1" }))).toMatchObject({ refused })
   expect(json(await t.call("interrupt", { shell: "shell 1" }))).toMatchObject({ refused })
   expect(json(await t.call("read", { shell: "shell 1" })).refused).toBeUndefined()
-  await t.terminal.ownerClose("sh_1", "ngocbh")
+  // Closed once: a second close does nothing.
+  expect(await t.terminal.ownerClose("sh_1", "ngocbh")).toBe(false)
   // A running background call's command stops with its shell, and its end names who closed it.
   const call = t.call("run", { command: "make all", why: "x" }, { background: true })
   await waitFor(() => fake.running().includes("make all"), { what: "the command" })

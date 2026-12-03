@@ -5,7 +5,8 @@
  *  that gate decided for it. Why a command ran or was refused is in that run's log. A command may run as a background
  *  call (yian's), whose end reaches the run as its end note; one whose worker let it go and that ends with no call
  *  waiting tells the session's actor (`onUnattached`), and after an office restart a re-attach of its call answers
- *  from its shell's record (`recorded`). */
+ *  from its shell's record (`recorded`). The owner's close of a shell tells the actor too (`onOwnerClose`), which
+ *  records it in the run as the owner's own act. */
 import fs from "node:fs"
 import path from "node:path"
 import { now } from "@opencorp/protocol"
@@ -64,6 +65,9 @@ export interface EmployeeTerminalOptions {
   mode(): Mode
 }
 
+/** A shell a person closed from their client: its id and name, and who closed it. */
+export type ClosedShell = { readonly id: string; readonly name: string; readonly by: string }
+
 /** A main chat's terminal, as its harness binds it (see the module). */
 export class EmployeeTerminal {
   readonly #terminal: Terminal
@@ -74,6 +78,8 @@ export class EmployeeTerminal {
   #permissions: Permissions | null = null
   /** Who hears of a command that ended while no call waited on it: the session's actor. */
   #onUnattached: (() => void) | null = null
+  /** Who hears of the owner's close of a shell: the session's actor. */
+  #onOwnerClose: ((shell: ClosedShell) => void) | null = null
 
   constructor(o: EmployeeTerminalOptions) {
     this.#o = o
@@ -92,6 +98,12 @@ export class EmployeeTerminal {
    *  moves on and takes it; it replaces any listener before it. */
   onUnattached(listener: () => void): void {
     this.#onUnattached = listener
+  }
+
+  /** Gives `listener` (the session's actor) each shell a person closed from their client (`ownerClose`), once; it
+   *  replaces any listener before it. */
+  onOwnerClose(listener: (shell: ClosedShell) => void): void {
+    this.#onOwnerClose = listener
   }
 
   /** Whether yian call `callId` is a `run` this terminal ran, or one its records say an earlier office ran
@@ -173,7 +185,9 @@ export class EmployeeTerminal {
     })
     const terminal = this.#terminal
     const shell = () => terminal.shell(id)
-    const close = (by: string) => terminal.ownerClose(id, by)
+    const close = async (by: string) => {
+      if (await terminal.ownerClose(id, by)) this.#onOwnerClose?.({ id, name, by })
+    }
     const listing = shellInstrument({ sessionId, id, name, driver: person, profile, interactive: false, shell, close })
     instruments.add(sessionId, listing)
     this.#listed.add(id)
