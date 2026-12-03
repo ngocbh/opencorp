@@ -234,6 +234,19 @@ test("the side spec has read only lookups and room for its seed", async () => {
   expect(refusal(missing)).toEqual([422, "not_found"])
 })
 
+test("every run's job keeps its background calls from signing as a person or an instrument, a thread's and a side chat's too", async () => {
+  const o = await office()
+  const labels = job(o, main(o), {}).background
+  expect(labels).toEqual({
+    people: expect.arrayContaining(["minh", "Minh", "ngocbh", "Ngoc"]),
+    reserved: { shell: ["terminal_run"], codex: ["codex_start", "codex_send"], claude: ["claude_start", "claude_send"] },
+  })
+  const { spec: thread } = await sop(o, "summarize", { task: "Sum up the week." })
+  const side = sideSpec({ ...o, workspace: NO_WORKSPACE, question: undefined, root: "/f" })
+  const manager = managerSpec({ repo: o.repo, tools: {}, root: "/f" })
+  for (const spec of [thread, side, manager]) expect(job(o, spec, {}).background).toEqual(labels)
+})
+
 test("the side specs parent is the cards run and node, as a side chat, and no job carries it", async () => {
   const o = await office()
   const asked = o.store.addQuestion(question(o.session.id, { run_id: "run-card", node_id: "chat#0/ask" }))

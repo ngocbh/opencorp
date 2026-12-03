@@ -142,8 +142,9 @@ export interface RunSpec {
   readonly claude?: Harnessed
   readonly parent?: SpecParent | null
   /** Whom the run's background calls may not sign as: the people at the pinned commit, and the stems the instruments
-   *  keep (`INSTRUMENT_STEMS`). */
-  readonly labels?: BackgroundLabels
+   *  keep (`INSTRUMENT_STEMS`). Every run has them, an SOP thread's, an ask thread's and a side chat's too, so a company
+   *  flow that sets `background_tools` there can't sign a call as a person or an instrument. */
+  readonly labels: BackgroundLabels
 }
 
 /** The label stems kept for the instruments' own tools: a background call of any other tool may not sign as a shell,
@@ -252,8 +253,8 @@ export function mainSpec({
   }
 }
 
-/** Whom a main chat's background calls may not sign as: each person of `repo`, by handle and by name, and the
- *  instruments' stems. */
+/** Whom a run's background calls may not sign as: each person of `repo`, by handle and by name, and the instruments'
+ *  stems. */
 function backgroundLabels(repo: CompanyRepo): BackgroundLabels {
   const people = [...repo.people.values()].flatMap((person) => [person.handle, person.name])
   const reserved = Object.fromEntries(Object.entries(INSTRUMENT_STEMS).map(([stem, tools]) => [stem, [...tools]]))
@@ -306,6 +307,7 @@ export function sideSpec({
     skills: [],
     workspace,
     parent: question === undefined ? null : { run_id: question.run_id, node: question.node_id, kind: "side_chat" },
+    labels: backgroundLabels(repo),
   }
 }
 
@@ -398,6 +400,7 @@ export function askSpec({
     skills: [],
     workspace,
     parent: { run_id: question.run_id, node, kind: "ask" },
+    labels: backgroundLabels(repo),
   }
 }
 
@@ -438,6 +441,7 @@ export function managerSpec({
     groups: () => ({ profile: tools }),
     memories: {},
     skills: [],
+    labels: backgroundLabels(repo),
   }
 }
 
@@ -561,6 +565,7 @@ export function sopSpec({
     ...(codex === undefined ? {} : { codex }),
     ...(claude === undefined ? {} : { claude }),
     parent: from === null ? null : { run_id: from.run_id, node: from.node_id, kind: "sop", label: name },
+    labels: backgroundLabels(repo),
   }
 }
 
@@ -632,7 +637,9 @@ export function chatJob(
     deliver,
     advance,
     keep,
-    background: spec.labels ?? null,
+    // Every run's: a thread's notes wake its run as a chat's do (the actor's `onNote`), and a thread at its cost cap
+    // holds them, as a chat does.
+    background: spec.labels,
     hold_notes: holdNotes,
   })
 }
