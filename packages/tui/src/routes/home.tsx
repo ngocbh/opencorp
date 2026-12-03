@@ -13,6 +13,8 @@ import { useOffice } from "../context/office"
 import { useTheme } from "../context/theme"
 import { useTuiPaths } from "../context/runtime"
 import { abbreviateHome } from "../runtime"
+import { useSopStart } from "../component/dialog-sop"
+import { useBindings } from "../keymap"
 
 let once = false
 const placeholder = ["Fix a TODO in the codebase", "What is the tech stack of this project?", "Fix broken tests"]
@@ -35,6 +37,25 @@ export function Home() {
     return configured ?? 75
   })
   let sent = false
+  const startSop = useSopStart()
+
+  // The picked employee's SOPs, in this folder to begin with.
+  useBindings(() => ({
+    commands: [
+      {
+        namespace: "palette",
+        name: "home.sop",
+        title: "Start an SOP thread",
+        category: "Session",
+        slashName: "sop",
+        enabled: local.person.current()?.kind === "agent",
+        run: () => {
+          const person = local.person.current()
+          if (person) void startSop({ person: person.handle, cwd: office.cwd })
+        },
+      },
+    ],
+  }))
 
   onMount(() => {
     editor.clearSelection()

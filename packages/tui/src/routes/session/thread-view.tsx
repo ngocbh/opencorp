@@ -3,6 +3,7 @@ import type { Question, Session, ThreadInbox, ThreadInboxes } from "@opencorp/pr
 import type { RGBA, TextareaRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { DialogForm } from "../../component/dialog-form"
+import { useSopStart } from "../../component/dialog-sop"
 import { Spinner } from "../../component/spinner"
 import { useTuiConfig } from "../../config"
 import { useInteractivity } from "../../context/interactivity"
@@ -34,8 +35,9 @@ const CONFIRM_PRIORITY = 4
  * (ctrl+t); while it runs, a box for its inbox of messages and, for its person alone, a form for each typed inbox
  * (ctrl+o), as its inboxes, read once as it opens, say (an ask thread has none); Stop (ctrl+s, then y), its person's or
  * the CEO's alone, and once stopped who stopped it; and once it ends its result, which its person, the CEO, or one of
- * the people of the chat it was started from, dismisses (ctrl+r). Moving or taking back a message isn't offered: a
- * thread keeps no transcript of them. The header and footer are the instrument pane's.
+ * the people of the chat it was started from, dismisses (ctrl+r). The palette starts an SOP thread from it, which opens
+ * with `onOpen`. Moving or taking back a message isn't offered: a thread keeps no transcript of them. The header and
+ * footer are the instrument pane's.
  */
 export function ThreadPane(props: {
   sessionID: string
@@ -44,11 +46,14 @@ export function ThreadPane(props: {
   focused: boolean
   /** Called with whether it takes typing now: its message box, or a card the viewer answers. */
   onTyping?: (typing: boolean) => void
+  /** Opens a thread started from it in the pane. */
+  onOpen?: (id: string) => void
 }) {
   const office = useOffice()
   const { theme } = useTheme()
   const toast = useToast()
   const dialog = useDialog()
+  const startSop = useSopStart()
   const tuiConfig = useTuiConfig()
   const interactive = useInteractivity()
   const ends = useRunEnds(office)
@@ -208,6 +213,15 @@ export function ThreadPane(props: {
         // Only while the pane has the keys: the chat's cards take ctrl+o too.
         enabled: props.focused && typed().length > 0,
         run: send,
+      },
+      {
+        namespace: "palette",
+        name: "thread.sop",
+        title: `Start an SOP thread from ${name()}`,
+        category: "Thread",
+        // From its run; the office says who may.
+        enabled: thread()?.kind === "sop" && live() && runId() !== undefined,
+        run: () => void startSop({ session: props.sessionID, onStarted: (started) => props.onOpen?.(started.id) }),
       },
     ],
     bindings: tuiConfig.keybinds.gather("thread", ["thread.stop", "thread.take", "thread.dismiss", "thread.send"]),
