@@ -433,3 +433,43 @@ test("a deny rule on host sop start <name> refuses the employee's sop_start of t
   expect(h.store.listSessions({ kind: "sop" }).map((s) => s.sop?.name)).toEqual(["triage"])
   for (const s of [chat, ...h.store.listSessions({ kind: "sop" })]) await h.harness.end(s.id).catch(() => {})
 })
+
+test("an SOP whose input is a record type is started by the model through the schema's $defs, moved to the root", async () => {
+  const PLAN = `id: plan
+name: plan
+typedefs:
+  Change: {title: str, size: int}
+input:
+  change: !Change
+nodes:
+  done:
+    kind: code
+    input:
+      change: \${input.change}
+    output: !str
+    code: |
+      return inputs.change.title + " (" + inputs.change.size + ")"
+output: \${done.output}
+`
+  const fake = await fakeLlm()
+  const inputs = { change: { title: "PR 1", size: 3 } }
+  fake.script(
+    { match: "plan it", tool_calls: [{ name: "sop_start", arguments: { sop: "plan", inputs } }] },
+    { match: "plan r1", content: "Planned." },
+  )
+  const h = await office(fake, {
+    "people/minh/plan.yaml": PLAN,
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "plan.yaml" }] }),
+  })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "plan it", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Planned."), { what: "the start" })
+  const seen = parametersOf(fake.requests()[0], "sop_start")!
+  expect(Object.keys(seen.$defs)).toEqual(["plan.change"])
+  expect(seen.properties.inputs.anyOf[1].properties.change).toEqual({ $ref: "#/$defs/plan.change" })
+  const [thread] = h.store.listSessions({ kind: "sop" })
+  expect(thread!.sop).toEqual({ name: "plan", inputs })
+  await waitFor(() => status(h, thread!.id) === "ended", { what: "the plan's end" })
+  expect(h.store.getSession(thread!.id)!.result).toBe("PR 1 (3)")
+  await h.harness.end(chat.id)
+})
