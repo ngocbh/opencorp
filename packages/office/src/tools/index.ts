@@ -1,6 +1,7 @@
 /** Host tools for runs: the office's tool groups, built from what the run can offer. */
 import { repr } from "../util/redact.ts"
 import type { OfficeTool } from "../runtime/worker/rpc.ts"
+import * as sops from "./sops.ts"
 import * as work from "./work.ts"
 import type { ToolContext } from "./context.ts"
 import * as toolbox from "./toolbox.ts"
@@ -20,6 +21,7 @@ const GROUPS: Record<string, (ctx: ToolContext) => Record<string, OfficeTool>> =
   // The company group is its topics' tools; only work's are in it (draft's are in no group).
   company: work.tools,
   work_items: workItems.tools,
+  sop: sops.tools,
 }
 
 /** The `terminal` group: the session's shells (`run`, `type`, `read`, `interrupt`, `close`, which a model calls

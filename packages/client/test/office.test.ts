@@ -14,8 +14,11 @@ import {
   Profile,
   Question,
   Session,
+  SopForm,
+  ThreadInboxes,
 } from "@opencorp/protocol"
 import { startOffice, type TestOffice } from "@opencorp/office/testing/office"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { createOfficeClient } from "../src/client"
@@ -100,6 +103,80 @@ test("HQ status, browser sessions and costs", async () => {
   const since = "2000-01-01T00:00:00.000Z"
   expect(CostReport.parse(await client().costs.since(since)).since).toBe(since)
 })
+
+/** An SOP of minh's that takes a change, and both what people say and a verdict before its agent reviews it. */
+const REVIEW = `id: review
+name: review
+description: Review a change.
+typedefs:
+  Verdict: {approve: bool, note: str}
+input:
+  change: !str
+  messages: !Inbox(Message)
+  verdicts: !Inbox(Verdict)
+nodes:
+  verdict:
+    kind: call
+    call: take
+    input:
+      from: \${input.verdicts}
+      take: all
+  heard:
+    kind: call
+    call: take
+    input:
+      from: \${input.messages}
+      take: all
+  work:
+    kind: agent
+    input:
+      change: \${input.change}
+      verdicts: \${verdict.output.events}
+      said: \${heard.output.events}
+    output: !str
+    system_prompt: "Review \${change}. Verdicts: \${verdicts}"
+    prompt:
+      - \${said}
+output: \${work.output}
+`
+
+test("an SOP's forms, a start from the home screen, its inboxes, and text and a value sent to them", async () => {
+  const company = path.join(office.home, "company")
+  const person = fs.readFileSync(path.join(company, "people", "minh", "person.yaml"), "utf8")
+  const files = { "people/minh/review.yaml": REVIEW, "people/minh/person.yaml": `${person.trimEnd()}\nsops:\n  - flow: review.yaml\n` }
+  for (const [rel, text] of Object.entries(files)) fs.writeFileSync(path.join(company, rel), text)
+  const git = (...argv: string[]) =>
+    execFileSync("git", ["-c", "user.name=Client Test", "-c", "user.email=client-test@example.invalid", ...argv], {
+      cwd: company,
+      env: office.env,
+      stdio: "pipe",
+    })
+  git("add", "-A")
+  git("commit", "-qm", "minh reviews")
+  const [form] = SopForm.array().parse(await client().people.sops("minh"))
+  expect([form!.name, form!.description, form!.inputs.required]).toEqual(["review", "Review a change.", ["change"]])
+  const thread = Session.parse(
+    await client().people.startSop("minh", { sop: "review", inputs: { change: "PR 1" }, cwd: folder("sop") }),
+  )
+  expect([thread.kind, thread.opened_by, thread.sop]).toEqual(["sop", "ngocbh", { name: "review", inputs: { change: "PR 1" } }])
+  const inboxes = ThreadInboxes.parse(await client().sessions.inboxes(thread.id))
+  expect([inboxes.message, inboxes.inboxes.map((inbox) => [inbox.name, inbox.takes])]).toEqual([
+    "messages",
+    [["messages", "text"], ["verdicts", "value"]],
+  ])
+  await until(async () => ["idle", "waiting"].includes(Session.parse(await client().sessions.get(thread.id)).status))
+  office.llm.script({ match: "Review PR 1", content: "Reviewed PR 1." })
+  expect(Ack.parse(await client().sessions.prompt(thread.id, { text: "Look at the tests." }))).toEqual({ ok: true })
+  const verdict = { inbox: "verdicts", value: { approve: true, note: "fine" } }
+  expect(Ack.parse(await client().sessions.prompt(thread.id, verdict))).toEqual({ ok: true })
+  await reach(thread.id, "ended")
+  expect(Session.parse(await client().sessions.get(thread.id)).result).toBe("Reviewed PR 1.")
+  // A chat of minh's starts it too, as its approver types /sop there.
+  const chat = Session.parse(await client().sessions.create({ person: "minh", cwd: folder("sop-chat") }))
+  await reach(chat.id, "idle")
+  expect(SopForm.array().parse(await client().sessions.sops(chat.id)).map((each) => each.name)).toEqual(["review"])
+  await client().sessions.end(chat.id)
+}, 60_000)
 
 test("an unknown session is a 404 OfficeError with the office code not_found", async () => {
   const err = await client().sessions.get("NOPE").then(

@@ -1,4 +1,5 @@
-/** Session routes: listing, reading, the current turn, and session actions. */
+/** Session routes: listing, reading, the current turn, and session actions; and SOP threads' starts, from a chat or
+ *  the home screen, with their forms and inboxes. */
 import {
   Ack,
   CostCapRequest,
@@ -8,12 +9,15 @@ import {
   InterruptRequest,
   Message,
   MessagePage,
+  NewSopRequest,
   PromptRequest,
   Session,
   SetDeliveryRequest,
   SetModeRequest,
   SetModelRequest,
+  SopForm,
   StartSopRequest,
+  ThreadInboxes,
   Ulid,
 } from "@opencorp/protocol"
 import { z } from "zod"
@@ -313,10 +317,8 @@ export async function dismissResult(ctx: RequestContext, params: Params) {
 
 /** Start an SOP thread of the session's employee from it, as the request's person typing there, who must be one of its
  *  people (403 `not_your_chat`, `forbidden` for a thread's), from the session's newest run (`startSop`): the new
- *  thread, stored queued. 409 `not_live` while the session has no run to start from;
- *  the harness refuses as a start is refused. Only input names its flow doesn't take are refused here: until a start
- *  form checks them against the flow's input types, a missing input or one of the wrong type is found only when the run
- *  binds it, and the thread then fails. */
+ *  thread, stored queued. 409 `not_live` while the session has no run to start from; the harness refuses as a start is
+ *  refused, inputs that don't fit the SOP's flow with 422 `invalid_inputs`. */
 export async function startSop(ctx: RequestContext, params: Params, body: unknown) {
   const { sop, inputs } = body as z.output<typeof StartSopRequest>
   const actor = harness(ctx, "POST /sessions/:id/sops")
@@ -330,6 +332,51 @@ export async function startSop(ctx: RequestContext, params: Params, body: unknow
     await harnessCall(() => checkPeople(session, people, typedBy, "start SOP threads from"))
   }
   return harnessCall(() => actor.startSop!(sop, inputs, { session: session.id, runId, typedBy }))
+}
+
+/** The SOPs `/sop` typed in the session by the request's person would start, from its newest run, each with its start's
+ *  form (`sopForms`); refused first as that start would be: 403 `not_your_chat` (`forbidden` for a thread's) for
+ *  someone who isn't one of its people, 409 `not_live` while it has no run to start from. */
+export async function sessionSops(ctx: RequestContext, params: Params) {
+  const actor = harness(ctx, "GET /sessions/:id/sops")
+  const session = stored(ctx, params.id!)
+  if (actor.sopForms === undefined) throw new HttpError(422, "not_supported", "this office starts no SOP threads")
+  const runId = session.run_ids.at(-1)
+  if (runId === undefined) throw new HttpError(409, "not_live", `session ${session.id} has no run to start from yet`)
+  const typedBy = actingPerson(ctx)
+  if (typedBy !== session.opened_by) {
+    const people = await peopleAt(ctx.office.snapshots, session)
+    await harnessCall(() => checkPeople(session, people, typedBy, "start SOP threads from"))
+  }
+  return harnessCall(() => actor.sopForms!({ session: session.id, runId, typedBy }))
+}
+
+/** The SOPs of employee `handle` the request's person may start from the home screen, as listed at HEAD, each with its
+ *  start's form (`sopForms`); 403 `forbidden` for someone who isn't a human of the company. */
+export function personSops(ctx: RequestContext, params: Params) {
+  const actor = harness(ctx, "GET /people/:handle/sops")
+  if (actor.sopForms === undefined) throw new HttpError(422, "not_supported", "this office starts no SOP threads")
+  const by = actingPerson(ctx)
+  return harnessCall(() => actor.sopForms!({ by, handle: params.handle! }))
+}
+
+/** Start an SOP thread of employee `handle` from the home screen, as the request's person, in folder `cwd`
+ *  (`startSop`): the new thread, stored queued, its person the one who started it. Refused as a start is refused, a
+ *  folder the office can't use with 422 `unsafe_workspace`, and inputs that don't fit with 422 `invalid_inputs`. */
+export function newSop(ctx: RequestContext, params: Params, body: unknown) {
+  const { sop, inputs, cwd } = body as z.output<typeof NewSopRequest>
+  const actor = harness(ctx, "POST /people/:handle/sops")
+  if (actor.startSop === undefined) throw new HttpError(422, "not_supported", "this office starts no SOP threads")
+  const by = actingPerson(ctx)
+  return harnessCall(() => actor.startSop!(sop, inputs, { by, handle: params.handle!, cwd }))
+}
+
+/** SOP thread `id`'s inboxes, as its flow declares them (`inboxes`): what each takes, a typed one's JSON Schema among
+ *  them, and which is its message inbox. 422 `not_supported` for a session that isn't an SOP thread. */
+export function threadInboxes(ctx: RequestContext, params: Params) {
+  const actor = harness(ctx, "GET /sessions/:id/inboxes")
+  if (actor.inboxes === undefined) throw new HttpError(422, "not_supported", "this office runs no SOP threads")
+  return harnessCall(() => actor.inboxes!(params.id!))
 }
 
 /** Switch the session's connection and model; its next turn runs on them. Anyone who may chat may switch. */
@@ -381,7 +428,11 @@ export const ROUTES: readonly Route<RequestContext>[] = [
   { method: "POST", path: "/sessions/:id/continue", reply: Session, handler: continueSession },
   { method: "POST", path: "/sessions/:id/cost-cap", body: CostCapRequest, reply: Session, handler: costCap },
   { method: "POST", path: "/sessions/:id/result/dismiss", reply: Session, handler: dismissResult },
+  { method: "GET", path: "/sessions/:id/sops", reply: z.array(SopForm), handler: sessionSops },
   { method: "POST", path: "/sessions/:id/sops", body: StartSopRequest, reply: Session, handler: startSop },
+  { method: "GET", path: "/sessions/:id/inboxes", reply: ThreadInboxes, handler: threadInboxes },
+  { method: "GET", path: "/people/:handle/sops", reply: z.array(SopForm), handler: personSops },
+  { method: "POST", path: "/people/:handle/sops", body: NewSopRequest, reply: Session, handler: newSop },
   { method: "POST", path: "/sessions/:id/model", body: SetModelRequest, reply: Session, handler: setModel },
   { method: "POST", path: "/sessions/:id/mode", body: SetModeRequest, reply: Session, handler: setMode },
 ]

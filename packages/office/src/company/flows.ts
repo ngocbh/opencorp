@@ -22,6 +22,38 @@ export class FlowOutsideRepo extends Error {
   override name = "FlowOutsideRepo"
 }
 
+/** A file the office couldn't open, `code` naming why (an errno's name, such as `EACCES`). */
+export class UnopenedFile extends RangeError {
+  override name = "UnopenedFile"
+
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message)
+  }
+}
+
+/** The reasons a file can't be opened that stay as they are until someone changes the files: it is denied, a link
+ *  loops, its name is too long, or a file stands where a folder should. */
+const LASTING_OPEN = new Set(["EACCES", "EPERM", "ELOOP", "ENAMETOOLONG", "ENOTDIR", "EISDIR"])
+
+/**
+ * Whether `error`, or an error it wraps (its `cause`, at any depth), is the system's fault rather than the flow's, and
+ * may pass: a system error (a read that failed, say), or a file the office couldn't open for any reason but a lasting
+ * one (too many open files, say). A flow that is missing, outside the repo, not a regular file or that doesn't load is
+ * the flow's fault.
+ */
+export function readFault(error: unknown): boolean {
+  const seen = new Set<unknown>()
+  for (let at: unknown = error; at instanceof Error && !seen.has(at); at = at.cause) {
+    seen.add(at)
+    if (at instanceof UnopenedFile) return !LASTING_OPEN.has(at.code)
+    if (errnoName(at) !== undefined || /^E[A-Z0-9]+$/u.test(errno(at) ?? "")) return true
+  }
+  return false
+}
+
 /**
  * Loads the flow at `file`; it and its `uses:` children load only from inside `root`, and their CODE
  * references and tool modules resolve only to files inside it.
@@ -33,10 +65,10 @@ export class FlowOutsideRepo extends Error {
  * @throws {LoadError} For a bad flow (a `uses:` pin its child's version doesn't match, or a child's CODE outside
  *   `root`, among them), and for a child's other problems below.
  * @throws {RangeError} For a reference cycle, a `uses:` ref with a NUL, a flow
- *   that is missing, can't be opened (named by its errno only), isn't a regular file or is over
+ *   that is missing, can't be opened (an `UnopenedFile`, named by its errno only), isn't a regular file or is over
  *   `MAX_FLOW_FILE` bytes, or a flow that sets `system.paths` or whose YAML the office can't check for it.
  * @throws {TypeError} For a flow that isn't UTF-8 text.
- * @throws {Error} A system error for a read that fails after the open.
+ * @throws {Error} A system error for a read that fails after the open. `readFault` tells the errors that may pass.
  *
  * `modules`, when given, gets each tool module a loaded flow's `uses:` names, and each one Yian says its steps and
  * agents reach, in it and its child flow files, under the alias each file gives it (`UsedModule`), for lint;
@@ -240,7 +272,7 @@ function readCapped(resolved: string, shown: string, cap: number, limit: string)
     if (name === undefined) throw error
     if (name === "ENOENT") throw new RangeError(`${shown} does not exist`)
     if (NOT_REGULAR.has(name)) throw new RangeError(`${shown} is not a regular file`)
-    throw new RangeError(`${shown} can't be opened (${name})`)
+    throw new UnopenedFile(`${shown} can't be opened (${name})`, name)
   }
   try {
     const stats = fs.fstatSync(fd)

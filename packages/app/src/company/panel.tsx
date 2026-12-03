@@ -17,6 +17,7 @@ import { useOffice } from "../data/office"
 import { ACTIVE } from "../data/snapshot"
 import { DEFAULT_QUERY, hrefOf } from "../runs/query"
 import { flowText, shortId } from "../runs/format"
+import { StartSop } from "../threads/start"
 import { endedRun, pausedNote, personThreads, threadName } from "../threads/threads"
 import { sourceHref } from "./address"
 import { sessionCost } from "./format"
@@ -40,8 +41,9 @@ function Section(props: ParentProps<{ title: string }>) {
 const RECENT = 5
 
 /**
- * A person's side panel, read-only: their fields from person.yaml, manager and reports, groups, active sessions with
- * what each is doing, their SOP and ask threads, and their recent runs. Beside the list it's a complementary region; on a phone it's a full-width modal sheet over it.
+ * A person's side panel: their fields from person.yaml, manager and reports, groups, active sessions with what each is
+ * doing, their SOP and ask threads (an agent who lists SOPs has "Start an SOP"), and their recent runs. Beside the list
+ * it's a complementary region; on a phone it's a full-width modal sheet over it.
  */
 export function Panel(props: {
   person: Person
@@ -247,6 +249,16 @@ export function Panel(props: {
               )}
             </For>
           </ul>
+        </Show>
+        {/* Keyed: the form of one employee's SOPs never carries over to the next. */}
+        <Show when={props.person.kind === "agent" && (props.person.sops ?? []).length > 0}>
+          <Show keyed when={props.person.handle}>
+            {(handle) => (
+              <div class="mt-2">
+                <StartSop handle={handle} />
+              </div>
+            )}
+          </Show>
         </Show>
       </Section>
       <Section title="Recent runs">

@@ -176,7 +176,7 @@ test.each(["/api/people", "/api/sessions/X/messages", "/api/connections", "/api/
 
 test("writes off the allowlist are a json 404", async () => {
   const client = await signedIn(await makeHq(makeOffice()))
-  for (const target of ["/api/sessions", "/api/people", "/api/sessions/X/prompt", "/api/questions/X/side"])
+  for (const target of ["/api/sessions", "/api/people", "/api/sessions/X/steer", "/api/questions/X/side"])
     expect([(await client.post(target, {})).status, target]).toEqual([404, target])
 })
 

@@ -51,6 +51,7 @@ import { interruptible } from "../../util/status"
 import { useToast } from "../../ui/toast"
 import { useSessionLinks } from "../../ui/session-link"
 import { useCostCap } from "../../component/cost-cap"
+import { useSopStart } from "../../component/dialog-sop"
 import { useKV } from "../../context/kv.tsx"
 import { usePromptRef } from "../../context/prompt"
 import { useEpilogue } from "../../context/epilogue"
@@ -570,6 +571,7 @@ export function Session(props: SessionProps) {
   const scrollAcceleration = createMemo(() => getScrollAcceleration(tuiConfig))
   const toast = useToast()
   const costCap = useCostCap()
+  const startSop = useSopStart()
 
   // Whether the session's first read has settled, loaded or not.
   const [settled, setSettled] = createSignal(false)
@@ -1195,6 +1197,15 @@ export function Session(props: SessionProps) {
       category: "Session",
       slash: { name: "rules" },
       run: () => dialog.replace(() => <DialogRules sessionID={props.sessionID} />),
+    },
+    {
+      title: "Start an SOP thread",
+      value: "session.sop",
+      category: "Session",
+      slash: { name: "sop" },
+      // A chat starts them; its Codex and Claude Code sessions don't.
+      enabled: session()?.kind === "main" && !office.local,
+      run: () => void startSop({ session: props.sessionID, onStarted: (thread) => props.onOpen?.(thread.id) }),
     },
     {
       title: conceal() ? "Disable code concealment" : "Enable code concealment",

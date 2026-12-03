@@ -4,15 +4,16 @@
 // each (● ? ✓ ✗ ○ ■) and keeps a finished SOP thread until its result is dismissed; a click opens one in the right pane.
 // The pane shows the run reader's view of its run, its questions (a card for the viewer's, with no chat about it and no
 // Esc stop; a line for one waiting on someone
-// else, which ctrl+t takes), a box for its inbox of messages (none for an ask thread, nor once the office says its flow
-// has none), Stop (ctrl+s, then y), and its result, which ctrl+r dismisses. It never offers to move or take back a
-// message.
-import type { RunNode, RunNodeView, Session } from "@opencorp/protocol"
+// else, which ctrl+t takes), a box for its inbox of messages (none for an ask thread, nor for one whose inboxes, read
+// once as it opens, have none), a form for each of its typed inboxes, its person's alone (ctrl+o), Stop (ctrl+s, then
+// y), and its result, which ctrl+r dismisses. It never offers to move or take back a message.
+import type { RunNode, RunNodeView, Session, ThreadInboxes } from "@opencorp/protocol"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { newToken, tokenSha256 } from "@opencorp/client/node"
 import { createFakeOffice, createStub, type FakeOffice } from "../../fixture/fake-office"
 import { bootFrame } from "../../fixture/frame"
 import { until } from "../../fixture/until"
+import { typeInto } from "../picker/type"
 
 type App = Awaited<ReturnType<typeof bootFrame>>
 
@@ -493,13 +494,13 @@ test("a question to the viewer shows as its card in the pane, with no chat about
   }
 })
 
-test("the box sends to the thread's inbox with no take-back; ctrl+s asks, then stops it; one whose flow has no inbox keeps what was typed and says so, and has no box again; an ask thread has none", async () => {
+test("the box sends to the thread's inbox with no take-back; ctrl+s asks, then stops it; one whose flow has no inbox of messages has no box; an ask thread has none", async () => {
   const { fake, chat } = office()
   const t = thread(fake, chat, "run r1", { run_ids: ["R1"] })
   fake.putRun("R1", t.id)
   const plain = thread(fake, chat, "plain r2", { run_ids: ["R2"] })
   fake.putRun("R2", plain.id)
-  fake.noInbox.add(plain.id)
+  fake.inboxes.set(plain.id, { message: null, inboxes: [] })
   const ask = askThread(fake, chat, { run_ids: ["R3"] })
   fake.putRun("R3", ask.id)
   const app = await boot(fake, chat.id)
@@ -537,25 +538,123 @@ test("the box sends to the thread's inbox with no take-back; ctrl+s asks, then s
     expect(pane(f)).toContain("Stopped before it finished.")
     expect(pane(f)).not.toContain("Message run r1")
     expect(pane(f)).not.toContain("ctrl+s stop")
-    // A thread whose flow has no inbox of messages: the office says so, a line says it takes none, and what was typed
-    // stays in the box, which sends nothing more. A click in the chat while the pane has the keys gives them back first.
+    // A thread whose flow has no inbox of messages, as its inboxes say: no box, and Esc closes its pane. A click in the
+    // chat while the pane has the keys gives them back first.
     await leader(app, "left")
     await click(app, "plain r2")
-    await app.until((f) => pane(f).includes("Message plain r2"))
+    f = await app.until((f) => pane(f).includes("@minh · plain r2 · running") && pane(f).includes("esc close"))
+    expect(fake.requests.filter((r) => r.path === `/sessions/${plain.id}/inboxes`)).toHaveLength(1)
+    expect(pane(f)).not.toContain("Message plain r2")
+    app.input.pressEscape()
+    await app.until((f) => pane(f) === "")
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
+/** An inbox of messages, a record's typed inbox and a number's. */
+const TYPED: ThreadInboxes = {
+  message: "messages",
+  inboxes: [
+    { name: "messages", takes: "text", items: null },
+    {
+      name: "decision",
+      takes: "value",
+      items: {
+        properties: {
+          approve: { title: "Approve", type: "boolean" },
+          note: { anyOf: [{ type: "string" }, { type: "null" }], title: "Note" },
+        },
+        required: ["approve"],
+        type: "object",
+      },
+    },
+    { name: "budget", takes: "value", items: { minimum: 1, type: "integer" } },
+  ],
+}
+
+test("its person sends a value to each typed inbox through its form, which keeps what the office refuses; anyone else gets no form", async () => {
+  const { fake, chat } = office()
+  fake.state.people.push({ handle: "lan", name: "Lan", kind: "human", title: "COO", manager: "ngocbh" })
+  const t = thread(fake, chat, "run r1", { run_ids: ["R1"] })
+  fake.putRun("R1", t.id)
+  fake.inboxes.set(t.id, TYPED)
+  const theirs = thread(fake, chat, "lan r2", { run_ids: ["R2"], opened_by: "lan" })
+  fake.putRun("R2", theirs.id)
+  fake.inboxes.set(theirs.id, TYPED)
+  const app = await boot(fake, chat.id)
+  try {
+    await click(app, "run r1")
+    let f = await app.until((f) => pane(f).includes("Message run r1") && pane(f).includes("ctrl+o send to decision"))
+    expect(pane(f)).toContain("ctrl+o send to decision, budget")
+    // Two typed inboxes: ctrl+o asks which.
+    app.input.pressKey("o", { ctrl: true })
+    f = await app.until((f) => f.includes("Send to an inbox of run r1") && f.includes("budget"))
+    app.input.pressEnter()
+    f = await app.until((f) => f.includes("Send to decision") && f.includes("Approve *"))
+    expect(f).toContain("true | false")
+    expect(f).toContain("Note")
+    app.input.pressKey("s", { ctrl: true })
+    // On a row of its own, the pane's edge aside.
+    await app.until((f) => /^ *required *│? *$/m.test(f))
+    await typeInto(app, "yes")
+    app.input.pressKey("s", { ctrl: true })
+    await app.until((f) => f.includes("must be true or false"))
+    expect(posts(fake, `/sessions/${t.id}/prompt`)).toEqual([])
+    for (const _ of "yes") app.input.pressBackspace()
+    await app.input.typeText("true")
+    app.input.pressKey("s", { ctrl: true })
+    await app.until((f) => !f.includes("Send to decision"))
+    const sent = posts(fake, `/sessions/${t.id}/prompt`).map((r) => r.body)
+    expect(sent).toEqual([{ inbox: "decision", value: { approve: true } }])
+    // A number's inbox takes one field; the office refuses one under its floor, and the form keeps it.
+    app.input.pressKey("o", { ctrl: true })
+    await app.until((f) => f.includes("Send to an inbox of run r1") && f.includes("budget"))
+    await press(app, "down")
+    await app.setup.renderOnce()
+    app.input.pressEnter()
+    f = await app.until((f) => f.includes("Send to budget") && f.includes("budget *"))
+    await typeInto(app, "0")
+    app.input.pressEnter()
+    f = await app.until((f) => f.includes("the run refused it (invalid_value)"))
+    expect(f).toContain("Send to budget")
+    app.input.pressBackspace()
+    await app.input.typeText("5")
+    app.input.pressEnter()
+    await app.until((f) => !f.includes("Send to budget"))
+    expect(posts(fake, `/sessions/${t.id}/prompt`).map((r) => r.body).at(-1)).toEqual({ inbox: "budget", value: 5 })
+    // Lan's thread: anyone may type to its inbox of messages, but only lan sends it values.
+    await leader(app, "left")
+    await click(app, "lan r2")
+    f = await app.until((f) => pane(f).includes("@minh · lan r2") && pane(f).includes("Message lan r2"))
+    expect(pane(f)).not.toContain("ctrl+o")
+    app.input.pressKey("o", { ctrl: true })
+    await Bun.sleep(100)
+    f = await app.until(() => true)
+    expect(f).not.toContain("Send to")
+    expect(posts(fake, `/sessions/${theirs.id}/prompt`)).toEqual([])
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
+test("a thread whose inboxes can't be read has the box; a message its flow has no inbox for keeps what was typed and says why", async () => {
+  const { fake, chat } = office()
+  const t = thread(fake, chat, "run r1", { run_ids: ["R1"] })
+  fake.putRun("R1", t.id)
+  fake.inboxes.set(t.id, { message: null, inboxes: [] })
+  fake.broken.add("GET /sessions/:id/inboxes")
+  const app = await boot(fake, chat.id)
+  try {
+    await click(app, "run r1")
+    await app.until((f) => pane(f).includes("Message run r1"))
     app.input.typeText("Hello")
     app.input.pressEnter()
-    f = await app.until((f) => pane(f).includes("plain r2 takes no messages: its flow has no inbox"))
+    const f = await app.until((f) => f.includes("run r1 takes no messages"))
     expect(pane(f)).toContain("Hello")
-    app.input.pressEnter()
-    await Bun.sleep(100)
-    expect(posts(fake, `/sessions/${plain.id}/prompt`)).toHaveLength(1)
-    // Opened again, it has no box: the office's word is kept for the thread.
-    await leader(app, "up")
-    await app.until((f) => pane(f) === "")
-    await click(app, "plain r2")
-    f = await app.until((f) => pane(f).includes("plain r2 takes no messages"))
-    expect(pane(f)).not.toContain("Message plain r2")
-    expect(pane(f)).not.toContain("Hello")
+    expect(posts(fake, `/sessions/${t.id}/prompt`)).toHaveLength(1)
   } finally {
     await app.stop()
     fake.stop()

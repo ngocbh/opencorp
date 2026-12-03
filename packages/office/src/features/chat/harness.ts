@@ -13,7 +13,9 @@ import {
   type RemoveRuleRequest,
   type RuleList,
   Session,
+  type SopForm,
   SopName,
+  type ThreadInboxes,
   WorkItem,
   now,
   sopName,
@@ -22,6 +24,7 @@ import type { CompanyGit } from "../../company/git.ts"
 import type { CompanySnapshots } from "../../company/snapshot.ts"
 import { type CompanyRepo, loadRepo, missingPerson, personRemoved } from "../../company/loader.ts"
 import { readRules, removeRule as removeAgentRule, RulesRefused } from "../../company/rules.ts"
+import { loadConfined } from "../../company/flows.ts"
 import type { Bus } from "../../runtime/bus.ts"
 import type { LiveRelay } from "./live.ts"
 import { type CodexSessions, notSupported } from "../codex/sessions.ts"
@@ -34,7 +37,13 @@ import { Answers } from "../../runtime/questions/ask.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { Live, type LiveRun } from "../../runtime/runs/records.ts"
 import { PERSON_REMOVED, STOPPED } from "../../runtime/runs/outcomes.ts"
-import { type AnswerKind, type SessionHarness, approverAt, approverOf } from "../../runtime/sessions/harness.ts"
+import {
+  type AnswerKind,
+  type FormsFor,
+  type SessionHarness,
+  approverAt,
+  approverOf,
+} from "../../runtime/sessions/harness.ts"
 import { capRootId, checkRaise } from "../../runtime/sessions/cap.ts"
 import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../../runtime/sessions/people.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
@@ -70,6 +79,7 @@ import {
   managerSpec,
   sideSpec,
   sopFlow,
+  sopBound,
   sopInputs,
   sopSpec,
 } from "./run_spec.ts"
@@ -80,6 +90,7 @@ import { SopSlots, takesSlot } from "./sop_slots.ts"
 import { checkSopCycle } from "./sop_cycle.ts"
 import { callNode, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
 import { Sops } from "./sop_host.ts"
+import { checkStartInputs, inboxSchemas, sopForms as formsOf } from "./sop_inputs.ts"
 import { SopEnds } from "./sop_end.ts"
 import { StarterAsks } from "./starter_asks.ts"
 import type { SopHost } from "../../tools/sops.ts"
@@ -94,6 +105,8 @@ import { pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
 
 /** How long, in milliseconds, the stop waits for worker requests, office tool bodies and actor jobs still running. */
 const STOP_WAIT_MS = 10_000
+/** How many employees' SOP forms at a commit the harness keeps (`#formsAt`). */
+const FORMS_KEPT = 64
 
 /** Why an ask thread stops when its question leaves it, as its run's stop says it. */
 const ASK_LEFT = "Stopped: its question was closed, answered or taken by its person."
@@ -185,6 +198,9 @@ export class ChatHarness implements SessionHarness {
   }
   readonly #ctx: ActorContext
   readonly #actors = new Map<string, SessionActor>()
+  /** The forms of an employee's SOPs at a commit, by `<commit> <handle>`, oldest first: the same at one commit, so they
+   *  are loaded once (`#formsAt`). */
+  readonly #forms = new Map<string, Promise<SopForm[]>>()
   /** The slots the office's SOP threads run in, under the company's limit at HEAD (`#limitAtHead`). */
   readonly #slots = new SopSlots({ read: () => this.#limitAtHead() })
   /** Each ended SOP thread's end, sent to the thread it was started from. */
@@ -435,7 +451,8 @@ export class ChatHarness implements SessionHarness {
    * The employee is the starter thread's, or the one a person names. A start is refused before anything is stored,
    * each with its reason, in this order: the SOP must be listed and pass the company's lint at the new thread's commit
    * (422 `unknown_sop`, 422 `lint_failed`), still be listed at HEAD (422 `unknown_sop`), take only the inputs its flow
-   * takes from a start (422 `invalid_inputs`), not run up the chain it would start from (422 `sop_cycle`), and pass
+   * takes from a start, each fitting its type and its flow's asserts as its run will check them (`checkStartInputs`,
+   * 422 `invalid_inputs`), not run up the chain it would start from (422 `sop_cycle`), and pass
    * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
    * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
    * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 403 `forbidden` for a
@@ -451,7 +468,9 @@ export class ChatHarness implements SessionHarness {
    * the starter's, at HEAD, on the employee's own model, its person the one who starts it. Rules files at HEAD apply
    * beside a copy, and the gate keeps the stricter.
    *
-   * The thread is stored `queued` in one transaction with its inputs, name (`<sop> r<n>`), where it was started from
+   * The thread is stored `queued` in one transaction with its inputs as given (its run converts them as the check
+   * did), each that holds a file, by its default too, with the file's real path (`checkStartInputs`), its name
+   * (`<sop> r<n>`), where it was started from
    * (`started_from`: a thread's start, the run and, for the employee's, the node), and for the employee's start its
    * key, the call (`start_key`), with the cap tree's root it spends from (the starter's root for the employee's start;
    * a person's start has its own cap). The same call made again returns the thread its key stored, as it stands, at
@@ -498,15 +517,20 @@ export class ChatHarness implements SessionHarness {
     if (!SopName.safeParse(sop).success) {
       throw new HarnessError(422, "unknown_sop", `@${handle} lists no SOP ${JSON.stringify(sop)}`)
     }
-    const loaded = await sopAt(commit === head ? atHead : loadRepo(pin), pin, handle, sop, { head: atHead, log: this.log })
+    const repo = commit === head ? atHead : loadRepo(pin)
+    const loaded = await sopAt(repo, pin, handle, sop, { head: atHead, log: this.log })
     if (!person.sops.some((entry) => sopName(entry) === sop)) {
       throw new HarnessError(422, "unknown_sop", `@${handle} no longer lists the SOP ${sop}`)
     }
-    const takes = new Set(sopInputs(flowShape(loaded)))
+    const shape = flowShape(loaded)
+    const takes = new Set(sopInputs(shape))
     const unknown = Object.keys(inputs).find((name) => !takes.has(name))
     if (unknown !== undefined) {
       throw new HarnessError(422, "invalid_inputs", `the SOP ${sop} takes no input ${JSON.stringify(unknown)}`)
     }
+    // The SOP is listed at the thread's commit (`sopAt`), so its person is there.
+    const bound = sopBound(repo, repo.people.get(handle)!, inherited.person, shape)
+    const stored = await checkStartInputs(sop, loaded, shape, inputs, bound, cwd)
     if (from !== null) checkSopCycle(this.store, sop, from, fromThread!.runId)
     const files = await readRules(git, handle, head)
     const model = inherited.trusted
@@ -541,7 +565,7 @@ export class ChatHarness implements SessionHarness {
           repo_commit: commit,
           status: "queued",
           kind: "sop",
-          sop: { name: sop, inputs },
+          sop: { name: sop, inputs: stored },
           cap_session_id: key === null ? null : capRootId(from!),
           started_from: startedFrom,
           start_key: key,
@@ -879,14 +903,18 @@ export class ChatHarness implements SessionHarness {
       claudes !== undefined && listed.includes("claude")
         ? new EmployeeClaude({ ...instrument, sessions: claudes })
         : undefined
+    // The forms of its SOPs at the session's pinned commit, which sop_start's schema is built from: a run resumed
+    // later is granted the same tools, as Yian requires.
+    const sopForms = await this.#formsAt(session.repo_commit, session.person, { repo, pin })
+    const { sops } = this
+    const asks = this.#asks
+    const tools = { workspace, terminal, codex, claude, monitor, carried, asks, sops, sopForms }
     if (session.kind === "sop") {
       const flow = sopFlow(repo, session)
       const shape = await this.#flowShape(pin, flow, `the SOP ${session.sop!.name}`)
-      const asks = this.#asks
-      return sopSpec({ store, git, repo, session, shape, workspace, terminal, codex, claude, monitor, carried, asks })
+      return sopSpec({ store, git, repo, session, shape, ...tools })
     }
-    const asks = this.#asks
-    return mainSpec({ store, git, repo, session, workspace, terminal, codex, claude, monitor, carried, asks })
+    return mainSpec({ store, git, repo, session, ...tools })
   }
 
   /** The workspace tools of `session`'s folder, checked again (422 when it is gone or unsafe), under a sandbox
@@ -1097,6 +1125,95 @@ export class ChatHarness implements SessionHarness {
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
     if (session.harness !== "yian") throw new HarnessError(422, "not_supported", "this session takes no values")
     return this.#actor(sessionId).sendValue(inbox, value, { by })
+  }
+
+  /**
+   * The forms of the SOPs `starter` may start, each as its start would load it (`SopForm`). A person on the home screen
+   * (`by` naming employee `handle`): the SOPs the employee lists at HEAD. A person typing in thread `session`, from its
+   * run `runId` (`typedBy`): those listed at the commit the start would take (the thread's for its approver, HEAD for
+   * anyone else) and still listed at HEAD, but none up the thread's chain. An SOP whose flow doesn't load, or whose
+   * inputs have no JSON Schema, has no form; its start would be refused. Refused first as that person's start is: 403
+   * `forbidden` for someone who isn't a human of the company at HEAD, 403 `not_your_chat` (`forbidden` for a thread's)
+   * for one who isn't one of the thread's people, 404, 409 `not_live`, and as `#atHead` refuses the employee.
+   */
+  async sopForms(starter: FormsFor): Promise<SopForm[]> {
+    this.#running()
+    // A read: HEAD as it is, its hand edits left for a start or a chat to commit.
+    const read = { handEdits: false }
+    if ("by" in starter) {
+      const { head, repo } = await this.#atHead(starter.handle, read)
+      if (repo.people.get(starter.by)?.kind !== "human") {
+        throw new HarnessError(403, "forbidden", `only a person of the company starts @${starter.handle}'s SOPs`)
+      }
+      return this.#formsAt(head, starter.handle, { repo })
+    }
+    const from = this.#starter(starter.session, starter.runId)
+    if (!LIVE.includes(from.status)) throw new HarnessError(409, "not_live", `session ${from.id} has ended`)
+    if (starter.typedBy !== from.opened_by) {
+      checkPeople(from, await peopleAt(this.office.snapshots, from), starter.typedBy, "start SOP threads from")
+    }
+    const inherited = await this.#inherited(starter, from)
+    const { head, repo: atHead } = await this.#atHead(from.person, read)
+    const commit = inherited.trusted ? from.repo_commit : head
+    const listed = new Set(atHead.people.get(from.person)!.sops.map(sopName))
+    const forms = await this.#formsAt(commit, from.person, commit === head ? { repo: atHead } : {})
+    return forms.filter((form) => listed.has(form.name) && !this.#cycles(form.name, from, starter.runId))
+  }
+
+  /** The forms of `handle`'s SOPs at `commit` (`sopForms`), from `at`, that commit's repo and its pin when the caller
+   *  has them: loaded once and kept, the newest `FORMS_KEPT` commits' and employees', since they never change. A load
+   *  that fails is tried again by the next read. */
+  #formsAt(commit: string, handle: string, at: { repo?: CompanyRepo; pin?: string } = {}): Promise<SopForm[]> {
+    const key = `${commit} ${handle}`
+    const kept = this.#forms.get(key)
+    if (kept !== undefined) {
+      // Read again: the newest last, so the oldest goes first.
+      this.#forms.delete(key)
+      this.#forms.set(key, kept)
+      return kept
+    }
+    const loading = (async () => {
+      const pin = at.pin ?? (await this.office.git.pin(commit))
+      return formsOf(at.repo ?? loadRepo(pin), pin, handle, (line) => this.log(line))
+    })()
+    this.#forms.set(key, loading)
+    loading.catch(() => {
+      if (this.#forms.get(key) === loading) this.#forms.delete(key)
+    })
+    for (const old of this.#forms.keys()) {
+      if (this.#forms.size <= FORMS_KEPT) break
+      this.#forms.delete(old)
+    }
+    return loading
+  }
+
+  /** Whether a start of SOP `sop` from thread `from`'s run `runId` would run up its chain (`checkSopCycle`). */
+  #cycles(sop: string, from: SessionRecord, runId: string): boolean {
+    try {
+      checkSopCycle(this.store, sop, from, runId)
+      return false
+    } catch (error) {
+      if (error instanceof HarnessError && error.code === "sop_cycle") return true
+      throw error
+    }
+  }
+
+  /** SOP thread `sessionId`'s inboxes, read from its SOP's flow at its commit (`inboxSchemas`): what each takes, and
+   *  which is its message inbox. 404 `not_found`; 422 `not_supported` for a session that isn't an SOP thread, and
+   *  `lint_failed` when its flow doesn't load there (logged by the error's type). */
+  async inboxes(sessionId: string): Promise<ThreadInboxes> {
+    const session = this.store.getSession(sessionId)
+    if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
+    if (session.kind !== "sop") throw new HarnessError(422, "not_supported", "only an SOP thread has inboxes to show")
+    const pin = await this.office.git.pin(session.repo_commit)
+    const flow = sopFlow(loadRepo(pin), session)
+    const what = `the SOP ${session.sop!.name}`
+    try {
+      return inboxSchemas(await loadConfined(pin, path.join(pin, flow)))
+    } catch (error) {
+      this.log(`session ${session.id}: ${what}'s inboxes can't be read (${errorName(error)})`)
+      throw new HarnessError(422, "lint_failed", `${what}'s flow doesn't load; the company's lint says why`)
+    }
   }
 
   async steer(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
@@ -1699,10 +1816,11 @@ export class ChatHarness implements SessionHarness {
     return { head, repo, person, cwd: real, ...(await this.choose(person, connection, model)) }
   }
 
-  /** The company at its current commit (hand edits committed first), and employee `handle` there, who must be an agent
-   *  with a main flow that uses the yian harness: 404 `not_found`, 422 `not_an_agent` or 422 `unsupported_harness`. */
-  async #atHead(handle: string) {
-    await this.office.git.commitHandEdits()
+  /** The company at its current commit (hand edits committed first, unless not `handEdits`, as a read leaves them),
+   *  and employee `handle` there, who must be an agent with a main flow that uses the yian harness: 404 `not_found`,
+   *  422 `not_an_agent` or 422 `unsupported_harness`. */
+  async #atHead(handle: string, { handEdits = true }: { handEdits?: boolean } = {}) {
+    if (handEdits) await this.office.git.commitHandEdits()
     const head = await this.office.git.head()
     const repo = loadRepo(await this.office.git.pin(head))
     const person = repo.people.get(handle)

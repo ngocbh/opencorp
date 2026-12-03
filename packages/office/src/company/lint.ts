@@ -2,7 +2,7 @@
 import fs from "node:fs"
 import { builtinModules } from "node:module"
 import path from "node:path"
-import { type ComposedFlow, FileMemory, LoadError } from "@ngocbh/yian"
+import { type ComposedFlow, FileMemory, inputSchema, LoadError } from "@ngocbh/yian"
 import { loadSkillDir, type Skill, SkillError } from "@ngocbh/yian/skills"
 import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
@@ -943,7 +943,8 @@ interface SopIssue {
  * Each SOP has a name (its own, or its flow file's stem), which a person lists once and which names one flow across
  * the company, since every run of one SOP shares its notes; a person who lists one flow under two names gets a
  * warning, since each name keeps its own notes. Each SOP flow that loads isn't shaped as a chat, declares no memory
- * but `profile` and `notes`, each a FileMemory, and never writes `profile`. A flow that doesn't load, or isn't a file
+ * but `profile` and `notes`, each a FileMemory, never writes `profile`, and has a JSON Schema for every input, which
+ * its start's form, the employee's `sop_start` and its typed inboxes' forms are built from. A flow that doesn't load, or isn't a file
  * in the repo, is left to `checkFlows`, which reports it.
  */
 async function* checkSops(repo: CompanyRepo): AsyncIterable<RepoIssue> {
@@ -1024,9 +1025,9 @@ async function* sopIssues(repo: CompanyRepo): AsyncIterable<SopIssue> {
  * company's lint finds of its flow file as `handle` lists it (it is a file inside the repo that loads and isn't a
  * library, no agent of it grants `ask_user`, its modules import nothing outside the repo, an agent that grants an
  * instrument reads a steer inbox) and of it as an SOP (its name, listed once and naming one flow across the company,
- * and its flow's shape, memories and profile grants). And the rule that a tool module has one alias across the company
- * (`flow.module_aliases`), applied to every module the SOP reaches as Yian loads it, in it and its child flow files,
- * whichever file the company's lint names: a rule names a module by its alias, so another alias would be a way round
+ * and its flow's shape, memories, profile grants and input schemas). And the rule that a tool module has one alias
+ * across the company (`flow.module_aliases`), applied to every module the SOP reaches as Yian loads it, in it and its
+ * child flow files, whichever file the company's lint names: a rule names a module by its alias, so another alias would be a way round
  * it. A module is its real path in the repo, which must be a regular file there (`flow.module_unsafe`). The aliases
  * counted are those of every flow the company's people list or keep in `shared/flows/`, in `repo`
  * and at `head` (the commit whose rules judge the start, when it is another), and such a flow that doesn't load, or a
@@ -1259,6 +1260,14 @@ function sopFlowProblems(ref: string, flow: ComposedFlow): [string, string][] {
       problems.push(["sop.memory_input", `${ref} declares the memory ${parameter.name}; the office binds only profile,`
         + " the person's profile, and notes, the SOP's own notes, so remove it"])
     }
+  }
+  try {
+    inputSchema(flow)
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error
+    // Yian's words name the first input with no schema, and why.
+    problems.push(["sop.input_schema", `${ref}: ${error.message}; no form or tool can give it, so give it a type JSON`
+      + " describes"])
   }
   const reads = `${MEMORY_READS.slice(0, -1).join(", ")} and ${MEMORY_READS.at(-1)}`
   for (const node of profileWriters(flow)) {

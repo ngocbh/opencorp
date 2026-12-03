@@ -1,7 +1,9 @@
-import { dismissers, isNotImplemented, OfficeError, openQuestions, sessionPeople } from "@opencorp/client"
-import type { Question, Session } from "@opencorp/protocol"
+import { dismissers, inboxForm, isNotImplemented, OfficeError, openQuestions, sessionPeople } from "@opencorp/client"
+import type { Question, Session, ThreadInbox, ThreadInboxes } from "@opencorp/protocol"
 import type { RGBA, TextareaRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { DialogForm } from "../../component/dialog-form"
+import { useSopStart } from "../../component/dialog-sop"
 import { Spinner } from "../../component/spinner"
 import { useTuiConfig } from "../../config"
 import { useInteractivity } from "../../context/interactivity"
@@ -9,6 +11,8 @@ import { useOffice } from "../../context/office"
 import { useTheme } from "../../context/theme"
 import { clearFirst, useBindings, useCommandShortcut } from "../../keymap"
 import { EmptyBorder } from "../../ui/border"
+import { useDialog } from "../../ui/dialog"
+import { DialogSelect } from "../../ui/dialog-select"
 import { useToast } from "../../ui/toast"
 import { errorMessage } from "../../util/error"
 import { display } from "../../util/printable"
@@ -27,11 +31,13 @@ const CONFIRM_PRIORITY = 4
 /**
  * An SOP or ask thread in the right pane, which has no transcript: the run reader's view of its run (`RunView`); its
  * open questions, a card for each one the viewer answers (no "Chat about this", and no Esc stop: a thread's Esc is the
- * picker's ctrl+d) and a line for each waiting on someone else, which the thread's person may answer themselves (ctrl+t);
- * a box for its inbox of messages while it runs (an ask thread has none, and one the office says its flow lacks goes);
- * Stop (ctrl+s, then y), its person's or the CEO's alone, and once stopped who stopped it; and once it ends its result,
- * which its person, the CEO, or one of the people of the chat it was started from, dismisses (ctrl+r). Moving or taking back a message isn't offered: a thread keeps no
- * transcript of them. The header and footer are the instrument pane's.
+ * picker's ctrl+d) and a line for each waiting on someone else, which the thread's person may answer themselves
+ * (ctrl+t); while it runs, a box for its inbox of messages and, for its person alone, a form for each typed inbox
+ * (ctrl+o), as its inboxes, read once as it opens, say (an ask thread has none); Stop (ctrl+s, then y), its person's or
+ * the CEO's alone, and once stopped who stopped it; and once it ends its result, which its person, the CEO, or one of
+ * the people of the chat it was started from, dismisses (ctrl+r). The palette starts an SOP thread from it, which opens
+ * with `onOpen`. Moving or taking back a message isn't offered: a thread keeps no transcript of them. The header and
+ * footer are the instrument pane's.
  */
 export function ThreadPane(props: {
   sessionID: string
@@ -40,16 +46,21 @@ export function ThreadPane(props: {
   focused: boolean
   /** Called with whether it takes typing now: its message box, or a card the viewer answers. */
   onTyping?: (typing: boolean) => void
+  /** Opens a thread started from it in the pane. */
+  onOpen?: (id: string) => void
 }) {
   const office = useOffice()
   const { theme } = useTheme()
   const toast = useToast()
+  const dialog = useDialog()
+  const startSop = useSopStart()
   const tuiConfig = useTuiConfig()
   const interactive = useInteractivity()
   const ends = useRunEnds(office)
   const stopKey = useCommandShortcut("thread.stop")
   const takeKey = useCommandShortcut("thread.take")
   const dismissKey = useCommandShortcut("thread.dismiss")
+  const sendKey = useCommandShortcut("thread.send")
 
   const thread = createMemo<Session | undefined>(
     (last) => office.state.sessions.find((s) => s.id === props.sessionID) ?? last,
@@ -58,6 +69,11 @@ export function ThreadPane(props: {
   onMount(() => void office.syncSession(props.sessionID).catch(() => {}))
 
   const people = () => office.state.people
+  const name = () => {
+    const t = thread()
+    return t ? threadName(t, people()) : "the thread"
+  }
+  const runId = () => thread()?.run_ids?.at(-1)
   const approver = createMemo(() => sessionOwner(thread(), office.state.ceo))
   const me = createMemo(() => office.person ?? approver())
   // The frame opens only a thread the state holds; until then it reads as ended.
@@ -85,13 +101,25 @@ export function ThreadPane(props: {
     if (!t || result() === null || t.result_dismissed_at) return false
     return me() !== undefined && dismissers(t, office.state.ceo, starter()).includes(me()!)
   })
-  // A live SOP thread may take messages; the office says when its flow has no inbox of them, which every view of the
-  // thread then knows. The box that heard it stays, holding what was typed, but sends nothing more; the next has none.
+  // An SOP thread's inboxes never change, so they are read once: undefined until then, null when they can't be.
+  const [inboxes, setInboxes] = createSignal<ThreadInboxes | null>()
+  onMount(() => {
+    if (thread()?.kind !== "sop") return
+    office.client.sessions.inboxes(props.sessionID).then(setInboxes, () => setInboxes(null))
+  })
+  // A live SOP thread takes what its inboxes do; with them unread, the office says whether it takes a message.
   const takes = createMemo(() => thread()?.kind === "sop" && live() && state() !== "queued" && card() === undefined)
-  const noInbox = () => office.state.noInbox[props.sessionID] === true
-  const [heard, setHeard] = createSignal(false)
-  const box = createMemo(() => takes() && (!noInbox() || heard()))
+  const box = createMemo(() => {
+    const read = inboxes()
+    return takes() && read !== undefined && (read === null || read.message !== null)
+  })
   createEffect(() => props.onTyping?.(box() || card() !== undefined))
+  // Its typed inboxes take values from its person alone: one often decides something.
+  const typed = createMemo(() =>
+    takes() && me() !== undefined && me() === approver()
+      ? (inboxes()?.inboxes ?? []).filter((inbox) => inbox.takes === "value" && inbox.items !== null)
+      : [],
+  )
 
   // Only its people stop a thread, its person and the CEO: the office refuses anyone else.
   const stoppable = createMemo(() => {
@@ -123,6 +151,36 @@ export function ThreadPane(props: {
       .then((dismissed) => office.putSessions([dismissed]))
       .catch(fail("Dismissing the result failed"))
   }
+  /** Opens the form of typed inbox `inbox`, whose value goes to it once it fits; why the office refuses it shows in
+   *  the form. */
+  function fill(inbox: ThreadInbox) {
+    const form = inboxForm(inbox)
+    dialog.replace(() => (
+      <DialogForm
+        title={`Send to ${inbox.name}`}
+        intro={`${name()} reads it in its own time.`}
+        fields={form.fields}
+        action="send"
+        onSubmit={async (filled) => {
+          await office.client.sessions.prompt(props.sessionID, { inbox: inbox.name, value: form.item(filled) })
+          dialog.clear()
+        }}
+      />
+    ))
+  }
+  /** A typed inbox's form; with several, a dialog picks which first. */
+  function send() {
+    const each = typed()
+    if (each.length === 1) return fill(each[0]!)
+    if (each.length === 0) return
+    dialog.replace(() => (
+      <DialogSelect
+        title={`Send to an inbox of ${name()}`}
+        options={each.map((inbox) => ({ title: display(inbox.name), value: inbox }))}
+        onSelect={(option) => fill(option.value)}
+      />
+    ))
+  }
 
   useBindings(() => ({
     enabled: !confirming(),
@@ -148,8 +206,25 @@ export function ThreadPane(props: {
         enabled: dismissable(),
         run: dismiss,
       },
+      {
+        name: "thread.send",
+        title: `Send a value to ${name()}`,
+        category: "Thread",
+        // Only while the pane has the keys: the chat's cards take ctrl+o too.
+        enabled: props.focused && typed().length > 0,
+        run: send,
+      },
+      {
+        namespace: "palette",
+        name: "thread.sop",
+        title: `Start an SOP thread from ${name()}`,
+        category: "Thread",
+        // From its run; the office says who may.
+        enabled: thread()?.kind === "sop" && live() && runId() !== undefined,
+        run: () => void startSop({ session: props.sessionID, onStarted: (started) => props.onOpen?.(started.id) }),
+      },
     ],
-    bindings: tuiConfig.keybinds.gather("thread", ["thread.stop", "thread.take", "thread.dismiss"]),
+    bindings: tuiConfig.keybinds.gather("thread", ["thread.stop", "thread.take", "thread.dismiss", "thread.send"]),
   }))
   useBindings(() => ({
     enabled: confirming(),
@@ -165,15 +240,10 @@ export function ThreadPane(props: {
     ],
   }))
 
-  const name = () => {
-    const t = thread()
-    return t ? threadName(t, people()) : "the thread"
-  }
   const asked = createMemo(() => {
     const id = thread()?.question_id
     return id ? office.state.questions[id] : undefined
   })
-  const runId = () => thread()?.run_ids?.at(-1)
 
   return (
     <box flexGrow={1} minWidth={0} minHeight={0}>
@@ -262,22 +332,8 @@ export function ThreadPane(props: {
           </box>
         )}
       </Show>
-      <Show when={takes() && noInbox()}>
-        <text fg={theme.warning} wrapMode="word" flexShrink={0} paddingLeft={1} paddingRight={1}>
-          {name()} takes no messages: its flow has no inbox of them.
-        </text>
-      </Show>
       <Show when={box()}>
-        <ThreadInput
-          sessionID={props.sessionID}
-          name={name()}
-          focused={props.focused && interactive()}
-          closed={noInbox()}
-          onNoInbox={() => {
-            setHeard(true)
-            void office.markNoInbox(props.sessionID)
-          }}
-        />
+        <ThreadInput sessionID={props.sessionID} name={name()} focused={props.focused && interactive()} />
       </Show>
       <box flexDirection="row" flexShrink={0} paddingLeft={1} paddingRight={1} gap={2} overflow="hidden">
         <Show
@@ -298,6 +354,15 @@ export function ThreadPane(props: {
             <text fg={theme.text} wrapMode="none" flexShrink={0} selectable={false} onMouseUp={dismiss}>
               {dismissKey()}
               <span style={{ fg: theme.textMuted }}> dismiss</span>
+            </text>
+          </Show>
+          <Show when={typed().length > 0 && sendKey()}>
+            <text fg={theme.text} wrapMode="none" flexShrink={0} selectable={false} onMouseUp={send}>
+              {sendKey()}
+              <span style={{ fg: theme.textMuted }}>
+                {" "}
+                send to {display(typed().map((inbox) => inbox.name).join(", "))}
+              </span>
             </text>
           </Show>
         </Show>
@@ -339,15 +404,10 @@ function WaitingLine(props: { question: Question; take?: string; onTake: () => v
 /**
  * The thread's box for its inbox of messages, as a side chat's: Enter sends what it holds, signed by the viewer, which
  * the flow reads in its own time; Ctrl+C or Esc clears it. It focuses itself whenever the pane has the keys. A refusal
- * that the flow has no inbox of messages (`onNoInbox`) leaves what was typed in it; once `closed`, it sends nothing.
+ * leaves what was typed in it, and a toast says why: that the flow has no inbox of messages, when its inboxes couldn't
+ * be read to say so first.
  */
-function ThreadInput(props: {
-  sessionID: string
-  name: string
-  focused: boolean
-  closed: boolean
-  onNoInbox: () => void
-}) {
+function ThreadInput(props: { sessionID: string; name: string; focused: boolean }) {
   const office = useOffice()
   const { theme } = useTheme()
   const toast = useToast()
@@ -363,7 +423,7 @@ function ThreadInput(props: {
 
   function submit() {
     const text = textarea?.plainText.trim() ?? ""
-    if (!text || sending || props.closed) return
+    if (!text || sending) return
     sending = true
     office.client.sessions
       .prompt(props.sessionID, { text })
@@ -371,8 +431,11 @@ function ThreadInput(props: {
         if (textarea && !textarea.isDestroyed && textarea.plainText.trim() === text) textarea.setText("")
       })
       .catch((error) => {
-        // The text stays in the box; the pane's line says why it went nowhere.
-        if (error instanceof OfficeError && error.code === "no_inbox") return props.onNoInbox()
+        // The text stays in the box.
+        if (error instanceof OfficeError && error.code === "no_inbox") {
+          const message = `${props.name} takes no messages: its flow has no inbox of them`
+          return toast.show({ message, variant: "warning" })
+        }
         if (isNotImplemented(error)) return toast.show({ message: "Messages to threads are not available yet", variant: "warning" })
         toast.show({ title: "Failed to send the message", message: errorMessage(error), variant: "error" })
       })

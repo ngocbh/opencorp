@@ -62,6 +62,9 @@ import type {
   SideChatRequest,
   StartLoginRequest,
   StartSopRequest,
+  SopForm,
+  ThreadInboxes,
+  NewSopRequest,
   WorkItem,
 } from "@opencorp/protocol"
 import { OfficeError, OfficeTimeout, UnknownDevice } from "./errors"
@@ -272,6 +275,13 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
       hire: (req: HireRequest) => post<HireResponse>("/people", req),
       setPassword: async (handle: string, req: SetPasswordRequest) =>
         call<Person>("PUT", `${person(handle)}/password`, req),
+      /** The SOPs of employee `handle` this person may start from the home screen, as listed at HEAD, each with its
+       *  start's form: the JSON Schema of the inputs it takes. */
+      sops: async (handle: string) => get<SopForm[]>(`${person(handle)}/sops`),
+      /** Starts an SOP thread of employee `handle` from the home screen, in folder `cwd`, as this person, whom it then
+       *  answers to; resolves with the thread, stored queued. Fails with invalid_inputs, unsafe_workspace, and as the
+       *  office refuses a start. */
+      startSop: async (handle: string, req: NewSopRequest) => post<Session>(`${person(handle)}/sops`, req),
     },
     devices: {
       add: async (handle: string, req: AddDeviceRequest) => post<Person>(`${person(handle)}/devices`, req),
@@ -349,6 +359,12 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
       /** Starts an SOP thread of the session's employee from it, as this person typing there; resolves with the thread,
        *  stored queued. Fails with not_live while the session has no run, and as the office refuses a start. */
       startSop: async (id: string, req: StartSopRequest) => post<Session>(`${s(id)}/sops`, req),
+      /** The SOPs `/sop` typed in the session by this person would start, each with its start's form. Fails with
+       *  not_your_chat (forbidden for a thread's) for someone who isn't one of its people, and not_live while it has no
+       *  run. */
+      sops: async (id: string) => get<SopForm[]>(`${s(id)}/sops`),
+      /** An SOP thread's inboxes: which take text, which take values of what JSON Schema, and its message inbox. */
+      inboxes: async (id: string) => get<ThreadInboxes>(`${s(id)}/inboxes`),
       /** Switches a live chat's connection and model; its next reply runs on them. */
       setModel: async (id: string, req: SetModelRequest) => post<Session>(`${s(id)}/model`, req),
       /** Switches a session's mode (auto, default, ask or dontAsk); only its approver may. */

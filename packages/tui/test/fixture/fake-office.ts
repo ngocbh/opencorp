@@ -43,6 +43,8 @@ import type {
   RunNodeView,
   RunSummary,
   Session,
+  SopForm,
+  ThreadInboxes,
   WorkItem,
 } from "@opencorp/protocol"
 import { shownAction } from "@opencorp/office/util/show"
@@ -108,6 +110,8 @@ export type FakeState = {
   instruments: Record<string, Instrument[]>
   /** The company's CEO at HEAD as `/whoami` names them (null: none); the one human with no manager when unset. */
   headCeo?: string | null
+  /** The SOPs each employee lists, by handle, each with its start's form; none when absent. */
+  sops?: Record<string, SopForm[]>
 }
 
 /** A run the fake's run reader serves: its summary, its node attempts oldest first, each attempt's view by its start
@@ -143,6 +147,12 @@ const OFFICE = "office"
 const DEFAULT_MODELS = new Set(["openai", "anthropic"])
 /** Statuses with a live run, which take interrupt and end. */
 const LIVE: Session["status"][] = ["starting", "queued", "idle", "busy", "waiting", "ending"]
+
+/** An SOP thread's inboxes unless a test sets others: a message inbox alone, as `chat.yaml`'s. */
+const MESSAGE_INBOX: ThreadInboxes = {
+  message: "messages",
+  inboxes: [{ name: "messages", takes: "text", items: null }],
+}
 
 /** A git blob id for `text`, so fake profile versions look like the office's. */
 export function blobId(text: string) {
@@ -277,7 +287,7 @@ export function createFakeOffice(
     { login: ConnectionLogin; by: string; polls: number; codeAt: number; failure?: string }
   >()
   const CODE = { url: "https://auth.openai.com/codex/device", user_code: "ABCD-EFGH" }
-  // The fake takes only a chat's text, never an SOP thread's inbox or value.
+  // Called for a prompt that starts a chat's reply.
   const prompts: ((sessionId: string, req: { text: string }) => void)[] = []
   const interrupts: ((sessionId: string) => void)[] = []
   // Messages sent while a session is neither idle nor busy, or while its reply is being stopped, by session; the
@@ -287,9 +297,9 @@ export function createFakeOffice(
   const moveFailures: ("back" | "lost")[] = []
   // Sessions whose reply was interrupted and hasn't ended yet.
   const interrupted = new Set<string>()
-  // The runs the run reader serves, by id, and the SOP threads whose flow has no inbox of messages.
+  // The runs the run reader serves, by id, and the SOP threads' inboxes, by id, where not a message inbox alone.
   const runs = new Map<string, FakeRun>()
-  const noInbox = new Set<string>()
+  const inboxes = new Map<string, ThreadInboxes>()
   const streams = new Set<Stream>()
   const encoder = new TextEncoder()
 
@@ -522,9 +532,16 @@ export function createFakeOffice(
    * otherwise, or while an interrupted reply ends, it is queued for the next reply.
    */
   function turn(id: string, body: any, actor?: string) {
-    check(str(body?.text), "text must be a non-empty string")
+    const text = body?.text ?? null
+    const inbox = body?.inbox ?? null
+    check(text === null || str(text), "text must be a non-empty string")
+    check(inbox === null || str(inbox), "inbox must be a non-empty string")
+    check(text !== null || inbox !== null, "text is required, unless a value goes to the inbox named")
     const s = liveSession(id)
     if (s.status === "ending") throw fail(409, "ending", `session ${id} is ending`)
+    if (s.kind === "sop" || s.kind === "ask") return threadSend(s, body, actor)
+    if (text === null) throw fail(422, "not_supported", "a chat takes text, not values")
+    if (inbox !== null) throw fail(422, "not_supported", "a chat takes messages only in its own inbox")
     if (s.harness === "codex") {
       // Codex takes every message as a turn, or as a steer of the running one; the sender is its author.
       userMessage(id, body.text, actor)
@@ -532,12 +549,6 @@ export function createFakeOffice(
       return Response.json({ ok: true })
     }
     if (s.kind === "side" && SIDE_EXIT.has(body.text.trim().toLowerCase())) throw refused()
-    // A thread's message goes to its flow's inbox of messages, which it reads in its own time; it answers no question.
-    if (s.kind === "sop" || s.kind === "ask") {
-      if (s.kind === "ask" || noInbox.has(id)) throw fail(409, "no_inbox", "this thread's flow has no message inbox")
-      if (s.status === "queued") throw fail(409, "queued", "this thread waits for a slot to run in")
-      return Response.json({ ok: true })
-    }
     const typer = actor ?? human()
     const asked = Object.values(state.questions)
       .filter((q) => q.session_id === id && q.status === "open" && q.source === "ask_question" && q.addressee === typer)
@@ -551,6 +562,127 @@ export function createFakeOffice(
     if (s.status === "idle") startReply(id, body.text)
     else if (s.status !== "busy" || interrupted.has(id)) queued.set(id, [...(queued.get(id) ?? []), body.text])
     return Response.json({ ok: true })
+  }
+  /** SOP thread `s`'s inboxes, as its flow declares them: a message inbox alone unless a test set others. */
+  const inboxesOf = (s: Session): ThreadInboxes => inboxes.get(s.id) ?? MESSAGE_INBOX
+  /**
+   * As the office, a thread's message or value: text goes to the inbox named, else to its message inbox, which must
+   * take text, and the flow reads it in its own time (it answers no question); a value goes to a typed inbox, from the
+   * thread's person alone, and must fit the inbox's items. An ask thread has no inbox.
+   */
+  function threadSend(s: Session, body: any, actor?: string) {
+    const text = body.text ?? null
+    if (text === null && s.kind === "sop") {
+      const person = s.opened_by ?? headCeo()
+      if (actor !== undefined && actor !== person)
+        throw fail(403, "forbidden", `only @${person} may send values to this thread`)
+    }
+    const shape = s.kind === "sop" ? inboxesOf(s) : { message: null, inboxes: [] }
+    const name = body.inbox ?? shape.message
+    const inbox = shape.inboxes.find((i) => i.name === name)
+    if (!inbox) {
+      const what = name === null ? "no message inbox" : `no inbox ${name}`
+      throw fail(409, "no_inbox", `this thread's flow has ${what}`)
+    }
+    if ((text !== null) !== (inbox.takes === "text")) throw fail(422, "refused", "the run refused it (invalid_value)")
+    if (text === null && misfit(inbox.items ?? {}, body.value ?? null) !== null)
+      throw fail(422, "refused", "the run refused it (invalid_value)")
+    if (s.status === "queued") throw fail(409, "queued", "this thread waits for a slot to run in")
+    return Response.json({ ok: true })
+  }
+  /** Why `value` doesn't fit JSON Schema `schema`, its refs into `defs`, loosely as Yian says it; null when it fits. */
+  function misfit(
+    schema: Record<string, any>,
+    value: unknown,
+    defs: Record<string, any> = schema.$defs ?? {},
+    at = "value",
+  ): string | null {
+    const ref = typeof schema.$ref === "string" ? defs[schema.$ref.slice("#/$defs/".length)] : undefined
+    const own = ref ? { ...ref, ...schema } : schema
+    if (Array.isArray(own.anyOf))
+      return own.anyOf.some((o: any) => misfit(o, value, defs, at) === null) ? null : `${at}: fits none of its types`
+    if (Array.isArray(own.enum) && !own.enum.includes(value)) return `${at}: must be one of ${own.enum.join(", ")}`
+    const record = typeof value === "object" && value !== null && !Array.isArray(value)
+    const fits: Record<string, boolean> = {
+      string: typeof value === "string",
+      integer: Number.isInteger(value),
+      number: typeof value === "number",
+      boolean: typeof value === "boolean",
+      null: value === null,
+      array: Array.isArray(value),
+      object: record,
+    }
+    if (typeof own.type === "string" && fits[own.type] === false) return `${at}: must be of type ${own.type}`
+    if (typeof own.minimum === "number" && typeof value === "number" && value < own.minimum)
+      return `${at}: must be at least ${own.minimum}`
+    if (Array.isArray(value) && own.items) {
+      for (const item of value) if (misfit(own.items, item, defs, at) !== null) return misfit(own.items, item, defs, at)
+    }
+    if (record) {
+      const fields = value as Record<string, unknown>
+      for (const name of own.required ?? []) if (!Object.hasOwn(fields, name)) return `${name}: is required`
+      for (const [name, inner] of Object.entries(fields)) {
+        const why = own.properties?.[name] ? misfit(own.properties[name], inner, defs, name) : null
+        if (why !== null) return why
+      }
+    }
+    return null
+  }
+  /** The SOPs employee `handle` lists, each with its start's form. */
+  const sopsOf = (handle: string) => state.sops?.[handle] ?? []
+  /**
+   * As the office, a start of SOP `body.sop` of employee `handle` with `body.inputs`, by `actor`: refused 422
+   * `unknown_sop` for one they don't list and `invalid_inputs` for inputs its form doesn't take. The new thread is
+   * stored queued, named `<sop> r<n>` (n counts the employee's threads of the SOP), its person the one who started it.
+   */
+  function startThread(handle: string, body: any, actor: string, fields: Partial<Session> & Pick<Session, "cwd">) {
+    const form = sopsOf(handle).find((f) => f.name === body.sop)
+    if (!form) throw fail(422, "unknown_sop", `@${handle} lists no SOP ${JSON.stringify(body.sop)}`)
+    const inputs = (body.inputs ?? {}) as Record<string, unknown>
+    const takes = (form.inputs.properties ?? {}) as Record<string, unknown>
+    const unknown = Object.keys(inputs).find((name) => !Object.hasOwn(takes, name))
+    if (unknown !== undefined)
+      throw fail(422, "invalid_inputs", `the SOP ${form.name} takes no input ${JSON.stringify(unknown)}`)
+    const why = misfit(form.inputs, inputs)
+    if (why !== null) throw fail(422, "invalid_inputs", `the SOP ${form.name}'s inputs don't fit: ${why}`)
+    const same = (x: Session) => x.kind === "sop" && x.person === handle && x.sop?.name === form.name
+    const n = state.sessions.filter(same).length + 1
+    return newSession({
+      person: handle,
+      kind: "sop",
+      status: "queued",
+      name: `${form.name} r${n}`,
+      sop: { name: form.name, inputs },
+      opened_by: actor,
+      ...fields,
+    })
+  }
+  /** As the office, chat or thread `id` that `actor` would start an SOP thread from by typing there: refused 409
+   *  `not_live` while it has no run or once it ended, and as its people's act (`not_your_chat`, `forbidden`). */
+  function starter(id: string, actor: string) {
+    const s = session(id)
+    if (!s.run_ids?.length) throw fail(409, "not_live", `session ${s.id} has no run to start from yet`)
+    const people = peopleOf(s)
+    if (!people.includes(actor)) {
+      if (s.kind === "sop" || s.kind === "ask")
+        throw fail(403, "forbidden", `${named(people)} may start SOP threads from this thread`)
+      throw fail(403, "not_your_chat", `${named(people)} may start SOP threads from this chat`)
+    }
+    if (s.harness !== "yian" || (s.kind !== "main" && s.kind !== "sop"))
+      throw fail(422, "not_supported", "only a chat or an SOP thread starts an SOP")
+    if (!LIVE.includes(s.status)) throw fail(409, "not_live", `session ${s.id} has ended`)
+    return s
+  }
+  /** As the office, the employee `handle` whose SOPs `actor` starts from the home screen: 404 for no such person, 403
+   *  `forbidden` for an actor who isn't a human of the company. */
+  function employee(handle: string, actor: string) {
+    need(
+      state.people.find((p) => p.handle === handle),
+      `person @${handle}`,
+    )
+    if (state.people.find((p) => p.handle === actor)?.kind !== "human")
+      throw fail(403, "forbidden", `only a person of the company starts @${handle}'s SOPs`)
+    return handle
   }
   /**
    * The office's queue: to an idle session a turn at once, as a prompt; else a message that waits unread in the
@@ -1266,7 +1398,11 @@ export function createFakeOffice(
           ...choose(body),
         })
         // Like the office, the session starts its run first and goes idle once that run is ready.
-        setTimeout(() => session(s.id).status === "starting" && replyEnded(s.id), 10)
+        setTimeout(() => {
+          if (session(s.id).status !== "starting") return
+          upsertSession({ ...session(s.id), run_ids: [nextId()] })
+          replyEnded(s.id)
+        }, 10)
         return Response.json(servedSession(s))
       },
     ],
@@ -1425,6 +1561,47 @@ export function createFakeOffice(
         if (s.result == null) throw fail(409, "live", "this thread has no result yet")
         const dismissed = { result_dismissed_at: now(), result_dismissed_by: actor }
         return Response.json(servedSession(upsertSession({ ...s, ...dismissed, updated_at: now() })))
+      },
+    ],
+    [
+      "GET",
+      "/sessions/:id/sops",
+      ({ params, actor }) => Response.json(sopsOf(starter(params.id, actor).person)),
+    ],
+    [
+      "POST",
+      "/sessions/:id/sops",
+      ({ params, body, actor }) => {
+        check(str(body?.sop), "sop must be a non-empty string")
+        const from = starter(params.id, actor)
+        const trusted = actor === (from.opened_by ?? headCeo())
+        const runId = from.run_ids!.at(-1)!
+        const started_from = { session_id: from.id, run_id: runId, node_id: null, trusted }
+        return Response.json(servedSession(startThread(from.person, body, actor, { cwd: from.cwd, started_from })))
+      },
+    ],
+    [
+      "GET",
+      "/people/:handle/sops",
+      ({ params, actor }) => Response.json(sopsOf(employee(params.handle, actor))),
+    ],
+    [
+      "POST",
+      "/people/:handle/sops",
+      ({ params, body, actor }) => {
+        check(str(body?.sop) && str(body?.cwd), "sop and cwd must be non-empty strings")
+        const handle = employee(params.handle, actor)
+        if (!body.cwd.startsWith("/")) throw fail(422, "invalid_body", `${body.cwd} isn't a folder`)
+        return Response.json(servedSession(startThread(handle, body, actor, { cwd: body.cwd })))
+      },
+    ],
+    [
+      "GET",
+      "/sessions/:id/inboxes",
+      ({ params }) => {
+        const s = session(params.id)
+        if (s.kind !== "sop") throw fail(422, "not_supported", "only an SOP thread has inboxes to show")
+        return Response.json(inboxesOf(s))
       },
     ],
     ["GET", "/runs/:id", ({ params }) => Response.json(runDetail(run(params.id)))],
@@ -1889,8 +2066,9 @@ export function createFakeOffice(
     addApproval,
     /** Adds or changes a run the run reader serves, and publishes its `run.updated`. */
     putRun,
-    /** The SOP threads, by id, whose flow has no inbox of messages: a message to one is refused `409 no_inbox`. */
-    noInbox,
+    /** The SOP threads' inboxes, by id, as `GET /sessions/{id}/inboxes` serves them and their messages and values are
+     *  sent; a thread missing here has a message inbox alone. */
+    inboxes,
     newSession,
     addInstrument,
     instrumentOutput,

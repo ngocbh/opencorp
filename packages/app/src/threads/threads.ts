@@ -46,6 +46,11 @@ export const personOf = (thread: Pick<Session, "opened_by">, ceo: string | null 
 export const mayStop = (thread: Session, viewer: string | undefined, ceo: string | null | undefined) =>
   viewer !== undefined && isLive(thread) && sessionPeople(thread, ceo).includes(viewer)
 
+/** Whether `viewer` may fill `thread`'s typed inboxes: it is live, and they are its person (`personOf`), since a typed
+ *  item often decides something. The office checks again. */
+export const mayFill = (thread: Session, viewer: string | undefined, ceo: string | null | undefined) =>
+  viewer !== undefined && isLive(thread) && personOf(thread, ceo) === viewer
+
 /** Whether `viewer` may dismiss `thread`'s result: it has one not yet dismissed, and they are one of its people or of
  *  the people of the session it was started from, when `sessions` holds it (`dismissers`). The office checks again. */
 export function mayDismiss(

@@ -85,6 +85,14 @@ question, show in HQ.
 - **A thread's page** (`/threads/<id>`) shows what it is and how it stands, the run it was started from, its SOP and the
   inputs it was started with, its open questions, its result once it ends, and its run as Run Logs shows it. An ask
   thread's page shows the question it answers.
+- **While a thread runs**, its page sends to its inboxes: anyone signed in types text to an inbox of messages, and
+  the thread's person fills in a form for each typed inbox, such as a verdict, built from the inbox's type. A thread
+  whose flow has no inbox shows none.
+- **Start an SOP**, on an employee's panel, starts one of the SOPs they list: pick it, give the folder it works in
+  (their newest session's, to begin with), and fill in its inputs. You are the new thread's person, as when you start
+  one from the TUI's home screen, and its page opens. If the office refuses the start, such as for an input that
+  doesn't fit, the form says why. HQ sends a start, its inputs with it, or a value to an inbox, of at
+  most 16 KiB; start a larger one from the TUI.
 - **A question's addressee** answers it on the page: pick an option, or type an answer. Approval cards, Codex's cards
   and cards of several pages or picks are answered in the TUI, which shows them whole. Anyone else sees who the
   question waits on, and the thread's person can take it with **Answer it myself**, then answer it.

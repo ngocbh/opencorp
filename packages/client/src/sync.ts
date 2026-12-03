@@ -560,10 +560,6 @@ export function createOfficeSync(opts: {
     putQuestion(q: Question) {
       mutate((s) => upsertQuestion(s, q))
     },
-    /** Notes that SOP thread `id`'s flow has no inbox of messages, as a refused message (409 `no_inbox`) said. */
-    markNoInbox(id: string) {
-      mutate((s) => void (s.noInbox[id] = true))
-    },
     /** Stores sessions a call returned (e.g. a list of an employee's threads), each unless a newer copy is already in. */
     putSessions(sessions: readonly Session[]) {
       mutate((s) => {

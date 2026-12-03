@@ -26,6 +26,7 @@ import {
   RunNodeView,
   RunPage,
   Session,
+  SopForm,
 } from "@opencorp/protocol"
 import { apiId } from "@opencorp/protocol/version"
 
@@ -121,8 +122,9 @@ function seen(step: string, reply: Reply, schema?: Schema, first?: (body: any) =
   }
 }
 
-/** The contract script against one HQ, signing in with the pairing code `code`. */
-async function script(hq: Browser, code: string): Promise<Seen[]> {
+/** The contract script against one HQ, signing in with the pairing code `code`; `cwd` is a folder an employee's
+ *  session may work in there. */
+async function script(hq: Browser, code: string, cwd: string): Promise<Seen[]> {
   const out: Seen[] = []
   const step = async (name: string, reply: Promise<Reply>, schema?: Schema, first?: (body: any) => unknown) => {
     const r = await reply
@@ -135,7 +137,7 @@ async function script(hq: Browser, code: string): Promise<Seen[]> {
   await step("whoami before sign-in", hq.get("/api/whoami"))
   await step("pair with a bad code", hq.post("/api/pair", { code: "not-a-code", label: "contract" }))
   await step("pair", hq.post("/api/pair", { code, label: "contract" }), BrowserSession)
-  await step("whoami", hq.get("/api/whoami"))
+  const me = JSON.parse((await step("whoami", hq.get("/api/whoami"))).text).person as string
   await step("company", hq.get("/api/company"), CompanyView)
   const sessions = await step("sessions", hq.get("/api/sessions"), readableIds(Session.array()))
   await step("busy sessions", hq.get("/api/sessions?status=busy"), readableIds(Session.array()))
@@ -151,6 +153,19 @@ async function script(hq: Browser, code: string): Promise<Seen[]> {
   await step("answer an unknown question", hq.post("/api/questions/NOPE/answer", { answer: "x", answer_kind: "text" }))
   await step("answer with a bad kind", hq.post("/api/questions/NOPE/answer", { answer: "x", answer_kind: "sent_back" }))
   await step("take an unknown question", hq.post("/api/questions/NOPE/take"))
+  // An SOP thread's inboxes and what goes to them, on the chat, which isn't one.
+  await step("inboxes of a chat", hq.get(`/api/sessions/${chat}/inboxes`))
+  await step("inboxes of an unknown session", hq.get("/api/sessions/NOPE/inboxes"))
+  await step("send to a chat", hq.post(`/api/sessions/${chat}/prompt`, { text: "Hello." }))
+  await step("send to an unknown session", hq.post("/api/sessions/NOPE/prompt", { text: "Hello." }))
+  await step("send neither text nor an inbox", hq.post("/api/sessions/NOPE/prompt", {}))
+  // A person's start of an employee's SOP.
+  await step("an employee's sops", hq.get("/api/people/minh/sops"), SopForm.array())
+  await step("a person's sops", hq.get(`/api/people/${me}/sops`))
+  await step("an unknown person's sops", hq.get("/api/people/nobody/sops"))
+  await step("start an unknown sop", hq.post("/api/people/minh/sops", { sop: "nope", inputs: {}, cwd }))
+  await step("start in a relative folder", hq.post("/api/people/minh/sops", { sop: "nope", inputs: {}, cwd: "proj" }))
+  await step("start without a folder", hq.post("/api/people/minh/sops", { sop: "nope" }))
   // Schema only on the real side: an open question needs a model's ask_question call, which the chat doesn't make.
   await step("questions", hq.get("/api/questions"), readableIds(Question.array()))
   await step("costs", hq.get(`/api/costs?since=${encodeURIComponent(day)}`), CostReport, (b) => Object.values(b.people)[0])
@@ -222,6 +237,17 @@ const EXPECTED: [string, number, string | null][] = [
   ["answer an unknown question", 404, "not_found"],
   ["answer with a bad kind", 422, "invalid_body"],
   ["take an unknown question", 404, "not_found"],
+  ["inboxes of a chat", 422, "not_supported"],
+  ["inboxes of an unknown session", 404, "not_found"],
+  ["send to a chat", 422, "not_supported"],
+  ["send to an unknown session", 404, "not_found"],
+  ["send neither text nor an inbox", 422, "invalid_body"],
+  ["an employee's sops", 200, null],
+  ["a person's sops", 422, "not_an_agent"],
+  ["an unknown person's sops", 404, "not_found"],
+  ["start an unknown sop", 422, "unknown_sop"],
+  ["start in a relative folder", 422, "invalid_body"],
+  ["start without a folder", 422, "invalid_body"],
   ["questions", 200, null],
   ["costs", 200, null],
   ["tree", 200, null],
@@ -344,8 +370,8 @@ afterAll(async () => {
 })
 
 test("the fixture answers the hq script as the real hq does", async () => {
-  const want = await script(real, realCode)
-  const got = await script(fake, "c0de")
+  const want = await script(real, realCode, path.join(office.root, "proj"))
+  const got = await script(fake, "c0de", "/work")
   expect(want.map((s) => [s.step, s.status, s.error])).toEqual(EXPECTED)
   expect(want.filter((s) => s.parses === false).map((s) => s.step)).toEqual([])
   // The chat's session and run are there to compare with.

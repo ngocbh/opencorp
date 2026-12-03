@@ -27,6 +27,10 @@ test("the browser client's HQ reads and writes hit /api", async () => {
   await c.signIn({ handle: "ann", password: "pw", label: "Safari on Mac" })
   await c.logout()
   await c.sessions.list({ status: ["busy", "idle"], limit: 500 })
+  await c.people.sops("minh")
+  await c.people.startSop("minh", { sop: "review", inputs: { change: "PR 1" }, cwd: "/w/app" })
+  await c.sessions.inboxes("01JA")
+  await c.sessions.prompt("01JA", { inbox: "verdicts", value: { approve: true } })
   expect(seen.map((s) => `${s.method} ${s.path}${s.query}`)).toEqual([
     "GET /api/company",
     "GET /api/costs?since=2026-10-19T00%3A00%3A00.000Z",
@@ -35,6 +39,10 @@ test("the browser client's HQ reads and writes hit /api", async () => {
     "POST /api/login",
     "POST /api/logout",
     "GET /api/sessions?limit=500&status=busy%2Cidle",
+    "GET /api/people/minh/sops",
+    "POST /api/people/minh/sops",
+    "GET /api/sessions/01JA/inboxes",
+    "POST /api/sessions/01JA/prompt",
   ])
   expect(seen.find((s) => s.path === "/api/logout")?.body).toBe("{}")
   const login = seen.find((s) => s.path === "/api/login")!

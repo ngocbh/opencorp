@@ -5,7 +5,7 @@ import net from "node:net"
 import path from "node:path"
 import { LoadError } from "@ngocbh/yian"
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { loadConfined, MAX_FLOW_FILE } from "../../src/company/flows.ts"
+import { FlowOutsideRepo, loadConfined, MAX_FLOW_FILE, readFault, UnopenedFile } from "../../src/company/flows.ts"
 import { MAX_FILE } from "../../src/company/source.ts"
 import { shortDir, tempDir } from "../helpers.ts"
 import { CHAT, CHILD, company, leafFlow, makeCompany, parentFlow, usesFlow } from "./helpers.ts"
@@ -328,4 +328,34 @@ test("a child already loaded is held to the uses: depth limit where it is import
   expect(result.status).toBe(0)
   expect(result.error).toMatch(/past the call nesting limit of 3/)
   expect(result.opens.filter((p) => p.endsWith("/t.yaml"))).toHaveLength(1)
+})
+
+test("a flow the office can't open is the flow's fault when it would stay so, and the system's when it may pass", async () => {
+  const root = makeCompany({ "shared/flows/chat.yaml": parentFlow("echo"), "shared/flows/echo.yaml": CHILD })
+  const child = path.join(root, "shared/flows/echo.yaml")
+  fs.chmodSync(child, 0o000)
+  try {
+    const error = await loadConfined(root, path.join(root, "shared/flows/chat.yaml")).catch((e: Error) => e)
+    // Root reads every file: a denied one can't be made here.
+    if (process.getuid?.() !== 0) {
+      expect((error as Error).message).toMatch(/shared\/flows\/echo\.yaml can't be opened \(EACCES\)/)
+      expect(readFault(error)).toBe(false)
+    }
+  } finally {
+    fs.chmodSync(child, 0o644)
+  }
+  // Too many open files, or a read that fails, may pass; so may any system error, however deep it is wrapped.
+  expect(readFault(new UnopenedFile("shared/flows/echo.yaml can't be opened (EMFILE)", "EMFILE"))).toBe(true)
+  const eio = Object.assign(new Error("read failed"), { code: "EIO", errno: -5 })
+  expect(readFault(eio)).toBe(true)
+  expect(readFault(new Error("the flow doesn't load", { cause: new Error("its child doesn't", { cause: eio }) }))).toBe(true)
+  // A flow that is missing, outside the repo or doesn't load stays so.
+  for (const lasting of [
+    new RangeError("shared/flows/echo.yaml does not exist"),
+    new UnopenedFile("shared/flows/echo.yaml can't be opened (ELOOP)", "ELOOP"),
+    new FlowOutsideRepo("x is outside the company repo"),
+    new TypeError("not UTF-8"),
+  ]) {
+    expect(readFault(lasting)).toBe(false)
+  }
 })

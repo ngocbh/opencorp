@@ -315,12 +315,12 @@ const LOOKUP_CHAT = CHAT_FLOW
     "",
   ].join("\n"))
   .replace(
-    "tools: [toolbox, workspace, terminal, codex, claude, company]",
-    "tools: [toolbox, workspace, terminal, codex, claude, company, lookup]",
+    "tools: [toolbox, workspace, terminal, codex, claude, company, sop]",
+    "tools: [toolbox, workspace, terminal, codex, claude, company, sop, lookup]",
   )
 
 test("a message sent while a real reply's flow call runs steers the reply, on the events yian sends", async () => {
-  expect(LOOKUP_CHAT).toContain("company, lookup]")
+  expect(LOOKUP_CHAT).toContain("company, sop, lookup]")
   expect(LOOKUP_CHAT).toContain("\ndefs:\n  lookup:\n")
   const fake = await fakeLlm()
   fake.script(
@@ -805,8 +805,8 @@ test("a blank model question is a tool error the model reads, and the reply goes
 test("a model's ask_user, from a flow that still grants it, is refused: the model reads to use ask_question", async () => {
   const fake = await fakeLlm()
   fake.script({ tool_calls: [{ name: "ask_user", arguments: { question: "Which?" } }] }, { content: "Asked." })
-  const granted = CHAT_FLOW.replace("claude, company]", "claude, company, ask_user]")
-  expect(granted).toContain("company, ask_user]")
+  const granted = CHAT_FLOW.replace("claude, company, sop]", "claude, company, sop, ask_user]")
+  expect(granted).toContain("company, sop, ask_user]")
   const o = await chatOffice(fake, { files: { "shared/flows/chat.yaml": granted } })
   const { actor, sid } = await startActor(o)
   expect(await say(o, actor, sid, "hi")).toBe("Asked.")
@@ -2365,7 +2365,7 @@ test("a busy run is retried once then answered run busy", async () => {
 test("the wake at timer advances a timed out question once", async () => {
   const fake = await fakeLlm()
   fake.script(PICK, { content: "No answer, so A." }, { content: "spare" })
-  expect(TIMED_CHAT).toContain("company, pick]")
+  expect(TIMED_CHAT).toContain("company, sop, pick]")
   const o = await chatOffice(fake, { files: { "shared/flows/chat.yaml": TIMED_CHAT } })
   const { actor, sid } = await startActor(o)
   // A worker still at the first turn could take the message after its result, and its exit would spawn the

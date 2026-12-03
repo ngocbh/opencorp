@@ -170,3 +170,58 @@ test("answer it myself takes an SOP thread's question for the thread's person al
   expect(ok.status).toBe(200)
   expect(ok.json()).toMatchObject({ id: asked.id, addressee: "ava", addressee_session: null, fallback_note: "@ava took the question" })
 })
+
+test("an SOP thread's inboxes are read behind sign-in, and what goes to them goes to SOP threads alone", async () => {
+  const office = makeOffice()
+  const sent: unknown[][] = []
+  const inboxes = { message: "messages", inboxes: [{ name: "messages", takes: "text" as const, items: null }] }
+  office.harness = standInHarness({
+    inboxes: async (id) => (sent.push(["inboxes", id]), inboxes),
+    prompt: async (id, text, options) => (sent.push(["prompt", id, text, options?.by, options?.inbox]), "turn"),
+    sendValue: async (id, inbox, value, options) => (sent.push(["value", id, inbox, value, options?.by]), "turn"),
+  })
+  const hq = await makeHq(office)
+  const sop = thread(office, "ava")
+  const chat = office.store.createSession(session({ opened_by: CEO }))
+  expect((await (await web(hq)).get(`/api/sessions/${sop.id}/inboxes`)).status).toBe(401)
+  const bo = await signedInAs(hq, "bo")
+  expect((await bo.get(`/api/sessions/${sop.id}/inboxes`)).json()).toEqual(inboxes)
+  // Text from any signed-in person, a value to the inbox it names; the harness holds a value to the thread's person.
+  expect((await bo.post(`/api/sessions/${sop.id}/prompt`, { text: "Look at the tests." })).json()).toEqual({ ok: true })
+  const verdict = { approve: true, note: "fine" }
+  expect((await bo.post(`/api/sessions/${sop.id}/prompt`, { inbox: "verdicts", value: verdict })).status).toBe(200)
+  const toChat = await bo.post(`/api/sessions/${chat.id}/prompt`, { text: "hi" })
+  expect([toChat.status, (toChat.json() as Body).error]).toEqual([422, "not_supported"])
+  const missing = await bo.post("/api/sessions/01JA1H0000000000000000000A/prompt", { text: "hi" })
+  expect([missing.status, (missing.json() as Body).error]).toEqual([404, "not_found"])
+  expect(sent).toEqual([
+    ["inboxes", sop.id],
+    ["prompt", sop.id, "Look at the tests.", "bo", null],
+    ["value", sop.id, "verdicts", verdict, "bo"],
+  ])
+})
+
+test("hq reads an employee's SOP forms and starts one from its form, as the signed-in person, in the folder given", async () => {
+  const office = makeOffice()
+  const asked: unknown[] = []
+  const form = { name: "triage", description: null, inputs: { properties: {}, type: "object" } }
+  office.harness = standInHarness({
+    sopForms: async (starter) => (asked.push(["forms", starter]), [form]),
+    startSop: async (sop, inputs, starter) => {
+      asked.push(["start", sop, inputs, starter])
+      return thread(office, "ava")
+    },
+  })
+  const hq = await makeHq(office)
+  expect((await (await web(hq)).get("/api/people/minh/sops")).status).toBe(401)
+  const ava = await signedInAs(hq, "ava")
+  expect((await ava.get("/api/people/minh/sops")).json()).toEqual([form])
+  const bad = await ava.post("/api/people/minh/sops", { sop: "triage", inputs: {} })
+  expect([bad.status, (bad.json() as Body).error]).toEqual([422, "invalid_body"])
+  const r = await ava.post("/api/people/minh/sops", { sop: "triage", inputs: { change: "PR 1" }, cwd: "/w/app" })
+  expect([r.status, (r.json() as Body).kind]).toEqual([200, "sop"])
+  expect(asked).toEqual([
+    ["forms", { by: "ava", handle: "minh" }],
+    ["start", "triage", { change: "PR 1" }, { by: "ava", handle: "minh", cwd: "/w/app" }],
+  ])
+})

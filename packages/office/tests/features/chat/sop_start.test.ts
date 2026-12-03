@@ -45,8 +45,8 @@ const MODULE_CHAT = CHAT_FLOW.replace(
   "uses:\n  compact_history: compact_history",
   "uses:\n  crm: ./crm.ts\n  compact_history: compact_history",
 ).replace(
-  "tools: [toolbox, workspace, terminal, codex, claude, company]",
-  "tools: [toolbox, workspace, terminal, codex, claude, company, crm]",
+  "tools: [toolbox, workspace, terminal, codex, claude, company, sop]",
+  "tools: [toolbox, workspace, terminal, codex, claude, company, sop, crm]",
 )
 
 /** An SOP whose own step quotes its amount with the module, so starting it approves that call. */
@@ -363,6 +363,262 @@ test("a start is refused when its SOP doesn't pass lint at the new thread's comm
   expect(await refusal(h.harness.startSop("review", { change: "x" }, home(h, CEO)))).toEqual([422, "lint_failed"])
   expect(count()).toBe(1)
   for (const s of [chat, atChat, fixed]) await h.harness.end(s.id)
+})
+
+/** An SOP whose start must give its inputs right: a change, rounds that must be positive, an Optional note; the office
+ *  binds who it works as and with. */
+const CHECKED_SOP = `id: checked
+name: checked
+typedefs:
+  Person: {name: str, handle: str, title: str, company: str, reports_to: str}
+input:
+  change: !str
+  rounds: !int 2
+  note: !Optional(str)
+  person: !Person
+  talking_to: !str
+asserts:
+  - \${input.rounds > 0}
+nodes:
+  work:
+    kind: code
+    input:
+      change: \${input.change}
+      rounds: \${input.rounds}
+      who: \${input.person.handle}
+    output: !str
+    code: |
+      return inputs.who + ": " + inputs.change + " x" + inputs.rounds
+output: \${work.output}
+`
+
+/** `FILES` with minh's checked SOP listed too. */
+const CHECKED = {
+  "people/minh/checked.yaml": CHECKED_SOP,
+  "people/minh/person.yaml": person("minh", {
+    sops: ["review", "triage", "summarize", "priced", "checked"].map((name) => ({ flow: `${name}.yaml` })),
+  }),
+}
+
+test("a start's inputs are checked as its run would check them, before anything is stored: missing, wrong, an assert", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, CHECKED)
+  const start = (inputs: Record<string, unknown>) => h.harness.startSop("checked", inputs, home(h))
+  expect(await refusal(start({}))).toEqual([422, "invalid_inputs"])
+  expect(await reason(start({}))).toBe("the SOP checked's inputs don't fit: required input 'change' is unbound")
+  expect(await reason(start({ change: 5 }))).toBe(
+    "the SOP checked's inputs don't fit: input 'change': 5 does not match declared type str",
+  )
+  expect(await reason(start({ change: "PR 1", rounds: 0 }))).toBe(
+    "the SOP checked's inputs don't fit: node '__start__' post-assert failed: ${input.rounds > 0}",
+  )
+  // Every input that doesn't fit is named.
+  const both = await reason(start({ change: 5, note: 7 }))
+  for (const name of ["'change'", "'note'"]) expect(both).toContain(name)
+  // The inputs the office binds, an inbox and a memory aren't a start's to give.
+  expect(await reason(start({ change: "PR 1", person: { name: "Eve" } }))).toBe('the SOP checked takes no input "person"')
+  expect(await reason(h.harness.startSop("review", { change: "PR 1", verdicts: [] }, home(h)))).toBe(
+    'the SOP review takes no input "verdicts"',
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+})
+
+test("a start that passes keeps its inputs as given, and its run reads them as the check did, with what the office binds", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, CHECKED)
+  // Text that converts is taken, as the run takes it; a default fills in.
+  const thread = await h.harness.startSop("checked", { change: "PR 1", rounds: "3" }, home(h))
+  expect(thread.sop).toEqual({ name: "checked", inputs: { change: "PR 1", rounds: "3" } })
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe("minh: PR 1 x3")
+  const defaulted = await h.harness.startSop("checked", { change: "PR 2" }, home(h))
+  await waitFor(() => status(h, defaulted.id) === "ended", { what: "the second thread's end" })
+  expect(h.store.getSession(defaulted.id)!.result).toBe("minh: PR 2 x2")
+})
+
+test("the employee's start is checked the same way, and a refused one stores nothing and holds no key", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, CHECKED)
+  const chat = await chatOf(h)
+  const from = fromThread(h, chat.id)
+  expect(await refusal(h.harness.startSop("checked", { rounds: -1 }, from))).toEqual([422, "invalid_inputs"])
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  // The same call with inputs that fit starts the thread: the refusal kept nothing of it.
+  const thread = await h.harness.startSop("checked", { change: "PR 1" }, from)
+  expect(thread.start_key).toBe((from as { callId: string }).callId)
+  for (const s of [chat, thread]) await h.harness.end(s.id).catch(() => {})
+})
+
+/** An SOP that takes a file, and maybe more of them, and says which it was given. */
+const FILED_SOP = `id: filed
+name: filed
+input:
+  doc: !file
+  more: !Optional(list(file))
+nodes:
+  done:
+    kind: code
+    input:
+      doc: \${input.doc}
+    output: !str
+    code: |
+      return inputs.doc.uri
+output: \${done.output}
+`
+
+test("a file input must name a file in the folder the thread works in, at any depth; one elsewhere refuses the start", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, {
+    "people/minh/filed.yaml": FILED_SOP,
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "filed.yaml" }] }),
+  })
+  const folder = fs.realpathSync(h.folder)
+  fs.writeFileSync(path.join(folder, "notes.md"), "notes\n")
+  fs.symlinkSync("/etc/hosts", path.join(folder, "hosts"))
+  const file = (uri: string) => ({ uri, mime: null, name: null })
+  const start = (inputs: Record<string, unknown>) => h.harness.startSop("filed", inputs, home(h))
+  const outside = "the SOP filed's input 'doc' names a file outside the folder the thread works in; give a file there"
+  for (const uri of ["/etc/hosts", "file:///etc/hosts", "../notes.md", "hosts", "https://example.com/a.md", "data:,x"]) {
+    expect([uri, await refusal(start({ doc: file(uri) }))]).toEqual([uri, [422, "invalid_inputs"]])
+    expect(await reason(start({ doc: file(uri) }))).toBe(outside)
+  }
+  expect(await reason(start({ doc: file("notes.md"), more: [file("notes.md"), file("/etc/hosts")] }))).toBe(
+    outside.replace("'doc'", "'more'"),
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  // Inside the folder, by a path in it or a file URL: a file not there yet counts by where it would be. The thread
+  // keeps, and its run reads, each file's real path, never one its worker would read from its own folder.
+  const notes = path.join(folder, "notes.md")
+  for (const [uri, real] of [
+    ["notes.md", notes],
+    [`${folder}/notes.md`, notes],
+    [`file://${folder}/notes.md`, notes],
+    ["drafts/new.md", path.join(folder, "drafts/new.md")],
+    // The worker runs in the thread's own folder under the office, which holds a tmp folder: not this one.
+    ["tmp/x.md", path.join(folder, "tmp/x.md")],
+  ]) {
+    const thread = await start({ doc: file(uri!), more: [file("notes.md")] })
+    expect(thread.sop!.inputs).toEqual({ doc: file(real!), more: [file(notes)] })
+    await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+    expect(h.store.getSession(thread.id)!.result).toBe(real!)
+  }
+})
+
+test("a file input's default is checked as a given one, and kept by its real path, so the run reads what was checked", async () => {
+  const fake = await fakeLlm()
+  const defaulted = (uri: string) =>
+    FILED_SOP.replace("  doc: !file\n", `  doc: !file {uri: "${uri}", mime: null, name: null}\n`)
+  const h = await office(fake, {
+    "people/minh/out.yaml": defaulted("/etc/hosts").replace("id: filed\nname: filed", "id: out\nname: out"),
+    "people/minh/in.yaml": defaulted("notes.md").replace("id: filed\nname: filed", "id: in\nname: in"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "out.yaml" }, { flow: "in.yaml" }] }),
+  })
+  const folder = fs.realpathSync(h.folder)
+  expect(await reason(h.harness.startSop("out", {}, home(h)))).toBe(
+    "the SOP out's input 'doc' names a file outside the folder the thread works in; give a file there",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  const thread = await h.harness.startSop("in", { more: null }, home(h))
+  const notes = path.join(folder, "notes.md")
+  expect(thread.sop!.inputs).toEqual({ doc: { uri: notes, mime: null, name: null }, more: null })
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe(notes)
+})
+
+/** An SOP that takes a link, a record that names a uri but isn't a file; maybe an object; and attachments, each a
+ *  record holding a file. */
+const LINKED_SOP = `id: linked
+name: linked
+typedefs:
+  Link: {uri: str, name: str}
+  Attachment: {title: str, doc: file}
+input:
+  link: !Link
+  meta: !Optional(object)
+  attachments: !list(Attachment) []
+nodes:
+  done:
+    kind: code
+    input:
+      link: \${input.link}
+    output: !str
+    code: |
+      return inputs.link.uri
+output: \${done.output}
+`
+
+test("only a file slot holds a file: a record or an object that names a uri is kept as given, one in a list is checked", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, {
+    "people/minh/linked.yaml": LINKED_SOP,
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "linked.yaml" }] }),
+  })
+  const folder = fs.realpathSync(h.folder)
+  const start = (inputs: Record<string, unknown>) => h.harness.startSop("linked", inputs, home(h))
+  const link = { uri: "https://github.com/acme/app/issues/1", name: "issue" }
+  const inputs = { link, meta: { uri: "https://example.com", note: "x" } }
+  const thread = await start(inputs)
+  expect(thread.sop!.inputs).toEqual(inputs)
+  // A relative uri in a record that isn't a file stays as it is.
+  const relative = await start({ link: { uri: "notes.md", name: "notes" }, meta: { uri: "notes.md" } })
+  expect(relative.sop!.inputs).toEqual({ link: { uri: "notes.md", name: "notes" }, meta: { uri: "notes.md" } })
+  // A file in a record in a list is a file: checked, and kept by its real path.
+  const file = (uri: string) => ({ uri, mime: null, name: null })
+  expect(await reason(start({ link, attachments: [{ title: "hosts", doc: file("/etc/hosts") }] }))).toBe(
+    "the SOP linked's input 'attachments' names a file outside the folder the thread works in; give a file there",
+  )
+  const attached = await start({ link, attachments: [{ title: "notes", doc: file("notes.md") }] })
+  expect(attached.sop!.inputs).toEqual({
+    link,
+    attachments: [{ title: "notes", doc: file(path.join(folder, "notes.md")) }],
+  })
+  for (const s of [thread, relative, attached]) {
+    await waitFor(() => status(h, s.id) === "ended", { what: "the thread's end" })
+  }
+  expect(h.store.getSession(relative.id)!.result).toBe("notes.md")
+})
+
+/** An SOP that takes dicts: of files, of lists of files, of text and of links. */
+const DICT_SOP = `id: dicts
+name: dicts
+typedefs:
+  Link: {uri: str, name: str}
+input:
+  docs: !Optional(dict(str;file))
+  piles: !Optional(dict(str;list(file)))
+  tags: !Optional(dict(str;str))
+  links: !Optional(dict(str;Link))
+nodes:
+  done:
+    kind: code
+    input:
+      docs: \${input.docs}
+    output: !str
+    code: |
+      return "ok"
+output: \${done.output}
+`
+
+test("a dict's values are files when they are in a file's form: Yian's schema doesn't mark them, so the form tells", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, {
+    "people/minh/dicts.yaml": DICT_SOP,
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "dicts.yaml" }] }),
+  })
+  const folder = fs.realpathSync(h.folder)
+  const file = (uri: string) => ({ uri, mime: null, name: null })
+  const start = (inputs: Record<string, unknown>) => h.harness.startSop("dicts", inputs, home(h))
+  const outside = (name: string) =>
+    `the SOP dicts's input '${name}' names a file outside the folder the thread works in; give a file there`
+  expect(await reason(start({ docs: { hosts: file("/etc/hosts") } }))).toBe(outside("docs"))
+  expect(await reason(start({ piles: { a: [file("notes.md"), file("../../x")] } }))).toBe(outside("piles"))
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  const notes = file(path.join(folder, "notes.md"))
+  const tags = { uri: "https://example.com", mime: "x" }
+  const links = { issue: { uri: "https://github.com/acme/app/issues/1", name: "issue" } }
+  const thread = await start({ docs: { notes: file("notes.md") }, piles: { a: [file("notes.md")] }, tags, links })
+  expect(thread.sop!.inputs).toEqual({ docs: { notes }, piles: { a: [notes] }, tags, links })
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
 })
 
 test("a thread can't start an SOP up the chain it would start from", async () => {
@@ -798,4 +1054,34 @@ test("a call's node is its path between the run and the call's own numbers", () 
   expect(callNode("r1", "r1/loop#3/place")).toBe("loop#3/place")
   expect(callNode("r1", "r2/work/1/0")).toBeNull()
   expect(callNode("r1", "r1/")).toBeNull()
+})
+
+// The forms of a start.
+
+test("reading the forms writes nothing to the company repo, and loads each commit's SOPs once", async () => {
+  const fake = await fakeLlm()
+  const broken = "id: broken\nname: broken\nnodes:\n  x:\n    kind: nope\n"
+  const h = await office(fake, {
+    "people/minh/broken.yaml": broken,
+    "people/minh/person.yaml": person("minh", {
+      sops: ["review", "summarize", "broken"].map((name) => ({ flow: `${name}.yaml` })),
+    }),
+  })
+  const root = h.office.git.root
+  const chat = await chatOf(h)
+  const head = await h.office.git.head()
+  // A hand edit of a profile, which a start commits, stays as it is while forms are read.
+  fs.mkdirSync(path.join(root, "people/minh/memory"), { recursive: true })
+  fs.writeFileSync(path.join(root, "people/minh/memory/hand.md"), "a hand edit\n")
+  const noForm = () => h.logs.filter((line) => line.includes("the SOP broken of @minh has no form")).length
+  const home = await h.harness.sopForms({ by: "lan", handle: "minh" })
+  expect(home.map((form) => form.name)).toEqual(["review", "summarize"])
+  const runId = h.store.getSession(chat.id)!.run_ids.at(-1)!
+  expect((await h.harness.sopForms({ session: chat.id, runId, typedBy: CEO })).map((form) => form.name)).toEqual(["review", "summarize"])
+  expect(await h.harness.sopForms({ by: "lan", handle: "minh" })).toEqual(home)
+  expect(await h.office.git.head()).toBe(head)
+  expect(git(root, "status", "--porcelain", "--untracked-files=all")).toBe("?? people/minh/memory/hand.md")
+  // The broken SOP was read once, at the one commit every read was at, the chat's spec's among them.
+  expect(noForm()).toBe(1)
+  await h.harness.end(chat.id)
 })

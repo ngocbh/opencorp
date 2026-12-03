@@ -1,0 +1,10 @@
+{
+  "name": "issue-to-pr",
+  "description": "Turn an issue into a pull request.",
+  "inputs": {
+    "additionalProperties": false,
+    "properties": { "issue": { "title": "Issue", "type": "integer" }, "repo": { "title": "Repo", "type": "string" } },
+    "required": ["issue", "repo"],
+    "type": "object"
+  }
+}

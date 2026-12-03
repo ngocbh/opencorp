@@ -3,7 +3,7 @@ import fs from "node:fs"
 import http from "node:http"
 import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
-import { type LiveEvent, Message, MessagePage } from "@opencorp/protocol"
+import { type LiveEvent, Message, MessagePage, Session, SopForm, ThreadInboxes } from "@opencorp/protocol"
 import { z } from "zod"
 import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
@@ -32,7 +32,7 @@ import {
   status,
   texts,
 } from "../../features/codex/helpers.ts"
-import { git, person, TASK_SOP } from "../../company/helpers.ts"
+import { git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { tempDir, unusableFolders, waitFor } from "../../helpers.ts"
 import { session } from "../../runtime/store/helpers.ts"
 import {
@@ -1177,6 +1177,113 @@ test("a person starts an SOP thread from a chat's newest run, typed there; the b
   const early = await start(fresh.id, { sop: "summarize", inputs: { task: "Sum up." } })
   expect([early.status, errorOf(early)]).toEqual([409, "not_live"])
   await h.harness.end(chat.id)
+})
+
+/** An office whose minh lists a summary and a review, with ava, a person who isn't the CEO; its socket takes tokens. */
+async function sopOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
+  const h = await makeHarness(fake, {
+    files: {
+      "people/ava/person.yaml": { handle: "ava", name: "Ava", kind: "human", title: "R", manager: CEO },
+      "people/minh/summarize.yaml": TASK_SOP,
+      "people/minh/review.yaml": REVIEW_SOP,
+      "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }, { flow: "review.yaml" }] }),
+    },
+  })
+  const company = h.office.paths.company
+  const [ceo, ava] = [newToken(), newToken()]
+  giveDevice(company, CEO, "mac", ceo)
+  giveDevice(company, "ava", "pc", ava)
+  const { sock } = await served(h.office, { tokens: true })
+  return { h, sock, ceo, ava }
+}
+
+/** GETs `target` as the person `token` names. */
+function getAs(sock: string, target: string, token: string): Promise<Reply> {
+  return request(sock, "GET", target, { headers: bearer(token) })
+}
+
+test("the SOPs a person may start come with their forms: from the home screen at HEAD, from a chat as its people only", async () => {
+  const { h, sock, ceo, ava } = await sopOffice(await fakeLlm())
+  const home = await getAs(sock, "/people/minh/sops", ava)
+  expect(home.status).toBe(200)
+  const forms = z.array(SopForm).parse(home.json())
+  expect(forms.map((form) => form.name)).toEqual(["summarize", "review"])
+  expect(forms[0]!.inputs).toEqual({
+    additionalProperties: false,
+    properties: { task: { title: "Task", type: "string" } },
+    required: ["task"],
+    type: "object",
+  })
+  expect(Object.keys(forms[1]!.inputs.properties as object)).toEqual(["change"])
+  // Only an employee's: a person has none, and nobody isn't asked.
+  const human = await getAs(sock, "/people/ava/sops", ceo)
+  expect([human.status, errorOf(human)]).toEqual([422, "not_an_agent"])
+  const nobody = await get(sock, "/people/minh/sops")
+  expect([nobody.status, errorOf(nobody)]).toEqual([401, "unauthenticated"])
+  // From a chat: its people read the forms /sop would start; anyone else is refused, as their start would be.
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  await waitFor(() => chatStatus(h, chat.id) === "idle", { what: "the chat at its turn" })
+  const mine = await getAs(sock, `/sessions/${chat.id}/sops`, ceo)
+  expect(z.array(SopForm).parse(mine.json())).toEqual(forms)
+  const notHers = await getAs(sock, `/sessions/${chat.id}/sops`, ava)
+  expect([notHers.status, errorOf(notHers)]).toEqual([403, "not_your_chat"])
+  const missing = await getAs(sock, `/sessions/${ULID}/sops`, ceo)
+  expect([missing.status, errorOf(missing)]).toEqual([404, "not_found"])
+  await h.harness.end(chat.id)
+})
+
+test("a person starts an SOP thread from the home screen in a folder; its inputs are checked first, and it answers to them", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up." })
+  const { h, sock, ava } = await sopOffice(fake)
+  const start = (body: unknown, token = ava) => post(sock, "/people/minh/sops", body, bearer(token))
+  const bad = await start({ sop: "summarize", inputs: { task: "Sum up." } })
+  expect([bad.status, errorOf(bad)]).toEqual([422, "invalid_body"])
+  const wrong = await start({ sop: "summarize", inputs: { task: 5 }, cwd: h.folder })
+  expect([wrong.status, errorOf(wrong)]).toEqual([422, "invalid_inputs"])
+  expect((wrong.json() as { message: string }).message).toBe(
+    "the SOP summarize's inputs don't fit: input 'task': 5 does not match declared type str",
+  )
+  const root = await start({ sop: "summarize", inputs: { task: "Sum up." }, cwd: "/" })
+  expect([root.status, errorOf(root)]).toEqual([422, "unsafe_workspace"])
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  const r = await start({ sop: "summarize", inputs: { task: "Sum up." }, cwd: h.folder })
+  expect(r.status).toBe(200)
+  const thread = Session.parse(r.json())
+  expect([thread.kind, thread.opened_by, thread.mode, thread.started_from]).toEqual(["sop", "ava", "auto", null])
+  expect(thread.cwd).toBe(fs.realpathSync(h.folder))
+  await waitFor(() => chatStatus(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe("Summed up.")
+})
+
+test("an SOP thread's inboxes: which take text, which take values of what schema, and which is its message inbox", async () => {
+  const { h, sock, ceo } = await sopOffice(await fakeLlm())
+  const review = await h.harness.startSop("review", { change: "PR 1" }, { by: CEO, handle: "minh", cwd: h.folder })
+  const r = await getAs(sock, `/sessions/${review.id}/inboxes`, ceo)
+  expect(r.status).toBe(200)
+  expect(ThreadInboxes.parse(r.json())).toEqual({
+    message: "messages",
+    inboxes: [
+      { name: "messages", takes: "text", items: null },
+      {
+        name: "verdicts",
+        takes: "value",
+        items: {
+          additionalProperties: false,
+          properties: { approve: { title: "Approve", type: "boolean" }, note: { title: "Note", type: "string" } },
+          required: ["approve", "note"],
+          title: "verdicts",
+          type: "object",
+        },
+      },
+    ],
+  })
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  const notThread = await getAs(sock, `/sessions/${chat.id}/inboxes`, ceo)
+  expect([notThread.status, errorOf(notThread)]).toEqual([422, "not_supported"])
+  const missing = await getAs(sock, `/sessions/${ULID}/inboxes`, ceo)
+  expect([missing.status, errorOf(missing)]).toEqual([404, "not_found"])
+  for (const s of [review, chat]) await h.harness.end(s.id).catch(() => {})
 })
 
 test("a chat starts on the requested connection and model", async () => {

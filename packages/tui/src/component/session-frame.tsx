@@ -576,6 +576,7 @@ export function SessionFrame(props: { sessionID: string }) {
                               // A dialog over it has the keys while it shows.
                               focused={activePane() === "right" && dialog.stack.length === 0}
                               onTyping={setThreadTyping}
+                              onOpen={openInstrument}
                             />
                           </PanelHost>
                         )}

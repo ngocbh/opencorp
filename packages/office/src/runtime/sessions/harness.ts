@@ -1,7 +1,7 @@
 /** What every session harness offers: the card actions (`CardActor`) and what the session routes call
  *  (`SessionHarness`). The chat harness and the Codex sessions implement it; the routes and the cards call it.
  *  `approverOf` names who answers for a session. */
-import type { DeliveryReply, Message, RemoveRuleRequest, RuleList } from "@opencorp/protocol"
+import type { DeliveryReply, Message, RemoveRuleRequest, RuleList, SopForm, ThreadInboxes } from "@opencorp/protocol"
 import type { CompanyGit } from "../../company/git.ts"
 import { loadRepo } from "../../company/loader.ts"
 import type { Hooks } from "./hooks.ts"
@@ -99,14 +99,16 @@ export interface SessionHarness extends CardActor {
    *  not_found, 409 not_live for a session whose run has ended, 403 forbidden for anyone but the approver, and 422
    *  not_supported for a Codex session, which doesn't follow the mode yet. */
   setMode(sessionId: string, mode: SessionRecord["mode"], options?: { by?: string | null }): Promise<SessionRecord>
-  /** Starts a thread of SOP `sop` with `inputs` from chat or thread `starter.session`'s run `starter.runId`, as
-   *  `starter.typedBy` typing there, and returns it as stored; refused as a start is (`unknown_sop`, `invalid_inputs`,
-   *  `refused`, 404 not_found, 409 not_live, ...). The chat harness implements it. */
-  startSop?(
-    sop: string,
-    inputs: Record<string, unknown>,
-    starter: { readonly session: string; readonly runId: string; readonly typedBy: string },
-  ): Promise<SessionRecord>
+  /** Starts a thread of SOP `sop` with `inputs`, as a person starts it (`PersonStart`): on the home screen, or typing
+   *  in a chat or thread; and returns it as stored. Refused as a start is (`unknown_sop`, `invalid_inputs`, `refused`,
+   *  404 not_found, 409 not_live, ...). The chat harness implements it. */
+  startSop?(sop: string, inputs: Record<string, unknown>, starter: PersonStart): Promise<SessionRecord>
+  /** The forms of the SOPs a person may start as `starter` says (`PersonStart`, its folder aside), each as its start
+   *  would load it; refused as that person's start is. The chat harness implements it. */
+  sopForms?(starter: FormsFor): Promise<SopForm[]>
+  /** SOP thread `sessionId`'s inboxes, as its flow declares them: 404 not_found, 422 not_supported for any other
+   *  session. The chat harness implements it. */
+  inboxes?(sessionId: string): Promise<ThreadInboxes>
   /** The session's rules, each with its source (the session's, its agent's or the company's), and the rules files that
    *  exist but don't load; the chat harness implements it. 404 not_found. */
   rules?(sessionId: string): Promise<RuleList>
@@ -131,6 +133,17 @@ export interface SessionHarness extends CardActor {
   /** Closes each parked worker whose connection changed; the chat harness implements it. Never rejects. */
   connectionsChanged?(): Promise<void>
 }
+
+/** How a person starts an SOP thread: on the home screen, `by` starts employee `handle`'s SOP in folder `cwd`; or
+ *  typing in chat or thread `session`, `typedBy` starts it from its run `runId`. */
+export type PersonStart =
+  | { readonly by: string; readonly handle: string; readonly cwd: string }
+  | { readonly session: string; readonly runId: string; readonly typedBy: string }
+
+/** Whose SOPs' forms a person reads: as `PersonStart`, with no folder, which a form doesn't depend on. */
+export type FormsFor =
+  | { readonly by: string; readonly handle: string }
+  | { readonly session: string; readonly runId: string; readonly typedBy: string }
 
 /** Who answers for `session`: approval cards, its mode and its rules. Its opener, else the company's CEO. */
 export function approverOf(session: SessionRecord, ceo: string | null): string | null {
