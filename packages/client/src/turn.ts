@@ -11,9 +11,12 @@ export function statusLabel(session: Session): string {
 }
 
 /** What an Esc (or a card's stop) says its view showed (`InterruptRequest`): the newest of `messages`, the session's
- *  transcript as the view shows it, oldest first, that isn't unread, since an unread message's turn hasn't started
- *  there; none when it shows none. The office then leaves alone a turn that started after the one the view showed,
- *  unless the person's own message started it. */
+ *  transcript as the view shows it, that isn't unread, since an unread message's turn hasn't started there; none when
+ *  it shows none. The newest by id, which sorts in log order (a run id is a ULID, a seq padded), wherever the view
+ *  places it. The office then leaves alone a turn that started after the one the view showed, unless the person's own
+ *  message started it. */
 export function escFence(messages: readonly Pick<Message, "id" | "unread">[]): InterruptRequest {
-  return { seen: messages.findLast((message) => !message.unread)?.id ?? null }
+  let seen: string | null = null
+  for (const message of messages) if (!message.unread && (seen === null || message.id > seen)) seen = message.id
+  return { seen }
 }
