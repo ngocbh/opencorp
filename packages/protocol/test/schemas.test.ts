@@ -366,7 +366,7 @@ test("a start from the home screen names the folder and its mode too, and a form
     cwd: "/w",
     mode: "auto",
   })
-  for (const mode of ["auto", "default", "ask", "dontAsk"]) {
+  for (const mode of ["auto", "default", "ask", "dontAsk"] as const) {
     expect(Schemas.NewSopRequest.parse({ sop: "x", cwd: "/w", mode }).mode).toBe(mode)
   }
   const wrong = [{ sop: "x" }, { sop: "x", cwd: "" }, { sop: "x", cwd: "/w", session: "s" }, { sop: "x", cwd: "/w", mode: "yolo" }]
