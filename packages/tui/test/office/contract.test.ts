@@ -34,7 +34,7 @@ type Step = {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
   path: (ctx: Ctx) => string
   body?: (ctx: Ctx) => unknown
-  /** Waits, before sending, until the chat `ctx.id` is idle. */
+  /** Waits, before sending, until the chat `ctx.id` is idle, asking as `token`'s person. */
   idle?: true
   /** The protocol schema a 2xx reply parses with. */
   schema?: Schema
@@ -397,14 +397,47 @@ const STEPS: Step[] = [
     message: true,
     refused: { status: 403, error: "not_allowed" },
   },
+  // Ann still chats with minh, but in her own chat neither reads the forms of his SOPs nor starts one.
+  {
+    name: "a person off minh's chain starts a chat with him",
+    method: "POST",
+    path: () => "/sessions",
+    body: (c) => ({ person: "minh", cwd: c.cwd }),
+    token: ANN_TOKEN,
+    schema: Session,
+    keep: (s, c) => (c.id = s.id),
+    pick: (s) => [s.status, s.opened_by],
+  },
+  {
+    name: "the SOPs a chat starts, as its opener off its employee's chain",
+    method: "GET",
+    path: (c) => `/sessions/${c.id}/sops`,
+    idle: true,
+    token: ANN_TOKEN,
+    message: true,
+    refused: { status: 403, error: "not_allowed" },
+  },
+  {
+    name: "start an SOP from a chat, as its opener off its employee's chain",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/sops`,
+    body: () => ({ sop: "nope", inputs: {} }),
+    idle: true,
+    token: ANN_TOKEN,
+    message: true,
+    refused: { status: 403, error: "not_allowed" },
+  },
+  { name: "end a chat, as its opener", method: "POST", path: (c) => `/sessions/${c.id}/end`, idle: true, token: ANN_TOKEN, schema: Ack },
   { name: "the person removes the device", method: "DELETE", path: () => "/people/ann/devices/pc", token: ANN_TOKEN, schema: Person },
 ]
 
-/** Waits until the chat `ctx.id` on the office on `socket` is idle; fails after 20 s. */
-async function idle(socket: string, ctx: Ctx) {
+/** Waits until the chat `ctx.id` on the office on `socket` is idle, asking as device `token`'s person when given; fails
+ *  after 20 s. */
+async function idle(socket: string, ctx: Ctx, token?: string) {
   const deadline = performance.now() + 20_000
   for (;;) {
-    const res = await officeFetch({ socket }, `/sessions/${ctx.id}`, {})
+    const headers: Record<string, string> = token === undefined ? {} : { authorization: `Bearer ${token}` }
+    const res = await officeFetch({ socket }, `/sessions/${ctx.id}`, { headers })
     const { status } = await res.json()
     if (status === "idle") return
     if (performance.now() >= deadline) throw new Error(`chat ${ctx.id} is ${status}, not idle, after 20 s`)
@@ -414,7 +447,7 @@ async function idle(socket: string, ctx: Ctx) {
 
 /** Sends `step` to the office on `socket` and reduces its answer to what is compared. */
 async function send(socket: string, step: Step, ctx: Ctx): Promise<Answer> {
-  if (step.idle) await idle(socket, ctx)
+  if (step.idle) await idle(socket, ctx, step.token)
   const body = step.body?.(ctx)
   const headers: Record<string, string> = {
     ...(body !== undefined && { "content-type": "application/json" }),
