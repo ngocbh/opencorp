@@ -1030,6 +1030,33 @@ test("a call cancelled before its message goes sends nothing", async () => {
   expect(thread.sent).toEqual(["Fix the build.", "Hold the line."])
 })
 
+test("a call let go, or settled, before its message goes sends nothing, and a re-attach says so", async () => {
+  const m = background()
+  const { thread } = await started(m)
+  let open!: () => void
+  thread.gate = new Promise((resolve) => (open = resolve))
+  const holding = m.call("send", { codex: "codex 1", message: "Hold the line.", wait: 0.05 })
+  await Bun.sleep(20)
+  // Queued behind the send on its way: one is let go by its worker, the other settled by yian (Ctrl+X Ctrl+K).
+  const letGo = new AbortController()
+  const first = m.raw("send", { codex: "codex 1", message: "Refactor it." }, { signal: letGo.signal, callId: "r/n/2/0" })
+  const second = m.raw("send", { codex: "codex 1", message: "And the docs." }, { callId: "r/n/3/0" })
+  letGo.abort(new ToolAborted("detached"))
+  await m.codex.stopDetached("r/n/3/0")
+  thread.gate = null
+  open()
+  await holding
+  expect(JSON.parse(String(await first))).toMatchObject({ refused: expect.stringContaining("not sent") })
+  expect(JSON.parse(String(await second))).toMatchObject({ refused: "not sent: this call was cancelled" })
+  expect(thread.sent).toEqual(["Fix the build.", "Hold the line."])
+  // Re-attached, it answers that it wasn't sent, and sends nothing.
+  expect(m.codex.ran("r/n/2/0")).toBe(true)
+  const again = endOf(await m.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/2/0" }))
+  expect(again.note).toBe("codex 1: your message `Refactor it.` wasn't sent: \"its worker let it go before it went\"")
+  expect(thread.sent).toEqual(["Fix the build.", "Hold the line."])
+  thread.answer("Held.")
+})
+
 test("a message that couldn't be sent settles its call: sent again, it answers the failure at once", async () => {
   const m = background()
   const { thread } = await started(m)

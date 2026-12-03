@@ -221,6 +221,8 @@ function notes(h: Harness) {
 const OWNERS_TURN = "the owner started this turn, and the owner's word wins: only they can interrupt or stop it"
 /** What a call let go by its worker answers, which nobody reads: its turn goes on. */
 const LET_GO = "this call's worker let it go; its turn goes on"
+/** Why a call its worker let go before its message went sent nothing. */
+const LET_GO_UNSENT = "its worker let it go before it went"
 const NOT_SENT = "not sent: the owner interrupted you (Esc)"
 const NOT_SENT_CUT = "not sent: this chat's run stopped"
 /** Why a call that ended before its message went sent nothing, by why it ended. */
@@ -351,15 +353,16 @@ export class HarnessInstrument {
    *  or lost), and no call is left to stop its turn: interrupts the turn it waits on, as its cancel does, when its worker
    *  let it go (`detached`), so its end, which no one would take, isn't dropped while it runs on. Only a turn the driver
    *  started: the owner's goes on. A call its worker still has is stopped by its own abort, or, should the worker let it
-   *  go first, as it does. Resolves once the turn stopped, or after a few seconds; nothing for a call that sent nothing,
-   *  nor once its turn ended. */
+   *  go first, as it does; one whose message hasn't gone yet never sends it. Resolves once the turn stopped, or after a
+   *  few seconds; nothing once its turn ended. */
   async stopDetached(callId: string): Promise<void> {
     const sent = this.sent.get(callId)
-    if (sent === undefined || sent.text !== null) return
-    if (!sent.detached) {
+    // One that hasn't sent yet never will (`send`), and one whose worker still has it stops once it lets it go.
+    if (sent === undefined || (sent.text === null && !sent.detached)) {
       this.settled.add(callId)
       return
     }
+    if (sent.text !== null) return
     // Its end goes to no one now: not to the host either, which would move a run that no longer has the call.
     sent.detached = false
     const { entry } = sent
@@ -773,6 +776,17 @@ export class HarnessInstrument {
     signals: Signals,
     call: { id: string; background: boolean } | null = null,
   ): Promise<unknown> {
+    // Ended on its way here: yian settled it (`stopDetached`), or it was cancelled, timed out, stopped or let go by its
+    // worker. Nothing goes; one let go answers a re-attach that it wasn't sent.
+    if (call !== null && this.settled.has(call.id)) return this.reply(entry, { refused: NOT_SENT_ENDED.cancelled })
+    const ended = abortWhy(signals.abort)
+    if (ended === "detached" && call !== null) {
+      const sent: Sent = { id: call.id, entry, text: null, done: Promise.withResolvers<void>(), moved: false, detached: true }
+      this.sent.set(call.id, sent)
+      this.unsent(sent, message, LET_GO_UNSENT)
+      return this.reply(entry, { refused: `not sent: ${LET_GO_UNSENT}` })
+    }
+    if (ended !== null && ended !== "detached") return this.reply(entry, { refused: NOT_SENT_ENDED[ended] })
     if (entry.restored) {
       const not = await this.continue(entry, signals)
       if (not !== null) return this.reply(entry, not.refused === undefined ? {} : { refused: not.refused })
@@ -780,9 +794,6 @@ export class HarnessInstrument {
     if (entry.thread === null || finished(entry)) return this.reply(entry, { refused: `${entry.name} has ${entry.state}` })
     if (signals.interrupted?.aborted) return this.reply(entry, { refused: NOT_SENT })
     if (signals.cut.aborted) return this.reply(entry, { refused: NOT_SENT_CUT })
-    // Cancelled, timed out or stopped on its way here; one its worker let go still sends, for a re-attach to take up.
-    const ended = abortWhy(signals.abort)
-    if (ended !== null && ended !== "detached") return this.reply(entry, { refused: NOT_SENT_ENDED[ended] })
     const before = entry.sent.length
     let sent: Sent | null = null
     if (call !== null) {
