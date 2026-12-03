@@ -81,7 +81,9 @@ export const BACKGROUND_NOTE = "background"
 /** The `AbortWhy` of a yian call's abort `reason`: how a background call ended, else its run stopped. */
 function whyOf(reason: unknown): AbortWhy {
   if (isBackgroundDetached(reason)) return "detached"
-  if (isBackgroundCancelled(reason)) return "cancelled"
+  // A host stop cancels the run's open calls as it stops it (`why: "stop"`), and so does the run's end (`run_end`):
+  // the call ends because its run did, not by a cancel of its own.
+  if (isBackgroundCancelled(reason)) return reason.why === "stop" || reason.why === "run_end" ? "stopped" : "cancelled"
   if (isBackgroundTimedOut(reason)) return "timed_out"
   return "stopped"
 }
