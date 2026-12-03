@@ -7,6 +7,7 @@ import {
   AnswerRequest,
   BackgroundCalls,
   CancelBackgroundReply,
+  CancelBackgroundRequest,
   InterruptRequest,
   Message,
   MessagePage,
@@ -147,6 +148,8 @@ export function localRoutes({ pingMs }: { pingMs?: number } = {}): Route<LocalCo
     {
       method: "POST",
       path: "/sessions/:id/background/cancel",
+      body: CancelBackgroundRequest,
+      optionalBody: true,
       reply: CancelBackgroundReply,
       handler: (ctx, params) => {
         stored(ctx, params)

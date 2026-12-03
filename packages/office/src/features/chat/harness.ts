@@ -1398,13 +1398,16 @@ export class ChatHarness implements SessionHarness {
     return this.#actor(sessionId).backgroundOpen().map(({ handle, label }) => ({ handle, label }))
   }
 
-  /** Ctrl+X Ctrl+K (`SessionActor.cancelBackground`): cancels every background call of the chat's or thread's run
-   *  still open. `by`, the person who pressed it, must be one of the session's people (`checkAct`); refused as
-   *  `backgroundCalls` is. */
-  async cancelBackground(sessionId: string, { by = null }: { by?: string | null } = {}): Promise<{ cancelled: number }> {
+  /** Ctrl+X Ctrl+K (`SessionActor.cancelBackground`): cancels the background calls of the chat's or thread's run still
+   *  open that `handles` names, every one when null. `by`, the person who pressed it, must be one of the session's
+   *  people (`checkAct`); refused as `backgroundCalls` is. */
+  async cancelBackground(
+    sessionId: string,
+    { by = null, handles = null }: { by?: string | null; handles?: readonly string[] | null } = {},
+  ): Promise<{ cancelled: number }> {
     if (by !== null) await this.#mayAct(sessionId, by, "cancel the background calls of")
     if (this.#claudeFor(sessionId) || this.#codexFor(sessionId)) throw new HarnessError(422, "not_supported", NO_BACKGROUND)
-    return this.#actor(sessionId).cancelBackground({ by })
+    return this.#actor(sessionId).cancelBackground({ by, handles })
   }
 
   /** Refuses `by`'s act `what` on session `sessionId` unless they are one of its people (`checkAct`); a session that

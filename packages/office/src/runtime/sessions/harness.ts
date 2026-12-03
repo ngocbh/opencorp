@@ -106,11 +106,15 @@ export interface SessionHarness extends CardActor {
    *  left running while the reply went on. 404 not_found, 409 not_live for a session with no live run, 422
    *  not_supported for a Codex or Claude Code session. The chat harness implements it. */
   backgroundCalls?(sessionId: string): Promise<BackgroundCall[]>
-  /** Ctrl+X Ctrl+K: cancels every background call of the session's run still open, as `by` (the owner when null),
-   *  who must be one of its people (`checkPeople`: 403 `not_your_chat`, or `forbidden` for a thread), and resolves with
-   *  how many it cancelled. Their work stops and no note of them follows; the reply goes on. Refused as
-   *  `backgroundCalls` is. The chat harness implements it. */
-  cancelBackground?(sessionId: string, options: { by: string | null }): Promise<{ cancelled: number }>
+  /** Ctrl+X Ctrl+K: cancels the background calls of the session's run still open that `handles` names (every one when
+   *  null or left out), as `by` (the owner when null), who must be one of its people (`checkPeople`: 403
+   *  `not_your_chat`, or `forbidden` for a thread), and resolves with how many it cancelled. A named call that ended
+   *  meanwhile, or isn't the run's, is skipped. Their work stops and no note of them follows; the reply goes on. Refused
+   *  as `backgroundCalls` is. The chat harness implements it. */
+  cancelBackground?(
+    sessionId: string,
+    options: { by: string | null; handles?: readonly string[] | null },
+  ): Promise<{ cancelled: number }>
   /** Ends the session, interrupting a busy reply first; ending one already ending is a no-op. `by`, when given, is the
    *  person who ends it, who must be one of its people (`checkPeople`: 403 `not_your_chat`, or `forbidden` for a
    *  thread), and is kept as who ended it; without one the office ends it. */

@@ -1528,32 +1528,44 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * Ctrl+X Ctrl+K, as `by` (the owner when null): cancels every background call of the session's run still open (yian's
-   * `cancelBackground`, on each inbox their agents steer from), and resolves with how many it cancelled. Their work
-   * stops (a command's process group is killed, a Codex or Claude Code turn the employee started is interrupted) and
-   * no note of them follows; the reply and the run go on. Refused with `409 not_live` (no live run), `404
-   * not_found` or `503 stopping`.
+   * Ctrl+X Ctrl+K, as `by` (the owner when null): cancels the background calls of the session's run still open that
+   * `handles` names, those its first press listed, or every one when null (yian's `cancelBackground`, on each inbox
+   * their agents steer from), and resolves with how many it cancelled. A named call that ended meanwhile, or isn't one
+   * of the run's, is skipped. Their work stops (a command's process group is killed, a Codex or Claude Code turn the
+   * employee started is interrupted), the work of a call its worker let go too, and no note of them follows; the reply
+   * and the run go on. Refused with `409 not_live` (no live run), `404 not_found` or `503 stopping`.
    */
-  async cancelBackground({ by = null }: { by?: string | null } = {}): Promise<{ cancelled: number }> {
-    const pendings = await this.#command(async () => {
+  async cancelBackground({
+    by = null,
+    handles = null,
+  }: { by?: string | null; handles?: readonly string[] | null } = {}): Promise<{ cancelled: number }> {
+    const { pendings, spec } = await this.#command(async () => {
       const session = this.#session()
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
         throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`)
       }
-      const inboxes = [...new Set(this.#openCalls().map((call) => call.inbox))]
-      if (inboxes.length === 0) return []
+      const spec = await this.#specOf(session)
+      const open = this.#openCalls().filter((call) => handles === null || handles.includes(call.handle))
+      const inboxes = Map.groupBy(open, (call) => call.inbox)
+      if (inboxes.size === 0) return { pendings: [], spec }
       const presser = byPerson(by ?? (await this.#owner(session)))
-      const cancels = inboxes.map((inbox) => new Pending({ id: newId(), op: "cancel_background", inbox, ...presser }))
+      const cancels = [...inboxes].map(([inbox, calls]) => {
+        // Only those listed: a call that opened since the press read them isn't one the person saw.
+        const named = handles === null ? {} : { handles: calls.map((call) => call.handle) }
+        return new Pending({ id: newId(), op: "cancel_background", inbox, ...named, ...presser })
+      })
       await this.#deliverAll(cancels)
-      return cancels
+      return { pendings: cancels, spec }
     })
-    let cancelled = 0
+    const ended: string[] = []
     for (const p of pendings) {
       await p.answer
-      const handles = p.reply?.handles
-      if (Array.isArray(handles)) cancelled += handles.length
+      const cut = p.reply?.handles
+      if (Array.isArray(cut)) ended.push(...cut.filter((handle): handle is string => typeof handle === "string"))
     }
-    return { cancelled }
+    // A call its worker let go has no call left to stop its work: the office stops it, or once its worker lets it go.
+    this.#stopDetached(spec, ended.map((handle) => ({ handle })))
+    return { cancelled: ended.length }
   }
 
   /** The background calls of the session's run still open, as its log says now (yian's `backgroundCalls`): those a
@@ -1864,11 +1876,18 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * One of the run's background notes landed (yian's `onNote`, from the worker that runs the call, parked or not): an
-   * end or a loud note wakes the agent as a message does (`#wakeForNote`); a quiet one, a hold's, a refusal or a take
-   * waits for the agent's next turn. Nothing once the session is ending, finished or closed.
+   * One of run `runId`'s background notes landed (yian's `onNote`, from the worker that runs the call, parked or not).
+   * A call yian settled at a re-attach with its work possibly still running here (`settlesKeptWork`) has that work
+   * stopped. For the session's current run, an end or a loud note wakes the agent as a message does (`#wakeForNote`);
+   * a quiet one, a hold's, a refusal or a take waits for the agent's next turn. A note of a run a fresh run replaced
+   * wakes nothing. Nothing once the session is ending, finished or closed.
    */
-  async #backgroundNote(frame: Frame): Promise<void> {
+  async #backgroundNote(runId: string, frame: Frame): Promise<void> {
+    // The spec is built by then: a worker ran the run.
+    if (settlesKeptWork(frame) && typeof frame.handle === "string" && this.#spec !== null) {
+      this.#stopDetached(this.#spec, [{ handle: frame.handle }])
+    }
+    if (runId !== this.#runId) return
     if ((frame.kind !== "end" && frame.kind !== "note") || frame.quiet === true) return
     await this.#wakeForNote()
   }
@@ -3536,10 +3555,11 @@ export class SessionActor implements LiveCalls {
     await this.#deliverAll([new Pending(send)])
   }
 
-  /** Stops the work of background calls `open` of a run that a fresh run replaced, which yian cancelled with it: a
-   *  command, or a Codex or Claude Code turn the employee started, whose call's worker let it go has no call left to
-   *  stop it (`stopDetached`), and would run on with its end dropped. A call whose worker still has it stops its own.
-   *  The chat's end needs none of this: it closes the shells and the harness sessions. Never rejects. */
+  /** Stops the work of background calls `open`, which yian settled with no call left to stop it: cancelled by Ctrl+X
+   *  Ctrl+K, ended with a run a fresh run replaced, or lost or refused as a re-attach. A command, or a Codex or Claude
+   *  Code turn the employee started, whose call's worker let it go would run on with its end dropped; one whose worker
+   *  still has it stops by its own abort, or once that worker lets it go (`stopDetached`). The chat's end needs none of
+   *  this: it closes the shells and the harness sessions. Never rejects. */
   #stopDetached(spec: RunSpec, open: readonly { readonly handle: string }[]): void {
     for (const { handle } of open) {
       try {
@@ -3774,7 +3794,7 @@ export class SessionActor implements LiveCalls {
       }
 
       override background(_worker: unknown, frame: Frame): void {
-        actor.#post("a background note", () => actor.#backgroundNote(frame))
+        actor.#post("a background note", () => actor.#backgroundNote(run.runId, frame))
       }
 
       override parked(worker: ActorWorker): void {
@@ -5468,6 +5488,14 @@ export class SessionActor implements LiveCalls {
 /** The refusal of a switch to `target` (a model, or a connection on its own model) that needs a fresh run while
  *  `person`'s background calls `open` run (see `setModel`): another connection, or a model the run can't take in
  *  place. It names the cancel key as the TUI shows it. */
+/** Whether background note `frame` (yian's `onNote`) settled its call at a re-attach while work an instrument keeps for
+ *  it may still run: the run refused or held the re-attach (`reattach`), or lost the call (an `end` whose outcome is
+ *  `lost`). Yian asks the host to stop that work then. */
+export function settlesKeptWork(frame: Frame): boolean {
+  if (frame.reattach === true && (frame.kind === "refused" || frame.kind === "held")) return true
+  return frame.kind === "end" && frame.outcome === "lost"
+}
+
 function backgroundOpen(person: string, target: string, open: readonly { readonly label: string }[]): HarnessError {
   const labels = open.map((call) => call.label).join(", ")
   const one = open.length === 1

@@ -1184,7 +1184,7 @@ test("only a chat's people read or cancel its background calls; anyone else, or 
       return [{ handle: "R1:bg:1", label: "shell 1 cmd 2" }]
     },
     cancelBackground: async (id, options) => {
-      calls.push(`cancel ${id} ${options.by}`)
+      calls.push(`cancel ${id} ${options.by}${options.handles ? ` ${options.handles.join(",")}` : ""}`)
       return { cancelled: 1 }
     },
   })
@@ -1216,6 +1216,13 @@ test("only a chat's people read or cancel its background calls; anyone else, or 
     // A session that doesn't exist goes on to the harness, whose 404 it is.
     expect((await act(ULID, bearer(bo))).status).toBe(200)
   }
+  // The second press names the calls the first listed; a body that names none, or isn't a list, is refused.
+  const named = await post(sock, `/sessions/${chat.id}/background/cancel`, { handles: ["R1:bg:1"] }, bearer(ava))
+  expect([named.status, named.json()]).toEqual([200, { cancelled: 1 }])
+  for (const body of [{ handles: [] }, { handles: "R1:bg:1" }, { all: true }]) {
+    const bad = await post(sock, `/sessions/${chat.id}/background/cancel`, body, bearer(ava))
+    expect([bad.status, errorOf(bad)]).toEqual([422, "invalid_body"])
+  }
   expect(calls).toEqual([
     `list ${chat.id}`,
     `cancel ${chat.id} ava`,
@@ -1223,6 +1230,7 @@ test("only a chat's people read or cancel its background calls; anyone else, or 
     `cancel ${chat.id} ${CEO}`,
     `list ${ULID}`,
     `cancel ${ULID} bo`,
+    `cancel ${chat.id} ava R1:bg:1`,
   ])
 })
 

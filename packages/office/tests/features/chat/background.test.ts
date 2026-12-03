@@ -9,7 +9,7 @@ import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
 import { isInstrumentNote } from "@opencorp/protocol"
-import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
+import { type SessionActor, settlesKeptWork } from "../../../src/features/chat/session_actor.ts"
 import type { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
@@ -328,6 +328,26 @@ test("Ctrl+X Ctrl+K cancels the employee's background calls: their commands stop
   expect(await actor.cancelBackground({ by: "ngocbh" })).toEqual({ cancelled: 0 })
 })
 
+test("a second press cancels only the calls the first listed: one that ended meanwhile, or isn't the run's, is skipped", async () => {
+  const fake = await fakeLlm()
+  const both = { tool_calls: [run("make one").tool_calls![0]!, run("make two").tool_calls![0]!] }
+  fake.script(both, { content: "Started." })
+  const { o, running } = await backgroundOffice(fake)
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  const open = actor.backgroundOpen()
+  expect(open.map((call) => call.label)).toEqual(["shell 1 cmd 1", "shell 2 cmd 1"])
+  const one = open[0]!.handle
+  expect(await actor.cancelBackground({ by: "ngocbh", handles: [one, "R0/nowhere/1/0"] })).toEqual({ cancelled: 1 })
+  await waitFor(() => !running().includes("make one"), { what: "make one to stop" })
+  expect(running()).toEqual(["make two"])
+  expect(actor.backgroundOpen().map((call) => call.label)).toEqual(["shell 2 cmd 1"])
+  // Listed again after it ended: nothing.
+  expect(await actor.cancelBackground({ by: "ngocbh", handles: [one] })).toEqual({ cancelled: 0 })
+  expect(running()).toEqual(["make two"])
+})
+
 test("a model switch on the same connection keeps the run and its background calls; their notes land after it", async () => {
   const fake = await fakeLlm()
   fake.script(run("make all"), { content: "Started." }, { match: heading("shell 1", "make all", 0), content: "Built." })
@@ -422,6 +442,45 @@ test("a fresh run stops the command of a background call whose worker let it go,
   expect(actor.backgroundOpen()).toEqual([])
 })
 
+test("Ctrl+X Ctrl+K stops the command of a background call whose worker let it go, and no note of it follows", async () => {
+  const fake = await fakeLlm()
+  fake.script(run("make all"), { content: "Started." })
+  const { o, running } = await backgroundOffice(fake)
+  const { actor, sid } = await letGo(o)
+  expect(running()).toEqual(["make all"])
+  expect(await actor.cancelBackground({ by: "ngocbh" })).toEqual({ cancelled: 1 })
+  await waitFor(() => running().length === 0, { what: "the command to stop" })
+  await Bun.sleep(500)
+  expect(actor.backgroundOpen()).toEqual([])
+  expect(fake.requests()).toHaveLength(2)
+  expect(notes(o, sid)).toEqual([])
+})
+
+test("a fresh run decided while the old run's worker is parked stops the command once that worker lets its call go", async () => {
+  const fake = await fakeLlm()
+  fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." })
+  const { o, running } = await backgroundOffice(fake)
+  const sid = await newSession(o)
+  // Its worker stays parked: no idle timer, and no connection check of its own before the next message.
+  const actor = makeActor(o, sid, { checkMs: 3_600_000 })
+  await actor.start()
+  await waitFor(() => status(o, sid) === "idle", { what: "the first turn" })
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  await waitFor(() => o.registry.get(sid) !== undefined && !actor.hasWorker, { what: "the worker parked" })
+  const old = actor.runId
+  const llm_config = { ...LLM_CONFIG, api_key: "sk-rekeyed" }
+  const officeJson = path.join(o.office.paths.office, "connections", "office.json")
+  await writePrivate(officeJson, JSON.stringify({ llm_config, env: fake.env(), prices: {} }))
+  await actor.prompt("go on")
+  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+  expect(actor.runId).not.toBe(old)
+  await waitFor(() => running().length === 0, { what: "the command to stop" })
+  await Bun.sleep(500)
+  expect(fake.requests()).toHaveLength(3)
+  expect(notes(o, sid)).toEqual([])
+})
+
 test("End stops the command of a background call whose worker let it go", async () => {
   const fake = await fakeLlm()
   fake.script(run("make all"), { content: "Started." })
@@ -466,4 +525,16 @@ test("the owner's close of a shell reaches the agent once, as the owner's own ac
   expect(asked(fake, 4, action) && asked(fake, 4, "what now?")).toBe(true)
   expect(JSON.stringify(fake.requests()[3]!.messages).split(JSON.stringify(action).slice(1, -1))).toHaveLength(2)
   expect(closes()).toHaveLength(1)
+})
+
+test("a note that settles its call at a re-attach, refused, held or lost, stops the work kept for it; others don't", () => {
+  const note = (fields: Record<string, unknown>) => ({ type: "background", handle: "R1/reply/1/0", quiet: false, seq: 9, ...fields })
+  for (const kind of ["refused", "held"]) {
+    expect(settlesKeptWork(note({ kind, reattach: true }))).toBe(true)
+    // Settled so without a re-attach: the call's own end was refused or held, and it has no work left.
+    expect(settlesKeptWork(note({ kind }))).toBe(false)
+  }
+  expect(settlesKeptWork(note({ kind: "end", outcome: "lost", quiet: true }))).toBe(true)
+  for (const outcome of ["ok", "failed", "cancelled", undefined]) expect(settlesKeptWork(note({ kind: "end", outcome }))).toBe(false)
+  for (const kind of ["note", "taken"]) expect(settlesKeptWork(note({ kind, reattach: true }))).toBe(false)
 })

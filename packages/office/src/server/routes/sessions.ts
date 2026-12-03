@@ -5,6 +5,7 @@ import {
   Attachment,
   BackgroundCalls,
   CancelBackgroundReply,
+  CancelBackgroundRequest,
   CostCapRequest,
   CreateSessionRequest,
   DeliveryReply,
@@ -282,14 +283,16 @@ export async function backgroundCalls(ctx: RequestContext, params: Params) {
   return { calls: await harnessCall(() => actor.backgroundCalls!(params.id!)) }
 }
 
-/** Ctrl+X Ctrl+K, as the request's person, who must be one of the session's people (`mayAct`): cancel every background
- *  call of the session's run still open, and say how many. The reply goes on; Esc stops it. */
-export async function cancelBackground(ctx: RequestContext, params: Params) {
+/** Ctrl+X Ctrl+K, as the request's person, who must be one of the session's people (`mayAct`): cancel the background
+ *  calls of the session's run still open that the body names (those the first press listed), or every one, and say how
+ *  many. The reply goes on; Esc stops it. */
+export async function cancelBackground(ctx: RequestContext, params: Params, body: unknown) {
+  const { handles } = body as z.output<typeof CancelBackgroundRequest>
   const actor = harness(ctx, "POST /sessions/:id/background/cancel")
   const by = actingPerson(ctx)
   await mayAct(ctx, params.id!, by, "cancel the background calls of")
   if (actor.cancelBackground === undefined) throw new HttpError(422, "not_supported", NO_BACKGROUND)
-  return harnessCall(() => actor.cancelBackground!(params.id!, { by }))
+  return harnessCall(() => actor.cancelBackground!(params.id!, { by, handles }))
 }
 
 /** Why an office whose sessions leave no calls in the background refuses their routes. */
@@ -493,6 +496,8 @@ export const ROUTES: readonly Route<RequestContext>[] = [
   {
     method: "POST",
     path: "/sessions/:id/background/cancel",
+    body: CancelBackgroundRequest,
+    optionalBody: true,
     reply: CancelBackgroundReply,
     handler: cancelBackground,
   },

@@ -377,6 +377,14 @@ export const BackgroundCalls = z.strictObject({
 })
 export type BackgroundCalls = z.input<typeof BackgroundCalls>
 
+/** Ctrl+X Ctrl+K's second press (`POST /sessions/{id}/background/cancel`): `handles` names the calls its first press
+ *  listed (`BackgroundCall.handle`), so it cancels only those of them still open, and none that started after; null
+ *  cancels every open one. */
+export const CancelBackgroundRequest = z.strictObject({
+  handles: z.array(z.string().min(1).max(1024)).min(1).max(64).nullable().default(null),
+})
+export type CancelBackgroundRequest = z.input<typeof CancelBackgroundRequest>
+
 /** What a cancel of a session's background calls did (`POST /sessions/{id}/background/cancel`): how many it
  *  cancelled, none when none was open. */
 export const CancelBackgroundReply = z.strictObject({
