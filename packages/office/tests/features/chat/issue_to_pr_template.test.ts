@@ -326,9 +326,11 @@ test("the SOP checks the checkout, hands the issue to Claude Code, checks the ch
   }
   // The SOP's own agents have only the terminal: everything on GitHub is Claude Code's.
   for (const agent of ["prepare", "check"]) expect(flow.nodes[agent].tools).toEqual(["terminal"])
-  // Only a check that committed on a branch asks; any check that ended learns, committed or not.
+  // Only a checkout with a base is changed, and only a check that committed on a branch asks; any check that ended
+  // learns, committed or not, unless publishing was interrupted.
+  expect(flow.nodes.prepare_done.cases).toEqual([{ when: "prepare.output?.base != null", then: "change" }])
   expect(flow.nodes.check_done.cases).toEqual([{ when: "check.output?.branch != null", then: "confirm" }])
-  expect(flow.nodes.check_ended.cases).toEqual([{ when: "check.output != null", then: "learn" }])
+  expect(flow.nodes.check_ended.cases.map((branch: { then: string }) => branch.then)).toEqual(["learn"])
   expect(flow.nodes.learn.depends_on).toBeUndefined()
   expect(flow.nodes.confirm.call).toBe("ask")
   expect(flow.nodes.decide.cases.map((branch: { then: string }) => branch.then)).toEqual(["publish"])
@@ -344,6 +346,11 @@ test("the SOP checks the checkout, hands the issue to Claude Code, checks the ch
   for (const listed of [...page.matchAll(/GITHUB_TOOLS=(\S+)/g), ...page.matchAll(/X-MCP-Tools = "([^"]+)"/g)]) {
     expect(listed[1]!.split(",")).toEqual(allowed)
   }
+  // No toolset widens the list, and the page's table of tools names the same ones.
+  expect(page).not.toMatch(/TOOLSETS|X-MCP-Toolsets/i)
+  const rows = page.split("\n").filter((line) => /^\| `[a-z_]+`(, `[a-z_]+`)* \|/.test(line))
+  const tabled = rows.flatMap((row) => [...row.split("|")[1]!.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]!))
+  expect(tabled.sort()).toEqual([...allowed].sort())
 })
 
 test("the SOP passes a start's lint for an employee who lists it, and the company's but for the server's warning", async () => {
@@ -458,6 +465,40 @@ test("a check that commits nothing asks nobody, keeps a note, and the thread end
   // Such a run's lesson is kept too.
   expect(noteCommits(h)).toEqual(["notes(sops/issue_to_pr): issue_to_pr r1 (@minh)"])
   expect(fake.pending()).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+test("a checkout prepare refuses stops the thread before the change, with its reason: no Claude Code, no note", async () => {
+  const fake = await fakeLlm()
+  const why = "The checkout has changes nobody committed: README.md."
+  fake.script(
+    ...chatTurns(),
+    runs("Check this checkout", "t0", "git status --porcelain"),
+    ...answers("t0", "The checkout has changes; I stop.", "prepare", { base: null, why }),
+  )
+  const h = await office(fake)
+  fs.writeFileSync(path.join(h.folder, "README.md"), "Someone's edit.\n")
+  const { chat, thread } = await started(h)
+  expect(await ended(h, thread.id, chat.id)).toBe(`Stopped before the change: ${why}`)
+  expect([loaded(h), mcpCalls(h), noteCommits(h)]).toEqual([[], [], []])
+  expect(h.store.listQuestions({ sessionId: thread.id })).toEqual([])
+  expect(fake.pending()).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+test("Esc while Claude Code publishes cuts it: the thread ends interrupted, with no note", async () => {
+  const fake = await fakeLlm()
+  const [start] = publish(`Claude Code opened the pull request: ${PR}.`)
+  fake.script(...chatTurns(), ...toCheck(), ...COMMITTED, { ...start!, hold: true })
+  const h = await office(fake)
+  const { chat, thread, asked: question } = await toQuestion(h, fake)
+  await h.harness.answer(question.id, { open: "yes" }, "option", { by: CEO })
+  await waitFor(() => asked(fake, firstLine(PUBLISH_MESSAGE)), { what: "the publishing driver's first turn" })
+  await h.harness.interrupt(thread.id, { by: CEO })
+  expect(await ended(h, thread.id, chat.id)).toBe("Stopped before a pull request: it was interrupted.")
+  expect(noteCommits(h)).toEqual([])
+  expect(mcpCalls(h)).toEqual([["mcp__github__issue_read", false]])
+  fake.release()
   await h.harness.end(chat.id)
 })
 

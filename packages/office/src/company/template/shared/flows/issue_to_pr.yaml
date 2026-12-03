@@ -17,7 +17,7 @@
 # names who commits: the sandbox's HOME is a temp folder and `.git/config` is read-only there.
 #
 # The agents that read `messages` steer from what people send while they work, and an interrupt (Esc) cuts the one at
-# work: its output is null, and the thread stops there. A resume replays each recorded call, and the terminal's and
+# work: its output is null, and the thread stops there, keeping no note. A resume replays each recorded call, and the terminal's and
 # Claude Code's calls aren't resumable: one a crash cut off is never run again, and its agent reads that its outcome is
 # unknown. Publishing looks for the branch and the pull request on GitHub before it makes either.
 id: issue_to_pr
@@ -113,11 +113,14 @@ nodes:
     cases:
       - when: check.output?.branch != null
         then: confirm
-  # Every check that ended keeps what it learned, whether or not it committed; an interrupted one doesn't.
+  # Every check that ended keeps what it learned, whether or not it committed; nothing is kept after an interrupt, of
+  # the check or of publishing (a yes, and no report from it).
   check_ended:
     kind: case
     cases:
-      - when: check.output != null
+      - when: >-
+          check.output != null
+          and not (lower(strip(confirm.output?.open :- "")) == "yes" and (publish.output :- null) == null)
         then: learn
   confirm:
     kind: call

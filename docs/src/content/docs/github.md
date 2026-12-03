@@ -39,8 +39,8 @@ Or run the server yourself with Docker, with the same tools:
 claude mcp add --scope user github -e GITHUB_PERSONAL_ACCESS_TOKEN=YOUR_TOKEN -e GITHUB_TOOLS=get_me,get_file_contents,get_commit,list_branches,list_commits,search_code,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,search_pull_requests,create_branch,push_files,create_pull_request -- /usr/bin/docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN -e GITHUB_TOOLS ghcr.io/github/github-mcp-server
 ```
 
-- **Only the listed tools.** With a list of tools and no toolsets, the server offers exactly those tools, and a tool
-  GitHub adds later stays out until you list it. A name it doesn't know stops it from starting.
+- **Only the listed tools.** Given only a list of tools, the server offers exactly those, and a tool GitHub adds
+  later stays out until you list it. A name it doesn't know stops it from starting.
 - **User scope.** Your employees get only your user-scope servers. One added without `--scope user` is local to a
   project and never reaches them.
 - **The token goes in the definition.** Your employee's harness runs with few of your shell's variables, so a
@@ -146,6 +146,9 @@ The thread's result is the pull request's URL, or why it stopped short of one. I
 - **What your yes holds.** The question holds the SOP's own steps. Claude Code has the server's tools from step 2 on.
   That it treats the issue as data, and pushes nothing before your yes, rests only on its message saying so: it isn't
   a guarantee, which is why the tools left out above stay out.
+- **Workflows run.** A branch pushed to GitHub, before your yes or after it, runs the repository's `on: push`
+  workflows, with their secrets. The token has no Workflows permission, but the code those workflows run can still
+  change.
 - **What it can't publish.** Files go to GitHub whole, as plain text files: a change that deletes or renames a file,
   changes a file's mode, or changes a file that isn't text, is executable or is a symlink stops before the question.
   If the default branch on GitHub has moved past your checkout's, it stops before pushing: update the checkout and
