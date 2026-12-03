@@ -40,17 +40,19 @@ export function approvalOptions(rules: readonly string[], always: string | null)
 }
 
 /** What an answered card says. An option is read against the card's own rules and agent (its asker), so only the
- *  exact Yes labels are a yes, a stored card's unnamed "always" among them; any other answer is No, with the
- *  approver's words, trimmed, when they typed some. */
+ *  exact Yes labels are a yes, a stored card's unnamed "always" among them, and "don't ask again" or "always" only when
+ *  the card offers it; any other answer is No, with the approver's words, trimmed, when they typed some. */
 export function readAnswer(question: QuestionRecord): ApprovalAnswer {
   const { answer, answer_kind: kind } = question
   if (kind === "interrupted") return { answer: "interrupted" }
   if (kind === "option" && typeof answer === "string") {
     const rules = question.approval?.rules ?? []
     if (answer === YES) return { answer: "yes" }
-    if (rules.length > 0 && answer === sessionOption(rules)) return { answer: "session" }
+    // Every answer is checked against the card's options as it is stored, but not on every path that stores one.
+    const offered = rules.length > 0 && question.options.includes(answer)
+    if (offered && answer === sessionOption(rules)) return { answer: "session" }
     const always = [alwaysOption(rules, question.asker), UNNAMED_ALWAYS(rules)]
-    if (rules.length > 0 && always.includes(answer)) return { answer: "always" }
+    if (offered && always.includes(answer)) return { answer: "always" }
   }
   return { answer: "no", say: kind === "text" && typeof answer === "string" ? strip(answer) : "" }
 }

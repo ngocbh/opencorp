@@ -427,6 +427,16 @@ const STEPS: Step[] = [
     message: true,
     refused: { status: 403, error: "not_allowed" },
   },
+  {
+    name: "remove an agent rule from a chat, as its opener off its employee's chain",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/rules/remove`,
+    body: () => ({ effect: "deny", kind: "command", pattern: "rm *", source: "agent" }),
+    idle: true,
+    token: ANN_TOKEN,
+    message: true,
+    refused: { status: 403, error: "forbidden" },
+  },
   { name: "end a chat, as its opener", method: "POST", path: (c) => `/sessions/${c.id}/end`, idle: true, token: ANN_TOKEN, schema: Ack },
   { name: "the person removes the device", method: "DELETE", path: () => "/people/ann/devices/pc", token: ANN_TOKEN, schema: Person },
 ]

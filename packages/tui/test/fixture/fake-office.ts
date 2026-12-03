@@ -675,14 +675,9 @@ export function createFakeOffice(
     employee(s.person, actor)
     return s
   }
-  /** As the office, the employee `handle` whose SOPs `actor` starts, in a chat or outside one: 404 for no such person,
-   *  403 `not_allowed` unless `actor` is a human who is the CEO at HEAD or up the employee's manager chain (an agent on
-   *  it passed, never counted). */
-  function employee(handle: string, actor: string) {
-    const found = need(
-      state.people.find((p) => p.handle === handle),
-      `person @${handle}`,
-    )
+  /** As the office, whether `actor` oversees employee `found`: a human who is the CEO at HEAD or up its manager chain
+   *  (an agent on it passed, never counted). */
+  function oversees(found: Person, actor: string) {
     const seen = new Set<string>()
     let up = false
     for (let at = found.manager; at && !seen.has(at); ) {
@@ -696,7 +691,16 @@ export function createFakeOffice(
       at = above.manager
     }
     const human = state.people.find((p) => p.handle === actor)?.kind === "human"
-    if (!human || (actor !== headCeo() && !up)) {
+    return human && (actor === headCeo() || up)
+  }
+  /** As the office, the employee `handle` whose SOPs `actor` starts, in a chat or outside one: 404 for no such person,
+   *  403 `not_allowed` unless `actor` oversees them (`oversees`). */
+  function employee(handle: string, actor: string) {
+    const found = need(
+      state.people.find((p) => p.handle === handle),
+      `person @${handle}`,
+    )
+    if (!oversees(found, actor)) {
       const who = `only the CEO or someone @${handle} reports to, directly or up the chain`
       throw fail(403, "not_allowed", `${who}, may start @${handle}'s SOPs`)
     }
@@ -1124,13 +1128,23 @@ export function createFakeOffice(
   }
   /** The office's removal of a session or agent rule, with no approver rule: the scripts run as the CEO, who opened
    *  the chat. As the office, a company rule changes only by editing rules.yaml. */
-  function removeRule(id: string, body: unknown) {
+  /** As the office, removes `rule` from chat `id` as `actor`: only its approver (its opener, else the CEO) may, and an
+   *  agent rule only one who oversees its employee (`oversees`). */
+  function removeRule(id: string, body: unknown, actor: string) {
     const parsed = RemoveRuleRequest.safeParse(body)
     check(parsed.success, "the body isn't a rule")
     const rule = parsed.data!
-    const list = state.rules[session(id).id]
+    const s = session(id)
+    const list = state.rules[s.id]
+    const approver = s.opened_by ?? headCeo()
+    if (actor !== approver) throw fail(403, "forbidden", `only @${approver} may change this chat's rules`)
     if (rule.source === "company")
       throw fail(409, "company_rule", "company rules change only by editing rules.yaml in the company repo")
+    const employee = state.people.find((p) => p.handle === s.person)
+    if (rule.source === "agent" && (employee === undefined || !oversees(employee, actor))) {
+      const who = `only the CEO or someone @${s.person} reports to, directly or up the chain`
+      throw fail(403, "forbidden", `${who}, may change @${s.person}'s rules`)
+    }
     const same = (r: RuleList["rules"][number]) =>
       r.effect === rule.effect && r.kind === rule.kind && r.pattern === rule.pattern && r.source === rule.source
     if (!list?.rules.some(same)) throw fail(404, "not_found", "this chat has no such rule")
@@ -1652,8 +1666,8 @@ export function createFakeOffice(
     [
       "POST",
       "/sessions/:id/rules/remove",
-      ({ params, body }) => {
-        removeRule(params.id, body)
+      ({ params, body, actor }) => {
+        removeRule(params.id, body, actor)
         return Response.json({ ok: true })
       },
     ],

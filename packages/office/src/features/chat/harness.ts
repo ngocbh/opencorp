@@ -1502,9 +1502,11 @@ export class ChatHarness implements SessionHarness {
 
   /**
    * Removes `rule` from session `sessionId` as `by`, who must be its approver (its opener, else the CEO at its pinned
-   * commit): a session rule from its actor's, an agent rule from the agent's file, committed naming `by`. 404 for no
-   * session or no such rule (a Codex session has none), 403 `forbidden` for anyone but the approver, 409 `company_rule`
-   * for a company rule, and 409 `refused` for an agent's file that doesn't load or has changes nobody committed.
+   * commit): a session rule from its actor's, an agent rule from the agent's file, committed naming `by`, who must
+   * also be the CEO or a person up the agent's chain at HEAD, live chat or ended. 404 for no session or no such rule (a
+   * Codex session has none), 403 `forbidden` for anyone but the approver, and for an agent rule by an approver off the
+   * chain, 409 `company_rule` for a company rule, and 409 `refused` for an agent's file that doesn't load or has changes
+   * nobody committed.
    */
   async removeRule(sessionId: string, rule: RemoveRuleRequest, { by }: { by: string }): Promise<void> {
     this.#running()
@@ -1522,7 +1524,9 @@ export class ChatHarness implements SessionHarness {
         removed = await removeAgentRule(this.office.git, session.person, { ...rule, source: rule.source }, by)
       }
     } catch (error) {
-      if (error instanceof RulesRefused) throw new HarnessError(409, error.code, error.message)
+      if (error instanceof RulesRefused) {
+        throw new HarnessError(error.code === "forbidden" ? 403 : 409, error.code, error.message)
+      }
       throw error
     }
     if (!removed) throw new HarnessError(404, "not_found", "this chat has no such rule")

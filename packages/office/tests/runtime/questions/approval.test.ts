@@ -141,6 +141,20 @@ test("a typed answer is No with the approver's words; Yes, don't ask again and a
   expect(answered(6, alwaysOption(RULES, "ava"), "option")).toEqual({ answer: "no", say: "" })
 })
 
+test("don't ask again and always read as such only on a card that offers them", () => {
+  const { store, hold } = setup({ always: true })
+  const answered = (n: number, options: string[], answer: string) => {
+    hold(CARD, call(n))
+    const card = store.updateQuestion(store.getQuestionByCall(call(n))!.id, { options })
+    return readAnswer(store.answerQuestion(card.id, answer, "option", { person: "ngoc" }))
+  }
+  const no = { answer: "no", say: "" } as const
+  expect(answered(1, [YES, sessionOption(RULES)], alwaysOption(RULES, "minh"))).toEqual(no)
+  expect(answered(2, [YES, sessionOption(RULES)], "Yes, and always allow: git status *, ls *")).toEqual(no)
+  expect(answered(3, [YES], sessionOption(RULES))).toEqual(no)
+  expect(answered(4, [YES, sessionOption(RULES)], sessionOption(RULES))).toEqual({ answer: "session" })
+})
+
 test("a stored card's always that names no agent still reads as always", () => {
   const { store, hold } = setup({ always: true })
   const old = "Yes, and always allow: git status *, ls *"

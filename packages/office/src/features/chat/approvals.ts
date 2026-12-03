@@ -88,8 +88,8 @@ export interface ApprovalHost {
  * refused with the same words where they would ask. A "don't ask again" or an "always" decides the run's other held
  * calls again and releases those the session's mode and rules now allow. A card offers "always" only to an approver
  * who oversees the agent at HEAD (`oversees`: the CEO or a person up its chain), and an "always" commits its rules to
- * the agent's file, as its approver's, only when they still do as they press it; anyone else's stays in the
- * session.
+ * the agent's file, as its approver's, only when they still do as it is committed; anyone else's stays in the
+ * session. Only they remove a rule from that file.
  *
  * Every tool call goes through the session's gate (`CallGate`), bound to the session's mode and rules, Auto's
  * check, the store's cards and the actor's deliveries. A held call is decided again after a rule is added or
@@ -242,8 +242,9 @@ export class ChatApprovals {
   }
 
   /** Removes `rule`, as `by`: a session rule from the session's own, an agent rule from the agent's file, committed and
-   *  the files read again. Whether it was there. A company rule is refused (`RulesRefused` `company_rule`), and so is
-   *  an agent's file that doesn't load or has changes nobody committed. */
+   *  the files read again. Whether it was there. A company rule is refused (`RulesRefused` `company_rule`), and so are
+   *  an agent rule by someone who doesn't oversee the agent at HEAD (`forbidden`), and an agent's file that doesn't load
+   *  or has changes nobody committed. */
   async remove(rule: RemoveRuleRequest, by: string): Promise<boolean> {
     if (rule.source === "session") {
       this.#unsaved.delete(ruleKey(rule))
@@ -405,13 +406,9 @@ export class ChatApprovals {
   }
 
   /** Commits `rules` to the agent's file as `by`'s and reads the files again; null once it did, else why not: `by`
-   *  doesn't oversee the agent at HEAD, or the file or repo can't take them. */
+   *  doesn't oversee the agent at HEAD as the commit lands (`addRules`), or the file or repo can't take them. */
   async #save(rules: readonly Rule[], by: string): Promise<string | null> {
     try {
-      if (!oversees(await this.#atHead(), by, this.#handle)) {
-        const who = `only the CEO or someone @${this.#handle} reports to, directly or up the chain`
-        return `${who}, may save @${this.#handle}'s rules`
-      }
       await addRules(this.#git, this.#handle, rules, by)
       await this.reload()
       return null

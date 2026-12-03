@@ -47,7 +47,8 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   (`host sop start fix-bugs`), and `host sop start` names every SOP's start. Deny rules refuse in every mode, then ask
   rules ask, then allow rules run, then the table decides. A rule names a tool module by its `uses:` alias (`crm` in
   `module crm *`), so the company's lint refuses a module file given two aliases, and a `uses:` entry it can't read
-  as a path.
+  as a path. `/rules` lists the chat's rules, and `d` removes one; only your CEO and the people your employee reports
+  to, directly or up the chain, remove one from `people/<handle>/rules.yaml`.
 - **Auto's check** is a model call on the office's connection. It reads the command, or the tool and its arguments,
   never your employee's reason, with your secrets taken out. What it says run runs; the rest asks you, and `dontAsk`
   refuses it. A command over 1000 bytes asks without it.

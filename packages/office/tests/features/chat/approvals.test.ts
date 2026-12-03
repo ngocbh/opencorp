@@ -6,10 +6,14 @@ import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { parse, stringify } from "yaml"
 import { inspectRun } from "@ngocbh/yian/run"
+import type { GatedCall, ToolSource } from "@ngocbh/yian/tools"
 import type { Message, ToolPart } from "@opencorp/protocol"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
-import { ChatApprovals } from "../../../src/features/chat/approvals.ts"
+import { type ApprovalHost, ChatApprovals } from "../../../src/features/chat/approvals.ts"
 import { alwaysOption, sessionOption, YES } from "../../../src/runtime/questions/approval.ts"
+import { Answers } from "../../../src/runtime/questions/ask.ts"
+import { HarnessError } from "../../../src/runtime/sessions/state.ts"
+import type { CommandPlan } from "../../../src/tools/terminal/terminal.ts"
 import { INTERRUPTED } from "../../../src/runtime/questions/format.ts"
 import type { QuestionRecord } from "../../../src/runtime/store/store.ts"
 import { CEO } from "../../server/helpers.ts"
@@ -18,10 +22,12 @@ import { CompanyGit } from "../../../src/company/git.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import { ended, ownSleepers, sandboxAvailable } from "../../runtime/sandbox/helpers.ts"
 import {
+  chatOffice,
   fakeLlm,
   type HarnessOffice,
   interrupts,
   makeHarness,
+  newSession,
   noWorkersLeft,
   running,
   runLog,
@@ -157,7 +163,7 @@ const CHAIN = {
 }
 
 /** Why an "always" by someone who isn't the CEO or up minh's chain stays in the session. */
-const OFF_CHAIN = "only the CEO or someone @minh reports to, directly or up the chain, may save @minh's rules"
+const OFF_CHAIN = "only the CEO or someone @minh reports to, directly or up the chain, may change @minh's rules"
 
 /** The label "always" had on a card stored before it named the agent. */
 const OLD_ALWAYS = (rules: string[]) => `Yes, and always allow: ${rules.join(", ")}`
@@ -175,6 +181,72 @@ function savedRules(h: HarnessOffice): [string, string][] {
   if (git(company, "ls-tree", "HEAD", "people/minh/rules.yaml") === "") return []
   const file = parse(git(company, "show", "HEAD:people/minh/rules.yaml")) as { rules: { pattern: string; by: string }[] }
   return file.rules.map((rule) => [rule.pattern, rule.by])
+}
+
+/** The run the cards of `played` hold calls of. */
+const RUN = "run-played"
+const TERMINAL: ToolSource = { kind: "host", group: "terminal", tool: "run" }
+
+/**
+ * `ChatApprovals` of a new chat of minh's in ask mode, opened by `approver`, in a company with `files`, over a host
+ * these tests play, on the clone `clone` makes of the office's (the office's own by default). Its notices and log lines
+ * are kept; `ask` holds a call that runs `command` in a new shell as the gate does once yian holds it, and returns its
+ * card.
+ */
+async function played(approver: string, files: Record<string, unknown>, clone?: (git: CompanyGit) => CompanyGit) {
+  const o = await chatOffice(await fakeLlm(), { files })
+  const { store } = o.office
+  const sid = await newSession(o, { openedBy: approver })
+  store.updateSession(sid, { mode: "ask" })
+  const answers = new Answers(store, { log: () => {} })
+  const posted: (() => unknown)[] = []
+  const notices: string[] = []
+  const logs: string[] = []
+  const plan = (command: string): CommandPlan => ({
+    decide: true, tool: "terminal_run", action: { kind: "command", text: command },
+    where: { profile: "workspace", cwd: "/w", writable: ["/w"] }, why: WHY, args: { command, why: WHY, cwd: "/w" },
+    basis: { cwd: "/w" }, shell: null,
+  })
+  const host: ApprovalHost = {
+    liveRun: () => RUN,
+    completeWithAnswer: async () => {},
+    post: (_label, job) => void posted.push(job),
+    notice: (text) => void notices.push(text),
+    settle: () => {},
+    planCommand: (_tool, args) => (typeof args?.command === "string" ? plan(args.command) : { decide: false }),
+    release: async () => {},
+    completeCall: async () => {},
+    onQuestion: (question, options) => answers.ask(question, options),
+    approver: () => approver,
+    released: () => false,
+    secretValues: async () => [],
+  }
+  const chat = new ChatApprovals({
+    store,
+    workers: o.registry,
+    connections: o.office.connections,
+    paths: o.office.paths,
+    session: () => store.getSession(sid)!,
+    where: () => ({ profile: "workspace", cwd: "/w", writable: ["/w"] }),
+    charge: () => {},
+    host,
+    git: clone?.(o.office.git) ?? o.office.git,
+    handle: "minh",
+    log: (line) => void logs.push(line),
+  })
+  await chat.permissions(RUN, host.onQuestion)
+  let n = 0
+  const ask = async (command: string): Promise<QuestionRecord> => {
+    const call: GatedCall = {
+      callId: `${RUN}/chat#0/reply/1/${n++}`, node: "chat#0/reply", tool: "terminal_run", source: TERMINAL,
+      arguments: { command, why: WHY }, target: null, scopes: [], attempt: 1,
+    }
+    chat.gate(RUN, call)
+    chat.held(RUN, call.callId)
+    while (posted.length > 0) await posted.shift()!()
+    return store.getQuestionByCall(call.callId)!
+  }
+  return { o, chat, notices, logs, ask }
 }
 
 /** The tool parts of session `id`'s messages. */
@@ -879,6 +951,69 @@ test("an always from a person who left the agent's chain after the card was made
   expect(savedRules(h)).toEqual([])
   expect((await h.harness.rules(id)).rules.map((r) => [r.pattern, r.source, r.note])).toEqual([["ls *", "session", OFF_CHAIN]])
   expect(notices(h, id)).toEqual([`"ls *" applies to this session only; it isn't saved for @minh's later sessions: ${OFF_CHAIN}`])
+})
+
+test("only the CEO or a person up the agent's chain removes a rule from its file; anyone else is refused, from a live chat or an ended one", async () => {
+  const h = await makeHarness(await fakeLlm(), {
+    files: { ...CHAIN, "people/minh/rules.yaml": rulesFile(["deny", "rm *"], ["deny", "make *"]) },
+  })
+  const company = h.office.paths.company
+  const head = git(company, "rev-parse", "HEAD")
+  const rule = (pattern: string) => ({ effect: "deny", kind: "command", pattern, source: "agent" }) as const
+  const refusal = (id: string, by: string) =>
+    h.harness.removeRule(id, rule("rm *"), { by }).then(
+      () => null,
+      (error: unknown) => (error instanceof HarnessError ? [error.status, error.code, error.message] : error),
+    )
+  const hers = await chat(h, undefined, "minh", "ann")
+  expect(await refusal(hers, "ann")).toEqual([403, "forbidden", OFF_CHAIN])
+  await h.harness.end(hers)
+  await waitFor(() => status(h, hers) === "ended", { what: "the end" })
+  expect(await refusal(hers, "ann")).toEqual([403, "forbidden", OFF_CHAIN])
+  expect(git(company, "rev-parse", "HEAD")).toBe(head)
+  expect(savedRules(h).map(([pattern]) => pattern)).toEqual(["rm *", "make *"])
+  // The manager, from her chat; the CEO, from his.
+  await h.harness.removeRule(await chat(h, undefined, "minh", "lan"), rule("rm *"), { by: "lan" })
+  await h.harness.removeRule(await chat(h), rule("make *"), { by: CEO })
+  expect(git(company, "log", "--format=%s", "-2").split("\n")).toEqual([
+    `Rules: remove deny "make *" for @minh (by @${CEO})`,
+    'Rules: remove deny "rm *" for @minh (by @lan)',
+  ])
+  expect(savedRules(h)).toEqual([])
+})
+
+test("a card made while HEAD can't be read offers no always, and says so in the log", async () => {
+  /** The office's clone, whose pins can't be read. */
+  class Unpinned extends CompanyGit {
+    override pin(): Promise<string> {
+      return Promise.reject(new Error("no pin"))
+    }
+  }
+  const p = await played(CEO, {}, (git) => new Unpinned(git.root, path.join(tempDir(), "worktrees")))
+  const card = await p.ask("ls")
+  expect([card.addressee, card.options]).toEqual([CEO, [YES, sessionOption(["ls *"])]])
+  expect(p.logs.filter((line) => line.includes("always"))).toEqual([
+    `session ${card.session_id}: a card offers no "always": HEAD can't be read (Error)`,
+  ])
+})
+
+test("an AI approver, even one up the agent's chain, is offered no always, and its always on a stored card stays in the session", async () => {
+  // Kai, an agent under the CEO, manages minh.
+  const p = await played("kai", {
+    "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai" }),
+    "people/minh/person.yaml": person("minh", { manager: "kai" }),
+  })
+  const company = p.o.office.git.root
+  const head = git(company, "rev-parse", "HEAD")
+  const card = await p.ask("ls")
+  expect([card.addressee, card.options]).toEqual(["kai", [YES, sessionOption(["ls *"])]])
+  // As a card stored before "always" named the agent, answered by kai.
+  p.o.office.store.updateQuestion(card.id, { options: [YES, sessionOption(["ls *"]), OLD_ALWAYS(["ls *"])] })
+  const answered = p.o.office.store.answerQuestion(card.id, OLD_ALWAYS(["ls *"]), "option", { person: "kai" })
+  expect(await p.chat.remember(answered)).toBe(true)
+  expect(git(company, "rev-parse", "HEAD")).toBe(head)
+  expect((await p.chat.list()).rules.map((r) => [r.pattern, r.source, r.note])).toEqual([["ls *", "session", OFF_CHAIN]])
+  expect(p.notices).toEqual([`"ls *" applies to this session only; it isn't saved for @minh's later sessions: ${OFF_CHAIN}`])
 })
 
 test("a session's rules files are read again only once HEAD moves", async () => {

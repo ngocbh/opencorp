@@ -1,7 +1,8 @@
 /**
  * Rules for an agent's commands, typed input and tool calls, kept in the company repo in one format: each agent's
- * `people/<handle>/rules.yaml`, which the office commits when the approver picks "always", and the company's
- * `rules.yaml` at the repo's root, for every agent, which only a hand edit committed to the repo changes.
+ * `people/<handle>/rules.yaml`, which the office commits when the approver picks "always" or removes a rule, only for
+ * the CEO or a person up the agent's chain (`oversees`), and the company's `rules.yaml` at the repo's root, for every
+ * agent, which only a hand edit committed to the repo changes.
  *
  * Both are read at HEAD, never from the working tree, so an edit in the clone that nobody committed adds no rule. A
  * file missing at HEAD holds no rules. One that exists but doesn't load is reported with lint's message: its sessions'
@@ -22,10 +23,11 @@ import {
   Handle, now, Rule as RuleSchema, type RuleFileError, RulePattern, ruleWords, Timestamp, validationMessage,
 } from "@opencorp/protocol"
 import { z } from "zod"
-import { actorLine } from "./access.ts"
+import { actorLine, oversees } from "./access.ts"
 import { readYaml, writeYaml } from "./flow_yaml.ts"
 import type { CompanyGit, LockedGit } from "./git.ts"
 import { parseFile, type RepoIssue, repoIssue } from "./issues.ts"
+import { loadRepo } from "./loader.ts"
 
 /** A rule with its source, who added it and when, as the protocol serves it. */
 export type Rule = z.output<typeof RuleSchema>
@@ -75,12 +77,13 @@ const FileRule = z.strictObject({
 const RulesFile = z.strictObject({ rules: z.array(z.unknown()).nullable().default(null) })
 
 /** Why the office won't change a rules file: `company_rule` for the company's, which only a hand edit changes;
- *  `refused` for an agent's that doesn't load, isn't a regular file, or has changes nobody committed. */
+ *  `forbidden` for an agent's, by someone who doesn't oversee it; `refused` for an agent's that doesn't load, isn't a
+ *  regular file, or has changes nobody committed. */
 export class RulesRefused extends Error {
   override name = "RulesRefused"
 
   constructor(
-    readonly code: "company_rule" | "refused",
+    readonly code: "company_rule" | "forbidden" | "refused",
     message: string,
   ) {
     super(message)
@@ -261,14 +264,45 @@ export async function readRules(
   return { rules, errors }
 }
 
+/** How many times a change of an agent's rules file checks its author again when commits land between that check and
+ *  the repo lock. */
+const OVERSEER_TRIES = 3
+
+/**
+ * Runs `change` holding the repo lock once `by` oversees agent `handle` (`oversees`) at HEAD as it stands under that
+ * lock, so no commit of the office's, a chain change among them, lands between the check and the write. HEAD is read and
+ * `by` checked there before the lock, which a pin needs; a HEAD that moved by the time the lock is held is checked again.
+ * Refuses (`RulesRefused`) anyone else (`forbidden`), and a HEAD that keeps moving (`refused`).
+ */
+async function asOverseer<T>(
+  git: CompanyGit,
+  handle: string,
+  by: string,
+  change: (locked: LockedGit) => Promise<T>,
+): Promise<T> {
+  for (let tries = 0; tries < OVERSEER_TRIES; tries++) {
+    const head = await git.head()
+    if (!oversees(loadRepo(await git.pin(head)), by, handle)) {
+      const who = `only the CEO or someone @${handle} reports to, directly or up the chain`
+      throw new RulesRefused("forbidden", `${who}, may change @${handle}'s rules`)
+    }
+    const done = await git.locked(async (locked) =>
+      (await git.head()) === head ? { value: await change(locked) } : null,
+    )
+    if (done !== null) return done.value
+  }
+  throw new RulesRefused("refused", "the company repo kept changing; try again")
+}
+
 /** Adds `rules` that `handle`'s file (never the company's) doesn't have, as `by`'s, and commits it naming `by`; nothing
- *  when it has them all. Refuses (`RulesRefused`) a file that doesn't load or that the clone has changes to. */
+ *  when it has them all. Refuses (`RulesRefused`) someone who doesn't oversee `handle` (`asOverseer`), and a file that
+ *  doesn't load or that the clone has changes to. */
 export async function addRules(git: CompanyGit, handle: string, rules: readonly RuleText[], by: string): Promise<void> {
   // Written, a pattern of another form would make the file not load, and block every session of the agent.
   if (rules.some((rule) => !RulePattern.safeParse(rule.pattern).success)) {
     throw new RulesRefused("refused", "a rule's pattern must be words with one space between each")
   }
-  await git.locked(async (locked) => {
+  await asOverseer(git, handle, by, async (locked) => {
     const { rules: kept, before } = await current(git, handle)
     const added: Rule[] = []
     for (const rule of rules) {
@@ -283,7 +317,8 @@ export async function addRules(git: CompanyGit, handle: string, rules: readonly 
 }
 
 /** Removes `rule` from `handle`'s file and commits it naming `by`; false when the file doesn't have it. A company rule
- *  is refused (`RulesRefused` `company_rule`), and so is a file that doesn't load or that the clone has changes to. */
+ *  is refused (`RulesRefused` `company_rule`), and so are someone who doesn't oversee `handle` (`asOverseer`), whatever
+ *  the file holds, and a file that doesn't load or that the clone has changes to. */
 export async function removeRule(
   git: CompanyGit,
   handle: string,
@@ -291,7 +326,7 @@ export async function removeRule(
   by: string,
 ): Promise<boolean> {
   if (rule.source === "company") throw new RulesRefused("company_rule", COMPANY_ONLY)
-  return git.locked(async (locked) => {
+  return asOverseer(git, handle, by, async (locked) => {
     const { rules, before } = await current(git, handle)
     const kept = rules.filter((r) => !same(r, rule))
     if (kept.length === rules.length) return false

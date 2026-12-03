@@ -1,6 +1,7 @@
 // /rules: the chat's rules, each with its source, and the rules files that don't load above them; d removes a session or
 // agent rule, and on a company rule says where those change.
 import type { Rule, RuleList } from "@opencorp/protocol"
+import { newToken, tokenSha256 } from "@opencorp/client/node"
 import { expect, test } from "bun:test"
 import { createFakeOffice, createStub, type FakeOffice } from "../../fixture/fake-office"
 import { bootFrame } from "../../fixture/frame"
@@ -13,12 +14,13 @@ const AGENT: Rule = { effect: "allow", kind: "command", pattern: "git status *",
 const COMPANY: Rule = { effect: "deny", kind: "command", pattern: "rm -rf *", source: "company", by: null, at: null }
 const TOOL: Rule = { effect: "ask", kind: "tool", pattern: "mcp github *", source: "company", by: null, at: null }
 
-/** Boots the fake office's first chat with `list` as its rules, wide enough for a rule's line. */
-async function boot(list: RuleList) {
-  const office = createFakeOffice()
+/** Boots `office`'s first chat with `list` as its rules, wide enough for a rule's line; as `viewer`, its opener, when
+ *  given (the CEO otherwise). */
+async function boot(list: RuleList, viewer?: { person: string; token: string }, office = createFakeOffice()) {
   const s = office.state.sessions[0]
   office.state.rules[s.id] = list
-  const app = await bootFrame(createStub(office), { sessionID: s.id }, { width: 140, height: 30 })
+  if (viewer) office.state.sessions[0] = { ...s, opened_by: viewer.person }
+  const app = await bootFrame({ ...createStub(office), ...viewer }, { sessionID: s.id }, { width: 140, height: 30 })
   return { office, s, app }
 }
 
@@ -73,6 +75,30 @@ test("d on a company rule says to edit rules.yaml", async () => {
     await app.until((f) => flat(f).includes("Edit rules.yaml in the company repo to change company rules"))
     expect(removals(office, s.id)).toEqual([])
     expect(office.state.rules[s.id]!.rules).toEqual([COMPANY])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("d on an agent rule by a chat's opener off its employee's chain shows the office's refusal, and the rule stays", async () => {
+  // Ava, beside minh under the CEO, opened the chat and views it from her device.
+  const token = newToken()
+  const fake = createFakeOffice()
+  fake.state.people.push({
+    handle: "ava", name: "Ava", kind: "human", title: "Designer", manager: "ngocbh",
+    devices: [{ name: "pc", token_sha256: tokenSha256(token) }],
+  })
+  const { office, s, app } = await boot({ rules: [AGENT], errors: [] }, { person: "ava", token }, fake)
+  try {
+    await openRules(app)
+    await app.until((f) => f.includes("git status *"))
+    app.input.pressKey("d")
+    await app.until((f) =>
+      flat(f).includes("only the CEO or someone @minh reports to, directly or up the chain, may change @minh's rules"),
+    )
+    expect(removals(office, s.id)).toEqual([{ effect: "allow", kind: "command", pattern: "git status *", source: "agent" }])
+    expect(office.state.rules[s.id]!.rules).toEqual([AGENT])
   } finally {
     await app.stop()
     office.stop()
