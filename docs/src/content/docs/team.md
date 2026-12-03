@@ -124,8 +124,10 @@ sops:
   digits, with single `-` or `_` between them. One name names one flow across the company, and a person lists it once.
   Each name keeps its own notes, so list a flow under one name.
 - An SOP isn't a chat: a flow that takes `summary`, `history` and `turns`, the inputs a chat binds, can't be one.
+- Each input of an SOP's flow needs a type JSON describes (no `None`), since its start's form and your employee's
+  `sop_start` are built from them.
 
-OpenCorp doesn't start SOPs yet; `opencorp doctor` checks the ones listed.
+`opencorp doctor` checks the SOPs listed. See [Starting a thread](#starting-a-thread) for how one starts.
 
 ### How an SOP runs
 
@@ -170,6 +172,19 @@ employee, such as `fix-bugs r1`.
 A person starts a thread, or your employee starts one from any of its chats and threads. Only a chat's or
 thread's people start threads from it.
 
+- **In the TUI**, `/sop` in a chat starts a thread from that chat, and "Start an SOP thread from …" in the command
+  palette starts one from the thread in the pane. On the home screen, `/sop` starts one of the employee you're with,
+  in a folder you give; find it in the picker of a chat with them. Pick the SOP, then fill in the form of its inputs:
+  one field per input the flow takes from a start, required ones marked, a record or a list typed as JSON. Tab moves
+  to the next field and shift+Tab back; Enter on the last field, or ctrl+s, starts it. The office checks the inputs
+  as the run will, their types and the flow's `asserts:` both, and the form says what doesn't fit.
+- **In HQ**, an employee's panel starts one of their SOPs with the same form, in a folder you give.
+- **Your employee** starts one with its `sop` tools, which the chat flow grants: `sop_list` names the SOPs it may
+  start from there, `sop_start` starts one with its inputs and gives the thread back at once, `sop_status` reads
+  how its threads stand, `sop_message` sends one a message, and `sop_stop` stops one. Its result comes back to the
+  chat as a message when it ends. `sop_start` offers the SOPs listed at the chat's commit, with their inputs; an
+  employee who lists none has no `sop` tools.
+
 - **What it takes.** A thread your employee starts, or one that the chat's or thread's approver starts there, takes
   that session's mode, a copy of its session rules, its folder, company commit, connection and model, and its person:
   it never starts looser than the session it came from. Your rules files apply beside the copy, and the stricter rule
@@ -177,8 +192,8 @@ thread's people start threads from it.
   company's latest commit, your employee's own model, and your CEO as its person. Only a thread's person changes its
   mode or rules later.
 - **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
-  thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take,
-  or already runs up the chain of threads it would start from; or the thread's person isn't, or is no longer, a person
+  thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take
+  or inputs that don't fit its types or `asserts:`, or already runs up the chain of threads it would start from; or the thread's person isn't, or is no longer, a person
   of the company. So does a rule: a deny rule on a tool module that the flow's own steps call refuses it in every
   mode, and in `dontAsk` allow rules must cover each such tool, as for a [granted flow](/instruments/#the-mode).
 - **A tool module's alias.** Rules name a module by its alias, and a module is its file in the company repo (a link
@@ -227,14 +242,14 @@ Click a thread in the bar, or pick it, to open it in [the pane](/instruments/#th
   outputs, and an agent's model calls with their tool calls. Click a node to show or hide its own;
 - a card for each of its questions to you, answered there, and a line for each waiting on someone else, such as
   `@minh asks: Which db? · waiting on @kai`;
-- a box that sends to its inbox of messages while it runs. An ask thread has none. A thread whose flow has no inbox of
-  messages says so when you send, keeps what you typed, and shows no box after that;
+- a box that sends to its inbox of messages while it runs, when its flow has one. An ask thread has none;
 - its result once it ends.
 
 | Key, in the pane | What it does |
 |---|---|
 | ctrl+s, then y | Stops the thread; only its person or your CEO may |
 | ctrl+t | Answers a question waiting on someone else yourself, if the thread is yours |
+| ctrl+o | Fills in a form for one of its typed inboxes, such as a verdict, and sends the value; only the thread's person may |
 | ctrl+r | Dismisses its result; only the thread's person, your CEO, or whoever opened the chat it was started from may |
 
 A running SOP thread's row in the picker offers ctrl+d, its Esc. Esc cuts the agent at work that reads the thread's
