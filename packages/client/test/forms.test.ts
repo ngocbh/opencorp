@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { formFields, formValue } from "../src/forms"
+import { formFields, formValue, inboxForm } from "../src/forms"
 
 /** A start's form as the office sends it: a record type by `$ref`, an int with a default, an Optional, a literal, a
  *  bool and a list. */
@@ -105,4 +105,32 @@ test("a typed inbox's item schema is its form: a record's fields", () => {
   expect(fields.map((f) => [f.name, f.kind])).toEqual([["approve", "boolean"], ["note", "text"]])
   expect(formValue(fields, { approve: "false", note: "fine" })).toEqual({ value: { approve: false, note: "fine" }, errors: {} })
   expect(formValue(fields, { approve: "false" }).errors).toEqual({ note: "required" })
+})
+
+test("a typed inbox of records is a form of its fields, and sends the record they make", () => {
+  const items = {
+    properties: { approve: { title: "Approve", type: "boolean" }, note: { title: "Note", type: "string" } },
+    required: ["approve"],
+    type: "object",
+  }
+  const form = inboxForm({ name: "verdicts", items })
+  expect(form.fields.map((f) => [f.name, f.kind, f.required])).toEqual([["approve", "boolean", true], ["note", "text", false]])
+  expect(form.item(formValue(form.fields, { approve: "true", note: "" }).value)).toEqual({ approve: true })
+  // A record with no fields still sends one.
+  const ping = inboxForm({ name: "pings", items: { properties: {}, type: "object" } })
+  expect([ping.fields, ping.item(formValue(ping.fields, {}).value)]).toEqual([[], {}])
+})
+
+test("any other item is one field named by its inbox, labelled by its title, whose value is the item", () => {
+  const counts = inboxForm({ name: "counts", items: { type: "integer", title: "Count" } })
+  expect(counts.fields.map((f) => [f.name, f.label, f.kind, f.required])).toEqual([["counts", "Count", "integer", true]])
+  expect(counts.item(formValue(counts.fields, { counts: "4" }).value)).toBe(4)
+  expect(formValue(counts.fields, { counts: "" }).errors).toEqual({ counts: "required" })
+  const budget = inboxForm({ name: "budget", items: { minimum: 1, type: "integer" } })
+  expect(budget.fields.map((f) => f.label)).toEqual(["budget"])
+  // A list of records, its refs into the inbox's $defs kept: JSON, with the shape to fill in.
+  const defs = { change: { properties: { title: { type: "string" } }, required: ["title"], type: "object" } }
+  const changes = inboxForm({ name: "changes", items: { $defs: defs, items: { $ref: "#/$defs/change" }, type: "array" } })
+  expect(changes.fields.map((f) => [f.label, f.kind, f.hint])).toEqual([["changes", "json", '[{"title": "…"}]']])
+  expect(changes.item(formValue(changes.fields, { changes: '[{"title": "PR 1"}]' }).value)).toEqual([{ title: "PR 1" }])
 })

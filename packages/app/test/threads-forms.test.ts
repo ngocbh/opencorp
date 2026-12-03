@@ -1,43 +1,12 @@
 import { expect, test } from "bun:test"
-import { formFields, formValue } from "@opencorp/client"
+import { formFields } from "@opencorp/client"
 import type { Session } from "@opencorp/protocol"
-import { blankChoice, itemForm, placeholderOf, recentFolder, textPrompt } from "../src/threads/forms"
+import { blankChoice, placeholderOf, recentFolder, textPrompt } from "../src/threads/forms"
 import { mayFill } from "../src/threads/threads"
 
 const T = "2026-10-19T10:00:00.000Z"
 const s = (id: string, over: Partial<Session> = {}) =>
   ({ id, person: "minh", kind: "sop", status: "busy", cwd: "/work", opened_by: "ann", updated_at: T, ...over }) as Session
-
-test("a typed inbox of records is a form of its fields, and sends the record they make", () => {
-  const verdicts = {
-    name: "verdicts",
-    takes: "value" as const,
-    items: {
-      properties: { approve: { title: "Approve", type: "boolean" }, note: { title: "Note", type: "string" } },
-      required: ["approve"],
-      type: "object",
-    },
-  }
-  const form = itemForm(verdicts)
-  expect(form.fields.map((f) => [f.name, f.kind, f.required])).toEqual([["approve", "boolean", true], ["note", "text", false]])
-  const { value } = formValue(form.fields, { approve: "true", note: "" })
-  expect(form.item(value)).toEqual({ approve: true })
-})
-
-test("any other item type is one field named by its inbox, whose value is the item", () => {
-  const counts = itemForm({ name: "counts", takes: "value", items: { type: "integer", title: "Count" } })
-  expect(counts.fields.map((f) => [f.name, f.label, f.kind, f.required])).toEqual([["counts", "Count", "integer", true]])
-  expect(counts.item(formValue(counts.fields, { counts: "4" }).value)).toBe(4)
-  expect(formValue(counts.fields, { counts: "" }).errors).toEqual({ counts: "required" })
-  // A list of records, its refs into the inbox's $defs kept: JSON, with the shape to fill in.
-  const defs = { change: { properties: { title: { type: "string" } }, required: ["title"], type: "object" } }
-  const changes = itemForm({ name: "changes", takes: "value", items: { $defs: defs, items: { $ref: "#/$defs/change" }, type: "array" } })
-  expect(changes.fields.map((f) => [f.label, f.kind, f.hint])).toEqual([["changes", "json", '[{"title": "…"}]']])
-  expect(changes.item(formValue(changes.fields, { changes: '[{"title": "PR 1"}]' }).value)).toEqual([{ title: "PR 1" }])
-  // A record with no fields still sends one.
-  const ping = itemForm({ name: "pings", takes: "value", items: { properties: {}, type: "object" } })
-  expect([ping.fields, ping.item(formValue(ping.fields, {}).value)]).toEqual([[], {}])
-})
 
 test("a blank field shows its default, else a JSON field the shape it takes; a default of none shows nothing", () => {
   const [rounds, task, tags, ratio, issue] = formFields({

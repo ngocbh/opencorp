@@ -1,4 +1,4 @@
-import { dismissers, isNotImplemented, OfficeError, openQuestions, sessionPeople } from "@opencorp/client"
+import { dismissers, inboxForm, isNotImplemented, OfficeError, openQuestions, sessionPeople } from "@opencorp/client"
 import type { Question, Session, ThreadInbox, ThreadInboxes } from "@opencorp/protocol"
 import type { RGBA, TextareaRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
@@ -23,7 +23,7 @@ import { PaneKeys } from "./instrument-view"
 import { PermissionPrompt } from "./permission"
 import { RunView } from "./run-view"
 import { addressedTo, sessionOwner } from "./speakers"
-import { inboxForm, liveThread, pauseNote, stateOf, statusOf, threadName, useRunEnds } from "./threads"
+import { liveThread, pauseNote, stateOf, statusOf, threadName, useRunEnds } from "./threads"
 
 /** The pane's keys while a thread's Stop waits for a y or an n. */
 const CONFIRM_PRIORITY = 4
@@ -154,7 +154,7 @@ export function ThreadPane(props: {
   /** Opens the form of typed inbox `inbox`, whose value goes to it once it fits; why the office refuses it shows in
    *  the form. */
   function fill(inbox: ThreadInbox) {
-    const form = inboxForm(inbox.name, inbox.items!)
+    const form = inboxForm(inbox)
     dialog.replace(() => (
       <DialogForm
         title={`Send to ${inbox.name}`}
@@ -162,7 +162,7 @@ export function ThreadPane(props: {
         fields={form.fields}
         action="send"
         onSubmit={async (filled) => {
-          await office.client.sessions.prompt(props.sessionID, { inbox: inbox.name, value: form.toValue(filled) })
+          await office.client.sessions.prompt(props.sessionID, { inbox: inbox.name, value: form.item(filled) })
           dialog.clear()
         }}
       />

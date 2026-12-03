@@ -1,5 +1,6 @@
 // Forms built from the JSON Schemas the office sends for an SOP's start and a thread's typed inbox: a field per
 // property, and the value what a person typed in them makes. The TUI and HQ draw the fields their own way.
+import type { ThreadInbox } from "@opencorp/protocol"
 
 type Json = Record<string, unknown>
 
@@ -51,6 +52,21 @@ export function formFields(schema: Json): FormField[] {
       values,
     }
   })
+}
+
+/** The form of a value for typed inbox `inbox`: a record's items take a field per property and send the record they
+ *  make; any other item takes one field, named by the inbox (labelled by the item's title, else that name), whose value
+ *  is the item. `item` turns the form's value (`formValue`) into the one the inbox takes. */
+export function inboxForm(inbox: Pick<ThreadInbox, "name" | "items">): {
+  fields: FormField[]
+  item: (value: Record<string, unknown>) => unknown
+} {
+  const items: Json = inbox.items ?? {}
+  if (isObject(items.properties)) return { fields: formFields(items), item: (value) => value }
+  // The item's schema as the one property of a record, its $defs at the root, where formFields reads them.
+  const { $defs, ...schema } = items
+  const record = { type: "object", properties: { [inbox.name]: schema }, required: [inbox.name], $defs }
+  return { fields: formFields(record), item: (value) => value[inbox.name] }
 }
 
 /** The value of a form of `fields` that a person filled with `typed`, by field name, and what doesn't fit, by field

@@ -1,11 +1,11 @@
 // A live SOP thread's inboxes on its page: a box to write in for each inbox of messages, which anyone signed in sends
 // to, and a form for each typed inbox, which only the thread's person fills.
-import { formValue, isMissingRoute } from "@opencorp/client"
+import { formValue, inboxForm, isMissingRoute } from "@opencorp/client"
 import type { Session, ThreadInbox, ThreadInboxes } from "@opencorp/protocol"
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show, type ParentProps } from "solid-js"
 import { useOffice } from "../data/office"
 import { Fields } from "./fields"
-import { itemForm, textPrompt } from "./forms"
+import { textPrompt } from "./forms"
 import { mayFill } from "./threads"
 import { ALERT, BOX, FIELD, LINK, MUTED, Part, PRIMARY, why } from "./ui"
 
@@ -154,7 +154,7 @@ function TextInbox(props: { thread: Session; inbox: ThreadInbox; message: boolea
 function ValueInbox(props: { thread: Session; inbox: ThreadInbox }) {
   const office = useOffice()
   // An inbox's type is its flow's, fixed for the thread.
-  const form = itemForm(props.inbox)
+  const form = inboxForm(props.inbox)
   const [typed, setTyped] = createSignal<Record<string, string>>({})
   const [errors, setErrors] = createSignal<Record<string, string>>({})
   const [busy, setBusy] = createSignal(false)
