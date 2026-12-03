@@ -457,8 +457,10 @@ export class ChatHarness implements SessionHarness {
    * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
    * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
    * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 422 `invalid_body` for
-   * a mode the office doesn't have, 403 `not_allowed` for a start outside a chat by anyone but the CEO or a human up the
-   * employee's manager chain at HEAD (`checkStarts`), before its folder is looked at, 403 `forbidden` for one typed in
+   * a mode the office doesn't have or a start from a session that is neither the employee's call nor a person's typing,
+   * 403 `not_allowed` for a start outside a chat by anyone but the CEO or a human up the
+   * employee's manager chain at HEAD (`checkStarts`), before its folder is looked at and again at HEAD as it stands
+   * just before the write, nothing awaited between that check and the write, 403 `forbidden` for one typed in
    * a chat or thread by someone who isn't a human of the company at HEAD, 403 `not_your_chat` (`forbidden` from a
    * thread) for one typed by someone who isn't one of the starter's people (`checkPeople`), 404 `not_found` for a
    * starter session or run that doesn't exist, 422 `not_supported` for a starter that isn't a chat or an SOP thread,
@@ -486,12 +488,16 @@ export class ChatHarness implements SessionHarness {
     this.#running()
     const { git } = this.office
     const fromThread = "session" in starter ? starter : null
-    const from = fromThread === null ? null : this.#starter(fromThread.session, fromThread.runId)
     const key = "callId" in starter ? starter.callId : null
     // Exactly one of them: a start by the employee's call takes its starter's trust, and one typed by a person may not.
     if (key !== null && "typedBy" in starter) {
       throw new HarnessError(422, "invalid_body", "a start is the employee's call or a person's, not both")
     }
+    // Neither would take the starter's trust with no one's say.
+    if (fromThread !== null && key === null && !("typedBy" in starter)) {
+      throw new HarnessError(422, "invalid_body", "a start from a session is the employee's call or a person's typing")
+    }
+    const from = fromThread === null ? null : this.#starter(fromThread.session, fromThread.runId)
     if (key !== null) {
       if (callNode(fromThread!.runId, key) === null) {
         throw new HarnessError(422, "invalid_body", "the call isn't the starter run's")
@@ -541,8 +547,12 @@ export class ChatHarness implements SessionHarness {
     const model = inherited.trusted
       ? { connection: from!.connection ?? OFFICE, model: from!.model, note: null }
       : await this.choose(person, null, null)
+    // HEAD may have moved during the checks: a start outside a chat is checked again at HEAD as it stands now, with
+    // nothing awaited from that check to the write.
+    const atWrite = from === null ? await this.#repoNow(head, atHead) : atHead
     // Checked again before any write: the office may have begun stopping during the checks.
     this.#running()
+    if (from === null) checkStarts(atWrite, (starter as { by?: unknown }).by, handle)
     // Nothing awaits from here to the write: the trust is the starter's as it stands now, and the judging is by it, so
     // a mode or rule its approver tightened meanwhile holds.
     const trust = inherited.trusted ? this.#trustNow(from!, inherited) : inherited
@@ -698,6 +708,12 @@ export class ChatHarness implements SessionHarness {
     } catch (error) {
       if (!(error instanceof HarnessError)) this.log(`ask thread ${thread.id} can't be stopped (${errorName(error)})`)
     }
+  }
+
+  /** The company at HEAD as it stands now: `repo`, read at `head`, while HEAD is still there. */
+  async #repoNow(head: string, repo: CompanyRepo): Promise<CompanyRepo> {
+    const now = await this.office.git.head()
+    return now === head ? repo : loadRepo(await this.office.git.pin(now))
   }
 
   /** `inherited`, the trust starter `from` gives, with its mode and session rules as they stand now: 409 `not_live`

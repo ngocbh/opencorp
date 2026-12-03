@@ -379,6 +379,28 @@ test("who is up the chain is read at the company's HEAD: a manager changed there
   for (const thread of h.store.listSessions({ kind: "sop" })) await h.harness.end(thread.id)
 })
 
+test("a starter taken off the chain while the start runs its checks is refused before anything is stored", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, CHAIN)
+  // HEAD moves once the chain was checked and before the thread is stored: the model is chosen in between.
+  const choose = h.harness.choose.bind(h.harness)
+  let move: Record<string, unknown> | null = null
+  h.harness.choose = async (...args) => {
+    if (move !== null) await commit(h, move)
+    move = null
+    return choose(...args)
+  }
+  // minh now reports to bob: lan, below bob, is no longer up minh's chain.
+  move = { "people/minh/person.yaml": person("minh", { manager: "bob", sops: [{ flow: "review.yaml" }] }) }
+  expect(await reason(h.harness.startSop("review", { change: "x" }, outside(h, "lan")))).toBe(NOT_ALLOWED)
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  // A move that leaves the starter up the chain doesn't refuse it.
+  move = { "notes.md": "moved\n" }
+  const started = await h.harness.startSop("review", { change: "PR 1" }, outside(h, "bob"))
+  expect([started.opened_by, started.status === "failed"]).toEqual(["bob", false])
+  await h.harness.end(started.id)
+})
+
 test("a start outside a chat begins in the mode its starter picks, auto unless given, and is judged in it", async () => {
   const fake = await fakeLlm()
   const h = await office(fake)
@@ -1132,9 +1154,12 @@ test("a start names its starter's own run and call: another session's run, an un
     [{ session: chat.id, runId, callId: `${otherRun}/work/1/0` }, [422, "invalid_body"]],
   ]
   for (const [from, refused] of tries) expect(await refusal(h.harness.startSop("review", { change: "x" }, from))).toEqual(refused)
-  // A start is the employee's call or a person's typing, never both.
+  // A start is the employee's call or a person's typing, never both, and never neither: that would take the chat's
+  // trust with no one's say.
   const both = { ...fromThread(h, chat.id), typedBy: "lan" } as unknown as SopStarter
   expect(await refusal(h.harness.startSop("review", { change: "x" }, both))).toEqual([422, "invalid_body"])
+  const neither = { session: chat.id, runId } as unknown as SopStarter
+  expect(await refusal(h.harness.startSop("review", { change: "x" }, neither))).toEqual([422, "invalid_body"])
   // An ended starter starts nothing.
   await h.harness.end(other.id)
   await waitFor(() => status(h, other.id) === "ended", { what: "the chat's end" })
