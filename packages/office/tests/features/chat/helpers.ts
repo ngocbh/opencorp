@@ -202,7 +202,7 @@ export const PERSON = { name: "Minh", handle: "minh", title: "Engineer", company
 
 /** The groups each template flow names. */
 export const GROUPS: Record<string, string[]> = {
-  chat: ["toolbox", "workspace", "terminal", "codex", "claude", "company"],
+  chat: ["toolbox", "workspace", "terminal", "codex", "claude", "company", "sop"],
   side_chat: ["workspace", "work_items"],
   profile_manager: ["profile"],
   ask: ["workspace", "work_items"],
@@ -508,8 +508,8 @@ export const TIMED_CHAT = CHAT_FLOW
     "",
   ].join("\n"))
   .replace(
-    "tools: [toolbox, workspace, terminal, codex, claude, company]",
-    "tools: [toolbox, workspace, terminal, codex, claude, company, pick]",
+    "tools: [toolbox, workspace, terminal, codex, claude, company, sop]",
+    "tools: [toolbox, workspace, terminal, codex, claude, company, sop, pick]",
   )
 
 /** A model turn that asks through `TIMED_CHAT`'s `pick`. */

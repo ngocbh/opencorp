@@ -231,9 +231,9 @@ describe.skipIf(!TMUX)("tool modules in a company flow, in the TUI", () => {
     const granted = text
       .replace("uses:\n  compact_history: compact_history", "uses:\n  crm: ./crm.ts\n  compact_history: compact_history")
       .replace("\ndefs:\n", `\ndefs:\n${PRICED}`)
-      .replace("tools: [toolbox, workspace, terminal, codex, claude, company]",
-        "tools: [toolbox, workspace, terminal, codex, claude, company, crm, priced]")
-    expect(granted).toContain("company, crm, priced]")
+      .replace("tools: [toolbox, workspace, terminal, codex, claude, company, sop]",
+        "tools: [toolbox, workspace, terminal, codex, claude, company, sop, crm, priced]")
+    expect(granted).toContain("company, sop, crm, priced]")
     commit(office, { "shared/flows/chat.yaml": granted, "shared/flows/crm.ts": CRM }, "minh may quote")
   }, 180_000)
   afterAll(async () => {

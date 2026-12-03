@@ -1,18 +1,17 @@
 /** The office's side of an employee's SOP tools (`Sops`, the chat harness's `SopHost`): the SOPs it may start, a start
  *  as its call, and status, message and stop, which reach only the threads started below the calling thread. */
 import fs from "node:fs"
+import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
 import { YES } from "../../../src/runtime/questions/approval.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
-import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
 import type { SopCaller, ThreadView } from "../../../src/tools/sops.ts"
-import { person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
+import { git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
-  CHAT_FLOW,
   card,
   fakeLlm,
   type HarnessOffice,
@@ -48,16 +47,9 @@ nodes:
 output: \${verdict.output.events}
 `
 
-/** The template's chat flow, its agent granted the `sop` group the test binds. */
-const SOP_CHAT = CHAT_FLOW.replace(
-  "tools: [toolbox, workspace, terminal, codex, claude, company]",
-  "tools: [toolbox, workspace, terminal, codex, claude, company, sop]",
-)
-
 /** minh's SOPs; kai, another employee, who lists review too; and lan, a person. */
 const FILES: Record<string, unknown> = {
   ...LAN,
-  "shared/flows/chat.yaml": SOP_CHAT,
   "people/minh/review.yaml": REVIEW_SOP,
   "people/minh/triage.yaml": TRIAGE_SOP,
   "people/minh/summarize.yaml": TASK_SOP,
@@ -68,33 +60,13 @@ const FILES: Record<string, unknown> = {
   "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai", sops: [{ flow: "../minh/review.yaml" }] }),
 }
 
-/**
- * An office over `FILES` and `more`, whose runs get the `sop` group's `start`, which calls the harness's SOP host as
- * the employee's tool will: as the calling thread, by its call id.
- */
+/** An office over `FILES` and `more`, whose chats are granted the `sop` group, over the harness's SOP host. */
 async function office(
   fake: Awaited<ReturnType<typeof fakeLlm>>,
   more: Record<string, unknown> = {},
   defaults: Record<string, unknown> = {},
-) {
-  let h: HarnessOffice | undefined
-  const start: OfficeTool = {
-    description: "Start one of your SOPs.",
-    parameters: {
-      type: "object",
-      properties: { sop: { type: "string" }, inputs: { type: "object" } },
-      required: ["sop", "inputs"],
-    },
-    resumable: true,
-    call: async (args, options) => {
-      const callId = options!.callId!
-      const runId = callId.split("/")[0]!
-      const caller = { session: h!.store.sessionForRun(runId)!.id, runId }
-      return h!.harness.sops.start(caller, callId, String(args.sop), args.inputs as Record<string, unknown>)
-    },
-  }
-  h = await makeHarness(fake, { files: { ...FILES, ...more }, groups: { sop: { start } }, defaults })
-  return h
+): Promise<HarnessOffice> {
+  return makeHarness(fake, { files: { ...FILES, ...more }, defaults })
 }
 
 /** A chat of `handle`'s opened by the CEO, at its first turn. */
@@ -351,4 +323,113 @@ test("a start typed in a chat by anyone but its approver is outside the chat's s
   // Still linked to the chat, so the chat hears its end.
   expect(h.store.getSession(ceos.id)!.started_from).toMatchObject({ session_id: chat.id, trusted: false })
   for (const s of [chat, lans, below, ceos, mine]) await h.harness.end(s.id).catch(() => {})
+})
+
+/** The JSON Schema of tool `name` as the model saw it in `request`. */
+function parametersOf(request: Record<string, unknown> | undefined, name: string): Record<string, any> | undefined {
+  const tools = (request?.tools ?? []) as { function: { name: string; parameters: Record<string, any> } }[]
+  return tools.find((tool) => tool.function.name === name)?.function.parameters
+}
+
+/** Writes `files` (by repo path, as text) to the company repo and commits them: HEAD moves. */
+async function commit(h: HarnessOffice, files: Record<string, string>): Promise<void> {
+  const root = h.office.git.root
+  for (const [rel, text] of Object.entries(files)) fs.writeFileSync(path.join(root, rel), text)
+  git(root, "add", "-A")
+  git(root, "commit", "-qm", "the company moves on")
+}
+
+test("the employee's sop_start takes the SOPs of its chat's commit, each one's inputs by its schema, and starts a thread", async () => {
+  const fake = await fakeLlm()
+  const start = { name: "sop_start", arguments: { sop: "review", inputs: { change: "PR 1" } } }
+  fake.script(
+    { match: "start a review", tool_calls: [start] },
+    { match: "review r1", content: "Started." },
+    { match: "and now", content: "Noted." },
+    { match: "a new chat", content: "Hello." },
+  )
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "start a review", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Started.") && status(h, chat.id) === "idle", { what: "the start" })
+  const [thread] = h.store.listSessions({ kind: "sop" })
+  expect(thread).toMatchObject({
+    sop: { name: "review", inputs: { change: "PR 1" } },
+    opened_by: CEO,
+    started_from: { session_id: chat.id, trusted: true },
+  })
+  const seen = parametersOf(fake.requests()[0], "sop_start")!
+  const sops = ["review", "triage", "summarize", "verdict"]
+  expect(seen.properties.sop.enum).toEqual(sops)
+  expect(seen.properties.inputs.anyOf.map((branch: { title: string }) => branch.title)).toEqual(sops)
+  expect(seen.properties.inputs.anyOf[0].properties).toEqual({ change: { title: "Change", type: "string" } })
+  // HEAD lists one more: the chat's runs keep the tools of its commit, which Yian holds a resumed run to; a new chat
+  // gets HEAD's.
+  await commit(h, {
+    "people/minh/later.yaml": TASK_SOP.replace("id: summarize\nname: summarize", "id: later\nname: later"),
+    "people/minh/person.yaml": stringify(person("minh", {
+      sops: [...sops, "later"].map((name) => ({ flow: `${name}.yaml` })),
+    })),
+  })
+  await h.harness.prompt(chat.id, "and now", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Noted.") && status(h, chat.id) === "idle", { what: "the next turn" })
+  expect(parametersOf(fake.requests().at(-1), "sop_start")).toEqual(seen)
+  const fresh = await chatOf(h)
+  await h.harness.prompt(fresh.id, "a new chat", { by: CEO })
+  await waitFor(() => texts(h, fresh.id).includes("Hello."), { what: "the new chat's reply" })
+  expect(parametersOf(fake.requests().at(-1), "sop_start")!.properties.sop.enum).toEqual([...sops, "later"])
+  for (const s of [chat, fresh, thread!]) await h.harness.end(s.id).catch(() => {})
+})
+
+test("inputs that don't fit come back to the model as sop_start's error, and nothing starts", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    { match: "start a summary", tool_calls: [{ name: "sop_start", arguments: { sop: "summarize", inputs: {} } }] },
+    { match: "inputs don't fit", content: "I'll say what to sum up." },
+  )
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "start a summary", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("I'll say what to sum up."), { what: "the refusal" })
+  expect(JSON.stringify(fake.requests().at(-1))).toContain(
+    "error: the SOP summarize's inputs don't fit: required input 'task' is unbound",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+test("an employee who lists no SOP has an empty sop group: its chat offers no SOP tool", async () => {
+  const fake = await fakeLlm()
+  fake.script({ match: "hello", content: "Hi." })
+  const h = await office(fake, { "people/minh/person.yaml": person("minh") })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "hello", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Hi."), { what: "the reply" })
+  const names = ((fake.requests()[0]!.tools ?? []) as { function: { name: string } }[]).map((tool) => tool.function.name)
+  expect(names.filter((name) => name.startsWith("sop_"))).toEqual([])
+  expect(names).toContain("company_ask_question")
+  await h.harness.end(chat.id)
+})
+
+test("a deny rule on host sop start <name> refuses the employee's sop_start of that SOP before the office hears of it", async () => {
+  const fake = await fakeLlm()
+  const call = (sop: string) => ({ tool_calls: [{ name: "sop_start", arguments: { sop, inputs: { change: "PR 1" } } }] })
+  fake.script(
+    { match: "start a review", ...call("review") },
+    { match: "a deny rule", content: "Refused." },
+    { match: "start a triage", ...call("triage") },
+    { match: "triage r1", content: "Started." },
+  )
+  const rules = stringify({ rules: [{ effect: "deny", kind: "tool", pattern: "host sop start review" }] })
+  const h = await office(fake, { "rules.yaml": rules })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "start a review", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Refused.") && status(h, chat.id) === "idle", { what: "the refusal" })
+  expect(JSON.stringify(fake.requests().at(-1))).toContain("Not run: a deny rule: host sop start review.")
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  // Another SOP's start isn't the rule's.
+  await h.harness.prompt(chat.id, "start a triage", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Started."), { what: "the triage" })
+  expect(h.store.listSessions({ kind: "sop" }).map((s) => s.sop?.name)).toEqual(["triage"])
+  for (const s of [chat, ...h.store.listSessions({ kind: "sop" })]) await h.harness.end(s.id).catch(() => {})
 })

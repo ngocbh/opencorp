@@ -81,7 +81,7 @@ import { SopSlots, takesSlot } from "./sop_slots.ts"
 import { checkSopCycle } from "./sop_cycle.ts"
 import { callNode, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
 import { Sops } from "./sop_host.ts"
-import { checkStartInputs } from "./sop_inputs.ts"
+import { checkStartInputs, sopForms as formsOf } from "./sop_inputs.ts"
 import { SopEnds } from "./sop_end.ts"
 import { StarterAsks } from "./starter_asks.ts"
 import type { SopHost } from "../../tools/sops.ts"
@@ -888,14 +888,18 @@ export class ChatHarness implements SessionHarness {
       claudes !== undefined && listed.includes("claude")
         ? new EmployeeClaude({ ...instrument, sessions: claudes })
         : undefined
+    // The forms of its SOPs at the session's pinned commit, which sop_start's schema is built from: a run resumed
+    // later is granted the same tools, as Yian requires.
+    const sopForms = await formsOf(repo, pin, session.person, (line) => this.log(`session ${session.id}: ${line}`))
+    const { sops } = this
+    const asks = this.#asks
+    const tools = { workspace, terminal, codex, claude, monitor, carried, asks, sops, sopForms }
     if (session.kind === "sop") {
       const flow = sopFlow(repo, session)
       const shape = await this.#flowShape(pin, flow, `the SOP ${session.sop!.name}`)
-      const asks = this.#asks
-      return sopSpec({ store, git, repo, session, shape, workspace, terminal, codex, claude, monitor, carried, asks })
+      return sopSpec({ store, git, repo, session, shape, ...tools })
     }
-    const asks = this.#asks
-    return mainSpec({ store, git, repo, session, workspace, terminal, codex, claude, monitor, carried, asks })
+    return mainSpec({ store, git, repo, session, ...tools })
   }
 
   /** The workspace tools of `session`'s folder, checked again (422 when it is gone or unsafe), under a sandbox

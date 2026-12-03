@@ -45,8 +45,8 @@ const MODULE_CHAT = CHAT_FLOW.replace(
   "uses:\n  compact_history: compact_history",
   "uses:\n  crm: ./crm.ts\n  compact_history: compact_history",
 ).replace(
-  "tools: [toolbox, workspace, terminal, codex, claude, company]",
-  "tools: [toolbox, workspace, terminal, codex, claude, company, crm]",
+  "tools: [toolbox, workspace, terminal, codex, claude, company, sop]",
+  "tools: [toolbox, workspace, terminal, codex, claude, company, sop, crm]",
 )
 
 /** An SOP whose own step quotes its amount with the module, so starting it approves that call. */
