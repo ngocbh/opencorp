@@ -4033,7 +4033,7 @@ export class SessionActor implements LiveCalls {
         summary:
           `Session ${root.id}${shared ? " and the threads started from it" : ""} reached its $${capText} cap ` +
           `(cost $${costFigure(store.capTreeCost(root.id))}). ` +
-          `${shared ? "Their" : "Its"} turns wait until the cap is raised.`,
+          `${shared ? "Their" : "Its"} turns wait until the cap is raised.${stillRunning(this.#openCalls())}`,
         created_at: t,
         updated_at: t,
       }),
@@ -5534,6 +5534,14 @@ export class SessionActor implements LiveCalls {
       this.#ctx.log(line)
     } catch {}
   }
+}
+
+/** What a cap's card adds of the background calls `open` (commands, Codex and Claude Code turns) still running as the
+ *  cap is reached: they run on to their ends, and the agent starts no new one until a raise. Nothing when none is. */
+function stillRunning(open: readonly { readonly label: string }[]): string {
+  if (open.length === 0) return ""
+  const labels = open.map((call) => call.label).join(", ")
+  return ` Still running in the background: ${labels}. They finish; no new turn starts until the cap is raised.`
 }
 
 /** Whether background note `frame` (yian's `onNote`) settled its call at a re-attach while work an instrument keeps for

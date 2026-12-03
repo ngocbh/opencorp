@@ -136,7 +136,8 @@ program from typing into the terminal, ends an x32 program, or a 32-bit one on a
   `shell 1 cmd 2` for the shell's next one (never by a person): the command, its exit code and its last lines. While
   your employee works, they read it before their next step; while they rest, it starts a new turn, as a message does.
   The chat shows it as one line, ``↳ shell 1: `make test` ended, exit 2``; click it to read the whole note. After Esc,
-  notes wait and go with your next message or answer. Over the cost cap, they wait for a raise. Ctrl+X Ctrl+K in the
+  notes wait and go with your next message or answer. At the cost cap, a command already in the background
+  finishes and its note waits for a raise; no new one starts until then. Ctrl+X Ctrl+K in the
   chat lists your employee's background commands and turns; pressed again within 3 seconds, it cancels those it
   listed: they stop, and no note follows.
 - **A restart.** The office's stop lets a background call go without stopping it, and so does a worker that exits. The
@@ -198,7 +199,8 @@ reads each image's id in a label beside it, such as `[image 4f2a9c01be7d: shot.p
   finish. An image you paste there goes with your message, as in the chat, and the session shows its name, kind and
   size.
 - **Esc.** Esc in your employee's chat stops your employee, never the harness turn they started: it moves to the
-  background and goes on, as the cost cap leaves it. Ctrl+X Ctrl+K, twice, cancels it: the office interrupts the turn
+  background and goes on. At the cost cap a turn already running finishes, and no new one starts until the cap
+  is raised. Ctrl+X Ctrl+K, twice, cancels it: the office interrupts the turn
   your employee started (never one you started). Esc in the session stops the harness's turn. There, Esc on a Codex
   turn also stops the commands that turn started and hadn't finished, which would otherwise go on after it; one an
   earlier turn left running goes on until the session ends. Esc on a Claude Code turn stops the command it runs (Claude

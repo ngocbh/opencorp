@@ -15,12 +15,14 @@ import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts
 import { writePrivate } from "../../../src/util/private_files.ts"
 import { waitFor } from "../../helpers.ts"
 import {
+  capItem,
   type ChatOffice,
   chatOffice,
   fakeLlm,
   makeActor,
   newSession,
   noWorkersLeft,
+  PRICES,
   session,
   startActor,
   status,
@@ -40,10 +42,15 @@ function run(command: string, { wait = 0, shell }: { wait?: number; shell?: stri
 /** The first line of the end note of `command` in `shell` ending with `exit`, as the terminal writes it. */
 const heading = (shell: string, command: string, exit: number) => `${shell}: \`${command}\` ended, exit ${exit}`
 
-/** An office whose minh may run `make *`, each command running until `end` ends it or it is stopped. */
-async function backgroundOffice(fake: Awaited<ReturnType<typeof fakeLlm>>, connections: Record<string, string> = {}) {
+/** An office whose minh may run `make *`, each command running until `end` ends it or it is stopped, its model priced
+ *  at `prices`. */
+async function backgroundOffice(
+  fake: Awaited<ReturnType<typeof fakeLlm>>,
+  connections: Record<string, string> = {},
+  prices: Record<string, unknown> = {},
+) {
   const rules = stringify({ rules: [{ effect: "allow", kind: "command", pattern: "make *" }] })
-  const o = await chatOffice(fake, { files: { "people/minh/rules.yaml": rules }, connections })
+  const o = await chatOffice(fake, { files: { "people/minh/rules.yaml": rules }, connections, prices })
   const ends = new Map<string, (result: { output?: string; exit: number | null }) => void>()
   o.pipes.run = (command, signal) =>
     new Promise((resolve) => {
@@ -346,6 +353,31 @@ test("a second press cancels only the calls the first listed: one that ended mea
   // Listed again after it ended: nothing.
   expect(await actor.cancelBackground({ by: "ngocbh", handles: [one] })).toEqual({ cancelled: 0 })
   expect(running()).toEqual(["make two"])
+})
+
+test("at the cost cap the calls in the background run on, and the cap's card names them; none is named when none runs", async () => {
+  const fake = await fakeLlm()
+  const free = { prompt_tokens: 0, completion_tokens: 0 }
+  const pricey = { prompt_tokens: 6, completion_tokens: 1 }
+  fake.script({ ...run("make all"), usage: free }, { content: "Started.", usage: free }, { content: "Costly.", usage: pricey })
+  const { o, running } = await backgroundOffice(fake, {}, PRICES)
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  await actor.prompt("anything else?")
+  await waitFor(() => capItem(o) !== undefined && status(o, sid) === "waiting", { what: "the hold at the cap" })
+  expect(capItem(o)!.summary).toEndWith(
+    "Still running in the background: shell 1 cmd 1. They finish; no new turn starts until the cap is raised.",
+  )
+  expect(running()).toEqual(["make all"])
+  // Another chat at its cap with nothing in the background: its card says nothing of it.
+  const other = await fakeLlm()
+  other.script({ content: "Costly.", usage: pricey })
+  const quiet = await backgroundOffice(other, {}, PRICES)
+  const second = await startActor(quiet.o)
+  await second.actor.prompt("hi")
+  await waitFor(() => capItem(quiet.o) !== undefined, { what: "the other cap" })
+  expect(capItem(quiet.o)!.summary).not.toContain("background")
 })
 
 test("a model switch on the same connection keeps the run and its background calls; their notes land after it", async () => {
