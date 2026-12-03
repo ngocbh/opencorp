@@ -419,7 +419,7 @@ class WorkerRun {
   /** The prices its model calls count at toward the cost cap, by model (a model none lists counts $0, unpriced),
    *  and whether its connection is a subscription, which pays nothing for them (`Connections.capPrices`). */
   pricing: { prices: Readonly<Record<string, Price>>; subscription: boolean } = { prices: {}, subscription: false }
-  /** Whether the cost cap cut its reply. */
+  /** Whether the cost cap stopped it (a thread's run, or any run while its session ends). */
   capStopped = false
   /** Its job's deliveries, then each one sent to it. */
   readonly given: Pending[]
@@ -3961,18 +3961,18 @@ export class SessionActor implements LiveCalls {
    *  (`#syncHold`), so none starts a paid turn until a raise: the run is never stopped, so its background calls run on,
    *  and a message queued before the cap reaches at most one more model call, whose charge cuts it in turn. A thread's
    *  run is stopped, once: its flow would go on past a cut reply to its next node, and its agents run no background
-   *  call the stop could end unless the company's flow lets them. */
+   *  call the stop could end unless the company's flow lets them. So is a chat's while it ends: its background calls
+   *  end with it anyway, and the stop's exit ends it over its cap (`ENDED_OVER_CAP`). */
   #stopAtCap(run: WorkerRun): void {
     this.#syncHold()
     const worker = run.worker
     if (worker === null || run.outcome !== null || !worker.job.advance) return
-    if (this.#thread) {
+    if (this.#thread || this.#ending) {
       if (run.capStopped) return
       run.capStopped = true
       worker.stop().catch((error) => this.#log(`session ${this.sessionId}: a stop can't be sent (${errorName(error)})`))
       return
     }
-    run.capStopped = true
     this.#post("the cap's cut", async () => {
       if (run !== this.#run || run.outcome !== null || this.#finished) return
       for (const inbox of await this.#escInboxes(this.#session())) {
