@@ -38,7 +38,8 @@
  *
  *  **Records.** Each session's record (`HarnessRecord`) is in the host's folder for it: the conversation, the whole
  *  trace, and its state, with the harness's own id for the session, the turn under way and where the driver last read.
- *  Calls on one session queue; calls on different sessions run together.
+ *  Calls on one session queue, a background `start` or `send` only until its message went; calls on different sessions
+ *  run together.
  *
  *  **An office restart.** The office's stop leaves each live session's record waiting to be continued (`suspend`); a
  *  crash leaves it as it was. The next office's instrument of the chat takes the records as it is made: each
@@ -258,8 +259,8 @@ interface Entry {
   calls: Promise<unknown>
   /** An earlier office's live session, not continued yet: no thread, not listed, and not among the live ones. */
   restored: boolean
-  /** The yian call whose message the turn under way took, when one sent it. */
-  call: Sent | null
+  /** The yian calls whose messages the turn under way took, the one that started it and those that joined it. */
+  joined: Sent[]
   /** When the turn under way started, and where the conversation ended then. */
   turnStarted: number
   turnFrom: number
@@ -279,6 +280,12 @@ interface Sent {
 
 /** How a wait ended. */
 type Ended = "done" | "timeout" | "interrupted" | "cut" | "steered"
+
+/** What a background `start` or `send` gives back from its session's queue once its message went: how to wait for its
+ *  turn's end, which the call does outside the queue. */
+class TurnWait {
+  constructor(readonly wait: () => Promise<unknown>) {}
+}
 
 /** One chat's sessions of one harness, as its host binds them, and the tools the agent works them with. */
 export class HarnessInstrument {
@@ -356,7 +363,7 @@ export class HarnessInstrument {
     // Its end goes to no one now: not to the host either, which would move a run that no longer has the call.
     sent.detached = false
     const { entry } = sent
-    if (entry.call !== sent || this.ownersTurn(entry) || !running(entry)) return
+    if (!entry.joined.includes(sent) || this.ownersTurn(entry) || !running(entry)) return
     await this.stopTurn(entry, {})
   }
 
@@ -462,7 +469,7 @@ export class HarnessInstrument {
     const entry: Entry = {
       id: meta.id, name: meta.name, record, created: meta.started, thread: null, state: "idle", error: null, open: [],
       settled: new Set(), sent: [], turnBy: null, command: null, read: 0, waiters: new Set(),
-      calls: Promise.resolve(), restored: false, call: null, turnStarted: 0, turnFrom: 0,
+      calls: Promise.resolve(), restored: false, joined: [], turnStarted: 0, turnFrom: 0,
     }
     // A position past the log's end, kept before a write of it failed, would hide what comes next.
     if (meta.read !== undefined) entry.read = Math.min(meta.read, record.conversation.end)
@@ -510,25 +517,38 @@ export class HarnessInstrument {
         const text = unknownNote(this.harness)
         return background ? backgroundEnd({ reply: refusalText(text), note: text }) : refusalText(text)
       }
-      if (parsed.tool === "start") return await this.start(parsed, signals, call)
-      const entry = this.entries.find((e) => e.name === parsed.session)
-      if (entry === undefined) return refusalText(this.unknown(parsed.session))
-      return await this.queue(entry, () => {
-        switch (parsed.tool) {
-          case "send":
-            return this.sendImages(entry, parsed, signals, call)
-          case "interrupt":
-            return this.interrupt(entry)
-          case "stop":
-            return this.stop(entry)
-          case "history":
-            return this.history(entry, parsed, signals)
-        }
-      })
+      const done = await this.act(parsed, signals, call)
+      // A background call's turn is waited for outside its session's queue: the agent's other calls on the session,
+      // its interrupt and stop among them, never wait behind it.
+      return done instanceof TurnWait ? await done.wait() : done
     } finally {
       this.cuts.delete(cut)
       this.backgroundCuts.delete(cut)
     }
+  }
+
+  /** Runs `parsed` on its session's queue, a `start` on the session it opens; a background `start` or `send` gives back,
+   *  once its message went, how to wait for its turn's end (`TurnWait`). */
+  private async act(
+    parsed: Parsed,
+    signals: Signals,
+    call: { id: string; background: boolean } | null,
+  ): Promise<unknown> {
+    if (parsed.tool === "start") return await this.start(parsed, signals, call)
+    const entry = this.entries.find((e) => e.name === parsed.session)
+    if (entry === undefined) return refusalText(this.unknown(parsed.session))
+    return await this.queue(entry, () => {
+      switch (parsed.tool) {
+        case "send":
+          return this.sendImages(entry, parsed, signals, call)
+        case "interrupt":
+          return this.interrupt(entry)
+        case "stop":
+          return this.stop(entry)
+        case "history":
+          return this.history(entry, parsed, signals)
+      }
+    })
   }
 
   /** Call `callId`, sent again under its id: the turn it sent, waited for in background mode (`background`) or replied
@@ -630,7 +650,7 @@ export class HarnessInstrument {
     const entry: Entry = {
       id, name, record, created: now(), thread: null, state: "starting", error: null, open: [], settled: new Set(),
       sent: [], turnBy: null, command: null, read: 0, waiters: new Set(), calls: Promise.resolve(), restored: false,
-      call: null, turnStarted: 0, turnFrom: 0,
+      joined: [], turnStarted: 0, turnFrom: 0,
     }
     this.entries.push(entry)
     this.host.list(this.listing(entry))
@@ -743,7 +763,8 @@ export class HarnessInstrument {
 
   /** Sends `message` and `images` as the driver's, then waits for the turn that takes it; nothing is sent once the
    *  owner has interrupted the call. A session an earlier office left continues first. The call's id (`call`) is kept
-   *  in the record before the message goes; a background call waits for its turn's end (`ended`). */
+   *  in the record before the message goes; a background call gives back how to wait for its turn's end (`ended`),
+   *  which its caller does outside the session's queue. */
   private async send(
     entry: Entry,
     message: string,
@@ -782,8 +803,8 @@ export class HarnessInstrument {
       return this.reply(entry, { refused: why })
     }
     // The turn that takes it ends this call: a message mid-turn joins the turn under way.
-    if (sent !== null) entry.call = sent
-    if (sent !== null && call?.background === true) return await this.ended(sent, signals)
+    if (sent !== null) entry.joined.push(sent)
+    if (sent !== null && call?.background === true) return new TurnWait(() => this.ended(sent, signals))
     // Written before the send returned, and perhaps settled already: the turn may have ended meanwhile.
     const mine = entry.sent[before]
     const taken = () => (mine !== undefined && entry.settled.has(mine)) || entry.state === "waiting" || finished(entry)
@@ -947,23 +968,25 @@ export class HarnessInstrument {
   }
 
   /** The session's state changed: when no turn runs, its messages settle into the record; once it finishes, the
-   *  record ends. The harness's own id for it is kept once it has one. The call whose message the turn took gets its
+   *  record ends. The harness's own id for it is kept once it has one. Each call whose message the turn took gets its
    *  end note, which the record keeps; one its worker let go tells the host. */
   private state(entry: Entry, state: ThreadState): void {
     entry.state = state
-    let ended: Sent | null = null
+    let ended: Sent[] = []
     if (state === "idle" || state === "ended" || state === "failed") {
       const settled = entry.open
       entry.open = []
       for (const m of settled) entry.settled.add(m.id)
       entry.record.add(settled, (author) => this.host.label(author))
       if (state === "failed") entry.error ??= lastError(settled)
-      const sent = entry.call
-      if (sent !== null && (settled.length > 0 || state !== "idle")) {
-        sent.text = this.noteText(entry, state, settled)
-        entry.record.ended(sent.id, sent.text)
-        entry.call = null
-        ended = sent
+      if (entry.joined.length > 0 && (settled.length > 0 || state !== "idle")) {
+        const text = this.noteText(entry, state, settled)
+        ended = entry.joined
+        entry.joined = []
+        for (const sent of ended) {
+          sent.text = text
+          entry.record.ended(sent.id, text)
+        }
       }
       entry.turnBy = null
       entry.command = null
@@ -973,14 +996,12 @@ export class HarnessInstrument {
     if (state === "ended" || state === "failed") entry.record.end(state, entry.error)
     this.host.changed(entry.id)
     this.wake(entry)
-    if (ended !== null) {
-      ended.done.resolve()
-      if (ended.detached && !this.closed) {
-        try {
-          this.host.unattached?.()
-        } catch {
-          // The host can't move the run now; its next advance takes the end anyway.
-        }
+    for (const sent of ended) sent.done.resolve()
+    if (ended.some((sent) => sent.detached) && !this.closed) {
+      try {
+        this.host.unattached?.()
+      } catch {
+        // The host can't move the run now; its next advance takes the end anyway.
       }
     }
   }

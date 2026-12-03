@@ -898,6 +898,43 @@ test("Esc and the chat's cut leave a background call's turn running; its cancel 
   thread.answer("Done.")
 })
 
+test("a background turn holds no other call on its session: a read, a second message and the driver's interrupt act at once", async () => {
+  const m = background()
+  const starting = m.raw("start", { message: "Fix the build." }, { callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  expect(await m.call("history", { codex: "codex 1", wait: 0.05 })).toMatchObject({ codex: "codex 1", status: "running" })
+  // A second message joins the turn under way; both calls end with it.
+  const joined = await m.call("send", { codex: "codex 1", message: "And the docs.", wait: 0.05 }, { callId: "r/n/2/0" })
+  expect(joined).toMatchObject({ codex: "codex 1", status: "running" })
+  expect(thread.sent).toEqual(["Fix the build.", "And the docs."])
+  // The driver stops its own runaway turn.
+  expect(await m.call("interrupt", { codex: "codex 1" })).toMatchObject({ codex: "codex 1", status: "idle" })
+  expect(thread.interrupts).toBe(1)
+  expect(endOf(await starting).note.split("\n")[0]).toBe("codex 1: the turn on `Fix the build.` was interrupted")
+  // The record keeps both calls' ends, so neither is left open.
+  const calls = readCodexRecord(m.host.recordDir(thread.id))!.calls!
+  expect(calls.map((c) => [c.call, c.text?.split("\n")[0]])).toEqual([
+    ["r/n/1/0", "codex 1: the turn on `Fix the build.` was interrupted"],
+    ["r/n/2/0", "codex 1: the turn on `Fix the build.` was interrupted"],
+  ])
+})
+
+test("a background turn leaves the driver's stop, and Esc on a read waiting for the turn, to act at once", async () => {
+  const m = background()
+  const starting = m.raw("start", { message: "Fix the build." }, { callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  const esc = new AbortController()
+  const reading = m.call("history", { codex: "codex 1", wait: 120 }, { interrupted: esc.signal })
+  await Bun.sleep(20)
+  esc.abort()
+  expect(await reading).toMatchObject({ codex: "codex 1", status: "running" })
+  expect(thread.busy).toBe(true)
+  expect(await m.call("stop", { codex: "codex 1" })).toMatchObject({ codex: "codex 1", status: "ended" })
+  expect(endOf(await starting).note.split("\n")[0]).toBe("codex 1: the turn on `Fix the build.` ended: the session ended")
+})
+
 test("a call its worker let go leaves its turn running; its end tells the host, and a call sent again never sends twice", async () => {
   const m = background()
   const abort = new AbortController()
