@@ -9,6 +9,7 @@ import { type FileLock, FileLockError, lockFile } from "@ngocbh/yian/platform"
 import { type TakeInbox, takeInboxes } from "@ngocbh/yian/run"
 import { pending } from "@ngocbh/yian/tools"
 import {
+  type BackgroundCall,
   type Event,
   type Message,
   type Person,
@@ -612,6 +613,22 @@ export class LocalHost {
         this.#gate.closed(String(callId))
       }
     })
+  }
+
+  /** The run's background calls still open, which Ctrl+X Ctrl+K would cancel: none. A call moves to the background
+   *  only from an agent that sets `background_tools` and a tool that declares `background:`, and a built-in session
+   *  has neither: its flows set no `background_tools`, and its terminal, of PTY shells, runs every command in the
+   *  foreground. Refused as Esc is: 409 `ending` while the session ends, `not_live` once it has. */
+  backgroundCalls(): BackgroundCall[] {
+    this.#live()
+    return []
+  }
+
+  /** Ctrl+X Ctrl+K: cancels the run's background calls still open, of which there are none (`backgroundCalls`), and
+   *  says so. Refused as Esc is. */
+  cancelBackground(): { cancelled: number } {
+    this.#live()
+    return { cancelled: 0 }
   }
 
   /** End: interrupts a busy reply, closes the inbox, and the run and its worker end. A worker that hasn't ended
