@@ -6,7 +6,7 @@ import { checkInputs, type ComposedFlow, inputSchema } from "@ngocbh/yian"
 import { logJson } from "@ngocbh/yian/run"
 import { type SopForm, sopName, type ThreadInboxes } from "@opencorp/protocol"
 import { type FlowShape, flowShape } from "../../company/flow_shape.ts"
-import { loadConfined } from "../../company/flows.ts"
+import { loadConfined, readFault } from "../../company/flows.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
@@ -47,28 +47,36 @@ export function inboxSchemas(flow: ComposedFlow, shape: FlowShape = flowShape(fl
   return { message: shape.message, inboxes }
 }
 
-/** The forms of the SOPs `handle` lists in `repo`, the commit checked out at `pin`, in their order: each one's name,
- *  its flow's description, and the schema of its start (`startSchema`). One whose flow doesn't load, or whose inputs
- *  have no JSON Schema, has no form: `log` says why, by the error's type. */
+/**
+ * The forms of the SOPs `handle` lists in `repo`, the commit checked out at `pin`, in their order: each one's name,
+ * its flow's description, and the schema of its start (`startSchema`). One whose flow doesn't load, or whose inputs
+ * have no JSON Schema, has no form: `log` says why, by the error's type. A fault that may pass (`readFault`), such as
+ * too many open files, is thrown, never taken for a flow that doesn't load: the forms at one commit are always the
+ * same, since `sop_start`'s schema is built from them, and Yian refuses a resumed run whose tools changed. `load`
+ * loads a flow confined to `pin` (`loadConfined`).
+ */
 export async function sopForms(
   repo: CompanyRepo,
   pin: string,
   handle: string,
   log: (line: string) => void,
+  { load = loadConfined }: { load?: (root: string, file: string) => Promise<ComposedFlow> } = {},
 ): Promise<SopForm[]> {
   const forms: SopForm[] = []
   for (const entry of repo.people.get(handle)?.sops ?? []) {
     const name = sopName(entry)
     let flow: ComposedFlow
     try {
-      flow = await loadConfined(pin, path.join(pin, personFlow(handle, entry.flow)))
+      flow = await load(pin, path.join(pin, personFlow(handle, entry.flow)))
     } catch (error) {
+      if (readFault(error)) throw error
       log(`the SOP ${name} of @${handle} has no form: its flow doesn't load (${errorName(error)})`)
       continue
     }
     try {
       forms.push({ name, description: flow.description ?? null, inputs: startSchema(flow) })
     } catch (error) {
+      if (!(error instanceof RangeError)) throw error
       log(`the SOP ${name} of @${handle} has no form: its inputs have no JSON Schema (${errorName(error)})`)
     }
   }

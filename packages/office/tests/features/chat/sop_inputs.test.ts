@@ -3,7 +3,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { loadConfined } from "../../../src/company/flows.ts"
+import { loadConfined, UnopenedFile } from "../../../src/company/flows.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { inboxSchemas, sopForms, startSchema } from "../../../src/features/chat/sop_inputs.ts"
 import { tempDir } from "../../helpers.ts"
@@ -152,4 +152,25 @@ test("the forms of a person's SOPs: each that loads, in the order they list them
     "the SOP none of @minh has no form: its inputs have no JSON Schema (RangeError)",
   ])
   expect(await sopForms(loadRepo(root), root, "nobody", () => {})).toEqual([])
+})
+
+test("a fault that may pass while a flow loads is thrown, never taken for an SOP with no form", async () => {
+  const root = makeCompany({
+    "people/minh/summarize.yaml": TASK_SOP,
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }] }),
+  })
+  const lines: string[] = []
+  const faults = [
+    new UnopenedFile("people/minh/summarize.yaml can't be opened (EMFILE)", "EMFILE"),
+    Object.assign(new Error("read failed"), { code: "EIO", errno: -5 }),
+  ]
+  for (const fault of faults) {
+    const load = () => Promise.reject(fault)
+    await expect(sopForms(loadRepo(root), root, "minh", (line) => lines.push(line), { load })).rejects.toBe(fault)
+  }
+  expect(lines).toEqual([])
+  // One that stays is the flow's: it has no form.
+  const lasting = () => Promise.reject(new UnopenedFile("people/minh/summarize.yaml can't be opened (EACCES)", "EACCES"))
+  expect(await sopForms(loadRepo(root), root, "minh", (line) => lines.push(line), { load: lasting })).toEqual([])
+  expect(lines).toEqual(["the SOP summarize of @minh has no form: its flow doesn't load (UnopenedFile)"])
 })
