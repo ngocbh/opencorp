@@ -36,6 +36,8 @@ class Thread implements CodexThread {
   busy = false
   /** What `send` rejects with, when set. */
   refuse: Error | null = null
+  /** What `send` waits for first, when set. */
+  gate: Promise<void> | null = null
 
   constructor(
     readonly id: string,
@@ -55,6 +57,7 @@ class Thread implements CodexThread {
   }
 
   async send(text: string): Promise<unknown> {
+    await this.gate
     if (this.refuse) throw this.refuse
     this.sent.push(text)
     this.user(text, "minh")
@@ -925,21 +928,17 @@ test("a call its worker let go leaves its turn running; its end tells the host, 
   const resent = await m.call("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/2/0" })
   expect(resent).toMatchObject({ codex: "codex 1", status: "idle" })
   expect(thread.sent).toEqual(["Fix the build.", "Refactor it."])
-  // A call no session sent is new: it sends.
-  expect(m.codex.ran("r/n/7/0")).toBe(false)
 })
 
 test("stopDetached interrupts only the driver's turn whose call its worker let go, and its end tells no one", async () => {
   const m = background()
-  // A call its worker still has stops its own turn: stopDetached leaves it.
   const abort = new AbortController()
   const starting = m.raw("start", { message: "Fix the build." }, { signal: abort.signal, callId: "r/n/1/0" })
   const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
   await waitFor(() => thread.busy, { what: "the turn" })
-  await m.codex.stopDetached("r/n/1/0")
-  expect(thread.interrupts).toBe(0)
   abort.abort(new ToolAborted("detached"))
   await starting
+  expect(thread.interrupts).toBe(0)
   await m.codex.stopDetached("r/n/1/0")
   expect(thread.interrupts).toBe(1)
   await waitFor(() => !thread.busy, { what: "the turn to stop" })
@@ -955,6 +954,85 @@ test("stopDetached interrupts only the driver's turn whose call its worker let g
   await m.codex.stopDetached("r/n/2/0")
   expect(thread.interrupts).toBe(1)
   thread.answer("Done.")
+})
+
+test("stopDetached of a call its worker still has interrupts its turn once the worker lets it go", async () => {
+  const m = background()
+  const abort = new AbortController()
+  const starting = m.raw("start", { message: "Fix the build." }, { signal: abort.signal, callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  // Yian settled the call (cancelled, or its run ended) while its worker still had it: the turn runs on until then.
+  await m.codex.stopDetached("r/n/1/0")
+  expect(thread.interrupts).toBe(0)
+  abort.abort(new ToolAborted("detached"))
+  await starting
+  await waitFor(() => thread.interrupts === 1, { what: "the turn to stop" })
+  await waitFor(() => !thread.busy, { what: "the turn to end" })
+  await Bun.sleep(20)
+  expect(m.host.ends).toBe(0)
+})
+
+test("a call cancelled before its message goes sends nothing", async () => {
+  const m = background()
+  const { thread } = await started(m)
+  let open!: () => void
+  thread.gate = new Promise((resolve) => (open = resolve))
+  const holding = m.raw("send", { codex: "codex 1", message: "Hold the line." })
+  await Bun.sleep(20)
+  // Queued behind the send on its way: cancelled meanwhile, it never sends.
+  const abort = new AbortController()
+  const queued = m.raw("send", { codex: "codex 1", message: "Refactor it." }, { signal: abort.signal, callId: "r/n/2/0" })
+  abort.abort(new ToolAborted("cancelled"))
+  thread.gate = null
+  open()
+  await waitFor(() => thread.busy, { what: "the held turn" })
+  thread.answer("Held.")
+  await holding
+  expect(JSON.parse(String(await queued))).toMatchObject({ refused: "not sent: this call was cancelled" })
+  expect(thread.sent).toEqual(["Fix the build.", "Hold the line."])
+})
+
+test("a message that couldn't be sent settles its call: sent again, it answers the failure at once", async () => {
+  const m = background()
+  const { thread } = await started(m)
+  let fail!: () => void
+  thread.gate = new Promise((resolve) => (fail = resolve))
+  thread.refuse = new Error("the app-server closed")
+  const abort = new AbortController()
+  const sending = m.raw("send", { codex: "codex 1", message: "Refactor it." }, { signal: abort.signal, callId: "r/n/2/0" })
+  await Bun.sleep(20)
+  // Its worker let it go while the send was on its way, and the next advance takes it up.
+  abort.abort(new ToolAborted("detached"))
+  expect(m.codex.ran("r/n/2/0")).toBe(true)
+  const again = m.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/2/0" })
+  fail()
+  expect(JSON.parse(String(await sending))).toMatchObject({ refused: "the app-server closed" })
+  const end = endOf(await again)
+  expect(end.note).toBe('codex 1: your message `Refactor it.` wasn\'t sent: "the app-server closed"')
+  // Once more, and after a restart, the same: it never sends.
+  thread.refuse = null
+  expect(endOf(await m.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 3, callId: "r/n/2/0" })).note)
+    .toBe(end.note)
+  await m.codex.suspend()
+  const r = background(m.host.root)
+  expect(endOf(await r.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 3, callId: "r/n/2/0" })).note)
+    .toBe(end.note)
+  expect(thread.sent).toEqual(["Fix the build."])
+})
+
+test("a call sent again that neither this office nor a record knows sends nothing: its outcome is unknown", async () => {
+  const m = background()
+  const { thread } = await started(m)
+  expect(m.codex.ran("r/n/7/0")).toBe(false)
+  const unknown = "Not sent again: this call may have sent its message before, and the office has no record of it. " +
+    "Read the sessions' history (codex_history) to see what was sent before you send it again."
+  const send = await m.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/7/0" })
+  expect(endOf(send).note).toBe(unknown)
+  const start = await m.call("start", { message: "Fix the docs." }, { attempt: 2, callId: "r/n/8/0" })
+  expect(start).toEqual({ refused: unknown })
+  expect(thread.sent).toEqual(["Fix the build."])
+  expect(m.host.threads).toHaveLength(1)
 })
 
 test("after a restart, a call sent again answers that the office's stop cut its turn off, or with its end", async () => {

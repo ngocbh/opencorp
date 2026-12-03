@@ -432,6 +432,53 @@ test("stopDetached stops only a command whose call its worker let go, and its en
   expect(endOf(await held).note.split("\n")[0]).toBe("shell 2: `make docs` ended, exit 0")
 })
 
+test("stopDetached of a call its worker still has stops its command once the worker lets it go, and its end tells no one", async () => {
+  const { t, fake } = backgroundTerminal()
+  const abort = new AbortController()
+  const call = t.call("run", { command: "make all", why: "x" }, { background: true, signal: abort.signal, callId: "r/n/1/0" })
+  await waitFor(() => fake.running().includes("make all"), { what: "the command" })
+  // Yian settled the call (cancelled, or its run ended) while its worker still had it: the command runs on until then.
+  t.terminal.stopDetached("r/n/1/0")
+  await Bun.sleep(50)
+  expect(fake.running()).toEqual(["make all"])
+  abort.abort(new ToolAborted("detached"))
+  await call
+  await waitFor(() => fake.running().length === 0, { what: "the command to stop" })
+  await Bun.sleep(50)
+  expect(t.unattached.count).toBe(0)
+  expect(t.record("sh_1").commands).toMatchObject([{ command: "make all", call: "r/n/1/0", exit: null }])
+  // Its end note says why it stopped, for a re-attach that comes anyway.
+  const again = endOf(await t.call("run", { command: "make all", why: "x" }, { background: true, attempt: 2, callId: "r/n/1/0" }))
+  expect(again.note.split("\n")[0]).toBe("shell 1: `make all` ended with no exit code: its background call was cancelled")
+  expect(fake.commands).toEqual(["make all"])
+})
+
+test("a command its shell refused settles its call: sent again, it answers the refusal at once and runs nothing", async () => {
+  const { t, fake } = backgroundTerminal()
+  expect(json(endOf(await t.call("run", { command: "echo hi", why: "x" }, { background: true })).reply)).toMatchObject({ exit: 0 })
+  // The shell's record can't be written: the shell refuses the command, which never starts.
+  const folder = path.join(t.dir, "record-sh_1")
+  fs.chmodSync(folder, 0o500)
+  try {
+    const refused = await t.call("run", { command: "make all", why: "x", shell: "shell 1" }, { background: true, callId: "r/n/2/0" })
+    expect(json(refused)).toMatchObject({ refused: expect.stringContaining("the shell's record can't be written") })
+    expect(t.terminal.ran("r/n/2/0")).toBe(true)
+    const again = endOf(await t.call("run", { command: "make all", why: "x", shell: "shell 1" }, {
+      background: true, attempt: 2, callId: "r/n/2/0",
+    }))
+    expect(json(again.reply)).toMatchObject({ refused: expect.stringContaining("the shell's record can't be written") })
+    expect(again.note).toStartWith("shell 1: `make all` didn't run: the shell's record can't be written")
+    // In the foreground too.
+    const read = json(await t.call("run", { command: "make all", why: "x", shell: "shell 1", wait: 0 }, {
+      attempt: 3, callId: "r/n/2/0",
+    }))
+    expect(read).toMatchObject({ refused: expect.stringContaining("the shell's record can't be written") })
+  } finally {
+    fs.chmodSync(folder, 0o700)
+  }
+  expect(fake.commands).toEqual(["echo hi"])
+})
+
 test("a re-attach after an office restart answers from the shell's record, and a call no command ran runs", async () => {
   const before = backgroundTerminal()
   const abort = new AbortController()

@@ -6,7 +6,7 @@ import type { Message } from "@opencorp/protocol"
 import { expect, test } from "bun:test"
 import { CodexRecord, markInterrupted, readCodexRecord } from "../../../src/tools/codex/record.ts"
 import { CODEX } from "../../../src/tools/codex/tools.ts"
-import { ENTRY_CHARS, loadRecord } from "../../../src/tools/harness/record.ts"
+import { CALLS_MAX, ENTRY_CHARS, loadRecord } from "../../../src/tools/harness/record.ts"
 import { CLAUDE } from "../../../src/tools/claude/instrument.ts"
 import { tempDir } from "../../helpers.ts"
 
@@ -200,4 +200,24 @@ test("an entries file a crash cut short goes on with a line of its own, so the n
     { at: 0, author: "@minh", text: "Run the tests." },
     { at: 14, author: "codex", text: "All pass." },
   ])
+})
+
+test("a record keeps every background call whose turn hasn't ended; past the most it keeps, the oldest ended ones go", () => {
+  const dir = path.join(tempDir(), "r")
+  const record = new CodexRecord(dir, META)
+  record.call("r/n/0/0")
+  for (let n = 1; n <= CALLS_MAX + 5; n++) {
+    record.call(`r/n/${n}/0`)
+    if (n % 2 === 0) record.ended(`r/n/${n}/0`, `turn ${n} ended`)
+  }
+  const calls = readCodexRecord(dir)!.calls!
+  expect(calls).toHaveLength(CALLS_MAX)
+  // Every open one stays, the first among them; the ended ones kept are the newest.
+  const open = calls.filter((c) => c.text === undefined).map((c) => c.call)
+  expect(open).toEqual(["r/n/0/0", ...Array.from({ length: 19 }, (_, i) => `r/n/${2 * i + 1}/0`)])
+  expect(calls.at(-1)).toEqual({ call: `r/n/${CALLS_MAX + 5}/0` })
+  // All open: none goes.
+  const full = new CodexRecord(path.join(tempDir(), "r"), META)
+  for (let n = 1; n <= CALLS_MAX + 2; n++) full.call(`r/n/${n}/0`)
+  expect(readCodexRecord(full.dir)!.calls).toHaveLength(CALLS_MAX + 2)
 })

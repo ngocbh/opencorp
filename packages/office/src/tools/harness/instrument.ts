@@ -24,9 +24,11 @@
  *  interrupted or failed) and the end of the harness's last message, which yian signs by its label (`<session> turn`,
  *  which yian numbers). Esc and `cutCalls` never cut it; its cancel, its time limit or its run's stop interrupt the turn
  *  the driver started. The record keeps each call's id before its message goes, and its end note once its turn ended
- *  (`calls`). A call sent again under its id (a re-attach after its worker let it go, or a resume after a crash) never
- *  sends again: it waits for its turn, or answers from its end, or, after an office restart, says the stop cut its turn
- *  off. A turn that ends while no call waits on it, its call let go, tells the host (`unattached`).
+ *  (`calls`), or that its message couldn't be sent. A call sent again under its id (a re-attach after its worker let it
+ *  go, or a resume after a crash) never sends again: it waits for its turn, or answers from its end, or, after an office
+ *  restart, says the stop cut its turn off; one neither knows sends nothing, its outcome unknown. A turn that ends while
+ *  no call waits on it, its call let go, tells the host (`unattached`). A call yian settles with no call left to stop
+ *  its turn (`stopDetached`) interrupts the driver's turn, at once if its worker let it go, else once it does.
  *
  *  **Esc and cut-off calls.** A call's `interrupted` signal (the owner's Esc in the chat) interrupts the turn the call
  *  waits on, and the call replies once that turn has stopped, with what the harness did so far. `cutCalls` (the chat's
@@ -220,6 +222,12 @@ const OWNERS_TURN = "the owner started this turn, and the owner's word wins: onl
 const LET_GO = "this call's worker let it go; its turn goes on"
 const NOT_SENT = "not sent: the owner interrupted you (Esc)"
 const NOT_SENT_CUT = "not sent: this chat's run stopped"
+/** Why a call that ended before its message went sent nothing, by why it ended. */
+const NOT_SENT_ENDED = {
+  cancelled: "not sent: this call was cancelled",
+  timed_out: "not sent: this call reached its time limit",
+  stopped: "not sent: this chat's run stopped",
+} as const
 
 /** Why a call's wait was cut: the chat's run stopped (`cutCalls`), the instrument closed (`close`), or the office
  *  stopped (`suspend`). */
@@ -257,9 +265,11 @@ interface Entry {
   turnFrom: number
 }
 
-/** A `start` or `send` of the driver's, by its yian call id: its session, its turn's end note once that turn ended
- *  (settling `done`), whether it moved to the background, and whether its worker let it go (`detached`). */
+/** A `start` or `send` of the driver's, by its yian call id: its session, its turn's end note once that turn ended or
+ *  its message couldn't be sent (settling `done`), whether it moved to the background, and whether its worker let it go
+ *  (`detached`). */
 interface Sent {
+  readonly id: string
   readonly entry: Entry
   text: string | null
   readonly done: PromiseWithResolvers<void>
@@ -280,6 +290,9 @@ export class HarnessInstrument {
   private readonly backgroundCuts = new Set<AbortController>()
   /** The driver's `start` and `send` calls this instrument sent, by yian call id. */
   private readonly sent = new Map<string, Sent>()
+  /** The background calls yian settled while their worker still had them (`stopDetached`): once it lets one go, the
+   *  driver's turn it waits on stops rather than runs on. */
+  private readonly settled = new Set<string>()
   private made = 0
   private closed = false
   /** Whether the chat's records have been taken (`load`). */
@@ -327,13 +340,19 @@ export class HarnessInstrument {
     this.cut("run")
   }
 
-  /** The run of background call `callId` ended or was replaced, which cancelled the call: interrupts the turn it waits
-   *  on, as its cancel does, when its worker let it go (`detached`), so no call is left to stop it and its end would be
-   *  dropped. Only a turn the driver started: the owner's goes on. A call its worker still has stops its turn itself.
-   *  Resolves once the turn stopped, or after a few seconds; nothing once it ended. */
+  /** Yian settled background call `callId` (cancelled, its run ended or was replaced, or a re-attach of it was refused
+   *  or lost), and no call is left to stop its turn: interrupts the turn it waits on, as its cancel does, when its worker
+   *  let it go (`detached`), so its end, which no one would take, isn't dropped while it runs on. Only a turn the driver
+   *  started: the owner's goes on. A call its worker still has is stopped by its own abort, or, should the worker let it
+   *  go first, as it does. Resolves once the turn stopped, or after a few seconds; nothing for a call that sent nothing,
+   *  nor once its turn ended. */
   async stopDetached(callId: string): Promise<void> {
     const sent = this.sent.get(callId)
-    if (sent === undefined || !sent.detached || sent.text !== null) return
+    if (sent === undefined || sent.text !== null) return
+    if (!sent.detached) {
+      this.settled.add(callId)
+      return
+    }
     // Its end goes to no one now: not to the host either, which would move a run that no longer has the call.
     sent.detached = false
     const { entry } = sent
@@ -483,10 +502,13 @@ export class HarnessInstrument {
       : { interrupted: options.interrupted, cut: cut.signal, steered: options.steered }
     const call = moves && options.callId !== undefined ? { id: options.callId, background } : null
     try {
-      // Sent again under its id: it takes up the turn it sent, never sending twice.
+      // Sent again under its id: it takes up the turn it sent, never sending twice. One that neither this office nor a
+      // record knows may still have sent its message (its record couldn't be written, say), so it sends nothing.
       if (call !== null && (options.attempt ?? 1) > 1) {
         const again = await this.again(call.id, background, signals)
         if (again !== null) return again
+        const text = unknownNote(this.harness)
+        return background ? backgroundEnd({ reply: refusalText(text), note: text }) : refusalText(text)
       }
       if (parsed.tool === "start") return await this.start(parsed, signals, call)
       const entry = this.entries.find((e) => e.name === parsed.session)
@@ -510,8 +532,8 @@ export class HarnessInstrument {
   }
 
   /** Call `callId`, sent again under its id: the turn it sent, waited for in background mode (`background`) or replied
-   *  on at once, or its end once it came, here or in its session's record; after an office restart, that the stop cut
-   *  its turn off. Null when it sent nothing, and it runs as a new call. */
+   *  on at once, or its end once it came (or that its message couldn't be sent), here or in its session's record; after
+   *  an office restart, that the stop cut its turn off. Null when neither knows it. */
   private async again(callId: string, background: boolean, signals: Signals): Promise<unknown> {
     const sent = this.sent.get(callId)
     if (sent !== undefined) {
@@ -562,7 +584,7 @@ export class HarnessInstrument {
         return this.reply(entry, { note })
       }
       const why = abortWhy(signals.abort) ?? "stopped"
-      if (why === "detached") {
+      if (why === "detached" && !this.settled.has(sent.id)) {
         sent.detached = true
         return refusalText(LET_GO)
       }
@@ -737,22 +759,27 @@ export class HarnessInstrument {
     if (entry.thread === null || finished(entry)) return this.reply(entry, { refused: `${entry.name} has ${entry.state}` })
     if (signals.interrupted?.aborted) return this.reply(entry, { refused: NOT_SENT })
     if (signals.cut.aborted) return this.reply(entry, { refused: NOT_SENT_CUT })
+    // Cancelled, timed out or stopped on its way here; one its worker let go still sends, for a re-attach to take up.
+    const ended = abortWhy(signals.abort)
+    if (ended !== null && ended !== "detached") return this.reply(entry, { refused: NOT_SENT_ENDED[ended] })
     const before = entry.sent.length
     let sent: Sent | null = null
     if (call !== null) {
-      sent = { entry, text: null, done: Promise.withResolvers<void>(), moved: false, detached: false }
+      sent = { id: call.id, entry, text: null, done: Promise.withResolvers<void>(), moved: false, detached: false }
       this.sent.set(call.id, sent)
       try {
         entry.record.call(call.id)
       } catch {
-        // meta.json can't be written: only a re-attach after a restart can't answer from it.
+        // meta.json can't be written: a re-attach after a restart then sends nothing, its outcome unknown.
       }
     }
     try {
       await entry.thread.send(message, images)
     } catch (error) {
-      if (call !== null) this.sent.delete(call.id)
-      return this.reply(entry, { refused: (error as Error).message })
+      const why = (error as Error).message
+      // Settled, so a re-attach on its way answers this, and never waits for a turn that won't come.
+      if (sent !== null) this.unsent(sent, message, why)
+      return this.reply(entry, { refused: why })
     }
     // The turn that takes it ends this call: a message mid-turn joins the turn under way.
     if (sent !== null) entry.call = sent
@@ -761,6 +788,18 @@ export class HarnessInstrument {
     const mine = entry.sent[before]
     const taken = () => (mine !== undefined && entry.settled.has(mine)) || entry.state === "waiting" || finished(entry)
     return await this.waitTurn(entry, taken, waitMs, signals)
+  }
+
+  /** `sent`'s message, `message`, couldn't be sent (`why`): its end is that, here and in its session's record. */
+  private unsent(sent: Sent, message: string, why: string): void {
+    const quoted = JSON.stringify(oneLine(why, NOTE_TEXT))
+    sent.text = `${sent.entry.name}: your message \`${oneLine(message, NOTE_TEXT)}\` wasn't sent: ${quoted}`
+    try {
+      sent.entry.record.ended(sent.id, sent.text)
+    } catch {
+      // meta.json can't be written: this office still answers from `sent`.
+    }
+    sent.done.resolve()
   }
 
   /** Waits until `taken`, the wait, a steer for the driver or a signal. On the owner's Esc, and when the chat's run
@@ -922,8 +961,7 @@ export class HarnessInstrument {
       const sent = entry.call
       if (sent !== null && (settled.length > 0 || state !== "idle")) {
         sent.text = this.noteText(entry, state, settled)
-        const id = [...this.sent].find(([, each]) => each === sent)?.[0]
-        if (id !== undefined) entry.record.ended(id, sent.text)
+        entry.record.ended(sent.id, sent.text)
         entry.call = null
         ended = sent
       }
@@ -1149,6 +1187,12 @@ function lastError(messages: readonly Message[]): string | null {
 }
 
 /** The end of a turn of session `name` that an earlier office's stop cut off, as a re-attach of its call answers. */
+/** What a call sent again that no office knows answers: it sends nothing, since it may have sent before. */
+function unknownNote(harness: Harness): string {
+  return "Not sent again: this call may have sent its message before, and the office has no record of it. Read the " +
+    `sessions' history (${harness.kind}_history) to see what was sent before you send it again.`
+}
+
 function cutOffNote(harness: Harness, name: string): string {
   return `${name}: its turn was stopped when the office stopped\nThe office has restarted since; ` +
     `${harness.kind}_send continues the session where it was.`

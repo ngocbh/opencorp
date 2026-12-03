@@ -48,7 +48,7 @@ export interface RecordedCall {
   text?: string
 }
 
-/** The most background calls a record keeps; past it, the oldest goes. */
+/** The most background calls a record keeps; past it, the oldest whose turn ended goes, and none still open. */
 export const CALLS_MAX = 32
 
 /** The turn under way: who started it, as the author of the message that started it. */
@@ -284,11 +284,18 @@ export class HarnessRecord {
     this.#trySave()
   }
 
-  /** Keeps yian call `callId`, a background call of the driver's, before its message goes; the calls before stay. */
+  /** Keeps yian call `callId`, a background call of the driver's, before its message goes. Past `CALLS_MAX` the oldest
+   *  calls whose turns ended go; one still open stays, so a re-attach of it never sends again. */
   call(callId: string): void {
-    const calls = this.#file.calls ?? []
+    const calls = [...(this.#file.calls ?? [])]
     if (calls.some((kept) => kept.call === callId)) return
-    this.#file.calls = [...calls, { call: callId }].slice(-CALLS_MAX)
+    calls.push({ call: callId })
+    while (calls.length > CALLS_MAX) {
+      const ended = calls.findIndex((kept) => kept.text !== undefined)
+      if (ended === -1) break
+      calls.splice(ended, 1)
+    }
+    this.#file.calls = calls
     this.#trySave()
   }
 

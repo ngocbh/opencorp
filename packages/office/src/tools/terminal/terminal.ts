@@ -41,8 +41,10 @@
  *  its label (`<shell> cmd`, which yian numbers). Esc and `interruptWaits` never cut it; its cancel, its time limit
  *  or its run's stop stop its command. A worker that lets it go (`detached`) leaves the command running: the run's
  *  next advance runs the call again under its id (a re-attach), which waits for that command, or answers from its end
- *  or, after an office restart, from its shell's record (the host's `recorded`), and never runs it twice. A command
- *  that ends while no call waits on it tells the host (`unattached`), so the run moves on and takes its end.
+ *  or, after an office restart, from its shell's record (the host's `recorded`), and never runs it twice; one its shell
+ *  refused answers that refusal. A command that ends while no call waits on it tells the host (`unattached`), so the
+ *  run moves on and takes its end. A call yian settles with no call left to stop its command (`stopDetached`) stops
+ *  it, at once if its worker let it go, else once it does.
  *
  *  **What is kept.** Each shell's record keeps the commands it ran, who ran them, when, and each one's exit; why a
  *  command ran or was refused, and the reply the agent read, are in the run's log.
@@ -171,6 +173,8 @@ interface Declared {
 
 /** What a call returns when its stop came after the gate let it run, before it started. */
 const STOPPED = "Not run: stopped before it started."
+/** Why a command the shell took never started, when the shell didn't say. */
+const NO_START = "the shell didn't start it"
 const CLOSED = "this terminal has closed"
 /** What a call is refused with when the gate decided nothing for it, or something else. */
 const NO_DECISION = "no permission check decided this call"
@@ -294,8 +298,12 @@ export class Terminal {
   /** The calls running now, each stopped by its controller: `interruptWaits` ends them. A background call is never
    *  among them. */
   private readonly calls = new Set<AbortController>()
-  /** The shell each `run` call runs in, by its call id, from its start; and the command it ran, once started. */
-  private readonly runs = new Map<string, { entry: Entry; running: Running | null }>()
+  /** The shell each `run` call runs in, by its call id, from its start; the command it ran, once started; and, for a
+   *  background call whose command the shell refused, its reply and note, which a call sent again answers with. */
+  private readonly runs = new Map<string, { entry: Entry; running: Running | null; refused?: BackgroundEnd }>()
+  /** The background calls yian settled while their worker still had them (`stopDetached`): once it lets one go, its
+   *  command stops rather than runs on, and one not started yet runs none. */
+  private readonly settled = new Set<string>()
   private made = 0
   private closed = false
 
@@ -337,10 +345,12 @@ export class Terminal {
     return Object.fromEntries(TOOLS.map((name) => [name, tool(name)])) as Record<ToolName, TerminalTool>
   }
 
-  /** Whether yian call `callId` is a `run` this terminal ran, or its shell's record says it ran: sent again, it only
-   *  waits for that command or answers from it, so the gate needn't decide it again. */
+  /** Whether yian call `callId` is a `run` this terminal ran, or its shell refused in the background, or its shell's
+   *  record says it ran: sent again, it only waits for that command or answers from it, so the gate needn't decide it
+   *  again. */
   ran(callId: string): boolean {
-    return this.runs.get(callId)?.running != null || (this.host.recorded?.(callId) ?? null) !== null
+    const known = this.runs.get(callId)
+    return known?.running != null || known?.refused !== undefined || (this.host.recorded?.(callId) ?? null) !== null
   }
 
   /** Where `shell` (by id, or by name, as a card names it) runs, as the gate reads it, or a new shell when it names
@@ -429,15 +439,21 @@ export class Terminal {
     for (const call of [...this.calls]) call.abort()
   }
 
-  /** The run of background call `callId` ended or was replaced, which cancelled the call: stops the command it runs,
-   *  as its cancel does, when its worker let it go (`detached`), so no call is left to stop it and its end would be
-   *  dropped. A call its worker still has stops its command itself. Nothing once the command ended. */
+  /** Yian settled background call `callId` (cancelled, its run ended or was replaced, or a re-attach of it was refused
+   *  or lost), and no call is left to stop its command: stops it, as its cancel does, when its worker let it go
+   *  (`detached`), so its end, which no one would take, isn't dropped while it runs on. A call its worker still has is
+   *  stopped by its own abort, or, should the worker let it go first, as it does; one that hasn't started its command
+   *  runs none. Nothing for a call this terminal never had, nor once its command ended. */
   stopDetached(callId: string): void {
     const known = this.runs.get(callId)
-    const running = known?.running
-    const shell = known?.entry.shell
-    if (known === undefined || running == null || shell == null || !running.detached || running.end !== null) return
-    if (known.entry.running !== running) return
+    if (known === undefined || known.refused !== undefined) return
+    const running = known.running
+    const shell = known.entry.shell
+    if (running === null || !running.detached) {
+      if (running?.end == null) this.settled.add(callId)
+      return
+    }
+    if (shell === null || running.end !== null || known.entry.running !== running) return
     // Its end goes to no one now: not to the host either, which would move a run that no longer has the call.
     running.detached = false
     running.stopped ??= CALL_ENDED.cancelled
@@ -606,6 +622,7 @@ export class Terminal {
     parsed: Parsed & { tool: "run" },
     call: Call,
   ): Promise<string | (() => Promise<string | BackgroundEnd>)> {
+    if (call.callId !== undefined && this.settled.has(call.callId)) return STOPPED
     const from = shell.viewEnd()
     const running: Running = {
       command: parsed.command, started: performance.now(), from, read: shell.peek(from, 0).cursor, seen: false,
@@ -620,7 +637,16 @@ export class Terminal {
     // Refused by the shell itself: it never started.
     if (!running.seen && entry.running === running) entry.running = null
     if (call.background) {
-      if (!running.seen || reply.refused !== undefined) return this.text(entry, shell, reply)
+      if (!running.seen || reply.refused !== undefined) {
+        const text = this.text(entry, shell, reply)
+        // Settled: a call sent again under its id answers this, and never waits for a command that didn't start.
+        if (call.callId !== undefined) {
+          const why = reply.refused ?? NO_START
+          const note = `${entry.name}: \`${oneLine(parsed.command, NOTE_COMMAND)}\` didn't run: ${why}`
+          this.runs.set(call.callId, { entry, running: null, refused: backgroundEnd({ reply: text, note }) })
+        }
+        return text
+      }
       return () => this.ended(entry, shell, running, call.signal)
     }
     if (!call.signal.aborted && running.seen && reply.refused === undefined && runsOn(reply)) {
@@ -676,11 +702,12 @@ export class Terminal {
     await until(running.ended.promise, signal)
     if (running.end === null) {
       const why = abortWhy(signal) ?? "stopped"
-      if (why === "detached") {
+      const settled = running.callId !== undefined && this.settled.has(running.callId)
+      if (why === "detached" && !settled) {
         running.detached = true
         return refusalText("this call's worker let it go; its command runs on")
       }
-      running.stopped ??= CALL_ENDED[why]
+      running.stopped ??= CALL_ENDED[why === "detached" ? "cancelled" : why]
       shell.stop()
       await within(running.ended.promise, STOP_WAIT_MS)
     }
@@ -705,6 +732,7 @@ export class Terminal {
     waitMs: number | null,
   ): Promise<string | BackgroundEnd | null> {
     const known = this.runs.get(callId)
+    if (known?.refused !== undefined) return waitMs !== null ? known.refused.reply : known.refused
     if (known !== undefined) {
       const { entry, running } = known
       const shell = entry.shell
