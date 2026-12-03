@@ -722,7 +722,7 @@ test("turn text takes only a str and skips the exit command", async () => {
   expect(seen).toEqual(["hi"])
 })
 
-test("a main run offers toolbox workspace terminal codex claude and company in that order", async () => {
+test("a main run offers toolbox workspace terminal codex claude company and sop in that order", async () => {
   const h = await makeHarness(await fakeLlm())
   const s = await stored(h)
   const groups = (await h.harness.spec(s)).groups({ session: s, runId: "run-1" })
@@ -734,6 +734,8 @@ test("a main run offers toolbox workspace terminal codex claude and company in t
     ["codex", []],
     ["claude", []],
     ["company", ["ask_question", "answer_question", "create_work_item", "comment"]],
+    // Empty: minh lists no SOP.
+    ["sop", []],
   ])
 })
 
