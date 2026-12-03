@@ -275,12 +275,14 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
       hire: (req: HireRequest) => post<HireResponse>("/people", req),
       setPassword: async (handle: string, req: SetPasswordRequest) =>
         call<Person>("PUT", `${person(handle)}/password`, req),
-      /** The SOPs of employee `handle` this person may start from the home screen, as listed at HEAD, each with its
-       *  start's form: the JSON Schema of the inputs it takes. */
+      /** The SOPs of employee `handle` this person may start outside a chat, as listed at HEAD, each with its start's
+       *  form: the JSON Schema of the inputs it takes. Fails with not_allowed unless this person is the CEO or up the
+       *  employee's manager chain. */
       sops: async (handle: string) => get<SopForm[]>(`${person(handle)}/sops`),
-      /** Starts an SOP thread of employee `handle` from the home screen, in folder `cwd`, as this person, whom it then
-       *  answers to; resolves with the thread, stored queued. Fails with invalid_inputs, unsafe_workspace, and as the
-       *  office refuses a start. */
+      /** Starts an SOP thread of employee `handle` outside a chat, in folder `cwd` and mode `mode` (auto unless given),
+       *  as this person, whom it then answers to; resolves with the thread, stored queued. Fails with not_allowed unless
+       *  this person is the CEO or up the employee's chain, with invalid_inputs, unsafe_workspace, and as the office
+       *  refuses a start. */
       startSop: async (handle: string, req: NewSopRequest) => post<Session>(`${person(handle)}/sops`, req),
     },
     devices: {
