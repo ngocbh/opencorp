@@ -1904,12 +1904,30 @@ test("a message the reply read before the cap cut it stays read, and isn't sent 
 test("End over the cap with a message the cut took back ends at once, with no model call", async () => {
   const fake = await fakeLlm()
   fake.script({ ...PRICEY, hold: 30 }, free("spare"))
-  const { h } = await cappedHarness(fake)
+  const { h, gate } = await cappedHarness(fake)
   const { id } = await start(h)
+  gate.watch(h)
   await steeredBeforeCut(h, fake, id)
-  await waitFor(() => atTheHold(h, id, 6), { what: "the hold" })
+  await waitFor(() => atTheHold(h, id, 6) && same(texts(h, id, "user"), ["hi", "more"]), { what: "the hold" })
   await h.harness.end(id)
   await waitFor(() => status(h, id) === "ended" && !running(h.registry, id), { what: "the end" })
+  expect(fake.requests()).toHaveLength(1)
+})
+
+test("End as the cap cuts the reply keeps the message the cut took back in the transcript, once, and calls no model", async () => {
+  const fake = await fakeLlm()
+  fake.script({ ...PRICEY, hold: 30 }, free("spare"))
+  const { h, gate } = await cappedHarness(fake)
+  const { id } = await start(h)
+  gate.watch(h)
+  await steeredBeforeCut(h, fake, id)
+  // End lands as the cut does, before the cut reply's worker rests and the message goes back.
+  await waitFor(() => gate.cuts() === 1, { what: "the cut" })
+  await h.harness.end(id)
+  await waitFor(() => status(h, id) === "ended" && !running(h.registry, id), { what: "the end" })
+  // Shown once, never answered: End's take reads it with the close, as any message waiting when a chat ends.
+  expect(texts(h, id, "user")).toEqual(["hi", "more"])
+  await Bun.sleep(500)
   expect(fake.requests()).toHaveLength(1)
 })
 

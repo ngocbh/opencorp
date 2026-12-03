@@ -1,6 +1,8 @@
 /** The run state the session actor writes: waiting (and on whom), busy, idle (Python's
  *  `tests/chat/test_waiting.py`). */
+import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
+import { withdraw } from "@ngocbh/yian/run"
 import { now, Question } from "@opencorp/protocol"
 import { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
@@ -529,6 +531,41 @@ test("raising the cap of a sleeping session frees it without a worker", async ()
   expect(o.kinds.slice(before)).toEqual(["advance"])
   expect(state(o, sid)).toEqual({ status: "idle", waiting_on: [], capped: false })
   expect(fake.requests()).toHaveLength(1)
+})
+
+test("a message the cap took back just before an office stop shows again at restore, unread, and calls no model", async () => {
+  const fake = await fakeLlm()
+  fake.script(PRICEY, free("after the raise"), free("spare"))
+  const gate = capGate()
+  const o = await chatOffice(fake, { prices: PRICES, groups: gate.groups })
+  const first = await startActor(o)
+  gate.watch(o)
+  await first.actor.prompt("hi")
+  const { sid } = first
+  await waitFor(() => status(o, sid) === "waiting" && capItem(o) !== undefined && !first.actor.hasWorker, {
+    what: "the hold",
+  })
+  // Over the cap the message waits in the log, unread.
+  await first.actor.prompt("one more thing")
+  await waitFor(() => texts(o, sid, "user").includes("one more thing") && !first.actor.hasWorker, {
+    what: "the held message",
+  })
+  const actor = await reopen(o, first.actor)
+  // The office stopped just after the cap's cut took the person's message back, before it went back.
+  const log = path.join(o.office.paths.runs, actor.runId!, "log.jsonl")
+  expect(await withdraw(log, "messages", { by: { kind: "user", name: CEO } })).toHaveLength(1)
+  expect(texts(o, sid, "user")).toEqual(["hi"])
+  await actor.restore()
+  await waitFor(() => texts(o, sid, "user").includes("one more thing") && !actor.hasWorker, { what: "the message back" })
+  expect(texts(o, sid, "user")).toEqual(["hi", "one more thing"])
+  const shown = o.transcript.messages(sid, session(o, sid).run_ids).find((m) => m.role === "user" && m.unread)
+  expect(shown?.parts).toContainEqual(expect.objectContaining({ type: "text", text: "one more thing" }))
+  expect(fake.requests()).toHaveLength(1)
+  // The raise's turn reads it once.
+  await actor.setCostCap(20)
+  await waitFor(() => texts(o, sid).includes("after the raise") && status(o, sid) === "idle", { what: "the turn" })
+  expect(fake.requests()).toHaveLength(2)
+  expect(JSON.stringify(fake.requests()[1]!.messages).split("one more thing")).toHaveLength(2)
 })
 
 test("a cap raise whose settle fails still stands", async () => {

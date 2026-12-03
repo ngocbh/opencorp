@@ -624,6 +624,9 @@ export class SessionActor implements LiveCalls {
   #hushed = false
   /** The keys of the people's sends the cap's cut took back that went back to the run (`#takenBack`). */
   readonly #rehomed = new Set<string>()
+  /** The cap's cut's withdraws (`#takeBack`), and what settles once the last one's reply arrives, until End no longer
+   *  needs them (`#takeBackSettled`). */
+  #takingBack: { readonly withdraws: readonly Pending[]; readonly arrived: PromiseWithResolvers<void> } | null = null
   /** Whether the run's background notes are held, as the workers were last told (`#syncHold`). */
   #holding = false
   /** The sends a person's withdraw or move takes back now, as `sendKeyOf` names them: no second one may start. */
@@ -2009,6 +2012,10 @@ export class SessionActor implements LiveCalls {
     } catch (error) {
       throw this.#cantEnd(error)
     }
+    // What the cap's cut took back goes back first, so the person's messages show, unread and unanswered, as any
+    // message the chat never answered: ahead of the close below and of any stop.
+    await this.#takeBackSettled()
+    if (this.#runId !== null && this.#capped()) await this.#takenBack(this.#runId, { ending: true })
     const run = this.#run
     const capped = this.#capped()
     const rests = this.#rested && !this.#wakesAgent(this.#waits ?? [])
@@ -2089,6 +2096,9 @@ export class SessionActor implements LiveCalls {
         // A start queued, or queued again here, asks for its slot within the restore, so the starts keep their order.
         if (this.#unadmitted) await this.#admit()
         this.#resumeMoves()
+        // Over the cap, what the cap's cut took back just before the office stopped goes back now, shown unread. Only
+        // then: no other session's log is read for it.
+        if (this.#runId !== null && !this.#finished && this.#capped()) await this.#takenBack(this.#runId)
       } catch (error) {
         this.#log(`session ${this.sessionId} can't be restored (${errorName(error)})`)
         // The office stops: the session stays as it was, for the next office.
@@ -4046,7 +4056,33 @@ export class SessionActor implements LiveCalls {
     const runId = run.runId
     const back = () => this.#post("the cap's withdraws", () => this.#takenBack(runId))
     withdraws.at(-1)!.answer.then(back, back)
+    this.#takingBack = { withdraws, arrived: Promise.withResolvers<void>() }
     for (const p of withdraws) await this.#give(p)
+  }
+
+  /** For End: waits until the cap's last withdraw, given to a worker, has its reply or its worker exited (at most
+   *  `TAKE_BACK_WAIT_MS`), so its log says what it took back. A withdraw still waiting for a job is dropped: what it
+   *  would take back stays in the inbox, which End's close reads unanswered. */
+  async #takeBackSettled(): Promise<void> {
+    const taking = this.#takingBack
+    this.#takingBack = null
+    if (taking === null) return
+    const waiting = new Set(taking.withdraws)
+    const kept = this.#next.filter((p) => !waiting.has(p))
+    if (kept.length < this.#next.length) {
+      for (const p of this.#next.filter((p) => waiting.has(p))) p.resolve(undefined)
+      this.#next.splice(0, this.#next.length, ...kept)
+    }
+    if (taking.withdraws.at(-1)!.reply !== null) return
+    const worker = this.#run?.worker
+    if (worker == null) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const bound = new Promise<void>((resolve) => (timer = setTimeout(resolve, TAKE_BACK_WAIT_MS)))
+    try {
+      await Promise.race([taking.arrived.promise, worker.wait().then(() => {}, () => {}), bound])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /**
@@ -4055,13 +4091,19 @@ export class SessionActor implements LiveCalls {
    * each, in the order they were sent, unchanged, under keys of their own (the run keeps the old ones), ahead of any
    * message sent since. Over the cap they wait in a job that only delivers, shown unread as a message sent then is,
    * and the turn after a raise reads them with the notes the cap held. A person's `/model` action goes back as the
-   * session's model now (`#retell`). Run again at a raise, so an office stop between the withdraw and the send loses
-   * none (they show again then). Nothing once the session ends or another run replaced `runId`.
+   * session's model now (`#retell`). Run again at a raise and at a restore over the cap, so an office stop between
+   * the withdraw and the send loses none, and by End (`ending`), which sends them ahead of its close and of any stop,
+   * so they show, unanswered. Nothing once the session finished or another run replaced `runId`.
    */
-  async #takenBack(runId: string): Promise<void> {
-    if (this.#finished || this.#ending || this.#runId !== runId) return
-    const chat = this.#chat
-    if (chat === null) return
+  async #takenBack(runId: string, { ending = false }: { ending?: boolean } = {}): Promise<void> {
+    if (this.#finished || (this.#ending && !ending) || this.#runId !== runId || this.#thread) return
+    let chat: ChatFlow
+    try {
+      chat = await this.#chatOf(this.#session())
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: the sends the cap took back can't go back (${errorName(error)})`)
+      return
+    }
     let taken: (ReturnType<typeof withdrawnSends>[number] & { inbox: string })[]
     try {
       const log = this.#logOf(runId)
@@ -4087,8 +4129,16 @@ export class SessionActor implements LiveCalls {
       back.push(new Pending(again))
     }
     if (back.length === 0) return
-    this.#next.unshift(...back)
-    await this.#flushNext()
+    if (!ending) {
+      this.#next.unshift(...back)
+      await this.#flushNext()
+      return
+    }
+    // Ahead of End's close and of any stop, and of the messages held since, which End refuses: a running worker
+    // takes them now, else they lead the job End spawns, whose take reads them with the close.
+    const held = this.#next.splice(0)
+    for (const p of back) await this.#give(p)
+    this.#next.push(...held)
   }
 
   /** The open "raise the cost cap" work item of the session's cap tree, its root's, if any. */
@@ -4168,6 +4218,7 @@ export class SessionActor implements LiveCalls {
     if (p === undefined) return
     p.reply = checkedReply(frame)
     p.late = run.outcome !== null
+    if (this.#takingBack?.withdraws.at(-1) === p) this.#takingBack.arrived.resolve()
     this.#post("deliver_reply", () => this.#replied(run, p))
   }
 
@@ -5429,6 +5480,9 @@ function backgroundOpen(person: string, target: string, open: readonly { readonl
       `${end}, or cancel ${one ? "it" : "them"} first (ctrl+x ctrl+k) and then switch.`,
   )
 }
+
+/** How long End waits, in ms, for the cap's withdraws to be answered before it closes the chat (`#takeBackSettled`). */
+const TAKE_BACK_WAIT_MS = 5_000
 
 /** `503 store_unwritable`: the office can't write its store, so the session's state can't change now. */
 function storeUnwritable(): HarnessError {
