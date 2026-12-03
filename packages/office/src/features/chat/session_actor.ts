@@ -622,6 +622,8 @@ export class SessionActor implements LiveCalls {
   readonly #approvals: ChatApprovals
   /** Whether Esc came since the last person's message: the run's background notes are held until the next one. */
   #hushed = false
+  /** The keys of the people's sends the cap's cut took back that went back to the run (`#takenBack`). */
+  readonly #rehomed = new Set<string>()
   /** Whether the run's background notes are held, as the workers were last told (`#syncHold`). */
   #holding = false
   /** The sends a person's withdraw or move takes back now, as `sendKeyOf` names them: no second one may start. */
@@ -2353,6 +2355,8 @@ export class SessionActor implements LiveCalls {
   async #wakeAfterRaise(session: SessionRecord): Promise<void> {
     // The background notes the cap held go now, and wake the run.
     this.#syncHold()
+    // So does what the cap's cut took back, should a stop have come before it went back.
+    if (this.#runId !== null) await this.#takenBack(this.#runId)
     if (this.#unadmitted) {
       await this.#admitQuietly()
       return
@@ -3993,9 +3997,10 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Over the cap, while `run`'s worker runs an advance that may call the model. A chat's reply is cut now (an
-   *  `interrupt` of each inbox Esc interrupts, `until: "now"`), at each charge, and its background notes are held
-   *  (`#syncHold`), so none starts a paid turn until a raise: the run is never stopped, so its background calls run on,
-   *  and a message queued before the cap reaches at most one more model call, whose charge cuts it in turn. A thread's
+   *  `interrupt` of each inbox Esc interrupts, `until: "now"`), at each charge, after the people's messages it hasn't
+   *  read are taken back (`#takeBack`), and its background notes are held (`#syncHold`), so neither starts a paid turn
+   *  until a raise: the run is never stopped, so its background calls run on. The cut reply stays cut; the turn after
+   *  a raise answers what was taken back and held, if anything. A thread's
    *  run is stopped, once: its flow would go on past a cut reply to its next node, and its agents run no background
    *  call the stop could end unless the company's flow lets them. So is a chat's while it ends: its background calls
    *  end with it anyway, and the stop's exit ends it over its cap (`ENDED_OVER_CAP`). */
@@ -4011,10 +4016,79 @@ export class SessionActor implements LiveCalls {
     }
     this.#post("the cap's cut", async () => {
       if (run !== this.#run || run.outcome !== null || this.#finished) return
+      // Taken back first: yian's cut stops only the reply at work, and the next turn would answer them over the cap.
+      await this.#takeBack(run)
       for (const inbox of await this.#escInboxes(this.#session())) {
         await this.#give(new Pending({ id: newId(), op: "interrupt", inbox, until: "now" }))
       }
     })
+  }
+
+  /** Before the cap's cut of `run`'s reply: takes back the people's messages its worker took for the chat's inbox and
+   *  queue that nothing has read yet (yian's `withdraw` of each sender's sends; never a note, whose sender is its
+   *  call, nor what the reply or a turn read), so the turn after the cut has none to answer over the cap. They wait
+   *  for the raise (`#takenBack`). */
+  async #takeBack(run: WorkerRun): Promise<void> {
+    const session = this.#session()
+    const chat = this.#chat
+    if (chat === null) return
+    const inboxes = (await this.#keepsQueue(session)) ? [chat.inbox, chat.queue] : [chat.inbox]
+    const senders = new Map<string, DeliveryBy>()
+    for (const { delivery } of run.given) {
+      if (delivery.op !== "send" || !inboxes.includes(delivery.inbox) || delivery.by?.kind !== "user") continue
+      senders.set(delivery.by.name, delivery.by)
+    }
+    if (senders.size === 0) return
+    const withdraws = [...senders.values()].flatMap((by) =>
+      inboxes.map((inbox) => new Pending({ id: newId(), op: "withdraw", inbox, by })),
+    )
+    // The last one's answer comes after the others': what they took back goes back then, or once its worker went.
+    const runId = run.runId
+    const back = () => this.#post("the cap's withdraws", () => this.#takenBack(runId))
+    withdraws.at(-1)!.answer.then(back, back)
+    for (const p of withdraws) await this.#give(p)
+  }
+
+  /**
+   * The people's sends the cap's cut took back from run `runId`'s inbox and queue (`#takeBack`), as its log records
+   * them (the log keeps them though a worker died before it answered), go back to the inbox each came from, once
+   * each, in the order they were sent, unchanged, under keys of their own (the run keeps the old ones), ahead of any
+   * message sent since. Over the cap they wait in a job that only delivers, shown unread as a message sent then is,
+   * and the turn after a raise reads them with the notes the cap held. A person's `/model` action goes back as the
+   * session's model now (`#retell`). Run again at a raise, so an office stop between the withdraw and the send loses
+   * none (they show again then). Nothing once the session ends or another run replaced `runId`.
+   */
+  async #takenBack(runId: string): Promise<void> {
+    if (this.#finished || this.#ending || this.#runId !== runId) return
+    const chat = this.#chat
+    if (chat === null) return
+    let taken: (ReturnType<typeof withdrawnSends>[number] & { inbox: string })[]
+    try {
+      const log = this.#logOf(runId)
+      taken = [chat.inbox, chat.queue]
+        .flatMap((inbox) => withdrawnSends(log, inbox).map((send) => ({ ...send, inbox })))
+        // A person's send: yian's own withdraw of a held note takes back a send its call made.
+        .filter((send) => send.by?.kind === "user")
+        .sort((a, b) => a.seq - b.seq)
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: a withdraw's sends can't be read (${errorName(error)})`)
+      return
+    }
+    const back: Pending[] = []
+    for (const { seq, message, by, inbox } of taken) {
+      const key = `cap_held:${runId}:${seq}`
+      if (this.#rehomed.has(key) || this.#ctx.transcript.keyed(runId, key)) continue
+      this.#rehomed.add(key)
+      if (modelAction(message, chat)) {
+        this.#retell = true
+        continue
+      }
+      const again: Delivery = { id: newId(), op: "send", inbox, event: message, key, ...byPerson(by!.name) }
+      back.push(new Pending(again))
+    }
+    if (back.length === 0) return
+    this.#next.unshift(...back)
+    await this.#flushNext()
   }
 
   /** The open "raise the cost cap" work item of the session's cap tree, its root's, if any. */
