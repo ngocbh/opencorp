@@ -175,6 +175,12 @@ export class EmployeeInstrument {
     this.#instrument.cutCalls()
   }
 
+  /** The run of background call `callId` ended or was replaced: interrupts the employee's turn it waits on when its
+   *  worker let it go (`HarnessInstrument.stopDetached`). */
+  stopDetached(callId: string): Promise<void> {
+    return this.#instrument.stopDetached(callId)
+  }
+
   /** The chat ended: ends every session of the chat, those an office restart left too, and takes its listing out. */
   close(): Promise<void> {
     return this.#instrument.close()

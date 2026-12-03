@@ -11,13 +11,15 @@ import { stringify } from "yaml"
 import { isInstrumentNote } from "@opencorp/protocol"
 import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import type { HarnessError } from "../../../src/runtime/sessions/state.ts"
-import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
+import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
+import { writePrivate } from "../../../src/util/private_files.ts"
 import { waitFor } from "../../helpers.ts"
 import {
   type ChatOffice,
   chatOffice,
   fakeLlm,
   makeActor,
+  newSession,
   noWorkersLeft,
   session,
   startActor,
@@ -380,4 +382,55 @@ test("cancel, then a switch to another connection starts the fresh run", async (
   await actor.prompt("go on")
   await waitFor(() => texts(o, sid).includes("On the other model.") && status(o, sid) === "idle", { what: "the reply" })
   expect(actor.runId).not.toBe(runId)
+})
+
+/** A session of minh's on `o` whose worker never parks: it exits once its run rests, letting its background calls go
+ *  (`detached`), as an idle or evicted worker does while the office runs on. Resolves once it rests after "build it",
+ *  its command running in the background. */
+async function letGo(o: ChatOffice): Promise<{ actor: SessionActor; sid: string }> {
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid, { keepMs: 0 })
+  await actor.start()
+  await waitFor(() => status(o, sid) === "idle", { what: "the first turn" })
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle" && !actor.hasWorker, {
+    what: "the run at rest, its worker gone",
+  })
+  return { actor, sid }
+}
+
+test("a fresh run stops the command of a background call whose worker let it go, and no note of it follows", async () => {
+  const fake = await fakeLlm()
+  fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." })
+  const { o, running } = await backgroundOffice(fake)
+  const { actor, sid } = await letGo(o)
+  expect(running()).toEqual(["make all"])
+  expect(actor.backgroundOpen().map((call) => call.label)).toEqual(["shell 1 cmd 1"])
+  const old = actor.runId
+  // The office connection's key changed: the next run call can't resume the run on it, and starts a fresh one.
+  const llm_config = { ...LLM_CONFIG, api_key: "sk-rekeyed" }
+  const officeJson = path.join(o.office.paths.office, "connections", "office.json")
+  await writePrivate(officeJson, JSON.stringify({ llm_config, env: fake.env(), prices: {} }))
+  await actor.prompt("go on")
+  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+  expect(actor.runId).not.toBe(old)
+  // No call of the old run is left to stop the command: the office stops it.
+  await waitFor(() => running().length === 0, { what: "the command to stop" })
+  await Bun.sleep(500)
+  expect(fake.requests()).toHaveLength(3)
+  expect(notes(o, sid)).toEqual([])
+  expect(actor.backgroundOpen()).toEqual([])
+})
+
+test("End stops the command of a background call whose worker let it go", async () => {
+  const fake = await fakeLlm()
+  fake.script(run("make all"), { content: "Started." })
+  const { o, running } = await backgroundOffice(fake)
+  const { actor, sid } = await letGo(o)
+  expect(running()).toEqual(["make all"])
+  await actor.end()
+  await waitFor(() => status(o, sid) === "ended", { what: "the end" })
+  await waitFor(() => running().length === 0, { what: "the command to stop" })
+  expect(fake.requests()).toHaveLength(2)
+  expect(notes(o, sid)).toEqual([])
 })

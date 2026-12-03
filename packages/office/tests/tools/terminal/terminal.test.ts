@@ -411,6 +411,27 @@ test("a call its worker let go leaves its command running; its end tells the hos
   expect(fake.commands).toEqual(["make all", "make two"])
 })
 
+test("stopDetached stops only a command whose call its worker let go, and its end tells no one", async () => {
+  const { t, fake } = backgroundTerminal()
+  const abort = new AbortController()
+  const first = t.call("run", { command: "make all", why: "x" }, { background: true, signal: abort.signal, callId: "r/n/1/0" })
+  const held = t.call("run", { command: "make docs", why: "x" }, { background: true, callId: "r/n/2/0" })
+  await waitFor(() => fake.running().length === 2, { what: "both commands" })
+  // A call its worker still has stops its own command: stopDetached leaves it, and an id no call has.
+  t.terminal.stopDetached("r/n/2/0")
+  t.terminal.stopDetached("r/n/9/0")
+  abort.abort(new ToolAborted("detached"))
+  await first
+  t.terminal.stopDetached("r/n/1/0")
+  await waitFor(() => !fake.running().includes("make all"), { what: "the command to stop" })
+  expect(fake.running()).toEqual(["make docs"])
+  await Bun.sleep(50)
+  expect(t.unattached.count).toBe(0)
+  expect(t.record("sh_1").commands).toMatchObject([{ command: "make all", call: "r/n/1/0", exit: null }])
+  fake.end("make docs", 0)
+  expect(endOf(await held).note.split("\n")[0]).toBe("shell 2: `make docs` ended, exit 0")
+})
+
 test("a re-attach after an office restart answers from the shell's record, and a call no command ran runs", async () => {
   const before = backgroundTerminal()
   const abort = new AbortController()

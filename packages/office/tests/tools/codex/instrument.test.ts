@@ -929,6 +929,34 @@ test("a call its worker let go leaves its turn running; its end tells the host, 
   expect(m.codex.ran("r/n/7/0")).toBe(false)
 })
 
+test("stopDetached interrupts only the driver's turn whose call its worker let go, and its end tells no one", async () => {
+  const m = background()
+  // A call its worker still has stops its own turn: stopDetached leaves it.
+  const abort = new AbortController()
+  const starting = m.raw("start", { message: "Fix the build." }, { signal: abort.signal, callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  await m.codex.stopDetached("r/n/1/0")
+  expect(thread.interrupts).toBe(0)
+  abort.abort(new ToolAborted("detached"))
+  await starting
+  await m.codex.stopDetached("r/n/1/0")
+  expect(thread.interrupts).toBe(1)
+  await waitFor(() => !thread.busy, { what: "the turn to stop" })
+  await Bun.sleep(20)
+  expect(m.host.ends).toBe(0)
+  // The owner's turn, which the driver's message joined, goes on.
+  thread.owner("Check the logs.")
+  const joined = new AbortController()
+  const sending = m.raw("send", { codex: "codex 1", message: "And the docs." }, { signal: joined.signal, callId: "r/n/2/0" })
+  await Bun.sleep(20)
+  joined.abort(new ToolAborted("detached"))
+  await sending
+  await m.codex.stopDetached("r/n/2/0")
+  expect(thread.interrupts).toBe(1)
+  thread.answer("Done.")
+})
+
 test("after a restart, a call sent again answers that the office's stop cut its turn off, or with its end", async () => {
   const m = background()
   const starting = m.raw("start", { message: "Fix the build." }, { callId: "r/n/1/0" })

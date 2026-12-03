@@ -3493,6 +3493,7 @@ export class SessionActor implements LiveCalls {
     if (open.length > 0) {
       const labels = open.map((call) => call.label).join(", ")
       this.#notice(`The chat continues on a fresh run, which stops @${session.person}'s background calls (${labels}).`)
+      this.#stopDetached(spec, open)
     }
     this.#runId = runId
     this.#ctx.runChanged?.(old)
@@ -3503,6 +3504,25 @@ export class SessionActor implements LiveCalls {
     this.#readvancedFrom = null
     this.#disarm()
     void hooks.notify("runFinished", this.#session(), old, finished)
+  }
+
+  /** Stops the work of background calls `open` of a run that a fresh run replaced, which yian cancelled with it: a
+   *  command, or a Codex or Claude Code turn the employee started, whose call's worker let it go has no call left to
+   *  stop it (`stopDetached`), and would run on with its end dropped. A call whose worker still has it stops its own.
+   *  The chat's end needs none of this: it closes the shells and the harness sessions. Never rejects. */
+  #stopDetached(spec: RunSpec, open: readonly { readonly handle: string }[]): void {
+    for (const { handle } of open) {
+      try {
+        spec.terminal?.stopDetached(handle)
+      } catch (error) {
+        this.#log(`session ${this.sessionId}: a command in the background can't be stopped (${errorName(error)})`)
+      }
+      for (const harness of [spec.codex, spec.claude]) {
+        harness?.stopDetached(handle).catch((error: unknown) => {
+          this.#log(`session ${this.sessionId}: a turn in the background can't be stopped (${errorName(error)})`)
+        })
+      }
+    }
   }
 
   /** Adds run `runId` of `session` (built from `spec`), launched `at`, to the session and stores its row, which

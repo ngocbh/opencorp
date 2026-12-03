@@ -429,6 +429,21 @@ export class Terminal {
     for (const call of [...this.calls]) call.abort()
   }
 
+  /** The run of background call `callId` ended or was replaced, which cancelled the call: stops the command it runs,
+   *  as its cancel does, when its worker let it go (`detached`), so no call is left to stop it and its end would be
+   *  dropped. A call its worker still has stops its command itself. Nothing once the command ended. */
+  stopDetached(callId: string): void {
+    const known = this.runs.get(callId)
+    const running = known?.running
+    const shell = known?.entry.shell
+    if (known === undefined || running == null || shell == null || !running.detached || running.end !== null) return
+    if (known.entry.running !== running) return
+    // Its end goes to no one now: not to the host either, which would move a run that no longer has the call.
+    running.detached = false
+    running.stopped ??= CALL_ENDED.cancelled
+    shell.stop()
+  }
+
   /** The owner, `by`, closes shell `id` from their client, as the agent's close does: the shell ends, and so does its
    *  command, whose end says who closed it. Its record says who closed it. Nothing for a shell still starting, or one
    *  that has ended. */

@@ -327,6 +327,20 @@ export class HarnessInstrument {
     this.cut("run")
   }
 
+  /** The run of background call `callId` ended or was replaced, which cancelled the call: interrupts the turn it waits
+   *  on, as its cancel does, when its worker let it go (`detached`), so no call is left to stop it and its end would be
+   *  dropped. Only a turn the driver started: the owner's goes on. A call its worker still has stops its turn itself.
+   *  Resolves once the turn stopped, or after a few seconds; nothing once it ended. */
+  async stopDetached(callId: string): Promise<void> {
+    const sent = this.sent.get(callId)
+    if (sent === undefined || !sent.detached || sent.text !== null) return
+    // Its end goes to no one now: not to the host either, which would move a run that no longer has the call.
+    sent.detached = false
+    const { entry } = sent
+    if (entry.call !== sent || this.ownersTurn(entry) || !running(entry)) return
+    await this.stopTurn(entry, {})
+  }
+
   private cut(why: CutWhy): void {
     for (const cut of [...this.cuts]) cut.abort(why)
     if (why !== "run") for (const cut of [...this.backgroundCuts]) cut.abort(why)

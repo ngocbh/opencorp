@@ -126,6 +126,12 @@ export class EmployeeTerminal {
     this.#terminal.interruptWaits()
   }
 
+  /** The run of background call `callId` ended or was replaced: stops its command when its worker let it go
+   *  (`Terminal.stopDetached`). */
+  stopDetached(callId: string): void {
+    this.#terminal.stopDetached(callId)
+  }
+
   /** Ends every shell and its record, and removes each listing. */
   async close(): Promise<void> {
     try {
