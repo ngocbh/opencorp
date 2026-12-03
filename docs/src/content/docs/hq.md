@@ -91,7 +91,8 @@ question, show in HQ.
 - **Start an SOP**, on an employee's panel, starts one of the SOPs they list: pick it, give the folder it works in
   (their newest session's, to begin with), and fill in its inputs. You are the new thread's person, as when you start
   one from the TUI's home screen, and its page opens. If the office refuses the start, such as for an input that
-  doesn't fit, the form says why.
+  doesn't fit, the form says why. HQ sends a start, its inputs with it, or a value to an inbox, of at
+  most 16 KiB; start a larger one from the TUI.
 - **A question's addressee** answers it on the page: pick an option, or type an answer. Approval cards, Codex's cards
   and cards of several pages or picks are answered in the TUI, which shows them whole. Anyone else sees who the
   question waits on, and the thread's person can take it with **Answer it myself**, then answer it.
