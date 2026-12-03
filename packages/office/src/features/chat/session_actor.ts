@@ -3477,6 +3477,8 @@ export class SessionActor implements LiveCalls {
   async #replace(session: SessionRecord, spec: RunSpec, why: string | null, finished: Frame | null): Promise<void> {
     const { store, hooks } = this.#ctx
     const old = this.#runId!
+    // The old run's end cancels its background calls, with no note to the agent: the person is told.
+    const open = this.#openCalls()
     const owner = await this.#owner(session)
     // The office may have stopped during the awaits before: no run may be created for it.
     if (this.#closed) throw stopping()
@@ -3488,6 +3490,10 @@ export class SessionActor implements LiveCalls {
       this.#addRun(session, spec, owner, runId, old, at)
     })
     this.#log(`session ${this.sessionId} starts a fresh run (${why ?? "its run ended"})`)
+    if (open.length > 0) {
+      const labels = open.map((call) => call.label).join(", ")
+      this.#notice(`The chat continues on a fresh run, which stops @${session.person}'s background calls (${labels}).`)
+    }
     this.#runId = runId
     this.#ctx.runChanged?.(old)
     this.#replaced.push(old)
@@ -3950,14 +3956,22 @@ export class SessionActor implements LiveCalls {
     )
   }
 
-  /** Over the cap: the run's background notes are held (`#syncHold`), so none starts a paid turn until a raise, and
-   *  while `run`'s worker runs an advance that may call the model, its reply is cut now (an `interrupt` of each inbox
-   *  Esc interrupts, `until: "now"`), at each charge. The run is never stopped: its background calls run on, and a
-   *  message queued before the cap reaches at most one more model call, whose charge cuts it in turn. */
+  /** Over the cap, while `run`'s worker runs an advance that may call the model. A chat's reply is cut now (an
+   *  `interrupt` of each inbox Esc interrupts, `until: "now"`), at each charge, and its background notes are held
+   *  (`#syncHold`), so none starts a paid turn until a raise: the run is never stopped, so its background calls run on,
+   *  and a message queued before the cap reaches at most one more model call, whose charge cuts it in turn. A thread's
+   *  run is stopped, once: its flow would go on past a cut reply to its next node, and its agents run no background
+   *  call the stop could end unless the company's flow lets them. */
   #stopAtCap(run: WorkerRun): void {
     this.#syncHold()
     const worker = run.worker
     if (worker === null || run.outcome !== null || !worker.job.advance) return
+    if (this.#thread) {
+      if (run.capStopped) return
+      run.capStopped = true
+      worker.stop().catch((error) => this.#log(`session ${this.sessionId}: a stop can't be sent (${errorName(error)})`))
+      return
+    }
     run.capStopped = true
     this.#post("the cap's cut", async () => {
       if (run !== this.#run || run.outcome !== null || this.#finished) return

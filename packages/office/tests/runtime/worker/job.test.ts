@@ -250,3 +250,30 @@ test("a job marks which of its memories the worker may change, none by default",
   expect(parseJob({ ...BASE, memory: ["profile", "notes"], writable: ["notes"] }).writable).toEqual(["notes"])
   expect(() => parseJob({ ...BASE, memory: ["profile"], writable: ["notes"] })).toThrow(/^writable: /)
 })
+
+test("a job carries whom its background calls may not sign as, and whether the worker holds their notes", () => {
+  const plain = parseJob(BASE)
+  expect([plain.background, plain.hold_notes]).toEqual([null, false])
+  const labels = { people: ["minh", "Minh Tran"], reserved: { shell: ["terminal_run"] } }
+  const job = parseJob({ ...BASE, kind: "advance", background: labels, hold_notes: true })
+  expect([job.background, job.hold_notes]).toEqual([labels, true])
+  expect(() => parseJob({ ...BASE, background: { people: [""], reserved: {} } })).toThrow(JobError)
+})
+
+test("a delivery cancels background calls of an inbox, all or those it names", () => {
+  const deliver = [
+    { id: "d1", op: "cancel_background", inbox: "messages", by: { kind: "user", name: "ngocbh" } },
+    { id: "d2", op: "cancel_background", inbox: "messages", handles: ["r/n/1/0"] },
+  ] as const
+  expect(parseJob({ ...BASE, kind: "advance", deliver: [...deliver] }).deliver).toEqual([...deliver])
+  const none = [{ id: "d3", op: "cancel_background", inbox: "messages", handles: [] }] as const
+  expect(() => parseJob({ ...BASE, kind: "advance", deliver: [...none] as never })).toThrow(JobError)
+})
+
+test("tool spec takes a tool's background, and says nothing of one it lacks", () => {
+  const background = { wait: 5, max_wait: 120, time_limit: null as number | null }
+  expect(toolSpec("run", { resumable: true, background: { ...background } })).toEqual({
+    name: "run", description: "", parameters: { type: "object", properties: {} }, resumable: true, background,
+  })
+  expect(toolSpec("read", {})).not.toHaveProperty("background")
+})

@@ -581,16 +581,19 @@ export const PRICEY: ScriptedReply = {
   usage: { prompt_tokens: 6, completion_tokens: 1 },
 }
 
-/** A `noop` tool (`groups`, for `chatOffice`) that answers only once the cap stopped a watched worker, so the reply
- *  still runs when the stop comes; a resumed reply's call answers at once. */
+/** A `noop` tool (`groups`, for `chatOffice`) that answers only once the cap stopped a watched worker or cut its reply,
+ *  so the reply still runs when the stop or the cut comes; a resumed reply's call answers at once. */
 export function capGate(): {
   groups: Record<string, Record<string, OfficeTool>>
   /** How often the watched workers were stopped. */
   stops: () => number
+  /** How often the cap cut a watched worker's reply (an interrupt `until: "now"`). */
+  cuts: () => number
   /** Watches `o`'s next spawned worker. */
   watch: (o: ChatOffice) => void
 } {
   let stops = 0
+  let cuts = 0
   let open!: () => void
   const opened = new Promise<void>((resolve) => (open = resolve))
   const noop: OfficeTool = {
@@ -604,6 +607,7 @@ export function capGate(): {
   return {
     groups: { toolbox: { noop } },
     stops: () => stops,
+    cuts: () => cuts,
     watch(o) {
       o.afterSpawn((worker) => {
         const stop = worker.stop.bind(worker)
@@ -612,6 +616,16 @@ export function capGate(): {
           // Opened once the stop frame is written, so the worker reads the stop before the tool's answer.
           const sent = stop()
           sent.then(open, open)
+          return sent
+        }
+        const deliver = worker.deliver.bind(worker)
+        worker.deliver = (delivery) => {
+          const sent = deliver(delivery)
+          if (delivery.op === "interrupt" && delivery.until === "now") {
+            cuts += 1
+            // Opened once the interrupt is written, so the agent is cut before the tool answers.
+            sent.then(open, open)
+          }
           return sent
         }
       })
