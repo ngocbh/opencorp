@@ -105,6 +105,8 @@ import { pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
 
 /** How long, in milliseconds, the stop waits for worker requests, office tool bodies and actor jobs still running. */
 const STOP_WAIT_MS = 10_000
+/** How many employees' SOP forms at a commit the harness keeps (`#formsAt`). */
+const FORMS_KEPT = 64
 
 /** Why an ask thread stops when its question leaves it, as its run's stop says it. */
 const ASK_LEFT = "Stopped: its question was closed, answered or taken by its person."
@@ -196,6 +198,9 @@ export class ChatHarness implements SessionHarness {
   }
   readonly #ctx: ActorContext
   readonly #actors = new Map<string, SessionActor>()
+  /** The forms of an employee's SOPs at a commit, by `<commit> <handle>`, oldest first: the same at one commit, so they
+   *  are loaded once (`#formsAt`). */
+  readonly #forms = new Map<string, Promise<SopForm[]>>()
   /** The slots the office's SOP threads run in, under the company's limit at HEAD (`#limitAtHead`). */
   readonly #slots = new SopSlots({ read: () => this.#limitAtHead() })
   /** Each ended SOP thread's end, sent to the thread it was started from. */
@@ -899,7 +904,7 @@ export class ChatHarness implements SessionHarness {
         : undefined
     // The forms of its SOPs at the session's pinned commit, which sop_start's schema is built from: a run resumed
     // later is granted the same tools, as Yian requires.
-    const sopForms = await formsOf(repo, pin, session.person, (line) => this.log(`session ${session.id}: ${line}`))
+    const sopForms = await this.#formsAt(session.repo_commit, session.person, { repo, pin })
     const { sops } = this
     const asks = this.#asks
     const tools = { workspace, terminal, codex, claude, monitor, carried, asks, sops, sopForms }
@@ -1132,14 +1137,14 @@ export class ChatHarness implements SessionHarness {
    */
   async sopForms(starter: FormsFor): Promise<SopForm[]> {
     this.#running()
-    const { git } = this.office
-    const log = (line: string) => this.log(line)
+    // A read: HEAD as it is, its hand edits left for a start or a chat to commit.
+    const read = { handEdits: false }
     if ("by" in starter) {
-      const { head, repo } = await this.#atHead(starter.handle)
+      const { head, repo } = await this.#atHead(starter.handle, read)
       if (repo.people.get(starter.by)?.kind !== "human") {
         throw new HarnessError(403, "forbidden", `only a person of the company starts @${starter.handle}'s SOPs`)
       }
-      return formsOf(repo, await git.pin(head), starter.handle, log)
+      return this.#formsAt(head, starter.handle, { repo })
     }
     const from = this.#starter(starter.session, starter.runId)
     if (!LIVE.includes(from.status)) throw new HarnessError(409, "not_live", `session ${from.id} has ended`)
@@ -1147,12 +1152,38 @@ export class ChatHarness implements SessionHarness {
       checkPeople(from, await peopleAt(this.office.snapshots, from), starter.typedBy, "start SOP threads from")
     }
     const inherited = await this.#inherited(starter, from)
-    const { head, repo: atHead } = await this.#atHead(from.person)
+    const { head, repo: atHead } = await this.#atHead(from.person, read)
     const commit = inherited.trusted ? from.repo_commit : head
-    const pin = await git.pin(commit)
     const listed = new Set(atHead.people.get(from.person)!.sops.map(sopName))
-    const forms = await formsOf(commit === head ? atHead : loadRepo(pin), pin, from.person, log)
+    const forms = await this.#formsAt(commit, from.person, commit === head ? { repo: atHead } : {})
     return forms.filter((form) => listed.has(form.name) && !this.#cycles(form.name, from, starter.runId))
+  }
+
+  /** The forms of `handle`'s SOPs at `commit` (`sopForms`), from `at`, that commit's repo and its pin when the caller
+   *  has them: loaded once and kept, the newest `FORMS_KEPT` commits' and employees', since they never change. A load
+   *  that fails is tried again by the next read. */
+  #formsAt(commit: string, handle: string, at: { repo?: CompanyRepo; pin?: string } = {}): Promise<SopForm[]> {
+    const key = `${commit} ${handle}`
+    const kept = this.#forms.get(key)
+    if (kept !== undefined) {
+      // Read again: the newest last, so the oldest goes first.
+      this.#forms.delete(key)
+      this.#forms.set(key, kept)
+      return kept
+    }
+    const loading = (async () => {
+      const pin = at.pin ?? (await this.office.git.pin(commit))
+      return formsOf(at.repo ?? loadRepo(pin), pin, handle, (line) => this.log(line))
+    })()
+    this.#forms.set(key, loading)
+    loading.catch(() => {
+      if (this.#forms.get(key) === loading) this.#forms.delete(key)
+    })
+    for (const old of this.#forms.keys()) {
+      if (this.#forms.size <= FORMS_KEPT) break
+      this.#forms.delete(old)
+    }
+    return loading
   }
 
   /** Whether a start of SOP `sop` from thread `from`'s run `runId` would run up its chain (`checkSopCycle`). */
@@ -1784,10 +1815,11 @@ export class ChatHarness implements SessionHarness {
     return { head, repo, person, cwd: real, ...(await this.choose(person, connection, model)) }
   }
 
-  /** The company at its current commit (hand edits committed first), and employee `handle` there, who must be an agent
-   *  with a main flow that uses the yian harness: 404 `not_found`, 422 `not_an_agent` or 422 `unsupported_harness`. */
-  async #atHead(handle: string) {
-    await this.office.git.commitHandEdits()
+  /** The company at its current commit (hand edits committed first, unless not `handEdits`, as a read leaves them),
+   *  and employee `handle` there, who must be an agent with a main flow that uses the yian harness: 404 `not_found`,
+   *  422 `not_an_agent` or 422 `unsupported_harness`. */
+  async #atHead(handle: string, { handEdits = true }: { handEdits?: boolean } = {}) {
+    if (handEdits) await this.office.git.commitHandEdits()
     const head = await this.office.git.head()
     const repo = loadRepo(await this.office.git.pin(head))
     const person = repo.people.get(handle)

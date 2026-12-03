@@ -883,3 +883,33 @@ test("a call's node is its path between the run and the call's own numbers", () 
   expect(callNode("r1", "r2/work/1/0")).toBeNull()
   expect(callNode("r1", "r1/")).toBeNull()
 })
+
+// The forms of a start.
+
+test("reading the forms writes nothing to the company repo, and loads each commit's SOPs once", async () => {
+  const fake = await fakeLlm()
+  const broken = "id: broken\nname: broken\nnodes:\n  x:\n    kind: nope\n"
+  const h = await office(fake, {
+    "people/minh/broken.yaml": broken,
+    "people/minh/person.yaml": person("minh", {
+      sops: ["review", "summarize", "broken"].map((name) => ({ flow: `${name}.yaml` })),
+    }),
+  })
+  const root = h.office.git.root
+  const chat = await chatOf(h)
+  const head = await h.office.git.head()
+  // A hand edit of a profile, which a start commits, stays as it is while forms are read.
+  fs.mkdirSync(path.join(root, "people/minh/memory"), { recursive: true })
+  fs.writeFileSync(path.join(root, "people/minh/memory/hand.md"), "a hand edit\n")
+  const noForm = () => h.logs.filter((line) => line.includes("the SOP broken of @minh has no form")).length
+  const home = await h.harness.sopForms({ by: "lan", handle: "minh" })
+  expect(home.map((form) => form.name)).toEqual(["review", "summarize"])
+  const runId = h.store.getSession(chat.id)!.run_ids.at(-1)!
+  expect((await h.harness.sopForms({ session: chat.id, runId, typedBy: CEO })).map((form) => form.name)).toEqual(["review", "summarize"])
+  expect(await h.harness.sopForms({ by: "lan", handle: "minh" })).toEqual(home)
+  expect(await h.office.git.head()).toBe(head)
+  expect(git(root, "status", "--porcelain", "--untracked-files=all")).toBe("?? people/minh/memory/hand.md")
+  // The broken SOP was read once, at the one commit every read was at, the chat's spec's among them.
+  expect(noForm()).toBe(1)
+  await h.harness.end(chat.id)
+})
