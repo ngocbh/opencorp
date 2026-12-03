@@ -8,6 +8,7 @@ import type { Scheduler } from "@ngocbh/yian/platform"
 import { iterRunRecords, staticPathOf } from "@ngocbh/yian/run"
 import { type LiveEvent, type Message, type RunUpdated, WorkItem, now } from "@opencorp/protocol"
 import * as moves from "../../../src/features/chat/moves.ts"
+import type { Delivery } from "../../../src/runtime/worker/job.ts"
 import { INTERRUPTED_CALL, SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { pageOf, Transcript } from "../../../src/features/chat/transcript.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
@@ -1958,6 +1959,39 @@ test("End as the cap cuts the reply keeps the message the cut took back in the t
   await h.harness.end(id)
   await waitFor(() => status(h, id) === "ended" && !running(h.registry, id), { what: "the end" })
   // Shown once, never answered: End's take reads it with the close, as any message waiting when a chat ends.
+  expect(texts(h, id, "user")).toEqual(["hi", "more"])
+  await Bun.sleep(500)
+  expect(fake.requests()).toHaveLength(1)
+})
+
+test("End as the cap cuts the reply sends the message the cut took back after End's interrupt and before its close", async () => {
+  const fake = await fakeLlm()
+  fake.script({ ...PRICEY, hold: 30 }, free("spare"))
+  const { h, gate } = await cappedHarness(fake)
+  const { id } = await start(h)
+  gate.watch(h)
+  await steeredBeforeCut(h, fake, id)
+  await waitFor(() => gate.cuts() === 1, { what: "the cut" })
+  // What End gives the run, in order: to the worker at work, or in the job it spawns.
+  const named = (delivery: Delivery) =>
+    delivery.op === "send" ? `send ${delivery.key?.split(":")[0]}` : `${delivery.op} ${"inbox" in delivery ? delivery.inbox : ""}`
+  const worker = h.registry.get(id)
+  const given: string[] = []
+  if (worker !== undefined) {
+    const deliver = worker.deliver.bind(worker)
+    worker.deliver = (delivery) => {
+      given.push(named(delivery))
+      return deliver(delivery)
+    }
+  }
+  const before = h.jobs.length
+  await h.harness.end(id)
+  await waitFor(() => status(h, id) === "ended" && !running(h.registry, id), { what: "the end" })
+  given.push(...h.jobs.slice(before).flatMap((job) => job.deliver.map(named)))
+  // The interrupt stops a reply the message would start before its model call; the close then reads it unanswered.
+  const at = (op: string) => given.findIndex((each) => each.startsWith(op))
+  expect(at("interrupt")).toBeGreaterThanOrEqual(0)
+  expect(at("interrupt") < at("send cap_held") && at("send cap_held") < at("close")).toBe(true)
   expect(texts(h, id, "user")).toEqual(["hi", "more"])
   await Bun.sleep(500)
   expect(fake.requests()).toHaveLength(1)

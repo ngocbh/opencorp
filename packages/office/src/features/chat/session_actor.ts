@@ -2031,10 +2031,11 @@ export class SessionActor implements LiveCalls {
     } catch (error) {
       throw this.#cantEnd(error)
     }
-    // What the cap's cut took back goes back first, so the person's messages show, unread and unanswered, as any
-    // message the chat never answered: ahead of the close below and of any stop.
+    // What the cap's cut took back goes back, so the person's messages show, unread and unanswered, as any message
+    // the chat never answered: after End's interrupt, so a reply they would start stops before its model call, and
+    // ahead of the close below and of any stop.
     await this.#takeBackSettled()
-    if (this.#runId !== null && this.#capped()) await this.#takenBack(this.#runId, { ending: true })
+    const back = this.#runId !== null && this.#capped() ? await this.#takenBack(this.#runId, { ending: true }) : []
     const run = this.#run
     const capped = this.#capped()
     const rests = this.#rested && !this.#wakesAgent(this.#waits ?? [])
@@ -2042,6 +2043,7 @@ export class SessionActor implements LiveCalls {
       // The reply was stopped at the cap, crashed or is unknown, or a settled call would wake the agent: an advance
       // would spend, so the run is cancelled and the session ends. A settled turn take doesn't: it reads its
       // messages with the close, and the flow skips the reply once closed. Nor does a held fresh run's.
+      for (const p of back) await this.#give(p)
       this.#finish("ended", null, ENDED_OVER_CAP)
       return
     }
@@ -2060,8 +2062,16 @@ export class SessionActor implements LiveCalls {
       const steer = await this.#escInboxes(session)
       ops.unshift(...steer.map((name): Delivery => ({ id: newId(), op: "interrupt", inbox: name, until: "turn" })))
     }
+    // End's interrupt goes first, ahead of the messages waiting for the run too, so a reply one of them would start
+    // stops before its model call; then what the cap's cut took back, then the messages held since, which End refuses,
+    // and the close, whose take reads them all unanswered. A running worker takes each as it is given.
+    const held = this.#next.splice(0)
     let spawn = false
-    for (const op of ops) spawn = (await this.#give(new Pending(op))) || spawn
+    for (const op of ops.filter((op) => op.op === "interrupt")) spawn = (await this.#give(new Pending(op))) || spawn
+    for (const p of back) spawn = (await this.#give(p)) || spawn
+    this.#next.push(...held)
+    spawn ||= held.length > 0 && this.#run === null
+    for (const op of ops.filter((op) => op.op !== "interrupt")) spawn = (await this.#give(new Pending(op))) || spawn
     // A reply running over the cap is cut; the run then reads its inbox closed, as a stopped reply's does.
     if (capped && run !== null) this.#stopAtCap(run)
     if (!spawn) return
@@ -4126,18 +4136,20 @@ export class SessionActor implements LiveCalls {
    * each, in the order they were sent, unchanged, under keys of their own (the run keeps the old ones), ahead of any
    * message sent since. Over the cap they wait in a job that only delivers, shown unread as a message sent then is,
    * and the turn after a raise reads them with the notes the cap held. A person's `/model` action goes back as the
-   * session's model now (`#retell`). Run again at a raise and at a restore over the cap, so an office stop between
-   * the withdraw and the send loses none, and by End (`ending`), which sends them ahead of its close and of any stop,
-   * so they show, unanswered. Nothing once the session finished or another run replaced `runId`.
+   * session's model now (`#retell`). Run again at a raise and at a restore over the cap or with a take-back recorded,
+   * so an office stop between the withdraw and the send loses none, and by End (`ending`), which is given the sends
+   * to give after its interrupt and ahead of its close and of any stop, so they show, unanswered. The record clears
+   * once every one is back in the run. Nothing once the session finished or another run replaced
+   * `runId`.
    */
-  async #takenBack(runId: string, { ending = false }: { ending?: boolean } = {}): Promise<void> {
-    if (this.#finished || (this.#ending && !ending) || this.#runId !== runId || this.#thread) return
+  async #takenBack(runId: string, { ending = false }: { ending?: boolean } = {}): Promise<Pending[]> {
+    if (this.#finished || (this.#ending && !ending) || this.#runId !== runId || this.#thread) return []
     let chat: ChatFlow
     try {
       chat = await this.#chatOf(this.#session())
     } catch (error) {
       this.#log(`session ${this.sessionId}: the sends the cap took back can't go back (${errorName(error)})`)
-      return
+      return []
     }
     let taken: (ReturnType<typeof withdrawnSends>[number] & { inbox: string })[]
     try {
@@ -4149,7 +4161,7 @@ export class SessionActor implements LiveCalls {
         .sort((a, b) => a.seq - b.seq)
     } catch (error) {
       this.#log(`session ${this.sessionId}: a withdraw's sends can't be read (${errorName(error)})`)
-      return
+      return []
     }
     const back: Pending[] = []
     // Whether one is on its way back and not in the run yet.
@@ -4172,22 +4184,17 @@ export class SessionActor implements LiveCalls {
     if (back.length === 0) {
       // All back in the run: nothing is left for a restart to send again.
       if (!going && this.#takenBackRun() === runId) this.#recordTakenBack(null)
-      return
+      return []
     }
     // Once they are answered, a pass finds them in the run and clears the record.
-    const answered = () => this.#post("the cap's sends back", () => this.#takenBack(runId, { ending }))
+    const answered = () => this.#post("the cap's sends back", async () => void (await this.#takenBack(runId, { ending })))
     Promise.all(back.map((p) => p.answer)).then(answered, answered)
-    if (!ending) {
-      this.#next.unshift(...back)
-      await this.#flushNext()
-      return
-    }
-    // Ahead of End's close and of any stop, and of the messages held since, which End refuses: a running worker
-    // takes them now, else they lead the job End spawns, whose take reads them with the close.
-    const held = this.#next.splice(0)
-    for (const p of back) await this.#give(p)
-    this.#next.push(...held)
+    if (ending) return back
+    this.#next.unshift(...back)
+    await this.#flushNext()
+    return []
   }
+
 
   /** The run whose cap's cut took people's messages back that may not all have gone back, as the session's folder
    *  records it (`readTakenBack`). */
