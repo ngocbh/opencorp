@@ -8,9 +8,9 @@
 # thread's starter gets, is the pull request's URL, or why it stopped short of one.
 #
 # The question holds only this flow's steps. Claude Code holds every tool the server gives it from the change on, and
-# only its message tells it to treat the issue as data and to push nothing before the yes, so leave out of the server
-# the tools no employee should use, such as merge_pull_request. Each task asks the driver to send Claude Code its
-# message word for word, so those lines reach Claude Code as written.
+# only its message tells it to treat the issue as data and to push nothing before the yes, so the server offers only
+# the tools listed for it (no merging, commenting or editing), and the default branch takes only a pull request. Each
+# task asks the driver to send Claude Code its message word for word, so those lines reach Claude Code as written.
 #
 # Its employee needs Claude Code (`tools: [yian, claude]`), a folder they may write (`sandbox: workspace-write`), the
 # network off, as Claude Code needs it, and the server allowed (`mcp_servers: [github]`). The checkout's own git config
@@ -113,6 +113,12 @@ nodes:
     cases:
       - when: check.output?.branch != null
         then: confirm
+  # Every check that ended keeps what it learned, whether or not it committed; an interrupted one doesn't.
+  check_ended:
+    kind: case
+    cases:
+      - when: check.output != null
+        then: learn
   confirm:
     kind: call
     call: ask
@@ -167,14 +173,15 @@ nodes:
     output: !str
     code: |-
       if (inputs.published !== null) {
-        // Only a pull request of the issue's repository, the last one the report names.
+        // Only a pull request of the issue's repository, on its host (github.com for owner/repo#n), the last one the
+        // report names.
         const issue = inputs.issue.trim();
-        const repo = issue.match(/^https?:\/\/[^\/\s]+\/([^\/\s]+)\/([^\/\s]+)\/issues\/\d+/)
-          ?? issue.match(/^([^\/\s#]+)\/([^\/\s#]+)#\d+$/);
-        const same = (a, b) => a.toLowerCase() === b.toLowerCase();
-        const pulls = /https?:\/\/[^\/\s]+\/([^\/\s]+)\/([^\/\s]+)\/pull\/\d+/g;
-        const urls = repo === null ? []
-          : [...inputs.published.matchAll(pulls)].filter((m) => same(m[1], repo[1]) && same(m[2], repo[2]));
+        const url = issue.match(/^https?:\/\/([^\/\s]+)\/([^\/\s]+)\/([^\/\s]+)\/issues\/\d+/);
+        const short = issue.match(/^([^\/\s#]+)\/([^\/\s#]+)#\d+$/);
+        const repo = url !== null ? url.slice(1, 4) : short !== null ? ["github.com", short[1], short[2]] : null;
+        const pulls = /https?:\/\/([^\/\s]+)\/([^\/\s]+)\/([^\/\s]+)\/pull\/\d+/g;
+        const urls = repo === null ? [] : [...inputs.published.matchAll(pulls)]
+          .filter((m) => repo.every((part, i) => part.toLowerCase() === m[i + 1].toLowerCase()));
         if (urls.length > 0) return urls[urls.length - 1][0];
         return "No pull request's URL in the publishing step's report:\n\n" + inputs.published;
       }
@@ -191,7 +198,6 @@ nodes:
       return "Stopped before a pull request: it was interrupted.";
   learn:
     kind: agent
-    depends_on: [confirm]
     tools: [{notes: [read, append]}]
     input:
       notes: ${input.notes}
