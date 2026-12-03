@@ -469,7 +469,8 @@ export class ChatHarness implements SessionHarness {
    * beside a copy, and the gate keeps the stricter.
    *
    * The thread is stored `queued` in one transaction with its inputs as given (its run converts them as the check
-   * did), name (`<sop> r<n>`), where it was started from
+   * did), each that holds a file, by its default too, with the file's real path (`checkStartInputs`), its name
+   * (`<sop> r<n>`), where it was started from
    * (`started_from`: a thread's start, the run and, for the employee's, the node), and for the employee's start its
    * key, the call (`start_key`), with the cap tree's root it spends from (the starter's root for the employee's start;
    * a person's start has its own cap). The same call made again returns the thread its key stored, as it stands, at
@@ -529,7 +530,7 @@ export class ChatHarness implements SessionHarness {
     }
     // The SOP is listed at the thread's commit (`sopAt`), so its person is there.
     const bound = sopBound(repo, repo.people.get(handle)!, inherited.person, shape)
-    await checkStartInputs(sop, loaded, shape, inputs, bound, cwd)
+    const stored = await checkStartInputs(sop, loaded, shape, inputs, bound, cwd)
     if (from !== null) checkSopCycle(this.store, sop, from, fromThread!.runId)
     const files = await readRules(git, handle, head)
     const model = inherited.trusted
@@ -564,7 +565,7 @@ export class ChatHarness implements SessionHarness {
           repo_commit: commit,
           status: "queued",
           kind: "sop",
-          sop: { name: sop, inputs },
+          sop: { name: sop, inputs: stored },
           cap_session_id: key === null ? null : capRootId(from!),
           started_from: startedFrom,
           start_key: key,

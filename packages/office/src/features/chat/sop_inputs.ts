@@ -29,7 +29,8 @@ export function startSchema(flow: ComposedFlow, shape: FlowShape = flowShape(flo
   const takes = sopInputs(shape).filter((name) => Object.hasOwn(shown, name))
   const properties = Object.fromEntries(takes.map((name) => [name, shown[name]]))
   const required = ((schema.required ?? []) as string[]).filter((name) => takes.includes(name))
-  return withDefs({ additionalProperties: false, properties, required, type: "object" }, schema.$defs as Json | undefined)
+  const defs = schema.$defs as Json | undefined
+  return withDefs({ additionalProperties: false, properties, required, type: "object" }, defs)
 }
 
 /** The inboxes of a thread of `flow`, of shape `shape`, in order: an inbox of messages takes text; a typed one takes
@@ -86,12 +87,15 @@ export async function sopForms(
 
 /**
  * Checks `inputs`, a start's of SOP `sop`, whose flow `loaded` has shape `shape`, as its run will check them (Yian's
- * `checkInputs`): beside `bound`, the inputs the office binds (`sopBound`), with the model of an SOP that takes one per
- * turn as null, as a thread starts on its connection's own, and its memories bound later, under no `YIAN_*` values, as
- * the office runs flows. Refused 422 `invalid_inputs` naming each input that doesn't fit and each assert that fails, in
- * Yian's words, and naming an input that holds a file, at any depth (a default's too), outside `folder`, the real path
- * of the folder the thread works in (`insideFolder`). An input a start doesn't give (`sopInputs`) is the caller's to
- * refuse first.
+ * `checkInputs`), and returns the inputs to store. Checked beside `bound`, the inputs the office binds (`sopBound`),
+ * with the model of an SOP that takes one per turn as null, as a thread starts on its connection's own, and its
+ * memories bound later, under no `YIAN_*` values, as the office runs flows. Refused 422 `invalid_inputs` naming each
+ * input that doesn't fit and each assert that fails, in Yian's words, and naming an input that holds a file, at any
+ * depth, given or its default, outside `folder`, the real path of the folder the thread works in (`insideFolder`).
+ *
+ * The inputs to store are those given, but that an input holding a file, given or by its default, is stored as Yian
+ * reads it with each file's uri its real path: the run then reads the file that was checked, never one its worker
+ * would find from its own folder. An input a start doesn't give (`sopInputs`) is the caller's to refuse first.
  */
 export async function checkStartInputs(
   sop: string,
@@ -100,50 +104,96 @@ export async function checkStartInputs(
   inputs: Readonly<Record<string, unknown>>,
   bound: Readonly<Record<string, unknown>>,
   folder: string,
-): Promise<void> {
-  const given = { ...inputs, ...bound, ...(perTurnModel(shape) ? { model: null } : {}) }
-  const check = await checkInputs(loaded, given, { env: () => undefined, memoriesBoundLater: true })
+): Promise<Record<string, unknown>> {
+  const fixed = { ...bound, ...(perTurnModel(shape) ? { model: null } : {}) }
+  const check = await checkInputs(loaded, { ...inputs, ...fixed }, { env: () => undefined, memoriesBoundLater: true })
   if (!check.ok) {
     const why = [...check.errors.map((error) => error.message).join("; ")]
     const told = why.length > WHY_CHARS ? `${why.slice(0, WHY_CHARS).join("")}…` : why.join("")
     throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${told}`)
   }
+  const stored: Record<string, unknown> = { ...inputs }
   for (const [name, value] of Object.entries(check.inputs)) {
-    if (files(value).every((file) => insideFolder(file.uri, folder))) continue
-    throw new HarnessError(
-      422,
-      "invalid_inputs",
-      `the SOP ${sop}'s input '${name}' names a file outside the folder the thread works in; give a file there`,
-    )
+    if (Object.hasOwn(fixed, name)) continue
+    const placed = placeFiles(value, folder)
+    if (placed === null) {
+      throw new HarnessError(
+        422,
+        "invalid_inputs",
+        `the SOP ${sop}'s input '${name}' names a file outside the folder the thread works in; give a file there`,
+      )
+    }
+    if (placed.files > 0) put(stored, name, placed.value)
   }
+  return stored
 }
 
-/** The files in `value`, an input as Yian reads it, at any depth: a `file` slot's value is a `FileRef`. */
-function files(value: unknown): FileRef[] {
-  if (FileRef.isFileRef(value)) return [value]
-  if (Array.isArray(value)) return value.flatMap(files)
-  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(files)
-  return []
+/** The keys of a file's JSON form, which a mapping holds only these of, its `uri` text, to be taken for a file. */
+const FILE_KEYS: ReadonlySet<string> = new Set(["uri", "mime", "name"])
+
+/**
+ * `value`, an input as Yian reads it, as JSON, each file in it, at any depth, with its uri the real path inside
+ * `folder` it names (`insideFolder`), and how many files it holds; null when one is outside. A file is a `FileRef`
+ * (a given `file` slot's value) or a mapping of a file's keys with a text `uri` (a default's, or one in an `object`
+ * slot). An int Yian made a `bigint` is a number, or its digits past what a number holds exactly, which Yian reads as
+ * the int again.
+ */
+function placeFiles(value: unknown, folder: string): { value: unknown; files: number } | null {
+  let files = 0
+  let outside = false
+  const place = (at: unknown): unknown => {
+    const file = FileRef.isFileRef(at) ? at : fileMapping(at)
+    if (file !== null) {
+      files += 1
+      const real = insideFolder(file.uri, folder)
+      if (real === null) outside = true
+      return { uri: real ?? file.uri, mime: file.mime ?? null, name: file.name ?? null }
+    }
+    if (typeof at === "bigint") return Number.isSafeInteger(Number(at)) ? Number(at) : at.toString()
+    if (Array.isArray(at)) return at.map(place)
+    if (typeof at === "object" && at !== null) {
+      const out: Record<string, unknown> = {}
+      for (const [key, inner] of Object.entries(at)) put(out, key, place(inner))
+      return out
+    }
+    return at
+  }
+  const placed = place(value)
+  return outside ? null : { value: placed, files }
 }
 
-/** Whether `uri`, a file's, names a file inside `folder` (a real path): a path, relative to the folder or absolute, or
- *  a `file:` URL, whose real path (its deepest existing folder's, for a file not there yet) is inside it. Any other
- *  URL, and a path that can't be read, isn't. */
-export function insideFolder(uri: string, folder: string): boolean {
-  if (uri.includes("\0")) return false
+/** Sets `record[key]` to `value`, defined rather than assigned, so a key named `__proto__` is a key. */
+function put(record: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true })
+}
+
+/** `value` as a file when it is a mapping of a file's keys alone with a text `uri`; else null. */
+function fileMapping(value: unknown): { uri: string; mime?: unknown; name?: unknown } | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null
+  const keys = Object.keys(value)
+  const uri = (value as { uri?: unknown }).uri
+  return typeof uri === "string" && keys.every((key) => FILE_KEYS.has(key)) ? (value as { uri: string }) : null
+}
+
+/** The real path of the file `uri` names inside `folder` (a real path): `uri` is a path, relative to the folder or
+ *  absolute, or a `file:` URL, whose real path (made from its deepest existing folder's, for a file not there yet)
+ *  must be inside it. Null for one outside it, any other URL, and a path that can't be read. */
+export function insideFolder(uri: string, folder: string): string | null {
+  if (uri.includes("\0")) return null
   let at: string
   if (/^file:/iu.test(uri)) {
     try {
       at = fileURLToPath(uri)
     } catch {
-      return false
+      return null
     }
   } else if (/^[a-z][a-z0-9+.-]*:/iu.test(uri)) {
-    return false
+    return null
   } else {
     at = path.resolve(folder, uri)
   }
-  return !outsideRoot(folder, resolvePath(at))
+  const real = resolvePath(at)
+  return outsideRoot(folder, real) ? null : real
 }
 
 /** `value`, a schema Yian made, as plain JSON: its ints, which Yian makes `bigint`s, as numbers. */

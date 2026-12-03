@@ -486,12 +486,43 @@ test("a file input must name a file in the folder the thread works in, at any de
     outside.replace("'doc'", "'more'"),
   )
   expect(h.store.listSessions({ kind: "sop" })).toEqual([])
-  // Inside the folder, by a path in it or a file URL: a file not there yet counts by where it would be.
-  for (const uri of ["notes.md", `${folder}/notes.md`, `file://${folder}/notes.md`, "drafts/new.md"]) {
-    const thread = await start({ doc: file(uri), more: [file("notes.md")] })
+  // Inside the folder, by a path in it or a file URL: a file not there yet counts by where it would be. The thread
+  // keeps, and its run reads, each file's real path, never one its worker would read from its own folder.
+  const notes = path.join(folder, "notes.md")
+  for (const [uri, real] of [
+    ["notes.md", notes],
+    [`${folder}/notes.md`, notes],
+    [`file://${folder}/notes.md`, notes],
+    ["drafts/new.md", path.join(folder, "drafts/new.md")],
+    // The worker runs in the thread's own folder under the office, which holds a tmp folder: not this one.
+    ["tmp/x.md", path.join(folder, "tmp/x.md")],
+  ]) {
+    const thread = await start({ doc: file(uri!), more: [file("notes.md")] })
+    expect(thread.sop!.inputs).toEqual({ doc: file(real!), more: [file(notes)] })
     await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
-    expect(h.store.getSession(thread.id)!.result).toBe(uri)
+    expect(h.store.getSession(thread.id)!.result).toBe(real!)
   }
+})
+
+test("a file input's default is checked as a given one, and kept by its real path, so the run reads what was checked", async () => {
+  const fake = await fakeLlm()
+  const defaulted = (uri: string) =>
+    FILED_SOP.replace("  doc: !file\n", `  doc: !file {uri: "${uri}", mime: null, name: null}\n`)
+  const h = await office(fake, {
+    "people/minh/out.yaml": defaulted("/etc/hosts").replace("id: filed\nname: filed", "id: out\nname: out"),
+    "people/minh/in.yaml": defaulted("notes.md").replace("id: filed\nname: filed", "id: in\nname: in"),
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "out.yaml" }, { flow: "in.yaml" }] }),
+  })
+  const folder = fs.realpathSync(h.folder)
+  expect(await reason(h.harness.startSop("out", {}, home(h)))).toBe(
+    "the SOP out's input 'doc' names a file outside the folder the thread works in; give a file there",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  const thread = await h.harness.startSop("in", { more: null }, home(h))
+  const notes = path.join(folder, "notes.md")
+  expect(thread.sop!.inputs).toEqual({ doc: { uri: notes, mime: null, name: null }, more: null })
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe(notes)
 })
 
 test("a thread can't start an SOP up the chain it would start from", async () => {
