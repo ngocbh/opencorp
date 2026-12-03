@@ -6,6 +6,7 @@ import type { PendingCall } from "@ngocbh/yian/run"
 import type { GateDecision } from "@ngocbh/yian/tools"
 import { OFFICE, type RemoveRuleRequest, type RuleFileError } from "@opencorp/protocol"
 import { CompanyRepoBusy, type CompanyGit } from "../../company/git.ts"
+import { loadRepo } from "../../company/loader.ts"
 import { addRules, readRules, removeRule, type Rule as SavedRule, RulesRefused } from "../../company/rules.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { type Connections, runsOnSubscription } from "../../models/connections.ts"
@@ -14,7 +15,7 @@ import { type Price, ProviderError } from "../../models/provider.ts"
 import {
   Check, type CheckRecord, type CheckRunner, type CheckWorkers, inWorker,
 } from "../../runtime/permissions/classifier.ts"
-import type { CallPolicy } from "../../runtime/permissions/gate.ts"
+import type { CallPolicy, ToolCall } from "../../runtime/permissions/gate.ts"
 import { type Mode, type Permissions, type Rule, RuleBook, type Where } from "../../runtime/permissions/policy.ts"
 import { holdApproval, readAnswer } from "../../runtime/questions/approval.ts"
 import type { OnQuestion } from "../../runtime/questions/ask.ts"
@@ -30,6 +31,7 @@ import type { CommandPlan } from "../../tools/terminal/terminal.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import { errorName, type OfficeGatedCall } from "../../runtime/worker/rpc.ts"
 import { CallGate } from "./gate.ts"
+import { startRefusal } from "./sop_start.ts"
 
 /** What a session's approvals need of its actor. Each is called inside the actor's serial queue, as the answer or
  *  the switch that leads to it is. */
@@ -183,6 +185,7 @@ export class ChatApprovals {
       released: (runId, callId) => host.released(runId, callId),
       secretValues: (runId) => host.secretValues(runId),
       remember: (card) => this.remember(card),
+      refusedAsk: (call) => this.#refusedAsk(call),
       cards: {
         byCall: (callId) => this.#store.getQuestionByCall(callId),
         answer: (card, value, kind, by) => this.#answer(card, value, kind, by),
@@ -252,6 +255,19 @@ export class ChatApprovals {
     const runId = this.#host.liveRun()
     if (removed && runId !== null) await this.#gate.recheckHolds(runId, by)
     return removed
+  }
+
+  /** Why the employee's start of an SOP (`host sop start`), which would ask, is refused without a card: the person it
+   *  acts for, the session's approver, may not start its SOPs at HEAD (`startRefusal`), as the start would refuse them,
+   *  so neither their answer nor a rule it would add may stand. Null for any other call, and for one they may start. */
+  async #refusedAsk(call: ToolCall): Promise<string | null> {
+    const { source } = call
+    if (source.kind !== "host" || source.group !== "sop" || source.tool !== "start") return null
+    // Nobody answers for the session: the start refuses that itself.
+    const approver = this.#host.approver()
+    if (approver === null) return null
+    const repo = loadRepo(await this.#git.pin(await this.#git.head()))
+    return startRefusal(repo, approver, this.#handle, { employee: true })
   }
 
   /** Every rule the session decides by: its own, the agent's and the company's. */

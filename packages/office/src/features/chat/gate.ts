@@ -20,6 +20,8 @@ import { redact } from "../../util/redact.ts"
 
 /** What a terminal call is refused with when the gate can't read what it would act on. */
 const CANT_READ = "Not run: the shell this command was for can't be read now; run it again."
+/** What a call that would ask is refused with when the host can't say whether it would refuse it anyway. */
+const CANT_JUDGE = "Not run: whether it may run can't be read now; try again."
 
 /** Where a session's approval cards live: the store for a chat, memory for the no-office host. */
 export interface GateCards {
@@ -65,6 +67,10 @@ export interface GateHost {
   secretValues(runId: string): Promise<string[]>
   /** Adds the rules answered `card`'s "don't ask again" (or "always") chose; whether it added any. */
   remember(card: QuestionRecord): Promise<boolean>
+  /** Why held call `call`, which would ask, is refused without a card, since the host would refuse it once run (the
+   *  employee's SOP start for a person who may not start its SOPs): its approver's answer, and any rule it would add,
+   *  would change nothing for them. Null to ask; none asks every such call. */
+  refusedAsk?(call: ToolCall): Promise<string | null>
   readonly cards: GateCards
   /** Gets log lines, never a call's arguments. */
   log(line: string): void
@@ -315,7 +321,8 @@ export class CallGate {
   }
 
   /** Acts on `decision` for held call `hold`, which has no card: releases it, completes it with its refusal, makes its
-   *  card (`dontAsk` by then refuses it), or starts Auto's check on it. */
+   *  card (`dontAsk` by then refuses it) unless the host refuses it first (`refusedAsk`), or starts Auto's check on
+   *  it. */
   async #act(hold: Hold, decision: CallDecision): Promise<void> {
     switch (decision.verdict) {
       case "run":
@@ -328,6 +335,15 @@ export class CallGate {
         this.#judge(hold, decision.input, decision.rules)
         return
       case "ask": {
+        if (this.#host.refusedAsk !== undefined) {
+          const refused = await this.#refusedAsk(hold)
+          // Closed, or its run ended, while the host looked.
+          if (this.#holds.get(hold.callId) !== hold || this.#host.liveRun() !== hold.runId) return
+          if (refused !== null) {
+            this.#holds.delete(hold.callId)
+            return this.#host.completeCall(hold.callId, refused)
+          }
+        }
         try {
           const card = hold.command === null ? toolCard(hold.call, decision) : commandCard(hold.command, decision)
           this.#host.cards.hold(card, hold.runId, hold.callId)
@@ -338,6 +354,17 @@ export class CallGate {
           await this.#host.completeCall(hold.callId, "Not run: its approval card couldn't be made.")
         }
       }
+    }
+  }
+
+  /** The host's refusal of held call `hold` in place of its card (`refusedAsk`), or null to ask; when the host can't
+   *  say, it is refused, so no answer goes to someone the host would refuse. */
+  async #refusedAsk(hold: Hold): Promise<string | null> {
+    try {
+      return (await this.#host.refusedAsk?.(hold.call)) ?? null
+    } catch (error) {
+      this.#host.log(`whether a held call may ask can't be read (${errorName(error)})`)
+      return CANT_JUDGE
     }
   }
 

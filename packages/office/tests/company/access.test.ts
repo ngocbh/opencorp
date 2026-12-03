@@ -1,7 +1,7 @@
-/** Who may change a profile, hire under a manager or start an employee's SOPs outside a chat, and the commit line
+/** Who may change a profile, hire under a manager or start an employee's SOPs, and the commit line
  *  naming them. */
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { actorLine, mayEditProfile, mayHireUnder, mayStartSops } from "../../src/company/access.ts"
+import { actorLine, mayEditProfile, mayHireUnder, mayStartSops, sopStarters } from "../../src/company/access.ts"
 import { loadRepo } from "../../src/company/loader.ts"
 import { makeCompany, person } from "./helpers.ts"
 
@@ -80,7 +80,7 @@ test("hiring under a manager needs the CEO or a human on its chain", () => {
   expect(mayHireUnder(repo, "bob", "minh")).toBe(true)
 })
 
-test("an employee's SOPs are started outside a chat by the CEO or a human up its chain, whatever AI managers are on it", () => {
+test("an employee's SOPs are started by the CEO or a human up its chain, whatever AI managers are on it", () => {
   // ngocbh (CEO) > bob > kai (an agent) > lan > minh; ann is bob's other report, and zed reports to minh.
   const repo = repoWith({
     "people/kai/person.yaml": someone("kai", "bob", "agent"),
@@ -102,6 +102,31 @@ test("an employee's SOPs are started outside a chat by the CEO or a human up its
   expect(mayStartSops(repo, "", "minh")).toBe(false)
   // An employee the company lacks has no chain: not even the CEO starts its SOPs.
   expect(mayStartSops(repo, "ngocbh", "ghost")).toBe(false)
+})
+
+test("who may start an employee's SOPs is named nearest first, the CEO last, each as mayStartSops says", () => {
+  // ngocbh (CEO) > bob > kai (an agent) > lan > minh; ann reports to bob beside kai.
+  const repo = repoWith({
+    "people/kai/person.yaml": someone("kai", "bob", "agent"),
+    "people/lan/person.yaml": someone("lan", "kai"),
+    "people/ann/person.yaml": someone("ann", "bob"),
+    "people/minh/person.yaml": person("minh", { manager: "lan" }),
+  })
+  expect(sopStarters(repo, "minh")).toEqual(["lan", "bob", "ngocbh"])
+  for (const handle of repo.people.keys()) {
+    expect(sopStarters(repo, "minh").includes(handle)).toBe(mayStartSops(repo, handle, "minh"))
+  }
+  // A cycle ends the walk; an unknown manager ends it too, and names no one.
+  const cycle = repoWith({
+    "people/a/person.yaml": someone("a", "b"),
+    "people/b/person.yaml": someone("b", "a"),
+    "people/minh/person.yaml": person("minh", { manager: "a" }),
+  })
+  expect(sopStarters(cycle, "minh")).toEqual(["a", "b", "ngocbh"])
+  const lost = repoWith({ "people/minh/person.yaml": person("minh", { manager: "ghost" }) })
+  expect(sopStarters(lost, "minh")).toEqual(["ngocbh"])
+  // An employee the company lacks: no one.
+  expect(sopStarters(repo, "ghost")).toEqual([])
 })
 
 test("a CEO the company names but whose person file is gone, or who isn't human, starts no SOPs", () => {

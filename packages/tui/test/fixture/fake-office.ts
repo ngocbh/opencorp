@@ -658,7 +658,8 @@ export function createFakeOffice(
     })
   }
   /** As the office, chat or thread `id` that `actor` would start an SOP thread from by typing there: refused 409
-   *  `not_live` while it has no run or once it ended, and as its people's act (`not_your_chat`, `forbidden`). */
+   *  `not_live` while it has no run or once it ended, as its people's act (`not_your_chat`, `forbidden`), and as a start
+   *  of its employee's SOPs by someone neither the CEO nor up its chain (`not_allowed`, `employee`). */
   function starter(id: string, actor: string) {
     const s = session(id)
     if (!s.run_ids?.length) throw fail(409, "not_live", `session ${s.id} has no run to start from yet`)
@@ -671,11 +672,12 @@ export function createFakeOffice(
     if (s.harness !== "yian" || (s.kind !== "main" && s.kind !== "sop"))
       throw fail(422, "not_supported", "only a chat or an SOP thread starts an SOP")
     if (!LIVE.includes(s.status)) throw fail(409, "not_live", `session ${s.id} has ended`)
+    employee(s.person, actor)
     return s
   }
-  /** As the office, the employee `handle` whose SOPs `actor` starts from the home screen: 404 for no such person, 403
-   *  `not_allowed` unless `actor` is a human who is the CEO at HEAD or up the employee's manager chain (an agent on it
-   *  passed, never counted). */
+  /** As the office, the employee `handle` whose SOPs `actor` starts, in a chat or outside one: 404 for no such person,
+   *  403 `not_allowed` unless `actor` is a human who is the CEO at HEAD or up the employee's manager chain (an agent on
+   *  it passed, never counted). */
   function employee(handle: string, actor: string) {
     const found = need(
       state.people.find((p) => p.handle === handle),

@@ -3,7 +3,7 @@
 // office's refusal shows under the form, keeping what was typed. The started thread opens in the chat's right pane. On
 // the home screen `/sop` starts one of the picked employee's SOPs, in a folder and a mode it asks for first, and a toast
 // names the thread and where to find it. A list that can't be read, or is empty, says so in a toast, as does the
-// office's refusal of someone neither the CEO nor up the employee's chain.
+// office's refusal of someone neither the CEO nor up the employee's chain, in a chat or on the home screen.
 import type { Session, SopForm } from "@opencorp/protocol"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { createFakeOffice, createStub, type FakeOffice } from "../../fixture/fake-office"
@@ -162,6 +162,29 @@ test("/sop in a chat says in a toast when no SOP can be started there: none list
       await app.stop()
       fake.stop()
     }
+  }
+})
+
+test("/sop in a chat says in a toast why the office refuses its opener, neither the CEO nor up the employee's chain", async () => {
+  const { fake, chat } = office()
+  // Lan heads the company now and manages minh; the one using the TUI opened the chat, but is neither.
+  fake.state.people.push({ handle: "lan", name: "Lan", kind: "human", title: "CEO", manager: null })
+  fake.state.people.find((p) => p.handle === "minh")!.manager = "lan"
+  fake.state.headCeo = "lan"
+  const app = await bootFrame(createStub(fake), { sessionID: chat.id }, { width: 140, height: 40 })
+  try {
+    await app.until((f) => f.includes("@minh") && f.includes("ctrl+p"))
+    await slashSop(app)
+    const f = await app.until((f) => f.includes("No SOP thread can start here"))
+    // The toast wraps its message inside its border.
+    const text = f.replace(/[┃\s]+/g, " ")
+    expect(text).toContain("only the CEO or someone @minh reports to, directly or up the chain, may start @minh's SOPs")
+    expect(f).not.toContain("Start an SOP thread of")
+    expect(reads(fake, `/sessions/${chat.id}/sops`)).toHaveLength(1)
+    expect(posts(fake, `/sessions/${chat.id}/sops`)).toEqual([])
+  } finally {
+    await app.stop()
+    fake.stop()
   }
 })
 

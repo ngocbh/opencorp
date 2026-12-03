@@ -205,12 +205,10 @@ test("only the root's approver or the employee's manager raises a cap, a chat's 
   expect((await h.harness.setCostCap(child.id, 9, { by: CEO })).id).toBe(child.id)
   expect((await h.harness.setCostCap(chat.id, 10, { by: "lan" })).cost_cap_usd).toBe(10)
   // A thread a person started is its own root: its opener raises it, and the manager does. tam, not up minh's chain,
-  // starts one by typing in a chat of his own.
-  const tams = await h.harness.startSession("minh", h.folder, { openedBy: "tam" })
-  await until(h, tams.id, "idle")
-  const typed = { session: tams.id, runId: h.store.getSession(tams.id)!.run_ids.at(-1)!, typedBy: "tam" }
-  const own = await h.harness.startSop("review", { change: "PR 3" }, typed)
-  expect([own.opened_by, own.cap_session_id]).toEqual(["tam", null])
+  // starts none, so the store is written here to make one his.
+  const own = await start(h, "review", { change: "PR 3" }, { openedBy: "lan" })
+  h.store.updateSession(own.id, { opened_by: "tam" })
+  expect(own.cap_session_id).toBeNull()
   expect((await h.harness.setCostCap(own.id, 7, { by: "tam" })).cost_cap_usd).toBe(7)
   expect((await h.harness.setCostCap(own.id, 8, { by: "lan" })).cost_cap_usd).toBe(8)
   expect(await refusal(h.harness.setCostCap(own.id, 9, { by: CEO }))).toEqual([403, "forbidden"])
@@ -218,7 +216,7 @@ test("only the root's approver or the employee's manager raises a cap, a chat's 
   const unopened = await h.harness.startSession("minh", h.folder)
   expect(await refusal(h.harness.setCostCap(unopened.id, 9, { by: "tam" }))).toEqual([403, "forbidden"])
   expect((await h.harness.setCostCap(unopened.id, 9, { by: CEO })).cost_cap_usd).toBe(9)
-  for (const s of [chat, child, tams, own, unopened]) await h.harness.end(s.id)
+  for (const s of [chat, child, own, unopened]) await h.harness.end(s.id)
 })
 
 test("the tree's cap item stays while any thread of it lives, the root ended or not, and is cancelled with the last", async () => {

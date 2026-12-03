@@ -7,14 +7,15 @@ import { sopName } from "@opencorp/protocol"
 import type { CompanyGit } from "../../company/git.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { loadRepo } from "../../company/loader.ts"
+import { approverAt } from "../../runtime/sessions/harness.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 import { LIVE, type SessionRecord, type Store } from "../../runtime/store/store.ts"
 import type { DeliveryBy } from "../../runtime/worker/job.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
-import type { MessageSent, SopCaller, SopHost, SopListing, Stopped, ThreadView } from "../../tools/sops.ts"
+import type { MessageSent, SopCaller, SopHost, SopList, SopListing, Stopped, ThreadView } from "../../tools/sops.ts"
 import { checkSopCycle } from "./sop_cycle.ts"
-import { callNode, type SopStarter } from "./sop_start.ts"
+import { callNode, type SopStarter, startRefusal } from "./sop_start.ts"
 
 /** How many threads a status of them all lists, newest first. */
 const STATUS_LIMIT = 50
@@ -45,12 +46,15 @@ export class Sops implements SopHost {
   }
 
   /** The SOPs the caller's employee lists at HEAD that it may start from the caller: listed at the caller's commit
-   *  too, whose flow there loads (its description is read there), and not running up the caller's chain. */
-  async list(caller: SopCaller): Promise<SopListing[]> {
+   *  too, whose flow there loads (its description is read there), and not running up the caller's chain. When the
+   *  person a start there acts for, the caller's approver, may not start them at HEAD, they are listed still, with a
+   *  note that none starts and who may (`startRefusal`), so none is offered as one that would. */
+  async list(caller: SopCaller): Promise<SopList> {
     const from = this.#caller(caller)
     const { git } = this.#office
     await git.commitHandEdits()
-    const head = loadRepo(await git.pin(await git.head())).people.get(from.person)
+    const atHead = loadRepo(await git.pin(await git.head()))
+    const head = atHead.people.get(from.person)
     const pin = await git.pin(from.repo_commit)
     const here = loadRepo(pin).people.get(from.person)
     const listed: SopListing[] = []
@@ -69,11 +73,15 @@ export class Sops implements SopHost {
         this.#office.log(`the SOP ${sop} isn't listed for session ${from.id}: its flow doesn't load (${errorName(error)})`)
       }
     }
-    return listed
+    // A session nobody answers for starts nothing, and its start says so.
+    const approver = await approverAt(git, from)
+    const refusal = approver === null ? null : startRefusal(atHead, approver, from.person, { employee: true })
+    return refusal === null ? { sops: listed } : { sops: listed, note: `None of these can start from here: ${refusal}` }
   }
 
   /** Starts SOP `sop` with `inputs` as the employee's call `callId` of the caller's run (`ChatHarness.startSop`), and
-   *  the thread as it then stands; the same call again returns that thread as it stands. */
+   *  the thread as it then stands; the same call again returns that thread as it stands. Refused, saying who may, unless
+   *  the person it acts for there, the caller's approver, is the CEO or up the employee's chain. */
   async start(caller: SopCaller, callId: string, sop: string, inputs: Record<string, unknown>): Promise<ThreadView> {
     this.#call(caller, callId)
     const thread = await this.#office.startSop(sop, inputs, { session: caller.session, runId: caller.runId, callId })

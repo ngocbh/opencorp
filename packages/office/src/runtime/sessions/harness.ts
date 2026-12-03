@@ -99,10 +99,10 @@ export interface SessionHarness extends CardActor {
    *  not_found, 409 not_live for a session whose run has ended, 403 forbidden for anyone but the approver, and 422
    *  not_supported for a Codex session, which doesn't follow the mode yet. */
   setMode(sessionId: string, mode: SessionRecord["mode"], options?: { by?: string | null }): Promise<SessionRecord>
-  /** Starts a thread of SOP `sop` with `inputs`, as a person starts it (`PersonStart`): outside a chat, only the CEO
-   *  or a human up the employee's chain (403 not_allowed for anyone else), or typing in a chat or thread; and returns
-   *  it as stored. Refused as a start is (`unknown_sop`, `invalid_inputs`, `refused`, 404 not_found, 409 not_live,
-   *  ...). The chat harness implements it. */
+  /** Starts a thread of SOP `sop` with `inputs`, as a person starts it (`PersonStart`): outside a chat, or typing in a
+   *  chat or thread, only the CEO or a human up the employee's chain (403 not_allowed for anyone else); and returns it
+   *  as stored. Refused as a start is (`unknown_sop`, `invalid_inputs`, `refused`, 404 not_found, 409 not_live, ...).
+   *  The chat harness implements it. */
   startSop?(sop: string, inputs: Record<string, unknown>, starter: PersonStart): Promise<SessionRecord>
   /** The forms of the SOPs a person may start as `starter` says (`PersonStart`, its folder aside), each as its start
    *  would load it; refused as that person's start is. The chat harness implements it. */

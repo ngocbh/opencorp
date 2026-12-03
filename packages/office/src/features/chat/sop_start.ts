@@ -3,7 +3,7 @@
 import path from "node:path"
 import type { ComposedFlow } from "@ngocbh/yian"
 import { type RuleFileError, sopName } from "@opencorp/protocol"
-import { mayStartSops } from "../../company/access.ts"
+import { mayStartSops, sopStarters } from "../../company/access.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { lintSop } from "../../company/lint.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
@@ -41,16 +41,35 @@ export interface Inherited {
   readonly rules: readonly Rule[]
 }
 
-/** Refuses `by`'s start of employee `handle`'s SOPs outside a chat, and the read of their forms, unless `by` may
- *  (`mayStartSops` in `repo`, the company at HEAD): 403 `not_allowed`, saying who may, for anyone else, a `by` that is
- *  missing, empty or names nobody among them. */
-export function checkStarts(repo: CompanyRepo, by: unknown, handle: string): void {
-  if (typeof by === "string" && mayStartSops(repo, by, handle)) return
-  throw new HarnessError(
-    403,
-    "not_allowed",
-    `only the CEO or someone @${handle} reports to, directly or up the chain, may start @${handle}'s SOPs`,
+/**
+ * Why `person` may not start employee `handle`'s SOPs, or read their forms, in `repo`, the company at HEAD; null when
+ * they may (`mayStartSops`). `person` is who starts it outside a chat or types it in a chat or thread, or, for the
+ * employee's own start (`employee`), the one it acts for there, its starter's approver (`Inherited.person`); one that
+ * is missing, empty or names nobody may not. The reason says who may; the employee's says whom it acts for and names
+ * who may (`sopStarters`), so it can tell them.
+ */
+export function startRefusal(
+  repo: CompanyRepo,
+  person: unknown,
+  handle: string,
+  { employee = false } = {},
+): string | null {
+  if (typeof person === "string" && mayStartSops(repo, person, handle)) return null
+  const who = `only the CEO or someone @${handle} reports to, directly or up the chain`
+  if (!employee) return `${who}, may start @${handle}'s SOPs`
+  const starters = sopStarters(repo, handle).map((starter) => `@${starter}`)
+  const last = starters.pop()
+  const names = last === undefined ? "" : ` (${starters.length === 0 ? last : `${starters.join(", ")} or ${last}`})`
+  return (
+    `you act here for @${person}, who may not start your SOPs: only the CEO or someone you report to, directly or up ` +
+    `the chain, may${names}. Tell @${person}${last === undefined ? "" : " to ask one of them"}.`
   )
+}
+
+/** Refuses the start or the forms' read `startRefusal` refuses: 403 `not_allowed`, saying why. */
+export function checkStarts(repo: CompanyRepo, person: unknown, handle: string, options: { employee?: boolean } = {}) {
+  const refusal = startRefusal(repo, person, handle, options)
+  if (refusal !== null) throw new HarnessError(403, "not_allowed", refusal)
 }
 
 /** The node that made Yian call `callId` of run `runId`: an agent's call is `<run>/<node>/<n>/<index>`, a TOOL node's

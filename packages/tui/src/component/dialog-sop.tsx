@@ -18,11 +18,11 @@ export type SopFrom = { session: string; onStarted: (thread: Session) => void } 
 
 /**
  * `/sop`: returns what starts an SOP thread from `SopFrom`. It reads the SOPs the person may start there, each with its
- * start's form (a list that can't be read, or is empty, says so in a toast: on the home screen, only the CEO or someone
- * up the employee's chain may start one, and the office says so to anyone else); a dialog picks one, then on the home
- * screen the folder and the mode (`auto` to begin with), then a form takes its inputs (`DialogForm`), and the office
- * starts the thread. A start from a session hands the thread to `onStarted`; one from the home screen, where no view
- * shows threads, names it in a toast and says where to find it.
+ * start's form (a list that can't be read, or is empty, says so in a toast: in a chat or on the home screen, only the
+ * CEO or someone up the employee's chain may start one, and the office says so to anyone else); a dialog picks one,
+ * then on the home screen the folder and the mode (`auto` to begin with), then a form takes its inputs (`DialogForm`),
+ * and the office starts the thread. A start from a session hands the thread to `onStarted`; one from the home screen,
+ * where no view shows threads, names it in a toast and says where to find it.
  */
 export function useSopStart() {
   const office = useOffice()

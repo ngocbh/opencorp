@@ -317,10 +317,10 @@ test("only the thread's approver changes its mode or rules afterwards; a typed s
   for (const s of [chat, thread, ceos]) await h.harness.end(s.id)
 })
 
-/** Who may start minh's SOPs outside a chat, said when anyone else tries. */
+/** Who may start minh's SOPs, said to a person when anyone else tries. */
 const NOT_ALLOWED = "only the CEO or someone @minh reports to, directly or up the chain, may start @minh's SOPs"
 
-/** The org chart of the tests of who starts outside a chat: the CEO > bob > kai (an agent) > lan > minh; ann reports to
+/** The org chart of the tests of who starts minh's SOPs: the CEO > bob > kai (an agent) > lan > minh; ann reports to
  *  lan beside minh, and zed to minh. */
 const CHAIN: Record<string, unknown> = {
   "people/bob/person.yaml": { handle: "bob", name: "Bob", kind: "human", title: "VP", manager: CEO },
@@ -421,29 +421,109 @@ test("a start outside a chat begins in the mode its starter picks, auto unless g
   for (const thread of h.store.listSessions({ kind: "sop" })) await h.harness.end(thread.id)
 })
 
-test("inside a chat nothing changed: its people start threads there though they aren't up the employee's chain", async () => {
+/** Who may start minh's SOPs, said to minh when its start acts for `who`, off its chain. */
+function notAllowedFor(who: string): string {
+  return (
+    `you act here for @${who}, who may not start your SOPs: only the CEO or someone you report to, directly or up the ` +
+    `chain, may (@lan, @bob or @${CEO}). Tell @${who} to ask one of them.`
+  )
+}
+
+/** The forms `typedBy` reads typing /sop in session `sid`. */
+function formsIn(h: HarnessOffice, sid: string, typedBy: string) {
+  return h.harness.sopForms({ session: sid, runId: h.store.getSession(sid)!.run_ids.at(-1)!, typedBy })
+}
+
+test("inside a chat too, only the CEO or a person up the employee's chain types /sop: its forms and its start", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, CHAIN)
-  // ann, minh's peer, opens a chat of minh's: she types /sop there, and minh starts one from it for her.
+  // lan, minh's manager, and bob, above kai, an AI manager, each open a chat of minh's and start one there.
+  for (const by of ["lan", "bob"]) {
+    const chat = await chatOf(h, { openedBy: by })
+    expect((await formsIn(h, chat.id, by)).map((form) => form.name)).toContain("review")
+    const thread = await h.harness.startSop("review", { change: "PR 1" }, typed(h, chat.id, by))
+    expect([thread.opened_by, thread.started_from?.session_id]).toEqual([by, chat.id])
+    for (const s of [chat, thread]) await h.harness.end(s.id)
+  }
+  // ann, minh's peer, still chats with minh, but reads no forms and starts nothing there, before any row.
   const hers = await chatOf(h, { openedBy: "ann" })
-  expect((await h.harness.sopForms({ session: hers.id, runId: hers.run_ids.at(-1)!, typedBy: "ann" })).length).toBeGreaterThan(0)
-  const typedOne = await h.harness.startSop("review", { change: "PR 1" }, typed(h, hers.id, "ann"))
-  expect([typedOne.opened_by, typedOne.started_from?.session_id]).toEqual(["ann", hers.id])
-  const employees = await h.harness.startSop("triage", { change: "PR 2" }, fromThread(h, hers.id))
-  expect(employees.opened_by).toBe("ann")
-  // lan, up minh's chain but not one of the chat's people, starts nothing from it.
-  expect(await refusal(h.harness.startSop("summarize", { task: "x" }, typed(h, hers.id, "lan")))).toEqual([
-    403,
-    "not_your_chat",
-  ])
-  // An agent's handle or someone unknown is never one of a chat's people either.
-  for (const who of ["kai", "nobody"]) {
-    expect(await refusal(h.harness.startSop("review", { change: "x" }, typed(h, hers.id, who)))).toEqual([
+  expect(await refusal(formsIn(h, hers.id, "ann"))).toEqual([403, "not_allowed"])
+  expect(await reason(formsIn(h, hers.id, "ann"))).toBe(NOT_ALLOWED)
+  expect(await refusal(h.harness.startSop("review", { change: "x" }, typed(h, hers.id, "ann")))).toEqual([403, "not_allowed"])
+  expect(await reason(h.harness.startSop("review", { change: "x" }, typed(h, hers.id, "ann")))).toBe(NOT_ALLOWED)
+  expect(h.store.listSessions({ kind: "sop" }).filter((s) => s.started_from?.session_id === hers.id)).toEqual([])
+  // The CEO, one of her chat's people, starts one there, which answers to the CEO.
+  expect((await formsIn(h, hers.id, CEO)).map((form) => form.name)).toContain("review")
+  const ceos = await h.harness.startSop("review", { change: "PR 2" }, typed(h, hers.id, CEO))
+  expect([ceos.opened_by, ceos.started_from?.session_id]).toEqual([CEO, hers.id])
+  // lan, up minh's chain but not one of her chat's people, starts nothing from it; nor an agent or someone unknown.
+  for (const who of ["lan", "kai", "nobody"]) {
+    expect(await refusal(h.harness.startSop("summarize", { task: "x" }, typed(h, hers.id, who)))).toEqual([
       403,
       "not_your_chat",
     ])
   }
-  for (const s of [hers, typedOne, employees]) await h.harness.end(s.id)
+  // A chat opened by an AI: kai, though on minh's chain, isn't a person; the CEO still starts one there.
+  const kais = await chatOf(h, { openedBy: "kai" })
+  expect(await refusal(formsIn(h, kais.id, "kai"))).toEqual([403, "not_allowed"])
+  expect(await refusal(h.harness.startSop("review", { change: "x" }, typed(h, kais.id, "kai")))).toEqual([403, "not_allowed"])
+  expect((await h.harness.startSop("review", { change: "PR 3" }, typed(h, kais.id, CEO))).opened_by).toBe(CEO)
+  for (const s of [hers, kais, ...h.store.listSessions({ kind: "sop" })]) await h.harness.end(s.id).catch(() => {})
+})
+
+test("the employee's start acts for the person of its chat or thread: refused, saying who may, when they are off its chain", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, CHAIN)
+  // From lan's chat, and the CEO's, minh starts one for them.
+  for (const by of ["lan", CEO]) {
+    const chat = await chatOf(h, { openedBy: by })
+    const thread = await h.harness.startSop("review", { change: "PR 1" }, fromThread(h, chat.id))
+    expect([thread.opened_by, thread.started_from?.trusted]).toEqual([by, true])
+    for (const s of [chat, thread]) await h.harness.end(s.id)
+  }
+  // From ann's chat, minh is told who may, to tell her; no thread is stored, and its call holds no key.
+  const hers = await chatOf(h, { openedBy: "ann" })
+  const call = fromThread(h, hers.id)
+  expect(await refusal(h.harness.startSop("review", { change: "x" }, call))).toEqual([403, "not_allowed"])
+  expect(await reason(h.harness.startSop("review", { change: "x" }, call))).toBe(notAllowedFor("ann"))
+  expect(h.store.sessionByStartKey((call as { callId: string }).callId)).toBeUndefined()
+  expect(h.store.listSessions({ kind: "sop" }).filter((s) => s.started_from?.session_id === hers.id)).toEqual([])
+  // The CEO's thread in her chat answers to the CEO: minh's start from that thread acts for the CEO.
+  const ceos = await h.harness.startSop("review", { change: "PR 2" }, typed(h, hers.id, CEO))
+  const below = await h.harness.startSop("triage", { change: "PR 3" }, fromThread(h, ceos.id))
+  expect([below.opened_by, below.started_from?.session_id]).toEqual([CEO, ceos.id])
+  // From a chat an AI opened, minh acts for that AI, who isn't a person.
+  const kais = await chatOf(h, { openedBy: "kai" })
+  expect(await reason(h.harness.startSop("review", { change: "x" }, fromThread(h, kais.id)))).toBe(notAllowedFor("kai"))
+  // A chat nobody opened answers to the CEO, as minh's start from it does.
+  const nobodys = await chatOf(h, { openedBy: undefined })
+  expect(nobodys.opened_by).toBeNull()
+  expect((await h.harness.startSop("review", { change: "PR 4" }, fromThread(h, nobodys.id))).opened_by).toBe(CEO)
+  for (const s of [hers, kais, nobodys, ...h.store.listSessions({ kind: "sop" })]) await h.harness.end(s.id).catch(() => {})
+})
+
+test("in a chat the chain is read at HEAD, not at the chat's commit: for /sop and for the employee's start, its threads' too", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, CHAIN)
+  const hers = await chatOf(h, { openedBy: "ann" })
+  const lans = await chatOf(h, { openedBy: "lan" })
+  const review = await h.harness.startSop("review", { change: "PR 1" }, typed(h, lans.id, "lan"))
+  // minh now reports to ann, who reports to lan: ann, whose chat is older, starts there, and minh for her.
+  await commit(h, {
+    "people/minh/person.yaml": minh({ manager: "ann", sops: ["review", "triage"].map((name) => ({ flow: `${name}.yaml` })) }),
+  })
+  expect(hers.repo_commit).not.toBe(await h.office.git.head())
+  expect((await formsIn(h, hers.id, "ann")).map((form) => form.name)).toContain("review")
+  expect((await h.harness.startSop("review", { change: "PR 2" }, typed(h, hers.id, "ann"))).opened_by).toBe("ann")
+  expect((await h.harness.startSop("review", { change: "PR 3" }, fromThread(h, hers.id))).opened_by).toBe("ann")
+  // ann now reports to the CEO: lan is off minh's chain, so starts nothing from her older chat, nor minh from it or
+  // from the thread she started before.
+  await commit(h, { "people/ann/person.yaml": { handle: "ann", name: "Ann", kind: "human", title: "Designer", manager: CEO } })
+  expect(await refusal(formsIn(h, lans.id, "lan"))).toEqual([403, "not_allowed"])
+  expect(await refusal(h.harness.startSop("triage", { change: "x" }, typed(h, lans.id, "lan")))).toEqual([403, "not_allowed"])
+  expect(await refusal(h.harness.startSop("triage", { change: "x" }, fromThread(h, lans.id)))).toEqual([403, "not_allowed"])
+  expect(await refusal(h.harness.startSop("triage", { change: "x" }, fromThread(h, review.id)))).toEqual([403, "not_allowed"])
+  for (const s of [hers, lans, ...h.store.listSessions({ kind: "sop" })]) await h.harness.end(s.id).catch(() => {})
 })
 
 // The checks before any row.
