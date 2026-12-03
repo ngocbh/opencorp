@@ -4,8 +4,10 @@
 import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { HEADERS } from "@opencorp/office/server/hq/guard"
-import type { BrowserSession, Question, RunDetail, RunEvent, RunNode, RunSummary, Session } from "@opencorp/protocol"
-import { acme, source, type Data, type Source } from "./company"
+import type {
+  BrowserSession, Question, RunDetail, RunEvent, RunNode, RunSummary, Session, SopForm, ThreadInboxes,
+} from "@opencorp/protocol"
+import { acme, session as sessionOf, source, type Data, type Source } from "./company"
 import {
   detailOf, nodeDetails, nodeViews, runCalls, runLogs, runPages, summaryOf, viewOf, wholeEvents, type NodeDetails,
   type NodeViews, type RunCalls, type RunPages, type Runs,
@@ -93,6 +95,10 @@ type Fixture = Data & {
   calls: RunCalls
   /** An office older than Run Logs: /api/runs and everything under it answer 404 no_route. */
   noRuns: boolean
+  /** Each employee's SOPs with their start's form, by handle; none when not given. */
+  sops: Record<string, SopForm[]>
+  /** Each SOP thread's inboxes, by session id; none when not given. */
+  inboxes: Record<string, ThreadInboxes>
 }
 const fresh = (): Fixture => ({
   ...acme(), signedIn: false, codes: {}, health: {}, whoami: { person: "ngocbh", device: "web-abc123" }, delay: {},
@@ -106,6 +112,8 @@ const fresh = (): Fixture => ({
   nodeViews: nodeViews(),
   calls: runCalls(),
   noRuns: false,
+  sops: {},
+  inboxes: {},
 })
 // `logins` keeps each sign-in's handle and label, never its password.
 const emptyLog = () => ({ pairs: [] as unknown[], logins: [] as unknown[], logouts: 0, health: 0, costs: [] as string[], workItems: [] as string[], api: [] as string[],
@@ -275,6 +283,15 @@ async function api(req: Request, url: URL): Promise<Response> {
     const found = state.workItems[workItem]
     return found ? json(found) : json({ error: "not_found", message: `no work item ${workItem}` }, 404)
   }
+  const inboxesOf = /^\/api\/sessions\/([^/]+)\/inboxes$/.exec(p)?.[1]
+  if (inboxesOf) {
+    const found = state.sessions.find((x) => x.id === inboxesOf)
+    if (!found) return json({ error: "not_found", message: `no session ${inboxesOf}` }, 404)
+    if (found.kind !== "sop") return json({ error: "not_supported", message: "only an SOP thread has inboxes to show" }, 422)
+    return json(inboxesOfThread(inboxesOf))
+  }
+  const sopsOf = /^\/api\/people\/([^/]+)\/sops$/.exec(p)?.[1]
+  if (sopsOf) return employeeRefusal(sopsOf) ?? json(state.sops[sopsOf] ?? [])
   const sessionId = /^\/api\/sessions\/([^/]+)$/.exec(p)?.[1]
   if (sessionId) {
     const found = state.sessions.find((x) => x.id === sessionId)
@@ -331,26 +348,117 @@ function dismissers(thread: Session): string[] {
   return [...new Set([...peopleOf(thread), ...(from ? peopleOf(from) : [])])]
 }
 
+/** SOP thread `id`'s inboxes: none unless a test gave them. */
+const inboxesOfThread = (id: string): ThreadInboxes => state.inboxes[id] ?? { message: null, inboxes: [] }
+
+/** Why the signed-in person may not start employee `handle`'s SOPs, in the office's order, as a response; null when
+ *  they may: 404 for no such person, 422 `not_an_agent` for a human, 403 `forbidden` for a starter who isn't human. */
+function employeeRefusal(handle: string): Response | null {
+  const employee = state.view.people.find((x) => x.handle === handle)
+  if (!employee) return json({ error: "not_found", message: `there's no @${handle} in the company` }, 404)
+  if (employee.kind !== "agent") return json({ error: "not_an_agent", message: "the person has no main flow to chat with" }, 422)
+  if (state.view.people.find((x) => x.handle === state.whoami.person)?.kind !== "human")
+    return json({ error: "forbidden", message: `only a person of the company starts @${handle}'s SOPs` }, 403)
+  return null
+}
+
+/** Statuses a session doesn't move on from. */
+const ENDED = ["ended", "failed", "interrupted"]
+
+/**
+ * POST /api/sessions/{id}/prompt as the office answers it: text from anyone signed in, to the thread's message inbox
+ * or the text inbox `inbox` names, and a value for a typed inbox from the thread's person alone; a thread that ended,
+ * or whose start is queued, takes none.
+ */
+function prompt(id: string, body: any): Response {
+  const text = body?.text ?? null
+  const inbox = body?.inbox ?? null
+  if (
+    !body || typeof body !== "object" || Object.keys(body).some((k) => !["text", "inbox", "value"].includes(k)) ||
+    (text !== null && typeof text !== "string") || (inbox !== null && typeof inbox !== "string") ||
+    (text === null && inbox === null)
+  )
+    return json({ error: "invalid_body", message: "the body isn't a PromptRequest" }, 422)
+  const thread = state.sessions.find((x) => x.id === id)
+  if (!thread) return json({ error: "not_found", message: `no session ${id}` }, 404)
+  if (thread.kind !== "sop") return json({ error: "not_supported", message: "HQ sends only to SOP threads" }, 422)
+  if (ENDED.includes(thread.status)) return json({ error: "not_live", message: `session ${id} has no live run` }, 409)
+  if (thread.status === "queued")
+    return json({ error: "queued", message: "this thread hasn't started yet: its start is queued; try again once it runs" }, 409)
+  const person = personOf(thread)
+  if (text === null && person !== state.whoami.person)
+    return json({ error: "forbidden", message: `only @${person} may send values to this thread` }, 403)
+  const name = inbox ?? inboxesOfThread(id).message
+  const found = inboxesOfThread(id).inboxes.find((x) => x.name === name)
+  if (!found)
+    return json({ error: "no_inbox", message: `this thread's flow has ${inbox === null ? "no message inbox" : `no inbox ${inbox}`}` }, 409)
+  if (text !== null && found.takes !== "text") return json({ error: "refused", message: `inbox ${name} takes values, not text` }, 422)
+  if (text === null && found.takes === "text") return json({ error: "refused", message: `inbox ${name} takes messages: send it text` }, 422)
+  return json({ ok: true })
+}
+
+/**
+ * POST /api/people/{handle}/sops as the office answers it: a start of the SOP the employee lists, in an absolute folder
+ * that isn't `/`, with only the inputs its form takes and every one it requires; the new thread is queued, numbered
+ * per employee and SOP, its person the signed-in person.
+ */
+function startSop(handle: string, body: any): Response {
+  if (
+    !body || typeof body !== "object" || Object.keys(body).some((k) => !["sop", "inputs", "cwd"].includes(k)) ||
+    typeof body.sop !== "string" || !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(body.sop) ||
+    (body.inputs !== undefined && (typeof body.inputs !== "object" || body.inputs === null || Array.isArray(body.inputs))) ||
+    typeof body.cwd !== "string" || !body.cwd
+  )
+    return json({ error: "invalid_body", message: "the body isn't a NewSopRequest" }, 422)
+  const refused = employeeRefusal(handle)
+  if (refused) return refused
+  const { sop, cwd } = body as { sop: string; cwd: string }
+  const inputs: Record<string, unknown> = body.inputs ?? {}
+  if (!cwd.startsWith("/")) return json({ error: "invalid_body", message: "cwd is not an absolute path" }, 422)
+  if (cwd === "/")
+    return json({ error: "unsafe_workspace", message: "cwd can't be a workspace: it is the root (the office log has the paths)" }, 422)
+  const form = (state.sops[handle] ?? []).find((x) => x.name === sop)
+  if (!form) return json({ error: "unknown_sop", message: `@${handle} lists no SOP ${JSON.stringify(sop)}` }, 422)
+  const takes = Object.keys((form.inputs.properties ?? {}) as object)
+  const unknown = Object.keys(inputs).find((name) => !takes.includes(name))
+  if (unknown !== undefined)
+    return json({ error: "invalid_inputs", message: `the SOP ${sop} takes no input ${JSON.stringify(unknown)}` }, 422)
+  const missing = ((form.inputs.required ?? []) as string[]).filter((name) => !(name in inputs))
+  if (missing.length)
+    return json({ error: "invalid_inputs", message: `the SOP ${sop}'s inputs don't fit: ${missing.map((name) => `${name} is required`).join("; ")}` }, 422)
+  const n = state.sessions.filter((x) => x.person === handle && x.kind === "sop" && x.sop?.name === sop).length + 1
+  const at = new Date().toISOString()
+  const made = sessionOf(`T-${sop}-r${n}`, handle, "queued", { kind: "sop", name: `${sop} r${n}`, sop: { name: sop, inputs },
+    opened_by: state.whoami.person, cwd, created_at: at, updated_at: at })
+  state.sessions.push(made)
+  changed("session.created", made)
+  return json(made)
+}
+
 /** Sends `type` for `data` on the event streams, as the office does once it changed. */
 const changed = (type: string, data: Session | Question) => write(frame({ type, data: data as Record<string, unknown> }))
 
 /**
  * A thread page's writes, as the office's guard and HQ's routes answer them, or null for any other path: Stop (only an
  * SOP or ask thread's people, kept as who stopped it), its result's dismiss (`dismissers`), an answer to an SOP thread's question that HQ
- * shows whole (only its addressee), and "Answer it myself" (only the thread's person). Each one that acts sends its
- * session's or question's update.
+ * shows whole (only its addressee), "Answer it myself" (only the thread's person), a send to its inboxes (`prompt`),
+ * and a start from a person's panel (`startSop`). Each one that acts sends its session's or question's update.
  */
 async function threadWrite(req: Request, p: string): Promise<Response | null> {
   const stop = /^\/api\/sessions\/([^/]+)\/end$/.exec(p)?.[1]
   const dismiss = /^\/api\/sessions\/([^/]+)\/result\/dismiss$/.exec(p)?.[1]
   const answer = /^\/api\/questions\/([^/]+)\/answer$/.exec(p)?.[1]
   const take = /^\/api\/questions\/([^/]+)\/take$/.exec(p)?.[1]
-  if (!stop && !dismiss && !answer && !take) return null
+  const send = /^\/api\/sessions\/([^/]+)\/prompt$/.exec(p)?.[1]
+  const start = /^\/api\/people\/([^/]+)\/sops$/.exec(p)?.[1]
+  if (!stop && !dismiss && !answer && !take && !send && !start) return null
   if (!req.headers.get("origin")) return json({ error: "origin_not_allowed", message: "HQ's API answers only its own pages" }, 403)
   if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json")
     return json({ error: "json_required", message: "HQ's API takes only JSON bodies" }, 415)
   const body = await req.json().catch(() => null)
   log.writes.push({ method: req.method, path: p, body })
+  if (send) return prompt(send, body)
+  if (start) return startSop(start, body)
   const me = state.whoami.person
   if (take) {
     const at = state.questions.findIndex((q) => q.id === take)
