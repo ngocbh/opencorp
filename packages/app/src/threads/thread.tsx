@@ -1,18 +1,20 @@
 // One SOP or ask thread's page: what it is and how it stands (a paused one with its note), Stop for its person, its
-// inputs, its open questions (answered here by their addressee), its result with Dismiss, and its run as Run Logs
-// shows it.
+// inputs, its open questions (answered here by their addressee), a live SOP thread's inboxes, its result with Dismiss,
+// and its run as Run Logs shows it.
 import { dismissedBy, isMissingRoute, isThread, lastEsc, OfficeError, threadLabel, threadState } from "@opencorp/client"
 import type { Question, Session } from "@opencorp/protocol"
 import { A } from "@solidjs/router"
-import { createEffect, createSignal, createUniqueId, For, on, onCleanup, onMount, Show, type ParentProps } from "solid-js"
+import { createEffect, createSignal, createUniqueId, For, on, onCleanup, onMount, Show } from "solid-js"
 import { recipient } from "../company/status"
 import { useOffice } from "../data/office"
 import { shortId } from "../runs/format"
 import { RunPage } from "../runs/run"
 import { answerOf, cardOf, type Card } from "./card"
+import { Inboxes } from "./inboxes"
 import {
   endedRun,
   inputRows,
+  isLive,
   mayDismiss,
   mayStop,
   newest,
@@ -22,33 +24,7 @@ import {
   threadKind,
   threadName,
 } from "./threads"
-
-const MUTED = "text-neutral-500 dark:text-neutral-400"
-const RING = "outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 dark:focus-visible:ring-neutral-100"
-const LINK = `rounded underline ${RING}`
-const BUTTON = `rounded border border-neutral-300 px-2 py-0.5 text-sm hover:bg-neutral-100 disabled:opacity-60 dark:border-neutral-700 dark:hover:bg-neutral-900 ${RING}`
-const PRIMARY = `rounded bg-neutral-900 px-3 py-0.5 text-sm text-white disabled:opacity-60 dark:bg-neutral-100 dark:text-neutral-900 ${RING}`
-const FIELD = "block w-full rounded border border-neutral-300 px-2 py-1 text-sm dark:border-neutral-700 dark:bg-neutral-900"
-const ALERT = "text-sm text-red-700 dark:text-red-400"
-
-/** A failed request's message. */
-const why = (e: unknown) => (e instanceof Error ? e.message : String(e))
-
-/** `words` as the start of a sentence: its first letter capitalised. */
-const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
-
-/** One part of the thread's page, named by its heading. */
-function Part(props: ParentProps<{ title: string }>) {
-  const id = createUniqueId()
-  return (
-    <section aria-labelledby={id} class="space-y-2">
-      <h3 id={id} class="text-sm font-semibold">
-        {props.title}
-      </h3>
-      {props.children}
-    </section>
-  )
-}
+import { ALERT, BOX, BUTTON, FIELD, LINK, MUTED, Part, PRIMARY, sentence, why } from "./ui"
 
 /** `/threads/<id>`: an SOP or ask thread, read by its id and kept current by its session's events. */
 export function ThreadPage(props: { id: string }) {
@@ -215,6 +191,9 @@ function Thread(props: { thread: Session; onRead: (session: Session) => void }) 
             <For each={questions()}>{(q) => <QuestionCard question={q} person={person()} />}</For>
           </Part>
         </Show>
+        <Show when={t().kind === "sop" && isLive(t())}>
+          <Inboxes thread={t()} />
+        </Show>
         <Show when={t().result != null}>
           <Result thread={t()} onRead={props.onRead} />
         </Show>
@@ -293,7 +272,7 @@ function QuestionCard(props: { question: Question; person: string | null }) {
   const mayTake = () => !mine() && office.me() !== undefined && props.person === office.me()
   const headingId = createUniqueId()
   return (
-    <div role="group" aria-labelledby={headingId} class="space-y-2 rounded border border-neutral-200 p-3 dark:border-neutral-800">
+    <div role="group" aria-labelledby={headingId} class={BOX}>
       <h4 id={headingId} class="text-sm font-medium">
         {card()?.header ?? q().title ?? (q().source === "approval" ? "Approval" : "Question")}
       </h4>

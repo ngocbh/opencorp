@@ -9,7 +9,7 @@ const isObject = (value: unknown): value is Json => typeof value === "object" &&
 
 /** A typed inbox's form: its fields, and `item`, the inbox's item from the value they make (`formValue`). A record
  *  takes its own fields; any other item type is one field, named by the inbox, whose value is the item. */
-export function itemForm(inbox: Pick<ThreadInbox, "name" | "items">): {
+export function itemForm(inbox: ThreadInbox): {
   fields: FormField[]
   item: (value: Record<string, unknown>) => unknown
 } {

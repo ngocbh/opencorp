@@ -259,3 +259,97 @@ test("Run Logs nests a chat's SOP and ask threads under it, each linking to its 
   await expect(page).toHaveURL(/\/threads\/T-triage$/)
   await expect(status(page)).toHaveText("waiting on you")
 })
+
+/** The triage thread's inboxes: its message inbox, another text inbox, and a typed one of verdicts. */
+const INBOXES = {
+  message: "messages",
+  inboxes: [
+    { name: "messages", takes: "text", items: null },
+    { name: "feedback", takes: "text", items: null },
+    {
+      name: "verdicts",
+      takes: "value",
+      items: {
+        additionalProperties: false,
+        properties: { approve: { title: "Approve", type: "boolean" }, note: { title: "Note", type: "string" } },
+        required: ["approve"],
+        title: "verdict",
+        type: "object",
+      },
+    },
+  ],
+}
+
+const sends = async (request: APIRequestContext) =>
+  (await writes(request)).map((w: { path: string; body: unknown }) => [w.path, w.body])
+
+test("anyone signed in sends text to a live thread's text inboxes; a refusal shows and keeps the text", async ({ page, request }) => {
+  await request.post("/__fixture/set", { data: { whoami: { person: "ann", device: "web-abc123" },
+                                                  inboxes: { "T-triage": INBOXES, "T-queued": INBOXES } } })
+  await page.goto("/threads/T-triage")
+  const message = thread(page).getByRole("group", { name: "Message" })
+  await message.getByLabel("Message to @minh").fill("Try the cache first.")
+  await message.getByRole("button", { name: "Send" }).click()
+  await expect(message.getByRole("status")).toHaveText("Sent.")
+  await expect(message.getByLabel("Message to @minh")).toHaveValue("")
+  const feedback = thread(page).getByRole("group", { name: "feedback" })
+  await feedback.getByLabel("Text for feedback").fill("Shorter, please.")
+  await feedback.getByRole("button", { name: "Send" }).click()
+  await expect(feedback.getByRole("status")).toHaveText("Sent.")
+  // Its typed inbox is its person's alone.
+  await expect(thread(page).getByRole("group", { name: "verdicts" })).toHaveCount(0)
+  expect(await sends(request)).toEqual([
+    ["/api/sessions/T-triage/prompt", { text: "Try the cache first." }],
+    ["/api/sessions/T-triage/prompt", { text: "Shorter, please.", inbox: "feedback" }],
+  ])
+  // A queued thread takes nothing yet: the office says so, and the text stays to send later.
+  await page.goto("/threads/T-queued")
+  const queued = thread(page).getByRole("group", { name: "Message" })
+  await queued.getByLabel("Message to @minh").fill("Start with the logs.")
+  await queued.getByRole("button", { name: "Send" }).click()
+  await expect(queued.getByRole("alert")).toHaveText(
+    "Couldn't send it: this thread hasn't started yet: its start is queued; try again once it runs.")
+  await expect(queued.getByLabel("Message to @minh")).toHaveValue("Start with the logs.")
+})
+
+test("the thread's person fills a typed inbox: what doesn't fit is named and nothing is sent; a refusal keeps the form", async ({ page, request }) => {
+  await request.post("/__fixture/set", { data: { inboxes: { "T-triage": INBOXES } } })
+  await page.goto("/threads/T-triage")
+  const verdicts = thread(page).getByRole("group", { name: "verdicts" })
+  await verdicts.getByLabel("Note (optional)").fill("Ship it.")
+  await verdicts.getByRole("button", { name: "Send" }).click()
+  await expect(verdicts.getByLabel("Approve")).toHaveAccessibleDescription("Required")
+  expect(await writes(request)).toEqual([])
+  await verdicts.getByLabel("Approve").selectOption("Yes")
+  await verdicts.getByRole("button", { name: "Send" }).click()
+  await expect(verdicts.getByRole("status")).toHaveText("Sent.")
+  await expect(verdicts.getByLabel("Note (optional)")).toHaveValue("")
+  expect(await sends(request)).toEqual([
+    ["/api/sessions/T-triage/prompt", { inbox: "verdicts", value: { approve: true, note: "Ship it." } }],
+  ])
+  await request.post("/__fixture/set", { data: { fail: { "/api/sessions/T-triage/prompt": {
+    status: 422, error: "refused", message: "the value doesn't fit the inbox's type" } } } })
+  await verdicts.getByLabel("Approve").selectOption("No")
+  await verdicts.getByRole("button", { name: "Send" }).click()
+  await expect(verdicts.getByRole("alert")).toHaveText("Couldn't send it: the value doesn't fit the inbox's type.")
+  await expect(verdicts.getByLabel("Approve")).toHaveValue("false")
+})
+
+test("a thread shows its inboxes only while it is live; a failed read says so and is tried again", async ({ page, request }) => {
+  await request.post("/__fixture/set", { data: { inboxes: { "T-triage": INBOXES, "T-done": INBOXES },
+                                                  fail: { "/api/sessions/T-triage/inboxes": 500 } } })
+  await page.goto("/threads/T-done")
+  await expect(result(page)).toBeVisible()
+  await expect(thread(page).getByRole("region", { name: "Inboxes" })).toHaveCount(0)
+  await page.goto("/threads/T-triage")
+  const inboxes = thread(page).getByRole("region", { name: "Inboxes" })
+  await expect(inboxes.getByRole("alert")).toHaveText("Couldn't read its inboxes: /api/sessions/T-triage/inboxes failed.")
+  await request.post("/__fixture/set", { data: { fail: {} } })
+  await inboxes.getByRole("button", { name: "Retry" }).click()
+  await expect(inboxes.getByRole("group")).toHaveCount(3)
+  // Stopped, it takes nothing more.
+  await thread(page).getByRole("button", { name: "Stop" }).click()
+  await thread(page).getByRole("group", { name: "Stop this thread?" }).getByRole("button", { name: "Stop thread" }).click()
+  await expect(status(page)).toHaveText("stopped by you")
+  await expect(inboxes).toHaveCount(0)
+})
