@@ -105,9 +105,11 @@ test("extra files go in a new companys first commit only", async () => {
 test("a new company gets every packaged flow so it can chat", async () => {
   const { root, worktrees } = dirs()
   const written = await writeCompany(root, worktrees, { company: "Acme", owner: OWNER })
-  for (const name of ["chat", "compact_history", "drive_harness"]) {
+  for (const name of ["chat", "compact_history", "drive_harness", "issue_to_pr"]) {
     expect(PACKAGED_FLOWS).toContain(`shared/flows/${name}.yaml`)
   }
+  // The SOPs are there to list: no one lists them yet.
+  expect([...loadRepo(root).people.values()].flatMap((p) => p.sops)).toEqual([])
   // The office runs its own side chat and profile manager flows: a company never gets a copy to edit.
   for (const name of ["side_chat", "profile_manager", "ask"]) expect(PACKAGED_FLOWS).not.toContain(`shared/flows/${name}.yaml`)
   for (const rel of PACKAGED_FLOWS) expect(written).toContain(rel)

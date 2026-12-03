@@ -1,6 +1,7 @@
 /** Chat test helpers (Python's `tests/chat/conftest.py`): the fake LLM, the chat flow and OpenAI's
  *  sign-in, faked. */
-import { expect, onTestFinished } from "bun:test"
+import { expect, onTestFinished, spyOn } from "bun:test"
+import { spawn } from "node:child_process"
 import fs from "node:fs"
 import http from "node:http"
 import type { AddressInfo } from "node:net"
@@ -39,7 +40,8 @@ import { type Delivery, Job, type JobInput } from "../../../src/runtime/worker/j
 import { MemoryHost, type MemoryRequest } from "../../../src/runtime/worker/memory_host.ts"
 import type { JobWorker, OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import type { Worker, WorkerRegistry } from "../../../src/runtime/worker/spawn.ts"
-import type { RunOptions } from "../../../src/runtime/sandbox/run.ts"
+import type { Result, RunOptions } from "../../../src/runtime/sandbox/run.ts"
+import { WorkspaceTools } from "../../../src/tools/workspace.ts"
 import { baseFiles, person } from "../../company/helpers.ts"
 import { CEO, makeOffice } from "../../server/helpers.ts"
 import { type Codex, makeCodex } from "../codex/helpers.ts"
@@ -1304,6 +1306,51 @@ export function running(registry: WorkerRegistry, sid: string): boolean {
 
 /** A `makeHarness` office. */
 export type HarnessOffice = Awaited<ReturnType<typeof makeHarness>>
+
+/** The longest a command of `shellWith`'s may run: one that hangs fails the test fast instead. */
+const COMMAND_S = 30
+
+/** Runs each command of the employee's terminal with `/bin/sh` in the workspace, with `bin` first on its PATH, a temp
+ *  HOME and no system git config, in its own process group, killed whole when its call is stopped or after its
+ *  timeout (at most `COMMAND_S`). This bypasses the sandbox, whose PATH is fixed: the sandbox has its own tests. Every
+ *  chunk of output goes to `onOutput`, as the sandbox's `run` passes them, and the result keeps none, so `maxOutput`
+ *  has nothing to cap. Restored when the test finishes. */
+export function shellWith(bin: string): void {
+  const home = tempDir()
+  const pipes = WorkspaceTools.prototype.pipes
+  const spy = spyOn(WorkspaceTools.prototype, "pipes").mockImplementation(function (this: WorkspaceTools) {
+    const real = pipes.call(this)
+    const cwd = (real.sandbox as { workspace: string }).workspace
+    const run = (argv: readonly string[], options: RunOptions): Promise<Result> =>
+      new Promise((resolve) => {
+        const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: home, LANG: "C.UTF-8", GIT_CONFIG_NOSYSTEM: "1" }
+        const child = spawn(argv[0]!, argv.slice(1), { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true })
+        child.stdout.on("data", (chunk: Buffer) => options.onOutput?.("stdout", chunk))
+        child.stderr.on("data", (chunk: Buffer) => options.onOutput?.("stderr", chunk))
+        let timedOut = false
+        const kill = () => {
+          try {
+            process.kill(-child.pid!, "SIGKILL")
+          } catch {
+            // The group has gone.
+          }
+        }
+        const timer = setTimeout(() => {
+          timedOut = true
+          kill()
+        }, Math.min(options.timeout ?? 120, COMMAND_S) * 1000)
+        options.signal?.addEventListener("abort", kill, { once: true })
+        child.on("close", (code) => {
+          clearTimeout(timer)
+          options.signal?.removeEventListener("abort", kill)
+          const cut = options.signal?.aborted ?? false
+          resolve({ ...pipesResult(cut || timedOut ? null : code, cut), timedOut })
+        })
+      })
+    return { ...real, run }
+  })
+  onTestFinished(() => spy.mockRestore())
+}
 
 /** Leaves each session's run holding a message it never read, as an office that died just after the message reached
  *  the run's log would, then stops the office and starts a new one (`h.reopen`), not yet restored: its restore must

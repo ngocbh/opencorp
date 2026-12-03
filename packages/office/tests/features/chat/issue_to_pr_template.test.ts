@@ -1,0 +1,335 @@
+/** The template's SOP "issue to PR" (`shared/flows/issue_to_pr.yaml`), end to end: an employee's chat starts it with
+ *  an issue, and its thread checks the checkout, hands the issue to Claude Code through drive_harness, which reads it
+ *  with the GitHub MCP server's tools and makes the change, checks and commits the change on a branch, asks its person,
+ *  and on a yes has Claude Code publish the branch and open the pull request with those tools; its result, the pull
+ *  request's URL, reaches the chat. A no opens nothing. On the fake model, real workers, the fake Claude Code with the
+ *  server's calls scripted, and the thread's commands run by a plain shell (`shellWith`). */
+import fs from "node:fs"
+import path from "node:path"
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { stringify } from "yaml"
+import { readFlow } from "../../../src/company/flow_yaml.ts"
+import { lint, lintSop } from "../../../src/company/lint.ts"
+import { loadRepo } from "../../../src/company/loader.ts"
+import type { QuestionRecord, SessionRecord } from "../../../src/runtime/store/store.ts"
+import type { FakeClaudeStep } from "../../../src/testing/fake_claude.ts"
+import type { FakeLLM, ScriptedReply } from "../../../src/testing/fake_llm.ts"
+import { git, makeCompany, person } from "../../company/helpers.ts"
+import { CEO } from "../../server/helpers.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
+import { allGone as claudesGone } from "../claude/helpers.ts"
+import {
+  CHAT_FILES, card, fakeLlm, type HarnessOffice, makeHarness, noWorkersLeft, ROOT, shellWith, status, texts,
+} from "./helpers.ts"
+
+setDefaultTimeout(120_000)
+afterAll(async () => {
+  await noWorkersLeft()
+  await claudesGone()
+})
+
+const SOP = "shared/flows/issue_to_pr.yaml"
+const ISSUE = "https://github.com/acme/app/issues/7"
+const PR = "https://github.com/acme/app/pull/8"
+const REPORT = "Fixed the typo in README.md; 3 tests pass; committed on the branch issue-7."
+const NOTE = "acme/app: name the branch issue-<n>."
+const COMMIT = "Fix the typo (#7)"
+/** What an earlier run of the SOP left in its notes. */
+const EARLIER = "acme/app: the tests run with sh test.sh."
+/** The owner's user-scope GitHub server, as `claude mcp add-json github … --scope user` keeps it. */
+const SERVER = {
+  type: "http",
+  url: "https://api.githubcopilot.com/mcp",
+  headers: { Authorization: "Bearer github_pat_decoy" },
+}
+/** The server's tools the fake Claude Code lists. */
+const TOOLS = [
+  "issue_read", "list_branches", "list_pull_requests", "list_commits", "create_branch", "push_files",
+  "create_pull_request",
+]
+const REPO = { owner: "acme", repo: "app" }
+
+/** The template's file at `rel`. */
+const template = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8")
+
+/** The company files: minh, who uses Claude Code and may use the owner's GitHub server, lists the SOP, and may run
+ *  git and the project's tests; the SOP's notes hold what an earlier run learned. */
+function files(): Record<string, unknown> {
+  const rules = ["git *", "sh test.sh"].map((pattern) => ({ effect: "allow", kind: "command", pattern }))
+  const policy = { sandbox: "workspace-write", network: false, mcp_servers: ["github"] }
+  return {
+    "shared/flows/drive_harness.yaml": template("shared/flows/drive_harness.yaml"),
+    [SOP]: template(SOP),
+    "people/minh/person.yaml": person("minh", {
+      tools: ["yian", "claude"],
+      harness_policy: policy,
+      sops: [{ flow: `../../${SOP}` }],
+    }),
+    "people/minh/rules.yaml": stringify({ rules }),
+    "sops/issue_to_pr/memory/MEMORY.md": `${EARLIER}\n`,
+  }
+}
+
+/** The fake Claude Code's script: the server's tools, and `turns`, each session's from its first. */
+const script = (turns: FakeClaudeStep[][]) => ({ version: "2.1.325", mcp_tools: { github: TOOLS }, turns })
+
+/** The change's Claude Code turn: it reads the issue with the server's `issue_read`. The test makes the change. */
+const CHANGE: FakeClaudeStep[] = [
+  {
+    tool: "mcp__github__issue_read",
+    input: { method: "get", ...REPO, issue_number: 7 },
+    result: JSON.stringify({ title: "A typo in the README", body: "The README says \"teh\".", state: "open" }),
+  },
+  { say: "Fixed the typo in README.md; the tests pass." },
+]
+
+/** The publishing Claude Code turn, with the base branch's newest commit at `base`: no branch or pull request yet,
+ *  so it makes the branch, pushes the committed file and opens the pull request. */
+function publishing(base: string): FakeClaudeStep[] {
+  const github = (tool: string, input: Record<string, unknown>, result: unknown): FakeClaudeStep => ({
+    tool: `mcp__github__${tool}`,
+    input: { ...REPO, ...input },
+    result: JSON.stringify(result),
+  })
+  return [
+    github("list_branches", {}, [{ name: "main" }]),
+    github("list_pull_requests", { head: "acme:issue-7", state: "open" }, []),
+    github("list_commits", { sha: "main", perPage: 1 }, [{ sha: base }]),
+    github("create_branch", { branch: "issue-7", from_branch: "main" }, { ref: "refs/heads/issue-7" }),
+    github(
+      "push_files",
+      { branch: "issue-7", files: [{ path: "README.md", content: "The README says the.\n" }], message: COMMIT },
+      { commit: { sha: "c0ffee" } },
+    ),
+    github(
+      "create_pull_request",
+      { title: COMMIT, head: "issue-7", base: "main", body: "Fixes the typo.\n\nFixes #7" },
+      { html_url: PR },
+    ),
+    { say: `Opened ${PR}` },
+  ]
+}
+
+/** An office over `files()`, whose chat's folder is a checkout on `main` with a typo in its README and a test script,
+ *  with the identity its commits take in its own config, as the sandbox reads no other; the owner's Claude Code
+ *  defines the GitHub server at user scope, and the change's Claude Code turn reads the issue. */
+async function office(fake: FakeLLM): Promise<HarnessOffice> {
+  const h = await makeHarness(fake, { claude: true, files: files() })
+  fs.writeFileSync(path.join(h.claude!.home, ".claude.json"), JSON.stringify({ mcpServers: { github: SERVER } }))
+  git(h.folder, "init", "-qb", "main")
+  git(h.folder, "config", "user.name", "Minh")
+  git(h.folder, "config", "user.email", "minh@example.com")
+  fs.writeFileSync(path.join(h.folder, "README.md"), "The README says teh.\n")
+  fs.writeFileSync(path.join(h.folder, "test.sh"), "echo '3 tests pass'\n")
+  git(h.folder, "add", "README.md", "test.sh")
+  git(h.folder, "commit", "-qm", "Start")
+  h.claude!.fake.set(script([CHANGE]))
+  shellWith(tempDir())
+  return h
+}
+
+/** A model turn that calls `tool` with `args` as call `id`, in reply to a request holding `after`. */
+function calls(after: string, id: string, tool: string, args: Record<string, unknown>): ScriptedReply {
+  return { match: after, tool_calls: [{ id, name: tool, arguments: args }] }
+}
+
+/** A model turn that runs `command` in a new shell as call `id`, in reply to a request holding `after`. */
+function runs(after: string, id: string, command: string): ScriptedReply {
+  return calls(after, id, "terminal_run", { command, why: "the SOP's step", wait: 30 })
+}
+
+/** A model turn saying `content` once call `id`'s result reached it. */
+function said(id: string, content: string): ScriptedReply {
+  return { match: `"tool_call_id":"${id}"`, content }
+}
+
+/** The chat's turns: it starts the SOP when asked, then hears the thread's end. */
+const CHAT: ScriptedReply[] = [
+  calls("Take issue 7 to a pull request.", "s1", "sop_start", { sop: "issue_to_pr", inputs: { issue: ISSUE } }),
+  said("s1", "Started issue_to_pr r1."),
+  { match: "has ended. Its result", content: "The thread is done." },
+]
+
+/** The words of the change's task, of the check's request, which the tests hold until the change is in the checkout,
+ *  and of the publishing task. */
+const CHANGE_TASK = `The task: Fix the GitHub issue ${ISSUE} in this checkout, on its branch main.`
+const CHECK = "List what it changed"
+const PUBLISH_TASK = "The task: Publish this checkout's branch"
+
+/** The thread's turns up to its question: check the checkout, which gives its base (the structured call yian makes
+ *  for an optional output, `ScalarWrapper`, Yian's own name), drive Claude Code through one session, then list the
+ *  change, run the tests and commit the changed file on a branch; the check's first turn is held. */
+const TO_QUESTION: ScriptedReply[] = [
+  runs("Check this checkout", "t0", "git status --porcelain && git branch --show-current"),
+  { match: `"tool_call_id":"t0"`, content: "The checkout is clean, on main." },
+  calls("The checkout is clean, on main.", "prepare", "ScalarWrapper", { value: { base: "main", why: null } }),
+  calls(CHANGE_TASK, "t2", "claude_start", { message: "Fix the typo the issue reports.", wait: 120 }),
+  calls(`"tool_call_id":"t2"`, "t3", "claude_stop", { claude: "claude 1" }),
+  said("t3", "Claude Code fixed the typo in README.md."),
+  { ...runs(CHECK, "t4", "git status --porcelain"), hold: true },
+  runs(`"tool_call_id":"t4"`, "t4t", "sh test.sh"),
+  runs(`"tool_call_id":"t4t"`, "t4c", `git switch -qc issue-7 && git add README.md && git commit -qm '${COMMIT}'`),
+  said("t4c", REPORT),
+]
+
+/** The thread's turns after a yes: drive a second Claude Code session, which publishes. */
+const PUBLISH: ScriptedReply[] = [
+  calls(PUBLISH_TASK, "t5", "claude_start", { message: "Publish issue-7 as a pull request.", wait: 120 }),
+  calls(`"tool_call_id":"t5"`, "t6", "claude_stop", { claude: "claude 2" }),
+  said("t6", `Claude Code opened the pull request: ${PR}.`),
+]
+
+/** The thread's turns at its end: keep a note. */
+const LEARN: ScriptedReply[] = [
+  calls("Add what a later run should know", "t7", "notes_append", { path: "MEMORY.md", text: NOTE }),
+  said("t7", "Added how to name the branch."),
+]
+
+/** minh's chat, opened by the CEO, asks for the issue to be taken to a pull request; resolves with the chat and the
+ *  thread it started. */
+async function started(h: HarnessOffice): Promise<{ chat: SessionRecord; thread: SessionRecord }> {
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  await waitFor(() => status(h, chat.id) === "idle", { what: "the chat at its turn" })
+  await h.harness.prompt(chat.id, "Take issue 7 to a pull request.", { by: CEO })
+  await waitFor(() => h.store.listSessions({ kind: "sop" }).length === 1, { what: "the thread" })
+  const [thread] = h.store.listSessions({ kind: "sop" })
+  return { chat, thread: thread! }
+}
+
+/** Whether the model has had a request holding `text`. */
+function asked(fake: FakeLLM, text: string): boolean {
+  return fake.requests().some((r) => JSON.stringify(r.messages).includes(text))
+}
+
+/** `started`; then the change, the fix of the README, made once the check's first turn is held, which it lets go;
+ *  then the thread's question once it asks it. */
+async function toQuestion(
+  h: HarnessOffice,
+  fake: FakeLLM,
+): Promise<{ chat: SessionRecord; thread: SessionRecord; asked: QuestionRecord }> {
+  const { chat, thread } = await started(h)
+  await waitFor(() => asked(fake, CHECK), { what: "the check's first turn" })
+  fs.writeFileSync(path.join(h.folder, "README.md"), "The README says the.\n")
+  fake.release()
+  return { chat, thread, asked: await card(h, thread.id, "ask") }
+}
+
+/** The MCP tools Claude Code called, in order, each with whether its result was an error. */
+function mcpCalls(h: HarnessOffice): [string, boolean][] {
+  const out = h.claude!.fake.log().flatMap((e) => (e.dir === "out" && e.msg !== undefined ? [e.msg] : []))
+  const names = new Map<string, string>()
+  const found: [string, boolean][] = []
+  for (const msg of out) {
+    const [block] = msg.message?.content ?? []
+    if (msg.type === "assistant" && block?.type === "tool_use") names.set(block.id, block.name)
+    if (msg.type === "user" && block?.type === "tool_result" && names.get(block.tool_use_id)?.startsWith("mcp__")) {
+      found.push([names.get(block.tool_use_id)!, block.is_error === true])
+    }
+  }
+  return found
+}
+
+/** The servers each Claude Code start loaded, by name. */
+function loaded(h: HarnessOffice): string[][] {
+  const starts = h.claude!.fake.log().filter((e) => e.dir === "start" && e.flags?.["session-id"] !== undefined)
+  return starts.map((e) => (e.mcp ?? []).flatMap((file) => Object.keys(file.servers)))
+}
+
+/** The commits of the SOP's notes in the company repo, newest first. */
+function noteCommits(h: HarnessOffice): string[] {
+  const subjects = git(h.office.paths.company, "log", "--format=%s").split("\n")
+  return subjects.filter((subject) => subject.startsWith("notes(sops/issue_to_pr)"))
+}
+
+/** Waits until thread `sid` has ended and its chat has heard: returns the thread's result. */
+async function ended(h: HarnessOffice, sid: string, chat: string): Promise<string | null> {
+  await waitFor(() => status(h, sid) === "ended", { what: "the thread's end" })
+  await waitFor(() => texts(h, chat).includes("The thread is done.") && status(h, chat) === "idle", {
+    what: "the chat to hear the end",
+  })
+  return h.store.getSession(sid)!.result
+}
+
+test("the SOP checks the checkout, hands the issue to Claude Code, checks the change, asks, then has Claude Code publish", () => {
+  const flow = readFlow(template(SOP)) as Record<string, any>
+  expect(flow.uses).toEqual({ drive_harness: "drive_harness" })
+  expect(Object.keys(flow.input)).toEqual(["issue", "messages", "notes"])
+  const nodes = Object.entries(flow.nodes as Record<string, { kind: string }>)
+  expect(Object.fromEntries(nodes.map(([id, node]) => [id, node.kind]))).toEqual({
+    prepare: "agent", prepare_done: "case", change: "call", change_done: "case", check: "agent", check_done: "case",
+    confirm: "call", decide: "case", publish: "call", result: "code", learn: "agent",
+  })
+  for (const step of ["change", "publish"]) {
+    expect(flow.nodes[step]).toMatchObject({ call: "drive_harness", input: { harness: "claude" } })
+  }
+  // The SOP's own agents have only the terminal: everything on GitHub is Claude Code's.
+  for (const agent of ["prepare", "check"]) expect(flow.nodes[agent].tools).toEqual(["terminal"])
+  expect(flow.nodes.confirm.call).toBe("ask")
+  expect(flow.nodes.decide.cases.map((branch: { then: string }) => branch.then)).toEqual(["publish"])
+})
+
+test("the SOP passes a start's lint for an employee who lists it, and the company's but for the server's warning", async () => {
+  const repo = loadRepo(makeCompany({ ...CHAT_FILES, ...files() }))
+  expect((await lint(repo)).map((issue) => [issue.code, issue.severity])).toEqual([
+    ["person.mcp_server_unguarded", "warning"],
+  ])
+  expect(await lintSop(repo, "minh", "issue_to_pr")).toEqual([])
+})
+
+test("the employee's chat starts the SOP; Claude Code reads the issue, and publishes the pull request once its person says yes", async () => {
+  const fake = await fakeLlm()
+  fake.script(...CHAT, ...TO_QUESTION, ...PUBLISH, ...LEARN)
+  const h = await office(fake)
+  const { chat, thread, asked: question } = await toQuestion(h, fake)
+  expect(thread).toMatchObject({ name: "issue_to_pr r1", sop: { name: "issue_to_pr", inputs: { issue: ISSUE } } })
+  // Claude Code read the issue through the server, unasked; the change was committed on a new branch; nothing else
+  // reached GitHub.
+  expect(asked(fake, CHANGE_TASK)).toBe(true)
+  expect(mcpCalls(h)).toEqual([["mcp__github__issue_read", false]])
+  expect(git(h.folder, "show", "--name-only", "--format=%s", "issue-7").split("\n")).toEqual([COMMIT, "", "README.md"])
+  expect(git(h.folder, "rev-list", "--count", "main")).toBe("1")
+  expect(question).toMatchObject({ addressee: CEO })
+  expect(JSON.stringify(question)).toContain(`Open a pull request for ${ISSUE}?`)
+  expect(JSON.stringify(question)).toContain(REPORT)
+
+  h.claude!.fake.set(script([publishing(git(h.folder, "rev-parse", "main"))]))
+  await h.harness.answer(question.id, { open: "yes" }, "option", { by: CEO })
+  expect(await ended(h, thread.id, chat.id)).toBe(PR)
+  // A second Claude Code session published, through the server's tools, in this order and unasked, and each Claude
+  // Code loaded only the allowed server.
+  expect(asked(fake, PUBLISH_TASK)).toBe(true)
+  expect(mcpCalls(h)).toEqual(
+    ["issue_read", ...TOOLS.slice(1)].map((tool): [string, boolean] => [`mcp__github__${tool}`, false]),
+  )
+  expect(loaded(h)).toEqual([["github"], ["github"]])
+  // Its agents read what earlier runs learned, and its own note is one commit of the notes, as the thread's employee.
+  for (const step of ["Check this checkout", CHECK]) {
+    const request = fake.requests().find((r) => JSON.stringify(r.messages).includes(step))
+    expect(JSON.stringify(request?.messages)).toContain(EARLIER)
+  }
+  expect(noteCommits(h)).toEqual(["notes(sops/issue_to_pr): issue_to_pr r1 (@minh)"])
+  const notes = fs.readFileSync(path.join(h.office.paths.company, "sops/issue_to_pr/memory/MEMORY.md"), "utf8")
+  expect(notes.split("\n").filter(Boolean)).toEqual([EARLIER, NOTE])
+  // The chat heard the result, the pull request's URL.
+  const heard = fake.requests().find((r) => JSON.stringify(r.messages).includes("has ended. Its result"))
+  expect(JSON.stringify(heard?.messages)).toContain(PR)
+  expect(fake.pending()).toEqual([])
+  await h.harness.end(chat.id)
+})
+
+test("a no from the thread's person ends the thread with no pull request: Claude Code only read the issue", async () => {
+  const fake = await fakeLlm()
+  fake.script(...CHAT, ...TO_QUESTION, ...LEARN)
+  const h = await office(fake)
+  const { chat, thread, asked: question } = await toQuestion(h, fake)
+  await h.harness.answer(question.id, { open: "no" }, "option", { by: CEO })
+  const result = await ended(h, thread.id, chat.id)
+  expect(result).toStartWith("No pull request: asked whether to open one, the answer was \"no\".")
+  expect(result).toContain(REPORT)
+  expect(mcpCalls(h)).toEqual([["mcp__github__issue_read", false]])
+  expect(loaded(h)).toEqual([["github"]])
+  expect(asked(fake, PUBLISH_TASK)).toBe(false)
+  expect(noteCommits(h)).toHaveLength(1)
+  expect(fake.pending()).toEqual([])
+  await h.harness.end(chat.id)
+})

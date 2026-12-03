@@ -227,7 +227,7 @@ test("--from on a home that has a company says it was ignored", async () => {
   // Nor is a missing template file's line silent about it.
   const other = path.join(dir, "other")
   const root = await company(other)
-  fs.unlinkSync(path.join(root, "shared/flows/drive_harness.yaml"))
+  fs.unlinkSync(path.join(root, "shared/flows/issue_to_pr.yaml"))
   git(root, "commit", "-qam", "drop a flow")
   const running = await onboardRunning(dir, other, { source: "https://example.com/acme.git" })
   expect(running.filter((line) => line.startsWith("Company repo:"))[0]).toEndWith(
@@ -269,7 +269,7 @@ test("a running office is not topped up behind its back", async () => {
   const dir = tempDir()
   const home = path.join(dir, "home")
   const root = await company(home)
-  fs.unlinkSync(path.join(root, "shared/flows/drive_harness.yaml"))
+  fs.unlinkSync(path.join(root, "shared/flows/issue_to_pr.yaml"))
   fs.unlinkSync(path.join(root, ".gitignore"))
   git(root, "commit", "-qam", "drop two template files")
   const head = git(root, "rev-parse", "HEAD")
@@ -282,7 +282,7 @@ test("a running office is not topped up behind its back", async () => {
   expect(ask.seen.join("\n")).toContain(
     "The office is running; run `opencorp stop`, then `opencorp onboard` again to add 2 template files.",
   )
-  expect(fs.existsSync(path.join(root, "shared/flows/drive_harness.yaml"))).toBe(false)
+  expect(fs.existsSync(path.join(root, "shared/flows/issue_to_pr.yaml"))).toBe(false)
   expect(git(root, "rev-parse", "HEAD")).toBe(head)
 })
 
