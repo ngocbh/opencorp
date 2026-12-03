@@ -17,6 +17,7 @@ import {
   Question,
   RuleList,
   Session,
+  SopForm,
 } from "@opencorp/protocol"
 import fs from "node:fs"
 import path from "node:path"
@@ -93,6 +94,50 @@ const STEPS: Step[] = [
     schema: Message.array(),
     keep: (r, c) => (c.message = r.find((m: Message) => m.role === "user")?.id),
     pick: (r) => r.map((m: Message) => [m.role, m.author, m.parts.map((p) => (p.type === "text" ? p.text : p.type))]),
+  },
+  // Minh lists no SOPs on either office: the lists are empty, and a start is refused.
+  {
+    name: "the SOPs a chat starts",
+    method: "GET",
+    path: (c) => `/sessions/${c.id}/sops`,
+    schema: SopForm.array(),
+    pick: (r) => r,
+  },
+  {
+    name: "start an SOP the chat's employee doesn't list",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/sops`,
+    body: () => ({ sop: "nope", inputs: {} }),
+  },
+  {
+    name: "the SOPs of an employee",
+    method: "GET",
+    path: () => "/people/minh/sops",
+    schema: SopForm.array(),
+    pick: (r) => r,
+  },
+  { name: "the SOPs of a person neither office has", method: "GET", path: () => "/people/nobody/sops" },
+  {
+    name: "start an SOP the employee doesn't list from the home screen",
+    method: "POST",
+    path: () => "/people/minh/sops",
+    body: (c) => ({ sop: "nope", inputs: {}, cwd: c.cwd }),
+  },
+  { name: "the inboxes of a chat", method: "GET", path: (c) => `/sessions/${c.id}/inboxes` },
+  { name: "the inboxes of a session neither office has", method: "GET", path: () => `/sessions/${NO_SESSION}/inboxes` },
+  {
+    name: "a value to a chat",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/prompt`,
+    body: () => ({ inbox: "decision", value: { approve: true } }),
+    idle: true,
+  },
+  {
+    name: "text to an inbox of a chat",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/prompt`,
+    body: () => ({ text: "Hello", inbox: "decision" }),
+    idle: true,
   },
   {
     name: "take back a message read already",

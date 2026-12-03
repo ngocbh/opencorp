@@ -179,6 +179,7 @@ export const Definitions = {
   "thread.stop": keybind("ctrl+s", "Stop the thread the pane shows, once you confirm"),
   "thread.take": keybind("ctrl+t", "Answer the thread's question yourself, which waits on someone else"),
   "thread.dismiss": keybind("ctrl+r", "Dismiss the result of the thread the pane shows"),
+  "thread.send": keybind("ctrl+o", "Fill in a value for a typed inbox of the thread the pane shows, and send it"),
 
   "composer.subagent.up": keybind("up", "Previous session in the picker"),
   "composer.subagent.down": keybind("down", "Next session in the picker"),
