@@ -29,7 +29,7 @@ import {
 } from "@ngocbh/yian/run"
 import { AuthError } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
-import { cancelReplaced, readSeed } from "./history.ts"
+import { cancelReplaced, readSeed, START } from "./history.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { type Channel, ChannelClosed, type Frame, FrameTooLarge, fdChannel } from "./channel.ts"
 import { flowModuleTools } from "./wraps.ts"
@@ -278,9 +278,6 @@ function applier(
   }
 }
 
-/** yian's fixed START id, under which every send to an inbox commits. */
-const START = "__start__"
-
 /**
  * `seen` raised to the seq of the newest send `by` made to the run at `log` after it, read back from the log's end, so
  * a turn the person's own message started counts as seen though their view showed nothing of it yet. The worker
@@ -298,6 +295,8 @@ export function seenOwnSend(log: string, seen: number, by: DeliveryBy): number {
   } catch {
     // Without its own send, the fence is the view's: at worst the Esc cuts nothing of a turn it hadn't shown.
   }
+  // An Esc sent again after its worker died is raised at that time, so to a send of theirs after the press if one
+  // landed meanwhile: a narrow window, in which the Esc may stop that send's turn too.
   return seen
 }
 

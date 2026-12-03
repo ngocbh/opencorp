@@ -595,7 +595,13 @@ export class LocalHost {
   async interrupt({ seen = null, by = null }: { seen?: string | null; by?: string | null } = {}): Promise<void> {
     this.#live()
     this.#stopCalls()
-    const shown = seen === null ? null : this.#transcript.shown(this.#runId, seen)
+    let shown: number | null = null
+    try {
+      shown = seen === null ? null : this.#transcript.shown(this.#runId, seen)
+    } catch (error) {
+      // As the office's Esc: a fence that can't be read is no fence.
+      this.#log(`session ${this.id}: an Esc's fence can't be read (${errorName(error)})`)
+    }
     const fence = shown === null ? {} : { seen: shown }
     const esc: Delivery = { id: newId(), op: "interrupt", inbox: MAIN_CHAT.inbox, until: "turn", ...fence, ...byPerson(by) }
     await this.#deliver(esc, (frame) => {
