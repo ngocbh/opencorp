@@ -2,7 +2,7 @@ import { createMemo, createResource, createSignal, For, onCleanup, Show } from "
 import { useTheme } from "../../context/theme"
 import type { AnswerRequest, Question } from "@opencorp/protocol"
 import { useOffice } from "../../context/office"
-import { OfficeError, isMissingRoute, isNotImplemented } from "@opencorp/client"
+import { escFence, OfficeError, isMissingRoute, isNotImplemented } from "@opencorp/client"
 import { errorMessage } from "../../util/error"
 import { personLabel } from "../../util/transcript"
 import { useToast } from "../../ui/toast"
@@ -27,7 +27,7 @@ export function QuestionCard(props: {
   hidden?: boolean
   /** "Chat about this": none without it. */
   onChat?: () => void
-  /** False where Esc can't stop the asker: an SOP thread takes no interrupt yet. */
+  /** False where Esc on the card doesn't stop the asker: an SOP thread's, whose stop only answers it. */
   stoppable?: boolean
   /** Called when the card closes under the owner's typing without their answer or stop from here (the run restarted,
    *  or it was answered elsewhere): the rest of their line must go nowhere. */
@@ -160,11 +160,13 @@ export function QuestionCard(props: {
     )
   }
 
+  /** The card's stop, Esc on the asker, fenced by the newest message the asker's view shows (`escFence`). */
   function stop() {
     setConfirming(false)
+    const fence = escFence(office.state.messages[question().session_id] ?? [])
     call(() =>
       office.client.questions
-        .stop(question().id)
+        .stop(question().id, fence)
         .then((q) => office.putQuestion(q))
         .catch((error) => {
           if (isNotImplemented(error))

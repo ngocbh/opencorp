@@ -1,7 +1,7 @@
 # The profile manager: the owner chats with it to edit one person's memory/profile.md. It reads the
 # profile and proposes edits; the owner applies them from the profile view. It has the same
 # turn, context and reply node names and the same inboxes as chat.yaml, so the office
-# drives it like a chat.
+# drives it like a chat: Esc interrupts `fold_stop` beside `messages`, stopping a fold at work.
 #
 # A message of `action` parts only is something a person did themselves, as in chat.yaml: a turn
 # notes it without answering it, the next answered turn reads it first, and a `/model` action a
@@ -22,6 +22,7 @@ typedefs:
 input:
   messages: !Inbox(Message)  # what the owner sends now: each turn's take reads it, and a working reply as steers
   queued: !Inbox(Message)  # what the owner sends for the next turn: only each turn's take reads it
+  fold_stop: !Inbox(Message)  # nothing is sent here: Esc interrupts it to stop a fold at work
   summary: !str  # older turns folded by compact_history; "" for a new chat
   history: !list(list(Message))  # the kept turns, one list of messages each; [] for a new chat
   turns: !int  # the session's turns so far
@@ -33,6 +34,7 @@ defs:
   # `${name}`, so the flattening sits in this derived binding rather than on the reply.
   context:
     input:
+      fold_stop: !Inbox(Message)
       summary: !str
       history: !list(list(Message))
       model: !Optional(Model)
@@ -43,6 +45,7 @@ defs:
         input:
           summary: ${input.summary}
           history: ${input.history}
+          stop: ${input.fold_stop}
           model: ${input.model}
     output:
       summary: ${compacted.output.summary}
@@ -52,6 +55,7 @@ defs:
     input:
       messages: !Inbox(Message)
       queued: !Inbox(Message)
+      fold_stop: !Inbox(Message)
       summary: !str
       history: !list(list(Message))
       noted: !list(Message)
@@ -110,6 +114,7 @@ defs:
         kind: call
         call: context
         input:
+          fold_stop: ${input.fold_stop}
           summary: ${input.summary}
           history: ${input.history}
           model: ${sorted.output.model}
@@ -157,6 +162,7 @@ nodes:
     input:
       messages: ${input.messages}
       queued: ${input.queued}
+      fold_stop: ${input.fold_stop}
       summary: ${input.summary}
       history: ${input.history}
       noted: !list(Message) []

@@ -19,6 +19,7 @@ import {
   fakeLlm,
   fromThread,
   type HarnessOffice,
+  interrupts,
   LAN,
   makeActor,
   makeHarness,
@@ -80,8 +81,27 @@ nodes:
 output: \${[ship.output, heard.output.events]}
 `
 
+/** An SOP whose agent, which steers from the thread's messages, may ask its person. */
+const CONSULT_SOP = `id: consult
+name: consult
+input:
+  task: !str
+  messages: !Inbox(Message)
+nodes:
+  work:
+    kind: agent
+    steer_inbox: \${input.messages}
+    tools: [company]
+    input:
+      task: \${input.task}
+    output: !Optional(str)
+    prompt: "\${task}"
+output: \${work.output}
+`
+
 /** minh's SOPs, each a flow in his folder he lists by its file's stem. */
 const SOPS: Record<string, string> = {
+  "consult.yaml": CONSULT_SOP,
   "summarize.yaml": TASK_SOP,
   "review.yaml": REVIEW_SOP,
   "steady.yaml": STEADY_SOP,
@@ -224,7 +244,7 @@ test("a message to an inbox the thread hasn't is 409 no_inbox, and text never fi
   expect(await refusal(h.harness.prompt(chat.id, "hi", { inbox: "messages" }))).toEqual([422, "not_supported"])
 })
 
-test("an SOP thread keeps no queue, takes nothing back, moves nothing and has no Esc yet", async () => {
+test("an SOP thread keeps no queue, takes nothing back and moves nothing", async () => {
   const fake = await fakeLlm()
   const h = await office(fake)
   const thread = await start(h, "review", { change: "PR 12" })
@@ -233,8 +253,57 @@ test("an SOP thread keeps no queue, takes nothing back, moves nothing and has no
   expect(await refusal(h.harness.queue(thread.id, "later"))).toEqual([422, "not_supported"])
   expect(await refusal(h.harness.withdraw(thread.id, message, { by: "ngocbh" }))).toEqual([422, "not_a_chat"])
   expect(await refusal(h.harness.setDelivery(thread.id, message, "queue", { by: "ngocbh" }))).toEqual([422, "not_a_chat"])
-  expect(await refusal(h.harness.interrupt(thread.id))).toEqual([422, "not_supported"])
   expect(status(h, thread.id)).toBe("idle")
+})
+
+test("Esc on an SOP thread cuts the turn of the agents reading its steer inboxes, and the run goes on", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Approved.", hold: true }, { content: "spare" })
+  const h = await office(fake)
+  const thread = await start(h, "review", { change: "PR 12" })
+  await until(h, thread.id, "idle")
+  await h.harness.sendValue(thread.id, "verdicts", { approve: true, note: "fine" }, { by: "ngocbh" })
+  await rested(h, thread.id)
+  await h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" })
+  await fake.waitForRequests(1)
+  await h.harness.interrupt(thread.id, { by: "ngocbh" })
+  // The reviewing agent reads the messages as its steer inbox: its reply is cut, null, and the run ends with it.
+  await until(h, thread.id, "ended")
+  expect(interrupts(runLog(h, thread.id))).toEqual([
+    { inbox: "messages", nodes: ["work"], by: { kind: "user", name: "ngocbh" } },
+  ])
+  expect(inspectRun(runLog(h, thread.id)).status).toBe("succeeded")
+  expect(h.store.getSession(thread.id)!.interrupted_by).toBe("ngocbh")
+  expect(fake.requests()).toHaveLength(1)
+})
+
+test("a card's stop on an SOP thread's own question only answers it interrupted: the asking agent goes on", async () => {
+  const fake = await fakeLlm()
+  fake.script({ tool_calls: [{ name: "company_ask_question", arguments: { question: "Which database?" } }] }, {
+    content: "Postgres, then.",
+  })
+  const h = await makeHarness(fake, { files: FILES, questions: true })
+  const thread = await start(h, "consult", { task: "Pick a database." })
+  const q = await card(h, thread.id, "ask_question")
+  const stopped = await h.office.cards!.stop(q.id, { by: "ngocbh" })
+  expect(stopped).toMatchObject({ answer_kind: "interrupted", answered_by: "ngocbh" })
+  await until(h, thread.id, "ended")
+  expect(interrupts(runLog(h, thread.id))).toEqual([])
+  expect(h.store.getSession(thread.id)!.result).toBe("Postgres, then.")
+})
+
+test("Esc on an SOP thread whose agents read no steer inbox stops nothing", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Summed up.", hold: true })
+  const h = await office(fake)
+  const thread = await start(h, "summarize", { task: "Sum up." })
+  await fake.waitForRequests(1)
+  await h.harness.interrupt(thread.id, { by: "ngocbh" })
+  fake.release()
+  await until(h, thread.id, "ended")
+  expect(interrupts(runLog(h, thread.id))).toEqual([])
+  // No interrupt was sent, so nobody pressed Esc on it.
+  expect(h.store.getSession(thread.id)!).toMatchObject({ result: "Summed up.", interrupted_by: null })
 })
 
 test("a note goes to the thread's message inbox, and is dropped when it has none", async () => {

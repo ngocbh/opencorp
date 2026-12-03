@@ -11,7 +11,6 @@ import type { LiveEvent, Message } from "@opencorp/protocol"
 import {
   type ActorContext,
   CHECK_MS,
-  escStands,
   INDEX_WAIT_MS,
   INTERRUPTED_CALL,
   type SessionActor,
@@ -273,10 +272,12 @@ test("End after a message, before the actor sees the turn's reply start, interru
   // The take has the message; no frame says yet that the reply started.
   expect(await sent("one more thing")).toBe("turn")
   await actor.end()
-  expect(deliveries.map((d) => [d.op, (d as { standing?: boolean }).standing ?? null])).toEqual([
-    ["interrupt", true],
-    ["close", null],
-    ["close", null],
+  // No frame has shown the reply at work, so its fold may be ahead: the fold's steer inbox is interrupted too.
+  expect(deliveries.map((d) => [d.op, (d as { inbox?: string }).inbox, (d as { until?: string }).until ?? null])).toEqual([
+    ["interrupt", "messages", "turn"],
+    ["interrupt", "fold_stop", "turn"],
+    ["close", "messages", null],
+    ["close", "queued", null],
   ])
 })
 
@@ -641,6 +642,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     send: (runId, seq) => o.transcript.send(runId, seq),
     withdrawn: (runId, inbox, seq) => o.transcript.withdrawn(runId, inbox, seq),
     keyed: (runId, key) => o.transcript.keyed(runId, key),
+    shown: (runId, id) => o.transcript.shown(runId, id),
   }
 }
 
@@ -1214,6 +1216,83 @@ async function slowCallOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   return { o, called, replies }
 }
 
+/** The id of the newest message of session `sid` a view shows that isn't unread, as a client sends it with Esc. */
+function newestSeen(o: ChatOffice, sid: string): string {
+  return o.transcript.messages(sid, session(o, sid).run_ids).findLast((m) => !m.unread)!.id
+}
+
+test("Esc right after a send, from a view with no id for it yet, stops the turn that send starts", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "One." }, { content: "never" })
+  const o = await chatOffice(fake)
+  const { actor, sid } = await startActor(o)
+  expect(await say(o, actor, sid, "one")).toBe("One.")
+  // The view shows the first reply; the person's next message reaches the office just before their Esc.
+  const seen = newestSeen(o, sid)
+  const sent = actor.prompt("two")
+  await actor.interrupt({ seen })
+  expect(await sent).toBe("turn")
+  await waitFor(() => texts(o, sid).includes("[interrupted]") && status(o, sid) === "idle", { what: "the stopped turn" })
+  expect(fake.requests()).toHaveLength(1)
+  expect(texts(o, sid, "user")).toEqual(["one", "two"])
+})
+
+/** A session whose first reply ended, unseen, just before Esc from a view of it lands: a message queued during that
+ *  reply has started the next turn, whose reply holds. Returns the actor, the session and the view's newest message. */
+async function turnEndedBeforeEsc(fake: Awaited<ReturnType<typeof fakeLlm>>) {
+  fake.script({ content: "One.", hold: true }, { content: "Booked.", hold: true }, { content: "spare" })
+  const o = await chatOffice(fake)
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("Plan the trip.")
+  await fake.waitForRequests(1)
+  await replyRunning(o)
+  expect(await actor.queue("Then book it.")).toBe("queued")
+  // The view shows the reply at work, and the queued message unread.
+  const seen = newestSeen(o, sid)
+  fake.release()
+  await fake.waitForRequests(2)
+  return { o, actor, sid, seen }
+}
+
+test("Esc landing after the turn its view showed ended leaves the queued message's turn to answer in full", async () => {
+  const fake = await fakeLlm()
+  const { o, actor, sid, seen } = await turnEndedBeforeEsc(fake)
+  await actor.interrupt({ seen })
+  fake.release()
+  await waitFor(() => texts(o, sid).includes("Booked.") && status(o, sid) === "idle", { what: "the queued turn" })
+  expect(texts(o, sid)).toEqual(["One.", "Booked."])
+  // The interrupt found that turn over: it appended nothing.
+  expect(interrupts(runLog(o, sid))).toEqual([])
+})
+
+test("Esc from a view of another run is no fence: it stops the turn at work when it lands", async () => {
+  const fake = await fakeLlm()
+  const { o, actor, sid } = await turnEndedBeforeEsc(fake)
+  await actor.interrupt({ seen: "01JF3Q8Z5V7W2X4Y6Z8A0B1C2D:000000000004" })
+  fake.release()
+  await waitFor(() => texts(o, sid).includes("[interrupted]") && status(o, sid) === "idle", { what: "the cut turn" })
+  expect(texts(o, sid)).toEqual(["One.", "[interrupted]"])
+})
+
+test("Esc with nothing to stop returns quietly, its chat's spec never built", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { actor: first, sid } = await startActor(o)
+  await waitFor(() => !first.hasWorker, { what: "the worker to exit" })
+  first.close()
+  await waitFor(() => o.registry.get(sid) === undefined, { what: "the parked worker to exit" })
+  let built = 0
+  const actor = makeActor(o, sid, {
+    spec: (session) => {
+      built++
+      return o.ctx.spec(session)
+    },
+  })
+  await actor.interrupt()
+  expect(built).toBe(0)
+  expect(o.kinds).toEqual(["chat"])
+})
+
 test("esc answers an office call in flight", async () => {
   const fake = await fakeLlm()
   fake.script({ tool_calls: [{ name: "toolbox_slow", arguments: {} }] }, { content: "spare" }, { content: "spare too" })
@@ -1334,41 +1413,12 @@ test("Esc while the turn runs a tool cuts only that turn: the interrupt leaves n
   await called
   await actor.interrupt()
   await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "the turn's end" })
-  // Only the reply reading the inbox as Esc landed was cut, and no Stop stands for a turn after it.
-  expect(interrupts(runLog(o, sid))).toEqual([{ inbox: "messages", nodes: ["chat#0/reply"], standing: false }])
+  // Only the reply reading the inbox as Esc landed was cut: its turn's interrupt is used up. It is the owner's.
+  const by = { kind: "user", name: CEO }
+  expect(interrupts(runLog(o, sid))).toEqual([{ inbox: "messages", nodes: ["chat#0/reply"], by }])
   expect(fake.requests()).toHaveLength(1)
   await actor.prompt("and now?")
   await waitFor(() => texts(o, sid).includes("On it.") && status(o, sid) === "idle", { what: "the next turn" })
-})
-
-test("Esc's interrupt stands before the turn's reply starts, and not once the reply has started or ended", async () => {
-  const fake = await fakeLlm()
-  fake.script({ content: "Hello." })
-  const job = await waitingChat(fake)
-  // At the first take: no reply has started.
-  expect(escStands(job.log, MAIN_CHAT)).toBe(true)
-  await advanceChat(job, fake, [sendDelivery("s1", "hi")])
-  const runs = tempDir()
-  /** The log cut just after the first record `at` matches. */
-  let cuts = 0
-  const cut = (at: (entry: RunLogEntry) => boolean) => {
-    let past = false
-    const log = logPrefix(job.log, (entry) => !past && ((past = at(entry)), true), path.join(runs, String(++cuts)))
-    expect(past).toBe(true)
-    return log
-  }
-  const started = (node: string) => (entry: RunLogEntry) => entry.kind === "node_started" && entry.nodeId === node
-  // The take has the message and the context runs (a fold would run here): the reply is still ahead.
-  expect(escStands(cut(started("chat#0/context")), MAIN_CHAT)).toBe(true)
-  // The reply has started.
-  expect(escStands(cut(started("chat#0/reply")), MAIN_CHAT)).toBe(false)
-  // The reply has ended and the next turn's take hasn't started: a Stop now would swallow that turn.
-  const ended = (entry: RunLogEntry) => entry.kind === "node_succeeded" && entry.nodeId === "chat#0/reply"
-  expect(escStands(cut(ended), MAIN_CHAT)).toBe(false)
-  // The run waits at the next turn's take.
-  expect(escStands(job.log, MAIN_CHAT)).toBe(true)
-  // A log that can't be read says nothing.
-  expect(escStands(path.join(runs, "missing", "log.jsonl"), MAIN_CHAT)).toBeNull()
 })
 
 test("end answers an office call in flight and interrupts the workspace", async () => {
@@ -1439,6 +1489,7 @@ async function movingChat(o: ChatOffice) {
     withdrawn: (_runId, inbox, seq) =>
       logged.taken && inbox === "messages" && seq === 7 ? { message: ROME, by: CEO } : null,
     keyed: (runId, key) => o.transcript.keyed(runId, key),
+    shown: (runId, id) => o.transcript.shown(runId, id),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()
@@ -2153,9 +2204,10 @@ test("a lost ack is resent and a lost interrupt is dropped", async () => {
   const sent = actor.prompt("hi")
   await waitFor(() => first.deliveries.length === 1, { what: "the send" })
   const cut = actor.interrupt()
-  await waitFor(() => first.deliveries.length === 2, { what: "the interrupt" })
-  expect(first.deliveries.map((d) => d.op)).toEqual(["send", "interrupt"])
-  // The worker ends without answering either.
+  // The chat's inbox's interrupt, then its fold's: no frame has shown the reply at work.
+  await waitFor(() => first.deliveries.length === 3, { what: "the interrupts" })
+  expect(first.deliveries.map((d) => d.op)).toEqual(["send", "interrupt", "interrupt"])
+  // The worker ends without answering any.
   first.handlers.result(first.worker, waitingResult(runId))
   first.handlers.exited(first.worker, 0)
   await cut
@@ -2181,16 +2233,18 @@ test("an esc its worker never answered is resent when the worker dies", async ()
   expect(await sent).toBe("queued")
   let answered = false
   const cut = actor.interrupt().then(() => void (answered = true))
-  await waitFor(() => first.deliveries.length === 2, { what: "the interrupt" })
-  // The worker dies before it answers the interrupt, with no outcome.
+  // The chat's inbox's interrupt, then its fold's.
+  await waitFor(() => first.deliveries.length === 3, { what: "the interrupts" })
+  // The worker dies before it answers the interrupts, with no outcome.
   first.handlers.exited(first.worker, 1)
   await waitFor(() => workers.length === 2, { what: "the next worker" })
   const second = workers[1]!
-  // Its advance resumes the reply the interrupt was meant to cut, so the interrupt goes again.
+  // Its advance resumes the reply the interrupts were meant to cut, so they go again.
   expect(second.job).toMatchObject({ kind: "advance", advance: true })
-  expect(second.job.deliver).toEqual([first.deliveries[1]!])
+  expect(second.job.deliver).toEqual(first.deliveries.slice(1))
   expect(answered).toBe(false)
   second.handlers.deliverReply(second.worker, { type: "deliver_reply", id: first.deliveries[1]!.id, seq: 6 })
+  second.handlers.deliverReply(second.worker, { type: "deliver_reply", id: first.deliveries[2]!.id, seq: null })
   await cut
   expect(answered).toBe(true)
 })
@@ -2277,7 +2331,8 @@ test("a busy run is retried once then answered run busy", async () => {
   const b = outcome(actor.prompt("b"))
   await waitFor(() => workers[1]!.deliveries.length === 1, { what: "the second send" })
   const cut = actor.interrupt()
-  await waitFor(() => workers[1]!.deliveries.length === 2, { what: "the interrupt" })
+  // The chat's inbox's interrupt, then its fold's.
+  await waitFor(() => workers[1]!.deliveries.length === 3, { what: "the interrupts" })
   /** Worker `n` finds the run held by another process: each send fails, then its advance; `between` runs after
    *  its error, before its exit. */
   const busy = (n: number, between = () => {}) => {
@@ -3366,7 +3421,7 @@ test("after a raise in the start window esc stops the held message's reply as ri
   rests(workers[0]!, runId)
   await waitFor(() => workers.length === 2, { what: "the advance" })
   expect(workers[1]!.job).toMatchObject({ kind: "advance", advance: true })
-  expect(ops(workers[1]!)).toEqual(["send", "interrupt"])
+  expect(ops(workers[1]!)).toEqual(["send", "interrupt", "interrupt"])
   rests(workers[1]!, runId)
   expect(await sent).toBe("queued")
   await cut
@@ -3381,8 +3436,8 @@ test("after a raise while a delivering worker runs esc reaches it after the send
   await waitFor(() => workers.length === 2, { what: "the delivering job" })
   await actor.setCostCap(20)
   const cut = actor.interrupt()
-  await waitFor(() => workers[1]!.deliveries.length === 1, { what: "the interrupt" })
-  expect(ops(workers[1]!)).toEqual(["send", "interrupt"])
+  await waitFor(() => workers[1]!.deliveries.length === 2, { what: "the interrupts" })
+  expect(ops(workers[1]!)).toEqual(["send", "interrupt", "interrupt"])
   rests(workers[1]!, runId)
   expect(await sent).toBe("queued")
   await cut

@@ -56,7 +56,8 @@ test("Ctrl+O opens a side chat: Enter goes to the side session, Esc interrupts i
     expect(posts(office)).toEqual([
       [`/questions/${q.id}/side`, { text: "why?" }],
       [`/sessions/${side}/prompt`, { text: "and then?" }],
-      [`/sessions/${side}/interrupt`, undefined],
+      // The Esc names the newest message of the side chat its view showed.
+      [`/sessions/${side}/interrupt`, { seen: office.state.messages[side]!.findLast((m) => !m.unread)!.id }],
     ])
     app.input.typeText("/back")
     app.input.pressEnter()

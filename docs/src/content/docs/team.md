@@ -28,7 +28,7 @@ your prompt. A message they read just before you take it back or delete it stays
 
 | Key | What it does |
 |---|---|
-| Esc | While your employee works, stops them and keeps what you typed; what you sent that they hadn't read, queued or not, is their next turn. Otherwise Esc twice clears what you typed |
+| Esc | While your employee works, stops them and keeps what you typed; if they were summarizing older messages, those stay as they were. What you sent that they hadn't read, queued or not, is their next turn. Esc stops the turn you see: if it ended just before, the next one goes on, unless your own message started it. Otherwise Esc twice clears what you typed |
 | Ctrl+C | While your employee works, stops them and keeps what you typed. Otherwise it clears what you typed |
 | ↑ at the top of the prompt | Takes back your newest message they haven't read, then the one before it, each on its own line ahead of what you typed. With none, brings back what you sent or cleared |
 
@@ -237,7 +237,10 @@ Click a thread in the bar, or pick it, to open it in [the pane](/instruments/#th
 | ctrl+t | Answers a question waiting on someone else yourself, if the thread is yours |
 | ctrl+r | Dismisses its result; only the thread's person, your CEO, or whoever opened the chat it was started from may |
 
-Esc doesn't interrupt a thread, and its cards have no "Chat about this".
+A running SOP thread's row in the picker offers ctrl+d, its Esc. Esc cuts the agent at work that reads the thread's
+messages as it works, or else the next one to start before the thread next takes a message, and the thread goes on; an
+agent cut whose output isn't `Optional` fails the thread. A thread whose agents read none, such as an ask thread, has
+nothing Esc stops. A thread's cards have no Esc stop and no "Chat about this".
 
 ### What an SOP remembers
 

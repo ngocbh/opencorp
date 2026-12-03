@@ -87,6 +87,7 @@ function inspection(over: Partial<RunInspection> = {}): RunInspection {
     wakeAt: null,
     unread: [],
     closedInboxes: [],
+    background: [],
     ...over,
   }
 }

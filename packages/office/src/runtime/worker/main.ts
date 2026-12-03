@@ -19,19 +19,21 @@ import {
   type EventHook,
   inspectRun,
   iterRunRecords,
+  iterRunRecordsBackwards,
   LiveChannel,
   type LiveFollowFrame,
+  PoolCommitRecord,
   type RunInspection,
   type RunResult,
   runLogPath,
 } from "@ngocbh/yian/run"
 import { AuthError } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
-import { cancelReplaced, readSeed } from "./history.ts"
+import { cancelReplaced, readSeed, START } from "./history.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { type Channel, ChannelClosed, type Frame, FrameTooLarge, fdChannel } from "./channel.ts"
 import { flowModuleTools } from "./wraps.ts"
-import { Delivery, type Job, MESSAGE_MOVED, parseJob, STOP_REASON, type WorkerEnv } from "./job.ts"
+import { Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, parseJob, STOP_REASON, type WorkerEnv } from "./job.ts"
 import { RemoteMemory } from "./remote_memory.ts"
 import {
   askUserStub,
@@ -93,6 +95,7 @@ type Outcome =
       withdrawn?: { seq: number; value: unknown }[]
       already_read?: number[]
       already_withdrawn?: number[]
+      turn_over?: boolean
     }
   | { refused: string }
   | { failed: string }
@@ -258,8 +261,12 @@ function applier(
           }
         }
         case "interrupt": {
-          const cut = await interrupt(log, delivery.inbox, { ...options, standing: delivery.standing })
-          return { seq: cut.seq, closed: cut.calls.map((call) => call.callId) }
+          const by = delivery.by ?? null
+          const fence = delivery.seen === undefined || by === null ? delivery.seen : seenOwnSend(log, delivery.seen, by)
+          const seen = fence === undefined ? {} : { seen: fence }
+          const cut = await interrupt(log, delivery.inbox, { ...options, until: delivery.until, by, ...seen })
+          const over = cut.turnOver === undefined ? {} : { turn_over: cut.turnOver }
+          return { seq: cut.seq, closed: cut.calls.map((call) => call.callId), ...over }
         }
         case "cancel":
           return { seq: null, closed: (await cancel(log, options)).map((call) => call.callId) }
@@ -269,6 +276,28 @@ function applier(
       return { failed: errorName(error) }
     }
   }
+}
+
+/**
+ * `seen` raised to the seq of the newest send `by` made to the run at `log` after it, read back from the log's end, so
+ * a turn the person's own message started counts as seen though their view showed nothing of it yet. The worker
+ * applies deliveries in the order the office gives them, so each send of theirs that reached the office before their
+ * Esc is in the log, and none after it. `seen` as it is when the log can't be read.
+ */
+export function seenOwnSend(log: string, seen: number, by: DeliveryBy): number {
+  try {
+    for (const entry of iterRunRecordsBackwards(log, { kinds: ["pool_commit"] })) {
+      if (entry.seq <= seen) break
+      const record = entry.envelope.record
+      if (entry.nodeId !== START || !(record instanceof PoolCommitRecord)) continue
+      if (record.by?.kind === by.kind && record.by.name === by.name) return entry.seq
+    }
+  } catch {
+    // Without its own send, the fence is the view's: at worst the Esc cuts nothing of a turn it hadn't shown.
+  }
+  // An Esc sent again after its worker died is raised at that time, so to a send of theirs after the press if one
+  // landed meanwhile: a narrow window, in which the Esc may stop that send's turn too.
+  return seen
 }
 
 /** The calls a run waits on, in a frame's field names; `held` for a call the office's gate held. */

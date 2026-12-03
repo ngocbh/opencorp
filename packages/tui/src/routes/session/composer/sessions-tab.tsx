@@ -4,11 +4,13 @@ import { TextAttributes, ScrollBoxRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import { useOffice } from "../../../context/office"
 import { selectedForeground, useTheme } from "../../../context/theme"
+import { escFence } from "@opencorp/client"
 import { useBindings, useCommandShortcut } from "../../../keymap"
 import { useTuiConfig } from "../../../config"
 import { useToast } from "../../../ui/toast"
 import { errorMessage } from "../../../util/error"
 import { display } from "../../../util/printable"
+import { interruptible } from "../../../util/status"
 import { useComposerTab } from "./context"
 import { filterMemory, HARNESS_TITLE, harnessFamily, type ChildState } from "./tabs"
 import { sessionOwner } from "../speakers"
@@ -16,7 +18,8 @@ import { liveThread, pauseNote, pickerThreads, stateOf, statusOf, threadName, us
 
 /** A row of the tab: one of the chat's Codex or Claude Code sessions, or a thread started from it. `title` names it,
  *  `status` says how it stands and `note` why it waits, when it is paused; `running` marks a session whose turn ctrl+d
- *  interrupts, and `live` one the tab lists before ctrl+a. */
+ *  interrupts (a Codex or Claude Code session's running turn, or an SOP thread at work), and `live` one the tab lists
+ *  before ctrl+a. */
 interface SessionEntry {
   sessionID: string
   prefix: string
@@ -37,8 +40,8 @@ const useFilter = filterMemory()
 
 /** The picker's Sessions tab: the chat's Codex and Claude Code sessions, each its child session, then its employee's
  *  SOP and ask threads and the threads started from it (`pickerThreads`), with how each stands. Enter or a click opens one in the right pane and closes the picker, as
- *  the upstream TUI's Terminals tab opens a terminal. Only a Codex or Claude Code session's running turn is
- *  interrupted here: a thread takes no Esc yet. */
+ *  the upstream TUI's Terminals tab opens a terminal. ctrl+d is Esc on a Codex or Claude Code session's running turn, or
+ *  on an SOP thread at work, whose steer inboxes the office interrupts; an ask thread has none, so it takes no Esc. */
 export function SessionsTab(props: { sessionID: string; visibleID?: string; onOpen: (id: string) => void }) {
   const renderer = useRenderer()
   const office = useOffice()
@@ -79,7 +82,7 @@ export function SessionsTab(props: { sessionID: string; visibleID?: string; onOp
         title: thread.kind === "ask" ? `Ask: @${display(thread.person)}` : `SOP: ${threadName(thread, office.state.people)}`,
         status: capitalized(statusOf(thread, me, ends)),
         note: pauseNote(office.state, thread),
-        running: false,
+        running: thread.kind === "sop" && interruptible(thread.status),
         live: liveThread(stateOf(thread, ends)),
         current: current(thread.id),
       }
@@ -213,8 +216,9 @@ export function SessionsTab(props: { sessionID: string; visibleID?: string; onOp
         run() {
           const entry = selectedEntry()
           if (!entry?.running) return
+          // A thread's pane shows no transcript, so its Esc carries no fence unless the store holds its messages.
           office.client.sessions
-            .interrupt(entry.sessionID)
+            .interrupt(entry.sessionID, escFence(office.state.messages[entry.sessionID] ?? []))
             .catch((error) => toast.show({ message: errorMessage(error), variant: "error" }))
         },
       },

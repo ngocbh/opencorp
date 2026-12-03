@@ -24,6 +24,7 @@ import type {
   InstrumentKeysRequest,
   InstrumentScreen,
   InstrumentSizeRequest,
+  InterruptRequest,
   LoginRequest,
   Message,
   MessagePage,
@@ -332,7 +333,12 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
       /** Takes back one of your messages still unread, steer or queued; only the chat's approver may. Fails with
        *  `already_read` or `already_withdrawn` when it is too late. */
       withdraw: async (id: string, messageId: string) => call<Ack>("DELETE", waiting(id, messageId)),
-      interrupt: async (id: string) => post<Ack>(`${s(id)}/interrupt`),
+      /**
+       * Esc: stops the session's turn. `seen` is the id of the newest message the view shows that isn't unread, so a
+       * turn that ended as the press landed isn't followed by a cut of the next one; without one, the office stops the
+       * turn current when it lands.
+       */
+      interrupt: async (id: string, req: InterruptRequest = {}) => post<Ack>(`${s(id)}/interrupt`, req),
       end: async (id: string) => post<Ack>(`${s(id)}/end`),
       /** Continues an ended Codex session on its thread, as a new session. */
       continue: async (id: string) =>
@@ -405,7 +411,8 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
       answer: async (id: string, req: AnswerRequest) => post<Question>(`${q(id)}/answer`, req),
       side: async (id: string, req: SideChatRequest) => post<Session>(`${q(id)}/side`, req),
       sendBack: async (id: string, req: SendBackRequest) => post<Question>(`${q(id)}/send-back`, req),
-      stop: async (id: string) => post<Question>(`${q(id)}/stop`),
+      /** Stops the asker from its card, as Esc on its chat: `seen` as `sessions.interrupt` takes it. */
+      stop: async (id: string, req: InterruptRequest = {}) => post<Question>(`${q(id)}/stop`, req),
       /** "Answer it myself": the asking chat's person takes a question addressed to someone else. */
       take: async (id: string) => post<Question>(`${q(id)}/take`),
       dismissCarried: async (id: string) => post<Question>(`${q(id)}/carried/dismiss`),

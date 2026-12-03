@@ -1,10 +1,12 @@
 # A person's main chat: one LOOP iteration per turn. Each turn takes everything sent to `messages`
 # and `queued` since the last one, in the order it was sent, then folds older turns into `summary`
-# through compact_history (yian's example) when the history is over budget, then the reply answers
-# it; messages sent to `messages` while the reply works steer it, and those sent to `queued` wait for
-# the next turn. The kept turns ride in the LOOP as `history`. The person's profile is the `profile`
-# memory the office binds; the reply's system prompt holds it, and the reply can't change it.
-# Closing both inboxes ends the chat.
+# through compact_history (yian's example, its summarizer stopped through `fold_stop`) when the history
+# is over budget, then the reply answers it; messages sent to `messages` while the reply works steer
+# it, and those sent to `queued` wait for the next turn. Nothing is sent to `fold_stop`: the fold's
+# summarizer reads it as its steer inbox, so Esc, which interrupts it beside `messages`, stops a fold
+# at work, keeping the history as it was. The kept turns ride in the LOOP as `history`. The person's
+# profile is the `profile` memory the office binds; the reply's system prompt holds it, and the reply
+# can't change it. Closing both inboxes ends the chat.
 #
 # A message of `action` parts only is something a person did themselves, as yian chat reads one: a
 # turn notes it in its state without answering it, and the next answered turn reads it before what
@@ -31,6 +33,7 @@ typedefs:
 input:
   messages: !Inbox(Message)  # what people send now: each turn's take reads it, and a working reply as steers
   queued: !Inbox(Message)  # what people send for the next turn: only each turn's take reads it
+  fold_stop: !Inbox(Message)  # nothing is sent here: Esc interrupts it to stop a fold at work
   person: !Person  # who the reply speaks as; the office passes it
   talking_to: !str  # "You're talking with <Name> (@<handle>), <roles>." or ""; the office passes it
   summary: !str  # older turns folded by compact_history; "" for a new chat
@@ -45,6 +48,7 @@ defs:
   # `${name}`, so the flattening sits in this derived binding rather than on the reply.
   context:
     input:
+      fold_stop: !Inbox(Message)
       summary: !str
       history: !list(list(Message))
       model: !Optional(Model)
@@ -55,6 +59,7 @@ defs:
         input:
           summary: ${input.summary}
           history: ${input.history}
+          stop: ${input.fold_stop}
           model: ${input.model}
     output:
       summary: ${compacted.output.summary}
@@ -64,6 +69,7 @@ defs:
     input:
       messages: !Inbox(Message)
       queued: !Inbox(Message)
+      fold_stop: !Inbox(Message)
       person: !Person
       talking_to: !str
       summary: !str
@@ -125,6 +131,7 @@ defs:
         kind: call
         call: context
         input:
+          fold_stop: ${input.fold_stop}
           summary: ${input.summary}
           history: ${input.history}
           model: ${sorted.output.model}
@@ -185,6 +192,7 @@ nodes:
     input:
       messages: ${input.messages}
       queued: ${input.queued}
+      fold_stop: ${input.fold_stop}
       person: ${input.person}
       talking_to: ${input.talking_to}
       summary: ${input.summary}

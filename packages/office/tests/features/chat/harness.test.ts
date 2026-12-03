@@ -38,10 +38,12 @@ import {
   errors,
   fakeLlm,
   free,
+  interrupts,
   livingWorkers,
   makeHarness,
   noWorkersLeft,
   replyRunning,
+  runLog,
   running,
   scriptedWorker,
   state,
@@ -386,7 +388,7 @@ test("end while busy interrupts then exits", async () => {
 
 test("only a chat's people press Esc on it or end it, /exit too, and who did is kept", async () => {
   const fake = await fakeLlm()
-  fake.script({ content: "Hello." })
+  fake.script({ content: "Hello.", hold: true })
   const h = await makeHarness(fake, {
     files: { ...LAN, "people/bo/person.yaml": { handle: "bo", name: "Bo", kind: "human", title: "R", manager: CEO } },
   })
@@ -405,9 +407,15 @@ test("only a chat's people press Esc on it or end it, /exit too, and who did is 
     ])
   }
   expect(h.store.getSession(s.id)).toMatchObject({ status: "idle", ended_by: null, interrupted_by: null })
-  // The CEO, the employee's approver, presses Esc; lan, its opener, ends it by typing /exit.
+  // An Esc with nothing to stop stops nothing, and keeps nobody.
+  await h.harness.interrupt(s.id, { by: CEO })
+  expect(h.store.getSession(s.id)).toMatchObject({ interrupted_by: null, interrupted_at: null })
+  // The CEO, the employee's approver, presses Esc on a reply at work; lan, its opener, ends it by typing /exit.
+  await h.harness.prompt(s.id, "hi", { by: "lan" })
+  await fake.waitForRequests(1)
   await h.harness.interrupt(s.id, { by: CEO })
   expect(h.store.getSession(s.id)).toMatchObject({ interrupted_by: CEO, interrupted_at: expect.any(String) })
+  await waitFor(() => status(h, s.id) === "idle", { what: "the stopped reply" })
   expect(await h.harness.prompt(s.id, "/exit", { by: "lan" })).toBe("turn")
   await waitFor(() => status(h, s.id) === "ended", { what: "the end" })
   expect(h.store.getSession(s.id)!.ended_by).toBe("lan")
@@ -1898,9 +1906,11 @@ test("a finished turn over budget leaves the session idle", async () => {
   expect(fake.requests()).toHaveLength(5)
 })
 
-test("esc during a fold stops the turn", async () => {
+test("esc during a fold stops it at once: the summary and the history stay as they were, and the reply calls no model", async () => {
   const fake = await fakeLlm()
-  fake.script(...OKS, { match: SUMMARIZER, content: "S", hold: true }, { content: "spare" })
+  fake.script(...OKS, { match: SUMMARIZER, content: "S", hold: true }, { match: SUMMARIZER, content: "SUMMARY" }, {
+    content: "Back.",
+  })
   const h = await makeHarness(fake)
   const { id } = await start(h)
   await longTurns(h, id, 5)
@@ -1908,11 +1918,25 @@ test("esc during a fold stops the turn", async () => {
   await folding(h, id)
   expect(status(h, id)).toBe("busy")
   await h.harness.interrupt(id)
-  fake.release()
+  // The summarizer's call is cut, never released.
   await waitFor(() => same(texts(h, id).slice(-1), ["[interrupted]"]) && status(h, id) === "idle", {
     what: "the stopped turn",
   })
   expect(fake.requests()).toHaveLength(6)
+  // The reply's Stop first, then the summarizer's cut, then the reply cut by that Stop as it opened.
+  const cuts = interrupts(runLog(h, id)).map((cut) => [cut.inbox, cut.nodes])
+  expect(cuts).toEqual([
+    ["messages", []],
+    ["fold_stop", ["chat#5/context/compacted/folded/summarize"]],
+    ["messages", ["chat#5/reply"]],
+  ])
+  // Nothing was folded: the next turn's fold reads the first turn again, with no summary yet.
+  await h.harness.prompt(id, "again")
+  await waitFor(() => same(texts(h, id).slice(-1), ["Back."]), { what: "the next reply" })
+  const fold = JSON.stringify(fake.requests()[6]!.messages)
+  expect(fold).toContain("You keep a running summary")
+  expect(fold).toContain("p0")
+  expect(String((fake.requests()[7]!.messages as { content: unknown }[])[0]!.content)).toContain("SUMMARY")
 })
 
 test("end during a fold ends without a reply call", async () => {

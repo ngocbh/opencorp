@@ -71,6 +71,7 @@ function inspection(status: RunStatus): RunInspection {
     wakeAt: null,
     unread: [],
     closedInboxes: [],
+    background: [],
   }
 }
 

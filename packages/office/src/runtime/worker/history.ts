@@ -40,9 +40,9 @@ export interface Seeded {
  *  `codeRoot`. */
 type SeedOptions = { env: (name: string) => string | undefined; codeRoot: string }
 
-// yian's fixed START id: the commit under this key holds the run's inputs, and a send commits under
-// `<START>.<inbox>`.
-const START = "__start__"
+/** yian's fixed START id: the commit under this key holds the run's inputs, and a send commits under
+ *  `<START>.<inbox>`. */
+export const START = "__start__"
 /** The inboxes whose unread sends move, by the key a send to each commits under. */
 const SEND_KEYS = new Map([MAIN_CHAT.inbox, MAIN_CHAT.queue].map((inbox) => [`${START}.${inbox}`, inbox]))
 const INBOXES: ReadonlySet<string> = new Set(SEND_KEYS.values())

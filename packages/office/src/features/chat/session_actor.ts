@@ -5,7 +5,6 @@ import path from "node:path"
 import { type Scheduler, SLEEP_CHUNK_MS } from "@ngocbh/yian/platform"
 import {
   inspectRun,
-  iterRunRecordsBackwards,
   type LiveViewCall,
   pendingCalls,
   type RunInspection,
@@ -151,7 +150,7 @@ export interface ActorContext {
   readonly checkMs?: number
   readonly hooks: Hooks
   readonly answers: Answers
-  readonly transcript: Pick<Transcript, "forget" | "unread" | "sentMessage" | "send" | "withdrawn" | "keyed">
+  readonly transcript: Pick<Transcript, "forget" | "unread" | "sentMessage" | "send" | "withdrawn" | "keyed" | "shown">
   /** The office's live relay, fed each worker's live frames; the actor's `calls` reads it. */
   readonly live: Pick<LiveRelay, "frame" | "detach" | "calls" | "forget" | "unreadShown">
   /** The run spec of `session` (Python's restorers); may throw a `HarnessError`. */
@@ -1370,34 +1369,49 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Esc: interrupts the workspace and the terminal (a command the agent waits on stops), answers the office tool
-   * calls in flight `INTERRUPTED_CALL`, and interrupts the turn at work (`escStands`): through its worker while one
-   * runs the run (over the cost cap, unless ending, only while a reply node runs), else, while the agent waits on a
-   * model question, through a worker spawned for it; else nothing runs to stop. Notes that come after it wait for the
-   * next person's message.
-   * Resolves once the interrupt's reply is handled (the calls it closed are answered) or it was dropped. A card's stop
-   * names its `question`, which must still be open with no other interrupt unanswered. Refused with `404 not_found`,
-   * `409 not_live`, `409 not_open` and `409 ending` (with a `question`), `503 stopping` or `503 cant_wake`, and `422
-   * not_supported` for an SOP thread, whose agents can't be stopped for one turn yet (yian#1853).
+   * calls in flight `INTERRUPTED_CALL`, and interrupts the turn at work on each inbox the flow's agents steer from
+   * (`#escInboxes`: a chat's inbox, then its fold's): through its worker while one runs the run (over the cost cap,
+   * unless ending, only while a reply node runs), else, while the agent waits on a model question, through a worker
+   * spawned for it; else nothing runs to stop. A chat's notes that come after it wait for the next person's message.
+   * An SOP thread withdraws and holds nothing, and one whose agents read no steer inbox has nothing Esc stops.
+   * Each interrupt lasts the turn and is fenced by `seen`, the id of the newest message the view of `by` (who pressed
+   * it, the owner when null) shows that isn't unread (`#fence`): a turn that ended before it lands is left alone, and
+   * so is the next one, unless `by`'s own message started it.
+   * Resolves once the interrupts' replies are handled (the calls they closed are answered) or they were dropped, with
+   * whether any was sent. A card's stop names its `question`, which must still be open with no other interrupt
+   * unanswered. Refused with `404 not_found`, `409 not_live`, `409 not_open` and `409 ending` (with a `question`), `503
+   * stopping` or `503 cant_wake`.
    */
-  async interrupt({ question = null }: { question?: string | null } = {}): Promise<void> {
-    const pending = await this.#command(async () => {
+  async interrupt(
+    { question = null, seen = null, by = null }: { question?: string | null; seen?: string | null; by?: string | null } = {},
+  ): Promise<boolean> {
+    const pendings = await this.#command(async () => {
       const session = this.#session()
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
         throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`)
       }
-      if (this.#thread) throw noEsc()
       if (question !== null) {
         if (this.#ending || session.status === "ending") throw new HarnessError(409, "ending", "the session is ending")
         const status = this.#ctx.store.getQuestion(question)?.status
         if (status !== "open") throw new HarnessError(409, "not_open", `question ${question} is ${status ?? "gone"}`)
         if (this.#interrupting()) throw new HarnessError(409, "not_open", `question ${question} is being interrupted`)
       }
-      // Esc means stop working: notes wait for the person's next message or answer, those not yet sent included.
-      this.#hushed = true
-      for (const p of this.#next.filter((given) => given.note !== null)) {
-        this.#next.splice(this.#next.indexOf(p), 1)
-        this.#heldNotes.push(p.note!)
-        p.resolve(undefined)
+      if (this.#thread) {
+        // A thread at rest, or whose agents read no steer inbox, has nothing Esc stops: its shells and calls go on.
+        const run = this.#run
+        const atWork = run !== null && run.worker !== null && run.outcome === null
+        if (!atWork && !this.#agentWaits()) return []
+        if ((await this.#escInboxes(session)).length === 0) return []
+      }
+      if (!this.#thread) {
+        // Esc means stop working: notes wait for the person's next message or answer, those not yet sent included.
+        // A thread's may never get one, so its notes go on.
+        this.#hushed = true
+        for (const p of this.#next.filter((given) => given.note !== null)) {
+          this.#next.splice(this.#next.indexOf(p), 1)
+          this.#heldNotes.push(p.note!)
+          p.resolve(undefined)
+        }
       }
       this.#interruptShells()
       this.#approvals.stop()
@@ -1406,33 +1420,78 @@ export class SessionActor implements LiveCalls {
       const live = run !== null && run.worker !== null && run.outcome === null
       // Over the cap no reply is about to start: only a reply node still in flight is stopped.
       const running = live && (this.#ending || !this.#capped() || this.#replying())
-      if (!running && !this.#agentWaits()) return null
-      const chat = await this.#chatOf(session)
+      if (!running && !this.#agentWaits()) return []
+      const inboxes = await this.#escInboxes(session)
       // Taken back first, so the turn after the stopped reply reads no note queued in the inbox; the people's messages
       // among them go back after the interrupt (`#withdrawn`).
-      if (this.#notesUnread) {
+      if (!this.#thread && this.#notesUnread) {
         this.#notesUnread = false
+        const chat = await this.#chatOf(session)
         // The queue's too, so what goes back keeps the order it was sent in: a person's steer sent before a queued
         // message is read before it. The last withdraw's answer sends them back, and what waits goes on behind it.
-        const inboxes = (await this.#keepsQueue(session)) ? [chat.inbox, chat.queue] : [chat.inbox]
-        const withdraws = inboxes.map((inbox) => new Pending({ id: newId(), op: "withdraw", inbox }))
+        const taken = (await this.#keepsQueue(session)) ? [chat.inbox, chat.queue] : [chat.inbox]
+        const withdraws = taken.map((inbox) => new Pending({ id: newId(), op: "withdraw", inbox }))
         const withdrawal = withdraws.at(-1)!
         this.#withdrawal = withdrawal
         // Refused or never answered: what waited behind it goes on.
         withdrawal.answer.catch(() => this.#post("a withdraw's end", () => this.#withdrawEnded(withdrawal)))
         for (const p of withdraws) await this.#give(p)
       }
-      const p = new Pending({
-        id: newId(),
-        op: "interrupt",
-        inbox: chat.inbox,
-        standing: escStands(this.#logOf(this.#runId!), chat) ?? !(this.#replying() || this.#agentWaits()),
-      })
-      this.#interrupt = p
-      await this.#deliver(p)
-      return p
+      // Who pressed it, the owner when no one is named, as a message is theirs: the turn their own send started counts
+      // as seen.
+      const presser = byPerson(by ?? (await this.#owner(session)))
+      const fence = this.#fence(seen)
+      const escs = inboxes.map(
+        (inbox) => new Pending({ id: newId(), op: "interrupt", inbox, until: "turn", ...fence, ...presser }),
+      )
+      this.#interrupt = escs.at(-1)!
+      await this.#deliverAll(escs)
+      return escs
     })
-    if (pending !== null) await pending.answer
+    await Promise.all(pendings.map((p) => p.answer))
+    return pendings.length > 0
+  }
+
+  /** The inboxes Esc and End interrupt, each a steer inbox: an SOP thread's, as its flow's agents name them (none when
+   *  they read none); a chat's inbox, then, until its reply is seen at work or waiting on a call, the others its flow's
+   *  agents steer from (its fold's summarizer's), each read once. The chat's inbox first, so the reply's Stop is in
+   *  place before a fold it cuts ends. A flow whose shape can't be read steers only from a chat's inbox. */
+  async #escInboxes(session: SessionRecord): Promise<string[]> {
+    const { chat, shape } = await this.#specOf(session)
+    const steer = shape?.steer ?? []
+    if (chat === null) return [...steer]
+    // The turn's fold comes before its reply: once this actor has seen the reply at work, the fold is over.
+    if (this.#replying() || this.#agentWaits()) return [chat.inbox]
+    return [chat.inbox, ...steer.filter((inbox) => inbox !== chat.inbox)]
+  }
+
+  /** Sends `pendings` as `#deliver` sends one, in order: each to the worker, or to the next spawn's job, which starts
+   *  once they are all given when no worker runs. */
+  async #deliverAll(pendings: readonly Pending[]): Promise<void> {
+    let spawn = false
+    for (const p of pendings) spawn = (await this.#give(p)) || spawn
+    if (!spawn) return
+    try {
+      await this.#spawn("advance")
+    } catch (error) {
+      // Its callers have their answer; the actor stays as it was.
+      this.#log(`session ${this.sessionId}: a worker can't start (${errorKind(error)})`)
+    }
+  }
+
+  /** The fence of an Esc from a view whose newest message is `seen`: the seq of the last record that view showed of
+   *  the current run (`Transcript.shown`), which the worker raises to the pressing person's own send since. A message
+   *  of another run, or none, is no fence: the interrupt stops the turn current when it lands. */
+  #fence(seen: string | null): { seen?: number } {
+    const runId = this.#runId
+    if (seen === null || runId === null) return {}
+    try {
+      const shown = this.#ctx.transcript.shown(runId, seen)
+      return shown === null ? {} : { seen: shown }
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: an Esc's fence can't be read (${errorName(error)})`)
+      return {}
+    }
   }
 
   /** Whether Esc's last `interrupt` has no answer yet: its reply, or the closing rule, settles it. */
@@ -1979,7 +2038,6 @@ export class SessionActor implements LiveCalls {
     } catch (error) {
       throw this.#cantEnd(error)
     }
-    const inbox = chat.inbox
     const run = this.#run
     const capped = this.#capped()
     const rests = this.#rested && !this.#wakesAgent(this.#waits ?? [])
@@ -1992,15 +2050,19 @@ export class SessionActor implements LiveCalls {
     }
     // The turn's take reads the queue too, and ends only once both are closed; it reads what it holds with them, so a
     // message it holds is never answered. A flow that keeps no queue refuses its close, and a take of other inboxes
-    // gets them closed once it waits on them.
+    // gets them closed once it waits on them. No take reads the fold's steer inbox, so it needs no close.
     const inboxes = [chat.inbox, chat.queue]
     this.#endClosed = { runId: this.#runId!, inboxes: new Set(inboxes) }
     const ops: Delivery[] = inboxes.map((name) => ({ id: newId(), op: "close", inbox: name }))
     // A run call at work that was given a message since its turn last waited may be starting that turn's reply, which
     // this actor hasn't heard of yet (the take read it, the reply's frame isn't here): stopped too, as Esc stops one.
     const working = run !== null && run.worker !== null && run.outcome === null && run.turnPending
-    // Standing: the session ends, so a turn that starts before the close lands is stopped before its model call.
-    if (replying || working || this.#agentWaits()) ops.unshift({ id: newId(), op: "interrupt", inbox, standing: true })
+    // For the turn, with no fence, on each inbox Esc interrupts: the session ends, so a fold at work stops now, and a
+    // reply that starts before the close lands is stopped before its model call.
+    if (replying || working || this.#agentWaits()) {
+      const steer = await this.#escInboxes(session)
+      ops.unshift(...steer.map((name): Delivery => ({ id: newId(), op: "interrupt", inbox: name, until: "turn" })))
+    }
     let spawn = false
     for (const op of ops) spawn = (await this.#give(new Pending(op))) || spawn
     // A reply running over the cap stops; its exit ends the session, as a stopped reply's does.
@@ -5304,37 +5366,6 @@ function failedAt(outcome: Frame, provider: Provider | null): string {
   return `failed at ${nodePath(failure.node_id, provider)}: ${typeName(redactKey(failure.cause_type, provider))}`
 }
 
-/** How far back from its end `escStands` reads a run's log for its turn's phase. */
-const PHASE_BYTES = 16 << 20
-
-/**
- * Whether Esc's interrupt of the chat run at `log` stands, by the phase of its latest turn as the log's newest start
- * of one of the turn's nodes says; null when the log can't say within `PHASE_BYTES` or can't be read.
- *
- * Before the turn's reply has started (its take, route and context, the fold's own model call among them), it stands:
- * none of those reads the inbox, so an interrupt that didn't stand would cut nothing and the turn would run on. The
- * Stop cuts the reply as it opens, before its model call, and the fold's result is kept. Once the reply has started,
- * or has ended, it doesn't stand: it cuts the reply at work, and a turn that ended can't leave a Stop that swallows
- * the next turn, one a message sent meanwhile starts. The phase is the log's as Esc reads it, so one race is left: a
- * reply that starts and ends between this read and the interrupt landing leaves the Stop for the next turn's reply.
- * A stop scoped to one turn would close it (yian#1853).
- */
-export function escStands(log: string, chat: ChatFlow): boolean | null {
-  try {
-    let end: number | null = null
-    for (const entry of iterRunRecordsBackwards(log, { kinds: ["node_started"], payloads: false, maxLineBytes: LINE_CAP })) {
-      end ??= entry.end
-      if (end - entry.offset > PHASE_BYTES) return null
-      if (chat.isReply(entry.nodeId)) return false
-      if (chat.isTurn(entry.nodeId) || chat.inContext(entry.nodeId)) return true
-    }
-    // No turn has started yet: the first one's reply is ahead.
-    return true
-  } catch {
-    return null
-  }
-}
-
 /** `frame` with its `refused` reason kept only when it reads as one (else `refused`) and its `failed` only when it
  *  reads as an error type (else `Error`): both reach logs and client errors, and a worker may write anything. */
 function checkedReply(frame: Frame): Frame {
@@ -5518,12 +5549,6 @@ function isPauseNote(note: string | null | undefined, name: string): boolean {
 function noInbox(inbox: string | null): HarnessError {
   const what = inbox === null ? "no message inbox" : `no inbox ${inbox}`
   return new HarnessError(409, "no_inbox", `this thread's flow has ${what}`)
-}
-
-/** Esc on an SOP thread: an interrupt of its steer inboxes would stand past the turn it meant to stop, until Yian
- *  scopes one to a turn (yian#1853). */
-function noEsc(): HarnessError {
-  return new HarnessError(422, "not_supported", "an SOP thread can't be interrupted yet; Stop ends it")
 }
 
 /** A take-back or move of a message, which only a chat's transcript has. */
