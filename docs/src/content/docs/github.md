@@ -120,19 +120,18 @@ your employee's own model makes ([The mode](/instruments/#the-mode)), and Claude
 asking ([MCP servers](/instruments/#mcp-servers)). So set this up on GitHub, for each repository's default branch:
 
 1. Add a `.github/CODEOWNERS` file to it that makes you the owner of every file: `* @your-username`.
-2. In the repository's settings, add a branch protection rule for the default branch, or a ruleset that targets it,
-   with:
+2. In the repository's settings, add a ruleset (Rules, then Rulesets) that targets the default branch, with:
+   - **Restrict deletions** and **Block force pushes**;
    - **Require a pull request before merging**, with at least one required approval, **Require review from Code
      Owners** and **Dismiss stale pull request approvals when new commits are pushed**;
-   - **Do not allow bypassing the above settings**, or, in a ruleset, nobody on its bypass list, so the rule holds for
-     admins, you included, and for your employees' accounts;
-   - force pushes and deletions blocked: **Allow force pushes** and **Allow deletions** left off, or a ruleset's
-     **Block force pushes** and **Restrict deletions** left on.
+   - a bypass list that holds only you: the Repository admin role, set to "For pull requests only", while you are
+     the only admin. Never add your employees' accounts, or a role or team they hold.
 
-Then a change reaches the default branch only through a pull request you approved after its last commit. A push or a
-force push to it is refused, an approval from another employee doesn't count, and a commit pushed after your approval
-needs a new one. Your own pull requests need another code owner's approval, as nobody can approve their own. Branch
-protection and rulesets on a private repository need a paid GitHub plan.
+Then your employee's change reaches the default branch only through a pull request you approved after its last commit.
+Its push or force push to the branch is refused, an approval from another employee doesn't count, and a commit pushed
+after your approval needs a new one. You merge your own pull requests without an approval, as GitHub never lets you
+approve your own; to have them reviewed too, leave the bypass list empty and make a second person a code owner.
+Rulesets on a private repository need a paid GitHub plan.
 
 ## Take an issue to a pull request
 

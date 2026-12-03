@@ -9,12 +9,14 @@
 #
 # The question holds only this flow's steps. Claude Code holds every tool the server gives it from the change on, and
 # only its message tells it to treat the issue as data and to push nothing before the yes, so the server offers only
-# the tools listed for it (no merging, commenting or editing), and the default branch takes only a pull request. Each
-# task asks the driver to send Claude Code its message word for word, so those lines reach Claude Code as written.
+# the tools listed for it (no commenting, editing or deleting), and the default branch takes only a pull request the
+# owner approved. This flow merges nothing: the employee merges the pull request after the owner approves it on GitHub.
+# Each task asks the driver to send Claude Code its message word for word, so those lines reach Claude Code as written.
 #
 # Its employee needs Claude Code (`tools: [yian, claude]`), a folder they may write (`sandbox: workspace-write`), the
-# network off, as Claude Code needs it, and the server allowed (`mcp_servers: [github]`). The checkout's own git config
-# names who commits: the sandbox's HOME is a temp folder and `.git/config` is read-only there.
+# network off, as Claude Code needs it, and its own server allowed (`mcp_servers: [github-<handle>]`), with a token of
+# its own GitHub account. The checkout's own git config names who commits: the sandbox's HOME is a temp folder and
+# `.git/config` is read-only there.
 #
 # The agents that read `messages` steer from what people send while they work, and an interrupt (Esc) cuts the one at
 # work: its output is null, and the thread stops there, keeping no note. A resume replays each recorded call, and the terminal's and
