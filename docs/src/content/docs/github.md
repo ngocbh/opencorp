@@ -1,43 +1,66 @@
 ---
 title: "Give an employee GitHub"
-description: "Let your employees work on GitHub through GitHub's own MCP server: a token for the repositories you choose, merging kept yours, and the SOP that takes an issue to a pull request."
+description: "Let each employee work on GitHub as itself, through its own GitHub MCP server, merging only the pull requests you approve, and run the SOP that takes an issue to a pull request."
 ---
 
-Your employees reach GitHub through GitHub's own [MCP server](https://github.com/github/github-mcp-server), which
-you add to Claude Code and allow per employee. This page sets it up with a token that reaches only the repositories
-you choose, keeps merging yours, and runs the SOP that takes an issue to a pull request.
+Each of your employees works on GitHub as itself, through its own copy of GitHub's
+[MCP server](https://github.com/github/github-mcp-server), which you add to Claude Code or Codex and allow for that
+employee alone. Your employee opens and merges pull requests, and GitHub merges none until you approve it. This page
+sets that up and runs the SOP that takes an issue to a pull request.
 
-## Make a token
+## Give each employee an account and a token
 
-Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) whose repository access is "Only
-select repositories", with the repositories your employees work on, and these permissions:
+Each employee needs a GitHub account of its own, a machine user such as `acme-thanh`. GitHub never lets a pull
+request's author approve it, so with a token of yours your employee's pull requests would be yours, and you couldn't
+approve them.
+
+1. Make the account, and give it the Write role on the repositories it works on, as a collaborator or through a team
+   in your organization. Never give it Admin, which can change the rules in
+   [Merging needs your approval](#merging-needs-your-approval).
+2. Signed in as that account, make a [fine-grained token](https://github.com/settings/personal-access-tokens/new)
+   whose repository access is "Only select repositories", with those repositories, and these permissions:
 
 | Permission | Access | What it's for |
 |---|---|---|
-| Contents | Read and write | Reading code and commits, making a branch, pushing files |
-| Issues | Read-only | Reading an issue and its comments |
+| Contents | Read and write | Reading code and commits, making a branch, pushing files, merging |
 | Pull requests | Read and write | Finding and opening pull requests |
+| Issues | Read-only, or Read and write for comments | Reading an issue and its comments |
 | Metadata | Read-only | Required by GitHub, which adds it |
 
-Contents write also lets the token merge a pull request and push to any branch, and Pull requests write lets it
-comment, review, edit and close, all as you. So the server offers your employees only the tools they need, and your
-default branch takes nothing but a pull request ([Keep merging yours](#keep-merging-yours)). Give one token either
-private or public repositories, never both: a push or a pull request in a public one could carry what a private one
-holds.
+If the token's page doesn't offer a repository, as for one of your personal account's where the employee is a
+collaborator, make a classic token with the `repo` scope instead: it reaches only what the account can.
 
-## Add the server to Claude Code
+Contents write lets the token push to any branch and merge, and Pull requests write lets it comment, review, edit and
+close. So the server offers your employee only the tools it needs, and your default branch takes nothing but a pull
+request you approved. Give one token either private or public repositories, never both: a push or a pull request in a
+public one could carry what a private one holds.
 
-Add GitHub's hosted server at user scope, with your token in place of `YOUR_TOKEN` and only the tools listed:
+## Add each employee's server
+
+Add one server per employee, named `github-<handle>`, such as `github-thanh` for `@thanh`: letters, digits, `-` and
+`_`, with no `__`. Add GitHub's hosted server to Claude Code at user scope, with that employee's token in place of
+`THANH_TOKEN` and only the tools listed:
 
 ```sh
-claude mcp add-json github '{"type":"http","url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer YOUR_TOKEN","X-MCP-Tools":"get_me,get_file_contents,get_commit,list_branches,list_commits,search_code,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,search_pull_requests,create_branch,push_files,create_pull_request"}}' --scope user
+claude mcp add-json github-thanh '{"type":"http","url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer THANH_TOKEN","X-MCP-Tools":"get_me,get_file_contents,get_commit,list_branches,list_commits,search_code,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,search_pull_requests,create_branch,push_files,create_pull_request,merge_pull_request"}}' --scope user
 ```
 
 Or run the server yourself with Docker, with the same tools:
 
 ```sh
-claude mcp add --scope user github -e GITHUB_PERSONAL_ACCESS_TOKEN=YOUR_TOKEN -e GITHUB_TOOLS=get_me,get_file_contents,get_commit,list_branches,list_commits,search_code,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,search_pull_requests,create_branch,push_files,create_pull_request -- /usr/bin/docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN -e GITHUB_TOOLS ghcr.io/github/github-mcp-server
+claude mcp add --scope user github-thanh -e GITHUB_PERSONAL_ACCESS_TOKEN=THANH_TOKEN -e GITHUB_TOOLS=get_me,get_file_contents,get_commit,list_branches,list_commits,search_code,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,search_pull_requests,create_branch,push_files,create_pull_request,merge_pull_request -- /usr/bin/docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN -e GITHUB_TOOLS ghcr.io/github/github-mcp-server
 ```
+
+| Tools | What for |
+|---|---|
+| `get_me`, `get_file_contents`, `get_commit`, `list_branches`, `list_commits`, `search_code` | Reading the code |
+| `issue_read`, `list_issues`, `search_issues`, `pull_request_read`, `list_pull_requests`, `search_pull_requests` | Reading issues and pull requests |
+| `create_branch`, `push_files`, `create_pull_request`, `merge_pull_request` | A branch, its files, a pull request, and merging it once you approve |
+
+Claude Code holds these tools while it reads what anyone may have written in an issue, so everything else stays out:
+editing, closing or reviewing a pull request; writing or commenting on issues; deleting files; making, forking or
+deleting repositories; changing rulesets; running workflows. To let your employee comment, add `add_issue_comment` to
+the list and give its token Issues read and write.
 
 - **Only the listed tools.** Given only a list of tools, the server offers exactly those, and a tool GitHub adds
   later stays out until you list it. A name it doesn't know stops it from starting.
@@ -51,66 +74,65 @@ claude mcp add --scope user github -e GITHUB_PERSONAL_ACCESS_TOKEN=YOUR_TOKEN -e
   as `command -v docker` prints it.
 - **Lockdown for public repositories.** Add `"X-MCP-Lockdown":"true"` to the headers, or `-e GITHUB_LOCKDOWN_MODE=1`
   to Claude Code's variables and `-e GITHUB_LOCKDOWN_MODE` to Docker's. Then, in a public repository, the server shows
-  your employees only what people who can push there wrote, so instructions a stranger plants in an issue or a comment
-  don't reach them. It's a best-effort filter, not a permission, and the SOP below then can't read an issue a stranger
+  your employee only what people who can push there wrote, so instructions a stranger plants in an issue or a comment
+  don't reach it. It's a best-effort filter, not a permission, and the SOP below then can't read an issue a stranger
   filed.
 
 ## Add it to Codex
 
-Your employees' Codex can use the same server. Add it to your `~/.codex/config.toml`, the token in its header:
+Your employee's Codex can use the same server. Add it to your `~/.codex/config.toml`, the token in its header:
 
 ```toml
-[mcp_servers.github]
+[mcp_servers.github-thanh]
 url = "https://api.githubcopilot.com/mcp/"
-http_headers = { Authorization = "Bearer YOUR_TOKEN", X-MCP-Tools = "get_me,get_file_contents,get_commit,list_branches,list_commits,search_code,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,search_pull_requests,create_branch,push_files,create_pull_request" }
+http_headers = { Authorization = "Bearer THANH_TOKEN", X-MCP-Tools = "get_me,get_file_contents,get_commit,list_branches,list_commits,search_code,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,search_pull_requests,create_branch,push_files,create_pull_request,merge_pull_request" }
 ```
 
 GitHub's own guide reads the token from a variable (`bearer_token_env_var`), which your employee's Codex doesn't get.
 OpenCorp declines every MCP approval Codex asks for, as Codex asks nobody there, so a tool Codex asks to approve
 doesn't run.
 
-## Allow it for an employee
+## Allow it for its employee only
 
-Name the server in your employee's `people/<handle>/person.yaml`. The SOP below commits in their folder and works
-through Claude Code, which needs the network off ([Codex and Claude Code](/instruments/#codex-and-claude-code)):
+Name the server in its employee's `people/<handle>/person.yaml`, and in no one else's, so each employee acts as itself
+on GitHub. OpenCorp doesn't check this: a server two people list works for both, as one account. The SOP below
+commits in their folder and works through Claude Code, which needs the network off
+([Codex and Claude Code](/instruments/#codex-and-claude-code)):
 
 ```yaml
 tools: [yian, claude]
 harness_policy:
   sandbox: workspace-write
   network: false
-  mcp_servers: [github]
+  mcp_servers: [github-thanh]
 ```
 
-The server runs as you, outside their folder fence, and can do whatever your token can: the company's lint warns
-about it. `opencorp doctor` lists each employee's allowed servers and whether Claude Code and Codex define them
+The server runs outside their folder fence and can do whatever its token can: the company's lint warns about it.
+`opencorp doctor` lists each employee's allowed servers and whether Claude Code and Codex define them
 ([Check and run](/check-and-run/)). To take it away, remove the name and commit; to stop the token everywhere, revoke
 it on GitHub.
 
-## Keep merging yours
+## Merging needs your approval
 
-Your rules (`rules.yaml`) hold only the calls your employee's own model makes ([The mode](/instruments/#the-mode)).
-They don't reach the MCP calls inside Claude Code and Codex, which Claude Code runs without asking
-([MCP servers](/instruments/#mcp-servers)). Claude Code holds the server's tools while it reads what anyone may have
-written in an issue, so the server offers only these:
+Your employee may call `merge_pull_request` whenever it likes, and GitHub refuses it until you approve. GitHub enforces
+this, not OpenCorp: your rules (`rules.yaml`) don't see the MCP calls inside Codex and Claude Code, only the calls
+your employee's own model makes ([The mode](/instruments/#the-mode)), and Claude Code runs those MCP calls without
+asking ([MCP servers](/instruments/#mcp-servers)). So set this up on GitHub, for each repository's default branch:
 
-| Tools | What for |
-|---|---|
-| `get_me`, `get_file_contents`, `get_commit`, `list_branches`, `list_commits`, `search_code` | Reading the code |
-| `issue_read`, `list_issues`, `search_issues`, `pull_request_read`, `list_pull_requests`, `search_pull_requests` | Reading issues and pull requests |
-| `create_branch`, `push_files`, `create_pull_request` | The SOP below: a branch, its files and a pull request |
+1. Add a `.github/CODEOWNERS` file to it that makes you the owner of every file: `* @your-username`.
+2. In the repository's settings, add a branch protection rule for the default branch, or a ruleset that targets it,
+   with:
+   - **Require a pull request before merging**, with at least one required approval, **Require review from Code
+     Owners** and **Dismiss stale pull request approvals when new commits are pushed**;
+   - **Do not allow bypassing the above settings**, or, in a ruleset, nobody on its bypass list, so the rule holds for
+     admins, you included, and for your employees' accounts;
+   - force pushes and deletions blocked: **Allow force pushes** and **Allow deletions** left off, or a ruleset's
+     **Block force pushes** and **Restrict deletions** left on.
 
-Everything else stays out: merging; editing, closing or reviewing a pull request; writing or commenting on issues,
-where a comment such as `@dependabot merge` can merge for you; deleting files; making, forking or deleting
-repositories; running workflows.
-
-`push_files` can still write any branch, your default one included, as you, with your admin rights. So protect your
-default branch on GitHub: in its branch protection rule turn on "Require a pull request before merging" and "Do not
-allow bypassing the above settings", or make a ruleset with the rule "Require a pull request before merging" and
-leave yourself off its bypass list. Then a change reaches it only through a pull request, and you merge on GitHub.
-
-To keep more tools in your own Claude Code, add a second user-scope server for your employees, such as
-`github-team` with the list above, keep `github` as you like it, and allow theirs with `mcp_servers: [github-team]`.
+Then a change reaches the default branch only through a pull request you approved after its last commit. A push or a
+force push to it is refused, an approval from another employee doesn't count, and a commit pushed after your approval
+needs a new one. Your own pull requests need another code owner's approval, as nobody can approve their own. Branch
+protection and rulesets on a private repository need a paid GitHub plan.
 
 ## Take an issue to a pull request
 
@@ -139,13 +161,16 @@ its own, and can't change the checkout's `.git/config`. A checkout made with `gi
    pull request, which says it fixes the issue. It looks for the branch and the pull request first, so a run that
    resumes finds what it already did.
 
-The thread's result is the pull request's URL, or why it stopped short of one. It keeps notes for its later runs
+The thread's result is the pull request's URL, or why it stopped short of one. The pull request then waits for your
+approval: review and approve it on GitHub, then ask your employee to merge it, which their Claude Code does with
+`merge_pull_request`. The SOP itself merges nothing. It keeps notes for its later runs
 ([What an SOP remembers](/team/#what-an-sop-remembers)). Your employee's steps run `git` and the tests in their
 [shell](/instruments/#the-shell), under their mode and rules, as any command of theirs.
 
-- **What your yes holds.** The question holds the SOP's own steps. Claude Code has the server's tools from step 2 on.
-  That it treats the issue as data, and pushes nothing before your yes, rests only on its message saying so: it isn't
-  a guarantee, which is why the tools left out above stay out.
+- **What your yes holds.** Your yes opens the pull request; it approves nothing. The question holds the SOP's own
+  steps. Claude Code has the server's tools from step 2 on. That it treats the issue as data, and pushes nothing
+  before your yes, rests only on its message saying so: it isn't a guarantee, which is why the server offers no tool
+  that deletes, and GitHub merges nothing you haven't approved.
 - **Workflows run.** A branch pushed to GitHub, before your yes or after it, runs the repository's `on: push`
   workflows, with their secrets. The token has no Workflows permission, but the code those workflows run can still
   change.
