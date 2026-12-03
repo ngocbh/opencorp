@@ -629,15 +629,17 @@ export function createFakeOffice(
       throw fail(422, "not_supported", "a Codex or Claude Code session runs its own turns, with no background calls")
     return liveSession(id)
   }
-  /** As the office: a switch to another connection refused while `person`'s background calls `open` run. */
-  function backgroundOpen(person: string, open: readonly BackgroundCall[]) {
+  /** As the office: a switch to `target` on another connection refused while `person`'s background calls `open` run. */
+  function backgroundOpen(person: string, target: string, open: readonly BackgroundCall[]) {
     const labels = open.map((call) => call.label).join(", ")
-    const calls = open.length === 1 ? "a background call" : `${open.length} background calls`
+    const one = open.length === 1
+    const calls = one ? "background call" : `${open.length} background calls`
+    const [they, end] = one ? ["it", "ends"] : ["they", "end"]
     return fail(
       409,
       "background_open",
-      `@${person} has ${calls} running (${labels}), which a switch to another connection would stop: it starts a fresh ` +
-        "run. Switch once they end, or cancel them first (Ctrl+X Ctrl+K) and then switch.",
+      `Switching to ${target} needs a fresh run, which would end @${person}'s ${calls} (${labels}). Switch once ${they} ` +
+        `${end}, or cancel ${one ? "it" : "them"} first (ctrl+x ctrl+k) and then switch.`,
     )
   }
   /** SOP thread `s`'s inboxes, as its flow declares them: a message inbox alone unless a test set others. */
@@ -1206,7 +1208,7 @@ export function createFakeOffice(
     // As the office: a 422 echoes nothing of the request.
     if (!c) throw fail(422, "unknown_connection", "no such connection on this office")
     const open = background.get(id) ?? []
-    if (open.length > 0 && c.name !== (s.connection ?? OFFICE)) throw backgroundOpen(s.person, open)
+    if (open.length > 0 && c.name !== (s.connection ?? OFFICE)) throw backgroundOpen(s.person, body.model, open)
     const model = body.model === c.model ? null : body.model
     return upsertSession({ ...s, connection: c.name, model, model_note: null, updated_at: now() })
   }

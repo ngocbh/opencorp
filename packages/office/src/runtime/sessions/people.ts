@@ -1,5 +1,5 @@
-/** A session's people: the persons who, beside its agent, press Esc on it, end it, start SOP threads from it and
- *  dismiss the threads started there. Everyone else is refused. */
+/** A session's people: the persons who, beside its agent, press Esc on it, cancel its background calls, end it, start
+ *  SOP threads from it and dismiss the threads started there. Everyone else is refused. */
 import type { CompanySnapshots } from "../../company/snapshot.ts"
 import type { SessionRecord, Store } from "../store/store.ts"
 import { HarnessError } from "./state.ts"

@@ -1388,11 +1388,13 @@ export class ChatHarness implements SessionHarness {
     if (by !== null && sent) this.store.interruptedBy(sessionId, by)
   }
 
-  /** The background calls of the chat's or thread's run still open (`SessionActor.backgroundOpen`). 404 for no
-   *  session, 422 `not_supported` for a Codex or Claude Code session, which runs its own turns, and 409 `not_live` for
-   *  one with no live run. */
+  /** The background calls of the chat's or thread's run still open (`SessionActor.backgroundOpen`); none once the
+   *  session finished, whose run's end ended them. 404 for no session, 422 `not_supported` for a Codex or Claude Code
+   *  session, which runs its own turns, and 409 `not_live` for one starting with no run yet. */
   async backgroundCalls(sessionId: string): Promise<{ handle: string; label: string }[]> {
     if (this.#claudeFor(sessionId) || this.#codexFor(sessionId)) throw new HarnessError(422, "not_supported", NO_BACKGROUND)
+    const session = this.store.getSession(sessionId)
+    if (session !== undefined && !LIVE.includes(session.status)) return []
     return this.#actor(sessionId).backgroundOpen().map(({ handle, label }) => ({ handle, label }))
   }
 

@@ -357,8 +357,8 @@ test("a switch to another connection waits for the background calls: refused whi
   )
   expect(refusal).toMatchObject({ status: 409, code: "background_open" })
   expect(refusal!.message).toBe(
-    "@minh has a background call running (shell 1 cmd 1), which a switch to another connection would stop: it " +
-      "starts a fresh run. Switch once they end, or cancel them first (Ctrl+X Ctrl+K) and then switch.",
+    "Switching to other needs a fresh run, which would end @minh's background call (shell 1 cmd 1). Switch once it " +
+      "ends, or cancel it first (ctrl+x ctrl+k) and then switch.",
   )
   expect(session(o, sid).connection).not.toBe("other")
   // Once the call ends, the switch goes through.

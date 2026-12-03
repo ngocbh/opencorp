@@ -2397,7 +2397,7 @@ export class SessionActor implements LiveCalls {
       // refused while one is open. Yian can't move a run to another connection yet (yian#1713); once it can, this
       // switch goes on in the run, as another model of the same connection does.
       const open = this.#openCalls()
-      if (open.length > 0 && !(await this.#keepsRun(connection, model))) throw backgroundOpen(session.person, open)
+      if (open.length > 0 && !(await this.#keepsRun(connection, model))) throw backgroundOpen(session.person, model ?? connection, open)
       this.#ctx.store.updateSession(this.sessionId, { connection, model, model_note: null, model_by: by })
       // A fresh run never reuses it, and it holds the old connection's key.
       const parked = this.#parked
@@ -5340,19 +5340,23 @@ export class SessionActor implements LiveCalls {
   }
 }
 
-/** `503 store_unwritable`: the office can't write its store, so the session's state can't change now. */
-/** The refusal of a connection switch while `person`'s background calls `open` run (see `setModel`). */
-function backgroundOpen(person: string, open: readonly { readonly label: string }[]): HarnessError {
+/** The refusal of a switch to `target` (a model, or a connection on its own model) that needs a fresh run while
+ *  `person`'s background calls `open` run (see `setModel`): another connection, or a model the run can't take in
+ *  place. It names the cancel key as the TUI shows it. */
+function backgroundOpen(person: string, target: string, open: readonly { readonly label: string }[]): HarnessError {
   const labels = open.map((call) => call.label).join(", ")
-  const calls = open.length === 1 ? "a background call" : `${open.length} background calls`
+  const one = open.length === 1
+  const calls = one ? "background call" : `${open.length} background calls`
+  const [they, end] = one ? ["it", "ends"] : ["they", "end"]
   return new HarnessError(
     409,
     "background_open",
-    `@${person} has ${calls} running (${labels}), which a switch to another connection would stop: it starts a fresh ` +
-      "run. Switch once they end, or cancel them first (Ctrl+X Ctrl+K) and then switch.",
+    `Switching to ${target} needs a fresh run, which would end @${person}'s ${calls} (${labels}). Switch once ${they} ` +
+      `${end}, or cancel ${one ? "it" : "them"} first (ctrl+x ctrl+k) and then switch.`,
   )
 }
 
+/** `503 store_unwritable`: the office can't write its store, so the session's state can't change now. */
 function storeUnwritable(): HarnessError {
   return new HarnessError(503, "store_unwritable", "the office can't write its store; see the office log")
 }

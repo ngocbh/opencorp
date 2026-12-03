@@ -292,13 +292,14 @@ test("a refused switch shows the office's message and leaves the dialog open", a
   })
 })
 
-/** The frame with each line's border and padding gone, so a wrapped message reads whole. */
-const flat = (f: string) => f.replace(/\s*┃\s*/g, " ").replace(/\s+/g, " ")
+/** The frame with each line's border and padding gone, so a wrapped message reads whole; a wrap may fall before a
+ *  stop that follows a closing parenthesis. */
+const flat = (f: string) => f.replace(/\s*┃\s*/g, " ").replace(/\s+/g, " ").replace(/\) ([.,:])/g, ")$1")
 
 /** The office's refusal of a switch to another connection while @minh's one background call runs. */
 const REFUSAL =
-  "@minh has a background call running (shell 1 cmd 1), which a switch to another connection would stop: it starts a " +
-  "fresh run. Switch once they end, or cancel them first (Ctrl+X Ctrl+K) and then switch."
+  "Switching to o3-mini needs a fresh run, which would end @minh's background call (shell 1 cmd 1). Switch once it " +
+  "ends, or cancel it first (ctrl+x ctrl+k) and then switch."
 
 /** The background-call requests and switches the TUI sent for session `id`, in order. */
 const sent = (office: Office, id: string) =>

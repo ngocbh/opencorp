@@ -921,6 +921,10 @@ test("a chat over the routes", async () => {
   expect((await post(sock, `/sessions/${sid}/interrupt`, null)).json()).toEqual({ ok: true })
   expect((await post(sock, `/sessions/${sid}/end`, null)).json()).toEqual({ ok: true })
   await waitFor(() => chatStatus(h, sid) === "ended", { what: "the session to end" })
+  // An ended chat's run left nothing open: its list is empty, and a cancel is refused as Esc is.
+  expect((await get(sock, `/sessions/${sid}/background`)).json()).toEqual({ calls: [] })
+  const afterEnd = await post(sock, `/sessions/${sid}/background/cancel`, null)
+  expect([afterEnd.status, errorOf(afterEnd)]).toEqual([409, "not_live"])
   const late = await post(sock, `/sessions/${sid}/prompt`, { text: "late" })
   expect([late.status, errorOf(late)]).toEqual([409, "not_live"])
 })
