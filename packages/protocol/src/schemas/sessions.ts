@@ -352,13 +352,14 @@ export const StartSopRequest = z.strictObject({
 })
 export type StartSopRequest = z.input<typeof StartSopRequest>
 
-/** An SOP thread of employee `handle` to start from the home screen (`POST /people/{handle}/sops`), as the request's
- *  person: the SOP's name, as the employee lists it, the inputs its flow takes from a start, and the folder it works
- *  in. */
+/** An SOP thread of employee `handle` to start outside a chat (`POST /people/{handle}/sops`), as the request's person,
+ *  who must be the CEO or up the employee's manager chain: the SOP's name, as the employee lists it, the inputs its
+ *  flow takes from a start, the folder it works in, and the mode it starts in (`auto` unless given). */
 export const NewSopRequest = z.strictObject({
   sop: SopName,
   inputs: z.record(z.string(), z.unknown()).default(() => ({})),
   cwd: z.string().min(1),
+  mode: SessionMode.default("auto"),
 })
 export type NewSopRequest = z.input<typeof NewSopRequest>
 

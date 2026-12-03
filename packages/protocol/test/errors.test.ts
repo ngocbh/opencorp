@@ -144,6 +144,10 @@ test("Esc, End, a start or a dismiss by someone who isn't one of the chat's peop
   expect<readonly string[]>(ERROR_CODES).toContain("not_your_chat")
 })
 
+test("a start of an employee's SOP by someone neither the CEO nor up its chain has a protocol error code", () => {
+  expect<readonly string[]>(ERROR_CODES).toContain("not_allowed")
+})
+
 test("a company repo mid-merge, mid-rebase or locked has a protocol error code", () => {
   expect<readonly string[]>(ERROR_CODES).toContain("company_repo_busy")
 })
