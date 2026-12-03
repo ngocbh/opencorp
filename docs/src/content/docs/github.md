@@ -19,24 +19,28 @@ select repositories", with the repositories your employees work on, and these pe
 | Pull requests | Read and write | Finding and opening pull requests |
 | Metadata | Read-only | Required by GitHub, which adds it |
 
-Contents write also lets the token merge a pull request, so the server you give your employees leaves the merge tool
-out. Give one token either private or public repositories, never both: a push or a pull request in a public one could
-carry what a private one holds.
+Contents write also lets the token merge a pull request and push to any branch, and Pull requests write lets it
+comment, review, edit and close, all as you. So the server offers your employees only the tools they need, and your
+default branch takes nothing but a pull request ([Keep merging yours](#keep-merging-yours)). Give one token either
+private or public repositories, never both: a push or a pull request in a public one could carry what a private one
+holds.
 
 ## Add the server to Claude Code
 
-Add GitHub's hosted server at user scope, with your token in place of `YOUR_TOKEN`:
+Add GitHub's hosted server at user scope, with your token in place of `YOUR_TOKEN` and only the tools listed:
 
 ```sh
-claude mcp add-json github '{"type":"http","url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer YOUR_TOKEN","X-MCP-Exclude-Tools":"merge_pull_request,update_pull_request,update_pull_request_branch,pull_request_review_write,create_or_update_file,delete_file,create_repository,delete_repository,fork_repository,actions_run_trigger"}}' --scope user
+claude mcp add-json github '{"type":"http","url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer YOUR_TOKEN","X-MCP-Tools":"get_me,get_file_contents,get_commit,list_branches,list_commits,search_code,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,search_pull_requests,create_branch,push_files,create_pull_request"}}' --scope user
 ```
 
-Or run the server yourself with Docker, the same tools left out:
+Or run the server yourself with Docker, with the same tools:
 
 ```sh
-claude mcp add --scope user github -e GITHUB_PERSONAL_ACCESS_TOKEN=YOUR_TOKEN -e GITHUB_EXCLUDE_TOOLS=merge_pull_request,update_pull_request,update_pull_request_branch,pull_request_review_write,create_or_update_file,delete_file,create_repository,delete_repository,fork_repository,actions_run_trigger -- /usr/bin/docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN -e GITHUB_EXCLUDE_TOOLS ghcr.io/github/github-mcp-server
+claude mcp add --scope user github -e GITHUB_PERSONAL_ACCESS_TOKEN=YOUR_TOKEN -e GITHUB_TOOLS=get_me,get_file_contents,get_commit,list_branches,list_commits,search_code,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,search_pull_requests,create_branch,push_files,create_pull_request -- /usr/bin/docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN -e GITHUB_TOOLS ghcr.io/github/github-mcp-server
 ```
 
+- **Only the listed tools.** With a list of tools and no toolsets, the server offers exactly those tools, and a tool
+  GitHub adds later stays out until you list it. A name it doesn't know stops it from starting.
 - **User scope.** Your employees get only your user-scope servers. One added without `--scope user` is local to a
   project and never reaches them.
 - **The token goes in the definition.** Your employee's harness runs with few of your shell's variables, so a
@@ -45,7 +49,7 @@ claude mcp add --scope user github -e GITHUB_PERSONAL_ACCESS_TOKEN=YOUR_TOKEN -e
   their commands can't read. Your shell may keep the command, token and all, in its history.
 - **A program by its full path.** Your employee's harness may not find `docker` on its `PATH`, so give its full path,
   as `command -v docker` prints it.
-- **Lockdown for public repositories.** Add `"X-MCP-Lockdown":"true"` to the headers, or `-e GITHUB_LOCKDOWN_MODE=true`
+- **Lockdown for public repositories.** Add `"X-MCP-Lockdown":"true"` to the headers, or `-e GITHUB_LOCKDOWN_MODE=1`
   to Claude Code's variables and `-e GITHUB_LOCKDOWN_MODE` to Docker's. Then, in a public repository, the server shows
   your employees only what people who can push there wrote, so instructions a stranger plants in an issue or a comment
   don't reach them. It's a best-effort filter, not a permission, and the SOP below then can't read an issue a stranger
@@ -58,7 +62,7 @@ Your employees' Codex can use the same server. Add it to your `~/.codex/config.t
 ```toml
 [mcp_servers.github]
 url = "https://api.githubcopilot.com/mcp/"
-http_headers = { Authorization = "Bearer YOUR_TOKEN", X-MCP-Exclude-Tools = "merge_pull_request,update_pull_request,update_pull_request_branch,pull_request_review_write,create_or_update_file,delete_file,create_repository,delete_repository,fork_repository,actions_run_trigger" }
+http_headers = { Authorization = "Bearer YOUR_TOKEN", X-MCP-Tools = "get_me,get_file_contents,get_commit,list_branches,list_commits,search_code,issue_read,list_issues,search_issues,pull_request_read,list_pull_requests,search_pull_requests,create_branch,push_files,create_pull_request" }
 ```
 
 GitHub's own guide reads the token from a variable (`bearer_token_env_var`), which your employee's Codex doesn't get.
@@ -87,28 +91,26 @@ it on GitHub.
 
 Your rules (`rules.yaml`) hold only the calls your employee's own model makes ([The mode](/instruments/#the-mode)).
 They don't reach the MCP calls inside Claude Code and Codex, which Claude Code runs without asking
-([MCP servers](/instruments/#mcp-servers)). So the server itself leaves out what your employees must never do, and
-the writes the SOP below doesn't need, since Claude Code holds the server's tools while it reads what anyone may have
-written in an issue:
+([MCP servers](/instruments/#mcp-servers)). Claude Code holds the server's tools while it reads what anyone may have
+written in an issue, so the server offers only these:
 
-| Tool | What it does |
+| Tools | What for |
 |---|---|
-| `merge_pull_request` | Merges a pull request |
-| `update_pull_request` | Edits a pull request: its title, body, state, base or reviewers |
-| `update_pull_request_branch` | Brings a pull request's branch up to date with its base |
-| `pull_request_review_write` | Creates, submits or deletes a review of a pull request |
-| `create_or_update_file` | Writes a file to a branch |
-| `delete_file` | Deletes a file on a branch |
-| `create_repository` | Creates a repository |
-| `delete_repository` | Deletes a repository |
-| `fork_repository` | Forks a repository |
-| `actions_run_trigger` | Triggers GitHub Actions workflows |
+| `get_me`, `get_file_contents`, `get_commit`, `list_branches`, `list_commits`, `search_code` | Reading the code |
+| `issue_read`, `list_issues`, `search_issues`, `pull_request_read`, `list_pull_requests`, `search_pull_requests` | Reading issues and pull requests |
+| `create_branch`, `push_files`, `create_pull_request` | The SOP below: a branch, its files and a pull request |
 
-You merge on GitHub. Protect your default branch there (branch protection or a ruleset) as a backstop.
+Everything else stays out: merging; editing, closing or reviewing a pull request; writing or commenting on issues,
+where a comment such as `@dependabot merge` can merge for you; deleting files; making, forking or deleting
+repositories; running workflows.
 
-To keep those tools in your own Claude Code, add a second user-scope server for your employees, such as
-`github-team` with the tools left out, keep `github` as you like it, and allow theirs with
-`mcp_servers: [github-team]`.
+`push_files` can still write any branch, your default one included, as you, with your admin rights. So protect your
+default branch on GitHub: in its branch protection rule turn on "Require a pull request before merging" and "Do not
+allow bypassing the above settings", or make a ruleset with the rule "Require a pull request before merging" and
+leave yourself off its bypass list. Then a change reaches it only through a pull request, and you merge on GitHub.
+
+To keep more tools in your own Claude Code, add a second user-scope server for your employees, such as
+`github-team` with the list above, keep `github` as you like it, and allow theirs with `mcp_servers: [github-team]`.
 
 ## Take an issue to a pull request
 
@@ -123,7 +125,9 @@ sops:
 [Start a thread](/team/#starting-a-thread) in a checkout of the issue's repository, on its default branch with
 nothing uncommitted, and give it the issue: its URL, or `owner/repo#7`. Set who commits in the checkout's own config
 (`git config user.name` and `git config user.email` there, without `--global`): your employee's shell has a home of
-its own, and can't change the checkout's `.git/config`.
+its own, and can't change the checkout's `.git/config`. A checkout made with `git init` and `git remote add`, not
+`git clone`, has no `origin/HEAD` to name its default branch: run `git fetch origin` and
+`git remote set-head origin --auto` there once, or your employee stops at the first step.
 
 1. Your employee checks the checkout: its `origin` is the issue's repository, nothing is uncommitted, and it's on its
    default branch.
@@ -146,5 +150,6 @@ The thread's result is the pull request's URL, or why it stopped short of one. I
   changes a file's mode, or changes a file that isn't text, is executable or is a symlink stops before the question.
   If the default branch on GitHub has moved past your checkout's, it stops before pushing: update the checkout and
   start again.
-- **It calls `shared/flows/drive_harness.yaml`,** so keep that file: while a flow in `shared/flows/` doesn't load, no
-  SOP starts. `opencorp onboard` puts a missing template file back, and `opencorp doctor` warns while one is missing.
+- **It calls `shared/flows/drive_harness.yaml`,** so keep that file. Without it this SOP doesn't load, so the company's
+  lint fails, `opencorp doctor` fails, and no SOP starts, until it's back: `opencorp stop`, then `opencorp onboard`,
+  puts a missing template file back.
