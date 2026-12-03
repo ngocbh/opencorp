@@ -30,6 +30,7 @@ import type { LiveRelay } from "./live.ts"
 import { type CodexSessions, notSupported } from "../codex/sessions.ts"
 import { checkFolder, checkOverlap, folderOf, unsafeWorkspace } from "../../runtime/sessions/folder.ts"
 import type { Monitor } from "../../runtime/permissions/monitor.ts"
+import { type Mode, MODES } from "../../runtime/permissions/policy.ts"
 import { profileTools } from "../profile/manager.ts"
 import { GitProfileStore } from "../../company/profile.ts"
 import { fallBack, mayAnswer, personLeft, STARTER_ENDED } from "../../runtime/questions/addressee.ts"
@@ -88,7 +89,7 @@ import { type ActorContext, KEEP_MS, SessionActor, named, ownModel, unanswered }
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import { SopSlots, takesSlot } from "./sop_slots.ts"
 import { checkSopCycle } from "./sop_cycle.ts"
-import { callNode, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
+import { callNode, checkStarts, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
 import { Sops } from "./sop_host.ts"
 import { checkStartInputs, inboxSchemas, sopForms as formsOf } from "./sop_inputs.ts"
 import { SopEnds } from "./sop_end.ts"
@@ -455,8 +456,10 @@ export class ChatHarness implements SessionHarness {
    * 422 `invalid_inputs`), not run up the chain it would start from (422 `sop_cycle`), and pass
    * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
    * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
-   * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 403 `forbidden` for a
-   * person's start by someone who isn't a human of the company at HEAD, 403 `not_your_chat` (`forbidden` from a
+   * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 422 `invalid_body` for
+   * a mode the office doesn't have, 403 `not_allowed` for a start outside a chat by anyone but the CEO or a human up the
+   * employee's manager chain at HEAD (`checkStarts`), before its folder is looked at, 403 `forbidden` for one typed in
+   * a chat or thread by someone who isn't a human of the company at HEAD, 403 `not_your_chat` (`forbidden` from a
    * thread) for one typed by someone who isn't one of the starter's people (`checkPeople`), 404 `not_found` for a
    * starter session or run that doesn't exist, 422 `not_supported` for a starter that isn't a chat or an SOP thread,
    * 409 `not_live` for one that ended, and 403 `forbidden` when the thread's person has left the company (gone from
@@ -464,8 +467,9 @@ export class ChatHarness implements SessionHarness {
    *
    * Trust (`Inherited`): the employee's start, and one typed by the starter's approver, take the starter's mode, a copy
    * of its session rules (kept with the new actor, while queued too), its folder, commit, connection and model; the
-   * thread's person is the starter's approver. Anyone else's start begins as a new chat does, in the folder given or
-   * the starter's, at HEAD, on the employee's own model, its person the one who starts it. Rules files at HEAD apply
+   * thread's person is the starter's approver. Anyone else's start begins as a new chat does, in `auto`, in the folder
+   * given or the starter's, at HEAD, on the employee's own model, its person the one who starts it; a start outside a
+   * chat begins in the mode its starter picks, `auto` unless given, and is judged in it. Rules files at HEAD apply
    * beside a copy, and the gate keeps the stricter.
    *
    * The thread is stored `queued` in one transaction with its inputs as given (its run converts them as the check
@@ -506,9 +510,10 @@ export class ChatHarness implements SessionHarness {
     const handle = from?.person ?? (starter as { handle: string }).handle
     const inherited = await this.#inherited(starter, from)
     const { head, repo: atHead, person } = await this.#atHead(handle)
-    // Who starts it as a person becomes, or may become, its person: an agent or someone the company lacks never does.
-    const by = "by" in starter ? starter.by : "typedBy" in starter ? starter.typedBy : null
-    if (by !== null && atHead.people.get(by)?.kind !== "human") {
+    // Outside a chat only the CEO or a human up the employee's chain starts its SOPs.
+    if (from === null) checkStarts(atHead, (starter as { by?: unknown }).by, handle)
+    // Who types a start in a chat becomes, or may become, its person: an agent or someone the company lacks never does.
+    if ("typedBy" in starter && atHead.people.get(starter.typedBy)?.kind !== "human") {
       throw new HarnessError(403, "forbidden", `only a person of the company starts @${handle}'s SOPs`)
     }
     const cwd = checkFolder(this.office, from?.cwd ?? (starter as { cwd: string }).cwd, this.log)
@@ -717,10 +722,15 @@ export class ChatHarness implements SessionHarness {
     return from
   }
 
-  /** What a start by `starter` gives its new thread (`Inherited`); `from` is the starter thread, if any. Refused 403
-   *  `forbidden` for the employee's start from a thread nobody answers for. */
+  /** What a start by `starter` gives its new thread (`Inherited`); `from` is the starter thread, if any. Refused 422
+   *  `invalid_body` for a start outside a chat in a mode the office doesn't have, and 403 `forbidden` for the
+   *  employee's start from a thread nobody answers for. */
   async #inherited(starter: SopStarter, from: SessionRecord | null): Promise<Inherited> {
-    if (from === null) return { trusted: false, person: (starter as { by: string }).by, mode: "auto", rules: [] }
+    if (from === null) {
+      const { by, mode = "auto" } = starter as { by: string; mode?: Mode }
+      if (!MODES.includes(mode)) throw new HarnessError(422, "invalid_body", "mode isn't an allowed value")
+      return { trusted: false, person: by, mode, rules: [] }
+    }
     const approver = await this.#approverOf(from)
     const typedBy = "typedBy" in starter ? starter.typedBy : null
     if (typedBy !== null && typedBy !== approver) return { trusted: false, person: typedBy, mode: "auto", rules: [] }
@@ -1128,23 +1138,22 @@ export class ChatHarness implements SessionHarness {
   }
 
   /**
-   * The forms of the SOPs `starter` may start, each as its start would load it (`SopForm`). A person on the home screen
+   * The forms of the SOPs `starter` may start, each as its start would load it (`SopForm`). A person outside a chat
    * (`by` naming employee `handle`): the SOPs the employee lists at HEAD. A person typing in thread `session`, from its
    * run `runId` (`typedBy`): those listed at the commit the start would take (the thread's for its approver, HEAD for
    * anyone else) and still listed at HEAD, but none up the thread's chain. An SOP whose flow doesn't load, or whose
-   * inputs have no JSON Schema, has no form; its start would be refused. Refused first as that person's start is: 403
-   * `forbidden` for someone who isn't a human of the company at HEAD, 403 `not_your_chat` (`forbidden` for a thread's)
-   * for one who isn't one of the thread's people, 404, 409 `not_live`, and as `#atHead` refuses the employee.
+   * inputs have no JSON Schema, has no form; its start would be refused. Refused first as that person's start is: as
+   * `#atHead` refuses the employee, 403 `not_allowed` outside a chat for anyone but the CEO or a human up the employee's
+   * chain at HEAD (`checkStarts`), 403 `not_your_chat` (`forbidden` for a thread's) for one who isn't one of the
+   * thread's people, 404, and 409 `not_live`.
    */
   async sopForms(starter: FormsFor): Promise<SopForm[]> {
     this.#running()
     // A read: HEAD as it is, its hand edits left for a start or a chat to commit.
     const read = { handEdits: false }
-    if ("by" in starter) {
+    if (!("session" in starter)) {
       const { head, repo } = await this.#atHead(starter.handle, read)
-      if (repo.people.get(starter.by)?.kind !== "human") {
-        throw new HarnessError(403, "forbidden", `only a person of the company starts @${starter.handle}'s SOPs`)
-      }
+      checkStarts(repo, (starter as { by?: unknown }).by, starter.handle)
       return this.#formsAt(head, starter.handle, { repo })
     }
     const from = this.#starter(starter.session, starter.runId)

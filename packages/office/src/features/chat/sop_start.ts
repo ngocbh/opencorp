@@ -3,6 +3,7 @@
 import path from "node:path"
 import type { ComposedFlow } from "@ngocbh/yian"
 import { type RuleFileError, sopName } from "@opencorp/protocol"
+import { mayStartSops } from "../../company/access.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { lintSop } from "../../company/lint.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
@@ -16,27 +17,40 @@ import { errorName } from "../../runtime/worker/rpc.ts"
 import { ownModuleTools } from "../../runtime/worker/wraps.ts"
 
 /**
- * Who starts an SOP thread. A person on the home screen: `by` starts employee `handle`'s SOP in folder `cwd`. Or a
- * thread, `session`, from its run `runId`: its employee, by its tool call `callId` (Yian's call id, which begins with
- * `runId`), or a person typing in it, `typedBy`.
+ * Who starts an SOP thread. A person outside a chat (HQ's person panel, the TUI's home screen): `by` starts employee
+ * `handle`'s SOP in folder `cwd`, in `mode` (`auto` when not given). Or a thread, `session`, from its run `runId`: its
+ * employee, by its tool call `callId` (Yian's call id, which begins with `runId`), or a person typing in it, `typedBy`.
  */
 export type SopStarter =
-  | { readonly by: string; readonly handle: string; readonly cwd: string }
+  | { readonly by: string; readonly handle: string; readonly cwd: string; readonly mode?: Mode }
   | { readonly session: string; readonly runId: string; readonly callId: string }
   | { readonly session: string; readonly runId: string; readonly typedBy: string }
 
 /**
  * What a new thread starts with, by who starts it. `trusted` when its employee starts it from a thread, or the
  * thread's approver types it there: it takes the starter's mode, a copy of its session rules, its folder and commit,
- * and its connection and model. Otherwise it starts as a new chat does: `auto`, no session rules, the company's HEAD,
- * the folder given (or the thread's, for a start typed there), and the employee's own model. `person` is the thread's
- * person, its approver: the starter's approver for the employee's start, else the person who starts it.
+ * and its connection and model. Otherwise it starts as a new chat does: `auto` (or, outside a chat, the mode its starter
+ * picks), no session rules, the company's HEAD, the folder given (or the thread's, for a start typed there), and the
+ * employee's own model. `person` is the thread's person, its approver: the starter's approver for the employee's start,
+ * else the person who starts it.
  */
 export interface Inherited {
   readonly trusted: boolean
   readonly person: string
   readonly mode: Mode
   readonly rules: readonly Rule[]
+}
+
+/** Refuses `by`'s start of employee `handle`'s SOPs outside a chat, and the read of their forms, unless `by` may
+ *  (`mayStartSops` in `repo`, the company at HEAD): 403 `not_allowed`, saying who may, for anyone else, a `by` that is
+ *  missing, empty or names nobody among them. */
+export function checkStarts(repo: CompanyRepo, by: unknown, handle: string): void {
+  if (typeof by === "string" && mayStartSops(repo, by, handle)) return
+  throw new HarnessError(
+    403,
+    "not_allowed",
+    `only the CEO or someone @${handle} reports to, directly or up the chain, may start @${handle}'s SOPs`,
+  )
 }
 
 /** The node that made Yian call `callId` of run `runId`: an agent's call is `<run>/<node>/<n>/<index>`, a TOOL node's

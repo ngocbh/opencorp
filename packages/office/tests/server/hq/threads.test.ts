@@ -2,6 +2,7 @@
  *  thread's question as its addressee. */
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { register } from "../../../src/features/questions/extension.ts"
+import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { Office } from "../../../src/server/office.ts"
 import type { Hq } from "../../../src/server/hq/core.ts"
 import { CEO, addHuman, makeOffice, standInHarness } from "../helpers.ts"
@@ -201,14 +202,21 @@ test("an SOP thread's inboxes are read behind sign-in, and what goes to them goe
   ])
 })
 
-test("hq reads an employee's SOP forms and starts one from its form, as the signed-in person, in the folder given", async () => {
+test("hq reads an employee's SOP forms and starts one from its form, as the signed-in person, in the folder and mode given", async () => {
   const office = makeOffice()
   const asked: unknown[] = []
   const form = { name: "triage", description: null, inputs: { properties: {}, type: "object" } }
+  // As the office: only ava, minh's manager, may.
+  const refused = () => new HarnessError(403, "not_allowed", "only the CEO or someone @minh reports to, directly or up the chain, may start @minh's SOPs")
   office.harness = standInHarness({
-    sopForms: async (starter) => (asked.push(["forms", starter]), [form]),
+    sopForms: async (starter) => {
+      asked.push(["forms", starter])
+      if ("by" in starter && starter.by !== "ava") throw refused()
+      return [form]
+    },
     startSop: async (sop, inputs, starter) => {
       asked.push(["start", sop, inputs, starter])
+      if ("by" in starter && starter.by !== "ava") throw refused()
       return thread(office, "ava")
     },
   })
@@ -218,10 +226,25 @@ test("hq reads an employee's SOP forms and starts one from its form, as the sign
   expect((await ava.get("/api/people/minh/sops")).json()).toEqual([form])
   const bad = await ava.post("/api/people/minh/sops", { sop: "triage", inputs: {} })
   expect([bad.status, (bad.json() as Body).error]).toEqual([422, "invalid_body"])
+  const badMode = await ava.post("/api/people/minh/sops", { sop: "triage", inputs: {}, cwd: "/w/app", mode: "yolo" })
+  expect([badMode.status, (badMode.json() as Body).error]).toEqual([422, "invalid_body"])
   const r = await ava.post("/api/people/minh/sops", { sop: "triage", inputs: { change: "PR 1" }, cwd: "/w/app" })
   expect([r.status, (r.json() as Body).kind]).toEqual([200, "sop"])
+  const strict = await ava.post("/api/people/minh/sops", { sop: "triage", inputs: {}, cwd: "/w/app", mode: "default" })
+  expect(strict.status).toBe(200)
+  const bo = await signedInAs(hq, "bo")
+  for (const reply of [await bo.get("/api/people/minh/sops"), await bo.post("/api/people/minh/sops", { sop: "triage", cwd: "/w" })]) {
+    expect([reply.status, (reply.json() as Body).error, (reply.json() as Body).message]).toEqual([
+      403,
+      "not_allowed",
+      "only the CEO or someone @minh reports to, directly or up the chain, may start @minh's SOPs",
+    ])
+  }
   expect(asked).toEqual([
     ["forms", { by: "ava", handle: "minh" }],
-    ["start", "triage", { change: "PR 1" }, { by: "ava", handle: "minh", cwd: "/w/app" }],
+    ["start", "triage", { change: "PR 1" }, { by: "ava", handle: "minh", cwd: "/w/app", mode: "auto" }],
+    ["start", "triage", {}, { by: "ava", handle: "minh", cwd: "/w/app", mode: "default" }],
+    ["forms", { by: "bo", handle: "minh" }],
+    ["start", "triage", {}, { by: "bo", handle: "minh", cwd: "/w", mode: "auto" }],
   ])
 })

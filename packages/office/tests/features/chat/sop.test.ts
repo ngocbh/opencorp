@@ -110,11 +110,12 @@ const SOPS: Record<string, string> = {
   "asks.yaml": ASKS_SOP,
 }
 
-/** The company files: minh's SOPs, which kai lists summarize of too, and lan, a person who may prompt minh's chats. */
+/** The company files: minh's SOPs, which kai lists summarize of too, and lan, minh's manager, a person who may prompt
+ *  minh's chats. */
 const FILES: Record<string, unknown> = {
   ...LAN,
   ...Object.fromEntries(Object.entries(SOPS).map(([file, text]) => [`people/minh/${file}`, text])),
-  "people/minh/person.yaml": person("minh", { sops: Object.keys(SOPS).map((flow) => ({ flow })) }),
+  "people/minh/person.yaml": person("minh", { manager: "lan", sops: Object.keys(SOPS).map((flow) => ({ flow })) }),
   // One SOP name names one flow across the company: kai lists minh's.
   "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai", sops: [{ flow: "../minh/summarize.yaml" }] }),
 }
