@@ -178,7 +178,8 @@ A person starts a thread, or your employee starts one from any of its chats and 
 thread's people start threads from it. Outside a chat (the TUI's home screen, HQ's person panel), only your CEO, or a
 person your employee reports to, directly or up the chain, lists and starts its SOPs: an AI manager on the chain
 can't, but a person above it can. They pick the folder and [the mode](/instruments/#the-mode) the thread starts in
-(`auto` to begin with), and the thread answers to them. Anyone else is told who may.
+(`auto` to begin with), and the thread answers to them. Anyone else is told who may. Inside a chat the chat's rule
+holds instead: whoever opens a chat with your employee is its approver, and starts its SOPs there with `/sop`.
 
 - **In the TUI**, `/sop` in a chat starts a thread from that chat, and "Start an SOP thread from …" in the command
   palette starts one from the thread in the pane. On the home screen, `/sop` starts one of the employee you're with,
