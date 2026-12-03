@@ -319,7 +319,8 @@ export const ROUTES: readonly Route<HqContext>[] = [
   { method: "POST", path: "/api/sessions/:id/end", reply: Ack, handler: stopThread },
   { method: "GET", path: "/api/sessions/:id/inboxes", reply: ThreadInboxes, handler: threadInboxes },
   { method: "POST", path: "/api/sessions/:id/prompt", body: PromptRequest, reply: Ack, handler: promptThread },
-  // A person's start of an SOP thread, from its form, as the home screen starts one.
+  // A person's start of an SOP thread, from its form, as the home screen starts one: the CEO's or that of someone up
+  // the employee's chain.
   { method: "GET", path: "/api/people/:handle/sops", reply: z.array(SopForm), handler: personSops },
   { method: "POST", path: "/api/people/:handle/sops", body: NewSopRequest, reply: Session, handler: newSop },
   { method: "POST", path: "/api/sessions/:id/result/dismiss", reply: Session, handler: dismissResult },
