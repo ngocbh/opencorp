@@ -2,11 +2,12 @@
  *  less what the office binds) and of each typed inbox of its thread, as plain JSON for a client's form or a model's
  *  tool; and the check of a start's inputs, Yian's `checkInputs`, before anything is stored. */
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { checkInputs, type ComposedFlow, inputSchema } from "@ngocbh/yian"
-import { logJson } from "@ngocbh/yian/run"
+import { FileRef, logJson } from "@ngocbh/yian/run"
 import { type SopForm, sopName, type ThreadInboxes } from "@opencorp/protocol"
 import { type FlowShape, flowShape } from "../../company/flow_shape.ts"
-import { loadConfined, readFault } from "../../company/flows.ts"
+import { loadConfined, outsideRoot, readFault, resolvePath } from "../../company/flows.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
@@ -88,7 +89,9 @@ export async function sopForms(
  * `checkInputs`): beside `bound`, the inputs the office binds (`sopBound`), with the model of an SOP that takes one per
  * turn as null, as a thread starts on its connection's own, and its memories bound later, under no `YIAN_*` values, as
  * the office runs flows. Refused 422 `invalid_inputs` naming each input that doesn't fit and each assert that fails, in
- * Yian's words. An input a start doesn't give (`sopInputs`) is the caller's to refuse first.
+ * Yian's words, and naming an input that holds a file, at any depth (a default's too), outside `folder`, the real path
+ * of the folder the thread works in (`insideFolder`). An input a start doesn't give (`sopInputs`) is the caller's to
+ * refuse first.
  */
 export async function checkStartInputs(
   sop: string,
@@ -96,13 +99,51 @@ export async function checkStartInputs(
   shape: FlowShape,
   inputs: Readonly<Record<string, unknown>>,
   bound: Readonly<Record<string, unknown>>,
+  folder: string,
 ): Promise<void> {
   const given = { ...inputs, ...bound, ...(perTurnModel(shape) ? { model: null } : {}) }
   const check = await checkInputs(loaded, given, { env: () => undefined, memoriesBoundLater: true })
-  if (check.ok) return
-  const why = [...check.errors.map((error) => error.message).join("; ")]
-  const told = why.length > WHY_CHARS ? `${why.slice(0, WHY_CHARS).join("")}…` : why.join("")
-  throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${told}`)
+  if (!check.ok) {
+    const why = [...check.errors.map((error) => error.message).join("; ")]
+    const told = why.length > WHY_CHARS ? `${why.slice(0, WHY_CHARS).join("")}…` : why.join("")
+    throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${told}`)
+  }
+  for (const [name, value] of Object.entries(check.inputs)) {
+    if (files(value).every((file) => insideFolder(file.uri, folder))) continue
+    throw new HarnessError(
+      422,
+      "invalid_inputs",
+      `the SOP ${sop}'s input '${name}' names a file outside the folder the thread works in; give a file there`,
+    )
+  }
+}
+
+/** The files in `value`, an input as Yian reads it, at any depth: a `file` slot's value is a `FileRef`. */
+function files(value: unknown): FileRef[] {
+  if (FileRef.isFileRef(value)) return [value]
+  if (Array.isArray(value)) return value.flatMap(files)
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(files)
+  return []
+}
+
+/** Whether `uri`, a file's, names a file inside `folder` (a real path): a path, relative to the folder or absolute, or
+ *  a `file:` URL, whose real path (its deepest existing folder's, for a file not there yet) is inside it. Any other
+ *  URL, and a path that can't be read, isn't. */
+export function insideFolder(uri: string, folder: string): boolean {
+  if (uri.includes("\0")) return false
+  let at: string
+  if (/^file:/iu.test(uri)) {
+    try {
+      at = fileURLToPath(uri)
+    } catch {
+      return false
+    }
+  } else if (/^[a-z][a-z0-9+.-]*:/iu.test(uri)) {
+    return false
+  } else {
+    at = path.resolve(folder, uri)
+  }
+  return !outsideRoot(folder, resolvePath(at))
 }
 
 /** `value`, a schema Yian made, as plain JSON: its ints, which Yian makes `bigint`s, as numbers. */

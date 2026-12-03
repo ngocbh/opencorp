@@ -126,6 +126,8 @@ sops:
 - An SOP isn't a chat: a flow that takes `summary`, `history` and `turns`, the inputs a chat binds, can't be one.
 - Each input of an SOP's flow needs a type JSON describes (no `None`), since its start's form and your employee's
   `sop_start` are built from them.
+- A `file` input, at any depth, names a file in the folder the thread works in, by a path there or a `file:` URL; a
+  start that gives one elsewhere, or a URL of another kind, is refused.
 
 `opencorp doctor` checks the SOPs listed. See [Starting a thread](#starting-a-thread) for how one starts.
 

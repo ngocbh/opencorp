@@ -529,7 +529,7 @@ export class ChatHarness implements SessionHarness {
     }
     // The SOP is listed at the thread's commit (`sopAt`), so its person is there.
     const bound = sopBound(repo, repo.people.get(handle)!, inherited.person, shape)
-    await checkStartInputs(sop, loaded, shape, inputs, bound)
+    await checkStartInputs(sop, loaded, shape, inputs, bound, cwd)
     if (from !== null) checkSopCycle(this.store, sop, from, fromThread!.runId)
     const files = await readRules(git, handle, head)
     const model = inherited.trusted

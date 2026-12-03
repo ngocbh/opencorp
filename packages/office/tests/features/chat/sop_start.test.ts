@@ -449,6 +449,51 @@ test("the employee's start is checked the same way, and a refused one stores not
   for (const s of [chat, thread]) await h.harness.end(s.id).catch(() => {})
 })
 
+/** An SOP that takes a file, and maybe more of them, and says which it was given. */
+const FILED_SOP = `id: filed
+name: filed
+input:
+  doc: !file
+  more: !Optional(list(file))
+nodes:
+  done:
+    kind: code
+    input:
+      doc: \${input.doc}
+    output: !str
+    code: |
+      return inputs.doc.uri
+output: \${done.output}
+`
+
+test("a file input must name a file in the folder the thread works in, at any depth; one elsewhere refuses the start", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, {
+    "people/minh/filed.yaml": FILED_SOP,
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "review.yaml" }, { flow: "filed.yaml" }] }),
+  })
+  const folder = fs.realpathSync(h.folder)
+  fs.writeFileSync(path.join(folder, "notes.md"), "notes\n")
+  fs.symlinkSync("/etc/hosts", path.join(folder, "hosts"))
+  const file = (uri: string) => ({ uri, mime: null, name: null })
+  const start = (inputs: Record<string, unknown>) => h.harness.startSop("filed", inputs, home(h))
+  const outside = "the SOP filed's input 'doc' names a file outside the folder the thread works in; give a file there"
+  for (const uri of ["/etc/hosts", "file:///etc/hosts", "../notes.md", "hosts", "https://example.com/a.md", "data:,x"]) {
+    expect([uri, await refusal(start({ doc: file(uri) }))]).toEqual([uri, [422, "invalid_inputs"]])
+    expect(await reason(start({ doc: file(uri) }))).toBe(outside)
+  }
+  expect(await reason(start({ doc: file("notes.md"), more: [file("notes.md"), file("/etc/hosts")] }))).toBe(
+    outside.replace("'doc'", "'more'"),
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  // Inside the folder, by a path in it or a file URL: a file not there yet counts by where it would be.
+  for (const uri of ["notes.md", `${folder}/notes.md`, `file://${folder}/notes.md`, "drafts/new.md"]) {
+    const thread = await start({ doc: file(uri), more: [file("notes.md")] })
+    await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+    expect(h.store.getSession(thread.id)!.result).toBe(uri)
+  }
+})
+
 test("a thread can't start an SOP up the chain it would start from", async () => {
   const fake = await fakeLlm()
   const h = await office(fake)
