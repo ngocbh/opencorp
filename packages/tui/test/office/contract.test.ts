@@ -19,6 +19,8 @@ import {
   Session,
   SopForm,
 } from "@opencorp/protocol"
+import { execFileSync } from "node:child_process"
+import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { createFakeOffice, type FakeOffice } from "../fixture/fake-office"
@@ -40,13 +42,21 @@ type Step = {
   keep?: (reply: any, ctx: Ctx) => void
   /** A value of the reply both offices must agree on. */
   pick?: (reply: any) => unknown
+  /** The device token it is sent with, as that token's person; none acts as the CEO while no human has a device. */
+  token?: string
+  /** Whether both offices must say the same in a refusal's message. */
+  message?: true
+  /** The status and error code the real office must answer with, where the step is about that refusal. */
+  refused?: { status: number; error: string }
+  /** Sets both offices up for the step, once, before it is sent to either. */
+  setup?: () => void
 }
 
 /** A protocol zod schema, as far as the script uses it: this package doesn't depend on zod. */
 type Schema = { safeParse(value: unknown): { success: boolean; error?: { message: string } } }
 
 /** A step's answer, as compared across the offices. */
-type Answer = { status: number; error?: string; keys?: string[]; picked?: unknown; invalid?: string }
+type Answer = { status: number; error?: string; message?: string; keys?: string[]; picked?: unknown; invalid?: string }
 
 /** A well-formed session id that neither office has. */
 const NO_SESSION = "01JZZZZZZZZZZZZZZZZZZZZZZZ"
@@ -55,6 +65,10 @@ const NO_RUN = "01JZZZZZZZZZZZZZZZZZZZZZZX"
 /** A well-formed instrument id that neither office has. */
 const NO_INSTRUMENT = "01JZZZZZZZZZZZZZZZZZZZZZZY"
 const lan = { name: "Lan", handle: "lan", title: "QA", manager: "ngocbh" }
+/** Ann, a designer under the CEO beside minh, so off minh's manager chain, as each office lists her. */
+const ANN = { handle: "ann", name: "Ann", kind: "human", title: "Designer", manager: "ngocbh" } as const
+/** The device token Ann acts with once given it. */
+const ANN_TOKEN = `act_${randomBytes(32).toString("base64url")}`
 /** The chat's one prompt, and the assistant's reply to it on both offices. */
 const PROMPT = "Hi, who are you?"
 const REPLY = "Hello from minh."
@@ -342,6 +356,48 @@ const STEPS: Step[] = [
   { name: "end a chat", method: "POST", path: (c) => `/sessions/${c.id}/end`, idle: true, schema: Ack },
   { name: "no such route", method: "GET", path: () => "/no/such/route" },
   { name: "a wrong method", method: "DELETE", path: () => "/people" },
+  // Last, as Ann: once a human has a device, a request needs a token. Her device goes again at the end.
+  {
+    name: "give a person off minh's chain a device",
+    method: "POST",
+    path: () => "/people/ann/devices",
+    body: () => ({ name: "pc", token_sha256: createHash("sha256").update(ANN_TOKEN).digest("hex") }),
+    schema: Person,
+    setup: () => {
+      // A person joins as the company repo lists them: the real office reads people/ at HEAD.
+      const company = path.join(real.home, "company")
+      fs.mkdirSync(path.join(company, "people", "ann"), { recursive: true })
+      const yaml = Object.entries(ANN).map(([key, value]) => `${key}: ${value}`).join("\n")
+      fs.writeFileSync(path.join(company, "people", "ann", "person.yaml"), `${yaml}\n`)
+      const git = (...argv: string[]) =>
+        execFileSync("git", ["-c", "user.name=Contract", "-c", "user.email=contract@example.invalid", ...argv], {
+          cwd: company,
+          env: real.env,
+          stdio: "pipe",
+        })
+      git("add", "-A")
+      git("commit", "-qm", "Ann joins")
+      fake.state.people.push({ ...ANN })
+    },
+  },
+  {
+    name: "the SOPs of an employee, as a person off its chain",
+    method: "GET",
+    path: () => "/people/minh/sops",
+    token: ANN_TOKEN,
+    message: true,
+    refused: { status: 403, error: "not_allowed" },
+  },
+  {
+    name: "start an SOP of an employee from the home screen, as a person off its chain",
+    method: "POST",
+    path: () => "/people/minh/sops",
+    body: (c) => ({ sop: "nope", inputs: {}, cwd: c.cwd }),
+    token: ANN_TOKEN,
+    message: true,
+    refused: { status: 403, error: "not_allowed" },
+  },
+  { name: "the person removes the device", method: "DELETE", path: () => "/people/ann/devices/pc", token: ANN_TOKEN, schema: Person },
 ]
 
 /** Waits until the chat `ctx.id` on the office on `socket` is idle; fails after 20 s. */
@@ -360,13 +416,18 @@ async function idle(socket: string, ctx: Ctx) {
 async function send(socket: string, step: Step, ctx: Ctx): Promise<Answer> {
   if (step.idle) await idle(socket, ctx)
   const body = step.body?.(ctx)
+  const headers: Record<string, string> = {
+    ...(body !== undefined && { "content-type": "application/json" }),
+    ...(step.token !== undefined && { authorization: `Bearer ${step.token}` }),
+  }
   const res = await officeFetch({ socket }, step.path(ctx), {
     method: step.method,
-    ...(body !== undefined && { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    headers,
+    ...(body !== undefined && { body: JSON.stringify(body) }),
   })
   const text = await res.text()
   const json = text ? JSON.parse(text) : undefined
-  if (!res.ok) return { status: res.status, error: json?.error }
+  if (!res.ok) return { status: res.status, error: json?.error, ...(step.message && { message: json?.message }) }
   step.keep?.(json, ctx)
   const answer: Answer = { status: res.status }
   if (step.schema) {
@@ -410,7 +471,9 @@ afterAll(async () => {
 
 for (const step of STEPS) {
   test(`${step.name}: ${step.method} answers as the real office does`, async () => {
+    step.setup?.()
     const want = await send(real.socket, step, realCtx)
+    if (step.refused) expect({ status: want.status, error: want.error }).toEqual(step.refused)
     const got = await send(fake.socket, step, fakeCtx)
     // An empty list has no keys to compare; the other office's list is then checked by its schema only.
     if (!want.keys || !got.keys) {
