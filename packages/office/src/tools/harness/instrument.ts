@@ -1218,13 +1218,13 @@ function lastError(messages: readonly Message[]): string | null {
   return null
 }
 
-/** The end of a turn of session `name` that an earlier office's stop cut off, as a re-attach of its call answers. */
 /** What a call sent again that no office knows answers: it sends nothing, since it may have sent before. */
 function unknownNote(harness: Harness): string {
   return "Not sent again: this call may have sent its message before, and the office has no record of it. Read the " +
     `sessions' history (${harness.kind}_history) to see what was sent before you send it again.`
 }
 
+/** The end of a turn of session `name` that an earlier office's stop cut off, as a re-attach of its call answers. */
 function cutOffNote(harness: Harness, name: string): string {
   return `${name}: its turn was stopped when the office stopped\nThe office has restarted since; ` +
     `${harness.kind}_send continues the session where it was.`

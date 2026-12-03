@@ -5485,9 +5485,6 @@ export class SessionActor implements LiveCalls {
   }
 }
 
-/** The refusal of a switch to `target` (a model, or a connection on its own model) that needs a fresh run while
- *  `person`'s background calls `open` run (see `setModel`): another connection, or a model the run can't take in
- *  place. It names the cancel key as the TUI shows it. */
 /** Whether background note `frame` (yian's `onNote`) settled its call at a re-attach while work an instrument keeps for
  *  it may still run: the run refused or held the re-attach (`reattach`), or lost the call (an `end` whose outcome is
  *  `lost`). Yian asks the host to stop that work then. */
@@ -5496,6 +5493,9 @@ export function settlesKeptWork(frame: Frame): boolean {
   return frame.kind === "end" && frame.outcome === "lost"
 }
 
+/** The refusal of a switch to `target` (a model, or a connection on its own model) that needs a fresh run while
+ *  `person`'s background calls `open` run (see `setModel`): another connection, or a model the run can't take in
+ *  place. It names the cancel key as the TUI shows it. */
 function backgroundOpen(person: string, target: string, open: readonly { readonly label: string }[]): HarnessError {
   const labels = open.map((call) => call.label).join(", ")
   const one = open.length === 1
