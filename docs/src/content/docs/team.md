@@ -181,8 +181,10 @@ one is told who may.
 
 In a chat or thread, only its people start threads from it. Your employee's own start there is for the chat's or
 thread's person: when that person may not start its SOPs, the start is refused, and your employee is told who may, to
-tell them. Outside a chat (the TUI's home screen, HQ's person panel), the starter picks the folder and
-[the mode](/instruments/#the-mode) the thread starts in (`auto` to begin with), and the thread answers to them.
+tell them. So in a chat opened by someone off the chain, your CEO types `/sop` there themselves; anyone else on the
+chain starts one from their own chat or outside one. Outside a chat (the TUI's home screen, HQ's person panel), the
+starter picks the folder and [the mode](/instruments/#the-mode) the thread starts in (`auto` to begin with), and the
+thread answers to them.
 
 - **In the TUI**, `/sop` in a chat starts a thread from that chat, and "Start an SOP thread from …" in the command
   palette starts one from the thread in the pane. On the home screen, `/sop` starts one of the employee you're with,
@@ -192,9 +194,9 @@ tell them. Outside a chat (the TUI's home screen, HQ's person panel), the starte
   checks the inputs as the run will, their types and the flow's `asserts:` both, and the form says what doesn't fit.
 - **In HQ**, an employee's panel starts one of their SOPs with the same form, in a folder and a mode you give.
 - **Your employee** starts one with its `sop` tools, which the chat flow grants: `sop_list` names the SOPs it may
-  start from there, `sop_start` starts one with its inputs and gives the thread back at once, `sop_status` reads
-  how its threads stand, `sop_message` sends one a message, and `sop_stop` stops one. Its result comes back to the
-  chat as a message when it ends. `sop_start` offers the SOPs listed at the chat's commit, with their inputs; an
+  start from there (and says when none starts for the chat's person), `sop_start` starts one with its inputs and
+  gives the thread back at once, `sop_status` reads how its threads stand, `sop_message` sends one a message, and
+  `sop_stop` stops one. Its result comes back to the chat as a message when it ends. `sop_start` offers the SOPs listed at the chat's commit, with their inputs; an
   employee who lists none has no `sop` tools.
 
 - **What it takes.** A thread your employee starts, or one that the chat's or thread's approver starts there, takes

@@ -19,6 +19,13 @@ export interface SopListing {
   readonly description: string | null
 }
 
+/** The SOPs the employee may start from the calling thread; when none starts for the person it acts for there, why
+ *  (`note`), saying who may. */
+export interface SopList {
+  readonly sops: readonly SopListing[]
+  readonly note?: string
+}
+
 /** A thread as the employee reads it: its id, name and SOP, how it stands (`status`, who it waits on, why it is paused
  *  when it is), and its run as its log says, once it has one (its status, the nodes it is at, why it failed). */
 export interface ThreadView {
@@ -50,8 +57,8 @@ export interface Stopped {
  * started) answers as one that doesn't exist. Each throws a `HarnessError` whose message the model reads.
  */
 export interface SopHost {
-  /** The SOPs the employee may start from the calling thread. */
-  list(caller: SopCaller): Promise<SopListing[]>
+  /** The SOPs the employee may start from the calling thread, and why none starts there when none does. */
+  list(caller: SopCaller): Promise<SopList>
   /** Starts SOP `sop` with `inputs` as the employee's call `callId`; the same call again returns the same thread. */
   start(caller: SopCaller, callId: string, sop: string, inputs: Record<string, unknown>): Promise<ThreadView>
   /** The threads started from the calling thread, newest first, or one of them. */

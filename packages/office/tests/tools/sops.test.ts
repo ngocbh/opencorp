@@ -54,7 +54,7 @@ function host(): SopHost & { calls: unknown[][] } {
   const calls: unknown[][] = []
   return {
     calls,
-    list: async (caller) => (calls.push(["list", caller]), [{ sop: "review", description: "Review a change." }]),
+    list: async (caller) => (calls.push(["list", caller]), { sops: [{ sop: "review", description: "Review a change." }] }),
     start: async (caller, callId, sop, inputs) => (calls.push(["start", caller, callId, sop, inputs]), VIEW),
     status: async (caller, thread) => (calls.push(["status", caller, thread]), thread == null ? [VIEW] : VIEW),
     message: async (caller, callId, thread, text) => (
@@ -117,7 +117,7 @@ test("start's schema names each SOP in an enum, and takes inputs of any one SOP'
 test("each tool calls the host as the calling thread, the acting ones with their call id", async () => {
   const h = host()
   const tools = sopTools(h, CALLER, FORMS)
-  expect(await tools.list!.call({}, CALL)).toEqual([{ sop: "review", description: "Review a change." }])
+  expect(await tools.list!.call({}, CALL)).toEqual({ sops: [{ sop: "review", description: "Review a change." }] })
   expect(await tools.start!.call({ sop: "review", inputs: { change: { by: { name: "Lan" } } } }, CALL)).toEqual(VIEW)
   expect(await tools.status!.call({}, CALL)).toEqual([VIEW])
   expect(await tools.status!.call({ thread: VIEW.thread }, CALL)).toEqual(VIEW)

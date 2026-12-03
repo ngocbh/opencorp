@@ -462,7 +462,7 @@ export class ChatHarness implements SessionHarness {
    * chat or thread, or the starter's approver, whom the employee's start acts for) is the CEO or a human up the
    * employee's manager chain at HEAD (`checkStarts`), so a person who left the company is refused too; checked before
    * its folder is looked at and again at HEAD as it stands just before the write, nothing awaited between that check
-   * and the write. 403 `not_your_chat` (`forbidden` from a thread) for one typed by someone who isn't one of the
+   * and the write (a chain change committed after that read counts as coming after the start). 403 `not_your_chat` (`forbidden` from a thread) for one typed by someone who isn't one of the
    * starter's people (`checkPeople`), 404 `not_found` for a starter session or run that doesn't exist, 422
    * `not_supported` for a starter that isn't a chat or an SOP thread, 409 `not_live` for one that ended, and 403
    * `forbidden` for the employee's start from a thread nobody answers for; a person who leaves after the check at the
@@ -547,7 +547,8 @@ export class ChatHarness implements SessionHarness {
       ? { connection: from!.connection ?? OFFICE, model: from!.model, note: null }
       : await this.choose(person, null, null)
     // HEAD may have moved during the checks: the start is checked again at HEAD as it stands now, with nothing awaited
-    // from that check to the write.
+    // from that check to the write. A chain change committed after that read isn't caught: the start counts as landing
+    // just before it.
     const atWrite = await this.#repoNow(head, atHead)
     // Checked again before any write: the office may have begun stopping during the checks.
     this.#running()
