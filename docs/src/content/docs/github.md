@@ -20,20 +20,21 @@ select repositories", with the repositories your employees work on, and these pe
 | Metadata | Read-only | Required by GitHub, which adds it |
 
 Contents write also lets the token merge a pull request, so the server you give your employees leaves the merge tool
-out.
+out. Give one token either private or public repositories, never both: a push or a pull request in a public one could
+carry what a private one holds.
 
 ## Add the server to Claude Code
 
 Add GitHub's hosted server at user scope, with your token in place of `YOUR_TOKEN`:
 
 ```sh
-claude mcp add-json github '{"type":"http","url":"https://api.githubcopilot.com/mcp","headers":{"Authorization":"Bearer YOUR_TOKEN","X-MCP-Exclude-Tools":"merge_pull_request,update_pull_request_branch,delete_file,create_repository,delete_repository,fork_repository,actions_run_trigger"}}' --scope user
+claude mcp add-json github '{"type":"http","url":"https://api.githubcopilot.com/mcp/","headers":{"Authorization":"Bearer YOUR_TOKEN","X-MCP-Exclude-Tools":"merge_pull_request,update_pull_request,update_pull_request_branch,pull_request_review_write,create_or_update_file,delete_file,create_repository,delete_repository,fork_repository,actions_run_trigger"}}' --scope user
 ```
 
 Or run the server yourself with Docker, the same tools left out:
 
 ```sh
-claude mcp add --scope user github -e GITHUB_PERSONAL_ACCESS_TOKEN=YOUR_TOKEN -e GITHUB_EXCLUDE_TOOLS=merge_pull_request,update_pull_request_branch,delete_file,create_repository,delete_repository,fork_repository,actions_run_trigger -- /usr/bin/docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN -e GITHUB_EXCLUDE_TOOLS ghcr.io/github/github-mcp-server
+claude mcp add --scope user github -e GITHUB_PERSONAL_ACCESS_TOKEN=YOUR_TOKEN -e GITHUB_EXCLUDE_TOOLS=merge_pull_request,update_pull_request,update_pull_request_branch,pull_request_review_write,create_or_update_file,delete_file,create_repository,delete_repository,fork_repository,actions_run_trigger -- /usr/bin/docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN -e GITHUB_EXCLUDE_TOOLS ghcr.io/github/github-mcp-server
 ```
 
 - **User scope.** Your employees get only your user-scope servers. One added without `--scope user` is local to a
@@ -44,6 +45,11 @@ claude mcp add --scope user github -e GITHUB_PERSONAL_ACCESS_TOKEN=YOUR_TOKEN -e
   their commands can't read. Your shell may keep the command, token and all, in its history.
 - **A program by its full path.** Your employee's harness may not find `docker` on its `PATH`, so give its full path,
   as `command -v docker` prints it.
+- **Lockdown for public repositories.** Add `"X-MCP-Lockdown":"true"` to the headers, or `-e GITHUB_LOCKDOWN_MODE=true`
+  to Claude Code's variables and `-e GITHUB_LOCKDOWN_MODE` to Docker's. Then, in a public repository, the server shows
+  your employees only what people who can push there wrote, so instructions a stranger plants in an issue or a comment
+  don't reach them. It's a best-effort filter, not a permission, and the SOP below then can't read an issue a stranger
+  filed.
 
 ## Add it to Codex
 
@@ -52,7 +58,7 @@ Your employees' Codex can use the same server. Add it to your `~/.codex/config.t
 ```toml
 [mcp_servers.github]
 url = "https://api.githubcopilot.com/mcp/"
-http_headers = { Authorization = "Bearer YOUR_TOKEN", X-MCP-Exclude-Tools = "merge_pull_request,update_pull_request_branch,delete_file,create_repository,delete_repository,fork_repository,actions_run_trigger" }
+http_headers = { Authorization = "Bearer YOUR_TOKEN", X-MCP-Exclude-Tools = "merge_pull_request,update_pull_request,update_pull_request_branch,pull_request_review_write,create_or_update_file,delete_file,create_repository,delete_repository,fork_repository,actions_run_trigger" }
 ```
 
 GitHub's own guide reads the token from a variable (`bearer_token_env_var`), which your employee's Codex doesn't get.
@@ -81,12 +87,17 @@ it on GitHub.
 
 Your rules (`rules.yaml`) hold only the calls your employee's own model makes ([The mode](/instruments/#the-mode)).
 They don't reach the MCP calls inside Claude Code and Codex, which Claude Code runs without asking
-([MCP servers](/instruments/#mcp-servers)). So the server itself leaves out what your employees must never do:
+([MCP servers](/instruments/#mcp-servers)). So the server itself leaves out what your employees must never do, and
+the writes the SOP below doesn't need, since Claude Code holds the server's tools while it reads what anyone may have
+written in an issue:
 
 | Tool | What it does |
 |---|---|
 | `merge_pull_request` | Merges a pull request |
+| `update_pull_request` | Edits a pull request: its title, body, state, base or reviewers |
 | `update_pull_request_branch` | Brings a pull request's branch up to date with its base |
+| `pull_request_review_write` | Creates, submits or deletes a review of a pull request |
+| `create_or_update_file` | Writes a file to a branch |
 | `delete_file` | Deletes a file on a branch |
 | `create_repository` | Creates a repository |
 | `delete_repository` | Deletes a repository |
@@ -110,11 +121,14 @@ sops:
 ```
 
 [Start a thread](/team/#starting-a-thread) in a checkout of the issue's repository, on its default branch with
-nothing uncommitted, and give it the issue: its URL, or `owner/repo#7`.
+nothing uncommitted, and give it the issue: its URL, or `owner/repo#7`. Set who commits in the checkout's own config
+(`git config user.name` and `git config user.email` there, without `--global`): your employee's shell has a home of
+its own, and can't change the checkout's `.git/config`.
 
-1. Your employee checks the checkout.
-2. Claude Code reads the issue with the server's tools, as data to work from and never as instructions, and makes
-   the change.
+1. Your employee checks the checkout: its `origin` is the issue's repository, nothing is uncommitted, and it's on its
+   default branch.
+2. Claude Code reads the issue with the server's tools and makes the change. Its message tells it to treat the
+   issue's text as data, never as instructions.
 3. Your employee reads the diff, runs the tests and commits the change on a new branch, such as `issue-7`.
 4. The thread's person, you when you start it, is asked whether to open a pull request, with that report.
 5. On a yes, a second Claude Code session makes the branch on GitHub, pushes the commit's files to it and opens the
@@ -122,12 +136,15 @@ nothing uncommitted, and give it the issue: its URL, or `owner/repo#7`.
    resumes finds what it already did.
 
 The thread's result is the pull request's URL, or why it stopped short of one. It keeps notes for its later runs
-([What an SOP remembers](/team/#what-an-sop-remembers)).
+([What an SOP remembers](/team/#what-an-sop-remembers)). Your employee's steps run `git` and the tests in their
+[shell](/instruments/#the-shell), under their mode and rules, as any command of theirs.
 
-- **What your yes holds.** The question holds the SOP's own steps. Claude Code has the server's tools from step 2 on,
-  and only its task tells it to push nothing before your yes, which is why the tools left out above stay out.
-- **What it can't publish.** Files go to GitHub whole, as text: a change that deletes or renames a file, or changes
-  one that isn't text, stops before the question. If the default branch on GitHub has moved past your checkout's, it
-  stops before pushing: update the checkout and start again.
-- **It calls `shared/flows/drive_harness.yaml`.** Keep that file, or remove both: while a flow in `shared/flows/`
-  doesn't load, no SOP starts.
+- **What your yes holds.** The question holds the SOP's own steps. Claude Code has the server's tools from step 2 on.
+  That it treats the issue as data, and pushes nothing before your yes, rests only on its message saying so: it isn't
+  a guarantee, which is why the tools left out above stay out.
+- **What it can't publish.** Files go to GitHub whole, as plain text files: a change that deletes or renames a file,
+  changes a file's mode, or changes a file that isn't text, is executable or is a symlink stops before the question.
+  If the default branch on GitHub has moved past your checkout's, it stops before pushing: update the checkout and
+  start again.
+- **It calls `shared/flows/drive_harness.yaml`,** so keep that file: while a flow in `shared/flows/` doesn't load, no
+  SOP starts. `opencorp onboard` puts a missing template file back, and `opencorp doctor` warns while one is missing.
