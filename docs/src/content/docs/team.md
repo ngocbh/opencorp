@@ -193,9 +193,10 @@ thread's people start threads from it.
   mode or rules later.
 - **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
   thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take
-  or inputs that don't fit its types or `asserts:`, or already runs up the chain of threads it would start from; or the thread's person isn't, or is no longer, a person
-  of the company. So does a rule: a deny rule on a tool module that the flow's own steps call refuses it in every
-  mode, and in `dontAsk` allow rules must cover each such tool, as for a [granted flow](/instruments/#the-mode).
+  or inputs that don't fit its types or `asserts:`, or already runs up the chain of threads it would start from; or
+  the thread's person isn't, or is no longer, a person of the company. So does a rule: a deny rule on a tool module
+  that the flow's own steps call refuses it in every mode, and in `dontAsk` allow rules must cover each such tool, as
+  for a [granted flow](/instruments/#the-mode).
 - **A tool module's alias.** Rules name a module by its alias, and a module is its file in the company repo (a link
   counts as the file it leads to, which must be a regular file in the repo). A start is refused when a module the SOP
   reaches is imported under another alias by any flow the company lists or keeps in `shared/flows/`,
