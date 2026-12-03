@@ -1556,9 +1556,9 @@ test("the cost cap holds turns until raised", async () => {
   const { id } = await start(h)
   gate.watch(h)
   await h.harness.prompt(id, "hi")
-  await waitFor(() => atTheHold(h, id, 6) && capItems(h).length === 1, { what: "the stop at the cap" })
-  // The reply was stopped, not interrupted.
-  expect(gate.stops()).toBe(1)
+  await waitFor(() => atTheHold(h, id, 6) && capItems(h).length === 1, { what: "the cut at the cap" })
+  // The reply was cut, never its run stopped: a stop would end the run's background calls.
+  expect([gate.cuts(), gate.stops()]).toEqual([1, 0])
   expect(state(h, id)).toEqual({ status: "waiting", waiting_on: [CEO], capped: true })
   expect(capItems(h)[0]!.assignee).toBe(CEO)
   const before = h.jobs.length
@@ -1605,7 +1605,8 @@ test("esc over the cap right after a queued message leaves its reply to the rais
   await waitFor(() => same(texts(h, id).slice(-1), ["Answered."]) && status(h, id) === "idle", {
     what: "the held turn",
   })
-  expect(texts(h, id)).not.toContain("[interrupted]")
+  // The cap cut the first reply; Esc cut nothing of the held message's.
+  expect(texts(h, id)).toEqual(["[interrupted]", "Answered."])
   expect(fake.requests()).toHaveLength(2)
   expect(await asked(fake, 2)).toContain("please answer this")
 })
@@ -1817,25 +1818,29 @@ test("a held session keeps a queued message until the cap is raised", async () =
   expect(await asked(fake, 2)).toContain("please continue")
 })
 
-test("a turn that opens held keeps the messages queued before it", async () => {
+test("a message steered to a reply the cap cuts opens the next turn, which takes one more model call", async () => {
   const fake = await fakeLlm()
-  fake.script({ ...PRICEY, hold: 30 }, free("after the raise"), free("spare"))
+  fake.script({ ...PRICEY, hold: 30 }, { ...free("Noted."), match: "more" }, free("spare"))
   const { h, gate } = await cappedHarness(fake)
   const { id } = await start(h)
   gate.watch(h)
   await h.harness.prompt(id, "hi")
   await fake.waitForRequests(1)
   await replyRunning(h)
-  // The reply runs: it reads the message before its next model call, which the cap's stop comes before.
   expect(await h.harness.prompt(id, "more")).toBe("steer")
   fake.release()
-  await waitFor(() => atTheHold(h, id, 6), { what: "the stop at the cap" })
-  expect(fake.requests()).toHaveLength(1)
-  await h.harness.setCostCap(id, 20, { by: CEO })
-  await waitFor(() => same(texts(h, id).slice(-1), ["after the raise"]) && status(h, id) === "idle", {
-    what: "the held turn",
-  })
+  // Yian's cut (an interrupt `until: "now"`) stops only the reply reading the inbox now: the steer it left unread opens
+  // the next turn, whose model call goes out over the cap. Nothing in yian holds a run's next model call short of a
+  // stop, which would end its background calls.
+  await waitFor(() => atTheHold(h, id, 6) && texts(h, id).includes("Noted."), { what: "the hold after the next turn" })
+  // Each charge over the cap cuts the reply at work, when the cut lands before the reply ends; nothing stops the run.
+  expect(gate.cuts()).toBeGreaterThanOrEqual(1)
+  expect(gate.stops()).toBe(0)
+  expect(fake.requests()).toHaveLength(2)
   expect(await asked(fake, 2)).toContain("more")
+  await h.harness.setCostCap(id, 20, { by: CEO })
+  await waitFor(() => status(h, id) === "idle" && !running(h.registry, id), { what: "idle after the raise" })
+  expect(fake.requests()).toHaveLength(2)
   expect(texts(h, id, "user")).toEqual(["hi", "more"])
 })
 

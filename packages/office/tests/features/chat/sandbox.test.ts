@@ -1,5 +1,6 @@
 /** Harness tests that run an employee's commands in the terminal's pipes shell under the OS sandbox (Python's
- *  `tests/chat/test_sandbox.py`): a call cut off stops its command. */
+ *  `tests/chat/test_sandbox.py`): Esc moves a command to the background and a cancel stops it, End and the office's
+ *  close stop it, and a worker's death lets its call go, to be taken up again. */
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
@@ -35,7 +36,7 @@ function shell(command: string) {
   return { tool_calls: [{ name: "terminal_run", arguments: { command, why: "as asked", wait: 120 } }] }
 }
 
-test.if(sandboxAvailable())("esc kills a running shell call", async () => {
+test.if(sandboxAvailable())("esc moves a running shell call to the background, and its cancel kills the command", async () => {
   const fake = await fakeLlm()
   fake.script(shell("echo started; sleep 60.1"), { content: "Next." })
   const h = await makeHarness(fake)
@@ -44,13 +45,17 @@ test.if(sandboxAvailable())("esc kills a running shell call", async () => {
   expect(sleeping).toHaveLength(1)
   const began = performance.now()
   await h.harness.interrupt(id)
-  await waitFor(() => status(h, id) === "idle", { what: "the next turn" })
+  await waitFor(() => status(h, id) === "idle", { what: "the turn's end" })
   expect(performance.now() - began).toBeLessThan(10_000)
   const [tool] = await tools(h, id)
   expect(tool).toMatchObject({ tool: "terminal_run", state: "completed" })
-  // The reply says its command ended, stopped with no exit, as a killed call ends.
-  expect(JSON.parse(String(tool!.output))).toMatchObject({ shell: "shell 1", status: "idle", exit: null })
+  // Esc ends the turn, never the command: its call moved to the background, and the command runs on.
+  expect(String(tool!.output)).toStartWith("Still running in the background as `shell 1 cmd 1`")
+  expect(await ownSleepers("60.1", { waitMs: 0 })).toEqual(sleeping)
+  // Ctrl+X Ctrl+K's cancel kills it, and no note follows.
+  expect(await h.harness.cancelBackground(id)).toEqual({ cancelled: 1 })
   expect(await ended(sleeping)).toBe(true)
+  await Bun.sleep(500)
   expect(fake.requests()).toHaveLength(1)
   await h.harness.prompt(id, "again")
   await fake.waitForRequests(2)
@@ -91,7 +96,7 @@ test.if(sandboxAvailable())("close all kills a running shell call", async () => 
   expect(await ended(sleeping)).toBe(true)
 })
 
-test.if(sandboxAvailable())("a killed worker leaves no shell call or tool part running", async () => {
+test.if(sandboxAvailable())("a killed worker lets its shell call go: the retry takes up the same command, which runs once", async () => {
   const fake = await fakeLlm()
   fake.script(shell("sleep 43.9"), { content: "x" })
   const h = await makeHarness(fake)
@@ -103,9 +108,14 @@ test.if(sandboxAvailable())("a killed worker leaves no shell call or tool part r
   // One worker per run call: the death's retry is one advance.
   await waitFor(() => h.kinds.length > spawns, { what: "the retry" })
   expect(h.kinds[spawns]).toBe("advance")
-  await waitFor(async () => (await tools(h, id))[0]?.state === "interrupted", {
-    what: "the cut call shown interrupted",
-  })
-  expect((await tools(h, id))[0]!.tool).toBe("terminal_run")
+  await waitFor(() => h.registry.get(id) !== undefined, { what: "the resumed worker" })
+  await Bun.sleep(500)
+  // The call is resumable: sent again under its id, it waits for the command it started, which runs on, once.
+  expect(await ownSleepers("43.9", { waitMs: 0 })).toEqual(sleeping)
+  expect(h.store.getSession(id)!.run_ids).toHaveLength(1)
+  // End stops it.
+  await h.harness.end(id)
+  await waitFor(() => status(h, id) === "ended", { what: "the end" })
   expect(await ended(sleeping)).toBe(true)
+  expect((await tools(h, id)).filter((p) => p.state === "running")).toEqual([])
 })

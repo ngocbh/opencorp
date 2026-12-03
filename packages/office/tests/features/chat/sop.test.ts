@@ -374,8 +374,9 @@ test("Stop interrupts the thread's shells and calls, closes its terminal and ins
       cutCalls: () => {},
       close: async () => void closed.push(`${session.name}: codex`),
       suspend: async () => void closed.push(`${session.name}: codex suspended`),
-      onEnded: () => {},
-      delivered: () => {},
+      onUnattached: () => {},
+      ran: () => false,
+      stopDetached: async () => {},
     } as unknown as NonNullable<typeof built.codex>
     return {
       ...built,

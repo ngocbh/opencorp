@@ -316,7 +316,7 @@ function letGo(hold: string): void {
   }
 }
 
-test("an office stop while gh pr create runs repeats nothing: the resumed agent reads its outcome is unknown, and finds the pull request", async () => {
+test("an office stop while gh pr create runs repeats nothing: the resumed agent reads that the stop ended it, and finds the pull request", async () => {
   const fake = await fakeLlm()
   fake.script(...CHAT, ...TO_QUESTION, PUBLISH[0]!)
   const h = await office(fake)
@@ -331,7 +331,9 @@ test("an office stop while gh pr create runs repeats nothing: the resumed agent 
   h.office.codex = reopened(h.codex!).sessions
   await h.harness.restore()
   expect(await ended(h, thread.id, chat.id)).toBe(PR)
-  expect(lastResult(fake, "t5")).toContain("outcome is unknown")
+  // Sent again under its id, the call answers from its shell's record: the command ended with the office's shells.
+  const gone = "`gh pr create --head issue-7 --fill` ended with no exit code: it was stopped when the office stopped"
+  expect(lastResult(fake, "t5")).toContain(gone)
   expect(h.gh.calls()).toEqual([`issue view ${ISSUE}`, "pr create --head issue-7 --fill", "pr list --head issue-7"])
   expect(h.store.getSession(thread.id)!.run_ids).toHaveLength(1)
   expect(fake.pending()).toEqual([])
