@@ -174,12 +174,15 @@ employee, such as `fix-bugs r1`.
 
 ### Starting a thread
 
-A person starts a thread, or your employee starts one from any of its chats and threads. Only a chat's or
-thread's people start threads from it. Outside a chat (the TUI's home screen, HQ's person panel), only your CEO, or a
-person your employee reports to, directly or up the chain, lists and starts its SOPs: an AI manager on the chain
-can't, but a person above it can. They pick the folder and [the mode](/instruments/#the-mode) the thread starts in
-(`auto` to begin with), and the thread answers to them. Anyone else is told who may. Inside a chat the chat's rule
-holds instead: whoever opens a chat with your employee is its approver, and starts its SOPs there with `/sop`.
+A person starts a thread, or your employee starts one from any of its chats and threads. Only your CEO, or a person
+your employee reports to, directly or up the chain, lists and starts its SOPs, in a chat or outside one: an AI manager
+on the chain can't, but a person above it can. Anyone may still chat with your employee; anyone else who tries to start
+one is told who may.
+
+In a chat or thread, only its people start threads from it. Your employee's own start there is for the chat's or
+thread's person: when that person may not start its SOPs, the start is refused, and your employee is told who may, to
+tell them. Outside a chat (the TUI's home screen, HQ's person panel), the starter picks the folder and
+[the mode](/instruments/#the-mode) the thread starts in (`auto` to begin with), and the thread answers to them.
 
 - **In the TUI**, `/sop` in a chat starts a thread from that chat, and "Start an SOP thread from …" in the command
   palette starts one from the thread in the pane. On the home screen, `/sop` starts one of the employee you're with,
@@ -204,7 +207,7 @@ holds instead: whoever opens a chat with your employee is its approver, and star
 - **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
   thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take
   or inputs that don't fit its types or `asserts:`, or already runs up the chain of threads it would start from; or
-  the thread's person isn't, or is no longer, a person of the company. So does a rule: a deny rule on a tool module
+  the thread's person isn't your CEO or a person your employee reports to. So does a rule: a deny rule on a tool module
   that the flow's own steps call refuses it in every mode, and in `dontAsk` allow rules must cover each such tool, as
   for a [granted flow](/instruments/#the-mode).
 - **A tool module's alias.** Rules name a module by its alias, and a module is its file in the company repo (a link
