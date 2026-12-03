@@ -5,27 +5,24 @@
  *  question, while gh opens the pull request or after, never repeats what it did; a no, an Esc or a checkout with
  *  changes opens nothing. On the fake model, real workers, the fake Codex app-server, and the thread's commands run by
  *  a shell whose PATH starts with a fake gh that records each call. */
-import { execFileSync, spawn } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
 import { readFlow } from "../../../src/company/flow_yaml.ts"
 import { lint, lintSop } from "../../../src/company/lint.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { readShape } from "../../../src/company/flow_shape.ts"
-import type { Result, RunOptions } from "../../../src/runtime/sandbox/run.ts"
 import type { QuestionRecord, SessionRecord } from "../../../src/runtime/store/store.ts"
 import * as fc from "../../../src/testing/fake_codex.ts"
 import type { FakeLLM, ScriptedReply } from "../../../src/testing/fake_llm.ts"
-import { WorkspaceTools } from "../../../src/tools/workspace.ts"
 import { git, makeCompany, person } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
-import { pipesResult } from "../../tools/terminal/helpers.ts"
 import { allGone as codexesGone, reopened } from "../codex/helpers.ts"
 import {
-  CHAT_FILES, card, fakeLlm, type HarnessOffice, makeHarness, noWorkersLeft, ROOT, status, texts,
+  CHAT_FILES, card, fakeLlm, type HarnessOffice, makeHarness, noWorkersLeft, ROOT, shellWith, status, texts,
 } from "./helpers.ts"
 
 setDefaultTimeout(120_000)
@@ -73,51 +70,6 @@ function fakeGh(): { bin: string; hold: string; calls: () => string[] } {
   fs.writeFileSync(path.join(bin, "gh"), script, { mode: 0o755 })
   const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [])
   return { bin, hold, calls }
-}
-
-/** The longest a command of `shellWith`'s may run: one that hangs fails the test fast instead. */
-const COMMAND_S = 30
-
-/** Runs each command of the employee's terminal with `/bin/sh` in the workspace, with `bin` first on its PATH, a temp
- *  HOME and no system git config, in its own process group, killed whole when its call is stopped or after its
- *  timeout (at most `COMMAND_S`). This bypasses the sandbox, whose PATH is fixed: the sandbox has its own tests. Every
- *  chunk of output goes to `onOutput`, as the sandbox's `run` passes them, and the result keeps none, so `maxOutput`
- *  has nothing to cap. Restored when the test finishes. */
-function shellWith(bin: string): void {
-  const home = tempDir()
-  const pipes = WorkspaceTools.prototype.pipes
-  const spy = spyOn(WorkspaceTools.prototype, "pipes").mockImplementation(function (this: WorkspaceTools) {
-    const real = pipes.call(this)
-    const cwd = (real.sandbox as { workspace: string }).workspace
-    const run = (argv: readonly string[], options: RunOptions): Promise<Result> =>
-      new Promise((resolve) => {
-        const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: home, LANG: "C.UTF-8", GIT_CONFIG_NOSYSTEM: "1" }
-        const child = spawn(argv[0]!, argv.slice(1), { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true })
-        child.stdout.on("data", (chunk: Buffer) => options.onOutput?.("stdout", chunk))
-        child.stderr.on("data", (chunk: Buffer) => options.onOutput?.("stderr", chunk))
-        let timedOut = false
-        const kill = () => {
-          try {
-            process.kill(-child.pid!, "SIGKILL")
-          } catch {
-            // The group has gone.
-          }
-        }
-        const timer = setTimeout(() => {
-          timedOut = true
-          kill()
-        }, Math.min(options.timeout ?? 120, COMMAND_S) * 1000)
-        options.signal?.addEventListener("abort", kill, { once: true })
-        child.on("close", (code) => {
-          clearTimeout(timer)
-          options.signal?.removeEventListener("abort", kill)
-          const cut = options.signal?.aborted ?? false
-          resolve({ ...pipesResult(cut || timedOut ? null : code, cut), timedOut })
-        })
-      })
-    return { ...real, run }
-  })
-  onTestFinished(() => spy.mockRestore())
 }
 
 /** The company files: minh, who uses Codex, lists the SOP, and may run gh, git and the project's tests; the SOP's

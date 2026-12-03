@@ -53,7 +53,8 @@ where `OPENCORP_SOCAT_BIN` points, and doctor fails when it finds none. Doctor r
 that sandbox, so one that starts but fails on a command shows only when your employee runs one.
 
 For each employee you allow MCP servers, doctor lists those servers and whether Codex and Claude Code define each,
-by name only, and warns when a harness the employee uses doesn't ([MCP servers](/instruments/#mcp-servers)).
+by name only, and warns when a harness the employee uses doesn't ([MCP servers](/instruments/#mcp-servers),
+[Give an employee GitHub](/github/)).
 
 On Linux, doctor warns when `kernel.yama.ptrace_scope` is 0, or the kernel has no Yama. Then any
 program of yours can read the memory of another, so a program your employee's command starts can read

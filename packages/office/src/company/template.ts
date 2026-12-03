@@ -20,6 +20,7 @@ import ownerYaml from "./template/people/{owner}/person.yaml" with { type: "file
 import chatYaml from "./template/shared/flows/chat.yaml" with { type: "file" }
 import compactHistoryYaml from "./template/shared/flows/compact_history.yaml" with { type: "file" }
 import driveHarnessYaml from "./template/shared/flows/drive_harness.yaml" with { type: "file" }
+import issueToPrYaml from "./template/shared/flows/issue_to_pr.yaml" with { type: "file" }
 
 const OWNER_DIR = "people/{owner}"
 const FILLED = ["company.yaml", `${OWNER_DIR}/person.yaml`]
@@ -35,6 +36,7 @@ const TEMPLATE: ReadonlyMap<string, string> = new Map<string, string>([
   ["shared/flows/chat.yaml", chatYaml],
   ["shared/flows/compact_history.yaml", compactHistoryYaml],
   ["shared/flows/drive_harness.yaml", driveHarnessYaml],
+  ["shared/flows/issue_to_pr.yaml", issueToPrYaml],
 ])
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true })
