@@ -156,9 +156,14 @@ test("an SOP's forms, a start from the home screen, its inboxes, and text and a 
   const [form] = SopForm.array().parse(await client().people.sops("minh"))
   expect([form!.name, form!.description, form!.inputs.required]).toEqual(["review", "Review a change.", ["change"]])
   const thread = Session.parse(
-    await client().people.startSop("minh", { sop: "review", inputs: { change: "PR 1" }, cwd: folder("sop") }),
+    await client().people.startSop("minh", { sop: "review", inputs: { change: "PR 1" }, cwd: folder("sop"), mode: "default" }),
   )
-  expect([thread.kind, thread.opened_by, thread.sop]).toEqual(["sop", "ngocbh", { name: "review", inputs: { change: "PR 1" } }])
+  expect([thread.kind, thread.opened_by, thread.mode, thread.sop]).toEqual([
+    "sop",
+    "ngocbh",
+    "default",
+    { name: "review", inputs: { change: "PR 1" } },
+  ])
   const inboxes = ThreadInboxes.parse(await client().sessions.inboxes(thread.id))
   expect([inboxes.message, inboxes.inboxes.map((inbox) => [inbox.name, inbox.takes])]).toEqual([
     "messages",

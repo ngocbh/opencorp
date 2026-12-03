@@ -674,14 +674,30 @@ export function createFakeOffice(
     return s
   }
   /** As the office, the employee `handle` whose SOPs `actor` starts from the home screen: 404 for no such person, 403
-   *  `forbidden` for an actor who isn't a human of the company. */
+   *  `not_allowed` unless `actor` is a human who is the CEO at HEAD or up the employee's manager chain (an agent on it
+   *  passed, never counted). */
   function employee(handle: string, actor: string) {
-    need(
+    const found = need(
       state.people.find((p) => p.handle === handle),
       `person @${handle}`,
     )
-    if (state.people.find((p) => p.handle === actor)?.kind !== "human")
-      throw fail(403, "forbidden", `only a person of the company starts @${handle}'s SOPs`)
+    const seen = new Set<string>()
+    let up = false
+    for (let at = found.manager; at && !seen.has(at); ) {
+      seen.add(at)
+      const above = state.people.find((p) => p.handle === at)
+      if (!above) break
+      if (at === actor) {
+        up = above.kind === "human"
+        break
+      }
+      at = above.manager
+    }
+    const human = state.people.find((p) => p.handle === actor)?.kind === "human"
+    if (!human || (actor !== headCeo() && !up)) {
+      const who = `only the CEO or someone @${handle} reports to, directly or up the chain`
+      throw fail(403, "not_allowed", `${who}, may start @${handle}'s SOPs`)
+    }
     return handle
   }
   /**
@@ -1590,9 +1606,11 @@ export function createFakeOffice(
       "/people/:handle/sops",
       ({ params, body, actor }) => {
         check(str(body?.sop) && str(body?.cwd), "sop and cwd must be non-empty strings")
+        check(body.mode === undefined || SessionMode.safeParse(body.mode).success, "mode: isn't an allowed value")
         const handle = employee(params.handle, actor)
         if (!body.cwd.startsWith("/")) throw fail(422, "invalid_body", `${body.cwd} isn't a folder`)
-        return Response.json(servedSession(startThread(handle, body, actor, { cwd: body.cwd })))
+        const fields = { cwd: body.cwd, mode: body.mode ?? "auto" }
+        return Response.json(servedSession(startThread(handle, body, actor, fields)))
       },
     ],
     [

@@ -99,9 +99,10 @@ export interface SessionHarness extends CardActor {
    *  not_found, 409 not_live for a session whose run has ended, 403 forbidden for anyone but the approver, and 422
    *  not_supported for a Codex session, which doesn't follow the mode yet. */
   setMode(sessionId: string, mode: SessionRecord["mode"], options?: { by?: string | null }): Promise<SessionRecord>
-  /** Starts a thread of SOP `sop` with `inputs`, as a person starts it (`PersonStart`): on the home screen, or typing
-   *  in a chat or thread; and returns it as stored. Refused as a start is (`unknown_sop`, `invalid_inputs`, `refused`,
-   *  404 not_found, 409 not_live, ...). The chat harness implements it. */
+  /** Starts a thread of SOP `sop` with `inputs`, as a person starts it (`PersonStart`): outside a chat, only the CEO
+   *  or a human up the employee's chain (403 not_allowed for anyone else), or typing in a chat or thread; and returns
+   *  it as stored. Refused as a start is (`unknown_sop`, `invalid_inputs`, `refused`, 404 not_found, 409 not_live,
+   *  ...). The chat harness implements it. */
   startSop?(sop: string, inputs: Record<string, unknown>, starter: PersonStart): Promise<SessionRecord>
   /** The forms of the SOPs a person may start as `starter` says (`PersonStart`, its folder aside), each as its start
    *  would load it; refused as that person's start is. The chat harness implements it. */
@@ -134,10 +135,11 @@ export interface SessionHarness extends CardActor {
   connectionsChanged?(): Promise<void>
 }
 
-/** How a person starts an SOP thread: on the home screen, `by` starts employee `handle`'s SOP in folder `cwd`; or
- *  typing in chat or thread `session`, `typedBy` starts it from its run `runId`. */
+/** How a person starts an SOP thread: outside a chat (HQ's person panel, the TUI's home screen), `by` starts employee
+ *  `handle`'s SOP in folder `cwd`, in `mode` (`auto` when not given); or typing in chat or thread `session`, `typedBy`
+ *  starts it from its run `runId`. */
 export type PersonStart =
-  | { readonly by: string; readonly handle: string; readonly cwd: string }
+  | { readonly by: string; readonly handle: string; readonly cwd: string; readonly mode?: SessionRecord["mode"] }
   | { readonly session: string; readonly runId: string; readonly typedBy: string }
 
 /** Whose SOPs' forms a person reads: as `PersonStart`, with no folder, which a form doesn't depend on. */

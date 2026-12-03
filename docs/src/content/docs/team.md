@@ -175,15 +175,19 @@ employee, such as `fix-bugs r1`.
 ### Starting a thread
 
 A person starts a thread, or your employee starts one from any of its chats and threads. Only a chat's or
-thread's people start threads from it.
+thread's people start threads from it. Outside a chat (the TUI's home screen, HQ's person panel), only your CEO, or a
+person your employee reports to, directly or up the chain, lists and starts its SOPs: an AI manager on the chain
+can't, but a person above it can. They pick the folder and [the mode](/instruments/#the-mode) the thread starts in
+(`auto` to begin with), and the thread answers to them. Anyone else is told who may. Inside a chat the chat's rule
+holds instead: whoever opens a chat with your employee is its approver, and starts its SOPs there with `/sop`.
 
 - **In the TUI**, `/sop` in a chat starts a thread from that chat, and "Start an SOP thread from …" in the command
   palette starts one from the thread in the pane. On the home screen, `/sop` starts one of the employee you're with,
-  in a folder you give; find it in the picker of a chat with them. Pick the SOP, then fill in the form of its inputs:
-  one field per input the flow takes from a start, required ones marked, a record or a list typed as JSON. Tab moves
-  to the next field and shift+Tab back; Enter on the last field, or ctrl+s, starts it. The office checks the inputs
-  as the run will, their types and the flow's `asserts:` both, and the form says what doesn't fit.
-- **In HQ**, an employee's panel starts one of their SOPs with the same form, in a folder you give.
+  in a folder and a mode you give; find it in the picker of a chat with them. Pick the SOP, then fill in the form of
+  its inputs: one field per input the flow takes from a start, required ones marked, a record or a list typed as
+  JSON. Tab moves to the next field and shift+Tab back; Enter on the last field, or ctrl+s, starts it. The office
+  checks the inputs as the run will, their types and the flow's `asserts:` both, and the form says what doesn't fit.
+- **In HQ**, an employee's panel starts one of their SOPs with the same form, in a folder and a mode you give.
 - **Your employee** starts one with its `sop` tools, which the chat flow grants: `sop_list` names the SOPs it may
   start from there, `sop_start` starts one with its inputs and gives the thread back at once, `sop_status` reads
   how its threads stand, `sop_message` sends one a message, and `sop_stop` stops one. Its result comes back to the
@@ -194,7 +198,8 @@ thread's people start threads from it.
   that session's mode, a copy of its session rules, its folder, company commit, connection and model, and its person:
   it never starts looser than the session it came from. Your rules files apply beside the copy, and the stricter rule
   wins. Your CEO's start in a chat someone else opened begins as a new chat does: `auto`, no session rules, the
-  company's latest commit, your employee's own model, and your CEO as its person. Only a thread's person changes its
+  company's latest commit, your employee's own model, and your CEO as its person. A start outside a chat begins the
+  same way, in the folder and mode its starter picks, with them as its person. Only a thread's person changes its
   mode or rules later.
 - **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
   thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take

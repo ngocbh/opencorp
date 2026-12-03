@@ -3,7 +3,7 @@
 // office first holds one chat, so its session and run lists have items to compare. Values (names, ids, times) aren't
 // compared: the fixture seeds its own company.
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { spawn, type ChildProcess } from "node:child_process"
+import { execFileSync, spawn, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { createOfficeClient, officeFetch } from "@opencorp/client"
@@ -83,6 +83,8 @@ class Browser {
 type Schema = { safeParse(data: unknown): { success: boolean } }
 
 const ULID = "01JA1H0000000000000000000A"
+/** Ann's password, as the fixture has it, and as the real office's Ann is given. */
+const ANN_PASSWORD = "ann's password"
 
 /** `schema` parsing data whose `id` and `*_id` strings are first made ULIDs: the fixture's sessions, cards and runs
  *  have readable ids (`S-kai`), which its Playwright tests name, and ids are values, which aren't compared. */
@@ -97,6 +99,8 @@ const readableIds = (schema: Schema): Schema => ({
  *  `item` the keys of a list's first item (null for an empty list), and `parses` is null where no schema names the
  *  route's answer. */
 type Seen = {
+  /** A refusal's message, for the steps whose message both sides must say alike. */
+  message?: string | null
   step: string
   status: number
   error: string | null
@@ -166,6 +170,8 @@ async function script(hq: Browser, code: string, cwd: string): Promise<Seen[]> {
   await step("start an unknown sop", hq.post("/api/people/minh/sops", { sop: "nope", inputs: {}, cwd }))
   await step("start in a relative folder", hq.post("/api/people/minh/sops", { sop: "nope", inputs: {}, cwd: "proj" }))
   await step("start without a folder", hq.post("/api/people/minh/sops", { sop: "nope" }))
+  await step("start in a mode the office lacks", hq.post("/api/people/minh/sops", { sop: "nope", cwd, mode: "yolo" }))
+  await step("start an unknown sop in a mode", hq.post("/api/people/minh/sops", { sop: "nope", cwd, mode: "dontAsk" }))
   // Schema only on the real side: an open question needs a model's ask_question call, which the chat doesn't make.
   await step("questions", hq.get("/api/questions"), readableIds(Question.array()))
   await step("costs", hq.get(`/api/costs?since=${encodeURIComponent(day)}`), CostReport, (b) => Object.values(b.people)[0])
@@ -211,6 +217,17 @@ async function script(hq: Browser, code: string, cwd: string): Promise<Seen[]> {
   await step("runs recent with since", hq.get(`/api/runs?${new URLSearchParams({ recent: now, since: day })}`))
   await step("unknown run", hq.get("/api/runs/NOPE"))
   await step("unknown route", hq.get("/api/no-such-route"))
+  // Ann, beside @minh under the CEO and so off his chain, signed in on another browser, lists and starts none of his
+  // SOPs, and both sides say why alike. Last before the sign-out: the fixture has one person signed in at a time.
+  const ann = new Browser(hq.origin)
+  const told = async (name: string, reply: Promise<Reply>) => {
+    const r = await reply
+    out.push({ ...seen(name, r), message: (JSON.parse(r.text) as { message?: string }).message ?? null })
+  }
+  await step("sign in as a person off an employee's chain", ann.post("/api/login", { handle: "ann", password: ANN_PASSWORD }),
+    BrowserSession)
+  await told("an employee's sops, as a person off its chain", ann.get("/api/people/minh/sops"))
+  await told("start an employee's sop, as a person off its chain", ann.post("/api/people/minh/sops", { sop: "nope", cwd }))
   await step("logout as text", hq.post("/api/logout", {}, "text/plain"))
   await step("logout", hq.post("/api/logout"), Ack)
   await step("whoami after logout", hq.get("/api/whoami"))
@@ -248,6 +265,8 @@ const EXPECTED: [string, number, string | null][] = [
   ["start an unknown sop", 422, "unknown_sop"],
   ["start in a relative folder", 422, "invalid_body"],
   ["start without a folder", 422, "invalid_body"],
+  ["start in a mode the office lacks", 422, "invalid_body"],
+  ["start an unknown sop in a mode", 422, "unknown_sop"],
   ["questions", 200, null],
   ["costs", 200, null],
   ["tree", 200, null],
@@ -270,6 +289,9 @@ const EXPECTED: [string, number, string | null][] = [
   ["runs recent with since", 422, "invalid_body"],
   ["unknown run", 404, "not_found"],
   ["unknown route", 404, "no_route"],
+  ["sign in as a person off an employee's chain", 200, null],
+  ["an employee's sops, as a person off its chain", 403, "not_allowed"],
+  ["start an employee's sop, as a person off its chain", 403, "not_allowed"],
   ["logout as text", 415, "json_required"],
   ["logout", 200, null],
   ["whoami after logout", 401, "sign_in_required"],
@@ -289,6 +311,7 @@ beforeAll(async () => {
   })
   real = new Browser(`http://127.0.0.1:${port}`)
   await chat()
+  await annJoins()
   const cwd = path.join(office.root, "pair")
   fs.mkdirSync(cwd)
   const paired = await office.opencorp(["hq", "--no-open"], { cwd })
@@ -299,6 +322,31 @@ beforeAll(async () => {
   realCode = link[2]!
 }, 90_000)
 afterAll(() => office?.stop())
+
+/** Ann, a designer under the CEO, joins the real office as the fixture's Acme has her (beside @minh, so off his
+ *  chain), with the fixture's password for her. */
+async function annJoins(): Promise<void> {
+  const company = path.join(office.home, "company")
+  fs.mkdirSync(path.join(company, "people", "ann"), { recursive: true })
+  fs.writeFileSync(
+    path.join(company, "people", "ann", "person.yaml"),
+    "handle: ann\nname: Ann\nkind: human\ntitle: Designer\nmanager: ngocbh\n",
+  )
+  const git = (...argv: string[]) =>
+    execFileSync("git", ["-c", "user.name=Contract", "-c", "user.email=contract@example.invalid", ...argv], {
+      cwd: company,
+      env: office.env,
+      stdio: "pipe",
+    })
+  git("add", "-A")
+  git("commit", "-qm", "Ann joins")
+  const res = await officeFetch({ socket: office.socket }, "/people/ann/password", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ password: ANN_PASSWORD }),
+  })
+  if (!res.ok) throw new Error(`Ann's password answered ${res.status}: ${await res.text()}`)
+}
 
 /** The chat's one prompt, and the model's reply to it. */
 const PROMPT = "Contract: who are you?"

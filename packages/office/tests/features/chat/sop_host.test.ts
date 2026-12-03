@@ -47,7 +47,7 @@ nodes:
 output: \${verdict.output.events}
 `
 
-/** minh's SOPs; kai, another employee, who lists review too; and lan, a person. */
+/** minh's SOPs; kai, another employee, who lists review too; and lan, a person, minh's manager. */
 const FILES: Record<string, unknown> = {
   ...LAN,
   "people/minh/review.yaml": REVIEW_SOP,
@@ -55,6 +55,7 @@ const FILES: Record<string, unknown> = {
   "people/minh/summarize.yaml": TASK_SOP,
   "people/minh/verdict.yaml": VERDICT_ONLY,
   "people/minh/person.yaml": person("minh", {
+    manager: "lan",
     sops: ["review", "triage", "summarize", "verdict"].map((name) => ({ flow: `${name}.yaml` })),
   }),
   "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai", sops: [{ flow: "../minh/review.yaml" }] }),

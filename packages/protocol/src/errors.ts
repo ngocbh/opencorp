@@ -55,6 +55,7 @@ export const ERROR_CODES = [
   "not_a_card",
   "not_a_chat",
   "not_a_human",
+  "not_allowed",
   "not_an_agent",
   "not_continuable",
   "not_found",

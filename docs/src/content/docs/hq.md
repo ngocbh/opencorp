@@ -89,9 +89,11 @@ question, show in HQ.
   the thread's person fills in a form for each typed inbox, such as a verdict, built from the inbox's type. A thread
   whose flow has no inbox shows none.
 - **Start an SOP**, on an employee's panel, starts one of the SOPs they list: pick it, give the folder it works in
-  (their newest session's, to begin with), and fill in its inputs. You are the new thread's person, as when you start
-  one from the TUI's home screen, and its page opens. If the office refuses the start, such as for an input that
-  doesn't fit, the form says why. HQ sends a start, its inputs with it, or a value to an inbox, of at
+  (their newest session's, to begin with) and its mode (`auto`, to begin with), and fill in its inputs. You are the
+  new thread's person, as when you start one from the TUI's home screen, and its page opens. Only your CEO and those
+  the employee reports to, directly or up the chain, have it; anyone else sees who may instead (see
+  [Starting a thread](/team/#starting-a-thread)). If the office refuses the start, such as for an input that doesn't
+  fit, the form says why. HQ sends a start, its inputs with it, or a value to an inbox, of at
   most 16 KiB; start a larger one from the TUI.
 - **A question's addressee** answers it on the page: pick an option, or type an answer. Approval cards, Codex's cards
   and cards of several pages or picks are answered in the TUI, which shows them whole. Anyone else sees who the

@@ -42,8 +42,9 @@ const RECENT = 5
 
 /**
  * A person's side panel: their fields from person.yaml, manager and reports, groups, active sessions with what each is
- * doing, their SOP and ask threads (an agent who lists SOPs has "Start an SOP"), and their recent runs. Beside the list
- * it's a complementary region; on a phone it's a full-width modal sheet over it.
+ * doing, their SOP and ask threads (an agent who lists SOPs has "Start an SOP" for the CEO and those up their chain,
+ * and says why not to anyone else), and their recent runs. Beside the list it's a complementary region; on a phone
+ * it's a full-width modal sheet over it.
  */
 export function Panel(props: {
   person: Person

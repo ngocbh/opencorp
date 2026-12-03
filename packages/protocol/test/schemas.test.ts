@@ -359,9 +359,18 @@ test("a start of an SOP thread names the SOP by its folder name and takes inputs
   for (const body of bad) expect(Schemas.StartSopRequest.safeParse(body).success).toBe(false)
 })
 
-test("a start from the home screen names the folder too, and a form or an inbox carries its JSON Schema as given", () => {
-  expect(Schemas.NewSopRequest.parse({ sop: "issue-to-pr", cwd: "/w" })).toEqual({ sop: "issue-to-pr", inputs: {}, cwd: "/w" })
-  for (const body of [{ sop: "x" }, { sop: "x", cwd: "" }, { sop: "x", cwd: "/w", session: "s" }]) {
+test("a start from the home screen names the folder and its mode too, and a form or an inbox carries its JSON Schema as given", () => {
+  expect(Schemas.NewSopRequest.parse({ sop: "issue-to-pr", cwd: "/w" })).toEqual({
+    sop: "issue-to-pr",
+    inputs: {},
+    cwd: "/w",
+    mode: "auto",
+  })
+  for (const mode of ["auto", "default", "ask", "dontAsk"] as const) {
+    expect(Schemas.NewSopRequest.parse({ sop: "x", cwd: "/w", mode }).mode).toBe(mode)
+  }
+  const wrong = [{ sop: "x" }, { sop: "x", cwd: "" }, { sop: "x", cwd: "/w", session: "s" }, { sop: "x", cwd: "/w", mode: "yolo" }]
+  for (const body of [...wrong, { sop: "x", cwd: "/w", mode: null }]) {
     expect(Schemas.NewSopRequest.safeParse(body).success).toBe(false)
   }
   const inputs = { $defs: { change: { type: "object" } }, properties: { change: { $ref: "#/$defs/change" } }, type: "object" }

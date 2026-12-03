@@ -59,13 +59,14 @@ nodes:
 output: \${verdict.output.events}
 `
 
-/** minh's SOPs, and lan, a person who may prompt minh's chats. */
+/** minh's SOPs, and lan, minh's manager, a person who may prompt minh's chats. */
 const FILES: Record<string, unknown> = {
   ...LAN,
   "people/minh/summarize.yaml": TASK_SOP,
   "people/minh/review.yaml": REVIEW_SOP,
   "people/minh/verdicts.yaml": VERDICTS_SOP,
   "people/minh/person.yaml": person("minh", {
+    manager: "lan",
     sops: [{ flow: "summarize.yaml" }, { flow: "review.yaml" }, { flow: "verdicts.yaml" }],
   }),
 }

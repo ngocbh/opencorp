@@ -6,8 +6,8 @@ import { useDialog } from "../../ui/dialog"
 import { useToast } from "../../ui/toast"
 import { errorMessage } from "../../util/error"
 
-/** What each mode lets the chat's agent do, in one line. */
-const MEANING: Record<SessionMode, string> = {
+/** What each mode lets a chat's or thread's agent do, in one line. */
+export const MODE_MEANING: Record<SessionMode, string> = {
   auto: "Runs read-only commands and workspace file changes; Auto's check judges the rest",
   default: "Runs read-only commands; asks before anything else",
   ask: "Asks before every command no rule allows",
@@ -39,7 +39,7 @@ export function DialogMode(props: { sessionID: string }) {
   return (
     <DialogSelect<SessionMode>
       title="Chat mode"
-      options={SessionMode.options.map((mode) => ({ title: mode, value: mode, description: MEANING[mode] }))}
+      options={SessionMode.options.map((mode) => ({ title: mode, value: mode, description: MODE_MEANING[mode] }))}
       current={permission.mode(props.sessionID) ?? undefined}
       onSelect={(option) => void pick(option.value)}
     />

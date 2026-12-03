@@ -871,7 +871,8 @@ test("a thread's person or the CEO stops it, kept as who did; anyone else is ref
       "people/ava/person.yaml": { handle: "ava", name: "Ava", kind: "human", title: "R", manager: CEO },
       "people/bo/person.yaml": { handle: "bo", name: "Bo", kind: "human", title: "R", manager: CEO },
       "people/minh/summarize.yaml": TASK_SOP,
-      "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }] }),
+      // ava starts minh's thread outside a chat: minh reports to her.
+      "people/minh/person.yaml": person("minh", { manager: "ava", sops: [{ flow: "summarize.yaml" }] }),
     },
   })
   const company = h.office.paths.company
@@ -1063,7 +1064,8 @@ test("an SOP thread's person or the CEO dismisses its result; anyone else is ref
       "people/ava/person.yaml": { handle: "ava", name: "Ava", kind: "human", title: "R", manager: CEO },
       "people/bo/person.yaml": { handle: "bo", name: "Bo", kind: "human", title: "R", manager: CEO },
       "people/minh/summarize.yaml": TASK_SOP,
-      "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }] }),
+      // ava starts minh's thread outside a chat: minh reports to her.
+      "people/minh/person.yaml": person("minh", { manager: "ava", sops: [{ flow: "summarize.yaml" }] }),
     },
   })
   const company = h.office.paths.company
@@ -1179,33 +1181,50 @@ test("a person starts an SOP thread from a chat's newest run, typed there; the b
   await h.harness.end(chat.id)
 })
 
-/** An office whose minh lists a summary and a review, with ava, a person who isn't the CEO; its socket takes tokens. */
+/** An office whose minh lists a summary and a review and reports to ava, a person who isn't the CEO, beside bo, minh's
+ *  peer; its socket takes tokens. */
 async function sopOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   const h = await makeHarness(fake, {
     files: {
       "people/ava/person.yaml": { handle: "ava", name: "Ava", kind: "human", title: "R", manager: CEO },
+      "people/bo/person.yaml": { handle: "bo", name: "Bo", kind: "human", title: "R", manager: "ava" },
       "people/minh/summarize.yaml": TASK_SOP,
       "people/minh/review.yaml": REVIEW_SOP,
-      "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }, { flow: "review.yaml" }] }),
+      "people/minh/person.yaml": person("minh", {
+        manager: "ava",
+        sops: [{ flow: "summarize.yaml" }, { flow: "review.yaml" }],
+      }),
     },
   })
   const company = h.office.paths.company
-  const [ceo, ava] = [newToken(), newToken()]
+  const [ceo, ava, bo] = [newToken(), newToken(), newToken()]
   giveDevice(company, CEO, "mac", ceo)
   giveDevice(company, "ava", "pc", ava)
+  giveDevice(company, "bo", "pc", bo)
   const { sock } = await served(h.office, { tokens: true })
-  return { h, sock, ceo, ava }
+  return { h, sock, ceo, ava, bo }
 }
+
+/** Who may start minh's SOPs outside a chat, said when anyone else tries. */
+const NOT_ALLOWED = "only the CEO or someone @minh reports to, directly or up the chain, may start @minh's SOPs"
 
 /** GETs `target` as the person `token` names. */
 function getAs(sock: string, target: string, token: string): Promise<Reply> {
   return request(sock, "GET", target, { headers: bearer(token) })
 }
 
-test("the SOPs a person may start come with their forms: from the home screen at HEAD, from a chat as its people only", async () => {
-  const { h, sock, ceo, ava } = await sopOffice(await fakeLlm())
+test("the SOPs a person may start come with their forms: outside a chat at HEAD, from a chat as its people only", async () => {
+  const { h, sock, ceo, ava, bo } = await sopOffice(await fakeLlm())
   const home = await getAs(sock, "/people/minh/sops", ava)
   expect(home.status).toBe(200)
+  expect((await getAs(sock, "/people/minh/sops", ceo)).json()).toEqual(home.json())
+  // bo, minh's peer, is neither the CEO nor up minh's chain.
+  const peer = await getAs(sock, "/people/minh/sops", bo)
+  expect([peer.status, errorOf(peer), (peer.json() as { message: string }).message]).toEqual([
+    403,
+    "not_allowed",
+    NOT_ALLOWED,
+  ])
   const forms = z.array(SopForm).parse(home.json())
   expect(forms.map((form) => form.name)).toEqual(["summarize", "review"])
   expect(forms[0]!.inputs).toEqual({
@@ -1232,13 +1251,28 @@ test("the SOPs a person may start come with their forms: from the home screen at
   await h.harness.end(chat.id)
 })
 
-test("a person starts an SOP thread from the home screen in a folder; its inputs are checked first, and it answers to them", async () => {
+test("a person starts an SOP thread outside a chat in a folder; its inputs are checked first, and it answers to them", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Summed up." })
-  const { h, sock, ava } = await sopOffice(fake)
+  const { h, sock, ceo, ava, bo } = await sopOffice(fake)
   const start = (body: unknown, token = ava) => post(sock, "/people/minh/sops", body, bearer(token))
   const bad = await start({ sop: "summarize", inputs: { task: "Sum up." } })
   expect([bad.status, errorOf(bad)]).toEqual([422, "invalid_body"])
+  const noMode = await start({ sop: "summarize", inputs: { task: "Sum up." }, cwd: h.folder, mode: "yolo" })
+  expect([noMode.status, errorOf(noMode), (noMode.json() as { message: string }).message]).toEqual([
+    422,
+    "invalid_body",
+    "mode: isn't an allowed value",
+  ])
+  // bo, minh's peer, is refused before the folder or the inputs are looked at.
+  const peer = await start({ sop: "summarize", inputs: { task: 5 }, cwd: "/" }, bo)
+  expect([peer.status, errorOf(peer), (peer.json() as { message: string }).message]).toEqual([
+    403,
+    "not_allowed",
+    NOT_ALLOWED,
+  ])
+  const nobody = await post(sock, "/people/minh/sops", { sop: "summarize", inputs: { task: "Sum up." }, cwd: h.folder })
+  expect([nobody.status, errorOf(nobody)]).toEqual([401, "unauthenticated"])
   const wrong = await start({ sop: "summarize", inputs: { task: 5 }, cwd: h.folder })
   expect([wrong.status, errorOf(wrong)]).toEqual([422, "invalid_inputs"])
   expect((wrong.json() as { message: string }).message).toBe(
@@ -1254,6 +1288,13 @@ test("a person starts an SOP thread from the home screen in a folder; its inputs
   expect(thread.cwd).toBe(fs.realpathSync(h.folder))
   await waitFor(() => chatStatus(h, thread.id) === "ended", { what: "the thread's end" })
   expect(h.store.getSession(thread.id)!.result).toBe("Summed up.")
+  // The CEO starts one in the mode they pick.
+  fake.script({ content: "Summed up again." })
+  const picked = await start({ sop: "summarize", inputs: { task: "Sum up." }, cwd: h.folder, mode: "default" }, ceo)
+  expect(picked.status).toBe(200)
+  const strict = Session.parse(picked.json())
+  expect([strict.opened_by, strict.mode, h.store.getSession(strict.id)!.mode]).toEqual([CEO, "default", "default"])
+  await waitFor(() => chatStatus(h, strict.id) === "ended", { what: "the thread's end" })
 })
 
 test("an SOP thread's inboxes: which take text, which take values of what schema, and which is its message inbox", async () => {

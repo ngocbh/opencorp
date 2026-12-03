@@ -351,8 +351,8 @@ export async function sessionSops(ctx: RequestContext, params: Params) {
   return harnessCall(() => actor.sopForms!({ session: session.id, runId, typedBy }))
 }
 
-/** The SOPs of employee `handle` the request's person may start from the home screen, as listed at HEAD, each with its
- *  start's form (`sopForms`); 403 `forbidden` for someone who isn't a human of the company. */
+/** The SOPs of employee `handle` the request's person may start outside a chat, as listed at HEAD, each with its
+ *  start's form (`sopForms`); 403 `not_allowed` for anyone but the CEO or a human up the employee's chain. */
 export function personSops(ctx: RequestContext, params: Params) {
   const actor = harness(ctx, "GET /people/:handle/sops")
   if (actor.sopForms === undefined) throw new HttpError(422, "not_supported", "this office starts no SOP threads")
@@ -360,15 +360,16 @@ export function personSops(ctx: RequestContext, params: Params) {
   return harnessCall(() => actor.sopForms!({ by, handle: params.handle! }))
 }
 
-/** Start an SOP thread of employee `handle` from the home screen, as the request's person, in folder `cwd`
- *  (`startSop`): the new thread, stored queued, its person the one who started it. Refused as a start is refused, a
- *  folder the office can't use with 422 `unsafe_workspace`, and inputs that don't fit with 422 `invalid_inputs`. */
+/** Start an SOP thread of employee `handle` outside a chat, as the request's person, in folder `cwd` and mode `mode`
+ *  (`startSop`): the new thread, stored queued, its person the one who started it. Refused as a start is refused: 403
+ *  `not_allowed` for anyone but the CEO or a human up the employee's chain, a folder the office can't use with 422
+ *  `unsafe_workspace`, and inputs that don't fit with 422 `invalid_inputs`. */
 export function newSop(ctx: RequestContext, params: Params, body: unknown) {
-  const { sop, inputs, cwd } = body as z.output<typeof NewSopRequest>
+  const { sop, inputs, cwd, mode } = body as z.output<typeof NewSopRequest>
   const actor = harness(ctx, "POST /people/:handle/sops")
   if (actor.startSop === undefined) throw new HttpError(422, "not_supported", "this office starts no SOP threads")
   const by = actingPerson(ctx)
-  return harnessCall(() => actor.startSop!(sop, inputs, { by, handle: params.handle!, cwd }))
+  return harnessCall(() => actor.startSop!(sop, inputs, { by, handle: params.handle!, cwd, mode }))
 }
 
 /** SOP thread `id`'s inboxes, as its flow declares them (`inboxes`): what each takes, a typed one's JSON Schema among
