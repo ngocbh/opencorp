@@ -3,8 +3,13 @@ import fs from "node:fs"
 import { PassThrough } from "node:stream"
 import { expect, onTestFinished, test } from "bun:test"
 import {
+  BackgroundCancelled,
+  BackgroundDetached,
+  BackgroundTimedOut,
+  backgroundEnd,
   ChangeIdReusedError,
   FileMemory,
+  isBackgroundEnd,
   MemoryBase,
   MemoryBusyError,
   type MemoryContract,
@@ -15,6 +20,7 @@ import { isPending, isReportedToolError, pending, ReportedToolError, ToolSet } f
 import { z } from "zod"
 import { Channel, ChannelClosed, FrameTooLarge, type Frame } from "../../../src/runtime/worker/channel.ts"
 import { groupSpecs, toolSpec } from "../../../src/runtime/worker/job.ts"
+import { abortWhy } from "../../../src/util/aborts.ts"
 import {
   answerRequest,
   ASK_KEYS,
@@ -830,7 +836,105 @@ test("a remote tool sends its call id", async () => {
     name: "shout",
     args: { text: "hi" },
     call_id: "r1/reply/1/0",
+    attempt: 1,
   })
+})
+
+/** A slow office tool whose calls may move to the background: each call waits until `end` ends it, or its signal
+ *  aborts, which `aborted` records by why; it signs its calls `slow <call>` and returns `{reply, note}` texts. */
+function slowTool() {
+  const ends = new Map<string, () => void>()
+  const aborted: (string | null)[] = []
+  const seen: { attempt?: number; background?: boolean }[] = []
+  const tool: OfficeTool = {
+    description: "Take a while.",
+    parameters: { type: "object", properties: { text: { type: "string" } } },
+    resumable: true,
+    background: { wait: 1, max_wait: 60, time_limit: null },
+    onYield: (callId) => ({ label: `slow ${callId.split("/")[2]}`, text: "half done" }),
+    call: (_args, options = {}) => {
+      seen.push({ attempt: options.attempt, background: options.background })
+      return new Promise((resolve) => {
+        ends.set(options.callId!, () => resolve(backgroundEnd({ reply: "done now", note: "done later" })))
+        options.signal?.addEventListener("abort", () => {
+          aborted.push(abortWhy(options.signal))
+          resolve("stopped")
+        })
+      })
+    },
+  }
+  return { tool, ends, aborted, seen }
+}
+
+test("a background spec gives yian the tool's window and limit, and its calls' labels come from the office", async () => {
+  const frames = recordFrames()
+  const slow = slowTool()
+  const rpc = await officeEnd(new BaseHandlers({ tools: { toolbox: { slow: slow.tool } } }))
+  const spec = toolSpec("slow", slow.tool)
+  expect(spec).toMatchObject({ resumable: true, background: { wait: 1, max_wait: 60, time_limit: null } })
+  const remote = remoteTool(rpc, "toolbox", spec)
+  expect(remote.resumable).toBe(true)
+  expect(remote.background).toMatchObject({ wait: 1, maxWait: 60, timeLimit: null })
+  const signal = new AbortController().signal
+  const said = await remote.background!.onYield!({}, { callId: "r1/reply/3/0", signal } as never)
+  expect(said).toEqual({ label: "slow 3", text: "half done" })
+  expect(sentFrames(frames, "tool_yield")[0]).toEqual(
+    { type: "tool_yield", id: 1, group: "toolbox", name: "slow", call_id: "r1/reply/3/0" },
+  )
+})
+
+test("a call in background mode says so, ends as yian's backgroundEnd, and an abort tells the office why", async () => {
+  const frames = recordFrames()
+  const slow = slowTool()
+  const rpc = await officeEnd(new BaseHandlers({ tools: { toolbox: { slow: slow.tool } } }), { concurrent: true })
+  const tools = new ToolSet({ toolbox: [remoteTool(rpc, "toolbox", toolSpec("slow", slow.tool))] })
+  const moved = new AbortController()
+  const background = { handle: "r1/reply/1/0", moved: moved.signal, progress: () => {}, note: async () => ({ sent: false }) }
+  const ending = tools.invoke("slow", { text: "x" }, { callId: "r1/reply/1/0", attempt: 2, background })
+  await waitFor(() => slow.ends.has("r1/reply/1/0"), { what: "the office's call" })
+  expect(slow.seen).toEqual([{ attempt: 2, background: true }])
+  slow.ends.get("r1/reply/1/0")!()
+  const end = await ending
+  expect(isBackgroundEnd(end)).toBe(true)
+  expect(end).toMatchObject({ reply: "done now", note: "done later" })
+  // Its signal aborts: the office's call aborts with why, and a later reply is dropped.
+  for (const [reason, why] of [
+    [new BackgroundDetached(), "detached"],
+    [new BackgroundCancelled("host"), "cancelled"],
+    [new BackgroundTimedOut(60), "timed_out"],
+    [new Error("the run stopped"), "stopped"],
+  ] as const) {
+    const abort = new AbortController()
+    const callId = `r1/reply/${why}/0`
+    const call = tools.invoke("slow", { text: "x" }, { callId, signal: abort.signal, background })
+    await waitFor(() => slow.ends.has(callId), { what: "the office's call" })
+    abort.abort(reason)
+    expect(await rejection(call)).toBe(reason)
+    await waitFor(() => slow.aborted.length > 0 && slow.aborted.at(-1) === why, { what: `the ${why} abort` })
+  }
+  const aborts = sentFrames(frames, "tool_abort").map((frame) => frame.why)
+  expect([...new Set(aborts)]).toEqual(["detached", "cancelled", "timed_out", "stopped"])
+})
+
+test("the office's end of a worker aborts each tool call in flight as detached when the worker is gone", async () => {
+  const slow = slowTool()
+  const handlers = new BaseHandlers({ tools: { toolbox: { slow: slow.tool } } })
+  const worker = workerFor(handlers, { groups: groupSpecs({ toolbox: { slow: slow.tool } }) })
+  const sent: Frame[] = []
+  const requests = new OfficeRequests({ send: async (frame) => void sent.push(frame) })
+  const call = { type: "tool_call", id: 4, group: "toolbox", name: "slow", args: {}, call_id: `${worker.job.run_id}/n/1/0` }
+  expect(requests.take(call, handlers, worker)).toBe(true)
+  await waitFor(() => slow.ends.size === 1, { what: "the call" })
+  requests.detachAll()
+  await waitFor(() => sent.length === 1, { what: "the reply" })
+  expect(slow.aborted).toEqual(["detached"])
+  // A worker's abort of a call names it by its request id.
+  const again = { ...call, id: 5, call_id: `${worker.job.run_id}/n/2/0` }
+  requests.take(again, handlers, worker)
+  await waitFor(() => slow.ends.size === 2, { what: "the second call" })
+  expect(requests.take({ type: "tool_abort", id: 5, why: "cancelled" }, handlers, worker)).toBe(true)
+  await waitFor(() => slow.aborted.length === 2, { what: "the abort" })
+  expect(slow.aborted).toEqual(["detached", "cancelled"])
 })
 
 test("a pending handler result is a pending reply", async () => {

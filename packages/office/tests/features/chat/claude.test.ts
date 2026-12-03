@@ -180,26 +180,27 @@ async function claudeTurn() {
 const interrupted = (h: Awaited<ReturnType<typeof claudeTurn>>["h"]) =>
   h.claude!.fake.log().some((e) => e.dir === "in" && e.msg?.request?.subtype === "interrupt")
 
-test("Esc in the chat reaches a running Claude Code turn through the call's interrupt, and the call replies with it", async () => {
+test("Esc in the chat moves a running Claude Code turn's call to the background, and the turn goes on", async () => {
   const { fake, h, s, listed } = await claudeTurn()
   await h.harness.interrupt(s.id)
-  await waitFor(() => interrupted(h), { what: "Claude Code's interrupt" })
   await waitFor(() => h.store.getSession(s.id)?.status === "idle", { what: "the chat's turn to end" })
   const log = fs.readFileSync(path.join(h.office.paths.runs, h.store.getSession(s.id)!.run_ids.at(-1)!, "log.jsonl"), "utf8")
-  // The call's own reply, with what Claude Code said before the interrupt, is what the run recorded.
-  expect(log).toContain("Reading the build files.")
-  expect(log).toContain("[interrupted]")
-  expect(log).toContain("The owner interrupted you (Esc)")
-  expect(h.office.instruments.list(s.id).find((i) => i.id === listed.id)?.status).toBe("idle")
-  // The agent ended interrupted: no model call came after the tool's reply.
+  // The call moved, signed by its session's turns, and the agent ended interrupted.
+  expect(log).toContain("Still running in the background as `claude 1 turn 1`")
+  expect(interrupted(h)).toBe(false)
+  expect(h.office.instruments.list(s.id).find((i) => i.id === listed.id)?.status).toBe("running")
   expect(fake.requests()).toHaveLength(1)
 })
 
-test("a worker that dies while the employee waits on Claude Code stops the Claude Code turn it started", async () => {
+test("a worker that dies while the employee waits on Claude Code lets its call go: the turn goes on", async () => {
   const { h, s } = await claudeTurn()
   h.registry.get(s.id)!.kill()
-  await waitFor(() => interrupted(h), { what: "Claude Code's interrupt" })
-  await waitFor(() => h.office.instruments.list(s.id)[0]?.status === "idle", { what: "the turn's end" })
+  // The run resumes, and its call, sent again under its id, takes up the same turn: nothing is sent twice.
+  await waitFor(() => h.registry.get(s.id) !== undefined, { what: "the resumed worker" })
+  await Bun.sleep(500)
+  expect(interrupted(h)).toBe(false)
+  expect(h.office.instruments.list(s.id)[0]?.status).toBe("running")
+  expect(starts(h.claude!)).toHaveLength(1)
 })
 
 test("after an office restart, history reads the Claude Code session's record, and send resumes it", async () => {

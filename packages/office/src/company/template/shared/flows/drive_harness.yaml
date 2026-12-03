@@ -4,10 +4,11 @@
 # the flow; the task says where in that folder the work is. What people send to `messages` while it works steers the
 # driver, and an interrupt of that inbox (Esc) stops it and the harness turn its call waits on.
 #
-# A resume never repeats a start or a message: each call with a recorded result is replayed, and the harness tools
-# aren't resumable, so a call a crash cut off is never sent again. The driver reads that its outcome is unknown, and
-# checks the session's record before it starts or sends anything again. The harness sessions outlive an office
-# restart: a resumed run finds its session by name, reads its record, and its next message continues it.
+# A resume never repeats a start or a message: each call with a recorded result is replayed, and a start or send a
+# crash cut off is sent again under its call id, which the instrument knows: it replies with the session as it is,
+# never sending twice. The driver's calls run in the foreground (no `background_tools`): its answer ends the run, which
+# would cancel a turn left in the background. The harness sessions outlive an office restart: a resumed run finds its
+# session by name, reads its record, and its next message continues it.
 id: drive_harness
 name: drive_harness
 description: Hand a task to Codex or Claude Code, and see it through.

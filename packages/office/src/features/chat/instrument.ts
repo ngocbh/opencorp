@@ -2,27 +2,21 @@
  *  (`HarnessInstrument`), each the chat's own child session (its sessions' `startInstrument`), under the employee's
  *  permission, with the owner's word winning; each listed as the chat's instrument, with its record in the chat's
  *  `<kind>/<session id>/` folder. After an office restart, a session the stop cut off continues on the employee's next
- *  message, the same child session on the harness's own session (its sessions' `resumeInstrument`). The note of a turn
- *  the employee was told runs on, once it ends, goes to the session's actor (`onEnded`), and after a restart the actor
- *  holds a note of each one still owed (`restoreHarnessNotes`). The images the employee sends with a message are the
- *  chat's own, found by their ids in its runs (`chatImages`). */
-import fs from "node:fs"
+ *  message, the same child session on the harness's own session (its sessions' `resumeInstrument`). A `start` or `send`
+ *  may run as a background call (yian's), whose end reaches the run as its end note; one whose worker let it go and whose
+ *  turn ends with no call waiting tells the session's actor (`onUnattached`). The images the employee sends with a
+ *  message are the chat's own, found by their ids in its runs (`chatImages`). */
 import path from "node:path"
 import { type FileRef, readRunMedia } from "@ngocbh/yian/run"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 import type { SessionRecord, Store } from "../../runtime/store/store.ts"
-import { CLAUDE } from "../../tools/claude/instrument.ts"
-import { CODEX } from "../../tools/codex/tools.ts"
 import {
   HarnessInstrument,
   HarnessStopping,
   type HarnessThread,
-  restoredNote,
   type ThreadEvents,
-  type TurnEnded,
 } from "../../tools/harness/instrument.ts"
-import { loadRecord } from "../../tools/harness/record.ts"
 import type { Harness } from "../../tools/harness/tools.ts"
 import type { SentImage } from "../../tools/harness/user.ts"
 import { checkFolder, makePrivateFolder } from "../../util/private_files.ts"
@@ -108,43 +102,11 @@ export async function chatImages(
   return images
 }
 
-/** The notes a restart may have cost the chat at `folder`: each note of a turn's end a Codex or Claude Code session's
- *  record still owes the employee, as it was written, or `restoredNote` for a turn the stop cut off, under that note's
- *  key, so a note the run already has is never sent twice, and signed by the session's name. Oldest session first,
- *  each one's notes in order. A record that can't be read gives none. */
-export function restoreHarnessNotes(folder: string): { text: string; key: string; author: string }[] {
-  return [CODEX, CLAUDE].flatMap((harness) => {
-    const dir = path.join(folder, harness.kind)
-    let names: string[]
-    try {
-      names = fs.readdirSync(dir)
-    } catch {
-      return []
-    }
-    const sessions: { notes: { text: string; key: string; author: string }[]; started: string }[] = []
-    for (const name of names) {
-      let record: ReturnType<typeof loadRecord>
-      try {
-        record = loadRecord(harness, path.join(dir, name))
-      } catch {
-        continue
-      }
-      const { meta } = record
-      const notes = (meta.told ?? []).map(({ key, text }) => ({
-        text: text ?? restoredNote(harness, meta, key), key, author: meta.name,
-      }))
-      sessions.push({ notes, started: meta.started })
-    }
-    sessions.sort((a, b) => a.started.localeCompare(b.started))
-    return sessions.flatMap((session) => session.notes)
-  })
-}
-
 /** A main chat's instrument of one harness, as its harness binds it (see the module). */
 export class EmployeeInstrument {
   readonly #instrument: HarnessInstrument
-  /** Who gets the notes of turns that ended: the session's actor. */
-  #onEnded: ((note: TurnEnded) => void) | null = null
+  /** Who hears of a turn that ended while no call waited on it: the session's actor. */
+  #onUnattached: (() => void) | null = null
 
   constructor(harness: Harness, o: EmployeeInstrumentOptions) {
     const { chat, sessions, instruments, speakers } = o
@@ -184,20 +146,22 @@ export class EmployeeInstrument {
       list: (listing) => instruments.add(chat.id, listing),
       changed: (id) => instruments.updated(chat.id, id),
       remove: (id) => instruments.remove(chat.id, id),
-      ended: (note) => this.#onEnded?.(note),
       images: (ids) => chatImages(o.runs, sessions.store.getSession(chat.id)?.run_ids ?? [], ids),
+      background: true,
+      unattached: () => this.#onUnattached?.(),
     })
   }
 
-  /** Gives `listener` (the session's actor) the note of each turn the employee was told runs on, once it ends; it
-   *  replaces any listener before it. */
-  onEnded(listener: (note: TurnEnded) => void): void {
-    this.#onEnded = listener
+  /** Gives `listener` (the session's actor) each end of a turn whose background call its worker let go, so the run
+   *  moves on and takes it; it replaces any listener before it. */
+  onUnattached(listener: () => void): void {
+    this.#onUnattached = listener
   }
 
-  /** The run has the note under `key`: the session's record owes it no more, so a restart never sends it again. */
-  delivered(key: string): void {
-    this.#instrument.delivered(key)
+  /** Whether yian call `callId` is a `start` or `send` this instrument, or an earlier office's, sent
+   *  (`HarnessInstrument.ran`): sent again, it only takes up that turn. */
+  ran(callId: string): boolean {
+    return this.#instrument.ran(callId)
   }
 
   /** The model-facing tools: the harness's group. */

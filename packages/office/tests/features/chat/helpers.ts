@@ -1156,6 +1156,7 @@ export function scriptedWorker(o: ChatOffice): ScriptedWorker[] {
       },
       stop: async () => true,
       follow: async () => true,
+      holdNotes: async () => true,
       // As a parked worker that sees its channel close: it exits 0.
       closeChannel: () => {
         gone ??= Promise.resolve().then(() => {

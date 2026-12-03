@@ -241,11 +241,12 @@ export const Message = z.strictObject({
    */
   author: Handle.nullable().default(null),
   /**
-   * The instrument whose note this user message is (`isInstrumentNote`): one the office wrote to the agent about its
-   * own work, such as a shell's command that ended, signed by that instrument (its id in the chat's instruments and its
-   * name there, `shell 1`). Only the office sets it. Null for every other message.
+   * The instrument work whose note this user message is (`isInstrumentNote`): one the run wrote to the agent about its
+   * own work, such as a shell's command that ran in the background and ended, signed by that work's label (`shell 1 cmd
+   * 2`, `codex 1 turn 1`), with the background call's handle as its id. Only the office sets it. Null for every other
+   * message.
    */
-  instrument: z.strictObject({ id: Ulid, name: z.string().min(1) }).nullable().default(null),
+  instrument: z.strictObject({ id: z.string().min(1), name: z.string().min(1) }).nullable().default(null),
   /**
    * A user message of a yian chat that waits in its run's inbox: no turn has taken it and the running reply hasn't
    * read it as a steer. Once the run reads it, `message.updated` sends it again with this false, under the same id.

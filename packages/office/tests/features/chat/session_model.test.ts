@@ -1388,26 +1388,6 @@ test("a subscription whose connection breaks as its run starts is still counted 
   expect(h.store.listUsage(s.id).map((u) => [u.subscription, u.unpriced])).toEqual([[true, true]])
 })
 
-test("a subscription chat priced past the cap is never held: a note starts a model call", async () => {
-  const o = await chatOffice(await fakeLlm())
-  await subscribe(o, "chatgpt", { "gpt-sub": { input: 15, output: 75 } })
-  const workers = scriptedWorker(o)
-  const sid = await newSession(o, { connection: "chatgpt" })
-  const actor = makeActor(o, sid)
-  await actor.start()
-  const first = workers[0]!
-  modelCall(first, "gpt-sub", 1_000_000, 0)
-  await charged(o, sid)
-  first.handlers.result(first.worker, waitingResult(actor.runId!))
-  first.handlers.exited(first.worker, 0)
-  await waitFor(() => !actor.hasWorker && session(o, sid).status === "idle", { what: "the session at rest" })
-  expect(session(o, sid).capped).toBe(false)
-  actor.note("shell 1: `make` ended, exit 0", "terminal:sh:1", "shell 1")
-  await waitFor(() => workers.length === 2, { what: "the note's job" })
-  expect(workers[1]!.job).toMatchObject({ kind: "advance", advance: true })
-  expect(workers[1]!.job.deliver).toMatchObject([{ op: "send", key: "terminal:sh:1" }])
-})
-
 test("a subscription run is recorded on it and resumed and learned from on the same sign in", async () => {
   const h = await makeHarness(await fakeLlm())
   const auth = await subscribe(h, "chatgpt", { "gpt-sub": { input: 15, output: 75 } })

@@ -20,6 +20,7 @@ import type { WorkspaceTools } from "../../tools/workspace.ts"
 import type { SopHost } from "../../tools/sops.ts"
 import type { AskHost } from "../../tools/work.ts"
 import {
+  type BackgroundLabels,
   type Delivery,
   groupSpecs,
   type Job,
@@ -82,10 +83,10 @@ type Workspace = Pick<WorkspaceTools, "call" | "interrupt">
 /** What the session actor and the approvals use of a main chat's terminal. */
 type Shells = Pick<
   EmployeeTerminal,
-  "tools" | "bind" | "plan" | "where" | "interruptWaits" | "close" | "onEnded" | "delivered"
+  "tools" | "bind" | "plan" | "where" | "interruptWaits" | "close" | "onUnattached" | "ran"
 >
 /** What the session actor uses of a main chat's Codex or Claude Code instrument. */
-type Harnessed = Pick<EmployeeInstrument, "tools" | "cutCalls" | "close" | "suspend" | "onEnded" | "delivered">
+type Harnessed = Pick<EmployeeInstrument, "tools" | "cutCalls" | "close" | "suspend" | "onUnattached" | "ran">
 
 /** What a run's tool groups are built for: the session, the run, how its tools ask questions, and the permissions
  *  its terminal's commands run under. */
@@ -128,6 +129,18 @@ export interface RunSpec {
   readonly codex?: Harnessed
   readonly claude?: Harnessed
   readonly parent?: SpecParent | null
+  /** Whom the run's background calls may not sign as: the people at the pinned commit, and the stems the instruments
+   *  keep (`INSTRUMENT_STEMS`). */
+  readonly labels?: BackgroundLabels
+}
+
+/** The label stems kept for the instruments' own tools: a background call of any other tool may not sign as a shell,
+ *  or as a Codex or Claude Code session (yian's `background.reserved`, which matches a label's stem). The instruments
+ *  sign their calls `shell 1 cmd`, `codex 1 turn` and `claude 1 turn`, which yian numbers. */
+export const INSTRUMENT_STEMS: Readonly<Record<string, readonly string[]>> = {
+  shell: ["terminal_run"],
+  codex: ["codex_start", "codex_send"],
+  claude: ["claude_start", "claude_send"],
 }
 
 /** The run that starts a session's fresh runs, its node if one node did, how, and the label it knows them by. */
@@ -223,7 +236,16 @@ export function mainSpec({
     terminal,
     ...(codex === undefined ? {} : { codex }),
     ...(claude === undefined ? {} : { claude }),
+    labels: backgroundLabels(repo),
   }
+}
+
+/** Whom a main chat's background calls may not sign as: each person of `repo`, by handle and by name, and the
+ *  instruments' stems. */
+function backgroundLabels(repo: CompanyRepo): BackgroundLabels {
+  const people = [...repo.people.values()].flatMap((person) => [person.handle, person.name])
+  const reserved = Object.fromEntries(Object.entries(INSTRUMENT_STEMS).map(([stem, tools]) => [stem, [...tools]]))
+  return { people: [...new Set(people.filter((name) => name !== ""))], reserved }
 }
 
 /**
@@ -559,6 +581,7 @@ export function chatJob(
     deliver = [],
     advance = true,
     keep = false,
+    holdNotes = false,
   }: {
     kind: "chat" | "advance"
     session: SessionRecord
@@ -572,6 +595,7 @@ export function chatJob(
     deliver?: Delivery[]
     advance?: boolean
     keep?: boolean
+    holdNotes?: boolean
   },
 ): Job {
   return parseJob({
@@ -596,5 +620,7 @@ export function chatJob(
     deliver,
     advance,
     keep,
+    background: spec.labels ?? null,
+    hold_notes: holdNotes,
   })
 }

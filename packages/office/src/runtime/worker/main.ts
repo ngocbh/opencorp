@@ -16,8 +16,13 @@ import {
   withdraw,
 } from "@ngocbh/yian"
 import {
+  cancelBackground,
+  disposeBackground,
   type EventHook,
+  holdNotes,
   inspectRun,
+  type NoteEvent,
+  type NoteHold,
   iterRunRecords,
   iterRunRecordsBackwards,
   LiveChannel,
@@ -38,6 +43,7 @@ import { RunMedia, type StoredFile } from "./media.ts"
 import { RemoteMemory } from "./remote_memory.ts"
 import {
   askUserStub,
+  BACKGROUND_NOTE,
   errnoFields,
   errorMessage,
   errorName,
@@ -98,6 +104,7 @@ type Outcome =
       already_read?: number[]
       already_withdrawn?: number[]
       turn_over?: boolean
+      handles?: string[]
     }
   | { refused: string }
   | { failed: string }
@@ -277,6 +284,11 @@ function applier(
         }
         case "cancel":
           return { seq: null, closed: (await cancel(log, options)).map((call) => call.callId) }
+        case "cancel_background": {
+          const named = delivery.handles === undefined ? {} : { handles: delivery.handles }
+          const cut = await cancelBackground(log, delivery.inbox, { ...options, ...named, by: delivery.by ?? null })
+          return { seq: cut.seq, handles: [...cut.handles] }
+        }
       }
     } catch (error) {
       if (error instanceof DeliveryRefused) return { refused: error.reason }
@@ -494,11 +506,62 @@ class Mailbox {
   }
 }
 
-/** What `serve` and `readFrames` share: the current job's state, whether the worker is parked, and the mailbox. */
+/** What `serve` and `readFrames` share: the current job's state, whether the worker is parked, the mailbox, the
+ *  background notes it holds, and whether the office detached it. */
 interface WorkerState {
   job: JobState
   parked: boolean
   readonly mail: Mailbox
+  readonly notes: NoteHolder
+  /** The office let the worker go without stopping its run (`detach`): it exits as a crash would, its background
+   *  calls left open for the run's next advance to re-attach. */
+  detached: boolean
+}
+
+/**
+ * The hold this worker keeps on its run's background notes (yian's `holdNotes`): at most one, taken for a `hold_notes`
+ * job before its run call and at a `hold_notes` frame, let go at a `release_notes` frame. A hold or release waits for
+ * the one before it, and a failure is a stderr line by its type: the notes then go as they would.
+ */
+class NoteHolder {
+  #log: string | null = null
+  #held: Promise<NoteHold | null> | null = null
+  #last: Promise<unknown> = Promise.resolve()
+
+  /** The run whose notes it holds from now: a hold on another run's is let go first. */
+  async bind(log: string): Promise<void> {
+    if (this.#log === log) return
+    if (this.#held !== null) await this.release()
+    this.#log = log
+  }
+
+  /** Holds the run's notes; a no-op while held, or before a run is bound. */
+  hold(): Promise<unknown> {
+    const log = this.#log
+    if (log === null || this.#held !== null) return this.#last
+    const held = this.#last.then(() => holdNotes(log)).catch((error: unknown) => {
+      process.stderr.write(`opencorp __worker: notes not held (${errorName(error)})\n`)
+      return null
+    })
+    this.#held = held
+    this.#last = held
+    return held
+  }
+
+  /** Lets the hold go, so the notes it owes go; a no-op while none is held. */
+  release(): Promise<unknown> {
+    const held = this.#held
+    if (held === null) return this.#last
+    this.#held = null
+    this.#last = held.then(async (hold) => {
+      try {
+        await hold?.release()
+      } catch (error) {
+        process.stderr.write(`opencorp __worker: notes not let go (${errorName(error)})\n`)
+      }
+    })
+    return this.#last
+  }
 }
 
 /** Whether `job` is the next job a worker kept after `previous` may run: an `advance` of the same session, run, log
@@ -589,12 +652,14 @@ export async function serve(
     }
   }
   const rpc = new Rpc(channel)
-  const state: WorkerState = { job: new JobState(channel), parked: false, mail: new Mailbox() }
+  const state: WorkerState = {
+    job: new JobState(channel), parked: false, mail: new Mailbox(), notes: new NoteHolder(), detached: false,
+  }
   const officeClosed = readFrames(channel, rpc, state, exit)
   let start: Promise<Frame> = started
   let previous: Job | null = null
   for (;;) {
-    const ran = await serveJob(channel, rpc, state.job, start, previous, env, handlers)
+    const ran = await serveJob(channel, rpc, state.job, start, previous, env, handlers, state.notes)
     const code = await report(channel, [ran.last], ran.code)
     if (ran.last.kept !== true || code !== EXIT_OK) {
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -648,6 +713,7 @@ async function serveJob(
   previous: Job | null,
   env: WorkerEnv,
   handlers: JobHandlers,
+  notes: NoteHolder,
 ): Promise<{ last: Frame; code: number; job: Job | null }> {
   const { deliveries, stopper } = state
   let last: Frame
@@ -672,7 +738,7 @@ async function serveJob(
     } else {
       last = {
         type: "result",
-        ...(await runJob(job, channel, rpc, deliveries, state.follow, { env, signal: stopper.signal })),
+        ...(await runJob(job, channel, rpc, deliveries, state.follow, { env, signal: stopper.signal, notes })),
       }
       // After the run call a delivery applies offline, with yian taking the lock; a no-op once RunStarted opened it.
       deliveries.open()
@@ -725,7 +791,7 @@ async function runJob(
   rpc: Rpc,
   deliveries: Deliveries,
   follow: LiveFollow,
-  { env, signal }: { env: WorkerEnv; signal: AbortSignal },
+  { env, signal, notes }: { env: WorkerEnv; signal: AbortSignal; notes: NoteHolder },
 ): Promise<Frame> {
   const read = reader(env)
   const flow = job.kind === "chat" ? await loadConfined(job.pin, path.join(job.pin, job.flow)) : null
@@ -748,6 +814,8 @@ async function runJob(
   const onEvent: EventHook = (event) => {
     // Not awaited: a delivery waits for the run to go live, which happens after this observer returns.
     if (event.type === "RunStarted" || event.type === "RunResumed") deliveries.open()
+    // A fresh run's log exists from its start: its notes can be held from then on.
+    if (event.type === "RunStarted") void notes.bind(log).then(() => (job.hold_notes ? notes.hold() : notes.release()))
     // A send that fails rejects the run. An event over the frame limit goes without its values: the office reads none
     // of them, and the log keeps them. `send` picks the stub before its first await, so frames keep call order.
     const data: Frame = event.toJSON()
@@ -768,6 +836,21 @@ async function runJob(
   })
   follow.bind(live)
   const memory = jobMemory(job, rpc)
+  // Each note of the run's background calls that lands, here or in a later job of this worker, goes to the office,
+  // which moves a run at rest. Never awaited by yian: a send that fails has nobody to tell.
+  const onNote = (note: NoteEvent): void => {
+    const frame: Frame = {
+      type: BACKGROUND_NOTE,
+      kind: note.kind,
+      handle: note.handle,
+      quiet: note.quiet,
+      seq: note.seq,
+      outcome: note.outcome,
+      ...(note.reattach === true ? { reattach: true } : {}),
+    }
+    channel.send(frame).catch(() => {})
+  }
+  const background = job.background === null ? {} : { background: { ...job.background, onNote } }
   const common = {
     log,
     onEvent,
@@ -782,6 +865,7 @@ async function runJob(
     skills: pickSkills(job.pin, job.person, job.skills),
     signal,
     env: read,
+    ...background,
   }
   let result: RunResult
   if (flow !== null) {
@@ -867,6 +951,9 @@ async function runJob(
     // A stop that came while the deliveries applied would make `advance` throw though it appended nothing; the run
     // is then as its log says, as after a job that only delivers.
     if (signal.aborted) return { run_id: job.run_id, output: null, ...waitingFields(log) }
+    // A standing hold before the advance, whose reconcile then keeps the notes it owes for the hold's release.
+    await notes.bind(log)
+    await (job.hold_notes ? notes.hold() : notes.release())
     // Read before the deliveries applied: none writes a run_resumed, node_woken or node_started record.
     const before = inspection.lastSeq
     try {
@@ -924,8 +1011,11 @@ function stringRecord(value: unknown): Record<string, string> | null {
 /**
  * Routes office frames until the channel closes or a frame can't be read: a delivery, `stop` and `follow` to the
  * current job (a `stop` after the job finished, `done` and `start` go to the mailbox; a parked worker ignores
- * `follow`). Then rejects pending and later requests and, unless the job has finished, stops the run and calls
- * `exit(EXIT_ORPHANED)`; then puts null in the mailbox. Never rejects.
+ * `follow`); `hold_notes` and `release_notes` to the worker's hold on its run's background notes, parked or not; and
+ * `detach`, which detaches the worker from its background calls (yian's `disposeBackground`) and calls
+ * `exit(EXIT_ORPHANED)` without stopping the run. Then rejects pending and later requests and, unless the job has
+ * finished or the worker was detached, stops the run and calls `exit(EXIT_ORPHANED)`; then puts null in the mailbox.
+ * Never rejects.
  */
 async function readFrames(
   channel: Channel,
@@ -937,7 +1027,17 @@ async function readFrames(
     for (;;) {
       const frame = await channel.recv()
       const job = state.job
-      if (frame.type === "deliver") {
+      if (frame.type === "hold_notes") {
+        void state.notes.hold()
+      } else if (frame.type === "release_notes") {
+        void state.notes.release()
+      } else if (frame.type === "detach") {
+        // The office goes away: the run isn't stopped, so its background calls stay open, as after a crash.
+        state.detached = true
+        void disposeBackground()
+          .catch((error: unknown) => process.stderr.write(`opencorp __worker: not detached (${errorName(error)})\n`))
+          .finally(() => exit(EXIT_ORPHANED))
+      } else if (frame.type === "deliver") {
         const { type: _, ...fields } = frame
         const parsed = Delivery.safeParse(fields)
         if (!parsed.success) throw new TypeError("a deliver frame is malformed")
@@ -963,7 +1063,7 @@ async function readFrames(
   }
   // Store requests take no signal; in process, they end here.
   rpc.close(new ChannelClosed())
-  if (!state.job.finished) {
+  if (!state.job.finished && !state.detached) {
     // So an in-process run stops too; in the worker process `exit` ends everything first.
     state.job.stopper.abort(new Error("the office closed the channel"))
     exit(EXIT_ORPHANED)
@@ -1035,5 +1135,7 @@ export async function main(_argv: string[], env: WorkerEnv, handlers: JobHandler
   }
   // `process.exit`, not a return: a read blocked on fd 3 would keep the event loop alive.
   const code = await serve(fdChannel(3), { env, exit: (c) => process.exit(c), handlers })
+  // Every exit detaches: a background call still open re-attaches at the run's next advance, as after a crash.
+  await disposeBackground().catch(() => {})
   process.exit(code)
 }

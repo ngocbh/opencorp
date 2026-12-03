@@ -1,5 +1,13 @@
 /** Request/reply calls over a worker channel, and the office-side handler interface. */
-import { type MemoryBase, memoryErrorKind } from "@ngocbh/yian"
+import {
+  backgroundEnd,
+  isBackgroundCancelled,
+  isBackgroundDetached,
+  isBackgroundEnd,
+  isBackgroundTimedOut,
+  type MemoryBase,
+  memoryErrorKind,
+} from "@ngocbh/yian"
 import { AuthError } from "@ngocbh/yian/llm_clients"
 import type { JsonObject } from "@ngocbh/yian/run"
 import {
@@ -16,6 +24,7 @@ import {
   tool,
 } from "@ngocbh/yian/tools"
 import { z } from "zod"
+import { ABORT_WHYS, type AbortWhy, ToolAborted } from "../../util/aborts.ts"
 import { repr } from "../../util/redact.ts"
 import { ChannelClosed, type Channel, type Frame } from "./channel.ts"
 import type { DeclaredTool, Job, ToolSpec } from "./job.ts"
@@ -31,10 +40,12 @@ export type AskRequest = Record<(typeof ASK_KEYS)[number], unknown>
 /** Worker -> office request frame type -> office -> worker reply frame type. A `memory_<op>` request is the memory
  *  call `op` (`MemoryRequest`): a worker reads a memory, and `memory_apply` and `memory_undo` change only one the
  *  office bound writable, as the office's binding says. A `gate_call` asks whether a model's tool call may run
- *  (`gateHook`). */
+ *  (`gateHook`). A `tool_yield` asks the office tool, as its call moves to the background, for the label it signs
+ *  with and the text the model reads (yian's `onYield`). */
 export const REQUEST_REPLIES = {
   ask_user: "answer",
   tool_call: "tool_result",
+  tool_yield: "yield_info",
   gate_call: "gate_decision",
   memory_open: "memory_reply",
   memory_snapshot: "memory_reply",
@@ -56,6 +67,24 @@ export const TOOL_INTERRUPT = "tool_interrupt"
  *  no reply. A call sent while one already waits (it came while the model wrote the call) says `steered: true` in its
  *  own frame. */
 export const TOOL_STEER = "tool_steer"
+
+/** The worker -> office frame `{type, id, why}` saying tool call request `id` must end: its call was cancelled
+ *  (`cancelled`), ran for its time limit (`timed_out`), was detached from its worker, whose work may run on to be
+ *  re-attached later (`detached`), or its run stopped (`stopped`). The office aborts that call's `signal` with a
+ *  `ToolAborted` of that `why`. It needs no reply; a later reply to the request is dropped. */
+export const TOOL_ABORT = "tool_abort"
+
+/** The worker -> office frame `{type: "background", kind, handle, quiet, seq, outcome, reattach}`: one of the run's
+ *  background notes landed, as yian's `onNote` hears it. It needs no reply. */
+export const BACKGROUND_NOTE = "background"
+
+/** The `AbortWhy` of a yian call's abort `reason`: how a background call ended, else its run stopped. */
+function whyOf(reason: unknown): AbortWhy {
+  if (isBackgroundDetached(reason)) return "detached"
+  if (isBackgroundCancelled(reason)) return "cancelled"
+  if (isBackgroundTimedOut(reason)) return "timed_out"
+  return "stopped"
+}
 
 /** Whether `type` is a request frame type: an own key of `REQUEST_REPLIES`, so `toString` or `__proto__` is not. */
 export function isRequest(type: unknown): type is RequestType {
@@ -98,11 +127,23 @@ export class Rpc {
    *  with the error `close` was given. A request sent with `interrupted` already aborted says so (`interrupted:
    *  true`); once it aborts while the request waits for its reply, a `tool_interrupt` frame naming the request
    *  follows, once. `steered` goes the same way, as `steered: true` or a `tool_steer` frame. Either way the request
-   *  still waits for its reply. */
+   *  still waits for its reply. With `aborted`, the frame it gives follows, naming the request, once `signal` aborts
+   *  while the request waits. */
   async request(
     type: RequestType,
     fields: Frame = {},
-    { signal, interrupted, steered }: { signal?: AbortSignal } & CallSignals = {},
+    {
+      signal,
+      interrupted,
+      steered,
+      aborted,
+    }: {
+      signal?: AbortSignal
+      interrupted?: AbortSignal
+      steered?: AbortSignal
+      /** The frame the office gets, naming the request, once `signal` aborts while the request waits for its reply. */
+      aborted?: (reason: unknown) => Frame
+    } = {},
   ): Promise<Frame> {
     if (this.#closed) throw this.#closed.error
     if (signal?.aborted) throw signal.reason
@@ -132,6 +173,8 @@ export class Rpc {
           onAbort = () => {
             this.#waiting.delete(id)
             reject(signal.reason)
+            // Sent after the request, which `send` already took: frames keep call order.
+            if (aborted !== undefined) this.channel.send({ ...aborted(signal.reason), id }).catch(() => {})
           }
           signal.addEventListener("abort", onAbort, { once: true })
         }
@@ -235,8 +278,29 @@ export function modelFromSchema(
  * call runs (`ctx.interrupted`) reaches the office as a `tool_interrupt` frame, and a steer waiting for it
  * (`ctx.steered`) as a `tool_steer` frame; the office tool's own reply to either is the call's result. A `resumable`
  * spec lets yian send a call again, with its call id, when a crash or stop cut it off before its result was recorded.
+ *
+ * A spec with `background` lets an agent with `background_tools` move a call to the background, with yian's window and
+ * limit from it: the call says `background: true` and its `attempt` (above 1 when a resume sends it again or a
+ * re-attach runs it again), its label and the text the model reads come from the office (a `tool_yield` request), and
+ * a reply's `end: {reply, note}` is yian's `backgroundEnd`. Once the call's signal aborts (cancelled, timed out,
+ * detached, or its run stopped), a `tool_abort` frame tells the office why.
  */
 export function remoteTool(rpc: Rpc, group: string, spec: ToolSpec): FunctionTool {
+  const declared = spec.background
+  const background =
+    declared === undefined
+      ? {}
+      : {
+          background: {
+            wait: declared.wait,
+            maxWait: declared.max_wait,
+            timeLimit: declared.time_limit,
+            onYield: async (_args: Record<string, unknown>, ctx: { callId: string; signal: AbortSignal }) => {
+              const fields = { group, name: spec.name, call_id: ctx.callId }
+              return yieldOf(await rpc.request("tool_yield", fields, { signal: ctx.signal }))
+            },
+          },
+        }
   return tool({
     name: spec.name,
     description: spec.description || spec.name,
@@ -244,18 +308,40 @@ export function remoteTool(rpc: Rpc, group: string, spec: ToolSpec): FunctionToo
     // The job's schema already checked that the parameters are a JSON object.
     parametersJsonSchema: spec.parameters as JsonObject,
     resumable: spec.resumable === true,
+    ...background,
     execute: async (args, ctx) => {
       try {
-        const fields = { group, name: spec.name, args, call_id: ctx.callId }
-        const signals = { signal: ctx.signal, interrupted: ctx.interrupted, steered: ctx.steered }
+        const moving = ctx.background !== null && ctx.background !== undefined
+        const fields = {
+          group, name: spec.name, args, call_id: ctx.callId, attempt: ctx.attempt, ...(moving ? { background: true } : {}),
+        }
+        const signals = {
+          signal: ctx.signal,
+          interrupted: ctx.interrupted,
+          steered: ctx.steered,
+          aborted: (reason: unknown) => ({ type: TOOL_ABORT, why: whyOf(reason) }),
+        }
         const reply = await rpc.request("tool_call", fields, signals)
-        return reply.pending === true ? pending() : (reply.result ?? null)
+        if (reply.pending === true) return pending()
+        const end = reply.end
+        if (isPlainObject(end) && typeof end.reply === "string" && typeof end.note === "string") {
+          return backgroundEnd({ reply: end.reply, note: end.note })
+        }
+        return reply.result ?? null
       } catch (error) {
         if (isInstance(error, RemoteError)) throw new ReportedToolError(`error: ${error.message}`)
         throw error
       }
     },
   })
+}
+
+/** The label and text a `yield_info` reply gives, each only when it is text. */
+function yieldOf(reply: Frame): { label?: string; text?: string } {
+  return {
+    ...(typeof reply.label === "string" && reply.label !== "" ? { label: reply.label } : {}),
+    ...(typeof reply.text === "string" && reply.text !== "" ? { text: reply.text } : {}),
+  }
 }
 
 /** Yian's ask handler, answered by the office through an `ask_user` request with the six `ASK_KEYS`, the call's id
@@ -461,22 +547,34 @@ export interface ToolCallOptions {
   readonly signal?: AbortSignal
   readonly interrupted?: AbortSignal
   readonly steered?: AbortSignal
+  /** 1 on the first try; above 1 when a resume sends the call again, or a re-attach runs it again after its worker
+   *  exited with it in the background. */
+  readonly attempt?: number
+  /** The call is in background mode: yian moves it to the background once its window ends, and its end comes as a
+   *  note. The tool runs it to its end, never waiting a wait of its own, and may end with `backgroundEnd`. */
+  readonly background?: boolean
 }
 
-/** The signals of a tool call the worker relays to the office tool: its interrupt and its steer. */
-export type CallSignals = Pick<ToolCallOptions, "interrupted" | "steered">
+/** What the worker relays of a tool call to the office tool, beside its arguments and id: its interrupt, its steer,
+ *  its abort (`ToolAborted`, which says why), its attempt and whether it is in background mode. */
+export type CallSignals = Pick<ToolCallOptions, "interrupted" | "steered" | "signal" | "attempt" | "background">
 
 /** `signals` without the ones not given, so a call made without one gets no such key. */
 function given(signals: CallSignals): CallSignals {
-  return {
-    ...(signals.interrupted === undefined ? {} : { interrupted: signals.interrupted }),
-    ...(signals.steered === undefined ? {} : { steered: signals.steered }),
-  }
+  return Object.fromEntries(Object.entries(signals).filter(([, value]) => value !== undefined)) as CallSignals
 }
 
-/** A tool the office runs for a worker: its declared description and schema, and the call itself. */
+/** The label and text an office tool gives a call of it that moves to the background (yian's `onYield`). */
+export interface YieldInfo {
+  readonly label?: string
+  readonly text?: string
+}
+
+/** A tool the office runs for a worker: its declared description and schema, the call itself, and, for a tool whose
+ *  calls may move to the background, the label and text of call `callId` as it moves (`onYield`). */
 export interface OfficeTool extends DeclaredTool {
   call(args: Record<string, unknown>, options?: ToolCallOptions): unknown
+  onYield?(callId: string): YieldInfo | Promise<YieldInfo>
 }
 
 /** What `answerRequest` checks a request against: the worker's job. */
@@ -509,6 +607,9 @@ export interface WorkerHandlers<W extends JobWorker = JobWorker> {
   released(worker: W): void
   /** The worker process is gone; called once, last. */
   exited(worker: W, returncode: number | null): void
+  /** One of the run's background notes landed (`BACKGROUND_NOTE`): `{kind, handle, quiet, seq, outcome, reattach}`.
+   *  A parked worker sends it too. */
+  background(worker: W, frame: Frame): void
   /**
    * Answers a question for `worker.job.session_id`; `callId` is the yian call id (it starts with
    * `${worker.job.run_id}/`). It may return Yian's `pending()` instead: the reply is then `{pending: true}`, and the
@@ -520,7 +621,8 @@ export interface WorkerHandlers<W extends JobWorker = JobWorker> {
    * with `${worker.job.run_id}/`). It may return Yian's `pending()` instead: the reply is then `{pending: true}`, and
    * the office answers the call later by `complete` on `callId`. `options.interrupted` aborts when the worker says the
    * agent that made the call took an interrupt while it runs, and `options.steered` when it says a steer waits for
-   * that agent.
+   * that agent; `options.signal` aborts with a `ToolAborted` once the worker says the call must end, or the worker is
+   * gone (`detached`). `options.attempt` and `options.background` are the call's (`ToolCallOptions`).
    */
   toolCall(
     worker: W,
@@ -538,6 +640,8 @@ export interface WorkerHandlers<W extends JobWorker = JobWorker> {
    * person's or a check's answer is a hold. A throw or any other answer refuses the call.
    */
   gateCall(worker: W, call: OfficeGatedCall): unknown
+  /** The label and text of tool `name` of `group`'s call `callId`, which moves to the background now (`onYield`). */
+  toolYield(worker: W, group: string, name: string, callId: string): YieldInfo | Promise<YieldInfo>
   /** Runs the memory call `request` on the office memory the job names, or on a session the worker opened on one;
    *  resolves to the reply's fields. */
   memory(worker: W, request: MemoryRequest): Frame | Promise<Frame>
@@ -578,6 +682,8 @@ export class BaseHandlers implements WorkerHandlers {
 
   parked(_worker: unknown): void {}
 
+  background(_worker: unknown, _frame: Frame): void {}
+
   /** Closes the memory sessions the worker's job left open: they belong to it. */
   released(_worker: unknown): void {
     void this.memories.close()
@@ -592,8 +698,8 @@ export class BaseHandlers implements WorkerHandlers {
     throw new Error("nobody is here to answer")
   }
 
-  /** Calls tool `name` of `group` with `args` and `{ callId }`, and its `interrupted` and `steered` signals when it
-   *  has them. */
+  /** Calls tool `name` of `group` with `args` and `{ callId }`, and what the worker relays of the call
+   *  (`CallSignals`) when it has it. */
   async toolCall(
     _worker: unknown,
     group: string,
@@ -605,6 +711,13 @@ export class BaseHandlers implements WorkerHandlers {
     const named = Object.hasOwn(this.tools, group) ? this.tools[group]! : {}
     if (!Object.hasOwn(named, name)) throw new Error(noTool(group, name))
     return await named[name]!.call(args, { callId, ...given(signals) })
+  }
+
+  /** The tool's own `onYield` for the call, or nothing: yian then signs it by its name. */
+  async toolYield(_worker: unknown, group: string, name: string, callId: string): Promise<YieldInfo> {
+    const named = Object.hasOwn(this.tools, group) ? this.tools[group]! : {}
+    if (!Object.hasOwn(named, name)) throw new Error(noTool(group, name))
+    return (await named[name]!.onYield?.(callId)) ?? {}
   }
 
   /** Refuses every call: a host whose runs call tools decides each one (its gate), so one that doesn't fails closed. */
@@ -656,8 +769,15 @@ export async function answerRequest(
         return isPending(answer) ? { ...head, pending: true } : { ...head, answer: answer ?? null }
       }
       case "tool_call": {
-        const result = await handlers.toolCall(worker, args.group, args.name, args.args, args.callId, given(signals))
-        return isPending(result) ? { ...head, pending: true } : { ...head, result: result ?? null }
+        const call = { ...signals, attempt: args.attempt, ...(args.background ? { background: true } : {}) }
+        const result = await handlers.toolCall(worker, args.group, args.name, args.args, args.callId, given(call))
+        if (isPending(result)) return { ...head, pending: true }
+        if (isBackgroundEnd(result)) return { ...head, end: { reply: result.reply, note: result.note } }
+        return { ...head, result: result ?? null }
+      }
+      case "tool_yield": {
+        const info = await handlers.toolYield(worker, args.group, args.name, args.callId)
+        return { ...head, ...yieldFields(info) }
       }
       case "gate_call":
         try {
@@ -713,12 +833,28 @@ export async function replyTo(
   }
 }
 
+/** The label and text of `info`, each only when it is non-empty text. */
+function yieldFields(info: unknown): Frame {
+  const fields = isPlainObject(info) ? info : {}
+  return {
+    ...(typeof fields.label === "string" && fields.label !== "" ? { label: fields.label } : {}),
+    ...(typeof fields.text === "string" && fields.text !== "" ? { text: fields.text } : {}),
+  }
+}
+
+/** One tool call in flight: its interrupt, its steer and its abort. */
+interface CallControls {
+  readonly interrupt: AbortController
+  readonly steer: AbortController
+  readonly abort: AbortController
+}
+
 /** The office's end of a worker's requests on `channel`: each request frame is answered in the background
- *  (`replyTo`), a tool call with an `interrupted` and a `steered` signal of its own, which the worker's
- *  `tool_interrupt` and `tool_steer` frames naming that request abort. */
+ *  (`replyTo`), a tool call with an `interrupted`, a `steered` and an abort `signal` of its own, which the worker's
+ *  `tool_interrupt`, `tool_steer` and `tool_abort` frames naming that request abort. */
 export class OfficeRequests {
-  /** Each tool call in flight's interrupt and steer, by its request id. */
-  readonly #calls = new Map<number, { readonly interrupt: AbortController; readonly steer: AbortController }>()
+  /** Each tool call in flight's controls, by its request id. */
+  readonly #calls = new Map<number, CallControls>()
 
   constructor(
     private readonly channel: Pick<Channel, "send">,
@@ -736,25 +872,52 @@ export class OfficeRequests {
       ;(kind === TOOL_INTERRUPT ? call?.interrupt : call?.steer)?.abort()
       return true
     }
+    if (kind === TOOL_ABORT) {
+      const call = typeof frame.id === "number" ? this.#calls.get(frame.id) : undefined
+      const why = ABORT_WHYS.find((each) => each === frame.why) ?? "stopped"
+      call?.abort.abort(new ToolAborted(why))
+      return true
+    }
     if (!isRequest(kind)) return false
     // A repeated id keeps the first call's signals: the worker numbers its requests once each.
     const id = kind === "tool_call" && typeof frame.id === "number" && !this.#calls.has(frame.id) ? frame.id : null
-    const call = id === null ? undefined : { interrupt: new AbortController(), steer: new AbortController() }
+    const call: CallControls | undefined =
+      id === null
+        ? undefined
+        : { interrupt: new AbortController(), steer: new AbortController(), abort: new AbortController() }
     if (id !== null) this.#calls.set(id, call!)
     if (frame.interrupted === true) call?.interrupt.abort()
     if (frame.steered === true) call?.steer.abort()
     const done = () => {
       if (id !== null && this.#calls.get(id) === call) this.#calls.delete(id)
     }
-    const signals = call === undefined ? {} : { interrupted: call.interrupt.signal, steered: call.steer.signal }
+    const signals =
+      call === undefined
+        ? {}
+        : { interrupted: call.interrupt.signal, steered: call.steer.signal, signal: call.abort.signal }
     void replyTo(this.channel, frame, handlers, worker, { ...this.options, ...signals }).finally(done)
     return true
+  }
+
+  /** The worker is gone: every tool call in flight is aborted `detached`, so work a call keeps outside the worker,
+   *  such as a command, can run on for a later re-attach. */
+  detachAll(): void {
+    for (const call of this.#calls.values()) call.abort.abort(new ToolAborted("detached"))
   }
 }
 
 type RequestArgs =
   | { kind: "ask_user"; request: AskRequest; callId: string }
-  | { kind: "tool_call"; group: string; name: string; args: Record<string, unknown>; callId: string }
+  | {
+      kind: "tool_call"
+      group: string
+      name: string
+      args: Record<string, unknown>
+      callId: string
+      attempt: number
+      background: boolean
+    }
+  | { kind: "tool_yield"; group: string; name: string; callId: string }
   | { kind: "gate_call"; call: OfficeGatedCall }
   | { kind: "memory"; request: MemoryRequest }
 
@@ -778,15 +941,20 @@ function requestArgs(kind: RequestType, frame: Frame): RequestArgs {
       const asked = Object.fromEntries(ASK_KEYS.map((key) => [key, pick(key)])) as AskRequest
       return { kind, request: asked, callId: need("call_id", isString) }
     }
-    case "tool_call":
+    case "tool_call": {
       // `call_id` last, so a bad earlier field is still the one named.
-      return {
-        kind,
-        group: need("group", isString),
-        name: need("name", isString),
-        args: maybe("args", isPlainObject) ?? {},
-        callId: need("call_id", isString),
-      }
+      const group = need("group", isString)
+      const name = need("name", isString)
+      const args = maybe("args", isPlainObject) ?? {}
+      const callId = need("call_id", isString)
+      const attempt = maybe("attempt", isAttempt) ?? 1
+      return { kind, group, name, args, callId, attempt, background: maybe("background", isBoolean) === true }
+    }
+    case "tool_yield": {
+      const group = need("group", isString)
+      const name = need("name", isString)
+      return { kind, group, name, callId: need("call_id", isString) }
+    }
     case "gate_call": {
       const call = gatedCall(need("call", isPlainObject))
       // A flow's call names the module tools it calls; with none sent, they count as unread.
@@ -799,7 +967,7 @@ function requestArgs(kind: RequestType, frame: Frame): RequestArgs {
 
 /** The memory request a `memory_<op>` frame carries, its fields read with `need` and `maybe`. */
 function memoryRequest(
-  kind: Exclude<RequestType, "ask_user" | "tool_call" | "gate_call">,
+  kind: Exclude<RequestType, "ask_user" | "tool_call" | "tool_yield" | "gate_call">,
   need: <T>(key: string, check: (value: unknown) => value is T) => T,
   maybe: <T>(key: string, check: (value: unknown) => value is T) => T | null,
 ): MemoryRequest {
@@ -851,6 +1019,11 @@ function isBoolean(value: unknown): value is boolean {
   return typeof value === "boolean"
 }
 
+/** Whether `value` is a call's attempt: a whole number from 1. */
+function isAttempt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null) return false
   const proto = Object.getPrototypeOf(value)
@@ -866,7 +1039,7 @@ function checkJob(job: Job, args: RequestArgs): void {
   if (callId !== null && !callId.startsWith(`${job.run_id}/`)) {
     throw new Error(`${args.kind} request's call_id is not this run's`)
   }
-  if (args.kind === "tool_call") {
+  if (args.kind === "tool_call" || args.kind === "tool_yield") {
     const specs = Object.hasOwn(job.groups, args.group) ? job.groups[args.group]! : []
     if (!specs.some((spec) => spec.name === args.name)) throw new Error(noTool(args.group, args.name))
   } else if (args.kind === "memory" && args.request.op === "open") {

@@ -18,13 +18,15 @@
  *  `ctx.steered`: a message it hasn't read, one sent while its model wrote the call included), with the harness still
  *  working; a call that starts with one waiting still sends its message first. A long one comes in pages.
  *
- *  **Notes.** A turn a reply said runs on gets one note when it ends, for the host to give the chat
- *  (`HarnessHost.ended`): the session, the turn, how it ended (completed, interrupted or failed) and the end of the
- *  harness's last message, keyed by the session and the turn's number in it. None comes when a call waiting on the turn
- *  replied with its end, when the driver interrupted or stopped it, or once the instrument has closed or the office
- *  stopped. The note moves nothing: history still reads from where the driver last read. The record keeps each note
- *  owed (`told`), with its text once its turn has ended, until the run has it (`delivered`), so a later office can send
- *  it after a restart, or `restoredNote` for a turn the office's stop cut off.
+ *  **Background calls.** Where the host lets them (`background`), a `start` or `send` may move to the background (yian's
+ *  background calls): in background mode it waits for its turn's end, however long, with no wait of its own, and ends
+ *  as its reply or, once it moved, as its end note (`backgroundEnd`): the session, the turn, how it ended (completed,
+ *  interrupted or failed) and the end of the harness's last message, which yian signs by its label (`<session> turn`,
+ *  which yian numbers). Esc and `cutCalls` never cut it; its cancel, its time limit or its run's stop interrupt the turn
+ *  the driver started. The record keeps each call's id before its message goes, and its end note once its turn ended
+ *  (`calls`). A call sent again under its id (a re-attach after its worker let it go, or a resume after a crash) never
+ *  sends again: it waits for its turn, or answers from its end, or, after an office restart, says the stop cut its turn
+ *  off. A turn that ends while no call waits on it, its call let go, tells the host (`unattached`).
  *
  *  **Esc and cut-off calls.** A call's `interrupted` signal (the owner's Esc in the chat) interrupts the turn the call
  *  waits on, and the call replies once that turn has stopped, with what the harness did so far. `cutCalls` (the chat's
@@ -44,23 +46,17 @@
  *  resume; until then it is listed idle, and doesn't count among the live ones. A record that doesn't load, or isn't
  *  this chat's, is refused and logged. A chat that ends ends them all. */
 import path from "node:path"
+import { backgroundEnd } from "@ngocbh/yian"
 import { type Instrument, type Message, now } from "@opencorp/protocol"
+import { abortWhy } from "../../util/aborts.ts"
 import { strerror } from "../../util/errors.ts"
 import { newId } from "../../util/ids.ts"
-import { elapsed, fence, lastLines, oneLine } from "../../util/lines.ts"
+import { fence, lastLines, oneLine } from "../../util/lines.ts"
 import type { HarnessEvent } from "./adapter.ts"
 import { HarnessRecord, type RecordFile, type Said, loadRecords, saveNextName } from "./record.ts"
 import { type Entry as Shown, type Harness, type Parsed, parseArgs, refusalText, type Reply, type ReplyStatus,
   replyText, type ToolName, TOOLS, toolSpecs } from "./tools.ts"
 import type { SentImage } from "./user.ts"
-
-/** A turn a reply said runs on has ended: its note, as the model reads it, and its session's name. `key` names the turn
- *  alone (`<kind>:<session id>:<n>`, the session's nth turn), so a note sent again is the same note. */
-export interface TurnEnded {
-  readonly key: string
-  readonly session: string
-  readonly text: string
-}
 
 /** How a wait's time passes: `after` calls `fn` once `ms` have passed, unless the cancel it returns came first. */
 export interface Clock {
@@ -145,23 +141,42 @@ export interface HarnessHost {
   list(instrument: HarnessListing): void
   changed(id: string): void
   remove(id: string): void
-  /** Gets the note of a turn a reply said runs on, once it ends (see the module). */
-  ended(note: TurnEnded): void
   /** The images the chat was sent that `ids` name, in order; rejects, naming the id, when one names no image of the
    *  chat, or more than one, or its file is gone. */
   images(ids: readonly string[]): Promise<SentImage[]>
+  /** Whether a `start` or `send` may move to the background (see the module). */
+  readonly background?: boolean
+  /** A turn whose background call its worker let go has ended: the run's next advance takes its end. */
+  unattached?(): void
 }
 
-/** A tool as the model calls it: an `OfficeTool`, by its shape. `interrupted` is the owner's Esc in the chat, and
- *  `steered` a steer waiting for the driver. */
+/** What a call gets beside its arguments, as yian's `ToolContext` gives them: the owner's Esc in the chat
+ *  (`interrupted`), a steer waiting for the driver (`steered`), its call id, its abort (`signal`, a `ToolAborted` saying
+ *  why), its attempt (above 1 when it is sent again under its id), and whether it is in background mode. */
+export interface HarnessCallOptions {
+  readonly interrupted?: AbortSignal
+  readonly steered?: AbortSignal
+  readonly callId?: string
+  readonly signal?: AbortSignal
+  readonly attempt?: number
+  readonly background?: boolean
+}
+
+/** A tool as the model calls it: an `OfficeTool`, by its shape. `start` and `send` are resumable, and where the host
+ *  lets them, declare their background and sign their calls (`onYield`). */
 export interface HarnessTool {
   readonly description: string
   readonly parameters: Record<string, unknown>
-  call(
-    args: Record<string, unknown>,
-    options?: { readonly interrupted?: AbortSignal; readonly steered?: AbortSignal },
-  ): Promise<unknown>
+  readonly resumable?: boolean
+  readonly background?: typeof BACKGROUND
+  onYield?(callId: string): { label?: string; text?: string }
+  call(args: Record<string, unknown>, options?: HarnessCallOptions): Promise<unknown>
 }
+
+/** How a `start` or `send` moves to the background, in seconds (yian's `background:` option, as a job's tool spec
+ *  carries it): it runs 5 seconds before it moves unless the call asks, at most two minutes, and as long as its turn
+ *  takes. */
+export const BACKGROUND = { wait: 5, max_wait: 120, time_limit: null } as const
 
 /** The most of a record one reply carries, in UTF-16 code units. */
 export const PAGE_CHARS = 20_000
@@ -201,6 +216,8 @@ function notes(h: Harness) {
   }
 }
 const OWNERS_TURN = "the owner started this turn, and the owner's word wins: only they can interrupt or stop it"
+/** What a call let go by its worker answers, which nobody reads: its turn goes on. */
+const LET_GO = "this call's worker let it go; its turn goes on"
 const NOT_SENT = "not sent: the owner interrupted you (Esc)"
 const NOT_SENT_CUT = "not sent: this chat's run stopped"
 
@@ -233,25 +250,21 @@ interface Entry {
   calls: Promise<unknown>
   /** An earlier office's live session, not continued yet: no thread, not listed, and not among the live ones. */
   restored: boolean
-  /** The key of the note owed of the turn under way, once a reply said it runs on. */
-  told: string | null
+  /** The yian call whose message the turn under way took, when one sent it. */
+  call: Sent | null
   /** When the turn under way started, and where the conversation ended then. */
   turnStarted: number
   turnFrom: number
-  /** How many calls wait on the turn now: a reply that comes after its end carries it. */
-  waits: number
-  /** Where the conversation ended when the last reply of it was made: a reply made after a turn's messages settled
-   *  carries its end, though its page stops short of it. */
-  replied: number
-  /** A turn's note that waits on those calls' replies. */
-  untold: Owed | null
 }
 
-/** A turn's note, owed: its key and text, and where the conversation ended once the turn's messages settled. */
-interface Owed {
-  readonly key: string
-  readonly text: string
-  readonly end: number
+/** A `start` or `send` of the driver's, by its yian call id: its session, its turn's end note once that turn ended
+ *  (settling `done`), whether it moved to the background, and whether its worker let it go (`detached`). */
+interface Sent {
+  readonly entry: Entry
+  text: string | null
+  readonly done: PromiseWithResolvers<void>
+  moved: boolean
+  detached: boolean
 }
 
 /** How a wait ended. */
@@ -263,6 +276,10 @@ export class HarnessInstrument {
   private readonly notes: ReturnType<typeof notes>
   /** The waits of the calls running now: `cutCalls` and `close` end them, saying why as the abort's reason. */
   private readonly cuts = new Set<AbortController>()
+  /** The waits of the background calls running now: `close` and `suspend` end them, never `cutCalls`. */
+  private readonly backgroundCuts = new Set<AbortController>()
+  /** The driver's `start` and `send` calls this instrument sent, by yian call id. */
+  private readonly sent = new Map<string, Sent>()
   private made = 0
   private closed = false
   /** Whether the chat's records have been taken (`load`). */
@@ -279,31 +296,40 @@ export class HarnessInstrument {
     this.load()
   }
 
-  /** The model-facing tools: description, parameters, `call(args, { interrupted, steered })`. */
+  /** The model-facing tools: description, parameters, `call(args, { interrupted, steered, callId, signal, attempt,
+   *  background })`. `start` and `send` are resumable: a call sent again under its id never sends twice. Where the host
+   *  lets them, they declare their background and sign their calls. */
   tools(): Record<ToolName, HarnessTool> {
-    const specs = toolSpecs(this.harness)
+    const specs = toolSpecs(this.harness, this.host.background === true)
+    const moves = (name: ToolName) => name === "start" || name === "send"
     const tool = (name: ToolName): HarnessTool => ({
       ...specs[name],
+      ...(moves(name) ? { resumable: true } : {}),
+      ...(moves(name) && this.host.background === true
+        ? { background: BACKGROUND, onYield: (callId: string) => this.yielded(callId) }
+        : {}),
       call: (args, options = {}) => this.call(name, args, options),
     })
     return Object.fromEntries(TOOLS.map((name) => [name, tool(name)])) as Record<ToolName, HarnessTool>
   }
 
+  /** Whether yian call `callId` is a `start` or `send` this instrument sent, or one a session's record says an earlier
+   *  office sent: sent again, it only takes up that turn, so the gate needn't decide it again. */
+  ran(callId: string): boolean {
+    this.load()
+    return this.sent.has(callId) || this.recordOf(callId) !== undefined
+  }
+
   /** The chat's run stopped, so nobody reads these calls' replies: ends every wait now, and interrupts each turn a
-   *  `start` or `send` waited on that the driver started. A `start` still opening its session stops it. */
+   *  `start` or `send` waited on that the driver started. A `start` still opening its session stops it. A background
+   *  call goes on. */
   cutCalls(): void {
     this.cut("run")
   }
 
   private cut(why: CutWhy): void {
     for (const cut of [...this.cuts]) cut.abort(why)
-  }
-
-  /** The run has the note under `key` (`<kind>:<session id>:<n>`): the session's record owes it no more, so a restart
-   *  never sends it again. */
-  delivered(key: string): void {
-    const id = new RegExp(`^${this.harness.kind}:([^:/]+):\\d+$`).exec(key)?.[1]
-    this.entries.find((e) => e.id === id)?.record.untold(key)
+    if (why !== "run") for (const cut of [...this.backgroundCuts]) cut.abort(why)
   }
 
   /** The chat ended: ends every wait, asks every live session to stop, ends each an earlier office left, and takes
@@ -403,8 +429,7 @@ export class HarnessInstrument {
     const entry: Entry = {
       id: meta.id, name: meta.name, record, created: meta.started, thread: null, state: "idle", error: null, open: [],
       settled: new Set(), sent: [], turnBy: null, command: null, read: 0, waiters: new Set(),
-      calls: Promise.resolve(), restored: false, told: null, turnStarted: 0, turnFrom: 0, waits: 0, replied: 0,
-      untold: null,
+      calls: Promise.resolve(), restored: false, call: null, turnStarted: 0, turnFrom: 0,
     }
     // A position past the log's end, kept before a write of it failed, would hide what comes next.
     if (meta.read !== undefined) entry.read = Math.min(meta.read, record.conversation.end)
@@ -429,26 +454,33 @@ export class HarnessInstrument {
     return entry
   }
 
-  private async call(
-    tool: ToolName,
-    args: Record<string, unknown>,
-    options: { readonly interrupted?: AbortSignal; readonly steered?: AbortSignal },
-  ): Promise<string> {
+  private async call(tool: ToolName, args: Record<string, unknown>, options: HarnessCallOptions): Promise<unknown> {
     if (this.closed) return refusalText(this.notes.closed)
     const parsed = parseArgs(this.harness, tool, args)
     if (typeof parsed === "string") return refusalText(parsed)
     this.load()
+    const moves = parsed.tool === "start" || parsed.tool === "send"
+    const background = moves && options.background === true && this.host.background === true
     const cut = new AbortController()
-    this.cuts.add(cut)
-    const signals = { interrupted: options.interrupted, cut: cut.signal, steered: options.steered }
+    ;(background ? this.backgroundCuts : this.cuts).add(cut)
+    // A background call hears no Esc and no steer (yian moves it instead): its abort ends it.
+    const signals: Signals = background
+      ? { cut: cut.signal, ...(options.signal === undefined ? {} : { abort: options.signal }) }
+      : { interrupted: options.interrupted, cut: cut.signal, steered: options.steered }
+    const call = moves && options.callId !== undefined ? { id: options.callId, background } : null
     try {
-      if (parsed.tool === "start") return await this.start(parsed, signals)
+      // Sent again under its id: it takes up the turn it sent, never sending twice.
+      if (call !== null && (options.attempt ?? 1) > 1) {
+        const again = await this.again(call.id, background, signals)
+        if (again !== null) return again
+      }
+      if (parsed.tool === "start") return await this.start(parsed, signals, call)
       const entry = this.entries.find((e) => e.name === parsed.session)
       if (entry === undefined) return refusalText(this.unknown(parsed.session))
       return await this.queue(entry, () => {
         switch (parsed.tool) {
           case "send":
-            return this.sendImages(entry, parsed, signals)
+            return this.sendImages(entry, parsed, signals, call)
           case "interrupt":
             return this.interrupt(entry)
           case "stop":
@@ -459,12 +491,85 @@ export class HarnessInstrument {
       })
     } finally {
       this.cuts.delete(cut)
+      this.backgroundCuts.delete(cut)
     }
+  }
+
+  /** Call `callId`, sent again under its id: the turn it sent, waited for in background mode (`background`) or replied
+   *  on at once, or its end once it came, here or in its session's record; after an office restart, that the stop cut
+   *  its turn off. Null when it sent nothing, and it runs as a new call. */
+  private async again(callId: string, background: boolean, signals: Signals): Promise<unknown> {
+    const sent = this.sent.get(callId)
+    if (sent !== undefined) {
+      sent.detached = false
+      sent.moved = true
+      if (!background) return this.reply(sent.entry, sent.text === null ? {} : { note: sent.text })
+      return await this.ended(sent, signals)
+    }
+    const record = this.recordOf(callId)
+    if (record === undefined) return null
+    const { meta } = record
+    const kept = meta.calls?.find((each) => each.call === callId)?.text
+    const text = kept ?? cutOffNote(this.harness, meta.name)
+    return background ? backgroundEnd({ reply: text, note: text }) : text
+  }
+
+  /** The record of the session whose driver's message call `callId` sent, as an earlier office kept it. */
+  private recordOf(callId: string): HarnessRecord | undefined {
+    return this.entries.find((e) => e.record.meta.calls?.some((each) => each.call === callId) === true)?.record
+  }
+
+  /** The label and text of call `callId` as it moves to the background: its session's turns (`codex 1 turn`, which
+   *  yian numbers), and the end of what the harness said in the turn so far; nothing for a call that sent nothing
+   *  yet. */
+  private yielded(callId: string): { label?: string; text?: string } {
+    const sent = this.sent.get(callId)
+    if (sent === undefined) return {}
+    sent.moved = true
+    const { entry } = sent
+    const label = `${entry.name} turn`
+    const last = [...entry.open].reverse().find((m) => m.role === "assistant" && textOf(m) !== "")
+    const lines = last === undefined ? "" : lastLines(textOf(last), { lines: NOTE_LINES, bytes: NOTE_BYTES })
+    if (lines === "") return { label, text: `${this.harness.title} has said nothing in this turn so far.` }
+    const quote = fence(lines)
+    return { label, text: [`${this.harness.title}'s last message so far ends:`, quote, lines, quote].join("\n") }
+  }
+
+  /** The end of `sent`'s turn, once it comes or `signals` end the call: its cancel, its time limit or its run's stop
+   *  interrupts the turn first when the driver started it, while a worker that let the call go leaves it running, for
+   *  a re-attach or the host (`unattached`); the chat's end or the office's stop ends the wait with its note. */
+  private async ended(sent: Sent, signals: Signals): Promise<unknown> {
+    const { entry } = sent
+    const stop = AbortSignal.any([signals.cut, ...(signals.abort === undefined ? [] : [signals.abort])])
+    await until(sent.done.promise, stop)
+    if (sent.text === null) {
+      if (signals.cut.aborted) {
+        const note = signals.cut.reason === "close" ? this.notes.ended : this.notes.stopping
+        return this.reply(entry, { note })
+      }
+      const why = abortWhy(signals.abort) ?? "stopped"
+      if (why === "detached") {
+        sent.detached = true
+        return refusalText(LET_GO)
+      }
+      // The owner's turn, which the driver's message joined, goes on.
+      if (this.ownersTurn(entry)) return this.reply(entry, { note: this.notes.ownersGoesOn })
+      if (running(entry)) await this.stopTurn(entry, {})
+      await within(sent.done.promise, STOP_WAIT_MS)
+      if (sent.text === null) return this.reply(entry, { note: this.notes.runStopped })
+    }
+    const text = sent.text
+    if (sent.moved) return backgroundEnd({ reply: text, note: text })
+    return backgroundEnd({ reply: this.reply(entry), note: text })
   }
 
   /** Opens the next session, lists it, and sends it the first message; refused past `MAX_LIVE` live sessions. Its
    *  name's number is kept before its record is made, so no later session takes it, even after a restart. */
-  private async start(parsed: Parsed & { tool: "start" }, signals: Signals): Promise<string> {
+  private async start(
+    parsed: Parsed & { tool: "start" },
+    signals: Signals,
+    call: { id: string; background: boolean } | null,
+  ): Promise<unknown> {
     const full = this.full("starting another")
     if (full !== null) return refusalText(full)
     let images: SentImage[]
@@ -489,7 +594,7 @@ export class HarnessInstrument {
     const entry: Entry = {
       id, name, record, created: now(), thread: null, state: "starting", error: null, open: [], settled: new Set(),
       sent: [], turnBy: null, command: null, read: 0, waiters: new Set(), calls: Promise.resolve(), restored: false,
-      told: null, turnStarted: 0, turnFrom: 0, waits: 0, replied: 0, untold: null,
+      call: null, turnStarted: 0, turnFrom: 0,
     }
     this.entries.push(entry)
     this.host.list(this.listing(entry))
@@ -507,7 +612,7 @@ export class HarnessInstrument {
         void entry.thread.stop().catch(() => {})
         return this.reply(entry, { refused: this.closed ? this.notes.closed : NOT_SENT_CUT })
       }
-      return await this.send(entry, parsed.message, images, parsed.waitMs, signals)
+      return await this.send(entry, parsed.message, images, parsed.waitMs, signals, call)
     })
   }
 
@@ -585,25 +690,32 @@ export class HarnessInstrument {
 
   /** The driver's `send`: the chat's images it names, then the message with them; nothing is sent when one can't be
    *  found. */
-  private async sendImages(entry: Entry, parsed: Parsed & { tool: "send" }, signals: Signals): Promise<string> {
+  private async sendImages(
+    entry: Entry,
+    parsed: Parsed & { tool: "send" },
+    signals: Signals,
+    call: { id: string; background: boolean } | null,
+  ): Promise<unknown> {
     let images: SentImage[]
     try {
       images = await this.host.images(parsed.images)
     } catch (error) {
       return this.reply(entry, { refused: (error as Error).message })
     }
-    return this.send(entry, parsed.message, images, parsed.waitMs, signals)
+    return this.send(entry, parsed.message, images, parsed.waitMs, signals, call)
   }
 
   /** Sends `message` and `images` as the driver's, then waits for the turn that takes it; nothing is sent once the
-   *  owner has interrupted the call. A session an earlier office left continues first. */
+   *  owner has interrupted the call. A session an earlier office left continues first. The call's id (`call`) is kept
+   *  in the record before the message goes; a background call waits for its turn's end (`ended`). */
   private async send(
     entry: Entry,
     message: string,
     images: readonly SentImage[],
     waitMs: number,
     signals: Signals,
-  ): Promise<string> {
+    call: { id: string; background: boolean } | null = null,
+  ): Promise<unknown> {
     if (entry.restored) {
       const not = await this.continue(entry, signals)
       if (not !== null) return this.reply(entry, not.refused === undefined ? {} : { refused: not.refused })
@@ -612,51 +724,46 @@ export class HarnessInstrument {
     if (signals.interrupted?.aborted) return this.reply(entry, { refused: NOT_SENT })
     if (signals.cut.aborted) return this.reply(entry, { refused: NOT_SENT_CUT })
     const before = entry.sent.length
+    let sent: Sent | null = null
+    if (call !== null) {
+      sent = { entry, text: null, done: Promise.withResolvers<void>(), moved: false, detached: false }
+      this.sent.set(call.id, sent)
+      try {
+        entry.record.call(call.id)
+      } catch {
+        // meta.json can't be written: only a re-attach after a restart can't answer from it.
+      }
+    }
     try {
       await entry.thread.send(message, images)
     } catch (error) {
+      if (call !== null) this.sent.delete(call.id)
       return this.reply(entry, { refused: (error as Error).message })
     }
+    // The turn that takes it ends this call: a message mid-turn joins the turn under way.
+    if (sent !== null) entry.call = sent
+    if (sent !== null && call?.background === true) return await this.ended(sent, signals)
     // Written before the send returned, and perhaps settled already: the turn may have ended meanwhile.
     const mine = entry.sent[before]
     const taken = () => (mine !== undefined && entry.settled.has(mine)) || entry.state === "waiting" || finished(entry)
-    return await this.waiting(entry, () => this.waitTurn(entry, taken, waitMs, signals))
+    return await this.waitTurn(entry, taken, waitMs, signals)
   }
 
   /** Waits until `taken`, the wait, a steer for the driver or a signal. On the owner's Esc, and when the chat's run
-   *  stopped, interrupts the turn (on a cut, only one the driver started) and waits for it to stop; nobody is then told
-   *  of the turn's end later. */
+   *  stopped, interrupts the turn (on a cut, only one the driver started) and waits for it to stop. */
   private async waitTurn(entry: Entry, taken: () => boolean, waitMs: number, signals: Signals): Promise<string> {
     const ended = await this.waitFor(entry, taken, waitMs, signals)
     if (ended === "interrupted") {
       await this.stopTurn(entry, { cut: signals.cut })
-      return this.reply(entry, { note: this.notes.interrupted, tell: false })
+      return this.reply(entry, { note: this.notes.interrupted })
     }
     if (ended !== "cut") return this.reply(entry, { early: ended === "steered" })
-    if (signals.cut.reason === "close") return this.reply(entry, { note: this.notes.ended, tell: false })
-    if (signals.cut.reason === "stop") return this.reply(entry, { note: this.notes.stopping, tell: false })
-    if (!running(entry)) return this.reply(entry, { tell: false })
-    if (this.ownersTurn(entry)) return this.reply(entry, { note: this.notes.ownersGoesOn, tell: false })
+    if (signals.cut.reason === "close") return this.reply(entry, { note: this.notes.ended })
+    if (signals.cut.reason === "stop") return this.reply(entry, { note: this.notes.stopping })
+    if (!running(entry)) return this.reply(entry)
+    if (this.ownersTurn(entry)) return this.reply(entry, { note: this.notes.ownersGoesOn })
     await this.stopTurn(entry, {})
-    return this.reply(entry, { note: this.notes.runStopped, tell: false })
-  }
-
-  /** Runs `job`, a call that waits on `entry`'s turn and replies with the conversation. A turn that ended while it
-   *  waited gets its note once no such call waits, unless a reply was made after the turn's messages settled: that
-   *  reply carries the end (its status, and its pages from where the driver read). */
-  private async waiting(entry: Entry, job: () => Promise<string>): Promise<string> {
-    entry.waits += 1
-    try {
-      return await job()
-    } finally {
-      entry.waits -= 1
-      const owed = entry.untold
-      if (owed !== null && entry.waits === 0) {
-        entry.untold = null
-        if (entry.replied >= owed.end) entry.record.untold(owed.key)
-        else this.tell(entry, owed)
-      }
-    }
+    return this.reply(entry, { note: this.notes.runStopped })
   }
 
   /** Interrupts the running turn, and waits for it to stop (at most `STOP_WAIT_MS`, or until `signals` cut it). */
@@ -671,7 +778,6 @@ export class HarnessInstrument {
       return this.reply(entry, { refused: `${this.harness.title} isn't working on a turn in ${entry.name}` })
     }
     if (this.ownersTurn(entry)) return this.reply(entry, { refused: OWNERS_TURN })
-    this.untell(entry)
     try {
       await entry.thread!.interrupt()
     } catch (error) {
@@ -690,8 +796,6 @@ export class HarnessInstrument {
     }
     if (entry.thread === null || finished(entry)) return this.reply(entry)
     if (running(entry) && this.ownersTurn(entry)) return this.reply(entry, { refused: OWNERS_TURN })
-    // The driver ends its own turn: it needs no note of that.
-    this.untell(entry)
     try {
       await entry.thread.stop()
     } catch (error) {
@@ -713,36 +817,31 @@ export class HarnessInstrument {
     if (parsed.trace) return this.reply(entry, { page: pageOf(trace.entries, parsed.from ?? 0, trace.end, trace.start) })
     const from = Math.min(parsed.from ?? entry.read, conversation.end)
     const fresh = () => conversation.end > from || !running(entry)
-    return await this.waiting(entry, async () => {
-      const ended = await this.waitFor(entry, fresh, parsed.waitMs, signals)
-      if (ended === "interrupted") return this.reply(entry, { from, note: this.notes.interrupted, tell: false })
-      if (ended !== "cut") return this.reply(entry, { from, early: ended === "steered" })
-      const cut = signals.cut.reason as CutWhy
-      const note = cut === "close" ? this.notes.ended : cut === "stop" ? this.notes.stopping : this.notes.readGoesOn
-      return this.reply(entry, { from, note, tell: false })
-    })
+    const ended = await this.waitFor(entry, fresh, parsed.waitMs, signals)
+    if (ended === "interrupted") return this.reply(entry, { from, note: this.notes.interrupted })
+    if (ended !== "cut") return this.reply(entry, { from, early: ended === "steered" })
+    const cut = signals.cut.reason as CutWhy
+    const note = cut === "close" ? this.notes.ended : cut === "stop" ? this.notes.stopping : this.notes.readGoesOn
+    return this.reply(entry, { from, note })
   }
 
   /** The reply for `entry`: the conversation from `from` (where the driver last read, which moves past what it now
    *  reads, and is kept in the record), or the given page of the trace; a note on what to do next, unless one is
-   *  given, after saying a steer ended the wait when `early`. A reply that says a turn runs on owes its note, unless
-   *  nobody reads it (`tell: false`). */
+   *  given, after saying a steer ended the wait when `early`. */
   private reply(
     entry: Entry,
-    o: { from?: number; note?: string; refused?: string; page?: Page; early?: boolean; tell?: boolean } = {},
+    o: { from?: number; note?: string; refused?: string; page?: Page; early?: boolean } = {},
   ): string {
     let shown = o.page
     if (shown === undefined) {
       const { conversation } = entry.record
       shown = pageOf(conversation.entries, o.from ?? entry.read, conversation.end, conversation.start)
       entry.read = shown.next
-      entry.replied = conversation.end
       // A reply after the office's stop reaches nobody, so the next office's reads go on from before it.
       if (!this.suspended) entry.record.setRead(entry.read)
     }
     const status = statusOf(entry.state)
     const runsOn = running(entry) && o.refused === undefined
-    if (runsOn && o.tell !== false) this.told(entry)
     const said = o.note ?? (o.refused === undefined ? this.defaultNote(entry, status) : undefined)
     const note = o.early && runsOn ? [this.notes.early, said].filter(Boolean).join(" ") : said
     const reply: Reply = {
@@ -752,30 +851,6 @@ export class HarnessInstrument {
       ...(o.refused === undefined ? {} : { refused: o.refused }),
     }
     return replyText(this.harness, reply)
-  }
-
-  /** A reply said `entry`'s turn runs on: its end owes the driver a note, whose key the record keeps. */
-  private told(entry: Entry): void {
-    if (entry.told !== null || this.closed || this.suspended) return
-    entry.told = `${this.harness.kind}:${entry.id}:${entry.record.meta.turns ?? 0}`
-    entry.record.told(entry.told)
-  }
-
-  /** The turn under way needs no note: the driver stopped it. */
-  private untell(entry: Entry): void {
-    if (entry.told === null) return
-    entry.record.untold(entry.told)
-    entry.told = null
-  }
-
-  /** The host gets `owed`, a turn's note, unless the instrument has closed or the office stopped. */
-  private tell(entry: Entry, owed: Owed): void {
-    if (this.closed || this.suspended) return
-    try {
-      this.host.ended({ key: owed.key, session: entry.name, text: owed.text })
-    } catch {
-      // The host's notes failed; the turn's end stands in the record.
-    }
   }
 
   private defaultNote(entry: Entry, status: ReplyStatus): string | undefined {
@@ -819,22 +894,24 @@ export class HarnessInstrument {
   }
 
   /** The session's state changed: when no turn runs, its messages settle into the record; once it finishes, the
-   *  record ends. The harness's own id for it is kept once it has one. A turn a reply said runs on owes its note now,
-   *  or once the calls waiting on it have replied. */
+   *  record ends. The harness's own id for it is kept once it has one. The call whose message the turn took gets its
+   *  end note, which the record keeps; one its worker let go tells the host. */
   private state(entry: Entry, state: ThreadState): void {
     entry.state = state
-    let owed: Owed | null = null
+    let ended: Sent | null = null
     if (state === "idle" || state === "ended" || state === "failed") {
       const settled = entry.open
       entry.open = []
       for (const m of settled) entry.settled.add(m.id)
       entry.record.add(settled, (author) => this.host.label(author))
       if (state === "failed") entry.error ??= lastError(settled)
-      if (entry.told !== null && (settled.length > 0 || state !== "idle")) {
-        const text = this.noteText(entry, state, settled)
-        owed = { key: entry.told, text, end: entry.record.conversation.end }
-        entry.record.ended(owed.key, text)
-        entry.told = null
+      const sent = entry.call
+      if (sent !== null && (settled.length > 0 || state !== "idle")) {
+        sent.text = this.noteText(entry, state, settled)
+        const id = [...this.sent].find(([, each]) => each === sent)?.[0]
+        if (id !== undefined) entry.record.ended(id, sent.text)
+        entry.call = null
+        ended = sent
       }
       entry.turnBy = null
       entry.command = null
@@ -842,12 +919,18 @@ export class HarnessInstrument {
     }
     this.learn(entry)
     if (state === "ended" || state === "failed") entry.record.end(state, entry.error)
-    if (owed !== null) {
-      if (entry.waits > 0) entry.untold = owed
-      else this.tell(entry, owed)
-    }
     this.host.changed(entry.id)
     this.wake(entry)
+    if (ended !== null) {
+      ended.done.resolve()
+      if (ended.detached && !this.closed) {
+        try {
+          this.host.unattached?.()
+        } catch {
+          // The host can't move the run now; its next advance takes the end anyway.
+        }
+      }
+    }
   }
 
   /** The note of `entry`'s turn, which ended as `state` with `settled`, its messages: a first line naming the session,
@@ -871,10 +954,9 @@ export class HarnessInstrument {
         : text.endsWith(INTERRUPTED_MARK)
           ? "was interrupted"
           : failure !== null ? `failed${why(failure)}` : "completed"
-    const ran = `It ran for ${elapsed((performance.now() - entry.turnStarted) / 1000)}.`
     const lines = lastLines(text, { lines: NOTE_LINES, bytes: NOTE_BYTES })
     const quote = fence(lines)
-    const body = lines === "" ? [`${ran} ${title} said nothing.`] : [`${ran} ${title}'s last message ends:`, quote, lines, quote]
+    const body = lines === "" ? [`${title} said nothing.`] : [`${title}'s last message ends:`, quote, lines, quote]
     // More to read than these lines: the message is cut, or others spoke in the turn since the driver last read.
     const mine = this.host.label(this.host.driver)
     const from = Math.max(entry.read, entry.turnFrom)
@@ -978,9 +1060,15 @@ export class HarnessInstrument {
   }
 }
 
-/** What ends a call's wait: the owner's Esc in the chat, the instrument's cut, whose reason is a `CutWhy`, and a
- *  steer waiting for the driver (`steered`, yian's `ctx.steered`), after which the turn goes on. */
-type Signals = { readonly interrupted?: AbortSignal; readonly cut: AbortSignal; readonly steered?: AbortSignal }
+/** What ends a call's wait: the owner's Esc in the chat, the instrument's cut, whose reason is a `CutWhy`, a steer
+ *  waiting for the driver (`steered`, yian's `ctx.steered`), after which the turn goes on, and, for a background call,
+ *  its abort (`abort`, a `ToolAborted`). */
+type Signals = {
+  readonly interrupted?: AbortSignal
+  readonly cut: AbortSignal
+  readonly steered?: AbortSignal
+  readonly abort?: AbortSignal
+}
 
 /** Whether a turn runs, or a message waits for the thread to load. */
 function running(entry: Entry): boolean {
@@ -1046,15 +1134,27 @@ function lastError(messages: readonly Message[]): string | null {
   return null
 }
 
-/** The note a later office sends, after a restart, of the turn whose note under `key` a record still owes with no text:
- *  the turn under way when the office stopped, which the stop cut off; or, when the record no longer names a turn under
- *  way, one whose end the driver was never told, which history reads. The session keeps its name across a restart. */
-export function restoredNote(harness: Harness, file: Readonly<RecordFile>, key: string): string {
-  const { kind } = harness
-  if (file.turn !== undefined && key === `${kind}:${file.id}:${file.turns ?? 0}`) {
-    return `${file.name}: its turn was stopped when the office stopped\nThe office has restarted since; ` +
-      `${kind}_send continues the session where it was.`
-  }
-  return `${file.name}: the office stopped before you were told how its turn ended\nCall ${kind}_history on ` +
-    `${file.name} to read it.`
+/** The end of a turn of session `name` that an earlier office's stop cut off, as a re-attach of its call answers. */
+function cutOffNote(harness: Harness, name: string): string {
+  return `${name}: its turn was stopped when the office stopped\nThe office has restarted since; ` +
+    `${harness.kind}_send continues the session where it was.`
+}
+
+/** Resolves once `promise` does, or `signal` aborts (at once when it has), whichever comes first. */
+async function until(promise: Promise<void>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return
+  let stop: (() => void) | undefined
+  const aborted = new Promise<void>((resolve) => {
+    stop = () => resolve()
+    signal.addEventListener("abort", stop, { once: true })
+  })
+  await Promise.race([promise, aborted])
+  signal.removeEventListener("abort", stop!)
+}
+
+/** Resolves once `promise` does, or after `ms`, whichever comes first. */
+async function within(promise: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([promise, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))])
+  clearTimeout(timer)
 }

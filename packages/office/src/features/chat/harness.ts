@@ -1857,6 +1857,10 @@ export class ChatHarness implements SessionHarness {
       toolCall: (worker, group, name, args, callId, options) =>
         this.#inCall(() => handlers.toolCall(worker, group, name, args, callId, options)),
       gateCall: (worker, call) => this.#inCall(() => handlers.gateCall(worker, call)),
+      toolYield: (worker, group, name, callId) => this.#inCall(() => handlers.toolYield(worker, group, name, callId)),
+      background: (worker, frame) => {
+        if (!this.#stopping) handlers.background(worker, frame)
+      },
       memory: (worker, request) => this.#inCall(() => handlers.memory(worker, request)),
     }
   }
