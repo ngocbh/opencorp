@@ -86,15 +86,16 @@ export function permissionAlwaysLines(kind: "session" | "always", rules: readonl
   return [intro, ...rules.map((rule) => `- ${shownText(rule)}`)]
 }
 
-/** A card's Yes choices among its own `options`, by the protocol's labels for its `rules`: Yes, and "don't ask
- *  again" and "always" when the card offers them for those rules. Any other label is never offered. */
+/** A card's Yes choices among its own `options`, by the protocol's labels for its `rules` and its agent `asker`: Yes,
+ *  and "don't ask again" and "always" when the card offers them for those rules. Any other label is never offered. */
 export function permissionOptions(
   options: readonly string[],
   rules: readonly string[],
+  asker: string,
 ): { yes?: string; session?: string; always?: string } {
   const offered = (label: string) => (options.includes(label) ? label : undefined)
   const yes = offered(APPROVAL_YES)
   const session = rules.length > 0 ? offered(approvalSessionOption(rules)) : undefined
-  const always = rules.length > 0 ? offered(approvalAlwaysOption(rules)) : undefined
+  const always = rules.length > 0 ? offered(approvalAlwaysOption(rules, asker)) : undefined
   return { ...(yes ? { yes } : {}), ...(session ? { session } : {}), ...(always ? { always } : {}) }
 }

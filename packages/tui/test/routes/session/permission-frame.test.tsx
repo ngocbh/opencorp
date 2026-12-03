@@ -354,22 +354,23 @@ test("don't ask again shows the exact rules on a page of their own; Confirm send
   }
 })
 
-test("always shows the rules and the agent's rules file, and Confirm sends always", async () => {
+test("always for the agent shows the rules and the agent's rules file, and Confirm sends always", async () => {
   const rules = ["rm -rf build"]
-  const { office, q, app } = await boot({ rules }, { fields: { options: ["Yes", SESSION(rules), ALWAYS(rules)] } })
+  const { office, q, app } = await boot({ rules }, { fields: { options: ["Yes", SESSION(rules), ALWAYS(rules, "minh")] } })
   try {
     let f = await app.until((f) => f.includes(CHOICES))
-    expect(f).toContain(" Always allow ")
+    expect(f).toContain(" Always allow for @minh ")
     app.input.pressKey("3")
     app.input.pressEnter()
     f = await app.until((f) =>
       f.includes("These will always run for @minh without asking (people/minh/rules.yaml):"),
     )
+    expect(f).toContain("△ Always allow for @minh")
     expect(f).toContain("- rm -rf build")
     app.input.pressKey("1")
     app.input.pressEnter()
     await until(() => answers(office, q).length === 1)
-    expect(answers(office, q)).toEqual([{ answer: ALWAYS(rules), answer_kind: "option" }])
+    expect(answers(office, q)).toEqual([{ answer: ALWAYS(rules, "minh"), answer_kind: "option" }])
   } finally {
     await app.stop()
     office.stop()

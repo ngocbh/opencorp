@@ -466,8 +466,9 @@ test("in ask mode the employee's sop_start for a person on its chain, or the CEO
     await h.harness.setMode(chat.id, "ask", { by })
     await h.harness.prompt(chat.id, prompt, { by })
     const asked = await card(h, chat.id, "approval")
-    expect([asked.addressee, asked.approval?.reason]).toEqual([by, "Ask mode"])
-    await h.harness.answer(asked.id, alwaysOption([`host sop start ${sop}`]), "option", { by })
+    const always = alwaysOption([`host sop start ${sop}`], "minh")
+    expect([asked.addressee, asked.approval?.reason, asked.options.at(-1)]).toEqual([by, "Ask mode", always])
+    await h.harness.answer(asked.id, always, "option", { by })
     await waitFor(() => texts(h, chat.id).includes(reply) && status(h, chat.id) === "idle", { what: "the start" })
     const rules = parse(git(company, "show", "HEAD:people/minh/rules.yaml")) as { rules: Record<string, unknown>[] }
     expect(rules.rules.at(-1)).toMatchObject({ effect: "allow", kind: "tool", pattern: `host sop start ${sop}`, by })

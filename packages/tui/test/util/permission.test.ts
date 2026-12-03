@@ -62,17 +62,19 @@ test("the always pages name what they save, and each rule whole, its odd charact
   ])
 })
 
-test("a card's choices are its own options, matched against the protocol's labels for its rules", () => {
+test("a card's choices are its own options, matched against the protocol's labels for its rules and its agent", () => {
   const rules = ["rm -rf build"]
   const session = approvalSessionOption(rules)
-  const always = approvalAlwaysOption(rules)
+  const always = approvalAlwaysOption(rules, "minh")
   expect(session).toBe("Yes, and don't ask again this session for: rm -rf build")
-  expect(always).toBe("Yes, and always allow: rm -rf build")
-  expect(permissionOptions([APPROVAL_YES, session, always], rules)).toEqual({ yes: "Yes", session, always })
-  expect(permissionOptions([APPROVAL_YES], [])).toEqual({ yes: "Yes" })
-  // A label for other rules, or one the protocol doesn't name, is never offered.
-  expect(permissionOptions([APPROVAL_YES, approvalSessionOption(["make"])], rules)).toEqual({ yes: "Yes" })
-  expect(permissionOptions(["Yes", "Yes, and something else"], rules)).toEqual({ yes: "Yes" })
+  expect(always).toBe("Yes, and always allow for @minh: rm -rf build")
+  expect(permissionOptions([APPROVAL_YES, session, always], rules, "minh")).toEqual({ yes: "Yes", session, always })
+  expect(permissionOptions([APPROVAL_YES, session], rules, "minh")).toEqual({ yes: "Yes", session })
+  expect(permissionOptions([APPROVAL_YES], [], "minh")).toEqual({ yes: "Yes" })
+  // A label for other rules or another agent, or one the protocol doesn't name, is never offered.
+  expect(permissionOptions([APPROVAL_YES, approvalSessionOption(["make"])], rules, "minh")).toEqual({ yes: "Yes" })
+  expect(permissionOptions([APPROVAL_YES, approvalAlwaysOption(rules, "ava")], rules, "minh")).toEqual({ yes: "Yes" })
+  expect(permissionOptions(["Yes", "Yes, and something else"], rules, "minh")).toEqual({ yes: "Yes" })
 })
 
 test("a card shows what its call acts on, its tool's gate target, as JSON before the call; none without one", () => {

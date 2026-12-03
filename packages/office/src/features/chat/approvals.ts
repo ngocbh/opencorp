@@ -5,8 +5,9 @@ import path from "node:path"
 import type { PendingCall } from "@ngocbh/yian/run"
 import type { GateDecision } from "@ngocbh/yian/tools"
 import { OFFICE, type RemoveRuleRequest, type RuleFileError } from "@opencorp/protocol"
+import { oversees } from "../../company/access.ts"
 import { CompanyRepoBusy, type CompanyGit } from "../../company/git.ts"
-import { loadRepo } from "../../company/loader.ts"
+import { type CompanyRepo, loadRepo } from "../../company/loader.ts"
 import { addRules, readRules, removeRule, type Rule as SavedRule, RulesRefused } from "../../company/rules.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { type Connections, runsOnSubscription } from "../../models/connections.ts"
@@ -30,7 +31,7 @@ import {
 import type { CommandPlan } from "../../tools/terminal/terminal.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import { errorName, type OfficeGatedCall } from "../../runtime/worker/rpc.ts"
-import { CallGate } from "./gate.ts"
+import { type Asking, CallGate } from "./gate.ts"
 import { startRefusal } from "./sop_start.ts"
 
 /** What a session's approvals need of its actor. Each is called inside the actor's serial queue, as the answer or
@@ -85,15 +86,17 @@ export interface ApprovalHost {
  * A No completes a held call with the approver's words, and answers the run's other open cards the same way, as one
  * No settles the reply's held calls; the reply's later calls, which yian checks only once the card is answered, are
  * refused with the same words where they would ask. A "don't ask again" or an "always" decides the run's other held
- * calls again and releases those the session's mode and rules now allow. An "always" commits its rules to the
- * agent's file, as its approver's.
+ * calls again and releases those the session's mode and rules now allow. A card offers "always" only to an approver
+ * who oversees the agent at HEAD (`oversees`: the CEO or a person up its chain), and an "always" commits its rules to
+ * the agent's file, as its approver's, only when they still do as it is committed; anyone else's stays in the
+ * session. Only they remove a rule from that file.
  *
  * Every tool call goes through the session's gate (`CallGate`), bound to the session's mode and rules, Auto's
  * check, the store's cards and the actor's deliveries. A held call is decided again after a rule is added or
  * removed, when a worker starts on the run (the rules files read again first), and at a restart.
  */
 export class ChatApprovals {
-  /** The session's own rules: what "don't ask again" added, and an "always" its agent's file couldn't take. */
+  /** The session's own rules: what "don't ask again" added, and an "always" its agent's file didn't take. */
   readonly book = new RuleBook()
   readonly #store: Store
   readonly #session: () => SessionRecord
@@ -185,14 +188,14 @@ export class ChatApprovals {
       released: (runId, callId) => host.released(runId, callId),
       secretValues: (runId) => host.secretValues(runId),
       remember: (card) => this.remember(card),
-      refusedAsk: (call) => this.#refusedAsk(call),
+      asking: (call) => this.#asking(call),
       cards: {
         byCall: (callId) => this.#store.getQuestionByCall(callId),
         answer: (card, value, kind, by) => this.#answer(card, value, kind, by),
         open: (runId) => this.#store.listQuestions({ runId, status: "open", source: "approval" }),
-        hold: (card, runId, callId) => {
+        hold: (card, runId, callId, always) => {
           const addressee = host.approver()
-          holdApproval(this.#session(), runId, host.onQuestion, { always: true, addressee })(card, callId)
+          holdApproval(this.#session(), runId, host.onQuestion, { always, addressee })(card, callId)
         },
       },
       log: (line) => this.#log(`session ${this.#session().id}: ${line}`),
@@ -239,8 +242,9 @@ export class ChatApprovals {
   }
 
   /** Removes `rule`, as `by`: a session rule from the session's own, an agent rule from the agent's file, committed and
-   *  the files read again. Whether it was there. A company rule is refused (`RulesRefused` `company_rule`), and so is
-   *  an agent's file that doesn't load or has changes nobody committed. */
+   *  the files read again. Whether it was there. A company rule is refused (`RulesRefused` `company_rule`), and so are
+   *  an agent rule by someone who doesn't oversee the agent at HEAD (`forbidden`), and an agent's file that doesn't load
+   *  or has changes nobody committed. */
   async remove(rule: RemoveRuleRequest, by: string): Promise<boolean> {
     if (rule.source === "session") {
       this.#unsaved.delete(ruleKey(rule))
@@ -257,17 +261,34 @@ export class ChatApprovals {
     return removed
   }
 
-  /** Why the employee's start of an SOP (`host sop start`), which would ask, is refused without a card: the person it
-   *  acts for, the session's approver, may not start its SOPs at HEAD (`startRefusal`), as the start would refuse them,
-   *  so neither their answer nor a rule it would add may stand. Null for any other call, and for one they may start. */
-  async #refusedAsk(call: ToolCall): Promise<string | null> {
+  /**
+   * What held call `call`, which would ask, gets, by the company at HEAD. The employee's start of an SOP (`host sop
+   * start`) is refused without a card when the person it acts for, the session's approver, may not start its SOPs
+   * (`startRefusal`), as the start would refuse them, so neither their answer nor a rule it would add may stand; when
+   * HEAD can't be read, the gate refuses it. Any other card offers "always" only when its approver oversees the agent
+   * (`oversees`); when HEAD can't be read, it doesn't.
+   */
+  async #asking(call: ToolCall): Promise<Asking> {
     const { source } = call
-    if (source.kind !== "host" || source.group !== "sop" || source.tool !== "start") return null
-    // Nobody answers for the session: the start refuses that itself.
+    const start = source.kind === "host" && source.group === "sop" && source.tool === "start"
+    // Nobody answers for the session: the card is never made, and the start refuses that itself.
     const approver = this.#host.approver()
-    if (approver === null) return null
-    const repo = loadRepo(await this.#git.pin(await this.#git.head()))
-    return startRefusal(repo, approver, this.#handle, { employee: true })
+    if (approver === null) return { always: false }
+    let repo: CompanyRepo
+    try {
+      repo = await this.#atHead()
+    } catch (error) {
+      if (start) throw error
+      this.#log(`session ${this.#session().id}: a card offers no "always": HEAD can't be read (${errorName(error)})`)
+      return { always: false }
+    }
+    const refused = start ? startRefusal(repo, approver, this.#handle, { employee: true }) : null
+    return refused === null ? { always: oversees(repo, approver, this.#handle) } : { refused }
+  }
+
+  /** The company at the repo's HEAD, read from the ref files: every card reads it. */
+  async #atHead(): Promise<CompanyRepo> {
+    return loadRepo(await this.#git.pin(await this.#git.readHead()))
   }
 
   /** Every rule the session decides by: its own, the agent's and the company's. */
@@ -360,9 +381,11 @@ export class ChatApprovals {
   }
 
   /** Adds the rules an answered card's "don't ask again" chose to the session's own, and an "always" answer's to the
-   *  agent's file, committed as its approver's, then reads the files again. An "always" the file can't take (it doesn't
-   *  load, has changes nobody committed, or the repo is busy) keeps its rules for the session, and says why: in a
-   *  notice in the chat, on the rules in `/rules`, and in the log. Whether it added any. */
+   *  agent's file, committed as its approver's, then reads the files again. An "always" by someone who doesn't oversee
+   *  the agent at HEAD as it is pressed (`oversees`), or that the file can't take (it doesn't load, has changes nobody
+   *  committed, or the repo is busy), keeps its rules for the session, and says why: in a notice in the chat, on the
+   *  rules in `/rules`, and in the log. A card stored with an "always" that names no agent is read the same. Whether
+   *  it added any. */
   async remember(question: QuestionRecord): Promise<boolean> {
     const card = question.approval
     const read = readAnswer(question)
@@ -370,23 +393,30 @@ export class ChatApprovals {
     if (card.rules.length === 0) return false
     const rules = card.rules.map((pattern): Rule => ({ effect: "allow", kind: card.kind, pattern }))
     if (read.answer === "always" && question.answered_by !== null) {
-      try {
-        await addRules(this.#git, this.#handle, rules, question.answered_by)
-        await this.reload()
-        return true
-      } catch (error) {
-        // Their messages are fixed text, naming no absolute path; any other error's could quote git's output.
-        const known = error instanceof RulesRefused || error instanceof CompanyRepoBusy
-        const why = known ? error.message : `the company repo couldn't take the commit (${errorName(error)})`
-        for (const rule of rules) this.#unsaved.set(ruleKey(rule), why)
-        const shown = rules.map((rule) => JSON.stringify(rule.pattern)).join(", ")
-        const later = `it isn't saved for @${this.#handle}'s later sessions`
-        this.#host.notice(`${shown} applies to this session only; ${later}: ${why}`)
-        this.#log(`session ${this.#session().id}: an "always" rule stays in this session only: ${why}`)
-      }
+      const why = await this.#save(rules, question.answered_by)
+      if (why === null) return true
+      for (const rule of rules) this.#unsaved.set(ruleKey(rule), why)
+      const shown = rules.map((rule) => JSON.stringify(rule.pattern)).join(", ")
+      const later = `it isn't saved for @${this.#handle}'s later sessions`
+      this.#host.notice(`${shown} applies to this session only; ${later}: ${why}`)
+      this.#log(`session ${this.#session().id}: an "always" rule stays in this session only: ${why}`)
     }
     for (const rule of rules) this.book.add(rule)
     return true
+  }
+
+  /** Commits `rules` to the agent's file as `by`'s and reads the files again; null once it did, else why not: `by`
+   *  doesn't oversee the agent at HEAD as the commit lands (`addRules`), or the file or repo can't take them. */
+  async #save(rules: readonly Rule[], by: string): Promise<string | null> {
+    try {
+      await addRules(this.#git, this.#handle, rules, by)
+      await this.reload()
+      return null
+    } catch (error) {
+      // Their messages are fixed text, naming no absolute path; any other error's could quote git's output.
+      const known = error instanceof RulesRefused || error instanceof CompanyRepoBusy
+      return known ? error.message : `the company repo couldn't take the commit (${errorName(error)})`
+    }
   }
 
   /** Records one check that called the model: its cost, as the session's. Its run log, in the session's `checks/`,

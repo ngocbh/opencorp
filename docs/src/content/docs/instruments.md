@@ -47,18 +47,22 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   (`host sop start fix-bugs`), and `host sop start` names every SOP's start. Deny rules refuse in every mode, then ask
   rules ask, then allow rules run, then the table decides. A rule names a tool module by its `uses:` alias (`crm` in
   `module crm *`), so the company's lint refuses a module file given two aliases, and a `uses:` entry it can't read
-  as a path.
+  as a path. `/rules` lists the chat's rules, and `d` removes one; only your CEO and the people your employee reports
+  to, directly or up the chain, remove one from `people/<handle>/rules.yaml`.
 - **Auto's check** is a model call on the office's connection. It reads the command, or the tool and its arguments,
   never your employee's reason, with your secrets taken out. What it says run runs; the rest asks you, and `dontAsk`
   refuses it. A command over 1000 bytes asks without it.
-- **Cards.** A card shows the call and why it asks. When the call's tool says what the call acts on (derived from
-  the validated call, not taken from your employee's reply text, though it may repeat the call's arguments), the card
-  shows that first; a card that can't show it whole offers only No. Yes runs it once; "Don't ask again" and "Always
-  allow" also add a rule for its exact words; No tells your employee what you wrote. While a card is open, the
-  reply's later calls wait, and a No refuses those that would ask too. Esc closes the card and stops your employee,
-  the call not run. Switching to `dontAsk` refuses the open cards. An open card survives an office restart, and is
-  decided again by the rules then. A call a restart or crash cut off before you approved it isn't run when the work
-  resumes; one cut off after your Yes doesn't run again, and your employee reads that its outcome is unknown.
+- **Cards.** A card shows the call and why it asks. When the call's tool says what the call acts on (derived from the
+  validated call, not taken from your employee's reply text, though it may repeat the call's arguments), the card
+  shows that first; a card that can't show it whole offers only No. Yes runs it once; "Don't ask again this session"
+  also allows its exact words in this chat, and "Always allow for @<handle>" saves them to your employee's
+  `people/<handle>/rules.yaml`. Only your CEO and the people your employee reports to, directly or up the chain, get
+  "Always allow"; one no longer up the chain when they press it gets the chat-only rule, and the chat says why. No
+  tells your employee what you wrote. While a card is open, the reply's later calls wait, and a No refuses those that
+  would ask too. Esc closes the card and stops your employee, the call not run. Switching to `dontAsk` refuses the
+  open cards. An open card survives an office restart, and is decided again by the rules then. A call a restart or
+  crash cut off before you approved it isn't run when the work resumes; one cut off after your Yes doesn't run again,
+  and your employee reads that its outcome is unknown.
 - **Granted flows.** A flow you grant your employee runs with no card or check: granting it approves what its own
   steps do. Your rules still cover the tool modules those steps call (`call:`, `map`, `loop` or a `call(...)` in a
   binding, in the flow and the flows it calls): a deny rule on one refuses the flow in every mode, while an ask rule

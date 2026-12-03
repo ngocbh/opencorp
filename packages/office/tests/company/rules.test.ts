@@ -4,7 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
-import { CompanyGit } from "../../src/company/git.ts"
+import { CompanyGit, type LockedGit } from "../../src/company/git.ts"
 import { lint } from "../../src/company/lint.ts"
 import { loadRepo } from "../../src/company/loader.ts"
 import {
@@ -184,6 +184,82 @@ test("removing a rule commits the agent's file without it", async () => {
   expect(await removeRule(g, "minh", { effect: "deny", kind: "input", pattern: "rm *", source: "agent" }, "ngocbh"))
     .toBe(false)
   expect(count(root)).toBe(before + 1)
+})
+
+/** Lan, a person under the CEO who manages minh, ann beside her, off minh's chain, and kai, an agent beside them. */
+const PEOPLE = {
+  "people/lan/person.yaml": { handle: "lan", name: "Lan", kind: "human", title: "Lead", manager: "ngocbh" },
+  "people/ann/person.yaml": { handle: "ann", name: "Ann", kind: "human", title: "Designer", manager: "ngocbh" },
+  "people/kai/person.yaml": person("minh", { handle: "kai", name: "Kai" }),
+  "people/minh/person.yaml": person("minh", { manager: "lan" }),
+}
+
+/** Why someone who doesn't oversee minh may not change his rules file. */
+const NOT_OVERSEER = "only the CEO or someone @minh reports to, directly or up the chain, may change @minh's rules"
+
+test("only the CEO or a person up the agent's chain changes its rules file: anyone else is refused, and nothing is committed", async () => {
+  const deny = { effect: "deny", kind: "command", pattern: "rm *" } as const
+  const { root, g } = setup({ ...PEOPLE, [MINH]: file(deny, { effect: "deny", kind: "command", pattern: "make *" }) })
+  const head = git(root, "rev-parse", "HEAD")
+  // A person beside the chain, the agent itself, an agent, and someone the company lacks.
+  for (const by of ["ann", "minh", "kai", "ghost"]) {
+    for (const change of [
+      () => addRules(g, "minh", [allow("ls *")], by),
+      () => removeRule(g, "minh", { ...deny, source: "agent" }, by),
+    ]) {
+      const refused = await change().catch((error: unknown) => error)
+      expect(refused).toBeInstanceOf(RulesRefused)
+      expect([(refused as RulesRefused).code, (refused as RulesRefused).message]).toEqual(["forbidden", NOT_OVERSEER])
+    }
+  }
+  expect(git(root, "rev-parse", "HEAD")).toBe(head)
+  // The manager, and the CEO.
+  await addRules(g, "minh", [allow("ls *")], "lan")
+  expect(await removeRule(g, "minh", { ...deny, source: "agent" }, "lan")).toBe(true)
+  expect(await removeRule(g, "minh", { effect: "deny", kind: "command", pattern: "make *", source: "agent" }, "ngocbh"))
+    .toBe(true)
+  expect(git(root, "log", "--format=%s", "-3").split("\n")).toEqual([
+    'Rules: remove deny "make *" for @minh (by @ngocbh)',
+    'Rules: remove deny "rm *" for @minh (by @lan)',
+    'Rules: allow "ls *" for @minh (from @lan\'s approval)',
+  ])
+})
+
+test("a chain change committed after the check but before the repo lock refuses the write", async () => {
+  const dir = tempDir()
+  const root = makeCompany({ ...PEOPLE, [MINH]: file({ effect: "deny", kind: "command", pattern: "rm *" }) }, dir)
+  /** A clone whose next locked section starts only after `race` ran: a commit landing between the check and the lock. */
+  class Racing extends CompanyGit {
+    race: (() => void) | null = null
+    override locked<T>(fn: (git: LockedGit) => Promise<T>): Promise<T> {
+      const race = this.race
+      this.race = null
+      race?.()
+      return super.locked(fn)
+    }
+  }
+  const g = new Racing(root, path.join(dir, "worktrees"))
+  const before = atHead(root, MINH)
+  // HEAD pinned already, so the next locked section is the write's.
+  await g.pin(await g.head())
+  const demote = () => {
+    fs.writeFileSync(path.join(root, "people/minh/person.yaml"), stringify(person("minh")))
+    git(root, "commit", "-qam", "minh reports to the CEO")
+  }
+  for (const change of [
+    () => addRules(g, "minh", [allow("ls *")], "lan"),
+    () => removeRule(g, "minh", { effect: "deny", kind: "command", pattern: "rm *", source: "agent" }, "lan"),
+  ]) {
+    g.race = demote
+    const refused = await change().catch((error: unknown) => error)
+    expect([(refused as RulesRefused).code, (refused as RulesRefused).message]).toEqual(["forbidden", NOT_OVERSEER])
+    expect(subject(root)).toBe("minh reports to the CEO")
+    // Lan is up minh's chain again for the next change.
+    fs.writeFileSync(path.join(root, "people/minh/person.yaml"), stringify(person("minh", { manager: "lan" })))
+    git(root, "commit", "-qam", "minh reports to lan")
+    await g.pin(await g.head())
+  }
+  expect(atHead(root, MINH)).toBe(before)
 })
 
 test("the office never writes the company's rules file", async () => {

@@ -1,5 +1,5 @@
-/** Who may change a person's profile, hire under a manager or start an employee's SOPs, and the commit line that names
- *  who did. */
+/** Who may change a person's profile, hire under a manager, or oversee an employee (start its SOPs, save its rules),
+ *  and the commit line that names who did. */
 import { Handle } from "@opencorp/protocol"
 import type { CompanyRepo } from "./loader.ts"
 
@@ -30,14 +30,20 @@ export function mayHireUnder(repo: CompanyRepo, actor: string, manager: string):
   return actor === repo.company?.ceo || inManagerChain(repo, actor, manager)
 }
 
-/** Whether `actor` may start employee `handle`'s SOP threads, and read their start forms, outside a chat or in one: a
- *  human of the company who is its CEO or up the employee's manager chain (its manager, theirs, and so on). Only people
- *  count: an AI manager on the chain never may, but the walk goes on through it (`inManagerChain`), so a human above it
- *  may. The employee isn't on its own chain, and an employee the company lacks has none. */
-export function mayStartSops(repo: CompanyRepo, actor: string, handle: string): boolean {
+/** Whether `actor` oversees employee `handle`: a human of the company who is its CEO or up the employee's manager
+ *  chain (its manager, theirs, and so on). Only people count: an AI manager on the chain never does, but the walk goes
+ *  on through it (`inManagerChain`), so a human above it does. The employee isn't on its own chain, and an employee the
+ *  company lacks has none. Those who oversee an employee start its SOPs and save its rules. */
+export function oversees(repo: CompanyRepo, actor: string, handle: string): boolean {
   const employee = repo.people.get(handle)
   if (employee === undefined || repo.people.get(actor)?.kind !== "human") return false
   return actor === repo.company?.ceo || inManagerChain(repo, actor, employee.manager)
+}
+
+/** Whether `actor` may start employee `handle`'s SOP threads, and read their start forms, outside a chat or in one:
+ *  one who oversees it (`oversees`). */
+export function mayStartSops(repo: CompanyRepo, actor: string, handle: string): boolean {
+  return oversees(repo, actor, handle)
 }
 
 /** Everyone who may start employee `handle`'s SOPs (`mayStartSops`): those up its chain, nearest first, then the CEO. */

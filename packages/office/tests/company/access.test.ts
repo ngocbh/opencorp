@@ -1,7 +1,7 @@
-/** Who may change a profile, hire under a manager or start an employee's SOPs, and the commit line
- *  naming them. */
+/** Who may change a profile, hire under a manager, or oversee an employee (start its SOPs, save its rules), and the
+ *  commit line naming them. */
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { actorLine, mayEditProfile, mayHireUnder, mayStartSops, sopStarters } from "../../src/company/access.ts"
+import { actorLine, mayEditProfile, mayHireUnder, mayStartSops, oversees, sopStarters } from "../../src/company/access.ts"
 import { loadRepo } from "../../src/company/loader.ts"
 import { makeCompany, person } from "./helpers.ts"
 
@@ -80,7 +80,7 @@ test("hiring under a manager needs the CEO or a human on its chain", () => {
   expect(mayHireUnder(repo, "bob", "minh")).toBe(true)
 })
 
-test("an employee's SOPs are started by the CEO or a human up its chain, whatever AI managers are on it", () => {
+test("an employee is overseen by the CEO or a human up its chain, whatever AI managers are on it, who start its SOPs", () => {
   // ngocbh (CEO) > bob > kai (an agent) > lan > minh; ann is bob's other report, and zed reports to minh.
   const repo = repoWith({
     "people/kai/person.yaml": someone("kai", "bob", "agent"),
@@ -89,19 +89,22 @@ test("an employee's SOPs are started by the CEO or a human up its chain, whateve
     "people/zed/person.yaml": someone("zed", "minh"),
     "people/minh/person.yaml": person("minh", { manager: "lan" }),
   })
-  expect(mayStartSops(repo, "ngocbh", "minh")).toBe(true)
+  expect(oversees(repo, "ngocbh", "minh")).toBe(true)
   // The direct manager, and the human above the AI manager.
-  expect(mayStartSops(repo, "lan", "minh")).toBe(true)
-  expect(mayStartSops(repo, "bob", "minh")).toBe(true)
+  expect(oversees(repo, "lan", "minh")).toBe(true)
+  expect(oversees(repo, "bob", "minh")).toBe(true)
   // The AI manager itself isn't a person; a peer, a report, the employee itself and someone unknown aren't up the chain.
-  expect(mayStartSops(repo, "kai", "minh")).toBe(false)
-  expect(mayStartSops(repo, "ann", "minh")).toBe(false)
-  expect(mayStartSops(repo, "zed", "minh")).toBe(false)
-  expect(mayStartSops(repo, "minh", "minh")).toBe(false)
-  expect(mayStartSops(repo, "ghost", "minh")).toBe(false)
-  expect(mayStartSops(repo, "", "minh")).toBe(false)
-  // An employee the company lacks has no chain: not even the CEO starts its SOPs.
-  expect(mayStartSops(repo, "ngocbh", "ghost")).toBe(false)
+  expect(oversees(repo, "kai", "minh")).toBe(false)
+  expect(oversees(repo, "ann", "minh")).toBe(false)
+  expect(oversees(repo, "zed", "minh")).toBe(false)
+  expect(oversees(repo, "minh", "minh")).toBe(false)
+  expect(oversees(repo, "ghost", "minh")).toBe(false)
+  expect(oversees(repo, "", "minh")).toBe(false)
+  // An employee the company lacks has no chain: not even the CEO oversees it.
+  expect(oversees(repo, "ngocbh", "ghost")).toBe(false)
+  for (const handle of [...repo.people.keys(), "ghost", ""]) {
+    expect(mayStartSops(repo, handle, "minh")).toBe(oversees(repo, handle, "minh"))
+  }
 })
 
 test("who may start an employee's SOPs is named nearest first, the CEO last, each as mayStartSops says", () => {
@@ -129,13 +132,13 @@ test("who may start an employee's SOPs is named nearest first, the CEO last, eac
   expect(sopStarters(repo, "ghost")).toEqual([])
 })
 
-test("a CEO the company names but whose person file is gone, or who isn't human, starts no SOPs", () => {
-  expect(mayStartSops(repoWith({ "people/ngocbh/person.yaml": null }), "ngocbh", "minh")).toBe(false)
+test("a CEO the company names but whose person file is gone, or who isn't human, oversees no one", () => {
+  expect(oversees(repoWith({ "people/ngocbh/person.yaml": null }), "ngocbh", "minh")).toBe(false)
   const agentCeo = repoWith({
     "company.yaml": { name: "test-corp", ceo: "kai" },
     "people/kai/person.yaml": someone("kai", null, "agent"),
   })
-  expect(mayStartSops(agentCeo, "kai", "minh")).toBe(false)
+  expect(oversees(agentCeo, "kai", "minh")).toBe(false)
 })
 
 test("the actor line is one fixed body line for a handle", () => {
