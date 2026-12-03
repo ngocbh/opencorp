@@ -20,9 +20,10 @@ export function backgroundSummary(person: string, calls: readonly BackgroundCall
 /**
  * Ctrl+X Ctrl+K in an employee's chat: the first press reads the chat's background calls (the commands and Codex or
  * Claude Code turns the employee left running) and only says what a second press would cancel; a second within
- * `AGAIN_MS` of that cancels every one, and the reply goes on. A press later than that is a first press again, and so
- * is one after a press that found nothing. Esc stops only the turn. `enabled` is false where the session runs no
- * background calls of its own: a Codex or Claude Code session, which runs its own turns.
+ * `AGAIN_MS` of that cancels those it listed that are still open, none that started since, and the reply goes on. A
+ * press later than that is a first press again, and so is one after a press that found nothing. Esc stops only the
+ * turn. `enabled` is false where the session runs no background calls of its own: a Codex or Claude Code session,
+ * which runs its own turns.
  */
 export function useCancelBackground(props: { session: () => Session | undefined; enabled: () => boolean }) {
   const office = useOffice()
@@ -31,6 +32,8 @@ export function useCancelBackground(props: { session: () => Session | undefined;
   const key = useCommandShortcut("session.background.cancel")
   // Until when a press cancels rather than reads, once a read found calls open.
   let armedUntil = 0
+  // The handles of the calls that read listed: the cancel names them, so it can't take a call the toast never showed.
+  let listed: string[] = []
   // A press while the office answers the last one is dropped: it can't be told which of the two it would follow.
   let pending = false
 
@@ -42,7 +45,7 @@ export function useCancelBackground(props: { session: () => Session | undefined;
     armedUntil = 0
     try {
       if (armed) {
-        const { cancelled } = await office.client.sessions.cancelBackground(session.id)
+        const { cancelled } = await office.client.sessions.cancelBackground(session.id, { handles: listed })
         const message =
           cancelled === 0
             ? `@${session.person}'s background calls had ended`
@@ -55,6 +58,7 @@ export function useCancelBackground(props: { session: () => Session | undefined;
         toast.show({ variant: "info", message: `@${session.person} has no background calls running` })
         return
       }
+      listed = calls.map((call) => call.handle)
       armedUntil = Date.now() + AGAIN_MS
       toast.show({
         variant: "warning",

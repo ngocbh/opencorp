@@ -59,6 +59,25 @@ test("ctrl+x ctrl+k once says what a second press would cancel, and cancels noth
   }
 })
 
+test("the second press cancels only the calls the first listed: one started between the presses runs on", async () => {
+  const { office, s, app } = await boot(CALLS)
+  try {
+    await press(app)
+    await app.until((f) => flat(f).includes("codex 1 turn 1)"))
+    // Between the presses the shell's command ends and a new one starts.
+    const later = { handle: "R1:bg:3", label: "shell 1 cmd 2" }
+    office.background.set(s.id, [CALLS[1]!, later])
+    await press(app)
+    await app.until((f) => flat(f).includes("Cancelled 1 background call"))
+    const cancel = office.requests.filter((r) => r.path === `/sessions/${s.id}/background/cancel`)
+    expect(cancel.map((r) => r.body)).toEqual([{ handles: ["R1:bg:1", "R1:bg:2"] }])
+    expect(office.background.get(s.id)).toEqual([later])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("a second press more than 3 s after the first is a first press again, and cancels nothing", async () => {
   const { office, s, app } = await boot(CALLS.slice(0, 1))
   try {

@@ -52,13 +52,17 @@ test("Esc and a card's stop send what the view saw, or an empty body", async () 
   ])
 })
 
-test("Ctrl+X Ctrl+K reads a session's background calls, then cancels them", async () => {
+test("Ctrl+X Ctrl+K reads a session's background calls, then cancels the ones it names, or every one", async () => {
   const { seen, base } = serve()
   const client = createOfficeClient({ baseUrl: base })
   await client.sessions.backgroundCalls("S1")
+  await client.sessions.cancelBackground("S1", { handles: ["R1/reply/1/0", "R1/reply/1/1"] })
+  await client.sessions.cancelBackground("S1", {})
   await client.sessions.cancelBackground("S1")
   expect(seen.map((r) => [r.method, r.path, r.body])).toEqual([
     ["GET", "/api/sessions/S1/background", ""],
+    ["POST", "/api/sessions/S1/background/cancel", '{"handles":["R1/reply/1/0","R1/reply/1/1"]}'],
+    ["POST", "/api/sessions/S1/background/cancel", "{}"],
     ["POST", "/api/sessions/S1/background/cancel", "{}"],
   ])
 })

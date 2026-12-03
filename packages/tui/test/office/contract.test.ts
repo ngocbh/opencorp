@@ -360,6 +360,31 @@ const STEPS: Step[] = [
     schema: CancelBackgroundReply,
     pick: (r) => r,
   },
+  // A named call that isn't open is skipped, not refused: it may have ended since the first press listed it.
+  {
+    name: "cancel a background call the chat doesn't have open",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/background/cancel`,
+    body: () => ({ handles: ["01JF3Q8Z5V7W2X4Y6Z8A0B1C2D/reply/1/0"] }),
+    schema: CancelBackgroundReply,
+    pick: (r) => r,
+  },
+  {
+    name: "cancel the chat's background calls with a bad body",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/background/cancel`,
+    body: () => ({ handles: [] }),
+    message: true,
+    refused: { status: 422, error: "invalid_body" },
+  },
+  // The body is checked before the session is looked up.
+  {
+    name: "cancel with a bad body the background calls of a session neither office has",
+    method: "POST",
+    path: () => `/sessions/${NO_SESSION}/background/cancel`,
+    body: () => ({ handles: [] }),
+    refused: { status: 422, error: "invalid_body" },
+  },
   { name: "the background calls of a session neither office has", method: "GET", path: () => `/sessions/${NO_SESSION}/background` },
   {
     name: "cancel the background calls of a session neither office has",

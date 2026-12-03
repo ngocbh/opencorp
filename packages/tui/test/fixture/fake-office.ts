@@ -7,6 +7,7 @@ import {
   Approval as ApprovalSchema,
   approvalSessionOption,
   Attachment as AttachmentSchema,
+  CancelBackgroundRequest,
   Instrument as InstrumentSchema,
   InstrumentKeysRequest,
   InstrumentSizeRequest,
@@ -16,6 +17,7 @@ import {
   RuleList as RuleListSchema,
   Session as SessionSchema,
   SessionMode,
+  validationMessage,
 } from "@opencorp/protocol"
 import type {
   Approval,
@@ -1655,12 +1657,20 @@ export function createFakeOffice(
     [
       "POST",
       "/sessions/:id/background/cancel",
-      ({ params, actor }) => {
+      ({ params, body, actor }) => {
+        // As the office: the body, none being `{}`, is checked before the session is looked up.
+        const parsed = CancelBackgroundRequest.safeParse(body === undefined ? {} : body)
+        if (!parsed.success)
+          throw fail(422, "invalid_body", validationMessage(CancelBackgroundRequest, parsed.error, body))
         mayAct(params.id, actor, "cancel the background calls of")
         const s = backgroundOf(params.id)
-        const cancelled = background.get(s.id)?.length ?? 0
-        background.delete(s.id)
-        return Response.json({ cancelled })
+        const { handles } = parsed.data
+        const open = background.get(s.id) ?? []
+        // Only the named calls still open go; a named call that ended, or that the run never had, is skipped.
+        const left = handles === null ? [] : open.filter((call) => !handles.includes(call.handle))
+        if (left.length > 0) background.set(s.id, left)
+        else background.delete(s.id)
+        return Response.json({ cancelled: open.length - left.length })
       },
     ],
     [
@@ -2234,7 +2244,7 @@ export function createFakeOffice(
      *  sent; a thread missing here has a message inbox alone. */
     inboxes,
     /** The background calls each session's run has open, by id, as `GET /sessions/{id}/background` lists them and
-     *  its cancel clears them; a session missing here has none. */
+     *  its cancel takes them away (those it names, or every one); a session missing here has none. */
     background,
     newSession,
     addInstrument,
