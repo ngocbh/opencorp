@@ -136,9 +136,9 @@ program from typing into the terminal, ends an x32 program, or a 32-bit one on a
   `shell 1 cmd 2` for the shell's next one (never by a person): the command, its exit code and its last lines. While
   your employee works, they read it before their next step; while they rest, it starts a new turn, as a message does.
   The chat shows it as one line, ``↳ shell 1: `make test` ended, exit 2``; click it to read the whole note. After Esc,
-  notes wait and go with your next message or answer. Over the cost cap, they wait for a raise. Ctrl+X Ctrl+K, pressed
-  twice within 3 seconds in the chat, cancels your employee's background commands and turns: they stop, and no note
-  follows.
+  notes wait and go with your next message or answer. Over the cost cap, they wait for a raise. Ctrl+X Ctrl+K in the
+  chat lists your employee's background commands and turns; pressed again within 3 seconds, it cancels those it
+  listed: they stop, and no note follows.
 - **A restart.** The office's stop lets a background call go without stopping it, and so does a worker that exits. The
   chat's run then takes it up again under its call id: a command still running is waited on, and one the stop ended
   (the office's shells end with it) reports how it ended, from its shell's record. No command runs twice.
