@@ -129,7 +129,8 @@ sops:
 - A `file` input, at any depth, names a file in the folder the thread works in, by a path there or a `file:` URL; a
   start that gives one elsewhere, or a URL of another kind, is refused, and so is a default that does. The thread
   keeps each file's real path. The office checks it once, at the start: an SOP's code that opens a file later must
-  check the real path itself.
+  check the real path itself. Under a dict or `object` input, whose values the flow's types don't name, a value shaped
+  exactly like a file (`uri`, `mime` and `name`, its `uri` text) is taken as a file too, checked and kept the same way.
 
 `opencorp doctor` checks the SOPs listed. See [Starting a thread](#starting-a-thread) for how one starts.
 
