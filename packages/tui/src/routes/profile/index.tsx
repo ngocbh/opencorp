@@ -12,6 +12,7 @@ import { OPENCORP_BASE_MODE, clearFirst, useBindings } from "../../keymap"
 import { OfficeUnavailable, VersionConflictError } from "@opencorp/client"
 import { Toast, useToast } from "../../ui/toast"
 import { errorMessage } from "../../util/error"
+import { display } from "../../util/printable"
 import { diffColor } from "../picker/dialog-hire"
 import {
   conflictText,
@@ -288,7 +289,7 @@ export function Profile() {
             <box flexShrink={0}>
               <markdown
                 syntaxStyle={syntax()}
-                content={p().text}
+                content={display(p().text)}
                 // Tables without borders, as before OpenTUI 0.9 made the grid the default.
                 tableOptions={{ style: "columns" }}
                 conceal={true}
@@ -311,7 +312,7 @@ export function Profile() {
                 <span style={{ fg: theme.textMuted }}> · a apply</span>
               </Show>
             </text>
-            <For each={shown(p())}>{(line) => <text fg={diffColor(theme, line)}>{line}</text>}</For>
+            <For each={shown(p())}>{(line) => <text fg={diffColor(theme, line)}>{display(line)}</text>}</For>
             <Show when={diffLines(p().diff).length - shown(p()).length}>
               {(more) => <text fg={theme.textMuted}>… {more()} more lines</text>}
             </Show>
