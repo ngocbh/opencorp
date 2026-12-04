@@ -463,3 +463,32 @@ test("with no box focused, one Ctrl+C exits", async () => {
     await app.until(() => app.setup.renderer.isDestroyed)
   })
 })
+
+// Office text with a colour code and a title change: drawn raw, it leaves "[31m" and "]0;pwned" on screen.
+const HOSTILE = "Evil\x1b[31mRED\x07 \x1b]0;pwned\x07 line"
+const HOSTILE_DRAWN = "EvilRED  line"
+
+test("a profile with terminal sequences is drawn without them, and stays raw in the office", async () => {
+  const office = createFakeOffice()
+  const client = createOfficeClient({ socket: office.socket })
+  const text = `# Minh\n\nWrites small, tested changes.\n\n${HOSTILE}\n`
+  const next = await client.profiles.put("minh", { text, base_version: office.state.profiles.minh.version })
+  await run(office, async (app) => {
+    const f = await app.until((f) => f.includes(HOSTILE_DRAWN))
+    expect(f).not.toContain("[31m")
+    expect(f).not.toContain("pwned")
+    expect(office.state.profiles.minh).toMatchObject({ text, version: next.version })
+  })
+})
+
+test("a proposal with terminal sequences is drawn without them", async () => {
+  const office = createFakeOffice()
+  const client = createOfficeClient({ socket: office.socket })
+  const manager = await client.profiles.manager("minh", { text: "Tests first" })
+  office.propose(manager.id, `# Minh\n\n${HOSTILE}\n`)
+  await run(office, async (app) => {
+    const f = await app.until((f) => f.includes(`+${HOSTILE_DRAWN}`))
+    expect(f).not.toContain("[31m")
+    expect(f).not.toContain("pwned")
+  })
+})
