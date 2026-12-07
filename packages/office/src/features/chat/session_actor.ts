@@ -64,7 +64,7 @@ import {
 } from "../../runtime/store/store.ts"
 import type { Env } from "../../util/env.ts"
 import type { OfficePaths } from "../../util/home.ts"
-import { type Frame, FrameTooLarge } from "../../runtime/worker/channel.ts"
+import { type Frame, FrameTooLarge, MAX_FRAME } from "../../runtime/worker/channel.ts"
 import { byPerson, type Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, type Seed, STOP_REASON } from "../../runtime/worker/job.ts"
 import {
   type AskRequest,
@@ -150,6 +150,8 @@ export interface ActorContext {
   readonly keepMs?: number
   /** How often, in ms, a parked worker's connection is read again (default `CHECK_MS`). */
   readonly checkMs?: number
+  /** How many bytes of deliveries, as JSON, a worker's start frame carries (default `START_BYTES`). */
+  readonly startBytes?: number
   readonly hooks: Hooks
   readonly answers: Answers
   readonly transcript: Pick<Transcript, "forget" | "unread" | "sentMessage" | "send" | "withdrawn" | "keyed" | "shown">
@@ -217,6 +219,11 @@ export type ActorWorker = Pick<Worker, "job" | "pid" | "deliver" | "stop" | "fol
 /** How long, in ms, a session's worker stays parked between run calls before it is closed (2 hours): a message
  *  within it replays nothing. */
 export const KEEP_MS = 2 * 60 * 60_000
+
+/** How many bytes of deliveries, as JSON, a worker's start frame carries: half the frame limit, the other half left
+ *  for the rest of the job. Messages with images run to 27 MiB each, so the ones that wait for a spawn can't all go
+ *  in its start frame; the rest go as deliver frames once the worker is live. */
+export const START_BYTES = MAX_FRAME / 2
 
 /** How often, in ms, a parked worker's connection is read again: once it is removed, re-keyed or edited, even from
  *  outside the office (`opencorp onboard`), the worker is closed, so its old key doesn't stay in a live process. */
@@ -3078,6 +3085,8 @@ export class SessionActor implements LiveCalls {
     const waits = kind === "advance" ? (this.#waits ?? []) : []
     let run = new WorkerRun(this.#runId!, kind, pendings, waits, this.#lateSend)
     this.#starting = run
+    // What waits past the start frame's bytes, given once the worker is live.
+    let later: Pending[] = []
     // No worker runs now: a resumed worker re-emits the starts of the nodes it re-runs, and a fresh run (`#replace`,
     // only ever called below) has run nothing yet.
     this.#nodes.clear()
@@ -3139,6 +3148,7 @@ export class SessionActor implements LiveCalls {
         if (tell !== null) pendings.unshift(tell)
       }
       const runId = run.runId
+      later = pendings.splice(withinBytes(pendings, this.#ctx.startBytes ?? START_BYTES))
       // Read now, so every settle while the worker runs has the owner.
       await this.#pinsOf(session)
       const permissions = await this.#approvals.permissions(runId, this.#onQuestion)
@@ -3190,6 +3200,10 @@ export class SessionActor implements LiveCalls {
       void this.#ctx.hooks.notify("runStarted", session, runId)
       // Busy before any caller hears back: the run isn't at its turn until it shows it.
       if (!this.#closed) this.#trySettle("after a spawn")
+      if (later.length > 0) {
+        this.#next.unshift(...later)
+        await this.#flushNext()
+      }
       return true
     } catch (error) {
       // Its text may name a file under office/connections: the log gets it, the caller a fixed reason (`spawnWhy`).
@@ -3197,7 +3211,7 @@ export class SessionActor implements LiveCalls {
         this.#log(`session ${sid}: its connection can't be used (${error.message.slice(0, REASON_CAP)})`)
       }
       const refusal = this.#wakeError(error)
-      for (const p of [...pendings, ...held]) p.reject(refusal)
+      for (const p of [...pendings, ...later, ...held]) p.reject(refusal)
       this.#next = this.#next.filter((p) => !held.includes(p))
       if (released !== null && !(error instanceof RegistryClosed) && !this.#closed) {
         // As a failed reply's fresh run that can't start: before the fresh run was stored, the failed result is how
@@ -5570,6 +5584,13 @@ function withFiles(event: unknown, files: readonly unknown[]): unknown {
     return { ...rest, file: files[k++] }
   })
   return { ...(event as object), parts: stored }
+}
+
+/** How many of `pendings`, from the first, fit in `bytes` as JSON. */
+function withinBytes(pendings: readonly Pending[], bytes: number): number {
+  let total = 0
+  const over = pendings.findIndex((p) => (total += Buffer.byteLength(JSON.stringify(p.delivery))) > bytes)
+  return over === -1 ? pendings.length : over
 }
 
 /** The send `found` names, as a key of `#moving`. */

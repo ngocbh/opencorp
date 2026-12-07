@@ -700,6 +700,31 @@ test("a fresh run reads the images of the history and of a message the old run n
   expect(both(fake.requests()[3]!)).toEqual([true, true])
 })
 
+test.each(["Esc", "a move to the queue"] as const)(
+  "an unread image %s takes back goes back to the run, and the next turn reads it",
+  async (how) => {
+    const fake = await fakeLlm()
+    fake.script({ content: "never shown", hold: true }, { content: "Seen." })
+    const h = await makeHarness(fake, { llmConfig: SEES })
+    const { id } = await start(h)
+    await h.harness.prompt(id, "go", { by: CEO })
+    await fake.waitForRequests(1)
+    await replyRunning(h)
+    expect(await h.harness.steer(id, "look", { by: CEO, images: [IMAGE] })).toBe("steer")
+    if (how === "Esc") {
+      await h.harness.interrupt(id, { by: CEO })
+    } else {
+      const unread = (await h.harness.messages(id)).find((message) => message.unread)!
+      expect(await h.harness.setDelivery(id, unread.id, "queue", { by: CEO })).toMatchObject({ moved: true })
+    }
+    fake.release()
+    await waitFor(() => same(texts(h, id).slice(-1), ["Seen."]), { what: "the next turn" })
+    expect(lastImages(fake.requests().at(-1)!)).toEqual([dataUrl(IMAGE)])
+    const shown = (await h.harness.messages(id)).find((message) => message.parts.some((part) => part.type === "file"))
+    expect(shown?.parts.map((part) => part.type)).toEqual(["text", "file"])
+  },
+)
+
 test.each(["codex", "claude"] as const)(
   "a %s session takes no images, and its harness hears nothing",
   async (harness) => {
