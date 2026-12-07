@@ -997,6 +997,8 @@ export function Session(props: SessionProps) {
     if (!sessionID || pendingRuns.has(messageID)) return false
     pendingRuns.add(messageID)
     const title = `Failed to ${failureLabel ?? (action === "cancel" ? "delete" : action)} pending prompt`
+    // Read before the move: its removal can reach the chat before the office's reply does.
+    const files = hasFiles(messages().find((m) => m.id === messageID))
     try {
       if (action === "cancel") {
         await office.client.sessions.withdraw(sessionID, messageID)
@@ -1008,7 +1010,7 @@ export function Session(props: SessionProps) {
       // back in the prompt. Either way the message the dialog named is gone, so its work is over.
       const text = reply.text ?? null
       if (text !== null) restoreText(text)
-      const without = hasFiles(messages().find((m) => m.id === messageID)) ? ", without its images" : ""
+      const without = files ? ", without its images" : ""
       const back = text === null ? "" : ` It is back in the prompt${without}.`
       toast.show({ title, message: `${reply.why ?? "the run couldn't take it"}.${back}`, variant: "error" })
       return true

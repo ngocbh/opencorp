@@ -315,6 +315,28 @@ test("a move whose send fails puts a message's text back in the prompt, and says
   }
 })
 
+test("a failed move's toast says its images weren't put back though the message was gone before the reply came", async () => {
+  const { office, app, s } = await boot((sid) => [
+    withImage(message(sid, "M3", "user", "Also mention this.", { unread: true })),
+  ])
+  try {
+    await app.until((f) => f.includes("Also mention this."))
+    office.moveFailures.push("lost")
+    const release = office.hold("PATCH /sessions/:id/inbox/:message", "reply")
+    await click(app, "Also mention this.")
+    await app.until((f) => f.includes("Pending steer"))
+    app.input.pressEnter()
+    // The removal reaches the chat before the move's reply does.
+    await app.until(() => sent(office, `/sessions/${s.id}/inbox/M3`).length === 1)
+    await Bun.sleep(300)
+    release()
+    await app.until((f) => f.includes("Failed to queue pending prompt") && f.includes("without its images"))
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("someone else's queued message stays in the transcript, grey; the dock and Enter on an empty prompt are yours", async () => {
   const { office, app, s } = await boot((sid) => [
     { ...message(sid, "Q1", "user", "Lan's later.", { unread: true, queued: true }), author: "lan" },
