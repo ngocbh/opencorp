@@ -72,6 +72,14 @@ const ANN_TOKEN = `act_${randomBytes(32).toString("base64url")}`
 /** The chat's one prompt, and the assistant's reply to it on both offices. */
 const PROMPT = "Hi, who are you?"
 const REPLY = "Hello from minh."
+/** A 1x1 PNG, as a prompt attaches it. */
+const SHOT = {
+  data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  mime: "image/png",
+  name: "shot.png",
+}
+/** A PDF that says it is a PNG. */
+const PDF = { data: btoa("%PDF-1.7"), mime: "image/png", name: "a.pdf" }
 
 const STEPS: Step[] = [
   { name: "health", method: "GET", path: () => "/health", schema: Ack },
@@ -99,6 +107,42 @@ const STEPS: Step[] = [
     body: () => ({ text: PROMPT }),
     idle: true,
     schema: Ack,
+  },
+  // Each image is refused, before anything is stored: the chat's model, stub on both offices, reads none.
+  {
+    name: "prompt with an image",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/prompt`,
+    body: () => ({ text: "What is in this?", attachments: [SHOT] }),
+    setup: () => {
+      fake.state.connections.find((c) => c.name === "office")!.model = "stub"
+    },
+    message: true,
+    refused: { status: 422, error: "not_supported" },
+  },
+  {
+    name: "prompt with an image alone",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/prompt`,
+    body: () => ({ attachments: [SHOT] }),
+    message: true,
+    refused: { status: 422, error: "not_supported" },
+  },
+  {
+    name: "queue an image",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/queue`,
+    body: () => ({ text: "And this?", attachments: [SHOT] }),
+    message: true,
+    refused: { status: 422, error: "not_supported" },
+  },
+  {
+    name: "prompt with an attachment that isn't an image",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/prompt`,
+    body: () => ({ text: "Read this.", attachments: [SHOT, PDF] }),
+    message: true,
+    refused: { status: 422, error: "invalid_body" },
   },
   {
     name: "read messages",

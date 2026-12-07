@@ -6,9 +6,11 @@ import {
   APPROVAL_YES,
   Approval as ApprovalSchema,
   approvalSessionOption,
+  Attachment as AttachmentSchema,
   Instrument as InstrumentSchema,
   InstrumentKeysRequest,
   InstrumentSizeRequest,
+  MAX_ATTACHMENTS,
   Person as PersonSchema,
   RemoveRuleRequest,
   RuleList as RuleListSchema,
@@ -47,6 +49,7 @@ import type {
   ThreadInboxes,
   WorkItem,
 } from "@opencorp/protocol"
+import { checkAttachments } from "@opencorp/office/runtime/sessions/attachments"
 import { shownAction } from "@opencorp/office/util/show"
 import { createTwoFilesPatch } from "diff"
 import { createHash, randomBytes } from "node:crypto"
@@ -536,9 +539,14 @@ export function createFakeOffice(
     const inbox = body?.inbox ?? null
     check(text === null || str(text), "text must be a non-empty string")
     check(inbox === null || str(inbox), "inbox must be a non-empty string")
-    check(text !== null || inbox !== null, "text is required, unless a value goes to the inbox named")
+    const attachments = attachmentsOf(body)
+    check(
+      text !== null || inbox !== null || attachments.length > 0,
+      "text is required, unless images are sent or a value goes to the inbox named",
+    )
     const s = liveSession(id)
     if (s.status === "ending") throw fail(409, "ending", `session ${id} is ending`)
+    if (attachments.length > 0) throw imageRefusal(s, text)
     if (s.kind === "sop" || s.kind === "ask") return threadSend(s, body, actor)
     if (text === null) throw fail(422, "not_supported", "a chat takes text, not values")
     if (inbox !== null) throw fail(422, "not_supported", "a chat takes messages only in its own inbox")
@@ -562,6 +570,33 @@ export function createFakeOffice(
     if (s.status === "idle") startReply(id, body.text)
     else if (s.status !== "busy" || interrupted.has(id)) queued.set(id, [...(queued.get(id) ?? []), body.text])
     return Response.json({ ok: true })
+  }
+  /** The request's images, checked as the office checks them (`checkAttachments`), with its status and words. */
+  function attachmentsOf(body: any): unknown[] {
+    const list = body?.attachments ?? []
+    check(Array.isArray(list) && list.length <= MAX_ATTACHMENTS, `attachments: at most ${MAX_ATTACHMENTS} images`)
+    check(list.every((a: unknown) => AttachmentSchema.safeParse(a).success), "attachments: isn't a list of images")
+    try {
+      checkAttachments(list)
+    } catch (error: any) {
+      throw fail(error.status, error.code, error.message)
+    }
+    return list
+  }
+  /** As the office, why a message with images to session `s` is refused: a Codex or Claude Code session, a side chat,
+   *  an SOP or ask thread and the exit command take none, and no model of the fake's reads them. */
+  function imageRefusal(s: Session, text: string | null) {
+    const refused = (why: string) => fail(422, "not_supported", why)
+    if (s.harness !== "yian") {
+      return refused(`a ${s.harness === "claude" ? "Claude Code" : "Codex"} session takes no images`)
+    }
+    if (s.kind === "side") return refused("a side chat takes no images")
+    if (s.kind === "sop" || s.kind === "ask") {
+      return refused(`an ${s.kind === "ask" ? "ask" : "SOP"} thread takes no images`)
+    }
+    if (text === "/exit") return refused("the exit command takes no images")
+    const connection = state.connections.find((c) => c.name === (s.connection ?? state.defaultConnection))
+    return refused(`\`${s.model ?? connection?.model ?? s.connection}\` can't read images`)
   }
   /** SOP thread `s`'s inboxes, as its flow declares them: a message inbox alone unless a test set others. */
   const inboxesOf = (s: Session): ThreadInboxes => inboxes.get(s.id) ?? MESSAGE_INBOX
@@ -711,10 +746,12 @@ export function createFakeOffice(
    * queue, which the running reply never reads, until the reply ends and the next turn takes it.
    */
   function queueTurn(id: string, body: any, actor?: string) {
-    check(str(body?.text), "text must be a non-empty string")
+    const attachments = attachmentsOf(body)
+    check(str(body?.text) || (body?.text == null && attachments.length > 0), "text must be a non-empty string")
     const s = liveSession(id)
     if (s.status === "ending") throw fail(409, "ending", `session ${id} is ending`)
     if (s.harness !== "yian") throw fail(422, "not_supported", "only a chat keeps a queue")
+    if (attachments.length > 0) throw imageRefusal(s, body.text ?? null)
     if (s.status === "idle") {
       userMessage(id, body.text, actor)
       startReply(id, body.text)
@@ -938,7 +975,8 @@ export function createFakeOffice(
       const data = structuredClone(read) as unknown as LiveEvent["data"]
       live({ type: "message.updated", session_id: sessionId, data })
     }
-    const pending = [...(queued.get(sessionId) ?? []), ...waiting.map((m) => (m.parts[0] as { text: string }).text)]
+    const lastText = (m: Message) => m.parts.findLast((p) => p.type === "text")?.text ?? ""
+    const pending = [...(queued.get(sessionId) ?? []), ...waiting.map(lastText)]
     queued.delete(sessionId)
     if (pending.length > 0) startReply(sessionId, pending.join("\n\n"))
     else if (["busy", "starting"].includes(session(sessionId).status)) setStatus(sessionId, "idle")
