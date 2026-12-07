@@ -34,9 +34,12 @@ your prompt. A message they read just before you take it back or delete it stays
 
 To add an image to a message, press ctrl+v with an image on the clipboard, or paste or drop the path of a PNG, JPEG,
 GIF or WebP file. It shows in the prompt as `[Image 1]`, and goes with the message. A message takes up to 20 images,
-20 MiB together, each up to 5 MiB as base64 (about 3.7 MiB of file). The office doesn't pass images on to your
-employee: it refuses a message with one, a toast says why, and the message stays in your prompt. The history and the
-stash keep only a message's text, and so does ↑ or ctrl+u when it takes a message back into your prompt.
+20 MiB together, each up to 5 MiB as base64 (about 3.7 MiB of file). Your employee's model sees each image, in a
+prompt, a steer or a queued message alike, if it reads images. If it doesn't, or the chat is a side chat, an SOP thread
+or a Codex or Claude Code session, the office refuses the message, a toast says why, and the message stays in your
+prompt. In the chat, each image shows after the message's text with its name, kind and size, and as missing once its
+file is gone. The history and the stash keep only a message's text, and so does ↑ or ctrl+u when it takes a message
+back into your prompt.
 
 A chat's people are whoever opened it and your CEO, who answers for your employees. Only they stop your employee
 with Esc, end the chat (`/end`, `/exit` or `opencorp end`), start SOP threads from it, and dismiss the results of the
