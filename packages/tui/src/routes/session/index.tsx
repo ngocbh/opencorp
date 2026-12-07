@@ -157,9 +157,9 @@ const sessionGlobalUnfocusedBindingCommands = ["session.first", "session.last"] 
 const TRANSCRIPT_TAIL_ROWS = 40
 const TRANSCRIPT_BACKFILL_CHUNK = 60
 
-/** Whether a message has a text part with more than whitespace: the view draws nothing for a blank one. */
-function hasText(message: Message) {
-  return message.parts.some((part) => part.type === "text" && part.text.trim())
+/** Whether the view draws a message: it has a file, or a text part with more than whitespace. */
+function shows(message: Message) {
+  return message.parts.some((part) => part.type === "file" || (part.type === "text" && part.text.trim()))
 }
 
 /** The ids of `message`'s calls that wait on an approval card, by `waiting`, which takes a call's yian id. */
@@ -898,14 +898,14 @@ export function Session(props: SessionProps) {
     })
   })
 
-  /** The id of the next or previous message with text, relative to the scroll position. */
+  /** The id of the next or previous message the view draws, relative to the scroll position. */
   const findNextVisibleMessage = (direction: "next" | "prev"): string | null => {
     const scrollTop = scroll.y
     const visibleMessages = scroll
       .getChildren()
       .filter((c) => {
         const message = c.id && messages().find((m) => m.id === c.id)
-        return !!message && hasText(message)
+        return !!message && shows(message)
       })
       .sort((a, b) => a.y - b.y)
     if (visibleMessages.length === 0) return null
@@ -1300,7 +1300,7 @@ export function Session(props: SessionProps) {
       category: "Session",
       hidden: true,
       run: () => {
-        const last = () => messages().findLast((m) => m.role === "user" && !isInstrumentNote(m) && hasText(m))
+        const last = () => messages().findLast((m) => m.role === "user" && !isInstrumentNote(m) && shows(m))
         const jump = () =>
           ensureAllRows(() => {
             const message = last()
