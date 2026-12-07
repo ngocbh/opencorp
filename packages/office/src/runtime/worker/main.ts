@@ -16,9 +16,7 @@ import {
   withdraw,
 } from "@ngocbh/yian"
 import {
-  copyRunMedia,
   type EventHook,
-  FileRef,
   inspectRun,
   iterRunRecords,
   iterRunRecordsBackwards,
@@ -28,7 +26,6 @@ import {
   type RunInspection,
   type RunResult,
   runLogPath,
-  writeRunMedia,
 } from "@ngocbh/yian/run"
 import { AuthError } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
@@ -37,6 +34,7 @@ import { loadConfined } from "../../company/flows.ts"
 import { type Channel, ChannelClosed, type Frame, FrameTooLarge, fdChannel } from "./channel.ts"
 import { flowModuleTools } from "./wraps.ts"
 import { Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, parseJob, STOP_REASON, type WorkerEnv } from "./job.ts"
+import { RunMedia, type StoredFile } from "./media.ts"
 import { RemoteMemory } from "./remote_memory.ts"
 import {
   askUserStub,
@@ -88,13 +86,6 @@ export function jobTools(job: Job, rpc: Rpc) {
 export function jobMemory(job: Job, rpc: Rpc): Record<string, RemoteMemory> {
   const memory = (name: string) => new RemoteMemory(rpc, name, { writable: job.writable.includes(name) })
   return Object.fromEntries(job.memory.map((name) => [name, memory(name)]))
-}
-
-/** A media file of a run, as a `send`'s reply lists it: its uri in the run's folder, its mime, and its sender's name. */
-export interface StoredFile {
-  uri: string
-  mime: string
-  name: string | null
 }
 
 /** A delivery's answer: a `deliver_reply` without its `type` and `id`. */
@@ -237,6 +228,7 @@ class Deliveries {
  *  that advance is reused rather than built again from the log. */
 function applier(
   log: string,
+  media: RunMedia,
   env: Env,
   codeRoot: string,
   credentials: HostCredentials,
@@ -246,7 +238,9 @@ function applier(
     try {
       switch (delivery.op) {
         case "send": {
-          const { event, files } = await withRunMedia(delivery.event, log, delivery.from ?? log)
+          // Stored at once unless a file is still to copy, so a send applied as the run goes live commits in that tick.
+          const stored = media.store(delivery.event, delivery.from ?? log)
+          const { event, files } = stored instanceof Promise ? await stored : stored
           const sent = { ...options, key: delivery.key ?? null, by: delivery.by ?? null }
           const seq = await send(log, delivery.inbox, event, sent)
           return files.length === 0 ? { seq } : { seq, files }
@@ -289,34 +283,6 @@ function applier(
       return { failed: errorName(error) }
     }
   }
-}
-
-/**
- * `event` as the run at `log` can hold it, with the file of each of its media parts, in order, when it is a message:
- * a part's base64 `data` written into the run's `media` folder, and its `file`, of the run whose log is `from`, copied
- * in when that is another run. Yian refuses a message holding media inline, and the log keeps only the reference.
- * Rejects as yian's writer or copy does.
- */
-async function withRunMedia(event: unknown, log: string, from: string): Promise<{ event: unknown; files: StoredFile[] }> {
-  const parts = (event as { parts?: unknown } | null)?.parts
-  if (typeof event !== "object" || event === null || !Array.isArray(parts)) return { event, files: [] }
-  const files: StoredFile[] = []
-  const stored: unknown[] = []
-  for (const part of parts as Record<string, unknown>[]) {
-    if (part?.type !== "media" || typeof part.mime !== "string") {
-      stored.push(part)
-      continue
-    }
-    const { data, file: given, ...rest } = part
-    let file: FileRef
-    if (typeof data === "string") file = writeRunMedia(log, Buffer.from(data, "base64"), part.mime)
-    else if (from === log) file = new FileRef(given as ConstructorParameters<typeof FileRef>[0])
-    else file = await copyRunMedia(new FileRef(given as ConstructorParameters<typeof FileRef>[0]), from, log)
-    const name = typeof part.name === "string" ? part.name : null
-    files.push({ uri: file.uri, mime: part.mime, name })
-    stored.push({ ...rest, file })
-  }
-  return { event: { ...event, parts: stored }, files }
 }
 
 /**
@@ -774,7 +740,12 @@ async function runJob(
   const log = job.kind === "advance" ? job.log : runLogPath(runs, job.run_id)
   // An off-engine delivery recompiles the recorded flow, so it is confined to the pin as the run is.
   const credentials = hostCredentials(job.llm_config)
-  deliveries.bind(applier(log, read, job.pin, credentials))
+  const media = new RunMedia(log)
+  deliveries.bind(applier(log, media, read, job.pin, credentials))
+  // Copied before the run call, so the job's sends apply as soon as the run can take them.
+  for (const delivery of job.deliver) {
+    if (delivery.op === "send" && delivery.from !== undefined) await media.copy([delivery.event], delivery.from)
+  }
   const onEvent: EventHook = (event) => {
     // Not awaited: a delivery waits for the run to go live, which happens after this observer returns.
     if (event.type === "RunStarted" || event.type === "RunResumed") deliveries.open()
@@ -823,12 +794,17 @@ async function runJob(
         process.stderr.write(`opencorp __worker: history not seeded (${seeded.error})\n`)
         await channel.send({ type: "event", name: "history_not_seeded", data: { error_type: seeded.error } })
       }
+      for (const error of await media.copy(seeded.history.flat(), job.seed.log)) {
+        process.stderr.write(`opencorp __worker: a history image was not copied (${error})\n`)
+      }
+      // A moved message's file that can't be copied fails its send, which writes its own line.
+      await media.copy(seeded.unread.map((send) => send.message), job.seed.log)
       inputs = { ...job.inputs, summary: seeded.summary, history: seeded.history }
       // After a stop the fresh run won't start, so the replaced run stays as it is for the next fresh run.
       if (job.seed.cancel && !signal.aborted) await cancelReplaced(job.seed.log, seedOptions)
       // Ahead of the job's own deliveries, which `serve` queued first. Each goes to the inbox it was sent to and keeps
       // its key: a shell's note stays signed by its shell, and a send under a key the fresh run already has appends
-      // nothing.
+      // nothing. Its images are copied from the replaced run.
       const replaced = path.basename(path.dirname(job.seed.log))
       const from = new Map(seeded.unread.map(({ seq }, n) => [`moved-${n}`, seq]))
       deliveries.pushFront(
@@ -839,6 +815,7 @@ async function runJob(
           event: message,
           ...(key === null ? {} : { key }),
           ...(by === null ? {} : { by }),
+          from: job.seed!.log,
         })),
         // The office shows each moved message under its new seq in place of its copy in the replaced run.
         (delivery, seq) => {
