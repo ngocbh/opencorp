@@ -3,7 +3,7 @@
 import { copyRunMedia, FileRef, writeRunMedia } from "@ngocbh/yian/run"
 import { errorName } from "./rpc.ts"
 
-/** A media file of a run, as a `send`'s reply lists it: its uri in the run's folder, its mime, and its sender's name. */
+/** A media file of a run, as a `send`'s reply lists it: its uri in the run's folder, its mime, its sender's name. */
 export interface StoredFile {
   uri: string
   mime: string
@@ -93,7 +93,8 @@ export class RunMedia {
     const stored = parts.map((part) => {
       if (part?.type !== "media" || typeof part.mime !== "string") return part
       const { data, file: given, ...rest } = part
-      const file = typeof data === "string" ? writeRunMedia(this.#log, Buffer.from(data, "base64"), part.mime) : fileRef(given)
+      const file =
+        typeof data === "string" ? writeRunMedia(this.#log, Buffer.from(data, "base64"), part.mime) : fileRef(given)
       files.push({ uri: file.uri, mime: part.mime, name: typeof part.name === "string" ? part.name : null })
       return { ...rest, file }
     })

@@ -287,7 +287,7 @@ test("a message's images show after its text as file parts: their path in the ru
   const [sent] = messages(runs, newId(), ["r1"])
   const uri = `media/${new Bun.CryptoHasher("sha256").update(png).digest("hex")}.png`
   const file = (k: number, name: string | null) =>
-    ({ id: `${sent!.id}:${k}`, type: "file", path: uri, mime: "image/png", name, size: png.length, missing: false })
+    ({ id: `${sent!.id}:${k}`, type: "file" as const, path: uri, mime: "image/png", name, size: png.length, missing: false })
   expect(sent!.parts).toEqual([{ id: `${sent!.id}:0`, type: "text", text: "look" }, file(1, "shot.png"), file(2, null)])
   fs.rmSync(path.join(runs, "r1", uri))
   const [gone] = messages(runs, newId(), ["r1"])

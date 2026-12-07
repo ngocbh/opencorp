@@ -1224,7 +1224,12 @@ const MEDIA_URI = /^media\/\w[\w.-]*$/
 /** The file part `id` of the media part `part` of a send to the run `runId`, under the runs folder `runs`: its path in
  *  the run, its sender's name for it, and its size now, or `missing` once it is gone; none for a part that names no
  *  file of the run. */
-function filePart(runs: string, runId: string, id: string, part: { mime?: unknown; file?: unknown; name?: unknown }): FilePart[] {
+function filePart(
+  runs: string,
+  runId: string,
+  id: string,
+  part: { mime?: unknown; file?: unknown; name?: unknown },
+): FilePart[] {
   const uri = (part.file as { uri?: unknown } | undefined)?.uri
   if (typeof uri !== "string" || typeof part.mime !== "string") return []
   let size: number | null = null
