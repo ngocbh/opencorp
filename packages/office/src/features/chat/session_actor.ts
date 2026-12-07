@@ -1119,6 +1119,7 @@ export class SessionActor implements LiveCalls {
     for (const { bytes, mime, name } of images) {
       parts.push({ type: "media", mime, data: Buffer.from(bytes).toString("base64"), name })
     }
+    // A held or queued message starts a turn of its own, though a reply runs now.
     if (text !== null && (queued || !this.#replying() || this.#holdsSend())) {
       const results = this.#ctx.hooks.fire("turnContext", session, text, { first: session.turns === 0 })
       const context = results.find((result) => typeof result === "string")

@@ -238,6 +238,7 @@ function applier(
     try {
       switch (delivery.op) {
         case "send": {
+          // Stored at once unless a file is still to copy, so a send applied as the run goes live commits in that tick.
           const stored = media.store(delivery.event, delivery.from ?? log)
           const { event, files } = stored instanceof Promise ? await stored : stored
           const sent = { ...options, key: delivery.key ?? null, by: delivery.by ?? null }
