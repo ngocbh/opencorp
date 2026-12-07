@@ -23,6 +23,7 @@ import {
   startWorker,
   type TestWorker,
   waitsOf,
+  writeFiles,
 } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
@@ -430,6 +431,102 @@ test("a refused delivery reply holds only the reason", async () => {
   expect((await lastFrame(office)).status).toBe("waiting")
   await office.send({ type: "deliver", id: "c1", op: "complete", call_id: "nope", result: { output: "sk-SECRET" } })
   expect(await office.recv()).toEqual({ type: "deliver_reply", id: "c1", refused: "unknown_call" })
+})
+
+// One take that waits for messages, as a chat's inbox holds them.
+const MESSAGES =
+  "id: messages\nname: messages\ninput:\n  messages: !Inbox(Message)\nnodes:\n  heard:\n    kind: call\n" +
+  "    call: take\n    input:\n      from: ${input.messages}\n      take: all\noutput: ${heard.output}\n"
+
+/** A checked 1x1 PNG, as base64. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+const PNG_URI = `media/${new Bun.CryptoHasher("sha256").update(Buffer.from(PNG, "base64")).digest("hex")}.png`
+
+/** A waiting run of the messages flow, `runId`, under `where`. */
+async function waitingMessages(where: { pin: string; runs: string }, runId: string): Promise<Job> {
+  writeFiles(where.pin, { "flows/messages.yaml": MESSAGES })
+  const job = makeJob(where, "flows/messages.yaml", { run_id: runId, inputs: {} })
+  expect((await run(job, new Recorder())).outcome?.status).toBe("waiting")
+  return job
+}
+
+test("an image sent inline is written into the run's media folder, private, and the log holds only its reference", async () => {
+  const chat = await waitingMessages(base(), "r1")
+  const event = {
+    role: "user",
+    parts: [{ type: "text", text: "look" }, { type: "media", mime: "image/png", data: PNG, name: "shot.png" }],
+  }
+  const rec = await run(
+    advanceJob(chat, { advance: false, deliver: [{ id: "s1", op: "send", inbox: "messages", event }] }),
+    new Recorder(),
+  )
+  expect(rec.replies).toEqual([
+    {
+      type: "deliver_reply",
+      id: "s1",
+      seq: expect.any(Number),
+      files: [{ uri: PNG_URI, mime: "image/png", name: "shot.png" }],
+    },
+  ])
+  const file = path.join(path.dirname(chat.log), PNG_URI)
+  expect(fs.readFileSync(file).toString("base64")).toBe(PNG)
+  expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+  expect(fs.readFileSync(chat.log, "utf8")).not.toContain(PNG)
+  expect(sent(chat, "messages")).toEqual([
+    {
+      role: "user",
+      parts: [
+        { type: "text", text: "look" },
+        {
+          type: "media",
+          mime: "image/png",
+          file: expect.objectContaining({ uri: PNG_URI, mime: "image/png" }),
+          name: "shot.png",
+        },
+      ],
+    },
+  ])
+})
+
+test("an image of another run's log is copied into the run; one of the run's own log is sent as it is", async () => {
+  const where = base()
+  const first = await waitingMessages(where, "r1")
+  const inline = { type: "media", mime: "image/png", data: PNG, name: null }
+  const write = { id: "s1", op: "send", inbox: "messages", event: { role: "user", parts: [inline] } } as const
+  expect((await run(advanceJob(first, { advance: false, deliver: [write] }), new Recorder())).replies).toHaveLength(1)
+  const second = await waitingMessages(where, "r2")
+  const held = { type: "media", mime: "image/png", file: { uri: PNG_URI, mime: "image/png", name: null }, name: "a.png" }
+  const event = { role: "user", parts: [held] }
+  const rec = await run(
+    advanceJob(second, {
+      advance: false,
+      deliver: [
+        { id: "c1", op: "send", inbox: "messages", event, from: first.log },
+        { id: "c2", op: "send", inbox: "messages", event, from: second.log },
+      ],
+    }),
+    new Recorder(),
+  )
+  const files = [{ uri: PNG_URI, mime: "image/png", name: "a.png" }]
+  expect(rec.replies).toEqual([
+    { type: "deliver_reply", id: "c1", seq: expect.any(Number), files },
+    { type: "deliver_reply", id: "c2", seq: expect.any(Number), files },
+  ])
+  expect(fs.readFileSync(path.join(path.dirname(second.log), PNG_URI)).toString("base64")).toBe(PNG)
+})
+
+test("an image whose file its run doesn't hold fails the send, which appends nothing", async () => {
+  const where = base()
+  const first = await waitingMessages(where, "r1")
+  const second = await waitingMessages(where, "r2")
+  const held = { type: "media", mime: "image/png", file: { uri: PNG_URI, mime: "image/png", name: null } }
+  const event = { role: "user", parts: [held] }
+  const rec = await run(
+    advanceJob(second, { advance: false, deliver: [{ id: "c1", op: "send", inbox: "messages", event, from: first.log }] }),
+    new Recorder(),
+  )
+  expect(rec.replies).toEqual([{ type: "deliver_reply", id: "c1", failed: expect.any(String) }])
+  expect(sent(second, "messages")).toEqual([])
 })
 
 /** A `Recorder` that also lists, in arrival order, the RunResumed event and each reply's id. */

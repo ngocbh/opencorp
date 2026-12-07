@@ -16,7 +16,9 @@ import {
   withdraw,
 } from "@ngocbh/yian"
 import {
+  copyRunMedia,
   type EventHook,
+  FileRef,
   inspectRun,
   iterRunRecords,
   iterRunRecordsBackwards,
@@ -26,6 +28,7 @@ import {
   type RunInspection,
   type RunResult,
   runLogPath,
+  writeRunMedia,
 } from "@ngocbh/yian/run"
 import { AuthError } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
@@ -87,10 +90,18 @@ export function jobMemory(job: Job, rpc: Rpc): Record<string, RemoteMemory> {
   return Object.fromEntries(job.memory.map((name) => [name, memory(name)]))
 }
 
+/** A media file of a run, as a `send`'s reply lists it: its uri in the run's folder, its mime, and its sender's name. */
+export interface StoredFile {
+  uri: string
+  mime: string
+  name: string | null
+}
+
 /** A delivery's answer: a `deliver_reply` without its `type` and `id`. */
 type Outcome =
   | {
       seq: number | null
+      files?: StoredFile[]
       closed?: string[]
       withdrawn?: { seq: number; value: unknown }[]
       already_read?: number[]
@@ -235,8 +246,10 @@ function applier(
     try {
       switch (delivery.op) {
         case "send": {
+          const { event, files } = await withRunMedia(delivery.event, log, delivery.from ?? log)
           const sent = { ...options, key: delivery.key ?? null, by: delivery.by ?? null }
-          return { seq: await send(log, delivery.inbox, delivery.event, sent) }
+          const seq = await send(log, delivery.inbox, event, sent)
+          return files.length === 0 ? { seq } : { seq, files }
         }
         case "complete":
           return { seq: await complete(log, delivery.call_id, delivery.result, { ...options, by: delivery.by ?? null }) }
@@ -276,6 +289,34 @@ function applier(
       return { failed: errorName(error) }
     }
   }
+}
+
+/**
+ * `event` as the run at `log` can hold it, with the file of each of its media parts, in order, when it is a message:
+ * a part's base64 `data` written into the run's `media` folder, and its `file`, of the run whose log is `from`, copied
+ * in when that is another run. Yian refuses a message holding media inline, and the log keeps only the reference.
+ * Rejects as yian's writer or copy does.
+ */
+async function withRunMedia(event: unknown, log: string, from: string): Promise<{ event: unknown; files: StoredFile[] }> {
+  const parts = (event as { parts?: unknown } | null)?.parts
+  if (typeof event !== "object" || event === null || !Array.isArray(parts)) return { event, files: [] }
+  const files: StoredFile[] = []
+  const stored: unknown[] = []
+  for (const part of parts as Record<string, unknown>[]) {
+    if (part?.type !== "media" || typeof part.mime !== "string") {
+      stored.push(part)
+      continue
+    }
+    const { data, file: given, ...rest } = part
+    let file: FileRef
+    if (typeof data === "string") file = writeRunMedia(log, Buffer.from(data, "base64"), part.mime)
+    else if (from === log) file = new FileRef(given as ConstructorParameters<typeof FileRef>[0])
+    else file = await copyRunMedia(new FileRef(given as ConstructorParameters<typeof FileRef>[0]), from, log)
+    const name = typeof part.name === "string" ? part.name : null
+    files.push({ uri: file.uri, mime: part.mime, name })
+    stored.push({ ...rest, file })
+  }
+  return { event: { ...event, parts: stored }, files }
 }
 
 /**

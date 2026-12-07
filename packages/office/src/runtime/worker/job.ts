@@ -41,7 +41,10 @@ export function byPerson(handle: string | null | undefined): { by?: DeliveryBy }
 
 /** One yian host call the worker makes on the run, with the id its `deliver_reply` answers, and `by`, who makes it,
  *  for a send, a complete, a release, a withdraw or an interrupt. A `send` with a `key` appends nothing when the run already has a
- *  send with that key, value and `by`, so a send retried or sent again by a new worker isn't doubled. A `withdraw`
+ *  send with that key, value and `by`, so a send retried or sent again by a new worker isn't doubled. A `send`'s
+ *  message may hold media parts with `data`, base64 bytes the worker writes into the run's `media` folder, or with
+ *  `file`, a file of the run whose log is `from` (the run's own when none is given), which the worker copies in; its
+ *  reply lists each media part's file in the run (`files`). A `withdraw`
  *  takes back every send of the inbox nothing has read yet, or with `events` those of the sends it names that `by`
  *  made and nothing has read yet, and its reply lists them (`withdrawn`: each one's seq and value), in send order;
  *  with `events`, it also lists those already read (`already_read`) and those an earlier withdraw took back
@@ -60,6 +63,7 @@ export const Delivery = z.discriminatedUnion("op", [
     event: present,
     key: z.string().min(1).optional(),
     by: DeliveryBy.optional(),
+    from: absolute.optional(),
   }),
   z.strictObject({
     id: deliveryId,
