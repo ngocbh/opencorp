@@ -76,6 +76,9 @@ async function heldReply(fake: Awaited<ReturnType<typeof fakeLlm>>, actor: Sessi
   await fake.waitForRequests(before + 1, 30_000)
 }
 
+/** A 1x1 GIF, as base64. */
+const GIF = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+
 /** The office connection's file of `o`. */
 function officeJson(o: ChatOffice): string {
   return path.join(o.office.paths.office, "connections", "office.json")
@@ -426,6 +429,32 @@ test("a message over the cap to a session whose run yian ended is held for the f
   // The fresh run carried the conversation and the held message.
   expect(lastAsked(fake, "one")).toBe(true)
   expect(lastAsked(fake, "\\nb\\n")).toBe(true)
+})
+
+test("a fresh run's start with held image messages past the start frame's bytes still starts, and every message reaches the model", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "one" }, { content: "two" }, { content: "three" }, { content: "four" })
+  const o = await chatOffice(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor: first, sid } = await startActor(o)
+  expect(await say(o, first, sid, "a")).toBe("one")
+  await first.end()
+  await waitFor(() => status(o, sid) === "ended", { what: "the end" })
+  // The office died after the run ended, before the session's end was stored.
+  o.office.store.updateSession(sid, { status: "idle" })
+  await reopen(o, first).then((actor) => actor.close())
+  const image = (data: string) => ({ bytes: Buffer.from(data, "base64"), mime: "image/gif" as const, name: null })
+  const gifs = [GIF, `${GIF.slice(0, -4)}AQA7`, `${GIF.slice(0, -4)}AgA7`].map(image)
+  // Room for about one message with an image.
+  const actor = makeActor(o, sid, { startBytes: 600 })
+  o.office.store.updateSession(sid, { cost: 6 })
+  await actor.restore()
+  for (const [n, gif] of gifs.entries()) expect(await actor.prompt(`look ${n}`, { images: [gif] })).toBe("queued")
+  await actor.setCostCap(20)
+  await waitFor(() => texts(o, sid).length >= 2 && status(o, sid) === "idle", { what: "the held messages' replies" })
+  expect(o.jobs.at(-1)!.kind).toBe("chat")
+  expect(o.jobs.at(-1)!.deliver.length).toBeLessThan(gifs.length)
+  const asked = JSON.stringify(fake.requests().slice(1).map((request) => request.messages))
+  for (const gif of gifs) expect(asked).toContain(`data:image/gif;base64,${Buffer.from(gif.bytes).toString("base64")}`)
 })
 
 test("an unreadable run log sleeps and its next message starts a fresh run", async () => {

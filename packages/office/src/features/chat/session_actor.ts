@@ -1746,7 +1746,8 @@ export class SessionActor implements LiveCalls {
     const send = async (inbox: string, key: string) => {
       const sent = await this.#command(async () => {
         this.#live()
-        return this.#send({ id: newId(), op: "send", inbox, event, key, ...byPerson(move.by) }, "queued")
+        const from = this.#logOf(move.run_id)
+        return this.#send({ id: newId(), op: "send", inbox, event, key, from, ...byPerson(move.by) }, "queued")
       })
       await sent.answer
     }
@@ -1958,7 +1959,9 @@ export class SessionActor implements LiveCalls {
       // A note was sent under its instrument's key: it goes back under that key too, so it stays the instrument's.
       const owed = sentAs === null ? null : (OWED_KEY.exec(sentAs)?.[0] ?? null)
       if (owed === null) {
-        const again = { id: newId(), op: "send", inbox, event: message, key: `withdrawn:${runId}:${seq}` } as const
+        // Its images are files of this run, which a fresh run since copies in.
+        const key = `withdrawn:${runId}:${seq}`
+        const again = { id: newId(), op: "send", inbox, event: message, key, from: this.#logOf(runId) } as const
         back.push(new Pending({ ...again, ...(by === null ? {} : { by }) }))
         continue
       }
