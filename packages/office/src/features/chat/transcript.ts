@@ -968,7 +968,6 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
       }
       // A person's action, such as a /model choice, is something they did: it never shows as a message.
       if (actionOnly(message)) return
-      // Its last text part shows, since earlier ones are the turn's context, then its images, each as plain JSON.
       const text = message.parts.findLast((part) => part.type === "text") as { text: string } | undefined
       const media = message.parts.flatMap((part) =>
         part.type === "media"

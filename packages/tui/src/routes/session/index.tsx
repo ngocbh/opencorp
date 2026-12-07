@@ -997,7 +997,6 @@ export function Session(props: SessionProps) {
     if (!sessionID || pendingRuns.has(messageID)) return false
     pendingRuns.add(messageID)
     const title = `Failed to ${failureLabel ?? (action === "cancel" ? "delete" : action)} pending prompt`
-    // Read before the move: its removal can reach the chat before the office's reply does.
     const files = hasFiles(messages().find((m) => m.id === messageID))
     try {
       if (action === "cancel") {

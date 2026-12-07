@@ -378,7 +378,6 @@ test("a run that ended while its session was live sleeps and its next message st
   const old = first.runId!
   await first.end()
   await waitFor(() => status(o, sid) === "ended", { what: "the end" })
-  // The office died after the run ended, before the session's end was stored.
   o.office.store.updateSession(sid, { status: "idle" })
   const actor = await reopen(o, first)
   const before = o.kinds.length
@@ -444,7 +443,6 @@ test("a fresh run's start with held image messages past the start frame's bytes 
   await reopen(o, first).then((actor) => actor.close())
   const image = (data: string) => ({ bytes: Buffer.from(data, "base64"), mime: "image/gif" as const, name: null })
   const gifs = [GIF, `${GIF.slice(0, -4)}AQA7`, `${GIF.slice(0, -4)}AgA7`].map(image)
-  // Room for about one message with an image.
   const actor = makeActor(o, sid, { startBytes: 600 })
   o.office.store.updateSession(sid, { cost: 6 })
   await actor.restore()

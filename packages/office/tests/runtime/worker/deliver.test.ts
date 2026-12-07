@@ -433,7 +433,6 @@ test("a refused delivery reply holds only the reason", async () => {
   expect(await office.recv()).toEqual({ type: "deliver_reply", id: "c1", refused: "unknown_call" })
 })
 
-// One take that waits for messages, as a chat's inbox holds them.
 const MESSAGES =
   "id: messages\nname: messages\ninput:\n  messages: !Inbox(Message)\nnodes:\n  heard:\n    kind: call\n" +
   "    call: take\n    input:\n      from: ${input.messages}\n      take: all\noutput: ${heard.output}\n"

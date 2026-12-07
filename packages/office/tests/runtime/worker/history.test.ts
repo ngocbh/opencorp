@@ -596,7 +596,6 @@ function imageUrls(fake: FakeLLM, index: number): string[] {
 test("a fresh run reads the replaced run's images: those of its history and of its unread messages", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "ok" }, { content: "ok" })
-  // A model Yian sends images to.
   const sees = { provider: "vllm", model: "gpt-4o" }
   const first = new TemplateOffice()
   const r1 = templateJob("chat", first, {}, { llm_config: sees, deliver: [withImage("s1", "one", "image/png", PNG)] })

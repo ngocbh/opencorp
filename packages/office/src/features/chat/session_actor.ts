@@ -942,7 +942,6 @@ export class SessionActor implements LiveCalls {
       // A session capped with no charge (a cap of 0, or a side chat reopened at its cap) has no item yet.
       if (this.#capped()) this.#ensureCapItem()
       const { delivery, reply } = await this.#message(session, text, by, { images })
-      // A message with images never answers the model's question: it goes in as a message, and the question stays open.
       const answers = text !== null && images.length === 0
       const answered = answers ? await this.#answerAsked(session, text, by, delivery) : null
       // The notes held since Esc go to the run with the message: after an answer, which takes no note, and before a
@@ -1120,8 +1119,6 @@ export class SessionActor implements LiveCalls {
     for (const { bytes, mime, name } of images) {
       parts.push({ type: "media", mime, data: Buffer.from(bytes).toString("base64"), name })
     }
-    // A held or queued message starts a turn of its own, though a reply runs now. Not one of images alone: the
-    // transcript would show its context as its text.
     if (text !== null && (queued || !this.#replying() || this.#holdsSend())) {
       const results = this.#ctx.hooks.fire("turnContext", session, text, { first: session.turns === 0 })
       const context = results.find((result) => typeof result === "string")
@@ -1959,7 +1956,6 @@ export class SessionActor implements LiveCalls {
       // A note was sent under its instrument's key: it goes back under that key too, so it stays the instrument's.
       const owed = sentAs === null ? null : (OWED_KEY.exec(sentAs)?.[0] ?? null)
       if (owed === null) {
-        // Its images are files of this run, which a fresh run since copies in.
         const key = `withdrawn:${runId}:${seq}`
         const again = { id: newId(), op: "send", inbox, event: message, key, from: this.#logOf(runId) } as const
         back.push(new Pending({ ...again, ...(by === null ? {} : { by }) }))
@@ -3088,7 +3084,6 @@ export class SessionActor implements LiveCalls {
     const waits = kind === "advance" ? (this.#waits ?? []) : []
     let run = new WorkerRun(this.#runId!, kind, pendings, waits, this.#lateSend)
     this.#starting = run
-    // What waits past the start frame's bytes, given once the worker is live.
     let later: Pending[] = []
     // No worker runs now: a resumed worker re-emits the starts of the nodes it re-runs, and a fresh run (`#replace`,
     // only ever called below) has run nothing yet.

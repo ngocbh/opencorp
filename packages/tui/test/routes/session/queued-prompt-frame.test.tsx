@@ -326,7 +326,6 @@ test("a failed move's toast says its images weren't put back though the message 
     await click(app, "Also mention this.")
     await app.until((f) => f.includes("Pending steer"))
     app.input.pressEnter()
-    // The removal reaches the chat before the move's reply does.
     await app.until(() => sent(office, `/sessions/${s.id}/inbox/M3`).length === 1)
     await Bun.sleep(300)
     release()

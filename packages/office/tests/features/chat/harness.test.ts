@@ -688,7 +688,6 @@ test("a fresh run reads the images of the history and of a message the old run n
   await replyRunning(h, 2)
   expect(await h.harness.steer(id, null, { images: [GIF] })).toBe("steer")
   fake.release()
-  // The reply failed at its model call, so it never read the image, which moves to the fresh run.
   await waitFor(() => same(texts(h, id).slice(-1), ["Fresh."]) && status(h, id) === "idle", { what: "the fresh run" })
   const both = (request: Record<string, unknown>) =>
     [dataUrl(IMAGE), dataUrl(GIF)].map((url) => JSON.stringify(request.messages).includes(url))

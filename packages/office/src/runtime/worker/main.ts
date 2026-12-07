@@ -238,7 +238,6 @@ function applier(
     try {
       switch (delivery.op) {
         case "send": {
-          // Stored at once unless a file is still to copy, so a send applied as the run goes live commits in that tick.
           const stored = media.store(delivery.event, delivery.from ?? log)
           const { event, files } = stored instanceof Promise ? await stored : stored
           const sent = { ...options, key: delivery.key ?? null, by: delivery.by ?? null }
@@ -742,7 +741,6 @@ async function runJob(
   const credentials = hostCredentials(job.llm_config)
   const media = new RunMedia(log)
   deliveries.bind(applier(log, media, read, job.pin, credentials))
-  // Copied before the run call, so the job's sends apply as soon as the run can take them.
   for (const delivery of job.deliver) {
     if (delivery.op === "send" && delivery.from !== undefined) await media.copy([delivery.event], delivery.from)
   }
@@ -798,14 +796,13 @@ async function runJob(
       for (const error of errors) {
         process.stderr.write(`opencorp __worker: a history image was not copied (${error})\n`)
       }
-      // A moved message's file that can't be copied fails its send, which writes its own line.
       await media.copy(seeded.unread.map((send) => send.message), job.seed.log)
       inputs = { ...job.inputs, summary: seeded.summary, history }
       // After a stop the fresh run won't start, so the replaced run stays as it is for the next fresh run.
       if (job.seed.cancel && !signal.aborted) await cancelReplaced(job.seed.log, seedOptions)
       // Ahead of the job's own deliveries, which `serve` queued first. Each goes to the inbox it was sent to and keeps
       // its key: a shell's note stays signed by its shell, and a send under a key the fresh run already has appends
-      // nothing. Its images are copied from the replaced run.
+      // nothing.
       const replaced = path.basename(path.dirname(job.seed.log))
       const from = new Map(seeded.unread.map(({ seq }, n) => [`moved-${n}`, seq]))
       deliveries.pushFront(
