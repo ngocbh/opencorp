@@ -8,7 +8,7 @@ test("a pairing code lives five minutes", () => {
   expect(PAIR_CODE_TTL_MS).toBe(5 * 60_000)
 })
 
-test("a send holds at most eight images, 20 MiB of them in all, and 5 MiB of base64 each", () => {
+test("a send holds at most 20 images, 20 MiB of them in all, and 5 MiB of base64 each", () => {
   expect([MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_IMAGE_BASE64]).toEqual([20, 20 * 1024 * 1024, 5 * 1024 * 1024])
 })
 
