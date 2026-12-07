@@ -15,12 +15,12 @@ export function modelTakesImages(llmConfig: LlmConfig | null, env: Readonly<Reco
 }
 
 /** The refusal of a message with images to a chat on `model`, whose runs get `llmConfig` and `env`: 422
- *  `not_supported`, since the model can't read them, or since images don't reach an employee's run yet. */
+ *  `not_supported` when the model can't read them, else null. */
 export function imageRefusal(
   model: string,
   llmConfig: LlmConfig | null,
   env: Readonly<Record<string, string>>,
-): HarnessError {
+): HarnessError | null {
   if (!modelTakesImages(llmConfig, env)) return new HarnessError(422, "not_supported", `\`${model}\` can't read images`)
-  return new HarnessError(422, "not_supported", "images can't be delivered to an employee yet")
+  return null
 }

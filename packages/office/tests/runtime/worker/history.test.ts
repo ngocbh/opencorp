@@ -568,3 +568,73 @@ test("a carried history over the frame limit goes as a stubbed NodeExpanded and 
   const texts = (fake.requests().at(-1)!.messages as Record<string, unknown>[]).map((m) => JSON.stringify(m.content))
   expect(texts.some((text) => text.includes("wwww"))).toBe(true)
 })
+
+/** A checked 1x1 PNG and a 1x1 GIF, as base64. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+const GIF = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+
+/** A send of `text` with the image `data` (of `mime`), inline, to the messages inbox. */
+const withImage = (id: string, text: string, mime: string, data: string) =>
+  ({
+    id,
+    op: "send",
+    inbox: "messages",
+    event: { role: "user", parts: [{ type: "text", text }, { type: "media", mime, data, name: null }] },
+  }) as const
+
+/** The data URL of each image the `index`th model request holds, in order. */
+function imageUrls(fake: FakeLLM, index: number): string[] {
+  return (fake.requests()[index]!.messages as { content: unknown }[]).flatMap((m) =>
+    Array.isArray(m.content)
+      ? (m.content as { type: string; image_url?: { url: string } }[])
+          .filter((part) => part.type === "image_url")
+          .map((part) => part.image_url!.url)
+      : [],
+  )
+}
+
+test("a fresh run reads the replaced run's images: those of its history and of its unread messages", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "ok" }, { content: "ok" })
+  const sees = { provider: "vllm", model: "gpt-4o" }
+  const first = new TemplateOffice()
+  const r1 = templateJob("chat", first, {}, { llm_config: sees, deliver: [withImage("s1", "one", "image/png", PNG)] })
+  expect((await run(r1, first, { env: fake.env() })).outcome?.status).toBe("waiting")
+  const unread = advanceJob(r1, { advance: false, deliver: [withImage("s2", "two", "image/gif", GIF)] })
+  expect(waitingAt(await run(unread, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
+  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
+  expect(imageUrls(fake, 1)).toEqual([`data:image/png;base64,${PNG}`, `data:image/gif;base64,${GIF}`])
+})
+
+test("a fresh run whose history holds an image whose file is gone starts, and its model reads a note in its place", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "ok" }, { content: "ok" })
+  const sees = { provider: "vllm", model: "gpt-4o" }
+  const first = new TemplateOffice()
+  const r1 = templateJob("chat", first, {}, { llm_config: sees, deliver: [withImage("s1", "one", "image/png", PNG)] })
+  expect((await run(r1, first, { env: fake.env() })).outcome?.status).toBe("waiting")
+  const media = path.join(path.dirname(r1.log), "media")
+  for (const name of fs.readdirSync(media)) fs.rmSync(path.join(media, name))
+  const lines = captureStderr()
+  const r2 = nextRun(r1, { seed: seedOf(r1, fake), deliver: [send("s2", "two")] })
+  expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
+  expect(imageUrls(fake, 1)).toEqual([])
+  expect(JSON.stringify(fake.requests()[1]!.messages)).toContain("[image unavailable: its file is gone]")
+  expect(lines.filter((line) => line.includes("history image"))).toHaveLength(1)
+})
+
+test("a job's send of another run's image is copied in before the run starts, and its turn reads it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "ok" }, { content: "ok" })
+  const sees = { provider: "vllm", model: "gpt-4o" }
+  const first = new TemplateOffice()
+  const r1 = templateJob("chat", first, {}, { llm_config: sees, deliver: [withImage("s1", "one", "image/png", PNG)] })
+  expect((await run(r1, first, { env: fake.env() })).outcome?.status).toBe("waiting")
+  const file = first.replies[0]!.files as { uri: string }[]
+  const held = { type: "media", mime: "image/png", file: { uri: file[0]!.uri, mime: "image/png", name: null } }
+  const again = { id: "a1", op: "send", inbox: "messages", event: { role: "user", parts: [held] }, from: r1.log } as const
+  const r2 = nextRun(r1, { deliver: [again] })
+  expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
+  expect(imageUrls(fake, 1)).toEqual([`data:image/png;base64,${PNG}`])
+})

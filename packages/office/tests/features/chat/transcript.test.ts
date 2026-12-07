@@ -105,6 +105,9 @@ function corrupt(log: string): void {
   }
 }
 
+/** A checked 1x1 PNG, as base64. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
 /** Applies `deliver` to the waiting run `job` without moving it on. */
 async function apply(job: Job, fake: FakeLLM, deliver: Delivery[]): Promise<void> {
   await run(advanceJob(job, { deliver, advance: false }), new TemplateOffice(), { env: fake.env() })
@@ -271,6 +274,37 @@ test("a turn context part never shows", async () => {
   await advance(job, fake, [{ id: "s1", op: "send", inbox: "messages", event }])
   const read = messages(runs, newId(), ["r1"])
   expect(texts(read.filter((m) => m.role === "user"))).toEqual([["user", ["hi"]]])
+})
+
+test("a message's images show after its text as file parts: their path in the run, their sender's names and sizes", async () => {
+  const fake = await fakeLlm()
+  const runs = tempDir()
+  const job = await waitingChat(fake, "chat", {}, { runs })
+  const png = Buffer.from(PNG, "base64")
+  const media = (name: string | null) => ({ type: "media", mime: "image/png", data: PNG, name })
+  const event = { role: "user", parts: [{ type: "text", text: "look" }, media("shot.png"), media(null)] }
+  await apply(job, fake, [{ id: "s1", op: "send", inbox: "messages", event }])
+  const [sent] = messages(runs, newId(), ["r1"])
+  const uri = `media/${new Bun.CryptoHasher("sha256").update(png).digest("hex")}.png`
+  const file = (k: number, name: string | null) =>
+    ({ id: `${sent!.id}:${k}`, type: "file" as const, path: uri, mime: "image/png", name, size: png.length, missing: false })
+  expect(sent!.parts).toEqual([{ id: `${sent!.id}:0`, type: "text", text: "look" }, file(1, "shot.png"), file(2, null)])
+  fs.rmSync(path.join(runs, "r1", uri))
+  const [gone] = messages(runs, newId(), ["r1"])
+  expect(gone!.parts.slice(1)).toEqual([
+    { ...file(1, "shot.png"), size: null, missing: true },
+    { ...file(2, null), size: null, missing: true },
+  ])
+})
+
+test("a message of images alone shows only its file parts", async () => {
+  const fake = await fakeLlm()
+  const runs = tempDir()
+  const job = await waitingChat(fake, "chat", {}, { runs })
+  const event = { role: "user", parts: [{ type: "media", mime: "image/png", data: PNG, name: null }] }
+  await apply(job, fake, [{ id: "s1", op: "send", inbox: "messages", event }])
+  const [sent] = messages(runs, newId(), ["r1"])
+  expect(sent!.parts.map((part) => [part.id, part.type])).toEqual([[`${sent!.id}:1`, "file"]])
 })
 
 test("a send no take has read is a queued message of the last run only", async () => {

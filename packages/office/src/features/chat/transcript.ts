@@ -14,7 +14,7 @@ import {
   takeInboxes,
   TypedValue,
 } from "@ngocbh/yian/run"
-import { Handle, type Message, type Part, type ToolPart } from "@opencorp/protocol"
+import { type FilePart, Handle, type Message, type Part, type ToolPart } from "@opencorp/protocol"
 import { INTERRUPTED_TEXT } from "../../tools/codex/translate.ts"
 import { CHUNK, HUGE_LINE } from "../../runtime/runs/reader.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
@@ -298,7 +298,7 @@ export class Transcript {
     runIds.forEach((runId, index) => {
       if (!safeRunId(runId)) return
       const last = index === runIds.length - 1
-      renderRun(out, sessionId, runId, this.read(runId), last ? (live?.calls(runId) ?? null) : null, last)
+      renderRun(this.runs, out, sessionId, runId, this.read(runId), last ? (live?.calls(runId) ?? null) : null, last)
     })
     return out
   }
@@ -417,7 +417,7 @@ export class Transcript {
     if (!safeRunId(runId)) return null
     const read = this.covering(runId, seq)
     const send = sendIn(read, seq)
-    return send === undefined ? null : userMessage(sessionId, runId, send, !readIn(read, seq))
+    return send === undefined ? null : userMessage(sessionId, runId, send, !readIn(read, seq), this.runs)
   }
 
   /** The id of the first message of the reply still running in the run `runId` (its last reply, if it started, hasn't
@@ -530,7 +530,7 @@ export class Transcript {
   ): { messages: Message[]; first: number } | null {
     for (let read = this.tail(runId, whole); read !== null; read = this.extend(runId, whole)) {
       const messages: Message[] = []
-      renderRun(messages, sessionId, runId, read, last ? (live?.calls(runId) ?? null) : null, last)
+      renderRun(this.runs, messages, sessionId, runId, read, last ? (live?.calls(runId) ?? null) : null, last)
       const first = firstSeq(read)
       if (first === 0 || enough(messages, first)) return { messages, first }
     }
@@ -968,9 +968,14 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
       }
       // A person's action, such as a /model choice, is something they did: it never shows as a message.
       if (actionOnly(message)) return
-      // Its last text part is all that shows: earlier ones are the turn's context.
       const text = message.parts.findLast((part) => part.type === "text") as { text: string } | undefined
-      const shown = { author: message.author, parts: text === undefined ? [] : [{ type: "text", text: text.text }] }
+      const media = message.parts.flatMap((part) =>
+        part.type === "media"
+          ? [{ type: "media", mime: part.mime, file: { uri: part.file.uri }, name: part.name ?? null }]
+          : [],
+      )
+      const parts = [...(text === undefined ? [] : [{ type: "text", text: text.text }]), ...media]
+      const shown = { author: message.author, parts }
       // Only a person's: a note names no one, and a send by anything else is no one's to move.
       const by = record.by?.kind === "user" ? record.by.name : null
       const send: Send = {
@@ -1035,9 +1040,10 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
   }
 }
 
-/** Appends to `out` the messages of the run `runId` from its read `read` (`render`), then, for the session's last
- *  run (`last`), its sends no take or steer has read, unread. */
+/** Appends to `out` the messages of the run `runId`, under the runs folder `runs`, from its read `read` (`render`),
+ *  then, for the session's last run (`last`), its sends no take or steer has read, unread. */
 function renderRun(
+  runs: string,
   out: Message[],
   sessionId: string,
   runId: string,
@@ -1045,23 +1051,24 @@ function renderRun(
   live: readonly LiveViewCall[] | null,
   last: boolean,
 ): void {
-  render(out, sessionId, runId, read, live, last)
+  render(runs, out, sessionId, runId, read, live, last)
   // A replaced run's unread sends were moved into the fresh run, so only the last run's wait unread.
   if (!last) return
   for (const segment of read) {
     for (const send of segment.sends.values()) {
-      if (!readIn(read, send.seq)) out.push(userMessage(sessionId, runId, send, true))
+      if (!readIn(read, send.seq)) out.push(userMessage(sessionId, runId, send, true, runs))
     }
   }
 }
 
 /**
- * Appends to `out` the messages of the run `runId` from its read `read`, whose segments' items it walks in log order:
- * each accepted take's user messages, each reply's assistant message, and the user messages a steer read, between
- * what the reply said before and after. `live` is the model calls in flight of a run a worker runs, null when none
- * runs it; `last` says the run is the session's last.
+ * Appends to `out` the messages of the run `runId`, under the runs folder `runs`, from its read `read`, whose segments'
+ * items it walks in log order: each accepted take's user messages, each reply's assistant message, and the user
+ * messages a steer read, between what the reply said before and after. `live` is the model calls in flight of a run a
+ * worker runs, null when none runs it; `last` says the run is the session's last.
  */
 function render(
+  runs: string,
   out: Message[],
   sessionId: string,
   runId: string,
@@ -1087,7 +1094,7 @@ function render(
     if (item.kind === "take") {
       for (const seq of item.events) {
         const send = sendIn(read, seq)
-        if (send) out.push(userMessage(sessionId, runId, send, false))
+        if (send) out.push(userMessage(sessionId, runId, send, false, runs))
       }
     } else if (item.kind === "start") {
       open.set(item.node, assistantMessage(sessionId, runId, item.seq, item.at))
@@ -1141,7 +1148,7 @@ function render(
         // What the model says after reading a steer follows it, in a message of its own.
         for (const event of step.from as readonly number[]) {
           const send = sendIn(read, event)
-          if (send) out.push(userMessage(sessionId, runId, send, false))
+          if (send) out.push(userMessage(sessionId, runId, send, false, runs))
         }
         if (open.has(node)) open.set(node, assistantMessage(sessionId, runId, item.seq, item.at))
       } else if (step.kind === "interrupted") {
@@ -1184,12 +1191,15 @@ function assistantMessage(sessionId: string, runId: string, seq: number, at: str
   }
 }
 
-/** The user message of `send` in the run `runId`: its last text part, since earlier ones are the turn's context. A
- *  send under an instrument's note key (`NOTE_KEY`) is that instrument's note, signed by it; any other names its human
- *  author. `unread` says it still waits in the run's inbox, or in its queue for a send that went there (`queued`). */
-export function userMessage(sessionId: string, runId: string, send: Send, unread: boolean): Message {
+/** The user message of `send` in the run `runId`, under the runs folder `runs`: its last text part, since earlier ones
+ *  are the turn's context, then a file part for each of its images, as its file in the run is now. A send under an
+ *  instrument's note key (`NOTE_KEY`) is that instrument's note, signed by it; any other names its human author.
+ *  `unread` says it still waits in the run's inbox, or in its queue for a send that went there (`queued`). */
+export function userMessage(sessionId: string, runId: string, send: Send, unread: boolean, runs: string): Message {
   const id = messageId(runId, send.seq)
   const text = send.message.parts.findLast((part) => part.type === "text") as { text: string } | undefined
+  const images = send.message.parts.filter((part) => part.type === "media")
+  const files = images.flatMap((part, k) => filePart(runs, runId, `${id}:${k + 1}`, part))
   const shell = send.key ? NOTE_KEY.exec(send.key)?.[1] : undefined
   const name = send.message.author
   const instrument = shell !== undefined && typeof name === "string" && name !== "" ? { id: shell, name } : null
@@ -1202,9 +1212,37 @@ export function userMessage(sessionId: string, runId: string, send: Send, unread
     instrument,
     unread,
     queued: unread && send.queued === true,
-    parts: text === undefined ? [] : [{ id: `${id}:0`, type: "text", text: text.text }],
+    parts: [...(text === undefined ? [] : [{ id: `${id}:0`, type: "text" as const, text: text.text }]), ...files],
     created_at: send.at,
   }
+}
+
+/** A media file's uri in its run's folder, as yian's writer names it: nothing that leaves the `media` folder. */
+const MEDIA_URI = /^media\/\w[\w.-]*$/
+
+/** The file part `id` of the media part `part` of a send to the run `runId`, under the runs folder `runs`: its path in
+ *  the run, its sender's name for it, and its size now, or `missing` once it is gone; none for a part that names no
+ *  file of the run. */
+function filePart(
+  runs: string,
+  runId: string,
+  id: string,
+  part: { mime?: unknown; file?: unknown; name?: unknown },
+): FilePart[] {
+  const uri = (part.file as { uri?: unknown } | undefined)?.uri
+  if (typeof uri !== "string" || typeof part.mime !== "string") return []
+  let size: number | null = null
+  let missing = !MEDIA_URI.test(uri)
+  if (!missing) {
+    try {
+      size = fs.statSync(path.join(runs, runId, uri)).size
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      missing = code === "ENOENT" || code === "ENOTDIR"
+    }
+  }
+  const name = typeof part.name === "string" ? part.name : null
+  return [{ id, type: "file", path: uri, mime: part.mime, name, size, missing }]
 }
 
 /** Whether a send the run just took, at `seq` of the run `runId`, shows unread: as `transcript` says from its cached

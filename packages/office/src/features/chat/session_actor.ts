@@ -64,7 +64,7 @@ import {
 } from "../../runtime/store/store.ts"
 import type { Env } from "../../util/env.ts"
 import type { OfficePaths } from "../../util/home.ts"
-import { type Frame, FrameTooLarge } from "../../runtime/worker/channel.ts"
+import { type Frame, FrameTooLarge, MAX_FRAME } from "../../runtime/worker/channel.ts"
 import { byPerson, type Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, type Seed, STOP_REASON } from "../../runtime/worker/job.ts"
 import {
   type AskRequest,
@@ -150,6 +150,8 @@ export interface ActorContext {
   readonly keepMs?: number
   /** How often, in ms, a parked worker's connection is read again (default `CHECK_MS`). */
   readonly checkMs?: number
+  /** How many bytes of deliveries, as JSON, a worker's start frame carries (default `START_BYTES`). */
+  readonly startBytes?: number
   readonly hooks: Hooks
   readonly answers: Answers
   readonly transcript: Pick<Transcript, "forget" | "unread" | "sentMessage" | "send" | "withdrawn" | "keyed" | "shown">
@@ -217,6 +219,11 @@ export type ActorWorker = Pick<Worker, "job" | "pid" | "deliver" | "stop" | "fol
 /** How long, in ms, a session's worker stays parked between run calls before it is closed (2 hours): a message
  *  within it replays nothing. */
 export const KEEP_MS = 2 * 60 * 60_000
+
+/** How many bytes of deliveries, as JSON, a worker's start frame carries: half the frame limit, the other half left
+ *  for the rest of the job. Messages with images run to 27 MiB each, so the ones that wait for a spawn can't all go
+ *  in its start frame; the rest go as deliver frames once the worker is live. */
+export const START_BYTES = MAX_FRAME / 2
 
 /** How often, in ms, a parked worker's connection is read again: once it is removed, re-keyed or edited, even from
  *  outside the office (`opencorp onboard`), the worker is closed, so its old key doesn't stay in a live process. */
@@ -906,14 +913,18 @@ export class SessionActor implements LiveCalls {
   ): Promise<MessageReply> {
     const pending = await this.#command(async () => {
       const session = this.#live()
-      // Before the answer path too: a message with images never answers the model's question.
-      if (text === null || images.length > 0) throw await this.#imageRefusal(session, text)
-      // Yian refuses such text, and a question's answer refused that way would be sent again with every spawn.
-      if (!text.isWellFormed()) throw refusalOf("invalid_value")
-      for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
-        if (refusal) throw new HarnessError(422, "refused", String(refusal))
+      if (text === null || images.length > 0) {
+        const refused = await this.#imageRefusal(session, text)
+        if (refused !== null) throw refused
       }
-      if (this.#thread) {
+      if (text !== null) {
+        // Yian refuses such text, and a question's answer refused that way would be sent again with every spawn.
+        if (!text.isWellFormed()) throw refusalOf("invalid_value")
+        for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
+          if (refusal) throw new HarnessError(422, "refused", String(refusal))
+        }
+      }
+      if (this.#thread && text !== null) {
         const author = by ?? (await this.#owner(session))
         const event = { role: "user", parts: [{ type: "text", text }], ...(author ? { author } : {}) }
         return await this.#sopSend(session, inbox, event, by, { text: true })
@@ -930,8 +941,9 @@ export class SessionActor implements LiveCalls {
       }
       // A session capped with no charge (a cap of 0, or a side chat reopened at its cap) has no item yet.
       if (this.#capped()) this.#ensureCapItem()
-      const { delivery, reply } = await this.#message(session, text, by)
-      const answered = await this.#answerAsked(session, text, by, delivery)
+      const { delivery, reply } = await this.#message(session, text, by, { images })
+      const answers = text !== null && images.length === 0
+      const answered = answers ? await this.#answerAsked(session, text, by, delivery) : null
       // The notes held since Esc go to the run with the message: after an answer, which takes no note, and before a
       // message, so one turn reads them all.
       if (answered !== null) {
@@ -1089,22 +1101,26 @@ export class SessionActor implements LiveCalls {
     return p
   }
 
-  /** The `send` of `text` from `by` to the run's inbox, or with `queued` to its queue, after the `turnContext` part
-   *  unless it steers the running reply, and the reply it gets if queued now. */
+  /** The `send` of `text` and `images` from `by` to the run's inbox, or with `queued` to its queue, after the
+   *  `turnContext` part unless it steers the running reply, and the reply it gets if queued now. Each image goes as a
+   *  media part after the text, its bytes as base64, which the worker writes into the run. */
   async #message(
     session: SessionRecord,
-    text: string,
+    text: string | null,
     by: string | null,
-    { queued = false }: { queued?: boolean } = {},
+    { queued = false, images = [] }: { queued?: boolean; images?: readonly Image[] } = {},
   ): Promise<{ delivery: Delivery; reply: MessageReply }> {
     const { chat } = await this.#specOf(session)
     const author = by ?? (await this.#owner(session))
     const now = this.#replyNow(session)
     // A queued message never steers: it waits for the next turn.
     const reply = queued && now === "steer" ? "queued" : now
-    const parts = [{ type: "text", text }]
+    const parts: Record<string, unknown>[] = text === null ? [] : [{ type: "text", text }]
+    for (const { bytes, mime, name } of images) {
+      parts.push({ type: "media", mime, data: Buffer.from(bytes).toString("base64"), name })
+    }
     // A held or queued message starts a turn of its own, though a reply runs now.
-    if (queued || !this.#replying() || this.#holdsSend()) {
+    if (text !== null && (queued || !this.#replying() || this.#holdsSend())) {
       const results = this.#ctx.hooks.fire("turnContext", session, text, { first: session.turns === 0 })
       const context = results.find((result) => typeof result === "string")
       if (typeof context === "string") parts.unshift({ type: "text", text: context })
@@ -1158,9 +1174,9 @@ export class SessionActor implements LiveCalls {
   /**
    * Why a message with images to `session`, with `text` beside them, is refused, 422 `not_supported`: an SOP or ask
    * thread takes none, nor does the exit command; nor a chat whose next turn's model can't read them, named as the
-   * person sees it; nor any other yet, since images don't reach an employee's run.
+   * person sees it. Null when the chat takes them.
    */
-  async #imageRefusal(session: SessionRecord, text: string | null): Promise<HarnessError> {
+  async #imageRefusal(session: SessionRecord, text: string | null): Promise<HarnessError | null> {
     const refused = (why: string) => new HarnessError(422, "not_supported", why)
     if (this.#thread) return refused(`an ${session.kind === "ask" ? "ask" : "SOP"} thread takes no images`)
     if (text !== null && text === (await this.#chatOf(session)).exit) return refused("the exit command takes no images")
@@ -1563,10 +1579,15 @@ export class SessionActor implements LiveCalls {
   ): Promise<MessageReply> {
     const pending = await this.#command(async () => {
       const session = this.#live()
-      if (text === null || images.length > 0) throw await this.#imageRefusal(session, text)
-      if (!text.isWellFormed()) throw refusalOf("invalid_value")
-      for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
-        if (refusal) throw new HarnessError(422, "refused", String(refusal))
+      if (text === null || images.length > 0) {
+        const refused = await this.#imageRefusal(session, text)
+        if (refused !== null) throw refused
+      }
+      if (text !== null) {
+        if (!text.isWellFormed()) throw refusalOf("invalid_value")
+        for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
+          if (refusal) throw new HarnessError(422, "refused", String(refusal))
+        }
       }
       if (this.#thread) throw noQueue()
       if (text === (await this.#chatOf(session)).exit) {
@@ -1574,7 +1595,7 @@ export class SessionActor implements LiveCalls {
       }
       if (!(await this.#keepsQueue(session))) throw noQueue()
       if (this.#capped()) this.#ensureCapItem()
-      const { delivery, reply } = await this.#message(session, text, by, { queued: true })
+      const { delivery, reply } = await this.#message(session, text, by, { queued: true, images })
       await this.#releaseNotes(session, { spawn: false })
       return await this.#send(delivery, reply)
     })
@@ -1723,7 +1744,8 @@ export class SessionActor implements LiveCalls {
     const send = async (inbox: string, key: string) => {
       const sent = await this.#command(async () => {
         this.#live()
-        return this.#send({ id: newId(), op: "send", inbox, event, key, ...byPerson(move.by) }, "queued")
+        const from = this.#logOf(move.run_id)
+        return this.#send({ id: newId(), op: "send", inbox, event, key, from, ...byPerson(move.by) }, "queued")
       })
       await sent.answer
     }
@@ -1935,7 +1957,8 @@ export class SessionActor implements LiveCalls {
       // A note was sent under its instrument's key: it goes back under that key too, so it stays the instrument's.
       const owed = sentAs === null ? null : (OWED_KEY.exec(sentAs)?.[0] ?? null)
       if (owed === null) {
-        const again = { id: newId(), op: "send", inbox, event: message, key: `withdrawn:${runId}:${seq}` } as const
+        const key = `withdrawn:${runId}:${seq}`
+        const again = { id: newId(), op: "send", inbox, event: message, key, from: this.#logOf(runId) } as const
         back.push(new Pending({ ...again, ...(by === null ? {} : { by }) }))
         continue
       }
@@ -3062,6 +3085,7 @@ export class SessionActor implements LiveCalls {
     const waits = kind === "advance" ? (this.#waits ?? []) : []
     let run = new WorkerRun(this.#runId!, kind, pendings, waits, this.#lateSend)
     this.#starting = run
+    let later: Pending[] = []
     // No worker runs now: a resumed worker re-emits the starts of the nodes it re-runs, and a fresh run (`#replace`,
     // only ever called below) has run nothing yet.
     this.#nodes.clear()
@@ -3123,6 +3147,7 @@ export class SessionActor implements LiveCalls {
         if (tell !== null) pendings.unshift(tell)
       }
       const runId = run.runId
+      later = pendings.splice(withinBytes(pendings, this.#ctx.startBytes ?? START_BYTES))
       // Read now, so every settle while the worker runs has the owner.
       await this.#pinsOf(session)
       const permissions = await this.#approvals.permissions(runId, this.#onQuestion)
@@ -3174,6 +3199,10 @@ export class SessionActor implements LiveCalls {
       void this.#ctx.hooks.notify("runStarted", session, runId)
       // Busy before any caller hears back: the run isn't at its turn until it shows it.
       if (!this.#closed) this.#trySettle("after a spawn")
+      if (later.length > 0) {
+        this.#next.unshift(...later)
+        await this.#flushNext()
+      }
       return true
     } catch (error) {
       // Its text may name a file under office/connections: the log gets it, the caller a fixed reason (`spawnWhy`).
@@ -3181,7 +3210,7 @@ export class SessionActor implements LiveCalls {
         this.#log(`session ${sid}: its connection can't be used (${error.message.slice(0, REASON_CAP)})`)
       }
       const refusal = this.#wakeError(error)
-      for (const p of [...pendings, ...held]) p.reject(refusal)
+      for (const p of [...pendings, ...later, ...held]) p.reject(refusal)
       this.#next = this.#next.filter((p) => !held.includes(p))
       if (released !== null && !(error instanceof RegistryClosed) && !this.#closed) {
         // As a failed reply's fresh run that can't start: before the fresh run was stored, the failed result is how
@@ -4114,7 +4143,8 @@ export class SessionActor implements LiveCalls {
       const chat = this.#chat
       if (op === "send" && chat !== null) {
         const { event, key, inbox } = p.delivery
-        this.#publishMessage(run.runId, reply.seq as number, event, key, inbox === chat.queue)
+        const sent = withFiles(event, Array.isArray(reply.files) ? reply.files : [])
+        this.#publishMessage(run.runId, reply.seq as number, sent, key, inbox === chat.queue)
       }
       if (op === "withdraw" && p.delivery.events === undefined) {
         // Esc's: its last withdraw's answer sends back what they all took.
@@ -4195,14 +4225,14 @@ export class SessionActor implements LiveCalls {
 
   /** Publishes the user message of the `send` the run took at `seq`, to its queue when `queued`: unread unless the run
    *  has read it already (`sentUnread`), and then the live relay publishes it again once the run has. `sent` is the
-   *  message `prompt` or `queue` built. */
+   *  message `prompt` or `queue` built, each image's file in the run in place of its bytes, as the log holds it. */
   #publishMessage(runId: string, seq: number, sent: unknown, key: string | undefined, queued: boolean): void {
     // A person's action, as Esc's withdraw sends one again, is no message.
     if (actionOnly(sent as RunMessage)) return
     const unread = sentUnread(this.#ctx.transcript, runId, seq, (line) => this.#log(`session ${this.sessionId}: ${line}`))
     try {
       const send = { seq, at: now(), message: sent as RunMessage, key, ...(queued ? { queued } : {}) }
-      const message = userMessage(this.sessionId, runId, send, unread)
+      const message = userMessage(this.sessionId, runId, send, unread, this.#ctx.paths.runs)
       if (unread) this.#ctx.live.unreadShown(runId, message.id)
       this.#ctx.bus.publishLive({ type: "message.updated", session_id: this.sessionId, data: message })
     } catch (error) {
@@ -5539,6 +5569,27 @@ export interface Moved {
  *  process holds leaves it unknown. */
 function tookNothing(error: unknown): boolean {
   return error instanceof HarnessError && error.code !== "stopping" && error.code !== "run_busy"
+}
+
+/** The message `event` with its media parts' files in the run, `files` as the worker's reply lists them in order:
+ *  each part's bytes or file elsewhere replaced by its file there. */
+function withFiles(event: unknown, files: readonly unknown[]): unknown {
+  const parts = (event as { parts?: unknown } | null)?.parts
+  if (files.length === 0 || !Array.isArray(parts)) return event
+  let k = 0
+  const stored = parts.map((part: Record<string, unknown>) => {
+    if (part?.type !== "media") return part
+    const { data: _data, ...rest } = part
+    return { ...rest, file: files[k++] }
+  })
+  return { ...(event as object), parts: stored }
+}
+
+/** How many of `pendings`, from the first, fit in `bytes` as JSON. */
+function withinBytes(pendings: readonly Pending[], bytes: number): number {
+  let total = 0
+  const over = pendings.findIndex((p) => (total += Buffer.byteLength(JSON.stringify(p.delivery))) > bytes)
+  return over === -1 ? pendings.length : over
 }
 
 /** The send `found` names, as a key of `#moving`. */

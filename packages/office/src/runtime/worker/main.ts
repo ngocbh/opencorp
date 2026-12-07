@@ -34,6 +34,7 @@ import { loadConfined } from "../../company/flows.ts"
 import { type Channel, ChannelClosed, type Frame, FrameTooLarge, fdChannel } from "./channel.ts"
 import { flowModuleTools } from "./wraps.ts"
 import { Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, parseJob, STOP_REASON, type WorkerEnv } from "./job.ts"
+import { RunMedia, type StoredFile } from "./media.ts"
 import { RemoteMemory } from "./remote_memory.ts"
 import {
   askUserStub,
@@ -91,6 +92,7 @@ export function jobMemory(job: Job, rpc: Rpc): Record<string, RemoteMemory> {
 type Outcome =
   | {
       seq: number | null
+      files?: StoredFile[]
       closed?: string[]
       withdrawn?: { seq: number; value: unknown }[]
       already_read?: number[]
@@ -226,6 +228,7 @@ class Deliveries {
  *  that advance is reused rather than built again from the log. */
 function applier(
   log: string,
+  media: RunMedia,
   env: Env,
   codeRoot: string,
   credentials: HostCredentials,
@@ -235,8 +238,12 @@ function applier(
     try {
       switch (delivery.op) {
         case "send": {
+          // Stored at once unless a file is still to copy, so a send applied as the run goes live commits in that tick.
+          const stored = media.store(delivery.event, delivery.from ?? log)
+          const { event, files } = stored instanceof Promise ? await stored : stored
           const sent = { ...options, key: delivery.key ?? null, by: delivery.by ?? null }
-          return { seq: await send(log, delivery.inbox, delivery.event, sent) }
+          const seq = await send(log, delivery.inbox, event, sent)
+          return files.length === 0 ? { seq } : { seq, files }
         }
         case "complete":
           return { seq: await complete(log, delivery.call_id, delivery.result, { ...options, by: delivery.by ?? null }) }
@@ -733,7 +740,11 @@ async function runJob(
   const log = job.kind === "advance" ? job.log : runLogPath(runs, job.run_id)
   // An off-engine delivery recompiles the recorded flow, so it is confined to the pin as the run is.
   const credentials = hostCredentials(job.llm_config)
-  deliveries.bind(applier(log, read, job.pin, credentials))
+  const media = new RunMedia(log)
+  deliveries.bind(applier(log, media, read, job.pin, credentials))
+  for (const delivery of job.deliver) {
+    if (delivery.op === "send" && delivery.from !== undefined) await media.copy([delivery.event], delivery.from)
+  }
   const onEvent: EventHook = (event) => {
     // Not awaited: a delivery waits for the run to go live, which happens after this observer returns.
     if (event.type === "RunStarted" || event.type === "RunResumed") deliveries.open()
@@ -782,7 +793,12 @@ async function runJob(
         process.stderr.write(`opencorp __worker: history not seeded (${seeded.error})\n`)
         await channel.send({ type: "event", name: "history_not_seeded", data: { error_type: seeded.error } })
       }
-      inputs = { ...job.inputs, summary: seeded.summary, history: seeded.history }
+      const { history, errors } = await media.seed(seeded.history, job.seed.log)
+      for (const error of errors) {
+        process.stderr.write(`opencorp __worker: a history image was not copied (${error})\n`)
+      }
+      await media.copy(seeded.unread.map((send) => send.message), job.seed.log)
+      inputs = { ...job.inputs, summary: seeded.summary, history }
       // After a stop the fresh run won't start, so the replaced run stays as it is for the next fresh run.
       if (job.seed.cancel && !signal.aborted) await cancelReplaced(job.seed.log, seedOptions)
       // Ahead of the job's own deliveries, which `serve` queued first. Each goes to the inbox it was sent to and keeps
@@ -798,6 +814,7 @@ async function runJob(
           event: message,
           ...(key === null ? {} : { key }),
           ...(by === null ? {} : { by }),
+          from: job.seed!.log,
         })),
         // The office shows each moved message under its new seq in place of its copy in the replaced run.
         (delivery, seq) => {

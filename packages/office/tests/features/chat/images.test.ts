@@ -15,11 +15,9 @@ test("a model Yian sends images to takes them; one it doesn't know, or a config 
   expect(modelTakesImages(null, KEY)).toBe(false)
 })
 
-test("images to a model that can't read them are refused naming the model; to one that can, until they reach a run", () => {
+test("images to a model that can't read them are refused naming the model; to one that can, they aren't", () => {
   const KEY = keyed()
   const stub = imageRefusal("stub", { ...LLM_CONFIG }, KEY)
-  expect([stub.status, stub.code, stub.message]).toEqual([422, "not_supported", "`stub` can't read images"])
-  const claude = imageRefusal("claude-sonnet-4-5", { provider: "anthropic", model: "claude-sonnet-4-5" }, KEY)
-  expect([claude.status, claude.code]).toEqual([422, "not_supported"])
-  expect(claude.message).not.toContain("can't read images")
+  expect([stub?.status, stub?.code, stub?.message]).toEqual([422, "not_supported", "`stub` can't read images"])
+  expect(imageRefusal("claude-sonnet-4-5", { provider: "anthropic", model: "claude-sonnet-4-5" }, KEY)).toBeNull()
 })
