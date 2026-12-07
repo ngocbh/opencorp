@@ -608,6 +608,23 @@ test("a fresh run reads the replaced run's images: those of its history and of i
   expect(imageUrls(fake, 1)).toEqual([`data:image/png;base64,${PNG}`, `data:image/gif;base64,${GIF}`])
 })
 
+test("a fresh run whose history holds an image whose file is gone starts, and its model reads a note in its place", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "ok" }, { content: "ok" })
+  const sees = { provider: "vllm", model: "gpt-4o" }
+  const first = new TemplateOffice()
+  const r1 = templateJob("chat", first, {}, { llm_config: sees, deliver: [withImage("s1", "one", "image/png", PNG)] })
+  expect((await run(r1, first, { env: fake.env() })).outcome?.status).toBe("waiting")
+  const media = path.join(path.dirname(r1.log), "media")
+  for (const name of fs.readdirSync(media)) fs.rmSync(path.join(media, name))
+  const lines = captureStderr()
+  const r2 = nextRun(r1, { seed: seedOf(r1, fake), deliver: [send("s2", "two")] })
+  expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
+  expect(imageUrls(fake, 1)).toEqual([])
+  expect(JSON.stringify(fake.requests()[1]!.messages)).toContain("[image unavailable: its file is gone]")
+  expect(lines.filter((line) => line.includes("history image"))).toHaveLength(1)
+})
+
 test("a job's send of another run's image is copied in before the run starts, and its turn reads it", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "ok" }, { content: "ok" })

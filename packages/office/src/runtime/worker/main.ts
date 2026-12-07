@@ -794,12 +794,13 @@ async function runJob(
         process.stderr.write(`opencorp __worker: history not seeded (${seeded.error})\n`)
         await channel.send({ type: "event", name: "history_not_seeded", data: { error_type: seeded.error } })
       }
-      for (const error of await media.copy(seeded.history.flat(), job.seed.log)) {
+      const { history, errors } = await media.seed(seeded.history, job.seed.log)
+      for (const error of errors) {
         process.stderr.write(`opencorp __worker: a history image was not copied (${error})\n`)
       }
       // A moved message's file that can't be copied fails its send, which writes its own line.
       await media.copy(seeded.unread.map((send) => send.message), job.seed.log)
-      inputs = { ...job.inputs, summary: seeded.summary, history: seeded.history }
+      inputs = { ...job.inputs, summary: seeded.summary, history }
       // After a stop the fresh run won't start, so the replaced run stays as it is for the next fresh run.
       if (job.seed.cancel && !signal.aborted) await cancelReplaced(job.seed.log, seedOptions)
       // Ahead of the job's own deliveries, which `serve` queued first. Each goes to the inbox it was sent to and keeps

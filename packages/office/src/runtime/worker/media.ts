@@ -18,6 +18,9 @@ export interface Stored {
 
 type Part = Record<string, unknown>
 
+/** What the model reads in place of a history image whose file is gone. */
+const GONE = "[image unavailable: its file is gone]"
+
 /** `event`'s parts when it is a message with parts, else null. */
 function partsOf(event: unknown): Part[] | null {
   const parts = (event as { parts?: unknown } | null)?.parts
@@ -58,6 +61,37 @@ export class RunMedia {
       }
     }
     return errors
+  }
+
+  /** `history`'s turns with each media part's file copied in from the run whose log is `from`, and each part whose
+   *  file can't be copied replaced by a note, since yian reads every history image for each model call; the type of
+   *  each error that kept one out. */
+  async seed<T>(history: readonly (readonly T[])[], from: string): Promise<{ history: T[][]; errors: string[] }> {
+    const errors: string[] = []
+    const part = async (part: Part): Promise<Part> => {
+      if (!heldFile(part)) return part
+      try {
+        await this.#copyIn(part, from)
+        return part
+      } catch (error) {
+        errors.push(errorName(error))
+        return { type: "text", text: GONE }
+      }
+    }
+    const message = async (message: T): Promise<T> => {
+      const parts = partsOf(message)
+      if (parts === null) return message
+      const kept: Part[] = []
+      for (const each of parts) kept.push(await part(each))
+      return { ...message, parts: kept }
+    }
+    const turns: T[][] = []
+    for (const turn of history) {
+      const messages: T[] = []
+      for (const each of turn) messages.push(await message(each))
+      turns.push(messages)
+    }
+    return { history: turns, errors }
   }
 
   /**
