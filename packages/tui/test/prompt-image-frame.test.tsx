@@ -2,12 +2,14 @@
 // `[Image N]` the message carries; a PDF, another kind of image, one too big to send, and one past the most a message
 // takes are refused at the paste, each with a toast saying why.
 import { afterAll, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type { ClipboardContent } from "../src/context/clipboard"
+import { Global } from "../src/core/global"
 import { createFakeOffice, createStub } from "./fixture/fake-office"
 import { bootFrame } from "./fixture/frame"
+import { until } from "./fixture/until"
 
 /** A 1x1 PNG, as base64. */
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
@@ -20,6 +22,18 @@ function file(name: string, bytes: Uint8Array | string) {
   const at = path.join(dir, name)
   writeFileSync(at, bytes)
   return at
+}
+
+type App = Awaited<ReturnType<typeof bootFrame>>
+
+/** Opens the palette and picks the command titled `title`. */
+async function run(app: App, title: string) {
+  app.input.pressKey("p", { ctrl: true })
+  await app.until((f) => f.includes("Commands"))
+  await Bun.sleep(50)
+  app.input.typeText(title)
+  await app.until((f) => f.split(title).length > 2)
+  app.input.pressEnter()
 }
 
 /** Boots session 0 with a clipboard that holds what `clipboard()` gives at each read. */
@@ -189,6 +203,57 @@ test("a deleted image leaves out of the message, and the next image is numbered 
     await app.until(() => office.requests.some((r) => r.path === `/sessions/${s.id}/prompt`))
     const body = office.requests.find((r) => r.path === `/sessions/${s.id}/prompt`)!.body as { attachments: unknown[] }
     expect(body.attachments).toHaveLength(2)
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("the stash keeps a prompt's text and drops its images, and says so", async () => {
+  const { office, s, app } = await boot(() => ({ data: PNG, mime: "image/png" }))
+  const stashed = () => {
+    const file = path.join(Global.Path.state, "prompt-stash.jsonl")
+    return existsSync(file) ? readFileSync(file, "utf8") : ""
+  }
+  try {
+    app.input.typeText("Look at ")
+    app.input.pressKey("v", { ctrl: true })
+    await app.until((f) => f.includes("Look at [Image 1]"))
+    await run(app, "Stash prompt")
+    await app.until((f) => f.includes("Stashed without its images"))
+    // The stash writes its file a moment after the toast.
+    await until(() => stashed().includes("Look at [Image 1]"))
+    expect(stashed()).not.toContain(PNG)
+    // Back from the stash, it is text alone.
+    await run(app, "Stash pop")
+    await app.until((f) => f.includes("Look at [Image 1]"))
+    app.input.pressEnter()
+    await app.until(() => office.requests.some((r) => r.path === `/sessions/${s.id}/prompt`))
+    const sent = office.requests.find((r) => r.path === `/sessions/${s.id}/prompt`)!
+    expect(sent.body).toEqual({ text: "Look at [Image 1] " })
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("a session's draft keeps its images while another view is open", async () => {
+  const { office, s, app } = await boot(() => ({ data: PNG, mime: "image/png" }))
+  try {
+    app.input.pressKey("v", { ctrl: true })
+    await app.until((f) => f.includes("[Image 1]"))
+    await run(app, "New session")
+    await app.until((f) => !f.includes("[Image 1]") && !f.includes("@minh · idle"))
+    await run(app, "Switch session")
+    await app.until((f) => f.includes("@minh · /tmp/proj ·"))
+    app.input.pressEnter()
+    await app.until((f) => f.includes("@minh · idle") && f.includes("[Image 1]"))
+    app.input.pressEnter()
+    await app.until(() => office.requests.some((r) => r.path === `/sessions/${s.id}/prompt`))
+    expect(office.requests.find((r) => r.path === `/sessions/${s.id}/prompt`)!.body).toEqual({
+      text: "[Image 1] ",
+      attachments: [{ data: PNG, mime: "image/png", name: "clipboard.png" }],
+    })
   } finally {
     await app.stop()
     office.stop()

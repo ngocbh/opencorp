@@ -542,10 +542,10 @@ export function Prompt(props: PromptProps) {
         enabled: !!store.prompt.input,
         run: () => {
           if (!store.prompt.input) return
-          stash.push({
-            input: store.prompt.input,
-            parts: store.prompt.parts,
-          })
+          // The stash is a file, kept for good: an image's bytes stay out of it, and its `[Image N]` stays as text.
+          const parts = store.prompt.parts.filter((part) => !isImage(part))
+          stash.push({ input: store.prompt.input, parts })
+          if (parts.length < store.prompt.parts.length) warn("Stashed without its images: the stash keeps text only")
           input.extmarks.clear()
           input.clear()
           setStore("prompt", { input: "", parts: [] })
