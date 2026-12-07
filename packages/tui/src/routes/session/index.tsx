@@ -64,6 +64,7 @@ import { getScrollAcceleration } from "../../util/scroll"
 import { collapseShellOutput, collapseToolOutput } from "../../util/collapse-tool-output"
 import { OPENCORP_BASE_MODE, useBindings, useCommandShortcut } from "../../keymap"
 import { usePathFormatter } from "../../context/path-format"
+import { formatBytes } from "../../util/format"
 import { useOffice } from "../../context/office"
 import { usePermission } from "../../context/permission"
 import {
@@ -188,6 +189,14 @@ function replyRows(message: () => Message, verbosity: () => Verbosity, waiting: 
 /** The ids of a transcript's assistant messages. */
 function assistantIds(list: Message[]): Record<string, true> {
   return Object.fromEntries(list.flatMap((m) => (m.role === "assistant" ? [[m.id, true]] : [])))
+}
+
+/** How a file shows in the transcript: its name, or its path's last part, its mime, its size when known, and
+ *  "missing" once it is gone. */
+function fileLabel(file: FilePart) {
+  const size = file.size == null ? [] : [formatBytes(file.size)]
+  const missing = file.missing ? ["missing"] : []
+  return [display(file.name ?? path.basename(file.path)), display(file.mime), ...size, ...missing].join(" · ")
 }
 
 /** The text of a message's text parts, joined. */
@@ -1915,11 +1924,7 @@ function UserMessage(props: {
           <Show when={files().length}>
             <box paddingTop={text() ? 1 : 0}>
               <For each={files()}>
-                {(file) => (
-                  <text fg={theme.textMuted}>
-                    {display(file.path)} ({display(file.mime)})
-                  </text>
-                )}
+                {(file) => <text fg={theme.textMuted}>{fileLabel(file)}</text>}
               </For>
             </box>
           </Show>
@@ -2015,10 +2020,9 @@ function TextPartView(props: { last: boolean; part: TextPart }) {
 
 function FilePartView(props: { last: boolean; part: FilePart }) {
   const { theme } = useTheme()
-  const pathFormatter = usePathFormatter()
   return (
     <InlineToolRow icon="↳" color={theme.textMuted} complete={true} pending="">
-      {display(pathFormatter.format(props.part.path))} ({display(props.part.mime)})
+      {fileLabel(props.part)}
     </InlineToolRow>
   )
 }

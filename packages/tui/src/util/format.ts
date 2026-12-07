@@ -18,3 +18,10 @@ export function formatDuration(secs: number) {
   const weeks = Math.floor(secs / 604800)
   return weeks === 1 ? "~1 week" : `~${weeks} weeks`
 }
+
+/** `bytes` in B, KiB or MiB, with one decimal under ten. */
+export function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  const [value, unit] = bytes < 1024 ** 2 ? [bytes / 1024, "KiB"] : [bytes / 1024 ** 2, "MiB"]
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${unit}`
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { formatDuration } from "../../src/util/format"
+import { formatBytes, formatDuration } from "../../src/util/format"
 
 describe("util.format", () => {
   describe("formatDuration", () => {
@@ -55,5 +55,17 @@ describe("util.format", () => {
       expect(formatDuration(604799)).toBe("~6 days")
       expect(formatDuration(604800)).toBe("~1 week")
     })
+  })
+
+  test("formatBytes gives bytes, KiB or MiB, with a decimal under ten", () => {
+    expect([0, 1023, 1024, 1536, 348_160, 1_258_291, 15 * 1024 ** 2].map(formatBytes)).toEqual([
+      "0 B",
+      "1023 B",
+      "1.0 KiB",
+      "1.5 KiB",
+      "340 KiB",
+      "1.2 MiB",
+      "15 MiB",
+    ])
   })
 })
