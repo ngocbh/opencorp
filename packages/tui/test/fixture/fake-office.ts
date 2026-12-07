@@ -1547,7 +1547,7 @@ export function createFakeOffice(
         const taken = takeBack(params.id, params.message, actor, { keep: there })
         const moved = { moved: true, why: null, text: null }
         if (there) return Response.json(moved)
-        const text = (taken.parts[0] as { text: string }).text
+        const text = taken.parts.findLast((p) => p.type === "text")?.text ?? ""
         // A send there that fails, as `moveFailures` says: back where it was, or nowhere with its text.
         const failed = moveFailures.shift()
         const waits = { unread: true, queued: failed ? !!taken.queued : body.delivery === "queue" }

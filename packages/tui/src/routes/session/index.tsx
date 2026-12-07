@@ -199,6 +199,11 @@ function fileLabel(file: FilePart) {
   return [display(file.name ?? path.basename(file.path)), display(file.mime), ...size, ...missing].join(" · ")
 }
 
+/** Whether `message` carries files, which the prompt can't take back: it takes back only a message's text. */
+function hasFiles(message: Message | undefined) {
+  return !!message?.parts.some((part) => part.type === "file")
+}
+
 /** The text of a message's text parts, joined. */
 function messageText(message: Message) {
   return message.parts
@@ -1003,7 +1008,8 @@ export function Session(props: SessionProps) {
       // back in the prompt. Either way the message the dialog named is gone, so its work is over.
       const text = reply.text ?? null
       if (text !== null) restoreText(text)
-      const back = text === null ? "" : " It is back in the prompt."
+      const without = hasFiles(messages().find((m) => m.id === messageID)) ? ", without its images" : ""
+      const back = text === null ? "" : ` It is back in the prompt${without}.`
       toast.show({ title, message: `${reply.why ?? "the run couldn't take it"}.${back}`, variant: "error" })
       return true
     } catch (error) {
@@ -1027,11 +1033,17 @@ export function Session(props: SessionProps) {
     ref.focus()
     setTimeout(() => promptRef.current?.focus(), 5)
   }
+  /** Says a message taken back left its images behind. */
+  const imagesLeft = () =>
+    toast.show({ message: "Its images weren't put back in the prompt; paste them again", variant: "warning" })
   /** Takes the queued message back and puts its text in the prompt, after what the prompt holds; whether its work is
    *  over, as it is too when the run read it first, whose text stays out of the prompt. */
   const undoQueued = async (message: Message) => {
     const taken = await mutatePending("cancel", message.id, "undo")
-    if (taken === true) restoreText(messageText(message))
+    if (taken === true) {
+      restoreText(messageText(message))
+      if (hasFiles(message)) imagesLeft()
+    }
     return taken !== false
   }
   const openQueuedPrompts = () =>
@@ -1110,6 +1122,7 @@ export function Session(props: SessionProps) {
     const taken = await mutatePending("cancel", next.id, "undo")
     if (taken === false) return undefined
     takenBack.add(next.id)
+    if (taken === true && hasFiles(next)) imagesLeft()
     return taken === true ? messageText(next) : undefined
   }
 
