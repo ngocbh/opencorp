@@ -85,6 +85,12 @@ type Schema = { safeParse(data: unknown): { success: boolean } }
 const ULID = "01JA1H0000000000000000000A"
 /** Ann's password, as the fixture has it, and as the real office's Ann is given. */
 const ANN_PASSWORD = "ann's password"
+/** A 1x1 PNG, as a prompt attaches it. */
+const SHOT = {
+  data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  mime: "image/png",
+  name: "shot.png",
+}
 
 /** `schema` parsing data whose `id` and `*_id` strings are first made ULIDs: the fixture's sessions, cards and runs
  *  have readable ids (`S-kai`), which its Playwright tests name, and ids are values, which aren't compared. */
@@ -163,6 +169,8 @@ async function script(hq: Browser, code: string, cwd: string): Promise<Seen[]> {
   await step("send to a chat", hq.post(`/api/sessions/${chat}/prompt`, { text: "Hello." }))
   await step("send to an unknown session", hq.post("/api/sessions/NOPE/prompt", { text: "Hello." }))
   await step("send neither text nor an inbox", hq.post("/api/sessions/NOPE/prompt", {}))
+  await step("send an image to a chat", hq.post(`/api/sessions/${chat}/prompt`, { text: "See.", attachments: [SHOT] }))
+  await step("send an image alone to an unknown session", hq.post("/api/sessions/NOPE/prompt", { attachments: [SHOT] }))
   // A person's start of an employee's SOP.
   await step("an employee's sops", hq.get("/api/people/minh/sops"), SopForm.array())
   await step("a person's sops", hq.get(`/api/people/${me}/sops`))
@@ -259,6 +267,8 @@ const EXPECTED: [string, number, string | null][] = [
   ["send to a chat", 422, "not_supported"],
   ["send to an unknown session", 404, "not_found"],
   ["send neither text nor an inbox", 422, "invalid_body"],
+  ["send an image to a chat", 422, "not_supported"],
+  ["send an image alone to an unknown session", 404, "not_found"],
   ["an employee's sops", 200, null],
   ["a person's sops", 422, "not_an_agent"],
   ["an unknown person's sops", 404, "not_found"],

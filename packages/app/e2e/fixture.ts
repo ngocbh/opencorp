@@ -3,7 +3,9 @@
 // Its security headers, the CSP among them, are the office's own, imported from HQ's guard.
 import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
+import { checkAttachments } from "@opencorp/office/runtime/sessions/attachments"
 import { HEADERS } from "@opencorp/office/server/hq/guard"
+import { Attachment, MAX_ATTACHMENTS } from "@opencorp/protocol"
 import type {
   BrowserSession, Question, RunDetail, RunEvent, RunNode, RunSummary, Session, SopForm, ThreadInboxes,
 } from "@opencorp/protocol"
@@ -386,21 +388,31 @@ const ENDED = ["ended", "failed", "interrupted"]
 /**
  * POST /api/sessions/{id}/prompt as the office answers it: text from anyone signed in, to the thread's message inbox
  * or the text inbox `inbox` names, and a value for a typed inbox from the thread's person alone; a thread that ended,
- * or whose start is queued, takes none.
+ * or whose start is queued, takes none. Images are checked as the office checks them, and a thread takes none.
  */
 function prompt(id: string, body: any): Response {
   const text = body?.text ?? null
   const inbox = body?.inbox ?? null
+  const attachments = body?.attachments ?? []
   if (
-    !body || typeof body !== "object" || Object.keys(body).some((k) => !["text", "inbox", "value"].includes(k)) ||
+    !body || typeof body !== "object" ||
+    Object.keys(body).some((k) => !["text", "inbox", "value", "attachments"].includes(k)) ||
     (text !== null && typeof text !== "string") || (inbox !== null && typeof inbox !== "string") ||
-    (text === null && inbox === null)
+    !Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS ||
+    !attachments.every((a) => Attachment.safeParse(a).success) ||
+    (text === null && inbox === null && attachments.length === 0)
   )
     return json({ error: "invalid_body", message: "the body isn't a PromptRequest" }, 422)
   const thread = state.sessions.find((x) => x.id === id)
   if (!thread) return json({ error: "not_found", message: `no session ${id}` }, 404)
   if (thread.kind !== "sop") return json({ error: "not_supported", message: "HQ sends only to SOP threads" }, 422)
+  try {
+    checkAttachments(attachments)
+  } catch (error: any) {
+    return json({ error: error.code, message: error.message }, error.status)
+  }
   if (ENDED.includes(thread.status)) return json({ error: "not_live", message: `session ${id} has no live run` }, 409)
+  if (attachments.length > 0) return json({ error: "not_supported", message: "an SOP thread takes no images" }, 422)
   if (thread.status === "queued")
     return json({ error: "queued", message: "this thread hasn't started yet: its start is queued; try again once it runs" }, 409)
   const person = personOf(thread)
