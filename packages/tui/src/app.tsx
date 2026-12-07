@@ -4,7 +4,7 @@ import { createDefaultOpenTuiKeymap } from "@opentui/keymap/opentui"
 import { Deferred, Effect } from "effect"
 import { Global } from "./core/global"
 import { Flag } from "./core/flag"
-import { ClipboardProvider, useClipboard } from "./context/clipboard"
+import { ClipboardProvider, useClipboard, type ClipboardService } from "./context/clipboard"
 import { ExitProvider, useExit } from "./context/exit"
 import { EpilogueProvider } from "./context/epilogue"
 import * as Selection from "./util/selection"
@@ -124,6 +124,8 @@ export type TuiInput = {
   /** A local session, on a host with no office in this process: the TUI opens on it as its owner, the only route
    *  there is (no home, no other session), and closes once `until` settles, printing what it resolves to. */
   local?: LocalInput
+  /** The clipboard the TUI reads and writes; the system's when omitted. */
+  clipboard?: ClipboardService
 }
 
 /** A local session the TUI runs on: its id, and what settles once it is over, with the epilogue to print then. */
@@ -232,7 +234,7 @@ export const run = Effect.fn("Tui.run")(function* (opts: TuiInput) {
                           skipInitialLoading: Boolean(process.env.OPENCORP_FAST_BOOT),
                         }}
                       >
-                        <ClipboardProvider>
+                        <ClipboardProvider value={input.clipboard}>
                           <OpenCorpKeymapProvider keymap={keymap}>
                             <ArgsProvider {...input.args}>
                               <KVProvider>
