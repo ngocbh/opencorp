@@ -578,7 +578,8 @@ export class LocalHost {
     await this.#deliver({ id: newId(), op: "send", inbox: MAIN_CHAT.inbox, event, ...byPerson(by) }, (frame) => {
       if (typeof frame.seq !== "number") return
       const unread = sentUnread(this.#transcript, this.#runId, frame.seq, this.#log)
-      const message = userMessage(this.id, this.#runId, { seq: frame.seq, at: now(), message: event }, unread)
+      const send = { seq: frame.seq, at: now(), message: event }
+      const message = userMessage(this.id, this.#runId, send, unread, path.join(this.#spec.folder, "runs"))
       if (unread) this.#relay.unreadShown(this.#runId, message.id)
       this.bus.publishLive({ type: "message.updated", session_id: this.id, data: message })
     })

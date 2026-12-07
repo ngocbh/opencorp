@@ -4202,7 +4202,7 @@ export class SessionActor implements LiveCalls {
     const unread = sentUnread(this.#ctx.transcript, runId, seq, (line) => this.#log(`session ${this.sessionId}: ${line}`))
     try {
       const send = { seq, at: now(), message: sent as RunMessage, key, ...(queued ? { queued } : {}) }
-      const message = userMessage(this.sessionId, runId, send, unread)
+      const message = userMessage(this.sessionId, runId, send, unread, this.#ctx.paths.runs)
       if (unread) this.#ctx.live.unreadShown(runId, message.id)
       this.#ctx.bus.publishLive({ type: "message.updated", session_id: this.sessionId, data: message })
     } catch (error) {
