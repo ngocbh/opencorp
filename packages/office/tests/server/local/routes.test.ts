@@ -16,6 +16,9 @@ import { AGENT, cards, startHost, terminalCall, until } from "./helpers.ts"
 
 setDefaultTimeout(90_000)
 
+/** A 1x1 PNG as base64. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
 /** POSTs `body` as JSON. */
 function post(sock: string, target: string, body: unknown, headers: Record<string, string> = {}): Promise<Reply> {
   return request(sock, "POST", target, {
@@ -123,6 +126,30 @@ test("the host's messages come whole, or in pages as the office pages them", asy
   expect([older.messages.map((m) => m.id), older.next]).toEqual([["m0"], null])
   expect(errorOf(await read("?limit=2&before=nope"))).toEqual([400, "bad_cursor"])
   expect(errorOf(await read("?limit=0"))).toEqual([422, "invalid_body"])
+})
+
+test("a built-in agent's chat takes no images: a bad one is invalid, a good one not supported, and the chat hears neither", async () => {
+  const record = session()
+  const heard: string[] = []
+  // Only what the message routes read of the host.
+  const host = {
+    session: (id?: string) => (id === undefined || id === record.id ? record : undefined),
+    prompt: async (text: string) => void heard.push(text),
+    steer: async (text: string) => void heard.push(text),
+  }
+  const { sock } = await serve<LocalContext>(localRoutes(), {
+    context: (info) => ({ host: host as unknown as LocalHost, person: OWNER, signal: info.signal, query: info.query }),
+  })
+  const png = { data: PNG, mime: "image/png", name: "shot.png" }
+  const heic = { data: Buffer.from("ftypheic").toString("base64"), mime: "image/heic" }
+  for (const action of ["prompt", "steer"]) {
+    const target = `/sessions/${record.id}/${action}`
+    expect(errorOf(await post(sock, target, { text: "see", attachments: [heic] }))).toEqual([422, "invalid_body"])
+    expect(errorOf(await post(sock, target, { text: "see", attachments: [png] }))).toEqual([422, "not_supported"])
+    expect(errorOf(await post(sock, target, { attachments: [png] }))).toEqual([422, "not_supported"])
+    expect((await post(sock, target, { text: "plain" })).json()).toEqual({ ok: true })
+  }
+  expect(heard).toEqual(["plain", "plain"])
 })
 
 test("an office-only route answers 404 no_route", async () => {

@@ -87,6 +87,7 @@ import {
 import { type FlowShape, flowShape, readShape } from "../../company/flow_shape.ts"
 import { type ActorContext, KEEP_MS, SessionActor, named, ownModel, unanswered } from "./session_actor.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
+import type { Image } from "../../runtime/sessions/attachments.ts"
 import { SopSlots, takesSlot } from "./sop_slots.ts"
 import { checkSopCycle } from "./sop_cycle.ts"
 import { callNode, checkStarts, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
@@ -974,11 +975,16 @@ export class ChatHarness implements SessionHarness {
   }
 
   /** A message from `by` (`SessionActor.prompt`); an SOP thread's goes to its `inbox` (null: its message inbox). A
-   *  Codex or Claude Code session takes no `inbox`: 422 `not_supported`. */
+   *  Codex or Claude Code session takes no `inbox`: 422 `not_supported`. A message with `images` is refused 422
+   *  `not_supported` in a Codex or Claude Code session or a side chat. */
   async prompt(
     sessionId: string,
-    text: string,
-    { by = null, inbox = null }: { by?: string | null; inbox?: string | null } = {},
+    text: string | null,
+    {
+      by = null,
+      inbox = null,
+      images = [],
+    }: { by?: string | null; inbox?: string | null; images?: readonly Image[] } = {},
   ): Promise<string> {
     // Only a harness session or a side chat waits for the check: a chat's message reaches its actor before an Esc
     // sent after it.
@@ -987,6 +993,10 @@ export class ChatHarness implements SessionHarness {
     if (kind === "side") await this.#mayDiscuss(sessionId, by)
     const claude = this.#claudeFor(sessionId)
     const codex = claude ? undefined : this.#codexFor(sessionId)
+    if (text === null || images.length > 0) {
+      this.#takesImages(sessionId)
+      return this.#actor(sessionId).prompt(text, { by, inbox, images })
+    }
     if (inbox !== null && (claude || codex)) throw new HarnessError(422, "not_supported", "this session has no inboxes")
     if (claude) return claude.prompt(sessionId, text, { by })
     return codex ? codex.prompt(sessionId, text, { by }) : this.#actor(sessionId).prompt(text, { by, inbox })
@@ -1238,23 +1248,48 @@ export class ChatHarness implements SessionHarness {
     }
   }
 
-  async steer(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
+  async steer(
+    sessionId: string,
+    text: string | null,
+    { by = null, images = [] }: { by?: string | null; images?: readonly Image[] } = {},
+  ): Promise<string> {
     // Only a harness session or a side chat waits for the check: a chat's message reaches its actor before an Esc
     // sent after it.
     const kind = this.store.getSession(sessionId)?.kind
     if (kind === "instrument") await this.#mayWrite(sessionId, by)
     if (kind === "side") await this.#mayDiscuss(sessionId, by)
     const claude = this.#claudeFor(sessionId)
+    const codex = claude ? undefined : this.#codexFor(sessionId)
+    if (text === null || images.length > 0) {
+      this.#takesImages(sessionId)
+      return this.#actor(sessionId).steer(text, { by, images })
+    }
     if (claude) return claude.steer(sessionId, text, { by })
-    const codex = this.#codexFor(sessionId)
     return codex ? codex.steer(sessionId, text, { by }) : this.#actor(sessionId).steer(text, { by })
   }
 
   /** A message from `by` for the chat's next turn (`SessionActor.queue`); anyone who may prompt may queue. A Codex or
-   *  Claude Code session keeps no queue, and refuses it `422 not_supported`. */
-  async queue(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
+   *  Claude Code session keeps no queue, and refuses it `422 not_supported`, as a side chat refuses `images`. */
+  async queue(
+    sessionId: string,
+    text: string | null,
+    { by = null, images = [] }: { by?: string | null; images?: readonly Image[] } = {},
+  ): Promise<string> {
     if (this.#chatOnly(sessionId).kind === "side") await this.#mayDiscuss(sessionId, by)
-    return this.#actor(sessionId).queue(text, { by })
+    if (text === null || images.length > 0) this.#takesImages(sessionId)
+    return this.#actor(sessionId).queue(text, { by, images })
+  }
+
+  /** 422 `not_supported` unless session `sessionId` may be sent images: a Codex or Claude Code session and a side
+   *  chat take none. The session actor refuses the rest it can't take. */
+  #takesImages(sessionId: string): void {
+    const session = this.store.getSession(sessionId)
+    if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
+    if (session.harness !== "yian") {
+      const name = session.harness === "claude" ? "Claude Code" : "Codex"
+      throw new HarnessError(422, "not_supported", `a ${name} session takes no images`)
+    }
+    if (session.kind === "side") throw new HarnessError(422, "not_supported", "a side chat takes no images")
   }
 
   /** Takes back `by`'s unread message `messageId` (`SessionActor.withdraw`), as `by`, who must be the chat's approver:

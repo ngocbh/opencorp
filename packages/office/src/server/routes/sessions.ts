@@ -22,6 +22,7 @@ import {
 } from "@opencorp/protocol"
 import { z } from "zod"
 import { HarnessError } from "../../runtime/sessions/state.ts"
+import { checkAttachments } from "../../runtime/sessions/attachments.ts"
 import { strip } from "../../util/redact.ts"
 import type { SessionHarness } from "../../runtime/sessions/harness.ts"
 import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../../runtime/sessions/people.ts"
@@ -29,7 +30,7 @@ import { checkRaise } from "../../runtime/sessions/cap.ts"
 import { pageOf, type TranscriptPage } from "../../features/chat/transcript.ts"
 import type { SessionRecord } from "../../runtime/store/store.ts"
 import { actingPerson } from "../auth.ts"
-import { HttpError, type Params, type Route } from "../http.ts"
+import { HttpError, type Params, PROMPT_MAX_BODY, type Route } from "../http.ts"
 import type { RequestContext } from "../office.ts"
 
 const DEFAULT_LIMIT = 50
@@ -187,11 +188,12 @@ export function createSession(ctx: RequestContext, _params: Params, body: unknow
  *  inbox the request names, or its message inbox; a value goes to the typed inbox it names, from the thread's person
  *  only. */
 export async function prompt(ctx: RequestContext, params: Params, body: unknown) {
-  const { text, inbox, value } = body as z.output<typeof PromptRequest>
+  const { text, inbox, value, attachments } = body as z.output<typeof PromptRequest>
+  const images = await harnessCall(() => checkAttachments(attachments))
   const actor = harness(ctx, "POST /sessions/:id/prompt")
   const by = actingPerson(ctx)
-  if (text !== null) {
-    await harnessCall(() => actor.prompt(params.id!, text, { by, inbox }))
+  if (text !== null || images.length > 0) {
+    await harnessCall(() => actor.prompt(params.id!, text, { by, inbox, images }))
     return { ok: true }
   }
   if (actor.sendValue === undefined) throw new HttpError(422, "not_supported", "this office's sessions take no values")
@@ -203,23 +205,25 @@ export async function prompt(ctx: RequestContext, params: Params, body: unknown)
 /** Steer the running reply (a prompt when none is running). A message that names an inbox or sends a value, an SOP
  *  thread's, is a prompt. */
 export async function steer(ctx: RequestContext, params: Params, body: unknown) {
-  const { text, inbox } = body as z.output<typeof PromptRequest>
-  if (text === null || inbox !== null) return prompt(ctx, params, body)
+  const { text, inbox, attachments } = body as z.output<typeof PromptRequest>
+  if (inbox !== null) return prompt(ctx, params, body)
+  const images = await harnessCall(() => checkAttachments(attachments))
   const actor = harness(ctx, "POST /sessions/:id/steer")
   const by = actingPerson(ctx)
-  await harnessCall(() => actor.steer(params.id!, text, { by }))
+  await harnessCall(() => actor.steer(params.id!, text, { by, images }))
   return { ok: true }
 }
 
 /** Queue a message for the next turn: the running reply never reads it. Anyone who may prompt may queue. Only a chat
  *  keeps a queue: a message that names an inbox or sends a value is refused. */
 export async function queue(ctx: RequestContext, params: Params, body: unknown) {
-  const { text, inbox } = body as z.output<typeof PromptRequest>
-  if (text === null || inbox !== null) throw new HttpError(422, "not_supported", "only a chat's text is queued")
+  const { text, inbox, attachments } = body as z.output<typeof PromptRequest>
+  const images = await harnessCall(() => checkAttachments(attachments))
+  if (inbox !== null) throw new HttpError(422, "not_supported", "only a chat's messages are queued")
   const actor = harness(ctx, "POST /sessions/:id/queue")
   const by = actingPerson(ctx)
   if (actor.queue === undefined) throw new HttpError(422, "not_supported", "this office's sessions keep no queue")
-  await harnessCall(() => actor.queue!(params.id!, text, { by }))
+  await harnessCall(() => actor.queue!(params.id!, text, { by, images }))
   return { ok: true }
 }
 
@@ -408,9 +412,30 @@ export const ROUTES: readonly Route<RequestContext>[] = [
     reply: z.union([z.array(Message), MessagePage]),
     handler: listMessages,
   },
-  { method: "POST", path: "/sessions/:id/prompt", body: PromptRequest, reply: Ack, handler: prompt },
-  { method: "POST", path: "/sessions/:id/steer", body: PromptRequest, reply: Ack, handler: steer },
-  { method: "POST", path: "/sessions/:id/queue", body: PromptRequest, reply: Ack, handler: queue },
+  {
+    method: "POST",
+    path: "/sessions/:id/prompt",
+    body: PromptRequest,
+    maxBody: PROMPT_MAX_BODY,
+    reply: Ack,
+    handler: prompt,
+  },
+  {
+    method: "POST",
+    path: "/sessions/:id/steer",
+    body: PromptRequest,
+    maxBody: PROMPT_MAX_BODY,
+    reply: Ack,
+    handler: steer,
+  },
+  {
+    method: "POST",
+    path: "/sessions/:id/queue",
+    body: PromptRequest,
+    maxBody: PROMPT_MAX_BODY,
+    reply: Ack,
+    handler: queue,
+  },
   {
     method: "PATCH",
     path: "/sessions/:id/inbox/:message",

@@ -257,6 +257,28 @@ test("an SOP thread keeps no queue, takes nothing back and moves nothing", async
   expect(status(h, thread.id)).toBe("idle")
 })
 
+test("an SOP thread takes no images, in any inbox, and its run hears nothing", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const thread = await start(h, "review", { change: "PR 12" })
+  await until(h, thread.id, "idle")
+  const images = [{ bytes: Buffer.from("GIF89a"), mime: "image/gif" as const, name: null }]
+  for (const inbox of [null, "messages", "verdicts"]) {
+    expect(await refusal(h.harness.prompt(thread.id, "see", { by: "ngocbh", inbox, images }))).toEqual([
+      422,
+      "not_supported",
+    ])
+    expect(await refusal(h.harness.prompt(thread.id, null, { by: "ngocbh", inbox, images }))).toEqual([
+      422,
+      "not_supported",
+    ])
+  }
+  expect(await refusal(h.harness.steer(thread.id, "see", { by: "ngocbh", images }))).toEqual([422, "not_supported"])
+  expect(await refusal(h.harness.queue(thread.id, "see", { by: "ngocbh", images }))).toEqual([422, "not_supported"])
+  expect(sends(h, thread.id)).toEqual([])
+  expect(status(h, thread.id)).toBe("idle")
+})
+
 test("Esc on an SOP thread cuts the turn of the agents reading its steer inboxes, and the run goes on", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Approved.", hold: true }, { content: "spare" })
