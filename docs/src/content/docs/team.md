@@ -33,7 +33,7 @@ your prompt. A message they read just before you take it back or delete it stays
 | ↑ at the top of the prompt | Takes back your newest message they haven't read, then the one before it, each on its own line ahead of what you typed. With none, brings back what you sent or cleared |
 
 To add an image to a message, press ctrl+v with an image on the clipboard, or paste or drop the path of a PNG, JPEG,
-GIF or WebP file. It shows in the prompt as `[Image 1]`, and goes with the message. A message takes up to 8 images,
+GIF or WebP file. It shows in the prompt as `[Image 1]`, and goes with the message. A message takes up to 20 images,
 20 MiB together, each up to 5 MiB as base64 (about 3.7 MiB of file). The office doesn't pass images on to your
 employee: it refuses a message with one, a toast says why, and the message stays in your prompt. The history and the
 stash keep only a message's text, and so does ↑ or ctrl+u when it takes a message back into your prompt.

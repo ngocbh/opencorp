@@ -49,7 +49,7 @@ export function sopName(sop: { readonly flow: string; readonly name?: string | n
 export const MAX_ATTACHMENT_NAME = 255
 
 /** The most images one send carries. */
-export const MAX_ATTACHMENTS = 8
+export const MAX_ATTACHMENTS = 20
 
 /** The most bytes of images one send carries, decoded, all its images together. */
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024

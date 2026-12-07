@@ -101,16 +101,16 @@ test("an image over 5 MiB as base64 is refused at the paste", async () => {
   }
 })
 
-test("a ninth image is refused at the paste: a message takes at most eight", async () => {
+test("a 21st image is refused at the paste: a message takes at most 20", async () => {
   const { office, app } = await boot(() => ({ data: PNG, mime: "image/png" }))
   try {
-    for (let n = 1; n <= 8; n++) {
+    for (let n = 1; n <= 20; n++) {
       app.input.pressKey("v", { ctrl: true })
       await app.until((f) => f.includes(`[Image ${n}]`))
     }
     app.input.pressKey("v", { ctrl: true })
-    const f = await app.until((f) => f.includes("A message takes at most 8 images"))
-    expect(f).not.toContain("[Image 9]")
+    const f = await app.until((f) => f.includes("A message takes at most 20 images"))
+    expect(f).not.toContain("[Image 21]")
   } finally {
     await app.stop()
     office.stop()

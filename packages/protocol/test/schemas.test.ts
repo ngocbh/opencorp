@@ -284,14 +284,14 @@ test("a message carries text, or a value for an SOP thread's typed inbox, which 
     expect(Schemas.PromptRequest.safeParse(bad).success).toBe(false)
 })
 
-test("a message may carry images alone, at most eight, each with its data and mime and maybe a name", () => {
+test("a message may carry images alone, at most 20, each with its data and mime and maybe a name", () => {
   const shot = { data: "iVBORw0KGgo=", mime: "image/png", name: "shot.png" }
   expect(Schemas.PromptRequest.parse({ attachments: [shot] }))
     .toEqual({ text: null, inbox: null, value: null, attachments: [shot] })
   const bare = { data: "R0lGODlh", mime: "image/gif" }
   expect(Schemas.PromptRequest.parse({ text: "see", attachments: [bare] }).attachments).toEqual([{ ...bare, name: null }])
   expect(Schemas.PromptRequest.parse({ attachments: Array(MAX_ATTACHMENTS).fill(bare) }).attachments)
-    .toHaveLength(8)
+    .toHaveLength(20)
   for (const bad of [
     { attachments: [] },
     { attachments: Array(MAX_ATTACHMENTS + 1).fill(bare) },

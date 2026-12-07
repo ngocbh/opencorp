@@ -9,7 +9,7 @@ test("a pairing code lives five minutes", () => {
 })
 
 test("a send holds at most eight images, 20 MiB of them in all, and 5 MiB of base64 each", () => {
-  expect([MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_IMAGE_BASE64]).toEqual([8, 20 * 1024 * 1024, 5 * 1024 * 1024])
+  expect([MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_IMAGE_BASE64]).toEqual([20, 20 * 1024 * 1024, 5 * 1024 * 1024])
 })
 
 test("base64 takes four characters for every three bytes or part of three", () => {
