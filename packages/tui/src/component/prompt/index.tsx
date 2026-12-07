@@ -21,7 +21,13 @@ import { useRoute } from "../../context/route"
 import { useOffice } from "../../context/office"
 import { usePermission } from "../../context/permission"
 import { escFence, HARNESS_NAMES, isNotYourChat, sessionModel } from "@opencorp/client"
-import { MessageText } from "@opencorp/protocol"
+import {
+  type Attachment,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS,
+  MAX_IMAGE_BASE64,
+  MessageText,
+} from "@opencorp/protocol"
 import { usePromptRef } from "../../context/prompt"
 import { normalizePromptContent, openEditor } from "../../editor"
 import { useExit } from "../../context/exit"
@@ -30,7 +36,8 @@ import { sessionEpilogue } from "../../util/presentation"
 import { personLabel } from "../../util/transcript"
 import { promptOffsetWidth } from "../../prompt/display"
 import { createStore, produce, unwrap } from "solid-js/store"
-import { usePromptHistory, type PromptInfo } from "../../prompt/history"
+import { usePromptHistory, type PromptFilePart, type PromptInfo, type PromptSpan } from "../../prompt/history"
+import { attachmentName } from "../../prompt/attachment-name"
 import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
 import { usePromptStash } from "../../prompt/stash"
@@ -80,6 +87,14 @@ export type PromptProps = {
   right?: JSX.Element
   showPlaceholder?: boolean
   placeholders?: string[]
+}
+
+/** The image kinds the office reads. */
+const IMAGE_MIMES = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+
+/** Whether `part` is a pasted image, which holds its bytes in a data URL; an `@file` mention links its file. */
+function isImage(part: PromptInfo["parts"][number]): part is PromptFilePart {
+  return part.type === "file" && part.url.startsWith("data:")
 }
 
 function pastedFilepath(value: string, platform: string) {
@@ -244,7 +259,9 @@ export function Prompt(props: PromptProps) {
           ctx.event.preventDefault()
           ctx.event.stopPropagation()
           const content = await clipboard.read?.()
-          if (content?.mime.startsWith("image/")) return attachmentsUnsupported()
+          if (content?.mime.startsWith("image/")) {
+            return pasteImage({ name: `clipboard.${content.mime.slice("image/".length)}`, ...content })
+          }
           if (content?.mime === "text/plain") {
             await pasteInputText(content.data)
           }
@@ -526,10 +543,10 @@ export function Prompt(props: PromptProps) {
         enabled: !!store.prompt.input,
         run: () => {
           if (!store.prompt.input) return
-          stash.push({
-            input: store.prompt.input,
-            parts: store.prompt.parts,
-          })
+          // The stash is a file, kept for good: an image's bytes stay out of it, and its `[Image N]` stays as text.
+          const parts = store.prompt.parts.filter((part) => !isImage(part))
+          stash.push({ input: store.prompt.input, parts })
+          if (parts.length < store.prompt.parts.length) warn("Stashed without its images: the stash keeps text only")
           input.extmarks.clear()
           input.clear()
           setStore("prompt", { input: "", parts: [] })
@@ -789,8 +806,8 @@ export function Prompt(props: PromptProps) {
     return (error: unknown) => toast.show({ title, message: errorMessage(error), variant: "error" })
   }
 
-  function attachmentsUnsupported() {
-    toast.show({ message: "Image and PDF attachments are not supported yet", variant: "warning" })
+  function warn(message: string) {
+    toast.show({ message, variant: "warning" })
   }
 
   /** Shows a text from the history, or the draft it was left from, with its parts. */
@@ -811,6 +828,20 @@ export function Prompt(props: PromptProps) {
         return [{ start: extmark.start, end: extmark.end, text: part.text }]
       }),
     )
+  }
+
+  /** The images the prompt sends: its pasted images whose `[Image N]` it still holds, in the order they show. */
+  function promptImages(): Attachment[] {
+    return input.extmarks
+      .getAllForTypeId(promptPartTypeId)
+      .toSorted((a, b) => a.start - b.start)
+      .flatMap((extmark) => {
+        const partIndex = store.extmarkToPartIndex.get(extmark.id)
+        const part = partIndex === undefined ? undefined : store.prompt.parts[partIndex]
+        if (!part || !isImage(part)) return []
+        const name = part.filename ? attachmentName(part.filename) : null
+        return [{ data: part.url.slice(part.url.indexOf(",") + 1), mime: part.mime, name }]
+      })
   }
 
   async function submitInner(delivery: "steer" | "queue") {
@@ -859,6 +890,13 @@ export function Prompt(props: PromptProps) {
     const text = promptText()
     // The office refuses a message that doesn't show; checked here so it starts no session either.
     if (!MessageText.safeParse(text).success) return false
+    const attachments = promptImages()
+    // The office checks this too, but answers a body far past it with a bare 413.
+    if (attachments.reduce((sum, image) => sum + Buffer.byteLength(image.data, "base64"), 0) > MAX_ATTACHMENT_BYTES) {
+      warn("These images are over 20 MiB together; send fewer or smaller ones")
+      return false
+    }
+    const request = attachments.length > 0 ? { text, attachments } : { text }
 
     let sessionID = props.sessionID
     let undo: (() => void) | void = undefined
@@ -892,8 +930,8 @@ export function Prompt(props: PromptProps) {
         if (!gone()) await office.syncSession(sessionID)
       }
       if (!gone()) undo = props.onSend?.()
-      if (delivery === "queue") await office.client.sessions.queue(sessionID, { text })
-      else await office.client.sessions.prompt(sessionID, { text })
+      if (delivery === "queue") await office.client.sessions.queue(sessionID, request)
+      else await office.client.sessions.prompt(sessionID, request)
       sending = undefined
       // A capped session holds the message until someone raises the cap.
       if (!renderer.isDestroyed && office.state.sessions.find((s) => s.id === sessionID)?.capped)
@@ -935,38 +973,44 @@ export function Prompt(props: PromptProps) {
     return true
   }
 
-  function pasteText(text: string, virtualText: string) {
-    const currentOffset = input.cursorOffset
-    const extmarkStart = currentOffset
-    const extmarkEnd = extmarkStart + promptOffsetWidth(virtualText)
-
+  /** Inserts `virtualText` at the cursor, styled by `styleId`, as the placeholder of the part `part` makes from where
+   *  it sits. */
+  function insertPart(virtualText: string, styleId: number, part: (span: PromptSpan) => PromptInfo["parts"][number]) {
+    const start = input.cursorOffset
+    const end = start + promptOffsetWidth(virtualText)
     input.insertText(virtualText + " ")
-
-    const extmarkId = input.extmarks.create({
-      start: extmarkStart,
-      end: extmarkEnd,
-      virtual: true,
-      styleId: pasteStyleId,
-      typeId: promptPartTypeId,
-    })
-
+    const extmarkId = input.extmarks.create({ start, end, virtual: true, styleId, typeId: promptPartTypeId })
     setStore(
       produce((draft) => {
-        const partIndex = draft.prompt.parts.length
-        draft.prompt.parts.push({
-          type: "text" as const,
-          text,
-          source: {
-            text: {
-              start: extmarkStart,
-              end: extmarkEnd,
-              value: virtualText,
-            },
-          },
-        })
-        draft.extmarkToPartIndex.set(extmarkId, partIndex)
+        draft.extmarkToPartIndex.set(extmarkId, draft.prompt.parts.length)
+        draft.prompt.parts.push(part({ start, end, value: virtualText }))
       }),
     )
+  }
+
+  function pasteText(text: string, virtualText: string) {
+    insertPart(virtualText, pasteStyleId, (span) => ({ type: "text", text, source: { text: span } }))
+  }
+
+  /** Puts `image`, its bytes as base64 in `data`, in the prompt as `[Image N]`, numbered one past the highest it holds
+   *  so a deleted one's number never comes twice; or says why it can't go: a PDF, a kind the office doesn't read, one
+   *  over the office's limit for an image, or one past the most a message carries. */
+  function pasteImage(image: { name: string; mime: string; data: string; path?: string }) {
+    if (image.mime === "application/pdf") return warn("PDF attachments are not supported yet")
+    if (!IMAGE_MIMES.includes(image.mime)) return warn("Only PNG, JPEG, GIF and WebP images can be attached")
+    if (image.data.length > MAX_IMAGE_BASE64) {
+      return warn(`${display(image.name)} is over 5 MiB as base64; attach a smaller image`)
+    }
+    const images = store.prompt.parts.filter(isImage)
+    if (images.length >= MAX_ATTACHMENTS) return warn(`A message takes at most ${MAX_ATTACHMENTS} images`)
+    const numbers = images.map((part) => Number(/^\[Image (\d+)\]$/.exec(part.source?.text.value ?? "")?.[1] ?? 0))
+    insertPart(`[Image ${Math.max(0, ...numbers) + 1}]`, fileStyleId, (span) => ({
+      type: "file",
+      mime: image.mime,
+      filename: image.name,
+      url: `data:${image.mime};base64,${image.data}`,
+      source: { type: "file", path: image.path ?? image.name, text: span },
+    }))
   }
 
   async function pasteInputText(text: string) {
@@ -981,7 +1025,10 @@ export function Prompt(props: PromptProps) {
         pasteText(attachment.content, `[SVG: ${filename ?? "image"}]`)
         return
       }
-      if (attachment?.type === "binary") return attachmentsUnsupported()
+      if (attachment?.type === "binary") {
+        const data = Buffer.from(attachment.content).toString("base64")
+        return pasteImage({ name: filename, path: filepath, mime: attachment.mime, data })
+      }
     }
 
     const lineCount = (pastedContent.match(/\n/g)?.length ?? 0) + 1

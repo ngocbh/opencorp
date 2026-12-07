@@ -102,6 +102,8 @@ import { ChatApprovals } from "./approvals.ts"
 import { releasedIn } from "./gate.ts"
 import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
 import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../runtime/sessions/state.ts"
+import type { Image } from "../../runtime/sessions/attachments.ts"
+import { imageRefusal } from "./images.ts"
 import { restoreNotes } from "./terminal.ts"
 import { restoreHarnessNotes } from "./instrument.ts"
 import { type LiveCalls, messageId, sentUnread, type Transcript, userMessage, withdrawnSends } from "./transcript.ts"
@@ -891,15 +893,21 @@ export class SessionActor implements LiveCalls {
    * sends it: it never answers a question and runs no `turnContext` hook, and the flow has no exit command. A chat
    * takes no `inbox`. Refused with `409 not_live` (the session finished), `503 stopping` (the office stops), `409
    * ending`, `422 refused` (text that isn't well-formed, a `promptCheck` hook, or an SOP inbox that takes values),
-   * `409 no_inbox`, `422 not_supported` (an `inbox` for a chat), `422 too_large`, or `503 cant_wake` (the run could
-   * not take it).
+   * `409 no_inbox`, `422 not_supported` (an `inbox` for a chat, or `images`, as `#imageRefusal` says), `422
+   * too_large`, or `503 cant_wake` (the run could not take it). `text` is null only for a message of `images` alone.
    */
   async prompt(
-    text: string,
-    { by = null, inbox = null }: { by?: string | null; inbox?: string | null } = {},
+    text: string | null,
+    {
+      by = null,
+      inbox = null,
+      images = [],
+    }: { by?: string | null; inbox?: string | null; images?: readonly Image[] } = {},
   ): Promise<MessageReply> {
     const pending = await this.#command(async () => {
       const session = this.#live()
+      // Before the answer path too: a message with images never answers the model's question.
+      if (text === null || images.length > 0) throw await this.#imageRefusal(session, text)
       // Yian refuses such text, and a question's answer refused that way would be sent again with every spawn.
       if (!text.isWellFormed()) throw refusalOf("invalid_value")
       for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
@@ -1145,6 +1153,31 @@ export class SessionActor implements LiveCalls {
     const run = this.#run
     if (run !== null && run.worker !== null && run.outcome === null) return false
     return this.#wouldReplace()
+  }
+
+  /**
+   * Why a message with images to `session`, with `text` beside them, is refused, 422 `not_supported`: an SOP or ask
+   * thread takes none, nor does the exit command; nor a chat whose next turn's model can't read them, named as the
+   * person sees it; nor any other yet, since images don't reach an employee's run.
+   */
+  async #imageRefusal(session: SessionRecord, text: string | null): Promise<HarnessError> {
+    const refused = (why: string) => new HarnessError(422, "not_supported", why)
+    if (this.#thread) return refused(`an ${session.kind === "ask" ? "ask" : "SOP"} thread takes no images`)
+    if (text !== null && text === (await this.#chatOf(session)).exit) return refused("the exit command takes no images")
+    const { connections, environ } = this.#ctx
+    let next: { name: string; provider: Provider }
+    try {
+      const [name, model] = await connections.choice(session.connection, session.model)
+      next = { name, provider: await connections.resolve(name, model) }
+    } catch (error) {
+      if (error instanceof ProviderError || error instanceof BadConnectionName) {
+        return refused("images can't be sent: the chat's connection can't be used now")
+      }
+      throw error
+    }
+    const { llm_config: llm, env } = next.provider
+    const model = typeof llm?.model === "string" ? llm.model : next.name
+    return imageRefusal(model, llm, { ...workerEnv(environ), ...env })
   }
 
   /** Whether the next run call would be a fresh run: one is held or due, or the record check replaces the run on the
@@ -1512,7 +1545,7 @@ export class SessionActor implements LiveCalls {
   }
 
   /** A steer is a message: the running reply reads it before its next model call, else the next turn does. */
-  steer(text: string, options: { by?: string | null } = {}): Promise<MessageReply> {
+  steer(text: string | null, options: { by?: string | null; images?: readonly Image[] } = {}): Promise<MessageReply> {
     return this.prompt(text, options)
   }
 
@@ -1522,11 +1555,15 @@ export class SessionActor implements LiveCalls {
    * answers the model's open question. Anyone who may prompt may queue. The notes held since Esc go to the run with
    * it. The reply is decided when it is queued: `turn` while the run waits only at its turn, else `queued`. Refused as
    * `prompt` refuses a message, with `422 refused` for the flow's exit command, which ends the chat only when sent,
-   * and `422 not_supported` when the chat's flow keeps no queue, or the session is an SOP thread.
+   * and `422 not_supported` when the chat's flow keeps no queue, the session is an SOP thread, or for `images`.
    */
-  async queue(text: string, { by = null }: { by?: string | null } = {}): Promise<MessageReply> {
+  async queue(
+    text: string | null,
+    { by = null, images = [] }: { by?: string | null; images?: readonly Image[] } = {},
+  ): Promise<MessageReply> {
     const pending = await this.#command(async () => {
       const session = this.#live()
+      if (text === null || images.length > 0) throw await this.#imageRefusal(session, text)
       if (!text.isWellFormed()) throw refusalOf("invalid_value")
       for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
         if (refusal) throw new HarnessError(422, "refused", String(refusal))

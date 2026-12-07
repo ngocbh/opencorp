@@ -4,6 +4,7 @@
 import type { DeliveryReply, Message, RemoveRuleRequest, RuleList, SopForm, ThreadInboxes } from "@opencorp/protocol"
 import type { CompanyGit } from "../../company/git.ts"
 import { loadRepo } from "../../company/loader.ts"
+import type { Image } from "./attachments.ts"
 import type { Hooks } from "./hooks.ts"
 import type { Live } from "../runs/records.ts"
 import type { QuestionRecord, SessionRecord } from "../store/store.ts"
@@ -55,17 +56,32 @@ export interface SessionHarness extends CardActor {
    *  Only the chat harness runs one; Codex sessions don't. */
   startManager?(handle: string, text: string, options?: { by?: string | null }): Promise<SessionRecord>
   /** A message from `by` (the opener when null): a turn, a steer, an answer or queued. An SOP thread's goes to its
-   *  `inbox` (null: its message inbox); only an SOP thread takes one, which the chat harness runs. */
-  prompt(sessionId: string, text: string, options?: { by?: string | null; inbox?: string | null }): Promise<string>
+   *  `inbox` (null: its message inbox); only an SOP thread takes one, which the chat harness runs. `images` were
+   *  checked (`checkAttachments`); `text` is null only when the message is images alone. A session that takes no
+   *  images refuses a message with some, 422 `not_supported`. */
+  prompt(
+    sessionId: string,
+    text: string | null,
+    options?: { by?: string | null; inbox?: string | null; images?: readonly Image[] },
+  ): Promise<string>
   /** `value` from `by` (the opener when null) for an SOP thread's typed `inbox`, which only the thread's person sends:
    *  403 forbidden for anyone else, 409 no_inbox. The chat harness implements it. */
   sendValue?(sessionId: string, inbox: string, value: unknown, options?: { by?: string | null }): Promise<string>
-  /** Steers the running reply as `by`; with no reply running it is a `prompt`. */
-  steer(sessionId: string, text: string, options?: { by?: string | null }): Promise<string>
+  /** Steers the running reply as `by`; with no reply running it is a `prompt`. Takes `text` and `images` as `prompt`
+   *  does. */
+  steer(
+    sessionId: string,
+    text: string | null,
+    options?: { by?: string | null; images?: readonly Image[] },
+  ): Promise<string>
   /** A message from `by` (the opener when null) for the next turn, which the running reply never reads; anyone who may
-   *  prompt may queue. The chat harness implements it, and a Codex or Claude Code session refuses it `422
-   *  not_supported`. */
-  queue?(sessionId: string, text: string, options?: { by?: string | null }): Promise<string>
+   *  prompt may queue. Takes `text` and `images` as `prompt` does. The chat harness implements it, and a Codex or
+   *  Claude Code session refuses it `422 not_supported`. */
+  queue?(
+    sessionId: string,
+    text: string | null,
+    options?: { by?: string | null; images?: readonly Image[] },
+  ): Promise<string>
   /** Takes back `by`'s unread message `messageId` as `by`, who must be the session's approver (`approverOf`): 403
    *  forbidden for anyone else, 404 not_found for no such unread message of `by`'s, 409 already_read and 409
    *  already_withdrawn; the chat harness implements it. */

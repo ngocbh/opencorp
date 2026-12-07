@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { z } from "zod"
-import { ruleWords, SOP_RESULT_BYTES, sopName } from "@opencorp/protocol"
+import { MAX_ATTACHMENTS, ruleWords, SOP_RESULT_BYTES, sopName } from "@opencorp/protocol"
 import * as Schemas from "@opencorp/protocol/schemas"
 
 const FIXTURES = new URL("./fixtures/", import.meta.url)
@@ -16,7 +16,7 @@ const NAMES = [
   "Id", "Handle", "Ulid", "GitId", "DeviceName", "TokenHash", "Device", "PasswordHash", "ConnectionName",
   "Timestamp", "CompanyDefaults", "Company", "HarnessPolicy", "SopName", "Sop", "Routine", "Person", "Group",
   "AssetTool", "Grant", "Asset", "WorkItem", "Comment", "Session", "SessionMode", "HarnessUsage", "Message",
-  "MessagePage", "MessageRemoved", "Part", "TextPart", "FilePart", "ToolPart", "ErrorPart", "Permission", "QuestionOption",
+  "MessagePage", "MessageRemoved", "Part", "TextPart", "FilePart", "Attachment", "ToolPart", "ErrorPart", "Permission", "QuestionOption",
   "QuestionPage",
   "AnswerField", "DiscussionEntry", "Approval", "Question", "Profile", "ProfileProposal", "Event", "LiveEvent",
   "CreateSessionRequest", "PromptRequest", "Ack", "CostCapRequest", "SetModeRequest", "SetDeliveryRequest",
@@ -273,14 +273,45 @@ test("a session records who ended it, who last pressed Esc on it and when, and w
 })
 
 test("a message carries text, or a value for an SOP thread's typed inbox, which it names", () => {
-  expect(Schemas.PromptRequest.parse({ text: "hi" })).toEqual({ text: "hi", inbox: null, value: null })
+  expect(Schemas.PromptRequest.parse({ text: "hi" })).toEqual({ text: "hi", inbox: null, value: null, attachments: [] })
   expect(Schemas.PromptRequest.parse({ text: "hi", inbox: "messages" }).inbox).toBe("messages")
   const approval = { inbox: "approvals", value: { ok: true } }
-  expect(Schemas.PromptRequest.parse(approval)).toEqual({ text: null, ...approval })
+  expect(Schemas.PromptRequest.parse(approval)).toEqual({ text: null, ...approval, attachments: [] })
   // A null is a value too, as an Optional item is.
-  expect(Schemas.PromptRequest.parse({ inbox: "maybe", value: null })).toEqual({ text: null, inbox: "maybe", value: null })
+  expect(Schemas.PromptRequest.parse({ inbox: "maybe", value: null }))
+    .toEqual({ text: null, inbox: "maybe", value: null, attachments: [] })
   for (const bad of [{}, { value: 1 }, { text: null }, { inbox: "", value: 1 }, { inbox: "x".repeat(129), value: 1 }])
     expect(Schemas.PromptRequest.safeParse(bad).success).toBe(false)
+})
+
+test("a message may carry images alone, at most 20, each with its data and mime and maybe a name", () => {
+  const shot = { data: "iVBORw0KGgo=", mime: "image/png", name: "shot.png" }
+  expect(Schemas.PromptRequest.parse({ attachments: [shot] }))
+    .toEqual({ text: null, inbox: null, value: null, attachments: [shot] })
+  const bare = { data: "R0lGODlh", mime: "image/gif" }
+  expect(Schemas.PromptRequest.parse({ text: "see", attachments: [bare] }).attachments).toEqual([{ ...bare, name: null }])
+  expect(Schemas.PromptRequest.parse({ attachments: Array(MAX_ATTACHMENTS).fill(bare) }).attachments)
+    .toHaveLength(20)
+  for (const bad of [
+    { attachments: [] },
+    { attachments: Array(MAX_ATTACHMENTS + 1).fill(bare) },
+    { attachments: [{ ...bare, data: "" }] },
+    { attachments: [{ ...bare, mime: "" }] },
+    { attachments: [{ ...bare, name: "" }] },
+    { attachments: [{ ...bare, name: "x".repeat(256) }] },
+    { attachments: [{ ...bare, path: "/tmp/shot.png" }] },
+    { attachments: [{ mime: "image/png" }] },
+  ])
+    expect(Schemas.PromptRequest.safeParse(bad).success).toBe(false)
+})
+
+test("a file part may give its name and size, or say its file is missing", () => {
+  const part = { id: "f1", type: "file" as const, path: "media/ab.png", mime: "image/png" }
+  expect(Schemas.FilePart.parse(part)).toEqual({ ...part, name: null, size: null, missing: false })
+  const full = { ...part, name: "shot.png", size: 2048, missing: true }
+  expect(Schemas.FilePart.parse(full)).toEqual(full)
+  for (const bad of [{ size: -1 }, { size: 1.5 }, { missing: "yes" }, { name: 7 }])
+    expect(Schemas.FilePart.safeParse({ ...part, ...bad }).success).toBe(false)
 })
 
 test("a person's harness policy lists extra folders, each read-only or writable, and none by default", () => {
@@ -920,7 +951,7 @@ test.each(MESSAGES.flatMap((def) => BLANK_TEXTS.map((text) => [def, escaped(text
 
 test.each(MESSAGES)("a message is kept as typed [%s]", (def) => {
   // A prompt may name an SOP thread's inbox, or send a value there instead.
-  const rest = def === "PromptRequest" ? { inbox: null, value: null } : {}
+  const rest = def === "PromptRequest" ? { inbox: null, value: null, attachments: [] } : {}
   expect(schema(def).parse({ text: "hi " })).toEqual({ text: "hi ", ...rest })
   // A private-use glyph shows in some fonts, so it counts.
   expect(schema(def).parse({ text: "\ue000" })).toEqual({ text: "\ue000", ...rest })

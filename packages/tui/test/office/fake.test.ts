@@ -166,3 +166,26 @@ test("an added instrument is listed, prints by byte offset, takes the approver's
   expect((await call("GET", `/sessions/${sid}/instruments`))[1]).toEqual([pipes])
   await until(() => events.text.includes(`"type":"instrument.removed"`))
 })
+
+test("the next turn reads a waiting message's text, after the file parts it carries", () => {
+  office = createFakeOffice()
+  const id = office.state.sessions[0].id
+  const heard: string[] = []
+  office.onPrompt((_id, req) => void heard.push(req.text))
+  office.state.messages[id] = [
+    {
+      id: "M1",
+      session_id: id,
+      role: "user",
+      author: "ngocbh",
+      unread: true,
+      parts: [
+        { id: "P1", type: "file", path: "media/a.png", mime: "image/png" },
+        { id: "P2", type: "text", text: "What is this?" },
+      ],
+      created_at: "t",
+    },
+  ]
+  office.replyEnded(id)
+  expect(heard).toEqual(["What is this?"])
+})

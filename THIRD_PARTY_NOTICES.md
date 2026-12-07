@@ -16,7 +16,10 @@ license, the upstream paths and commit, and our paths.
   `packages/tui/src/context/permission.tsx` at `b471c2b`), adapted to hold each session's mode and open approval cards
   as the office holds them; and `packages/tui/src/routes/session/permission.tsx` (upstream
   `packages/tui/src/routes/session/permission.tsx` at `b471c2b`), the permission prompt, adapted to answer the office's
-  approval cards, to be read whole before any choice, and to start on No.
+  approval cards, to be read whole before any choice, and to start on No. Also `pasteAttachment` in upstream
+  `packages/tui/src/component/prompt/index.tsx` at `b471c2b`, as `pasteImage` in
+  `packages/tui/src/component/prompt/index.tsx`: a pasted image becomes an `[Image N]` part holding its bytes, adapted
+  to number past the highest held and to check the office's image kinds and limits.
 - **Ported from current upstream:** `packages/tui/src/util/permission.ts`, the titles and bodies per tool and the
   "always" page's lines, from `permissionPresentation` and `permissionAlwaysLines` in upstream
   `packages/tui/src/util/permission.ts`, read at commit `df46f69` (2026-11-16), cut to the office's tools.

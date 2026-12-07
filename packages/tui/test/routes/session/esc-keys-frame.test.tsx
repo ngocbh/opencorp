@@ -266,6 +266,25 @@ test("↑ on the empty prompt takes back the newest unread message, then the one
   }
 })
 
+test("↑ takes back an unread message's text, and says its images weren't put back", async () => {
+  const { office, app, s, takes } = await boot("busy", (sid) => {
+    const m = message(sid, "M3", "user", "What is in this?", { unread: true })
+    const image = { id: "M3:img", type: "file" as const, path: "media/a.png", mime: "image/png", name: "a.png" }
+    return [{ ...m, parts: [image, ...m.parts] }]
+  })
+  try {
+    await app.until((f) => f.includes("Press ↑ to edit unread messages"))
+    app.input.pressArrow("up")
+    await app.until((f) => f.includes("Its images weren't put back"))
+    expect(takes()).toEqual([["DELETE", `/sessions/${s.id}/inbox/M3`]])
+    // Out of the transcript, and in the prompt.
+    await app.until((f) => rowsWith(f, "What is in this?") === 1)
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("↑ on a message the run read meanwhile, as a turn a crash cut has it still, takes nothing back and goes on to the one before it", async () => {
   const { office, app, s, takes } = await boot("busy", (sid) => [
     message(sid, "M3", "user", "Also mention Rome.", { unread: true }),

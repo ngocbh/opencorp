@@ -44,3 +44,20 @@ export function sopName(sop: { readonly flow: string; readonly name?: string | n
   const dot = file.lastIndexOf(".")
   return dot > 0 ? file.slice(0, dot) : file
 }
+
+/** The most characters of an image's name a send carries. */
+export const MAX_ATTACHMENT_NAME = 255
+
+/** The most images one send carries. */
+export const MAX_ATTACHMENTS = 20
+
+/** The most bytes of images one send carries, decoded, all its images together. */
+export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+
+/** The longest base64 one image may be: the office refuses a larger image rather than shrink it. */
+export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024
+
+/** How many characters `bytes` bytes take as padded base64. */
+export function base64Size(bytes: number): number {
+  return 4 * Math.ceil(bytes / 3)
+}

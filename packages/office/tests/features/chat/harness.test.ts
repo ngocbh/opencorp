@@ -9,6 +9,7 @@ import { type LiveEvent, type Message, type RunUpdated, WorkItem, now } from "@o
 import { INTERRUPTED_CALL, SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { pageOf } from "../../../src/features/chat/transcript.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
+import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
 import { PING } from "../../../src/runtime/bus.ts"
 import { CARD_CLOSED, COULDNT_START } from "../../../src/runtime/runs/outcomes.ts"
@@ -552,6 +553,79 @@ test("messages and answers are credited to who sent them, and only the question'
   await waitFor(() => same(texts(h, id).slice(-1), ["Bye."]), { what: "the last reply" })
   expect(await authors(h, id)).toEqual({ "pick one": "lan", A: "lan", thanks: "kai" })
   expect([h.store.getQuestion(q.id)!.answer, h.store.getQuestion(q.id)!.answered_by]).toEqual(["B", CEO])
+})
+
+/** A checked 1x1 PNG, as a route hands it on. */
+const IMAGE: Image = {
+  bytes: Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    "base64",
+  ),
+  mime: "image/png",
+  name: "shot.png",
+}
+
+test("a message with images to a chat whose model can't read them is refused naming the model, and never answers its question", async () => {
+  const fake = await fakeLlm()
+  fake.script({ tool_calls: [{ name: "company_ask_question", arguments: { question: "Which?" } }] }, { content: "Done." })
+  const h = await makeHarness(fake)
+  const { id } = await start(h)
+  const images = [IMAGE]
+  const sends = [
+    () => h.harness.prompt(id, "see", { images }),
+    () => h.harness.prompt(id, null, { images }),
+    () => h.harness.steer(id, "see", { images }),
+    () => h.harness.steer(id, null, { images }),
+    () => h.harness.queue(id, "see", { images }),
+    () => h.harness.queue(id, null, { images }),
+  ]
+  for (const send of sends) {
+    const refused = await rejection(send())
+    expect([refused.status, refused.code, refused.message]).toEqual([422, "not_supported", "`stub` can't read images"])
+  }
+  // The exit command with an image ends nothing.
+  const exit = await rejection(h.harness.prompt(id, "/exit", { images }))
+  expect([exit.status, exit.code]).toEqual([422, "not_supported"])
+  expect(status(h, id)).toBe("idle")
+  expect(await h.harness.prompt(id, "pick one")).toBe("turn")
+  const q = await card(h, id, "ask_question")
+  // The person the question asks sends an image: a message, refused as any is, and the question stays open.
+  const answer = await rejection(h.harness.prompt(id, "B", { by: CEO, images }))
+  expect([answer.status, answer.code]).toEqual([422, "not_supported"])
+  expect(h.store.getQuestion(q.id)!.status).toBe("open")
+  expect(await h.harness.prompt(id, "B", { by: CEO })).toBe("answer")
+  await waitFor(() => same(texts(h, id).slice(-1), ["Done."]), { what: "the reply" })
+  expect(texts(h, id, "user")).toEqual(["pick one"])
+  expect(fake.requests()).toHaveLength(2)
+})
+
+test.each(["codex", "claude"] as const)(
+  "a %s session takes no images, and its harness hears nothing",
+  async (harness) => {
+    const h = await makeHarness(await fakeLlm(), { [harness]: true })
+    const chat = await stored(h, { opened_by: CEO })
+    const instrument = await stored(h, { harness, kind: "instrument", instrument_of: chat.id, opened_by: CEO })
+    const sessions = harness === "codex" ? h.codex!.sessions : h.claude!.sessions
+    const heard = [spyOn(sessions, "prompt"), spyOn(sessions, "steer")]
+    for (const send of [h.harness.prompt.bind(h.harness), h.harness.steer.bind(h.harness)]) {
+      for (const text of ["see", null]) {
+        const refused = await rejection(send(instrument.id, text, { by: CEO, images: [IMAGE] }))
+        expect([refused.status, refused.code]).toEqual([422, "not_supported"])
+      }
+    }
+    const queued = await rejection(h.harness.queue(instrument.id, "see", { by: CEO, images: [IMAGE] }))
+    expect([queued.status, queued.code]).toEqual([422, "not_supported"])
+    expect(heard.map((spy) => spy.mock.calls.length)).toEqual([0, 0])
+  },
+)
+
+test("a side chat takes no images", async () => {
+  const h = await makeHarness(await fakeLlm())
+  const side = await stored(h, { kind: "side" })
+  for (const send of [h.harness.prompt, h.harness.steer, h.harness.queue]) {
+    const refused = await rejection(send.call(h.harness, side.id, "see", { images: [IMAGE] }))
+    expect([refused.status, refused.code, refused.message]).toEqual([422, "not_supported", "a side chat takes no images"])
+  }
 })
 
 test.each([

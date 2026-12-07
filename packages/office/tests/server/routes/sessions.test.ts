@@ -3,10 +3,22 @@ import fs from "node:fs"
 import http from "node:http"
 import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
-import { type LiveEvent, Message, MessagePage, Session, SopForm, ThreadInboxes } from "@opencorp/protocol"
+import {
+  base64Size,
+  type LiveEvent,
+  MAX_ATTACHMENT_BYTES,
+  MAX_IMAGE_BASE64,
+  Message,
+  MessagePage,
+  Session,
+  SopForm,
+  ThreadInboxes,
+} from "@opencorp/protocol"
 import { z } from "zod"
 import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
+import type { Image } from "../../../src/runtime/sessions/attachments.ts"
+import { MAX_BODY, PROMPT_MAX_BODY } from "../../../src/server/http.ts"
 import { pageOf as cut, Transcript } from "../../../src/features/chat/transcript.ts"
 import type { Office } from "../../../src/server/office.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
@@ -554,10 +566,13 @@ test.each(REFUSED_BODIES)(
   },
 )
 
-/** A prompt's head declaring a 2 MiB body; no body byte follows. */
-const BIG_HEAD =
-  `POST /sessions/${ULID}/prompt HTTP/1.1\r\nhost: office\r\ncontent-type: application/json\r\n` +
-  "content-length: 2097152\r\n\r\n"
+/** A head of `route` on a session declaring a body of `length` bytes; no body byte follows. */
+const headOf = (route: string, length: number) =>
+  `POST /sessions/${ULID}/${route} HTTP/1.1\r\nhost: office\r\ncontent-type: application/json\r\n` +
+  `content-length: ${length}\r\n\r\n`
+
+/** A prompt's head declaring a 2 MiB body. */
+const BIG_HEAD = headOf("prompt", 2 * 1024 * 1024)
 
 test("anyone who may chat may switch its model", async () => {
   const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" } })
@@ -638,14 +653,78 @@ test("session writes are refused before their body is read", async () => {
   expect(got.closed).toBe(true)
 })
 
-test("the body cap holds on session routes", async () => {
+test("the body cap holds on session routes: 1 MiB, and a message's text with 20 MiB of images as base64", async () => {
   const office = makeOffice()
   const { sock } = await served(office)
-  const got = await raw(sock, BIG_HEAD, { until: "close" })
-  const res = parse(got.text)
-  expect([res.status, JSON.parse(res.body).error]).toEqual([413, "body_too_large"])
-  expect(res.head.toLowerCase()).toContain("\r\nconnection: close")
-  expect(got.closed).toBe(true)
+  const heads = [
+    headOf("cost-cap", 2 * 1024 * 1024),
+    ...["prompt", "steer", "queue"].map((route) => headOf(route, PROMPT_MAX_BODY + 1)),
+  ]
+  for (const head of heads) {
+    const got = await raw(sock, head, { until: "close" })
+    const res = parse(got.text)
+    expect([res.status, JSON.parse(res.body).error]).toEqual([413, "body_too_large"])
+    expect(res.head.toLowerCase()).toContain("\r\nconnection: close")
+    expect(got.closed).toBe(true)
+  }
+  expect(PROMPT_MAX_BODY).toBe(4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3) + MAX_BODY)
+})
+
+/** A 1x1 PNG as base64. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+test("a message's images are checked and decoded before its session hears of them; text may be left out", async () => {
+  const office = makeOffice()
+  const heard: [string, string | null, unknown][] = []
+  const hear = (action: string) => async (_id: string, text: string | null, options: { images?: readonly Image[] } = {}) => {
+    heard.push([action, text, options.images?.map((i) => [i.mime, i.name, i.bytes.length])])
+    return "turn"
+  }
+  office.harness = standInHarness({ prompt: hear("prompt"), steer: hear("steer"), queue: hear("queue") })
+  const { sock } = await served(office)
+  const png = { data: PNG, mime: "image/jpeg", name: "shot.png" }
+  for (const action of ["prompt", "steer", "queue"]) {
+    expect((await post(sock, `/sessions/${ULID}/${action}`, { text: "see", attachments: [png] })).json())
+      .toEqual({ ok: true })
+    expect((await post(sock, `/sessions/${ULID}/${action}`, { attachments: [png] })).json()).toEqual({ ok: true })
+    const bad = await post(sock, `/sessions/${ULID}/${action}`, { text: "see", attachments: [png, { ...png, data: "AAAA" }] })
+    expect([bad.status, errorOf(bad)]).toEqual([422, "invalid_body"])
+    expect((bad.json() as { message: string }).message).toContain("attachment 2 (shot.png)")
+  }
+  const shot: [string, string | null, number][] = [["image/png", "shot.png", Buffer.from(PNG, "base64").length]]
+  expect(heard).toEqual(["prompt", "steer", "queue"].flatMap((action) => [
+    [action, "see", shot],
+    [action, null, shot],
+  ]))
+})
+
+test("a message with 20 MiB of images and text up to 1 MiB is read whole", async () => {
+  const office = makeOffice()
+  let got: number[] = []
+  office.harness = standInHarness({
+    prompt: async (_id, _text, { images = [] } = {}) => {
+      got = images.map((i) => i.bytes.length)
+      return "turn"
+    },
+  })
+  const { sock } = await served(office)
+  const each = (MAX_IMAGE_BASE64 / 4) * 3
+  const sizes = [...Array(5)].map(() => each).concat(MAX_ATTACHMENT_BYTES - 5 * each)
+  const png = Buffer.from(PNG, "base64")
+  const attachments = sizes.map((size) => {
+    const bytes = Buffer.alloc(size)
+    png.copy(bytes)
+    return { data: bytes.toString("base64"), mime: "image/png" }
+  })
+  const text = "x".repeat(MAX_BODY - 1024)
+  const body = JSON.stringify({ text, attachments })
+  expect(Buffer.byteLength(body)).toBeGreaterThan(base64Size(MAX_ATTACHMENT_BYTES) + MAX_BODY - 2048)
+  const r = await request(sock, "POST", `/sessions/${ULID}/prompt`, {
+    headers: { "content-type": "application/json" },
+    body,
+  })
+  expect(r.json()).toEqual({ ok: true })
+  expect(got).toEqual(sizes)
 })
 
 test("an unexpected harness error is a 500 that logs its type only", async () => {

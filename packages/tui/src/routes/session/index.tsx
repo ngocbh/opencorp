@@ -64,6 +64,7 @@ import { getScrollAcceleration } from "../../util/scroll"
 import { collapseShellOutput, collapseToolOutput } from "../../util/collapse-tool-output"
 import { OPENCORP_BASE_MODE, useBindings, useCommandShortcut } from "../../keymap"
 import { usePathFormatter } from "../../context/path-format"
+import { formatBytes } from "../../util/format"
 import { useOffice } from "../../context/office"
 import { usePermission } from "../../context/permission"
 import {
@@ -156,9 +157,9 @@ const sessionGlobalUnfocusedBindingCommands = ["session.first", "session.last"] 
 const TRANSCRIPT_TAIL_ROWS = 40
 const TRANSCRIPT_BACKFILL_CHUNK = 60
 
-/** Whether a message has a text part with more than whitespace: the view draws nothing for a blank one. */
-function hasText(message: Message) {
-  return message.parts.some((part) => part.type === "text" && part.text.trim())
+/** Whether the view draws a message: it has a file, or a text part with more than whitespace. */
+function shows(message: Message) {
+  return message.parts.some((part) => part.type === "file" || (part.type === "text" && part.text.trim()))
 }
 
 /** The ids of `message`'s calls that wait on an approval card, by `waiting`, which takes a call's yian id. */
@@ -188,6 +189,19 @@ function replyRows(message: () => Message, verbosity: () => Verbosity, waiting: 
 /** The ids of a transcript's assistant messages. */
 function assistantIds(list: Message[]): Record<string, true> {
   return Object.fromEntries(list.flatMap((m) => (m.role === "assistant" ? [[m.id, true]] : [])))
+}
+
+/** How a file shows in the transcript: its name, or its path's last part, its mime, its size when known, and
+ *  "missing" once it is gone. */
+function fileLabel(file: FilePart) {
+  const size = file.size == null ? [] : [formatBytes(file.size)]
+  const missing = file.missing ? ["missing"] : []
+  return [display(file.name ?? path.basename(file.path)), display(file.mime), ...size, ...missing].join(" · ")
+}
+
+/** Whether `message` carries files, which the prompt can't take back: it takes back only a message's text. */
+function hasFiles(message: Message | undefined) {
+  return !!message?.parts.some((part) => part.type === "file")
 }
 
 /** The text of a message's text parts, joined. */
@@ -889,14 +903,14 @@ export function Session(props: SessionProps) {
     })
   })
 
-  /** The id of the next or previous message with text, relative to the scroll position. */
+  /** The id of the next or previous message the view draws, relative to the scroll position. */
   const findNextVisibleMessage = (direction: "next" | "prev"): string | null => {
     const scrollTop = scroll.y
     const visibleMessages = scroll
       .getChildren()
       .filter((c) => {
         const message = c.id && messages().find((m) => m.id === c.id)
-        return !!message && hasText(message)
+        return !!message && shows(message)
       })
       .sort((a, b) => a.y - b.y)
     if (visibleMessages.length === 0) return null
@@ -994,7 +1008,8 @@ export function Session(props: SessionProps) {
       // back in the prompt. Either way the message the dialog named is gone, so its work is over.
       const text = reply.text ?? null
       if (text !== null) restoreText(text)
-      const back = text === null ? "" : " It is back in the prompt."
+      const without = hasFiles(messages().find((m) => m.id === messageID)) ? ", without its images" : ""
+      const back = text === null ? "" : ` It is back in the prompt${without}.`
       toast.show({ title, message: `${reply.why ?? "the run couldn't take it"}.${back}`, variant: "error" })
       return true
     } catch (error) {
@@ -1018,11 +1033,17 @@ export function Session(props: SessionProps) {
     ref.focus()
     setTimeout(() => promptRef.current?.focus(), 5)
   }
+  /** Says a message taken back left its images behind. */
+  const imagesLeft = () =>
+    toast.show({ message: "Its images weren't put back in the prompt; paste them again", variant: "warning" })
   /** Takes the queued message back and puts its text in the prompt, after what the prompt holds; whether its work is
    *  over, as it is too when the run read it first, whose text stays out of the prompt. */
   const undoQueued = async (message: Message) => {
     const taken = await mutatePending("cancel", message.id, "undo")
-    if (taken === true) restoreText(messageText(message))
+    if (taken === true) {
+      restoreText(messageText(message))
+      if (hasFiles(message)) imagesLeft()
+    }
     return taken !== false
   }
   const openQueuedPrompts = () =>
@@ -1101,6 +1122,7 @@ export function Session(props: SessionProps) {
     const taken = await mutatePending("cancel", next.id, "undo")
     if (taken === false) return undefined
     takenBack.add(next.id)
+    if (taken === true && hasFiles(next)) imagesLeft()
     return taken === true ? messageText(next) : undefined
   }
 
@@ -1291,7 +1313,7 @@ export function Session(props: SessionProps) {
       category: "Session",
       hidden: true,
       run: () => {
-        const last = () => messages().findLast((m) => m.role === "user" && !isInstrumentNote(m) && hasText(m))
+        const last = () => messages().findLast((m) => m.role === "user" && !isInstrumentNote(m) && shows(m))
         const jump = () =>
           ensureAllRows(() => {
             const message = last()
@@ -1915,11 +1937,7 @@ function UserMessage(props: {
           <Show when={files().length}>
             <box paddingTop={text() ? 1 : 0}>
               <For each={files()}>
-                {(file) => (
-                  <text fg={theme.textMuted}>
-                    {display(file.path)} ({display(file.mime)})
-                  </text>
-                )}
+                {(file) => <text fg={theme.textMuted}>{fileLabel(file)}</text>}
               </For>
             </box>
           </Show>
@@ -2015,10 +2033,9 @@ function TextPartView(props: { last: boolean; part: TextPart }) {
 
 function FilePartView(props: { last: boolean; part: FilePart }) {
   const { theme } = useTheme()
-  const pathFormatter = usePathFormatter()
   return (
     <InlineToolRow icon="↳" color={theme.textMuted} complete={true} pending="">
-      {display(pathFormatter.format(props.part.path))} ({display(props.part.mime)})
+      {fileLabel(props.part)}
     </InlineToolRow>
   )
 }

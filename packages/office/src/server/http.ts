@@ -6,7 +6,7 @@ import http, {
   type RequestListener,
   type ServerResponse,
 } from "node:http"
-import { type ErrorCode, validationMessage } from "@opencorp/protocol"
+import { base64Size, type ErrorCode, MAX_ATTACHMENT_BYTES, validationMessage } from "@opencorp/protocol"
 import type { z } from "zod"
 import { repoBusy } from "../company/git.ts"
 import { NotFound, storeWriteFailure } from "../runtime/store/store.ts"
@@ -232,6 +232,9 @@ function originForm(target: string): string {
 
 /** The largest request body the office reads, in bytes. */
 export const MAX_BODY = 1 << 20
+
+/** The largest body a message route reads, in bytes: a send's images as base64 beside text of up to `MAX_BODY`. */
+export const PROMPT_MAX_BODY = base64Size(MAX_ATTACHMENT_BYTES) + MAX_BODY
 
 /** The deepest nesting of arrays and objects a JSON body may have. */
 export const MAX_DEPTH = 64

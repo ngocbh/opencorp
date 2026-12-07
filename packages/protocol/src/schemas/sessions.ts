@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { ConnectionName, GitId, Handle, MessageText, ModelName, Timestamp, Ulid } from "./common"
 import { SopName } from "./company"
-import { SOP_RESULT_BYTES } from "../constants"
+import { MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, SOP_RESULT_BYTES } from "../constants"
 
 /**
  * A harness session's token counts as the harness reports them, on the harness's own login; the office
@@ -185,6 +185,12 @@ export const FilePart = z.strictObject({
   type: z.literal("file"),
   path: z.string(),
   mime: z.string(),
+  /** The file's name as its sender gave it; null when it gave none. */
+  name: z.string().nullable().default(null),
+  /** The file's size in bytes; null when not known. */
+  size: z.int().min(0).nullable().default(null),
+  /** Whether the file is gone from where `path` points. */
+  missing: z.boolean().default(false),
 })
 export type FilePart = z.input<typeof FilePart>
 
@@ -290,7 +296,16 @@ export const CreateSessionRequest = z.strictObject({
 })
 export type CreateSessionRequest = z.input<typeof CreateSessionRequest>
 
-/** A message to a session: `text`, or for an SOP thread's typed inbox, `value`. */
+/** An image sent with a message: its bytes as padded base64, the mime its sender names, and its file name. The
+ *  office reads the mime from the bytes and checks the limits (`MAX_IMAGE_BASE64`, `MAX_ATTACHMENT_BYTES`). */
+export const Attachment = z.strictObject({
+  data: z.string().min(1),
+  mime: z.string().min(1),
+  name: z.string().min(1).max(MAX_ATTACHMENT_NAME).nullable().default(null),
+})
+export type Attachment = z.input<typeof Attachment>
+
+/** A message to a session: `text`, images, or both; or for an SOP thread's typed inbox, `value`. */
 export const PromptRequest = z
   .strictObject({
     /** The message's text; null when it sends `value` instead. */
@@ -300,10 +315,12 @@ export const PromptRequest = z
     /** What goes to the SOP thread's typed inbox `inbox` when `text` is null; Yian checks it against the inbox's item
      *  type. */
     value: z.unknown().default(null),
+    /** Images sent with the message, in order; at least one when it has no text. */
+    attachments: z.array(Attachment).max(MAX_ATTACHMENTS).default([]),
   })
-  .refine((request) => request.text !== null || request.inbox !== null, {
+  .refine((request) => request.text !== null || request.inbox !== null || request.attachments.length > 0, {
     path: ["text"],
-    message: "is required, unless a value goes to the inbox named",
+    message: "is required, unless images are sent or a value goes to the inbox named",
   })
 export type PromptRequest = z.input<typeof PromptRequest>
 
