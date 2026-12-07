@@ -69,7 +69,10 @@ function cleanPart(part: unknown, clean: (text: string) => string): unknown {
   const str = (x: unknown) => (typeof x === "string" ? clean(x) : x)
   if (part.type === "text") return { ...part, text: str(part.text) }
   if (part.type === "error") return { ...part, message: str(part.message) }
-  if (part.type === "file") return { ...part, path: str(part.path), mime: str(part.mime) }
+  if (part.type === "file") {
+    const name = typeof part.name === "string" ? { name: clean(part.name) } : {}
+    return { ...part, path: str(part.path), mime: str(part.mime), ...name }
+  }
   if (part.type === "tool")
     return {
       ...part,

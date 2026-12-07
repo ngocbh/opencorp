@@ -1,10 +1,20 @@
 import { expect, test } from "bun:test"
 import {
-  APPROVAL_YES, approvalAlwaysOption, approvalSessionOption, Handle, isInstrumentNote, Message, PAIR_CODE_TTL_MS,
+  APPROVAL_YES, approvalAlwaysOption, approvalSessionOption, base64Size, Handle, isInstrumentNote, MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS, MAX_IMAGE_BASE64, Message, PAIR_CODE_TTL_MS,
 } from "@opencorp/protocol"
 
 test("a pairing code lives five minutes", () => {
   expect(PAIR_CODE_TTL_MS).toBe(5 * 60_000)
+})
+
+test("a send holds at most eight images, 20 MiB of them in all, and 5 MiB of base64 each", () => {
+  expect([MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_IMAGE_BASE64]).toEqual([8, 20 * 1024 * 1024, 5 * 1024 * 1024])
+})
+
+test("base64 takes four characters for every three bytes or part of three", () => {
+  expect([0, 1, 2, 3, 4, 6, 7].map(base64Size)).toEqual([0, 4, 4, 4, 8, 8, 12])
+  for (const n of [0, 1, 2, 3, 100, 1001]) expect(base64Size(n)).toBe(Buffer.alloc(n).toString("base64").length)
 })
 
 test("an approval card's Yes options name the rules they add, and always the agent whose file keeps them", () => {
