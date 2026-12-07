@@ -432,3 +432,22 @@ test("a synced session's instruments are read with its messages, and an office t
   expect(state.instruments.S2).toEqual([])
   sync.stop()
 })
+
+test("a file part's path and mime are cleaned as text is, in a loaded page and a live update; its id stays as sent", async () => {
+  const file = { id: "f1", type: "file" as const, path: "shots/paste.png", mime: "image/png" }
+  const message: Message = { id: "M1", session_id: S, role: "user", author: null, parts: [file], created_at: "t" }
+  const routes: Record<string, () => unknown> = {
+    [`GET /sessions/${S}`]: () => session(),
+    [`GET /sessions/${S}/messages`]: () => [message],
+    [`GET /questions?session=${S}`]: () => [] as Question[],
+    [`GET /sessions/${S}/instruments`]: () => [],
+  }
+  const { state, sync, send, online } = stubSync(routes)
+  await online()
+  await sync.syncSession(S)
+  expect(state.messages[S]![0]!.parts).toEqual([{ id: "f1", type: "file", path: "SHOTS/PASTE.PNG", mime: "IMAGE/PNG" }])
+  const part = { ...file, id: "f2", path: "b.jpg", mime: "image/jpeg" }
+  send({ type: "live", event: live("part.updated", { message_id: "M1", part }) })
+  expect(state.messages[S]![0]!.parts[1]).toEqual({ id: "f2", type: "file", path: "B.JPG", mime: "IMAGE/JPEG" })
+  sync.stop()
+})

@@ -1917,7 +1917,7 @@ function UserMessage(props: {
               <For each={files()}>
                 {(file) => (
                   <text fg={theme.textMuted}>
-                    {file.path} ({file.mime})
+                    {display(file.path)} ({display(file.mime)})
                   </text>
                 )}
               </For>
@@ -2018,7 +2018,7 @@ function FilePartView(props: { last: boolean; part: FilePart }) {
   const pathFormatter = usePathFormatter()
   return (
     <InlineToolRow icon="↳" color={theme.textMuted} complete={true} pending="">
-      {pathFormatter.format(props.part.path)} ({props.part.mime})
+      {display(pathFormatter.format(props.part.path))} ({display(props.part.mime)})
     </InlineToolRow>
   )
 }
