@@ -37,6 +37,7 @@ import { personLabel } from "../../util/transcript"
 import { promptOffsetWidth } from "../../prompt/display"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { usePromptHistory, type PromptFilePart, type PromptInfo, type PromptSpan } from "../../prompt/history"
+import { attachmentName } from "../../prompt/attachment-name"
 import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
 import { usePromptStash } from "../../prompt/stash"
@@ -838,7 +839,8 @@ export function Prompt(props: PromptProps) {
         const partIndex = store.extmarkToPartIndex.get(extmark.id)
         const part = partIndex === undefined ? undefined : store.prompt.parts[partIndex]
         if (!part || !isImage(part)) return []
-        return [{ data: part.url.slice(part.url.indexOf(",") + 1), mime: part.mime, name: part.filename ?? null }]
+        const name = part.filename ? attachmentName(part.filename) : null
+        return [{ data: part.url.slice(part.url.indexOf(",") + 1), mime: part.mime, name }]
       })
   }
 

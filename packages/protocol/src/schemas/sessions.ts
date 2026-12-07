@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { ConnectionName, GitId, Handle, MessageText, ModelName, Timestamp, Ulid } from "./common"
 import { SopName } from "./company"
-import { MAX_ATTACHMENTS, SOP_RESULT_BYTES } from "../constants"
+import { MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, SOP_RESULT_BYTES } from "../constants"
 
 /**
  * A harness session's token counts as the harness reports them, on the harness's own login; the office
@@ -301,7 +301,7 @@ export type CreateSessionRequest = z.input<typeof CreateSessionRequest>
 export const Attachment = z.strictObject({
   data: z.string().min(1),
   mime: z.string().min(1),
-  name: z.string().min(1).max(255).nullable().default(null),
+  name: z.string().min(1).max(MAX_ATTACHMENT_NAME).nullable().default(null),
 })
 export type Attachment = z.input<typeof Attachment>
 

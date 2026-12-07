@@ -45,6 +45,9 @@ export function sopName(sop: { readonly flow: string; readonly name?: string | n
   return dot > 0 ? file.slice(0, dot) : file
 }
 
+/** The most characters of an image's name a send carries. */
+export const MAX_ATTACHMENT_NAME = 255
+
 /** The most images one send carries. */
 export const MAX_ATTACHMENTS = 8
 
