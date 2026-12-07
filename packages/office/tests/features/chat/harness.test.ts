@@ -7,7 +7,7 @@ import type { Scheduler } from "@ngocbh/yian/platform"
 import { iterRunRecords, staticPathOf } from "@ngocbh/yian/run"
 import { type LiveEvent, type Message, type RunUpdated, WorkItem, now } from "@opencorp/protocol"
 import { INTERRUPTED_CALL, SessionActor } from "../../../src/features/chat/session_actor.ts"
-import { pageOf } from "../../../src/features/chat/transcript.ts"
+import { pageOf, Transcript } from "../../../src/features/chat/transcript.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
@@ -597,6 +597,107 @@ test("a message with images to a chat whose model can't read them is refused nam
   await waitFor(() => same(texts(h, id).slice(-1), ["Done."]), { what: "the reply" })
   expect(texts(h, id, "user")).toEqual(["pick one"])
   expect(fake.requests()).toHaveLength(2)
+})
+
+/** A checked 1x1 GIF, as a route hands it on. */
+const GIF: Image = {
+  bytes: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+  mime: "image/gif",
+  name: null,
+}
+
+/** A model Yian sends images to, served by the fake. */
+const SEES = { provider: "vllm", model: "gpt-4o" }
+
+/** The data URL of `image`, as a model request carries it. */
+const dataUrl = (image: Image) => `data:${image.mime};base64,${Buffer.from(image.bytes).toString("base64")}`
+
+/** The data URLs of the images in the last user message of the model request `request`. */
+function lastImages(request: Record<string, unknown>): string[] {
+  const users = (request.messages as { role: string; content: unknown }[]).filter((m) => m.role === "user")
+  const content = users.at(-1)!.content
+  if (!Array.isArray(content)) return []
+  return (content as { type: string; image_url?: { url: string } }[])
+    .filter((part) => part.type === "image_url")
+    .map((part) => part.image_url!.url)
+}
+
+test("an image reaches a model that reads it, as a prompt, a queued message and a steer", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    { content: "Seen." },
+    { content: "Queued seen." },
+    { content: "Working", tool_calls: [ECHO], hold: 30 },
+    { content: "Steer seen." },
+  )
+  const h = await makeHarness(fake, { llmConfig: SEES })
+  const { id } = await start(h)
+  expect(await h.harness.prompt(id, "see", { images: [IMAGE] })).toBe("turn")
+  expect(lastImages((await fake.waitForRequests(1))[0]!)).toEqual([dataUrl(IMAGE)])
+  await waitFor(() => status(h, id) === "idle", { what: "the first reply" })
+  expect(await h.harness.queue(id, null, { images: [GIF] })).toBe("turn")
+  expect(lastImages((await fake.waitForRequests(2))[1]!)).toEqual([dataUrl(GIF)])
+  await waitFor(() => status(h, id) === "idle", { what: "the queued message's reply" })
+  await h.harness.prompt(id, "go")
+  await fake.waitForRequests(3)
+  await replyRunning(h, 3)
+  expect(await h.harness.steer(id, "and this", { images: [IMAGE, GIF] })).toBe("steer")
+  fake.release()
+  expect(lastImages((await fake.waitForRequests(4))[3]!)).toEqual([dataUrl(IMAGE), dataUrl(GIF)])
+  await waitFor(() => same(texts(h, id).slice(-1), ["Steer seen."]), { what: "the steered reply" })
+})
+
+test("a message with images never answers the model's question: it is a message, and the question stays open", async () => {
+  const fake = await fakeLlm()
+  fake.script({ tool_calls: [{ name: "company_ask_question", arguments: { question: "Which?" } }] }, { content: "Done." })
+  const h = await makeHarness(fake, { llmConfig: SEES })
+  const { id } = await start(h)
+  expect(await h.harness.prompt(id, "pick one")).toBe("turn")
+  const q = await card(h, id, "ask_question")
+  expect(await h.harness.prompt(id, "B", { by: CEO, images: [IMAGE] })).not.toBe("answer")
+  expect(h.store.getQuestion(q.id)!.status).toBe("open")
+})
+
+test("a message's images show live as a fresh read of its run shows them, each a file part", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Seen." })
+  const h = await makeHarness(fake, { llmConfig: SEES })
+  const { id } = await start(h)
+  expect(await h.harness.prompt(id, "see", { images: [IMAGE, GIF] })).toBe("turn")
+  await waitFor(() => status(h, id) === "idle", { what: "the reply" })
+  const rebuilt = new Transcript(h.office.paths.runs).messages(id, h.store.getSession(id)!.run_ids)[0]!
+  const live = h.lives.findLast((event) => event.type === "message.updated" && event.data.id === rebuilt.id)!
+  expect(live.data.parts).toEqual(rebuilt.parts)
+  expect(rebuilt.parts.map((part) => [part.type, part.type === "file" ? [part.mime, part.name, part.missing] : null]))
+    .toEqual([
+      ["text", null],
+      ["file", ["image/png", "shot.png", false]],
+      ["file", ["image/gif", null, false]],
+    ])
+})
+
+test("a fresh run reads the images of the history and of a message the old run never read, after a failed reply or a switch", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Seen." }, { error: 500, hold: true }, { content: "Fresh." }, { content: "Switched." })
+  const h = await makeHarness(fake, { llmConfig: SEES, connections: { second: "gpt-4o" } })
+  const { id } = await start(h)
+  expect(await h.harness.prompt(id, "see", { images: [IMAGE] })).toBe("turn")
+  await waitFor(() => status(h, id) === "idle", { what: "the first reply" })
+  await h.harness.prompt(id, "go")
+  await fake.waitForRequests(2)
+  await replyRunning(h, 2)
+  expect(await h.harness.steer(id, null, { images: [GIF] })).toBe("steer")
+  fake.release()
+  // The reply failed at its model call, so it never read the image, which moves to the fresh run.
+  await waitFor(() => same(texts(h, id).slice(-1), ["Fresh."]) && status(h, id) === "idle", { what: "the fresh run" })
+  const both = (request: Record<string, unknown>) =>
+    [dataUrl(IMAGE), dataUrl(GIF)].map((url) => JSON.stringify(request.messages).includes(url))
+  expect(both(fake.requests()[2]!)).toEqual([true, true])
+  await h.harness.setModel(id, "second", "gpt-4o")
+  await h.harness.prompt(id, "again")
+  await waitFor(() => same(texts(h, id).slice(-1), ["Switched."]), { what: "the switched run's reply" })
+  expect(h.store.getSession(id)!.run_ids).toHaveLength(3)
+  expect(both(fake.requests()[3]!)).toEqual([true, true])
 })
 
 test.each(["codex", "claude"] as const)(

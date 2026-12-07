@@ -906,14 +906,18 @@ export class SessionActor implements LiveCalls {
   ): Promise<MessageReply> {
     const pending = await this.#command(async () => {
       const session = this.#live()
-      // Before the answer path too: a message with images never answers the model's question.
-      if (text === null || images.length > 0) throw await this.#imageRefusal(session, text)
-      // Yian refuses such text, and a question's answer refused that way would be sent again with every spawn.
-      if (!text.isWellFormed()) throw refusalOf("invalid_value")
-      for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
-        if (refusal) throw new HarnessError(422, "refused", String(refusal))
+      if (text === null || images.length > 0) {
+        const refused = await this.#imageRefusal(session, text)
+        if (refused !== null) throw refused
       }
-      if (this.#thread) {
+      if (text !== null) {
+        // Yian refuses such text, and a question's answer refused that way would be sent again with every spawn.
+        if (!text.isWellFormed()) throw refusalOf("invalid_value")
+        for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
+          if (refusal) throw new HarnessError(422, "refused", String(refusal))
+        }
+      }
+      if (this.#thread && text !== null) {
         const author = by ?? (await this.#owner(session))
         const event = { role: "user", parts: [{ type: "text", text }], ...(author ? { author } : {}) }
         return await this.#sopSend(session, inbox, event, by, { text: true })
@@ -930,8 +934,10 @@ export class SessionActor implements LiveCalls {
       }
       // A session capped with no charge (a cap of 0, or a side chat reopened at its cap) has no item yet.
       if (this.#capped()) this.#ensureCapItem()
-      const { delivery, reply } = await this.#message(session, text, by)
-      const answered = await this.#answerAsked(session, text, by, delivery)
+      const { delivery, reply } = await this.#message(session, text, by, { images })
+      // A message with images never answers the model's question: it goes in as a message, and the question stays open.
+      const answers = text !== null && images.length === 0
+      const answered = answers ? await this.#answerAsked(session, text, by, delivery) : null
       // The notes held since Esc go to the run with the message: after an answer, which takes no note, and before a
       // message, so one turn reads them all.
       if (answered !== null) {
@@ -1089,22 +1095,27 @@ export class SessionActor implements LiveCalls {
     return p
   }
 
-  /** The `send` of `text` from `by` to the run's inbox, or with `queued` to its queue, after the `turnContext` part
-   *  unless it steers the running reply, and the reply it gets if queued now. */
+  /** The `send` of `text` and `images` from `by` to the run's inbox, or with `queued` to its queue, after the
+   *  `turnContext` part unless it steers the running reply, and the reply it gets if queued now. Each image goes as a
+   *  media part after the text, its bytes as base64, which the worker writes into the run. */
   async #message(
     session: SessionRecord,
-    text: string,
+    text: string | null,
     by: string | null,
-    { queued = false }: { queued?: boolean } = {},
+    { queued = false, images = [] }: { queued?: boolean; images?: readonly Image[] } = {},
   ): Promise<{ delivery: Delivery; reply: MessageReply }> {
     const { chat } = await this.#specOf(session)
     const author = by ?? (await this.#owner(session))
     const now = this.#replyNow(session)
     // A queued message never steers: it waits for the next turn.
     const reply = queued && now === "steer" ? "queued" : now
-    const parts = [{ type: "text", text }]
-    // A held or queued message starts a turn of its own, though a reply runs now.
-    if (queued || !this.#replying() || this.#holdsSend()) {
+    const parts: Record<string, unknown>[] = text === null ? [] : [{ type: "text", text }]
+    for (const { bytes, mime, name } of images) {
+      parts.push({ type: "media", mime, data: Buffer.from(bytes).toString("base64"), name })
+    }
+    // A held or queued message starts a turn of its own, though a reply runs now. Not one of images alone: the
+    // transcript would show its context as its text.
+    if (text !== null && (queued || !this.#replying() || this.#holdsSend())) {
       const results = this.#ctx.hooks.fire("turnContext", session, text, { first: session.turns === 0 })
       const context = results.find((result) => typeof result === "string")
       if (typeof context === "string") parts.unshift({ type: "text", text: context })
@@ -1158,9 +1169,9 @@ export class SessionActor implements LiveCalls {
   /**
    * Why a message with images to `session`, with `text` beside them, is refused, 422 `not_supported`: an SOP or ask
    * thread takes none, nor does the exit command; nor a chat whose next turn's model can't read them, named as the
-   * person sees it; nor any other yet, since images don't reach an employee's run.
+   * person sees it. Null when the chat takes them.
    */
-  async #imageRefusal(session: SessionRecord, text: string | null): Promise<HarnessError> {
+  async #imageRefusal(session: SessionRecord, text: string | null): Promise<HarnessError | null> {
     const refused = (why: string) => new HarnessError(422, "not_supported", why)
     if (this.#thread) return refused(`an ${session.kind === "ask" ? "ask" : "SOP"} thread takes no images`)
     if (text !== null && text === (await this.#chatOf(session)).exit) return refused("the exit command takes no images")
@@ -1563,10 +1574,15 @@ export class SessionActor implements LiveCalls {
   ): Promise<MessageReply> {
     const pending = await this.#command(async () => {
       const session = this.#live()
-      if (text === null || images.length > 0) throw await this.#imageRefusal(session, text)
-      if (!text.isWellFormed()) throw refusalOf("invalid_value")
-      for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
-        if (refusal) throw new HarnessError(422, "refused", String(refusal))
+      if (text === null || images.length > 0) {
+        const refused = await this.#imageRefusal(session, text)
+        if (refused !== null) throw refused
+      }
+      if (text !== null) {
+        if (!text.isWellFormed()) throw refusalOf("invalid_value")
+        for (const refusal of this.#ctx.hooks.fire("promptCheck", session, text)) {
+          if (refusal) throw new HarnessError(422, "refused", String(refusal))
+        }
       }
       if (this.#thread) throw noQueue()
       if (text === (await this.#chatOf(session)).exit) {
@@ -1574,7 +1590,7 @@ export class SessionActor implements LiveCalls {
       }
       if (!(await this.#keepsQueue(session))) throw noQueue()
       if (this.#capped()) this.#ensureCapItem()
-      const { delivery, reply } = await this.#message(session, text, by, { queued: true })
+      const { delivery, reply } = await this.#message(session, text, by, { queued: true, images })
       await this.#releaseNotes(session, { spawn: false })
       return await this.#send(delivery, reply)
     })
@@ -4114,7 +4130,8 @@ export class SessionActor implements LiveCalls {
       const chat = this.#chat
       if (op === "send" && chat !== null) {
         const { event, key, inbox } = p.delivery
-        this.#publishMessage(run.runId, reply.seq as number, event, key, inbox === chat.queue)
+        const sent = withFiles(event, Array.isArray(reply.files) ? reply.files : [])
+        this.#publishMessage(run.runId, reply.seq as number, sent, key, inbox === chat.queue)
       }
       if (op === "withdraw" && p.delivery.events === undefined) {
         // Esc's: its last withdraw's answer sends back what they all took.
@@ -4195,7 +4212,7 @@ export class SessionActor implements LiveCalls {
 
   /** Publishes the user message of the `send` the run took at `seq`, to its queue when `queued`: unread unless the run
    *  has read it already (`sentUnread`), and then the live relay publishes it again once the run has. `sent` is the
-   *  message `prompt` or `queue` built. */
+   *  message `prompt` or `queue` built, each image's file in the run in place of its bytes, as the log holds it. */
   #publishMessage(runId: string, seq: number, sent: unknown, key: string | undefined, queued: boolean): void {
     // A person's action, as Esc's withdraw sends one again, is no message.
     if (actionOnly(sent as RunMessage)) return
@@ -5539,6 +5556,20 @@ export interface Moved {
  *  process holds leaves it unknown. */
 function tookNothing(error: unknown): boolean {
   return error instanceof HarnessError && error.code !== "stopping" && error.code !== "run_busy"
+}
+
+/** The message `event` with its media parts' files in the run, `files` as the worker's reply lists them in order:
+ *  each part's bytes or file elsewhere replaced by its file there. */
+function withFiles(event: unknown, files: readonly unknown[]): unknown {
+  const parts = (event as { parts?: unknown } | null)?.parts
+  if (files.length === 0 || !Array.isArray(parts)) return event
+  let k = 0
+  const stored = parts.map((part: Record<string, unknown>) => {
+    if (part?.type !== "media") return part
+    const { data: _data, ...rest } = part
+    return { ...rest, file: files[k++] }
+  })
+  return { ...(event as object), parts: stored }
 }
 
 /** The send `found` names, as a key of `#moving`. */
