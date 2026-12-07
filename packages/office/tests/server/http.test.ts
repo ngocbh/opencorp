@@ -839,6 +839,27 @@ describe("bodies", () => {
     expect(answered()).toBe(0)
   })
 
+  test("a route with its own cap reads a body over the default, and refuses one over its own", async () => {
+    const paste: Route<Ctx> = {
+      method: "POST",
+      path: "/paste",
+      maxBody: 4 * MAX_BODY,
+      body: AnswerRequest,
+      handler: (_, __, body) => ({ answer: (body as AnswerRequest).answer }),
+    }
+    const { sock, answered } = await serveBodies([paste])
+    const body = answerOfSize(2 * MAX_BODY)
+    const r = await request(sock, "POST", "/paste", { body })
+    expect(r.status).toBe(200)
+    expect((r.json() as { answer: string }).answer.length).toBe(2 * MAX_BODY - answerBody("").length)
+    const other = await request(sock, "POST", ANSWER, { body })
+    expect([other.status, (other.json() as { error: string }).error]).toEqual([413, "body_too_large"])
+    expect(answered()).toBe(0)
+    const over = await request(sock, "POST", "/paste", { body: answerOfSize(4 * MAX_BODY + 1) })
+    expect(over.status).toBe(413)
+    expect(over.text).toBe('{"error":"body_too_large","message":"request body is over 4194304 bytes"}')
+  })
+
   test("a too large content length is refused before reading", async () => {
     const { sock, answered } = await serveBodies()
     const got = await raw(sock, `POST ${ANSWER} HTTP/1.1\r\nhost: office\r\ncontent-length: 67108864\r\n\r\n`, {

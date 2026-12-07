@@ -39,6 +39,8 @@ export interface Route<C> {
   body?: z.ZodType
   /** The request may send no body, which `body` then reads as `{}`: a route whose body only adds to what it does. */
   optionalBody?: true
+  /** The largest body the route reads, in bytes; `MAX_BODY` by default. */
+  maxBody?: number
   /** The reply schema; its `parse` fills defaults. */
   reply?: z.ZodType
   /** Returns a JSON value or a `RawReply`: `undefined` (without a reply schema) is a 500. */
@@ -412,7 +414,7 @@ export function requestListener<C>(
       // The body is read only after the guard: a refused request is answered without reading a byte of it.
       let body: unknown
       if (route.body) {
-        const buf = given ?? (await readBody(req, controller.signal, res))
+        const buf = given ?? (await readBody(req, controller.signal, res, route.maxBody))
         unread = {}
         // A route whose body is optional reads none as `{}`.
         body = parseBody(route.body, route.optionalBody && buf.length === 0 ? Buffer.from("{}") : buf)
