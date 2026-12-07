@@ -1177,7 +1177,6 @@ export class SessionActor implements LiveCalls {
     }
     const { llm_config: llm, env } = next.provider
     const model = typeof llm?.model === "string" ? llm.model : next.name
-    // The env the chat's worker starts with.
     return imageRefusal(model, llm, { ...workerEnv(environ), ...env })
   }
 
