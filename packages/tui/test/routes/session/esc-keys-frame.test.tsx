@@ -5,6 +5,7 @@
 // with none left it walks the history as before.
 import type { Message, Session } from "@opencorp/protocol"
 import { expect, test } from "bun:test"
+import type { ClipboardContent } from "../../../src/context/clipboard"
 import { createFakeOffice, createStub } from "../../fixture/fake-office"
 import { bootFrame } from "../../fixture/frame"
 import { until } from "../../fixture/until"
@@ -30,8 +31,16 @@ function message(
   }
 }
 
-/** Boots session 0 in `status`, on the owner's message and the employee's reply so far, with `more` after them. */
-async function boot(status: Session["status"], more: (sid: string) => Message[] = () => []) {
+/** A 1x1 PNG, as base64. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+/** Boots session 0 in `status`, on the owner's message and the employee's reply so far, with `more` after them, and a
+ *  clipboard that holds `clipboard`. */
+async function boot(
+  status: Session["status"],
+  more: (sid: string) => Message[] = () => [],
+  clipboard?: ClipboardContent,
+) {
   const office = createFakeOffice()
   const s = office.state.sessions[0]
   Object.assign(s, { status })
@@ -40,7 +49,8 @@ async function boot(status: Session["status"], more: (sid: string) => Message[] 
     message(s.id, "M2", "assistant", "Looking at flights."),
     ...more(s.id),
   ]
-  const app = await bootFrame(createStub(office), { sessionID: s.id }, { width: 100, height: 30 })
+  const stub = { ...createStub(office), clipboard: { read: async () => clipboard } }
+  const app = await bootFrame(stub, { sessionID: s.id }, { width: 100, height: 30 })
   await app.until((f) => f.includes("Looking at flights.") && f.includes(`@minh · ${status}`))
   const interrupts = () => office.requests.filter((r) => r.path === `/sessions/${s.id}/interrupt`).length
   /** The requests that take one of the session's messages back or move it. */
@@ -48,6 +58,26 @@ async function boot(status: Session["status"], more: (sid: string) => Message[] 
     office.requests.filter((r) => r.path.startsWith(`/sessions/${s.id}/inbox/`)).map((r) => [r.method, r.path])
   return { office, app, s, interrupts, takes }
 }
+
+/** Unread message `id` of session `sid`, "What is in this?", with an image of its own for each of `images` after its
+ *  text, as the office numbers a message's file parts. */
+function withImages(sid: string, id: string, images: { path: string; missing?: boolean }[]): Message {
+  const m = message(sid, id, "user", "What is in this?", { unread: true })
+  const files = images.map((image, k) => ({
+    id: `${id}:${k + 1}`,
+    type: "file" as const,
+    mime: "image/png",
+    name: image.path.slice("media/".length),
+    ...image,
+  }))
+  return { ...m, parts: [...m.parts, ...files] }
+}
+
+/** The image reads, take-backs and sends of session `s` that `office` got, in order. */
+const traffic = (office: ReturnType<typeof createFakeOffice>, s: Session) =>
+  office.requests
+    .filter((r) => /\/(files|inbox|prompt)\b/.test(r.path) && r.path.startsWith(`/sessions/${s.id}/`))
+    .map((r) => [r.method, r.path.slice(`/sessions/${s.id}`.length)])
 
 /** How many rows of `f` hold `text`. */
 const rowsWith = (f: string, text: string) => f.split("\n").filter((row) => row.includes(text)).length
@@ -266,19 +296,112 @@ test("↑ on the empty prompt takes back the newest unread message, then the one
   }
 })
 
-test("↑ takes back an unread message's text, and says its images weren't put back", async () => {
-  const { office, app, s, takes } = await boot("busy", (sid) => {
-    const m = message(sid, "M3", "user", "What is in this?", { unread: true })
-    const image = { id: "M3:img", type: "file" as const, path: "media/a.png", mime: "image/png", name: "a.png" }
-    return [{ ...m, parts: [image, ...m.parts] }]
-  })
+test("↑ takes back an unread message with its image, read before it is taken back, and both go out again", async () => {
+  const { office, app, s } = await boot("busy", (sid) => [withImages(sid, "M3", [{ path: "media/a.png" }])])
+  office.media["media/a.png"] = PNG
   try {
     await app.until((f) => f.includes("Press ↑ to edit unread messages"))
     app.input.pressArrow("up")
-    await app.until((f) => f.includes("Its images weren't put back"))
-    expect(takes()).toEqual([["DELETE", `/sessions/${s.id}/inbox/M3`]])
-    // Out of the transcript, and in the prompt.
+    await app.until((f) => f.includes("What is in this? [Image 1]") && rowsWith(f, "What is in this?") === 1)
+    expect(app.frame()).not.toContain("no longer stored")
+    app.input.pressEnter()
+    await until(() => office.requests.some((r) => r.path === `/sessions/${s.id}/prompt`))
+    expect(traffic(office, s)).toEqual([
+      ["GET", "/messages/M3/files/1"],
+      ["DELETE", "/inbox/M3"],
+      ["POST", "/prompt"],
+    ])
+    expect(office.requests.find((r) => r.path === `/sessions/${s.id}/prompt`)!.body).toEqual({
+      text: "What is in this? [Image 1]",
+      attachments: [{ data: PNG, mime: "image/png", name: "a.png" }],
+    })
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("↑ takes back a message whose images are no longer stored, leaves them out, and says so", async () => {
+  const { office, app, s } = await boot("busy", (sid) => [
+    withImages(sid, "M3", [{ path: "media/gone.png", missing: true }, { path: "media/deleted.png" }]),
+  ])
+  try {
+    await app.until((f) => f.includes("Press ↑ to edit unread messages"))
+    app.input.pressArrow("up")
+    await app.until((f) => f.includes("2 images in this message are no longer stored, so they") && f.includes("can't be restored."))
     await app.until((f) => rowsWith(f, "What is in this?") === 1)
+    expect(app.frame()).not.toContain("[Image")
+    // The one the office said was missing isn't asked for.
+    expect(traffic(office, s)).toEqual([
+      ["GET", "/messages/M3/files/2"],
+      ["DELETE", "/inbox/M3"],
+    ])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("↑ takes back a message one of whose images is gone, says so, and puts back the rest", async () => {
+  const { office, app } = await boot("busy", (sid) => [
+    withImages(sid, "M3", [{ path: "media/deleted.png" }, { path: "media/a.png" }]),
+  ])
+  office.media["media/a.png"] = PNG
+  try {
+    await app.until((f) => f.includes("Press ↑ to edit unread messages"))
+    app.input.pressArrow("up")
+    const f = await app.until((f) => f.includes("An image in this message is no longer stored, so it") && f.includes("can't be restored."))
+    expect(f).toContain("What is in this? [Image 1]")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("↑ takes nothing back when an image can't be read, and says why", async () => {
+  const { office, app, s } = await boot("busy", (sid) => [withImages(sid, "M3", [{ path: "media/a.png" }])])
+  office.broken.add("GET /sessions/:id/messages/:message/files/:k")
+  try {
+    await app.until((f) => f.includes("Press ↑ to edit unread messages"))
+    app.input.pressArrow("up")
+    const f = await app.until((f) => f.includes("Failed to undo pending prompt"))
+    expect(traffic(office, s)).toEqual([["GET", "/messages/M3/files/1"]])
+    expect(rowsWith(f, "What is in this?")).toBe(1)
+    expect(f).toContain("Press ↑ to edit unread messages")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("↑ puts a message's image ahead of the [Image 1] the prompt holds, renumbered, and both go out", async () => {
+  const { office, app, s } = await boot("busy", (sid) => [withImages(sid, "M3", [{ path: "media/a.png" }])], {
+    data: PNG,
+    mime: "image/png",
+  })
+  office.media["media/a.png"] = PNG
+  try {
+    await app.until((f) => f.includes("Press ↑ to edit unread messages"))
+    app.input.typeText("Look: ")
+    app.input.pressKey("v", { ctrl: true })
+    await app.until((f) => f.includes("Look: [Image 1]"))
+    // The first ↑ goes to the prompt's start; the next takes the message back.
+    app.input.pressArrow("up")
+    app.input.pressArrow("up")
+    await app.until((f) => {
+      const rows = f.split("\n")
+      const taken = rows.findIndex((r) => r.includes("What is in this? [Image 2]"))
+      return taken > -1 && rows[taken + 1]!.includes("Look: [Image 1]")
+    })
+    app.input.pressEnter()
+    await until(() => office.requests.some((r) => r.path === `/sessions/${s.id}/prompt`))
+    expect(office.requests.find((r) => r.path === `/sessions/${s.id}/prompt`)!.body).toEqual({
+      text: "What is in this? [Image 2]\nLook: [Image 1] ",
+      attachments: [
+        { data: PNG, mime: "image/png", name: "a.png" },
+        { data: PNG, mime: "image/png", name: "clipboard.png" },
+      ],
+    })
   } finally {
     await app.stop()
     office.stop()

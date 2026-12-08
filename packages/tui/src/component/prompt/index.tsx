@@ -39,6 +39,7 @@ import { usePromptHistory, type PromptFilePart, type PromptInfo, type PromptSpan
 import { attachmentName } from "../../prompt/attachment-name"
 import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
+import { imageNumbers, shifted } from "../../prompt/restore"
 import { usePromptStash } from "../../prompt/stash"
 import { DialogStash } from "../dialog-stash"
 import { costCapArgument, dollars, useCostCap } from "../cost-cap"
@@ -79,8 +80,8 @@ export type PromptProps = {
   /** Whether the viewer has unread messages of their own in the chat, which ↑ at the top of the prompt takes back. */
   unread?: boolean
   /** ↑ at the top of the prompt while `unread`, as Claude Code's: takes the viewer's newest unread message back from
-   *  the employee and gives its text, or undefined when there was none to take or the office refused. */
-  onTakeBack?: () => Promise<string | undefined>
+   *  the employee and gives its text and images, or undefined when there was none to take or the office refused. */
+  onTakeBack?: () => Promise<PromptInfo | undefined>
   ref?: (ref: PromptRef | undefined) => void
   hint?: JSX.Element
   right?: JSX.Element
@@ -778,22 +779,17 @@ export function Prompt(props: PromptProps) {
   function takeBack() {
     taking = taking.then(async () => {
       if (!props.unread || !props.onTakeBack) return
-      const text = await props.onTakeBack()
-      if (text !== undefined && !gone()) prepend(text)
+      const taken = await props.onTakeBack()
+      if (taken !== undefined && !gone()) prepend(taken)
     })
   }
 
-  /** Puts `text` on its own line ahead of what the prompt holds, as Claude Code puts what ↑ takes back, its parts
-   *  moved along; the cursor goes to the start, so the next ↑ takes back the message before it. */
-  function prepend(text: string) {
+  /** Puts `taken` on its own line ahead of what the prompt holds, as Claude Code puts what ↑ takes back, the parts it
+   *  holds moved along; the cursor goes to the start, so the next ↑ takes back the message before it. */
+  function prepend(taken: PromptInfo) {
     const held = store.prompt.input
-    const head = held ? `${text}\n` : text
-    const shift = promptOffsetWidth(head)
-    const parts = store.prompt.parts.map((part) => {
-      const span = part.source?.text
-      if (!part.source || !span) return part
-      return { ...part, source: { ...part.source, text: { ...span, start: span.start + shift, end: span.end + shift } } }
-    }) as PromptInfo["parts"]
+    const head = held ? `${taken.input}\n` : taken.input
+    const parts = [...taken.parts, ...shifted(store.prompt.parts, promptOffsetWidth(head))]
     history.reset()
     input.setText(head + held)
     setStore("prompt", { input: head + held, parts })
@@ -997,9 +993,8 @@ export function Prompt(props: PromptProps) {
   function pasteImage(image: { name: string; mime: string; data: string; path?: string }) {
     if (image.mime === "application/pdf") return warn("PDF attachments are not supported yet")
     if (!IMAGE_MIMES.includes(image.mime)) return warn("Only PNG, JPEG, GIF and WebP images can be attached")
-    const images = store.prompt.parts.filter(isImage)
-    if (images.length >= MAX_ATTACHMENTS) return warn(`A message takes at most ${MAX_ATTACHMENTS} images`)
-    const numbers = images.map((part) => Number(/^\[Image (\d+)\]$/.exec(part.source?.text.value ?? "")?.[1] ?? 0))
+    const numbers = imageNumbers(store.prompt)
+    if (numbers.length >= MAX_ATTACHMENTS) return warn(`A message takes at most ${MAX_ATTACHMENTS} images`)
     insertPart(`[Image ${Math.max(0, ...numbers) + 1}]`, fileStyleId, (span) => ({
       type: "file",
       mime: image.mime,
