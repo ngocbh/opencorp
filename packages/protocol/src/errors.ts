@@ -41,6 +41,7 @@ export const ERROR_CODES = [
   "key_refused",
   "lint_failed",
   "live",
+  "media_gone",
   "method_not_allowed",
   "mode_fixed",
   "model_fixed",

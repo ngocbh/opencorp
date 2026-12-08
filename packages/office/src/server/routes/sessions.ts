@@ -2,6 +2,7 @@
  *  the home screen, with their forms and inboxes. */
 import {
   Ack,
+  Attachment,
   CostCapRequest,
   CreateSessionRequest,
   DeliveryReply,
@@ -248,6 +249,16 @@ export async function withdraw(ctx: RequestContext, params: Params) {
   return { ok: true }
 }
 
+/** The bytes of image `k` (from 1) of one of the acting person's messages, unread, read or taken back: 404 `not_found`
+ *  for anyone else's, and `media_gone` once its file is gone. */
+export async function file(ctx: RequestContext, params: Params) {
+  const actor = harness(ctx, "GET /sessions/:id/messages/:message/files/:k")
+  const by = actingPerson(ctx)
+  const k = /^[0-9]{1,6}$/.test(params.k!) ? Number(params.k) : 0
+  if (actor.file === undefined) throw new HttpError(422, "not_supported", "this office's sessions keep no images")
+  return harnessCall(() => actor.file!(params.id!, params.message!, k, { by }))
+}
+
 /** Esc, as the request's person, who must be one of the session's people (`mayAct`): stop the running reply and its
  *  calls, of the turn the view that names `seen`, its newest message, showed; the session stays open. */
 export async function interrupt(ctx: RequestContext, params: Params, body: unknown) {
@@ -444,6 +455,7 @@ export const ROUTES: readonly Route<RequestContext>[] = [
     handler: setDelivery,
   },
   { method: "DELETE", path: "/sessions/:id/inbox/:message", reply: Ack, handler: withdraw },
+  { method: "GET", path: "/sessions/:id/messages/:message/files/:k", reply: Attachment, handler: file },
   {
     method: "POST",
     path: "/sessions/:id/interrupt",

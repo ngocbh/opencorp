@@ -1648,6 +1648,63 @@ test("a queued message waits for the next turn, and its approver steers it now, 
   expect([r.status, errorOf(r)]).toEqual([409, "not_live"])
 })
 
+test("a message's sender reads back its images, unread, taken back or read; no one else does, nor a part it hasn't, nor a file gone", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const company = h.office.paths.company
+  addHuman(company, "ava")
+  const [ava, ceo] = [newToken(), newToken()]
+  giveDevice(company, "ava", "pc", ava)
+  giveDevice(company, CEO, "mac", ceo)
+  const { sock } = await served(h.office, { tokens: true })
+  fake.script({ content: "Working", hold: 30 }, { content: "Seen." })
+  const sid = await open(h, sock, bearer(ceo))
+  expect((await post(sock, `/sessions/${sid}/prompt`, { text: "hi" }, bearer(ceo))).json()).toEqual({ ok: true })
+  await fake.waitForRequests(1, 30_000)
+  const png = { data: PNG, mime: "image/png", name: "shot.png" }
+  const gif = { data: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", mime: "image/gif", name: null }
+  const sends = [
+    ["steer", "look", [png, gif], ceo],
+    ["queue", "later", [gif], ceo],
+    ["steer", "from ava", [png], ava],
+  ] as const
+  for (const [route, text, attachments, by] of sends) {
+    const r = await post(sock, `/sessions/${sid}/${route}`, { text, attachments }, bearer(by))
+    expect([route, text, r.json()]).toEqual([route, text, { ok: true }])
+  }
+  const users = (await messagesOf(sock, sid, bearer(ceo))).filter((m) => m.role === "user")
+  const find = (text: string) => users.find((m) => (m.parts[0] as { text?: string }).text === text)!
+  const [look, later, fromAva] = [find("look"), find("later"), find("from ava")]
+  const file = (id: string, k: string, token: string) =>
+    request(sock, "GET", `/sessions/${sid}/messages/${encodeURIComponent(id)}/files/${k}`, { headers: bearer(token) })
+  const read = async (id: string, k: string, token = ceo) => {
+    const r = await file(id, k, token)
+    return r.status === 200 ? r.json() : [r.status, errorOf(r)]
+  }
+  expect(await read(look.id, "1")).toEqual(png)
+  expect(await read(look.id, "2")).toEqual(gif)
+  expect(await read(fromAva.id, "1", ava)).toEqual(png)
+  // Only the sender: anyone else is told there is no such message.
+  expect(await read(fromAva.id, "1")).toEqual([404, "not_found"])
+  expect(await read(look.id, "1", ava)).toEqual([404, "not_found"])
+  for (const k of ["0", "3", "x"]) expect(await read(look.id, k)).toEqual([404, "not_found"])
+  const [run] = look.id.split(":")
+  for (const id of [`${run}:000000999999`, `${ULID}:000000000001`, "nonsense"]) {
+    expect(await read(id, "1")).toEqual([404, "not_found"])
+  }
+  // Taken back, as a move that fails leaves it.
+  expect((await send(sock, "DELETE", inbox(sid, later.id), null, bearer(ceo))).json()).toEqual({ ok: true })
+  expect(await read(later.id, "1")).toEqual(gif)
+  fake.release()
+  await waitFor(async () => (await messagesOf(sock, sid, bearer(ceo))).every((m) => !m.unread), { what: "the steers read" })
+  expect(await read(look.id, "1")).toEqual(png)
+  // A file gone is told apart.
+  const gifPath = look.parts.find((part) => part.type === "file" && part.mime === "image/gif") as { path: string }
+  fs.rmSync(path.join(h.office.paths.runs, run!, gifPath.path))
+  expect(await read(look.id, "2")).toEqual([404, "media_gone"])
+  expect(await read(look.id, "1")).toEqual(png)
+})
+
 test("a queued message is the next turn's, whether the reply ends or Esc stops it", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)

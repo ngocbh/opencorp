@@ -1,7 +1,7 @@
 /** What every session harness offers: the card actions (`CardActor`) and what the session routes call
  *  (`SessionHarness`). The chat harness and the Codex sessions implement it; the routes and the cards call it.
  *  `approverOf` names who answers for a session. */
-import type { DeliveryReply, Message, RemoveRuleRequest, RuleList, SopForm, ThreadInboxes } from "@opencorp/protocol"
+import type { Attachment, DeliveryReply, Message, RemoveRuleRequest, RuleList, SopForm, ThreadInboxes } from "@opencorp/protocol"
 import type { CompanyGit } from "../../company/git.ts"
 import { loadRepo } from "../../company/loader.ts"
 import type { Image } from "./attachments.ts"
@@ -96,6 +96,9 @@ export interface SessionHarness extends CardActor {
     delivery: "steer" | "queue",
     options: { by: string },
   ): Promise<DeliveryReply>
+  /** The `k`th image of `by`'s message `messageId`, unread, read or taken back: 404 not_found for no such session,
+   *  message of `by`'s or image, and 404 media_gone once its file is gone. The chat harness implements it. */
+  file?(sessionId: string, messageId: string, k: number, options: { by: string }): Promise<Attachment>
   /** Ends the session, interrupting a busy reply first; ending one already ending is a no-op. `by`, when given, is the
    *  person who ends it, who must be one of its people (`checkPeople`: 403 `not_your_chat`, or `forbidden` for a
    *  thread), and is kept as who ended it; without one the office ends it. */

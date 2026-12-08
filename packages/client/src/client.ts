@@ -1,6 +1,7 @@
 import type {
   Ack,
   AddDeviceRequest,
+  Attachment,
   AddConnectionRequest,
   AnswerRequest,
   BrowserSession,
@@ -345,6 +346,10 @@ export function createOfficeClient(opts: Transport & { timeoutMs?: number; token
       /** Takes back one of your messages still unread, steer or queued; only the chat's approver may. Fails with
        *  `already_read` or `already_withdrawn` when it is too late. */
       withdraw: async (id: string, messageId: string) => call<Ack>("DELETE", waiting(id, messageId)),
+      /** Reads image `k` of one of your messages, unread, read or taken back, `k` counted from 1 as its file parts'
+       *  ids count them. Fails with `not_found` for anyone else's message, and `media_gone` once its file is gone. */
+      file: async (id: string, messageId: string, k: number) =>
+        get<Attachment>(`${s(id)}/messages/${part(messageId, `no message ${messageId} in session ${id}`)}/files/${k}`),
       /**
        * Esc: stops the session's turn. `seen` is the id of the newest message the view shows that isn't unread, so a
        * turn that ended as the press landed isn't followed by a cut of the next one; without one, the office stops the
