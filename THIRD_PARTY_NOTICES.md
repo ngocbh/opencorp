@@ -427,6 +427,11 @@ license, the upstream paths and commit, and our paths.
   `packages/session-ui/src/timeline-next/tools/thought.tsx` and `packages/session-ui/src/tools/tool-renderer.tsx`
   (`FileDiffFold`, `scrollParent`), read at commit `4332e24f` (2026-11-22).
 - **Ours:** `packages/app/src/runs/call.tsx` (`ToolCard`, `Thought`, `LongText`, `scrollParent`).
+- **What:** the image resizer's step-down, as a design: the largest size within the box, then each side a quarter
+  smaller, up to 32 sizes, trying JPEG at qualities 80, 70, 55 and 40 and PNG at each. Ours runs on Bun's image codec
+  and picks PNG or JPEG first by the input's kind; the code is our own.
+- **Upstream:** `packages/core/src/image/photon-normalize.ts`, read at commit `ea886377` (`sst/opencode`).
+- **Ours:** `packages/office/src/runtime/sessions/resize.ts`.
 
 ## Paperclip
 

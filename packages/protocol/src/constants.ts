@@ -54,8 +54,14 @@ export const MAX_ATTACHMENTS = 20
 /** The most bytes of images one send carries, decoded, all its images together. */
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
-/** The longest base64 one image may be: the office refuses a larger image rather than shrink it. */
+/** The most base64 an image may be after the office resizes it, and the limit when it can't. */
 export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024
+
+/** The most pixels on a side of an image after the office resizes it. */
+export const MAX_IMAGE_SIDE = 2000
+
+/** The most pixels an image may hold: the office refuses a larger one before it decodes it. */
+export const MAX_IMAGE_PIXELS = 50_000_000
 
 /** How many characters `bytes` bytes take as padded base64. */
 export function base64Size(bytes: number): number {

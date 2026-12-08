@@ -18,7 +18,7 @@ import {
 } from "@opencorp/protocol"
 import { z } from "zod"
 import { mayAnswer } from "../../runtime/questions/addressee.ts"
-import { checkAttachments } from "../../runtime/sessions/attachments.ts"
+import { readAttachments } from "../../runtime/sessions/attachments.ts"
 import type { SessionRecord } from "../../runtime/store/store.ts"
 import { strip } from "../../util/redact.ts"
 import { HttpError, type Params, PROMPT_MAX_BODY, type Route } from "../http.ts"
@@ -107,7 +107,7 @@ export function localRoutes({ pingMs }: { pingMs?: number } = {}): Route<LocalCo
         handler: async (ctx, params, body) => {
           stored(ctx, params)
           const { text, inbox, attachments } = body as z.output<typeof PromptRequest>
-          await harnessCall(() => checkAttachments(attachments))
+          await harnessCall(() => readAttachments(attachments))
           if (attachments.length > 0) throw new HttpError(422, "not_supported", "this chat takes no images")
           // A built-in agent's chat takes text in its own inbox; only an SOP thread's messages name one.
           if (text === null || inbox !== null) {

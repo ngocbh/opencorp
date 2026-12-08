@@ -8,6 +8,7 @@ import { type FileLock, FileLockError, waitForLock } from "@ngocbh/yian/platform
 import { oneReplyProblem } from "../../models/check.ts"
 import { ChatHarness } from "../../features/chat/harness.ts"
 import { Hooks } from "../../runtime/sessions/hooks.ts"
+import { ImageResizer } from "../../runtime/sessions/resize.ts"
 import { Transcript } from "../../features/chat/transcript.ts"
 import { CompanyGit } from "../../company/git.ts"
 import { HeadWatcher } from "../../company/watch.ts"
@@ -364,6 +365,7 @@ export function buildOffice(
       logins: { log: log("WARNING", "opencorp.chat.logins") },
       checkModel: (provider) => oneReplyProblem(workers, provider, { log: log("WARNING", "opencorp.chat.check") }),
       runIndex: { log: log("WARNING", "opencorp.runs.indexer") },
+      resizer: new ImageResizer({ log: log("WARNING", "opencorp.sessions.resize") }),
     })
     // Bounded: closeAll waits at most STOP_WAIT_MS for the sign-ins to stop.
     office.onStop.push(() => office.logins.closeAll())

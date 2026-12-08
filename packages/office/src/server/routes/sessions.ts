@@ -189,7 +189,7 @@ export function createSession(ctx: RequestContext, _params: Params, body: unknow
  *  only. */
 export async function prompt(ctx: RequestContext, params: Params, body: unknown) {
   const { text, inbox, value, attachments } = body as z.output<typeof PromptRequest>
-  const images = await harnessCall(() => checkAttachments(attachments))
+  const images = await harnessCall(() => checkAttachments(attachments, ctx.office.resizer))
   const actor = harness(ctx, "POST /sessions/:id/prompt")
   const by = actingPerson(ctx)
   if (text !== null || images.length > 0) {
@@ -207,7 +207,7 @@ export async function prompt(ctx: RequestContext, params: Params, body: unknown)
 export async function steer(ctx: RequestContext, params: Params, body: unknown) {
   const { text, inbox, attachments } = body as z.output<typeof PromptRequest>
   if (inbox !== null) return prompt(ctx, params, body)
-  const images = await harnessCall(() => checkAttachments(attachments))
+  const images = await harnessCall(() => checkAttachments(attachments, ctx.office.resizer))
   const actor = harness(ctx, "POST /sessions/:id/steer")
   const by = actingPerson(ctx)
   await harnessCall(() => actor.steer(params.id!, text, { by, images }))
@@ -218,7 +218,7 @@ export async function steer(ctx: RequestContext, params: Params, body: unknown) 
  *  keeps a queue: a message that names an inbox or sends a value is refused. */
 export async function queue(ctx: RequestContext, params: Params, body: unknown) {
   const { text, inbox, attachments } = body as z.output<typeof PromptRequest>
-  const images = await harnessCall(() => checkAttachments(attachments))
+  const images = await harnessCall(() => checkAttachments(attachments, ctx.office.resizer))
   if (inbox !== null) throw new HttpError(422, "not_supported", "only a chat's messages are queued")
   const actor = harness(ctx, "POST /sessions/:id/queue")
   const by = actingPerson(ctx)

@@ -25,7 +25,6 @@ import {
   type Attachment,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS,
-  MAX_IMAGE_BASE64,
   MessageText,
 } from "@opencorp/protocol"
 import { usePromptRef } from "../../context/prompt"
@@ -993,14 +992,11 @@ export function Prompt(props: PromptProps) {
   }
 
   /** Puts `image`, its bytes as base64 in `data`, in the prompt as `[Image N]`, numbered one past the highest it holds
-   *  so a deleted one's number never comes twice; or says why it can't go: a PDF, a kind the office doesn't read, one
-   *  over the office's limit for an image, or one past the most a message carries. */
+   *  so a deleted one's number never comes twice; or says why it can't go: a PDF, a kind the office doesn't read, or
+   *  one past the most a message carries. A big image goes as it is: the office shrinks it. */
   function pasteImage(image: { name: string; mime: string; data: string; path?: string }) {
     if (image.mime === "application/pdf") return warn("PDF attachments are not supported yet")
     if (!IMAGE_MIMES.includes(image.mime)) return warn("Only PNG, JPEG, GIF and WebP images can be attached")
-    if (image.data.length > MAX_IMAGE_BASE64) {
-      return warn(`${display(image.name)} is over 5 MiB as base64; attach a smaller image`)
-    }
     const images = store.prompt.parts.filter(isImage)
     if (images.length >= MAX_ATTACHMENTS) return warn(`A message takes at most ${MAX_ATTACHMENTS} images`)
     const numbers = images.map((part) => Number(/^\[Image (\d+)\]$/.exec(part.source?.text.value ?? "")?.[1] ?? 0))

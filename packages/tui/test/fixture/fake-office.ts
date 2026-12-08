@@ -49,7 +49,7 @@ import type {
   ThreadInboxes,
   WorkItem,
 } from "@opencorp/protocol"
-import { checkAttachments } from "@opencorp/office/runtime/sessions/attachments"
+import { readAttachments } from "@opencorp/office/runtime/sessions/attachments"
 import { shownAction } from "@opencorp/office/util/show"
 import { createTwoFilesPatch } from "diff"
 import { createHash, randomBytes } from "node:crypto"
@@ -571,13 +571,14 @@ export function createFakeOffice(
     else if (s.status !== "busy" || interrupted.has(id)) queued.set(id, [...(queued.get(id) ?? []), body.text])
     return Response.json({ ok: true })
   }
-  /** The request's images, checked as the office checks them (`checkAttachments`), with its status and words. */
+  /** The request's images, checked as the office checks them before it resizes any (`readAttachments`), with its
+   *  status and words. */
   function attachmentsOf(body: any): unknown[] {
     const list = body?.attachments ?? []
     check(Array.isArray(list) && list.length <= MAX_ATTACHMENTS, `attachments: at most ${MAX_ATTACHMENTS} images`)
     check(list.every((a: unknown) => AttachmentSchema.safeParse(a).success), "attachments: isn't a list of images")
     try {
-      checkAttachments(list)
+      readAttachments(list)
     } catch (error: any) {
       throw fail(error.status, error.code, error.message)
     }

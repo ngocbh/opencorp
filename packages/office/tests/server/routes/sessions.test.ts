@@ -698,6 +698,35 @@ test("a message's images are checked and decoded before its session hears of the
   ]))
 })
 
+test("a message's image over 2000 px reaches its session as the office's resizer shrank it", async () => {
+  const shrunk = Buffer.from(PNG, "base64")
+  const asked: number[] = []
+  const office = makeOffice({
+    resizer: {
+      fit: async (bytes) => {
+        asked.push(bytes.length)
+        return { kind: "fitted", bytes: shrunk, mime: "image/png" }
+      },
+    },
+  })
+  const heard: unknown[] = []
+  const hear = async (_id: string, _text: string | null, { images = [] }: { images?: readonly Image[] } = {}) => {
+    heard.push(images.map((i) => [i.mime, i.name, Buffer.from(i.bytes).equals(shrunk)]))
+    return "turn"
+  }
+  office.harness = standInHarness({ prompt: hear, steer: hear, queue: hear })
+  const { sock } = await served(office)
+  const wide = Buffer.from(PNG, "base64")
+  wide.writeUInt32BE(3000, 16)
+  wide.writeUInt32BE(2000, 20)
+  const attachments = [{ data: wide.toString("base64"), mime: "image/png", name: "wide.png" }]
+  for (const action of ["prompt", "steer", "queue"]) {
+    expect((await post(sock, `/sessions/${ULID}/${action}`, { attachments })).json()).toEqual({ ok: true })
+  }
+  expect(asked).toEqual([wide.length, wide.length, wide.length])
+  expect(heard).toEqual([0, 1, 2].map(() => [["image/png", "wide.png", true]]))
+})
+
 test("a message with 20 MiB of images and text up to 1 MiB is read whole", async () => {
   const office = makeOffice()
   let got: number[] = []

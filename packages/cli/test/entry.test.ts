@@ -1,11 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { spawn, spawnSync } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import type { Readable } from "node:stream"
+import zlib from "node:zlib"
 import { fileURLToPath } from "node:url"
 import { startOffice } from "@opencorp/office/testing/office"
 import { newestSource } from "@opencorp/office/util/checkout"
@@ -1180,6 +1182,62 @@ describe("the built binary", () => {
     })
     expect([view.status, view.body.kind, Array.isArray(view.body.inputs)]).toEqual([200, "agent", true])
     expect(JSON.stringify(view.body.outputs)).toContain("Compiled view.")
+  }, 180_000)
+
+  test("the binary shrinks an image over 5 MiB with Bun's image codec", async () => {
+    const office = await startOffice({ opencorp: bin })
+    cleanups.push(() => office.stop())
+    /** `POST target` on the office's socket with `body` as JSON: its status and parsed body. */
+    const post = (target: string, body: unknown) =>
+      new Promise<{ status: number; body: any }>((resolve, reject) => {
+        const headers = { "content-type": "application/json" }
+        const req = http.request({ socketPath: office.socket, path: target, method: "POST", headers, timeout: 60_000 }, (res) => {
+          let text = ""
+          res.setEncoding("utf8").on("data", (chunk: string) => (text += chunk))
+          res.on("end", () => resolve({ status: res.statusCode!, body: JSON.parse(text) }))
+        })
+        req.on("timeout", () => req.destroy(new Error(`POST ${target} timed out`)))
+        req.on("error", reject)
+        req.end(JSON.stringify(body))
+      })
+    const [width, height] = [2200, 1500]
+    const rows = crypto.randomFillSync(Buffer.alloc((width * 3 + 1) * height))
+    // Each row's first byte is its filter: none.
+    for (let row = 0; row < height; row++) rows[row * (width * 3 + 1)] = 0
+    const chunk = (type: string, data: Buffer) => {
+      const typed = Buffer.concat([Buffer.from(type, "ascii"), data])
+      const length = Buffer.alloc(4)
+      length.writeUInt32BE(data.length)
+      const crc = Buffer.alloc(4)
+      crc.writeUInt32BE(zlib.crc32(typed))
+      return Buffer.concat([length, typed, crc])
+    }
+    const ihdr = Buffer.alloc(13)
+    ihdr.writeUInt32BE(width, 0)
+    ihdr.writeUInt32BE(height, 4)
+    ihdr.set([8, 2, 0, 0, 0], 8)
+    const png = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", ihdr),
+      chunk("IDAT", zlib.deflateSync(rows)),
+      chunk("IEND", Buffer.alloc(0)),
+    ])
+    const data = png.toString("base64")
+    expect(data.length).toBeGreaterThan(5 * 1024 * 1024)
+    const cwd = path.join(office.root, "proj")
+    fs.mkdirSync(cwd)
+    const { body: created } = await post("/sessions", { person: "minh", cwd })
+    const sent = await post(`/sessions/${created.id}/prompt`, { text: "What is this?", attachments: [{ data, mime: "image/png" }] })
+    expect(
+      [sent.status, sent.body.error, sent.body.message],
+      `shrunk, the image reaches the stub model, which can't read images; unshrunk, it is too_large: ${JSON.stringify(sent.body)}`,
+    ).toEqual([
+      422,
+      "not_supported",
+      expect.stringContaining("can't read images"),
+    ])
+    const log = fs.readFileSync(path.join(office.home, "office/office.log"), "utf8")
+    expect(log).not.toContain("opencorp.sessions.resize")
   }, 180_000)
 
   test("the binary holds no Babel: its TUI's JSX was compiled when it was built", () => {
