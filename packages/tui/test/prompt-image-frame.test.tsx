@@ -144,6 +144,31 @@ test("an image the office refuses stays in the prompt, with the toast saying why
   }
 })
 
+test("a Codex session takes the image: it is sent with the text and shows after it by name, kind and size", async () => {
+  const office = createFakeOffice()
+  const s = office.newSession({ person: "minh", cwd: "/tmp/proj", harness: "codex" })
+  const app = await bootFrame(
+    { ...createStub(office), clipboard: { read: async () => ({ data: PNG, mime: "image/png" }) } },
+    { sessionID: s.id },
+    { width: 120, height: 30 },
+  )
+  try {
+    await app.until((f) => f.includes("@minh · idle"))
+    app.input.typeText("Match this ")
+    app.input.pressKey("v", { ctrl: true })
+    await app.until((f) => f.includes("Match this [Image 1]"))
+    app.input.pressEnter()
+    await app.until((f) => f.includes("clipboard.png · image/png · 70 B"))
+    expect(office.requests.filter((r) => r.path === `/sessions/${s.id}/prompt`).map((r) => r.body)).toEqual([
+      { text: "Match this [Image 1] ", attachments: [{ data: PNG, mime: "image/png", name: "clipboard.png" }] },
+    ])
+    expect(app.frame()).not.toContain("Failed to send prompt")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("ctrl+x Enter queues the images with the text", async () => {
   const office = createFakeOffice()
   const s = office.state.sessions[0]

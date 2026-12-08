@@ -19,6 +19,7 @@ import {
 } from "@opencorp/protocol"
 import type {
   Approval,
+  Attachment,
   BrowserSession,
   Comment,
   Connection,
@@ -492,13 +493,24 @@ export function createFakeOffice(
     text: string,
     author?: string,
     waits: Pick<Message, "unread" | "queued"> = {},
+    images: readonly Attachment[] = [],
   ) {
+    // As a Codex or Claude Code session shows them: a file part per image, its path the image's name.
+    const files = images.map((image) => ({
+      id: nextId(),
+      type: "file" as const,
+      path: image.name ?? "image",
+      mime: image.mime,
+      name: image.name ?? null,
+      size: Buffer.from(image.data, "base64").length,
+      missing: false,
+    }))
     const msg: Message = {
       id: nextId(),
       session_id: sessionId,
       role: "user",
       author: author ?? human(),
-      parts: [{ id: nextId(), type: "text", text }],
+      parts: text === "" && files.length > 0 ? files : [{ id: nextId(), type: "text", text }, ...files],
       created_at: now(),
       ...waits,
     }
@@ -552,10 +564,16 @@ export function createFakeOffice(
     )
     const s = liveSession(id)
     if (s.status === "ending") throw fail(409, "ending", `session ${id} is ending`)
-    if (attachments.length > 0) throw imageRefusal(s, text)
+    if (attachments.length > 0 && s.harness === "yian") throw imageRefusal(s, text)
     if (s.kind === "sop" || s.kind === "ask") return threadSend(s, body, actor)
-    if (text === null) throw fail(422, "not_supported", "a chat takes text, not values")
+    if (text === null && attachments.length === 0) throw fail(422, "not_supported", "a chat takes text, not values")
     if (inbox !== null) throw fail(422, "not_supported", "a chat takes messages only in its own inbox")
+    if (s.harness !== "yian" && attachments.length > 0) {
+      // Codex and Claude Code read a message's images with it, as a turn or a steer of the running one.
+      userMessage(id, text ?? "", actor, {}, attachments)
+      if (s.status !== "busy") setStatus(id, "busy")
+      return Response.json({ ok: true })
+    }
     if (s.harness === "codex") {
       // Codex takes every message as a turn, or as a steer of the running one; the sender is its author.
       userMessage(id, body.text, actor)
@@ -579,7 +597,7 @@ export function createFakeOffice(
   }
   /** The request's images, checked as the office checks them before it resizes any (`readAttachments`), with its
    *  status and words. */
-  function attachmentsOf(body: any): unknown[] {
+  function attachmentsOf(body: any): Attachment[] {
     const list = body?.attachments ?? []
     check(Array.isArray(list) && list.length <= MAX_ATTACHMENTS, `attachments: at most ${MAX_ATTACHMENTS} images`)
     check(list.every((a: unknown) => AttachmentSchema.safeParse(a).success), "attachments: isn't a list of images")
@@ -590,13 +608,10 @@ export function createFakeOffice(
     }
     return list
   }
-  /** As the office, why a message with images to session `s` is refused: a Codex or Claude Code session, a side chat,
-   *  an SOP or ask thread and the exit command take none, and no model of the fake's reads them. */
+  /** As the office, why a message with images to chat `s` is refused: a side chat, an SOP or ask thread and the exit
+   *  command take none, and no model of the fake's reads them. */
   function imageRefusal(s: Session, text: string | null) {
     const refused = (why: string) => fail(422, "not_supported", why)
-    if (s.harness !== "yian") {
-      return refused(`a ${s.harness === "claude" ? "Claude Code" : "Codex"} session takes no images`)
-    }
     if (s.kind === "side") return refused("a side chat takes no images")
     if (s.kind === "sop" || s.kind === "ask") {
       return refused(`an ${s.kind === "ask" ? "ask" : "SOP"} thread takes no images`)
