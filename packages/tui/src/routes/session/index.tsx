@@ -1024,13 +1024,13 @@ export function Session(props: SessionProps) {
       pendingRuns.delete(messageID)
     }
   }
-  /** Puts `text` in the prompt, after what it holds, and gives the prompt the keys once the dialog it came from has
-   *  closed and handed them back to what had them before (its refocus waits a millisecond). */
+  /** Puts `text` in the prompt, after what it holds, its parts kept, and gives the prompt the keys once the dialog it
+   *  came from has closed and handed them back to what had them before (its refocus waits a millisecond). */
   const restoreText = (text: string) => {
     const ref = promptRef.current
     if (!ref) return
-    const held = ref.current.input
-    ref.set({ input: held ? `${held}\n${text}` : text, parts: [] })
+    const held = ref.current
+    ref.set({ input: held.input ? `${held.input}\n${text}` : text, parts: held.parts })
     ref.focus()
     setTimeout(() => promptRef.current?.focus(), 5)
   }

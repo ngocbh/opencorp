@@ -4,6 +4,7 @@
 // which moves it to the queue or deletes it.
 import type { LiveEvent, Message, Session } from "@opencorp/protocol"
 import { expect, test } from "bun:test"
+import type { ClipboardContent } from "../../../src/context/clipboard"
 import { createFakeOffice, createStub } from "../../fixture/fake-office"
 import { bootFrame } from "../../fixture/frame"
 
@@ -30,8 +31,16 @@ function message(
   }
 }
 
-/** Boots session 0, busy on the owner's message and the employee's reply so far, with `more` after them. */
-async function boot(more: (sid: string) => Message[] = () => [], fields: Partial<Session> = {}) {
+/** A 1x1 PNG, as base64. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+/** Boots session 0, busy on the owner's message and the employee's reply so far, with `more` after them, and a
+ *  clipboard that holds `clipboard`. */
+async function boot(
+  more: (sid: string) => Message[] = () => [],
+  fields: Partial<Session> = {},
+  clipboard?: ClipboardContent,
+) {
   const office = createFakeOffice()
   const s = office.state.sessions[0]
   Object.assign(s, { status: "busy", ...fields })
@@ -40,7 +49,8 @@ async function boot(more: (sid: string) => Message[] = () => [], fields: Partial
     message(s.id, "M2", "assistant", "Looking at flights."),
     ...more(s.id),
   ]
-  const app = await bootFrame(createStub(office), { sessionID: s.id }, { width: 100, height: 30 })
+  const stub = { ...createStub(office), clipboard: { read: async () => clipboard } }
+  const app = await bootFrame(stub, { sessionID: s.id }, { width: 100, height: 30 })
   await app.until((f) => f.includes("Looking at flights.") && f.includes("@minh · busy"))
   return { office, app, s }
 }
@@ -291,6 +301,35 @@ test("undo puts a queued message's text back in the prompt, and says its images 
     expect(sent(office, `/sessions/${s.id}/inbox/Q1`)).toEqual([["DELETE", null]])
     // Out of the dock, and in the prompt.
     await app.until((f) => !f.includes("queued ·") && rowsWith(f, "Then book this hotel.") === 1)
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("undo puts a queued message's text after an image the prompt holds, which still goes with the message", async () => {
+  const queued = (sid: string) => [message(sid, "Q1", "user", "Then book the hotel.", { unread: true, queued: true })]
+  const { office, app, s } = await boot(queued, {}, { data: PNG, mime: "image/png" })
+  try {
+    await app.until((f) => f.includes("1 queued · Then book the hotel."))
+    app.input.typeText("Look: ")
+    app.input.pressKey("v", { ctrl: true })
+    await app.until((f) => f.includes("Look: [Image 1]"))
+    await click(app, "1 queued")
+    await app.until((f) => f.includes("Queued prompts"))
+    app.input.pressKey("u", { ctrl: true })
+    await app.until((f) => !f.includes("queued ·") && rowsWith(f, "Then book the hotel.") === 1)
+    app.input.pressEnter()
+    await app.until(() => sent(office, `/sessions/${s.id}/prompt`).length > 0)
+    expect(sent(office, `/sessions/${s.id}/prompt`)).toEqual([
+      [
+        "POST",
+        {
+          text: "Look: [Image 1] \nThen book the hotel.",
+          attachments: [{ data: PNG, mime: "image/png", name: "clipboard.png" }],
+        },
+      ],
+    ])
   } finally {
     await app.stop()
     office.stop()
