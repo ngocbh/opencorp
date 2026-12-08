@@ -810,6 +810,10 @@ export function Prompt(props: PromptProps) {
     input.setText(prompt.input)
     setStore("prompt", prompt)
     restoreExtmarksFromParts(prompt.parts)
+    // History keeps a sent message's text, its `[Image N]` included, but not the image; the draft keeps its parts.
+    if (/\[Image \d+\]/.test(prompt.input) && !prompt.parts.some(isImage)) {
+      warn("History keeps only text; paste the image again")
+    }
   }
 
   /** The prompt's text with pasted-text placeholders expanded; `@file` mentions stay as text. */

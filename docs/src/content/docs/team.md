@@ -41,7 +41,8 @@ doesn't, or the chat is a side chat, an SOP thread or a Codex or Claude Code ses
 a toast says why, and the message stays in your prompt. In the chat, each image shows after the message's text with
 its name, kind and size, and as missing once its file is gone. When ↑, ctrl+u or a move that can't finish puts a
 message back in your prompt, its images come back too, each as an `[Image N]`. An image whose file is gone stays out,
-and a toast says so. The history and the stash keep only a message's text.
+and a toast says so. The history and the stash keep only a message's text, and ↑ says so when it brings back one
+that had an image.
 
 A chat's people are whoever opened it and your CEO, who answers for your employees. Only they stop your employee
 with Esc, end the chat (`/end`, `/exit` or `opencorp end`), start SOP threads from it, and dismiss the results of the
