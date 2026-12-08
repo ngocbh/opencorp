@@ -89,12 +89,52 @@ export function reexec(argv: [string, ...string[]], env: Record<string, string>,
 }
 
 /** The file a `node:worker_threads` worker named `name` starts from, in both layouts. */
-export function threadEntry(name: "runs_indexer" | "runs_viewer" | "image_resizer"): URL {
+export function threadEntry(name: "runs_indexer" | "runs_viewer"): URL {
   // A compiled binary's bundle has `import.meta.url` `file:///$bunfs/root/<outfile>`, with no `.js`,
   // so "not `.ts`" is the compiled check.
   return import.meta.url.endsWith(".ts")
     ? new URL(`../../cli/src/${name}.ts`, import.meta.url) // checkout: the shim on disk
     : new URL(`./${name}.js`, import.meta.url) // compiled: beside the main bundle
+}
+
+/** An encoding `ImageCodec.encode` writes. */
+export type ImageFormat = { kind: "png" } | { kind: "jpeg"; quality: number }
+
+/** Decodes and encodes images off the daemon's thread. Each answers null for bytes it can't decode. */
+export interface ImageCodec {
+  /** The image's width and height. */
+  size(bytes: Uint8Array): Promise<{ width: number; height: number } | null>
+  /** The image scaled to fit within `width`×`height`, encoded as `format`. */
+  encode(bytes: Uint8Array, width: number, height: number, format: ImageFormat): Promise<Uint8Array | null>
+}
+
+const UNDECODABLE = new Set(["ERR_IMAGE_UNKNOWN_FORMAT", "ERR_IMAGE_DECODE_FAILED"])
+
+/** What `run` gives, or null when Bun can't decode its image. */
+async function decoded<T>(run: () => Promise<T>): Promise<T | null> {
+  try {
+    return await run()
+  } catch (error) {
+    if (UNDECODABLE.has((error as { code?: string }).code ?? "")) return null
+    throw error
+  }
+}
+
+/** `Bun.Image` as an `ImageCodec`; null when this runtime has none. */
+export function imageCodec(): ImageCodec | null {
+  if (!("Image" in Bun)) return null
+  return {
+    size: (bytes) =>
+      decoded(async () => {
+        const { width, height } = await new Bun.Image(bytes).metadata()
+        return { width, height }
+      }),
+    encode: (bytes, width, height, format) =>
+      decoded(() => {
+        const image = new Bun.Image(bytes).resize(width, height, { fit: "inside" })
+        return (format.kind === "png" ? image.png() : image.jpeg({ quality: format.quality })).bytes()
+      }),
+  }
 }
 
 /** The bytes of a file embedded with `import file from "…" with { type: "file" }`: `file` is the

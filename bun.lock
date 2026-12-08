@@ -65,7 +65,6 @@
         "@clack/prompts": "1.8.1",
         "@ngocbh/yian": "workspace:*",
         "@opencorp/protocol": "workspace:*",
-        "@silvia-odwyer/photon-node": "0.3.4",
         "diff": "catalog:",
         "yaml": "2.9.1",
         "zod": "catalog:",
@@ -137,7 +136,6 @@
   },
   "patchedDependencies": {
     "solid-js@1.9.10": "packages/tui/patches/solid-js@1.9.10.patch",
-    "@silvia-odwyer/photon-node@0.3.4": "packages/office/patches/@silvia-odwyer%2Fphoton-node@0.3.4.patch",
   },
   "catalog": {
     "@kobalte/core": "0.13.13",
@@ -350,8 +348,6 @@
     "@rolldown/binding-win32-x64-msvc": ["@rolldown/binding-win32-x64-msvc@1.2.14", "", { "os": "win32", "cpu": "x64" }, "sha512-9mE94bf2GZUaR/fUSXCMpBoWkctu421Mi0ORpm4zqfbkjKep7RxzPFa5etcGs5h+2KApoWBOA/hAJa/7saGgEQ=="],
 
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.0.1", "", {}, "sha512-2j9bGt5Jh8hj+vPtgzPtl72j0yRxHAyumoo6TNfAjsLB04UtpSvPbPcDcBMxz7n+9CYB0c1GxQFxYRg2jimqGw=="],
-
-    "@silvia-odwyer/photon-node": ["@silvia-odwyer/photon-node@0.3.4", "", {}, "sha512-bnly4BKB3KDTFxrUIcgCLbaeVVS8lrAkri1pEzskpmxu9MdfGQTy8b8EgcD83ywD3RPMsIulY8xJH5Awa+t9fA=="],
 
     "@sinclair/typebox": ["@sinclair/typebox@0.34.52", "", {}, "sha512-XiMQh7qqVlxZzcVD+kkGMNGMzcTrDMLWI7S4x7z1MkCkbDPrekpZXEUK0eZqZFMuHQg2a2DZOcDIh9o5v3Gonw=="],
 
