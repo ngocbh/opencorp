@@ -4,6 +4,7 @@
  * Runs on the resizer's thread, or the daemon's when that thread can't start; what it returns crosses `postMessage`.
  * Ported from OpenCode's `packages/core/src/image/photon-normalize.ts`.
  */
+import { base64Size } from "@opencorp/protocol"
 import wasm from "@silvia-odwyer/photon-node/photon_rs_bg.wasm" with { type: "file" }
 import type { Fitted, ImageMime, Limits } from "../attachments.ts"
 
@@ -20,8 +21,6 @@ export async function loadPhoton(): Promise<Photon> {
   ;(globalThis as { __OPENCORP_PHOTON_WASM_PATH?: string }).__OPENCORP_PHOTON_WASM_PATH = wasm
   return await import("@silvia-odwyer/photon-node")
 }
-
-const base64Length = (bytes: Uint8Array) => Math.ceil(bytes.length / 3) * 4
 
 /** Whether over 5% of an evenly spaced grid of up to 64×64 of `pixels` (RGBA) is see-through. */
 function hasTransparency(pixels: Uint8Array, width: number, height: number): boolean {
@@ -63,7 +62,7 @@ export function normalize(photon: Photon, bytes: Uint8Array, mime: ImageMime, li
   try {
     const width = decoded.get_width()
     const height = decoded.get_height()
-    if (width <= limits.maxSide && height <= limits.maxSide && base64Length(bytes) <= limits.maxBase64) {
+    if (width <= limits.maxSide && height <= limits.maxSide && base64Size(bytes.length) <= limits.maxBase64) {
       return { kind: "fitted", bytes, mime }
     }
     const transparent = mime !== "image/jpeg" && hasTransparency(decoded.get_raw_pixels(), width, height)
@@ -81,7 +80,9 @@ export function normalize(photon: Photon, bytes: Uint8Array, mime: ImageMime, li
         const pngFirst = transparent || size.width * size.height <= SMALL_PNG_MAX_PIXELS
         for (const encoder of pngFirst ? [png, ...jpegs] : [...jpegs, png]) {
           const candidate = encoder.encode()
-          if (base64Length(candidate) <= limits.maxBase64) return { kind: "fitted", bytes: candidate, mime: encoder.mime }
+          if (base64Size(candidate.length) <= limits.maxBase64) {
+            return { kind: "fitted", bytes: candidate, mime: encoder.mime }
+          }
         }
       } finally {
         if (resized !== decoded) resized.free()

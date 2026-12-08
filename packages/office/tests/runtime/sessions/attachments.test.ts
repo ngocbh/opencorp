@@ -26,7 +26,9 @@ function pad(head: number[], size = head.length + 8): Buffer {
 
 /** The first bytes of a `width`×`height` image of each kind, as its header says. */
 const HEADS = {
-  png: (w: number, h: number) => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...u32be(13), ...ascii("IHDR"), ...u32be(w), ...u32be(h), 8, 6, 0, 0, 0],
+  png: (w: number, h: number) => [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...u32be(13), ...ascii("IHDR"), ...u32be(w), ...u32be(h), 8, 6, 0, 0, 0,
+  ],
   gif87: (w: number, h: number) => [...ascii("GIF87a"), ...u16le(w), ...u16le(h), 0, 0, 0],
   gif89: (w: number, h: number) => [...ascii("GIF89a"), ...u16le(w), ...u16le(h), 0, 0, 0],
   // An APP0 segment, then a DQT, before the baseline frame header.
@@ -42,7 +44,8 @@ const HEADS = {
   ],
   webpLossless: (w: number, h: number) => {
     const bits = (w - 1) | ((h - 1) << 14)
-    return [...ascii("RIFF"), 0x24, 0, 0, 0, ...ascii("WEBPVP8L"), 0x0a, 0, 0, 0, 0x2f, bits & 0xff, (bits >> 8) & 0xff, (bits >> 16) & 0xff, (bits >>> 24) & 0xff]
+    const packed = [bits & 0xff, (bits >> 8) & 0xff, (bits >> 16) & 0xff, (bits >>> 24) & 0xff]
+    return [...ascii("RIFF"), 0x24, 0, 0, 0, ...ascii("WEBPVP8L"), 0x0a, 0, 0, 0, 0x2f, ...packed]
   },
   webpExtended: (w: number, h: number) => [
     ...ascii("RIFF"), 0x24, 0, 0, 0, ...ascii("WEBPVP8X"), 0x0a, 0, 0, 0, 0x10, 0, 0, 0, ...u24le(w - 1), ...u24le(h - 1),

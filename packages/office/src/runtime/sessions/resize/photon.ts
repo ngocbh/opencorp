@@ -52,32 +52,30 @@ export class PhotonResizer implements Resizer {
   }
 
   async #fit(request: Request): Promise<Fitted | "unavailable"> {
-    if (this.#onThread) {
-      clearTimeout(this.#idle)
-      let thread = this.#thread
-      if (thread === undefined) {
-        try {
-          thread = await this.#start()
-        } catch (error) {
-          this.#onThread = false
-          this.#log(`the image resizer's thread can't start (${errorName(error)}); images are resized on this thread`)
-          return this.#inProcess(request)
-        }
-      }
+    if (!this.#onThread) return this.#inProcess(request)
+    clearTimeout(this.#idle)
+    let thread = this.#thread
+    if (thread === undefined) {
       try {
-        const fitted = await this.#ask(thread, request)
-        this.#idle = setTimeout(() => this.#drop(thread), this.#idleMs)
-        // An idle thread never holds the daemon open.
-        this.#idle.unref()
-        return fitted
+        thread = await this.#start()
       } catch (error) {
-        // Photon's heap may be broken, or the thread is still busy with a reply no one would read.
-        this.#drop(thread)
-        this.#log(`the image resizer's thread failed an image (${errorName(error)})`)
-        return "unavailable"
+        this.#onThread = false
+        this.#log(`the image resizer's thread can't start (${errorName(error)}); images are resized on this thread`)
+        return this.#inProcess(request)
       }
     }
-    return this.#inProcess(request)
+    try {
+      const fitted = await this.#ask(thread, request)
+      this.#idle = setTimeout(() => this.#drop(thread), this.#idleMs)
+      // An idle thread never holds the daemon open.
+      this.#idle.unref()
+      return fitted
+    } catch (error) {
+      // Photon's heap may be broken, or the thread is still busy with a reply no one would read.
+      this.#drop(thread)
+      this.#log(`the image resizer's thread failed an image (${errorName(error)})`)
+      return "unavailable"
+    }
   }
 
   /** A new thread, once it says Photon loaded; a thread that never gets there is ended. */
