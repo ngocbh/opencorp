@@ -13,6 +13,24 @@ export interface Image {
   name: string | null
 }
 
+/** The box an image must fit: the most pixels on a side, and the most base64 it may take. */
+export interface Limits {
+  maxSide: number
+  maxBase64: number
+}
+
+/** What a resizer made of an image: bytes within the limits and their kind, bytes it couldn't decode, or nothing
+ *  within the limits even at its smallest size. */
+export type Fitted =
+  | { kind: "fitted"; bytes: Uint8Array; mime: ImageMime }
+  | { kind: "undecodable" }
+  | { kind: "too_large" }
+
+/** Shrinks an image to fit `limits`; `"unavailable"` when it can't run at all. */
+export interface Resizer {
+  fit(bytes: Uint8Array, mime: ImageMime, limits: Limits): Promise<Fitted | "unavailable">
+}
+
 const ascii = (text: string) => [...text].map((c) => c.charCodeAt(0))
 
 const startsWith = (data: Uint8Array, head: readonly number[], at = 0) => head.every((b, i) => data[at + i] === b)

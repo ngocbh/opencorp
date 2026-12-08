@@ -16,3 +16,9 @@ declare module "*.md" {
   const path: string
   export default path
 }
+
+/** A WebAssembly module, such as Photon's, embedded the same way. */
+declare module "*.wasm" {
+  const path: string
+  export default path
+}
