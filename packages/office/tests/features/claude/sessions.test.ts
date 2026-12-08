@@ -280,7 +280,6 @@ test("an idle session's Claude Code stops, and the next message resumes the same
   expect(again!.appended).toContain("Two people write to you in this session")
 })
 
-/** A 1x1 PNG, as a route hands it on, and its base64. */
 const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 const SHOT: Image = { bytes: Buffer.from(PNG_BASE64, "base64"), mime: "image/png", name: "shot.png" }
 const GIF_BASE64 = "R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs="

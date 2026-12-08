@@ -495,7 +495,6 @@ export function createFakeOffice(
     waits: Pick<Message, "unread" | "queued"> = {},
     images: readonly Attachment[] = [],
   ) {
-    // As a Codex or Claude Code session shows them: a file part per image, its path the image's name.
     const files = images.map((image) => ({
       id: nextId(),
       type: "file" as const,
@@ -569,7 +568,6 @@ export function createFakeOffice(
     if (text === null && attachments.length === 0) throw fail(422, "not_supported", "a chat takes text, not values")
     if (inbox !== null) throw fail(422, "not_supported", "a chat takes messages only in its own inbox")
     if (s.harness !== "yian" && attachments.length > 0) {
-      // Codex and Claude Code read a message's images with it, as a turn or a steer of the running one.
       userMessage(id, text ?? "", actor, {}, attachments)
       if (s.status !== "busy") setStatus(id, "busy")
       return Response.json({ ok: true })

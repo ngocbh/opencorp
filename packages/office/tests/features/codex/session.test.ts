@@ -581,7 +581,6 @@ test("a message while loading waits for the load", async () => {
   expect(inputs.map((p) => p.input[0]!.text)).toEqual(["early\n\nand then"])
 })
 
-/** A 1x1 PNG and a 1x1 GIF, as a route hands them on, and their base64. */
 const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 const SHOT: Image = { bytes: Buffer.from(PNG_BASE64, "base64"), mime: "image/png", name: "shot.png" }
 const GIF_BASE64 = "R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs="
