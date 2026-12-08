@@ -8,6 +8,7 @@ import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import type { Part } from "@opencorp/protocol"
+import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { speakers } from "../../../src/runtime/sessions/speakers.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
@@ -578,6 +579,38 @@ test("a message while loading waits for the load", async () => {
   await waitFor(() => texts(h, sid).join() === "Got it", { what: "the queued message's reply" })
   const inputs = h.fake.calls("turn/start") as { input: { text: string }[] }[]
   expect(inputs.map((p) => p.input[0]!.text)).toEqual(["early\n\nand then"])
+})
+
+const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+const SHOT: Image = { bytes: Buffer.from(PNG_BASE64, "base64"), mime: "image/png", name: "shot.png" }
+const GIF_BASE64 = "R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs="
+const DOT: Image = { bytes: Buffer.from(GIF_BASE64, "base64"), mime: "image/gif", name: null }
+
+test("messages with images while loading reach Codex in one turn, each image after its text, in order", async () => {
+  const h = makeCodex()
+  h.fake.script([fc.agentMessage("m1", "Got them")], { initialize_delay: 1 })
+  const { id: sid } = await startSession(h, "minh", h.workspace, { openedBy: "ngocbh" })
+  expect(await h.sessions.prompt(sid, "first", { images: [SHOT] })).toBe("queued")
+  expect(await h.sessions.prompt(sid, null, { images: [DOT] })).toBe("queued")
+  await waitFor(() => texts(h, sid).join() === "Got them", { what: "the queued messages' reply" })
+  const inputs = h.fake.calls("turn/start") as { input: unknown[] }[]
+  expect(inputs.map((p) => p.input)).toEqual([
+    [
+      { type: "text", text: "first", text_elements: [] },
+      { type: "image", url: `data:image/png;base64,${PNG_BASE64}` },
+      { type: "text", text: "[image]", text_elements: [] },
+      { type: "image", url: `data:image/gif;base64,${GIF_BASE64}` },
+    ],
+  ])
+  requestsValid(h.fake)
+  const shown = messages(h, sid).filter((m) => m.role === "user")
+  expect(shown.map((m) => m.parts.map(({ id: _, ...part }) => part))).toEqual([
+    [
+      { type: "text", text: "first" },
+      { type: "file", path: "shot.png", mime: "image/png", name: "shot.png", size: SHOT.bytes.length, missing: false },
+    ],
+    [{ type: "file", path: "image", mime: "image/gif", name: null, size: DOT.bytes.length, missing: false }],
+  ])
 })
 
 test("a message while starting leaves the session starting until the load", async () => {

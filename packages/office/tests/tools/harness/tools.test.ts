@@ -7,7 +7,7 @@ const H: Harness = { kind: "claude", title: "Claude Code", traced: "each tool ca
 
 test("the model names a session by the harness's kind, and the reply names it so", () => {
   expect(parseArgs(H, "send", { claude: "claude 2", message: "More." })).toEqual({
-    tool: "send", session: "claude 2", message: "More.", waitMs: 5_000,
+    tool: "send", session: "claude 2", message: "More.", images: [], waitMs: 5_000,
   })
   expect(parseArgs(H, "send", { codex: "codex 1", message: "More." })).toBe('send takes no argument "codex"')
   expect(parseArgs(H, "stop", {})).toBe("claude must be text")
@@ -22,9 +22,21 @@ test("an empty optional text reads as left out, as a null does; a required one i
   })
   expect(parseArgs(H, "history", { claude: "claude 1", query: null })).toMatchObject({ query: undefined })
   expect(parseArgs(H, "send", { claude: "", message: "More." })).toEqual({
-    tool: "send", session: "", message: "More.", waitMs: 5_000,
+    tool: "send", session: "", message: "More.", images: [], waitMs: 5_000,
   })
   expect(parseArgs(H, "start", { message: "" })).toBe("message must be text to tell Claude Code")
+})
+
+test("start and send take the ids of up to 20 images the chat was sent, each as text", () => {
+  expect(parseArgs(H, "start", { message: "Look.", images: ["ab12cd34ef56"] })).toEqual({
+    tool: "start", message: "Look.", images: ["ab12cd34ef56"], waitMs: 5_000,
+  })
+  expect(parseArgs(H, "send", { claude: "claude 1", message: "Look.", images: null })).toMatchObject({ images: [] })
+  const refused = "images must be a list of at most 20 image ids, each from an `[image <id>]` label"
+  for (const images of ["ab12cd34ef56", [""], [12], Array(21).fill("ab12cd34ef56")]) {
+    expect(parseArgs(H, "start", { message: "Look.", images })).toBe(refused)
+  }
+  expect(toolSpecs(H).send.parameters).toMatchObject({ properties: { images: { type: "array", maxItems: 20 } } })
 })
 
 test("an argument named after an inherited property, such as constructor or toString, is no argument a tool takes", () => {

@@ -2,14 +2,18 @@
  *  under the employee's permission, listed as the chat's instrument with its record in the chat's `claude/` folder;
  *  the owner's messages to Claude Code reach the employee's next reply; Esc and a stopped run reach a running turn;
  *  after an office restart, a session goes on from its record with `--resume`; on the fake Claude Code. */
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { EmployeeClaude } from "../../../src/features/chat/claude.ts"
+import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { speakers } from "../../../src/runtime/sessions/speakers.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { readClaudeRecord } from "../../../src/tools/claude/instrument.ts"
 import type { FakeClaudeScript } from "../../../src/testing/fake_claude.ts"
+import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
+import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import { waitFor } from "../../helpers.ts"
 import { fakeLlm, makeHarness } from "./helpers.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
@@ -33,6 +37,7 @@ async function instrumentOf(h: Claude, chat: SessionRecord) {
     folder: h.office.paths.sessionDir(chat.id),
     instruments: h.office.instruments,
     speakers: speakers(repo, chat),
+    runs: { folder: h.office.paths.runs, transcript: new Transcript(h.office.paths.runs) },
   })
   const tools = claude.tools()
   const call = async (name: keyof typeof tools, args: Record<string, unknown>, options = {}) =>
@@ -294,4 +299,53 @@ test("an office stop while the employee's message continues a Claude Code sessio
   const sent = await last("send", { claude: "claude 1", message: "Run the tests." })
   expect(sent).toMatchObject({ status: "idle" })
   expect(sent.output.at(-1)).toEqual({ author: "claude", text: "The tests pass too." })
+})
+
+const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+const SHOT: Image = { bytes: Buffer.from(PNG_BASE64, "base64"), mime: "image/png", name: "shot.png" }
+/** SHOT's id in its chat: the first 12 hex digits of its bytes' SHA-256. */
+const SHOT_ID = createHash("sha256").update(SHOT.bytes).digest("hex").slice(0, 12)
+/** A model Yian sends images to, served by the fake. */
+const SEES = { provider: "vllm", model: "gpt-4o" }
+
+/** minh's chat on a model that reads images, its replies scripted by `replies`, with Claude Code answering "A red
+ *  dot.", and the owner's image SHOT sent to it once the chat is idle. */
+async function shownImage(...replies: ScriptedReply[]) {
+  const fake = await fakeLlm()
+  fake.script({ content: "Seen." }, ...replies)
+  const h = await makeHarness(fake, { claude: true, llmConfig: SEES, connections: { second: "gpt-4o" } })
+  h.claude!.fake.set({ version: "2.1.325", turns: [[{ say: "A red dot." }]] })
+  const s = await h.harness.startSession("minh", h.folder, { openedBy: "ngocbh" })
+  await waitFor(() => h.store.getSession(s.id)?.status === "idle", { what: "the chat's first turn" })
+  await h.harness.prompt(s.id, "Look at this.", { by: "ngocbh", images: [SHOT] })
+  await waitFor(() => fake.requests().length === 1 && h.store.getSession(s.id)?.status === "idle", { what: "the reply" })
+  return { fake, h, s }
+}
+
+/** What the fake Claude Code was sent as the user's messages, in order. */
+const sentToClaude = (h: Awaited<ReturnType<typeof shownImage>>["h"]) =>
+  h.claude!.fake.log().filter((e) => e.dir === "in" && e.msg?.type === "user").map((e) => e.msg!.message.content)
+
+test("the employee sends Claude Code an image the owner sent the chat, by its label's id, after a fresh run too", async () => {
+  const start = { name: "claude_start", arguments: { message: "What is this?", images: [SHOT_ID], wait: 30 } }
+  const { fake, h, s } = await shownImage({ tool_calls: [start] }, { content: "Claude Code saw a red dot." })
+  await h.harness.setModel(s.id, "second", "gpt-4o")
+  await h.harness.prompt(s.id, "Ask Claude Code what it is.", { by: "ngocbh" })
+  await waitFor(() => fake.requests().length === 3, { what: "the reply to the tool's" })
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+  expect(sentToClaude(h)).toEqual([
+    [
+      { type: "text", text: '<authored_message author="@minh">\nWhat is this?\n</authored_message>' },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: PNG_BASE64 } },
+    ],
+  ])
+})
+
+test("an id that names no image of the chat is refused naming it, and Claude Code never starts", async () => {
+  const start = { name: "claude_start", arguments: { message: "What is this?", images: ["0123456789ab"] } }
+  const { fake, h, s } = await shownImage({ tool_calls: [start] }, { content: "No such image." })
+  await h.harness.prompt(s.id, "Ask Claude Code what it is.", { by: "ngocbh" })
+  await waitFor(() => fake.requests().length === 3, { what: "the reply to the tool's" })
+  expect(JSON.stringify(fake.requests()[2]!.messages)).toContain("no image 0123456789ab in this chat")
+  expect(h.claude!.fake.log().filter((e) => e.dir === "start")).toEqual([])
 })

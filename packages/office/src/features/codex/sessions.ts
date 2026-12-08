@@ -43,6 +43,7 @@ import { CodexSession, END_WAIT_MS, type InstrumentOf, REPLY_WAIT_MS, STOP_WAIT_
 import { instructions } from "../../runtime/sessions/speakers.ts"
 import type { ThreadEvents } from "../../tools/codex/instrument.ts"
 import { markInterrupted } from "../../tools/codex/record.ts"
+import type { SentImage } from "../../tools/harness/user.ts"
 import { authoredText } from "@ngocbh/yian"
 import {
   fenceIn,
@@ -356,12 +357,17 @@ export class CodexSessions implements SessionHarness {
 
   /** A message: `turn`, `steer` (a turn was running), or `queued` (until the thread is loaded). One to an instrument
    *  session an office restart cut off continues it first, through its chat's instrument. */
-  async prompt(sessionId: string, text: string, { by = null }: { by?: string | null } = {}) {
+  async prompt(
+    sessionId: string,
+    text: string | null,
+    { by = null, images = [] }: { by?: string | null; images?: readonly SentImage[] } = {},
+  ) {
     const session = this.#codexSession(sessionId)
-    for (const refusal of this.hooks.fire("promptCheck", session, text))
-      if (refusal) throw new HarnessError(422, "refused", String(refusal))
+    if (text !== null)
+      for (const refusal of this.hooks.fire("promptCheck", session, text))
+        if (refusal) throw new HarnessError(422, "refused", String(refusal))
     if (!this.#live.has(sessionId)) await continueFirst(this.#resumers.get(sessionId), by)
-    return this.#must(sessionId).prompt(text, { by })
+    return this.#must(sessionId).prompt(text, { by, images })
   }
 
   /** Lets a message to instrument session `id`, which an office restart cut off, continue it first through `resume`
@@ -372,8 +378,12 @@ export class CodexSessions implements SessionHarness {
   }
 
   /** A steer is a `prompt`: Codex steers a running turn by itself. */
-  async steer(sessionId: string, text: string, { by = null }: { by?: string | null } = {}) {
-    return this.prompt(sessionId, text, { by })
+  async steer(
+    sessionId: string,
+    text: string | null,
+    options: { by?: string | null; images?: readonly SentImage[] } = {},
+  ) {
+    return this.prompt(sessionId, text, options)
   }
 
   /** Esc. A Codex session interrupts its turn. Any other session has no live run here: a live one is left as it is

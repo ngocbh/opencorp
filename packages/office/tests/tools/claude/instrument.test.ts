@@ -19,6 +19,7 @@ import type {
   TurnEnded,
 } from "../../../src/tools/harness/instrument.ts"
 import { MAX_LIVE } from "../../../src/tools/harness/instrument.ts"
+import type { SentImage } from "../../../src/tools/harness/user.ts"
 import { Translator } from "../../../src/tools/claude/translate.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 
@@ -114,6 +115,10 @@ class Host implements HarnessHost {
 
   ended(note: TurnEnded): void {
     this.notes.push(note)
+  }
+
+  async images(): Promise<SentImage[]> {
+    return []
   }
 }
 

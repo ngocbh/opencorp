@@ -164,7 +164,8 @@ yourself.
 
 An employee's `person.yaml` lists the harnesses they use in `tools`, such as `tools: [yian, codex, claude]`. `yian`
 is the employee's own chat, on the Yian engine. They hand work to Codex if `tools` lists codex, and to Claude Code if
-it lists claude.
+it lists claude. They can send a session the images you sent them in the chat, up to 20 with a message: their model
+reads each image's id in a label beside it, such as `[image 4f2a9c01be7d: shot.png]`.
 
 - **Sessions.** The line under the prompt counts their live Codex and Claude Code sessions, running or idle. The
   picker's Sessions tab (↓, or "Open an instrument…" in the command list, ctrl+p) lists them, each marked Running,
@@ -194,7 +195,8 @@ it lists claude.
   (`claude 1 Claude Code · claude-opus-5-5 · as @you`). The harness reads each message with its author and is
   told your word wins: your employee reads what you told it with its next answer, and can't interrupt or stop a turn
   you started. A message you or your employee send while Claude Code works joins its turn once its running tool calls
-  finish.
+  finish. An image you paste there goes with your message, as in the chat, and the session shows its name, kind and
+  size.
 - **Esc.** Esc in your employee's chat stops your employee and the harness turn they were waiting on, and so does their
   run stopping (the cost cap, say); Esc in the session stops the harness's turn. Either Esc on a Codex turn also stops
   the commands that turn started and hadn't finished, which would otherwise go on after it; one an earlier turn left

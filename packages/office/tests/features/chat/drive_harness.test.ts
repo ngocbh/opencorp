@@ -8,6 +8,7 @@ import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { iterRunRecords, type RunLogEntry } from "@ngocbh/yian/run"
 import { EmployeeClaude } from "../../../src/features/chat/claude.ts"
+import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { EmployeeCodex } from "../../../src/features/chat/codex.ts"
 import type { EmployeeInstrument } from "../../../src/features/chat/instrument.ts"
 import { readFlow } from "../../../src/company/flow_yaml.ts"
@@ -113,6 +114,7 @@ async function employee(
     folder: h.office.paths.sessionDir(chat.id),
     instruments: h.office.instruments,
     speakers: speakers(repo, chat),
+    runs: { folder: h.office.paths.runs, transcript: new Transcript(h.office.paths.runs) },
   })
   return { chat, instrument }
 }

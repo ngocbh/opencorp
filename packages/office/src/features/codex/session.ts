@@ -7,6 +7,7 @@ import { UnsafeProfile, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import { type CodexProcess, CodexStartError } from "../../tools/codex/codex.ts"
 import { RpcClosed, RpcError, nameOf } from "../../tools/codex/rpc.ts"
 import type { ThreadEvents } from "../../tools/codex/instrument.ts"
+import { type SentImage, harnessText } from "../../tools/harness/user.ts"
 import { type Issued, NOT_AN_OPTION, NOT_A_NUMBER, TURNLESS, Translator, Unserved, Unshowable, declined } from "../../tools/codex/translate.ts"
 import type { CodexSessions } from "./sessions.ts"
 import { McpServersAdded, ProjectConfigLoads, checkLoaded, employeeLoad, ownerConfig } from "./thread.ts"
@@ -69,9 +70,26 @@ async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boo
   }
 }
 
-/** A message as `turn/start`'s input. */
-function input(text: string) {
-  return [{ type: "text", text, text_elements: [] }]
+/** One item of `turn/start`'s input: a text, or an image as a `data:` URL. */
+type UserInput = { type: "text"; text: string; text_elements: [] } | { type: "image"; url: string }
+
+/** A message as `turn/start`'s input: its text, then each image inline. */
+function input(text: string, images: readonly SentImage[]): UserInput[] {
+  const url = (image: SentImage) => `data:${image.mime};base64,${Buffer.from(image.bytes).toString("base64")}`
+  const inline = images.map((image) => ({ type: "image" as const, url: url(image) }))
+  return [{ type: "text", text, text_elements: [] }, ...inline]
+}
+
+/** The messages `queued`, in order, as one turn's input: the texts of messages one after another joined by a blank
+ *  line, and each image where its message put it. */
+function joined(queued: readonly UserInput[][]): UserInput[] {
+  const out: UserInput[] = []
+  for (const item of queued.flat()) {
+    const last = out.at(-1)
+    if (item.type !== "text" || last?.type !== "text") out.push(item)
+    else out[out.length - 1] = { ...last, text: `${last.text}\n\n${item.text}` }
+  }
+  return out
 }
 
 /** A JSON object from the wire: `any`, since its shape is whatever Codex sent. */
@@ -127,7 +145,8 @@ export class CodexSession {
   retiring: CodexProcess | null = null
   loading = false
   turnId: string | null = null
-  pending: string[] = []
+  /** The messages waiting for the load, each as its input. */
+  pending: UserInput[][] = []
   /** The current turn's messages as the live events built them: the turn in progress, or the last one until
    *  the next message starts one; nothing is kept after the session or the office ends. */
   turn: Message[] = []
@@ -203,17 +222,21 @@ export class CodexSession {
 
   /** A message from `by` (the opener when null): `turn`, `steer` (a turn was running), or `queued` (until the thread
    *  is loaded). */
-  async prompt(text: string, { by = null }: { by?: string | null } = {}): Promise<"turn" | "steer" | "queued"> {
+  async prompt(
+    text: string | null,
+    { by = null, images = [] }: { by?: string | null; images?: readonly SentImage[] } = {},
+  ): Promise<"turn" | "steer" | "queued"> {
     if (this.stopped || this.closed)
       // Office stop, or a failed load not dropped yet.
       throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live Codex app-server`)
     if (this.ending) throw new HarnessError(409, "ending", `session ${this.sessionId} is ending`)
     const author = by || this.author
-    this.translator.user(text, author)
+    this.translator.user(text ?? "", author, images)
+    const read = harnessText(text, images)
     // An instrument's two speakers: Codex reads each message inside its author's label.
-    text = this.instrument === null ? text : this.instrument.wire(text, author)
+    const message = input(this.instrument === null ? read : this.instrument.wire(read, author), images)
     if (this.loading || this.process === null) {
-      this.pending.push(text)
+      this.pending.push(message)
       // A restarted office, a dead app-server, or an unloaded thread.
       if (!this.loading) this.start({ resume: true })
       this.#settle()
@@ -222,7 +245,7 @@ export class CodexSession {
     const proc = this.process
     const busy = this.turnId !== null
     try {
-      return await this.#send(proc, text, busy)
+      return await this.#send(proc, message, busy)
     } catch (error) {
       // A refused message leaves the session idle (or waiting on a card).
       if (error instanceof HarnessError && this.turnId === null) this.#settle()
@@ -566,13 +589,13 @@ export class CodexSession {
         if (!sent && this.turnId === null) this.#settle()
         return
       }
-      const text = this.pending.join("\n\n")
+      const message = joined(this.pending)
       // A flush a reload posted finds no process if an exit was queued first, and fails as Python's: a narrow race.
       const proc = this.process!
       this.pending = []
       try {
         // Codex had unloaded the thread: the reload sends it.
-        if ((await this.#send(proc, text, sent)) === "queued") return
+        if ((await this.#send(proc, message, sent)) === "queued") return
         sent = true
       } catch (error) {
         if (!(error instanceof HarnessError)) throw error
@@ -591,7 +614,7 @@ export class CodexSession {
    *  reads it, since a turn reloads it: a project the owner trusted since the load refuses the message with the load's
    *  words, and so does an MCP server the owner added since, which the thread's override doesn't name, unless the
    *  employee may use it and Codex reaches it by URL, starting nothing (a program would start in their folder). */
-  async #send(proc: CodexProcess, text: string, busy: boolean): Promise<"turn" | "steer" | "queued"> {
+  async #send(proc: CodexProcess, message: UserInput[], busy: boolean): Promise<"turn" | "steer" | "queued"> {
     this.#sending++
     this.#settle()
     try {
@@ -599,7 +622,7 @@ export class CodexSession {
       const harmless = (name: string) => this.#serversAllowed.has(name) && !stdio.includes(name)
       const added = mcpServers.filter((name) => !this.#serversNamed.has(name) && !harmless(name))
       if (added.length > 0) throw new McpServersAdded(added)
-      const res = (await proc.rpc!.request("turn/start", { threadId: this.threadId, input: input(text) })) as Obj
+      const res = (await proc.rpc!.request("turn/start", { threadId: this.threadId, input: message })) as Obj
       const named = typeof res?.turn?.id === "string" ? (res.turn.id as string) : null
       // A new turn, unless Codex steered a turn already seen (running, or ended meanwhile) or this one's turn/started
       // was handled meanwhile: the session is busy until that comes. The id is only compared: notifications alone set
@@ -607,7 +630,7 @@ export class CodexSession {
       if (this.turnId === null && named !== null && !this.#seenTurns.has(named)) this.#unstarted = proc
     } catch (error) {
       if (error instanceof RpcError && NOT_LOADED.test(error.rpcMessage)) {
-        this.#reload(proc, text)
+        this.#reload(proc, message)
         return "queued"
       }
       if (error instanceof ProjectConfigLoads || error instanceof McpServersAdded) {
@@ -625,10 +648,10 @@ export class CodexSession {
     return busy ? "steer" : "turn"
   }
 
-  /** Codex unloaded the thread: closes its app-server, then loads the thread again; `text` waits for it. */
-  #reload(proc: CodexProcess, text: string): void {
+  /** Codex unloaded the thread: closes its app-server, then loads the thread again; `message` waits for it. */
+  #reload(proc: CodexProcess, message: UserInput[]): void {
     if (this.stopped || this.ending) return // office stop keeps the session for restore; an end closes it
-    this.pending.push(text)
+    this.pending.push(message)
     // Esc came while it was being sent: it stays unsent, and the load goes on.
     if (this.#interruptWanted) this.#dropQueued({ mark: true })
     if (this.process !== proc) {

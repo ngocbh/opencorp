@@ -13,6 +13,7 @@ import { isInstrumentNote, OFFICE } from "@opencorp/protocol"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
 import { EmployeeCodex } from "../../../src/features/chat/codex.ts"
+import { Transcript } from "../../../src/features/chat/transcript.ts"
 import type { InstrumentSessions } from "../../../src/features/chat/instrument.ts"
 import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { speakers } from "../../../src/runtime/sessions/speakers.ts"
@@ -823,6 +824,7 @@ function scriptedCodex() {
     const repo = loadRepo(await office.git.pin(session.repo_commit))
     const instrument = new EmployeeCodex({
       chat: session, sessions, folder, instruments: office.instruments, speakers: speakers(repo, session),
+      runs: { folder: office.paths.runs, transcript: new Transcript(office.paths.runs) },
     })
     made.push(instrument)
     return instrument

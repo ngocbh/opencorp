@@ -7,6 +7,7 @@ import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import type { Part } from "@opencorp/protocol"
 import { ClaudeSessions } from "../../../src/features/claude/sessions.ts"
+import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { ClaudeProcess, PLAIN_COMMANDS } from "../../../src/tools/claude/claude.ts"
 import { CLAUDE, readClaudeRecord } from "../../../src/tools/claude/instrument.ts"
@@ -277,6 +278,47 @@ test("an idle session's Claude Code stops, and the next message resumes the same
   expect(again!.flags!["session-id"]).toBeUndefined()
   // Each start's own fresh temp folder held its instructions.
   expect(again!.appended).toContain("Two people write to you in this session")
+})
+
+const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+const SHOT: Image = { bytes: Buffer.from(PNG_BASE64, "base64"), mime: "image/png", name: "shot.png" }
+const GIF_BASE64 = "R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs="
+const DOT: Image = { bytes: Buffer.from(GIF_BASE64, "base64"), mime: "image/gif", name: null }
+
+test("a message with images sent while Claude Code is stopped idle reaches it with them after the restart, and shows them as files", async () => {
+  const h = makeClaude({ idleMs: 200, script: { turns: [[{ say: "First." }], [{ say: "A red dot." }]] } })
+  const { heard, id } = await started(h)
+  await h.sessions.prompt(id, "One.", { by: "minh" })
+  await waitFor(() => heard.said().includes("First.") && status(h, id) === "idle", { what: "the first turn" })
+  await waitFor(() => h.sessions.get(id)!.proc === null, { what: "the idle stop" })
+  expect(await h.sessions.prompt(id, "What is this?", { by: "ngocbh", images: [SHOT, DOT] })).toBe("turn")
+  await waitFor(() => heard.said().includes("A red dot."), { what: "the resumed turn" })
+  expect(starts(h)).toHaveLength(2)
+  expect(users(h).at(-1)!.message.content).toEqual([
+    { type: "text", text: `<authored_message author="${OWNER}">\nWhat is this?\n</authored_message>` },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: PNG_BASE64 } },
+    { type: "image", source: { type: "base64", media_type: "image/gif", data: GIF_BASE64 } },
+  ])
+  const shown = h.sessions.messages(id).filter((m) => m.role === "user").at(-1)!
+  expect(shown.parts.map(({ id: _, ...part }) => part)).toEqual([
+    { type: "text", text: "What is this?" },
+    { type: "file", path: "shot.png", mime: "image/png", name: "shot.png", size: SHOT.bytes.length, missing: false },
+    { type: "file", path: "image", mime: "image/gif", name: null, size: DOT.bytes.length, missing: false },
+  ])
+})
+
+test("a message of images alone reaches Claude Code with their names inside its author's label", async () => {
+  const h = makeClaude({ script: { turns: [[{ say: "A red dot." }]] } })
+  const { heard, id } = await started(h)
+  await h.sessions.prompt(id, null, { by: "minh", images: [SHOT, DOT] })
+  await waitFor(() => heard.said().includes("A red dot."), { what: "the turn" })
+  expect(users(h)[0]!.message.content).toEqual([
+    { type: "text", text: '<authored_message author="@minh">\n[image: shot.png]\n[image]\n</authored_message>' },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: PNG_BASE64 } },
+    { type: "image", source: { type: "base64", media_type: "image/gif", data: GIF_BASE64 } },
+  ])
+  const shown = h.sessions.messages(id).find((m) => m.role === "user")!
+  expect(shown.parts.map((part) => part.type)).toEqual(["file", "file"])
 })
 
 test("Claude Code exiting on its own marks the turn interrupted, and the next message resumes it", async () => {

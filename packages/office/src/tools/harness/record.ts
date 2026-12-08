@@ -24,6 +24,7 @@ import { strerror } from "../../util/errors.ts"
 import { readRegular, tailRegular } from "../../util/files.ts"
 import { PrivateFileError, checkFolder, makePrivateFolder, replaceFile } from "../../util/private_files.ts"
 import type { Harness } from "./tools.ts"
+import { imageLabel } from "./user.ts"
 
 /** Who and what a harness session is, as its instrument starts it: its session's id, its name, who drives it, and the
  *  chat it is the instrument of. */
@@ -495,10 +496,14 @@ function isOwedNote(value: unknown): boolean {
   return typeof key === "string" && (text === undefined || typeof text === "string")
 }
 
-/** What a message says, as a person reads it: its texts, and why a turn failed. */
+/** What a message says, as a person reads it: its texts, its images by name, and why a turn failed. */
 function words(message: Message): string {
   return message.parts
-    .flatMap((part) => (part.type === "text" ? [part.text] : part.type === "error" ? [`[error] ${part.message}`] : []))
+    .flatMap((part) => {
+      if (part.type === "text") return [part.text]
+      if (part.type === "file") return [imageLabel(part.name ?? null)]
+      return part.type === "error" ? [`[error] ${part.message}`] : []
+    })
     .join("\n\n")
     .trim()
 }

@@ -19,6 +19,7 @@ import path from "node:path"
 import { type EmployeePermission, claudeStart, mcpCwd, promptFolder } from "../../runtime/sandbox/harness_profile.ts"
 import { which } from "../../util/env.ts"
 import { killGroup } from "../../util/proc.ts"
+import type { SentImage } from "../harness/user.ts"
 import { claudeInstructions, writeInstructions } from "./instructions.ts"
 import { mcpAllowRule, mcpServersOf, ownerMcpServers, writeMcpConfig } from "./mcp.ts"
 import { type Msg, StreamJson, isObj, nameOf } from "./stream.ts"
@@ -496,18 +497,26 @@ export class ClaudeProcess {
     return init
   }
 
-  /** Sends `text` as a user message, delivered as written: no `/command` runs and no `@path` is read from it
-   *  (`client_composed`). `priority` says when a message sent mid-turn reaches Claude; `uuid` is its id (a fresh one
-   *  by default), which a sender names to follow its lifecycle from before it is written. Resolves with its uuid once
-   *  written. */
+  /** Sends `text` as a user message, then each of `images` inline, delivered as written: no `/command` runs and no
+   *  `@path` is read from it (`client_composed`). `priority` says when a message sent mid-turn reaches Claude; `uuid`
+   *  is its id (a fresh one by default), which a sender names to follow its lifecycle from before it is written.
+   *  Resolves with its uuid once written. */
   async send(
     text: string,
-    { priority, uuid = randomUUID() }: { priority?: "now" | "next" | "later"; uuid?: string } = {},
+    {
+      priority,
+      uuid = randomUUID(),
+      images = [],
+    }: { priority?: "now" | "next" | "later"; uuid?: string; images?: readonly SentImage[] } = {},
   ): Promise<string> {
+    const inline = images.map((image) => ({
+      type: "image",
+      source: { type: "base64", media_type: image.mime, data: Buffer.from(image.bytes).toString("base64") },
+    }))
     await this.#stream().send({
       type: "user",
       uuid,
-      message: { role: "user", content: [{ type: "text", text }] },
+      message: { role: "user", content: [{ type: "text", text }, ...inline] },
       parent_tool_use_id: null,
       client_composed: true,
       ...(priority === undefined ? {} : { priority }),

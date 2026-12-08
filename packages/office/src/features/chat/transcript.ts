@@ -20,6 +20,7 @@ import { INTERRUPTED_TEXT } from "../../tools/codex/translate.ts"
 import { CHUNK, HUGE_LINE } from "../../runtime/runs/reader.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
+import { writtenText } from "./images.ts"
 
 export { INTERRUPTED_TEXT }
 
@@ -397,6 +398,24 @@ export class Transcript {
     if (typeof uri !== "string" || typeof media?.mime !== "string") return { by: send.by, file: null }
     const name = typeof media.name === "string" ? media.name : null
     return { by: send.by, file: new FileRef({ uri, mime: media.mime, name }) }
+  }
+
+  /** The file of each image of the run `runId`'s sends, read on from its log, in order: its uri in the run's `media`
+   *  folder, its mime and its sender's name for it. A media part that names no file of that folder gives none. */
+  files(runId: string): FileRef[] {
+    if (!safeRunId(runId)) return []
+    return this.read(runId).flatMap((segment) =>
+      [...segment.sends.values()].flatMap((send) =>
+        send.message.parts.flatMap((part) => {
+          const { mime, file, name } = part as { mime?: unknown; file?: { uri?: unknown }; name?: unknown }
+          const uri = file?.uri
+          if (part.type !== "media" || typeof uri !== "string" || !MEDIA_URI.test(uri) || typeof mime !== "string") {
+            return []
+          }
+          return [new FileRef({ uri, mime, name: typeof name === "string" ? name : null })]
+        }),
+      ),
+    )
   }
 
   /** Whether the run `runId`'s log holds a send under `key`, read on from it: the office's keyed sends, such as a
@@ -1211,12 +1230,13 @@ function assistantMessage(sessionId: string, runId: string, seq: number, at: str
 }
 
 /** The user message of `send` in the run `runId`, under the runs folder `runs`: its last text part, since earlier ones
- *  are the turn's context, then a file part for each of its images, as its file in the run is now. A send under an
- *  instrument's note key (`NOTE_KEY`) is that instrument's note, signed by it; any other names its human author.
+ *  are the turn's context, but never its images' label (`writtenText`), then a file part for each of its images, as
+ *  its file in the run is now. A send under an instrument's note key (`NOTE_KEY`) is that instrument's note, signed by
+ *  it; any other names its human author.
  *  `unread` says it still waits in the run's inbox, or in its queue for a send that went there (`queued`). */
 export function userMessage(sessionId: string, runId: string, send: Send, unread: boolean, runs: string): Message {
   const id = messageId(runId, send.seq)
-  const text = send.message.parts.findLast((part) => part.type === "text") as { text: string } | undefined
+  const text = writtenText(send.message.parts)
   const images = send.message.parts.filter((part) => part.type === "media")
   const files = images.flatMap((part, k) => filePart(runs, runId, `${id}:${k + 1}`, part))
   const shell = send.key ? NOTE_KEY.exec(send.key)?.[1] : undefined

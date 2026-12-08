@@ -7,11 +7,12 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { z } from "zod"
-import { type AnswerField, type ErrorPart, type Message, now, Question, type QuestionPage, type TextPart,
+import { type AnswerField, type ErrorPart, now, Question, type QuestionPage, type TextPart,
   type ToolPart } from "@opencorp/protocol"
 import { pyJson, splitLines } from "../../util/redact.ts"
 import { newId } from "../../util/ids.ts"
 import type { Card, HarnessEvent } from "../harness/adapter.ts"
+import { type SentImage, userMessage } from "../harness/user.ts"
 
 /** The longest command output a part keeps, in code points. */
 export const OUTPUT_MAX_CHARS = 20_000
@@ -129,9 +130,9 @@ export class Translator {
     this.live = new Live(sessionId, onEvent)
   }
 
-  /** Adds a user message; `author` is the human who sent it. A message mid-turn is a steer. */
-  user(text: string, author: string | null): void {
-    this.live.user(text, author)
+  /** Adds a user message with its `images`; `author` is the human who sent it. A message mid-turn is a steer. */
+  user(text: string, author: string | null, images: readonly SentImage[] = []): void {
+    this.live.user(text, author, images)
   }
 
   /** Office stop: stores each unfinished text with the marker and each running tool as interrupted. */
@@ -372,11 +373,9 @@ class Live {
 
   constructor(private readonly sessionId: string, private readonly emit: (e: HarnessEvent) => void) {}
 
-  user(text: string, author: string | null): void {
-    const message: Message = { id: newId(), session_id: this.sessionId, role: "user", author, unread: false,
-      parts: [{ id: newId(), type: "text", text }], created_at: now() }
+  user(text: string, author: string | null, images: readonly SentImage[]): void {
     for (const node of this.messages.keys()) this.steered.add(node)
-    this.emit({ type: "message", message })
+    this.emit({ type: "message", message: userMessage(this.sessionId, text, author, images) })
   }
 
   error(text: string): void {

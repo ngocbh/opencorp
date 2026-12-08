@@ -1,5 +1,6 @@
 /** The chat harness: a start, its run spec, what a start refuses, how it hands Codex sessions to the Codex sessions,
  *  its stop, the cost cap and provider changes (Python's `tests/chat/test_harness.py`). */
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
@@ -647,6 +648,38 @@ test("an image reaches a model that reads it, as a prompt, a queued message and 
   await waitFor(() => same(texts(h, id).slice(-1), ["Steer seen."]), { what: "the steered reply" })
 })
 
+/** The id the chat's model reads for `image`: the first 12 hex digits of its bytes' SHA-256. */
+const idOf = (image: Image) => createHash("sha256").update(image.bytes).digest("hex").slice(0, 12)
+
+/** The texts of the last user message of the model request `request`. */
+function lastTexts(request: Record<string, unknown>): string[] {
+  const users = (request.messages as { role: string; content: unknown }[]).filter((m) => m.role === "user")
+  const content = users.at(-1)!.content
+  if (typeof content === "string") return [content]
+  return (content as { type: string; text?: string }[]).filter((part) => part.type === "text").map((part) => part.text!)
+}
+
+test("the model reads a label naming each image by its id before the owner's text, which the transcript alone shows", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Seen." }, { content: "Both seen." })
+  const h = await makeHarness(fake, { llmConfig: SEES })
+  const { id } = await start(h)
+  expect(await h.harness.prompt(id, "see", { images: [IMAGE, GIF] })).toBe("turn")
+  const label = `[image ${idOf(IMAGE)}: shot.png]\n[image ${idOf(GIF)}]`
+  const said = lastTexts((await fake.waitForRequests(1))[0]!).join("\n")
+  expect(said.indexOf(label)).toBeGreaterThan(-1)
+  expect(said.indexOf(label)).toBeLessThan(said.lastIndexOf("see"))
+  await waitFor(() => status(h, id) === "idle", { what: "the reply" })
+  expect(await h.harness.prompt(id, null, { images: [GIF] })).toBe("turn")
+  expect(lastTexts((await fake.waitForRequests(2))[1]!).join("\n")).toContain(`[image ${idOf(GIF)}]`)
+  await waitFor(() => status(h, id) === "idle", { what: "the second reply" })
+  const shown = (await h.harness.messages(id)).filter((message) => message.role === "user")
+  expect(shown.map((message) => message.parts.map((part) => (part.type === "text" ? part.text : part.type)))).toEqual([
+    ["see", "file", "file"],
+    ["file"],
+  ])
+})
+
 test("a message with images never answers the model's question: it is a message, and the question stays open", async () => {
   const fake = await fakeLlm()
   fake.script({ tool_calls: [{ name: "company_ask_question", arguments: { question: "Which?" } }] }, { content: "Done." })
@@ -725,22 +758,20 @@ test.each(["Esc", "a move to the queue"] as const)(
 )
 
 test.each(["codex", "claude"] as const)(
-  "a %s session takes no images, and its harness hears nothing",
+  "a %s session's harness gets each message's images, with its text or alone, but keeps no queue",
   async (harness) => {
     const h = await makeHarness(await fakeLlm(), { [harness]: true })
     const chat = await stored(h, { opened_by: CEO })
     const instrument = await stored(h, { harness, kind: "instrument", instrument_of: chat.id, opened_by: CEO })
     const sessions = harness === "codex" ? h.codex!.sessions : h.claude!.sessions
-    const heard = [spyOn(sessions, "prompt"), spyOn(sessions, "steer")]
+    const heard = [spyOn(sessions, "prompt").mockResolvedValue("turn"), spyOn(sessions, "steer").mockResolvedValue("steer")]
     for (const send of [h.harness.prompt.bind(h.harness), h.harness.steer.bind(h.harness)]) {
-      for (const text of ["see", null]) {
-        const refused = await rejection(send(instrument.id, text, { by: CEO, images: [IMAGE] }))
-        expect([refused.status, refused.code]).toEqual([422, "not_supported"])
-      }
+      for (const text of ["see", null]) await send(instrument.id, text, { by: CEO, images: [IMAGE] })
     }
     const queued = await rejection(h.harness.queue(instrument.id, "see", { by: CEO, images: [IMAGE] }))
     expect([queued.status, queued.code]).toEqual([422, "not_supported"])
-    expect(heard.map((spy) => spy.mock.calls.length)).toEqual([0, 0])
+    const sent = (text: string | null): unknown[] => [instrument.id, text, { by: CEO, images: [IMAGE] }]
+    expect(heard.map((spy): unknown[] => spy.mock.calls)).toEqual([[sent("see"), sent(null)], [sent("see"), sent(null)]])
   },
 )
 
