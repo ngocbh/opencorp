@@ -297,7 +297,8 @@ export const CreateSessionRequest = z.strictObject({
 export type CreateSessionRequest = z.input<typeof CreateSessionRequest>
 
 /** An image sent with a message: its bytes as padded base64, the mime its sender names, and its file name. The
- *  office reads the mime from the bytes and checks the limits (`MAX_IMAGE_BASE64`, `MAX_ATTACHMENT_BYTES`). */
+ *  office reads the mime from the bytes, checks the limits (`MAX_ATTACHMENT_BYTES`, `MAX_IMAGE_PIXELS`), and shrinks
+ *  an image to fit `MAX_IMAGE_SIDE` and `MAX_IMAGE_BASE64`. */
 export const Attachment = z.strictObject({
   data: z.string().min(1),
   mime: z.string().min(1),

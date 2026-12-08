@@ -427,6 +427,28 @@ license, the upstream paths and commit, and our paths.
   `packages/session-ui/src/timeline-next/tools/thought.tsx` and `packages/session-ui/src/tools/tool-renderer.tsx`
   (`FileDiffFold`, `scrollParent`), read at commit `4332e24f` (2026-11-22).
 - **Ours:** `packages/app/src/runs/call.tsx` (`ToolCard`, `Thought`, `LongText`, `scrollParent`).
+- **What:** its image resizer, ported without Effect: Photon on a worker thread, one image at a time, ended after 10 s
+  idle, on the main thread when the thread can't start; and its fit of an image to a box and a base64 budget, scaled
+  to the box, then JPEG at falling quality and PNG, PNG first for a transparent or tiny image, then a quarter smaller
+  each side, up to 32 sizes. Adapted: an image that already fits is never re-encoded, and a thread that fails an image
+  answers it as unavailable. Also its patch to Photon's glue, copied with the global renamed, so a compiled binary
+  reads Photon's embedded `.wasm`.
+- **Upstream:** `packages/core/src/image/photon.ts`, `packages/core/src/image/photon-normalize.ts`,
+  `packages/core/src/image/photon-worker.ts`, `packages/core/src/image/photon-wasm.bun.ts` and
+  `patches/@silvia-odwyer%2Fphoton-node@0.3.4.patch`, read at commit `ea886377` (`sst/opencode`).
+- **Ours:** `packages/office/src/runtime/sessions/resize/photon.ts`, `packages/office/src/runtime/sessions/resize/normalize.ts`,
+  `packages/office/src/runtime/sessions/resize/thread.ts`,
+  `packages/office/patches/@silvia-odwyer%2Fphoton-node@0.3.4.patch`.
+
+## Photon
+
+- **What:** `@silvia-odwyer/photon-node` 0.3.4, the office's image resizer: its JavaScript glue, patched (see OpenCode
+  above), and its WebAssembly module are bundled into the compiled `opencorp`.
+- **Upstream:** https://github.com/silvia-odwyer/photon, as published to npm.
+- **Ours:** `packages/office/src/runtime/sessions/resize/` loads it; `packages/office/patches/@silvia-odwyer%2Fphoton-node@0.3.4.patch` changes it.
+- **License:** Apache-2.0, "Copyright 2023, Silvia O'Dwyer". The full text is the package's `LICENSE.md`
+  (`node_modules/@silvia-odwyer/photon-node/LICENSE.md` once installed), and
+  https://www.apache.org/licenses/LICENSE-2.0.
 
 ## Paperclip
 
