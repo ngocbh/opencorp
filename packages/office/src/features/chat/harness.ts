@@ -977,8 +977,8 @@ export class ChatHarness implements SessionHarness {
   }
 
   /** A message from `by` (`SessionActor.prompt`); an SOP thread's goes to its `inbox` (null: its message inbox). A
-   *  Codex or Claude Code session takes no `inbox`: 422 `not_supported`. A message with `images` is refused 422
-   *  `not_supported` in a Codex or Claude Code session or a side chat. */
+   *  Codex or Claude Code session takes no `inbox`: 422 `not_supported`; its harness gets the message's `images`
+   *  inline. A side chat refuses `images` 422 `not_supported`. */
   async prompt(
     sessionId: string,
     text: string | null,
@@ -995,13 +995,11 @@ export class ChatHarness implements SessionHarness {
     if (kind === "side") await this.#mayDiscuss(sessionId, by)
     const claude = this.#claudeFor(sessionId)
     const codex = claude ? undefined : this.#codexFor(sessionId)
-    if (text === null || images.length > 0) {
-      this.#takesImages(sessionId)
-      return this.#actor(sessionId).prompt(text, { by, inbox, images })
-    }
     if (inbox !== null && (claude || codex)) throw new HarnessError(422, "not_supported", "this session has no inboxes")
-    if (claude) return claude.prompt(sessionId, text, { by })
-    return codex ? codex.prompt(sessionId, text, { by }) : this.#actor(sessionId).prompt(text, { by, inbox })
+    if (claude) return claude.prompt(sessionId, text, { by, images })
+    if (codex) return codex.prompt(sessionId, text, { by, images })
+    if (text === null || images.length > 0) this.#takesImages(sessionId)
+    return this.#actor(sessionId).prompt(text, { by, inbox, images })
   }
 
   /** `text` from an SOP thread session `starterId` started (its end, or a question it asks), for that session's
@@ -1262,12 +1260,10 @@ export class ChatHarness implements SessionHarness {
     if (kind === "side") await this.#mayDiscuss(sessionId, by)
     const claude = this.#claudeFor(sessionId)
     const codex = claude ? undefined : this.#codexFor(sessionId)
-    if (text === null || images.length > 0) {
-      this.#takesImages(sessionId)
-      return this.#actor(sessionId).steer(text, { by, images })
-    }
-    if (claude) return claude.steer(sessionId, text, { by })
-    return codex ? codex.steer(sessionId, text, { by }) : this.#actor(sessionId).steer(text, { by })
+    if (claude) return claude.steer(sessionId, text, { by, images })
+    if (codex) return codex.steer(sessionId, text, { by, images })
+    if (text === null || images.length > 0) this.#takesImages(sessionId)
+    return this.#actor(sessionId).steer(text, { by, images })
   }
 
   /** A message from `by` for the chat's next turn (`SessionActor.queue`); anyone who may prompt may queue. A Codex or
@@ -1282,15 +1278,11 @@ export class ChatHarness implements SessionHarness {
     return this.#actor(sessionId).queue(text, { by, images })
   }
 
-  /** 422 `not_supported` unless session `sessionId` may be sent images: a Codex or Claude Code session and a side
-   *  chat take none. The session actor refuses the rest it can't take. */
+  /** 422 `not_supported` unless session `sessionId`'s actor may be sent images: a side chat takes none. The session
+   *  actor refuses the rest it can't take. */
   #takesImages(sessionId: string): void {
     const session = this.store.getSession(sessionId)
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
-    if (session.harness !== "yian") {
-      const name = session.harness === "claude" ? "Claude Code" : "Codex"
-      throw new HarnessError(422, "not_supported", `a ${name} session takes no images`)
-    }
     if (session.kind === "side") throw new HarnessError(422, "not_supported", "a side chat takes no images")
   }
 

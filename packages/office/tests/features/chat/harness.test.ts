@@ -725,22 +725,20 @@ test.each(["Esc", "a move to the queue"] as const)(
 )
 
 test.each(["codex", "claude"] as const)(
-  "a %s session takes no images, and its harness hears nothing",
+  "a %s session's harness gets each message's images, with its text or alone, but keeps no queue",
   async (harness) => {
     const h = await makeHarness(await fakeLlm(), { [harness]: true })
     const chat = await stored(h, { opened_by: CEO })
     const instrument = await stored(h, { harness, kind: "instrument", instrument_of: chat.id, opened_by: CEO })
     const sessions = harness === "codex" ? h.codex!.sessions : h.claude!.sessions
-    const heard = [spyOn(sessions, "prompt"), spyOn(sessions, "steer")]
+    const heard = [spyOn(sessions, "prompt").mockResolvedValue("turn"), spyOn(sessions, "steer").mockResolvedValue("steer")]
     for (const send of [h.harness.prompt.bind(h.harness), h.harness.steer.bind(h.harness)]) {
-      for (const text of ["see", null]) {
-        const refused = await rejection(send(instrument.id, text, { by: CEO, images: [IMAGE] }))
-        expect([refused.status, refused.code]).toEqual([422, "not_supported"])
-      }
+      for (const text of ["see", null]) await send(instrument.id, text, { by: CEO, images: [IMAGE] })
     }
     const queued = await rejection(h.harness.queue(instrument.id, "see", { by: CEO, images: [IMAGE] }))
     expect([queued.status, queued.code]).toEqual([422, "not_supported"])
-    expect(heard.map((spy) => spy.mock.calls.length)).toEqual([0, 0])
+    const sent = (text: string | null): unknown[] => [instrument.id, text, { by: CEO, images: [IMAGE] }]
+    expect(heard.map((spy): unknown[] => spy.mock.calls)).toEqual([[sent("see"), sent(null)], [sent("see"), sent(null)]])
   },
 )
 
