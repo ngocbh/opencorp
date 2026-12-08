@@ -3,7 +3,8 @@
  *  trust. Each harness names itself (`Harness`); the rest is the same for every one.
  *
  *  **The host binds the trust**: each session is its own harness session, opened under the employee's permission (the
- *  host's `open`), on the harness's own login, asking nothing. The model names only the message.
+ *  host's `open`), on the harness's own login, asking nothing. The model names only the message, and the images the
+ *  chat was sent that go with it, which the host finds (`images`).
  *
  *  **Two speakers.** The owner can open a session and write to the harness too. Every message carries its author,
  *  which the host labels for the harness and the record alike (`label`), and the owner's word wins: the driver can't
@@ -51,6 +52,7 @@ import type { HarnessEvent } from "./adapter.ts"
 import { HarnessRecord, type RecordFile, type Said, loadRecords, saveNextName } from "./record.ts"
 import { type Entry as Shown, type Harness, type Parsed, parseArgs, refusalText, type Reply, type ReplyStatus,
   replyText, type ToolName, TOOLS, toolSpecs } from "./tools.ts"
+import type { SentImage } from "./user.ts"
 
 /** A turn a reply said runs on has ended: its note, as the model reads it, and its session's name. `key` names the turn
  *  alone (`<kind>:<session id>:<n>`, the session's nth turn), so a note sent again is the same note. */
@@ -93,10 +95,10 @@ export interface ThreadEvents {
 
 /** One harness session as its host opened it. */
 export interface HarnessThread {
-  /** Sends `text` as the driver's: a new turn, a steer of the running one, or queued until the session loads. Its
-   *  user message is written (`ThreadEvents.event`) before this returns; rejects, with words the agent can act on,
-   *  when the session takes no message. */
-  send(text: string): Promise<unknown>
+  /** Sends `text` and `images` as the driver's: a new turn, a steer of the running one, or queued until the session
+   *  loads. Its user message is written (`ThreadEvents.event`) before this returns; rejects, with words the agent can
+   *  act on, when the session takes no message. */
+  send(text: string, images: readonly SentImage[]): Promise<unknown>
   /** Interrupts the running turn. */
   interrupt(): Promise<void>
   /** Ends the session: a running turn is interrupted and the harness closes. */
@@ -145,6 +147,9 @@ export interface HarnessHost {
   remove(id: string): void
   /** Gets the note of a turn a reply said runs on, once it ends (see the module). */
   ended(note: TurnEnded): void
+  /** The images the chat was sent that `ids` name, in order; rejects, naming the id, when one names no image of the
+   *  chat, or more than one, or its file is gone. */
+  images(ids: readonly string[]): Promise<SentImage[]>
 }
 
 /** A tool as the model calls it: an `OfficeTool`, by its shape. `interrupted` is the owner's Esc in the chat, and
@@ -443,7 +448,7 @@ export class HarnessInstrument {
       return await this.queue(entry, () => {
         switch (parsed.tool) {
           case "send":
-            return this.send(entry, parsed.message, parsed.waitMs, signals)
+            return this.sendImages(entry, parsed, signals)
           case "interrupt":
             return this.interrupt(entry)
           case "stop":
@@ -462,6 +467,12 @@ export class HarnessInstrument {
   private async start(parsed: Parsed & { tool: "start" }, signals: Signals): Promise<string> {
     const full = this.full("starting another")
     if (full !== null) return refusalText(full)
+    let images: SentImage[]
+    try {
+      images = await this.host.images(parsed.images)
+    } catch (error) {
+      return refusalText((error as Error).message)
+    }
     const id = newId()
     const { kind, title } = this.harness
     const name = `${kind} ${++this.made}`
@@ -496,7 +507,7 @@ export class HarnessInstrument {
         void entry.thread.stop().catch(() => {})
         return this.reply(entry, { refused: this.closed ? this.notes.closed : NOT_SENT_CUT })
       }
-      return await this.send(entry, parsed.message, parsed.waitMs, signals)
+      return await this.send(entry, parsed.message, images, parsed.waitMs, signals)
     })
   }
 
@@ -572,9 +583,27 @@ export class HarnessInstrument {
     return null
   }
 
-  /** Sends `message` as the driver's, then waits for the turn that takes it; nothing is sent once the owner has
-   *  interrupted the call. A session an earlier office left continues first. */
-  private async send(entry: Entry, message: string, waitMs: number, signals: Signals): Promise<string> {
+  /** The driver's `send`: the chat's images it names, then the message with them; nothing is sent when one can't be
+   *  found. */
+  private async sendImages(entry: Entry, parsed: Parsed & { tool: "send" }, signals: Signals): Promise<string> {
+    let images: SentImage[]
+    try {
+      images = await this.host.images(parsed.images)
+    } catch (error) {
+      return this.reply(entry, { refused: (error as Error).message })
+    }
+    return this.send(entry, parsed.message, images, parsed.waitMs, signals)
+  }
+
+  /** Sends `message` and `images` as the driver's, then waits for the turn that takes it; nothing is sent once the
+   *  owner has interrupted the call. A session an earlier office left continues first. */
+  private async send(
+    entry: Entry,
+    message: string,
+    images: readonly SentImage[],
+    waitMs: number,
+    signals: Signals,
+  ): Promise<string> {
     if (entry.restored) {
       const not = await this.continue(entry, signals)
       if (not !== null) return this.reply(entry, not.refused === undefined ? {} : { refused: not.refused })
@@ -584,7 +613,7 @@ export class HarnessInstrument {
     if (signals.cut.aborted) return this.reply(entry, { refused: NOT_SENT_CUT })
     const before = entry.sent.length
     try {
-      await entry.thread.send(message)
+      await entry.thread.send(message, images)
     } catch (error) {
       return this.reply(entry, { refused: (error as Error).message })
     }

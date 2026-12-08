@@ -4,9 +4,11 @@
  *  `<kind>/<session id>/` folder. After an office restart, a session the stop cut off continues on the employee's next
  *  message, the same child session on the harness's own session (its sessions' `resumeInstrument`). The note of a turn
  *  the employee was told runs on, once it ends, goes to the session's actor (`onEnded`), and after a restart the actor
- *  holds a note of each one still owed (`restoreHarnessNotes`). */
+ *  holds a note of each one still owed (`restoreHarnessNotes`). The images the employee sends with a message are the
+ *  chat's own, found by their ids in its runs (`chatImages`). */
 import fs from "node:fs"
 import path from "node:path"
+import { type FileRef, readRunMedia } from "@ngocbh/yian/run"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 import type { SessionRecord, Store } from "../../runtime/store/store.ts"
@@ -22,7 +24,9 @@ import {
 } from "../../tools/harness/instrument.ts"
 import { loadRecord } from "../../tools/harness/record.ts"
 import type { Harness } from "../../tools/harness/tools.ts"
+import type { SentImage } from "../../tools/harness/user.ts"
 import { checkFolder, makePrivateFolder } from "../../util/private_files.ts"
+import type { Transcript } from "./transcript.ts"
 
 /** The office's sessions of one harness, where each of a chat's instrument sessions runs. */
 export interface InstrumentSessions {
@@ -41,7 +45,11 @@ export interface InstrumentSessions {
   ): Promise<unknown>
   /** Lets the owner's message to session `id`, which an office restart cut off, continue it through `resume`. */
   resumable(id: string, resume: ((by: string | null) => Promise<void>) | null): void
-  prompt(sessionId: string, text: string, options: { by: string | null }): Promise<unknown>
+  prompt(
+    sessionId: string,
+    text: string,
+    options: { by: string | null; images: readonly SentImage[] },
+  ): Promise<unknown>
   interrupt(sessionId: string): Promise<void>
   end(sessionId: string): Promise<void>
 }
@@ -58,6 +66,46 @@ export interface EmployeeInstrumentOptions {
   readonly instruments: Pick<Instruments, "add" | "updated" | "remove">
   /** The chat's owner, and how each author is named (`speakers`). */
   readonly speakers: { readonly owner: string | null; label(author: string | null): string }
+  /** The office's runs folder, and the transcript that reads their logs: where the chat's images are found. */
+  readonly runs: { readonly folder: string; readonly transcript: Pick<Transcript, "files"> }
+}
+
+/** The images of the chat whose runs are `runIds` that `ids` name, in order: each the image of a message to the chat
+ *  whose file's name, its bytes' SHA-256, starts with the id, read from the newest run that holds it, under the runs
+ *  folder `runs.folder`. Rejects, naming the id, when one names no image of the chat, or more than one, or its file is
+ *  gone. */
+export async function chatImages(
+  runs: EmployeeInstrumentOptions["runs"],
+  runIds: readonly string[],
+  ids: readonly string[],
+): Promise<SentImage[]> {
+  if (ids.length === 0) return []
+  const found = new Map<string, { runId: string; file: FileRef }>()
+  for (const runId of [...runIds].reverse()) {
+    for (const file of runs.transcript.files(runId)) {
+      if (!found.has(file.uri)) found.set(file.uri, { runId, file })
+    }
+  }
+  const images: SentImage[] = []
+  for (const id of ids) {
+    const named = [...found.values()].filter(({ file }) => path.posix.basename(file.uri).startsWith(id))
+    if (named.length === 0) {
+      throw new Error(`no image ${id} in this chat: name one by the id in its \`[image <id>]\` label`)
+    }
+    if (named.length > 1) {
+      throw new Error(`${id} names more than one image in this chat: give the whole id from its label`)
+    }
+    const { runId, file } = named[0]!
+    let bytes: Buffer
+    try {
+      bytes = await readRunMedia(path.join(runs.folder, runId, "log.jsonl"), file)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      throw new Error(`image ${id} is no longer stored`)
+    }
+    images.push({ bytes, mime: file.mime!, name: file.name })
+  }
+  return images
 }
 
 /** The notes a restart may have cost the chat at `folder`: each note of a turn's end a Codex or Claude Code session's
@@ -117,7 +165,7 @@ export class EmployeeInstrument {
           throw error
         }
         return {
-          send: (text) => sessions.prompt(id, text, { by: driver }),
+          send: (text, images) => sessions.prompt(id, text, { by: driver, images }),
           interrupt: () => sessions.interrupt(id),
           stop: () => sessions.end(id),
           harnessSessionId: () => sessions.store.getSession(id)?.harness_session_id ?? null,
@@ -137,6 +185,7 @@ export class EmployeeInstrument {
       changed: (id) => instruments.updated(chat.id, id),
       remove: (id) => instruments.remove(chat.id, id),
       ended: (note) => this.#onEnded?.(note),
+      images: (ids) => chatImages(o.runs, sessions.store.getSession(chat.id)?.run_ids ?? [], ids),
     })
   }
 

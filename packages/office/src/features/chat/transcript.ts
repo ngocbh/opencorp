@@ -400,6 +400,24 @@ export class Transcript {
     return { by: send.by, file: new FileRef({ uri, mime: media.mime, name }) }
   }
 
+  /** The file of each image of the run `runId`'s sends, read on from its log, in order: its uri in the run's `media`
+   *  folder, its mime and its sender's name for it. A media part that names no file of that folder gives none. */
+  files(runId: string): FileRef[] {
+    if (!safeRunId(runId)) return []
+    return this.read(runId).flatMap((segment) =>
+      [...segment.sends.values()].flatMap((send) =>
+        send.message.parts.flatMap((part) => {
+          const { mime, file, name } = part as { mime?: unknown; file?: { uri?: unknown }; name?: unknown }
+          const uri = file?.uri
+          if (part.type !== "media" || typeof uri !== "string" || !MEDIA_URI.test(uri) || typeof mime !== "string") {
+            return []
+          }
+          return [new FileRef({ uri, mime, name: typeof name === "string" ? name : null })]
+        }),
+      ),
+    )
+  }
+
   /** Whether the run `runId`'s log holds a send under `key`, read on from it: the office's keyed sends, such as a
    *  move's. */
   keyed(runId: string, key: string): boolean {

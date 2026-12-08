@@ -16,6 +16,7 @@ import {
 } from "../../../src/tools/codex/instrument.ts"
 import { restoreHarnessNotes } from "../../../src/features/chat/instrument.ts"
 import { type Clock, HarnessStopping, type TurnEnded } from "../../../src/tools/harness/instrument.ts"
+import type { SentImage } from "../../../src/tools/harness/user.ts"
 import { OWED_MAX } from "../../../src/tools/harness/record.ts"
 import { readCodexRecord } from "../../../src/tools/codex/record.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -166,6 +167,10 @@ class Host implements CodexHost {
   remove(instrumentId: string): void {
     this.listed.delete(instrumentId)
     this.removed.push(instrumentId)
+  }
+
+  async images(): Promise<SentImage[]> {
+    return []
   }
 }
 

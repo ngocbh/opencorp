@@ -2,10 +2,13 @@
  *  employee's permission, listed as the chat's instrument with its record in the chat's `codex/` folder, and the
  *  owner's messages to Codex reach the employee's next reply; after an office restart, a session goes on from its
  *  record and its thread; on the fake app-server. */
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { EmployeeCodex } from "../../../src/features/chat/codex.ts"
+import { Transcript } from "../../../src/features/chat/transcript.ts"
+import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import { speakers } from "../../../src/runtime/sessions/speakers.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { readCodexRecord } from "../../../src/tools/codex/record.ts"
@@ -39,6 +42,7 @@ async function instrumentOf(h: Codex, chat: SessionRecord) {
     folder: h.office.paths.sessionDir(chat.id),
     instruments: h.office.instruments,
     speakers: speakers(repo, chat),
+    runs: { folder: h.office.paths.runs, transcript: new Transcript(h.office.paths.runs) },
   })
   const tools = codex.tools()
   const call = async (name: keyof typeof tools, args: Record<string, unknown>) =>
@@ -443,4 +447,29 @@ test("only the chat's approver may write in its Codex session; after a restart t
   })
   expect(h.codex!.fake.calls("thread/resume")).toMatchObject([{ threadId: "thr_1" }])
   expect(JSON.stringify(h.codex!.fake.calls("turn/start"))).not.toContain("Delete the tests.")
+})
+
+const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+const SHOT: Image = { bytes: Buffer.from(PNG_BASE64, "base64"), mime: "image/png", name: "shot.png" }
+
+test("the employee sends Codex an image the owner sent the chat, by the id its label gives", async () => {
+  const id = createHash("sha256").update(SHOT.bytes).digest("hex").slice(0, 12)
+  const fake = await fakeLlm()
+  fake.script(
+    { content: "Seen." },
+    { tool_calls: [{ name: "codex_start", arguments: { message: "Look around.", wait: 30 } }] },
+    { tool_calls: [{ name: "codex_send", arguments: { codex: "codex 1", message: "What is this?", images: [id], wait: 30 } }] },
+    { content: "Codex saw a red dot." },
+  )
+  const h = await makeHarness(fake, { codex: true, llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  h.codex!.fake.script([fc.agentMessage("a1", "Looked."), fc.agentMessage("a2", "A red dot.")])
+  const s = await h.harness.startSession("minh", h.folder, { openedBy: "ngocbh" })
+  await waitFor(() => h.store.getSession(s.id)?.status === "idle", { what: "the chat's first turn" })
+  await h.harness.prompt(s.id, "Look at this.", { by: "ngocbh", images: [SHOT] })
+  await waitFor(() => fake.requests().length === 1 && h.store.getSession(s.id)?.status === "idle", { what: "the reply" })
+  await h.harness.prompt(s.id, "Ask Codex what it is.", { by: "ngocbh" })
+  await waitFor(() => fake.requests().length === 4, { what: "the reply to codex_send's" })
+  const inputs = (h.codex!.fake.calls("turn/start") as { input: { type: string; url?: string }[] }[]).map((p) => p.input)
+  const images = inputs.map((input) => input.filter((item) => item.type === "image"))
+  expect(images).toEqual([[], [{ type: "image", url: `data:image/png;base64,${PNG_BASE64}` }]])
 })

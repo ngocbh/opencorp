@@ -918,6 +918,7 @@ export class ChatHarness implements SessionHarness {
       folder: this.office.paths.sessionDir(session.id),
       instruments: this.office.instruments,
       speakers: speakers(repo, session),
+      runs: { folder: this.office.paths.runs, transcript: this.transcript },
     }
     const { codex: codexes, claude: claudes } = this.office
     const codex =

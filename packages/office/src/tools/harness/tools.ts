@@ -2,7 +2,7 @@
  *  and the rest): the five tools' descriptions and parameters, how their arguments are read, and the one JSON object
  *  each reply is. The JSON form keeps the harness's words from posing as the reply's own fields. Each harness names
  *  itself (`Harness`); the rest is the same for every one. */
-import type { ToolPart } from "@opencorp/protocol"
+import { MAX_ATTACHMENTS, type ToolPart } from "@opencorp/protocol"
 
 export const TOOLS = ["start", "send", "interrupt", "stop", "history"] as const
 export type ToolName = (typeof TOOLS)[number]
@@ -27,10 +27,17 @@ export interface Harness {
 const WAIT_DEFAULT_S = 5
 const WAIT_MAX_S = 120
 
-/** The model's tool arguments, read; `session` is the session's name, and `waitMs` the capped wait. */
+/** The model's tool arguments, read; `session` is the session's name, `images` the ids of the chat's images to send
+ *  with the message, and `waitMs` the capped wait. */
 export type Parsed =
-  | { readonly tool: "start"; readonly message: string; readonly waitMs: number }
-  | { readonly tool: "send"; readonly session: string; readonly message: string; readonly waitMs: number }
+  | { readonly tool: "start"; readonly message: string; readonly images: readonly string[]; readonly waitMs: number }
+  | {
+      readonly tool: "send"
+      readonly session: string
+      readonly message: string
+      readonly images: readonly string[]
+      readonly waitMs: number
+    }
   | { readonly tool: "interrupt" | "stop"; readonly session: string }
   | {
       readonly tool: "history"
@@ -103,9 +110,16 @@ function parameters(h: Harness) {
   }
   const session = { [h.kind]: { type: "string", description: `The ${h.title} session, by name: "${h.kind} 1".` } }
   const message = { type: "string", description: `What to tell ${h.title}.` }
+  const images = {
+    type: "array",
+    items: { type: "string" },
+    maxItems: MAX_ATTACHMENTS,
+    description:
+      `Images the chat was sent, to send ${h.title} with the message: each by the id in its \`[image <id>]\` label.`,
+  }
   return {
-    start: object({ message, wait }, ["message"]),
-    send: object({ ...session, message, wait }, [h.kind, "message"]),
+    start: object({ message, images, wait }, ["message"]),
+    send: object({ ...session, message, images, wait }, [h.kind, "message"]),
     interrupt: object(session, [h.kind]),
     stop: object(session, [h.kind]),
     history: object(
@@ -172,9 +186,21 @@ export function parseArgs(h: Harness, tool: ToolName, args: Record<string, unkno
     if (typeof trace !== "boolean") return "trace must be true or false"
     return { tool, session, from, query, trace, waitMs }
   }
-  const { message } = given
+  const { message, images = [] } = given
   if (typeof message !== "string" || message.trim() === "") return `message must be text to tell ${h.title}`
-  return tool === "start" ? { tool, message, waitMs } : { tool, session, message, waitMs }
+  if (!isIds(images)) {
+    return `images must be a list of at most ${MAX_ATTACHMENTS} image ids, each from an \`[image <id>]\` label`
+  }
+  return tool === "start" ? { tool, message, images, waitMs } : { tool, session, message, images, waitMs }
+}
+
+/** Whether `images` lists at most `MAX_ATTACHMENTS` ids, each a text. */
+function isIds(images: unknown): images is string[] {
+  return (
+    Array.isArray(images) &&
+    images.length <= MAX_ATTACHMENTS &&
+    images.every((id) => typeof id === "string" && id !== "")
+  )
 }
 
 /** A wait in seconds as the milliseconds a reply waits, capped at two minutes; null when it isn't a number of
