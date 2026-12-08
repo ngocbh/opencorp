@@ -333,6 +333,28 @@ test("undo of a queued message whose image is gone puts its text back and says t
   }
 })
 
+test("a move whose send fails, then whose image can't be read, puts its text back and says to paste the image again", async () => {
+  const { office, app } = await boot((sid) => [
+    withImage(message(sid, "M3", "user", "Also mention this.", { unread: true })),
+  ])
+  office.media["media/a.png"] = PNG
+  office.unreadable.add("media/a.png")
+  try {
+    await app.until((f) => f.includes("Also mention this."))
+    office.moveFailures.push("lost")
+    await click(app, "Also mention this.")
+    await app.until((f) => f.includes("Pending steer"))
+    app.input.pressEnter()
+    const f = await app.until((f) => f.includes("back in the prompt") && f.includes("couldn't be read"))
+    expect(f).not.toContain("no longer stored")
+    const back = await app.until((f) => rowsWith(f, "Also mention this.") === 1)
+    expect(back).not.toContain("[Image 1]")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("a move whose send fails puts a message's text and image back in the prompt", async () => {
   const { office, app, s } = await boot((sid) => [
     withImage(message(sid, "M3", "user", "Also mention this.", { unread: true })),

@@ -36,7 +36,7 @@ test("an image with no placeholder left goes at the end under a new number", () 
 })
 
 test("an image not restored leaves its placeholder as text, and the next image keeps its own place", () => {
-  const prompt = restoredPrompt("[Image 1] [Image 2]", [null, png()], [])
+  const prompt = restoredPrompt("[Image 1] [Image 2]", ["gone", png()], [])
   expect(prompt.input).toBe("[Image 1] [Image 2]")
   expect(images(prompt).map(([value, start]) => [value, start])).toEqual([["[Image 2]", 10]])
 })

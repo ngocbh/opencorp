@@ -5,6 +5,10 @@ import type { PromptFilePart, PromptInfo, PromptSpan } from "./history"
 /** An image read back for the prompt, as the office gives it. */
 export type RestoredImage = Required<Attachment>
 
+/** An image of a message put back in the prompt, as its read ended: read back, its file `gone`, or a read that
+ *  `failed` for any other reason. */
+export type ImageRead = RestoredImage | "gone" | "failed"
+
 const PLACEHOLDER = /\[Image (\d+)\]/g
 
 /** The number of each pasted image of `prompt`, as its `[Image N]` shows it. */
@@ -24,16 +28,16 @@ export function shifted(parts: PromptInfo["parts"], by: number): PromptInfo["par
 }
 
 /**
- * The text of a message taken back, with its images, in the order of its file parts (null for one that isn't
- * restored), as prompt content to go beside a prompt whose images are numbered `held`. The `k`th `[Image N]` of the
- * text gets the `k`th image, since the person may have edited the text around it and numbers can skip. A number
+ * The text of a message taken back, with its images, in the order of its file parts (`gone` or `failed` for one that
+ * isn't restored), as prompt content to go beside a prompt whose images are numbered `held`. The `k`th `[Image N]` of
+ * the text gets the `k`th image, since the person may have edited the text around it and numbers can skip. A number
  * `held` or an earlier placeholder has already is renumbered one past the highest, as a paste numbers one; an image
  * left with no placeholder goes at the end under a new one. A placeholder whose image isn't restored stays as text.
  * Images past the room `MAX_ATTACHMENTS` leaves stay out too, counted in `unattached`.
  */
 export function restoredPrompt(
   text: string,
-  images: readonly (RestoredImage | null)[],
+  images: readonly ImageRead[],
   held: readonly number[],
 ): { input: string; parts: PromptFilePart[]; unattached: number } {
   const taken = new Set(held)
@@ -49,8 +53,8 @@ export function restoredPrompt(
     input += value
     parts.push(filePart(image, { start, end: start + promptOffsetWidth(value), value }))
   }
-  const fits = (image: RestoredImage | null): image is RestoredImage => {
-    if (image === null) return false
+  const fits = (image: ImageRead): image is RestoredImage => {
+    if (typeof image === "string") return false
     if (parts.length < room) return true
     unattached++
     return false

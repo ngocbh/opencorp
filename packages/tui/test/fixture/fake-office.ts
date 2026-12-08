@@ -300,6 +300,8 @@ export function createFakeOffice(
   const moveFailures: ("back" | "lost")[] = []
   // The images the office keeps, as base64 by their path in the run; a file part whose path has none is gone.
   const media: Record<string, string> = {}
+  // Image paths whose read fails with a 500, though the file is still kept.
+  const unreadable = new Set<string>()
   // The messages taken back, by session: their senders still read their images.
   const withdrawn = new Map<string, Message[]>()
   // Sessions whose reply was interrupted and hasn't ended yet.
@@ -1582,6 +1584,7 @@ export function createFakeOffice(
           const what = `no image ${params.k} of a message of yours ${params.message} in session ${params.id}`
           throw fail(404, "not_found", what)
         }
+        if (unreadable.has(part.path)) throw fail(500, "internal", "the office couldn't read the image")
         const data = media[part.path]
         if (data === undefined) {
           throw fail(404, "media_gone", `image ${params.k} of message ${params.message} is no longer stored`)
@@ -2144,6 +2147,7 @@ export function createFakeOffice(
     /** The images the office keeps, as base64 by their path in the run (`media/a.png`); set one for a message's file
      *  part to be read back, and leave it out for its file to be gone. */
     media,
+    unreadable,
     /** Route keys (`"GET /connections"`) answered with 500, as an office that hit an error. */
     broken,
     /** How the office refuses the next `POST /connections`, in order: each is sent as a 422 with that code. */

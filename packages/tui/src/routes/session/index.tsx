@@ -37,7 +37,7 @@ import { useTheme } from "../../context/theme"
 import { BoxRenderable, ScrollBoxRenderable, type RGBA } from "@opentui/core"
 import { Prompt, type PromptRef } from "../../component/prompt"
 import { emptyPrompt, type PromptInfo } from "../../prompt/history"
-import { imageNumbers, restoredPrompt, shifted, type RestoredImage } from "../../prompt/restore"
+import { imageNumbers, restoredPrompt, shifted, type ImageRead } from "../../prompt/restore"
 import { promptOffsetWidth } from "../../prompt/display"
 import { Locale } from "../../util/locale"
 import { Dynamic, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
@@ -204,13 +204,16 @@ function fileLabel(file: FilePart) {
   return [display(file.name ?? path.basename(file.path)), display(file.mime), ...size, ...missing].join(" · ")
 }
 
-/** What to say of the images of a message put back in the prompt that were left out: those no longer stored (null in
- *  `images`), and `unattached`, past the most a message takes; nothing when none were. */
-function leftOut(images: readonly (RestoredImage | null)[], unattached: number) {
-  const gone = images.filter((image) => image === null).length
+/** What to say of the images of a message put back in the prompt that were left out: those no longer stored, those
+ *  whose read failed, and `unattached`, past the most a message takes; nothing when none were. */
+function leftOut(images: readonly ImageRead[], unattached: number) {
+  const gone = images.filter((image) => image === "gone").length
+  const failed = images.filter((image) => image === "failed").length
   const notices = [
     gone === 1 ? "An image in this message is no longer stored, so it can't be restored." : "",
     gone > 1 ? `${gone} images in this message are no longer stored, so they can't be restored.` : "",
+    failed === 1 ? "An image in this message couldn't be read, so it wasn't restored; paste it again." : "",
+    failed > 1 ? `${failed} images in this message couldn't be read, so they weren't restored; paste them again.` : "",
     unattached === 1 ? `A message takes at most ${MAX_ATTACHMENTS} images, so one of these was left out.` : "",
     unattached > 1 ? `A message takes at most ${MAX_ATTACHMENTS} images, so ${unattached} of these were left out.` : "",
   ]
@@ -1040,20 +1043,21 @@ export function Session(props: SessionProps) {
       pendingRuns.delete(messageID)
     }
   }
-  /** The images of `message`, session `sessionID`'s, read back from the office in the order of its file parts: null
-   *  for one whose file is gone. Rejects with any other failure, unless `lenient`, which leaves that one out too. */
+  /** The images of `message`, session `sessionID`'s, read back from the office in the order of its file parts: `gone`
+   *  for one whose file is gone. Rejects with any other failure, unless `lenient`, which gives `failed` for it. */
   const readImages = (sessionID: string, message: Message | undefined, lenient = false) =>
     Promise.all(
       (message?.parts ?? [])
         .filter((part): part is FilePart => part.type === "file")
-        .map(async (part): Promise<RestoredImage | null> => {
-          if (part.missing) return null
+        .map(async (part): Promise<ImageRead> => {
+          if (part.missing) return "gone"
           const k = Number(part.id.slice(part.id.lastIndexOf(":") + 1))
           try {
             const image = await office.client.sessions.file(sessionID, message!.id, k)
             return { data: image.data, mime: image.mime, name: image.name ?? null }
           } catch (error) {
-            if (lenient || isMediaGone(error)) return null
+            if (isMediaGone(error)) return "gone"
+            if (lenient) return "failed"
             throw error
           }
         }),
@@ -1061,7 +1065,7 @@ export function Session(props: SessionProps) {
   /** Puts `text` and its `images` in the prompt, after what it holds, its parts kept, and gives the prompt the keys
    *  once the dialog it came from has closed and handed them back to what had them before (its refocus waits a
    *  millisecond); gives what to say of the images left out (`leftOut`). */
-  const restore = (text: string, images: readonly (RestoredImage | null)[]) => {
+  const restore = (text: string, images: readonly ImageRead[]) => {
     const ref = promptRef.current
     if (!ref) return ""
     const held = ref.current
@@ -1079,7 +1083,7 @@ export function Session(props: SessionProps) {
    *  images read first: one that can't be read for any reason but a file gone takes nothing back. Whether its work is
    *  over, as it is too when the run read it first, whose text stays out of the prompt. */
   const undoQueued = async (message: Message) => {
-    let images: (RestoredImage | null)[] = []
+    let images: ImageRead[] = []
     const taken = await mutatePending("cancel", message.id, "undo", async (sessionID) => {
       images = await readImages(sessionID, message)
     })
@@ -1160,7 +1164,7 @@ export function Session(props: SessionProps) {
   const takeBack = async (): Promise<PromptInfo | undefined> => {
     const next = unreadOwn().findLast((m) => !takenBack.has(m.id))
     if (!next) return undefined
-    let images: (RestoredImage | null)[] = []
+    let images: ImageRead[] = []
     const taken = await mutatePending("cancel", next.id, "undo", async (sessionID) => {
       images = await readImages(sessionID, next)
     })
