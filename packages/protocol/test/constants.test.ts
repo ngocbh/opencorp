@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test"
 import {
   APPROVAL_YES, approvalAlwaysOption, approvalSessionOption, base64Size, Handle, isInstrumentNote, MAX_ATTACHMENT_BYTES,
-  MAX_ATTACHMENTS, MAX_IMAGE_BASE64, Message, PAIR_CODE_TTL_MS,
+  MAX_ATTACHMENTS, MAX_IMAGE_BASE64, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, Message, PAIR_CODE_TTL_MS,
 } from "@opencorp/protocol"
 
 test("a pairing code lives five minutes", () => {
   expect(PAIR_CODE_TTL_MS).toBe(5 * 60_000)
 })
 
-test("a send holds at most 20 images, 20 MiB of them in all, and 5 MiB of base64 each", () => {
+test("a send holds at most 20 images, 20 MiB of them in all, each fit to 2000 px a side and 5 MiB of base64", () => {
   expect([MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_IMAGE_BASE64]).toEqual([20, 20 * 1024 * 1024, 5 * 1024 * 1024])
+  expect([MAX_IMAGE_SIDE, MAX_IMAGE_PIXELS]).toEqual([2000, 50_000_000])
 })
 
 test("base64 takes four characters for every three bytes or part of three", () => {

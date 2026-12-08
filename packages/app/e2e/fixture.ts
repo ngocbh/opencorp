@@ -3,7 +3,7 @@
 // Its security headers, the CSP among them, are the office's own, imported from HQ's guard.
 import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
-import { checkAttachments } from "@opencorp/office/runtime/sessions/attachments"
+import { readAttachments } from "@opencorp/office/runtime/sessions/attachments"
 import { HEADERS } from "@opencorp/office/server/hq/guard"
 import { Attachment, MAX_ATTACHMENTS } from "@opencorp/protocol"
 import type {
@@ -388,7 +388,7 @@ const ENDED = ["ended", "failed", "interrupted"]
 /**
  * POST /api/sessions/{id}/prompt as the office answers it: text from anyone signed in, to the thread's message inbox
  * or the text inbox `inbox` names, and a value for a typed inbox from the thread's person alone; a thread that ended,
- * or whose start is queued, takes none. Images are checked as the office checks them, and a thread takes none.
+ * or whose start is queued, takes none. Images are checked as the office checks them before it resizes any, and a thread takes none.
  */
 function prompt(id: string, body: any): Response {
   const text = body?.text ?? null
@@ -407,7 +407,7 @@ function prompt(id: string, body: any): Response {
   if (!thread) return json({ error: "not_found", message: `no session ${id}` }, 404)
   if (thread.kind !== "sop") return json({ error: "not_supported", message: "HQ sends only to SOP threads" }, 422)
   try {
-    checkAttachments(attachments)
+    readAttachments(attachments)
   } catch (error: any) {
     return json({ error: error.code, message: error.message }, error.status)
   }

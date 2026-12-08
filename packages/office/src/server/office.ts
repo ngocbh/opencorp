@@ -18,6 +18,7 @@ import { RunIndexer } from "../runtime/runs/indexer.ts"
 import { RunNotifier } from "../runtime/runs/notify.ts"
 import { Live } from "../runtime/runs/records.ts"
 import { RunLogs } from "../runtime/runs/service.ts"
+import { noResizer, type Resizer } from "../runtime/sessions/attachments.ts"
 import { approverAt, type SessionHarness } from "../runtime/sessions/harness.ts"
 import { peopleAt } from "../runtime/sessions/people.ts"
 import { Instruments } from "../runtime/sessions/instruments.ts"
@@ -94,6 +95,8 @@ export class Office {
   runs: RunLogs
   /** run.updated for what the store doesn't see, coalesced per run; closed on stop. */
   readonly runNotifier: RunNotifier
+  /** Shrinks a sent image over the limits; one for the office's life. */
+  readonly resizer: Resizer
   workers: WorkerPool | undefined
   /** HQ, once `attach` put it here. */
   hq: OfficeHq | undefined
@@ -146,6 +149,7 @@ export class Office {
     logins,
     checkModel = () => Promise.reject(new Error("this office has no model check")),
     runIndex,
+    resizer = noResizer,
     pinGraceMs = PIN_GRACE_MS,
     log = console.error,
   }: {
@@ -163,6 +167,8 @@ export class Office {
     logins?: Omit<LoginsOptions, "models">
     checkModel?: ModelCheck
     runIndex?: ConstructorParameters<typeof RunIndexer>[1]
+    /** Defaults to `noResizer`, which shrinks nothing. */
+    resizer?: Resizer
     /** How long a pin `pin` handed out is spared by `prunePins` (default `PIN_GRACE_MS`). */
     pinGraceMs?: number
     /** Gets raw log messages. */
@@ -193,6 +199,7 @@ export class Office {
     })
     this.runNotifier = new RunNotifier((event) => this.bus.publishMeta(event), { log })
     this.instruments = new Instruments((event) => this.bus.publishLive(event))
+    this.resizer = resizer
     this.workers = workers
     this.profileStore = profileStore === undefined ? (handle) => new GitProfileStore(git, handle) : profileStore
     this.tools = tools

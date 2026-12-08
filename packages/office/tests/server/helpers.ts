@@ -20,6 +20,7 @@ import { Office, type RequestContext } from "../../src/server/office.ts"
 import { allRoutes } from "../../src/server/routes/index.ts"
 import { listenUnix } from "../../src/util/sockets.ts"
 import type { Tools } from "../../src/runtime/service/programs.ts"
+import type { Resizer } from "../../src/runtime/sessions/attachments.ts"
 import type { SessionHarness } from "../../src/runtime/sessions/harness.ts"
 import type { OfficePaths as SandboxOfficePaths } from "../../src/runtime/sandbox/policy.ts"
 import { Store, newId } from "../../src/runtime/store/store.ts"
@@ -55,6 +56,7 @@ export function makeOffice({
   tools,
   guards,
   pinGraceMs,
+  resizer,
 }: {
   log?: (message: string) => void
   models?: ModelCacheOptions
@@ -64,6 +66,7 @@ export function makeOffice({
   tools?: Tools
   guards?: SandboxOfficePaths
   pinGraceMs?: number
+  resizer?: Resizer
 } = {}): Office {
   let office: Office | undefined
   let store: Store | undefined
@@ -96,6 +99,7 @@ export function makeOffice({
     tools,
     guards,
     pinGraceMs,
+    resizer,
   })
   return office
 }
