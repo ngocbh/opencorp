@@ -329,7 +329,6 @@ const sentToClaude = (h: Awaited<ReturnType<typeof shownImage>>["h"]) =>
 test("the employee sends Claude Code an image the owner sent the chat, by its label's id, after a fresh run too", async () => {
   const start = { name: "claude_start", arguments: { message: "What is this?", images: [SHOT_ID], wait: 30 } }
   const { fake, h, s } = await shownImage({ tool_calls: [start] }, { content: "Claude Code saw a red dot." })
-  // A switch of model starts a fresh run, which never took the image's message.
   await h.harness.setModel(s.id, "second", "gpt-4o")
   await h.harness.prompt(s.id, "Ask Claude Code what it is.", { by: "ngocbh" })
   await waitFor(() => fake.requests().length === 3, { what: "the reply to the tool's" })
