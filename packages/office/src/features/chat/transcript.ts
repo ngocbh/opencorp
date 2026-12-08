@@ -1231,8 +1231,8 @@ function assistantMessage(sessionId: string, runId: string, seq: number, at: str
 
 /** The user message of `send` in the run `runId`, under the runs folder `runs`: its last text part, since earlier ones
  *  are the turn's context, but never its images' label (`writtenText`), then a file part for each of its images, as
- *  its file in the run is now. A send under an
- *  instrument's note key (`NOTE_KEY`) is that instrument's note, signed by it; any other names its human author.
+ *  its file in the run is now. A send under an instrument's note key (`NOTE_KEY`) is that instrument's note, signed by
+ *  it; any other names its human author.
  *  `unread` says it still waits in the run's inbox, or in its queue for a send that went there (`queued`). */
 export function userMessage(sessionId: string, runId: string, send: Send, unread: boolean, runs: string): Message {
   const id = messageId(runId, send.seq)
