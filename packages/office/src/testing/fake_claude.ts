@@ -42,6 +42,8 @@
  *    loads, and `ListMcpResourcesTool` and `ReadMcpResourceTool` once one loads, `--tools` not reaching them. Its
  *    `mcp_servers` lists those servers, each `connected` (unrecorded). A tool step for a tool not listed gets the
  *    recorded `No such tool available` error.
+ *  - **A user line's content.** Text blocks of some text, then base64 image blocks of a PNG, JPEG, GIF or WebP, as
+ *    the Messages API takes them (a real 2.1.339's model read such an image); anything else isn't modelled.
  *  - **A turn.** A `user` line, when no turn runs, starts one: the line's
  *    `command_lifecycle` queued and started (a line with no `uuid` gets none), `system`/`init`, the script's next turn
  *    of steps, then `completed` for the lines that joined, the `result`, and `completed` for the first line. A
@@ -391,6 +393,18 @@ const REJECTED =
 const denied = (tool: string) => `Permission to use ${tool} has been denied.`
 const now = () => new Date().toISOString()
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v)
+
+/** The image kinds the Messages API reads. */
+const IMAGE_KINDS = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
+
+/** Whether `block` is a user line's text of some text, or a base64 image of a kind the API reads. */
+function isBlock(block: unknown): boolean {
+  if (!isObj(block)) return false
+  if (block.type === "text") return typeof block.text === "string" && block.text.trim() !== ""
+  const source = block.source
+  return block.type === "image" && isObj(source) && source.type === "base64" && IMAGE_KINDS.has(source.media_type) &&
+    typeof source.data === "string" && source.data !== ""
+}
 
 type Verdict = { allow: true; input: Obj } | { allow: false; message: string; source: string }
 
@@ -997,6 +1011,10 @@ class Fake {
       return wake?.(msg.response)
     }
     if (msg.type !== "user") return
+    const content: unknown = msg.message?.content
+    if (!Array.isArray(content) || !content.every(isBlock)) {
+      return this.loud(new Unmodelled(`a user line's content ${JSON.stringify(content).slice(0, 200)}`))
+    }
     if (msg.priority !== undefined && msg.priority !== "next" && msg.priority !== "later") {
       return this.loud(new Unmodelled(`a message with priority ${JSON.stringify(msg.priority)}`))
     }

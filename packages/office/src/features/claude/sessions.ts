@@ -68,6 +68,7 @@ import { type Msg, nameOf } from "../../tools/claude/stream.ts"
 import { Translator } from "../../tools/claude/translate.ts"
 import type { HarnessEvent } from "../../tools/harness/adapter.ts"
 import type { ThreadEvents, ThreadState } from "../../tools/harness/instrument.ts"
+import { type SentImage, harnessText } from "../../tools/harness/user.ts"
 
 /** What the Claude Code sessions use of the office; `Office` has all of it. */
 export interface ClaudeOffice {
@@ -307,9 +308,13 @@ export class ClaudeSessions {
   /** A message from `by` (the chat's owner when null): a turn, or a steer of the running one; one to a session an
    *  office restart cut off continues it first, through its chat's instrument. 404 for no session, 409 `not_live` for
    *  one that has ended. */
-  async prompt(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
+  async prompt(
+    sessionId: string,
+    text: string | null,
+    { by = null, images = [] }: { by?: string | null; images?: readonly SentImage[] } = {},
+  ): Promise<string> {
     if (!this.#live.has(sessionId)) await continueFirst(this.#resumers.get(sessionId), by)
-    return this.#must(sessionId).prompt(text, by)
+    return this.#must(sessionId).prompt(text, by, images)
   }
 
   /** Lets a message to session `id`, which an office restart cut off, continue it first through `resume` (its
@@ -320,8 +325,12 @@ export class ClaudeSessions {
   }
 
   /** A steer is a `prompt`: Claude Code reads a message sent mid-turn in the same turn by itself. */
-  async steer(sessionId: string, text: string, { by = null }: { by?: string | null } = {}): Promise<string> {
-    return this.prompt(sessionId, text, { by })
+  async steer(
+    sessionId: string,
+    text: string | null,
+    options: { by?: string | null; images?: readonly SentImage[] } = {},
+  ): Promise<string> {
+    return this.prompt(sessionId, text, options)
   }
 
   /** Esc: interrupts the running turn, whoever started it. */
@@ -663,14 +672,15 @@ export class ClaudeSession {
     return proc
   }
 
-  /** Sends `text` as `by`'s (the chat's owner when null), with `priority: "next"`: a new turn, or read in the running
-   *  one once its tool calls finish. Its user message is written before Claude Code reads it. Starts Claude Code
-   *  again when it isn't running. 409 for a session that ended; a message Claude Code can't take rejects with why. */
-  async prompt(text: string, by: string | null): Promise<string> {
+  /** Sends `text` and `images` as `by`'s (the chat's owner when null), with `priority: "next"`: a new turn, or read in
+   *  the running one once its tool calls finish. Its user message is written before Claude Code reads it. Starts
+   *  Claude Code again when it isn't running. 409 for a session that ended; a message Claude Code can't take rejects
+   *  with why. */
+  async prompt(text: string | null, by: string | null, images: readonly SentImage[] = []): Promise<string> {
     if (this.over) throw this.#ended()
     const author = by ?? this.instrument.owner
     const steer = this.running
-    this.translator.user(text, author)
+    this.translator.user(text ?? "", author, images)
     const uuid = randomUUID()
     this.#pending.add(uuid)
     this.#update()
@@ -696,7 +706,7 @@ export class ClaudeSession {
       if (this.#dropped.delete(uuid)) return steer ? "steer" : "turn"
     }
     try {
-      await proc.send(this.instrument.wire(text, author), { priority: "next", uuid })
+      await proc.send(this.instrument.wire(harnessText(text, images), author), { priority: "next", uuid, images })
     } catch (error) {
       this.#pending.delete(uuid)
       this.#update()

@@ -7,10 +7,11 @@
  *  runs (`system`/`permission_denied`) gets a line after it naming the call and why (`refusalLine`). A subagent's own
  *  lines are left out: its call's part shows it. An API error is shown once, from the turn's result, and an
  *  interrupted turn ends with `[interrupted]`. */
-import { type ErrorPart, type HarnessUsage, type Message, now, type TextPart, type ToolPart } from "@opencorp/protocol"
+import { type ErrorPart, type HarnessUsage, now, type TextPart, type ToolPart } from "@opencorp/protocol"
 import { newId } from "../../util/ids.ts"
 import { oneLine } from "../../util/lines.ts"
 import type { HarnessEvent } from "../harness/adapter.ts"
+import { type SentImage, userMessage } from "../harness/user.ts"
 import { type Msg, isObj } from "./stream.ts"
 
 /** The longest tool output a part keeps, in UTF-16 code units. */
@@ -51,13 +52,11 @@ export class Translator {
     return this.#turn
   }
 
-  /** Adds a user message; `author` is the human who sent it. A message mid-turn is a steer: what Claude Code writes
-   *  next opens a new assistant message. */
-  user(text: string, author: string | null): void {
-    const message: Message = { id: newId(), session_id: this.sessionId, role: "user", author, unread: false,
-      parts: [{ id: newId(), type: "text", text }], created_at: now() }
+  /** Adds a user message with its `images`; `author` is the human who sent it. A message mid-turn is a steer: what
+   *  Claude Code writes next opens a new assistant message. */
+  user(text: string, author: string | null, images: readonly SentImage[] = []): void {
     if (this.#message !== null) this.#steered = true
-    this.emit({ type: "message", message })
+    this.emit({ type: "message", message: userMessage(this.sessionId, text, author, images) })
   }
 
   /** Adds an assistant message saying why a turn or the session failed. */
