@@ -36,8 +36,9 @@ To add an image to a message, press ctrl+v with an image on the clipboard, or pa
 GIF or WebP file. It shows in the prompt as `[Image 1]`, and goes with the message. A message takes up to 20 images,
 20 MiB together, each up to 50 megapixels. The office shrinks an image over 2000 pixels on a side or 5 MiB as base64
 (about 3.7 MiB of file) to fit both, often as a JPEG; an animated GIF it shrinks becomes a still of its first frame.
-Your employee's model sees each image, in a prompt, a steer or a queued message alike, if it reads images. A Codex or
-Claude Code session takes them too, and its harness reads each with your message. If the model doesn't read images,
+Your employee's model sees each image, in a prompt, a steer or a queued message alike, if it reads images, and can pass
+it on to a Codex or Claude Code session it drives. A Codex or Claude Code session takes them too, and its harness reads
+each with your message. If the model doesn't read images,
 or the chat is a side chat or an SOP thread, the office refuses the message, a toast says why, and the message stays
 in your prompt. In the chat, each image shows after the message's text with
 its name, kind and size, and as missing once its file is gone. When ↑, ctrl+u or a move that can't finish puts a

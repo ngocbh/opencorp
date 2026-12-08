@@ -164,7 +164,8 @@ yourself.
 
 An employee's `person.yaml` lists the harnesses they use in `tools`, such as `tools: [yian, codex, claude]`. `yian`
 is the employee's own chat, on the Yian engine. They hand work to Codex if `tools` lists codex, and to Claude Code if
-it lists claude.
+it lists claude. They can send a session the images you sent them in the chat, up to 20 with a message: their model
+reads each image's id in a label beside it, such as `[image 4f2a9c01be7d: shot.png]`.
 
 - **Sessions.** The line under the prompt counts their live Codex and Claude Code sessions, running or idle. The
   picker's Sessions tab (↓, or "Open an instrument…" in the command list, ctrl+p) lists them, each marked Running,
