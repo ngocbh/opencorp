@@ -49,7 +49,6 @@ export function restoredPrompt(
     input += value
     parts.push(filePart(image, { start, end: start + promptOffsetWidth(value), value }))
   }
-  /** Whether `image` goes in the prompt; one past the room is counted. */
   const fits = (image: RestoredImage | null): image is RestoredImage => {
     if (image === null) return false
     if (parts.length < room) return true

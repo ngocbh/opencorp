@@ -1072,7 +1072,6 @@ export function Session(props: SessionProps) {
     setTimeout(() => promptRef.current?.focus(), 5)
     return leftOut(images, taken.unattached)
   }
-  /** Shows `notice`, what a take-back says of the images it left out, unless it says nothing. */
   const warnLeftOut = (notice: string) => {
     if (notice) toast.show({ message: notice, variant: "warning" })
   }
