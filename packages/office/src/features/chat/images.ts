@@ -1,4 +1,6 @@
-/** Whether a chat may be sent images: its model must read them, as Yian says of the config its runs get. */
+/** Images in a chat: whether it may be sent them, as Yian says of the config its runs get, and the label that names a
+ *  message's images to the chat's model, so the employee can pass one on to Codex or Claude Code by its id. */
+import { createHash } from "node:crypto"
 import { chatModelTakesImages } from "@ngocbh/yian/llm_clients"
 import type { LlmConfig } from "../../models/provider.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
@@ -23,4 +25,35 @@ export function imageRefusal(
 ): HarnessError | null {
   if (!modelTakesImages(llmConfig, env)) return new HarnessError(422, "not_supported", `\`${model}\` can't read images`)
   return null
+}
+
+/** The id an image goes by in its chat: the first 12 hex digits of its bytes' SHA-256, the start of its file's name in
+ *  the run, where Yian names a media file by its content's hash. */
+export function imageId(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex").slice(0, 12)
+}
+
+/** One line of a label: `[image <id>: <name>]`, or `[image <id>]` for an image with no name. */
+const LABEL_LINE = /^\[image [0-9a-f]{12}(?:: [^\n]*)?\]$/
+
+/** The text part that names a message's images to the chat's model, one line per image in order: `[image <id>:
+ *  <name>]`, or `[image <id>]` for one with no name. A name's line breaks read as spaces. */
+export function imagesLabel(images: readonly { bytes: Uint8Array; name: string | null }[]): string {
+  return images
+    .map(({ bytes, name }) => {
+      const named = name === null ? "" : `: ${name.replace(/\s*[\r\n]+\s*/g, " ")}`
+      return `[image ${imageId(bytes)}${named}]`
+    })
+    .join("\n")
+}
+
+/** The text a person wrote of a message's `parts`: its last text part, skipping the label of its images, which a
+ *  message of images alone ends with. */
+export function writtenText(parts: readonly { type: string; text?: unknown }[]): { text: string } | undefined {
+  const images = parts.some((part) => part.type === "media")
+  return parts.findLast(
+    (part) =>
+      part.type === "text" &&
+      !(images && typeof part.text === "string" && part.text.split("\n").every((line) => LABEL_LINE.test(line))),
+  ) as { text: string } | undefined
 }

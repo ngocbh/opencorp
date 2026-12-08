@@ -103,7 +103,7 @@ import { releasedIn } from "./gate.ts"
 import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
 import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../runtime/sessions/state.ts"
 import type { Image } from "../../runtime/sessions/attachments.ts"
-import { imageRefusal } from "./images.ts"
+import { imageRefusal, imagesLabel, writtenText } from "./images.ts"
 import { restoreNotes } from "./terminal.ts"
 import { restoreHarnessNotes } from "./instrument.ts"
 import { type LiveCalls, messageId, sentUnread, type Transcript, userMessage, withdrawnSends } from "./transcript.ts"
@@ -1102,8 +1102,9 @@ export class SessionActor implements LiveCalls {
   }
 
   /** The `send` of `text` and `images` from `by` to the run's inbox, or with `queued` to its queue, after the
-   *  `turnContext` part unless it steers the running reply, and the reply it gets if queued now. Each image goes as a
-   *  media part after the text, its bytes as base64, which the worker writes into the run. */
+   *  `turnContext` part unless it steers the running reply, and the reply it gets if queued now. The images' label
+   *  (`imagesLabel`) goes before the text, and each image as a media part after it, its bytes as base64, which the
+   *  worker writes into the run. */
   async #message(
     session: SessionRecord,
     text: string | null,
@@ -1115,7 +1116,8 @@ export class SessionActor implements LiveCalls {
     const now = this.#replyNow(session)
     // A queued message never steers: it waits for the next turn.
     const reply = queued && now === "steer" ? "queued" : now
-    const parts: Record<string, unknown>[] = text === null ? [] : [{ type: "text", text }]
+    const parts: Record<string, unknown>[] = images.length === 0 ? [] : [{ type: "text", text: imagesLabel(images) }]
+    if (text !== null) parts.push({ type: "text", text })
     for (const { bytes, mime, name } of images) {
       parts.push({ type: "media", mime, data: Buffer.from(bytes).toString("base64"), name })
     }
@@ -1780,8 +1782,7 @@ export class SessionActor implements LiveCalls {
     } catch (again) {
       if (this.#closed) throw again
       this.#dropMove(move)
-      const text = event.parts.findLast((part) => part.type === "text") as { text: string } | undefined
-      return { moved: false, why: why(failure ?? again), text: text?.text ?? "" }
+      return { moved: false, why: why(failure ?? again), text: writtenText(event.parts)?.text ?? "" }
     }
   }
 
