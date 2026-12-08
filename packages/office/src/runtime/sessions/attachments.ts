@@ -60,7 +60,6 @@ function label(n: number, name: string | null): string {
   return `attachment ${n} (${shown.length > 64 ? `${shown.slice(0, 64)}…` : shown})`
 }
 
-/** The box a resized image fits. */
 const LIMITS: Limits = { maxSide: MAX_IMAGE_SIDE, maxBase64: MAX_IMAGE_BASE64 }
 
 const u16le = (data: Uint8Array, at: number) => data[at]! | (data[at + 1]! << 8)
@@ -70,7 +69,6 @@ const u32be = (data: Uint8Array, at: number) => u16be(data, at) * 0x10000 + u16b
 
 type Size = { width: number; height: number }
 
-/** `width`×`height`, or null when a side is zero. */
 const sized = (width: number, height: number): Size | null => (width > 0 && height > 0 ? { width, height } : null)
 
 /** The width and height a `mime` image's header gives (PNG's IHDR, GIF's logical screen, JPEG's frame header, WebP's
@@ -174,7 +172,6 @@ function fits({ bytes, mime }: Image): boolean {
  *  can't run. */
 export async function checkAttachments(attachments: readonly Attachment[], resizer: Resizer): Promise<Image[]> {
   const images: Image[] = []
-  // One at a time: the resizer serves one image at a time anyway.
   for (const [i, image] of readAttachments(attachments).entries()) {
     if (fits(image)) {
       images.push(image)

@@ -167,7 +167,6 @@ export class Office {
     logins?: Omit<LoginsOptions, "models">
     checkModel?: ModelCheck
     runIndex?: ConstructorParameters<typeof RunIndexer>[1]
-    /** Defaults to `noResizer`, which shrinks nothing. */
     resizer?: Resizer
     /** How long a pin `pin` handed out is spared by `prunePins` (default `PIN_GRACE_MS`). */
     pinGraceMs?: number

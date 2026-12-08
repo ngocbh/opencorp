@@ -2,7 +2,6 @@
  * Shrinks one image with Photon to fit a box and a base64 budget: scaled to fit the box, then JPEG at falling quality
  * and PNG, PNG first for a transparent or tiny image; when nothing fits, each side a quarter smaller, up to 32 sizes.
  * Runs on the resizer's thread, or the daemon's when that thread can't start; what it returns crosses `postMessage`.
- * Ported from OpenCode's `packages/core/src/image/photon-normalize.ts`.
  */
 import { base64Size } from "@opencorp/protocol"
 import wasm from "@silvia-odwyer/photon-node/photon_rs_bg.wasm" with { type: "file" }

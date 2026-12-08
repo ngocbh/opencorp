@@ -3,8 +3,7 @@
  * thread ends after IDLE_MS without an image, since Photon's heap can hold hundreds of MB after a big one; the next
  * image starts another. A thread that fails an image (a WASM panic, or it died) is dropped, and that image is
  * `"unavailable"`. If the thread can't start, Photon runs on the daemon's thread from then on; if Photon can't load
- * there either, every image is `"unavailable"`. Each of those two is logged once. Ported from OpenCode's
- * `packages/core/src/image/photon.ts`.
+ * there either, every image is `"unavailable"`. Each of those two is logged once.
  */
 import { Worker } from "node:worker_threads"
 import { threadEntry } from "../../../platform.ts"
@@ -67,11 +66,9 @@ export class PhotonResizer implements Resizer {
     try {
       const fitted = await this.#ask(thread, request)
       this.#idle = setTimeout(() => this.#drop(thread), this.#idleMs)
-      // An idle thread never holds the daemon open.
       this.#idle.unref()
       return fitted
     } catch (error) {
-      // Photon's heap may be broken, or the thread is still busy with a reply no one would read.
       this.#drop(thread)
       this.#log(`the image resizer's thread failed an image (${errorName(error)})`)
       return "unavailable"
@@ -103,7 +100,6 @@ export class PhotonResizer implements Resizer {
   /** What `thread` makes of `request`; rejects when it fails or ends first. Held open only while it works. */
   #ask(thread: Worker, request: Request): Promise<Fitted> {
     return new Promise((resolve, reject) => {
-      // The thread's one "ready" came before any request.
       const reply = (message: Fitted) => {
         cleanup()
         resolve(message)

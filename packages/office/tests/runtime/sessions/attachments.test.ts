@@ -37,7 +37,6 @@ const HEADS = {
     0xff, 0xdb, ...u16be(4), 0, 0,
     0xff, 0xc0, ...u16be(11), 8, ...u16be(h), ...u16be(w), 1, 1, 0x11, 0,
   ],
-  // A progressive frame header.
   jpegProgressive: (w: number, h: number) => [0xff, 0xd8, 0xff, 0xc2, ...u16be(11), 8, ...u16be(h), ...u16be(w), 1, 1, 0x11, 0],
   webpLossy: (w: number, h: number) => [
     ...ascii("RIFF"), 0x24, 0, 0, 0, ...ascii("WEBPVP8 "), 0x18, 0, 0, 0, 0, 0, 0, 0x9d, 0x01, 0x2a, ...u16le(w), ...u16le(h),

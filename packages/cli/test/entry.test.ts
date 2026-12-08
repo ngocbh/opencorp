@@ -1201,7 +1201,6 @@ describe("the built binary", () => {
         req.on("error", reject)
         req.end(JSON.stringify(body))
       })
-    // A 2200×1500 PNG of random pixels, which no compression shrinks: about 13 MB as base64.
     const [width, height] = [2200, 1500]
     const rows = crypto.randomFillSync(Buffer.alloc((width * 3 + 1) * height))
     // Each row's first byte is its filter: none.
@@ -1229,10 +1228,11 @@ describe("the built binary", () => {
     const cwd = path.join(office.root, "proj")
     fs.mkdirSync(cwd)
     const { body: created } = await post("/sessions", { person: "minh", cwd })
-    // The image passed the office's checks once it was shrunk; the chat's stub model then turns it away. Unshrunk, it
-    // would be refused as too large.
     const sent = await post(`/sessions/${created.id}/prompt`, { text: "What is this?", attachments: [{ data, mime: "image/png" }] })
-    expect([sent.status, sent.body.error, sent.body.message], JSON.stringify(sent.body)).toEqual([
+    expect(
+      [sent.status, sent.body.error, sent.body.message],
+      `shrunk, the image reaches the stub model, which can't read images; unshrunk, it is too_large: ${JSON.stringify(sent.body)}`,
+    ).toEqual([
       422,
       "not_supported",
       expect.stringContaining("can't read images"),

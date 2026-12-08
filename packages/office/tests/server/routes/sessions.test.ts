@@ -716,7 +716,6 @@ test("a message's image over 2000 px reaches its session as the office's resizer
   }
   office.harness = standInHarness({ prompt: hear, steer: hear, queue: hear })
   const { sock } = await served(office)
-  // A 3000x2000 PNG's header and nothing after it.
   const wide = Buffer.from(PNG, "base64")
   wide.writeUInt32BE(3000, 16)
   wide.writeUInt32BE(2000, 20)
