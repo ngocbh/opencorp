@@ -1,6 +1,6 @@
 // An image in the prompt: a clipboard image (ctrl+v) or a pasted path to a PNG, JPEG, GIF or WebP becomes an
-// `[Image N]` the message carries; a PDF, another kind of image, one too big to send, and one past the most a message
-// takes are refused at the paste, each with a toast saying why.
+// `[Image N]` the message carries; a PDF, another kind of image, and one past the most a message takes are refused at
+// the paste, each with a toast saying why. A big image goes as it is, for the office to shrink.
 import { afterAll, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -88,13 +88,20 @@ test.each([
   }
 })
 
-test("an image over 5 MiB as base64 is refused at the paste", async () => {
-  const big = "A".repeat(5 * 1024 * 1024 + 4)
-  const { office, app } = await boot(() => ({ data: big, mime: "image/png" }))
+test("an image over 5 MiB as base64 goes into the prompt and is sent whole, for the office to shrink", async () => {
+  const bytes = Buffer.alloc(6 * 1024 * 1024)
+  Buffer.from(PNG, "base64").copy(bytes)
+  const data = bytes.toString("base64")
+  const { office, s, app } = await boot(() => ({ data, mime: "image/png" }))
   try {
     app.input.pressKey("v", { ctrl: true })
-    const f = await app.until((f) => f.includes("clipboard.png is over 5 MiB as base64"))
-    expect(f).not.toContain("[Image 1]")
+    await app.until((f) => f.includes("[Image 1]"))
+    app.input.pressEnter()
+    await app.until(() => office.requests.some((r) => r.path === `/sessions/${s.id}/prompt`))
+    expect(office.requests.find((r) => r.path === `/sessions/${s.id}/prompt`)!.body).toEqual({
+      text: "[Image 1] ",
+      attachments: [{ data, mime: "image/png", name: "clipboard.png" }],
+    })
   } finally {
     await app.stop()
     office.stop()
@@ -165,19 +172,19 @@ test("ctrl+x Enter queues the images with the text", async () => {
 })
 
 test("images over 20 MiB together are refused before anything is sent, and stay in the prompt", async () => {
-  // Under 5 MiB of base64 each, and six of them over 20 MiB together.
-  const bytes = Buffer.alloc(3_900_000)
+  // Three of 7 MiB each: 21 MiB together.
+  const bytes = Buffer.alloc(7 * 1024 * 1024)
   Buffer.from(PNG, "base64").copy(bytes)
   const data = bytes.toString("base64")
   const { office, app } = await boot(() => ({ data, mime: "image/png" }))
   try {
-    for (let n = 1; n <= 6; n++) {
+    for (let n = 1; n <= 3; n++) {
       app.input.pressKey("v", { ctrl: true })
       await app.until((f) => f.includes(`[Image ${n}]`))
     }
     app.input.pressEnter()
     const f = await app.until((f) => f.includes("These images are over 20 MiB together"))
-    expect(f).toContain("[Image 6]")
+    expect(f).toContain("[Image 3]")
     expect(office.requests.filter((r) => r.method === "POST")).toEqual([])
   } finally {
     await app.stop()
