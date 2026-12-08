@@ -298,6 +298,12 @@ export function createFakeOffice(
   const queued = new Map<string, string[]>()
   // How the next moves of a message fail after it was taken back: `back` where it was, or `lost`, its text returned.
   const moveFailures: ("back" | "lost")[] = []
+  // The images the office keeps, as base64 by their path in the run; a file part whose path has none is gone.
+  const media: Record<string, string> = {}
+  // Image paths whose read fails with a 500, though the file is still kept.
+  const unreadable = new Set<string>()
+  // The messages taken back, by session: their senders still read their images.
+  const withdrawn = new Map<string, Message[]>()
   // Sessions whose reply was interrupted and hasn't ended yet.
   const interrupted = new Set<string>()
   // The runs the run reader serves, by id, and the SOP threads' inboxes, by id, where not a message inbox alone.
@@ -776,6 +782,7 @@ export function createFakeOffice(
     if (!msg.unread) throw fail(409, "already_read", "the message was already read")
     if (keep) return msg
     state.messages[id] = list.filter((m) => m !== msg)
+    withdrawn.set(id, [...(withdrawn.get(id) ?? []), msg])
     live({ type: "message.removed", session_id: id, data: { id: msg.id, session_id: id } })
     return msg
   }
@@ -1566,6 +1573,26 @@ export function createFakeOffice(
       },
     ],
     [
+      "GET",
+      "/sessions/:id/messages/:message/files/:k",
+      ({ params, actor }) => {
+        // As the office: only the sender reads a message's images, unread, read or taken back.
+        const sent = [...(state.messages[params.id] ?? []), ...(withdrawn.get(params.id) ?? [])]
+        const msg = sent.find((m) => m.id === params.message && m.role === "user" && m.author === (actor ?? human()))
+        const part = msg?.parts.find((p) => p.type === "file" && p.id === `${msg.id}:${params.k}`)
+        if (part?.type !== "file") {
+          const what = `no image ${params.k} of a message of yours ${params.message} in session ${params.id}`
+          throw fail(404, "not_found", what)
+        }
+        if (unreadable.has(part.path)) throw fail(500, "internal", "the office couldn't read the image")
+        const data = media[part.path]
+        if (data === undefined) {
+          throw fail(404, "media_gone", `image ${params.k} of message ${params.message} is no longer stored`)
+        }
+        return Response.json({ data, mime: part.mime, name: part.name ?? null })
+      },
+    ],
+    [
       "POST",
       "/sessions/:id/interrupt",
       ({ params, actor }) => {
@@ -2117,6 +2144,10 @@ export function createFakeOffice(
     /** How the next moves of an unread message fail once it is taken back, in order: `back` where it was, under a new
      *  id, or `lost`, its text given back. */
     moveFailures,
+    /** The images the office keeps, as base64 by their path in the run (`media/a.png`); set one for a message's file
+     *  part to be read back, and leave it out for its file to be gone. */
+    media,
+    unreadable,
     /** Route keys (`"GET /connections"`) answered with 500, as an office that hit an error. */
     broken,
     /** How the office refuses the next `POST /connections`, in order: each is sent as a 422 with that code. */

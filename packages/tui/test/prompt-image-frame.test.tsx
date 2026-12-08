@@ -9,6 +9,7 @@ import type { ClipboardContent } from "../src/context/clipboard"
 import { Global } from "../src/core/global"
 import { createFakeOffice, createStub } from "./fixture/fake-office"
 import { bootFrame } from "./fixture/frame"
+import { seedHistory } from "./fixture/history"
 import { until } from "./fixture/until"
 
 /** A 1x1 PNG, as base64. */
@@ -210,6 +211,22 @@ test("a deleted image leaves out of the message, and the next image is numbered 
     await app.until(() => office.requests.some((r) => r.path === `/sessions/${s.id}/prompt`))
     const body = office.requests.find((r) => r.path === `/sessions/${s.id}/prompt`)!.body as { attachments: unknown[] }
     expect(body.attachments).toHaveLength(2)
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("↑ to a sent message that had an image says history keeps only its text; one with none says nothing", async () => {
+  await seedHistory("Look at [Image 1] ", "Plain words")
+  const { office, app } = await boot()
+  try {
+    app.input.pressArrow("up")
+    await app.until((f) => f.includes("Plain words"))
+    await Bun.sleep(100)
+    expect(app.frame()).not.toContain("History keeps only text")
+    app.input.pressArrow("up")
+    await app.until((f) => f.includes("Look at [Image 1]") && f.includes("History keeps only text; paste the image again"))
   } finally {
     await app.stop()
     office.stop()

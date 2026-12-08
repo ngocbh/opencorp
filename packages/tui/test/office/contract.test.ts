@@ -232,6 +232,18 @@ const STEPS: Step[] = [
     method: "DELETE",
     path: (c) => `/sessions/${c.id}/inbox/${seg(`${NO_SESSION}:000000000001`)}`,
   },
+  {
+    name: "an image of a message with none",
+    method: "GET",
+    path: (c) => `/sessions/${c.id}/messages/${seg(c.message!)}/files/1`,
+    refused: { status: 404, error: "not_found" },
+  },
+  {
+    name: "an image of a message neither office has",
+    method: "GET",
+    path: (c) => `/sessions/${c.id}/messages/${seg(`${NO_SESSION}:000000000001`)}/files/1`,
+    refused: { status: 404, error: "not_found" },
+  },
   { name: "queue with a bad body", method: "POST", path: (c) => `/sessions/${c.id}/queue`, body: () => ({}) },
   {
     name: "read the newest page of messages",

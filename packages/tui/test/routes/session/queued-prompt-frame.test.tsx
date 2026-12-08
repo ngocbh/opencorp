@@ -4,6 +4,7 @@
 // which moves it to the queue or deletes it.
 import type { LiveEvent, Message, Session } from "@opencorp/protocol"
 import { expect, test } from "bun:test"
+import type { ClipboardContent } from "../../../src/context/clipboard"
 import { createFakeOffice, createStub } from "../../fixture/fake-office"
 import { bootFrame } from "../../fixture/frame"
 
@@ -30,8 +31,16 @@ function message(
   }
 }
 
-/** Boots session 0, busy on the owner's message and the employee's reply so far, with `more` after them. */
-async function boot(more: (sid: string) => Message[] = () => [], fields: Partial<Session> = {}) {
+/** A 1x1 PNG, as base64. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+/** Boots session 0, busy on the owner's message and the employee's reply so far, with `more` after them, and a
+ *  clipboard that holds `clipboard`. */
+async function boot(
+  more: (sid: string) => Message[] = () => [],
+  fields: Partial<Session> = {},
+  clipboard?: ClipboardContent,
+) {
   const office = createFakeOffice()
   const s = office.state.sessions[0]
   Object.assign(s, { status: "busy", ...fields })
@@ -40,15 +49,16 @@ async function boot(more: (sid: string) => Message[] = () => [], fields: Partial
     message(s.id, "M2", "assistant", "Looking at flights."),
     ...more(s.id),
   ]
-  const app = await bootFrame(createStub(office), { sessionID: s.id }, { width: 100, height: 30 })
+  const stub = { ...createStub(office), clipboard: { read: async () => clipboard } }
+  const app = await bootFrame(stub, { sessionID: s.id }, { width: 100, height: 30 })
   await app.until((f) => f.includes("Looking at flights.") && f.includes("@minh · busy"))
   return { office, app, s }
 }
 
-/** `message` with an image ahead of its text, as the office keeps a message's images. */
+/** `message` with an image after its text, as the office keeps a message's images and numbers its file parts. */
 function withImage(message: Message): Message {
-  const image = { id: `${message.id}:img`, type: "file" as const, path: "media/a.png", mime: "image/png" }
-  return { ...message, parts: [{ ...image, name: "a.png" }, ...message.parts] }
+  const image = { id: `${message.id}:1`, type: "file" as const, path: "media/a.png", mime: "image/png" }
+  return { ...message, parts: [...message.parts, { ...image, name: "a.png" }] }
 }
 
 /** The screen row holding `needle`, and where it starts. */
@@ -278,8 +288,35 @@ test("a move whose send fails after the run took it back says why, and puts the 
   }
 })
 
-test("undo puts a queued message's text back in the prompt, and says its images weren't", async () => {
+test("undo puts a queued message's text and image back in the prompt, the image read before it is taken back", async () => {
   const { office, app, s } = await boot((sid) => [
+    withImage(message(sid, "Q1", "user", "Then book this hotel.", { unread: true, queued: true })),
+  ])
+  office.media["media/a.png"] = PNG
+  try {
+    await app.until((f) => f.includes("1 queued · Then book this hotel."))
+    await click(app, "1 queued")
+    await app.until((f) => f.includes("Queued prompts"))
+    app.input.pressKey("u", { ctrl: true })
+    await app.until((f) => !f.includes("Queued prompts") && f.includes("Then book this hotel. [Image 1]"))
+    const traffic = office.requests.filter((r) => /\/(inbox|files)\//.test(r.path)).map((r) => [r.method, r.path])
+    expect(traffic).toEqual([
+      ["GET", `/sessions/${s.id}/messages/Q1/files/1`],
+      ["DELETE", `/sessions/${s.id}/inbox/Q1`],
+    ])
+    app.input.pressEnter()
+    await app.until(() => sent(office, `/sessions/${s.id}/prompt`).length > 0)
+    expect(sent(office, `/sessions/${s.id}/prompt`)).toEqual([
+      ["POST", { text: "Then book this hotel. [Image 1]", attachments: [{ data: PNG, mime: "image/png", name: "a.png" }] }],
+    ])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("undo of a queued message whose image is gone puts its text back and says the image can't be restored", async () => {
+  const { office, app } = await boot((sid) => [
     withImage(message(sid, "Q1", "user", "Then book this hotel.", { unread: true, queued: true })),
   ])
   try {
@@ -287,9 +324,8 @@ test("undo puts a queued message's text back in the prompt, and says its images 
     await click(app, "1 queued")
     await app.until((f) => f.includes("Queued prompts"))
     app.input.pressKey("u", { ctrl: true })
-    await app.until((f) => !f.includes("Queued prompts") && f.includes("Its images weren't put back"))
-    expect(sent(office, `/sessions/${s.id}/inbox/Q1`)).toEqual([["DELETE", null]])
-    // Out of the dock, and in the prompt.
+    const f = await app.until((f) => !f.includes("Queued prompts") && f.includes("no longer stored"))
+    expect(f).not.toContain("[Image 1]")
     await app.until((f) => !f.includes("queued ·") && rowsWith(f, "Then book this hotel.") === 1)
   } finally {
     await app.stop()
@@ -297,28 +333,59 @@ test("undo puts a queued message's text back in the prompt, and says its images 
   }
 })
 
-test("a move whose send fails puts a message's text back in the prompt, and says its images weren't", async () => {
+test("a move whose send fails, then whose image can't be read, puts its text back and says to paste the image again", async () => {
   const { office, app } = await boot((sid) => [
     withImage(message(sid, "M3", "user", "Also mention this.", { unread: true })),
   ])
+  office.media["media/a.png"] = PNG
+  office.unreadable.add("media/a.png")
   try {
     await app.until((f) => f.includes("Also mention this."))
     office.moveFailures.push("lost")
     await click(app, "Also mention this.")
     await app.until((f) => f.includes("Pending steer"))
     app.input.pressEnter()
-    await app.until((f) => f.includes("Failed to queue pending prompt") && f.includes("without its images"))
-    await app.until((f) => rowsWith(f, "Also mention this.") === 1)
+    const f = await app.until((f) => f.includes("back in the prompt") && f.includes("couldn't be read"))
+    expect(f).not.toContain("no longer stored")
+    const back = await app.until((f) => rowsWith(f, "Also mention this.") === 1)
+    expect(back).not.toContain("[Image 1]")
   } finally {
     await app.stop()
     office.stop()
   }
 })
 
-test("a failed move's toast says its images weren't put back though the message was gone before the reply came", async () => {
+test("a move whose send fails puts a message's text and image back in the prompt", async () => {
   const { office, app, s } = await boot((sid) => [
     withImage(message(sid, "M3", "user", "Also mention this.", { unread: true })),
   ])
+  office.media["media/a.png"] = PNG
+  try {
+    await app.until((f) => f.includes("Also mention this."))
+    office.moveFailures.push("lost")
+    await click(app, "Also mention this.")
+    await app.until((f) => f.includes("Pending steer"))
+    app.input.pressEnter()
+    const f = await app.until((f) => f.includes("Failed to queue pending prompt") && f.includes("back in the prompt"))
+    expect(f).not.toContain("without its images")
+    await app.until((f) => f.includes("Also mention this. [Image 1]") && rowsWith(f, "Also mention this.") === 1)
+    // Read once the office took it back, which it had when the move failed.
+    const traffic = office.requests.filter((r) => /\/(inbox|files)\//.test(r.path)).map((r) => [r.method, r.path])
+    expect(traffic).toEqual([
+      ["PATCH", `/sessions/${s.id}/inbox/M3`],
+      ["GET", `/sessions/${s.id}/messages/M3/files/1`],
+    ])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("a failed move puts the image back though the message was gone before the reply came", async () => {
+  const { office, app, s } = await boot((sid) => [
+    withImage(message(sid, "M3", "user", "Also mention this.", { unread: true })),
+  ])
+  office.media["media/a.png"] = PNG
   try {
     await app.until((f) => f.includes("Also mention this."))
     office.moveFailures.push("lost")
@@ -329,7 +396,7 @@ test("a failed move's toast says its images weren't put back though the message 
     await app.until(() => sent(office, `/sessions/${s.id}/inbox/M3`).length === 1)
     await Bun.sleep(300)
     release()
-    await app.until((f) => f.includes("Failed to queue pending prompt") && f.includes("without its images"))
+    await app.until((f) => f.includes("Failed to queue pending prompt") && f.includes("Also mention this. [Image 1]"))
   } finally {
     await app.stop()
     office.stop()

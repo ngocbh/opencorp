@@ -26,6 +26,7 @@ import {
   type Question as OfficeQuestion,
   type TextPart,
   type ToolPart,
+  MAX_ATTACHMENTS,
 } from "@opencorp/protocol"
 import { createTwoFilesPatch } from "diff"
 import { useRoute, useRouteData } from "../../context/route"
@@ -35,6 +36,9 @@ import { Spinner } from "../../component/spinner"
 import { useTheme } from "../../context/theme"
 import { BoxRenderable, ScrollBoxRenderable, type RGBA } from "@opentui/core"
 import { Prompt, type PromptRef } from "../../component/prompt"
+import { emptyPrompt, type PromptInfo } from "../../prompt/history"
+import { imageNumbers, restoredPrompt, shifted, type ImageRead } from "../../prompt/restore"
+import { promptOffsetWidth } from "../../prompt/display"
 import { Locale } from "../../util/locale"
 import { Dynamic, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { openEditor } from "../../editor"
@@ -71,6 +75,7 @@ import {
   endedBy,
   whoActed,
   isAlreadyRead,
+  isMediaGone,
   isNotImplemented,
   isNotYourChat,
   isThread,
@@ -199,9 +204,20 @@ function fileLabel(file: FilePart) {
   return [display(file.name ?? path.basename(file.path)), display(file.mime), ...size, ...missing].join(" · ")
 }
 
-/** Whether `message` carries files, which the prompt can't take back: it takes back only a message's text. */
-function hasFiles(message: Message | undefined) {
-  return !!message?.parts.some((part) => part.type === "file")
+/** What to say of the images of a message put back in the prompt that were left out: those no longer stored, those
+ *  whose read failed, and `unattached`, past the most a message takes; nothing when none were. */
+function leftOut(images: readonly ImageRead[], unattached: number) {
+  const gone = images.filter((image) => image === "gone").length
+  const failed = images.filter((image) => image === "failed").length
+  const notices = [
+    gone === 1 ? "An image in this message is no longer stored, so it can't be restored." : "",
+    gone > 1 ? `${gone} images in this message are no longer stored, so they can't be restored.` : "",
+    failed === 1 ? "An image in this message couldn't be read, so it wasn't restored; paste it again." : "",
+    failed > 1 ? `${failed} images in this message couldn't be read, so they weren't restored; paste them again.` : "",
+    unattached === 1 ? `A message takes at most ${MAX_ATTACHMENTS} images, so one of these was left out.` : "",
+    unattached > 1 ? `A message takes at most ${MAX_ATTACHMENTS} images, so ${unattached} of these were left out.` : "",
+  ]
+  return notices.filter(Boolean).join(" ")
 }
 
 /** The text of a message's text parts, joined. */
@@ -987,18 +1003,21 @@ export function Session(props: SessionProps) {
   // Upstream's pending and queued prompt actions. A message's move or withdraw goes once at a time; the office takes
   // only its approver's own unread messages, and says when one was read or taken back already. A withdraw of one the
   // run read first (a turn a crash cut keeps what it took) takes nothing, which is no failure: it resolves "read".
+  // `before` runs first, inside that once-at-a-time, and its failure is the action's: it does nothing more.
   const pendingRuns = new Set<string>()
   const mutatePending = async (
     action: "steer" | "queue" | "cancel",
     messageID: string,
     failureLabel?: string,
+    before?: (sessionID: string) => Promise<void>,
   ): Promise<boolean | "read"> => {
     const sessionID = viewID()
     if (!sessionID || pendingRuns.has(messageID)) return false
     pendingRuns.add(messageID)
     const title = `Failed to ${failureLabel ?? (action === "cancel" ? "delete" : action)} pending prompt`
-    const files = hasFiles(messages().find((m) => m.id === messageID))
+    const message = messages().find((m) => m.id === messageID)
     try {
+      await before?.(sessionID)
       if (action === "cancel") {
         await office.client.sessions.withdraw(sessionID, messageID)
         return true
@@ -1006,12 +1025,12 @@ export function Session(props: SessionProps) {
       const reply = await office.client.sessions.setDelivery(sessionID, messageID, { delivery: action })
       if (reply.moved) return true
       // Taken back but not sent on: back where it was, under a new id, or, when that failed too, nowhere, its text
-      // back in the prompt. Either way the message the dialog named is gone, so its work is over.
+      // and images back in the prompt. Either way the message the dialog named is gone, so its work is over. The
+      // office took it back already, so its images are read now, and one that can't be is left out.
       const text = reply.text ?? null
-      if (text !== null) restoreText(text)
-      const without = files ? ", without its images" : ""
-      const back = text === null ? "" : ` It is back in the prompt${without}.`
-      toast.show({ title, message: `${reply.why ?? "the run couldn't take it"}.${back}`, variant: "error" })
+      const back = text === null ? [] : ["It is back in the prompt.", restore(text, await readImages(sessionID, message, true))]
+      const why = `${reply.why ?? "the run couldn't take it"}.`
+      toast.show({ title, message: [why, ...back].filter(Boolean).join(" "), variant: "error" })
       return true
     } catch (error) {
       if (action === "cancel" && isAlreadyRead(error)) {
@@ -1024,27 +1043,51 @@ export function Session(props: SessionProps) {
       pendingRuns.delete(messageID)
     }
   }
-  /** Puts `text` in the prompt, after what it holds, and gives the prompt the keys once the dialog it came from has
-   *  closed and handed them back to what had them before (its refocus waits a millisecond). */
-  const restoreText = (text: string) => {
+  /** The images of `message`, session `sessionID`'s, read back from the office in the order of its file parts: `gone`
+   *  for one whose file is gone. Rejects with any other failure, unless `lenient`, which gives `failed` for it. */
+  const readImages = (sessionID: string, message: Message | undefined, lenient = false) =>
+    Promise.all(
+      (message?.parts ?? [])
+        .filter((part): part is FilePart => part.type === "file")
+        .map(async (part): Promise<ImageRead> => {
+          if (part.missing) return "gone"
+          const k = Number(part.id.slice(part.id.lastIndexOf(":") + 1))
+          try {
+            const image = await office.client.sessions.file(sessionID, message!.id, k)
+            return { data: image.data, mime: image.mime, name: image.name ?? null }
+          } catch (error) {
+            if (isMediaGone(error)) return "gone"
+            if (lenient) return "failed"
+            throw error
+          }
+        }),
+    )
+  /** Puts `text` and its `images` in the prompt, after what it holds, its parts kept, and gives the prompt the keys
+   *  once the dialog it came from has closed and handed them back to what had them before (its refocus waits a
+   *  millisecond); gives what to say of the images left out (`leftOut`). */
+  const restore = (text: string, images: readonly ImageRead[]) => {
     const ref = promptRef.current
-    if (!ref) return
-    const held = ref.current.input
-    ref.set({ input: held ? `${held}\n${text}` : text, parts: [] })
+    if (!ref) return ""
+    const held = ref.current
+    const taken = restoredPrompt(text, images, imageNumbers(held))
+    const base = held.input ? `${held.input}\n` : ""
+    ref.set({ input: base + taken.input, parts: [...held.parts, ...shifted(taken.parts, promptOffsetWidth(base))] })
     ref.focus()
     setTimeout(() => promptRef.current?.focus(), 5)
+    return leftOut(images, taken.unattached)
   }
-  /** Says a message taken back left its images behind. */
-  const imagesLeft = () =>
-    toast.show({ message: "Its images weren't put back in the prompt; paste them again", variant: "warning" })
-  /** Takes the queued message back and puts its text in the prompt, after what the prompt holds; whether its work is
+  const warnLeftOut = (notice: string) => {
+    if (notice) toast.show({ message: notice, variant: "warning" })
+  }
+  /** Takes the queued message back and puts its text and images in the prompt, after what the prompt holds, its
+   *  images read first: one that can't be read for any reason but a file gone takes nothing back. Whether its work is
    *  over, as it is too when the run read it first, whose text stays out of the prompt. */
   const undoQueued = async (message: Message) => {
-    const taken = await mutatePending("cancel", message.id, "undo")
-    if (taken === true) {
-      restoreText(messageText(message))
-      if (hasFiles(message)) imagesLeft()
-    }
+    let images: ImageRead[] = []
+    const taken = await mutatePending("cancel", message.id, "undo", async (sessionID) => {
+      images = await readImages(sessionID, message)
+    })
+    if (taken === true) warnLeftOut(restore(messageText(message), images))
     return taken !== false
   }
   const openQueuedPrompts = () =>
@@ -1115,16 +1158,22 @@ export function Session(props: SessionProps) {
   )
   // Taken back, or read by the run first, until the office's word reaches the transcript.
   const takenBack = new Set<string>()
-  /** Takes the viewer's newest unread message back, as the queued prompts' undo does, and gives its text; none for one
-   *  the run read first, and the next ↑ takes the one before it. */
-  const takeBack = async () => {
+  /** Takes the viewer's newest unread message back, as the queued prompts' undo does, and gives its text and images
+   *  as prompt content to go ahead of what the prompt holds; none for one the run read first, and the next ↑ takes the
+   *  one before it. */
+  const takeBack = async (): Promise<PromptInfo | undefined> => {
     const next = unreadOwn().findLast((m) => !takenBack.has(m.id))
     if (!next) return undefined
-    const taken = await mutatePending("cancel", next.id, "undo")
+    let images: ImageRead[] = []
+    const taken = await mutatePending("cancel", next.id, "undo", async (sessionID) => {
+      images = await readImages(sessionID, next)
+    })
     if (taken === false) return undefined
     takenBack.add(next.id)
-    if (taken === true && hasFiles(next)) imagesLeft()
-    return taken === true ? messageText(next) : undefined
+    if (taken !== true) return undefined
+    const restored = restoredPrompt(messageText(next), images, imageNumbers(promptRef.current?.current ?? emptyPrompt()))
+    warnLeftOut(leftOut(images, restored.unattached))
+    return { input: restored.input, parts: restored.parts }
   }
 
   const sessionCommandList = createMemo(() => [

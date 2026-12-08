@@ -274,6 +274,8 @@ const GUARDED: [string, (c: Client, bad: string) => Promise<unknown>, (bad: stri
     `no message ${b} waits in session S1`],
   ["sessions.withdraw", (c, b) => c.sessions.withdraw(b, "M1"), (b) => `no session ${b}`],
   ["sessions.withdraw (message)", (c, b) => c.sessions.withdraw("S1", b), (b) => `no message ${b} waits in session S1`],
+  ["sessions.file", (c, b) => c.sessions.file(b, "M1", 1), (b) => `no session ${b}`],
+  ["sessions.file (message)", (c, b) => c.sessions.file("S1", b, 1), (b) => `no message ${b} in session S1`],
   ["sessions.interrupt", (c, b) => c.sessions.interrupt(b), (b) => `no session ${b}`],
   ["sessions.end", (c, b) => c.sessions.end(b), (b) => `no session ${b}`],
   ["sessions.continue", (c, b) => c.sessions.continue(b), (b) => `no session ${b}`],
@@ -427,6 +429,14 @@ test("a queued message, a move of an unread message and its withdraw go to the s
     ["POST", "/sessions/S1/queue", JSON.stringify({ text: "later" })],
     ["PATCH", "/sessions/S1/inbox/R1%3A000000000007", JSON.stringify({ delivery: "steer" })],
     ["DELETE", "/sessions/S1/inbox/R1%3A000000000007", ""],
+  ])
+})
+
+test("an image of a message is read from the message's files route", async () => {
+  const { client, seen } = socketClient()
+  await client.sessions.file("S1", "R1:000000000007", 2)
+  expect(seen.map((r) => [r.method, r.path, r.body])).toEqual([
+    ["GET", "/sessions/S1/messages/R1%3A000000000007/files/2", ""],
   ])
 })
 

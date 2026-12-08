@@ -5,7 +5,9 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { type Scheduler, realScheduler } from "@ngocbh/yian/platform"
+import { readRunMedia } from "@ngocbh/yian/run"
 import {
+  type Attachment,
   CompanyDefaults,
   type DeliveryReply,
   type Message,
@@ -1309,6 +1311,31 @@ export class ChatHarness implements SessionHarness {
   ): Promise<DeliveryReply> {
     await this.#approverOnly(sessionId, by, delivery === "queue" ? "queue a message" : "steer with a message")
     return this.#actor(sessionId).setDelivery(messageId, delivery, { by })
+  }
+
+  /**
+   * The `k`th image of message `messageId` of chat `sessionId`, counted from 1 as its file parts' ids count them, read
+   * from its run, for `by`, who must have sent it; unread, read or taken back, in any run of the chat. 404
+   * `not_found` for no such session, message of `by`'s or image, and `media_gone` once its file is gone.
+   */
+  async file(sessionId: string, messageId: string, k: number, { by }: { by: string }): Promise<Attachment> {
+    const session = this.store.getSession(sessionId)
+    const at = messageId.lastIndexOf(":")
+    const [runId, digits] = [messageId.slice(0, at), messageId.slice(at + 1)]
+    const seq = /^[0-9]{1,15}$/.test(digits) ? Number(digits) : 0
+    const yian = session !== undefined && session.harness === "yian"
+    const found = yian && session.run_ids.includes(runId) && seq > 0 ? this.transcript.image(runId, seq, k) : null
+    if (found === null || found.by !== by || found.file === null) {
+      throw new HarnessError(404, "not_found", `no image ${k} of a message of yours ${messageId} in session ${sessionId}`)
+    }
+    let bytes: Buffer
+    try {
+      bytes = await readRunMedia(path.join(this.office.paths.runs, runId, "log.jsonl"), found.file)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      throw new HarnessError(404, "media_gone", `image ${k} of message ${messageId} is no longer stored`)
+    }
+    return { data: bytes.toString("base64"), mime: found.file.mime!, name: found.file.name }
   }
 
   /** 404 for no session, 422 `not_supported` unless it is a yian chat: only a chat's flow keeps a queue. */

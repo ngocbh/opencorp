@@ -9,11 +9,9 @@
 // or running child keeps its prompt, where the owner writes to the harness. Each session keeps its own unsent draft.
 import type { Instrument, Session } from "@opencorp/protocol"
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import path from "node:path"
-import { Global } from "../../../src/core/global"
 import { createFakeOffice, createStub, type FakeOffice } from "../../fixture/fake-office"
 import { bootFrame } from "../../fixture/frame"
+import { seedHistory } from "../../fixture/history"
 import { until } from "../../fixture/until"
 
 type App = Awaited<ReturnType<typeof bootFrame>>
@@ -102,21 +100,6 @@ async function runCommand(app: App, title: string) {
   app.input.typeText(title)
   await app.until((f) => f.split(title).length > 2)
   app.input.pressEnter()
-}
-
-/** Makes `texts`, oldest first, the whole prompt history the next TUI reads. The app keeps it under the preload's
- *  OPENCORP_HOME, which every test file shares, and an earlier test's app may still be adding a text it sent: it is
- *  written again until it holds only these. */
-async function seedHistory(...texts: string[]) {
-  const file = path.join(Global.Path.state, "prompt-history.jsonl")
-  const content = texts.map((text) => JSON.stringify(text) + "\n").join("")
-  mkdirSync(Global.Path.state, { recursive: true })
-  for (let i = 0; i < 20; i++) {
-    writeFileSync(file, content)
-    await Bun.sleep(50)
-    if (readFileSync(file, "utf8") === content) return
-  }
-  throw new Error("the prompt history kept changing")
 }
 
 /** The right pane's rows, inside its box, their trailing blanks cut; empty when no pane shows. */

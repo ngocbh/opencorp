@@ -114,6 +114,9 @@ export const isMissingRoute = (e: unknown) => e instanceof OfficeError && e.stat
 /** Whether `e` is a take-back's or a move's `409 already_read`: the run read the message first. */
 export const isAlreadyRead = (e: unknown) => e instanceof OfficeError && e.status === 409 && e.code === "already_read"
 
+/** Whether `e` is an image read's `404 media_gone`: the office no longer keeps the image's file. */
+export const isMediaGone = (e: unknown) => e instanceof OfficeError && e.status === 404 && e.code === "media_gone"
+
 /** Whether `e` is a company file read's `409 stale_commit`: its `at` is no longer served, so refetch the tree. */
 export const isStaleCommit = (e: unknown) => e instanceof OfficeError && e.status === 409 && e.code === "stale_commit"
 

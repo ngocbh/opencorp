@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {
   checkMessage,
+  FileRef,
   iterRunRecords,
   iterRunRecordsBackwards,
   type LiveViewCall,
@@ -378,6 +379,24 @@ export class Transcript {
       this.log(`run ${runId}: a withdraw's sends can't be read (${errorName(error)})`)
       return null
     }
+  }
+
+  /** Who sent the send at `seq` of the run `runId` (`by`, as `send` gives it), unread, read or taken back, and the
+   *  file of its `k`th image, counted from 1 as its file parts' ids count them, or null when it has none by that
+   *  number; null when the log holds no such send. */
+  image(runId: string, seq: number, k: number): { by: string | null; file: FileRef | null } | null {
+    const send = this.send(runId, seq)
+    if (send === null) return null
+    const parts =
+      send.state === "withdrawn"
+        ? this.withdrawn(runId, send.inbox, seq)?.message.parts
+        : sendIn(this.covering(runId, seq), seq)?.message.parts
+    const part = k >= 1 ? parts?.filter((p) => p.type === "media")[k - 1] : undefined
+    const media = part as { mime?: unknown; file?: { uri?: unknown }; name?: unknown } | undefined
+    const uri = media?.file?.uri
+    if (typeof uri !== "string" || typeof media?.mime !== "string") return { by: send.by, file: null }
+    const name = typeof media.name === "string" ? media.name : null
+    return { by: send.by, file: new FileRef({ uri, mime: media.mime, name }) }
   }
 
   /** Whether the run `runId`'s log holds a send under `key`, read on from it: the office's keyed sends, such as a
