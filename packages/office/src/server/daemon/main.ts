@@ -16,7 +16,14 @@ import { EXTENSIONS, type Extension, ExtensionError, loadExtensions } from "./ex
 import { CodexSessions } from "../../features/codex/sessions.ts"
 import { ClaudeSessions } from "../../features/claude/sessions.ts"
 import { attach } from "../hq/core.ts"
-import { daemonArgs, daemonEnv, requireCompany, resolveHome, wantedHome } from "../../runtime/service/launch.ts"
+import {
+  daemonArgs,
+  daemonEnv,
+  PRICE_FETCH_ENV,
+  requireCompany,
+  resolveHome,
+  wantedHome,
+} from "../../runtime/service/launch.ts"
 import type { Env } from "../../util/env.ts"
 import { args, isDaemonLine, startTime } from "../../util/proc.ts"
 import { type Tools, resolveTools, workspaceGuards } from "../../runtime/service/programs.ts"
@@ -324,7 +331,8 @@ function openStore<T>(file: string, step: () => T): T {
  *  with a `Monitor`: the harness is the office's workers and its session harness, so the office's stop closes it
  *  first (the Codex sessions, then the workers). On start: the terminal records an earlier office left running marked
  *  interrupted (`recoverTerminals`), the run index brought up to date and the start sweep, then the harness's
- *  restore (before the extensions' start callbacks), then a model warm-up (not awaited), the HEAD watcher and pin
+ *  restore (before the extensions' start callbacks), then a model warm-up (not awaited), the daily refresh of the
+ *  model prices (unless `environ` sets `PRICE_FETCH_ENV` to `0`; stopped on stop), the HEAD watcher and pin
  *  pruning (now, after each session ends or fails, and after each worker exit); on stop, the
  *  sign-ins still waiting are cancelled and the watcher stops. `OfficeStartError` when `tools` has no git, or the
  *  store can't be opened or read (`storeProblem`). */
@@ -360,6 +368,7 @@ export function buildOffice(
       tools,
       guards,
       log: log("ERROR", "opencorp.daemon.office"),
+      prices: { log: log("WARNING", "opencorp.models.prices"), fetching: environ[PRICE_FETCH_ENV] !== "0" },
       connections: { log: log("WARNING", "opencorp.chat.connections") },
       models: { log: log("WARNING", "opencorp.chat.models") },
       logins: { log: log("WARNING", "opencorp.chat.logins") },
@@ -396,6 +405,9 @@ export function buildOffice(
     office.onStart.push(() => harness.restore())
     // Not awaited: a slow provider must not hold up the start. warm never rejects.
     office.onStart.push(() => void office.models.warm())
+    // Nor does the first price refresh hold it up: the prices on disk count until it lands.
+    office.onStart.push(() => office.prices.start())
+    office.onStop.push(() => office.prices.stop())
     // The callback records company.updated, as profile.updated does for other metadata kept outside the store.
     const watcher = new HeadWatcher(office.git, (sha) => office.store.emit("company.updated", sha, { sha }), {
       log: log("ERROR", "opencorp.company.watch"),

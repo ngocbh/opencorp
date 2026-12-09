@@ -125,7 +125,8 @@ export interface PriceCatalogOptions {
 export class PriceCatalog {
   readonly file: string
   readonly #log: (line: string) => void
-  readonly #fetching: boolean
+  /** Whether `start` and `refresh` ask models.dev. */
+  readonly fetching: boolean
   readonly #fetch: typeof fetch
   readonly #now: () => string
   readonly #refreshMs: number
@@ -141,7 +142,7 @@ export class PriceCatalog {
   constructor(office: string, options: PriceCatalogOptions = {}) {
     this.file = path.join(office, CATALOG_FILE)
     this.#log = options.log ?? console.error
-    this.#fetching = options.fetching ?? true
+    this.fetching = options.fetching ?? true
     this.#fetch = options.fetch ?? fetch
     this.#now = options.now ?? stamp
     this.#refreshMs = options.refreshMs ?? REFRESH_MS
@@ -159,7 +160,7 @@ export class PriceCatalog {
 
   /** Refreshes the cache now and every `refreshMs` until `stop`, unless fetching is off. */
   start(): void {
-    if (!this.#fetching || this.#timer !== undefined || this.#abort.signal.aborted) return
+    if (!this.fetching || this.#timer !== undefined || this.#abort.signal.aborted) return
     void this.refresh()
     this.#timer = setInterval(() => void this.refresh(), this.#refreshMs)
     this.#timer.unref()
@@ -177,7 +178,7 @@ export class PriceCatalog {
    * snapshot's, with no file); a 304 only moves `fetched_at`. Never rejects; a refresh in flight is shared.
    */
   refresh(): Promise<void> {
-    if (!this.#fetching || this.#abort.signal.aborted) return Promise.resolve()
+    if (!this.fetching || this.#abort.signal.aborted) return Promise.resolve()
     this.#refreshing ??= this.#refresh()
       .catch((error: unknown) => this.#log(`couldn't refresh model prices: ${(error as Error)?.name ?? "error"}`))
       .finally(() => {

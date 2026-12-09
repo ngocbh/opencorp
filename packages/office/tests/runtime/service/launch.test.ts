@@ -133,6 +133,10 @@ test("the daemon keeps which claude code to run and its config folder, never a c
   })
 })
 
+test("the daemon keeps the switch that stops it fetching model prices", () => {
+  expect(daemonEnv({ PATH: "/usr/bin", OPENCORP_PRICE_FETCH: "0" })).toEqual({ PATH: "/usr/bin", OPENCORP_PRICE_FETCH: "0" })
+})
+
 test("the daemon keeps where tls finds ca certificates when set", () => {
   const environ = {
     PATH: "/usr/bin",
