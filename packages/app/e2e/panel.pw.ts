@@ -51,6 +51,15 @@ test("active sessions show status, cost and office; a harness session is unprice
   await expect(panel(page, "Ann").getByRole("group", { name: "Active sessions" })).toContainText("None")
 })
 
+test("a session whose calls were all unpriced shows a dash for its cost", async ({ page, request }) => {
+  const sessions = acme().sessions.map((x) => (x.id === "S-lead" ? { ...x, unpriced: true } : x))
+  await request.post("/__fixture/set", { data: { sessions } })
+  await page.reload()
+  await page.getByRole("radio", { name: "List" }).click()
+  await page.getByRole("treeitem", { name: /Lead/ }).click()
+  await expect(live(page, "Lead")).toHaveText(["waiting on @ngocbh · — · mac"])
+})
+
 test("a session held at its cost cap says so", async ({ page, request }) => {
   const sessions = acme().sessions.map((x) => (x.id === "S-kai" ? { ...x, capped: true } : x))
   await request.post("/__fixture/set", { data: { sessions } })

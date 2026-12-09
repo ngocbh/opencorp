@@ -36,3 +36,8 @@ test("a session's cost on a subscription says it is at API prices, and what a ke
   expect(sessionCost(1.2, 1.2)).toBe("≈$1.20 at API prices, $0 on your subscription")
   expect(sessionCost(1.5, 1.2)).toBe("≈$1.50 at API prices, $0.30 paid")
 })
+
+test("a session whose calls were all unpriced shows a dash for its cost", () => {
+  expect(sessionCost(0, 0, true)).toBe("—")
+  expect(sessionCost(0, 0, false)).toBe("$0.00")
+})

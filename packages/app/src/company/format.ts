@@ -8,8 +8,10 @@ export function costText(usd: number, unpriced: number) {
 
 /** A yian session's cost: "$0.42"; when part of it ran on a subscription (`subscription`, priced at what the API
  *  would charge, which the subscription doesn't pay), "≈$1.20 at API prices, $0 on your subscription", or
- *  "≈$1.50 at API prices, $0.30 paid" for the part a key paid. */
-export function sessionCost(usd: number, subscription: number) {
+ *  "≈$1.50 at API prices, $0.30 paid" for the part a key paid; "—" when no price list priced any of its calls
+ *  (`unpriced`). */
+export function sessionCost(usd: number, subscription: number, unpriced = false) {
+  if (unpriced) return "—"
   if (subscription <= 0) return costText(usd, 0)
   const paid = usd - subscription
   return `≈$${usd.toFixed(2)} at API prices, ${paid >= 0.005 ? `$${paid.toFixed(2)} paid` : "$0 on your subscription"}`
