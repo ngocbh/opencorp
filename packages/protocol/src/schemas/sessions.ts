@@ -108,6 +108,11 @@ export const Session = z.strictObject({
    * cost cap counts and the subscription doesn't pay. Clients show `cost` as at API prices when it is above 0.
    */
   subscription_cost: z.number().min(0).default(0),
+  /**
+   * True when the session made a model call and no price list priced any of them: each counted $0, so `cost` says
+   * nothing about its spend. Clients show a dash for its cost.
+   */
+  unpriced: z.boolean().default(false),
   /** Null means company.defaults.cost_cap_usd. */
   cost_cap_usd: z.number().min(0).nullable().default(null),
   /**
