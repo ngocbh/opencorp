@@ -317,6 +317,20 @@ test("the check runs on the office's connection, and its cost is the session's",
   expect(fs.existsSync(path.join(h.office.paths.sessionDir(id), "checks", `${run}.jsonl`))).toBe(true)
 })
 
+test("a check on a model no price list prices is charged $0 as unpriced", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    shell("scancel 42"),
+    verdict("scancel 42", "ask", "cancels a cluster job", { usage: { prompt_tokens: 7, completion_tokens: 3 } }),
+  )
+  const h = await makeHarness(fake)
+  const id = await chat(h)
+  await held(h, id, "cancel it")
+  const [run] = checkRuns(h, id)
+  const spent = h.store.listUsage(id).filter((u) => u.runId === run)
+  expect(spent.map((u) => [u.model, u.usd, u.unpriced])).toEqual([["stub", 0, true]])
+})
+
 test("a check's cache reads are charged at the cache read rate", async () => {
   const fake = await fakeLlm()
   const usage = { prompt_tokens: 7, completion_tokens: 3, cached_tokens: 5 }
