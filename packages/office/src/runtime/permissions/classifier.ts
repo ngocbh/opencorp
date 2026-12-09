@@ -22,10 +22,13 @@ export interface CheckModel {
   readonly llm_config: Readonly<Record<string, unknown>>
   readonly env: Readonly<Record<string, string>>
 }
-/** One check's model usage, raw, for the host to price: the sum over its calls. */
+/** One check's model usage, raw, for the host to price: the sum over its calls; a cache count only when a call
+ *  reported one. */
 export interface CheckUsage {
   readonly input_tokens: number
   readonly output_tokens: number
+  readonly cache_read_tokens?: number
+  readonly cache_creation_tokens?: number
 }
 /** What a check spent: the model that answered, and its calls' usage (null when none reported any). */
 export interface Spent {
@@ -311,10 +314,13 @@ class Tally {
   readonly add = (spent: Spent): void => {
     this.#model = spent.model ?? this.#model
     if (spent.usage === null) return
-    this.#usage = {
-      input_tokens: (this.#usage?.input_tokens ?? 0) + spent.usage.input_tokens,
-      output_tokens: (this.#usage?.output_tokens ?? 0) + spent.usage.output_tokens,
-    }
+    const [was, now] = [this.#usage, spent.usage]
+    this.#usage = checkUsage({
+      input_tokens: (was?.input_tokens ?? 0) + now.input_tokens,
+      output_tokens: (was?.output_tokens ?? 0) + now.output_tokens,
+      cache_read_tokens: sum(was?.cache_read_tokens, now.cache_read_tokens),
+      cache_creation_tokens: sum(was?.cache_creation_tokens, now.cache_creation_tokens),
+    })
   }
 
   get spent(): Spent {
@@ -369,8 +375,29 @@ function spentOf(frame: Frame | undefined): Spent {
   const usage = isUsage(frame?.usage) ? (frame!.usage as CheckUsage) : null
   return {
     model: typeof frame?.model === "string" ? frame.model : null,
-    usage: usage && { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens },
+    usage: usage && checkUsage(usage),
   }
+}
+
+/** `counts` as a check's usage, its other fields dropped, and a cache count only when it's a number. */
+function checkUsage(counts: {
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens?: unknown
+  cache_creation_tokens?: unknown
+}): CheckUsage {
+  const { input_tokens, output_tokens, cache_read_tokens: read, cache_creation_tokens: write } = counts
+  return {
+    input_tokens,
+    output_tokens,
+    ...(Number.isFinite(read) ? { cache_read_tokens: read as number } : {}),
+    ...(Number.isFinite(write) ? { cache_creation_tokens: write as number } : {}),
+  }
+}
+
+/** `a` plus `b`, either of which may be missing; missing when both are. */
+function sum(a: number | undefined, b: number | undefined): number | undefined {
+  return a === undefined ? b : b === undefined ? a : a + b
 }
 
 /** What a classify worker's last frame says: its result's output, or the `CheckFailed` its error names
@@ -428,7 +455,14 @@ async function classify(
   const timer = setTimeout(() => deadline.abort(), o.deadlineMs)
   const onEvent: EventHook = (event) => {
     if (event.type !== "ModelCallFinished") return
-    const usage = event.usage && { input_tokens: event.usage.inputTokens, output_tokens: event.usage.outputTokens }
+    const usage =
+      event.usage &&
+      checkUsage({
+        input_tokens: event.usage.inputTokens,
+        output_tokens: event.usage.outputTokens,
+        cache_read_tokens: event.usage.cacheReadTokens,
+        cache_creation_tokens: event.usage.cacheCreationTokens,
+      })
     o.spend({ model: event.model, usage })
   }
   // An Azure deployment or a gateway's model is never in yian's list; the owner chose it on purpose.

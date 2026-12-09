@@ -317,6 +317,19 @@ test("the check runs on the office's connection, and its cost is the session's",
   expect(fs.existsSync(path.join(h.office.paths.sessionDir(id), "checks", `${run}.jsonl`))).toBe(true)
 })
 
+test("a check's cache reads are charged at the cache read rate", async () => {
+  const fake = await fakeLlm()
+  const usage = { prompt_tokens: 7, completion_tokens: 3, cached_tokens: 5 }
+  fake.script(shell("scancel 42"), verdict("scancel 42", "ask", "cancels a cluster job", { usage }))
+  const h = await makeHarness(fake, { prices: { stub: { input: 1000, output: 2000, cache_read: 100 } } })
+  const id = await chat(h)
+  await held(h, id, "cancel it")
+  const [run] = checkRuns(h, id)
+  const spent = h.store.listUsage(id).filter((u) => u.runId === run)
+  // 2 fresh x $1000 + 5 read x $100 + 3 out x $2000, per million tokens.
+  expect(spent.map((u) => u.usd)).toEqual([(2 * 1000 + 5 * 100 + 3 * 2000) / 1_000_000])
+})
+
 sandboxed("the same command twice in one session is judged once", async () => {
   const fake = await fakeLlm()
   fake.script(shell("make"), verdict("make", "run", "builds the project"), shell("make"), says("Built twice."))
