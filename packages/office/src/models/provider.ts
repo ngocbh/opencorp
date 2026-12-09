@@ -22,9 +22,14 @@ export class ProviderError extends Error {
   override name = "ProviderError"
 }
 
-const priceSchema = z.strictObject({ input: z.number().min(0), output: z.number().min(0) })
+const priceSchema = z.strictObject({
+  input: z.number().min(0),
+  output: z.number().min(0),
+  cache_read: z.number().min(0).optional(),
+  cache_write: z.number().min(0).optional(),
+})
 
-/** USD per million tokens. */
+/** USD per million tokens; a cache rate it doesn't list is the input rate. */
 export type Price = z.output<typeof priceSchema>
 
 /** Yian's `llm_config`. */
