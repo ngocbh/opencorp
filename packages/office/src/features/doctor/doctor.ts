@@ -360,9 +360,9 @@ async function signInCheck(paths: OfficePaths): Promise<Check> {
   return { name: "provider", status: "ok", detail: "openai, ChatGPT subscription signed in" }
 }
 
-/** A warning naming each subscription connection whose model no connection's price list prices: a chat on it counts
- *  toward its cost cap at the default price, so the cap may trip far sooner or later than the API's price would make
- *  it. Null when there is none, or the connections can't be read (the provider and connections lines say why). */
+/** A warning naming each subscription connection whose model no connection's price list prices: a chat on it shows
+ *  its cost at the default price, far above or below what the API would charge. Null when there is none, or the
+ *  connections can't be read (the provider and connections lines say why). */
 async function pricesCheck(paths: OfficePaths): Promise<Check | null> {
   const connections = new Connections(paths.office, { log: () => {} })
   const unpriced: string[] = []
@@ -389,8 +389,8 @@ async function pricesCheck(paths: OfficePaths): Promise<Check | null> {
     name: "prices",
     status: "warn",
     detail:
-      `no connection lists a price for ${unpriced.join(", ")}, so a chat on it counts toward its cost cap at ` +
-      `$${input} in and $${output} out per million tokens; add its API price to a connection's prices`,
+      `no connection lists a price for ${unpriced.join(", ")}, so a chat on it shows its cost at $${input} in and ` +
+      `$${output} out per million tokens; add its API price to a connection's prices`,
   }
 }
 
