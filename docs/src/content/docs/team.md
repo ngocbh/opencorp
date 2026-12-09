@@ -60,9 +60,11 @@ conversation, and so does one the office asks for [reasoning summaries](/models/
 ask the chat's model, or the other way round. The first pick of an OpenAI model waits a moment while the office checks
 it.
 
-A chat stops at its cost cap (`defaults.cost_cap_usd` in `company.yaml`, $5 unless set) and waits on your employee's
-manager, who gets a work item to raise it. `/cost-cap` sets a new cap, above what the chat has spent. Only whoever
-opened the chat, or your employee's manager, may set it.
+A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in
+`company.yaml`; a side chat's is `defaults.side_chat_cost_cap_usd`). A chat stops at its cap and waits on your
+employee's manager, who gets a work item to raise it. Only spend on a key counts toward the cap, never a
+subscription's. `/cost-cap` sets a new cap, above that spend so far. Only whoever opened the chat, or your
+employee's manager, may set it.
 
 A session's id in your employee's reply shows as a link named after that session, such as `@minh · codex 1` or
 `@minh · chat`; one of the chat's Codex or Claude Code sessions opens in [the pane](/instruments/#the-pane).
