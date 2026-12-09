@@ -87,9 +87,77 @@ async function raised(call: () => unknown): Promise<unknown> {
   throw new Error("expected an error")
 }
 
+/** Writes office/prices.json, the office's copy of models.dev's prices, holding `providers`. */
+function writeCatalog(office: string, providers: Record<string, Record<string, Price>>): void {
+  fs.writeFileSync(path.join(office, "prices.json"), JSON.stringify({ etag: null, fetched_at: null, providers }))
+}
+
+test("a key with no prices is charged models.dev's price for its provider's models", async () => {
+  const dir = await officeDir(tempDir(), { llm_config: { provider: "anthropic", model: "claude-x", api_key: SENTINEL } })
+  writeCatalog(dir, {
+    anthropic: { "claude-x": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 } },
+    openai: { "gpt-x": { input: 1, output: 4 } },
+  })
+  expect(await new Connections(dir).capPrices(OFFICE)).toEqual({
+    subscription: false,
+    prices: { "claude-x": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 } },
+  })
+})
+
+test("with no office/prices.json a key is charged the shipped price of models.dev's models", async () => {
+  const llm = { provider: "anthropic", model: "claude-sonnet-5-5", api_key: SENTINEL }
+  const { prices } = await new Connections(await officeDir(tempDir(), { llm_config: llm })).capPrices(OFFICE)
+  expect(prices["claude-sonnet-5-5"]).toEqual({ input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 })
+})
+
+test("a connection's own price beats models.dev's", async () => {
+  const own = { "claude-x": { input: 7, output: 9 } }
+  const dir = await officeDir(tempDir(), { llm_config: { provider: "anthropic", api_key: SENTINEL }, prices: own })
+  writeCatalog(dir, { anthropic: { "claude-x": { input: 2, output: 10 }, "claude-y": { input: 1, output: 5 } } })
+  expect((await new Connections(dir).capPrices(OFFICE)).prices).toEqual({
+    "claude-x": { input: 7, output: 9 },
+    "claude-y": { input: 1, output: 5 },
+  })
+})
+
+test("a subscription is priced from models.dev's openai prices, under the keys' lists and its own", async () => {
+  const llm = { provider: "openai", model: "gpt-4o", api_key: SENTINEL }
+  const dir = await officeDir(tempDir(), { llm_config: llm, prices: { "gpt-x": { input: 3, output: 3 } } })
+  writeCatalog(dir, {
+    openai: {
+      "gpt-5.5": { input: 5, output: 30, cache_read: 0.5 },
+      "gpt-x": { input: 1, output: 1 },
+      "gpt-y": { input: 1, output: 1 },
+    },
+    anthropic: { "claude-x": { input: 2, output: 10 } },
+  })
+  const c = new Connections(dir)
+  const own = { "gpt-y": { input: 9, output: 9 } }
+  await c.put("chatgpt", ConnectionFile.parse({ method: "subscription", llm_config: { provider: "openai" }, prices: own }))
+  expect(await c.capPrices("chatgpt")).toEqual({
+    subscription: true,
+    prices: {
+      "gpt-5.5": { input: 5, output: 30, cache_read: 0.5 },
+      "gpt-x": { input: 3, output: 3 },
+      "gpt-y": { input: 9, output: 9 },
+    },
+  })
+})
+
+test("a provider models.dev has no counterpart for, or none, gets no catalog prices", async () => {
+  const dir = await officeDir(tempDir(), { llm_config: { provider: "ollama", model: "llama" } })
+  writeCatalog(dir, { openai: { llama: { input: 1, output: 1 } } })
+  const c = new Connections(dir)
+  expect((await c.capPrices(OFFICE)).prices).toEqual({})
+  await c.put("bare", ConnectionFile.parse({ llm_config: { model: "llama" } }))
+  expect((await c.capPrices("bare")).prices).toEqual({})
+})
+
 test("the cost cap prices a subscription's models as the keys' price lists do, its own list first", async () => {
   const office = { llm_config: { provider: "openai", model: "gpt-4o", api_key: SENTINEL } }
-  const c = new Connections(await officeDir(tempDir(), { ...office, prices: { "gpt-5.5": { input: 1, output: 8 } } }))
+  const dir = await officeDir(tempDir(), { ...office, prices: { "gpt-5.5": { input: 1, output: 8 } } })
+  writeCatalog(dir, {})
+  const c = new Connections(dir)
   await c.put("second", apiKey({ prices: { "gpt-y": { input: 4, output: 5 }, "gpt-x": { input: 2, output: 3 } } }))
   const own = { "gpt-x": { input: 9, output: 9 } }
   await c.put("chatgpt", ConnectionFile.parse({ method: "subscription", llm_config: { provider: "openai" }, prices: own }))
