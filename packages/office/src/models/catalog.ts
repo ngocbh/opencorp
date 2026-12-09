@@ -71,8 +71,8 @@ export function catalogFrom(data: unknown): Catalog {
   const providers: Record<string, Record<string, Price>> = {}
   if (!isRecord(data)) return { providers }
   for (const id of [...new Set(Object.values(MODELS_DEV_PROVIDER))].sort()) {
-    const models = isRecord(data[id]) ? data[id].models : undefined
-    if (!Object.hasOwn(data, id) || !isRecord(models)) continue
+    const models = Object.hasOwn(data, id) && isRecord(data[id]) ? data[id].models : undefined
+    if (!isRecord(models)) continue
     const priced: [string, Price][] = []
     for (const model of Object.keys(models).sort()) {
       const cost = isRecord(models[model]) ? models[model].cost : undefined
@@ -99,7 +99,8 @@ export function catalogText(catalog: Catalog, head: Record<string, unknown> = {}
   return `{\n${lines.join("\n")}${lines.length ? "\n" : ""}  "providers": {\n${providers.join(",\n")}\n  }\n}\n`
 }
 
-function modelCount(catalog: Catalog): number {
+/** How many models `catalog` prices, over all its providers. */
+export function modelCount(catalog: Catalog): number {
   return Object.values(catalog.providers).reduce((sum, models) => sum + Object.keys(models).length, 0)
 }
 
@@ -153,7 +154,7 @@ export class PriceCatalog {
    *  for. */
   prices(provider: unknown): Record<string, Price> {
     if (typeof provider !== "string" || !Object.hasOwn(MODELS_DEV_PROVIDER, provider)) return {}
-    const providers = (this.#cache()?.providers ?? SNAPSHOT.providers) as Record<string, Record<string, Price>>
+    const providers = this.#cache()?.providers ?? SNAPSHOT.providers
     const id = MODELS_DEV_PROVIDER[provider]!
     return Object.hasOwn(providers, id) ? { ...providers[id] } : {}
   }
@@ -180,7 +181,11 @@ export class PriceCatalog {
   refresh(): Promise<void> {
     if (!this.fetching || this.#abort.signal.aborted) return Promise.resolve()
     this.#refreshing ??= this.#refresh()
-      .catch((error: unknown) => this.#log(`couldn't refresh model prices: ${(error as Error)?.name ?? "error"}`))
+      .catch((error: unknown) => {
+        if (this.#abort.signal.aborted) return
+        const { code, name } = (error ?? {}) as NodeJS.ErrnoException
+        this.#log(`couldn't refresh model prices (${code ?? name ?? "error"})`)
+      })
       .finally(() => {
         this.#refreshing = undefined
       })
@@ -191,33 +196,23 @@ export class PriceCatalog {
     const old = this.#cache()
     const headers: Record<string, string> = old?.etag ? { "If-None-Match": old.etag } : {}
     const signal = AbortSignal.any([this.#abort.signal, AbortSignal.timeout(this.#timeoutMs)])
-    let data: unknown
-    let etag: string | null
-    try {
-      const response = await this.#fetch(MODELS_DEV_URL, { headers, signal })
-      if (response.status === 304 && old) {
-        this.#write(old, old.etag)
-        return
-      }
-      if (!response.ok) {
-        this.#log(`couldn't refresh model prices: models.dev answered ${response.status}`)
-        return
-      }
-      etag = response.headers.get("etag")
-      data = await response.json()
-    } catch (error) {
-      if (this.#abort.signal.aborted) return
-      this.#log(`couldn't refresh model prices: ${(error as Error)?.name ?? "error"}`)
+    const response = await this.#fetch(MODELS_DEV_URL, { headers, signal })
+    if (response.status === 304 && old) {
+      this.#write(old, old.etag)
       return
     }
-    const fresh = catalogFrom(data)
+    if (!response.ok) {
+      this.#log(`couldn't refresh model prices: models.dev answered ${response.status}`)
+      return
+    }
+    const fresh = catalogFrom(await response.json())
     const count = modelCount(fresh)
     const before = modelCount(old ?? SNAPSHOT)
     if (count === 0 || count < before / 2) {
       this.#log(`kept the model prices: models.dev listed ${count} priced models, against ${before}`)
       return
     }
-    this.#write(fresh, etag)
+    this.#write(fresh, response.headers.get("etag"))
   }
 
   #write(catalog: Catalog, etag: string | null): void {
