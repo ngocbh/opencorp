@@ -19,12 +19,13 @@ const tokens = (n: number) =>
  * The session's cost against its cap, as `$0.12` or `$0.12 of $5.00`. The office counts a subscription's tokens toward
  * the cap at what the API would charge, and the subscription pays nothing, so a cost that holds such a part
  * (`subscription_cost`), or one on a subscription connection in `list`, reads `≈$0.12 at API prices, $0 on your
- * subscription`, or `…, $0.04 paid` for the part a key paid. A Codex or Claude Code session runs on the owner's own
- * login for it, so it gives its token counts, unpriced.
+ * subscription`, or `…, $0.04 paid` for the part a key paid. A session no price list priced (`unpriced`) shows `—` for
+ * its cost. A Codex or Claude Code session runs on the owner's own login for it, so it gives its token counts,
+ * unpriced.
  */
 export function costLabel(
   session: Pick<Session, "cost" | "cost_cap_usd" | "connection" | "model"> &
-    Partial<Pick<Session, "harness" | "harness_usage" | "subscription_cost">>,
+    Partial<Pick<Session, "harness" | "harness_usage" | "subscription_cost" | "unpriced">>,
   list?: ConnectionList,
 ) {
   const harness = HARNESS_NAMES[session.harness ?? ""]
@@ -37,7 +38,9 @@ export function costLabel(
   const subscription = list?.connections.find((c) => c.name === connection)?.method === "subscription"
   const free = "$0 on your subscription"
   if (session.cost === undefined) return subscription ? free : undefined
-  const cost = session.cost_cap_usd == null ? usd(session.cost) : `${usd(session.cost)} of ${usd(session.cost_cap_usd)}`
+  if (session.unpriced && subscription) return free
+  const spent = session.unpriced ? "—" : usd(session.cost)
+  const cost = session.cost_cap_usd == null ? spent : `${spent} of ${usd(session.cost_cap_usd)}`
   const part = session.subscription_cost ?? 0
   if (!subscription && part <= 0) return cost
   const paid = session.cost - part

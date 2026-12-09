@@ -330,6 +330,17 @@ test("on a subscription connection, the header's cost label says it is at API pr
   })
 })
 
+test("a chat whose calls were all unpriced shows a dash for its cost in the header", async () => {
+  const office = createFakeOffice()
+  await run(office, async (app, id) => {
+    let f = await app.until((f) => f.includes("gpt-4o (office)"))
+    expect(line(f, "@minh · idle")).toEndWith("· $0.00 · gpt-4o (office)")
+    office.updateSession(id, { unpriced: true })
+    f = await app.until((f) => line(f, "@minh · idle").includes("· — ·"))
+    expect(line(f, "@minh · idle")).toEndWith("· — · gpt-4o (office)")
+  })
+})
+
 test("the sidebar's cost follows the chat onto a subscription connection", async () => {
   const office = createFakeOffice()
   office.state.connections.push({ name: "chatgpt", provider: "chatgpt", method: "subscription", model: "gpt-5" })

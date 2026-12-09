@@ -44,6 +44,16 @@ test("a cost a subscription ran up is labelled without the connection list, and 
   )
 })
 
+test("a session whose calls were all unpriced shows a dash for its cost, beside its cap", () => {
+  expect(costLabel({ cost: 0, unpriced: true, cost_cap_usd: null, connection: "office" }, list)).toBe("—")
+  expect(costLabel({ cost: 0, unpriced: true, cost_cap_usd: 5, connection: "office" }, list)).toBe("— of $5.00")
+  expect(costLabel({ cost: 0, unpriced: false, cost_cap_usd: null, connection: "office" }, list)).toBe("$0.00")
+  // A subscription pays nothing for it either way.
+  expect(costLabel({ cost: 0, unpriced: true, cost_cap_usd: null, connection: "chatgpt" }, list)).toBe(
+    "$0 on your subscription",
+  )
+})
+
 test("a Codex session shows Codex's model and its tokens as unpriced", () => {
   const codex = {
     harness: "codex",
