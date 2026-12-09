@@ -123,7 +123,14 @@ test("catalogFrom keeps the mapped providers' four rates and drops models with n
   })
 })
 
-test("a refresh writes models.dev's prices and ETag to the cache file", async () => {
+test("catalogFrom keeps a model named __proto__ as a model", () => {
+  const data = JSON.parse('{"anthropic":{"models":{"__proto__":{"cost":{"input":1,"output":2}}}}}')
+  const models = catalogFrom(data).providers.anthropic!
+  expect(Object.hasOwn(models, "__proto__")).toBe(true)
+  expect(Object.getPrototypeOf(models)).toBe(Object.prototype)
+})
+
+test("a refresh writes models.dev's prices and ETag to the cache file",async () => {
   const office = officeDir()
   const { fetch, calls } = fakeFetch(() => json(api("anthropic", { "claude-sonnet-5-5": SONNET, "claude-y": { input: 1, output: 3 } }), '"v2"'))
   writeCache(office, { providers: { anthropic: { "claude-sonnet-5-5": { input: 3, output: 15 } } } }, null)
