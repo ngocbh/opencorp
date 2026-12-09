@@ -1540,7 +1540,6 @@ test("a chat's subscription spend never counts toward its cap, and its key spend
   fake.script(...[1, 2].map((n) => ({ content: `reply ${n}`, usage: { prompt_tokens: 3, completion_tokens: 0 } })))
   const h = await makeHarness(fake, { prices: PRICES })
   const { id, run_ids } = await start(h)
-  // An earlier subscription call of the chat's, priced at twice the company's $5 cap.
   h.store.recordUsage({ sessionId: id, runId: run_ids.at(-1)!, model: "gpt-sub", usd: 10, subscription: true })
   await h.harness.prompt(id, "hi")
   await waitFor(() => same(texts(h, id), ["reply 1"]) && status(h, id) === "idle", { what: "the $3 reply" })

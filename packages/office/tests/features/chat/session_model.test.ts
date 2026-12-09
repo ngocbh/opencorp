@@ -1368,7 +1368,6 @@ test("a subscription chat priced past the cap is never held: a note starts a mod
   const actor = makeActor(o, sid)
   await actor.start()
   const first = workers[0]!
-  // A million tokens at the default price is $15, priced past the company's $5 cap.
   modelCall(first, "gpt-sub", 1_000_000, 0)
   await charged(o, sid)
   first.handlers.result(first.worker, waitingResult(actor.runId!))
