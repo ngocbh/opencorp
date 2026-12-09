@@ -326,7 +326,6 @@ test("a check's cache reads are charged at the cache read rate", async () => {
   await held(h, id, "cancel it")
   const [run] = checkRuns(h, id)
   const spent = h.store.listUsage(id).filter((u) => u.runId === run)
-  // 2 fresh x $1000 + 5 read x $100 + 3 out x $2000, per million tokens.
   expect(spent.map((u) => u.usd)).toEqual([(2 * 1000 + 5 * 100 + 3 * 2000) / 1_000_000])
 })
 

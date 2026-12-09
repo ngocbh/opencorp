@@ -3859,7 +3859,6 @@ test("a model call's cache reads are charged at the cache read rate", async () =
   const actor = makeActor(o, sid)
   await actor.start()
   const first = workers[0]!
-  // 2 fresh x $1 + 8 read x $0.10 = $2.80.
   const usage = { input_tokens: 10, output_tokens: 0, cache_read_tokens: 8, cache_creation_tokens: null }
   first.handlers.event(first.worker, { type: "event", name: "ModelCallFinished", data: { model: "stub", usage } })
   await waitFor(() => session(o, sid).cost > 0, { what: "the charge" })
