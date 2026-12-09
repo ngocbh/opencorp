@@ -152,7 +152,7 @@ export class Office {
     connections,
     models,
     logins,
-    checkModel =() => Promise.reject(new Error("this office has no model check")),
+    checkModel = () => Promise.reject(new Error("this office has no model check")),
     runIndex,
     resizer = noResizer,
     pinGraceMs = PIN_GRACE_MS,
