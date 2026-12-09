@@ -1,6 +1,6 @@
 ---
 title: "Models"
-description: "The reasoning summaries the office asks OpenAI models for, and the keys of models.json."
+description: "The reasoning summaries the office asks OpenAI models for, the keys of models.json, and model prices."
 ---
 
 Your employees' chats run on the office's connections: the one `opencorp init` saves, and any you add. This page
@@ -46,3 +46,19 @@ optional; create it if it doesn't exist. It's a JSON object with this key:
 The office reads the file for each run, so there's nothing to restart: each chat takes a change at its next reply,
 in a fresh run that keeps the conversation. A file the office can't read, or one with an unknown key or a bad value,
 turns reasoning summaries off until it's fixed, and the office log says why.
+
+## Prices
+
+A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price. A
+connection file in `~/.opencorp/office/connections/` lists prices under `prices`, by model, in USD per million
+tokens:
+
+- `input` and `output`: the prompt's tokens and the reply's.
+- `cache_read` and `cache_write`: the prompt's tokens read from and written to the provider's prompt cache. Without
+  them, cached tokens cost as much as `input`.
+
+```json
+{ "prices": { "claude-sonnet-4-5": { "input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75 } } }
+```
+
+A model the file doesn't list costs $15 in and $75 out per million tokens.

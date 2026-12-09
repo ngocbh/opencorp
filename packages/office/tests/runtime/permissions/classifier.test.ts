@@ -633,6 +633,19 @@ test("every verdict is recorded with its input, reason, run id, model and usage;
   expect(records[2]!.runId).not.toBe(runId)
 })
 
+test("a check records the cache reads its model reported, in process and in a worker", async () => {
+  const fake = await fakeLlm()
+  const reported = { prompt_tokens: 120, completion_tokens: 7, cached_tokens: 100 }
+  fake.script({ ...answer("run", "x"), usage: reported }, { ...answer("run", "x"), usage: reported })
+  const usage = { input_tokens: 120, output_tokens: 7, cache_read_tokens: 100 }
+  const inProcess = checkInProcess(fake)
+  await inProcess.check.judge(MAKE, live())
+  expect(inProcess.records.map((record) => record.usage)).toEqual([usage])
+  const inWorker = checkInWorker(fake)
+  await inWorker.check.judge(MAKE, live())
+  expect(inWorker.records.map((record) => record.usage)).toEqual([usage])
+})
+
 test("the run log of each check is kept in the log folder", async () => {
   const fake = await fakeLlm()
   fake.script(answer("run", "builds the project"), answer("ask", "it lists everything"))
