@@ -405,7 +405,6 @@ export function buildOffice(
     office.onStart.push(() => harness.restore())
     // Not awaited: a slow provider must not hold up the start. warm never rejects.
     office.onStart.push(() => void office.models.warm())
-    // Nor does the first price refresh hold it up: the prices on disk count until it lands.
     office.onStart.push(() => office.prices.start())
     office.onStop.push(() => office.prices.stop())
     // The callback records company.updated, as profile.updated does for other metadata kept outside the store.

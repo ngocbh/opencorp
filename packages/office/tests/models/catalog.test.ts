@@ -1,4 +1,3 @@
-/** models.dev's price catalog: the bundled snapshot, the office's cache of it, and the daily refresh. */
 import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "bun:test"
@@ -14,27 +13,23 @@ import { tempDir } from "../helpers.ts"
 
 const SONNET = { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 }
 
-/** A private `office` folder under a temp folder. */
 function officeDir(): string {
   const office = path.join(tempDir(), "office")
   fs.mkdirSync(office, { mode: 0o700 })
   return office
 }
 
-/** models.dev's api.json listing `models` under provider `provider`, each `{ cost }` or a model with no cost. */
 function api(provider: string, models: Record<string, unknown>): unknown {
   const listed = Object.fromEntries(Object.entries(models).map(([id, cost]) => [id, { id, name: id, cost }]))
   return { [provider]: { id: provider, name: provider, models: listed } }
 }
 
-/** `count` anthropic models priced $1/$2, as models.dev lists them. */
 function anthropicModels(count: number): unknown {
   const models: Record<string, unknown> = {}
   for (let i = 0; i < count; i++) models[`claude-${i}`] = { input: 1, output: 2 }
   return api("anthropic", models)
 }
 
-/** Writes `catalog` as the office's cache, with `etag`. */
 function writeCache(office: string, catalog: Catalog, etag: string | null = '"old"'): void {
   const file = { etag, fetched_at: "2026-12-01T00:00:00.000Z", ...catalog }
   fs.writeFileSync(path.join(office, CATALOG_FILE), JSON.stringify(file), { mode: 0o600 })
@@ -46,7 +41,6 @@ function readCache(office: string): Record<string, unknown> {
 
 type Call = { url: string; headers: Headers }
 
-/** A fetch that records each request and answers with `respond`'s response. */
 function fakeFetch(respond: () => Response | Promise<Response>): { fetch: typeof fetch; calls: Call[] } {
   const calls: Call[] = []
   const fake = async (input: string | URL | Request, init?: RequestInit) => {
@@ -214,7 +208,6 @@ test("a refresh with fewer than half the cache file's models keeps it", async ()
   const { fetch } = fakeFetch(() => json(anthropicModels(4)))
   await catalog(office, { fetch }).refresh()
   expect(fs.readFileSync(path.join(office, CATALOG_FILE), "utf8")).toBe(before)
-  // Half is enough.
   const { fetch: half } = fakeFetch(() => json(anthropicModels(5)))
   await catalog(office, { fetch: half }).refresh()
   expect(Object.keys(catalog(office).prices("anthropic"))).toHaveLength(5)

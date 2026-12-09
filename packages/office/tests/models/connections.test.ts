@@ -87,7 +87,6 @@ async function raised(call: () => unknown): Promise<unknown> {
   throw new Error("expected an error")
 }
 
-/** Writes office/prices.json, the office's copy of models.dev's prices, holding `providers`. */
 function writeCatalog(office: string, providers: Record<string, Record<string, Price>>): void {
   fs.writeFileSync(path.join(office, "prices.json"), JSON.stringify({ etag: null, fetched_at: null, providers }))
 }

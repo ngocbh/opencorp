@@ -289,7 +289,6 @@ export class Connections {
    */
   async capPrices(name: string): Promise<{ prices: Record<string, Price>; subscription: boolean }> {
     const conn = await this.get(name)
-    // A subscription is provider openai, so it looks up the API's prices.
     const catalog = this.#catalog.prices(conn.llm_config?.provider)
     if (conn.method !== "subscription") return { prices: { ...catalog, ...conn.prices }, subscription: false }
     const keys: Record<string, Price> = {}

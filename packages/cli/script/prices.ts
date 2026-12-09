@@ -1,7 +1,3 @@
-// Writes the model prices the office ships (packages/office/src/models/catalog.json) from models.dev's catalog: the
-// providers yian supports, and each model's input, output and cache rates, keys sorted.
-//
-// From packages/cli: `bun run prices`, before a release.
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"

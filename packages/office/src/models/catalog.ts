@@ -19,7 +19,6 @@ export const REFRESH_MS = 24 * 60 * 60 * 1000
 /** How long one ask may take, its body included, in ms. */
 export const FETCH_TIMEOUT_MS = 60_000
 
-/** The largest cache file read: the whole of api.json is about 7 MB, and the cache keeps a small part of it. */
 const MAX_FILE_BYTES = 16 * 1024 * 1024
 
 /** Yian's provider names (`llm_config.provider`), mapped to models.dev's; vllm and ollama have none. */
@@ -80,7 +79,6 @@ export function catalogFrom(data: unknown): Catalog {
       const price = Object.fromEntries(RATES.flatMap((rate) => (isRate(cost[rate]) ? [[rate, cost[rate]]] : [])))
       priced.push([model, price as Price])
     }
-    // fromEntries, so a model named `__proto__` is a model, not the object's prototype.
     if (priced.length > 0) providers[id] = Object.fromEntries(priced)
   }
   return { providers }
@@ -135,9 +133,7 @@ export class PriceCatalog {
   readonly #abort = new AbortController()
   #timer: ReturnType<typeof setInterval> | undefined
   #refreshing: Promise<void> | undefined
-  /** The cache file last read, and the bytes it was read from. */
   #read: { bytes: Buffer; cache: CacheFile } | undefined
-  /** The problem with the cache file last logged, so each is logged once. */
   #problem: string | null = null
 
   constructor(office: string, options: PriceCatalogOptions = {}) {
