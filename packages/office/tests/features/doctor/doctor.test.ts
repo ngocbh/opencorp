@@ -316,7 +316,6 @@ test("a key whose model has no price warns that its chats count nothing toward a
   const priced = { ...house, prices: { "house-model": { input: 1, output: 2 } } }
   await writePrivate(setupConnectionFile(paths.office), JSON.stringify(priced))
   expect(byName(await runChecks(dir, paths)).prices).toBeUndefined()
-  // models.dev prices it.
   const listed = { llm_config: { ...house.llm_config, model: "claude-haiku-4-5" } }
   await writePrivate(setupConnectionFile(paths.office), JSON.stringify(listed))
   expect(byName(await runChecks(dir, paths)).prices).toBeUndefined()

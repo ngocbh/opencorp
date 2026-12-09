@@ -1420,7 +1420,6 @@ test("a chat moved off a subscription is charged on the key for its unpriced mod
   const s = await start(h, { connection: "chatgpt" })
   await h.harness.setModel(s.id, "second", "stub-2")
   expect(await tell(h, s.id, "b")).toBe("on two")
-  // stub-2 is priced nowhere: $0, on the key.
   expect(await charged(h, s.id)).toEqual(["stub-2", 0])
   expect(h.store.listUsage(s.id).map((u) => [u.subscription, u.unpriced])).toEqual([[false, true]])
 })
