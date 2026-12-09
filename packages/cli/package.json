@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "bun --no-env-file --config=/dev/null script/build.ts",
+    "prices": "bun --no-env-file --config=/dev/null script/prices.ts",
     "test": "bun test",
     "typecheck": "tsc -p ."
   },
