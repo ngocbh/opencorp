@@ -435,7 +435,7 @@ class WorkerRun {
   /** The connection and model that resolved to `provider`; null for the connection's own config, on which the run
    *  takes another model of the connection as a person's `/model` action (`#modelChoice`). */
   ranOn: { name: string; model: string | null } | null = null
-  /** The prices its model calls count at toward the cost cap, by model (a model none lists is at `DEFAULT_PRICE`),
+  /** The prices its model calls count at toward the cost cap, by model (`callUsd` prices a model they don't list),
    *  and whether its connection is a subscription, which pays nothing for them (`Connections.capPrices`). */
   pricing: { prices: Readonly<Record<string, Price>>; subscription: boolean } = { prices: {}, subscription: false }
   /** Whether the cost cap stopped it. */

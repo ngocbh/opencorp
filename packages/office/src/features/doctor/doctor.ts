@@ -13,7 +13,7 @@ import { iterRunRecords, RunLogSchemaError } from "@ngocbh/yian/run"
 import { type Identity, IdentityUnreadable, identityPath, loadIdentity } from "../../runtime/auth/identity.ts"
 import { AuthError, AuthStore } from "@ngocbh/yian/llm_clients"
 import { ConnectionFile, Connections, isSubscription } from "../../models/connections.ts"
-import { DEFAULT_PRICE } from "../../models/cost.ts"
+import { DEFAULT_PRICE, priceOf } from "../../models/cost.ts"
 import { loadProvider, type Provider, ProviderError } from "../../models/provider.ts"
 import { CompanyGit, CompanyGitError } from "../../company/git.ts"
 import type { RepoIssue } from "../../company/issues.ts"
@@ -360,9 +360,10 @@ async function signInCheck(paths: OfficePaths): Promise<Check> {
   return { name: "provider", status: "ok", detail: "openai, ChatGPT subscription signed in" }
 }
 
-/** A warning naming each subscription connection whose model no connection's price list prices: a chat on it counts
- *  toward its cost cap at the default price, so the cap may trip far sooner or later than the API's price would make
- *  it. Null when there is none, or the connections can't be read (the provider and connections lines say why). */
+/** A warning naming each subscription connection whose model neither a connection's price list nor `KNOWN_PRICES`
+ *  prices: a chat on it counts toward its cost cap at the default price, so the cap may trip far sooner or later than
+ *  the API's price would make it. Null when there is none, or the connections can't be read (the provider and
+ *  connections lines say why). */
 async function pricesCheck(paths: OfficePaths): Promise<Check | null> {
   const connections = new Connections(paths.office, { log: () => {} })
   const unpriced: string[] = []
@@ -377,7 +378,7 @@ async function pricesCheck(paths: OfficePaths): Promise<Check | null> {
       }
       const model = conn.llm_config?.model
       if (conn.method !== "subscription" || typeof model !== "string") continue
-      if (!Object.hasOwn((await connections.capPrices(name)).prices, model)) unpriced.push(`${name}'s ${model}`)
+      if (!priceOf((await connections.capPrices(name)).prices, model)) unpriced.push(`${name}'s ${model}`)
     }
   } catch (error) {
     if (error instanceof ProviderError || error instanceof FileLockError || errnoCode(error) !== undefined) return null
