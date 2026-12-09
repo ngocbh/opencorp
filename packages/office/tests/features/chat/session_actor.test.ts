@@ -3851,6 +3851,21 @@ test("end over the cap with a lingering worker and a settled wait ends the sessi
   expect(o.jobs.slice(1)).toMatchObject([{ run_id: runId, advance: false, deliver: [{ op: "cancel" }] }])
 })
 
+test("a model call's cache reads are charged at the cache read rate", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake, { prices: { stub: { input: 1_000_000, output: 0, cache_read: 100_000 } } })
+  const workers = scriptedWorker(o)
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid)
+  await actor.start()
+  const first = workers[0]!
+  // 2 fresh x $1 + 8 read x $0.10 = $2.80.
+  const usage = { input_tokens: 10, output_tokens: 0, cache_read_tokens: 8, cache_creation_tokens: null }
+  first.handlers.event(first.worker, { type: "event", name: "ModelCallFinished", data: { model: "stub", usage } })
+  await waitFor(() => session(o, sid).cost > 0, { what: "the charge" })
+  expect(session(o, sid).cost).toBeCloseTo(2.8, 9)
+})
+
 test("a model call with no token counts is logged unpriced", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { prices: PRICES })
