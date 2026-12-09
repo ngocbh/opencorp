@@ -46,8 +46,8 @@ export const Session = z.strictObject({
   sop: z.strictObject({ name: SopName, inputs: z.record(z.string(), z.unknown()) }).nullable().default(null),
   /**
    * The root of the cap tree this session spends from: a thread started from another thread spends from its
-   * starter's root, whose cap (`cost_cap_usd`) the tree's summed `cost` counts against. Null for a session with its
-   * own cap: a chat, or a thread a person started.
+   * starter's root, whose cap (`cost_cap_usd`) the tree's summed key spend (`cost - subscription_cost`) counts
+   * against. Null for a session with its own cap: a chat, or a thread a person started.
    */
   cap_session_id: Ulid.nullable().default(null),
   /**
@@ -105,10 +105,10 @@ export const Session = z.strictObject({
   cost: z.number().min(0).default(0),
   /**
    * The part of `cost` its subscription's model calls make up: what the API would charge for their tokens, which the
-   * cost cap counts and the subscription doesn't pay. Clients show `cost` as at API prices when it is above 0.
+   * subscription doesn't pay and no cost cap counts. Clients show `cost` as at API prices when it is above 0.
    */
   subscription_cost: z.number().min(0).default(0),
-  /** Null means company.defaults.cost_cap_usd. */
+  /** Null means company.defaults.cost_cap_usd, and no cap when that is null too. */
   cost_cap_usd: z.number().min(0).nullable().default(null),
   /**
    * The human who opened the session; null for sessions from before this field or opened by the office

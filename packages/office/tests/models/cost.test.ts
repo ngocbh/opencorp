@@ -23,6 +23,12 @@ test("the cap is the sessions own else the company default", () => {
   expect(costCap(session({ cost_cap_usd: 0 }), defaults)).toBe(0)
 })
 
+test("with no cap of its own and no company default, a session has no cap", () => {
+  const defaults = CompanyDefaults.parse({})
+  expect(costCap(session(), defaults)).toBeNull()
+  expect(costCap(session({ cost_cap_usd: 0.5 }), defaults)).toBe(0.5)
+})
+
 test("a model named like an object property uses the default price", () => {
   const usage = { input_tokens: 10, output_tokens: 3, total_tokens: 13 }
   const expected = (10 * DEFAULT_PRICE.input + 3 * DEFAULT_PRICE.output) / 1_000_000

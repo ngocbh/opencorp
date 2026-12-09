@@ -295,6 +295,15 @@ test("a cap tree is its root and every session that names it, and its cost is th
   expect([store.capTree(NO_SESSION), store.capTreeCost(NO_SESSION)]).toEqual([[], 0])
 })
 
+test("a cap tree's cost counts only key spend, not what its subscriptions' calls would cost at the API", () => {
+  const store = openStore()
+  const root = store.createSession(session({ cost: 4, subscription_cost: 3 }))
+  store.createSession(session({ kind: "sop", cap_session_id: root.id, cost: 2.5, subscription_cost: 0.5 }))
+  const subscribed = store.createSession(session({ kind: "sop", cost: 9, subscription_cost: 9 }))
+  expect(store.capTreeCost(root.id)).toBe(3)
+  expect(store.capTreeCost(subscribed.id)).toBe(0)
+})
+
 test("an SOP thread keeps where it was started from, and one start key names one thread", () => {
   const store = openStore()
   const from = { session_id: NO_SESSION, run_id: "run-1", node_id: "work", trusted: true }

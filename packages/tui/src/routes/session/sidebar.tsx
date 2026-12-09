@@ -16,8 +16,8 @@ const tokens = (n: number) =>
   n < 1000 ? String(n) : n < 999_950 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1_000_000).toFixed(1)}M`
 
 /**
- * The session's cost against its cap, as `$0.12` or `$0.12 of $5.00`. The office counts a subscription's tokens toward
- * the cap at what the API would charge, and the subscription pays nothing, so a cost that holds such a part
+ * The session's cost against its cap, as `$0.12` or `$0.12 of $5.00`. The office prices a subscription's tokens at
+ * what the API would charge, and the subscription pays nothing, so a cost that holds such a part
  * (`subscription_cost`), or one on a subscription connection in `list`, reads `≈$0.12 at API prices, $0 on your
  * subscription`, or `…, $0.04 paid` for the part a key paid. A Codex or Claude Code session runs on the owner's own
  * login for it, so it gives its token counts, unpriced.

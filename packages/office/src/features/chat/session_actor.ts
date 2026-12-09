@@ -4002,6 +4002,7 @@ export class SessionActor implements LiveCalls {
     if (this.#capItem(session) !== undefined) return
     const root = capRoot(store, session)
     const cap = costCap(root, this.#pins!.defaults)
+    if (cap === null) return
     const capText = cap.toFixed(cap < 0.01 ? 4 : 2)
     const shared = store.capTree(root.id).length > 1
     const t = now()
@@ -4055,12 +4056,14 @@ export class SessionActor implements LiveCalls {
     return session !== undefined && this.#atCap(session)
   }
 
-  /** Whether `session`'s cap tree has spent its cap: the summed cost of the root and every thread that spends from it,
-   *  against the root's cap, the pinned default if it has none of its own. False until the pinned company is read. */
+  /** Whether `session`'s cap tree has spent its cap: the summed key spend of the root and every thread that spends from
+   *  it, against the root's cap, the pinned default if it has none of its own. False with no cap, and until the pinned
+   *  company is read. */
   #atCap(session: SessionRecord): boolean {
     if (this.#pins === null) return false
     const { store } = this.#ctx
-    return store.capTreeCost(capRootId(session)) >= costCap(capRoot(store, session), this.#pins.defaults)
+    const cap = costCap(capRoot(store, session), this.#pins.defaults)
+    return cap !== null && store.capTreeCost(capRootId(session)) >= cap
   }
 
   /** Adds one finished reply to the session's turns. */

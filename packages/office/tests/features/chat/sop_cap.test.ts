@@ -161,6 +161,21 @@ test("a tree's threads share one cap: a child's spend counts, and at it the root
   for (const s of [chat, review, nested]) await h.harness.end(s.id)
 })
 
+test("with no cap set anywhere, a tree that spends past $5 never stops for cost", async () => {
+  const fake = await fakeLlm()
+  fake.script(costs(3, "Summed up."), costs(3, "Hello."))
+  const h = await makeHarness(fake, { files: FILES, prices: PRICES, defaults: { cost_cap_usd: null } })
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  await until(h, chat.id, "idle")
+  const summary = await start(h, "summarize", { task: "Sum up the week." }, { starter: chat.id })
+  await until(h, summary.id, "ended")
+  await waitFor(() => h.store.getSession(chat.id)!.cost === 3 && status(h, chat.id) === "idle", {
+    what: "the chat's reply to the thread's end",
+  })
+  expect([h.store.capTreeCost(chat.id), state(h, chat.id).capped, capItems(h)]).toEqual([6, false, []])
+  await h.harness.end(chat.id)
+})
+
 test("a raise on any thread sets the root's cap, closes its item and wakes every held thread of the tree", async () => {
   const fake = await fakeLlm()
   fake.script(costs(3, "Summed up."), costs(3, "Hello."), free("After the raise."))

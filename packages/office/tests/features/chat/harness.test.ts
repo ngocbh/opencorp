@@ -1521,6 +1521,35 @@ async function cappedHarness(fake: FakeLLM) {
   return { h, gate }
 }
 
+test("a chat with no cost cap of its own or in the company never stops for cost", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "pricey", usage: { prompt_tokens: 6, completion_tokens: 0 } }, free("still going"))
+  const h = await makeHarness(fake, { prices: PRICES, defaults: { cost_cap_usd: null } })
+  const { id } = await start(h)
+  await h.harness.prompt(id, "hi")
+  await waitFor(() => same(texts(h, id), ["pricey"]) && status(h, id) === "idle", { what: "the $6 reply" })
+  await h.harness.prompt(id, "again")
+  await waitFor(() => same(texts(h, id), ["pricey", "still going"]) && status(h, id) === "idle", {
+    what: "the reply past $5",
+  })
+  expect([h.store.getSession(id)!.cost, h.store.getSession(id)!.capped, capItems(h)]).toEqual([6, false, []])
+})
+
+test("a chat's subscription spend never counts toward its cap, and its key spend stops it at the cap", async () => {
+  const fake = await fakeLlm()
+  fake.script(...[1, 2].map((n) => ({ content: `reply ${n}`, usage: { prompt_tokens: 3, completion_tokens: 0 } })))
+  const h = await makeHarness(fake, { prices: PRICES })
+  const { id, run_ids } = await start(h)
+  // An earlier subscription call of the chat's, priced at twice the company's $5 cap.
+  h.store.recordUsage({ sessionId: id, runId: run_ids.at(-1)!, model: "gpt-sub", usd: 10, subscription: true })
+  await h.harness.prompt(id, "hi")
+  await waitFor(() => same(texts(h, id), ["reply 1"]) && status(h, id) === "idle", { what: "the $3 reply" })
+  expect([h.store.getSession(id)!.cost, h.store.getSession(id)!.capped, capItems(h)]).toEqual([13, false, []])
+  await h.harness.prompt(id, "again")
+  await waitFor(() => atTheHold(h, id, 16) && capItems(h).length === 1, { what: "the stop at $6 of key spend" })
+  expect(capItems(h)[0]!.summary).toContain("reached its $5.00 cap (cost $6")
+})
+
 test("the cost cap holds turns until raised", async () => {
   const fake = await fakeLlm()
   fake.script(PRICEY, free("after the raise"), free("spare"))

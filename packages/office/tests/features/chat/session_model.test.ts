@@ -1360,7 +1360,7 @@ test("a subscription whose connection breaks as its run starts is still counted 
   expect(h.store.getSession(s.id)!.subscription_cost).toBeCloseTo(DEFAULT_PRICE.input)
 })
 
-test("on a subscription over the cap, a note is held and no model call starts", async () => {
+test("a subscription chat priced past the cap is never held: a note starts a model call", async () => {
   const o = await chatOffice(await fakeLlm())
   await subscribe(o)
   const workers = scriptedWorker(o)
@@ -1368,16 +1368,16 @@ test("on a subscription over the cap, a note is held and no model call starts", 
   const actor = makeActor(o, sid)
   await actor.start()
   const first = workers[0]!
-  // A million tokens at the default price is $15, over the company's $5 cap.
+  // A million tokens at the default price is $15, priced past the company's $5 cap.
   modelCall(first, "gpt-sub", 1_000_000, 0)
   await charged(o, sid)
   first.handlers.result(first.worker, waitingResult(actor.runId!))
   first.handlers.exited(first.worker, 0)
-  await waitFor(() => !actor.hasWorker && session(o, sid).capped, { what: "the session capped at rest" })
+  await waitFor(() => !actor.hasWorker && session(o, sid).status === "idle", { what: "the session at rest" })
+  expect(session(o, sid).capped).toBe(false)
   actor.note("shell 1: `make` ended, exit 0", "terminal:sh:1", "shell 1")
   await waitFor(() => workers.length === 2, { what: "the note's job" })
-  // It only delivers: no model call may start over the cap.
-  expect(workers[1]!.job).toMatchObject({ kind: "advance", advance: false })
+  expect(workers[1]!.job).toMatchObject({ kind: "advance", advance: true })
   expect(workers[1]!.job.deliver).toMatchObject([{ op: "send", key: "terminal:sh:1" }])
 })
 
