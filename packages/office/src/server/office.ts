@@ -1,5 +1,6 @@
 /** The office object: what the routes and services share. */
 import { type CompanyView, type HqStatus, type PairCode, Session, now } from "@opencorp/protocol"
+import { PriceCatalog, type PriceCatalogOptions } from "../models/catalog.ts"
 import { type ModelCheck, SummaryProbe } from "../models/check.ts"
 import { Connections, type ConnectionsOptions } from "../models/connections.ts"
 import { Hiring } from "../company/hire.ts"
@@ -79,6 +80,9 @@ export class Office {
   readonly tools: Tools
   /** What every workspace must stay clear of; pass as `office` to `SandboxPolicy`/`checkWorkspace`. */
   readonly guards: SandboxOfficePaths
+  /** models.dev's model prices, which price a model a connection doesn't; `buildOffice`'s office refreshes them
+   *  daily. */
+  readonly prices: PriceCatalog
   /** The office's model connections; the one `Connections` of `office/` (two could both take a free name). */
   readonly connections: Connections
   /** Each connection's models; `buildOffice`'s office lists them ahead of time on start. */
@@ -144,6 +148,7 @@ export class Office {
     profileStore,
     tools = {},
     guards = {},
+    prices,
     connections,
     models,
     logins,
@@ -162,6 +167,7 @@ export class Office {
     profileStore?: ((handle: string) => GitProfileStore) | null
     tools?: Tools
     guards?: SandboxOfficePaths
+    prices?: PriceCatalogOptions
     connections?: ConnectionsOptions
     models?: ModelCacheOptions
     logins?: Omit<LoginsOptions, "models">
@@ -180,7 +186,8 @@ export class Office {
     this.hiring = new Hiring(git)
     this.snapshots = new CompanySnapshots(git)
     this.secrets = new SecretStore(paths.secrets)
-    this.connections = new Connections(paths.office, { log, ...connections })
+    this.prices = new PriceCatalog(paths.office, { log, ...prices })
+    this.connections = new Connections(paths.office, { log, catalog: this.prices, ...connections })
     this.models = new ModelCache(this.connections, { log, ...models })
     this.logins = new Logins(this.connections, { log, ...logins, models: this.models })
     this.checkModel = checkModel

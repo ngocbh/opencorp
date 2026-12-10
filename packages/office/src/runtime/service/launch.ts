@@ -50,16 +50,19 @@ export const CODEX_ENV = ["CODEX_HOME", "OPENCORP_CODEX_BIN"] as const
  *  sandbox runs. */
 export const CLAUDE_ENV = ["CLAUDE_CONFIG_DIR", "OPENCORP_CLAUDE_BIN", "OPENCORP_SOCAT_BIN"] as const
 
+/** Set to `0`, the office never asks models.dev for model prices. */
+export const PRICE_FETCH_ENV = "OPENCORP_PRICE_FETCH"
+
 /**
- * The daemon's environment: the worker allowlist, `LC_*`, `CODEX_ENV` and `CLAUDE_ENV`, so no key in the caller's
- * shell reaches it. `PATH` keeps only its absolute entries, and is left out when none is.
+ * The daemon's environment: the worker allowlist, `LC_*`, `CODEX_ENV`, `CLAUDE_ENV` and `PRICE_FETCH_ENV`, so no key
+ * in the caller's shell reaches it. `PATH` keeps only its absolute entries, and is left out when none is.
  *
  * `LC_TERMINAL*` (iTerm's name and version) is left out: it isn't a locale, and it would change the service file
  * whenever the terminal updates. A relative `PATH` entry would refuse every workspace and let a cwd shadow a
  * tool; an empty `PATH` searches the cwd.
  */
 export function daemonEnv(environ: Env): Record<string, string> {
-  const kept: readonly string[] = [...INHERITED_ENV, ...CODEX_ENV, ...CLAUDE_ENV]
+  const kept: readonly string[] = [...INHERITED_ENV, ...CODEX_ENV, ...CLAUDE_ENV, PRICE_FETCH_ENV]
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(environ)) {
     if (value === undefined) continue

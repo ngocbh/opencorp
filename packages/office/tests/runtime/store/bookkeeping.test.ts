@@ -15,6 +15,21 @@ test("usage rows and total", () => {
   expect(events).toEqual([])
 })
 
+test("an unpriced call is kept as one, and a session is unpriced in all its calls, some or none", () => {
+  const store = openStore()
+  expect(store.sessionUnpriced("s1")).toBe("none")
+  const call = store.recordUsage({ sessionId: "s1", runId: "r1", model: "mystery", usd: 0, unpriced: true })
+  expect(call.unpriced).toBe(true)
+  expect(store.listUsage("s1")).toEqual([call])
+  expect(store.sessionUnpriced("s1")).toBe("all")
+  store.recordUsage({ sessionId: "s1", runId: "r1", model: "m", usd: 0.5 })
+  expect(store.listUsage("s1").map((u) => u.unpriced)).toEqual([true, false])
+  expect(store.sessionUnpriced("s1")).toBe("some")
+  expect(store.sessionUnpriced("s2")).toBe("none")
+  store.recordUsage({ sessionId: "s2", runId: "r2", model: "m", usd: 0.5 })
+  expect(store.sessionUnpriced("s2")).toBe("none")
+})
+
 test("worker rows", () => {
   const store = openStore()
   store.recordWorker("s1", { pid: 100, pgid: 100, startTime: 1.5 })

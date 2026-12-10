@@ -19,6 +19,7 @@ import {
   ProfileProposal,
   Question,
   Session,
+  type Unpriced,
   WorkItem,
   now,
   validationMessage,
@@ -511,6 +512,8 @@ export interface UsageRecord {
   usd: number
   /** Whether the call ran on a subscription, which pays nothing for it. */
   subscription: boolean
+  /** Whether no price list priced the call's model, so `usd` is 0 whatever it spent. */
+  unpriced: boolean
 }
 
 /** A spawned process under its key, for the reaper. */
@@ -1694,22 +1697,32 @@ export class Store {
 
   // Usage, workers: office bookkeeping, no events.
 
-  /** Appends the price of one model call; `subscription` when it ran on one, which pays nothing for it. */
-  recordUsage(usage: { sessionId: string; runId: string; model: string; usd: number; subscription?: boolean }): UsageRecord {
+  /** Appends the price of one model call; `subscription` when it ran on one, which pays nothing for it, and `unpriced`
+   *  when no price list priced its model. */
+  recordUsage(usage: {
+    sessionId: string
+    runId: string
+    model: string
+    usd: number
+    subscription?: boolean
+    unpriced?: boolean
+  }): UsageRecord {
     const at = now()
-    const { sessionId, runId, model, usd, subscription = false } = usage
+    const { sessionId, runId, model, usd, subscription = false, unpriced = false } = usage
     const row = this.transaction((tx) =>
       tx.get(
-        "INSERT INTO usage (at, session_id, run_id, model, usd, subscription) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO usage (at, session_id, run_id, model, usd, subscription, unpriced) VALUES (?, ?, ?, ?, ?, ?, ?) " +
+          "RETURNING id",
         at,
         sessionId,
         runId,
         model,
         usd,
         subscription ? 1 : 0,
+        unpriced ? 1 : 0,
       ),
     )!
-    return { id: row.id as number, at, sessionId, runId, model, usd, subscription }
+    return { id: row.id as number, at, sessionId, runId, model, usd, subscription, unpriced }
   }
 
   /** A session's usage rows in the order they were written. */
@@ -1725,6 +1738,7 @@ export class Store {
         model: r.model as string,
         usd: r.usd as number,
         subscription: r.subscription === 1,
+        unpriced: r.unpriced === 1,
       }))
   }
 
@@ -1732,6 +1746,15 @@ export class Store {
   sessionUsageUsd(sessionId: string): number {
     const row = this.db.prepare("SELECT COALESCE(SUM(usd), 0) AS usd FROM usage WHERE session_id = ?").get(sessionId)
     return row!.usd as number
+  }
+
+  /** How many of the session's model calls were unpriced: "none" (as when it made none), "some" or "all". */
+  sessionUnpriced(sessionId: string): Unpriced {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS calls, COALESCE(SUM(unpriced), 0) AS unpriced FROM usage WHERE session_id = ?")
+      .get(sessionId)!
+    if (row.unpriced === 0) return "none"
+    return row.unpriced === row.calls ? "all" : "some"
   }
 
   /** The part of `sessionUsageUsd` a subscription's model calls make up, which no one paid. */

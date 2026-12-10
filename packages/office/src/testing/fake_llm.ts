@@ -32,7 +32,7 @@ export interface ScriptedReply {
   content?: string
   reasoning?: string
   tool_calls?: ScriptedToolCall[]
-  usage?: { prompt_tokens?: number; completion_tokens?: number; reasoning_tokens?: number }
+  usage?: { prompt_tokens?: number; completion_tokens?: number; reasoning_tokens?: number; cached_tokens?: number }
   match?: string
   error?: number
   error_message?: string
@@ -78,7 +78,9 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
 function usageOf(reply: ScriptedReply): Obj {
   const prompt = reply.usage?.prompt_tokens ?? 10
   const completion = reply.usage?.completion_tokens ?? 5
-  return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion }
+  const usage: Obj = { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion }
+  const cached = reply.usage?.cached_tokens
+  return cached === undefined ? usage : { ...usage, prompt_tokens_details: { cached_tokens: cached } }
 }
 
 /** A chat-completions server on `127.0.0.1:<free port>` that answers from a script.

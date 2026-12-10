@@ -1,6 +1,6 @@
 ---
 title: "Models"
-description: "The reasoning summaries the office asks OpenAI models for, and the keys of models.json."
+description: "The reasoning summaries the office asks OpenAI models for, the keys of models.json, and model prices."
 ---
 
 Your employees' chats run on the office's connections: the one `opencorp init` saves, and any you add. This page
@@ -46,3 +46,29 @@ optional; create it if it doesn't exist. It's a JSON object with this key:
 The office reads the file for each run, so there's nothing to restart: each chat takes a change at its next reply,
 in a fresh run that keeps the conversation. A file the office can't read, or one with an unknown key or a bad value,
 turns reasoning summaries off until it's fixed, and the office log says why.
+
+## Prices
+
+A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price. The price
+is the connection's own, when its `prices` list the model, else the one [models.dev](https://models.dev) lists for
+the connection's provider. A ChatGPT subscription shows its cost at OpenAI's API price, and no cost cap counts it.
+
+The office ships a copy of models.dev's prices and, while it runs, refreshes it about once a day into
+`~/.opencorp/office/prices.json`. The refresh is a plain download of models.dev's public catalog and sends nothing
+about you. To turn it off, set `OPENCORP_PRICE_FETCH=0` in the shell you run `opencorp start` or `opencorp restart`
+from; the office then prices from the copy it has.
+
+A connection file in `~/.opencorp/office/connections/` lists its own prices under `prices`, by model, in USD per
+million tokens:
+
+- `input` and `output`: the prompt's tokens and the reply's.
+- `cache_read` and `cache_write`: the prompt's tokens read from and written to the provider's prompt cache. Without
+  them, cached tokens cost as much as `input`.
+
+```json
+{ "prices": { "claude-sonnet-4-5": { "input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75 } } }
+```
+
+A call to a model neither the file nor models.dev lists is unpriced: it counts $0, toward the cost cap too. A chat
+whose calls are all unpriced shows a dash for its cost, and one switched to such a model partway shows what its
+priced calls cost as a floor, like `≥$0.40`. `opencorp doctor` warns about a key connection whose model has no price.

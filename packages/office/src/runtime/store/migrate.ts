@@ -28,6 +28,7 @@ import sessionResult from "./migrations/0022_session_result.sql" with { type: "f
 import sessionAsk from "./migrations/0023_session_ask.sql" with { type: "file" }
 import questionDelivered from "./migrations/0024_question_delivered.sql" with { type: "file" }
 import sessionActedBy from "./migrations/0025_session_acted_by.sql" with { type: "file" }
+import usageUnpriced from "./migrations/0026_usage_unpriced.sql" with { type: "file" }
 
 const NAME = /^(\d{4})_[a-z0-9_]+\.sql$/
 
@@ -69,6 +70,7 @@ export const MIGRATIONS: MigrationFile[] = [
   { name: "0023_session_ask.sql", sql: embedded(sessionAsk).toString("utf8") },
   { name: "0024_question_delivered.sql", sql: embedded(questionDelivered).toString("utf8") },
   { name: "0025_session_acted_by.sql", sql: embedded(sessionActedBy).toString("utf8") },
+  { name: "0026_usage_unpriced.sql", sql: embedded(usageUnpriced).toString("utf8") },
 ]
 
 /** The database's `PRAGMA user_version`: the last migration applied. */

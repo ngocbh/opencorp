@@ -98,6 +98,20 @@ test("reads config env and prices", async () => {
   expect(JSON.stringify(provider)).not.toContain(SENTINEL)
 })
 
+test("prices may list cache read and write rates", async () => {
+  const price = { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 }
+  const file = write(path.join(tempDir(), "provider.json"), { prices: { "claude-x": price } })
+  expect((await loadProvider(file, Provider.parse)).prices).toEqual({ "claude-x": price })
+})
+
+test.each([{ cache_read: -1 }, { cache_write: -1 }, { cache_read: "x" }])(
+  "a cache rate that isnt a non-negative number is refused [%o]",
+  async (rate) => {
+    const file = write(path.join(tempDir(), "provider.json"), { prices: { m: { input: 1, output: 1, ...rate } } })
+    expect((await refusal(file)).message).toMatch(/prices/)
+  },
+)
+
 test.each([
   "ANTHROPIC_API_KEY",
   "GH_TOKEN",

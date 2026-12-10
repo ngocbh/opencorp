@@ -101,7 +101,7 @@ export class ChatApprovals {
   readonly #store: Store
   readonly #session: () => SessionRecord
   readonly #where: () => Where
-  readonly #charge: (runId: string, model: string | null, usd: number, subscription: boolean) => void
+  readonly #charge: (runId: string, model: string | null, usd: number | null, subscription: boolean) => void
   readonly #host: ApprovalHost
   readonly #check: Check
   readonly #git: CompanyGit
@@ -134,8 +134,8 @@ export class ChatApprovals {
      *  through the actor; the terminal never reads it back. */
     where: () => Where
     /** Records a check's usage as the session's: the actor's charge (`recordUsage`, the session's cost, its cap);
-     *  `subscription` when it ran on one. */
-    charge(runId: string, model: string | null, usd: number, subscription: boolean): void
+     *  `usd` null when no price list priced its model, `subscription` when it ran on one. */
+    charge(runId: string, model: string | null, usd: number | null, subscription: boolean): void
     /** What the cards need of the session's actor. */
     host: ApprovalHost
     /** The company repo the agent's and the company's rules files are read from, and the agent's go to. */

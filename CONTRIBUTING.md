@@ -75,7 +75,8 @@ the shared record of the design decisions.
 
 Nothing is published. `(cd packages/cli && bun run build)` writes the compiled binary and the npm
 packages under `packages/cli/dist/npm/` for whoever runs it (see Setup), and that is the only way to
-get a build today.
+get a build today. Before a release, `(cd packages/cli && bun run prices)` refreshes the model prices
+the office ships (`packages/office/src/models/catalog.json`) from models.dev.
 
 What ships, where, and how it is trusted is #525. The PyPI package `opencorp` was the Python
 office's and went with it; yian is public but not on npm, so a published build vendors it or waits
