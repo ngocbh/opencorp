@@ -360,8 +360,8 @@ async function signInCheck(paths: OfficePaths): Promise<Check> {
 }
 
 /** A warning naming each key connection whose model no price list prices: a chat on it counts $0 toward its cost cap.
- *  A subscription pays nothing, so one without a price only loses its estimate and isn't named. Null when there is
- *  none, or the connections can't be read (the provider and connections lines say why). */
+ *  A subscription pays nothing and no cap counts it, so one without a price only loses its estimate and isn't named.
+ *  Null when there is none, or the connections can't be read (the provider and connections lines say why). */
 async function pricesCheck(paths: OfficePaths): Promise<Check | null> {
   const connections = new Connections(paths.office, { log: () => {} })
   const unpriced: string[] = []

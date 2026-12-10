@@ -2,5 +2,4 @@
 name: ${company}
 ceo: ${ceo}
 defaults:
-  cost_cap_usd: 5
   max_turns: 500

@@ -51,7 +51,7 @@ turns reasoning summaries off until it's fixed, and the office log says why.
 
 A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price. The price
 is the connection's own, when its `prices` list the model, else the one [models.dev](https://models.dev) lists for
-the connection's provider. A ChatGPT subscription counts at OpenAI's API price.
+the connection's provider. A ChatGPT subscription shows its cost at OpenAI's API price, and no cost cap counts it.
 
 The office ships a copy of models.dev's prices and, while it runs, refreshes it about once a day into
 `~/.opencorp/office/prices.json`. The refresh is a plain download of models.dev's public catalog and sends nothing

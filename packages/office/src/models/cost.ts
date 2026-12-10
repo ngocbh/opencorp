@@ -36,7 +36,7 @@ function count(tokens: number | null | undefined): number {
   return Number.isFinite(tokens) ? (tokens as number) : 0
 }
 
-/** The session's cap in USD: its own, else the company default. */
-export function costCap(session: SessionRecord, defaults: z.output<typeof CompanyDefaults>): number {
+/** The session's cap in USD: its own, else the company default; null for no cap. */
+export function costCap(session: SessionRecord, defaults: z.output<typeof CompanyDefaults>): number | null {
   return session.cost_cap_usd ?? defaults.cost_cap_usd
 }

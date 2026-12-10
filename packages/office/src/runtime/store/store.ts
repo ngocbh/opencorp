@@ -508,7 +508,7 @@ export interface UsageRecord {
   sessionId: string
   runId: string
   model: string
-  /** The call's price; on a subscription, what the API would charge, which only the session's cost cap counts. */
+  /** The call's price; on a subscription, what the API would charge, which nothing pays and no cost cap counts. */
   usd: number
   /** Whether the call ran on a subscription, which pays nothing for it. */
   subscription: boolean
@@ -1153,11 +1153,13 @@ export class Store {
       .map((row) => this.#session(row))
   }
 
-  /** What the cap tree rooted at session `rootId` has spent: the summed `cost` of the root and every session that
-   *  names it, ended ones too. */
+  /** What the cap tree rooted at session `rootId` has spent on keys: the summed `cost - subscription_cost` of the root
+   *  and every session that names it, ended ones too. A subscription's calls never count: it pays nothing per call. */
   capTreeCost(rootId: string): number {
     const row = this.db
-      .prepare("SELECT COALESCE(SUM(cost), 0) AS usd FROM sessions WHERE id = ? OR cap_session_id = ?")
+      .prepare(
+        "SELECT COALESCE(SUM(cost - subscription_cost), 0) AS usd FROM sessions WHERE id = ? OR cap_session_id = ?",
+      )
       .get(rootId, rootId)
     return row!.usd as number
   }
@@ -1740,7 +1742,7 @@ export class Store {
       }))
   }
 
-  /** The summed price of a session's model calls, a subscription's at what the API would charge: its cost cap's. */
+  /** The summed price of a session's model calls, a subscription's at what the API would charge: its `cost`. */
   sessionUsageUsd(sessionId: string): number {
     const row = this.db.prepare("SELECT COALESCE(SUM(usd), 0) AS usd FROM usage WHERE session_id = ?").get(sessionId)
     return row!.usd as number

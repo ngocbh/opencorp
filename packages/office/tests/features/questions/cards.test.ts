@@ -943,7 +943,7 @@ test("chat about this opens a seeded side session and the answer carries it", as
     { content: "Each retry costs a call." },
     { content: "Backing off." },
   )
-  const h = await sideHarness(fake)
+  const h = await sideHarness(fake, { defaults: { side_chat_cost_cap_usd: 1 } })
   const events = recordEvents(h.store)
   const cards = h.office.cards!
   const { sid, q } = await ask(h)
@@ -1618,7 +1618,7 @@ test("a side chat opened at its cap answers nothing until its cap is raised", as
 test("a side chat reopened at its cap gets no turn until its cap is raised", async () => {
   const fake = await fakeLlm()
   fake.script(ASK, { content: "Quota." }, { content: "Per hour." })
-  const h = await sideHarness(fake)
+  const h = await sideHarness(fake, { defaults: { side_chat_cost_cap_usd: 1 } })
   const { q } = await ask(h)
   const side = await chat(h, q, "why?", 1)
   await h.harness.end(side.id)
@@ -1632,6 +1632,21 @@ test("a side chat reopened at its cap gets no turn until its cap is raised", asy
   await h.harness.setCostCap(side.id, 20, { by: CEO })
   await waitFor(() => texts(h, side.id).length === 2 && status(h, side.id) === "idle", { what: "the side reply" })
   expect(await lastUser(fake, 3)).toBe("how often?")
+})
+
+test("a side chat with no cap anywhere never stops for cost", async () => {
+  const fake = await fakeLlm()
+  fake.script(ASK, { content: "Quota." }, { content: "Per hour." })
+  const h = await sideHarness(fake, { defaults: { cost_cap_usd: null } })
+  const { q } = await ask(h)
+  const side = await chat(h, q, "why?", 1)
+  expect(side.cost_cap_usd).toBeNull()
+  await h.harness.end(side.id)
+  await waitFor(() => status(h, side.id) === "ended", { what: "the side session to end" })
+  h.store.updateSession(side.id, { cost: 6 })
+  await h.office.cards!.openSide(q.id, "how often?")
+  await waitFor(() => texts(h, side.id).length === 2 && status(h, side.id) === "idle", { what: "the side reply" })
+  expect([texts(h, side.id).at(-1), h.store.getSession(side.id)!.capped]).toEqual(["Per hour.", false])
 })
 
 test("a side chat at its cap opens a side chat cap item, and the answer that ends it cancels it", async () => {

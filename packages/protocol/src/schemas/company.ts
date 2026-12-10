@@ -3,10 +3,12 @@ import { GitId, Handle, Id, Timestamp } from "./common"
 
 export const CompanyDefaults = z.strictObject({
   provider_policy: z.string().default("default"),
-  cost_cap_usd: z.number().min(0).default(5),
+  /** A chat's or thread's cost cap when it has none of its own; null, no cap. */
+  cost_cap_usd: z.number().min(0).nullable().default(null),
   max_turns: z.int().min(1).default(500),
   profile_max_chars: z.int().min(1).default(32000),
-  side_chat_cost_cap_usd: z.number().min(0).default(1),
+  /** A side chat's cost cap, set as it opens; null, no cap. */
+  side_chat_cost_cap_usd: z.number().min(0).nullable().default(null),
   side_seed_max_chars: z.int().min(1).default(200000),
   /** How many of one employee's SOP threads may have a run call in flight at once; a thread past it waits, queued. */
   max_sop_threads: z.int().min(1).default(8),
