@@ -1,4 +1,4 @@
-import type { PersonCost } from "@opencorp/protocol"
+import type { PersonCost, Unpriced } from "@opencorp/protocol"
 import type { Status, Totals } from "./status"
 
 /** "$0.42", or "$0.00 +1 unpriced" when harness sessions (Codex, Claude) ran: the office doesn't price their tokens. */
@@ -9,12 +9,14 @@ export function costText(usd: number, unpriced: number) {
 /** A yian session's cost: "$0.42"; when part of it ran on a subscription (`subscription`, priced at what the API
  *  would charge, which the subscription doesn't pay), "≈$1.20 at API prices, $0 on your subscription", or
  *  "≈$1.50 at API prices, $0.30 paid" for the part a key paid; "—" when no price list priced any of its calls
- *  (`unpriced`). */
-export function sessionCost(usd: number, subscription: number, unpriced = false) {
-  if (unpriced) return "—"
-  if (subscription <= 0) return costText(usd, 0)
+ *  (`unpriced` "all"), and a floor, "≥$0.42", when it priced only some. */
+export function sessionCost(usd: number, subscription: number, unpriced: Unpriced = "none") {
+  if (unpriced === "all") return "—"
+  const floor = unpriced === "some"
+  if (subscription <= 0) return `${floor ? "≥" : ""}${costText(usd, 0)}`
   const paid = usd - subscription
-  return `≈$${usd.toFixed(2)} at API prices, ${paid >= 0.005 ? `$${paid.toFixed(2)} paid` : "$0 on your subscription"}`
+  const part = paid >= 0.005 ? `$${paid.toFixed(2)} paid` : "$0 on your subscription"
+  return `${floor ? "≥" : "≈"}$${usd.toFixed(2)} at API prices, ${part}`
 }
 
 /** A person's cost for the window; "$0.00" for someone with no spend. */
