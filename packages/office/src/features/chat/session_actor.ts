@@ -435,7 +435,7 @@ class WorkerRun {
   /** The connection and model that resolved to `provider`; null for the connection's own config, on which the run
    *  takes another model of the connection as a person's `/model` action (`#modelChoice`). */
   ranOn: { name: string; model: string | null } | null = null
-  /** The prices its model calls count at toward the cost cap, by model (a model none lists is at `DEFAULT_PRICE`),
+  /** The prices its model calls count at toward the cost cap, by model (a model none lists counts $0, unpriced),
    *  and whether its connection is a subscription, which pays nothing for them (`Connections.capPrices`). */
   pricing: { prices: Readonly<Record<string, Price>>; subscription: boolean } = { prices: {}, subscription: false }
   /** Whether the cost cap stopped it. */
@@ -3954,7 +3954,6 @@ export class SessionActor implements LiveCalls {
   /** Records the price of `run`'s model call (`data`, a `ModelCallFinished` with usage) and the session's cost, then
    *  acts on the cap; a usage without token counts is logged unpriced. */
   #charge(run: WorkerRun, data: Record<string, unknown>): void {
-    const { store } = this.#ctx
     const usage = data.usage as CallUsage
     if (!Number.isFinite(usage.input_tokens) || !Number.isFinite(usage.output_tokens)) {
       this.#log(`session ${this.sessionId}: a model call is unpriced (its usage has no token counts)`)
@@ -3962,25 +3961,27 @@ export class SessionActor implements LiveCalls {
     }
     const model = typeof data.model === "string" ? data.model : null
     const { prices, subscription } = run.pricing
-    const usd = callUsd(prices, model, usage)
-    store.recordUsage({ sessionId: this.sessionId, runId: run.runId, model: model ?? "", usd, subscription })
-    store.updateSession(this.sessionId, {
-      cost: store.sessionUsageUsd(this.sessionId),
-      subscription_cost: store.sessionSubscriptionUsd(this.sessionId),
-    })
+    this.#recordCall(run.runId, model, callUsd(prices, model, usage), subscription)
     this.#overCap({ charged: true })
   }
 
-  /** Records `usd`, what Auto's check's run `runId` spent on `model`, as the session's, then acts on the cap as a
-   *  model call's charge does. */
-  #chargeCheck(runId: string, model: string | null, usd: number, subscription: boolean): void {
+  /** Records `usd`, what Auto's check's run `runId` spent on `model` (null when unpriced), as the session's, then acts
+   *  on the cap as a model call's charge does. */
+  #chargeCheck(runId: string, model: string | null, usd: number | null, subscription: boolean): void {
+    this.#recordCall(runId, model, usd, subscription)
+    this.#post("a check's cost", () => this.#overCap({ charged: true }))
+  }
+
+  /** Records one model call of run `runId` at `usd`, or at $0 as unpriced when null, and the session's cost. */
+  #recordCall(runId: string, model: string | null, usd: number | null, subscription: boolean): void {
     const { store } = this.#ctx
-    store.recordUsage({ sessionId: this.sessionId, runId, model: model ?? "", usd, subscription })
+    const unpriced = usd === null
+    store.recordUsage({ sessionId: this.sessionId, runId, model: model ?? "", usd: usd ?? 0, subscription, unpriced })
     store.updateSession(this.sessionId, {
       cost: store.sessionUsageUsd(this.sessionId),
       subscription_cost: store.sessionSubscriptionUsd(this.sessionId),
+      unpriced: store.sessionUnpriced(this.sessionId),
     })
-    this.#post("a check's cost", () => this.#overCap({ charged: true }))
   }
 
   /** With the cap tree over its cost cap: the running reply is stopped, the manager of the root's person gets one item

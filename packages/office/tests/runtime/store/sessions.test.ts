@@ -224,6 +224,15 @@ test("a session keeps who it waits on and whether its cap holds it", () => {
   expect((error as Error).message).not.toContain("sk")
 })
 
+test("a session is priced until it is marked unpriced in some or all of its calls, which round trips", () => {
+  const store = openStore()
+  const s = store.createSession(session())
+  expect(store.getSession(s.id)!.unpriced).toBe("none")
+  expect(store.updateSession(s.id, { unpriced: "some" }).unpriced).toBe("some")
+  expect(store.getSession(s.id)!.unpriced).toBe("some")
+  expect(store.updateSession(s.id, { unpriced: "all" }).unpriced).toBe("all")
+})
+
 test("a field with no column needs a store migration", () => {
   const store = openStore()
   const error = thrown(() => store.createSession({ ...session(), extra: 1 } as SessionRecord))

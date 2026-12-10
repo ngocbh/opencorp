@@ -69,4 +69,6 @@ million tokens:
 { "prices": { "claude-sonnet-4-5": { "input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75 } } }
 ```
 
-A model neither the file nor models.dev lists costs $15 in and $75 out per million tokens.
+A call to a model neither the file nor models.dev lists is unpriced: it counts $0, toward the cost cap too. A chat
+whose calls are all unpriced shows a dash for its cost, and one switched to such a model partway shows what its
+priced calls cost as a floor, like `≥$0.40`. `opencorp doctor` warns about a key connection whose model has no price.

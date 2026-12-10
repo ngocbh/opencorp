@@ -13,20 +13,17 @@ export interface CallUsage {
   cache_creation_tokens?: number | null
 }
 
-/** The price of a model the provider file doesn't list: high, so an unknown model hits its cap early. */
-export const DEFAULT_PRICE: Price = Object.freeze({ input: 15, output: 75 })
-
-/** The price of one model call's `usage`, its cache reads and writes at the price's cache rates; `default` prices a
- *  model `prices` doesn't list. */
+/** The price of one model call's `usage`, its cache reads and writes at the price's cache rates; null when `prices`
+ *  doesn't list its model. */
 export function callUsd(
   prices: Readonly<Record<string, Price>>,
   model: string | null | undefined,
   usage: CallUsage,
-  { default: fallback = DEFAULT_PRICE }: { default?: Price } = {},
-): number {
+): number | null {
   const key = model || ""
   // Own keys only: a model named `constructor` or `__proto__` must not price at an inherited property.
-  const price = Object.hasOwn(prices, key) ? prices[key] : fallback
+  if (!Object.hasOwn(prices, key)) return null
+  const price = prices[key]
   const read = count(usage.cache_read_tokens)
   const write = count(usage.cache_creation_tokens)
   const fresh = Math.max(0, usage.input_tokens - read - write)

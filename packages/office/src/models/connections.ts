@@ -284,8 +284,8 @@ export class Connections {
    * The prices the cost cap counts connection `name`'s model calls at, by model, and whether it is a subscription. A
    * key's are its own list over models.dev's prices for its provider. A subscription pays nothing, but its chats' cap
    * counts what the same tokens would cost on the API: its own list over the keys' lists, `office` first, over
-   * models.dev's prices for openai. A model none lists is the caller's default price. Rejects as `get` does for
-   * `name`; a key that can't be read lends no prices.
+   * models.dev's prices for openai. A model none lists is unpriced. Rejects as `get` does for `name`; a key that can't
+   * be read lends no prices.
    */
   async capPrices(name: string): Promise<{ prices: Record<string, Price>; subscription: boolean }> {
     const conn = await this.get(name)

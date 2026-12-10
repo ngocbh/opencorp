@@ -15,7 +15,7 @@ const PASSWORD_HASH = "$scrypt$ln=15,r=8,p=1$c2FsdHNhbHRzYWx0c2FsdA$Z2lHqGqVnSkf
 const NAMES = [
   "Id", "Handle", "Ulid", "GitId", "DeviceName", "TokenHash", "Device", "PasswordHash", "ConnectionName",
   "Timestamp", "CompanyDefaults", "Company", "HarnessPolicy", "SopName", "Sop", "Routine", "Person", "Group",
-  "AssetTool", "Grant", "Asset", "WorkItem", "Comment", "Session", "SessionMode", "HarnessUsage", "Message",
+  "AssetTool", "Grant", "Asset", "WorkItem", "Comment", "Session", "SessionMode", "Unpriced", "HarnessUsage", "Message",
   "MessagePage", "MessageRemoved", "Part", "TextPart", "FilePart", "Attachment", "ToolPart", "ErrorPart", "Permission", "QuestionOption",
   "QuestionPage",
   "AnswerField", "DiscussionEntry", "Approval", "Question", "Profile", "ProfileProposal", "Event", "LiveEvent",
