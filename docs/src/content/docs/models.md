@@ -49,9 +49,17 @@ turns reasoning summaries off until it's fixed, and the office log says why.
 
 ## Prices
 
-A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price. A
-connection file in `~/.opencorp/office/connections/` lists prices under `prices`, by model, in USD per million
-tokens:
+A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price. The price
+is the connection's own, when its `prices` list the model, else the one [models.dev](https://models.dev) lists for
+the connection's provider. A ChatGPT subscription counts at OpenAI's API price.
+
+The office ships a copy of models.dev's prices and, while it runs, refreshes it about once a day into
+`~/.opencorp/office/prices.json`. The refresh is a plain download of models.dev's public catalog and sends nothing
+about you. To turn it off, set `OPENCORP_PRICE_FETCH=0` in the shell you run `opencorp start` or `opencorp restart`
+from; the office then prices from the copy it has.
+
+A connection file in `~/.opencorp/office/connections/` lists its own prices under `prices`, by model, in USD per
+million tokens:
 
 - `input` and `output`: the prompt's tokens and the reply's.
 - `cache_read` and `cache_write`: the prompt's tokens read from and written to the provider's prompt cache. Without
@@ -61,4 +69,4 @@ tokens:
 { "prices": { "claude-sonnet-4-5": { "input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75 } } }
 ```
 
-A model the file doesn't list costs $15 in and $75 out per million tokens.
+A model neither the file nor models.dev lists costs $15 in and $75 out per million tokens.

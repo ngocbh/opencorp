@@ -691,6 +691,22 @@ test("build office gives the office a worker registry that stops with it", async
   }
 })
 
+test("build office fetches model prices unless OPENCORP_PRICE_FETCH is 0", () => {
+  const rec = recordingGit(tempDir())
+  const { OPENCORP_PRICE_FETCH: _, ...fetching } = testEnviron(tempDir())
+  for (const [environ, expected] of [
+    [fetching, true],
+    [{ ...fetching, OPENCORP_PRICE_FETCH: "0" }, false],
+  ] as const) {
+    const office = buildOffice(new OfficePaths(home()), { environ, tools: { git: rec.git }, guards: {}, write: collect().write })
+    try {
+      expect(office.prices.fetching).toBe(expected)
+    } finally {
+      office.store.close()
+    }
+  }
+})
+
 test("build office puts the live relay on the office", async () => {
   let office: Office | undefined
   // Registered before home()'s removal, as in makeOffice: onTestFinished runs callbacks in registration order.

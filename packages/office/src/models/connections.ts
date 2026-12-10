@@ -8,6 +8,7 @@ import type { z } from "zod"
 import { readRegular } from "../util/files.ts"
 import { PrivateFileError, readPrivate, writePrivate } from "../util/private_files.ts"
 import { plainAuthError } from "../runtime/worker/rpc.ts"
+import { PriceCatalog } from "./catalog.ts"
 import {
   checked,
   checkLlmConfig,
@@ -151,6 +152,9 @@ export interface ConnectionsOptions {
   /** How long `remove` (and a failed `add`'s rollback) waits for yian's lock on a sign-in, in ms (default
    *  `SIGN_IN_LOCK_TIMEOUT_MS`). */
   signInLockTimeoutMs?: number
+  /** models.dev's prices, under each connection's own (default: office/prices.json, else the shipped snapshot; never
+   *  fetched). */
+  catalog?: PriceCatalog
 }
 
 function errnoCode(error: unknown): unknown {
@@ -209,6 +213,7 @@ export class Connections {
   readonly dir: string
   readonly #log: (line: string) => void
   readonly #signInLockTimeoutMs: number
+  readonly #catalog: PriceCatalog
   #tail: Promise<unknown> = Promise.resolve()
   /** The problem with models.json last logged, so each is logged once. */
   #settingsProblem: string | null = null
@@ -220,6 +225,7 @@ export class Connections {
     this.dir = path.join(office, "connections")
     this.#log = options?.log ?? console.error
     this.#signInLockTimeoutMs = options?.signInLockTimeoutMs ?? SIGN_IN_LOCK_TIMEOUT_MS
+    this.#catalog = options?.catalog ?? new PriceCatalog(office, { log: this.#log, fetching: false })
   }
 
   /** `office` first, then the added connections, sorted. */
@@ -276,13 +282,15 @@ export class Connections {
 
   /**
    * The prices the cost cap counts connection `name`'s model calls at, by model, and whether it is a subscription. A
-   * key's are its own list. A subscription pays nothing, but its chats' cap counts what the same tokens would cost
-   * on the API: its own list over the keys' lists, `office` first. A model none lists is the caller's default price.
-   * Rejects as `get` does for `name`; a key that can't be read lends no prices.
+   * key's are its own list over models.dev's prices for its provider. A subscription pays nothing, but its chats' cap
+   * counts what the same tokens would cost on the API: its own list over the keys' lists, `office` first, over
+   * models.dev's prices for openai. A model none lists is the caller's default price. Rejects as `get` does for
+   * `name`; a key that can't be read lends no prices.
    */
   async capPrices(name: string): Promise<{ prices: Record<string, Price>; subscription: boolean }> {
     const conn = await this.get(name)
-    if (conn.method !== "subscription") return { prices: { ...conn.prices }, subscription: false }
+    const catalog = this.#catalog.prices(conn.llm_config?.provider)
+    if (conn.method !== "subscription") return { prices: { ...catalog, ...conn.prices }, subscription: false }
     const keys: Record<string, Price> = {}
     for (const other of (await this.names()).reverse()) {
       if (other === name) continue
@@ -295,7 +303,7 @@ export class Connections {
       }
       if (file.method !== "subscription") Object.assign(keys, file.prices)
     }
-    return { prices: { ...keys, ...conn.prices }, subscription: true }
+    return { prices: { ...catalog, ...keys, ...conn.prices }, subscription: true }
   }
 
   /** The connection and model a chat on `connection` and `model` runs on, and whether it moved. A chat whose

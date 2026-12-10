@@ -22,7 +22,8 @@ export class ProviderError extends Error {
   override name = "ProviderError"
 }
 
-const priceSchema = z.strictObject({
+/** A model's price, as a connection's `prices` lists it. */
+export const priceSchema = z.strictObject({
   input: z.number().min(0),
   output: z.number().min(0),
   cache_read: z.number().min(0).optional(),

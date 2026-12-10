@@ -644,6 +644,16 @@ Agreement.
 - **Ours:** `packages/office/src/runtime/sandbox/seccomp.ts`, `packages/office/src/runtime/sandbox/run.ts`.
 - **License:** LGPL-2.1-or-later, "Copyright © 2014-2019 Red Hat, Inc". No Flatpak code is copied.
 
+## models.dev
+
+- **What:** the model prices the office ships, a part of models.dev's catalog: the input, output and cache rates of
+  each model of the providers yian supports. The office also downloads the catalog while it runs and keeps the same
+  part in `office/prices.json`.
+- **Upstream:** https://models.dev/api.json, built from https://github.com/anomalyco/models.dev, fetched 2026-12-09
+  (the repository was at commit `88b9bcc2`). `packages/cli/script/prices.ts` writes the snapshot again.
+- **Ours:** `packages/office/src/models/catalog.json`.
+- **License:** MIT, "Copyright (c) 2025 models.dev", the same terms as OpenCorp's `LICENSE`.
+
 ## Dependencies
 
 Yian (`packages/yian`, Apache-2.0) and the packages in `uv.lock` and `bun.lock` are dependencies

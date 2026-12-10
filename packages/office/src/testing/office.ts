@@ -20,8 +20,8 @@ const KEPT = ["PATH", "LANG", "LC_ALL", "LC_CTYPE"]
 
 /**
  * The environment an office, the CLI and what they start run with on the temp owner home `home` (made here): `home`
- * as HOME, its config, cache and Codex folders inside it, git with no system or user config, and of this process's
- * environment only `KEPT`. Nothing they run reads or writes the real home.
+ * as HOME, its config, cache and Codex folders inside it, git with no system or user config, no fetch of model
+ * prices, and of this process's environment only `KEPT`. Nothing they run reads or writes the real home.
  */
 export function ownerEnv(home: string): Record<string, string> {
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
@@ -38,6 +38,7 @@ export function ownerEnv(home: string): Record<string, string> {
     CODEX_HOME: path.join(home, ".codex"),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: os.devNull,
+    OPENCORP_PRICE_FETCH: "0",
   }
 }
 
