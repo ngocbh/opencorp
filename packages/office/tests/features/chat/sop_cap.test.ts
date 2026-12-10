@@ -173,7 +173,7 @@ test("a tree whose model no price list prices never reaches its cap, and each of
     what: "the chat's reply to the thread's end",
   })
   for (const s of [chat, summary]) {
-    expect(h.store.getSession(s.id)).toMatchObject({ cost: 0, unpriced: true, capped: false })
+    expect(h.store.getSession(s.id)).toMatchObject({ cost: 0, unpriced: "all", capped: false })
   }
   expect(capItems(h)).toEqual([])
   await h.harness.end(chat.id)

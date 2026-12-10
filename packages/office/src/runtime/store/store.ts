@@ -19,6 +19,7 @@ import {
   ProfileProposal,
   Question,
   Session,
+  type Unpriced,
   WorkItem,
   now,
   validationMessage,
@@ -281,7 +282,7 @@ const SESSIONS: Table<typeof Session> = {
   key: "id",
   schema: Session,
   json: new Set(["harness_usage", "waiting_on", "sop", "started_from"]),
-  bools: new Set(["capped", "unpriced"]),
+  bools: new Set(["capped"]),
   derived: new Set(["run_ids"]),
 }
 
@@ -1745,12 +1746,13 @@ export class Store {
     return row!.usd as number
   }
 
-  /** Whether the session made a model call and every one of them was unpriced. */
-  sessionUnpriced(sessionId: string): boolean {
+  /** How many of the session's model calls were unpriced: "none" (as when it made none), "some" or "all". */
+  sessionUnpriced(sessionId: string): Unpriced {
     const row = this.db
       .prepare("SELECT COUNT(*) AS calls, COALESCE(SUM(unpriced), 0) AS unpriced FROM usage WHERE session_id = ?")
       .get(sessionId)!
-    return (row.calls as number) > 0 && row.unpriced === row.calls
+    if (row.unpriced === 0) return "none"
+    return row.unpriced === row.calls ? "all" : "some"
   }
 
   /** The part of `sessionUsageUsd` a subscription's model calls make up, which no one paid. */

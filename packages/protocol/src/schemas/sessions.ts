@@ -22,6 +22,10 @@ export type HarnessUsage = z.input<typeof HarnessUsage>
 export const SessionMode = z.enum(["auto", "default", "ask", "dontAsk"])
 export type SessionMode = z.input<typeof SessionMode>
 
+/** How many of a session's model calls no price list priced: "none", "some" or "all". */
+export const Unpriced = z.enum(["none", "some", "all"])
+export type Unpriced = z.input<typeof Unpriced>
+
 export const Session = z.strictObject({
   id: Ulid,
   person: Handle,
@@ -109,10 +113,11 @@ export const Session = z.strictObject({
    */
   subscription_cost: z.number().min(0).default(0),
   /**
-   * True when the session made a model call and no price list priced any of them: each counted $0, so `cost` says
-   * nothing about its spend. Clients show a dash for its cost.
+   * How many of its model calls no price list priced, each counted $0: "all" when `cost` says nothing about its
+   * spend, and clients show a dash; "some" when `cost` is only what the priced ones cost, which clients show as a
+   * floor.
    */
-  unpriced: z.boolean().default(false),
+  unpriced: Unpriced.default("none"),
   /** Null means company.defaults.cost_cap_usd. */
   cost_cap_usd: z.number().min(0).nullable().default(null),
   /**

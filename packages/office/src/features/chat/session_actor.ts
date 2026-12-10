@@ -3954,7 +3954,6 @@ export class SessionActor implements LiveCalls {
   /** Records the price of `run`'s model call (`data`, a `ModelCallFinished` with usage) and the session's cost, then
    *  acts on the cap; a usage without token counts is logged unpriced. */
   #charge(run: WorkerRun, data: Record<string, unknown>): void {
-    const { store } = this.#ctx
     const usage = data.usage as CallUsage
     if (!Number.isFinite(usage.input_tokens) || !Number.isFinite(usage.output_tokens)) {
       this.#log(`session ${this.sessionId}: a model call is unpriced (its usage has no token counts)`)

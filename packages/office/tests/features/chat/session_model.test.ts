@@ -734,6 +734,24 @@ test("the cost cap counts each turn at its own model's price", async () => {
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
 })
 
+test("a chat moved from a priced model to an unpriced one is partly unpriced, at its priced turns' cost", async () => {
+  const fake = await fakeLlm()
+  // stub costs $0.10 for its turn's 10 tokens; no list prices stub-2.
+  const h = await makeHarness(fake, { prices: { stub: { input: 10_000, output: 0 } } })
+  fake.script({ content: "priced" }, { content: "unpriced" })
+  const s = await start(h)
+  await tell(h, s.id, "a")
+  expect(h.store.getSession(s.id)).toMatchObject({ cost: 0.1, unpriced: "none" })
+  await h.harness.setModel(s.id, OFFICE, "stub-2")
+  await tell(h, s.id, "b")
+  await waitFor(() => h.store.listUsage(s.id).length === 2, { what: "the second turn's charge" })
+  expect(h.store.listUsage(s.id).map((u) => [u.model, u.usd, u.unpriced])).toEqual([
+    ["stub", 0.1, false],
+    ["stub-2", 0, true],
+  ])
+  expect(h.store.getSession(s.id)).toMatchObject({ cost: 0.1, unpriced: "some" })
+})
+
 test("a switch to another connection takes effect on the next turn with a fresh run", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
@@ -1342,7 +1360,7 @@ test.each([
   // The subscription itself pays nothing.
   expect(h.store.listUsage(s.id).map((u) => u.subscription)).toEqual([true])
   expect(h.store.costsSince("2000-01-01T00:00:00.000Z").people).toEqual({})
-  expect(h.store.getSession(s.id)!.unpriced).toBe(false)
+  expect(h.store.getSession(s.id)!.unpriced).toBe("none")
 })
 
 test("a subscription whose model no list prices counts $0 and its session is unpriced", async () => {
@@ -1353,7 +1371,7 @@ test("a subscription whose model no list prices counts $0 and its session is unp
   modelCall(workers[0]!, "gpt-sub", 1_000_000, 1_000_000)
   expect(await charged(h, s.id)).toEqual(["gpt-sub", 0])
   expect(h.store.listUsage(s.id).map((u) => [u.subscription, u.unpriced])).toEqual([[true, true]])
-  await waitFor(() => h.store.getSession(s.id)!.unpriced, { what: "the session marked unpriced" })
+  await waitFor(() => h.store.getSession(s.id)!.unpriced === "all", { what: "the session marked unpriced" })
   expect(h.store.getSession(s.id)).toMatchObject({ cost: 0, subscription_cost: 0 })
 })
 

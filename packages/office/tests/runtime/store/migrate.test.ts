@@ -222,7 +222,7 @@ test("a store at version 25 gets only the unpriced migration: its calls and sess
   ).run(at, at)
   db.prepare("INSERT INTO usage (at, session_id, run_id, model, usd) VALUES (?, 's1', 'r1', 'm', 0.5)").run(at)
   expect(migrate(db)).toBe(26)
-  expect(db.prepare("SELECT id, unpriced FROM sessions").all()).toEqual([{ id: "s1", unpriced: 0 }])
+  expect(db.prepare("SELECT id, unpriced FROM sessions").all()).toEqual([{ id: "s1", unpriced: "none" }])
   expect(db.prepare("SELECT usd, unpriced FROM usage").all()).toEqual([{ usd: 0.5, unpriced: 0 }])
   const fresh = new Store(join(tempDir(), "store.sqlite"))
   onTestFinished(() => fresh.close())
