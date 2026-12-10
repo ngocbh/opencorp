@@ -335,7 +335,7 @@ test("a chat whose calls were all unpriced shows a dash for its cost in the head
   await run(office, async (app, id) => {
     let f = await app.until((f) => f.includes("gpt-4o (office)"))
     expect(line(f, "@minh · idle")).toEndWith("· $0.00 · gpt-4o (office)")
-    office.updateSession(id, { unpriced: true })
+    office.updateSession(id, { unpriced: "all" })
     f = await app.until((f) => line(f, "@minh · idle").includes("· — ·"))
     expect(line(f, "@minh · idle")).toEndWith("· — · gpt-4o (office)")
   })
