@@ -1816,3 +1816,32 @@ test("an SOP's module too large to compare with HEAD's refuses a start at an old
       + " it at HEAD",
   ]])
 })
+
+test("an SOP whose start inputs can carry a message is a lint error: until signing is supported, messages come only through an Inbox(Message)", async () => {
+  const typedefs = "typedefs:\n  Holder: {title: str, said: list(Message)}\n  Verdict: {approve: bool, note: str}\n"
+  const sops = ["said", "anything", "held", "fine"].map((name) => ({ flow: ref(`${name}.yaml`) }))
+  const root = sopCompany(sops, {
+    "said.yaml": sopWith("said", { input: "  said: !Message\n" }),
+    "anything.yaml": sopWith("anything", { input: "  what: !Any\n  more: !Optional(object)\n" }),
+    "held.yaml": sopWith("held", { input: "  held: !Holder\n", defs: typedefs }),
+    // Text, and records, dicts and lists that hold no message.
+    "fine.yaml": sopWith("fine", {
+      input: "  verdict: !Verdict\n  tags: !dict(str;str)\n  rounds: !list(int) []\n",
+      defs: typedefs,
+    }),
+  })
+  const until = "until signing is supported, an SOP takes messages only through an `Inbox(Message)`"
+  const found = await withCode(root, "sop.message_input")
+  expect(found.map((issue) => [issue.path, issue.severity, issue.message])).toEqual([
+    ["people/minh/person.yaml", "error", `../../shared/flows/said.yaml takes a message in its input said, which its`
+      + ` start hands its run unsigned; ${until}`],
+    ["people/minh/person.yaml", "error", `../../shared/flows/anything.yaml takes a message in its inputs what and`
+      + ` more, which its start hands its run unsigned; ${until}`],
+    ["people/minh/person.yaml", "error", `../../shared/flows/held.yaml takes a message in its input held, which its`
+      + ` start hands its run unsigned; ${until}`],
+  ])
+  expect(await codes(root)).toEqual(new Set(["sop.message_input"]))
+  const repo = loadRepo(root)
+  for (const sop of ["said", "anything", "held"]) expect(codesOf(await lintSop(repo, "minh", sop))).toEqual(["sop.message_input"])
+  expect(await lintSop(repo, "minh", "fine")).toEqual([])
+})

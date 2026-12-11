@@ -216,6 +216,10 @@ interface Shape {
   memory?: string
   element?: Shape
   required?: ReadonlySet<string>
+  /** A record type's fields, by name; null for a type with none. */
+  fields?: ReadonlyMap<string, Shape> | null
+  /** A union's members; null for a type that is no union. */
+  members?: readonly Shape[] | null
   nullable?: boolean
   child?: Compiled
   predicateKind?: string
@@ -866,6 +870,52 @@ const CHAT_JOB_INPUTS = ["summary", "history", "turns"] as const
  *  own notes. */
 const SOP_MEMORIES: readonly string[] = ["profile", "notes"]
 
+/** The inputs the office binds to an SOP's flow when it declares them, whatever their type, so no start gives them:
+ *  who the employee is, and who it talks with. */
+const SOP_BOUND: readonly string[] = ["person", "talking_to"]
+
+/** How deep `carriesMessage` reads a type; a deeper one counts as carrying a message. */
+const MESSAGE_DEPTH = 64
+
+/**
+ * Whether a value of `type`, a type Yian declared, can be or hold a user message: `Any`, a plain `object`, a
+ * `Message`, a record shaped as the `{role, text}` message a list prompt splices in as a turn, no type at all, or a
+ * list, dict, union member or record field of one.
+ */
+function carriesMessage(type: Shape | undefined, depth = 0): boolean {
+  if (type === undefined || depth > MESSAGE_DEPTH) return true
+  const inner = (each: Shape | undefined) => carriesMessage(each, depth + 1)
+  if (type.members != null && type.members.length > 0) return type.members.some(inner)
+  const kind = type.kind ?? ""
+  if (kind === "Any") return true
+  // A flat list of objects or of anything holds them as plain `object` and `Any` do.
+  if (kind.startsWith("list")) {
+    return type.element === undefined ? /^list\[(object|Any)\]$/u.test(kind) : inner(type.element)
+  }
+  if (kind !== "object") return false
+  if (type.element !== undefined) return inner(type.element)
+  const fields = type.fields
+  if (fields == null) return true
+  if (fields.has("role") && (fields.has("parts") || fields.has("text"))) return true
+  return [...fields.values()].some(inner)
+}
+
+/**
+ * The inputs of SOP flow `flow` whose values a start gives (none of its inboxes, its memories or what the office binds)
+ * and whose type can carry a user message (`carriesMessage`), in order.
+ *
+ * Interim, until yian#1949; then `sop_start` signs inputs with the starter as author, and this lint goes. A start's
+ * inputs reach its run as given, unsigned, unlike a message sent to an inbox: a message in one would let whoever starts
+ * the SOP, the employee's model among them, speak to its agents as their own user.
+ */
+function messageInputs(flow: ComposedFlow): string[] {
+  return flow.input.flatMap((parameter) => {
+    const type = parameter.contract?.type as Shape | undefined
+    if (type?.kind === "inbox" || type?.kind === "memory" || SOP_BOUND.includes(parameter.name)) return []
+    return carriesMessage(type) ? [parameter.name] : []
+  })
+}
+
 /** The memory classes the office binds to an SOP's profile and notes, which its flow loads with, so Yian counts each
  *  tool any of them marks a write. */
 const SOP_MEMORY_TYPES = [ProfileFolder, NotesFolder]
@@ -1198,7 +1248,8 @@ async function loadedFlow(root: string, file: string): Promise<ComposedFlow | nu
 function sopFlowProblems(ref: string, flow: ComposedFlow): [string, string][] {
   const problems: [string, string][] = []
   const declared = new Set(flow.input.map((parameter) => parameter.name))
-  if (CHAT_JOB_INPUTS.every((name) => declared.has(name))) {
+  const chat = CHAT_JOB_INPUTS.every((name) => declared.has(name))
+  if (chat) {
     problems.push(["sop.chat_shaped", `${ref} declares summary, history and turns, the inputs a chat's job binds; a`
       + " chat is started as a chat, not as an SOP, so take it out of sops"])
   }
@@ -1214,6 +1265,15 @@ function sopFlowProblems(ref: string, flow: ComposedFlow): [string, string][] {
       problems.push(["sop.memory_input", `${ref} declares the memory ${parameter.name}; the office binds only profile,`
         + " the person's profile, and notes, the SOP's own notes, so remove it"])
     }
+  }
+  // A chat's history holds messages, and the error above already takes it out of sops.
+  const carrying = chat ? [] : messageInputs(flow)
+  if (carrying.length > 0) {
+    const names = carrying.length > 1
+      ? `inputs ${carrying.slice(0, -1).join(", ")} and ${carrying.at(-1)}`
+      : `input ${carrying[0]}`
+    problems.push(["sop.message_input", `${ref} takes a message in its ${names}, which its start hands its run unsigned;`
+      + " until signing is supported, an SOP takes messages only through an `Inbox(Message)`"])
   }
   try {
     inputSchema(flow)

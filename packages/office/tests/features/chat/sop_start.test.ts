@@ -723,8 +723,8 @@ test("a file input's default is checked as a given one, and kept by its real pat
   expect(h.store.getSession(thread.id)!.result).toBe(notes)
 })
 
-/** An SOP that takes a link, a record that names a uri but isn't a file; maybe an object; and attachments, each a
- *  record holding a file. */
+/** An SOP that takes a link, a record that names a uri but isn't a file; maybe a dict of text; and attachments, each
+ *  a record holding a file. */
 const LINKED_SOP = `id: linked
 name: linked
 typedefs:
@@ -732,7 +732,7 @@ typedefs:
   Attachment: {title: str, doc: file}
 input:
   link: !Link
-  meta: !Optional(object)
+  meta: !Optional(dict(str;str))
   attachments: !list(Attachment) []
 nodes:
   done:
@@ -745,7 +745,7 @@ nodes:
 output: \${done.output}
 `
 
-test("only a file slot holds a file: a record or an object that names a uri is kept as given, one in a list is checked", async () => {
+test("only a file slot holds a file: a record or a dict that names a uri is kept as given, one in a list is checked", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, {
     "people/minh/linked.yaml": LINKED_SOP,
