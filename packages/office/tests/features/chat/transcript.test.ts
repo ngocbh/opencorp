@@ -5,12 +5,13 @@ import path from "node:path"
 import { iterRunRecords, type LiveViewCall, type PoolCommitRecord, type RunLogEntry } from "@ngocbh/yian/run"
 import { Message, type ToolPart } from "@opencorp/protocol"
 import {
+  capHeldKey,
   type LiveCalls,
+  markUnsent,
   pageOf,
   sendKeys,
   tooLargeText,
   Transcript,
-  unsent,
   withdrawnSends,
 } from "../../../src/features/chat/transcript.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
@@ -245,12 +246,50 @@ test("a withdraw a person named hides its send, and only Esc's withdraws are the
   expect([...sendKeys(job.log)]).toEqual(["moved:r0:1"])
 })
 
+test("an ended chat shows never sent what the cap's cut took back and never sent back, from its log", async () => {
+  const fake = await fakeLlm()
+  const runs = tempDir()
+  const job = await waitingChat(fake, "chat", {}, { runs })
+  const by = { kind: "user", name: "minh" } as const
+  const mine = (id: string, inbox: string, text: string, key?: string) =>
+    ({ id, op: "send", inbox, event: message(text), by, ...(key === undefined ? {} : { key }) }) as const
+  const sent = await run(
+    advanceJob(job, { advance: false, deliver: [mine("a", "messages", "back"), mine("b", "queued", "taken"),
+      mine("c", "messages", "deleted")] }),
+    new TemplateOffice(),
+    { env: fake.env() },
+  )
+  const [a, , c] = sent.replies.map((reply) => reply.seq as number)
+  // Its person deletes one; the cap's cut takes back the rest, withdraws naming no send; one goes back, and one more
+  // is sent.
+  await apply(job, fake, [{ id: "w1", op: "withdraw", inbox: "messages", events: [c!], by }])
+  await apply(job, fake, [
+    { id: "w2", op: "withdraw", inbox: "messages", by },
+    { id: "w3", op: "withdraw", inbox: "queued", by },
+  ])
+  await apply(job, fake, [mine("r", "messages", "back", capHeldKey("r1", a!)), mine("u", "messages", "unread")])
+  const transcript = new Transcript(runs)
+  const sid = newId()
+  const why = "the chat ended over its cost cap"
+  const shown = (read: readonly Message[]) =>
+    read
+      .filter((m) => m.role === "user")
+      .map((m) => [m.parts.map((p) => (p.type === "text" ? p.text : p.type)), m.not_sent])
+  expect(shown(transcript.messages(sid, ["r1"]))).toEqual([[["back"], null], [["unread"], null]])
+  // Every one no turn read, once each, in the order sent; the deleted one is its person's.
+  const ended = transcript.unsent(sid, "r1", transcript.messages(sid, ["r1"]), why)
+  expect(shown(ended)).toEqual([[["taken"], why], [["back"], why], [["unread"], why]])
+  expect(ended.every((m) => !m.unread && !m.queued)).toBe(true)
+  // An older page holds none of them.
+  expect(shown(transcript.unsent(sid, "r1", [], why, { newest: false }))).toEqual([])
+})
+
 test("an ended chat's messages its last run never read show as never sent, a person's only", () => {
   const user = (id: string, over: Partial<Message> = {}): Message => ({
     id, session_id: "S", role: "user", author: "minh", unread: true, parts: [], created_at: "t", ...over,
   })
   const why = "the chat ended over its cost cap"
-  const shown = unsent(
+  const shown = markUnsent(
     [
       user("r1:000000000001", { unread: false }),
       user("r1:000000000002", { queued: true }),

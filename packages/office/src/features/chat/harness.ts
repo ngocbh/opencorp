@@ -105,7 +105,7 @@ import { EmployeeCodex } from "./codex.ts"
 import { EmployeeClaude } from "./claude.ts"
 import type { ClaudeSessions } from "../claude/sessions.ts"
 import { speakers } from "../../runtime/sessions/speakers.ts"
-import { pageOf, type Transcript, type TranscriptPage, unsent } from "./transcript.ts"
+import { pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
 
 /** How long, in milliseconds, the stop waits for worker requests, office tool bodies and actor jobs still running. */
 const STOP_WAIT_MS = 10_000
@@ -1701,16 +1701,20 @@ export class ChatHarness implements SessionHarness {
     const page = await this.transcript.page(sessionId, session.run_ids, { limit, before }, this.#actors.get(sessionId))
     const last = session.run_ids.at(-1)
     if (page === null || last === undefined) return page
-    if (!LIVE.includes(session.status)) return { ...page, messages: this.#unsent(session, page.messages) }
+    if (!LIVE.includes(session.status)) {
+      return { ...page, messages: this.#unsent(session, page.messages, { newest: before === null }) }
+    }
     for (const message of page.messages) if (message.unread) this.#ctx.live.unreadShown(last, message.id)
     return page
   }
 
-  /** `messages` of the ended chat `session`, each person's message its last run never read shown as never sent, and
-   *  why, when its chat ended over its cost cap (`notSentWhy`). */
-  #unsent(session: SessionRecord, messages: Message[]): Message[] {
+  /** `messages` of the ended chat `session` (its newest, unless an older page), each person's message its last run
+   *  never read shown as never sent, and why, when its chat ended over its cost cap (`notSentWhy`,
+   *  `Transcript.unsent`). */
+  #unsent(session: SessionRecord, messages: Message[], { newest = true }: { newest?: boolean } = {}): Message[] {
     const why = notSentWhy(this.store, session)
-    return why === null ? messages : unsent(messages, session.run_ids.at(-1)!, why)
+    if (why === null) return messages
+    return this.transcript.unsent(session.id, session.run_ids.at(-1)!, messages, why, { newest })
   }
 
   /**

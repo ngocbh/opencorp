@@ -449,6 +449,49 @@ export class Transcript {
     return readerIn(this.covering(runId, seq), seq) ?? seq
   }
 
+  /**
+   * `messages` of session `sessionId`, a chat that ended, `why`, with each person's message its last run `runId` never
+   * read shown as never sent (`markUnsent`): those still unread, and, read from its log, those the cost cap's cut took
+   * back (`withdrawnSends`) that never went back under their `capHeldKey`. A `newest` read (the whole transcript, or
+   * its newest page) ends with them all, in the order sent; an older page gets none of the log's. So what shows needs
+   * nothing but the log, whatever became of the run's hard stop. A log that can't be read adds none, logged.
+   */
+  unsent(
+    sessionId: string,
+    runId: string,
+    messages: readonly Message[],
+    why: string,
+    { newest = true }: { newest?: boolean } = {},
+  ): Message[] {
+    const shown = markUnsent(messages, runId, why)
+    const log = path.join(this.runs, runId, "log.jsonl")
+    if (!newest || !safeRunId(runId) || !fs.existsSync(log)) return shown
+    let taken: Message[]
+    try {
+      const back = sendKeys(log)
+      taken = [MAIN_CHAT.inbox, MAIN_CHAT.queue].flatMap((inbox) =>
+        withdrawnSends(log, inbox)
+          .filter((send) => send.by?.kind === "user" && !actionOnly(send.message))
+          .filter((send) => !back.has(capHeldKey(runId, send.seq)))
+          .map((send) => {
+            const { seq, at, message, key, by } = send
+            const queued = inbox === MAIN_CHAT.queue
+            const kept: Send = { seq, at, message, key, by: by!.name, ...(queued ? { queued } : {}) }
+            return { ...userMessage(sessionId, runId, kept, false, this.runs), not_sent: why }
+          }),
+      )
+    } catch (error) {
+      this.log(`run ${runId}: the sends its cost cap took back can't be read (${errorName(error)})`)
+      return shown
+    }
+    if (taken.length === 0) return shown
+    // The unread ones end the transcript; those taken back were never read either.
+    let tail = shown.length
+    while (tail > 0 && shown[tail - 1]!.not_sent) tail--
+    const never = [...shown.slice(tail), ...taken].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+    return [...shown.slice(0, tail), ...never]
+  }
+
   /** The user message of the send at `seq` of the run `runId` (session `sessionId`'s), unread or not as its log says;
    *  null when its log holds no such send. */
   sentMessage(sessionId: string, runId: string, seq: number): Message | null {
@@ -1303,11 +1346,12 @@ export function sentUnread(
   }
 }
 
-/** A send a withdraw took back from a run's inbox, as its log records it: its seq, its message, the key it was sent
- *  under, if any, who sent it (`by`), if its record says, and the person whose withdraw took it (`takenBy`), if that
- *  withdraw named one. */
+/** A send a withdraw took back from a run's inbox, as its log records it: its seq, when it was sent (`at`), its
+ *  message, the key it was sent under, if any, who sent it (`by`), if its record says, and the person whose withdraw
+ *  took it (`takenBy`), if that withdraw named one. */
 export interface WithdrawnSend {
   readonly seq: number
+  readonly at: string
   readonly message: RunMessage
   readonly key: string | null
   readonly by: PoolCommitRecord["by"]
@@ -1330,7 +1374,7 @@ export function withdrawnSends(log: string, inbox: string, { named = false }: { 
       if (record.key !== `${record.nodeId}.${inbox}`) continue
       try {
         const message = checkMessage(TypedValue.fromWire(record.value).toObject())
-        sends.set(entry.seq, { message, key: record.sendKey, by: record.by })
+        sends.set(entry.seq, { at: entry.at, message, key: record.sendKey, by: record.by })
       } catch (error) {
         if (!(error instanceof RangeError)) throw error
       }
@@ -1353,6 +1397,11 @@ export function withdrawnSends(log: string, inbox: string, { named = false }: { 
     })
 }
 
+/** The key the send at `seq` of run `runId` goes back to it under once the cost cap's cut took it back. */
+export function capHeldKey(runId: string, seq: number): string {
+  return `cap_held:${runId}:${seq}`
+}
+
 /** The key of every send the run log `log` records under one. */
 export function sendKeys(log: string): Set<string> {
   const keys = new Set<string>()
@@ -1365,7 +1414,7 @@ export function sendKeys(log: string): Set<string> {
 
 /** `messages` with each person's message of the run `runId` still unread shown as never sent, `why`: its chat ended,
  *  and nothing will read it. */
-export function unsent(messages: readonly Message[], runId: string, why: string): Message[] {
+export function markUnsent(messages: readonly Message[], runId: string, why: string): Message[] {
   return messages.map((message) =>
     message.role === "user" && message.unread && message.instrument == null && message.id.startsWith(`${runId}:`)
       ? { ...message, unread: false, queued: false, not_sent: why }
