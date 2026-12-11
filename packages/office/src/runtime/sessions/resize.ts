@@ -1,8 +1,8 @@
 /**
- * The office's image resizer, on Bun's image codec. It steps down as OpenCode's resizer does: the largest size within
- * the box, then each side a quarter smaller, up to 32 sizes, trying JPEG at falling quality and PNG at each. A JPEG
- * tries its JPEGs first; a PNG, GIF or WebP tries PNG first, since it may have alpha, or be a screenshot whose text a
- * JPEG blurs.
+ * The office's image resizer, on Bun's image codec. It steps down as the upstream TUI's resizer does: the largest size
+ * within the box, then each side a quarter smaller, up to 32 sizes, trying JPEG at falling quality and PNG at each. A
+ * JPEG tries its JPEGs first; a PNG, GIF or WebP tries PNG first, since it may have alpha, or be a screenshot whose
+ * text a JPEG blurs.
  */
 import { base64Size } from "@opencorp/protocol"
 import { type ImageCodec, type ImageFormat, imageCodec } from "../../platform.ts"
