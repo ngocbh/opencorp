@@ -105,6 +105,21 @@ function until(h: HarnessOffice, sid: string, want: string): Promise<unknown> {
   return waitFor(() => status(h, sid) === want, { what: `${sid} to be ${want}` })
 }
 
+/** Stores a queued summarize thread that run `runId` of chat `chatId` started, as the run's `start_sop` does. */
+function threadFrom(h: HarnessOffice, chatId: string, runId: string): SessionRecord {
+  return h.store.createSopThread(
+    Session.parse({
+      ...h.store.getSession(chatId)!,
+      id: newId(),
+      kind: "sop",
+      status: "queued",
+      run_ids: [],
+      sop: { name: "summarize", inputs: {} },
+      started_from: { session_id: chatId, run_id: runId, node_id: "work", trusted: true },
+    }),
+  )
+}
+
 /** Waits for thread `sid`'s result to reach its starter's run. */
 function delivered(h: HarnessOffice, sid: string): Promise<unknown> {
   return waitFor(() => h.store.getSession(sid)!.result_delivered_at !== null, { what: `${sid}'s end delivered` })
@@ -514,17 +529,7 @@ test("a starter's worker hears its threads' names as they change, and each job i
   const first = workers[0]!
   expect(first.job.background?.signers).toEqual([])
   // A thread the chat's run started: its run's worker hears of it while it runs.
-  const thread = h.store.createSopThread(
-    Session.parse({
-      ...chat,
-      id: newId(),
-      kind: "sop",
-      status: "queued",
-      run_ids: [],
-      sop: { name: "summarize", inputs: {} },
-      started_from: { session_id: chat.id, run_id: runId, node_id: "work", trusted: true },
-    }),
-  )
+  const thread = threadFrom(h, chat.id, runId)
   await waitFor(() => first.signers.length === 1, { what: "the thread's name" })
   expect(first.signers).toEqual([["summarize r1"]])
   // The next job carries it.
@@ -547,6 +552,55 @@ test("a starter's worker hears its threads' names as they change, and each job i
   await delivered(h, thread.id)
   await waitFor(() => second.signers.length === 1, { what: "the names after the end" })
   expect(second.signers).toEqual([[]])
+})
+
+test("a thread stored while its starter's worker spawns reaches that worker, after the job that read none", async () => {
+  const h = await office(await fakeLlm())
+  const workers = scriptedWorker(h)
+  const spawn = h.registry.spawn
+  let thread: SessionRecord | null = null
+  // The chat's first job read the names; a thread is stored before its worker is up.
+  h.registry.spawn = async (job, dir, handlers, options) => {
+    if (thread === null && job.kind === "chat") thread = threadFrom(h, job.session_id, job.run_id)
+    return spawn(job, dir, handlers, options)
+  }
+  await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  const first = workers[0]!
+  expect(thread).not.toBeNull()
+  expect(first.job.background?.signers).toEqual([])
+  await waitFor(() => first.signers.length === 1, { what: "the thread's name" })
+  expect(first.signers).toEqual([["summarize r1"]])
+})
+
+test("a parked worker that takes the next job gets the names stored after the job read them, which it overwrote", async () => {
+  const h = await office(await fakeLlm())
+  const workers = scriptedWorker(h)
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  const runId = h.store.getSession(chat.id)!.run_ids.at(-1)!
+  const first = workers[0]!
+  first.handlers.result(first.worker, { ...waitingResult(runId), kept: true })
+  first.handlers.parked(first.worker)
+  await waitFor(() => status(h, chat.id) === "idle" && !running(h.registry, chat.id), { what: "the chat at rest" })
+  // The next job has read the names (none); a thread is stored while the worker is still parked, which hears of it.
+  const connections = h.office.connections
+  const prices = connections.capPrices.bind(connections)
+  let thread: SessionRecord | null = null
+  connections.capPrices = async (name) => {
+    thread ??= threadFrom(h, chat.id, runId)
+    return prices(name)
+  }
+  const asked = h.harness.prompt(chat.id, "anything new?")
+  await waitFor(() => workers.length === 2, { what: "the prompt's job" })
+  const second = workers[1]!
+  expect(second.worker).toBe(first.worker)
+  expect(first.signers).toEqual([["summarize r1"]])
+  // The job's older names replaced them: the worker hears them again.
+  expect(second.job.background?.signers).toEqual([])
+  await waitFor(() => second.signers.length === 1, { what: "the thread's name again" })
+  expect(second.signers).toEqual([["summarize r1"]])
+  const message = second.job.deliver.find((d) => d.op === "send")!
+  second.handlers.deliverReply(second.worker, { type: "deliver_reply", id: message.id, seq: 5 })
+  await asked
 })
 
 test("a starter that can't take the end now leaves it owed; one with no message inbox never marks it", async () => {

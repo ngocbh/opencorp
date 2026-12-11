@@ -765,9 +765,10 @@ export class HarnessInstrument {
   }
 
   /** Sends `message` and `images` as the driver's, then waits for the turn that takes it; nothing is sent once the
-   *  owner has interrupted the call. A session an earlier office left continues first. The call's id (`call`) is kept
-   *  in the record before the message goes; a background call gives back how to wait for its turn's end (`ended`),
-   *  which its caller does outside the session's queue. */
+   *  owner has interrupted the call, or once it ended (`endedUnsent`). A session an earlier office left continues
+   *  first, and a call that ended meanwhile sends nothing. The call's id (`call`) is kept in the record before the
+   *  message goes; a background call gives back how to wait for its turn's end (`ended`), which its caller does
+   *  outside the session's queue. */
   private async send(
     entry: Entry,
     message: string,
@@ -776,20 +777,14 @@ export class HarnessInstrument {
     signals: Signals,
     call: { id: string; background: boolean } | null = null,
   ): Promise<unknown> {
-    // Ended on its way here: yian settled it (`stopDetached`), or it was cancelled, timed out, stopped or let go by its
-    // worker. Nothing goes; one let go answers a re-attach that it wasn't sent.
-    if (call !== null && this.settled.has(call.id)) return this.reply(entry, { refused: NOT_SENT_ENDED.cancelled })
-    const ended = abortWhy(signals.abort)
-    if (ended === "detached" && call !== null) {
-      const sent: Sent = { id: call.id, entry, text: null, done: Promise.withResolvers<void>(), moved: false, detached: true }
-      this.sent.set(call.id, sent)
-      this.unsent(sent, message, LET_GO_UNSENT)
-      return this.reply(entry, { refused: `not sent: ${LET_GO_UNSENT}` })
-    }
-    if (ended !== null && ended !== "detached") return this.reply(entry, { refused: NOT_SENT_ENDED[ended] })
+    const early = this.endedUnsent(entry, message, signals, call)
+    if (early !== null) return early
     if (entry.restored) {
       const not = await this.continue(entry, signals)
       if (not !== null) return this.reply(entry, not.refused === undefined ? {} : { refused: not.refused })
+      // It may have ended while the session continued.
+      const ended = this.endedUnsent(entry, message, signals, call)
+      if (ended !== null) return ended
     }
     if (entry.thread === null || finished(entry)) return this.reply(entry, { refused: `${entry.name} has ${entry.state}` })
     if (signals.interrupted?.aborted) return this.reply(entry, { refused: NOT_SENT })
@@ -820,6 +815,27 @@ export class HarnessInstrument {
     const mine = entry.sent[before]
     const taken = () => (mine !== undefined && entry.settled.has(mine)) || entry.state === "waiting" || finished(entry)
     return await this.waitTurn(entry, taken, waitMs, signals)
+  }
+
+  /** What a call to send `message` answers, sending nothing, once it ended on its way: yian settled it
+   *  (`stopDetached`), or it was cancelled, timed out, stopped or let go by its worker; one let go answers a re-attach
+   *  that it wasn't sent. Null while it may still send. */
+  private endedUnsent(
+    entry: Entry,
+    message: string,
+    signals: Signals,
+    call: { id: string; background: boolean } | null,
+  ): string | null {
+    if (call !== null && this.settled.has(call.id)) return this.reply(entry, { refused: NOT_SENT_ENDED.cancelled })
+    const ended = abortWhy(signals.abort)
+    if (ended === "detached" && call !== null) {
+      const sent: Sent = { id: call.id, entry, text: null, done: Promise.withResolvers<void>(), moved: false, detached: true }
+      this.sent.set(call.id, sent)
+      this.unsent(sent, message, LET_GO_UNSENT)
+      return this.reply(entry, { refused: `not sent: ${LET_GO_UNSENT}` })
+    }
+    if (ended !== null && ended !== "detached") return this.reply(entry, { refused: NOT_SENT_ENDED[ended] })
+    return null
   }
 
   /** `sent`'s message, `message`, couldn't be sent (`why`): its end is that, here and in its session's record. */

@@ -1057,6 +1057,40 @@ test("a call let go, or settled, before its message goes sends nothing, and a re
   thread.answer("Held.")
 })
 
+test("a call cancelled, settled or let go while its session continues after a restart sends nothing", async () => {
+  const notes = {
+    cancelled: "not sent: this call was cancelled",
+    settled: "not sent: this call was cancelled",
+    detached: "not sent: its worker let it go before it went",
+  }
+  for (const [end, note] of Object.entries(notes)) {
+    const m = background()
+    const { thread } = await started(m)
+    await m.codex.suspend()
+    const r = background(m.host.root)
+    let open!: () => void
+    r.host.hold = new Promise((resolve) => (open = resolve))
+    const abort = new AbortController()
+    const sending = r.raw("send", { codex: "codex 1", message: "Refactor it." }, { signal: abort.signal, callId: "r/n/2/0" })
+    await waitFor(() => r.host.listed.get(thread.id)!.info().status === "starting", { what: `the resume (${end})` })
+    // It ends while the host's resume is on its way.
+    if (end === "settled") await r.codex.stopDetached("r/n/2/0")
+    else abort.abort(new ToolAborted(end as "cancelled" | "detached"))
+    open()
+    const reply = await sending
+    const resumed = r.host.threads[0]!
+    expect(r.host.resumes).toEqual([{ id: thread.id, resume: `thr-${thread.id}` }])
+    expect(resumed.sent).toEqual([])
+    expect(resumed.interrupts).toBe(0)
+    expect(JSON.parse(String(reply))).toMatchObject({ codex: "codex 1", status: "idle", refused: note })
+    if (end !== "detached") continue
+    // Re-attached, it answers that it wasn't sent, and sends nothing.
+    const again = endOf(await r.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/2/0" }))
+    expect(again.note).toBe("codex 1: your message `Refactor it.` wasn't sent: \"its worker let it go before it went\"")
+    expect(resumed.sent).toEqual([])
+  }
+})
+
 test("a message that couldn't be sent settles its call: sent again, it answers the failure at once", async () => {
   const m = background()
   const { thread } = await started(m)
