@@ -10,7 +10,7 @@ import { loadRepo } from "../../src/company/loader.ts"
 import { assetToolName } from "../../src/company/naming.ts"
 import { writeCompany } from "../../src/company/template.ts"
 import { fifo, tempDir } from "../helpers.ts"
-import { baseFiles, CHAT, CHILD, company, MAIN, makeCompany, parentFlow, person } from "./helpers.ts"
+import { baseFiles, CHAT, CHILD, company, MAIN, makeCompany, parentFlow, person, STEADY_SOP } from "./helpers.ts"
 
 /** The folder of the office's own chat flows, which a company never gets. */
 const OFFICE_FLOWS = fileURLToPath(new URL("../../src/features/chat/flows/", import.meta.url))
@@ -1844,4 +1844,22 @@ test("an SOP whose start inputs can carry a message is a lint error: until signi
   const repo = loadRepo(root)
   for (const sop of ["said", "anything", "held"]) expect(codesOf(await lintSop(repo, "minh", sop))).toEqual(["sop.message_input"])
   expect(await lintSop(repo, "minh", "fine")).toEqual([])
+})
+
+test("an SOP that takes its model per turn may type it loosely, as the office binds it; without the queue, a start gives it", async () => {
+  // A plain object's fields have no known type, so the model's are tagged.
+  const loose = STEADY_SOP.replace("model: !Optional(Model) null", "model: !Optional(object) null")
+    .replace("provider: ${input.model?.provider}", "provider: !Optional(str) ${input.model?.provider}")
+    .replace("model: ${input.model?.model}", "model: !Optional(str) ${input.model?.model}")
+  // Without the queue the person's /model action goes to, the office doesn't bind model.
+  const unqueued = loose.replace("id: steady\nname: steady", "id: unqueued\nname: unqueued")
+    .replace("  queued: !Inbox(Message)\n", "").replace("        - ${input.queued}\n", "")
+  const sops = ["steady", "unqueued"].map((name) => ({ flow: ref(`${name}.yaml`) }))
+  const root = sopCompany(sops, { "steady.yaml": loose, "unqueued.yaml": unqueued })
+  const repo = loadRepo(root)
+  expect(await lintSop(repo, "minh", "steady")).toEqual([])
+  const found = await lintSop(repo, "minh", "unqueued")
+  expect(found.map((issue) => [issue.code, issue.message.split(",")[0]])).toEqual([
+    ["sop.message_input", "../../shared/flows/unqueued.yaml takes a message in its input model"],
+  ])
 })

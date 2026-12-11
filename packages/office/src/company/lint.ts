@@ -874,6 +874,10 @@ const SOP_MEMORIES: readonly string[] = ["profile", "notes"]
  *  who the employee is, and who it talks with. */
 const SOP_BOUND: readonly string[] = ["person", "talking_to"]
 
+/** The input the office binds an SOP's first model in when it takes its model per turn, as the chat does: when its
+ *  flow declares it and the chat's queue inbox, which the person's `/model` action goes to. */
+const SOP_MODEL = "model"
+
 /** How deep `carriesMessage` reads a type; a deeper one counts as carrying a message. */
 const MESSAGE_DEPTH = 64
 
@@ -909,10 +913,12 @@ function carriesMessage(type: Shape | undefined, depth = 0): boolean {
  * the SOP, the employee's model among them, speak to its agents as their own user.
  */
 function messageInputs(flow: ComposedFlow): string[] {
-  return flow.input.flatMap((parameter) => {
-    const type = parameter.contract?.type as Shape | undefined
-    if (type?.kind === "inbox" || type?.kind === "memory" || SOP_BOUND.includes(parameter.name)) return []
-    return carriesMessage(type) ? [parameter.name] : []
+  const typed = flow.input.map(({ name, contract }) => ({ name, type: contract?.type as Shape | undefined }))
+  const perTurn = typed.some(({ name, type }) => name === MAIN_CHAT.queue && type?.kind === "inbox")
+  const bound = perTurn ? [...SOP_BOUND, SOP_MODEL] : SOP_BOUND
+  return typed.flatMap(({ name, type }) => {
+    if (type?.kind === "inbox" || type?.kind === "memory" || bound.includes(name)) return []
+    return carriesMessage(type) ? [name] : []
   })
 }
 
