@@ -624,6 +624,7 @@ test("with clean, transcript text and names come in cleaned; ids, sessions and q
       instrument: null,
       unread: false,
       queued: false,
+      not_sent: null,
       parts: [{ id: "lp", type: "text", text: "loaded" }],
       created_at: "t",
     },
