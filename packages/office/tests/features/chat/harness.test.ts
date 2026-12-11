@@ -1884,6 +1884,31 @@ test("messages the cap takes back go after a raise in the order they were sent, 
   for (const text of ["steer one", "queued two", "steer three"]) expect(await times(fake, 2, text)).toBe(1)
 })
 
+test("an image the cap's cut takes back goes back with its image: its sender reads it, and the turn after the raise sees it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ ...PRICEY, hold: 30 }, free("after the raise"), free("spare"))
+  const gate = capGate()
+  const h = await makeHarness(fake, { prices: { "gpt-4o": PRICES.stub }, groups: gate.groups, llmConfig: SEES })
+  const { id } = await start(h)
+  gate.watch(h)
+  await h.harness.prompt(id, "hi", { by: CEO })
+  await fake.waitForRequests(1)
+  await replyRunning(h)
+  expect(await h.harness.steer(id, "look", { by: CEO, images: [IMAGE] })).toBe("steer")
+  fake.release()
+  await waitFor(() => atTheHold(h, id, 6) && same(texts(h, id, "user"), ["hi", "look"]), { what: "the hold" })
+  expect(fake.requests()).toHaveLength(1)
+  // Back in the run under a new id, unread, its image a file of the run its sender can read back.
+  const back = (await h.harness.messages(id)).find((message) => message.parts.some((part) => part.type === "file"))!
+  expect([back.unread, back.parts.map((part) => part.type)]).toEqual([true, ["text", "file"]])
+  expect(await h.harness.file(id, back.id, 1, { by: CEO })).toMatchObject({ mime: IMAGE.mime, name: IMAGE.name })
+  await h.harness.setCostCap(id, 20, { by: CEO })
+  await waitFor(() => same(texts(h, id).slice(-1), ["after the raise"]) && status(h, id) === "idle", {
+    what: "the held turn",
+  })
+  expect(lastImages(fake.requests().at(-1)!)).toEqual([dataUrl(IMAGE)])
+})
+
 test("the cap's cut takes back a queued message an earlier job of the run delivered, so no turn answers it over the cap", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Working", hold: true }, PRICEY, free("after the raise"), free("spare"))
