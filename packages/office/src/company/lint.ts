@@ -2,7 +2,7 @@
 import fs from "node:fs"
 import { builtinModules } from "node:module"
 import path from "node:path"
-import { type ComposedFlow, FileMemory, inputSchema, LoadError, type MemoryBase, memoryUses } from "@ngocbh/yian"
+import { type ComposedFlow, FileMemory, inputSchema, LoadError, memoryUses } from "@ngocbh/yian"
 import { loadSkillDir, type Skill, SkillError } from "@ngocbh/yian/skills"
 import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
@@ -867,9 +867,8 @@ const CHAT_JOB_INPUTS = ["summary", "history", "turns"] as const
 const SOP_MEMORIES: readonly string[] = ["profile", "notes"]
 
 /** The memory classes the office binds to an SOP's profile and notes, which its flow loads with, so Yian counts each
- *  tool any of them marks a write. Yian types a memory class as `typeof MemoryBase`, whose constructor takes nothing,
- *  though it reads only a class's static `contract`; these take their store, hence the cast. */
-const SOP_MEMORY_TYPES = [ProfileFolder, NotesFolder] as readonly unknown[] as readonly (typeof MemoryBase)[]
+ *  tool any of them marks a write. */
+const SOP_MEMORY_TYPES = [ProfileFolder, NotesFolder]
 
 /** A FileMemory's read tools, as a message lists them. */
 const MEMORY_READS = FileMemory.contract.tools.filter((tool) => !tool.write).map((tool) => tool.name)

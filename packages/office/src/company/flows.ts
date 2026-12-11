@@ -4,7 +4,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { type ComposedFlow, loadFlow, LoadError, type MemoryBase } from "@ngocbh/yian"
+import { type ComposedFlow, loadFlow, LoadError } from "@ngocbh/yian"
 import { staticNodes } from "@ngocbh/yian/run"
 import { readFlow, YamlError } from "./flow_yaml.ts"
 
@@ -16,6 +16,9 @@ export const MAX_FLOW_FILE = 1 << 20
 
 /** `MAX_FLOW_FILE` as messages show it. */
 const LIMIT = `${MAX_FLOW_FILE >> 20} MiB`
+
+/** A host's memory class, as `loadFlow`'s `memoryTypes` takes it. */
+type MemoryClass = NonNullable<NonNullable<Parameters<typeof loadFlow>[1]>["memoryTypes"]>[number]
 
 /** A flow, or one of its `uses:` children, resolves outside the company repo. */
 export class FlowOutsideRepo extends Error {
@@ -81,7 +84,7 @@ export async function loadConfined(
   { modules, unread, memoryTypes = [] }: {
     modules?: UsedModule[]
     unread?: UnreadUse[]
-    memoryTypes?: readonly (typeof MemoryBase)[]
+    memoryTypes?: readonly MemoryClass[]
   } = {},
 ): Promise<ComposedFlow> {
   try {
@@ -325,7 +328,7 @@ async function load(
   loading: ReadonlySet<string>,
   loaded: Map<string, ComposedFlow>,
   found: { modules: UsedModule[]; unread: UnreadUse[] },
-  memoryTypes: readonly (typeof MemoryBase)[],
+  memoryTypes: readonly MemoryClass[],
 ): Promise<ComposedFlow> {
   // Resolved paths are compared, so /var -> /private/var on macOS and symlinked roots work.
   const resolved = resolvePath(file)
