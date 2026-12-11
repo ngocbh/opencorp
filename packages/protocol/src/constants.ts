@@ -37,7 +37,8 @@ export function ruleWords(pattern: string): string[] | null {
 export const SOP_RESULT_BYTES = 64 * 1024
 
 /** `sop`'s name: its own, or else its flow file's stem (the file name without its last extension), whatever that
- *  holds; the office's lint reports a stem that isn't a `SopName`. */
+ *  holds; the office's lint reports a stem that isn't a `SopName`. A filling's entry holds its id as its own, as the
+ *  office's loader reads it. */
 export function sopName(sop: { readonly flow: string; readonly name?: string | null }): string {
   if (sop.name != null) return sop.name
   const file = sop.flow.slice(sop.flow.lastIndexOf("/") + 1)

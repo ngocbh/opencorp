@@ -140,12 +140,25 @@ sops:
   - flow: ../../shared/flows/drive_harness.yaml   # relative to people/<handle>/
   - flow: ../../shared/flows/Fix Bugs.yaml
     name: fix-bugs
+  - flow: sops/triage.yaml                         # a filling, named by its id
+```
+
+```yaml
+# people/<handle>/sops/triage.yaml
+id: acme_triage
+template: ../../../shared/flows/triage@1
+fill:
+  company: Acme
 ```
 
 - `flow` is the SOP's flow file, relative to the person's folder.
 - `name` names the SOP, and defaults to the flow file's name without its extension. A name is lowercase letters and
   digits, with single `-` or `_` between them. One name names one flow across the company, and a person lists it once.
   Each name keeps its own notes, so list a flow under one name.
+- `flow` may name a [filling](https://yian.readthedocs.io/flows/#fillings), which fills the `{{holes}}` of a flow
+  template. Its `id` is the SOP's name, so leave out `name`, or give the same one; two fillings of one template are
+  two SOPs, each with its own notes. A filling may fill another that leaves holes open, as your employee's fills the
+  company's, but the SOP must fill every hole: lint names each one left open.
 - An SOP isn't a chat: a flow that takes `summary`, `history` and `turns`, the inputs a chat binds, can't be one.
 - Each input of an SOP's flow needs a type JSON describes (no `None`), since its start's form and your employee's
   `sop_start` are built from them.
