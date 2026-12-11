@@ -17,6 +17,7 @@ import {
 } from "../../../src/features/reach/terminal.ts"
 import type { Permissions } from "../../../src/runtime/permissions/policy.ts"
 import { type run, SandboxUnavailable } from "../../../src/runtime/sandbox/run.ts"
+import { SEALED_DIR } from "../../../src/runtime/sandbox/sealed.ts"
 import { type FakeSshBehavior, fakeControlName, installFakeSsh } from "../../../src/testing/fake_ssh.ts"
 import { readRecord } from "../../../src/tools/terminal/record.ts"
 import { waitFor } from "../../helpers.ts"
@@ -309,7 +310,10 @@ describe.skipIf(!sandboxAvailable())("in the SSH-only sandbox", () => {
     await t.terminal.close()
     // The fake ssh's own note of what it read is the one place the password may be.
     const tty = path.join(t.fake.state, "tty.txt")
-    const kept = [view.output as string, t.live(id), ...files(t.root).filter((f) => f !== tty).map((f) => fs.readFileSync(f, "latin1"))]
+    // The sealed programs' copies are execute-only: no one reads them, and they hold no secret.
+    const sealed = path.join(t.paths.ssh, "sealed")
+    const read = files(t.root).filter((f) => f !== tty && path.dirname(f) !== sealed)
+    const kept = [view.output as string, t.live(id), ...read.map((f) => fs.readFileSync(f, "latin1"))]
     expect(files(t.recordDir(id)).map((f) => path.basename(f)).sort()).toEqual(["meta.json", "output.log"])
     for (const text of kept) {
       expect(text).not.toContain("s3cret")
@@ -377,6 +381,17 @@ describe.skipIf(!sandboxAvailable())("in the SSH-only sandbox", () => {
       expect(after("-- hq")[1]).toStartWith("ls: cannot access")
     }
   })
+
+  test.skipIf(process.platform !== "linux")(
+    "on Linux learning's shells are sealed: they run from their own copy, and what they start can't open their /proc",
+    async () => {
+      const t = await learning({ perms: permissions({ check: RUNS }).perms })
+      const command =
+        'echo "$BASH"; ls /proc/$$/fd >/dev/null 2>&1; echo "[fd $?]"; ls /proc/self/fd >/dev/null; echo "[own $?]"'
+      const reply = json(await t.call("run", { command, why: "look" }))
+      expect(reply.output).toBe(`$ ${command}\n${SEALED_DIR}/bash\n[fd 2]\n[own 0]\n`)
+    },
+  )
 
   test("the shells' records go to hq/sessions/<id>/terminal/, and the model's view is the screen as it is", async () => {
     const t = await learning({ perms: permissions({ check: RUNS }).perms })

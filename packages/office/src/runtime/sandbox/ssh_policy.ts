@@ -12,6 +12,7 @@ import { SYSTEM_DIRS } from "./bwrap.ts"
 import { existingDir, realPath, UnsafeProfile, within } from "./policy.ts"
 import { run, SAFE_PATH } from "./run.ts"
 import { SYSTEM_SUBPATHS } from "./seatbelt.ts"
+import { isBinary, sealedCopy } from "./sealed.ts"
 
 /** The host `sshFiles` asks about: one no config names, so only its `Host *` and defaults apply. */
 const UNKNOWN_HOST = "opencorp-hq"
@@ -90,8 +91,11 @@ export class SshPolicy {
   readonly writable: readonly string[]
   /** Folders bound read-write whole: a test's own folder, and nothing else. */
   readonly readWrite: readonly string[]
-  /** On Linux with a wrapper, the files mounted last, each over its target: the real ssh at `REAL_SSH`, then the
-   *  wrapper over every ssh the call could run by path. Empty otherwise. */
+  /** On Linux with a wrapper, the files mounted last, each over its target: the real ssh at `REAL_SSH`, as an
+   *  execute-only copy in `hq/<name>/ssh/sealed` (`sealedCopy`), so whatever ssh the call runs, the agent's or the
+   *  owner's in the shared terminal, runs sealed, its memory (a password typed at it, its session's keys) closed to
+   *  every other process there; then the wrapper over every ssh the call could run by path. A real ssh that is no
+   *  binary (a script) can't run sealed: it is mounted as it is, with a note. Empty otherwise. */
   readonly sshOver: readonly (readonly [source: string, target: string])[]
   /** The sockets the call may connect to, and do nothing else with: the agent's and a KCM's. */
   readonly sockets: readonly string[]
@@ -325,6 +329,7 @@ export class SshPolicy {
       const given = path.join(realPath(path.dirname(init.ssh)), path.basename(init.ssh))
       const found = SSH_FOLDERS.map((dir) => path.join(dir, "ssh")).filter((p) => lstat(p) !== undefined)
       const targets = [real, given, ...found.map((p) => realPath(p)), ...(init.wrapperOver ?? []).map((p) => realPath(p))]
+      // The sealed copy takes its place once the checks below pass, before anything is created.
       sshOver.push([real, REAL_SSH])
       for (const target of new Set(targets)) if (lstat(target)?.isFile()) sshOver.push([wrapper, target])
     }
@@ -345,6 +350,11 @@ export class SshPolicy {
     writableFile(knownHosts, "known_hosts")
     writableFile(status, "the status file")
     if (folder === undefined) fs.mkdirSync(controlDir, { mode: 0o700 })
+    if (sshOver.length > 0) {
+      const real = sshOver[0]![0]
+      if (isBinary(real)) sshOver[0] = [sealedCopy(path.join(hqSsh, "sealed"), real), REAL_SSH]
+      else notes.push(`ssh ${real} runs unsealed: it is no binary, so it can't run where it can't be read`)
+    }
     const starts = [
       { file: SYSTEM_SSH_CONFIG, base: systemSsh },
       { file: path.join(ssh, "config"), base: ssh },

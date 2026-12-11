@@ -56,13 +56,18 @@ For each employee you allow MCP servers, doctor lists those servers and whether 
 by name only, and warns when a harness the employee uses doesn't ([MCP servers](/instruments/#mcp-servers),
 [Give an employee GitHub](/github/)).
 
-On Linux, doctor warns when `kernel.yama.ptrace_scope` is 0, or the kernel has no Yama. Then any
-program of yours can read the memory of another, so a program your employee's command starts can read
-the shell it runs in, including the values OpenCorp uses to tell when a command there ends, and fake
-them: while the shell itself holds its terminal, OpenCorp would take a command as ended while it still
-runs. Set it to 1 with
-`sudo sysctl kernel.yama.ptrace_scope=1`, and add `kernel.yama.ptrace_scope = 1` to a file in
-`/etc/sysctl.d/` to keep it.
+On Linux, when `kernel.yama.ptrace_scope` is 0, or the kernel has no Yama, any program of yours can
+read the memory of another. A program your employee's command starts could then read the shell it runs
+in, including the values OpenCorp uses to tell when a command there ends, and fake them: while the
+shell itself holds its terminal, OpenCorp would take a command as ended while it still runs. The
+sandbox stops that: its seccomp filter refuses `ptrace` and `process_vm_readv`, and the shell, the
+`od` that makes its values in `sh`, and `ssh` run from copies no one can read, so no other program in
+the sandbox can open their memory. A program of yours outside the sandbox still can. Doctor says so,
+and warns when the sandbox doesn't run, can't load its filter, or its probe finds that memory open (as
+where `fs.suid_dumpable` is 1). Then set the scope to 1 with `sudo sysctl kernel.yama.ptrace_scope=1`,
+and add `kernel.yama.ptrace_scope = 1` to a file in `/etc/sysctl.d/` to keep it. Set it anyway to keep
+the memory of the other programs you run in the shell, which may read a password, from what your
+employee's command leaves running: the sandbox can't seal them.
 
 On Linux, the sandbox stops a program from typing into its terminal (the `TIOCSTI` call) with a seccomp
 filter. Doctor warns when the sandbox doesn't run or can't load that filter (a kernel without seccomp)

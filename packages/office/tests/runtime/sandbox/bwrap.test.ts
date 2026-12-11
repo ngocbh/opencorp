@@ -3,6 +3,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import { command, holdGit, sshCommand, SYSTEM_DIRS } from "../../../src/runtime/sandbox/bwrap.ts"
+import { SEALED_DIR } from "../../../src/runtime/sandbox/sealed.ts"
+import { REAL_SSH } from "../../../src/runtime/sandbox/ssh_policy.ts"
 import type { Helper } from "../../../src/platform.ts"
 import { goldenPolicy, goldenSshPolicy, makePolicy } from "./helpers.ts"
 
@@ -384,6 +386,30 @@ test("a call given the seccomp filter's descriptor has bubblewrap read it there,
     expect(sshCommand(ssh, SHELL, { tty, seccomp: 3 })).toContain("--seccomp")
   }
   expect(command(make(), SHELL)).not.toContain("--seccomp")
+})
+
+test("a call's sealed copies are bound read-only last, after all the policy mounts, the SSH-only one's too", () => {
+  const { make } = b1Layout()
+  const policy = make()
+  const binds = [
+    ["/home/me/.opencorp/hq/x/ssh/sealed/bash", `${SEALED_DIR}/bash`],
+    ["/home/me/.opencorp/hq/x/ssh/sealed/od", `${SEALED_DIR}/od`],
+  ] as const
+  const mounts = binds.flatMap(([copy, target]) => ["--ro-bind", copy, target])
+  const sshOver = [["/usr/bin/ssh", REAL_SSH], ["/home/me/.opencorp/hq/ssh/agent-ssh", "/usr/bin/ssh"]] as const
+  const ssh = goldenSshPolicy({ ...SSH, sshOver })
+  for (const tty of [false, true]) {
+    expect(command(policy, SHELL, { tty, seccomp: 3, sealed: binds })).toEqual(
+      beforeRemount(command(policy, SHELL, { tty, seccomp: 3 }), mounts),
+    )
+    expect(sshCommand(ssh, SHELL, { tty, sealed: binds })).toEqual(
+      beforeRemount(sshCommand(ssh, SHELL, { tty }), mounts),
+    )
+  }
+  expect(command(policy, SHELL, { sealed: [] })).toEqual(command(policy, SHELL))
+  // Not where the SSH-only sandbox keeps the real ssh, a folder the command reader flags.
+  expect(SEALED_DIR).not.toStartWith(path.dirname(REAL_SSH) + "/")
+  expect(SEALED_DIR).not.toBe(path.dirname(REAL_SSH))
 })
 
 /** The SSH-only goldens' layout: a home at /home/me, a key ssh -G named outside ~/.ssh, an agent and a ticket. */

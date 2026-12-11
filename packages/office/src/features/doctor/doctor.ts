@@ -1,8 +1,8 @@
 /** `opencorp doctor`: check the office home (there and private), company repo, provider and connections, the run and
  *  session folders (writable) and the run logs (of a schema this office reads), service, daemon, HQ, sandbox and its
- *  terminals, whether a program can read its shell's memory (Linux's ptrace scope) or type into its terminal (the
- *  sandbox's seccomp filter, or the kernel's TIOCSTI switch), worked folders, Codex and Claude Code, and the MCP
- *  servers employees may use. */
+ *  terminals, whether a program can read its shell's memory (Linux's ptrace scope, or the sandbox's seccomp filter and
+ *  sealed shell) or type into its terminal (the sandbox's seccomp filter, or the kernel's TIOCSTI switch), worked
+ *  folders, Codex and Claude Code, and the MCP servers employees may use. */
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -54,6 +54,7 @@ import {
 } from "../../runtime/sandbox/policy.ts"
 import { fsHelper, run, startOnTerminal } from "../../runtime/sandbox/run.ts"
 import { hostFilter } from "../../runtime/sandbox/seccomp.ts"
+import { SEALED_DIR } from "../../runtime/sandbox/sealed.ts"
 import { latestVersion, newerStore, userVersion } from "../../runtime/store/migrate.ts"
 import { storeProblem } from "../../runtime/store/problem.ts"
 import { LIVE, StoreError } from "../../runtime/store/store.ts"
@@ -551,26 +552,55 @@ function readPtraceScope(): string | null {
 
 /**
  * On Linux, whether a program a shell's command starts can read that shell's memory, by Yama's `scope`
- * (`PTRACE_SCOPE`'s text, null without Yama): at 0, or without Yama, a process may trace any of its user's, its
- * parent included, and so read the nonces the shell's markers carry. Null elsewhere: macOS lets no program read
- * another's memory without the system's leave.
+ * (`PTRACE_SCOPE`'s text, null without Yama) and `unsealed`, why the sandbox can't keep it from them (null: it does).
+ * At 0, or without Yama, a process may trace any of its user's, its parent included, and so read the nonces the
+ * shell's markers carry, unless the sandbox stops it: its seccomp filter refuses ptrace and process_vm_readv, and its
+ * sealed shell keeps `/proc/<pid>/mem` closed. Null elsewhere: macOS lets no program read another's memory without the
+ * system's leave.
  */
-export function ptraceCheck(platform: NodeJS.Platform, scope: string | null): Check | null {
+export function ptraceCheck(platform: NodeJS.Platform, scope: string | null, unsealed: string | null): Check | null {
   if (platform !== "linux") return null
   const value = scope?.trim()
   if (value !== undefined && value !== "" && value !== "0") {
     const detail = `kernel.yama.ptrace_scope is ${value}: no program can read the memory of the shell that runs it`
     return { name: "ptrace", status: "ok", detail }
   }
+  const kernel =
+    value === undefined ? `this kernel has no Yama (no ${PTRACE_SCOPE})` : "kernel.yama.ptrace_scope is 0"
+  if (unsealed === null) {
+    const detail =
+      `${kernel}, but the sandbox keeps a shell's memory from the programs your employee's command starts: it ` +
+      "refuses ptrace and process_vm_readv, and runs the shell, and the od sh makes its nonces with, sealed, so no " +
+      "other process in the sandbox may open their /proc/<pid>/mem; a program of yours outside the sandbox still can"
+    return { name: "ptrace", status: "ok", detail }
+  }
   const reads =
     "a program your employee's command starts can read its shell's memory, and with it the nonces that say where " +
     "a command ends and that the prompt is back, so it can fake them while the shell itself holds its terminal"
-  const detail =
+  const fix =
     value === undefined
-      ? `this kernel has no Yama (no ${PTRACE_SCOPE}): ${reads}; a kernel with Yama, at ptrace_scope 1, stops it`
-      : `kernel.yama.ptrace_scope is 0: ${reads}; set it to 1 (\`sudo sysctl kernel.yama.ptrace_scope=1\`, and ` +
-        "`kernel.yama.ptrace_scope = 1` in a file in /etc/sysctl.d to keep it)"
-  return { name: "ptrace", status: "warn", detail }
+      ? "a kernel with Yama, at ptrace_scope 1, stops it"
+      : "set it to 1 (`sudo sysctl kernel.yama.ptrace_scope=1`, and `kernel.yama.ptrace_scope = 1` in a file in " +
+        "/etc/sysctl.d to keep it)"
+  return { name: "ptrace", status: "warn", detail: `${kernel} and ${unsealed}: ${reads}; ${fix}` }
+}
+
+/** On Linux where Yama's `scope` doesn't stop a program reading its shell's memory, why the sandbox can't either (null:
+ *  it does): it doesn't run (`sandbox`, the sandbox line's problem), loads no seccomp filter (`filter`, why), or a
+ *  sealed shell's memory is open to what it starts (`probe`, asked only past those). Null where Yama stops it, or off
+ *  Linux, where `ptraceCheck` reads none. */
+async function unsealed(
+  platform: NodeJS.Platform,
+  scope: string | null,
+  sandbox: string | null,
+  filter: string | null,
+  probe: () => Promise<string | null> = shellMemoryProblem,
+): Promise<string | null> {
+  const value = scope?.trim()
+  if (platform !== "linux" || (value !== undefined && value !== "" && value !== "0")) return null
+  if (sandbox !== null) return "the sandbox doesn't run (see the sandbox line)"
+  if (filter !== null) return `the sandbox loads no seccomp filter (${filter})`
+  return await probe()
 }
 
 /** Where Linux 6.2 and later say whether a program may push input into its terminal (TIOCSTI): 0 refuses it. */
@@ -1314,6 +1344,75 @@ export async function sandboxProblem(officeHome: string): Promise<string | null>
 /** Why a sandboxed program can't run on a terminal of its own, or null when one does: in a fresh temp folder, under a
  *  read-only policy as the sandbox probe's, `/bin/sh -c 'test -t 0'` must find its input a terminal. */
 export async function terminalProblem(): Promise<string | null> {
+  try {
+    const ran = await onTerminal(["/bin/sh", "-c", "test -t 0"], () => undefined)
+    if (typeof ran === "string") return ran
+    if (ran.code === 0) return null
+    return lastWord(ran)
+  } catch (error) {
+    return messageOf(error)
+  }
+}
+
+/** What the shell-memory probe prints, with its child's exit: 0 when it opened its own `/proc/self/mem` and neither
+ *  the shell's nor od's, 1 when it opened the shell's, 3 when it opened od's, 2 when it couldn't open its own. */
+const SHELL_MEMORY = /\[mem (\d+)\]/
+/** The probe, as `/bin/sh -c` runs it with od's path in `$1`: od, as sh's prompt runs it to make a nonce, waits on a
+ *  FIFO in the temp folder, and a `/bin/sh` the shell starts as its child (a command follows, so it doesn't exec it)
+ *  opens each `mem` for `true`, a regular builtin, whose failed redirection ends only that command. */
+const SHELL_MEMORY_SCRIPT = [
+  'f="$TMPDIR/od.fifo"; mkfifo "$f" || exit 4; "$1" "$f" >/dev/null & p=$!; exec 4>"$f"',
+  "/bin/sh -c 'true </proc/self/mem || exit 2; true </proc/$1/mem && exit 1; true </proc/$2/mem && exit 3; exit 0' " +
+    'sh "$$" "$p" 2>/dev/null',
+  'r=$?; exec 4>&-; wait; echo "[mem $r]"',
+].join("\n")
+/** Where sh's set-up finds od, which its prompt makes its nonces with. */
+const OD = ["/usr/bin/od", "/bin/od"]
+
+/** On Linux, why a program a sandboxed shell starts can read that shell's memory, or the memory of the od sh makes
+ *  its nonces with, or null when it can't: in a fresh temp folder, under a read-only policy as the terminal probe's, a
+ *  `sealed` (by default) `/bin/sh` on a terminal, with od sealed beside it as a terminal's shell has it, starts od and
+ *  a `/bin/sh` that must open its own `/proc/self/mem`, and neither the shell's nor od's. A seal fails where
+ *  `fs.suid_dumpable` is 1, which the reason names. */
+export async function shellMemoryProblem(sealed = true): Promise<string | null> {
+  try {
+    const od = OD.find((p) => fs.existsSync(p))
+    if (od === undefined) return `the probe finds no od (${OD.join(" or ")})`
+    const program = sealed ? path.join(SEALED_DIR, path.basename(od)) : od
+    const seal = (root: string) => (sealed ? { dir: path.join(root, "sealed"), also: [od] } : undefined)
+    const ran = await onTerminal(["/bin/sh", "-c", SHELL_MEMORY_SCRIPT, "sh", program], seal)
+    if (typeof ran === "string") return ran
+    const found = SHELL_MEMORY.exec(ran.output)?.[1]
+    if (found === "0") return null
+    if (found === "1" || found === "3") {
+      let dumpable: string | undefined
+      try {
+        dumpable = fs.readFileSync("/proc/sys/fs/suid_dumpable", "utf8").trim()
+      } catch {}
+      const note = dumpable === "1" ? " (fs.suid_dumpable is 1)" : ""
+      const whose = found === "1" ? "the shell" : "the od that makes sh's nonces"
+      return `a program a sandboxed shell starts can open the /proc/<pid>/mem of ${whose}${note}`
+    }
+    if (found === "2") return "a sandboxed program can't open its own /proc/self/mem, so the probe can't tell"
+    return lastWord(ran)
+  } catch (error) {
+    return messageOf(error)
+  }
+}
+
+/** What a probe on a terminal printed last, or how it ended. */
+function lastWord(ran: { code: number | null; output: string }): string {
+  const last = lines(ran.output).at(-1)?.slice(0, LINE_CAP)
+  return last || (ran.code === null ? "it was ended by a signal" : `exit ${ran.code}`)
+}
+
+/** `argv` run in the sandbox on a terminal of its own, in a fresh temp folder under a read-only policy as the sandbox
+ *  probe's, sealed as `sealed` says for that folder (`startOnTerminal`'s `sealed`): its exit code (null: a signal ended
+ *  it) and what it printed, or why it didn't finish in `PROBE_TIMEOUT`. Throws what `startOnTerminal` throws. */
+async function onTerminal(
+  argv: string[],
+  sealed: (root: string) => { dir: string; also?: readonly string[] } | undefined,
+): Promise<{ code: number | null; output: string } | string> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "opencorp-doctor-"))
   try {
     const workspace = path.join(root, "ws")
@@ -1323,10 +1422,11 @@ export async function terminalProblem(): Promise<string | null> {
     const policy = new SandboxPolicy({ workspace, writable: false, network: false, tmpdir })
     let output = ""
     const decoder = new TextDecoder()
-    const pty = startOnTerminal(policy, ["/bin/sh", "-c", "test -t 0"], {
+    const pty = startOnTerminal(policy, argv, {
       cols: 80,
       rows: 24,
       onData: (chunk) => void (output += decoder.decode(chunk, { stream: true })),
+      sealed: sealed(root),
     })
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), PROBE_TIMEOUT * 1000)))
@@ -1338,10 +1438,7 @@ export async function terminalProblem(): Promise<string | null> {
       await pty.exited
       return `a sandboxed program on a terminal didn't finish in ${PROBE_TIMEOUT} s`
     }
-    if (code === 0) return null
-    return lines(output).at(-1)?.slice(0, LINE_CAP) || (code === null ? "it was ended by a signal" : `exit ${code}`)
-  } catch (error) {
-    return messageOf(error)
+    return { code, output }
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -1510,6 +1607,9 @@ export interface CheckOptions {
   ptraceScope?: () => string | null
   /** Why the sandbox loads no seccomp filter here, or null when it does (default `hostFilter().problem`). */
   seccompProblem?: () => string | null
+  /** On Linux, why a program a sandboxed shell starts can read the shell's memory, or null when it can't (default
+   *  `shellMemoryProblem`); asked only where Yama doesn't stop it and the sandbox runs and loads its filter. */
+  shellMemory?: () => Promise<string | null>
   /** Linux's `/proc/sys/dev/tty/legacy_tiocsti`, or null without it (default reads that file). */
   legacyTiocsti?: () => string | null
 }
@@ -1650,9 +1750,11 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
       ? { name: "terminal", status: "fail", detail: `${onTerminal}; ${SANDBOX_FIX}` }
       : { name: "terminal", status: "ok", detail: "sandboxed programs run on a terminal" },
   )
-  const ptrace = ptraceCheck(host.platform, (options.ptraceScope ?? readPtraceScope)())
-  if (ptrace !== null) found.push(ptrace)
+  const scope = (options.ptraceScope ?? readPtraceScope)()
   const unfiltered = (options.seccompProblem ?? (() => hostFilter().problem))()
+  const sealing = await unsealed(host.platform, scope, problem || null, unfiltered, options.shellMemory)
+  const ptrace = ptraceCheck(host.platform, scope, sealing)
+  if (ptrace !== null) found.push(ptrace)
   const legacy = (options.legacyTiocsti ?? readLegacyTiocsti)()
   const typing = tiocstiCheck(host.platform, unfiltered, legacy, problem || null)
   if (typing !== null) found.push(typing)

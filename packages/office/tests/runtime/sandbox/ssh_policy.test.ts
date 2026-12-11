@@ -11,7 +11,7 @@ import { SETUID_PROGRAMS } from "../../../src/runtime/sandbox/seatbelt.ts"
 import { includedConfigs, REAL_SSH, SshPolicy, type SshPolicyInit, sshFiles } from "../../../src/runtime/sandbox/ssh_policy.ts"
 import { installFakeSsh } from "../../../src/testing/fake_ssh.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
-import { sandboxAvailable } from "./helpers.ts"
+import { EACCES, EPERM, MEMORY_PROBE, sandboxAvailable } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
 
@@ -366,6 +366,8 @@ test.skipIf(process.platform !== "linux")(
       [own, REAL_SSH],
       ...[own, ...new Set(system), visit].map((target) => [wrapper, target] as const),
     ])
+    // A script can't run where it can't be read, so it isn't sealed, and a note says so.
+    expect(policy.notes).toEqual([`ssh ${own} runs unsealed: it is no binary, so it can't run where it can't be read`])
     // None without a wrapper; and a wrapper the call could change, or a link, is refused.
     expect(h.make({ ssh: own }).sshOver).toEqual([])
     const outside = h.file(path.join(h.tmp, "agent-ssh"), "#!/bin/sh\n", 0o700)
@@ -601,6 +603,52 @@ test.skipIf(!sandboxAvailable())(
 )
 
 const SSH = "/usr/bin/ssh"
+
+test.skipIf(process.platform !== "linux")(
+  "on Linux a binary ssh is mounted at REAL_SSH as an execute-only copy in hq/<name>/ssh/sealed, made afresh each time",
+  () => {
+    const h = layout()
+    const wrapper = h.file(path.join(h.hqSsh, "agent-ssh"), "#!/bin/sh\n", 0o700)
+    // A binary standing in for ssh, outside the system's folders.
+    const own = path.join(h.root, "openssh", "bin", "ssh")
+    fs.mkdirSync(path.dirname(own), { recursive: true })
+    fs.copyFileSync(fs.realpathSync("/bin/true"), own)
+    const policy = h.make({ ssh: own, wrapper })
+    const copy = path.join(h.hqSsh, "sealed", "ssh")
+    expect(policy.sshOver[0]).toEqual([copy, REAL_SSH])
+    expect(policy.sshOver.slice(1).every(([source]) => source === wrapper)).toBe(true)
+    expect(policy.notes).toEqual([])
+    expect(fs.statSync(copy).mode & 0o7777).toBe(0o111)
+    expect(fs.statSync(path.dirname(copy)).mode & 0o777).toBe(0o700)
+    expect(fs.statSync(copy).size).toBe(fs.statSync(own).size)
+    // The program itself stays bound as it is; only REAL_SSH, which the wrapper runs, is the copy.
+    expect(policy.readOnly).toContain(own)
+  },
+)
+
+// ssh connects to nothing: its ProxyCommand sleeps, so it waits on it while a program beside it reads its memory.
+const NO_SSH = !fs.existsSync(SSH) && !process.env.OPENCORP_TEST_SANDBOX
+test.skipIf(process.platform !== "linux" || !sandboxAvailable() || NO_SSH)(
+  "on Linux the ssh the SSH-only sandbox runs, by any path, is sealed: no other process there can read its memory",
+  async () => {
+    const h = layout()
+    const wrapper = h.file(path.join(h.hqSsh, "agent-ssh"), `#!/bin/sh\nexec ${REAL_SSH} "$@"\n`, 0o700)
+    const policy = h.make({ ssh: SSH, wrapper })
+    fs.writeFileSync(path.join(h.tmp, "probe.py"), MEMORY_PROBE)
+    const script = [
+      "ssh -F /dev/null -o ProxyCommand='sleep 5' -o BatchMode=yes -o UserKnownHostsFile=/dev/null nohost 2>/dev/null " +
+        "&",
+      "sleep 1",
+      'for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = ssh ] && p=${d#/proc/}; done',
+      'python3 -I probe.py "$p" attach; kill %1; wait',
+    ].join("\n")
+    const r = await run(policy, ["/bin/sh", "-c", script], { timeout: 20 })
+    const out = r.stdout.toString()
+    expect(JSON.parse(out.match(/memory (\{.*\})/)![1]!), r.stderr.toString()).toEqual({
+      maps: EACCES, open: EACCES, vm: EPERM, ptrace: EPERM,
+    })
+  },
+)
 
 // -G resolves the config and connects nowhere. Without ssh here, a strict sandbox run fails rather than skips.
 test.skipIf(!sandboxAvailable() || (!fs.existsSync(SSH) && !process.env.OPENCORP_TEST_SANDBOX))(

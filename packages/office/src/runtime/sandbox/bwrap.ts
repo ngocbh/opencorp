@@ -50,7 +50,7 @@ export const SSH_SYSTEM_FILES: readonly string[] = [
  * into it, to whatever program the owner runs there, their ssh included. The sandbox's seccomp filter stops that
  * (`seccomp.ts`: it refuses TIOCSTI and TIOCLINUX), as Linux 6.2's `dev.tty.legacy_tiocsti` off does: bubblewrap
  * reads it from the descriptor `seccomp`, which the spawn hands it, and closes it before the call runs. A call given
- * `seccomp` but not that descriptor fails to start.
+ * `seccomp` but not that descriptor fails to start. A call's `sealed` programs are bound last (see `CallOptions`).
  */
 export function command(policy: SandboxPolicy, argv: readonly string[], options: CallOptions = {}): string[] {
   const args = system({ ...options, network: policy.network, files: SYSTEM_FILES })
@@ -64,19 +64,20 @@ export function command(policy: SandboxPolicy, argv: readonly string[], options:
   }
   // The tmpfs root holds only mount points; read-only, so writes outside the
   // binds fail instead of landing in a throwaway directory.
-  return [...args, "--remount-ro", "/", "--chdir", ws, "--", ...argv]
+  return [...args, ...sealedBinds(options), "--remount-ro", "/", "--chdir", ws, "--", ...argv]
 }
 
 /**
  * Returns the `bwrap` argv that runs `argv` under the SSH-only `policy`.
  *
  * The call shares the host's network and otherwise gets what `command` gives a call: its own namespaces, `/proc`
- * and `/dev`, a new session unless `tty`, and the seccomp filter at `seccomp`. It sees the system paths and
- * `SSH_SYSTEM_FILES` read-only, the policy's copies of the system's ssh config over the originals, then the policy's
- * read-only paths, its writable files over them (so `~/.ssh/known_hosts` takes writes inside the read-only `~/.ssh`),
- * a test's own folder read-write, its sockets read-only, and its temp folder, where it starts; then, with a wrapper,
- * the real ssh at `REAL_SSH` and the wrapper over every other ssh (`SshPolicy.sshOver`). Nothing else of the home or
- * of hq is mounted: not the model's sign-in, another destination's folder or a control-socket folder (`hq/cm-*`).
+ * and `/dev`, a new session unless `tty`, the seccomp filter at `seccomp`, and its `sealed` copies, bound last. It
+ * sees the system paths and `SSH_SYSTEM_FILES` read-only, the policy's copies of the system's ssh config over the
+ * originals, then the policy's read-only paths, its writable files over them (so `~/.ssh/known_hosts` takes writes
+ * inside the read-only `~/.ssh`), a test's own folder read-write, its sockets read-only, and its temp folder, where it
+ * starts; then, with a wrapper, the real ssh at `REAL_SSH` and the wrapper over every other ssh (`SshPolicy.sshOver`).
+ * Nothing else of the home or of hq is mounted: not the model's sign-in, another destination's folder or a
+ * control-socket folder (`hq/cm-*`).
  *
  * Each writable file is a mount point in a read-only folder, so the call can write its data but can't remove,
  * rename or link it. A socket takes connections on a read-only mount, and nothing else.
@@ -94,14 +95,23 @@ export function sshCommand(policy: SshPolicy, argv: readonly string[], options: 
   args.push("--bind", policy.tmpdir, policy.tmpdir)
   // Last, so no folder mounted later covers them: the real ssh where the wrapper runs it, and the wrapper over the rest.
   for (const [source, target] of policy.sshOver) args.push("--ro-bind", source, target)
-  return [...args, "--remount-ro", "/", "--chdir", policy.tmpdir, "--", ...argv]
+  return [...args, ...sealedBinds(options), "--remount-ro", "/", "--chdir", policy.tmpdir, "--", ...argv]
 }
 
-/** How a call runs: on the terminal it was started on (`tty`), and with the seccomp filter bubblewrap reads from the
- *  descriptor `seccomp`. */
+/** How a call runs: on the terminal it was started on (`tty`), with the seccomp filter bubblewrap reads from the
+ *  descriptor `seccomp`, and with `sealed`, each an execute-only copy the office made outside the sandbox and the path
+ *  it is bound at, read-only (`sealed.ts`): a process that runs one is sealed, its memory closed to every other
+ *  process in the sandbox. They are bound last, over the read-only root, so nothing covers them and nothing in the
+ *  sandbox can change, remove or rename them. */
 export interface CallOptions {
   tty?: boolean
   seccomp?: number
+  sealed?: readonly (readonly [copy: string, target: string])[]
+}
+
+/** The mounts of a call's `sealed` copies. */
+function sealedBinds(options: CallOptions): string[] {
+  return (options.sealed ?? []).flatMap(([copy, target]) => ["--ro-bind", copy, target])
 }
 
 /** The start of every call's argv: the namespaces, a new session unless `tty`, the seccomp filter at `seccomp`, the

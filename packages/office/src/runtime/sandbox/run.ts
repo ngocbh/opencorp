@@ -2,6 +2,7 @@
 import { spawn, type StdioOptions } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
+import path from "node:path"
 import type { Readable } from "node:stream"
 import * as bwrap from "./bwrap.ts"
 import { Canary, killEscaped } from "./escapees.ts"
@@ -20,6 +21,7 @@ import {
 import { helperFiles, isInside, type SandboxPolicy } from "./policy.ts"
 import { hostFilter } from "./seccomp.ts"
 import { profile, sshProfile } from "./seatbelt.ts"
+import { SEALED_DIR, sealedCopy } from "./sealed.ts"
 import type { SshPolicy } from "./ssh_policy.ts"
 
 export const SAFE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
@@ -194,7 +196,7 @@ export function command(
   platform: string = process.platform,
   nproc?: number | null,
 ): string[] {
-  return runner(policy, argv, canary, platform, false, nproc)
+  return runner(policy, argv, canary, platform, { tty: false }, nproc)
 }
 
 // Runs on a terminal call's terminal: reads that terminal's path (the PTY slave on its input) and execs sandbox-exec
@@ -203,33 +205,38 @@ export function command(
 const TTY_SCRIPT = 't=$(/usr/bin/tty) || exit 1; p=$1; shift; exec /usr/bin/sandbox-exec -D "TTY=$t" -p "$p" "$@"'
 
 /** `command` for a call that keeps the terminal it is started on (see bwrap's and Seatbelt's `tty`): bubblewrap
- *  starts no new session, and on macOS a shell passes the terminal's path to the profile. */
+ *  starts no new session, and on macOS a shell passes the terminal's path to the profile. Under bubblewrap, each of
+ *  `sealed` (an execute-only copy and where it is bound, `bwrap.CallOptions`) is bound read-only; macOS has none, as
+ *  it has no `/proc` and Seatbelt's profile lets no process take another's task port. */
 export function terminalCommand(
   policy: CallPolicy,
   argv: readonly string[],
   canary?: string,
   platform: string = process.platform,
   nproc?: number | null,
+  sealed: readonly (readonly [copy: string, target: string])[] = [],
 ): string[] {
-  return runner(policy, argv, canary, platform, true, nproc)
+  return runner(policy, argv, canary, platform, { tty: true, sealed }, nproc)
 }
 
-/** `command`'s argv, or `terminalCommand`'s with `tty`, each from the SSH-only builders for an `SshPolicy`. */
+/** `command`'s argv, or `terminalCommand`'s with `tty` (and `sealed`), each from the SSH-only builders for an
+ *  `SshPolicy`. */
 function runner(
   policy: CallPolicy,
   argv: readonly string[],
   canary: string | undefined,
   platform: string,
-  tty: boolean,
+  call: { tty: boolean; sealed?: readonly (readonly [copy: string, target: string])[] },
   nproc?: number | null,
 ): string[] {
   let sandboxed: string[]
   const ssh = isSsh(policy)
+  const { tty, sealed = [] } = call
   if (platform === "darwin") {
     const text = ssh ? sshProfile(policy, { canary, tty }) : profile(policy, { canary, tty })
     sandboxed = tty ? ["/bin/sh", "-c", TTY_SCRIPT, "sh", text, ...argv] : ["/usr/bin/sandbox-exec", "-p", text, ...argv]
   } else if (platform.startsWith("linux")) {
-    const options = { tty, ...(hostFilter().program === null ? {} : { seccomp: FILTER_FD }) }
+    const options = { tty, sealed, ...(hostFilter().program === null ? {} : { seccomp: FILTER_FD }) }
     sandboxed = ssh ? bwrap.sshCommand(policy, argv, options) : bwrap.command(policy, argv, options)
   } else throw new SandboxUnavailable(`no sandbox for platform ${JSON.stringify(platform)}`)
   const n = nproc === undefined ? callCap() : nproc
@@ -457,7 +464,10 @@ function holdGitFor(policy: CallPolicy): (() => void) | undefined {
 
 /** Starts `argv` under `policy` on a new PTY, keeping that terminal (see `terminalCommand`), in the workspace (an
  *  SSH-only call: its temp folder), with `scrubbedEnv` plus `TERM` (`xterm-256color`) and `env`; on Linux under the
- *  sandbox's seccomp filter, which refuses TIOCSTI on that terminal (`filterInput`). `track` records it
+ *  sandbox's seccomp filter, which refuses TIOCSTI on that terminal (`filterInput`), and, with `sealed`, sealed: its
+ *  first program and each of `sealed.also` (absolute paths to binaries) run from execute-only copies the office makes
+ *  in `sealed.dir` (`sealedCopy`), each bound at `SEALED_DIR/<its name>`, where the first program then runs from, so
+ *  no other process in the sandbox can read their memory (`sealed.ts`). `track` records it
  *  for the start-up reaper, as `run` does. The caller ends it with `kill`; the terminal closes by itself once the
  *  call ends (see `PtyProcess.exited`), or earlier with `close`. Once the leader exits, its group is killed and, on
  *  macOS, the canary's sweep runs, as `run`'s do; then `track`'s cleanup runs, and only then does `exited` resolve
@@ -472,9 +482,10 @@ export function startOnTerminal(
     onData(chunk: Uint8Array): void
     env?: Record<string, string>
     track?: (pid: number) => () => void
+    sealed?: { dir: string; also?: readonly string[] }
   },
 ): PtyProcess {
-  const { cols, rows, onData, env = {}, track } = options
+  const { cols, rows, onData, env = {}, track, sealed } = options
   const canary = process.platform === "darwin" ? new Canary(writableDirs(policy)) : undefined
   let releaseGit: (() => void) | undefined
   let filter: number | undefined
@@ -482,7 +493,8 @@ export function startOnTerminal(
   try {
     releaseGit = holdGitFor(policy)
     filter = process.platform === "linux" ? filterInput() : undefined
-    pty = spawnPty(terminalCommand(policy, argv, canary?.allowed), {
+    const [call, binds] = process.platform === "linux" && sealed !== undefined ? seal(argv, sealed) : [argv, []]
+    pty = spawnPty(terminalCommand(policy, call, canary?.allowed, process.platform, undefined, binds), {
       cwd: workDir(policy),
       env: { ...scrubbedEnv(policy), TERM: "xterm-256color", ...env },
       cols,
@@ -525,6 +537,21 @@ export function startOnTerminal(
     throw trackFailed.error
   }
   return { ...pty, exited }
+}
+
+/** `argv` run sealed: an execute-only copy of its program and of each of `also`, made in `dir`, each with where it is
+ *  bound (`SEALED_DIR/<its name>`), and the argv that runs the program from there. Throws `sealedCopy`'s errors. */
+function seal(
+  argv: readonly string[],
+  sealed: { dir: string; also?: readonly string[] },
+): [readonly string[], [string, string][]] {
+  const [program = "", ...args] = argv
+  const programs = [program, ...(sealed.also ?? [])]
+  const binds = programs.map((p): [string, string] => [
+    sealedCopy(sealed.dir, p),
+    path.join(SEALED_DIR, path.basename(p)),
+  ])
+  return [[binds[0]![1], ...args], binds]
 }
 
 /** Real pipes for a call's stdio, for Linux, where the runtime's "pipe" is a socketpair and opening /dev/stdout,

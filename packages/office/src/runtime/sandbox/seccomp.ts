@@ -1,12 +1,21 @@
 /**
- * The seccomp filter every bubblewrap call loads, as classic BPF built here: it refuses, with EPERM, the two ioctls
- * that put input into a terminal, TIOCSTI (push bytes into its input, CVE-2017-5226) and TIOCLINUX (a virtual
- * console's paste, CVE-2023-28100), on any descriptor, as Flatpak's filter does. A call in the shared terminal keeps
- * the PTY as its controlling terminal, so without it a program the agent leaves running could type into whatever the
- * owner runs there, their ssh included. Everything else is allowed. x86-64's 32-bit ABI has its own ioctl number,
- * checked the same way, so 32-bit programs run. A system call in any other ABI (x86-64's x32, arm64's 32-bit one)
- * kills the process, as seccompiler's filters do: there the filter would miss an ioctl made that way. A kernel before
- * Linux 4.14, which can't kill a whole process, kills the thread that made the call.
+ * The seccomp filter every bubblewrap call loads, as classic BPF built here. It refuses, with EPERM:
+ * - the two ioctls that put input into a terminal, TIOCSTI (push bytes into its input, CVE-2017-5226) and TIOCLINUX (a
+ *   virtual console's paste, CVE-2023-28100), on any descriptor, as Flatpak's filter does. A call in the shared
+ *   terminal keeps the PTY as its controlling terminal, so without it a program the agent leaves running could type
+ *   into whatever the owner runs there, their ssh included;
+ * - the calls that reach another process's memory or descriptors: `ptrace` (every request, as Flatpak's filter
+ *   outside its devel mode refuses it), `process_vm_readv`, `process_vm_writev`, `perf_event_open` (which samples a
+ *   process's stack and registers) and `pidfd_getfd`, as Codex's filter refuses the first three. Where Yama's
+ *   `ptrace_scope` is 0, a program could otherwise read the memory of the shell that started it, and with it the
+ *   nonces of the shell's markers, or the owner's ssh's. So `strace`, `gdb`, `perf` and other tracers don't work in
+ *   the sandbox. `/proc/<pid>/mem` is an `open`, which a filter can't tell apart: the programs a terminal call runs
+ *   sealed (`sealed.ts`) keep their memory from it.
+ *
+ * Everything else is allowed. x86-64's 32-bit ABI has its own numbers, checked the same way, so 32-bit programs run.
+ * A system call in any other ABI (x86-64's x32, arm64's 32-bit one) kills the process, as seccompiler's filters do:
+ * there the filter would miss a call made that way. A kernel before Linux 4.14, which can't kill a whole process,
+ * kills the thread that made the call.
  */
 import fs from "node:fs"
 
@@ -34,17 +43,23 @@ const EPERM = 1
 export const TIOCSTI = 0x5412
 export const TIOCLINUX = 0x541c
 
-/** An ABI as seccomp names it (AUDIT_ARCH_*), and its ioctl's number. */
-type Abi = { arch: number; ioctl: number }
+/** An ABI as seccomp names it (AUDIT_ARCH_*), its ioctl's number, and the numbers of the calls it refuses whatever
+ *  their arguments: ptrace, process_vm_readv, process_vm_writev, perf_event_open and pidfd_getfd. */
+type Abi = { arch: number; ioctl: number; refused: readonly number[] }
 /** The native ABI of each machine the office runs on, and the 32-bit one the filter checks too: x86-64's i386. */
 const ABIS: Record<string, { native: Abi; compat?: Abi }> = {
-  x64: { native: { arch: 0xc000003e, ioctl: 16 }, compat: { arch: 0x40000003, ioctl: 54 } },
-  arm64: { native: { arch: 0xc00000b7, ioctl: 29 } },
+  x64: {
+    native: { arch: 0xc000003e, ioctl: 16, refused: [101, 310, 311, 298, 438] },
+    compat: { arch: 0x40000003, ioctl: 54, refused: [26, 347, 348, 336, 438] },
+  },
+  arm64: { native: { arch: 0xc00000b7, ioctl: 29, refused: [117, 270, 271, 241, 438] } },
 }
 // x86-64's x32 ABI shares its AUDIT_ARCH and marks its calls with this bit.
 const X32_BIT = 0x40000000
-// x32's own ioctl, which a native call reached by this bare number before Linux 5.4, on a kernel built with x32.
+// x32's own ioctl, ptrace, process_vm_readv and process_vm_writev, which a native call reached by these bare numbers
+// before Linux 5.4, on a kernel built with x32. x32 shares the native perf_event_open and pidfd_getfd.
 const X32_IOCTL = 514
+const X32_REFUSED = [521, 539, 540]
 
 /** One instruction; a jump names the labels it goes to, the next instruction where it names none. */
 type Instruction = { label?: string; code: number; k: number; jt?: string; jf?: string }
@@ -60,6 +75,7 @@ export function program(arch: string, kill: number = RET_KILL_PROCESS): Buffer |
     // -1 is no call at all, which the kernel answers with ENOSYS; tracers and probes make it.
     { code: JEQ_K, k: 0xffffffff, jt: "allow", jf: "kill" },
     { label: "native", code: JEQ_K, k: X32_IOCTL, jt: "ioctl" },
+    ...refuse(X32_REFUSED),
   ]
   // Reached with the arch still loaded, from its check below.
   const compat: Instruction[] =
@@ -68,6 +84,7 @@ export function program(arch: string, kill: number = RET_KILL_PROCESS): Buffer |
       : [
           { label: "compat", code: JEQ_K, k: abi.compat.arch, jf: "kill" },
           { code: LD_W_ABS, k: NR },
+          ...refuse(abi.compat.refused),
           { code: JEQ_K, k: abi.compat.ioctl, jt: "ioctl", jf: "allow" },
         ]
   return assemble([
@@ -75,6 +92,7 @@ export function program(arch: string, kill: number = RET_KILL_PROCESS): Buffer |
     { code: JEQ_K, k: abi.native.arch, jf: abi.compat === undefined ? "kill" : "compat" },
     { code: LD_W_ABS, k: NR },
     ...(arch === "x64" ? x32 : []),
+    ...refuse(abi.native.refused),
     { code: JEQ_K, k: abi.native.ioctl, jt: "ioctl", jf: "allow" },
     ...compat,
     { label: "ioctl", code: LD_W_ABS, k: REQUEST },
@@ -84,6 +102,11 @@ export function program(arch: string, kill: number = RET_KILL_PROCESS): Buffer |
     { label: "deny", code: RET_K, k: RET_ERRNO | EPERM },
     { label: "kill", code: RET_K, k: kill },
   ])
+}
+
+/** With the call's number loaded: refuse each of `calls`, and go on to the next instruction for any other. */
+function refuse(calls: readonly number[]): Instruction[] {
+  return calls.map((k) => ({ code: JEQ_K, k, jt: "deny" }))
 }
 
 /** `instructions` as struct sock_filter's: each jump's labels as offsets past the next instruction. */

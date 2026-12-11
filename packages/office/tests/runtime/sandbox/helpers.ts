@@ -359,3 +359,63 @@ export function standaloneCodex(home: string, from: string): string {
   fs.symlinkSync(path.join(release, "bin/codex"), link)
   return link
 }
+
+/** Python that tries to read the memory of the process `argv[1]` names, as a program a shell starts would read its
+ *  shell's (its parent's): its `maps`, then 64 bytes of its stack through `/proc/<pid>/mem` and `process_vm_readv`,
+ *  and, given `attach`, `ptrace(PTRACE_ATTACH)`. It prints `memory` and the errno of each (0: it went through) and how
+ *  many bytes `/proc/<pid>/mem` gave. Only the sandbox should be given `attach`: an attach that went through would stop
+ *  the target until this ends. */
+export const MEMORY_PROBE = `
+import ctypes, json, os, sys
+pid = int(sys.argv[1])
+libc = ctypes.CDLL(None, use_errno=True)
+def errno_of(call):
+    ctypes.set_errno(0)
+    return 0 if call() >= 0 else ctypes.get_errno()
+result = {}
+start = None
+try:
+    with open("/proc/%d/maps" % pid) as maps:
+        start = int(next(line for line in maps if line.rstrip().endswith("[stack]")).split("-")[0], 16)
+    result["maps"] = 0
+except OSError as error:
+    result["maps"] = error.errno
+try:
+    with open("/proc/%d/mem" % pid, "rb", buffering=0) as mem:
+        result["open"] = 0
+        if start is not None:
+            mem.seek(start)
+            result["read"] = len(mem.read(64))
+except OSError as error:
+    result["open"] = error.errno
+class iovec(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_void_p), ("len", ctypes.c_size_t)]
+buf = ctypes.create_string_buffer(64)
+local = iovec(ctypes.cast(buf, ctypes.c_void_p), 64)
+remote = iovec(start or 0x10000, 64)
+libc.process_vm_readv.restype = ctypes.c_ssize_t
+result["vm"] = errno_of(lambda: libc.process_vm_readv(pid, ctypes.byref(local), 1, ctypes.byref(remote), 1, 0))
+if sys.argv[2:] == ["attach"]:
+    libc.ptrace.restype = ctypes.c_long
+    result["ptrace"] = errno_of(lambda: libc.ptrace(16, pid, None, None))
+print("memory", json.dumps(result, sort_keys=True), flush=True)
+`
+
+/** `MEMORY_PROBE`'s errnos: EACCES, which `/proc/<pid>/` gives a reader that may not trace its process, and EPERM. */
+export const EACCES = 13
+export const EPERM = 1
+
+/** Whether a process may read the memory of another of its user's, its parent included, outside any sandbox: Yama's
+ *  `ptrace_scope` is 0, or the kernel has no Yama. */
+export function ptraceOpen(): boolean {
+  try {
+    return fs.readFileSync("/proc/sys/kernel/yama/ptrace_scope", "utf8").trim() === "0"
+  } catch {
+    return true
+  }
+}
+
+/** A folder, in a fresh temp folder, for the execute-only copies a sealed call runs (`sealedCopy` makes it). */
+export function sealedDir(): string {
+  return path.join(tempDir(), "sealed")
+}

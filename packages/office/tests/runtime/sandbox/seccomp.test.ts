@@ -60,6 +60,40 @@ test("on x86-64 the filter refuses TIOCSTI and TIOCLINUX, whatever the request's
   expect(verdict(filter, X86_64, 514, BigInt(TIOCGWINSZ))).toBe(ALLOW)
 })
 
+// The calls that reach another process's memory or descriptors: ptrace, process_vm_readv, process_vm_writev,
+// perf_event_open (which samples a process's stack) and pidfd_getfd, by ABI.
+const X86_64_MEMORY = [101, 310, 311, 298, 438]
+const I386_MEMORY = [26, 347, 348, 336, 438]
+const AARCH64_MEMORY = [117, 270, 271, 241, 438]
+// x32's own numbers for them, which a native call reached on a kernel before 5.4 built with x32.
+const X32_MEMORY = [521, 539, 540]
+
+test("the filter refuses the calls that reach another process's memory, whatever their arguments, in every ABI", () => {
+  const x64 = program("x64")!
+  for (const nr of [...X86_64_MEMORY, ...X32_MEMORY]) {
+    // PTRACE_ATTACH, PTRACE_SEIZE and PTRACE_TRACEME alike: every request is refused.
+    for (const request of [16n, 0x4206n, 0n]) expect(verdict(x64, X86_64, nr, request)).toBe(EPERM)
+  }
+  for (const nr of I386_MEMORY) expect(verdict(x64, I386, nr)).toBe(EPERM)
+  const arm64 = program("arm64")!
+  for (const nr of AARCH64_MEMORY) expect(verdict(arm64, AARCH64, nr)).toBe(EPERM)
+  // Under x32's bit they kill, as any x32 call does.
+  for (const nr of X32_MEMORY) expect(verdict(x64, X86_64, X32 | nr)).toBe(KILL)
+  // The same numbers in another ABI are other calls: x86-64's 26 is msync, 101 is i386's ioperm, arm64's 101 nanosleep.
+  expect(verdict(x64, X86_64, 26)).toBe(ALLOW)
+  expect(verdict(x64, I386, 101)).toBe(ALLOW)
+  expect(verdict(arm64, AARCH64, 101)).toBe(ALLOW)
+  // Their neighbours run: x86-64's getuid (102) and kcmp (312), i386's 346 (setns) and 349 (kcmp), arm64's 272, and
+  // pidfd_open (434) and pidfd_send_signal (424) everywhere.
+  for (const nr of [100, 102, 309, 312, 297, 299, 424, 434, 437, 439]) expect(verdict(x64, X86_64, nr)).toBe(ALLOW)
+  for (const nr of [25, 27, 346, 349, 335, 337, 424, 434]) expect(verdict(x64, I386, nr)).toBe(ALLOW)
+  for (const nr of [116, 118, 269, 272, 240, 242, 424, 434]) expect(verdict(arm64, AARCH64, nr)).toBe(ALLOW)
+  // A kernel without SECCOMP_RET_KILL_PROCESS refuses them just the same.
+  const old = filterFor("x64", { actions: null, seccomp: true }).program!
+  for (const nr of X86_64_MEMORY) expect(verdict(old, X86_64, nr)).toBe(EPERM)
+  for (const nr of I386_MEMORY) expect(verdict(old, I386, nr)).toBe(EPERM)
+})
+
 test("on x86-64 the 32-bit ABI's ioctl (54) is checked as the native one is, and its other calls run", () => {
   const filter = program("x64")!
   for (const request of [TIOCSTI, TIOCLINUX]) {
