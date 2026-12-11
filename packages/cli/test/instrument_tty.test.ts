@@ -38,13 +38,24 @@ function check(command: string, verdict: "run" | "ask", reason: string): Scripte
   return { match: `<command>\\n${command}\\n</command>`, tool_calls: [{ name: "Record", arguments: { verdict, reason } }] }
 }
 
-/** Every regular file under `dir` whose bytes hold `text`, links not followed. */
+/** Every regular file under `dir` whose bytes hold `text`, links not followed. One that goes between the listing and
+ *  its read, as a temp file the office, still running, swaps into place does, holds nothing. */
 function holding(dir: string, text: string): string[] {
   if (!fs.existsSync(dir)) return []
   return (fs.readdirSync(dir, { recursive: true, withFileTypes: true }) as fs.Dirent[])
     .filter((entry) => entry.isFile())
     .map((entry) => path.join(entry.parentPath, entry.name))
-    .filter((file) => fs.readFileSync(file).includes(text))
+    .filter((file) => readIfThere(file)?.includes(text) === true)
+}
+
+/** `file`'s bytes, or null when it went after it was listed. */
+function readIfThere(file: string): Buffer | null {
+  try {
+    return fs.readFileSync(file)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
+    throw error
+  }
 }
 
 /** A client with no saved path and its hq/provider.json on a fake model of its own, the fake ssh behaving as

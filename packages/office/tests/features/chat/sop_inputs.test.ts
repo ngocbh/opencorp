@@ -166,6 +166,44 @@ test("the forms of a person's SOPs: each that loads, in the order they list them
   expect(await sopForms(loadRepo(root), root, "nobody", () => {})).toEqual([])
 })
 
+test("a filling's form is its filled flow's, named by its id: what it fills is fixed, and what it leaves a default", async () => {
+  // A flow template whose task names the company it works for, and whose rounds default to a hole.
+  const template = `id: digest
+name: Digest
+description: "Sum up the week for {{company}}."
+version: "1"
+input:
+  task: !str
+  rounds: !int {{rounds}}
+nodes:
+  work:
+    kind: agent
+    input:
+      task: \${input.task}
+      rounds: \${input.rounds}
+    output: !str
+    prompt: "\${task} in \${rounds} rounds, for {{company}}"
+output: \${work.output}
+`
+  const root = makeCompany({
+    "shared/flows/digest.yaml": template,
+    "people/minh/sops/digest.yaml":
+      "id: acme_digest\ntemplate: ../../../shared/flows/digest@1\nfill:\n  company: Acme\n  rounds: 3\n",
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "sops/digest.yaml" }] }),
+  })
+  const forms = await sopForms(loadRepo(root), root, "minh", () => {})
+  expect(forms).toEqual([{
+    name: "acme_digest",
+    description: "Sum up the week for Acme.",
+    inputs: {
+      additionalProperties: false,
+      properties: { task: { title: "Task", type: "string" }, rounds: { default: 3, title: "Rounds", type: "integer" } },
+      required: ["task"],
+      type: "object",
+    },
+  }])
+})
+
 test("a fault that may pass while a flow loads is thrown, never taken for an SOP with no form", async () => {
   const root = makeCompany({
     "people/minh/summarize.yaml": TASK_SOP,

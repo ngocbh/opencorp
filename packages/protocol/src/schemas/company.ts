@@ -43,7 +43,7 @@ export const SopName = z.string().max(64).regex(/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/u
 export type SopName = z.input<typeof SopName>
 
 /** An SOP a person may run: its flow, relative to the person's folder, and its name, the flow file's stem when null
- *  (`sopName`). */
+ *  (`sopName`). A flow file that is a filling is named by its id, which the office's loader fills in. */
 export const Sop = z.strictObject({
   flow: z.string(),
   name: SopName.nullable().default(null),

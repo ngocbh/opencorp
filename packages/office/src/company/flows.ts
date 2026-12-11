@@ -4,7 +4,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { type ComposedFlow, loadFlow, LoadError } from "@ngocbh/yian"
+import { type ComposedFlow, FLOW_TEMPLATE, inspectTemplate, loadFlow, LoadError } from "@ngocbh/yian"
 import { staticNodes } from "@ngocbh/yian/run"
 import { readFlow, YamlError } from "./flow_yaml.ts"
 
@@ -59,7 +59,8 @@ export function readFault(error: unknown): boolean {
 
 /**
  * Loads the flow at `file`; it and its `uses:` children load only from inside `root`, and their CODE
- * references and tool modules resolve only to files inside it.
+ * references and tool modules resolve only to files inside it. A child's ref resolves from the folder Yian names,
+ * that of the file that wrote it: a flow template's `uses:`, even when a filling fills it, from the template's folder.
  *
  * Each file loads at most once per call, however many `uses:` aliases name it. Nothing is kept between
  * calls, so a later call (lint reads the live clone) always reads the files again.
@@ -233,6 +234,111 @@ function reachedModules(flow: ComposedFlow, shown: string): UsedModule[] | null 
   }
 }
 
+/** The prefix of a filling's `template:` ref among the refs Yian records of a flow file (`FlowSourceFile.refs`). */
+const TEMPLATE_REF = "template:"
+
+/** The key in `flow.source` of the flow template at the end of `flow`'s chain of fillings, or null when `flow` is no
+ *  filling (its root file names no `template:`) or has no source. */
+function templateKey(flow: ComposedFlow): string | null {
+  const source = flow.source
+  if (source === null) return null
+  let key = source.root
+  for (let depth = 0; depth <= Object.keys(source.files).length; depth += 1) {
+    const refs = source.files[key]?.refs ?? {}
+    const ref = Object.keys(refs).find((name) => name.startsWith(TEMPLATE_REF))
+    if (ref === undefined) return key === source.root ? null : key
+    key = refs[ref]!
+  }
+  return null
+}
+
+/** The id of `flow` when it is a filling, a flow file that fills a flow template's holes, which Yian loaded as the
+ *  filled flow: the outermost filling's, which the filled flow takes. Null for any other flow. */
+export function fillingIdOf(flow: ComposedFlow): string | null {
+  return templateKey(flow) !== null ? flow.compiled.flowId : null
+}
+
+/**
+ * The tool modules the flow template of filling `flow` names in its `uses:`, holes filled, as Yian reads the filled top
+ * level (`inspectTemplate`): each entry resolved from the flow template's folder, as Yian resolves it, under the alias
+ * it has there, shown as the flow template's repo path from `root`; an entry the flow template reads with `!include`
+ * is read from the file Yian recorded. An entry that isn't text is `unread`. None for a flow that is no filling.
+ */
+async function templateModules(
+  flow: ComposedFlow,
+  root: string,
+): Promise<{ found: UsedModule[]; unread: UnreadUse[] }> {
+  const key = templateKey(flow)
+  const source = flow.source
+  if (key === null || source === null) return { found: [], unread: [] }
+  const file = path.resolve(source.dir, key)
+  const shown = path.relative(root, resolvePath(file))
+  const refs = source.files[key]?.refs ?? {}
+  const top = (await inspectTemplate(source, { env: () => undefined })).value
+  const uses = isRecord(top) ? top.uses : undefined
+  if (!isRecord(uses)) return { found: [], unread: [] }
+  const found: UsedModule[] = []
+  const unread: UnreadUse[] = []
+  for (const [alias, value] of Object.entries(uses)) {
+    if (typeof value !== "string") {
+      unread.push({ flow: shown, alias })
+      continue
+    }
+    const included = refs[`include:${value}`]
+    const ref = included === undefined ? value.trim() : (source.files[included]?.text ?? "").trim()
+    const module = MODULE_REF.exec(ref)?.[1]
+    if (module !== undefined) found.push({ flow: shown, alias, file: path.resolve(path.dirname(file), module) })
+  }
+  return { found, unread }
+}
+
+/**
+ * The holes the flow file at `file`, in the repo at `root`, leaves open when `error`, what loading it threw, is Yian's
+ * refusal to load a flow template (`openHoles`); none for any other error. Yian refuses a flow that calls a flow
+ * template with the same code, so a flow with no hole of its own is no flow template, and its load error stands.
+ */
+export async function templateHoles(error: unknown, root: string, file: string): Promise<string[]> {
+  if (!(error instanceof LoadError) || error.diagnostic.code !== FLOW_TEMPLATE) return []
+  return await openHoles(root, file).catch(() => [])
+}
+
+/**
+ * The holes the flow file at `file`, in the repo at `root`, leaves open, by name, in the order they first appear, as
+ * Yian's `inspectTemplate` reads it and its chain of fillings: none for a flow with none. Read as `loadConfined`
+ * reads the file.
+ *
+ * @throws What the read or Yian's inspect throws: the file can't be read, or its chain doesn't hold together.
+ */
+async function openHoles(root: string, file: string): Promise<string[]> {
+  const top = resolvePath(root)
+  const resolved = resolvePath(file)
+  const shown = path.relative(top, resolved)
+  if (outsideRoot(top, resolved)) throw new FlowOutsideRepo(`${shown} is outside the company repo`)
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(readFlowBytes(resolved, shown))
+  const report = await inspectTemplate(text, { sourceLabel: shown, baseDir: path.dirname(resolved), codeRoot: top })
+  return report.holes.filter((hole) => hole.filledBy === null).map((hole) => hole.name)
+}
+
+/**
+ * The id of the filling at `file`, a flow file in the repo at `root`, read as `loadConfined` reads it: its `id:`, when
+ * it names a flow template (`template:`); null for a flow, and for a file outside the repo, one that can't be read and
+ * one that doesn't parse, which lint reports. Read without loading, so a repo's loader can name an SOP by it.
+ */
+export function fillingId(root: string, file: string): string | null {
+  const top = resolvePath(root)
+  const resolved = resolvePath(file)
+  if (outsideRoot(top, resolved)) return null
+  let doc: unknown
+  try {
+    const bytes = readFlowBytes(resolved, path.relative(top, resolved))
+    doc = readShape(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+  } catch {
+    return null
+  }
+  if (!isRecord(doc) || !Object.hasOwn(doc, "template")) return null
+  return typeof doc.id === "string" ? doc.id : null
+}
+
 /** Whether the flow `doc` sets `system.paths`, which a custom child resolver would ignore. */
 function declaresSystemPaths(doc: unknown): boolean {
   const system = isRecord(doc) ? doc["system"] : undefined
@@ -346,9 +452,10 @@ async function load(
   }
   const dir = path.dirname(resolved)
   const importing = new Set([...loading, resolved])
-  const childResolver = async (ref: string): Promise<ComposedFlow> => {
+  // Yian says which folder a ref resolves against: the flow template's, for a filling's `uses:`.
+  const childResolver = async (ref: string, _version: string | null, from: string): Promise<ComposedFlow> => {
     if (ref.includes("\0")) throw new RangeError(`${JSON.stringify(ref)}: embedded null byte`)
-    return await load(root, path.resolve(dir, ref + ".yaml"), importing, loaded, found, memoryTypes)
+    return await load(root, path.resolve(from, ref + ".yaml"), importing, loaded, found, memoryTypes)
   }
   const options = { childResolver, sourceLabel: shown, baseDir: dir, codeRoot: root, memoryTypes }
   if (doc === undefined) {
@@ -359,7 +466,10 @@ async function load(
   }
   const flow = await loadFlow(text, options)
   loaded.set(resolved, flow)
-  const named = usedModules(doc, dir, shown, root)
+  const own = usedModules(doc, dir, shown, root)
+  // A filling names no modules itself: its flow template's `uses:` does, holes filled.
+  const templated = await templateModules(flow, root)
+  const named = { found: [...own.found, ...templated.found], unread: [...own.unread, ...templated.unread] }
   found.unread.push(...named.unread)
   // What Yian reached, children first (they loaded first), each under the first file that gave it that alias.
   const reached = reachedModules(flow, shown)
