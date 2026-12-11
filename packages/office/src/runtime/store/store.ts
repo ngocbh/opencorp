@@ -1047,6 +1047,21 @@ export class Store {
       .map((row) => this.#session(row))
   }
 
+  /** The names the SOP threads started from session `starterId` sign its inbox with that may still send it something:
+   *  each one live, which may ask it a question or end, and each that ended with a result its run hasn't got. A thread
+   *  signs by its name, or its id when it has none (`endAuthor`); oldest first. */
+  threadSigners(starterId: string): string[] {
+    const live = LIVE.map(() => "?").join(", ")
+    return this.db
+      .prepare(
+        "SELECT COALESCE(name, id) AS label FROM sessions WHERE kind = 'sop' " +
+          "AND json_extract(started_from, '$.session_id') = ? AND result_delivered_at IS NULL " +
+          `AND (status IN (${live}) OR result IS NOT NULL) ORDER BY created_at, rowid`,
+      )
+      .all(starterId, ...LIVE)
+      .map((row) => String((row as { label: unknown }).label))
+  }
+
   /** Marks SOP thread `threadId`'s result delivered to its starter's run at `at` (default now), once, and emits
    *  `session.updated`: whether this call marked it. A session with no result, or none at all, is never marked. */
   markEndDelivered(threadId: string, at: string = now()): boolean {

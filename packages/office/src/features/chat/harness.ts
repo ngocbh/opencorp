@@ -345,6 +345,14 @@ export class ChatHarness implements SessionHarness {
         void this.#starterAsks.deliver(session.id)
       }
     })
+    // A thread signs its starter's inbox by its name while it may still send there: the starter's worker hears of each
+    // change, so its run's background calls never sign as one (`SessionActor.threadsChanged`).
+    office.store.addListener((event) => {
+      if ((event.type !== "session.created" && event.type !== "session.updated") || this.#closed) return
+      const thread = event.data as SessionRecord
+      if (thread.kind !== "sop" || thread.started_from === null) return
+      this.#actors.get(thread.started_from.session_id)?.threadsChanged()
+    })
     // A question a thread asks its starter chat goes to the chat as it is stored; one a restore stores goes once every
     // actor is restored.
     office.store.addListener((event) => {

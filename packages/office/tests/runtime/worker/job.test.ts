@@ -254,10 +254,11 @@ test("a job marks which of its memories the worker may change, none by default",
 test("a job carries whom its background calls may not sign as, and whether the worker holds their notes", () => {
   const plain = parseJob(BASE)
   expect([plain.background, plain.hold_notes]).toEqual([null, false])
-  const labels = { people: ["minh", "Minh Tran"], reserved: { shell: ["terminal_run"] } }
+  const labels = { people: ["minh", "Minh Tran"], reserved: { shell: ["terminal_run"] }, signers: ["review r1"] }
   const job = parseJob({ ...BASE, kind: "advance", background: labels, hold_notes: true })
   expect([job.background, job.hold_notes]).toEqual([labels, true])
-  expect(() => parseJob({ ...BASE, background: { people: [""], reserved: {} } })).toThrow(JobError)
+  expect(() => parseJob({ ...BASE, background: { people: [""], reserved: {}, signers: [] } })).toThrow(JobError)
+  expect(() => parseJob({ ...BASE, background: { people: [], reserved: {}, signers: [""] } })).toThrow(JobError)
 })
 
 test("a delivery cancels background calls of an inbox, all or those it names", () => {

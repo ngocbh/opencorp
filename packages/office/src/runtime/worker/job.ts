@@ -120,12 +120,19 @@ export const Delivery = z.discriminatedUnion("op", [
 export type Delivery = z.output<typeof Delivery>
 
 /** Whom a run's background calls may not sign as (yian's `background` option): the `people` a label may not read as,
- *  and the label stems kept for the tools named (`reserved`, by stem). */
+ *  the label stems kept for the tools named (`reserved`, by stem), and the labels others sign the run's inboxes with
+ *  as the job starts (`signers`: the SOP threads started from its session that may still send it their end or a
+ *  question), which a `signers` frame replaces while the worker runs or is parked. */
 export const BackgroundLabels = z.strictObject({
   people: z.array(z.string().min(1)),
   reserved: z.record(z.string().min(1), z.array(z.string().min(1))),
+  signers: z.array(z.string().min(1)),
 })
 export type BackgroundLabels = z.output<typeof BackgroundLabels>
+
+/** The office's frame that gives a worker the labels others sign its run's inboxes with now, in place of its job's
+ *  `background.signers`. */
+export const SignersFrame = z.strictObject({ type: z.literal("signers"), labels: BackgroundLabels.shape.signers })
 
 /** The run of the same session a fresh `chat` run replaces: its log, the env that run had, whether to cancel it. */
 export const Seed = z.strictObject({ log: absolute, env: z.record(z.string(), z.string()), cancel: z.boolean() })
@@ -153,8 +160,9 @@ export const MESSAGE_MOVED = "message_moved"
  * memory of the name, on the run call and every `advance`; `writable` names those of them whose changes and undos the
  * worker sends to the office, which takes them only for a memory it bound writable. With `keep`, a worker whose run
  * call comes back `waiting` stays up for the run's next `advance` job (`serve` says how); a `check` or `classify` job
- * never keeps. `background` names whom the run's background calls may not sign as; the worker then tells the office of
- * each background note that lands (a `background` frame). With `hold_notes`, the worker holds the run's background
+ * never keeps. `background` names whom the run's background calls may not sign as, the labels others sign its inboxes
+ * with as it starts among them; the worker then tells the office of each background note that lands (a `background`
+ * frame). With `hold_notes`, the worker holds the run's background
  * notes (yian's `holdNotes`) before its run call, until a `release_notes` frame. A `Job` holds the provider key in
  * `llm_config`, so it is never logged.
  */

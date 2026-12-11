@@ -38,7 +38,16 @@ import { cancelReplaced, readSeed, START } from "./history.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { type Channel, ChannelClosed, type Frame, FrameTooLarge, fdChannel } from "./channel.ts"
 import { flowModuleTools } from "./wraps.ts"
-import { Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, parseJob, STOP_REASON, type WorkerEnv } from "./job.ts"
+import {
+  Delivery,
+  type DeliveryBy,
+  type Job,
+  MESSAGE_MOVED,
+  parseJob,
+  SignersFrame,
+  STOP_REASON,
+  type WorkerEnv,
+} from "./job.ts"
 import { RunMedia, type StoredFile } from "./media.ts"
 import { RemoteMemory } from "./remote_memory.ts"
 import {
@@ -507,15 +516,22 @@ class Mailbox {
 }
 
 /** What `serve` and `readFrames` share: the current job's state, whether the worker is parked, the mailbox, the
- *  background notes it holds, and whether the office detached it. */
+ *  background notes it holds, the labels others sign its run's inboxes with, and whether the office detached it. */
 interface WorkerState {
   job: JobState
   parked: boolean
   readonly mail: Mailbox
   readonly notes: NoteHolder
+  readonly signers: Signers
   /** The office let the worker go without stopping its run (`detach`): it exits as a crash would, its background
    *  calls left open for the run's next advance to re-attach. */
   detached: boolean
+}
+
+/** The labels others sign the worker's run's inboxes with now (yian's `background.signers`): each job's, until a
+ *  `signers` frame replaces them. */
+interface Signers {
+  labels: readonly string[]
 }
 
 /**
@@ -653,13 +669,18 @@ export async function serve(
   }
   const rpc = new Rpc(channel)
   const state: WorkerState = {
-    job: new JobState(channel), parked: false, mail: new Mailbox(), notes: new NoteHolder(), detached: false,
+    job: new JobState(channel),
+    parked: false,
+    mail: new Mailbox(),
+    notes: new NoteHolder(),
+    signers: { labels: [] },
+    detached: false,
   }
   const officeClosed = readFrames(channel, rpc, state, exit)
   let start: Promise<Frame> = started
   let previous: Job | null = null
   for (;;) {
-    const ran = await serveJob(channel, rpc, state.job, start, previous, env, handlers, state.notes)
+    const ran = await serveJob(channel, rpc, state.job, start, previous, env, handlers, state)
     const code = await report(channel, [ran.last], ran.code)
     if (ran.last.kept !== true || code !== EXIT_OK) {
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -713,7 +734,7 @@ async function serveJob(
   previous: Job | null,
   env: WorkerEnv,
   handlers: JobHandlers,
-  notes: NoteHolder,
+  { notes, signers }: Pick<WorkerState, "notes" | "signers">,
 ): Promise<{ last: Frame; code: number; job: Job | null }> {
   const { deliveries, stopper } = state
   let last: Frame
@@ -728,6 +749,7 @@ async function serveJob(
       throw new TypeError("a kept worker runs only its run's next advance")
     }
     deliveries.pushFront(job.deliver)
+    signers.labels = job.background?.signers ?? []
     if (job.kind === "check" || job.kind === "classify") {
       // A check or classify job has no run to deliver to.
       deliveries.refuse()
@@ -738,7 +760,12 @@ async function serveJob(
     } else {
       last = {
         type: "result",
-        ...(await runJob(job, channel, rpc, deliveries, state.follow, { env, signal: stopper.signal, notes })),
+        ...(await runJob(job, channel, rpc, deliveries, state.follow, {
+          env,
+          signal: stopper.signal,
+          notes,
+          signers: () => signers.labels,
+        })),
       }
       // After the run call a delivery applies offline, with yian taking the lock; a no-op once RunStarted opened it.
       deliveries.open()
@@ -791,7 +818,12 @@ async function runJob(
   rpc: Rpc,
   deliveries: Deliveries,
   follow: LiveFollow,
-  { env, signal, notes }: { env: WorkerEnv; signal: AbortSignal; notes: NoteHolder },
+  {
+    env,
+    signal,
+    notes,
+    signers,
+  }: { env: WorkerEnv; signal: AbortSignal; notes: NoteHolder; signers: () => readonly string[] },
 ): Promise<Frame> {
   const read = reader(env)
   const flow = job.kind === "chat" ? await loadConfined(job.pin, path.join(job.pin, job.flow)) : null
@@ -850,7 +882,10 @@ async function runJob(
     }
     channel.send(frame).catch(() => {})
   }
-  const background = job.background === null ? {} : { background: { ...job.background, onNote } }
+  // The run's signers are read at each call's move, so a `signers` frame reaches the next one.
+  const labels = job.background
+  const background =
+    labels === null ? {} : { background: { people: labels.people, reserved: labels.reserved, signers, onNote } }
   const common = {
     log,
     onEvent,
@@ -1011,7 +1046,8 @@ function stringRecord(value: unknown): Record<string, string> | null {
 /**
  * Routes office frames until the channel closes or a frame can't be read: a delivery, `stop` and `follow` to the
  * current job (a `stop` after the job finished, `done` and `start` go to the mailbox; a parked worker ignores
- * `follow`); `hold_notes` and `release_notes` to the worker's hold on its run's background notes, parked or not; and
+ * `follow`); `hold_notes` and `release_notes` to the worker's hold on its run's background notes, parked or not;
+ * `signers` to the labels its run's background calls avoid, parked or not; and
  * `detach`, which detaches the worker from its background calls (yian's `disposeBackground`) and calls
  * `exit(EXIT_ORPHANED)` without stopping the run. Then rejects pending and later requests and, unless the job has
  * finished or the worker was detached, stops the run and calls `exit(EXIT_ORPHANED)`; then puts null in the mailbox.
@@ -1031,6 +1067,10 @@ async function readFrames(
         void state.notes.hold()
       } else if (frame.type === "release_notes") {
         void state.notes.release()
+      } else if (frame.type === "signers") {
+        const parsed = SignersFrame.safeParse(frame)
+        if (!parsed.success) throw new TypeError("a signers frame is malformed")
+        state.signers.labels = parsed.data.labels
       } else if (frame.type === "detach") {
         // The office goes away: the run isn't stopped, so its background calls stay open, as after a crash.
         state.detached = true

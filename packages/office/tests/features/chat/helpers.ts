@@ -1125,6 +1125,8 @@ export interface ScriptedWorker {
   readonly job: Job
   readonly handlers: WorkerHandlers<ActorWorker>
   readonly deliveries: Delivery[]
+  /** The labels each `signers` frame sent to it gave, in order. */
+  readonly signers: (readonly string[])[]
   accept: (delivery: Delivery) => boolean | Promise<boolean>
   /** Every delivery it got: its job's, then each one sent to it. */
   given(): Delivery[]
@@ -1148,6 +1150,7 @@ export function scriptedWorker(o: ChatOffice): ScriptedWorker[] {
       job,
       handlers,
       deliveries,
+      signers: [],
       accept: () => true,
       given: () => [...job.deliver, ...deliveries],
     }
@@ -1171,6 +1174,10 @@ export function scriptedWorker(o: ChatOffice): ScriptedWorker[] {
       stop: async () => true,
       follow: async () => true,
       holdNotes: async () => true,
+      signers: async (labels) => {
+        current.signers.push(labels)
+        return true
+      },
       // As a parked worker that sees its channel close: it exits 0.
       closeChannel: () => {
         gone ??= Promise.resolve().then(() => {

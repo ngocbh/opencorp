@@ -143,8 +143,9 @@ export interface RunSpec {
   readonly parent?: SpecParent | null
   /** Whom the run's background calls may not sign as: the people at the pinned commit, and the stems the instruments
    *  keep (`INSTRUMENT_STEMS`). Every run has them, an SOP thread's, an ask thread's and a side chat's too, so a company
-   *  flow that sets `background_tools` there can't sign a call as a person or an instrument. */
-  readonly labels: BackgroundLabels
+   *  flow that sets `background_tools` there can't sign a call as a person or an instrument. Each job adds the labels
+   *  others sign the run's inboxes with then (`chatJob`'s `signers`). */
+  readonly labels: Omit<BackgroundLabels, "signers">
 }
 
 /** The label stems kept for the instruments' own tools: a background call of any other tool may not sign as a shell,
@@ -255,7 +256,7 @@ export function mainSpec({
 
 /** Whom a run's background calls may not sign as: each person of `repo`, by handle and by name, and the instruments'
  *  stems. */
-function backgroundLabels(repo: CompanyRepo): BackgroundLabels {
+function backgroundLabels(repo: CompanyRepo): Omit<BackgroundLabels, "signers"> {
   const people = [...repo.people.values()].flatMap((person) => [person.handle, person.name])
   const reserved = Object.fromEntries(Object.entries(INSTRUMENT_STEMS).map(([stem, tools]) => [stem, [...tools]]))
   return { people: [...new Set(people.filter((name) => name !== ""))], reserved }
@@ -580,7 +581,8 @@ export function sopSpec({
  * `model` alone, and never from a seed. No job carries `spec.parent`, which the session actor records as the run's
  * link. Every job names `spec.memories`, which the worker binds on every run call, and as writable those
  * `spec.writes` binds for `runId`. With `keep`, the worker stays parked after a run call that leaves the run waiting,
- * for the run's next job. Throws `JobError`, whose message holds no value, when a field is invalid.
+ * for the run's next job. Its background calls' labels avoid `spec.labels` and `signers`, the labels others sign the
+ * run's inboxes with as it starts. Throws `JobError`, whose message holds no value, when a field is invalid.
  */
 export function chatJob(
   spec: RunSpec,
@@ -599,6 +601,7 @@ export function chatJob(
     advance = true,
     keep = false,
     holdNotes = false,
+    signers = [],
   }: {
     kind: "chat" | "advance"
     session: SessionRecord
@@ -613,6 +616,7 @@ export function chatJob(
     advance?: boolean
     keep?: boolean
     holdNotes?: boolean
+    signers?: readonly string[]
   },
 ): Job {
   return parseJob({
@@ -639,7 +643,7 @@ export function chatJob(
     keep,
     // Every run's: a thread's notes wake its run as a chat's do (the actor's `onNote`), and a thread at its cost cap
     // holds them, as a chat does.
-    background: spec.labels,
+    background: { ...spec.labels, signers: [...signers] },
     hold_notes: holdNotes,
   })
 }

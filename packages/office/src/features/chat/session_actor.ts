@@ -216,7 +216,7 @@ const CAP_TITLE = "Raise the cost cap"
 /** What the actor uses of a worker; `Worker` fits. */
 export type ActorWorker = Pick<
   Worker,
-  "job" | "pid" | "deliver" | "stop" | "follow" | "closeChannel" | "wait" | "holdNotes"
+  "job" | "pid" | "deliver" | "stop" | "follow" | "closeChannel" | "wait" | "holdNotes" | "signers"
 >
 
 /** How long, in ms, a session's worker stays parked between run calls before it is closed (2 hours): a message
@@ -629,6 +629,8 @@ export class SessionActor implements LiveCalls {
   #takingBack: { readonly withdraws: readonly Pending[]; readonly arrived: PromiseWithResolvers<void> } | null = null
   /** Whether the run's background notes are held, as the workers were last told (`#syncHold`). */
   #holding = false
+  /** The names the session's threads sign its inbox with, as the workers were last told (`threadsChanged`), as JSON. */
+  #signing = "[]"
   /** The sends a person's withdraw or move takes back now, as `sendKeyOf` names them: no second one may start. */
   readonly #moving = new Set<string>()
   /** Whether the session's flow takes its model as a person's `/model` action (`#takesModel`), once read. */
@@ -1954,6 +1956,37 @@ export class SessionActor implements LiveCalls {
     })
   }
 
+  /** The names the SOP threads started from this session sign its inbox with that may still send it something
+   *  (`Store.threadSigners`), which its run's background calls' labels avoid (yian's `background.signers`). None when
+   *  they can't be read. */
+  #threadSigners(): string[] {
+    try {
+      return this.#ctx.store.threadSigners(this.sessionId)
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: its threads' names can't be read (${errorName(error)})`)
+      return []
+    }
+  }
+
+  /**
+   * A thread started from this session was stored or changed: the worker that runs the run, or the parked one, gets
+   * the names its threads sign its inbox with now (`#threadSigners`), when they changed, so a background call that
+   * moves after reads as none of them. Each job a spawn starts carries them as they are then. Nothing once closed or
+   * finished, or with no worker.
+   */
+  threadsChanged(): void {
+    if (this.#closed || this.#finished) return
+    const worker = this.#run?.worker ?? this.#parked?.worker ?? null
+    if (worker === null) return
+    const labels = this.#threadSigners()
+    const sent = JSON.stringify(labels)
+    if (sent === this.#signing) return
+    this.#signing = sent
+    worker.signers(labels).catch((error: unknown) => {
+      this.#log(`session ${this.sessionId}: its threads' names can't be sent (${errorName(error)})`)
+    })
+  }
+
   /** A person spoke or answered: the background notes held since Esc go (`#syncHold`). */
   #unhush(): void {
     this.#hushed = false
@@ -3143,6 +3176,7 @@ export class SessionActor implements LiveCalls {
       const permissions = await this.#approvals.permissions(runId, this.#onQuestion)
       const tools = spec.groups({ session, runId, onQuestion: this.#onQuestion, permissions })
       const ask = this.#askUser(session, runId)
+      const signers = this.#threadSigners()
       const job = chatJob(spec, tools, {
         kind: run.kind,
         session,
@@ -3160,8 +3194,10 @@ export class SessionActor implements LiveCalls {
         advance,
         keep: this.#keepMs() > 0,
         holdNotes: this.#holdsNotes(),
+        signers,
       })
       this.#holding = this.#holdsNotes()
+      this.#signing = JSON.stringify(signers)
       if (run.kind === "chat") store.setRunConfig(runId, { ...runRecord(name, model, provider), pinSha256: pinHash(provider) })
       const pricing = await this.#pricing(name, provider)
       const handlers = this.#handlers(run, ask, tools, spec.memories, spec.writes?.(runId) ?? {})
@@ -3174,6 +3210,8 @@ export class SessionActor implements LiveCalls {
       run.pricing = pricing
       run.seed = seed
       run.worker = await this.#launch(job, handlers, provider.env)
+      // A thread stored while it launched: the worker hears of it now.
+      this.threadsChanged()
       this.#startedWorker = true
       // Only now: a spawn that fails leaves it for the next worker's take.
       this.#lateSend = false

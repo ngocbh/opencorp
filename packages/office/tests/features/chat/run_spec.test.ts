@@ -240,6 +240,7 @@ test("every run's job keeps its background calls from signing as a person or an 
   expect(labels).toEqual({
     people: expect.arrayContaining(["minh", "Minh", "ngocbh", "Ngoc"]),
     reserved: { shell: ["terminal_run"], codex: ["codex_start", "codex_send"], claude: ["claude_start", "claude_send"] },
+    signers: [],
   })
   const { spec: thread } = await sop(o, "summarize", { task: "Sum up the week." })
   const side = sideSpec({ ...o, workspace: NO_WORKSPACE, question: undefined, root: "/f" })

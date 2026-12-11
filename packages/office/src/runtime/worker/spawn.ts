@@ -253,6 +253,12 @@ export class Worker implements JobWorker {
     return this.#send({ type: hold ? "hold_notes" : "release_notes" })
   }
 
+  /** Gives the worker the labels others sign its run's inboxes with now (yian's `background.signers`), in place of
+   *  its job's; parked or not. False if the channel is closed. */
+  signers(labels: readonly string[]): Promise<boolean> {
+    return this.#send({ type: "signers", labels: [...labels] })
+  }
+
   /** Asks the worker to let its run go without stopping it, as the office does when it goes away: it detaches from its
    *  background calls, which stay open for the run's next advance, and exits. False if the channel is closed. */
   detach(): Promise<boolean> {

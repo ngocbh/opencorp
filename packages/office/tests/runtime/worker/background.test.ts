@@ -60,7 +60,7 @@ output: \${turns.output.said}
 `
 
 /** Whom the tests' background calls may not sign as. */
-const LABELS: BackgroundLabels = { people: ["minh", "Minh Tran"], reserved: {} }
+const LABELS: BackgroundLabels = { people: ["minh", "Minh Tran"], reserved: {}, signers: [] }
 
 /** A fresh temp root holding the worker tests' pin, the chat loop among its flows, and an empty runs folder. */
 function bgBase(): ReturnType<typeof base> {
@@ -143,11 +143,11 @@ test("a job's background labels reach the run's start: a label that reads as one
   const fake = await fakeLlm()
   const cases: [BackgroundLabels, string][] = [
     [
-      { people: ["minh", "Slow"], reserved: {} },
+      { people: ["minh", "Slow"], reserved: {}, signers: [] },
       "RangeError: tool `slow`'s label `slow` reads as `Slow`, one of the people",
     ],
     [
-      { people: ["minh"], reserved: { slow: ["terminal_run"] } },
+      { people: ["minh"], reserved: { slow: ["terminal_run"] }, signers: [] },
       "RangeError: tool `slow`'s label stem `slow` is reserved for terminal_run",
     ],
   ]
@@ -172,8 +172,8 @@ test("a job's background labels reach the run's advance: a label that reads as o
   expect(delivered.replies).toEqual([{ type: "deliver_reply", id: "go", seq: expect.any(Number) }])
   const before = fs.readFileSync(job.log, "utf8")
   const refusing: BackgroundLabels[] = [
-    { people: ["Slow"], reserved: {} },
-    { people: ["minh"], reserved: { slow: ["terminal_run"] } },
+    { people: ["Slow"], reserved: {}, signers: [] },
+    { people: ["minh"], reserved: { slow: ["terminal_run"] }, signers: [] },
   ]
   for (const background of refusing) {
     const again = new Noted(slowTool().tool)
@@ -204,6 +204,34 @@ async function movedCall(fake: FakeLLM, slow: ReturnType<typeof slowTool>) {
   expect(slow.calls).toEqual([{ callId: expect.any(String), attempt: 1, background: true }])
   return { job, worker, rec }
 }
+
+test("a job's signers keep its calls' labels off theirs, and a signers frame replaces them for a call that moves after", async () => {
+  const fake = await fakeLlm()
+  onTestFinished(() => fake.release())
+  const where = bgBase()
+  const registry = makeRegistry(openStore())
+  const slow = slowTool()
+  const job = await waitingLoop(where, new Noted(slow.tool))
+  fake.script(
+    { content: "", tool_calls: [{ name: "slow", arguments: {}, id: "c1" }] },
+    { content: "", tool_calls: [{ name: "slow", arguments: {}, id: "c2" }], hold: true },
+    { content: "Both moved." },
+  )
+  const rec = new Noted(slow.tool)
+  const go = advanceJob(job, { deliver: [said("go", "go")], background: { ...LABELS, signers: ["Slow 1"] } })
+  const worker = await registry.spawn(go, path.join(where.root, "sessions", "s1"), rec, { env: fake.env() })
+  // The first call moved before the second model call: its label skipped the one that reads as a signer's.
+  await fake.waitForRequests(2, 30_000)
+  expect(backgroundCalls(job.log).map((call) => call.label)).toEqual(["slow 2"])
+  // A sender who signs `slow 3` now: the call that moves next skips it too.
+  expect(await worker.signers(["slow 3"])).toBe(true)
+  // The frame is read before the held model call's answer, which went out after it.
+  await Bun.sleep(200)
+  fake.release()
+  await waitFor(() => rec.outcome !== null, { what: "the run call's end" })
+  expect(backgroundCalls(job.log).map((call) => call.label)).toEqual(["slow 2", "slow 4"])
+  expect(fake.requests()).toHaveLength(3)
+})
 
 test("a cancel of a background call reaches the office tool as cancelled, and the run goes on", async () => {
   const fake = await fakeLlm()
