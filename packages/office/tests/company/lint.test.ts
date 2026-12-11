@@ -2059,3 +2059,31 @@ test("a flow template's uses: resolve from its own folder, as Yian resolves them
   const read = JSON.stringify(flow.source)
   expect([read.includes("real: "), read.includes("decoy: ")]).toEqual([true, false])
 })
+
+test("a flow that calls a flow template, which Yian refuses as it refuses the template, is a flow that doesn't load", async () => {
+  // It has no hole of its own, so no filling makes it run: its aliases can't be known.
+  const caller = `id: caller
+name: caller
+uses:
+  triage: ./triage@1
+nodes:
+  go:
+    kind: call
+    call: triage
+    input:
+      issue: a bug
+output: \${go.output}
+`
+  const root = fillingCompany([], { "shared/flows/caller.yaml": caller })
+  const found = await withCode(root, "flow.aliases_unknown")
+  expect(found.map((issue) => [issue.path, issue.message.split(":")[0]])).toEqual([[
+    "shared/flows/caller.yaml",
+    "shared/flows/caller.yaml doesn't load, so its module aliases can't be known and no SOP starts until it does",
+  ]])
+  // So it refuses every SOP's start, as any flow that doesn't load does.
+  const sop = fillingCompany([{ flow: "../../shared/flows/acme_triage.yaml" }, { flow: "fine.yaml" }], {
+    "shared/flows/caller.yaml": caller,
+    "people/minh/fine.yaml": sopWith("fine"),
+  })
+  expect(codesOf(await lintSop(loadRepo(sop), "minh", "fine"))).toEqual(["flow.aliases_unknown"])
+})

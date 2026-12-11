@@ -8,8 +8,8 @@ import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
 import {
-  errno, fillingIdOf, FlowOutsideRepo, isFlowTemplate, loadConfined, MAX_MODULE_FILE, openHoles, outsideRoot,
-  readModuleBytes, resolvePath, type UnreadUse, type UsedModule,
+  errno, fillingIdOf, FlowOutsideRepo, loadConfined, MAX_MODULE_FILE, outsideRoot,
+  readModuleBytes, resolvePath, templateHoles, type UnreadUse, type UsedModule,
 } from "./flows.ts"
 import { type RepoIssue, repoIssue } from "./issues.ts"
 import { type CompanyRepo, profilePath } from "./loader.ts"
@@ -509,7 +509,7 @@ async function* flowRefIssues(
   try {
     flow = await loadConfined(repo.root, resolved, { modules, unread: unreadHere })
   } catch (error) {
-    const holes = isFlowTemplate(error) ? await openHoles(repo.root, resolved).catch(() => []) : []
+    const holes = await templateHoles(error, repo.root, resolved)
     if (holes.length > 0) {
       yield repoIssue(file, "person.flow_template", templateProblem(ref, holes, isMain))
       return
@@ -596,7 +596,7 @@ async function* sharedFlows(root: string, listed: ReadonlySet<string>): AsyncIte
       flow = await loadConfined(root, resolved)
     } catch (error) {
       // A flow template runs only as its fillings, whose loads count its modules.
-      if (isFlowTemplate(error)) continue
+      if ((await templateHoles(error, root, resolved)).length > 0) continue
       const [unknown] = aliasesUnknown([{ handle: null, ref }])
       // A refused start tells its message as it is, never a load error; here lint says why.
       yield { ...unknown!, message: `${unknown!.message}: ${loadProblem(error)}` }
@@ -1207,7 +1207,7 @@ async function companyModules(repo: CompanyRepo): Promise<{ modules: KnownModule
       await loadConfined(repo.root, resolved, { modules: used })
     } catch (error) {
       // A flow template never runs, so no alias of it is used but through a filling, which counts it.
-      if (!isFlowTemplate(error)) broken.push(flow)
+      if ((await templateHoles(error, repo.root, resolved)).length === 0) broken.push(flow)
       return
     }
     modules.push(...used.map((module) => known(repo.root, module)).filter((module) => module.problem === null))

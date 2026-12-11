@@ -292,9 +292,14 @@ async function templateModules(
   return { found, unread }
 }
 
-/** Whether `error` is Yian's refusal to load a flow template, a flow with a hole no filling filled. */
-export function isFlowTemplate(error: unknown): boolean {
-  return error instanceof LoadError && error.diagnostic.code === FLOW_TEMPLATE
+/**
+ * The holes the flow file at `file`, in the repo at `root`, leaves open when `error`, what loading it threw, is Yian's
+ * refusal to load a flow template (`openHoles`); none for any other error. Yian refuses a flow that calls a flow
+ * template with the same code, so a flow with no hole of its own is no flow template, and its load error stands.
+ */
+export async function templateHoles(error: unknown, root: string, file: string): Promise<string[]> {
+  if (!(error instanceof LoadError) || error.diagnostic.code !== FLOW_TEMPLATE) return []
+  return await openHoles(root, file).catch(() => [])
 }
 
 /**
@@ -304,7 +309,7 @@ export function isFlowTemplate(error: unknown): boolean {
  *
  * @throws What the read or Yian's inspect throws: the file can't be read, or its chain doesn't hold together.
  */
-export async function openHoles(root: string, file: string): Promise<string[]> {
+async function openHoles(root: string, file: string): Promise<string[]> {
   const top = resolvePath(root)
   const resolved = resolvePath(file)
   const shown = path.relative(top, resolved)
