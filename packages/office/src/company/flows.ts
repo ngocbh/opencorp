@@ -59,7 +59,8 @@ export function readFault(error: unknown): boolean {
 
 /**
  * Loads the flow at `file`; it and its `uses:` children load only from inside `root`, and their CODE
- * references and tool modules resolve only to files inside it.
+ * references and tool modules resolve only to files inside it. A child's ref resolves from the folder Yian names,
+ * that of the file that wrote it: a flow template's `uses:`, even when a filling fills it, from the template's folder.
  *
  * Each file loads at most once per call, however many `uses:` aliases name it. Nothing is kept between
  * calls, so a later call (lint reads the live clone) always reads the files again.
@@ -446,9 +447,10 @@ async function load(
   }
   const dir = path.dirname(resolved)
   const importing = new Set([...loading, resolved])
-  const childResolver = async (ref: string): Promise<ComposedFlow> => {
+  // Yian says which folder a ref resolves against: the flow template's, for a filling's `uses:`.
+  const childResolver = async (ref: string, _version: string | null, from: string): Promise<ComposedFlow> => {
     if (ref.includes("\0")) throw new RangeError(`${JSON.stringify(ref)}: embedded null byte`)
-    return await load(root, path.resolve(dir, ref + ".yaml"), importing, loaded, found, memoryTypes)
+    return await load(root, path.resolve(from, ref + ".yaml"), importing, loaded, found, memoryTypes)
   }
   const options = { childResolver, sourceLabel: shown, baseDir: dir, codeRoot: root, memoryTypes }
   if (doc === undefined) {

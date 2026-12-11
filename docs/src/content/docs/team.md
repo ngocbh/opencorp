@@ -158,7 +158,8 @@ fill:
 - `flow` may name a [filling](https://yian.readthedocs.io/flows/#fillings), which fills the `{{holes}}` of a flow
   template. Its `id` is the SOP's name, so leave out `name`, or give the same one; two fillings of one template are
   two SOPs, each with its own notes. A filling may fill another that leaves holes open, as your employee's fills the
-  company's, but the SOP must fill every hole: lint names each one left open.
+  company's, but the SOP must fill every hole: lint names each one left open. The template's `uses:` paths stay
+  relative to the template, wherever the filling is.
 - An SOP isn't a chat: a flow that takes `summary`, `history` and `turns`, the inputs a chat binds, can't be one.
 - Each input of an SOP's flow needs a type JSON describes (no `None`), since its start's form and your employee's
   `sop_start` are built from them.

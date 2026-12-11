@@ -653,6 +653,56 @@ test("a filling's SOP starts by its id: its thread runs the filled flow, its inp
   expect(h.store.getSession(thread.id)!.result).toBe("minh: PR 1 x4")
 })
 
+/** A child flow `helper` that answers as `who`; RELAY_TEMPLATE calls it as `./helper@1`. */
+function helperFlow(who: string): string {
+  return `id: helper
+name: helper
+version: "1"
+input:
+  change: !str
+nodes:
+  work:
+    kind: code
+    input:
+      change: \${input.change}
+    output: !str
+    code: |
+      return "${who}: " + inputs.change
+output: \${work.output}
+`
+}
+
+/** A flow template that hands its change, for `{{company}}`, to its child flow beside it. */
+const RELAY_TEMPLATE = `id: relay
+name: relay
+version: "1"
+uses:
+  helper: ./helper@1
+input:
+  change: !str
+nodes:
+  go:
+    kind: call
+    call: helper
+    input:
+      change: "{{company}} \${input.change}"
+output: \${go.output}
+`
+
+test("a filling's thread runs its flow template's own child flow, never one of that name beside the filling", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, {
+    "shared/flows/relay.yaml": RELAY_TEMPLATE,
+    "shared/flows/helper.yaml": helperFlow("real"),
+    "people/minh/sops/relay.yaml": "id: acme_relay\ntemplate: ../../../shared/flows/relay@1\nfill:\n  company: Acme\n",
+    "people/minh/sops/helper.yaml": helperFlow("decoy"),
+    "people/minh/person.yaml": minh({ sops: [{ flow: "summarize.yaml" }, { flow: "sops/relay.yaml" }] }),
+  })
+  const thread = await h.harness.startSop("acme_relay", { change: "PR 1" }, home(h))
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe("real: Acme PR 1")
+})
+
 test("the employee's start is checked the same way, and a refused one stores nothing and holds no key", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, CHECKED)

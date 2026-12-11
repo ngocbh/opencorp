@@ -4,7 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { writeYaml } from "../../src/company/flow_yaml.ts"
-import { MAX_FLOW_FILE, MAX_MODULE_FILE } from "../../src/company/flows.ts"
+import { loadConfined, MAX_FLOW_FILE, MAX_MODULE_FILE } from "../../src/company/flows.ts"
 import { lint, lintSop } from "../../src/company/lint.ts"
 import { loadRepo } from "../../src/company/loader.ts"
 import { assetToolName } from "../../src/company/naming.ts"
@@ -2002,4 +2002,60 @@ test("the module-alias rule counts a flow template's modules: a filling's SOP is
   const [issue] = await withCode(twice, "flow.module_aliases")
   expect(issue!.message).toBe("tool module shared/flows/crm.ts has two aliases: `crm` in shared/flows/triage.yaml and"
     + " `spare` in shared/flows/triage.yaml; tool rules name a module by its alias, so give it one alias in every flow")
+})
+
+/** A flow template in shared/flows/ that hands its issue, for `{{company}}`, to its child flow `./helper@1`. */
+const RELAY_TEMPLATE = `id: relay
+name: relay
+version: "1"
+uses:
+  helper: ./helper@1
+input:
+  issue: !str
+nodes:
+  go:
+    kind: call
+    call: helper
+    input:
+      issue: "{{company}} \${input.issue}"
+output: \${go.output}
+`
+
+/** A child flow `helper` that answers as `who`. */
+function helperFlow(who: string): string {
+  return `id: helper
+name: helper
+version: "1"
+input:
+  issue: !str
+nodes:
+  work:
+    kind: code
+    input:
+      issue: \${input.issue}
+    output: !str
+    code: |
+      return "${who}: " + inputs.issue
+output: \${work.output}
+`
+}
+
+test("a flow template's uses: resolve from its own folder, as Yian resolves them, never from its filling's", async () => {
+  const files = {
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "sops/relay.yaml" }] }),
+    "shared/flows/relay.yaml": RELAY_TEMPLATE,
+    "shared/flows/helper.yaml": helperFlow("real"),
+    "people/minh/sops/relay.yaml": filling("kai_relay", "../../../shared/flows/relay@1", { company: "Kai" }),
+  }
+  const root = makeCompany(files)
+  expect(await lint(loadRepo(root))).toEqual([])
+  expect(await lintSop(loadRepo(root), "minh", "kai_relay")).toEqual([])
+  // A helper beside the filling is never read: a broken one fails no lint, and a working one isn't the flow's child.
+  const broken = makeCompany({ ...files, "people/minh/sops/helper.yaml": "id: helper\nnodes: [" })
+  expect(await lint(loadRepo(broken))).toEqual([])
+  expect(await lintSop(loadRepo(broken), "minh", "kai_relay")).toEqual([])
+  const decoy = makeCompany({ ...files, "people/minh/sops/helper.yaml": helperFlow("decoy") })
+  const flow = await loadConfined(decoy, path.join(decoy, "people/minh/sops/relay.yaml"))
+  const read = JSON.stringify(flow.source)
+  expect([read.includes("real: "), read.includes("decoy: ")]).toEqual([true, false])
 })
