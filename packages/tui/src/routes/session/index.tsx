@@ -1968,8 +1968,11 @@ function UserMessage(props: {
           setNode(el)
         }}
         border={["left"]}
-        // An unread message, which the run's inbox still holds, is grey, as upstream's pending delivery.
-        borderColor={props.message.unread ? theme.border : (props.speakerColor ?? theme.secondary)}
+        // An unread message, which the run's inbox still holds, is grey, as upstream's pending delivery; so is one the
+        // chat never sent.
+        borderColor={
+          props.message.unread || props.message.not_sent ? theme.border : (props.speakerColor ?? theme.secondary)
+        }
         customBorderChars={SplitBorder.customBorderChars}
         marginTop={props.index === 0 ? 0 : 1}
       >
@@ -1995,6 +1998,9 @@ function UserMessage(props: {
                 {(file) => <text fg={theme.textMuted}>{fileLabel(file)}</text>}
               </For>
             </box>
+          </Show>
+          <Show when={props.message.not_sent}>
+            {(why) => <text fg={theme.warning}>not sent: {display(why())}</text>}
           </Show>
           <Show when={ctx.showTimestamps()}>
             <text fg={theme.textMuted}>{Locale.todayTimeOrDateTime(Date.parse(props.message.created_at))}</text>

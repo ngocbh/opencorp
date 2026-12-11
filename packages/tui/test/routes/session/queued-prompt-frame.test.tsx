@@ -424,3 +424,21 @@ test("someone else's queued message stays in the transcript, grey; the dock and 
     office.stop()
   }
 })
+
+test("a message the chat never sent stays in the transcript, saying why, with its image, not in the dock", async () => {
+  const why = "the chat ended over its cost cap"
+  const { office, app, s } = await boot((sid) => [
+    { ...message(sid, "M3", "user", "Also mention Rome."), not_sent: why },
+    withImage({ ...message(sid, "M4", "user", "Then book the hotel."), not_sent: why }),
+  ])
+  try {
+    office.updateSession(s.id, { status: "ended" })
+    const f = await app.until((f) => f.includes("Then book the hotel.") && rowsWith(f, `not sent: ${why}`) === 2)
+    expect(f).not.toContain("queued ·")
+    expect(at(f, `not sent: ${why}`).y).toBeGreaterThan(at(f, "Also mention Rome.").y)
+    expect(at(f, "a.png").y).toBeGreaterThan(at(f, "Then book the hotel.").y)
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
