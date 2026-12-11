@@ -25,9 +25,10 @@
  *  3 s refusals say to close the shell. With the shell in front and no marker, the shell is idle but unknown: the
  *  office waits. The markers carry the details: exit codes, the folder, the nonce chain, whether the drain ran. An
  *  `exec` of bash itself, or of a script bash runs, keeps the shell's name, start and program file, and passes as the
- *  shell. sh prints its markers as it expands its prompt, whose programs (the next nonce's `od`, and the check that
- *  keeps it out of programs' environments) bash's sh runs with job control, in groups of their own: so sh's markers
- *  are judged once that prompt has been expanded (`PS1`'s own marker shows), or after 2 s.
+ *  shell; in the Linux sandbox, where the shell runs sealed from a copy of its own (below), only an `exec` of that copy
+ *  (`$BASH`) does. sh prints its markers as it expands its prompt, whose programs (the next nonce's `od`, and the check
+ *  that keeps it out of programs' environments) bash's sh runs with job control, in groups of their own: so sh's
+ *  markers are judged once that prompt has been expanded (`PS1`'s own marker shows), or after 2 s.
  *
  *  **What the kernel can't tell apart:** the shell at its prompt from the shell running itself, in a builtin that reads
  *  the terminal (the owner's `read`, which a line typed then feeds) or between two of a line's programs (`ssh a; ssh
@@ -86,7 +87,9 @@
  *  environment, and the agent's line unsets it before it makes the next, so an `export` doesn't last. A sh left with
  *  `set -a` on takes no prompt until it's off. So no program the shell runs, the agent's or the owner's, can know it,
  *  unless it can read the shell's memory: on Linux with `kernel.yama.ptrace_scope` 0, or no Yama, any program of
- *  the user's can, and doctor warns. Code the shell runs itself can read it: the agent's command, which can use it
+ *  the user's can, but not in the sandbox, whose seccomp filter refuses ptrace and process_vm_readv and whose shell
+ *  runs sealed (`startOnTerminal`'s `sealed`), its `/proc/<pid>/mem` closed to every other process there; doctor warns
+ *  where the sandbox can't keep it. Code the shell runs itself can read it: the agent's command, which can use it
  *  only to forge the prompt after a Ctrl-C has reached it, as the office takes no other prompt while that command
  *  runs and its end names a fresh nonce; the owner's command; and a function or trap a command leaves, which changes
  *  how the shell runs and so can forge any marker, as a DEBUG trap can a command's end. A marker the office can't
@@ -173,11 +176,12 @@
  *  the record. Every other prompt, ssh's host-key question and Duo's menu among them, is the mode's to decide.
  *
  *  **What isn't guarded yet.** A password the owner types at a secret prompt can be read by other processes the agent
- *  started in the same terminal: a background process left over from an earlier command that reads the terminal, a
- *  process that traces the shell or ssh (ptrace), or a fake prompt the agent's command prints itself. Nothing in the
- *  shell stops that yet: only the commands the session lets run stand in the way. In ask mode the owner approves each
- *  command; in default mode, each one past the rules and the known read-only forms; in auto and dontAsk, the rules
- *  and Auto's check decide, and no one reads a command for this. */
+ *  started in the same terminal: a background process left over from an earlier command that reads the terminal, one
+ *  that reads ssh's memory (`/proc/<pid>/mem`, on Linux where Yama's `ptrace_scope` is 0: the sandbox refuses ptrace
+ *  and process_vm_readv, and seals the shell, but not the programs it runs), or a fake prompt the agent's command
+ *  prints itself. Nothing in the shell stops that yet: only the commands the session lets run stand in the way. In
+ *  ask mode the owner approves each command; in default mode, each one past the rules and the known read-only forms;
+ *  in auto and dontAsk, the rules and Auto's check decide, and no one reads a command for this. */
 import { randomBytes } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"

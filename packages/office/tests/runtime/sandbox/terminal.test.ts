@@ -6,15 +6,21 @@ import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { type PtyProcess, spawnPty } from "../../../src/platform.ts"
 import type { SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
 import { SAFE_PATH, startOnTerminal } from "../../../src/runtime/sandbox/run.ts"
+import { hostFilter } from "../../../src/runtime/sandbox/seccomp.ts"
 import { shortDir, waitFor } from "../../helpers.ts"
-import { gone, makePolicy, sandboxAvailable } from "./helpers.ts"
+import { EACCES, EPERM, gone, MEMORY_PROBE, makePolicy, ptraceOpen, sandboxAvailable } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
 
-/** Starts `argv` under `policy` on a new 80 × 24 terminal, collecting what it prints; with no `policy`, unsandboxed in
- *  `os.tmpdir()`. The test's end kills the terminal's group (a no-op once its leader exited), closes it and waits for
- *  its exit. */
-function onTerminal(policy: SandboxPolicy | null, argv: string[], track?: (pid: number) => () => void) {
+/** Starts `argv` under `policy` on a new 80 × 24 terminal, `sealed` or not, collecting what it prints; with no
+ *  `policy`, unsandboxed in `os.tmpdir()`. The test's end kills the terminal's group (a no-op once its leader exited),
+ *  closes it and waits for its exit. */
+function onTerminal(
+  policy: SandboxPolicy | null,
+  argv: string[],
+  track?: (pid: number) => () => void,
+  sealed = false,
+) {
   let output = ""
   const decoder = new TextDecoder()
   const onData = (chunk: Uint8Array) => {
@@ -23,7 +29,7 @@ function onTerminal(policy: SandboxPolicy | null, argv: string[], track?: (pid: 
   const pty: PtyProcess =
     policy === null
       ? spawnPty(argv, { cwd: os.tmpdir(), env: { PATH: SAFE_PATH, TERM: "xterm-256color" }, cols: 80, rows: 24, onData })
-      : startOnTerminal(policy, argv, { cols: 80, rows: 24, onData, track })
+      : startOnTerminal(policy, argv, { cols: 80, rows: 24, onData, track, sealed })
   onTestFinished(async () => {
     pty.kill("SIGKILL")
     pty.close()
@@ -158,5 +164,42 @@ test.skipIf(process.platform !== "linux" || PYTHON === null || !sandboxAvailable
     // Outside the sandbox, on a kernel that allows it, both TIOCSTIs push their byte; TIOCLINUX isn't a PTY's.
     if (kernelAllowsTiocsti()) expect(await pushResult(null)).toMatch(/^result b'k' \[0, 0, \d+\] b'xx'$/)
     expect(await pushResult(makePolicy().make())).toBe("result b'k' [1, 1, 1] b''")
+  },
+)
+
+/** What `MEMORY_PROBE` finds of the memory of a `/bin/sh` on `policy`'s terminal, `sealed` or not, that starts it: a
+ *  program reading the shell that started it. */
+async function readsItsShell(policy: SandboxPolicy, sealed: boolean): Promise<Record<string, number>> {
+  fs.writeFileSync(path.join(policy.workspace, "probe.py"), MEMORY_PROBE)
+  // Two commands, so the shell starts python as its child rather than becoming it.
+  const t = onTerminal(policy, ["/bin/sh", "-c", 'python3 -I probe.py "$$" attach; exit $?'], undefined, sealed)
+  expect(await t.pty.exited, t.output()).toBe(0)
+  return JSON.parse(t.output().match(/memory (\{.*\})/)![1]!)
+}
+
+test.skipIf(process.platform !== "linux" || PYTHON === null || !sandboxAvailable())(
+  "a sealed program on a terminal keeps its memory from the programs it starts: no maps, /proc/<pid>/mem, ptrace or " +
+    "process_vm_readv",
+  async () => {
+    const policy = makePolicy().make()
+    expect(await readsItsShell(policy, true)).toEqual({ maps: EACCES, open: EACCES, vm: EPERM, ptrace: EPERM })
+    // Unsealed, the seccomp filter still refuses ptrace and process_vm_readv; but where Yama lets a program read its
+    // parent, /proc/<pid>/mem is open to it, which no filter can tell from another open.
+    const unsealed = await readsItsShell(policy, false)
+    if (hostFilter().program !== null) expect(unsealed).toMatchObject({ vm: EPERM, ptrace: EPERM })
+    if (ptraceOpen()) expect(unsealed).toMatchObject({ maps: 0, open: 0, read: 64 })
+  },
+)
+
+test.skipIf(process.platform !== "linux" || !sandboxAvailable())(
+  "a sealed program runs from its own copy, which no one can read, under its own name",
+  async () => {
+    const script =
+      'echo "[$0]"; ps -o comm= -p $$; ls -l "$0" | cut -c1-10; cat "$0" >/dev/null 2>&1; echo "[cat $?]"; ' +
+      "head -1 /proc/self/status; ls /proc/$$/fd >/dev/null 2>&1; echo \"[fd $?]\"; exit 0"
+    const t = onTerminal(makePolicy().make(), ["/bin/sh", "-c", script], undefined, true)
+    expect(await t.pty.exited, t.output()).toBe(0)
+    const lines = t.output().split("\r\n")
+    expect(lines.slice(0, 6)).toEqual(["[/run/sealed/sh]", "sh", "---x--x--x", "[cat 1]", "Name:\thead", "[fd 2]"])
   },
 )

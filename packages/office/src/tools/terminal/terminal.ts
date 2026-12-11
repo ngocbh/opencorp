@@ -77,7 +77,7 @@ export type TerminalShells =
   | {
       readonly kind: "pty"
       readonly sandbox: SandboxPolicy | SshPolicy | null
-      /** Starts argv on a PTY in `sandbox`: `startOnTerminal`, or `spawnPty` when there is none. */
+      /** Starts argv on a PTY in `sandbox`: `startOnTerminal`, sealed, or `spawnPty` when there is none. */
       readonly start: ShellHost["start"]
       /** A shell's environment (`ShellHost.env`). */
       readonly env: Record<string, string>

@@ -161,14 +161,16 @@ function stoppedShells(why: string): TerminalShells {
   return { kind: "pty", sandbox: null, start: refuse, env: {} }
 }
 
-/** PTY shells in `sandbox`: its env and `TERM`, with the visit's ssh wrapper first on `PATH` and the agent's config. */
+/** PTY shells in `sandbox`: its env and `TERM`, with the visit's ssh wrapper first on `PATH` and the agent's config.
+ *  Each shell is sealed, so no program it starts reads its memory, and with it the nonces of its markers. */
 function sandboxed(paths: ReachPaths, sandbox: SshPolicy, tmpdir: string): TerminalShells {
   return {
     kind: "pty",
     sandbox,
     start: (argv, io) => {
       startsIn(tmpdir)
-      return startOnTerminal(sandbox, argv, { cols: io.cols, rows: io.rows, onData: io.onData, env: io.env })
+      const { cols, rows, onData, env } = io
+      return startOnTerminal(sandbox, argv, { cols, rows, onData, env, sealed: true })
     },
     env: { ...scrubbedEnv(sandbox), TERM: "xterm-256color", ...sshVars(paths) },
   }

@@ -194,7 +194,7 @@ export function command(
   platform: string = process.platform,
   nproc?: number | null,
 ): string[] {
-  return runner(policy, argv, canary, platform, false, nproc)
+  return runner(policy, argv, canary, platform, { tty: false }, nproc)
 }
 
 // Runs on a terminal call's terminal: reads that terminal's path (the PTY slave on its input) and execs sandbox-exec
@@ -203,33 +203,38 @@ export function command(
 const TTY_SCRIPT = 't=$(/usr/bin/tty) || exit 1; p=$1; shift; exec /usr/bin/sandbox-exec -D "TTY=$t" -p "$p" "$@"'
 
 /** `command` for a call that keeps the terminal it is started on (see bwrap's and Seatbelt's `tty`): bubblewrap
- *  starts no new session, and on macOS a shell passes the terminal's path to the profile. */
+ *  starts no new session, and on macOS a shell passes the terminal's path to the profile. A `sealed` call's first
+ *  program, by its absolute path, keeps its memory from every other process in the sandbox (`bwrap.CallOptions`);
+ *  macOS needs no seal, as it has no `/proc` and Seatbelt's profile lets no process take another's task port. */
 export function terminalCommand(
   policy: CallPolicy,
   argv: readonly string[],
   canary?: string,
   platform: string = process.platform,
   nproc?: number | null,
+  sealed = false,
 ): string[] {
-  return runner(policy, argv, canary, platform, true, nproc)
+  return runner(policy, argv, canary, platform, { tty: true, sealed }, nproc)
 }
 
-/** `command`'s argv, or `terminalCommand`'s with `tty`, each from the SSH-only builders for an `SshPolicy`. */
+/** `command`'s argv, or `terminalCommand`'s with `tty` (and `sealed`), each from the SSH-only builders for an
+ *  `SshPolicy`. */
 function runner(
   policy: CallPolicy,
   argv: readonly string[],
   canary: string | undefined,
   platform: string,
-  tty: boolean,
+  call: { tty: boolean; sealed?: boolean },
   nproc?: number | null,
 ): string[] {
   let sandboxed: string[]
   const ssh = isSsh(policy)
+  const { tty, sealed = false } = call
   if (platform === "darwin") {
     const text = ssh ? sshProfile(policy, { canary, tty }) : profile(policy, { canary, tty })
     sandboxed = tty ? ["/bin/sh", "-c", TTY_SCRIPT, "sh", text, ...argv] : ["/usr/bin/sandbox-exec", "-p", text, ...argv]
   } else if (platform.startsWith("linux")) {
-    const options = { tty, ...(hostFilter().program === null ? {} : { seccomp: FILTER_FD }) }
+    const options = { tty, sealed, ...(hostFilter().program === null ? {} : { seccomp: FILTER_FD }) }
     sandboxed = ssh ? bwrap.sshCommand(policy, argv, options) : bwrap.command(policy, argv, options)
   } else throw new SandboxUnavailable(`no sandbox for platform ${JSON.stringify(platform)}`)
   const n = nproc === undefined ? callCap() : nproc
@@ -457,7 +462,8 @@ function holdGitFor(policy: CallPolicy): (() => void) | undefined {
 
 /** Starts `argv` under `policy` on a new PTY, keeping that terminal (see `terminalCommand`), in the workspace (an
  *  SSH-only call: its temp folder), with `scrubbedEnv` plus `TERM` (`xterm-256color`) and `env`; on Linux under the
- *  sandbox's seccomp filter, which refuses TIOCSTI on that terminal (`filterInput`). `track` records it
+ *  sandbox's seccomp filter, which refuses TIOCSTI on that terminal (`filterInput`), and, with `sealed`, its first
+ *  program's memory kept from the processes it starts (`terminalCommand`). `track` records it
  *  for the start-up reaper, as `run` does. The caller ends it with `kill`; the terminal closes by itself once the
  *  call ends (see `PtyProcess.exited`), or earlier with `close`. Once the leader exits, its group is killed and, on
  *  macOS, the canary's sweep runs, as `run`'s do; then `track`'s cleanup runs, and only then does `exited` resolve
@@ -472,9 +478,10 @@ export function startOnTerminal(
     onData(chunk: Uint8Array): void
     env?: Record<string, string>
     track?: (pid: number) => () => void
+    sealed?: boolean
   },
 ): PtyProcess {
-  const { cols, rows, onData, env = {}, track } = options
+  const { cols, rows, onData, env = {}, track, sealed = false } = options
   const canary = process.platform === "darwin" ? new Canary(writableDirs(policy)) : undefined
   let releaseGit: (() => void) | undefined
   let filter: number | undefined
@@ -482,7 +489,7 @@ export function startOnTerminal(
   try {
     releaseGit = holdGitFor(policy)
     filter = process.platform === "linux" ? filterInput() : undefined
-    pty = spawnPty(terminalCommand(policy, argv, canary?.allowed), {
+    pty = spawnPty(terminalCommand(policy, argv, canary?.allowed, process.platform, undefined, sealed), {
       cwd: workDir(policy),
       env: { ...scrubbedEnv(policy), TERM: "xterm-256color", ...env },
       cols,

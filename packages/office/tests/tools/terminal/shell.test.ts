@@ -13,7 +13,9 @@ import { ModelView } from "../../../src/tools/terminal/output.ts"
 import { InstrumentRecord, readRecord } from "../../../src/tools/terminal/record.ts"
 import { PtyShell, type ShellHost, type ShellState } from "../../../src/tools/terminal/shell.ts"
 import { waitFor } from "../../helpers.ts"
-import { ended, makePolicy, ownSleepers, sandboxAvailable } from "../../runtime/sandbox/helpers.ts"
+import {
+  EACCES, EPERM, ended, MEMORY_PROBE, makePolicy, ownSleepers, ptraceOpen, sandboxAvailable,
+} from "../../runtime/sandbox/helpers.ts"
 
 setDefaultTimeout(30_000)
 
@@ -28,11 +30,12 @@ const plain =
     env: { PATH: `${fake ? `${fake.bin}:` : ""}/usr/bin:/bin`, TERM: "xterm-256color", HOME: dir },
   })
 
-/** A PTY in the sandbox, with a writable workspace and its env. */
+/** A PTY in the sandbox, with a writable workspace and its env, its shell sealed as the office's are. */
 const sandboxed: Start = () => {
   const policy = makePolicy().make()
   return {
-    start: (argv, { cols, rows, onData, env }) => startOnTerminal(policy, argv, { cols, rows, onData, env }),
+    start: (argv, { cols, rows, onData, env }) =>
+      startOnTerminal(policy, argv, { cols, rows, onData, env, sealed: true }),
     env: { ...scrubbedEnv(policy), TERM: "xterm-256color" },
   }
 }
@@ -1646,20 +1649,43 @@ function kernelAllowsTiocsti(): boolean {
   }
 }
 
-/** A shell, in the sandbox or not, with the folder its commands start in. */
-async function shellIn(sandbox: boolean): Promise<{ t: Awaited<ReturnType<typeof openShell>>; cwd: string }> {
+/** A shell, in the sandbox (sealed, as the office's are, with `readOnly` mounted too) or not, with the folder its
+ *  commands start in. */
+async function shellIn(
+  sandbox: boolean,
+  readOnly: readonly string[] = [],
+): Promise<{ t: Awaited<ReturnType<typeof openShell>>; cwd: string }> {
   if (!sandbox) {
     const t = await openShell()
     return { t, cwd: t.dir }
   }
   const { ws, make } = makePolicy()
-  const policy = make()
+  const policy = make({ readOnly })
   const start: Start = () => ({
-    start: (argv, { cols, rows, onData, env }) => startOnTerminal(policy, argv, { cols, rows, onData, env }),
+    start: (argv, { cols, rows, onData, env }) =>
+      startOnTerminal(policy, argv, { cols, rows, onData, env, sealed: true }),
     env: { ...scrubbedEnv(policy), TERM: "xterm-256color" },
   })
   return { t: await openShell({ start }), cwd: ws }
 }
+
+/** What `MEMORY_PROBE`, run as the agent's command in a shell in the sandbox or not, finds of the shell's memory
+ *  (`attach`: it tries ptrace too, which only the sandbox's are given). */
+async function readsTheShell(sandbox: boolean, attach: boolean): Promise<Record<string, number>> {
+  const { t, cwd } = await shellIn(sandbox)
+  fs.writeFileSync(path.join(cwd, "probe.py"), MEMORY_PROBE)
+  const reply = await t.shell.run(`python3 -I probe.py $$${attach ? " attach" : ""}`, 10_000)
+  expect(reply, reply.output).toMatchObject({ status: "idle", exit: 0 })
+  return JSON.parse(reply.output.match(/memory (\{.*\})/)![1]!)
+}
+
+test.skipIf(process.platform !== "linux" || PYTHON === null || !ptraceOpen())(
+  "unsandboxed, where Yama lets it, a program the agent's command starts reads the shell's memory",
+  async () => {
+    // What the sealed shell stops: its stack, where a nonce passes, read as the shell's child.
+    expect(await readsTheShell(false, false)).toEqual({ maps: 0, open: 0, read: 64, vm: 0 })
+  },
+)
 
 /** Python the agent's command leaves in the background: once the owner's program holds the terminal (`owner-ready`
  *  shows), it tries to push `INJECTED\r` into it with TIOCSTI, on its input and on /dev/tty, and to paste with
@@ -1754,6 +1780,37 @@ describe.skipIf(process.platform !== "linux" || !sandboxAvailable())("in the san
     expect(t.shell.state()).toMatchObject({ status: "idle", exit: 0 })
     const piped = await t.shell.run("yes | head -3 | tr y Y", 5000)
     expect(piped).toMatchObject({ status: "idle", exit: 0, output: "$ yes | head -3 | tr y Y\nY\nY\nY\n" })
+  })
+
+  test.skipIf(PYTHON === null)(
+    "a program the agent's command starts can't read the shell's memory: no maps, /proc/<pid>/mem, ptrace or " +
+      "process_vm_readv",
+    async () => {
+      expect(await readsTheShell(true, true)).toEqual({ maps: EACCES, open: EACCES, vm: EPERM, ptrace: EPERM })
+    },
+  )
+
+  test("the sealed shell runs ps, reads /proc/self, substitutes processes, runs Python and a JS runtime", async () => {
+    // The runtime these tests run on stands in for Node where the system has none.
+    const node = Bun.which("node", { PATH: "/usr/bin:/bin" })
+    const runtime = node ?? fs.realpathSync(process.execPath)
+    const { t } = await shellIn(true, node === null ? [runtime] : [])
+    const flags = node === null ? " --no-install --no-env-file --config=/dev/null" : ""
+    const js =
+      'console.log(require("node:fs").readFileSync("/proc/self/stat", "latin1").split(" ")[0] === String(process.pid))'
+    const command = [
+      "ps -o comm= -p $$",
+      "head -1 /proc/self/status",
+      "cat <(echo substituted)",
+      ...(PYTHON === null ? [] : [`python3 -I -c 'print(open("/proc/self/status").readline().split()[1])'`]),
+      `${shQuote(runtime)}${flags} -e ${shQuote(js)}`,
+      "ls -d /proc/self/fd/0",
+    ].join("; ")
+    const reply = await t.shell.run(command, 10_000)
+    expect(reply, reply.output).toMatchObject({ status: "idle", exit: 0 })
+    expect(reply.output.split("\n").slice(1, -1)).toEqual([
+      "bash", "Name:\thead", "substituted", ...(PYTHON === null ? [] : ["python3"]), "true", "/proc/self/fd/0",
+    ])
   })
 
   test("stty, tput, tty and less work on the shared terminal", async () => {

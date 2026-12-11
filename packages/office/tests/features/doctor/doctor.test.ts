@@ -36,7 +36,7 @@ import { git, makeCompany, person } from "../../company/helpers.ts"
 import { CEO, giveDevice, makeOffice, served } from "../../server/helpers.ts"
 import { fifo, isGone, ps, shortDir, tempDir, waitFor } from "../../helpers.ts"
 import { runStarted } from "../../runtime/runs/helpers.ts"
-import { sandboxAvailable } from "../../runtime/sandbox/helpers.ts"
+import { ptraceOpen, sandboxAvailable } from "../../runtime/sandbox/helpers.ts"
 import { makeHost, Runner, standIn } from "../setup/helpers.ts"
 import { harnessTemp } from "../../../src/features/codex/thread.ts"
 import { harnessRoot } from "../../../src/runtime/sandbox/harness_temp.ts"
@@ -114,6 +114,7 @@ function runChecks(
     ptraceScope,
     seccompProblem,
     legacyTiocsti,
+    shellMemory,
   }: {
     runner?: Runner
     answers?: boolean
@@ -128,6 +129,7 @@ function runChecks(
     ptraceScope?: () => string | null
     seccompProblem?: () => string | null
     legacyTiocsti?: () => string | null
+    shellMemory?: () => Promise<string | null>
   } = {},
 ): Promise<Check[]> {
   const host = makeHost(dir, runner, { answers: async () => answers, locked, platform })
@@ -148,6 +150,7 @@ function runChecks(
     ...(ptraceScope ? { ptraceScope } : {}),
     ...(seccompProblem ? { seccompProblem } : {}),
     ...(legacyTiocsti ? { legacyTiocsti } : {}),
+    ...(shellMemory ? { shellMemory } : {}),
   })
 }
 
@@ -1335,45 +1338,98 @@ test("doctor's terminal line says a sandboxed program runs on a terminal", async
   expect(names[names.indexOf("sandbox") + 1]).toBe("terminal")
 })
 
-test("on Linux, doctor warns when a program can read the memory of the shell that runs it (ptrace_scope 0, or no Yama)", () => {
+test("on Linux, doctor warns when a program can read its shell's memory: ptrace_scope 0 or no Yama, unsealed", () => {
   const reads =
     "a program your employee's command starts can read its shell's memory, and with it the nonces that say where " +
     "a command ends and that the prompt is back, so it can fake them while the shell itself holds its terminal"
-  expect(doctor.ptraceCheck("linux", "0\n")).toEqual({
+  const why = "the sandbox loads no seccomp filter (no filter here)"
+  expect(doctor.ptraceCheck("linux", "0\n", why)).toEqual({
     name: "ptrace",
     status: "warn",
     detail:
-      `kernel.yama.ptrace_scope is 0: ${reads}; set it to 1 (\`sudo sysctl kernel.yama.ptrace_scope=1\`, and ` +
-      "`kernel.yama.ptrace_scope = 1` in a file in /etc/sysctl.d to keep it)",
+      `kernel.yama.ptrace_scope is 0 and ${why}: ${reads}; set it to 1 (\`sudo sysctl kernel.yama.ptrace_scope=1\`, ` +
+      "and `kernel.yama.ptrace_scope = 1` in a file in /etc/sysctl.d to keep it)",
   })
   // A kernel without Yama limits ptrace no more than 0 does.
-  expect(doctor.ptraceCheck("linux", null)).toEqual({
+  expect(doctor.ptraceCheck("linux", null, why)).toEqual({
     name: "ptrace",
     status: "warn",
     detail:
-      `this kernel has no Yama (no /proc/sys/kernel/yama/ptrace_scope): ${reads}; a kernel with Yama, at ` +
+      `this kernel has no Yama (no /proc/sys/kernel/yama/ptrace_scope) and ${why}: ${reads}; a kernel with Yama, at ` +
       "ptrace_scope 1, stops it",
   })
+  // The sandbox keeps the shell's memory from them.
+  const kept =
+    "the sandbox keeps a shell's memory from the programs your employee's command starts: it refuses ptrace and " +
+    "process_vm_readv, and no other process may open the shell's /proc/<pid>/mem"
+  expect(doctor.ptraceCheck("linux", "0\n", null)).toEqual({
+    name: "ptrace",
+    status: "ok",
+    detail: `kernel.yama.ptrace_scope is 0, but ${kept}`,
+  })
+  expect(doctor.ptraceCheck("linux", null, null)).toEqual({
+    name: "ptrace",
+    status: "ok",
+    detail: `this kernel has no Yama (no /proc/sys/kernel/yama/ptrace_scope), but ${kept}`,
+  })
   for (const scope of ["1\n", "2\n", "3\n"]) {
-    expect(doctor.ptraceCheck("linux", scope)).toEqual({
-      name: "ptrace",
-      status: "ok",
-      detail: `kernel.yama.ptrace_scope is ${scope.trim()}: no program can read the memory of the shell that runs it`,
-    })
+    for (const sandbox of [why, null]) {
+      expect(doctor.ptraceCheck("linux", scope, sandbox)).toEqual({
+        name: "ptrace",
+        status: "ok",
+        detail: `kernel.yama.ptrace_scope is ${scope.trim()}: no program can read the memory of the shell that runs it`,
+      })
+    }
   }
   // macOS lets no program read another's memory without the system's leave.
-  expect(doctor.ptraceCheck("darwin", "0")).toBeNull()
+  expect(doctor.ptraceCheck("darwin", "0", why)).toBeNull()
 })
 
 test("doctor's ptrace line follows the terminal's, on Linux only", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir)
-  const linux = await runChecks(dir, paths, { platform: "linux", ptraceScope: () => "0\n" })
+  const readable = async () => "a program a sandboxed shell starts can open the shell's /proc/<pid>/mem"
+  const linux = await runChecks(dir, paths, { platform: "linux", ptraceScope: () => "0\n", shellMemory: readable })
   const names = linux.map((c) => c.name)
   expect(names[names.indexOf("terminal") + 1]).toBe("ptrace")
   expect(byName(linux).ptrace!.status).toBe("warn")
   expect(doctor.exitCode(linux.filter((c) => c.name === "ptrace"))).toBe(0)
   expect(byName(await runChecks(dir, paths, { ptraceScope: () => "0\n" })).ptrace).toBeUndefined()
+})
+
+test("at ptrace_scope 0, the ptrace line takes the sandbox line's word, then its filter's, then a probe's", async () => {
+  const dir = tempDir()
+  const paths = await onboarded(dir)
+  let probes = 0
+  const probed = (answer: string | null) => async () => {
+    probes++
+    return answer
+  }
+  const linux = { platform: "linux" as const, ptraceScope: () => "0\n", seccompProblem: () => null }
+  const line = async (options: Parameters<typeof runChecks>[2]) =>
+    byName(await runChecks(dir, paths, { ...linux, ...options })).ptrace!
+  // The filter loads and the probe finds the shell's memory closed: ok.
+  expect(await line({ shellMemory: probed(null) })).toMatchObject({
+    status: "ok",
+    detail: expect.stringContaining(", but the sandbox keeps a shell's memory"),
+  })
+  expect(probes).toBe(1)
+  const readable = "a program a sandboxed shell starts can open the shell's /proc/<pid>/mem (fs.suid_dumpable is 1)"
+  expect((await line({ shellMemory: probed(readable) })).detail).toStartWith(
+    `kernel.yama.ptrace_scope is 0 and ${readable}: `,
+  )
+  expect(probes).toBe(2)
+  // No filter, or no sandbox: no probe runs.
+  expect((await line({ seccompProblem: () => "no filter here", shellMemory: probed(null) })).detail).toStartWith(
+    "kernel.yama.ptrace_scope is 0 and the sandbox loads no seccomp filter (no filter here): ",
+  )
+  const broken = { probe: async () => "bwrap: setting up uid map: Permission denied", shellMemory: probed(null) }
+  expect((await line(broken)).detail).toStartWith(
+    "kernel.yama.ptrace_scope is 0 and the sandbox doesn't run (see the sandbox line): ",
+  )
+  // Yama at 1 needs no probe either.
+  expect((await line({ ptraceScope: () => "1\n", shellMemory: probed("unused") })).status).toBe("ok")
+  expect(probes).toBe(2)
 })
 
 test("on Linux, doctor warns when the sandbox loads no seccomp filter and the kernel lets a program type into its terminal", () => {
@@ -2785,6 +2841,18 @@ test.skipIf(!sandboxAvailable())("the sandbox probe runs the file helper under i
 test.skipIf(!sandboxAvailable())("the terminal probe runs a sandboxed program on a terminal of its own", async () => {
   expect(await doctor.terminalProblem()).toBeNull()
 })
+
+test.skipIf(process.platform !== "linux" || !sandboxAvailable())(
+  "the shell-memory probe finds a sealed shell closed to its child, an unsealed one open where Yama allows",
+  async () => {
+    expect(await doctor.shellMemoryProblem()).toBeNull()
+    if (ptraceOpen()) {
+      expect(await doctor.shellMemoryProblem(false)).toStartWith(
+        "a program a sandboxed shell starts can open the shell's /proc/<pid>/mem",
+      )
+    }
+  },
+)
 
 test("a helper inside the office home fails the sandbox check", async () => {
   // The checkout root holds the helper's source, so no sandboxed call is ever made.

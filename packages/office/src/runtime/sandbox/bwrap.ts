@@ -33,6 +33,14 @@ export const SSH_SYSTEM_FILES: readonly string[] = [
   "/var/lib/sss/pubconf/krb5.include.d",
   "/var/lib/sss/pipes/nss",
 ]
+/** Where a `sealed` call's first program runs from: a tmpfs of the call's own, which no other sandbox sees. Not under
+ *  `/run/opencorp`, where the SSH-only sandbox keeps the real ssh. */
+export const SEALED_DIR = "/run/sealed"
+/** What a `sealed` call runs first, in the sandbox, as `/bin/sh -c`, with its argv after `sh`: it copies the program
+ *  at `$1` into `SEALED_DIR`, under the program's own name, so no one may read it, and execs that copy with the rest of
+ *  the argv; a copy that fails ends the call instead. */
+export const SEAL_SCRIPT =
+  `p=$1; shift; c=${SEALED_DIR}/\${p##*/}; /bin/cp -- "$p" "$c" && /bin/chmod 0111 "$c" && exec "$c" "$@"`
 
 /**
  * Returns the `bwrap` argv that runs `argv` under `policy`.
@@ -50,7 +58,8 @@ export const SSH_SYSTEM_FILES: readonly string[] = [
  * into it, to whatever program the owner runs there, their ssh included. The sandbox's seccomp filter stops that
  * (`seccomp.ts`: it refuses TIOCSTI and TIOCLINUX), as Linux 6.2's `dev.tty.legacy_tiocsti` off does: bubblewrap
  * reads it from the descriptor `seccomp`, which the spawn hands it, and closes it before the call runs. A call given
- * `seccomp` but not that descriptor fails to start.
+ * `seccomp` but not that descriptor fails to start. A `sealed` call keeps its first program's memory from every other
+ * process in the sandbox (see `CallOptions`).
  */
 export function command(policy: SandboxPolicy, argv: readonly string[], options: CallOptions = {}): string[] {
   const args = system({ ...options, network: policy.network, files: SYSTEM_FILES })
@@ -64,14 +73,14 @@ export function command(policy: SandboxPolicy, argv: readonly string[], options:
   }
   // The tmpfs root holds only mount points; read-only, so writes outside the
   // binds fail instead of landing in a throwaway directory.
-  return [...args, "--remount-ro", "/", "--chdir", ws, "--", ...argv]
+  return [...args, "--remount-ro", "/", "--chdir", ws, "--", ...callArgv(argv, options)]
 }
 
 /**
  * Returns the `bwrap` argv that runs `argv` under the SSH-only `policy`.
  *
  * The call shares the host's network and otherwise gets what `command` gives a call: its own namespaces, `/proc`
- * and `/dev`, a new session unless `tty`, and the seccomp filter at `seccomp`. It sees the system paths and
+ * and `/dev`, a new session unless `tty`, the seccomp filter at `seccomp`, and `sealed`. It sees the system paths and
  * `SSH_SYSTEM_FILES` read-only, the policy's copies of the system's ssh config over the originals, then the policy's
  * read-only paths, its writable files over them (so `~/.ssh/known_hosts` takes writes inside the read-only `~/.ssh`),
  * a test's own folder read-write, its sockets read-only, and its temp folder, where it starts; then, with a wrapper,
@@ -94,21 +103,43 @@ export function sshCommand(policy: SshPolicy, argv: readonly string[], options: 
   args.push("--bind", policy.tmpdir, policy.tmpdir)
   // Last, so no folder mounted later covers them: the real ssh where the wrapper runs it, and the wrapper over the rest.
   for (const [source, target] of policy.sshOver) args.push("--ro-bind", source, target)
-  return [...args, "--remount-ro", "/", "--chdir", policy.tmpdir, "--", ...argv]
+  return [...args, "--remount-ro", "/", "--chdir", policy.tmpdir, "--", ...callArgv(argv, options)]
 }
 
-/** How a call runs: on the terminal it was started on (`tty`), and with the seccomp filter bubblewrap reads from the
- *  descriptor `seccomp`. */
+/** How a call runs: on the terminal it was started on (`tty`), with the seccomp filter bubblewrap reads from the
+ *  descriptor `seccomp`, and `sealed`.
+ *
+ *  A `sealed` call's first program, named by its absolute path, runs from a copy that no one may read, in a tmpfs of
+ *  the call's own (`SEALED_DIR`, `SEAL_SCRIPT`). Linux makes a process that runs a file it can't read non-dumpable,
+ *  and only a process with `CAP_SYS_PTRACE` over it may then trace it, which nothing in the sandbox has. So no other
+ *  process in the sandbox, its own children included, can read or write its memory, through `/proc/<pid>/mem`,
+ *  `ptrace` or `process_vm_readv`, or open its other `/proc/<pid>/` files that need that (`maps`, `environ`, `fd`,
+ *  `exe`), even where Yama's `ptrace_scope` is 0. The terminal's shell is sealed, so no program it starts reads the
+ *  nonces of its markers. It holds while `fs.suid_dumpable` isn't 1 (0, the default, or 2); an `exec` of another
+ *  program, the system's bash included, isn't sealed. The office, which owns the user namespace bubblewrap makes,
+ *  still reads where the program's `/proc/<pid>/exe` leads. */
 export interface CallOptions {
   tty?: boolean
   seccomp?: number
+  sealed?: boolean
+}
+
+/** `argv`, which a `sealed` call runs through `SEAL_SCRIPT`; throws when a sealed call's program isn't an absolute
+ *  path. */
+function callArgv(argv: readonly string[], options: CallOptions): readonly string[] {
+  if (!options.sealed) return argv
+  const program = argv[0] ?? ""
+  if (!program.startsWith("/")) {
+    throw new Error(`a sealed call's program must be an absolute path, not ${JSON.stringify(program)}`)
+  }
+  return ["/bin/sh", "-c", SEAL_SCRIPT, "sh", ...argv]
 }
 
 /** The start of every call's argv: the namespaces, a new session unless `tty`, the seccomp filter at `seccomp`, the
  *  network only if `network`, the system directories, `files` (and `NETWORK_PATHS` with the network) read-only,
- *  `/proc` and `/dev`. */
+ *  `/proc`, `/dev` and, for a `sealed` call, its tmpfs at `SEALED_DIR`. */
 function system(options: CallOptions & { network: boolean; files: readonly string[] }): string[] {
-  const { tty = false, seccomp, network, files } = options
+  const { tty = false, seccomp, sealed = false, network, files } = options
   const args = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"]
   if (!tty) args.push("--new-session")
   if (seccomp !== undefined) args.push("--seccomp", String(seccomp))
@@ -119,6 +150,7 @@ function system(options: CallOptions & { network: boolean; files: readonly strin
   }
   for (const p of [...files, ...(network ? NETWORK_PATHS : [])]) args.push("--ro-bind-try", p, p)
   args.push("--proc", "/proc", "--dev", "/dev")
+  if (sealed) args.push("--tmpfs", SEALED_DIR)
   return args
 }
 

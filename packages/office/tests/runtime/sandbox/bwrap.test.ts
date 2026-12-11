@@ -2,7 +2,10 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "bun:test"
-import { command, holdGit, sshCommand, SYSTEM_DIRS } from "../../../src/runtime/sandbox/bwrap.ts"
+import {
+  command, holdGit, SEAL_SCRIPT, SEALED_DIR, sshCommand, SYSTEM_DIRS,
+} from "../../../src/runtime/sandbox/bwrap.ts"
+import { REAL_SSH } from "../../../src/runtime/sandbox/ssh_policy.ts"
 import type { Helper } from "../../../src/platform.ts"
 import { goldenPolicy, goldenSshPolicy, makePolicy } from "./helpers.ts"
 
@@ -384,6 +387,46 @@ test("a call given the seccomp filter's descriptor has bubblewrap read it there,
     expect(sshCommand(ssh, SHELL, { tty, seccomp: 3 })).toContain("--seccomp")
   }
   expect(command(make(), SHELL)).not.toContain("--seccomp")
+})
+
+test("a sealed call gets a tmpfs of its own and runs its first program from an execute-only copy there", () => {
+  const { make } = b1Layout()
+  const policy = make()
+  const ssh = goldenSshPolicy(SSH)
+  const argv = ["/bin/bash", "--noprofile", "-i"]
+  for (const tty of [false, true]) {
+    for (const [sealed, plain] of [
+      [command(policy, argv, { tty, seccomp: 3, sealed: true }), command(policy, argv, { tty, seccomp: 3 })],
+      [sshCommand(ssh, argv, { tty, sealed: true }), sshCommand(ssh, argv, { tty })],
+    ]) {
+      // The tmpfs comes right after /dev, before anything the policy mounts; the call's argv becomes the seal's.
+      const dev = plain!.indexOf("--dev") + 2
+      const end = plain!.indexOf("--")
+      expect(sealed).toEqual([
+        ...plain!.slice(0, dev),
+        "--tmpfs", SEALED_DIR,
+        ...plain!.slice(dev, end + 1),
+        "/bin/sh", "-c", SEAL_SCRIPT, "sh", ...argv,
+      ])
+    }
+  }
+  expect(command(policy, argv, { sealed: false })).toEqual(command(policy, argv))
+  // Each copy is named for its program, so the shell keeps its name (sh runs as sh).
+  expect(SEAL_SCRIPT).toBe(
+    `p=$1; shift; c=${SEALED_DIR}/\${p##*/}; /bin/cp -- "$p" "$c" && /bin/chmod 0111 "$c" && exec "$c" "$@"`,
+  )
+  // Not where the SSH-only sandbox keeps the real ssh, a folder the command reader flags.
+  expect(SEALED_DIR).not.toStartWith(path.dirname(REAL_SSH) + "/")
+  expect(SEALED_DIR).not.toBe(path.dirname(REAL_SSH))
+})
+
+test("a sealed call's program must be named by its absolute path", () => {
+  const policy = b1Layout().make()
+  for (const program of ["bash", "./bash", ""]) {
+    expect(() => command(policy, [program, "-i"], { sealed: true })).toThrow("absolute path")
+    expect(() => sshCommand(goldenSshPolicy(SSH), [program], { sealed: true })).toThrow("absolute path")
+  }
+  expect(() => command(policy, [], { sealed: true })).toThrow("absolute path")
 })
 
 /** The SSH-only goldens' layout: a home at /home/me, a key ssh -G named outside ~/.ssh, an agent and a ticket. */

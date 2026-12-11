@@ -16,6 +16,7 @@ import {
   type Consent, type ConsentAsk, learningTerminal, type LearningTerminalOptions,
 } from "../../../src/features/reach/terminal.ts"
 import type { Permissions } from "../../../src/runtime/permissions/policy.ts"
+import { SEALED_DIR } from "../../../src/runtime/sandbox/bwrap.ts"
 import { type run, SandboxUnavailable } from "../../../src/runtime/sandbox/run.ts"
 import { type FakeSshBehavior, fakeControlName, installFakeSsh } from "../../../src/testing/fake_ssh.ts"
 import { readRecord } from "../../../src/tools/terminal/record.ts"
@@ -377,6 +378,17 @@ describe.skipIf(!sandboxAvailable())("in the SSH-only sandbox", () => {
       expect(after("-- hq")[1]).toStartWith("ls: cannot access")
     }
   })
+
+  test.skipIf(process.platform !== "linux")(
+    "on Linux learning's shells are sealed: they run from their own copy, and what they start can't open their /proc",
+    async () => {
+      const t = await learning({ perms: permissions({ check: RUNS }).perms })
+      const command =
+        'echo "$BASH"; ls /proc/$$/fd >/dev/null 2>&1; echo "[fd $?]"; ls /proc/self/fd >/dev/null; echo "[own $?]"'
+      const reply = json(await t.call("run", { command, why: "look" }))
+      expect(reply.output).toBe(`$ ${command}\n${SEALED_DIR}/bash\n[fd 2]\n[own 0]\n`)
+    },
+  )
 
   test("the shells' records go to hq/sessions/<id>/terminal/, and the model's view is the screen as it is", async () => {
     const t = await learning({ perms: permissions({ check: RUNS }).perms })
