@@ -241,13 +241,24 @@ test("runtime settings that arent loader variables are kept", async () => {
   expect((await loadProvider(file, Provider.parse)).env).toEqual(kept)
 })
 
-/** The regular files under `root` (symlinks not followed), relative to it, whose bytes hold `text`. */
+/** The regular files under `root` (symlinks not followed), relative to it, whose bytes hold `text`. One that goes
+ *  between the listing and its read, as the store's SQLite journal may, holds nothing. */
 function filesHolding(root: string, text: string): string[] {
   if (!fs.existsSync(root)) return []
   return fs
     .readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((d) => d.isFile() && fs.readFileSync(path.join(d.parentPath, d.name)).includes(text))
+    .filter((d) => d.isFile() && readIfThere(path.join(d.parentPath, d.name))?.includes(text) === true)
     .map((d) => path.relative(root, path.join(d.parentPath, d.name)))
+}
+
+/** `file`'s bytes, or null when it went after it was listed. */
+function readIfThere(file: string): Buffer | null {
+  try {
+    return fs.readFileSync(file)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
+    throw error
+  }
 }
 
 /** Handlers whose `event` records the frame, then throws an error whose message is the key. */
