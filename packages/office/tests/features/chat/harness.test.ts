@@ -15,7 +15,7 @@ import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
 import { PING } from "../../../src/runtime/bus.ts"
-import { CARD_CLOSED, COULDNT_START } from "../../../src/runtime/runs/outcomes.ts"
+import { CARD_CLOSED, COULDNT_START, ENDED_OVER_CAP } from "../../../src/runtime/runs/outcomes.ts"
 import { LIVE, type SessionRecord, type WorkItemRecord, newId } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
@@ -2020,6 +2020,38 @@ test("End as the cap cuts the reply sends the message the cut took back after En
   expect(texts(h, id, "user")).toEqual(["hi", "more"])
   await Bun.sleep(500)
   expect(fake.requests()).toHaveLength(1)
+})
+
+test("a chat that ended over its cost cap shows each message its run never read as not sent", async () => {
+  const fake = await fakeLlm()
+  fake.script(PRICEY, free("spare"))
+  const { h, gate } = await cappedHarness(fake)
+  const { id, run_ids } = await start(h)
+  gate.watch(h)
+  await h.harness.prompt(id, "hi")
+  await waitFor(() => atTheHold(h, id, 6), { what: "the hold" })
+  // Over the cap it waits unread, in a job that only delivers.
+  expect(await h.harness.prompt(id, "held")).toBe("queued")
+  await waitFor(() => texts(h, id, "user").includes("held") && !running(h.registry, id), { what: "it in the run" })
+  const runId = run_ids.at(-1)!
+  /** The `unread`, `queued` and `not_sent` of each user message `read` holds, by its text. */
+  const users = (read: readonly Message[]) =>
+    Object.fromEntries(
+      read
+        .filter((m) => m.role === "user")
+        .map((m) => [m.parts.find((p) => p.type === "text")?.text, [m.unread, m.queued, m.not_sent ?? null]]),
+    )
+  expect(users(await h.harness.messages(id))).toEqual({ hi: [false, false, null], held: [true, false, null] })
+  // As End leaves a chat over its cap that it cancelled with no turn to read what waits.
+  h.store.endRun(runId, ENDED_OVER_CAP)
+  h.store.updateSession(id, { status: "ended", waiting_on: [], capped: false })
+  const why = "the chat ended over its cost cap"
+  const ended = { hi: [false, false, null], held: [false, false, why] }
+  expect(users(await h.harness.messages(id))).toEqual(ended)
+  expect(users((await h.harness.messagesPage(id, 50, null))!.messages)).toEqual(ended)
+  // A chat that ended another way leaves its unread messages as they are.
+  h.store.db.prepare("UPDATE runs SET end_reason = ? WHERE run_id = ?").run(COULDNT_START, runId)
+  expect(users(await h.harness.messages(id))).toEqual({ hi: [false, false, null], held: [true, false, null] })
 })
 
 // --- provider changes -----------------------------------------------------------------------

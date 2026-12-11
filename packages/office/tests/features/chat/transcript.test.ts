@@ -7,8 +7,10 @@ import { Message, type ToolPart } from "@opencorp/protocol"
 import {
   type LiveCalls,
   pageOf,
+  sendKeys,
   tooLargeText,
   Transcript,
+  unsent,
   withdrawnSends,
 } from "../../../src/features/chat/transcript.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
@@ -240,6 +242,32 @@ test("a withdraw a person named hides its send, and only Esc's withdraws are the
   // A keyed send is the run's under its key, read or not.
   await apply(job, fake, [{ id: "k", op: "send", inbox: "queued", event: message("keyed"), key: "moved:r0:1" }])
   expect([transcript.keyed("r1", "moved:r0:1"), transcript.keyed("r1", "moved:r0:2")]).toEqual([true, false])
+  expect([...sendKeys(job.log)]).toEqual(["moved:r0:1"])
+})
+
+test("an ended chat's messages its last run never read show as never sent, a person's only", () => {
+  const user = (id: string, over: Partial<Message> = {}): Message => ({
+    id, session_id: "S", role: "user", author: "minh", unread: true, parts: [], created_at: "t", ...over,
+  })
+  const why = "the chat ended over its cost cap"
+  const shown = unsent(
+    [
+      user("r1:000000000001", { unread: false }),
+      user("r1:000000000002", { queued: true }),
+      user("r1:000000000003", { author: null, instrument: { id: "h1", name: "shell 1" } }),
+      user("r0:000000000004"),
+      user("r1:000000000005", { role: "assistant", author: null, unread: false }),
+    ],
+    "r1",
+    why,
+  )
+  expect(shown.map((m) => [m.id.slice(-1), m.unread, m.queued ?? false, m.not_sent ?? null])).toEqual([
+    ["1", false, false, null],
+    ["2", false, false, why],
+    ["3", true, false, null],
+    ["4", true, false, null],
+    ["5", false, false, null],
+  ])
 })
 
 test("a person's action never shows: neither unread in the queue nor once a turn reads it", async () => {

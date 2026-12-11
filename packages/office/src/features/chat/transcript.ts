@@ -1224,6 +1224,7 @@ function assistantMessage(sessionId: string, runId: string, seq: number, at: str
     instrument: null,
     unread: false,
     queued: false,
+    not_sent: null,
     parts: [],
     created_at: at,
   }
@@ -1251,6 +1252,7 @@ export function userMessage(sessionId: string, runId: string, send: Send, unread
     instrument,
     unread,
     queued: unread && send.queued === true,
+    not_sent: null,
     parts: [...(text === undefined ? [] : [{ id: `${id}:0`, type: "text" as const, text: text.text }]), ...files],
     created_at: send.at,
   }
@@ -1349,6 +1351,26 @@ export function withdrawnSends(log: string, inbox: string, { named = false }: { 
       const send = sends.get(seq)
       return send === undefined ? [] : [{ seq, ...send, takenBy }]
     })
+}
+
+/** The key of every send the run log `log` records under one. */
+export function sendKeys(log: string): Set<string> {
+  const keys = new Set<string>()
+  for (const entry of iterRunRecords(log, { kinds: ["pool_commit"] })) {
+    const record = entry.envelope.record
+    if (record instanceof PoolCommitRecord && record.sendKey !== null) keys.add(record.sendKey)
+  }
+  return keys
+}
+
+/** `messages` with each person's message of the run `runId` still unread shown as never sent, `why`: its chat ended,
+ *  and nothing will read it. */
+export function unsent(messages: readonly Message[], runId: string, why: string): Message[] {
+  return messages.map((message) =>
+    message.role === "user" && message.unread && message.instrument == null && message.id.startsWith(`${runId}:`)
+      ? { ...message, unread: false, queued: false, not_sent: why }
+      : message,
+  )
 }
 
 /** True for an object that is a plain `{}` record. */

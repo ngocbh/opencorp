@@ -38,7 +38,7 @@ import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import { CEO } from "../../server/helpers.ts"
 import { person, TASK_SOP } from "../../company/helpers.ts"
-import { readMoves, writeMoves } from "../../../src/features/chat/moves.ts"
+import { readMoves, readTakenBack, writeMoves, writeTakenBack } from "../../../src/features/chat/moves.ts"
 import { advanceJob, run as runJob } from "../../runtime/worker/helpers.ts"
 import { fold } from "../codex/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -646,6 +646,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     withdrawn: (runId, inbox, seq) => o.transcript.withdrawn(runId, inbox, seq),
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
+    messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
   }
 }
 
@@ -1493,6 +1494,7 @@ async function movingChat(o: ChatOffice) {
       logged.taken && inbox === "messages" && seq === 7 ? { message: ROME, by: CEO } : null,
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
+    messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()
@@ -3861,6 +3863,117 @@ test("end over the cap with a lingering worker and a settled wait ends the sessi
   expect(o.office.store.getRun(runId)?.endReason).toBe(ENDED_OVER_CAP)
   await waitFor(() => workers.length === 2, { what: "the cancel job" })
   expect(o.jobs.slice(1)).toMatchObject([{ run_id: runId, advance: false, deliver: [{ op: "cancel" }] }])
+})
+
+/** A 1x1 PNG, as base64. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+/** The inbox (its pool key) of each send the log of run `runId` holds under the key a message the cap's cut took back
+ *  goes back under, in log order. */
+function sentBack(o: ChatOffice, runId: string): string[] {
+  return [...iterRunRecords(path.join(o.office.paths.runs, runId, "log.jsonl"), { kinds: ["pool_commit"] })]
+    .map((entry) => entry.envelope.record as unknown as { key: string; sendKey: string | null })
+    .filter((record) => (record.sendKey ?? "").startsWith(`cap_held:${runId}:`))
+    .map((record) => record.key)
+}
+
+/** The last message `o`'s clients were shown for session `sid` whose text is `text`. */
+function shown(o: ChatOffice, sid: string, text: string): Message | undefined {
+  return o.lives
+    .filter((event) => event.type === "message.updated" && event.session_id === sid)
+    .map((event) => event.data as Message)
+    .findLast((message) => message.parts.some((part) => part.type === "text" && part.text === text))
+}
+
+test("end over the cap sends what the cut took back to the run before its cancel, shown not sent", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "one" })
+  const o = await chatOffice(fake)
+  const { actor, sid } = await startActor(o)
+  expect(await say(o, actor, sid, "a")).toBe("one")
+  const runId = actor.runId!
+  const job = o.jobs.at(-1)!
+  const next = await reopen(o, actor)
+  const folder = o.office.paths.sessionDir(sid)
+  const apply = (deliver: Delivery[]) =>
+    runJob(advanceJob(job, { advance: false, deliver }), new TemplateOffice(), { env: fake.env() })
+  const by = { kind: "user", name: CEO } as const
+  const look = {
+    role: "user",
+    author: CEO,
+    parts: [{ type: "text", text: "Look." }, { type: "media", mime: "image/png", data: PNG, name: "shot.png" }],
+  }
+  // Unread: one to the inbox, one queued, one with an image; then the cap's cut takes them back, a withdraw of each
+  // inbox that names no send. The actor is restored before the cut's record and the cost show, so nothing sends them
+  // back before End.
+  await apply([
+    { id: "s1", op: "send", inbox: "messages", event: message("Also Rome.", CEO), by },
+    { id: "s2", op: "send", inbox: "queued", event: message("Then Florence.", CEO), by },
+    { id: "s3", op: "send", inbox: "messages", event: look, by },
+    { id: "w1", op: "withdraw", inbox: "messages", by },
+    { id: "w2", op: "withdraw", inbox: "queued", by },
+  ])
+  await next.restore()
+  writeTakenBack(folder, runId)
+  o.office.store.updateSession(sid, { cost: 6 })
+  // Over the cap a message waits in a job that only delivers, whose worker then crashes.
+  const spawn = o.registry.spawn
+  const reuse = o.registry.next
+  const workers = scriptedWorker(o)
+  const hi = next.prompt("hi")
+  await waitFor(() => workers.length === 1, { what: "the delivering job" })
+  const delivering = workers[0]!
+  expect(delivering.job).toMatchObject({ advance: false, deliver: [{ op: "send" }] })
+  const [applied] = (await apply(delivering.job.deliver)).replies
+  delivering.handlers.deliverReply(delivering.worker, { type: "deliver_reply", ...applied })
+  expect(await hi).toBe("queued")
+  const crashed = { type: "result", status: "crashed", run_id: runId, output: null, failure: null, waits: [] }
+  delivering.handlers.result(delivering.worker, crashed)
+  delivering.handlers.exited(delivering.worker, 1)
+  await waitFor(() => !next.hasWorker, { what: "the crash" })
+  o.registry.spawn = spawn
+  o.registry.next = reuse
+  // No worker runs and none is known to rest: an advance would spend, so End ends the chat over its cap at once.
+  await next.end()
+  await waitFor(() => status(o, sid) === "ended", { what: "the end" })
+  await next.stopped
+  expect(o.office.store.getRun(runId)?.endReason).toBe(ENDED_OVER_CAP)
+  expect(inspectRun(runLog(o, sid)).status).toBe("cancelled")
+  // Back in the run once each, in the order sent, by its hard stop ahead of the cancel; no turn read them, and no
+  // model call was made.
+  expect(o.jobs.at(-1)).toMatchObject({ run_id: runId, advance: false })
+  expect(o.jobs.at(-1)!.deliver.map((d) => d.op)).toEqual(["send", "send", "send", "cancel"])
+  expect(sentBack(o, runId)).toEqual(["__start__.messages", "__start__.queued", "__start__.messages"])
+  expect(fake.requests()).toHaveLength(1)
+  // Shown as never sent, the one sent over the cap too; the image is still there for its sender.
+  const why = "the chat ended over its cost cap"
+  for (const text of ["hi", "Also Rome.", "Then Florence.", "Look."]) {
+    const seen = shown(o, sid, text)
+    expect(seen).toMatchObject({ role: "user", author: CEO, unread: false, queued: false, not_sent: why })
+  }
+  const image = shown(o, sid, "Look.")!.parts.find((part) => part.type === "file")
+  expect(image).toMatchObject({ type: "file", mime: "image/png", name: "shot.png", missing: false })
+  expect(o.transcript.image(runId, Number(shown(o, sid, "Look.")!.id.split(":").at(-1)), 1)?.by).toBe(CEO)
+  expect(readTakenBack(folder)).toBeNull()
+  // An office restart sends none of them again.
+  const jobs = o.jobs.length
+  next.close()
+  await makeActor(o, sid).restore()
+  await Bun.sleep(200)
+  expect([o.jobs.length, sentBack(o, runId).length, fake.requests().length]).toEqual([jobs, 3, 1])
+})
+
+test("a finished session keeps no record of messages the cap took back", async () => {
+  const o = await chatOffice(await fakeLlm())
+  scriptedWorker(o)
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid)
+  await actor.start()
+  const folder = o.office.paths.sessionDir(sid)
+  writeTakenBack(folder, actor.runId!)
+  await actor.fail()
+  expect(status(o, sid)).toBe("failed")
+  expect(readTakenBack(folder)).toBeNull()
 })
 
 test("a model call's cache reads are charged at the cache read rate", async () => {
