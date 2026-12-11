@@ -43,14 +43,15 @@ function run(command: string, { wait = 0, shell }: { wait?: number; shell?: stri
 const heading = (shell: string, command: string, exit: number) => `${shell}: \`${command}\` ended, exit ${exit}`
 
 /** An office whose minh may run `make *`, each command running until `end` ends it or it is stopped, its model priced
- *  at `prices`. */
+ *  at `prices`, the company's defaults changed by `defaults`. */
 async function backgroundOffice(
   fake: Awaited<ReturnType<typeof fakeLlm>>,
   connections: Record<string, string> = {},
   prices: Record<string, unknown> = {},
+  defaults: Record<string, unknown> = {},
 ) {
   const rules = stringify({ rules: [{ effect: "allow", kind: "command", pattern: "make *" }] })
-  const o = await chatOffice(fake, { files: { "people/minh/rules.yaml": rules }, connections, prices })
+  const o = await chatOffice(fake, { files: { "people/minh/rules.yaml": rules }, connections, prices, defaults })
   const ends = new Map<string, (result: { output?: string; exit: number | null }) => void>()
   o.pipes.run = (command, signal) =>
     new Promise((resolve) => {
@@ -234,13 +235,14 @@ test("over the cost cap a note is held and the reply is cut; the raise sends it 
 
 test("a reply over the cost cap is never stopped: its background call runs on, and its note waits for a raise", async () => {
   const fake = await fakeLlm()
+  const free = { prompt_tokens: 0, completion_tokens: 0 }
   // The reply's second model call costs $6, over the company's $5 cap; make all moved to the background before it.
   fake.script(
-    run("make all"),
-    { content: "Started.", usage: { prompt_tokens: 6_000_000, completion_tokens: 1 } },
-    { match: heading("shell 1", "make all", 0), content: "It built." },
+    { ...run("make all"), usage: free },
+    { content: "Started.", usage: { prompt_tokens: 6, completion_tokens: 1 } },
+    { match: heading("shell 1", "make all", 0), content: "It built.", usage: free },
   )
-  const { o, end, running } = await backgroundOffice(fake)
+  const { o, end, running } = await backgroundOffice(fake, {}, PRICES)
   const { actor, sid } = await startActor(o)
   await actor.prompt("build it")
   await waitFor(() => session(o, sid).capped === true, { what: "the cap" })
@@ -254,6 +256,24 @@ test("a reply over the cost cap is never stopped: its background call runs on, a
   expect(fake.requests()).toHaveLength(2)
   await actor.setCostCap(1000)
   await waitFor(() => texts(o, sid).includes("It built.") && status(o, sid) === "idle", { what: "the woken reply" })
+  expect(notes(o, sid)).toHaveLength(1)
+})
+
+test("with no cost cap set, a chat that spends past $5 holds no note: its command's end wakes the agent", async () => {
+  const fake = await fakeLlm()
+  const pricey = { prompt_tokens: 6, completion_tokens: 0 }
+  fake.script(
+    { ...run("make all"), usage: pricey },
+    { content: "Started.", usage: pricey },
+    { match: heading("shell 1", "make all", 0), content: "It built.", usage: pricey },
+  )
+  const { o, end } = await backgroundOffice(fake, {}, PRICES, { cost_cap_usd: null })
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  end("make all", 0)
+  await waitFor(() => texts(o, sid).includes("It built.") && status(o, sid) === "idle", { what: "the woken reply" })
+  expect([session(o, sid).cost, session(o, sid).capped, capItem(o)]).toEqual([18, false, undefined])
   expect(notes(o, sid)).toHaveLength(1)
 })
 
