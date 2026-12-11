@@ -87,7 +87,7 @@ import {
   sopSpec,
 } from "./run_spec.ts"
 import { type FlowShape, flowShape, readShape } from "../../company/flow_shape.ts"
-import { type ActorContext, KEEP_MS, SessionActor, named, ownModel, unanswered } from "./session_actor.ts"
+import { type ActorContext, KEEP_MS, notSentWhy, SessionActor, named, ownModel, unanswered } from "./session_actor.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import type { Image } from "../../runtime/sessions/attachments.ts"
 import { SopSlots, takesSlot } from "./sop_slots.ts"
@@ -1676,7 +1676,7 @@ export class ChatHarness implements SessionHarness {
     // The client now holds them unread: the relay publishes each again once the run reads it, even when the run reads
     // it before the relay next renders the run. An ended session's runs are forgotten, and nothing reads them again.
     const last = session.run_ids.at(-1)
-    if (last === undefined || !LIVE.includes(session.status)) return messages
+    if (last === undefined || !LIVE.includes(session.status)) return this.#unsent(session, messages)
     for (const message of messages) if (message.unread) this.#ctx.live.unreadShown(last, message.id)
     return messages
   }
@@ -1700,9 +1700,21 @@ export class ChatHarness implements SessionHarness {
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
     const page = await this.transcript.page(sessionId, session.run_ids, { limit, before }, this.#actors.get(sessionId))
     const last = session.run_ids.at(-1)
-    if (page === null || last === undefined || !LIVE.includes(session.status)) return page
+    if (page === null || last === undefined) return page
+    if (!LIVE.includes(session.status)) {
+      return { ...page, messages: this.#unsent(session, page.messages, { newest: before === null }) }
+    }
     for (const message of page.messages) if (message.unread) this.#ctx.live.unreadShown(last, message.id)
     return page
+  }
+
+  /** `messages` of the ended chat `session` (its newest, unless an older page), each person's message its last run
+   *  never read shown as never sent, and why, when its chat ended over its cost cap (`notSentWhy`,
+   *  `Transcript.unsent`). */
+  #unsent(session: SessionRecord, messages: Message[], { newest = true }: { newest?: boolean } = {}): Message[] {
+    const why = notSentWhy(this.store, session)
+    if (why === null) return messages
+    return this.transcript.unsent(session.id, session.run_ids.at(-1)!, messages, why, { newest })
   }
 
   /**

@@ -106,7 +106,15 @@ import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/
 import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../runtime/sessions/state.ts"
 import type { Image } from "../../runtime/sessions/attachments.ts"
 import { imageRefusal, imagesLabel, writtenText } from "./images.ts"
-import { type LiveCalls, messageId, sentUnread, type Transcript, userMessage, withdrawnSends } from "./transcript.ts"
+import {
+  capHeldKey,
+  type LiveCalls,
+  messageId,
+  sentUnread,
+  type Transcript,
+  userMessage,
+  withdrawnSends,
+} from "./transcript.ts"
 import { type Move, readMoves, readTakenBack, sameMove, writeMoves, writeTakenBack } from "./moves.ts"
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
@@ -154,7 +162,10 @@ export interface ActorContext {
   readonly startBytes?: number
   readonly hooks: Hooks
   readonly answers: Answers
-  readonly transcript: Pick<Transcript, "forget" | "unread" | "sentMessage" | "send" | "withdrawn" | "keyed" | "shown">
+  readonly transcript: Pick<
+    Transcript,
+    "forget" | "unread" | "sentMessage" | "send" | "withdrawn" | "keyed" | "shown" | "messages" | "unsent"
+  >
   /** The office's live relay, fed each worker's live frames; the actor's `calls` reads it. */
   readonly live: Pick<LiveRelay, "frame" | "detach" | "calls" | "forget" | "unreadShown">
   /** The run spec of `session` (Python's restorers); may throw a `HarnessError`. */
@@ -288,6 +299,14 @@ export function unanswered(handle: string, how: string): string {
  *  read back (`#finishedResult`), and `why`. */
 export function unreadOutput(why: string): string {
   return `It succeeded, but its output couldn't be read from its run log (${why}).`
+}
+
+/** Why the people's messages `session`'s last run never read were never sent (`unsent`): its chat ended over its
+ *  cost cap; else null, a live chat's or one that ended another way. */
+export function notSentWhy(store: Pick<Store, "getRun">, session: SessionRecord | undefined): string | null {
+  const runId = session?.run_ids.at(-1)
+  if (session === undefined || runId === undefined || LIVE.includes(session.status)) return null
+  return store.getRun(runId)?.endReason === ENDED_OVER_CAP ? "the chat ended over its cost cap" : null
 }
 
 /** The result of an SOP thread whose start failed with `error`: why, as its refusal says it (the folder gone or
@@ -2012,7 +2031,8 @@ export class SessionActor implements LiveCalls {
    * runs, or the agent waits on a model question) and a `close` of its inbox, whose turn then reads it closed, so the
    * run succeeds and the session ends. Resolves once they are queued; a second End does nothing. A spawn for them that
    * fails fails the session, and End throws its error. Over the cost cap a waiting run is ended the same way; a reply
-   * that runs is stopped, and a run stopped, crashed or unknown is cancelled, ending the session `ENDED_OVER_CAP`.
+   * that runs is stopped, and a run stopped, crashed or unknown is cancelled, ending the session `ENDED_OVER_CAP`; its
+   * transcript then shows what the run never read, and what the cap's cut took back, as not sent.
    * An SOP thread has no inbox to close: End is its Stop (`#stopThread`). Refused with `404 not_found` (the session
    * row is gone), `409 not_live` or `503 stopping`.
    */
@@ -2088,22 +2108,22 @@ export class SessionActor implements LiveCalls {
     } catch (error) {
       throw this.#cantEnd(error)
     }
-    // What the cap's cut took back goes back, so the person's messages show, unread and unanswered, as any message
-    // the chat never answered: after End's interrupt, so a reply they would start stops before its model call, and
-    // ahead of the close below and of any stop.
     await this.#takeBackSettled()
-    const back = this.#runId !== null && this.#capped() ? await this.#takenBack(this.#runId, { ending: true }) : []
-    const run = this.#run
     const capped = this.#capped()
     const rests = this.#rested && !this.#wakesAgent(this.#waits ?? [])
-    if (capped && run === null && !rests && this.#heldFresh === null) {
+    if (capped && this.#run === null && !rests && this.#heldFresh === null) {
       // The reply was stopped at the cap, crashed or is unknown, or a settled call would wake the agent: an advance
       // would spend, so the run is cancelled and the session ends. A settled turn take doesn't: it reads its
-      // messages with the close, and the flow skips the reply once closed. Nor does a held fresh run's.
-      for (const p of back) await this.#give(p)
+      // messages with the close, and the flow skips the reply once closed. Nor does a held fresh run's. What the
+      // cap's cut took back stays out of the run, and its transcript shows it as never sent.
       this.#finish("ended", null, ENDED_OVER_CAP)
       return
     }
+    // What the cap's cut took back goes back, so the person's messages show, unread and unanswered, as any message
+    // the chat never answered: after End's interrupt, so a reply they would start stops before its model call, and
+    // ahead of the close below and of any stop.
+    const back = this.#runId !== null && capped ? await this.#takenBack(this.#runId, { ending: true }) : []
+    const run = this.#run
     // The turn's take reads the queue too, and ends only once both are closed; it reads what it holds with them, so a
     // message it holds is never answered. A flow that keeps no queue refuses its close, and a take of other inboxes
     // gets them closed once it waits on them. No take reads the fold's steer inbox, so it needs no close.
@@ -4202,14 +4222,17 @@ export class SessionActor implements LiveCalls {
    * session's model now (`#retell`). Run again at a raise and at a restore over the cap or with a take-back recorded,
    * so an office stop between the withdraw and the send loses none, and by End (`ending`), which is given the sends
    * to give after its interrupt and ahead of its close and of any stop, so they show, unanswered. The record clears
-   * once every one is back in the run. Nothing once the session finished or another run replaced
+   * once every one is back in the run. Nothing once the session finished, here or as stored, or another run replaced
    * `runId`.
    */
   async #takenBack(runId: string, { ending = false }: { ending?: boolean } = {}): Promise<Pending[]> {
     if (this.#finished || (this.#ending && !ending) || this.#runId !== runId || this.#thread) return []
+    // One that ended shows them as never sent (`Transcript.unsent`).
+    const session = this.#session()
+    if (!LIVE.includes(session.status)) return []
     let chat: ChatFlow
     try {
-      chat = await this.#chatOf(this.#session())
+      chat = await this.#chatOf(session)
     } catch (error) {
       this.#log(`session ${this.sessionId}: the sends the cap took back can't go back (${errorName(error)})`)
       return []
@@ -4230,7 +4253,7 @@ export class SessionActor implements LiveCalls {
     // Whether one is on its way back and not in the run yet.
     let going = false
     for (const { seq, message, by, inbox } of taken) {
-      const key = `cap_held:${runId}:${seq}`
+      const key = capHeldKey(runId, seq)
       if (this.#ctx.transcript.keyed(runId, key)) continue
       if (this.#rehomed.has(key)) {
         going ||= !modelAction(message, chat)
@@ -5026,7 +5049,8 @@ export class SessionActor implements LiveCalls {
    * the run ended, key redacted, else null) then `sessionEnded` are notified in order, not awaited, once the end is
    * stored (`#storeEnd`, which retries a store that can't be written). Every delivery not answered gets `409
    * not_live`. A run yian may still see unfinished gets a hard stop, as does each replaced run no fresh worker
-   * cancelled. The terminal closes. An SOP thread's slot, or its wait for one, goes to the next thread. The live relay
+   * cancelled. The record of what the cap's cut took back is dropped. The terminal closes. An SOP thread's slot, or
+   * its wait for one, goes to the next thread. The live relay
    * forgets the session's runs now with no worker alive, else at that worker's exit. Throws `HarnessError` (`404`)
    * when the session row is gone; any other failed store write is logged
    * by its type. While a fresh run is held, the run is reported with the held run's result and end reason, as the
@@ -5045,6 +5069,9 @@ export class SessionActor implements LiveCalls {
     this.#stopSettleRetry()
     // Its slot, or its place in the queue for one, goes to the next thread that waits.
     this.#ctx.slots?.release(this.sessionId)
+    // Only a restart reads the record, and none restores a finished session: its transcript shows what the cut took
+    // back and never sent back as not sent, read from the run's log alone (`Transcript.unsent`).
+    this.#recordTakenBack(null)
     // The failed run is reported as its held fresh run would have reported it.
     const held = this.#heldFresh
     if (held !== null) {
@@ -5106,6 +5133,8 @@ export class SessionActor implements LiveCalls {
       const given = [...(run?.given ?? []), ...(this.#run?.given ?? []), ...this.#next.splice(0)]
       this.#answerRest(given, new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`))
       this.#stopRuns(!ended ? runId : null, this.#replaced.splice(0))
+      // Once the run is quiet, its clients see what it never read as never sent.
+      if (runId !== null && !this.#thread) void this.#stopped.then(() => this.#showUnsent(runId))
       // Its commands end with the session, and its shells' listings go.
       void this.#closeShells()
       // Its end is stored, or yian's index has it (the ending result's job brought it up to date); a replaced run's
@@ -5320,6 +5349,30 @@ export class SessionActor implements LiveCalls {
       await gone
     } catch (error) {
       this.#log(`session ${this.sessionId}: its run can't be stopped (${errorName(error)})`)
+    }
+  }
+
+  /** Shows the session's clients each person's message its run `runId` never read as never sent, as its transcript
+   *  shows them (`Transcript.unsent`), when the chat ended over its cost cap (`notSentWhy`). A log that can't be read
+   *  is logged. */
+  #showUnsent(runId: string): void {
+    // The office stopped: its clients load them from the next one.
+    if (this.#closed) return
+    const { store, transcript, bus } = this.#ctx
+    let read = false
+    try {
+      const why = notSentWhy(store, store.getSession(this.sessionId))
+      if (why === null) return
+      read = true
+      const messages = transcript.messages(this.sessionId, [runId])
+      for (const message of transcript.unsent(this.sessionId, runId, messages, why)) {
+        if (message.not_sent) bus.publishLive({ type: "message.updated", session_id: this.sessionId, data: message })
+      }
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: the messages it never sent can't be shown (${errorName(error)})`)
+    } finally {
+      // Read again only for this; the session ended.
+      if (read) transcript.forget([runId])
     }
   }
 

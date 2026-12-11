@@ -136,13 +136,14 @@ const now = () => new Date().toISOString()
 const served = (person: Person): Person => PersonSchema.parse({ ...person, password_hash: null })
 /** `session` as the office serves it: every field, defaults filled. */
 const servedSession = (session: Session): Session => SessionSchema.parse(session)
-/** `message` as the office serves it: a message with no author has a null one, and one not marked unread or queued
- *  is neither. */
+/** `message` as the office serves it: a message with no author has a null one, one not marked unread or queued is
+ *  neither, and one that says no reason it wasn't sent was sent. */
 const servedMessage = (message: Message): Message => ({
   author: null,
   instrument: null,
   unread: false,
   queued: false,
+  not_sent: null,
   ...message,
 })
 

@@ -369,12 +369,18 @@ export class Transcript {
 
   /** The message of send `seq` of the run `runId`'s inbox `inbox` as the run held it, and the person whose withdraw
    *  named it and took it back (`by`, null when that withdraw named no person), read from its log; null when no such
-   *  withdraw took it, or the log can't be read. */
-  withdrawn(runId: string, inbox: string, seq: number): { message: RunMessage; by: string | null } | null {
+   *  withdraw took it, or the log can't be read. Unless `named`, the withdraw is one that named no send: the cost
+   *  cap's cut's. */
+  withdrawn(
+    runId: string,
+    inbox: string,
+    seq: number,
+    { named = true }: { named?: boolean } = {},
+  ): { message: RunMessage; by: string | null } | null {
     if (!safeRunId(runId)) return null
     try {
       const log = path.join(this.runs, runId, "log.jsonl")
-      const send = withdrawnSends(log, inbox, { named: true }).find((taken) => taken.seq === seq)
+      const send = withdrawnSends(log, inbox, { named }).find((taken) => taken.seq === seq)
       return send === undefined ? null : { message: send.message, by: send.takenBy }
     } catch (error) {
       this.log(`run ${runId}: a withdraw's sends can't be read (${errorName(error)})`)
@@ -382,16 +388,16 @@ export class Transcript {
     }
   }
 
-  /** Who sent the send at `seq` of the run `runId` (`by`, as `send` gives it), unread, read or taken back, and the
-   *  file of its `k`th image, counted from 1 as its file parts' ids count them, or null when it has none by that
-   *  number; null when the log holds no such send. */
+  /** Who sent the send at `seq` of the run `runId` (`by`, as `send` gives it), unread, read or taken back (by its
+   *  person, or by the cost cap's cut), and the file of its `k`th image, counted from 1 as its file parts' ids count
+   *  them, or null when it has none by that number; null when the log holds no such send. */
   image(runId: string, seq: number, k: number): { by: string | null; file: FileRef | null } | null {
     const send = this.send(runId, seq)
     if (send === null) return null
+    const taken = () =>
+      this.withdrawn(runId, send.inbox, seq) ?? this.withdrawn(runId, send.inbox, seq, { named: false })
     const parts =
-      send.state === "withdrawn"
-        ? this.withdrawn(runId, send.inbox, seq)?.message.parts
-        : sendIn(this.covering(runId, seq), seq)?.message.parts
+      send.state === "withdrawn" ? taken()?.message.parts : sendIn(this.covering(runId, seq), seq)?.message.parts
     const part = k >= 1 ? parts?.filter((p) => p.type === "media")[k - 1] : undefined
     const media = part as { mime?: unknown; file?: { uri?: unknown }; name?: unknown } | undefined
     const uri = media?.file?.uri
@@ -447,6 +453,44 @@ export class Transcript {
     const seq = safeRunId(runId) ? seqOf(id, runId) : null
     if (seq === null) return null
     return readerIn(this.covering(runId, seq), seq) ?? seq
+  }
+
+  /**
+   * `messages` of session `sessionId`, a chat that ended, `why`, with each person's message its last run `runId` never
+   * read shown as never sent (`markUnsent`): those still unread, and, read from its log, those the cost cap's cut took
+   * back that never went back (`neverSentBack`). A `newest` read (the whole transcript, or
+   * its newest page) ends with them all, in the order sent; an older page gets none of the log's. So what shows needs
+   * nothing but the log, whatever became of the run's hard stop. A log that can't be read adds none, logged.
+   */
+  unsent(
+    sessionId: string,
+    runId: string,
+    messages: readonly Message[],
+    why: string,
+    { newest = true }: { newest?: boolean } = {},
+  ): Message[] {
+    const shown = markUnsent(messages, runId, why)
+    const log = path.join(this.runs, runId, "log.jsonl")
+    if (!newest || !safeRunId(runId) || !fs.existsSync(log)) return shown
+    let taken: Message[]
+    try {
+      taken = neverSentBack(log, runId, [MAIN_CHAT.inbox, MAIN_CHAT.queue])
+        .filter((send) => !actionOnly(send.message))
+        .map(({ seq, at, message, key, by, inbox }) => {
+          const queued = inbox === MAIN_CHAT.queue
+          const kept: Send = { seq, at, message, key, by: by!.name, ...(queued ? { queued } : {}) }
+          return { ...userMessage(sessionId, runId, kept, false, this.runs), not_sent: why }
+        })
+    } catch (error) {
+      this.log(`run ${runId}: the sends its cost cap took back can't be read (${errorName(error)})`)
+      return shown
+    }
+    if (taken.length === 0) return shown
+    // The unread ones end the transcript; those taken back were never read either.
+    let tail = shown.length
+    while (tail > 0 && shown[tail - 1]!.not_sent) tail--
+    const never = [...shown.slice(tail), ...taken].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+    return [...shown.slice(0, tail), ...never]
   }
 
   /** The user message of the send at `seq` of the run `runId` (session `sessionId`'s), unread or not as its log says;
@@ -1224,6 +1268,7 @@ function assistantMessage(sessionId: string, runId: string, seq: number, at: str
     instrument: null,
     unread: false,
     queued: false,
+    not_sent: null,
     parts: [],
     created_at: at,
   }
@@ -1251,6 +1296,7 @@ export function userMessage(sessionId: string, runId: string, send: Send, unread
     instrument,
     unread,
     queued: unread && send.queued === true,
+    not_sent: null,
     parts: [...(text === undefined ? [] : [{ id: `${id}:0`, type: "text" as const, text: text.text }]), ...files],
     created_at: send.at,
   }
@@ -1301,11 +1347,12 @@ export function sentUnread(
   }
 }
 
-/** A send a withdraw took back from a run's inbox, as its log records it: its seq, its message, the key it was sent
- *  under, if any, who sent it (`by`), if its record says, and the person whose withdraw took it (`takenBy`), if that
- *  withdraw named one. */
+/** A send a withdraw took back from a run's inbox, as its log records it: its seq, when it was sent (`at`), its
+ *  message, the key it was sent under, if any, who sent it (`by`), if its record says, and the person whose withdraw
+ *  took it (`takenBy`), if that withdraw named one. */
 export interface WithdrawnSend {
   readonly seq: number
+  readonly at: string
   readonly message: RunMessage
   readonly key: string | null
   readonly by: PoolCommitRecord["by"]
@@ -1328,7 +1375,7 @@ export function withdrawnSends(log: string, inbox: string, { named = false }: { 
       if (record.key !== `${record.nodeId}.${inbox}`) continue
       try {
         const message = checkMessage(TypedValue.fromWire(record.value).toObject())
-        sends.set(entry.seq, { message, key: record.sendKey, by: record.by })
+        sends.set(entry.seq, { at: entry.at, message, key: record.sendKey, by: record.by })
       } catch (error) {
         if (!(error instanceof RangeError)) throw error
       }
@@ -1349,6 +1396,59 @@ export function withdrawnSends(log: string, inbox: string, { named = false }: { 
       const send = sends.get(seq)
       return send === undefined ? [] : [{ seq, ...send, takenBy }]
     })
+}
+
+/** The key the send at `seq` of run `runId` goes back to it under once the cost cap's cut took it back. */
+export function capHeldKey(runId: string, seq: number): string {
+  return `cap_held:${runId}:${seq}`
+}
+
+/**
+ * The people's sends to the inboxes `inboxes` of run `runId` that the cost cap's cut took back (withdraws that named
+ * no send, as `withdrawnSends` lists them) and that never went back under their `capHeldKey`, in send order, each with
+ * the inbox it left: one pass over the log `log`'s sends and withdraws. A send whose value isn't a message is left out.
+ */
+export function neverSentBack(
+  log: string,
+  runId: string,
+  inboxes: readonly string[],
+): (WithdrawnSend & { inbox: string })[] {
+  const sends = new Map<number, Omit<WithdrawnSend, "seq" | "takenBy"> & { inbox: string }>()
+  const keys = new Set<string>()
+  const taken = new Set<number>()
+  for (const entry of iterRunRecords(log, { kinds: ["pool_commit", "inbox_withdrawn"] })) {
+    const record = entry.envelope.record
+    if (entry.kind === "pool_commit" && record instanceof PoolCommitRecord) {
+      if (record.sendKey !== null) keys.add(record.sendKey)
+      const inbox = inboxes.find((name) => record.key === `${record.nodeId}.${name}`)
+      if (record.value === null || inbox === undefined || record.by?.kind !== "user") continue
+      try {
+        const message = checkMessage(TypedValue.fromWire(record.value).toObject())
+        sends.set(entry.seq, { at: entry.at, message, key: record.sendKey, by: record.by, inbox })
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error
+      }
+    } else if (entry.kind === "inbox_withdrawn") {
+      const { inbox, events, chosen } = record as { inbox: string; events: readonly number[]; chosen: boolean }
+      if (inboxes.includes(inbox) && !chosen) for (const event of events) taken.add(Number(event))
+    }
+  }
+  return [...taken]
+    .sort((a, b) => a - b)
+    .flatMap((seq) => {
+      const send = sends.get(seq)
+      return send === undefined || keys.has(capHeldKey(runId, seq)) ? [] : [{ seq, ...send, takenBy: null }]
+    })
+}
+
+/** `messages` with each person's message of the run `runId` still unread shown as never sent, `why`: its chat ended,
+ *  and nothing will read it. */
+export function markUnsent(messages: readonly Message[], runId: string, why: string): Message[] {
+  return messages.map((message) =>
+    message.role === "user" && message.unread && message.instrument == null && message.id.startsWith(`${runId}:`)
+      ? { ...message, unread: false, queued: false, not_sent: why }
+      : message,
+  )
 }
 
 /** True for an object that is a plain `{}` record. */

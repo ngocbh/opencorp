@@ -69,7 +69,8 @@ it hadn't read yet wait with any sent since, as do your employee's background no
 Code turns already in the background finish, and the work item names them; no new one starts until the cap is raised.
 Only spend on a key counts toward the cap, never a subscription's. `/cost-cap` sets a new cap, above that spend so far:
 one turn then answers what waited, and a cut reply with nothing waiting stays cut. Only whoever opened the chat, or
-your employee's manager, may set it.
+your employee's manager, may set it. A chat that ends at its cap keeps each message your employee never read, marked
+"not sent: the chat ended over its cost cap".
 
 A session's id in your employee's reply shows as a link named after that session, such as `@minh · codex 1` or
 `@minh · chat`; one of the chat's Codex or Claude Code sessions opens in [the pane](/instruments/#the-pane).

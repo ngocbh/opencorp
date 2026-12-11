@@ -837,6 +837,14 @@ test("message and part ids may be derived from the run log", () => {
   expect(Schemas.Message.safeParse(withValue(data, ["parts", 0, "id"], "")).success).toBe(false)
 })
 
+test("a message says why it was never sent, and is sent by default", () => {
+  const data = load(FIXTURES, "Message") as Record<string, unknown>
+  expect(Schemas.Message.parse(data).not_sent).toBeNull()
+  const why = "the chat ended over its cost cap"
+  expect(Schemas.Message.parse({ ...data, not_sent: why }).not_sent).toBe(why)
+  expect(Schemas.Message.safeParse({ ...data, not_sent: "" }).success).toBe(false)
+})
+
 test("company defaults no longer take idle end", () => {
   expect(Schemas.CompanyDefaults.safeParse({ idle_end: "2h" }).success).toBe(false)
 })

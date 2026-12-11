@@ -86,6 +86,20 @@ describe("formatMessage", () => {
       "## shell 1\n\nshell 1: `make` ended, exit 2\n\n",
     )
   })
+
+  test("a message the chat never sent says why", () => {
+    const unsent: Message = {
+      id: "M3",
+      session_id: "S1",
+      role: "user",
+      not_sent: "the chat ended over its cost cap",
+      created_at: "t",
+      parts: [{ id: "a", type: "text", text: "go on" }],
+    }
+    expect(formatMessage(unsent, session, people, { toolDetails: true })).toBe(
+      "## User\n\ngo on\n\n_Not sent: the chat ended over its cost cap._\n\n",
+    )
+  })
 })
 
 describe("formatTranscript", () => {

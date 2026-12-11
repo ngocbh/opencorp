@@ -38,7 +38,7 @@ import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import { CEO } from "../../server/helpers.ts"
 import { person, TASK_SOP } from "../../company/helpers.ts"
-import { readMoves, writeMoves } from "../../../src/features/chat/moves.ts"
+import { readMoves, readTakenBack, writeMoves, writeTakenBack } from "../../../src/features/chat/moves.ts"
 import { advanceJob, run as runJob } from "../../runtime/worker/helpers.ts"
 import { fold } from "../codex/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -646,6 +646,8 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     withdrawn: (runId, inbox, seq) => o.transcript.withdrawn(runId, inbox, seq),
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
+    messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
+    unsent: (sessionId, runId, messages, why, options) => o.transcript.unsent(sessionId, runId, messages, why, options),
   }
 }
 
@@ -1493,6 +1495,8 @@ async function movingChat(o: ChatOffice) {
       logged.taken && inbox === "messages" && seq === 7 ? { message: ROME, by: CEO } : null,
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
+    messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
+    unsent: (sessionId, runId, messages, why, options) => o.transcript.unsent(sessionId, runId, messages, why, options),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()
@@ -3861,6 +3865,173 @@ test("end over the cap with a lingering worker and a settled wait ends the sessi
   expect(o.office.store.getRun(runId)?.endReason).toBe(ENDED_OVER_CAP)
   await waitFor(() => workers.length === 2, { what: "the cancel job" })
   expect(o.jobs.slice(1)).toMatchObject([{ run_id: runId, advance: false, deliver: [{ op: "cancel" }] }])
+})
+
+/** A 1x1 PNG, as base64. */
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+/** The inbox (its pool key) of each send the log of run `runId` holds under the key a message the cap's cut took back
+ *  goes back under, in log order. */
+function sentBack(o: ChatOffice, runId: string): string[] {
+  return [...iterRunRecords(path.join(o.office.paths.runs, runId, "log.jsonl"), { kinds: ["pool_commit"] })]
+    .map((entry) => entry.envelope.record as unknown as { key: string; sendKey: string | null })
+    .filter((record) => (record.sendKey ?? "").startsWith(`cap_held:${runId}:`))
+    .map((record) => record.key)
+}
+
+/** The last message `o`'s clients were shown for session `sid` whose text is `text`. */
+function shown(o: ChatOffice, sid: string, text: string): Message | undefined {
+  return o.lives
+    .filter((event) => event.type === "message.updated" && event.session_id === sid)
+    .map((event) => event.data as Message)
+    .findLast((message) => message.parts.some((part) => part.type === "text" && part.text === text))
+}
+
+/** The message of `messages` whose text is `text`. */
+function withText(messages: readonly Message[], text: string): Message {
+  return messages.find((m) => m.parts.some((part) => part.type === "text" && part.text === text))!
+}
+
+/** The text and `not_sent` of each user message of `messages`, in order. */
+function userTexts(messages: readonly Message[]): [string | undefined, string | null][] {
+  return messages
+    .filter((message) => message.role === "user")
+    .map((message) => [message.parts.find((part) => part.type === "text")?.text, message.not_sent ?? null])
+}
+
+/**
+ * A chat over its cap whose cut took back the owner's unread messages (one to the inbox, one queued, one with an
+ * image), which never went back, and whose delivering job for a message sent over the cap then crashed: no worker
+ * runs and none is known to rest, so End ends it at once. Its office serves it through a harness, which has no actor
+ * of it. Returns the fake, the office, its session, run, folder and actor.
+ */
+async function cutThenCrashed() {
+  const fake = await fakeLlm()
+  fake.script({ content: "one" })
+  const o = await makeHarness(fake)
+  const { actor, sid } = await startActor(o)
+  expect(await say(o, actor, sid, "a")).toBe("one")
+  const runId = actor.runId!
+  const job = o.jobs.at(-1)!
+  const next = await reopen(o, actor)
+  const folder = o.office.paths.sessionDir(sid)
+  const apply = (deliver: Delivery[]) =>
+    runJob(advanceJob(job, { advance: false, deliver }), new TemplateOffice(), { env: fake.env() })
+  const by = { kind: "user", name: CEO } as const
+  const look = {
+    role: "user",
+    author: CEO,
+    parts: [{ type: "text", text: "Look." }, { type: "media", mime: "image/png", data: PNG, name: "shot.png" }],
+  }
+  // The cap's cut takes them back, a withdraw of each inbox that names no send. The actor is restored before the
+  // cut's record and the cost show, so nothing sends them back before End.
+  await apply([
+    { id: "s1", op: "send", inbox: "messages", event: message("Also Rome.", CEO), by },
+    { id: "s2", op: "send", inbox: "queued", event: message("Then Florence.", CEO), by },
+    { id: "s3", op: "send", inbox: "messages", event: look, by },
+    { id: "w1", op: "withdraw", inbox: "messages", by },
+    { id: "w2", op: "withdraw", inbox: "queued", by },
+  ])
+  await next.restore()
+  writeTakenBack(folder, runId)
+  o.office.store.updateSession(sid, { cost: 6 })
+  const spawn = o.registry.spawn
+  const reuse = o.registry.next
+  const workers = scriptedWorker(o)
+  const hi = next.prompt("hi")
+  await waitFor(() => workers.length === 1, { what: "the delivering job" })
+  const delivering = workers[0]!
+  expect(delivering.job).toMatchObject({ advance: false, deliver: [{ op: "send" }] })
+  const [applied] = (await apply(delivering.job.deliver)).replies
+  delivering.handlers.deliverReply(delivering.worker, { type: "deliver_reply", ...applied })
+  expect(await hi).toBe("queued")
+  const crashed = { type: "result", status: "crashed", run_id: runId, output: null, failure: null, waits: [] }
+  delivering.handlers.result(delivering.worker, crashed)
+  delivering.handlers.exited(delivering.worker, 1)
+  await waitFor(() => !next.hasWorker, { what: "the crash" })
+  o.registry.spawn = spawn
+  o.registry.next = reuse
+  return { fake, o, sid, runId, folder, next }
+}
+
+/** Why a message of a chat that ended over its cap was never sent. */
+const NOT_SENT = "the chat ended over its cost cap"
+/** The owner's messages of `cutThenCrashed`'s chat once it ended over its cap: the one read, then every one never
+ *  read, in the order sent, the cut's and the one sent over the cap alike. */
+const ENDED_UNSENT: [string, string | null][] = [
+  ["a", null],
+  ["Also Rome.", NOT_SENT],
+  ["Then Florence.", NOT_SENT],
+  ["Look.", NOT_SENT],
+  ["hi", NOT_SENT],
+]
+
+test("end over the cap shows what the cut took back as not sent, from the run's log, and sends none", async () => {
+  const { fake, o, sid, runId, folder, next } = await cutThenCrashed()
+  await next.end()
+  await waitFor(() => status(o, sid) === "ended", { what: "the end" })
+  await next.stopped
+  expect(o.office.store.getRun(runId)?.endReason).toBe(ENDED_OVER_CAP)
+  // Its hard stop only cancels: nothing goes back to the run, no turn reads anything, and no model call is made.
+  expect(o.jobs.at(-1)).toMatchObject({ run_id: runId, advance: false, deliver: [{ op: "cancel" }] })
+  expect(inspectRun(runLog(o, sid)).status).toBe("cancelled")
+  expect([sentBack(o, runId), fake.requests().length]).toEqual([[], 1])
+  // Its clients are shown them as never sent; the image is still there for its sender.
+  for (const text of ["hi", "Also Rome.", "Then Florence.", "Look."]) {
+    const seen = shown(o, sid, text)
+    expect(seen).toMatchObject({ role: "user", author: CEO, unread: false, queued: false, not_sent: NOT_SENT })
+  }
+  const look = shown(o, sid, "Look.")!
+  const image = look.parts.find((part) => part.type === "file")
+  expect(image).toMatchObject({ type: "file", mime: "image/png", name: "shot.png", missing: false })
+  expect(await o.harness.file(sid, look.id, 1, { by: CEO })).toEqual({ data: PNG, mime: "image/png", name: "shot.png" })
+  expect(await outcome(o.harness.file(sid, look.id, 1, { by: "lan" }))).toBe("404 not_found")
+  expect(readTakenBack(folder)).toBeNull()
+  // An office restart sends none of them, and its clients load them as they were shown.
+  const jobs = o.jobs.length
+  next.close()
+  await o.reopen()
+  await makeActor(o, sid).restore()
+  await Bun.sleep(200)
+  expect([o.jobs.length, sentBack(o, runId).length, fake.requests().length]).toEqual([jobs, 0, 1])
+  expect(userTexts(await o.harness.messages(sid))).toEqual(ENDED_UNSENT)
+})
+
+test("an office stop between End over the cap and the run's hard stop loses none of what the cut took", async () => {
+  const { fake, o, sid, runId, folder, next } = await cutThenCrashed()
+  // The office stops once the end is stored, its record dropped, before the hard stop runs.
+  o.failNextSpawn()
+  await next.end()
+  await waitFor(() => status(o, sid) === "ended", { what: "the end" })
+  await next.stopped
+  expect(readTakenBack(folder)).toBeNull()
+  expect(inspectRun(runLog(o, sid)).status).not.toBe("cancelled")
+  next.close()
+  // The next office restores no ended session: what its clients load still shows each message, never sent, and the
+  // image is still there for its sender.
+  await o.reopen()
+  await makeActor(o, sid).restore()
+  await Bun.sleep(200)
+  const messages = await o.harness.messages(sid)
+  expect(userTexts(messages)).toEqual(ENDED_UNSENT)
+  expect((await o.harness.messagesPage(sid, 50, null))!.messages).toEqual(messages)
+  const look = withText(messages, "Look.")
+  expect(look.parts.map((part) => part.type)).toEqual(["text", "file"])
+  expect(await o.harness.file(sid, look.id, 1, { by: CEO })).toEqual({ data: PNG, mime: "image/png", name: "shot.png" })
+  expect([sentBack(o, runId), fake.requests().length]).toEqual([[], 1])
+})
+
+test("a finished session keeps no record of messages the cap took back", async () => {
+  const o = await chatOffice(await fakeLlm())
+  scriptedWorker(o)
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid)
+  await actor.start()
+  const folder = o.office.paths.sessionDir(sid)
+  writeTakenBack(folder, actor.runId!)
+  await actor.fail()
+  expect(status(o, sid)).toBe("failed")
+  expect(readTakenBack(folder)).toBeNull()
 })
 
 test("a model call's cache reads are charged at the cache read rate", async () => {

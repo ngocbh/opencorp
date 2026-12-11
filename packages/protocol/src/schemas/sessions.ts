@@ -259,6 +259,11 @@ export const Message = z.strictObject({
    * false, under the same id. False for every other message.
    */
   queued: z.boolean().default(false),
+  /**
+   * Why a person's message never reached the employee: its chat ended with it unread, such as "the chat ended over its
+   * cost cap". `unread` and `queued` are false then. Null for every other message.
+   */
+  not_sent: z.string().min(1).nullable().default(null),
   parts: z.array(Part),
   created_at: Timestamp,
 })

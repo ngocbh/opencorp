@@ -29,7 +29,7 @@ export function formatTranscript(
 }
 
 /** One message as markdown, headed `## User`, by its instrument for an instrument's note (`## shell 1`), or by the
- *  session person's handle. */
+ *  session person's handle; one the chat never sent ends saying why. */
 export function formatMessage(
   msg: Message,
   session: Pick<Session, "person">,
@@ -39,6 +39,7 @@ export function formatMessage(
   const who = isInstrumentNote(msg) ? msg.instrument!.name : msg.role === "user" ? "User" : personLabel(people, session.person)
   let result = `## ${who}\n\n`
   for (const part of msg.parts) result += formatPart(part, options)
+  if (msg.not_sent) result += `_Not sent: ${msg.not_sent}._\n\n`
   return result
 }
 
