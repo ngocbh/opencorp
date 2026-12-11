@@ -4,7 +4,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { type ComposedFlow, loadFlow, LoadError } from "@ngocbh/yian"
+import { type ComposedFlow, loadFlow, LoadError, type MemoryBase } from "@ngocbh/yian"
 import { staticNodes } from "@ngocbh/yian/run"
 import { readFlow, YamlError } from "./flow_yaml.ts"
 
@@ -73,14 +73,20 @@ export function readFault(error: unknown): boolean {
  * `modules`, when given, gets each tool module a loaded flow's `uses:` names, and each one Yian says its steps and
  * agents reach, in it and its child flow files, under the alias each file gives it (`UsedModule`), for lint;
  * `unread`, each `uses:` entry the office can't read as a path, and each flow whose modules Yian can't list.
+ * `memoryTypes`, the host's memory classes, which the flow and each child load with (`loadFlow`'s `memoryTypes`).
  */
 export async function loadConfined(
   root: string,
   file: string,
-  { modules, unread }: { modules?: UsedModule[]; unread?: UnreadUse[] } = {},
+  { modules, unread, memoryTypes = [] }: {
+    modules?: UsedModule[]
+    unread?: UnreadUse[]
+    memoryTypes?: readonly (typeof MemoryBase)[]
+  } = {},
 ): Promise<ComposedFlow> {
   try {
-    return await load(resolvePath(root), file, new Set(), new Map(), { modules: modules ?? [], unread: unread ?? [] })
+    const found = { modules: modules ?? [], unread: unread ?? [] }
+    return await load(resolvePath(root), file, new Set(), new Map(), found, memoryTypes)
   } catch (error) {
     if (!(error instanceof LoadError)) throw error
     // yian wraps what the child resolver throws in its own LoadError.
@@ -311,7 +317,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * yian calls the child resolver as `(ref, version)` for `<dir>/<ref>.yaml`, and wraps anything else it
  * throws in a `LoadError` caused by it. yian ignores `system.paths` when a child resolver is given, so
  * such a flow is refused rather than loaded differently from `yian run`. yian holds a child's CODE to the
- * parent's `codeRoot`, which each load here passes anyway.
+ * parent's `codeRoot`, which each load here passes anyway. Each loads with the host's `memoryTypes`.
  */
 async function load(
   root: string,
@@ -319,6 +325,7 @@ async function load(
   loading: ReadonlySet<string>,
   loaded: Map<string, ComposedFlow>,
   found: { modules: UsedModule[]; unread: UnreadUse[] },
+  memoryTypes: readonly (typeof MemoryBase)[],
 ): Promise<ComposedFlow> {
   // Resolved paths are compared, so /var -> /private/var on macOS and symlinked roots work.
   const resolved = resolvePath(file)
@@ -338,9 +345,9 @@ async function load(
   const importing = new Set([...loading, resolved])
   const childResolver = async (ref: string): Promise<ComposedFlow> => {
     if (ref.includes("\0")) throw new RangeError(`${JSON.stringify(ref)}: embedded null byte`)
-    return await load(root, path.resolve(dir, ref + ".yaml"), importing, loaded, found)
+    return await load(root, path.resolve(dir, ref + ".yaml"), importing, loaded, found, memoryTypes)
   }
-  const options = { childResolver, sourceLabel: shown, baseDir: dir, codeRoot: root }
+  const options = { childResolver, sourceLabel: shown, baseDir: dir, codeRoot: root, memoryTypes }
   if (doc === undefined) {
     // The office's reader is stricter than yian's (it refuses merge cycles, which yian accepts), so a read
     // error is never taken as "no system.paths". yian reports a real syntax error with its location.

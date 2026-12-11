@@ -204,8 +204,8 @@ export class GitSopNotes {
 }
 
 /** The notes bound to one run: yian's FileMemory, opened once its folders are checked (and, for a new run, made). The
- *  office never resets them. */
-class NotesFolder extends MemoryBase {
+ *  office never resets them. Lint loads an SOP with its class. */
+export class NotesFolder extends MemoryBase {
   static override readonly contract: MemoryContract = FileMemory.contract
 
   constructor(

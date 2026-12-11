@@ -1338,21 +1338,42 @@ function keepDef(tools: string): string {
 const keepCall = (from: string) =>
   `  kept:\n    kind: call\n    call: keep\n    input:\n      mem: \${input.${from}}\n      text: \${work.output}\n`
 
+/** A library `notebook` (`shared/flows/notebook.yaml`) whose def `keep` grants its agent `{mem: [<tools>]}`. */
+const notebook = (tools: string) => keepDef(tools).replace("defs:", "id: notebook\nname: notebook\ndefs:")
+
+/** The `uses:` that imports library `notebook`, and a call node `kept` that runs its def `keep` with the input memory
+ *  `from` as its `mem`. */
+const NOTEBOOK_USES = "uses:\n  notebook: ./notebook\n"
+const notebookCall = (from: string) => keepCall(from).replace("call: keep", "call: {notebook: keep}")
+
+/** A CODE node `logged` whose input is `call`, a `call(...)` written as a binding's whole value. */
+const inlineCall = (call: string) =>
+  `  logged:\n    kind: code\n    input:\n      done: ${call}\n    output: !str\n    code: return "ok"\n`
+
+/** A def `keep` of a memory input `mem` (and a `text`) whose CODE node `logged` makes the inline call `call`. */
+const inlineDef = (call: string) => "defs:\n  keep:\n    input:\n      mem: !FileMemory\n      text: !str\n    nodes:\n"
+  + inlineCall(call).trimEnd().replace(/^/gmu, "    ") + "\n    output: ${logged.output}\n"
+
 test.each([
-  ["a whole grant", { tools: "[profile]" }, "work"],
-  ["a write tool", { tools: "[{profile: [read, append]}]" }, "work"],
-  ["a TOOL node", { extra: "  log:\n    kind: call\n    call: {profile: append}\n    input:\n      path: log.md\n      text: ${work.output}\n" }, "log"],
-  ["a child flow's agent", { defs: keepDef("read, edit"), extra: keepCall("profile") }, "kept/note"],
-])("an SOP that may write the profile is a lint error [%s]", async (_, parts, node) => {
-  const root = sopCompany([{ flow: ref("w.yaml") }], { "w.yaml": sopWith("w", { input: MEMORIES, ...parts }) })
+  ["a whole grant", { tools: "[profile]" }, "append, create, delete, edit, list, read, rewrite and search", {}],
+  ["a write tool", { tools: "[{profile: [read, append]}]" }, "append and read", {}],
+  ["a TOOL node", { extra: "  log:\n    kind: call\n    call: {profile: append}\n    input:\n      path: log.md\n      text: ${work.output}\n" }, "append", {}],
+  ["a child flow's agent", { defs: keepDef("read, edit"), extra: keepCall("profile") }, "edit and read", {}],
+  ["a library's def", { defs: NOTEBOOK_USES, extra: notebookCall("profile") }, "rewrite", { "notebook.yaml": notebook("rewrite") }],
+  ["an inline call(...)", { extra: inlineCall("call(profile.create, path=a.md, text=x)") }, "create", {}],
+  ["a child flow's inline call(...)", { defs: inlineDef("call(mem.delete, path=a.md)"), extra: keepCall("profile") }, "delete", {}],
+])("an SOP that may write the profile is a lint error [%s]", async (_, parts, tools, files: Record<string, string>) => {
+  const root = sopCompany([{ flow: ref("w.yaml") }], { "w.yaml": sopWith("w", { input: MEMORIES, ...parts }), ...files })
   const found = await withCode(root, "sop.profile_write")
   expect(found.map((issue) => [issue.path, issue.message])).toEqual([
     [
       "people/minh/person.yaml",
-      `../../shared/flows/w.yaml's ${node} may write the profile; the profile is read-only to an SOP, so grant only its`
-        + " list, read and search tools",
+      `../../shared/flows/w.yaml may write the profile: it can call ${tools} on it; the profile is read-only to an SOP,`
+        + " so grant only its list, read and search tools",
     ],
   ])
+  expect(await codes(root)).toEqual(new Set(["sop.profile_write"]))
+  expect(codesOf(await lintSop(loadRepo(root), "minh", "w"))).toEqual(["sop.profile_write"])
 })
 
 test("an SOP that only reads the profile, and writes its notes in a child flow, lints clean", async () => {
@@ -1361,6 +1382,20 @@ test("an SOP that only reads the profile, and writes its notes in a child flow, 
   expect(await lint(loadRepo(root))).toEqual([])
   const reads = sopWith("r", { input: MEMORIES, defs: keepDef("read, search"), extra: keepCall("profile") })
   expect(await lint(loadRepo(sopCompany([{ flow: ref("r.yaml") }], { "r.yaml": reads })))).toEqual([])
+})
+
+test("an SOP that writes only its notes lints clean, however it writes them", async () => {
+  const notes = sopWith("n", {
+    input: MEMORIES,
+    tools: "[{profile: [list, read, search]}, notes]",
+    defs: NOTEBOOK_USES + keepDef("append, edit"),
+    extra: keepCall("notes") + notebookCall("notes").replace("kept:", "noted:")
+      + inlineCall("call(notes.rewrite, path=a.md, text=x)")
+      + "  log:\n    kind: call\n    call: {notes: delete}\n    input:\n      path: b.md\n",
+  })
+  const root = sopCompany([{ flow: ref("n.yaml") }], { "n.yaml": notes, "notebook.yaml": notebook("create") })
+  expect(await lint(loadRepo(root))).toEqual([])
+  expect(await lintSop(loadRepo(root), "minh", "n")).toEqual([])
 })
 
 test("an SOP's file stem that isn't a name is a lint error until the entry names it", async () => {

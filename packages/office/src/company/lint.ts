@@ -2,7 +2,7 @@
 import fs from "node:fs"
 import { builtinModules } from "node:module"
 import path from "node:path"
-import { type ComposedFlow, FileMemory, inputSchema, LoadError } from "@ngocbh/yian"
+import { type ComposedFlow, FileMemory, inputSchema, LoadError, type MemoryBase, memoryUses } from "@ngocbh/yian"
 import { loadSkillDir, type Skill, SkillError } from "@ngocbh/yian/skills"
 import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
@@ -14,7 +14,9 @@ import {
 import { type RepoIssue, repoIssue } from "./issues.ts"
 import { type CompanyRepo, profilePath } from "./loader.ts"
 import { labelProblems, MCP_SERVER_NAME, shownAssetToolName, TOOL_NAME } from "./naming.ts"
+import { ProfileFolder } from "./profile.ts"
 import { COMPANY_RULES, inTree, loadRules, rulesPath } from "./rules.ts"
+import { NotesFolder } from "./sop_notes.ts"
 
 /** One lint check: the issues it finds in a repo. */
 type Check = (repo: CompanyRepo) => Iterable<RepoIssue> | AsyncIterable<RepoIssue>
@@ -864,60 +866,13 @@ const CHAT_JOB_INPUTS = ["summary", "history", "turns"] as const
  *  own notes. */
 const SOP_MEMORIES: readonly string[] = ["profile", "notes"]
 
-/** A FileMemory's write tools, and its read tools as a message lists them. */
-const MEMORY_WRITES: ReadonlySet<string> = new Set(FileMemory.contract.tools.filter((t) => t.write).map((t) => t.name))
+/** The memory classes the office binds to an SOP's profile and notes, which its flow loads with, so Yian counts each
+ *  tool any of them marks a write. Yian types a memory class as `typeof MemoryBase`, whose constructor takes nothing,
+ *  though it reads only a class's static `contract`; these take their store, hence the cast. */
+const SOP_MEMORY_TYPES = [ProfileFolder, NotesFolder] as readonly unknown[] as readonly (typeof MemoryBase)[]
+
+/** A FileMemory's read tools, as a message lists them. */
 const MEMORY_READS = FileMemory.contract.tools.filter((tool) => !tool.write).map((tool) => tool.name)
-
-/** A compiled flow as the profile-write check walks it; yian exports none of its classes. */
-interface Graph {
-  startId: string
-  nodes: ReadonlyMap<string, GraphNode>
-  wiring: ReadonlyMap<string, ReadonlyMap<string, { source: unknown }>>
-}
-
-/** A compiled node as the profile-write check reads it: a start node's `params`, the memory grants of a node (an
- *  AGENT's `tools:`, a TOOL node's `call:`), and its static child flows. */
-interface GraphNode {
-  params?: readonly { name: string; contract?: { type?: { kind?: string } } | null }[]
-  memoryGrants?(): readonly { input: string; tools: readonly string[] | null }[]
-  originChildren?(): readonly unknown[]
-}
-
-/**
- * The node paths of `flow` that may write its memory input `profile`: each node whose grant of it is whole or names a
- * write tool, in `flow` or in a child flow (a call's, loop's or map's) whose memory input is wired to it. A child's
- * memory input wired from anything but a plain `${input.<name>}` counts as the profile, so the check fails closed.
- */
-function profileWriters(flow: ComposedFlow): string[] {
-  const found: string[] = []
-  const walk = (graph: Graph, aliases: ReadonlySet<string>, at: string) => {
-    if (aliases.size === 0) return
-    for (const [name, node] of graph.nodes) {
-      const here = at ? `${at}/${name}` : name
-      const writes = (node.memoryGrants?.() ?? []).some((grant) =>
-        aliases.has(grant.input) && (grant.tools === null || grant.tools.some((tool) => MEMORY_WRITES.has(tool))))
-      if (writes) found.push(here)
-      const wiring = graph.wiring.get(name)
-      for (const child of (node.originChildren?.() ?? []) as Graph[]) {
-        const params = child.nodes.get(child.startId)?.params ?? []
-        const passed = params.filter((param) => param.contract?.type?.kind === "memory"
-          && wiredFrom(wiring?.get(param.name)?.source, aliases))
-        walk(child, new Set(passed.map((param) => param.name)), here)
-      }
-    }
-  }
-  const profile = flow.input.find((p) => p.name === "profile")?.contract?.type as Shape | undefined
-  walk(flow.compiled as unknown as Graph, new Set(profile?.kind === "memory" ? ["profile"] : []), "")
-  return found
-}
-
-/** Whether a child's memory input bound to `source` may be one of `aliases`: a `${input.<name>}` naming one, or any
- *  other source. */
-function wiredFrom(source: unknown, aliases: ReadonlySet<string>): boolean {
-  if (source === undefined) return false
-  const read = typeof source === "string" ? /^\$\{input\.([^.{}]+)\}$/u.exec(source.replace(/\s/gu, "")) : null
-  return read === null || aliases.has(read[1]!)
-}
 
 /** A flow file's repo path for a message, or `.../<file name>` outside the repo, so no folder above it shows. */
 function shownFlow(root: string, resolved: string): string {
@@ -1233,7 +1188,7 @@ function aliasesReached(
 /** The flow at `file`, loaded confined to the repo at `root`, or null when it doesn't load or is a library. */
 async function loadedFlow(root: string, file: string): Promise<ComposedFlow | null> {
   try {
-    const flow = await loadConfined(root, file)
+    const flow = await loadConfined(root, file, { memoryTypes: SOP_MEMORY_TYPES })
     return flow.library === null ? flow : null
   } catch {
     return null
@@ -1269,10 +1224,15 @@ function sopFlowProblems(ref: string, flow: ComposedFlow): [string, string][] {
     problems.push(["sop.input_schema", `${ref}: ${error.message}; no form or tool can give it, so give it a type JSON`
       + " describes"])
   }
-  const reads = `${MEMORY_READS.slice(0, -1).join(", ")} and ${MEMORY_READS.at(-1)}`
-  for (const node of profileWriters(flow)) {
-    problems.push(["sop.profile_write", `${ref}'s ${node} may write the profile; the profile is read-only to an SOP, so`
-      + ` grant only its ${reads} tools`])
+  // The memory tools it and its child flows can call on the profile; one that any class it may be bound to marks a
+  // write counts, so the check fails closed.
+  const profile = memoryUses(flow)["profile"]
+  if (profile?.writes === true) {
+    const { tools } = profile
+    const calls = tools.length > 1 ? `${tools.slice(0, -1).join(", ")} and ${tools.at(-1)}` : tools[0]
+    const reads = `${MEMORY_READS.slice(0, -1).join(", ")} and ${MEMORY_READS.at(-1)}`
+    problems.push(["sop.profile_write", `${ref} may write the profile: it can call ${calls} on it; the profile is`
+      + ` read-only to an SOP, so grant only its ${reads} tools`])
   }
   return problems
 }
