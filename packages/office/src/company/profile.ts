@@ -309,8 +309,8 @@ async function writeProfile(
 }
 
 /** A profile folder bound to a run: yian's FileMemory, opened once its folders are checked. The office never resets
- *  a profile; it writes one only through `GitProfileStore.write`. */
-class ProfileFolder extends MemoryBase {
+ *  a profile; it writes one only through `GitProfileStore.write`. Lint loads an SOP with its class. */
+export class ProfileFolder extends MemoryBase {
   static override readonly contract: MemoryContract = FileMemory.contract
 
   constructor(readonly store: GitProfileStore) {

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
-import { LoadError } from "@ngocbh/yian"
+import { LoadError, MemoryBase, type MemoryContract, type MemorySession, memoryUses } from "@ngocbh/yian"
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { FlowOutsideRepo, loadConfined, MAX_FLOW_FILE, readFault, UnopenedFile } from "../../src/company/flows.ts"
 import { MAX_FILE } from "../../src/company/source.ts"
@@ -101,6 +101,31 @@ test("a company flow that grants a yaml def library still loads", async () => {
     "shared/flows/billing.yaml": billing,
   })
   expect((await loadConfined(root, path.join(root, "shared/flows/chat.yaml"))).name).toBe("chat")
+})
+
+test("a flow and its uses: children load with the memory classes given, so an input may name one's type", async () => {
+  class Journal extends MemoryBase {
+    static override readonly contract: MemoryContract = {
+      type: "Journal",
+      tools: [{ name: "record", write: true, description: "Record a trade.", parameters: { type: "object" } }],
+    }
+    override open(): Promise<MemorySession> {
+      throw new Error("never opened")
+    }
+    override async reset(): Promise<void> {}
+  }
+  const keeps = (id: string, more: string) => `id: ${id}\nname: ${id}\ninput:\n  j: !Journal\n${more}nodes:\n`
+    + "  note:\n    kind: call\n    call: {j: record}\n    input: {}\noutput: ${note.output}\n"
+  const root = makeCompany({
+    "shared/flows/chat.yaml": keeps("chat", "uses:\n  child: ./child\n").replace(
+      "output:", "  kept:\n    kind: call\n    call: child\n    input:\n      j: ${input.j}\noutput:"),
+    "shared/flows/child.yaml": keeps("child", ""),
+  })
+  const file = path.join(root, "shared/flows/chat.yaml")
+  const flow = await loadConfined(root, file, { memoryTypes: [Journal] })
+  expect(flow.memoryTypes).toEqual([Journal])
+  expect(memoryUses(flow)).toEqual({ j: { tools: ["record"], writes: true } })
+  await expect(loadConfined(root, file)).rejects.toThrow("unknown type 'Journal'")
 })
 
 test("a tool module of each extension yian reads as one loads in a company flow", async () => {
