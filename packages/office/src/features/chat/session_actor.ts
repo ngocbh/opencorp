@@ -3197,7 +3197,6 @@ export class SessionActor implements LiveCalls {
         signers,
       })
       this.#holding = this.#holdsNotes()
-      this.#signing = JSON.stringify(signers)
       if (run.kind === "chat") store.setRunConfig(runId, { ...runRecord(name, model, provider), pinSha256: pinHash(provider) })
       const pricing = await this.#pricing(name, provider)
       const handlers = this.#handlers(run, ask, tools, spec.memories, spec.writes?.(runId) ?? {})
@@ -3210,8 +3209,6 @@ export class SessionActor implements LiveCalls {
       run.pricing = pricing
       run.seed = seed
       run.worker = await this.#launch(job, handlers, provider.env)
-      // A thread stored while it launched: the worker hears of it now.
-      this.threadsChanged()
       this.#startedWorker = true
       // Only now: a spawn that fails leaves it for the next worker's take.
       this.#lateSend = false
@@ -3222,6 +3219,10 @@ export class SessionActor implements LiveCalls {
       }
       this.#run = run
       this.#starting = null
+      // The worker holds the job's names, read before it launched: a thread stored since, or a frame the parked worker
+      // got that the job then replaced, reaches it now.
+      this.#signing = JSON.stringify(signers)
+      this.threadsChanged()
       // The rules files were read again for this worker: its run's held calls are decided again by them.
       this.#post("the held calls", () => this.#approvals.recheckHolds(runId))
       // The worker's result arms it again.
