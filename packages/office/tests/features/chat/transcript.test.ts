@@ -8,8 +8,8 @@ import {
   capHeldKey,
   type LiveCalls,
   markUnsent,
+  neverSentBack,
   pageOf,
-  sendKeys,
   tooLargeText,
   Transcript,
   withdrawnSends,
@@ -243,7 +243,6 @@ test("a withdraw a person named hides its send, and only Esc's withdraws are the
   // A keyed send is the run's under its key, read or not.
   await apply(job, fake, [{ id: "k", op: "send", inbox: "queued", event: message("keyed"), key: "moved:r0:1" }])
   expect([transcript.keyed("r1", "moved:r0:1"), transcript.keyed("r1", "moved:r0:2")]).toEqual([true, false])
-  expect([...sendKeys(job.log)]).toEqual(["moved:r0:1"])
 })
 
 test("an ended chat shows never sent what the cap's cut took back and never sent back, from its log", async () => {
@@ -253,13 +252,15 @@ test("an ended chat shows never sent what the cap's cut took back and never sent
   const by = { kind: "user", name: "minh" } as const
   const mine = (id: string, inbox: string, text: string, key?: string) =>
     ({ id, op: "send", inbox, event: message(text), by, ...(key === undefined ? {} : { key }) }) as const
+  const image = { type: "media", mime: "image/png", data: PNG }
+  const shot = { role: "user", parts: [{ type: "text", text: "taken" }, image] }
   const sent = await run(
-    advanceJob(job, { advance: false, deliver: [mine("a", "messages", "back"), mine("b", "queued", "taken"),
-      mine("c", "messages", "deleted")] }),
+    advanceJob(job, { advance: false, deliver: [mine("a", "messages", "back"),
+      { id: "b", op: "send", inbox: "queued", event: shot, by }, mine("c", "messages", "deleted")] }),
     new TemplateOffice(),
     { env: fake.env() },
   )
-  const [a, , c] = sent.replies.map((reply) => reply.seq as number)
+  const [a, b, c] = sent.replies.map((reply) => reply.seq as number)
   // Its person deletes one; the cap's cut takes back the rest, withdraws naming no send; one goes back, and one more
   // is sent.
   await apply(job, fake, [{ id: "w1", op: "withdraw", inbox: "messages", events: [c!], by }])
@@ -278,8 +279,14 @@ test("an ended chat shows never sent what the cap's cut took back and never sent
   expect(shown(transcript.messages(sid, ["r1"]))).toEqual([[["back"], null], [["unread"], null]])
   // Every one no turn read, once each, in the order sent; the deleted one is its person's.
   const ended = transcript.unsent(sid, "r1", transcript.messages(sid, ["r1"]), why)
-  expect(shown(ended)).toEqual([[["taken"], why], [["back"], why], [["unread"], why]])
+  expect(shown(ended)).toEqual([[["taken", "file"], why], [["back"], why], [["unread"], why]])
   expect(ended.every((m) => !m.unread && !m.queued)).toBe(true)
+  expect(neverSentBack(job.log, "r1", ["messages", "queued"]).map((send) => [send.seq, send.inbox])).toEqual([
+    [b, "queued"],
+  ])
+  // Its image is its sender's to read back, as an unread one's is.
+  const read = transcript.image("r1", b!, 1)
+  expect([read?.by, read?.file?.mime, read?.file?.uri.startsWith("media/")]).toEqual(["minh", "image/png", true])
   // An older page holds none of them.
   expect(shown(transcript.unsent(sid, "r1", [], why, { newest: false }))).toEqual([])
 })

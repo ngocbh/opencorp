@@ -13,11 +13,9 @@ import {
   CHECK_MS,
   INDEX_WAIT_MS,
   INTERRUPTED_CALL,
-  notSentWhy,
   type SessionActor,
   type Wait,
 } from "../../../src/features/chat/session_actor.ts"
-import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { PING } from "../../../src/runtime/bus.ts"
@@ -3889,14 +3887,9 @@ function shown(o: ChatOffice, sid: string, text: string): Message | undefined {
     .findLast((message) => message.parts.some((part) => part.type === "text" && part.text === text))
 }
 
-/** What session `sid`'s clients load of it from an office started afresh, as the harness serves an ended chat: its
- *  transcript read from its runs' logs by a new `Transcript`, the messages its run never read shown not sent. */
-function loaded(o: ChatOffice, sid: string): Message[] {
-  const ended = session(o, sid)
-  const transcript = new Transcript(o.office.paths.runs)
-  const messages = transcript.messages(sid, ended.run_ids)
-  const why = notSentWhy(o.office.store, ended)
-  return why === null ? messages : transcript.unsent(sid, ended.run_ids.at(-1)!, messages, why)
+/** The message of `messages` whose text is `text`. */
+function withText(messages: readonly Message[], text: string): Message {
+  return messages.find((m) => m.parts.some((part) => part.type === "text" && part.text === text))!
 }
 
 /** The text and `not_sent` of each user message of `messages`, in order. */
@@ -3909,12 +3902,13 @@ function userTexts(messages: readonly Message[]): [string | undefined, string | 
 /**
  * A chat over its cap whose cut took back the owner's unread messages (one to the inbox, one queued, one with an
  * image), which never went back, and whose delivering job for a message sent over the cap then crashed: no worker
- * runs and none is known to rest, so End ends it at once. Returns the fake, its session, run, folder and actor.
+ * runs and none is known to rest, so End ends it at once. Its office serves it through a harness, which has no actor
+ * of it. Returns the fake, the office, its session, run, folder and actor.
  */
 async function cutThenCrashed() {
   const fake = await fakeLlm()
   fake.script({ content: "one" })
-  const o = await chatOffice(fake)
+  const o = await makeHarness(fake)
   const { actor, sid } = await startActor(o)
   expect(await say(o, actor, sid, "a")).toBe("one")
   const runId = actor.runId!
@@ -3990,15 +3984,17 @@ test("end over the cap shows what the cut took back as not sent, from the run's 
   const look = shown(o, sid, "Look.")!
   const image = look.parts.find((part) => part.type === "file")
   expect(image).toMatchObject({ type: "file", mime: "image/png", name: "shot.png", missing: false })
-  expect(o.transcript.image(runId, Number(look.id.split(":").at(-1)), 1)?.by).toBe(CEO)
+  expect(await o.harness.file(sid, look.id, 1, { by: CEO })).toEqual({ data: PNG, mime: "image/png", name: "shot.png" })
+  expect(await outcome(o.harness.file(sid, look.id, 1, { by: "lan" }))).toBe("404 not_found")
   expect(readTakenBack(folder)).toBeNull()
   // An office restart sends none of them, and its clients load them as they were shown.
   const jobs = o.jobs.length
   next.close()
+  await o.reopen()
   await makeActor(o, sid).restore()
   await Bun.sleep(200)
   expect([o.jobs.length, sentBack(o, runId).length, fake.requests().length]).toEqual([jobs, 0, 1])
-  expect(userTexts(loaded(o, sid))).toEqual(ENDED_UNSENT)
+  expect(userTexts(await o.harness.messages(sid))).toEqual(ENDED_UNSENT)
 })
 
 test("an office stop between End over the cap and the run's hard stop loses none of what the cut took", async () => {
@@ -4011,14 +4007,17 @@ test("an office stop between End over the cap and the run's hard stop loses none
   expect(readTakenBack(folder)).toBeNull()
   expect(inspectRun(runLog(o, sid)).status).not.toBe("cancelled")
   next.close()
-  // The next office restores no ended session: what its clients load still shows each message, never sent.
+  // The next office restores no ended session: what its clients load still shows each message, never sent, and the
+  // image is still there for its sender.
+  await o.reopen()
   await makeActor(o, sid).restore()
   await Bun.sleep(200)
-  const messages = loaded(o, sid)
+  const messages = await o.harness.messages(sid)
   expect(userTexts(messages)).toEqual(ENDED_UNSENT)
-  const look = messages.find((m) => m.parts.some((part) => part.type === "text" && part.text === "Look."))!
+  expect((await o.harness.messagesPage(sid, 50, null))!.messages).toEqual(messages)
+  const look = withText(messages, "Look.")
   expect(look.parts.map((part) => part.type)).toEqual(["text", "file"])
-  expect(o.transcript.image(runId, Number(look.id.split(":").at(-1)), 1)?.by).toBe(CEO)
+  expect(await o.harness.file(sid, look.id, 1, { by: CEO })).toEqual({ data: PNG, mime: "image/png", name: "shot.png" })
   expect([sentBack(o, runId), fake.requests().length]).toEqual([[], 1])
 })
 
