@@ -6,8 +6,10 @@ import {
   Company as CompanySchema,
   Group as GroupSchema,
   Person as PersonSchema,
+  SopName,
 } from "@opencorp/protocol"
 import type { z } from "zod"
+import { fillingId } from "./flows.ts"
 import { parseFile, renamedInPerson, type RepoIssue, repoIssue } from "./issues.ts"
 import { reservedHandle, reservedPerson } from "./naming.ts"
 
@@ -86,6 +88,14 @@ function byId<S extends typeof GroupSchema | typeof AssetSchema>(
   return items
 }
 
+/** SOP entry `sop` of `handle`'s, in the repo at `root`, named by its filling's id when it names none and its flow
+ *  file is a filling whose id is an SOP name (`fillingId`): a filling's id is its SOP's name. Lint refuses the rest. */
+function namedSop(root: string, handle: string, sop: Person["sops"][number]): Person["sops"][number] {
+  if (sop.name !== null || sop.flow.includes("\0")) return sop
+  const id = fillingId(root, path.resolve(root, "people", handle, sop.flow))
+  return id !== null && SopName.safeParse(id).success ? { ...sop, name: id } : sop
+}
+
 /** Parses `company.yaml`, people, groups and assets under `root`. */
 export function loadRepo(root: string): CompanyRepo {
   try {
@@ -111,7 +121,7 @@ export function loadRepo(root: string): CompanyRepo {
       errors.push(repoIssue(rel, "person.dir_mismatch",
         `handle ${JSON.stringify(person.handle)} must match its directory ${JSON.stringify(folder)}`))
     } else {
-      people.set(person.handle, person)
+      people.set(person.handle, { ...person, sops: person.sops.map((sop) => namedSop(root, folder, sop)) })
     }
   }
   const groups = byId(root, "groups", GroupSchema, errors)

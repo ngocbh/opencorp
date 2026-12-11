@@ -61,9 +61,9 @@ const SOPS: Record<string, string> = {
   "noted.yaml": NOTES_SOP,
 }
 
-/** A template company (a git repo) with agent minh, his profile, a granted skill and his SOPs; a store with a session
- *  of minh's; the company's git and a monitor over it. */
-async function office() {
+/** A template company (a git repo) with agent minh, his profile, a granted skill and his SOPs, `sops` listed after
+ *  them and `files` added; a store with a session of minh's; the company's git and a monitor over it. */
+async function office({ files = {}, sops = [] }: { files?: Record<string, string>; sops?: { flow: string }[] } = {}) {
   const dir = tempDir()
   const root = path.join(dir, "company")
   const worktrees = path.join(dir, "worktrees")
@@ -71,8 +71,11 @@ async function office() {
     company: "Acme",
     owner: { handle: "ngocbh", name: "Ngoc" },
     extra: {
-      "people/minh/person.yaml": Buffer.from(stringify({ ...MINH, sops: Object.keys(SOPS).map((flow) => ({ flow })) })),
+      "people/minh/person.yaml": Buffer.from(
+        stringify({ ...MINH, sops: [...Object.keys(SOPS).map((flow) => ({ flow })), ...sops] }),
+      ),
       ...Object.fromEntries(Object.entries(SOPS).map(([file, text]) => [`people/minh/${file}`, Buffer.from(text)])),
+      ...Object.fromEntries(Object.entries(files).map(([file, text]) => [file, Buffer.from(text)])),
       "people/minh/memory/profile.md": Buffer.from("# Minh, Engineer\n"),
       "shared/skills/deploy/SKILL.md": Buffer.from("---\nname: deploy\ndescription: Ship it.\n---\nShip.\n"),
     },
@@ -463,6 +466,36 @@ test("an SOP binds its person's profile read-only and its own notes, which its r
   // A chat's job writes nothing.
   const chat = job(o, main(o), {})
   expect(chat.writable).toEqual([])
+})
+
+test("a filling's SOP is named by its filling's id: its thread, and its notes, which no other filling shares", async () => {
+  // NOTES_SOP as a flow template whose prompt opens with a tone a filling gives.
+  const template = NOTES_SOP.replace("id: noted\nname: noted", 'id: noted_template\nname: noted\nversion: "1"')
+    .replace('prompt: "${task}"', 'prompt: "{{tone}}: ${task}"')
+  expect(template).toContain("{{tone}}")
+  const filling = (id: string, tone: string) =>
+    `id: ${id}\ntemplate: ../../../shared/flows/noted_template@1\nfill:\n  tone: ${tone}\n`
+  const o = await office({
+    files: {
+      "shared/flows/noted_template.yaml": template,
+      "people/minh/sops/kept.yaml": filling("kept_notes", "Briefly"),
+      "people/minh/sops/other.yaml": filling("other_notes", "Fully"),
+    },
+    sops: [{ flow: "sops/kept.yaml" }, { flow: "sops/other.yaml" }],
+  })
+  expect(o.minh.sops.slice(-2)).toEqual([
+    { flow: "sops/kept.yaml", name: "kept_notes" },
+    { flow: "sops/other.yaml", name: "other_notes" },
+  ])
+  const thread = o.store.createSopThread(
+    session({ kind: "sop", opened_by: "ngocbh", sop: { name: "kept_notes", inputs: { task: "Note it." } } }),
+  )
+  expect(thread.name).toBe("kept_notes r1")
+  const shape = await readShape(o.root, personFlow("minh", "sops/kept.yaml"))
+  const spec = sopSpec({ ...o, session: thread, shape, workspace: NO_WORKSPACE, terminal: shellsOf(o).terminal, carried: () => [] })
+  expect(spec.flow).toBe(personFlow("minh", "sops/kept.yaml"))
+  expect(spec.inputs).toEqual({ task: "Note it." })
+  expect(await opened(spec.memories.notes!)).toEqual([FileMemory.contract, "sops/kept_notes", 100_000n])
 })
 
 test("an SOP input named notes or profile that isn't a memory is a start's input, never bound as a memory", async () => {

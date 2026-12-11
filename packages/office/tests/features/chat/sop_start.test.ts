@@ -634,6 +634,25 @@ test("a start that passes keeps its inputs as given, and its run reads them as t
   expect(h.store.getSession(defaulted.id)!.result).toBe("minh: PR 2 x2")
 })
 
+test("a filling's SOP starts by its id: its thread runs the filled flow, its inputs checked as that flow's", async () => {
+  // CHECKED_SOP as a flow template, whose rounds default to a hole; the company's filling fills it with 4.
+  const template = CHECKED_SOP.replace("id: checked\nname: checked", 'id: checked\nname: checked\nversion: "1"')
+    .replace("rounds: !int 2", "rounds: !int {{rounds}}")
+  const fake = await fakeLlm()
+  const h = await office(fake, {
+    "shared/flows/checked.yaml": template,
+    "people/minh/sops/acme.yaml": "id: acme_checked\ntemplate: ../../../shared/flows/checked@1\nfill:\n  rounds: 4\n",
+    "people/minh/person.yaml": minh({ sops: [{ flow: "summarize.yaml" }, { flow: "sops/acme.yaml" }] }),
+  })
+  expect(await reason(h.harness.startSop("acme_checked", { change: 5 }, home(h)))).toBe(
+    "the SOP acme_checked's inputs don't fit: input 'change': 5 does not match declared type str",
+  )
+  const thread = await h.harness.startSop("acme_checked", { change: "PR 1" }, home(h))
+  expect([thread.name, thread.sop]).toEqual(["acme_checked r1", { name: "acme_checked", inputs: { change: "PR 1" } }])
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe("minh: PR 1 x4")
+})
+
 test("the employee's start is checked the same way, and a refused one stores nothing and holds no key", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, CHECKED)

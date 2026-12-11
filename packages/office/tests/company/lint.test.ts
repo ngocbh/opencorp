@@ -1863,3 +1863,143 @@ test("an SOP that takes its model per turn may type it loosely, as the office bi
     ["sop.message_input", "../../shared/flows/unqueued.yaml takes a message in its input model"],
   ])
 })
+
+// Fillings (yian's flow templates): an SOP entry may name a filling, which fills a flow template's holes.
+
+/** A flow template in shared/flows/: its agent triages for `{{company}}`, and its `severity` input defaults to
+ *  `{{severity}}`. With `uses`, its step calls the module at that path as `crm` first. */
+function triageTemplate({ uses }: { uses?: string } = {}): string {
+  const head = uses === undefined ? "" : `uses:\n  crm: ${uses}\n`
+  const looked = uses === undefined ? "" : "  looked:\n    kind: call\n    call: {crm: lookup}\n"
+  return `id: triage
+name: triage
+version: "1"
+${head}input:
+  issue: !str
+  severity: !str {{severity}}
+nodes:
+${looked}  work:
+    kind: agent
+    input:
+      issue: \${input.issue}
+      severity: \${input.severity}
+    output: !str
+    prompt: "Triage \${issue} for {{company}} at \${severity}."
+output: \${work.output}
+`
+}
+
+/** The company's layer: it fills `company` and leaves `severity` open, so it is a flow template too. */
+const ACME_TRIAGE = "id: acme_triage\nname: Acme triage\nversion: \"1\"\ntemplate: ./triage@1\nfill:\n  company: Acme\n"
+
+/** A person's filling `id` of the flow template `template` (a `uses:` ref from people/minh/sops/), with `fill`. */
+function filling(id: string, template: string, fill: Record<string, string>): string {
+  const fills = Object.entries(fill).map(([hole, value]) => `  ${hole}: ${value}\n`).join("")
+  return `id: ${id}\ntemplate: ${template}\nfill:\n${fills}`
+}
+
+/** A company whose minh lists `sops`, with the triage template and the company's layer in shared/flows/, and `files`. */
+function fillingCompany(sops: Record<string, unknown>[], files: Record<string, unknown>, template = triageTemplate()) {
+  return makeCompany({
+    "people/minh/person.yaml": person("minh", { sops }),
+    "shared/flows/triage.yaml": template,
+    "shared/flows/acme_triage.yaml": ACME_TRIAGE,
+    ...files,
+  })
+}
+
+test("a filling listed in sops: is an SOP named by its filling's id, and lints clean; a flow template beside it is no error", async () => {
+  const kai = filling("kai_triage", "../../../shared/flows/triage@1", { company: "Kai", severity: "low" })
+  const root = fillingCompany([{ flow: "sops/triage.yaml" }], { "people/minh/sops/triage.yaml": kai })
+  const repo = loadRepo(root)
+  expect(repo.people.get("minh")!.sops).toEqual([{ flow: "sops/triage.yaml", name: "kai_triage" }])
+  expect(await lint(repo)).toEqual([])
+  expect(await lintSop(repo, "minh", "kai_triage")).toEqual([])
+})
+
+test("a person's filling of the company's filling, which leaves a hole open, lints clean; the company's layer alone is no SOP", async () => {
+  const minh = filling("minh_triage", "../../../shared/flows/acme_triage@1", { severity: "high" })
+  const sops = [{ flow: "sops/triage.yaml" }, { flow: "../../shared/flows/acme_triage.yaml" }]
+  const root = fillingCompany(sops, { "people/minh/sops/triage.yaml": minh })
+  const repo = loadRepo(root)
+  expect(repo.people.get("minh")!.sops.map((sop) => sop.name)).toEqual(["minh_triage", "acme_triage"])
+  expect(await lintSop(repo, "minh", "minh_triage")).toEqual([])
+  const found = await withCode(root, "person.flow_template")
+  expect(found.map((issue) => [issue.path, issue.severity, issue.message])).toEqual([[
+    "people/minh/person.yaml",
+    "error",
+    "../../shared/flows/acme_triage.yaml leaves the hole severity open: an SOP runs a filling that fills every hole of"
+      + " its flow template",
+  ]])
+})
+
+test("a filling that leaves a hole open is refused at lint, naming the hole", async () => {
+  const open = filling("open_triage", "../../../shared/flows/triage@1", { company: "Kai" })
+  const root = fillingCompany([{ flow: "sops/open.yaml" }], { "people/minh/sops/open.yaml": open })
+  const repo = loadRepo(root)
+  expect(await codes(root)).toEqual(new Set(["person.flow_template"]))
+  const [issue] = await lintSop(repo, "minh", "open_triage")
+  expect([issue!.code, issue!.message]).toEqual([
+    "person.flow_template",
+    "sops/open.yaml leaves the hole severity open: an SOP runs a filling that fills every hole of its flow template",
+  ])
+})
+
+test("a filling's id is its SOP's name: an entry naming it otherwise, or an id that isn't an SOP name, is a lint error", async () => {
+  const kai = filling("kai_triage", "../../../shared/flows/triage@1", { company: "Kai", severity: "low" })
+  const named = fillingCompany([{ flow: "sops/triage.yaml", name: "triage" }], { "people/minh/sops/triage.yaml": kai })
+  const [renamed] = await withCode(named, "sop.filling_name")
+  expect([renamed!.path, renamed!.message]).toEqual([
+    "people/minh/person.yaml",
+    "sops/triage.yaml fills a flow template as kai_triage, and a filling's id is its SOP's name; drop the entry's"
+      + " name, or make it kai_triage",
+  ])
+  expect(codesOf(await lintSop(loadRepo(named), "minh", "triage"))).toEqual(["sop.filling_name"])
+  const upper = filling("KaiTriage", "../../../shared/flows/triage@1", { company: "Kai", severity: "low" })
+  const root = fillingCompany([{ flow: "sops/kai.yaml" }], { "people/minh/sops/kai.yaml": upper })
+  expect(loadRepo(root).people.get("minh")!.sops).toEqual([{ flow: "sops/kai.yaml", name: null }])
+  const [invalid] = await withCode(root, "sop.filling_name")
+  expect(invalid!.message).toBe("sops/kai.yaml fills a flow template as KaiTriage, and a filling's id is its SOP's"
+    + " name, which is lowercase letters and digits, with single - or _ between them; give the filling such an id")
+})
+
+test("two fillings of one flow template are two SOPs, each with its own name and notes", async () => {
+  const kai = filling("kai_triage", "../../../shared/flows/triage@1", { company: "Kai", severity: "low" })
+  const lee = filling("lee_triage", "../../../shared/flows/triage@1", { company: "Lee", severity: "high" })
+  const root = fillingCompany([{ flow: "sops/kai.yaml" }, { flow: "sops/lee.yaml" }], {
+    "people/minh/sops/kai.yaml": kai,
+    "people/minh/sops/lee.yaml": lee,
+  })
+  expect(loadRepo(root).people.get("minh")!.sops.map((sop) => sop.name)).toEqual(["kai_triage", "lee_triage"])
+  expect(await lint(loadRepo(root))).toEqual([])
+})
+
+test("the module-alias rule counts a flow template's modules: a filling's SOP is refused when one has another alias", async () => {
+  const kai = filling("kai_triage", "../../../shared/flows/triage@1", { company: "Kai", severity: "low" })
+  const root = fillingCompany([{ flow: "sops/triage.yaml" }], {
+    "people/minh/sops/triage.yaml": kai,
+    "shared/flows/crm.ts": crmModule(),
+    "shared/flows/chat.yaml": aliasing("chat", "money", "./crm.ts"),
+  }, triageTemplate({ uses: "./crm.ts" }))
+  const repo = loadRepo(root)
+  expect(codesOf(await lintSop(repo, "minh", "kai_triage"))).toEqual(["flow.module_aliases"])
+  expect((await lint(repo)).some((issue) => issue.code === "flow.module_aliases")).toBe(true)
+  // With one alias everywhere, it lints clean.
+  const one = fillingCompany([{ flow: "sops/triage.yaml" }], {
+    "people/minh/sops/triage.yaml": kai,
+    "shared/flows/crm.ts": crmModule(),
+    "shared/flows/chat.yaml": aliasing("chat", "crm", "./crm.ts"),
+  }, triageTemplate({ uses: "./crm.ts" }))
+  expect(await lintSop(loadRepo(one), "minh", "kai_triage")).toEqual([])
+  // A second alias the flow template's `uses:` gives it, though its hole is filled only by the filling, counts too.
+  const spare = triageTemplate({ uses: "./crm.ts" }).replace("uses:\n", "uses:\n  spare: \"{{spare}}\"\n")
+  const twice = fillingCompany([{ flow: "sops/triage.yaml" }], {
+    "people/minh/sops/triage.yaml": filling("kai_triage", "../../../shared/flows/triage@1", {
+      company: "Kai", severity: "low", spare: "./crm.ts",
+    }),
+    "shared/flows/crm.ts": crmModule(),
+  }, spare)
+  const [issue] = await withCode(twice, "flow.module_aliases")
+  expect(issue!.message).toBe("tool module shared/flows/crm.ts has two aliases: `crm` in shared/flows/triage.yaml and"
+    + " `spare` in shared/flows/triage.yaml; tool rules name a module by its alias, so give it one alias in every flow")
+})

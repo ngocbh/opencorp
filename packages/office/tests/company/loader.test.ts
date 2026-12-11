@@ -4,6 +4,7 @@ import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { loadFlow } from "@ngocbh/yian"
 import { type CompanyRepo, loadRepo, missingPerson, personFileBroken, personRemoved } from "../../src/company/loader.ts"
+import { tempDir } from "../helpers.ts"
 import { company, makeCompany, person } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
@@ -200,4 +201,26 @@ test("a person is removed only when their person file is gone, never when it or 
   expect(personRemoved({ ...gone, errors: [{ path: "people", code: "repo.unreadable", message: "", severity: "error" }] }, "minh")).toBe(false)
   // A company where no one loads is one that can't be read, not one everyone left.
   expect(personRemoved({ ...gone, people: new Map() }, "ngocbh")).toBe(false)
+})
+
+test("an SOP entry that names a filling is named by its id; a flow, a missing file, a filling outside the repo or one that doesn't parse keeps none", () => {
+  const outside = tempDir()
+  fs.writeFileSync(path.join(outside, "far.yaml"), "id: far\ntemplate: ./t\nfill:\n  a: 1\n")
+  const filling = "id: kai_triage\ntemplate: ../../../shared/flows/triage\nfill:\n  company: Kai\n"
+  const sops = [
+    { flow: "sops/kai.yaml" },
+    { flow: "sops/kai.yaml", name: "own" },
+    { flow: "../../shared/flows/chat.yaml" },
+    { flow: "sops/missing.yaml" },
+    { flow: "sops/linked.yaml" },
+    { flow: "sops/broken.yaml" },
+  ]
+  const root = makeCompany({
+    "people/minh/person.yaml": person("minh", { sops }),
+    "people/minh/sops/kai.yaml": filling,
+    "people/minh/sops/broken.yaml": "id: broken\ntemplate: [\n",
+  })
+  fs.symlinkSync(path.join(outside, "far.yaml"), path.join(root, "people/minh/sops/linked.yaml"))
+  const names = loadRepo(root).people.get("minh")!.sops.map((sop) => sop.name)
+  expect(names).toEqual(["kai_triage", "own", null, null, null, null])
 })

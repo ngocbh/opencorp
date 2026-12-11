@@ -8,8 +8,8 @@ import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
 import {
-  errno, FlowOutsideRepo, loadConfined, MAX_MODULE_FILE, outsideRoot, readModuleBytes, resolvePath, type UnreadUse,
-  type UsedModule,
+  errno, fillingIdOf, FlowOutsideRepo, isFlowTemplate, loadConfined, MAX_MODULE_FILE, openHoles, outsideRoot,
+  readModuleBytes, resolvePath, type UnreadUse, type UsedModule,
 } from "./flows.ts"
 import { type RepoIssue, repoIssue } from "./issues.ts"
 import { type CompanyRepo, profilePath } from "./loader.ts"
@@ -509,6 +509,11 @@ async function* flowRefIssues(
   try {
     flow = await loadConfined(repo.root, resolved, { modules, unread: unreadHere })
   } catch (error) {
+    const holes = isFlowTemplate(error) ? await openHoles(repo.root, resolved).catch(() => []) : []
+    if (holes.length > 0) {
+      yield repoIssue(file, "person.flow_template", templateProblem(ref, holes, isMain))
+      return
+    }
     const code = error instanceof FlowOutsideRepo ? "person.flow_outside_repo" : "person.flow_invalid"
     yield repoIssue(file, code, `${ref}: ${loadProblem(error)}`)
     return
@@ -554,6 +559,13 @@ async function* flowRefIssues(
   for (const problem of chatShapeProblems(ref, flow)) yield repoIssue(file, "person.main_chat_shape", problem)
 }
 
+/** Why flow `ref`, a flow template whose `holes` are open, can't run as a person's main flow (`isMain`) or SOP. */
+function templateProblem(ref: string, holes: readonly string[], isMain: boolean): string {
+  const names = holes.length > 1 ? `holes ${holes.slice(0, -1).join(", ")} and ${holes.at(-1)}` : `hole ${holes[0]}`
+  return `${ref} leaves the ${names} open: ${isMain ? "a main flow" : "an SOP"} runs a filling that fills every hole of`
+    + " its flow template"
+}
+
 /** Why a flow didn't load, as lint tells it: the message of yian's `LoadError` or of `FlowOutsideRepo`, else the
  *  error's type and message (a system error or RangeError from a child file, or a surprise). */
 function loadProblem(error: unknown): string {
@@ -583,6 +595,8 @@ async function* sharedFlows(root: string, listed: ReadonlySet<string>): AsyncIte
     try {
       flow = await loadConfined(root, resolved)
     } catch (error) {
+      // A flow template runs only as its fillings, whose loads count its modules.
+      if (isFlowTemplate(error)) continue
       const [unknown] = aliasesUnknown([{ handle: null, ref }])
       // A refused start tells its message as it is, never a load error; here lint says why.
       yield { ...unknown!, message: `${unknown!.message}: ${loadProblem(error)}` }
@@ -940,6 +954,14 @@ function suggestedName(name: string): string | null {
   return SopName.safeParse(made).success ? made : null
 }
 
+/** Why SOP flow `ref`, a filling whose id is `id`, isn't named by it: a filling's id is its SOP's name. */
+function fillingName(ref: string, id: string): string {
+  const is = `${ref} fills a flow template as ${id}, and a filling's id is its SOP's name`
+  return SopName.safeParse(id).success
+    ? `${is}; drop the entry's name, or make it ${id}`
+    : `${is}, which is lowercase letters and digits, with single - or _ between them; give the filling such an id`
+}
+
 /** An SOP issue and what it is about: the person whose file it is in, and the SOP names (or the resolved flow) it
  *  concerns there, so one SOP's lint (`lintSop`) can pick its own. */
 interface SopIssue {
@@ -994,13 +1016,16 @@ async function* sopIssues(repo: CompanyRepo): AsyncIterable<SopIssue> {
         listed.set(resolved, { ...entry, names: entry.names.add(name) })
       }
       // An absolute ref, one outside the repo and a missing one are checkFlows' to report.
-      if (checked.has(resolved) || path.isAbsolute(sop.flow) || outsideRoot(repo.root, resolved) || !isFile(resolved)) {
-        continue
-      }
-      checked.add(resolved)
+      if (path.isAbsolute(sop.flow) || outsideRoot(repo.root, resolved) || !isFile(resolved)) continue
       if (!loaded.has(resolved)) loaded.set(resolved, await loadedFlow(repo.root, resolved))
       const flow = loaded.get(resolved)
       if (flow == null) continue
+      const id = fillingIdOf(flow)
+      if (id !== null && id !== name) {
+        yield about(repoIssue(file, "sop.filling_name", fillingName(sop.flow, id)), [name], resolved)
+      }
+      if (checked.has(resolved)) continue
+      checked.add(resolved)
       for (const [code, message] of sopFlowProblems(sop.flow, flow)) {
         yield about(repoIssue(file, code, message), [name], resolved)
       }
@@ -1180,8 +1205,9 @@ async function companyModules(repo: CompanyRepo): Promise<{ modules: KnownModule
     const used: UsedModule[] = []
     try {
       await loadConfined(repo.root, resolved, { modules: used })
-    } catch {
-      broken.push(flow)
+    } catch (error) {
+      // A flow template never runs, so no alias of it is used but through a filling, which counts it.
+      if (!isFlowTemplate(error)) broken.push(flow)
       return
     }
     modules.push(...used.map((module) => known(repo.root, module)).filter((module) => module.problem === null))
