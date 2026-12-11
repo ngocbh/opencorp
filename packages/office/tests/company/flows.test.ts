@@ -104,10 +104,14 @@ test("a company flow that grants a yaml def library still loads", async () => {
 })
 
 test("a flow and its uses: children load with the memory classes given, so an input may name one's type", async () => {
+  // Its constructor takes its store, as the office's profile and notes classes do: Yian takes such a class as it is.
   class Journal extends MemoryBase {
     static override readonly contract: MemoryContract = {
       type: "Journal",
       tools: [{ name: "record", write: true, description: "Record a trade.", parameters: { type: "object" } }],
+    }
+    constructor(readonly store: string) {
+      super()
     }
     override open(): Promise<MemorySession> {
       throw new Error("never opened")

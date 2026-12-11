@@ -4,11 +4,12 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { loadFlow } from "@ngocbh/yian"
+import { loadFlow, runFlow, tool } from "@ngocbh/yian"
 import { readFlow } from "../../../src/company/flow_yaml.ts"
 import { loadConfined } from "../../../src/company/flows.ts"
 import { embedded } from "../../../src/platform.ts"
 import { learnYaml, reachYaml } from "../../../src/features/reach/run.ts"
+import { parseSpec } from "../../../src/features/reach/spec.ts"
 
 setDefaultTimeout(30_000)
 
@@ -69,4 +70,34 @@ test.each([
 ])("%s loads from its embedded bytes", async (name, file) => {
   const flow = await loadFlow(embedded(file).toString("utf8"), { sourceLabel: `features/reach/flows/${name}.yaml` })
   expect(flow.name).toBe(name)
+})
+
+test("reach_hq's spec env is a dict of text: a value that isn't text fails the replay, and no spec reach.sh prints holds one", async () => {
+  const flow = await loadFlow(embedded(reachYaml).toString("utf8"), { sourceLabel: "features/reach/flows/reach_hq.yaml" })
+  const replayed = (env: Record<string, unknown>) =>
+    runFlow(
+      flow,
+      {},
+      {
+        tools: {
+          replay_access: tool({
+            name: "replay_access",
+            description: "Replay.",
+            parameters: { type: "object", properties: {} },
+            execute: async () => ({ outcome: "ok", spec: { host: "node1", opencorp: "/a/opencorp", env }, detail: "" }),
+          }),
+        },
+        numWorkers: 0,
+        env: () => undefined,
+      },
+    )
+  const text = await replayed({ PATH: "/usr/bin:/bin", OPENCORP_HOME: "/h/o" })
+  expect(text.status).toBe("succeeded")
+  expect((text.output as { spec: { env: unknown } }).spec.env).toEqual({ PATH: "/usr/bin:/bin", OPENCORP_HOME: "/h/o" })
+  const number = await replayed({ PATH: 5 })
+  expect(number.status).toBe("failed")
+  expect(number.failure?.message).toContain("PATH")
+  // The replay's tool hands the flow only a spec parseSpec checked, whose env values are text.
+  const printed = JSON.stringify({ host: "node1", opencorp: "/a/opencorp", env: { PATH: 5 } })
+  expect(parseSpec(printed)).toEqual({ problem: "env.PATH: Invalid input: expected string, received number" })
 })

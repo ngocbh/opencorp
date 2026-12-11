@@ -30,7 +30,7 @@ your prompt. A message they read just before you take it back or delete it stays
 |---|---|
 | Esc | While your employee works, stops them and keeps what you typed; if they were summarizing older messages, those stay as they were. What you sent that they hadn't read, queued or not, is their next turn. Esc stops the turn you see: if it ended just before, the next one goes on, unless your own message started it. Otherwise Esc twice clears what you typed |
 | Ctrl+C | While your employee works, stops them and keeps what you typed. Otherwise it clears what you typed |
-| Ctrl+X Ctrl+K | Twice within 3 seconds, cancels your employee's background calls: the [commands](/instruments/#the-shell) and Codex or Claude Code turns that moved to the background. The first press only says how many run, and which; the second cancels those it listed, not one that started since. They stop, and no note follows. Esc stops only the turn |
+| Ctrl+X Ctrl+K | Twice within 3 seconds, cancels your employee's background calls: the [commands](/instruments/#the-shell) and Codex or Claude Code turns that moved to the background. The first press only says how many run, and which; the second cancels those it listed, not one that started since. They stop, and your employee reads that each was cancelled with their next turn; that note starts no turn, and the chat doesn't show it. Esc stops only the turn |
 | ↑ at the top of the prompt | Takes back your newest message they haven't read, then the one before it, each on its own line ahead of what you typed. With none, brings back what you sent or cleared |
 
 To add an image to a message, press ctrl+v with an image on the clipboard, or paste or drop the path of a PNG, JPEG,
@@ -149,11 +149,14 @@ sops:
 - An SOP isn't a chat: a flow that takes `summary`, `history` and `turns`, the inputs a chat binds, can't be one.
 - Each input of an SOP's flow needs a type JSON describes (no `None`), since its start's form and your employee's
   `sop_start` are built from them.
+- An SOP's start can't give it a message: no input may be a `Message`, `Any` or `object`, or hold one in a list, dict
+  or record. A start hands its run what it was given, with no sender, so the SOP's agents would read such a message as
+  their own user's. An SOP takes messages through an `Inbox(Message)`, which signs each with who sent it.
 - A `file` input, at any depth, names a file in the folder the thread works in, by a path there or a `file:` URL; a
   start that gives one elsewhere, or a URL of another kind, is refused, and so is a default that does. The thread
   keeps each file's real path. The office checks it once, at the start: an SOP's code that opens a file later must
-  check the real path itself. Under a dict or `object` input, whose values the flow's types don't name, a value shaped
-  exactly like a file (`uri`, `mime` and `name`, its `uri` text) is taken as a file too, checked and kept the same way.
+  check the real path itself. Under a dict input, whose values the start's form doesn't mark, a value shaped exactly
+  like a file (`uri`, `mime` and `name`, its `uri` text) is taken as a file too, checked and kept the same way.
 
 `opencorp doctor` checks the SOPs listed. See [Starting a thread](#starting-a-thread) for how one starts.
 

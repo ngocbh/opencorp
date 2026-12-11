@@ -109,8 +109,8 @@ export interface SessionHarness extends CardActor {
   /** Ctrl+X Ctrl+K: cancels the background calls of the session's run still open that `handles` names (every one when
    *  null or left out), as `by` (the owner when null), who must be one of its people (`checkPeople`: 403
    *  `not_your_chat`, or `forbidden` for a thread), and resolves with how many it cancelled. A named call that ended
-   *  meanwhile, or isn't the run's, is skipped. Their work stops and no note of them follows; the reply goes on. Refused
-   *  as `backgroundCalls` is. The chat harness implements it. */
+   *  meanwhile, or isn't the run's, is skipped. Their work stops, the employee reads Yian's quiet note of each at its
+   *  next model call, and the reply goes on. Refused as `backgroundCalls` is. The chat harness implements it. */
   cancelBackground?(
     sessionId: string,
     options: { by: string | null; handles?: readonly string[] | null },

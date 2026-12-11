@@ -41,6 +41,29 @@ test("the chat's shape: its inboxes take messages, its reply steers from message
   })
 })
 
+/** The office's source root, whose features hold the flows the office runs as its own. */
+const SRC = fileURLToPath(new URL("../../src/", import.meta.url))
+
+test.each([
+  [TEMPLATE, "shared/flows/chat.yaml"],
+  [TEMPLATE, "shared/flows/compact_history.yaml"],
+  [TEMPLATE, "shared/flows/drive_harness.yaml"],
+  [TEMPLATE, "shared/flows/issue_to_pr.yaml"],
+  [SRC, "features/chat/flows/ask.yaml"],
+  [SRC, "features/chat/flows/side_chat.yaml"],
+  [SRC, "features/chat/flows/profile_manager.yaml"],
+  [SRC, "features/reach/flows/learn_hq.yaml"],
+  [SRC, "features/reach/flows/reach_hq.yaml"],
+  [SRC, "features/setup/flows/init.yaml"],
+  [SRC, "models/flows/check_model.yaml"],
+  [SRC, "runtime/permissions/flows/classify_command.yaml"],
+])("every inbox of a flow the office ships holds Messages, which carry their sender, never text [%s%s]", async (root, flow) => {
+  // A person's, an employee's or a call's words reach an agent only as a signed Message: Yian sends no one's message
+  // to an inbox that can't hold its author, and an agent reads an unsigned one as its own user's.
+  const shape = await readShape(root, flow)
+  for (const [name, inbox] of shape.inboxes) expect([name, inbox.message]).toEqual([name, true])
+})
+
 test("the SOP that drives a harness steers both its drivers from its message inbox, which counts once", async () => {
   const shape = await readShape(TEMPLATE, "shared/flows/drive_harness.yaml")
   expect([shape.message, shape.steer, [...shape.inboxes.keys()]]).toEqual(["messages", ["messages"], ["messages"]])

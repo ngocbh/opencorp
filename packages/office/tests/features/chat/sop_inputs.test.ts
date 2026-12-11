@@ -2,6 +2,7 @@
  *  the forms of the SOPs a person lists. */
 import fs from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { loadConfined, UnopenedFile } from "../../../src/company/flows.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
@@ -122,6 +123,17 @@ test("a thread's inboxes: one of messages takes text, a typed one takes values o
     ["said", "text"],
     ["verdicts", "value"],
   ])
+})
+
+test.each(["drive_harness", "issue_to_pr"])("the template's SOP %s takes only text to start, so no start carries a message", async (sop) => {
+  // A start's inputs reach the thread's run as they are, not signed as a Message sent to it is: an input a message
+  // could ride in would let the employee's model speak to the thread's agent as its own user.
+  const template = fileURLToPath(new URL("../../../src/company/template/", import.meta.url))
+  const schema = startSchema(await loadConfined(template, path.join(template, `shared/flows/${sop}.yaml`)))
+  const properties = Object.values(schema.properties as Record<string, { type?: unknown }>)
+  expect(properties.length).toBeGreaterThan(0)
+  for (const property of properties) expect(property.type).toBe("string")
+  expect(schema.$defs).toBeUndefined()
 })
 
 test("a type with no JSON Schema has no start schema", async () => {

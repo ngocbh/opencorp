@@ -141,7 +141,8 @@ work in the shell.
   notes wait and go with your next message or answer. At the cost cap, a command already in the background
   finishes and its note waits for a raise; no new one starts until then. Ctrl+X Ctrl+K in the
   chat lists your employee's background commands and turns; pressed again within 3 seconds, it cancels those it
-  listed: they stop, and no note follows.
+  listed: they stop, and your employee reads that each was cancelled with their next turn. That note starts no turn,
+  and the chat doesn't show it.
 - **A restart.** The office's stop lets a background call go without stopping it, and so does a worker that exits. The
   chat's run then takes it up again under its call id: a command still running is waited on, and one the stop ended
   (the office's shells end with it) reports how it ended, from its shell's record. No command runs twice.
