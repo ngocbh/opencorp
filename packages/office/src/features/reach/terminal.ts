@@ -162,15 +162,17 @@ function stoppedShells(why: string): TerminalShells {
 }
 
 /** PTY shells in `sandbox`: its env and `TERM`, with the visit's ssh wrapper first on `PATH` and the agent's config.
- *  Each shell is sealed, so no program it starts reads its memory, and with it the nonces of its markers. */
+ *  Each shell and the programs it names (`seal`) are sealed, from copies in `hq/<name>/ssh/sealed`, which no sandbox
+ *  can write: no other program in the sandbox reads their memory, and with it the nonces of the shell's markers. */
 function sandboxed(paths: ReachPaths, sandbox: SshPolicy, tmpdir: string): TerminalShells {
   return {
     kind: "pty",
     sandbox,
     start: (argv, io) => {
       startsIn(tmpdir)
-      const { cols, rows, onData, env } = io
-      return startOnTerminal(sandbox, argv, { cols, rows, onData, env, sealed: true })
+      const { cols, rows, onData, env, seal = [] } = io
+      const sealed = { dir: path.join(paths.ssh, "sealed"), also: seal }
+      return startOnTerminal(sandbox, argv, { cols, rows, onData, env, sealed })
     },
     env: { ...scrubbedEnv(sandbox), TERM: "xterm-256color", ...sshVars(paths) },
   }

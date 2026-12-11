@@ -524,16 +524,21 @@ test.skipIf(process.platform !== "linux" || process.arch !== "x64" || PYTHON ===
 // (syscall, rax 101) and in the 32-bit ABI (int 0x80, eax 26, with ebx pushed and popped); and process_vm_readv of pid
 // 0 into a local vector at address 0 (EFAULT; flags 0, in r9 and ebp, which the 32-bit code pushes and pops too),
 // natively (310) and in the 32-bit ABI (347). Then the same calls by x32's own numbers (521, 539) without x32's bit,
-// which reached them natively before Linux 5.4 on a kernel built with x32, and are ENOSYS on any other.
+// which reached them natively before Linux 5.4 on a kernel built with x32, and are ENOSYS on any other. Then
+// perf_event_open with its attributes at address 0 and flags 0 (EFAULT), natively (298) and in the 32-bit ABI (336,
+// ebx pushed and popped), and pidfd_getfd of descriptor -1 (EBADF; ENOSYS before Linux 5.6), natively (438).
 const PTRACE = "b865000000bf10000000beffffff3f31d24531d20f05c3"
 const I386_PTRACE = "53b81a000000bb10000000b9ffffff3f31d2cd805bc3"
 const PROCESS_VM_READV = "b83601000031ff31f6ba010000004531c90f05c3"
 const I386_PROCESS_VM_READV = "5355b85b01000031db31c9ba0100000031edcd805d5bc3"
 const X32_NUMBERED_PTRACE = "b809020000bf10000000beffffff3f31d24531d20f05c3"
 const X32_NUMBERED_PROCESS_VM_READV = "b81b02000031ff31f6ba010000004531c90f05c3"
+const PERF_EVENT_OPEN = "b82a01000031ff4531c00f05c3"
+const I386_PERF_EVENT_OPEN = "53b85001000031db31ffcd805bc3"
+const PIDFD_GETFD = "b8b6010000bfffffffff31f631d20f05c3"
 
 test.skipIf(process.platform !== "linux" || process.arch !== "x64" || PYTHON === null || !sandboxAvailable())(
-  "in the sandbox ptrace and process_vm_readv fail with EPERM natively, in the 32-bit ABI and by x32's numbers",
+  "in the sandbox ptrace, process_vm_readv, perf_event_open and pidfd_getfd fail with EPERM in each ABI",
   async () => {
     const policy = makePolicy().make()
     const ESRCH = "returned -3"
@@ -543,13 +548,16 @@ test.skipIf(process.platform !== "linux" || process.arch !== "x64" || PYTHON ===
       [I386_PTRACE, ESRCH],
       [PROCESS_VM_READV, EFAULT],
       [I386_PROCESS_VM_READV, EFAULT],
-      [X32_NUMBERED_PTRACE, null],
-      [X32_NUMBERED_PROCESS_VM_READV, null],
+      [X32_NUMBERED_PTRACE, /^returned -(38|3)$/],
+      [X32_NUMBERED_PROCESS_VM_READV, /^returned -(38|14)$/],
+      [PERF_EVENT_OPEN, EFAULT],
+      [I386_PERF_EVENT_OPEN, EFAULT],
+      [PIDFD_GETFD, /^returned -(38|9)$/],
     ] as const) {
       const { plain, sandboxed } = await returns(policy, code)
-      // Outside, each fails on its arguments (x32's numbers, without x32, with ENOSYS); inside, the filter answers.
-      if (outside === null) expect(plain).toMatch(/^returned -(38|3|14)$/)
-      else expect(plain).toBe(outside)
+      // Outside, each fails on its arguments (a call this kernel lacks with ENOSYS); inside, the filter answers.
+      if (typeof outside === "string") expect(plain, code).toBe(outside)
+      else expect(plain, code).toMatch(outside)
       expect(sandboxed.stdout.toString(), `${code}: ${sandboxed.stderr.toString()}`).toBe("returned -1\n")
     }
   },
@@ -616,7 +624,7 @@ test("a terminal call's argv keeps its terminal under bubblewrap and names it to
   expect(() => terminalCommand(policy, ["x"], undefined, "win32", null)).toThrow(SandboxUnavailable)
 })
 
-test("a sealed terminal call is sealed under bubblewrap, either policy, and as it was under Seatbelt", () => {
+test("a terminal call's sealed copies are bound under bubblewrap, either policy, and not under Seatbelt", () => {
   const policy = goldenPolicy({ workspace: tempDir(), writable: true, network: false, tmpdir: "/private/tmp/call" })
   const ssh = goldenSshPolicy({
     home: "/home/me",
@@ -624,15 +632,16 @@ test("a sealed terminal call is sealed under bubblewrap, either policy, and as i
     tmpdir: "/tmp/oc-ssh-1",
     statusFile: "/home/me/.opencorp/hq/ssh/status.1",
   })
-  const argv = ["/bin/bash", "-i"]
-  const sealed = { tty: true, sealed: true, ...FILTERED }
-  expect(terminalCommand(policy, argv, undefined, "linux", null, true)).toEqual(bwrap.command(policy, argv, sealed))
-  expect(terminalCommand(ssh, argv, undefined, "linux", null, true)).toEqual(bwrap.sshCommand(ssh, argv, sealed))
-  expect(terminalCommand(policy, argv, undefined, "linux", null, false)).toEqual(
+  const argv = ["/run/sealed/bash", "-i"]
+  const binds = [["/home/me/.opencorp/hq/x/ssh/sealed/bash", "/run/sealed/bash"]] as const
+  const options = { tty: true, sealed: binds, ...FILTERED }
+  expect(terminalCommand(policy, argv, undefined, "linux", null, binds)).toEqual(bwrap.command(policy, argv, options))
+  expect(terminalCommand(ssh, argv, undefined, "linux", null, binds)).toEqual(bwrap.sshCommand(ssh, argv, options))
+  expect(terminalCommand(policy, argv, undefined, "linux", null, [])).toEqual(
     terminalCommand(policy, argv, undefined, "linux", null),
   )
   // macOS has no /proc, and Seatbelt's profile lets no process take another's task port.
-  expect(terminalCommand(policy, argv, "/c", "darwin", null, true)).toEqual(
+  expect(terminalCommand(policy, argv, "/c", "darwin", null, binds)).toEqual(
     terminalCommand(policy, argv, "/c", "darwin", null),
   )
 })

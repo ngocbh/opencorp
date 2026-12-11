@@ -4,12 +4,13 @@
  *   virtual console's paste, CVE-2023-28100), on any descriptor, as Flatpak's filter does. A call in the shared
  *   terminal keeps the PTY as its controlling terminal, so without it a program the agent leaves running could type
  *   into whatever the owner runs there, their ssh included;
- * - the calls that read or write another process's memory: `ptrace` (every request, as Flatpak's filter outside its
- *   devel mode refuses it), `process_vm_readv` and `process_vm_writev`. Where Yama's `ptrace_scope` is 0, a program
- *   could otherwise read the memory of the shell that started it, and with it the nonces of the shell's markers, or
- *   the owner's ssh's. So `strace`, `gdb` and other debuggers don't work in the sandbox. `/proc/<pid>/mem` is an
- *   `open`, which a filter can't tell apart: a terminal call that is `sealed` (`bwrap.ts`) keeps its first program's
- *   memory from it.
+ * - the calls that reach another process's memory or descriptors: `ptrace` (every request, as Flatpak's filter
+ *   outside its devel mode refuses it), `process_vm_readv`, `process_vm_writev`, `perf_event_open` (which samples a
+ *   process's stack and registers) and `pidfd_getfd`, as Codex's filter refuses the first three. Where Yama's
+ *   `ptrace_scope` is 0, a program could otherwise read the memory of the shell that started it, and with it the
+ *   nonces of the shell's markers, or the owner's ssh's. So `strace`, `gdb`, `perf` and other tracers don't work in
+ *   the sandbox. `/proc/<pid>/mem` is an `open`, which a filter can't tell apart: the programs a terminal call runs
+ *   sealed (`sealed.ts`) keep their memory from it.
  *
  * Everything else is allowed. x86-64's 32-bit ABI has its own numbers, checked the same way, so 32-bit programs run.
  * A system call in any other ABI (x86-64's x32, arm64's 32-bit one) kills the process, as seccompiler's filters do:
@@ -43,20 +44,20 @@ export const TIOCSTI = 0x5412
 export const TIOCLINUX = 0x541c
 
 /** An ABI as seccomp names it (AUDIT_ARCH_*), its ioctl's number, and the numbers of the calls it refuses whatever
- *  their arguments: ptrace, process_vm_readv and process_vm_writev. */
+ *  their arguments: ptrace, process_vm_readv, process_vm_writev, perf_event_open and pidfd_getfd. */
 type Abi = { arch: number; ioctl: number; refused: readonly number[] }
 /** The native ABI of each machine the office runs on, and the 32-bit one the filter checks too: x86-64's i386. */
 const ABIS: Record<string, { native: Abi; compat?: Abi }> = {
   x64: {
-    native: { arch: 0xc000003e, ioctl: 16, refused: [101, 310, 311] },
-    compat: { arch: 0x40000003, ioctl: 54, refused: [26, 347, 348] },
+    native: { arch: 0xc000003e, ioctl: 16, refused: [101, 310, 311, 298, 438] },
+    compat: { arch: 0x40000003, ioctl: 54, refused: [26, 347, 348, 336, 438] },
   },
-  arm64: { native: { arch: 0xc00000b7, ioctl: 29, refused: [117, 270, 271] } },
+  arm64: { native: { arch: 0xc00000b7, ioctl: 29, refused: [117, 270, 271, 241, 438] } },
 }
 // x86-64's x32 ABI shares its AUDIT_ARCH and marks its calls with this bit.
 const X32_BIT = 0x40000000
 // x32's own ioctl, ptrace, process_vm_readv and process_vm_writev, which a native call reached by these bare numbers
-// before Linux 5.4, on a kernel built with x32.
+// before Linux 5.4, on a kernel built with x32. x32 shares the native perf_event_open and pidfd_getfd.
 const X32_IOCTL = 514
 const X32_REFUSED = [521, 539, 540]
 

@@ -14,7 +14,7 @@ import { InstrumentRecord, readRecord } from "../../../src/tools/terminal/record
 import { PtyShell, type ShellHost, type ShellState } from "../../../src/tools/terminal/shell.ts"
 import { waitFor } from "../../helpers.ts"
 import {
-  EACCES, EPERM, ended, MEMORY_PROBE, makePolicy, ownSleepers, ptraceOpen, sandboxAvailable,
+  EACCES, EPERM, ended, MEMORY_PROBE, makePolicy, ownSleepers, ptraceOpen, sandboxAvailable, sealedDir,
 } from "../../runtime/sandbox/helpers.ts"
 
 setDefaultTimeout(30_000)
@@ -30,12 +30,14 @@ const plain =
     env: { PATH: `${fake ? `${fake.bin}:` : ""}/usr/bin:/bin`, TERM: "xterm-256color", HOME: dir },
   })
 
-/** A PTY in the sandbox, with a writable workspace and its env, its shell sealed as the office's are. */
+/** A PTY in the sandbox, with a writable workspace and its env, its shell and the programs it names sealed, as the
+ *  office's are. */
 const sandboxed: Start = () => {
   const policy = makePolicy().make()
+  const dir = sealedDir()
   return {
-    start: (argv, { cols, rows, onData, env }) =>
-      startOnTerminal(policy, argv, { cols, rows, onData, env, sealed: true }),
+    start: (argv, { cols, rows, onData, env, seal = [] }) =>
+      startOnTerminal(policy, argv, { cols, rows, onData, env, sealed: { dir, also: seal } }),
     env: { ...scrubbedEnv(policy), TERM: "xterm-256color" },
   }
 }
@@ -144,11 +146,11 @@ fs.writeFileSync(out, JSON.stringify([...seen.values()]))
 /** A marker with `fields` after its prefix, as printf's format in a command: the forms a command could forge. */
 const mark = (fields: string) => `\\033]633;opencorp-mark;${fields}\\007`
 
-/** The agent's command that leaves a function named `builtin`, which bash looks for before the builtin: the prompt's
- *  marker then goes through it, and it keeps the next prompt's nonce in `leak`, in the shell's folder. */
+/** The agent's command that leaves a function named `builtin`, which bash looks for before the builtin: it runs each
+ *  builtin it stands in for, the prompt's marker goes through it, and it keeps the next prompt's nonce in `leak`, in
+ *  the shell's folder. */
 const LEAK =
-  'builtin() { if [ "$1" = printf ] && [ "$#" -ge 7 ]; then command printf "%s" "$6" > leak; fi; shift; ' +
-  'command printf "$@"; }'
+  'builtin() { if [ "$1" = printf ] && [ "$#" -ge 7 ]; then command printf "%s" "$6" > leak; fi; command "$@"; }'
 /** The prompt's marker with the nonce in `leak`, saying it drained and naming a next nonce of its own, printed to
  *  the terminal with `q` as the quote; then `forged-42`. */
 const forged = (q: string) =>
@@ -1276,19 +1278,22 @@ for (const kind of ["bash", "sh"] as const) {
 /** bwrap, where this machine has one. */
 const BWRAP = Bun.which("bwrap", { PATH: "/usr/bin:/bin:/usr/local/bin" })
 
-/** The shell's argv in a mount namespace where `od` isn't a program. */
-const withoutOd = (args: readonly string[]): string[] => {
+/** The shell's argv in a mount namespace where `od` isn't a program and `/dev/urandom` gives nothing. */
+const withoutRandom = (args: readonly string[]): string[] => {
   const hide = new Set(["/usr/bin/od", "/bin/od"].filter((p) => fs.existsSync(p)).map((p) => fs.realpathSync(p)))
+  hide.add("/dev/urandom")
   return [BWRAP!, "--dev-bind", "/", "/", ...[...hide].flatMap((p) => ["--ro-bind", "/dev/null", p]), ...args]
 }
 
 for (const kind of ["bash", "sh"] as const) {
   test.skipIf(BWRAP === null || !sandboxAvailable())(`${kind}: a shell that can't make its prompts' nonces fails to start, saying so`, async () => {
-    const t = await openShell({ shell: kind, argv: withoutOd })
+    const t = await openShell({ shell: kind, argv: withoutRandom })
     expect(t.shell.state().status).toBe("failed")
-    // sh also names the env it checks programs' environments with.
+    // bash reads its nonces itself; sh reads them with od, and also names the env it checks environments with.
     expect(t.shell.state().error).toStartWith(
-      "the shell can't make its prompts' nonces: it reads /dev/urandom with /usr/bin/od or /bin/od",
+      kind === "bash"
+        ? "the shell can't make its prompts' nonces: it reads them from /dev/urandom"
+        : "the shell can't make its prompts' nonces: it reads /dev/urandom with /usr/bin/od or /bin/od",
     )
     expect((await t.shell.run("true", 1000)).refused).toMatch(/the shell failed to start/)
   })
@@ -1433,8 +1438,8 @@ for (const kind of ["bash", "sh"] as const) {
     fs.writeFileSync(path.join(t.dir, "stop"), "")
     await waitFor(() => fs.existsSync(seen), { timeout: 5000, what: "the watcher's findings" })
     const found = JSON.parse(fs.readFileSync(seen, "utf8")) as { argv: string[]; env: string[] }[]
-    // It saw the prompt's programs run: od among them, and pkill.
-    expect(found.some((p) => p.argv.some((arg) => arg.endsWith("/od")))).toBe(true)
+    // It saw the prompt's programs run: sh's od among them (bash makes its nonces with builtins), and pkill.
+    expect(found.some((p) => p.argv.some((arg) => arg.endsWith("/od")))).toBe(kind === "sh")
     expect(found.some((p) => (p.argv[0] ?? "").endsWith("/pkill"))).toBe(true)
     const nonce = /-?[1-9]\d{14,19}|[0-9a-f]{16}/
     expect(found.filter((p) => [...p.argv, ...p.env].some((text) => nonce.test(text)))).toEqual([])
@@ -1649,25 +1654,137 @@ function kernelAllowsTiocsti(): boolean {
   }
 }
 
-/** A shell, in the sandbox (sealed, as the office's are, with `readOnly` mounted too) or not, with the folder its
- *  commands start in. */
+/** A `kind` shell, in the sandbox (sealed, as the office's are, unless `sealed` is false, with `readOnly` mounted
+ *  too) or not, with the folder its commands start in; `tap` sees every byte it prints, markers and all. */
 async function shellIn(
   sandbox: boolean,
-  readOnly: readonly string[] = [],
+  options: {
+    readOnly?: readonly string[]
+    kind?: "bash" | "sh"
+    sealed?: boolean
+    tap?: (chunk: Uint8Array) => void
+  } = {},
 ): Promise<{ t: Awaited<ReturnType<typeof openShell>>; cwd: string }> {
+  const { readOnly = [], kind, sealed = true, tap = () => {} } = options
   if (!sandbox) {
-    const t = await openShell()
+    const t = await openShell({ shell: kind })
     return { t, cwd: t.dir }
   }
   const { ws, make } = makePolicy()
   const policy = make({ readOnly })
+  const dir = sealedDir()
   const start: Start = () => ({
-    start: (argv, { cols, rows, onData, env }) =>
-      startOnTerminal(policy, argv, { cols, rows, onData, env, sealed: true }),
+    start: (argv, { cols, rows, onData, env, seal = [] }) =>
+      startOnTerminal(policy, argv, {
+        cols, rows, env, ...(sealed ? { sealed: { dir, also: seal } } : {}), onData: (c) => (tap(c), onData(c)),
+      }),
     env: { ...scrubbedEnv(policy), TERM: "xterm-256color" },
   })
-  return { t: await openShell({ start }), cwd: ws }
+  return { t: await openShell({ start, shell: kind }), cwd: ws }
 }
+
+/** The reviewer's attack on a prompt's nonce, Python the agent's command leaves in the background for `argv[2]` s: for
+ *  each `od` it sees (sh makes its nonces with one), it stops it, opens its output (`/proc/<od>/fd/1`, the pipe to the
+ *  shell), stops the shell, lets od write and end, reads what it wrote and writes it back, so the shell takes the nonce
+ *  as if nothing happened, and lets the shell go on. Each fork of the shell it sees (bash makes its nonces in one) it
+ *  tries too, where its output is a pipe, without stopping anything, which would make a job of the shell's stop. It
+ *  prints `stolen <what it read>`, or `missed <pid> <why>`. */
+const NONCE_THIEF = `
+import os, signal, sys, time
+shell = int(sys.argv[1])
+deadline = time.time() + float(sys.argv[2])
+seen = set()
+def stat(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            text = f.read()
+    except OSError:
+        return None, "gone", 0
+    rest = text.rsplit(")", 1)[1].split()
+    return text[text.index("(") + 1:text.rindex(")")], rest[0], int(rest[1])
+name = stat(shell)[0]
+while time.time() < deadline:
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) in seen:
+            continue
+        pid = int(d)
+        comm, _, parent = stat(pid)
+        od = comm == "od"
+        if not od and not (parent == shell and comm == name):
+            continue
+        seen.add(pid)
+        try:
+            if od:
+                os.kill(pid, signal.SIGSTOP)
+            elif not os.readlink("/proc/%d/fd/1" % pid).startswith("pipe:"):
+                continue
+            fd = os.open("/proc/%d/fd/1" % pid, os.O_RDWR | os.O_NONBLOCK)
+        except OSError as error:
+            print("missed", pid, error, flush=True)
+            if od:
+                try:
+                    os.kill(pid, signal.SIGCONT)
+                except OSError:
+                    pass
+            continue
+        try:
+            if od:
+                os.kill(shell, signal.SIGSTOP)
+                os.kill(pid, signal.SIGCONT)
+                for _ in range(400):
+                    if stat(pid)[1] in ("Z", "X", "gone"):
+                        break
+                    time.sleep(0.005)
+            try:
+                data = os.read(fd, 200)
+            except OSError:
+                data = b""
+            if data:
+                os.write(fd, data)
+        finally:
+            os.close(fd)
+            if od:
+                os.kill(shell, signal.SIGCONT)
+        print("stolen", data.decode(errors="replace").strip(), flush=True)
+print("done", flush=True)
+`
+
+/** The next prompts' nonces the markers in `raw` name. */
+const nextNonces = (raw: string): string[] =>
+  [...raw.matchAll(/\x1b\]633;opencorp-mark;([^;\x07]*);([^;\x07]*);([^;\x07]*);([^;\x07]*)/g)]
+    .map((m) => m[4]!)
+    .filter((nonce) => /^-?[1-9]\d*$/.test(nonce))
+
+/** Leaves `NONCE_THIEF` in the background of a `kind` shell in the sandbox, `sealed` or not (in the sandbox's own
+ *  PID namespace it finds each od in time), runs three commands while it looks, and waits for it to end: what it
+ *  printed, and the nonces the prompts named meanwhile. */
+async function stealNonces(kind: "bash" | "sh", sealed: boolean): Promise<{ thief: string; nonces: string[] }> {
+  const raw: Buffer[] = []
+  const { t, cwd } = await shellIn(true, { kind, sealed, tap: (chunk) => raw.push(Buffer.from(chunk)) })
+  fs.writeFileSync(path.join(cwd, "thief.py"), NONCE_THIEF)
+  const left = await t.shell.run("python3 -I thief.py $$ 6 > stolen.txt 2>&1 &", 10_000)
+  expect(left, left.output).toMatchObject({ status: "idle", exit: 0 })
+  await Bun.sleep(800)
+  for (const command of ["true", "echo hi", "pwd"]) {
+    expect(await t.shell.run(command, 10_000), command).toMatchObject({ status: "idle", exit: 0 })
+  }
+  const stolen = path.join(cwd, "stolen.txt")
+  await waitFor(() => fs.existsSync(stolen) && fs.readFileSync(stolen, "utf8").includes("done"), {
+    timeout: 15_000,
+    what: "the thief's end",
+  })
+  return { thief: fs.readFileSync(stolen, "utf8"), nonces: nextNonces(Buffer.concat(raw).toString("latin1")) }
+}
+
+test.skipIf(process.platform !== "linux" || PYTHON === null || !ptraceOpen() || !sandboxAvailable())(
+  "in the sandbox but unsealed, where Yama lets it, a program the agent's command leaves steals sh's nonces from od",
+  async () => {
+    const { thief, nonces } = await stealNonces("sh", false)
+    const stolen = [...thief.matchAll(/^stolen (\S+)$/gm)].map((m) => m[1]!)
+    expect(stolen.length, thief).toBeGreaterThan(0)
+    for (const nonce of stolen) expect(nonces, thief).toContain(nonce)
+  },
+)
 
 /** What `MEMORY_PROBE`, run as the agent's command in a shell in the sandbox or not, finds of the shell's memory
  *  (`attach`: it tries ptrace too, which only the sandbox's are given). */
@@ -1794,7 +1911,7 @@ describe.skipIf(process.platform !== "linux" || !sandboxAvailable())("in the san
     // The runtime these tests run on stands in for Node where the system has none.
     const node = Bun.which("node", { PATH: "/usr/bin:/bin" })
     const runtime = node ?? fs.realpathSync(process.execPath)
-    const { t } = await shellIn(true, node === null ? [runtime] : [])
+    const { t } = await shellIn(true, { readOnly: node === null ? [runtime] : [] })
     const flags = node === null ? " --no-install --no-env-file --config=/dev/null" : ""
     const js =
       'console.log(require("node:fs").readFileSync("/proc/self/stat", "latin1").split(" ")[0] === String(process.pid))'
@@ -1812,6 +1929,21 @@ describe.skipIf(process.platform !== "linux" || !sandboxAvailable())("in the san
       "bash", "Name:\thead", "substituted", ...(PYTHON === null ? [] : ["python3"]), "true", "/proc/self/fd/0",
     ])
   })
+
+  for (const kind of ["bash", "sh"] as const) {
+    test.skipIf(PYTHON === null)(
+      `${kind}: a program the agent's command leaves can't steal a prompt's nonce, from od's pipe or anywhere`,
+      async () => {
+        const { thief, nonces } = await stealNonces(kind, true)
+        expect(nonces.length, thief).toBeGreaterThanOrEqual(3)
+        expect(thief).not.toContain("stolen")
+        for (const nonce of nonces) expect(thief).not.toContain(nonce)
+        // Whatever it caught, od or a fork of the shell, was sealed: its output couldn't be opened. sh's od it catches.
+        for (const line of thief.trim().split("\n").slice(0, -1)) expect(line).toMatch(/^missed \d+ \[Errno 13\] /)
+        if (kind === "sh") expect(thief).toMatch(/^missed \d+ \[Errno 13\] Permission denied/m)
+      },
+    )
+  }
 
   test("stty, tput, tty and less work on the shared terminal", async () => {
     const { t } = await shellIn(true)

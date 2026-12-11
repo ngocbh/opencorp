@@ -54,7 +54,8 @@
  *    runs any of it, so nothing of it is left for the command to read as input.
  *  - `__oc_s`, the prompt's function and `PROMPT_COMMAND` are read-only, so a command can't redefine or unset them.
  *    They print each marker with the builtin printf, so no program's arguments hold a nonce, and run `stty`, `pwd`,
- *    `od` and `sh` at the paths the set-up found, each without the loader's variables a command exports (`CLEAN`).
+ *    sh's `od` and `sh` at the paths the set-up found, each without the loader's variables a command exports
+ *    (`CLEAN`).
  *    That stops a function named `printf` or `stty`, but not one named `builtin`, or by a program's path, which bash
  *    looks for before the program: shell code a command leaves, which changes how the shell runs (below).
  *  - The line settings come back before each marker, so a command's `stty eof ';'` can't split the next typed line.
@@ -76,20 +77,22 @@
  *  agent's once a Ctrl-C has reached it (a Ctrl-C stops the rest of the line).
  *
  *  **A prompt's nonce.** A prompt's marker has no command's nonce, so it carries the prompt's own: each marker names
- *  the nonce the shell's next prompt will carry, 8 bytes from `/dev/urandom` (`od`, at a pinned path) that the shell
- *  keeps (`__oc_q`), and the office takes a prompt's marker only with the nonce the marker it last took named. A shell
- *  whose first prompt names none (no `od`) fails to start, as no command of the owner's could end. The shell prints
- *  the nonce only in its markers: the prompt's trace goes nowhere, none can go to another file (`BASH_XTRACEFD` is
- *  read-only), and a command that prints it shows `[nonce]`, even split across reads. No program's arguments hold it,
- *  and no loader's variables a command exports reach the `od` that reads it. It never reaches a program's
+ *  the nonce the shell's next prompt will carry, 8 bytes from `/dev/urandom` that the shell keeps (`__oc_q`), and the
+ *  office takes a prompt's marker only with the nonce the marker it last took named. bash reads them with builtins
+ *  alone, in a fork of itself (`NEXT_BASH`); sh with `od`, at a pinned path (`RANDOM_SH`). A shell whose first prompt
+ *  names none (no `/dev/urandom`, or sh's `od`) fails to start, as no command of the owner's could end. The shell
+ *  prints the nonce only in its markers: the prompt's trace goes nowhere, none can go to another file
+ *  (`BASH_XTRACEFD` is read-only), and a command that prints it shows `[nonce]`, even split across reads. No program's
+ *  arguments hold it, and no loader's variables a command exports reach sh's `od`. It never reaches a program's
  *  environment: bash keeps it in an array's element, which bash never exports, whatever `set -a`, `export` or a
  *  nameref says; sh has no arrays, so its prompt names no nonce (0) while allexport is on or the nonce is found in the
  *  environment, and the agent's line unsets it before it makes the next, so an `export` doesn't last. A sh left with
  *  `set -a` on takes no prompt until it's off. So no program the shell runs, the agent's or the owner's, can know it,
- *  unless it can read the shell's memory: on Linux with `kernel.yama.ptrace_scope` 0, or no Yama, any program of
- *  the user's can, but not in the sandbox, whose seccomp filter refuses ptrace and process_vm_readv and whose shell
- *  runs sealed (`startOnTerminal`'s `sealed`), its `/proc/<pid>/mem` closed to every other process there; doctor warns
- *  where the sandbox can't keep it. Code the shell runs itself can read it: the agent's command, which can use it
+ *  unless it can read the shell's memory, or the output of what makes it: on Linux with `kernel.yama.ptrace_scope` 0,
+ *  or no Yama, any program of the user's can, but none in the sandbox, whose seccomp filter refuses ptrace and
+ *  process_vm_readv, and which runs the shell, its forks and sh's `od` sealed (`sealed.ts`), their `/proc/<pid>/`
+ *  closed to every other process there; doctor warns where the sandbox can't keep it. A program of the user's outside
+ *  the sandbox still can. Code the shell runs itself can read it: the agent's command, which can use it
  *  only to forge the prompt after a Ctrl-C has reached it, as the office takes no other prompt while that command
  *  runs and its end names a fresh nonce; the owner's command; and a function or trap a command leaves, which changes
  *  how the shell runs and so can forge any marker, as a DEBUG trap can a command's end. A marker the office can't
@@ -177,8 +180,9 @@
  *
  *  **What isn't guarded yet.** A password the owner types at a secret prompt can be read by other processes the agent
  *  started in the same terminal: a background process left over from an earlier command that reads the terminal, one
- *  that reads ssh's memory (`/proc/<pid>/mem`, on Linux where Yama's `ptrace_scope` is 0: the sandbox refuses ptrace
- *  and process_vm_readv, and seals the shell, but not the programs it runs), or a fake prompt the agent's command
+ *  that reads the memory of a program the owner runs there, which takes the secret (on Linux where Yama's
+ *  `ptrace_scope` is 0, through `/proc/<pid>/mem`: the sandbox refuses ptrace and process_vm_readv, and seals the
+ *  shell and ssh, but no other program, which on Linux 4.18 nothing can), or a fake prompt the agent's command
  *  prints itself. Nothing in the shell stops that yet: only the commands the session lets run stand in the way. In
  *  ask mode the owner approves each command; in default mode, each one past the rules and the known read-only forms;
  *  in auto and dontAsk, the rules and Auto's check decide, and no one reads a command for this. */
@@ -188,6 +192,7 @@ import os from "node:os"
 import path from "node:path"
 import type { Instrument } from "@opencorp/protocol"
 import type { PtyProcess } from "../../platform.ts"
+import { SEALED_DIR } from "../../runtime/sandbox/sealed.ts"
 import { groupMembers, type ProcessInfo, processClock, processInfo, programOf } from "../../util/proc.ts"
 import { type OwnerPrompt, ownerPrompt } from "./guards.ts"
 import { ModelView, PlainText } from "./output.ts"
@@ -223,10 +228,18 @@ export interface Reply {
 
 /** What a shell's host binds: how its PTY starts, its env, its record, and where its state and live output go. */
 export interface ShellHost {
-  /** Starts argv on a PTY: `startOnTerminal` with the host's profile, or `spawnPty` in tests. */
+  /** Starts argv on a PTY: `startOnTerminal` with the host's profile, or `spawnPty` in tests. `seal` names the
+   *  programs besides the shell that see its secrets (sh's `od`), which a sandboxed host seals with it
+   *  (`startOnTerminal`'s `sealed.also`); the shell runs each from `SEALED_DIR` where it finds it there. */
   start(
     argv: readonly string[],
-    io: { cols: number; rows: number; env: Record<string, string>; onData(chunk: Uint8Array): void },
+    io: {
+      cols: number
+      rows: number
+      env: Record<string, string>
+      onData(chunk: Uint8Array): void
+      seal?: readonly string[]
+    },
   ): PtyProcess
   /** The shell's environment (`scrubbedEnv` and `TERM` in the sandbox), which the shell clears of what would run code
    *  or set options at its start. */
@@ -348,16 +361,25 @@ const CLEAN = {
   bash: "LD_PRELOAD= LD_AUDIT= LD_LIBRARY_PATH= DYLD_INSERT_LIBRARIES= DYLD_LIBRARY_PATH= ",
   sh: "LD_PRELOAD= LD_AUDIT= LD_LIBRARY_PATH= ",
 }
-/** 8 bytes of `/dev/urandom` as a signed decimal, which make a prompt's nonce: read by `od` at the path the set-up
- *  pinned (`CLEAN`), into a pipe, its trace going nowhere. A read that fails makes nothing. */
-const random = (kind: "bash" | "sh"): string =>
-  `$({ ${CLEAN[kind]}"$__oc_o" -An -N8 -td8 /dev/urandom; } 2>/dev/null)`
-/** bash: makes the next prompt's nonce and prints it, into `__oc_z[0]`, which the prompt makes its own (`__oc_q[0]`)
- *  only once its marker is out: a Ctrl-C that stops the prompt before then starts it over with the nonce the office
- *  expects, and one after, with the one it just took (which the office takes again). Each is an array's element,
- *  which bash never puts in a program's environment, whatever `set -a`, `export` or a nameref says, and arithmetic
- *  expansion assigns it. A read that fails makes 0, which names no prompt. */
-const NEXT_BASH = `$((__oc_z[0] = ${random("bash")} + 0))`
+/** 8 bytes of `/dev/urandom` as a signed decimal, which make sh's prompt's nonce: read by `od` at the path the set-up
+ *  pinned (`CLEAN`), into a pipe, its trace going nowhere. In the sandbox that is od's sealed copy (`SEALED_DIR`),
+ *  whose output, the pipe to the shell, no other process there can open (`/proc/<od>/fd/1`). A read that fails makes
+ *  nothing. */
+const RANDOM_SH = `$({ ${CLEAN.sh}"$__oc_o" -An -N8 -td8 /dev/urandom; } 2>/dev/null)`
+/** bash: makes the next prompt's nonce and prints it, into `__oc_z[0]`, with no program whose output or memory
+ *  another process could read: in a subshell, a fork of the shell (in the sandbox, sealed as the shell is) that runs
+ *  only builtins, the builtin `read` takes 8 bytes of `/dev/urandom` (it skips a NUL) in the C locale, which the
+ *  subshell alone sets, and the builtin `printf` gives 63 bits of them as a positive decimal, into the pipe to the
+ *  shell. The prompt makes it its own (`__oc_q[0]`) only once its marker is out: a Ctrl-C that stops the prompt before
+ *  then starts it over with the nonce the office expects, and one after, with the one it just took (which the office
+ *  takes again). Each is an array's element, which bash never puts in a program's environment, whatever `set -a`,
+ *  `export` or a nameref says, and arithmetic expansion assigns it. A read that fails makes 0, which names no
+ *  prompt. */
+const NEXT_BASH =
+  "$((__oc_z[0] = $(LC_ALL=C; IFS= builtin read -r -N 8 v </dev/urandom && [[ ${#v} == 8 ]] && builtin printf -v h " +
+  '"(%d & 127) << 56 | %d << 48 | %d << 40 | %d << 32 | %d << 24 | %d << 16 | %d << 8 | %d" ' +
+  [0, 1, 2, 3, 4, 5, 6, 7].map((i) => `"'\${v:${i}:1}"`).join(" ") +
+  ' && builtin printf %d "$((h))") + 0))'
 /** `ok` unless allexport (`set -a`) is on, which would export the nonce sh's prompt assigns. */
 const shSafe = (ok: string): string => `case $- in (*a*) ;; (*) ${ok};; esac`
 /** Whether sh's next nonce stays out of programs' environments, as `1` or nothing: sh has no arrays, and assigning,
@@ -373,17 +395,17 @@ const SAFE_SH =
  *  `__oc_r`; the next nonce in `__oc_q`, as `NEXT_BASH` makes it, but 0, which names no prompt, while it wouldn't be
  *  safe: `SAFE_SH`; then the prompt's own, `__oc_m`, made the next). Its marker goes to the terminal from a subshell
  *  (`SH_MARK`), after the drain, printed with sh's builtin printf. */
-const NEXT_SH = `$((0 * (__oc_q = (${random("sh")} + 0) * (${SAFE_SH} + 0))))`
+const NEXT_SH = `$((0 * (__oc_q = (${RANDOM_SH} + 0) * (${SAFE_SH} + 0))))`
 /** The end of the agent's line in sh: makes the nonce of the prompt that follows, as `NEXT_SH` does, into `__oc_z`,
  *  after the line has unset it, which no environment holds then, so only allexport is checked; the line makes it the
  *  prompt's (`__oc_m`) once its marker is out. */
-const NEXT_SH_LINE = `$((__oc_z = (${random("sh")} + 0) * ($(${shSafe(`${CLEAN.sh}"$__oc_f" 1`)}) + 0)))`
-/** A prompt's nonce, as `NEXT_BASH` and `NEXT_SH` print it; 0 is a read that failed, or a nonce that wouldn't be
+const NEXT_SH_LINE = `$((__oc_z = (${RANDOM_SH} + 0) * ($(${shSafe(`${CLEAN.sh}"$__oc_f" 1`)}) + 0)))`
+/** A prompt's nonce, as `NEXT_BASH` and `NEXT_SH` make it; 0 is a read that failed, or a nonce that wouldn't be
  *  safe. */
 const PROMPT_NONCE = /^-?[1-9]\d{0,19}$/
 /** The shell's start, when its first prompt names no nonce. */
 const NO_NONCE = {
-  bash: "the shell can't make its prompts' nonces: it reads /dev/urandom with /usr/bin/od or /bin/od",
+  bash: "the shell can't make its prompts' nonces: it reads them from /dev/urandom",
   sh:
     "the shell can't make its prompts' nonces: it reads /dev/urandom with /usr/bin/od or /bin/od, and checks " +
     "programs' environments with /usr/bin/env or /bin/env",
@@ -466,9 +488,9 @@ function setupLine(kind: "bash" | "sh", flag: string): string {
       "PS1=$'\\033]633;opencorp-mark;;shown\\007'; PS2=; readonly BASH_XTRACEFD; HISTIGNORE='*__oc_*'; " +
       "readonly HISTIGNORE; " +
       `__oc_y=$(type -P stty); __oc_f=$(type -P printf); __oc_w=$(type -P pwd); __oc_t=$("$__oc_y" -g </dev/tty); ` +
-      `__oc_u=$(type -P rm); __oc_c=$(type -P cat); __oc_o=/usr/bin/od; [ -x $__oc_o ] || __oc_o=/bin/od; ` +
+      `__oc_u=$(type -P rm); __oc_c=$(type -P cat); ` +
       `__oc_k=/usr/bin/pkill; [ -x $__oc_k ] || __oc_k=/bin/pkill; ` +
-      `${flagged}readonly __oc_y __oc_f __oc_w __oc_t __oc_u __oc_c __oc_o __oc_k __oc_d; ` +
+      `${flagged}readonly __oc_y __oc_f __oc_w __oc_t __oc_u __oc_c __oc_k __oc_d; ` +
       `__oc_b() { __oc_a[0]=1; builtin printf "\\033]633;opencorp-mark;%s;start\\007" "$1" >/dev/tty; }; ` +
       `__oc_s() { __oc_a[0]=; __oc_n[0]=$1; ${CLEAN.bash}/bin/sh -c 'exit "$1"' sh "$2"; }; ` +
       `__oc_p() { case \${__oc_a[0]-} in (1) ${CLEAN.bash}"$__oc_k" -INT -P $$ -g $$ >/dev/null 2>&1;; esac; ` +
@@ -496,7 +518,8 @@ function setupLine(kind: "bash" | "sh", flag: string): string {
     `__oc_u=$(command -v rm); __oc_c=$(command -v cat); ${flagged}` +
     "__oc_f=/usr/bin/printf; [ -x $__oc_f ] || __oc_f=printf; " +
     "__oc_w=/bin/pwd; [ -x $__oc_w ] || __oc_w=/usr/bin/pwd; " +
-    "__oc_o=/usr/bin/od; [ -x $__oc_o ] || __oc_o=/bin/od; __oc_e=/usr/bin/env; [ -x $__oc_e ] || __oc_e=/bin/env; " +
+    `__oc_o=${SEALED_DIR}/od; [ -x $__oc_o ] || __oc_o=/usr/bin/od; [ -x $__oc_o ] || __oc_o=/bin/od; ` +
+    "__oc_e=/usr/bin/env; [ -x $__oc_e ] || __oc_e=/bin/env; " +
     "__oc_k=/usr/bin/pkill; [ -x $__oc_k ] || __oc_k=/bin/pkill; " +
     `__oc_x='${SH_END}'; readonly __oc_y __oc_t __oc_f __oc_w __oc_u __oc_c __oc_o __oc_e __oc_k __oc_d __oc_x; ` +
     "for o in '+o emacs' '+o vi' +B '+o history'; do command set $o 2>/dev/null; done; " +
@@ -504,6 +527,8 @@ function setupLine(kind: "bash" | "sh", flag: string): string {
   )
 }
 const ARGV = { bash: ["/bin/bash", "--noprofile", "--norc", "--noediting", "-i"], sh: ["/bin/sh", "-i"] }
+/** Where sh's set-up looks for `od` after its sealed copy, which a sandboxed host makes of the first found. */
+const OD = ["/usr/bin/od", "/bin/od"]
 /** Variables the shell never takes from its host: they would run code at its start or turn options back on. */
 const DROPPED = new Set(["ENV", "BASH_ENV", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS", "BASH_XTRACEFD"])
 
@@ -1016,7 +1041,8 @@ export class PtyShell {
     let pty: PtyProcess
     try {
       const env = shellEnv(this.host.env)
-      pty = this.host.start(ARGV[this.kind], { ...size, env, onData: (chunk) => this.onData(chunk) })
+      const seal = this.kind === "sh" ? OD.filter((p) => fs.existsSync(p)).slice(0, 1) : []
+      pty = this.host.start(ARGV[this.kind], { ...size, env, seal, onData: (chunk) => this.onData(chunk) })
     } catch (error) {
       this.fail(`the shell couldn't start: ${(error as Error).message}`)
       return

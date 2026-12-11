@@ -54,6 +54,7 @@ import {
 } from "../../runtime/sandbox/policy.ts"
 import { fsHelper, run, startOnTerminal } from "../../runtime/sandbox/run.ts"
 import { hostFilter } from "../../runtime/sandbox/seccomp.ts"
+import { SEALED_DIR } from "../../runtime/sandbox/sealed.ts"
 import { latestVersion, newerStore, userVersion } from "../../runtime/store/migrate.ts"
 import { storeProblem } from "../../runtime/store/problem.ts"
 import { LIVE, StoreError } from "../../runtime/store/store.ts"
@@ -569,7 +570,8 @@ export function ptraceCheck(platform: NodeJS.Platform, scope: string | null, uns
   if (unsealed === null) {
     const detail =
       `${kernel}, but the sandbox keeps a shell's memory from the programs your employee's command starts: it ` +
-      "refuses ptrace and process_vm_readv, and no other process may open the shell's /proc/<pid>/mem"
+      "refuses ptrace and process_vm_readv, and runs the shell, and the od sh makes its nonces with, sealed, so no " +
+      "other process in the sandbox may open their /proc/<pid>/mem; a program of yours outside the sandbox still can"
     return { name: "ptrace", status: "ok", detail }
   }
   const reads =
@@ -1343,7 +1345,7 @@ export async function sandboxProblem(officeHome: string): Promise<string | null>
  *  read-only policy as the sandbox probe's, `/bin/sh -c 'test -t 0'` must find its input a terminal. */
 export async function terminalProblem(): Promise<string | null> {
   try {
-    const ran = await onTerminal(["/bin/sh", "-c", "test -t 0"], false)
+    const ran = await onTerminal(["/bin/sh", "-c", "test -t 0"], () => undefined)
     if (typeof ran === "string") return ran
     if (ran.code === 0) return null
     return lastWord(ran)
@@ -1352,31 +1354,44 @@ export async function terminalProblem(): Promise<string | null> {
   }
 }
 
-/** What a sealed shell's probe prints, with the inner shell's exit: 0 when it opened its own `/proc/self/mem` and not
- *  its parent's, 1 when it opened its parent's too, 2 when it couldn't open its own. */
+/** What the shell-memory probe prints, with its child's exit: 0 when it opened its own `/proc/self/mem` and neither
+ *  the shell's nor od's, 1 when it opened the shell's, 3 when it opened od's, 2 when it couldn't open its own. */
 const SHELL_MEMORY = /\[mem (\d+)\]/
-/** The probe: a `/bin/sh` the sealed one starts as its child (another command follows, so it doesn't exec it), which
- *  opens each file for `true`, a regular builtin, whose failed redirection ends only that command. */
-const SHELL_MEMORY_SCRIPT =
-  "/bin/sh -c 'true </proc/self/mem || exit 2; true </proc/$PPID/mem && exit 1; exit 0' 2>/dev/null; echo \"[mem $?]\""
+/** The probe, as `/bin/sh -c` runs it with od's path in `$1`: od, as sh's prompt runs it to make a nonce, waits on a
+ *  FIFO in the temp folder, and a `/bin/sh` the shell starts as its child (a command follows, so it doesn't exec it)
+ *  opens each `mem` for `true`, a regular builtin, whose failed redirection ends only that command. */
+const SHELL_MEMORY_SCRIPT = [
+  'f="$TMPDIR/od.fifo"; mkfifo "$f" || exit 4; "$1" "$f" >/dev/null & p=$!; exec 4>"$f"',
+  "/bin/sh -c 'true </proc/self/mem || exit 2; true </proc/$1/mem && exit 1; true </proc/$2/mem && exit 3; exit 0' " +
+    'sh "$$" "$p" 2>/dev/null',
+  'r=$?; exec 4>&-; wait; echo "[mem $r]"',
+].join("\n")
+/** Where sh's set-up finds od, which its prompt makes its nonces with. */
+const OD = ["/usr/bin/od", "/bin/od"]
 
-/** On Linux, why a program a sandboxed shell starts can read that shell's memory, or null when it can't: in a fresh
- *  temp folder, under a read-only policy as the terminal probe's, a `sealed` (by default) `/bin/sh` on a terminal
- *  starts a `/bin/sh` that must open its own `/proc/self/mem`, and not its parent's. A seal fails where
+/** On Linux, why a program a sandboxed shell starts can read that shell's memory, or the memory of the od sh makes
+ *  its nonces with, or null when it can't: in a fresh temp folder, under a read-only policy as the terminal probe's, a
+ *  `sealed` (by default) `/bin/sh` on a terminal, with od sealed beside it as a terminal's shell has it, starts od and
+ *  a `/bin/sh` that must open its own `/proc/self/mem`, and neither the shell's nor od's. A seal fails where
  *  `fs.suid_dumpable` is 1, which the reason names. */
 export async function shellMemoryProblem(sealed = true): Promise<string | null> {
   try {
-    const ran = await onTerminal(["/bin/sh", "-c", SHELL_MEMORY_SCRIPT], sealed)
+    const od = OD.find((p) => fs.existsSync(p))
+    if (od === undefined) return `the probe finds no od (${OD.join(" or ")})`
+    const program = sealed ? path.join(SEALED_DIR, path.basename(od)) : od
+    const seal = (root: string) => (sealed ? { dir: path.join(root, "sealed"), also: [od] } : undefined)
+    const ran = await onTerminal(["/bin/sh", "-c", SHELL_MEMORY_SCRIPT, "sh", program], seal)
     if (typeof ran === "string") return ran
     const found = SHELL_MEMORY.exec(ran.output)?.[1]
     if (found === "0") return null
-    if (found === "1") {
+    if (found === "1" || found === "3") {
       let dumpable: string | undefined
       try {
         dumpable = fs.readFileSync("/proc/sys/fs/suid_dumpable", "utf8").trim()
       } catch {}
       const note = dumpable === "1" ? " (fs.suid_dumpable is 1)" : ""
-      return `a program a sandboxed shell starts can open the shell's /proc/<pid>/mem${note}`
+      const whose = found === "1" ? "the shell" : "the od that makes sh's nonces"
+      return `a program a sandboxed shell starts can open the /proc/<pid>/mem of ${whose}${note}`
     }
     if (found === "2") return "a sandboxed program can't open its own /proc/self/mem, so the probe can't tell"
     return lastWord(ran)
@@ -1391,10 +1406,13 @@ function lastWord(ran: { code: number | null; output: string }): string {
   return last || (ran.code === null ? "it was ended by a signal" : `exit ${ran.code}`)
 }
 
-/** `argv` run in the sandbox on a terminal of its own, `sealed` or not, in a fresh temp folder under a read-only policy
- *  as the sandbox probe's: its exit code (null: a signal ended it) and what it printed, or why it didn't finish in
- *  `PROBE_TIMEOUT`. Throws what `startOnTerminal` throws. */
-async function onTerminal(argv: string[], sealed: boolean): Promise<{ code: number | null; output: string } | string> {
+/** `argv` run in the sandbox on a terminal of its own, in a fresh temp folder under a read-only policy as the sandbox
+ *  probe's, sealed as `sealed` says for that folder (`startOnTerminal`'s `sealed`): its exit code (null: a signal ended
+ *  it) and what it printed, or why it didn't finish in `PROBE_TIMEOUT`. Throws what `startOnTerminal` throws. */
+async function onTerminal(
+  argv: string[],
+  sealed: (root: string) => { dir: string; also?: readonly string[] } | undefined,
+): Promise<{ code: number | null; output: string } | string> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "opencorp-doctor-"))
   try {
     const workspace = path.join(root, "ws")
@@ -1408,7 +1426,7 @@ async function onTerminal(argv: string[], sealed: boolean): Promise<{ code: numb
       cols: 80,
       rows: 24,
       onData: (chunk) => void (output += decoder.decode(chunk, { stream: true })),
-      sealed,
+      sealed: sealed(root),
     })
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), PROBE_TIMEOUT * 1000)))

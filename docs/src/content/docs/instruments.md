@@ -83,7 +83,8 @@ as you. In a folder with no repository, `.git` stays read-only too: your employe
 `git init` yourself. On Linux the shell first makes any of those four folders that is missing, empty (`.git` only
 while a command runs), and a missing `.mcp.json` can still be created. On Linux, the sandbox's filter, which keeps a
 program from typing into the terminal, ends an x32 program, or a 32-bit one on arm64, at its first system call. It
-also refuses `ptrace` and `process_vm_readv`, so `strace`, `gdb` and other debuggers don't work in the shell.
+also refuses `ptrace`, `process_vm_readv` and `perf_event_open`, so `strace`, `gdb`, `perf` and other tracers don't
+work in the shell.
 
 - **The mode.** Each command and each line typed into a running command goes through [the mode](#the-mode), decided
   on the whole line: `sca` then `ncel 42` is decided as `scancel 42`. A command runs only as it was decided: if the

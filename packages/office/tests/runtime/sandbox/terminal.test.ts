@@ -8,7 +8,7 @@ import type { SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
 import { SAFE_PATH, startOnTerminal } from "../../../src/runtime/sandbox/run.ts"
 import { hostFilter } from "../../../src/runtime/sandbox/seccomp.ts"
 import { shortDir, waitFor } from "../../helpers.ts"
-import { EACCES, EPERM, gone, MEMORY_PROBE, makePolicy, ptraceOpen, sandboxAvailable } from "./helpers.ts"
+import { EACCES, EPERM, gone, MEMORY_PROBE, makePolicy, ptraceOpen, sandboxAvailable, sealedDir } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
 
@@ -19,7 +19,7 @@ function onTerminal(
   policy: SandboxPolicy | null,
   argv: string[],
   track?: (pid: number) => () => void,
-  sealed = false,
+  sealed?: { dir: string; also?: readonly string[] },
 ) {
   let output = ""
   const decoder = new TextDecoder()
@@ -172,7 +172,8 @@ test.skipIf(process.platform !== "linux" || PYTHON === null || !sandboxAvailable
 async function readsItsShell(policy: SandboxPolicy, sealed: boolean): Promise<Record<string, number>> {
   fs.writeFileSync(path.join(policy.workspace, "probe.py"), MEMORY_PROBE)
   // Two commands, so the shell starts python as its child rather than becoming it.
-  const t = onTerminal(policy, ["/bin/sh", "-c", 'python3 -I probe.py "$$" attach; exit $?'], undefined, sealed)
+  const argv = ["/bin/sh", "-c", 'python3 -I probe.py "$$" attach; exit $?']
+  const t = onTerminal(policy, argv, undefined, sealed ? { dir: sealedDir() } : undefined)
   expect(await t.pty.exited, t.output()).toBe(0)
   return JSON.parse(t.output().match(/memory (\{.*\})/)![1]!)
 }
@@ -191,15 +192,29 @@ test.skipIf(process.platform !== "linux" || PYTHON === null || !sandboxAvailable
   },
 )
 
-test.skipIf(process.platform !== "linux" || !sandboxAvailable())(
-  "a sealed program runs from its own copy, which no one can read, under its own name",
+test.skipIf(process.platform !== "linux" || PYTHON === null || !sandboxAvailable())(
+  "a sealed program runs from a copy no one in the sandbox can read, change, remove or replace, and so does its exec",
   async () => {
-    const script =
-      'echo "[$0]"; ps -o comm= -p $$; ls -l "$0" | cut -c1-10; cat "$0" >/dev/null 2>&1; echo "[cat $?]"; ' +
-      "head -1 /proc/self/status; ls /proc/$$/fd >/dev/null 2>&1; echo \"[fd $?]\"; exit 0"
-    const t = onTerminal(makePolicy().make(), ["/bin/sh", "-c", script], undefined, true)
+    const policy = makePolicy().make()
+    fs.writeFileSync(path.join(policy.workspace, "probe.py"), MEMORY_PROBE)
+    const script = [
+      'echo "[$0]"; ps -o comm= -p $$; ls -l "$0" | cut -c1-10',
+      'cat "$0" >/dev/null 2>&1; echo "[cat $?]"; chmod 0755 "$0" 2>/dev/null; echo "[chmod $?]"',
+      'rm -f "$0" 2>/dev/null; echo "[rm $?]"; mv "$0" "$0.x" 2>/dev/null; echo "[mv $?]"',
+      'cp /bin/true /run/sealed/x 2>/dev/null; echo "[cp $?]"; ls -1 /run/sealed',
+      'head -1 /proc/self/status; ls /proc/$$/fd >/dev/null 2>&1; echo "[fd $?]"',
+      // The copy it runs again is the sealed one still.
+      `exec "$0" -c 'python3 -I probe.py "$$" attach; exit $?'`,
+    ].join("\n")
+    const t = onTerminal(policy, ["/bin/sh", "-c", script], undefined, { dir: sealedDir(), also: ["/usr/bin/od"] })
     expect(await t.pty.exited, t.output()).toBe(0)
     const lines = t.output().split("\r\n")
-    expect(lines.slice(0, 6)).toEqual(["[/run/sealed/sh]", "sh", "---x--x--x", "[cat 1]", "Name:\thead", "[fd 2]"])
+    expect(lines.slice(0, 12)).toEqual([
+      "[/run/sealed/sh]", "sh", "---x--x--x", "[cat 1]", "[chmod 1]", "[rm 1]", "[mv 1]", "[cp 1]", "od", "sh",
+      "Name:\thead", "[fd 2]",
+    ])
+    expect(JSON.parse(t.output().match(/memory (\{.*\})/)![1]!)).toEqual({
+      maps: EACCES, open: EACCES, vm: EPERM, ptrace: EPERM,
+    })
   },
 )

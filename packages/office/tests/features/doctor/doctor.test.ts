@@ -1361,7 +1361,8 @@ test("on Linux, doctor warns when a program can read its shell's memory: ptrace_
   // The sandbox keeps the shell's memory from them.
   const kept =
     "the sandbox keeps a shell's memory from the programs your employee's command starts: it refuses ptrace and " +
-    "process_vm_readv, and no other process may open the shell's /proc/<pid>/mem"
+    "process_vm_readv, and runs the shell, and the od sh makes its nonces with, sealed, so no other process in the " +
+    "sandbox may open their /proc/<pid>/mem; a program of yours outside the sandbox still can"
   expect(doctor.ptraceCheck("linux", "0\n", null)).toEqual({
     name: "ptrace",
     status: "ok",
@@ -1388,7 +1389,7 @@ test("on Linux, doctor warns when a program can read its shell's memory: ptrace_
 test("doctor's ptrace line follows the terminal's, on Linux only", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir)
-  const readable = async () => "a program a sandboxed shell starts can open the shell's /proc/<pid>/mem"
+  const readable = async () => "a program a sandboxed shell starts can open the /proc/<pid>/mem of the shell"
   const linux = await runChecks(dir, paths, { platform: "linux", ptraceScope: () => "0\n", shellMemory: readable })
   const names = linux.map((c) => c.name)
   expect(names[names.indexOf("terminal") + 1]).toBe("ptrace")
@@ -1414,7 +1415,8 @@ test("at ptrace_scope 0, the ptrace line takes the sandbox line's word, then its
     detail: expect.stringContaining(", but the sandbox keeps a shell's memory"),
   })
   expect(probes).toBe(1)
-  const readable = "a program a sandboxed shell starts can open the shell's /proc/<pid>/mem (fs.suid_dumpable is 1)"
+  const readable =
+    "a program a sandboxed shell starts can open the /proc/<pid>/mem of the shell (fs.suid_dumpable is 1)"
   expect((await line({ shellMemory: probed(readable) })).detail).toStartWith(
     `kernel.yama.ptrace_scope is 0 and ${readable}: `,
   )
@@ -2848,7 +2850,7 @@ test.skipIf(process.platform !== "linux" || !sandboxAvailable())(
     expect(await doctor.shellMemoryProblem()).toBeNull()
     if (ptraceOpen()) {
       expect(await doctor.shellMemoryProblem(false)).toStartWith(
-        "a program a sandboxed shell starts can open the shell's /proc/<pid>/mem",
+        "a program a sandboxed shell starts can open the /proc/<pid>/mem of the shell",
       )
     }
   },

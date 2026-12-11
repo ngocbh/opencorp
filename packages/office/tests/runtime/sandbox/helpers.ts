@@ -414,3 +414,8 @@ export function ptraceOpen(): boolean {
     return true
   }
 }
+
+/** A folder, in a fresh temp folder, for the execute-only copies a sealed call runs (`sealedCopy` makes it). */
+export function sealedDir(): string {
+  return path.join(tempDir(), "sealed")
+}
