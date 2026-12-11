@@ -21,9 +21,9 @@ export interface Harness {
 }
 
 /** A reply's wait, in seconds, unless the call says: the default, and the cap. The default is short: a reply comes once
- *  the turn is under way, the harness works on, and the driver is told when its turn ends. A steer reaches the agent
- *  only between steps, so a reply comes within two minutes, and sooner when a message comes, and the agent can read
- *  its messages. */
+ *  the turn is under way, and the harness works on. A steer reaches the agent only between steps, so a reply comes
+ *  within two minutes, and sooner when a message comes, and the agent can read its messages. A `start` or `send` in
+ *  background mode waits none of its own: yian's window decides when it moves. */
 const WAIT_DEFAULT_S = 5
 const WAIT_MAX_S = 120
 
@@ -48,8 +48,9 @@ export type Parsed =
       readonly waitMs: number
     }
 
-/** The five tools' descriptions, in `h`'s words. */
-function descriptions(h: Harness): Record<ToolName, string> {
+/** The five tools' descriptions, in `h`'s words; with `background`, a turn still running when the wait ends moves to
+ *  the background, and the driver is told when it ends. */
+function descriptions(h: Harness, background: boolean): Record<ToolName, string> {
   const { kind, title } = h
   const reply =
     `The reply is one JSON object: \`${kind}\`, the session's name; \`status\` (starting, idle, running, waiting, ended ` +
@@ -69,12 +70,8 @@ function descriptions(h: Harness): Record<ToolName, string> {
       "model, held to your permission: its commands and edits reach only what you may (this folder, read-only or " +
       "writable, and the folders your permission lists), with the network as your permission sets it, and it asks " +
       `nothing. Sessions are named in order (${kind} 1, ${kind} 2, …) and keep their conversation until you stop ` +
-      `them. The reply comes when ${title}'s turn ends, or after \`wait\` seconds with ${title} still working: it ` +
-      "keeps working, and you'll be told when its turn ends, with the end of its last message. So don't wait on it: " +
-      "DO NOT poll history or sleep; keep working on what doesn't need its result, and if you have nothing else to " +
-      "do, end your reply; you'll be resumed when the turn ends. Pass a longer `wait` only when your next step needs " +
-      "the turn's result and there is nothing else to do. A new message for you ends the wait early, even one sent " +
-      `while you wrote the call. ${speakers} ${reply}`,
+      `them. The reply comes when ${title}'s turn ends, or after \`wait\` seconds with ${title} still working: ` +
+      `${background ? WORKS_ON.background : WORKS_ON.history} ${speakers} ${reply}`,
     send:
       `Send \`message\` to a ${title} session: a new turn, or, while ${title} works, more for it to read before its ` +
       `next step. Waits and replies as start does: what ${title} answered, with whatever the owner said since you ` +
@@ -87,13 +84,34 @@ function descriptions(h: Harness): Record<ToolName, string> {
       "start a new session to go on. Refused while a turn the owner started runs. Replies as start does.",
     history:
       `Read a ${title} session's record. By default, the conversation from \`from\` (an earlier reply's \`next\`; by ` +
-      "default where you last read), waiting up to `wait` seconds for a running turn to end. You're told when a turn " +
-      `a reply said runs on ends, so don't poll: read only when what ${title} said lets you do useful work now, and ` +
-      "pass a longer `wait` only when your next step needs the turn's result. A new message for you ends the wait " +
-      "early, even one sent while you wrote the call. With `trace`, the whole record from `from` (by default its " +
+      "default where you last read), waiting up to `wait` seconds for a running turn to end. " +
+      `${background ? HISTORY_WAIT.background(title) : HISTORY_WAIT.history} With \`trace\`, the whole record from \`from\` (by default its ` +
       `start): every message, ${h.traced}, as ${title} did them; \`next\` is then the trace's. With \`query\`, the ` +
       "trace's entries that hold that text, oldest first, from `from`. Replies as start does.",
   }
+}
+
+/** What a start's reply says of a turn still running: the driver follows it with history, or, where its calls can run
+ *  in the background, the turn moves there and the driver is told when it ends. */
+const WORKS_ON = {
+  history:
+    "it keeps working, so follow its turn with history and a long wait. DO NOT poll history with short waits. A new " +
+    "message for you ends the wait early, even one sent while you wrote the call.",
+  background:
+    "the call moves to the background and the harness keeps working, and you'll be told when its turn ends, with the " +
+    "end of its last message. So don't wait on it: DO NOT poll history or sleep; keep working on what doesn't need " +
+    "its result, and if you have nothing else to do, end your reply; you'll be resumed when the turn ends. Pass a " +
+    "longer `wait` only when your next step needs the turn's result and there is nothing else to do.",
+}
+
+/** What history's description says of its wait, by whether a turn can run in the background. */
+const HISTORY_WAIT = {
+  history:
+    "Use a long wait, not polling with short ones. A new message for you ends the wait early, even one sent while you " +
+    "wrote the call.",
+  background: (title: string) =>
+    `You're told when a turn that moved to the background ends, so don't poll: read only when what ${title} said ` +
+    "lets you do useful work now. A new message for you ends the wait early, even one sent while you wrote the call.",
 }
 
 const object = (properties: Record<string, unknown>, required: string[]) =>
@@ -142,9 +160,10 @@ function parameters(h: Harness) {
 /** A tool's description and parameters. */
 export type ToolSpec = { readonly description: string; readonly parameters: Record<string, unknown> }
 
-/** The five tools' descriptions and parameters, in `h`'s words. */
-export function toolSpecs(h: Harness): Record<ToolName, ToolSpec> {
-  const said = descriptions(h)
+/** The five tools' descriptions and parameters, in `h`'s words; with `background`, as a host that lets `start` and
+ *  `send` move to the background offers them. */
+export function toolSpecs(h: Harness, background = false): Record<ToolName, ToolSpec> {
+  const said = descriptions(h, background)
   const params = parameters(h)
   const spec = (name: ToolName): ToolSpec => ({ description: said[name], parameters: params[name] })
   return {

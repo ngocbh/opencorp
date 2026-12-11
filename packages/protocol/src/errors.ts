@@ -8,6 +8,7 @@ export const ERROR_CODES = [
   "already_read",
   "already_withdrawn",
   "approval_card",
+  "background_open",
   "bad_credentials",
   "bad_cursor",
   "bad_login",

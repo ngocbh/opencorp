@@ -6,14 +6,15 @@ import type { Reply } from "./shell.ts"
 export const TOOLS = ["run", "type", "read", "interrupt", "close"] as const
 export type ToolName = (typeof TOOLS)[number]
 
-/** A reply's wait, in seconds, unless the call says: the default, and the cap. Where the host tells the session when a
- *  command ends (`notes`), the default is short: a quick command still replies with its output, and a long one runs on
- *  while the agent works. Without notes nothing would tell the agent, so it waits longer. A steer reaches the agent
- *  only between steps, so a reply comes within two minutes, and sooner when a message comes, and the agent can read
- *  its messages. */
-const WAIT_DEFAULT_S = 5
-const WAIT_DEFAULT_NO_NOTES_S = 30
+/** A reply's wait, in seconds, unless the call says: the default, and the cap. A steer reaches the agent only between
+ *  steps, so a reply comes within two minutes, and sooner when a message comes, and the agent can read its messages.
+ *  A `run` in background mode waits none of its own: yian's window decides when it moves (`BACKGROUND`). */
+const WAIT_DEFAULT_S = 30
 const WAIT_MAX_S = 120
+
+/** How a pipes terminal's `run` moves to the background, in seconds (yian's `background:` option, as a job's tool spec
+ *  carries it): it runs 5 seconds before it moves unless the call asks, at most two minutes, and as long as it takes. */
+export const BACKGROUND = { wait: 5, max_wait: 120, time_limit: null } as const
 
 /** The model's tool arguments, read. `shell: null` asks `run` for a new shell; `waitMs` is the capped wait. */
 export type Parsed =
@@ -44,10 +45,6 @@ const SECRET_ASKED =
   "Only the owner can answer this prompt, and they have been asked to type here. Call read with a long wait to see " +
   "what happens next; don't poll it with short ones."
 
-/** What a run's reply says when its command runs on and the agent will be told of its end. */
-const RUNS_ON =
-  "No exit yet: the command is still running, and you'll be told when it ends, with its exit code and last lines. " +
-  "Don't poll it with read; do other work, or end your reply if you have nothing else to do."
 /** What a reply says first when a steer waiting for the agent ended its wait while its command ran on. */
 const EARLY = "Your wait ended early: a message came for you, which you'll read next."
 
@@ -66,27 +63,26 @@ const SHELLS_PIPES =
   "commands, not the folder (`cd`) nor any variable, so join steps that need each other in one command " +
   "(`cd src && make`). A program that asks a question gets no answer."
 
-/** What happens to a command still running at its reply: the agent follows it with read, or, where the host tells
- *  the session of its end (`notes`), it is told. */
+/** What happens to a command still running at its reply: the agent follows it with read, or, where its calls can
+ *  run in the background (`background`), the command moves there and the agent is told of its end. */
 const RUNNING = {
   read:
     "it keeps running, so follow it with read from the reply's `next`, with a long wait. DO NOT poll read with short " +
     "waits; do other work meanwhile.",
-  notes:
-    "it keeps running, and you'll be told when it ends, with its exit code and its last lines. So don't wait for a " +
-    "long command: keep working on what doesn't need its result, and if you have nothing else to do, end your " +
-    "reply; you'll be resumed when it ends. DO NOT poll it with read or sleep: read its output so far only if that " +
-    "lets you do useful work now. Pass a longer `wait` only when your next step needs the result and there is " +
-    "nothing else to do. A new message for you ends the wait early, even one sent while you wrote the call.",
+  background:
+    "it moves to the background and keeps running, and you'll be told when it ends, with its exit code and its last " +
+    "lines. So don't wait for a long command: keep working on what doesn't need its result, and if you have nothing " +
+    "else to do, end your reply; you'll be resumed when it ends. DO NOT poll it with read or sleep: read its output so " +
+    "far only if that lets you do useful work now. Pass a longer `wait` only when your next step needs the result and " +
+    "there is nothing else to do.",
 }
 
-/** What read's description says of its wait, by whether the host tells the session of a command's end. */
+/** What read's description says of its wait, by whether a command can run in the background. */
 const READ_WAIT = {
   read: "use a long wait, not polling with short ones.",
-  notes:
-    "you're told when a command whose reply said it runs on ends, so don't poll: read only when its output lets you " +
-    "do useful work now, and pass a longer `wait` only when your next step needs the result. A new message for you " +
-    "ends the wait early, even one sent while you wrote the call.",
+  background:
+    "you're told when a command that moved to the background ends, so don't poll: read only when its output lets you " +
+    "do useful work now.",
 }
 
 const runDescription = (shells: string, running: string) =>
@@ -107,23 +103,21 @@ const TYPE_PIPES =
   "Type text into the command running in a shell. The shells here take no input, so type is refused: give a " +
   "command its input in the command itself (a here-document, or a file). Replies as run does."
 
-/** The `wait` parameter, with the default of a host with notes or without. */
-const waitParameter = (notes: boolean) => ({
+/** The `wait` parameter. Where a call runs in the background, the model sees yian's in its place. */
+const WAIT = {
   type: "number",
   minimum: 0,
   maximum: WAIT_MAX_S,
-  description:
-    `Seconds to wait for the command to end before replying: default ${waitDefault(notes)}, at most ${WAIT_MAX_S}.`,
-})
-const waitDefault = (notes: boolean) => (notes ? WAIT_DEFAULT_S : WAIT_DEFAULT_NO_NOTES_S)
+  description: `Seconds to wait for the command to end before replying: default ${WAIT_DEFAULT_S}, at most ${WAIT_MAX_S}.`,
+}
 const WHY = { type: "string", description: "One line for the owner: what this finds out or does." }
 const SHELL = { type: "string", description: 'The shell, by name: "shell 1".' }
 const object = (properties: Record<string, unknown>, required: string[]) =>
   ({ type: "object", properties, required, additionalProperties: false }) as const
 
-/** The five tools' parameters, `wait`'s default by whether the host has notes. */
-const parameters = (notes: boolean) => {
-  const wait = waitParameter(notes)
+/** The five tools' parameters. */
+const parameters = () => {
+  const wait = WAIT
   return {
     run: object(
       {
@@ -165,21 +159,22 @@ const parameters = (notes: boolean) => {
 }
 
 /** The five tools' descriptions and parameters, for a terminal of PTY shells or of the workspace's pipes; with
- *  `notes`, the host tells the session when a command still running at its reply ends. */
+ *  `background`, a command still running when its wait ends moves to the background, and the agent is told of its
+ *  end. */
 export function toolSpecs(
   kind: "pty" | "pipes",
-  notes = false,
+  background = false,
 ): Record<ToolName, { readonly description: string; readonly parameters: Record<string, unknown> }> {
   const shells = kind === "pty" ? SHELLS_PTY : SHELLS_PIPES
-  const params = parameters(notes)
+  const params = parameters()
   return {
-    run: { description: runDescription(shells, notes ? RUNNING.notes : RUNNING.read), parameters: params.run },
+    run: { description: runDescription(shells, background ? RUNNING.background : RUNNING.read), parameters: params.run },
     type: { description: kind === "pty" ? TYPE_PTY : TYPE_PIPES, parameters: params.type },
     read: {
       description:
         "Read a shell's output from `from` (an earlier reply's `next`; by default where you last read). While a " +
         "command runs, it waits up to `wait` seconds for the command to end or to stop at a prompt for the owner: " +
-        `${notes ? READ_WAIT.notes : READ_WAIT.read} Replies as run does.`,
+        `${background ? READ_WAIT.background : READ_WAIT.read} Replies as run does.`,
       parameters: params.read,
     },
     interrupt: {
@@ -199,16 +194,10 @@ export function toolSpecs(
 
 /** `tool`'s arguments read, or why they can't be: an argument its parameters don't name (`extra` adds the host's
  *  own, on an approved call), or one of the wrong kind. A null reads as left out: a worker hands each optional argument
- *  the model left out as null. A `wait` past two minutes is capped there; one left out is the default of a host with
- *  `notes`, or without. */
-export function parseArgs(
-  tool: ToolName,
-  args: Record<string, unknown>,
-  extra: readonly string[] = [],
-  notes = false,
-): Parsed | string {
+ *  the model left out as null. A `wait` past two minutes is capped there; one left out is the default. */
+export function parseArgs(tool: ToolName, args: Record<string, unknown>, extra: readonly string[] = []): Parsed | string {
   if (typeof args !== "object" || args === null) return `${tool} takes its arguments as an object`
-  const known = new Set([...Object.keys(parameters(notes)[tool].properties), ...extra])
+  const known = new Set([...Object.keys(parameters()[tool].properties), ...extra])
   const unknown = Object.keys(args).find((key) => !known.has(key))
   if (unknown !== undefined) return `${tool} takes no argument ${JSON.stringify(unknown)}`
   const given: Record<string, unknown> = Object.fromEntries(Object.entries(args).filter(([, value]) => value !== null))
@@ -217,7 +206,7 @@ export function parseArgs(
   const shell = given.shell === undefined && tool === "run" ? null : given.shell
   if (shell !== null && typeof shell !== "string") return notText("shell")
   if (tool === "interrupt" || tool === "close") return { tool, shell: shell as string }
-  const waitMs = waitOf(given.wait, notes)
+  const waitMs = waitOf(given.wait)
   if (waitMs === null) return `wait is a number of seconds, from 0 to ${WAIT_MAX_S}`
   if (tool === "read") {
     const { from } = given
@@ -240,10 +229,10 @@ export function parseArgs(
   return { tool, shell: shell as string, text, enter, why, waitMs }
 }
 
-/** A wait in seconds as the milliseconds a reply waits, capped at two minutes, by default that of a host with `notes`
- *  or without; null when it isn't a number of seconds from 0. */
-function waitOf(wait: unknown, notes: boolean): number | null {
-  if (wait === undefined) return waitDefault(notes) * 1000
+/** A wait in seconds as the milliseconds a reply waits, capped at two minutes; null when it isn't a number of seconds
+ *  from 0. */
+function waitOf(wait: unknown): number | null {
+  if (wait === undefined) return WAIT_DEFAULT_S * 1000
   if (typeof wait !== "number" || !Number.isFinite(wait) || wait < 0) return null
   return Math.min(wait, WAIT_MAX_S) * 1000
 }
@@ -260,22 +249,20 @@ export function cardArgs(parsed: Parsed & { tool: "run" | "type" }): Record<stri
 }
 
 /** `reply` as the model reads it, `shell` by its name: one JSON object, with the shell's `error` when it failed,
- *  and a `note` when a secret prompt waits for the owner, or else, with `runsOn`, that the agent will be told of its
- *  running command's end, or `o.note` (why `exit` is null) when given; with `early`, first that a message ended the
- *  wait while the command runs on. */
+ *  and a `note` when a secret prompt waits for the owner, or else `o.note` (why `exit` is null) when given; with
+ *  `early`, first that a message ended the wait while the command runs on. */
 export function replyText(
   reply: Reply,
   o: {
     name: string
     error: string | null
     dontAsk: boolean
-    runsOn?: boolean
     note?: string | undefined
     early?: boolean
   },
 ): string {
   const { status, exit, waiting, output, next, more, skipped, refused } = reply
-  const said = waiting === "secret" ? secretNote(o.dontAsk) : o.runsOn ? RUNS_ON : o.note
+  const said = waiting === "secret" ? secretNote(o.dontAsk) : o.note
   const early = o.early === true && status === "running" && waiting !== "secret" && refused === undefined
   const note = early ? [EARLY, said].filter(Boolean).join(" ") : said
   return JSON.stringify({

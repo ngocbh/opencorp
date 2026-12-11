@@ -6,6 +6,7 @@ import { createOfficeClient } from "../src/client"
 import {
   BadToken,
   failureKind,
+  isBackgroundOpen,
   OfficeDropped,
   OfficeError,
   OfficeTimeout,
@@ -49,6 +50,27 @@ test("Esc and a card's stop send what the view saw, or an empty body", async () 
     ["/api/questions/Q1/stop", '{"seen":"R1:000000000007"}'],
     ["/api/questions/Q1/stop", "{}"],
   ])
+})
+
+test("Ctrl+X Ctrl+K reads a session's background calls, then cancels the ones it names, or every one", async () => {
+  const { seen, base } = serve()
+  const client = createOfficeClient({ baseUrl: base })
+  await client.sessions.backgroundCalls("S1")
+  await client.sessions.cancelBackground("S1", { handles: ["R1/reply/1/0", "R1/reply/1/1"] })
+  await client.sessions.cancelBackground("S1", {})
+  await client.sessions.cancelBackground("S1")
+  expect(seen.map((r) => [r.method, r.path, r.body])).toEqual([
+    ["GET", "/api/sessions/S1/background", ""],
+    ["POST", "/api/sessions/S1/background/cancel", '{"handles":["R1/reply/1/0","R1/reply/1/1"]}'],
+    ["POST", "/api/sessions/S1/background/cancel", "{}"],
+    ["POST", "/api/sessions/S1/background/cancel", "{}"],
+  ])
+})
+
+test("a refused switch while background calls run is told from any other refusal", () => {
+  expect(isBackgroundOpen(new OfficeError(409, "background_open", "@minh has a background call running"))).toBe(true)
+  for (const other of [new OfficeError(409, "not_live", "x"), new OfficeError(422, "background_open", "x"), undefined])
+    expect(isBackgroundOpen(other)).toBe(false)
 })
 
 test("a browser read sends neither a body nor a content type", async () => {
@@ -277,6 +299,8 @@ const GUARDED: [string, (c: Client, bad: string) => Promise<unknown>, (bad: stri
   ["sessions.file", (c, b) => c.sessions.file(b, "M1", 1), (b) => `no session ${b}`],
   ["sessions.file (message)", (c, b) => c.sessions.file("S1", b, 1), (b) => `no message ${b} in session S1`],
   ["sessions.interrupt", (c, b) => c.sessions.interrupt(b), (b) => `no session ${b}`],
+  ["sessions.backgroundCalls", (c, b) => c.sessions.backgroundCalls(b), (b) => `no session ${b}`],
+  ["sessions.cancelBackground", (c, b) => c.sessions.cancelBackground(b), (b) => `no session ${b}`],
   ["sessions.end", (c, b) => c.sessions.end(b), (b) => `no session ${b}`],
   ["sessions.continue", (c, b) => c.sessions.continue(b), (b) => `no session ${b}`],
   ["sessions.costCap", (c, b) => c.sessions.costCap(b, body), (b) => `no session ${b}`],

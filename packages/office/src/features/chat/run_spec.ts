@@ -20,6 +20,7 @@ import type { WorkspaceTools } from "../../tools/workspace.ts"
 import type { SopHost } from "../../tools/sops.ts"
 import type { AskHost } from "../../tools/work.ts"
 import {
+  type BackgroundLabels,
   type Delivery,
   groupSpecs,
   type Job,
@@ -82,10 +83,22 @@ type Workspace = Pick<WorkspaceTools, "call" | "interrupt">
 /** What the session actor and the approvals use of a main chat's terminal. */
 type Shells = Pick<
   EmployeeTerminal,
-  "tools" | "bind" | "plan" | "where" | "interruptWaits" | "close" | "onEnded" | "delivered"
+  | "tools"
+  | "bind"
+  | "plan"
+  | "where"
+  | "interruptWaits"
+  | "close"
+  | "onUnattached"
+  | "onOwnerClose"
+  | "ran"
+  | "stopDetached"
 >
 /** What the session actor uses of a main chat's Codex or Claude Code instrument. */
-type Harnessed = Pick<EmployeeInstrument, "tools" | "cutCalls" | "close" | "suspend" | "onEnded" | "delivered">
+type Harnessed = Pick<
+  EmployeeInstrument,
+  "tools" | "cutCalls" | "close" | "suspend" | "onUnattached" | "ran" | "stopDetached"
+>
 
 /** What a run's tool groups are built for: the session, the run, how its tools ask questions, and the permissions
  *  its terminal's commands run under. */
@@ -128,6 +141,20 @@ export interface RunSpec {
   readonly codex?: Harnessed
   readonly claude?: Harnessed
   readonly parent?: SpecParent | null
+  /** Whom the run's background calls may not sign as: the people at the pinned commit, and the stems the instruments
+   *  keep (`INSTRUMENT_STEMS`). Every run has them, an SOP thread's, an ask thread's and a side chat's too, so a company
+   *  flow that sets `background_tools` there can't sign a call as a person or an instrument. Each job adds the labels
+   *  others sign the run's inboxes with then (`chatJob`'s `signers`). */
+  readonly labels: Omit<BackgroundLabels, "signers">
+}
+
+/** The label stems kept for the instruments' own tools: a background call of any other tool may not sign as a shell,
+ *  or as a Codex or Claude Code session (yian's `background.reserved`, which matches a label's stem). The instruments
+ *  sign their calls `shell 1 cmd`, `codex 1 turn` and `claude 1 turn`, which yian numbers. */
+export const INSTRUMENT_STEMS: Readonly<Record<string, readonly string[]>> = {
+  shell: ["terminal_run"],
+  codex: ["codex_start", "codex_send"],
+  claude: ["claude_start", "claude_send"],
 }
 
 /** The run that starts a session's fresh runs, its node if one node did, how, and the label it knows them by. */
@@ -223,7 +250,16 @@ export function mainSpec({
     terminal,
     ...(codex === undefined ? {} : { codex }),
     ...(claude === undefined ? {} : { claude }),
+    labels: backgroundLabels(repo),
   }
+}
+
+/** Whom a run's background calls may not sign as: each person of `repo`, by handle and by name, and the instruments'
+ *  stems. */
+function backgroundLabels(repo: CompanyRepo): Omit<BackgroundLabels, "signers"> {
+  const people = [...repo.people.values()].flatMap((person) => [person.handle, person.name])
+  const reserved = Object.fromEntries(Object.entries(INSTRUMENT_STEMS).map(([stem, tools]) => [stem, [...tools]]))
+  return { people: [...new Set(people.filter((name) => name !== ""))], reserved }
 }
 
 /**
@@ -272,6 +308,7 @@ export function sideSpec({
     skills: [],
     workspace,
     parent: question === undefined ? null : { run_id: question.run_id, node: question.node_id, kind: "side_chat" },
+    labels: backgroundLabels(repo),
   }
 }
 
@@ -364,6 +401,7 @@ export function askSpec({
     skills: [],
     workspace,
     parent: { run_id: question.run_id, node, kind: "ask" },
+    labels: backgroundLabels(repo),
   }
 }
 
@@ -404,6 +442,7 @@ export function managerSpec({
     groups: () => ({ profile: tools }),
     memories: {},
     skills: [],
+    labels: backgroundLabels(repo),
   }
 }
 
@@ -527,6 +566,7 @@ export function sopSpec({
     ...(codex === undefined ? {} : { codex }),
     ...(claude === undefined ? {} : { claude }),
     parent: from === null ? null : { run_id: from.run_id, node: from.node_id, kind: "sop", label: name },
+    labels: backgroundLabels(repo),
   }
 }
 
@@ -541,7 +581,8 @@ export function sopSpec({
  * `model` alone, and never from a seed. No job carries `spec.parent`, which the session actor records as the run's
  * link. Every job names `spec.memories`, which the worker binds on every run call, and as writable those
  * `spec.writes` binds for `runId`. With `keep`, the worker stays parked after a run call that leaves the run waiting,
- * for the run's next job. Throws `JobError`, whose message holds no value, when a field is invalid.
+ * for the run's next job. Its background calls' labels avoid `spec.labels` and `signers`, the labels others sign the
+ * run's inboxes with as it starts. Throws `JobError`, whose message holds no value, when a field is invalid.
  */
 export function chatJob(
   spec: RunSpec,
@@ -559,6 +600,8 @@ export function chatJob(
     deliver = [],
     advance = true,
     keep = false,
+    holdNotes = false,
+    signers = [],
   }: {
     kind: "chat" | "advance"
     session: SessionRecord
@@ -572,6 +615,8 @@ export function chatJob(
     deliver?: Delivery[]
     advance?: boolean
     keep?: boolean
+    holdNotes?: boolean
+    signers?: readonly string[]
   },
 ): Job {
   return parseJob({
@@ -596,5 +641,9 @@ export function chatJob(
     deliver,
     advance,
     keep,
+    // Every run's: a thread's notes wake its run as a chat's do (the actor's `onNote`), and a thread at its cost cap
+    // holds them, as a chat does.
+    background: { ...spec.labels, signers: [...signers] },
+    hold_notes: holdNotes,
   })
 }

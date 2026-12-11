@@ -123,6 +123,9 @@ function answers(question: QuestionRecord, thread: SessionRecord): boolean {
 /** Why a chat is on `office`: the office's default can't be read. */
 const UNREAD_DEFAULT = "The office's default connection can't be read"
 
+/** Why a Codex or Claude Code session lists or cancels no background calls. */
+const NO_BACKGROUND = "a Codex or Claude Code session runs its own turns, with no background calls"
+
 /** The connection and model a new chat starts on (`model` null: the connection's own), and a note when it isn't what
  *  was asked for. */
 export type Choice = { connection: string; model: string | null; note: string | null }
@@ -341,6 +344,14 @@ export class ChatHarness implements SessionHarness {
         void this.#ends.deliver(session.id)
         void this.#starterAsks.deliver(session.id)
       }
+    })
+    // A thread signs its starter's inbox by its name while it may still send there: the starter's worker hears of each
+    // change, so its run's background calls never sign as one (`SessionActor.threadsChanged`).
+    office.store.addListener((event) => {
+      if ((event.type !== "session.created" && event.type !== "session.updated") || this.#closed) return
+      const thread = event.data as SessionRecord
+      if (thread.kind !== "sop" || thread.started_from === null) return
+      this.#actors.get(thread.started_from.session_id)?.threadsChanged()
     })
     // A question a thread asks its starter chat goes to the chat as it is stored; one a restore stores goes once every
     // actor is restored.
@@ -1385,6 +1396,28 @@ export class ChatHarness implements SessionHarness {
     if (by !== null && sent) this.store.interruptedBy(sessionId, by)
   }
 
+  /** The background calls of the chat's or thread's run still open (`SessionActor.backgroundOpen`); none once the
+   *  session finished, whose run's end ended them. 404 for no session, 422 `not_supported` for a Codex or Claude Code
+   *  session, which runs its own turns, and 409 `not_live` for one starting with no run yet. */
+  async backgroundCalls(sessionId: string): Promise<{ handle: string; label: string }[]> {
+    if (this.#claudeFor(sessionId) || this.#codexFor(sessionId)) throw new HarnessError(422, "not_supported", NO_BACKGROUND)
+    const session = this.store.getSession(sessionId)
+    if (session !== undefined && !LIVE.includes(session.status)) return []
+    return this.#actor(sessionId).backgroundOpen().map(({ handle, label }) => ({ handle, label }))
+  }
+
+  /** Ctrl+X Ctrl+K (`SessionActor.cancelBackground`): cancels the background calls of the chat's or thread's run still
+   *  open that `handles` names, every one when null. `by`, the person who pressed it, must be one of the session's
+   *  people (`checkAct`); refused as `backgroundCalls` is. */
+  async cancelBackground(
+    sessionId: string,
+    { by = null, handles = null }: { by?: string | null; handles?: readonly string[] | null } = {},
+  ): Promise<{ cancelled: number }> {
+    if (by !== null) await this.#mayAct(sessionId, by, "cancel the background calls of")
+    if (this.#claudeFor(sessionId) || this.#codexFor(sessionId)) throw new HarnessError(422, "not_supported", NO_BACKGROUND)
+    return this.#actor(sessionId).cancelBackground({ by, handles })
+  }
+
   /** Refuses `by`'s act `what` on session `sessionId` unless they are one of its people (`checkAct`); a session that
    *  doesn't exist is left to the act's own 404. */
   async #mayAct(sessionId: string, by: string, what: string): Promise<void> {
@@ -1857,6 +1890,10 @@ export class ChatHarness implements SessionHarness {
       toolCall: (worker, group, name, args, callId, options) =>
         this.#inCall(() => handlers.toolCall(worker, group, name, args, callId, options)),
       gateCall: (worker, call) => this.#inCall(() => handlers.gateCall(worker, call)),
+      toolYield: (worker, group, name, callId) => this.#inCall(() => handlers.toolYield(worker, group, name, callId)),
+      background: (worker, frame) => {
+        if (!this.#stopping) handlers.background(worker, frame)
+      },
       memory: (worker, request) => this.#inCall(() => handlers.memory(worker, request)),
     }
   }

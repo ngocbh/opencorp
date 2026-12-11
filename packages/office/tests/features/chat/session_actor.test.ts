@@ -37,6 +37,7 @@ import { type Worker, WorkerExists } from "../../../src/runtime/worker/spawn.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import { CEO } from "../../server/helpers.ts"
+import { person, TASK_SOP } from "../../company/helpers.ts"
 import { readMoves, writeMoves } from "../../../src/features/chat/moves.ts"
 import { advanceJob, run as runJob } from "../../runtime/worker/helpers.ts"
 import { fold } from "../codex/helpers.ts"
@@ -64,6 +65,7 @@ import {
   livingWorkers,
   logPrefix,
   makeActor,
+  makeHarness,
   message,
   newSession,
   noWorkersLeft,
@@ -71,6 +73,7 @@ import {
   PRICEY,
   reopen,
   replyRunning,
+  running,
   runLog,
   say,
   type ScriptedWorker,
@@ -3496,7 +3499,7 @@ test("end after a raise in the start window closes after the held message", asyn
   expect(await sent).toBe("queued")
 })
 
-test("esc over the cap while the stopped reply's node runs still interrupts it", async () => {
+test("esc over the cap while the cut reply's node runs still interrupts it", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { prices: PRICES })
   const workers = scriptedWorker(o)
@@ -3507,12 +3510,16 @@ test("esc over the cap while the stopped reply's node runs still interrupts it",
   const stops = countStops(first)
   first.handlers.event(first.worker, { type: "event", name: "NodeStarted", data: { node_id: "chat#0/reply" } })
   modelCall(first, 6)
-  await waitFor(() => stops() === 1 && session(o, sid).capped, { what: "the stop at the cap" })
-  const cut = actor.interrupt()
-  await waitFor(() => first.deliveries.length === 1, { what: "the interrupt" })
-  expect(ops(first)).toEqual(["interrupt"])
+  // A chat's reply is cut at the cap, never its run stopped.
+  await waitFor(() => first.deliveries.length === 1 && session(o, sid).capped, { what: "the cut at the cap" })
+  expect(first.deliveries[0]).toMatchObject({ op: "interrupt", until: "now" })
   first.handlers.deliverReply(first.worker, { type: "deliver_reply", id: first.deliveries[0]!.id, seq: 1 })
+  const cut = actor.interrupt()
+  await waitFor(() => first.deliveries.length === 2, { what: "the interrupt" })
+  expect(first.deliveries[1]).toMatchObject({ op: "interrupt", until: "turn" })
+  first.handlers.deliverReply(first.worker, { type: "deliver_reply", id: first.deliveries[1]!.id, seq: 2 })
   await cut
+  expect(stops()).toBe(0)
 })
 
 test("end over the cost cap on a waiting run closes it without a model call", async () => {
@@ -3551,7 +3558,7 @@ test("end over the cost cap after a message sent while capped closes the run wit
   expect(fake.requests()).toHaveLength(0)
 })
 
-test("end over the cost cap on a stopped reply ends the session at once", async () => {
+test("end over the cost cap after the cap cut the reply ends the session with no model call", async () => {
   const fake = await fakeLlm()
   fake.script(PRICEY, free("spare"))
   const gate = capGate()
@@ -3560,18 +3567,15 @@ test("end over the cost cap on a stopped reply ends the session at once", async 
   gate.watch(o)
   await actor.prompt("hi")
   await waitFor(() => capItem(o) !== undefined && !actor.hasWorker && status(o, sid) === "waiting", {
-    what: "the reply stopped at the cap",
+    what: "the reply cut at the cap",
   })
-  const runId = actor.runId!
+  expect(gate.cuts()).toBe(1)
   const requests = fake.requests().length
-  const before = o.kinds.length
-  // An advance would resume the stopped reply and spend: the run is cancelled and the session ends.
+  // The cut reply ended and its run rests at its turn: the run reads its inbox closed, and nothing spends.
   await actor.end()
-  expect(status(o, sid)).toBe("ended")
-  expect(o.office.store.getRun(runId)?.endReason).toBe(ENDED_OVER_CAP)
-  await waitFor(() => o.kinds.length === before + 1, { what: "the cancel job" })
-  expect(o.jobs.at(-1)).toMatchObject({ run_id: runId, advance: false, deliver: [{ op: "cancel" }] })
+  await waitFor(() => status(o, sid) === "ended" && !actor.hasWorker, { what: "the end" })
   expect(fake.requests()).toHaveLength(requests)
+  expect(gate.stops()).toBe(0)
 })
 
 /** Starts a session on `o` whose reply to "hi" fails (`fake`'s held 500) after its cost reached the cap, and waits
@@ -3752,55 +3756,63 @@ test("a model call that finishes after the session finished is charged", async (
   expect(capItem(o)).toBeUndefined()
 })
 
-test("a run the cap stopped is not a death when the cap is raised before its worker exits", async () => {
-  const fake = await fakeLlm()
-  const o = await chatOffice(fake, { prices: PRICES })
-  const workers = scriptedWorker(o)
-  const sid = await newSession(o)
-  const actor = makeActor(o, sid)
-  await actor.start()
+/** A summarize thread of minh's, started by the CEO on an office whose model costs a dollar an input token, its workers
+ *  scripted; resolves once its first worker runs. The cap stops a thread's run, where it cuts a chat's reply. */
+async function scriptedThread(fake: Awaited<ReturnType<typeof fakeLlm>>) {
+  const files = {
+    "people/minh/summarize.yaml": TASK_SOP,
+    "people/minh/person.yaml": person("minh", { sops: [{ flow: "summarize.yaml" }] }),
+  }
+  const h = await makeHarness(fake, { files, prices: PRICES })
+  const workers = scriptedWorker(h)
+  const { id: sid } = await h.harness.startSop("summarize", { task: "Sum up the week." }, {
+    by: CEO,
+    handle: "minh",
+    cwd: h.folder,
+  })
+  await waitFor(() => workers.length === 1, { what: "the thread's worker" })
+  return { h, workers, sid, raise: (usd: number) => h.harness.setCostCap(sid, usd, { by: CEO }) }
+}
+
+test("a thread's run the cap stopped is not a death when the cap is raised before its worker exits", async () => {
+  const { h, workers, sid, raise } = await scriptedThread(await fakeLlm())
   const first = workers[0]!
   const stops = countStops(first)
   modelCall(first, 6)
-  await waitFor(() => stops() === 1 && capItem(o) !== undefined, { what: "the stop at the cap" })
-  await actor.setCostCap(20)
+  await waitFor(() => stops() === 1 && capItem(h) !== undefined, { what: "the stop at the cap" })
+  await raise(20)
   expect(workers).toHaveLength(1)
   first.handlers.error(first.worker, STOPPED_ERROR)
   first.handlers.exited(first.worker, 1)
-  // The raise came first: the stopped reply resumes for real.
+  // The raise came first: the stopped run resumes for real.
   await waitFor(() => workers.length === 2, { what: "the resumed worker" })
   expect(workers[1]!.job).toMatchObject({ kind: "advance", advance: true })
   // Its first death gets the one retry.
   workers[1]!.handlers.exited(workers[1]!.worker, 1)
   await waitFor(() => workers.length === 3, { what: "the retry" })
   expect(workers[2]!.job).toMatchObject({ kind: "advance", advance: true })
-  expect(status(o, sid)).not.toBe("failed")
+  expect(status(h, sid)).not.toBe("failed")
 })
 
-test("a run the cap stopped resets the death bound", async () => {
-  const fake = await fakeLlm()
-  const o = await chatOffice(fake, { prices: PRICES })
-  const workers = scriptedWorker(o)
-  const sid = await newSession(o)
-  const actor = makeActor(o, sid)
-  await actor.start()
+test("a thread's run the cap stopped resets the death bound", async () => {
+  const { h, workers, sid, raise } = await scriptedThread(await fakeLlm())
   workers[0]!.handlers.exited(workers[0]!.worker, 1)
   await waitFor(() => workers.length === 2, { what: "the retry" })
   const second = workers[1]!
   const stops = countStops(second)
-  // The retry made progress: its reply ran to the cap.
+  // The retry made progress: its run ran to the cap.
   modelCall(second, 6)
-  await waitFor(() => stops() === 1 && capItem(o) !== undefined, { what: "the stop at the cap" })
+  await waitFor(() => stops() === 1 && capItem(h) !== undefined, { what: "the stop at the cap" })
   second.handlers.error(second.worker, STOPPED_ERROR)
   second.handlers.exited(second.worker, 1)
-  await waitFor(() => !actor.hasWorker, { what: "the stopped worker to exit" })
-  await actor.setCostCap(20)
+  await waitFor(() => !running(h.registry, sid) && workers.length === 2, { what: "the stopped worker to exit" })
+  await raise(20)
   await waitFor(() => workers.length === 3, { what: "the resumed worker" })
   // A death after the raise is a first one again: it gets the one retry.
   workers[2]!.handlers.exited(workers[2]!.worker, 1)
   await waitFor(() => workers.length === 4, { what: "the retry after the raise" })
   expect(workers[3]!.job).toMatchObject({ kind: "advance", advance: true })
-  expect(status(o, sid)).not.toBe("failed")
+  expect(status(h, sid)).not.toBe("failed")
 })
 
 test("end while a reply runs then a call over the cap ends the session over its cap", async () => {
@@ -3881,7 +3893,10 @@ test("a model call with no token counts is logged unpriced", async () => {
 
 const SRC = fileURLToPath(new URL("../../../src/", import.meta.url))
 // The yian functions that drive a run: only a worker calls them, on the run it hosts.
-const HOST_CALLS = new Set(["send", "complete", "release", "close", "interrupt", "cancel", "advance"])
+const HOST_CALLS = new Set([
+  "send", "complete", "release", "close", "interrupt", "cancel", "advance", "holdNotes", "cancelBackground",
+  "disposeBackground",
+])
 const HOST_MODULES = new Set(["@ngocbh/yian", "@ngocbh/yian/run"])
 // Modules that call host functions and run in the worker: only src/runtime/worker/ loads them.
 const WORKER_ONLY = new Set(["runtime/worker/main", "runtime/worker/history"])

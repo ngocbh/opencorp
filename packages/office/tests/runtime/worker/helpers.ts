@@ -18,6 +18,7 @@ import { type Delivery, Job, groupSpecs, type JobInput, type WorkerEnv } from ".
 import { EXIT_FAILED, type JobHandlers, serve } from "../../../src/runtime/worker/main.ts"
 import {
   type AskRequest,
+  BACKGROUND_NOTE,
   BaseHandlers,
   isRequest,
   type JobWorker,
@@ -498,7 +499,8 @@ export interface TestWorker extends JobWorker {
 /**
  * Runs `job` in an in-process worker (`serve` over a channel pair) and reads its frames as the office's worker does:
  * requests are answered by `handlers` without waiting (`OfficeRequests`, so a `tool_interrupt` frame aborts the
- * `interrupted` signal of the tool call it names), notifications go to the handler of that name, and after
+ * `interrupted` signal of the tool call it names, and a `tool_abort` frame its `signal`), notifications, a
+ * `background` note among them, go to the handler of that name, and after
  * `result` or `error` the office stops sending. A throwing notification handler doesn't end the read loop; `wait`
  * rethrows the first such error. Once the office read loop has ended and the worker's code is known, the office end
  * closes and `handlers.exited` runs; a `serve` that rejects is `EXIT_FAILED`. At test end the office end closes and
@@ -571,7 +573,9 @@ export async function inProcessWorker(
         const kind = frame.type
         // A request, answered in the background, or a tool interrupt.
         if (requests.take(frame, handlers, worker)) continue
-        if (kind === "deliver_reply") {
+        if (kind === BACKGROUND_NOTE) {
+          notify(() => handlers.background(worker, frame))
+        } else if (kind === "deliver_reply") {
           notify(() => handlers.deliverReply(worker, frame))
         } else if (kind === "event" || kind === "stream" || kind === "result" || kind === "error") {
           notify(() => handlers[kind](worker, frame))

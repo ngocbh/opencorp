@@ -12,7 +12,7 @@ import { type Env, INHERITED_ENV } from "../../util/env.ts"
 import { type Channel, ChannelClosed, type Frame, socketChannel } from "./channel.ts"
 import { Delivery, type Job } from "./job.ts"
 import { reap } from "./reaper.ts"
-import { errorName, type JobWorker, OfficeRequests, type WorkerHandlers } from "./rpc.ts"
+import { BACKGROUND_NOTE, errorName, type JobWorker, OfficeRequests, type WorkerHandlers } from "./rpc.ts"
 
 /** The environment a worker starts with: `INHERITED_ENV` and `LC_*` from the office's (`environ`, which every caller
  *  names), set values only. */
@@ -247,6 +247,24 @@ export class Worker implements JobWorker {
     return this.#send({ type: "stop" })
   }
 
+  /** Asks the worker to hold its run's background notes (`hold`), or to let them go; parked or not. False if the
+   *  channel is closed. */
+  holdNotes(hold: boolean): Promise<boolean> {
+    return this.#send({ type: hold ? "hold_notes" : "release_notes" })
+  }
+
+  /** Gives the worker the labels others sign its run's inboxes with now (yian's `background.signers`), in place of
+   *  its job's; parked or not. False if the channel is closed. */
+  signers(labels: readonly string[]): Promise<boolean> {
+    return this.#send({ type: "signers", labels: [...labels] })
+  }
+
+  /** Asks the worker to let its run go without stopping it, as the office does when it goes away: it detaches from its
+   *  background calls, which stay open for the run's next advance, and exits. False if the channel is closed. */
+  detach(): Promise<boolean> {
+    return this.#send({ type: "detach" })
+  }
+
   /** Asks the worker for a fresh live snapshot (a `follow` frame); false if the channel is closed. */
   follow(): Promise<boolean> {
     return this.#send({ type: "follow" })
@@ -304,7 +322,9 @@ export class Worker implements JobWorker {
     const kind = frame.type
     // Requests may wait for a person, so the loop never awaits them; a tool interrupt reaches the call it names.
     if (this.#requests.take(frame, this.handlers, this)) return
-    if (kind === "deliver_reply") {
+    if (kind === BACKGROUND_NOTE) {
+      this.#notify(kind, () => this.handlers.background(this, frame))
+    } else if (kind === "deliver_reply") {
       if (!isDeliverReply(frame)) throw new TypeError("a deliver_reply frame is malformed")
       this.#notify("deliverReply", () => this.handlers.deliverReply(this, frame))
     } else if (kind === "event" || kind === "stream" || kind === "result" || kind === "error") {
@@ -331,6 +351,8 @@ export class Worker implements JobWorker {
   async #finish(): Promise<void> {
     try {
       this.#attempt(() => this.channel.close())
+      // Nobody reads their replies now: a call's work kept outside the worker runs on, for a later re-attach.
+      this.#attempt(() => this.#requests.detachAll())
       let timer: ReturnType<typeof setTimeout> | undefined
       const exited = await Promise.race([
         this.#exit.then(() => true),
@@ -379,8 +401,8 @@ export class Worker implements JobWorker {
 
 /** The worker registry, as the office sees it. */
 export interface WorkerPool {
-  /** Stop every worker. */
-  closeAll(): void | Promise<void>
+  /** Stop every worker; with `detach`, let each go without stopping its run (`WorkerRegistry.closeAll`). */
+  closeAll(ms?: number, options?: { detach?: boolean }): void | Promise<void>
 }
 
 /** The office's live workers, at most one per session, each recorded in the store for `reap`. */
@@ -518,15 +540,17 @@ export class WorkerRegistry implements WorkerPool {
     return worker.returncode
   }
 
-  /** Stops every live worker, as `close` does, all at once; later spawns are refused. */
-  async closeAll(ms = 5000): Promise<void> {
+  /** Stops every live worker, as `close` does, all at once; later spawns are refused. With `detach`, as when the
+   *  office goes away, each is let go without stopping its run (`Worker.detach`): the runs resume after a restart as
+   *  after a crash, their background calls re-attached. */
+  async closeAll(ms = 5000, { detach = false }: { detach?: boolean } = {}): Promise<void> {
     this.#closed = true
-    await this.#stop([...this.#workers.values()], ms)
+    await this.#stop([...this.#workers.values()], ms, detach)
   }
 
-  async #stop(workers: Worker[], ms: number): Promise<void> {
+  async #stop(workers: Worker[], ms: number, detach = false): Promise<void> {
     // Not awaited: a worker that stopped reading never takes the frame, and must not hold up the others.
-    for (const worker of workers) void worker.stop().catch(() => {})
+    for (const worker of workers) void (detach ? worker.detach() : worker.stop()).catch(() => {})
     const codes = await Promise.all(workers.map((worker) => worker.wait(ms)))
     const running = workers.filter((_, i) => codes[i] === null)
     for (const worker of running) {

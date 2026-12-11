@@ -58,6 +58,9 @@ export interface GateHost {
   /** What the session's terminal would act on for its tool `tool` (`run`, `type`) with `args`, read from its shells
    *  now (`Terminal.plan`); nothing to decide when it has no terminal or the arguments weren't recorded. */
   planCommand(tool: string, args: Readonly<Record<string, unknown>> | null): CommandPlan
+  /** Whether the session's instrument already ran call `callId` of its tool `tool` of `group` (a terminal's `run`, a
+   *  harness's `start` or `send`): sent again under its id, it only takes up what it ran. False when it has none. */
+  ran?(group: string, tool: string, callId: string): boolean
   /** Runs held call `callId` once (`release`), `note` kept in the run log; `card`'s answer is consumed once the run
    *  takes it. */
   release(callId: string, note: string | null, card: QuestionRecord | null): Promise<void>
@@ -174,6 +177,11 @@ export class CallGate {
    *  yian holds it (`held`). */
   gate(runId: string, call: OfficeGatedCall): GateDecision {
     const { tool, source, arguments: args, attempt } = call
+    // Sent again under its id (a re-attach, or a resume after a crash): an instrument call that already ran acts on
+    // nothing new, and only takes up what it ran, so it isn't decided again; the instrument refuses to run it twice.
+    if (attempt > 1 && source.kind === "host" && this.#host.ran?.(source.group ?? "", source.tool, call.callId)) {
+      return undefined
+    }
     const command = this.#planned(call)
     if (command === "passes") return undefined
     const policy = this.#host.policy()

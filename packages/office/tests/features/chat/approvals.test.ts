@@ -682,24 +682,32 @@ test("End while an approval card is open ends the session, closes the card, and 
   expect(await calls(h, id)).toEqual([["interrupted", null]])
 })
 
-sandboxed("Esc while an approved command runs stops it, and the agent's turn ends interrupted", async () => {
+sandboxed("Esc while an approved command runs moves it to the background: it runs on, and its end waits for the next message", async () => {
   const fake = await fakeLlm()
-  fake.script(shell("sleep 30.9"))
+  fake.script(shell("sleep 3.9"), says("It slept.", "what happened?"))
   const h = await makeHarness(fake)
   const id = await chat(h, "ask")
   const [q] = await held(h, id, "wait")
   await h.harness.answer(q!.id, YES, "option", { by: CEO })
   await waitFor(() => h.store.listWorkers().some((w) => w.key.startsWith("call:")), { what: "the command to run" })
   expect(status(h, id)).toBe("busy")
-  const sleeping = await ownSleepers("30.9")
+  const sleeping = await ownSleepers("3.9")
   expect(sleeping).toHaveLength(1)
   await h.harness.interrupt(id)
-  expect(await ended(sleeping)).toBe(true)
   await waitFor(() => status(h, id) === "idle", { what: "the turn's end" })
-  // The approved command runs as the employee's own call, which Esc cuts off: it stops the command and replies.
-  await waitFor(async () => (await tools(h, id))[0]?.state !== "running", { what: "the call's end" })
-  expect(await calls(h, id)).toEqual([["released", `approved by @${CEO}`]])
+  // Esc ends the turn, never the approved command: its call, in its window, moved to the background and runs on.
+  expect(await h.harness.backgroundCalls(id)).toMatchObject([{ label: "shell 1 cmd 1" }])
+  expect(await ownSleepers("3.9", { waitMs: 0 })).toHaveLength(1)
+  expect(await ended(sleeping, 10_000)).toBe(true)
+  await waitFor(async () => (await h.harness.backgroundCalls(id)).length === 0, { what: "the call's end" })
+  // Its end note is held since Esc: no model call until the person speaks, and then one reads both.
+  await Bun.sleep(500)
   expect(fake.requests()).toHaveLength(1)
+  await h.harness.prompt(id, "what happened?")
+  await replied(h, id, "It slept.")
+  expect(fake.requests()).toHaveLength(2)
+  expect(chats(fake)[1]).toContain(inReply("shell 1: `sleep 3.9` ended, exit 0"))
+  expect(await calls(h, id)).toEqual([["released", `approved by @${CEO}`]])
 })
 
 sandboxed("a message sent while an approval card is open leaves the card open; the agent reads it as soon as the approved command runs", async () => {
@@ -717,10 +725,12 @@ sandboxed("a message sent while an approval card is open leaves the card open; t
   await waitFor(() => chats(fake).some((text) => text.includes(ended)) && status(h, id) === "idle", {
     what: "the note of the command's end",
   })
-  // The message waits unread as the released call starts, so yian's steer signal ends its wait at once: the command
-  // runs on, and its end comes as the shell's note, with the message or after it.
+  // The message waits unread as the released call starts, so the call moves to the background at once (yian's move
+  // on a waiting message): the agent reads the message, and the command's end comes as its call's note.
   const read = chats(fake).find((text) => text.includes("check the README too"))!
-  expect(read).toContain("Your wait ended early")
+  expect(read).toContain("A new message came, so it moved early.")
+  expect(read).not.toContain(ended)
+  expect(chats(fake).find((text) => text.includes(ended))).toContain("shell 1 cmd 1")
   expect(texts(h, id)).toContain("Listed, and noted.")
   expect(await calls(h, id)).toEqual([["released", `approved by @${CEO}`]])
 })

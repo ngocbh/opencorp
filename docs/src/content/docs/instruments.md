@@ -115,9 +115,9 @@ program from typing into the terminal, ends an x32 program, or a 32-bit one on a
 - **Closing a shell.** In the Shell tab, ctrl+d on an idle shell closes it, as your employee's own close does; on a
   running one it stops the command. If the idle shell has output you haven't seen in the pane, OpenCorp asks first.
   Only the chat's people, whoever opened it and your CEO, close its shells; only whoever opened it types into them.
-  The shell's record says you closed it, and your employee is told in a note from the shell,
-  ``↳ shell 2: closed by @you.``: while they work, they read it before their next step; while they rest, it never wakes
-  them, and goes with their next turn (your message or answer, or a note that wakes them).
+  The shell's record says you closed it; your employee is told you closed it, as your own act, which starts no reply; a
+  command of your employee's it stopped ends saying you closed its shell, and a later call on the shell is refused,
+  saying who closed it.
   ctrl+d leaves an ended shell alone: it is the record of what ran. A prompt that isn't the shell's own (a
   sub-shell's, or one after `exec`) never ends a command, so the shell shows running. After a few seconds the pane
   says so: type `exit` until the shell's own prompt is back (after `exec`, that ends the shell), or have your
@@ -127,21 +127,22 @@ program from typing into the terminal, ends an x32 program, or a 32-bit one on a
   While a program you started in your employee's shell is stopped or in the background, they can't type into the
   shell or interrupt it: a key they typed could reach your program once `fg` brought it back. Programs their own
   commands started don't count.
-- **Waits.** A command's reply waits 5 seconds unless your employee asks for longer (at most two minutes): a quick
-  command replies with its output, and a longer one runs on while your employee does other work or ends their reply.
-  A message for your employee, yours or a note, ends the wait at once, even one sent while their model was still
-  writing the call or while its card was open; the command goes on, and they read the message at their next step. A
-  password prompt the command shows right away is in the reply; one it shows after a message ended the wait comes as
-  a note from the shell, saying it waits for you to type. A message you queue for their next turn leaves the wait
-  alone.
-- **When a command ends.** Your employee is told when a command they were told is still running ends, in a note from its
-  shell (signed `shell 1`, never by a person): the command, its exit code and its last lines. While they work, they read
-  it before their next step; while they rest, it starts a new turn, as a message does. The chat shows it as one line,
-  ``↳ shell 1: `make test` ended, exit 2``; click it to read the whole note. After Esc, notes wait, one your employee
-  hadn't read yet included, and go with your next message or answer; messages of yours they hadn't read go on, in order.
-  Over the cost cap, a note waits for a raise. No note comes for a command your employee stopped, or once the chat has
-  ended. If the office restarts while such a command runs, its shell is gone, and your next message tells your employee
-  so.
+- **Background commands.** A command runs as a [Yian background call](https://yian.readthedocs.io/agents/#background-calls):
+  a quick one replies with its output; one still running after 5 seconds (or the wait your employee asks for, at most
+  two minutes) moves to the background, and your employee does other work or ends their reply. A message for your
+  employee, or Esc, moves it at once; nothing but its end, a cancel, the chat's end or a fresh run of the chat (which
+  the chat tells you of) stops it.
+- **When a command ends.** A command in the background ends with a note signed by its label, `shell 1 cmd 1`, then
+  `shell 1 cmd 2` for the shell's next one (never by a person): the command, its exit code and its last lines. While
+  your employee works, they read it before their next step; while they rest, it starts a new turn, as a message does.
+  The chat shows it as one line, ``↳ shell 1: `make test` ended, exit 2``; click it to read the whole note. After Esc,
+  notes wait and go with your next message or answer. At the cost cap, a command already in the background
+  finishes and its note waits for a raise; no new one starts until then. Ctrl+X Ctrl+K in the
+  chat lists your employee's background commands and turns; pressed again within 3 seconds, it cancels those it
+  listed: they stop, and no note follows.
+- **A restart.** The office's stop lets a background call go without stopping it, and so does a worker that exits. The
+  chat's run then takes it up again under its call id: a command still running is waited on, and one the stop ended
+  (the office's shells end with it) reports how it ended, from its shell's record. No command runs twice.
 
 ## Tool modules
 
@@ -182,13 +183,13 @@ reads each image's id in a label beside it, such as `[image 4f2a9c01be7d: shot.p
   your keys, and ctrl+t moves them, to the chat's own card when one waits behind it; a card that opens while you
   answer another waits its turn. If a card closes unanswered while you type into it (Codex stopped waiting, say), the
   rest of your line is dropped until Enter. Esc on the card stops the session's turn.
-- **Waits and notes.** Starting a session or sending it a message replies within 5 seconds, unless your employee asks
-  to wait longer (at most two minutes), and a message ends the wait as it ends a command's. The harness works on,
-  and when a turn your employee was told is still running ends, they get a note from its session (signed `codex 1`
-  or `claude 1`): whether the turn completed, was interrupted or failed, and the end of the harness's last message.
-  It reaches them, shows in the chat and waits after Esc as a shell's note does. No note comes for a turn whose end
-  your employee waited for, or one they interrupted or stopped. If the office restarts before a note reaches your
-  employee, your next message carries it, or says the restart stopped the turn.
+- **Background turns.** Starting a session or sending it a message is a background call, as a command is: a turn that
+  ends within 5 seconds (or the wait your employee asks for) replies with it; a longer one moves to the background,
+  and the harness works on. Its end comes as a note signed `codex 1 turn 1` (`claude 1 turn 1`, numbered per session):
+  whether the turn completed, was interrupted or failed, and the end of the harness's last message. It reaches your
+  employee, shows in the chat and waits after Esc as a command's note does. A restart lets the call go and the run
+  takes it up again; a turn the office's stop cut off says so, and a message never goes twice. An SOP thread that
+  drives a harness waits for its turns in the foreground.
 - **Two speakers.** The session shows who sent each message, its border in the sender's colour, and the pane's header
   says `you are driving` while a turn you started runs. As in the chat, the line under the prompt names who answers:
   the session, its harness and its model, then `as @you`, since you write there as yourself
@@ -197,11 +198,13 @@ reads each image's id in a label beside it, such as `[image 4f2a9c01be7d: shot.p
   you started. A message you or your employee send while Claude Code works joins its turn once its running tool calls
   finish. An image you paste there goes with your message, as in the chat, and the session shows its name, kind and
   size.
-- **Esc.** Esc in your employee's chat stops your employee and the harness turn they were waiting on, and so does their
-  run stopping (the cost cap, say); Esc in the session stops the harness's turn. Either Esc on a Codex turn also stops
-  the commands that turn started and hadn't finished, which would otherwise go on after it; one an earlier turn left
-  running goes on until the session ends. Either Esc on a Claude Code turn stops the command it runs (Claude Code runs
-  none in the background there) and cancels every message it hasn't started, so none of them runs after.
+- **Esc.** Esc in your employee's chat stops your employee, never the harness turn they started: it moves to the
+  background and goes on. At the cost cap a turn already running finishes, and no new one starts until the cap
+  is raised. Ctrl+X Ctrl+K, twice, cancels it: the office interrupts the turn
+  your employee started (never one you started). Esc in the session stops the harness's turn. There, Esc on a Codex
+  turn also stops the commands that turn started and hadn't finished, which would otherwise go on after it; one an
+  earlier turn left running goes on until the session ends. Esc on a Claude Code turn stops the command it runs (Claude
+  Code runs none in the background there) and cancels every message it hasn't started, so none of them runs after.
 - **Idle and the end.** A Claude Code session left idle for five minutes stops Claude Code, and the next message
   resumes the same conversation; so does the next message after Claude Code exits on its own, whose turn is marked
   interrupted. Ending the chat ends its shells, their commands and its harness sessions.

@@ -14,8 +14,8 @@
  *
  *  An office stop leaves a live session's record interrupted (`suspend`), and the next start marks one a crash left
  *  running so (`markRecordInterrupted`); the turn it cut off stays in meta.json. A later office goes on writing it once
- *  it continues the session (`resume`). meta.json also counts the session's turns, and keeps each note the driver is
- *  owed of a turn's end (`told`), so a later office can send it after a restart. */
+ *  it continues the session (`resume`). meta.json also counts the session's turns, and keeps the driver's background
+ *  calls (`calls`): each turn's yian call, and its end once it came, so a later office answers a re-attach of it. */
 import fs from "node:fs"
 import path from "node:path"
 import { authoredText, escapeAuthorTags } from "@ngocbh/yian"
@@ -42,15 +42,14 @@ export interface RecordMeta {
  *  (interrupted), from which a later office may run it again. */
 export type RecordState = "running" | "ended" | "failed" | "interrupted"
 
-/** A note the driver is owed of a turn's end: its key, and its text once the turn has ended. */
-export interface OwedNote {
-  key: string
+/** A background call of the driver's: its yian call id, and its turn's end note once the turn has ended. */
+export interface RecordedCall {
+  call: string
   text?: string
 }
 
-/** The most notes a record keeps owed; past it, the oldest goes. A note goes once the run has it, so only notes held
- *  across restarts pile up. */
-export const OWED_MAX = 32
+/** The most background calls a record keeps; past it, the oldest whose turn ended goes, and none still open. */
+export const CALLS_MAX = 32
 
 /** The turn under way: who started it, as the author of the message that started it. */
 export interface RecordTurn {
@@ -66,9 +65,9 @@ export interface RecordFile extends RecordMeta {
   turn?: RecordTurn
   /** How many turns the session has started: each turn's number, for its note's key. */
   turns?: number
-  /** The notes the driver is owed of turns' ends, oldest first: each from when a reply said its turn runs on until the
-   *  run has it or something else told the driver of the end. */
-  told?: OwedNote[]
+  /** The driver's background calls, oldest first: each yian call that sent the driver's message of a turn, kept before
+   *  the message goes, and its end note once the turn ended. */
+  calls?: RecordedCall[]
   /** Where the driver last read the conversation. */
   read?: number
   ended?: string
@@ -285,30 +284,26 @@ export class HarnessRecord {
     this.#trySave()
   }
 
-  /** Owes the driver the note under `key`, of the turn under way, once a reply said it runs on; the notes owed before
-   *  stay. */
-  told(key: string): void {
-    const owed = this.#file.told ?? []
-    if (owed.some((note) => note.key === key)) return
-    this.#file.told = [...owed, { key }].slice(-OWED_MAX)
+  /** Keeps yian call `callId`, a background call of the driver's, before its message goes. Past `CALLS_MAX` the oldest
+   *  calls whose turns ended go; one still open stays, so a re-attach of it never sends again. */
+  call(callId: string): void {
+    const calls = [...(this.#file.calls ?? [])]
+    if (calls.some((kept) => kept.call === callId)) return
+    calls.push({ call: callId })
+    while (calls.length > CALLS_MAX) {
+      const ended = calls.findIndex((kept) => kept.text !== undefined)
+      if (ended === -1) break
+      calls.splice(ended, 1)
+    }
+    this.#file.calls = calls
     this.#trySave()
   }
 
-  /** The turn of the note owed under `key` has ended: `text` is the note, which a later office sends as it is. */
-  ended(key: string, text: string): void {
-    const note = this.#file.told?.find((owed) => owed.key === key)
-    if (note === undefined) return
-    note.text = text
-    this.#trySave()
-  }
-
-  /** The note under `key` is owed no more: the run has it, or something else told the driver of the turn's end. */
-  untold(key: string): void {
-    const owed = this.#file.told
-    if (owed === undefined || !owed.some((note) => note.key === key)) return
-    const rest = owed.filter((note) => note.key !== key)
-    if (rest.length === 0) delete this.#file.told
-    else this.#file.told = rest
+  /** The turn of background call `callId` has ended: `text` is its end note, which a later office answers it with. */
+  ended(callId: string, text: string): void {
+    const kept = this.#file.calls?.find((each) => each.call === callId)
+    if (kept === undefined) return
+    kept.text = text
     this.#trySave()
   }
 
@@ -490,10 +485,10 @@ function isSaid(value: unknown): value is Said {
 const isOffset = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
 
 /** Whether `value` is a note owed, as meta.json holds it. */
-function isOwedNote(value: unknown): boolean {
+function isRecordedCall(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false
-  const { key, text } = value as Record<string, unknown>
-  return typeof key === "string" && (text === undefined || typeof text === "string")
+  const { call, text } = value as Record<string, unknown>
+  return typeof call === "string" && (text === undefined || typeof text === "string")
 }
 
 /** What a message says, as a person reads it: its texts, its images by name, and why a turn failed. */
@@ -529,7 +524,7 @@ function isRecordFile(value: unknown, kind: Harness["kind"]): value is RecordFil
     (turn === undefined || (typeof turn === "object" && turn !== null && (turn.by === null || typeof turn.by === "string"))) &&
     (file.read === undefined || isOffset(file.read)) &&
     (file.turns === undefined || isOffset(file.turns)) &&
-    (file.told === undefined || (Array.isArray(file.told) && file.told.every(isOwedNote)))
+    (file.calls === undefined || (Array.isArray(file.calls) && file.calls.every(isRecordedCall)))
   )
 }
 

@@ -48,11 +48,16 @@ function verdict(command: string, answer: "run" | "ask", reason: string): Script
 
 /** Call `id`'s result as the model read it: the terminal's JSON reply. */
 function result(fake: Fake, id: string): Record<string, unknown> | undefined {
-  const content = fake
+  const content = raw(fake, id)
+  return content === undefined ? undefined : JSON.parse(content)
+}
+
+/** The text the model read as tool call `id`'s result, if it read one. */
+function raw(fake: Fake, id: string): string | undefined {
+  return fake
     .requests()
     .flatMap((r) => (r.messages as { role: string; tool_call_id?: string; content?: string }[]) ?? [])
     .find((m) => m.role === "tool" && m.tool_call_id === id)?.content
-  return content === undefined ? undefined : JSON.parse(content)
 }
 
 /** A rules file of minh's allowing each pattern. */
@@ -136,19 +141,19 @@ sandboxed("an employee's command runs in a pipes shell listed as the session's i
   expect(call!.note).toBeString()
 })
 
-sandboxed("the approver's Ctrl-C in the shell stops its command, and the agent reads that it ended", async () => {
+sandboxed("the approver's Ctrl-C in the shell stops its command, and its end note wakes the agent", async () => {
   const fake = await fakeLlm()
   fake.script(
     term("call_sleep", "run", { command: "sleep 30.71", why: "waits", wait: 1 }),
     said("call_sleep", "It's running."),
-    term("call_read", "read", { shell: "shell 1", wait: 10 }, "is it done"),
-    said("call_read", "It ended."),
+    { match: "`sleep 30.71` ended with no exit code", content: "It ended." },
   )
   const h = await makeHarness(fake, { files: allowing("sleep *") })
   const id = await chat(h)
   await h.harness.prompt(id, "wait a while")
   await replied(h, id, "It's running.")
-  expect(result(fake, "call_sleep")).toMatchObject({ status: "running" })
+  // It moved to the background after its second, signed by its shell's commands.
+  expect(raw(fake, "call_sleep")).toStartWith("Still running in the background as `shell 1 cmd 1`")
   const [shell] = listed(h, id)
   expect(shell).toMatchObject({ status: "running", command: "sleep 30.71" })
   const sleeping = await ownSleepers("30.71")
@@ -156,13 +161,11 @@ sandboxed("the approver's Ctrl-C in the shell stops its command, and the agent r
   // The instrument route's Ctrl-C, which only the approver may send.
   h.office.instruments.get(id, shell!.id)!.interrupt()
   expect(await ended(sleeping)).toBe(true)
-  await waitFor(() => listed(h, id)[0]?.status === "idle", { what: "the shell idle" })
-  await h.harness.prompt(id, "is it done?")
   await replied(h, id, "It ended.")
-  expect(result(fake, "call_read")).toMatchObject({ shell: "shell 1", status: "idle", exit: null })
+  expect(listed(h, id)[0]?.status).toBe("idle")
 })
 
-sandboxed("Esc stops the agent and the command its call waited on", async () => {
+sandboxed("Esc stops the agent, and the command its call waited on moves to the background and runs on", async () => {
   const fake = await fakeLlm()
   fake.script(term("call_sleep", "run", { command: "sleep 30.72", why: "waits", wait: 120 }))
   const h = await makeHarness(fake, { files: allowing("sleep *") })
@@ -172,17 +175,20 @@ sandboxed("Esc stops the agent and the command its call waited on", async () => 
   const sleeping = await ownSleepers("30.72")
   expect(sleeping).toHaveLength(1)
   await h.harness.interrupt(id)
-  expect(await ended(sleeping)).toBe(true)
   await waitFor(() => status(h, id) === "idle" && !running(h.registry, id), { what: "the turn's end" })
   const [tool] = await tools(h, id)
   expect(tool).toMatchObject({ tool: "terminal_run", state: "completed" })
-  expect(JSON.parse(String(tool!.output))).toMatchObject({ shell: "shell 1", status: "idle", exit: null })
-  expect(listed(h, id).map((s) => s.status)).toEqual(["idle"])
+  expect(String(tool!.output)).toStartWith("Still running in the background as `shell 1 cmd 1`")
+  expect(listed(h, id).map((s) => s.status)).toEqual(["running"])
   expect(fake.requests()).toHaveLength(1)
-  // Its record keeps it with no exit; the run's log, what let it run.
-  const shell = listed(h, id)[0]!
-  expect(readRecord(recordOf(h, id, shell.id))!.commands).toMatchObject([{ exit: null }])
-  expect((await toolResults(h, id))[0]!.note).toBe("an allow rule")
+  // End stops it: the run's end cancels its background calls, and the shells close.
+  await h.harness.end(id)
+  expect(await ended(sleeping)).toBe(true)
+  const shell = h.office.paths.sessionDir(id)
+  const [record] = fs.readdirSync(path.join(shell, "terminal"))
+  const commands = () => readRecord(path.join(shell, "terminal", record!))!.commands
+  await waitFor(() => commands()[0]?.exit !== undefined, { what: "its exit in the record" })
+  expect(commands()).toMatchObject([{ exit: null }])
 })
 
 test("a command that ends after the agent's next turn has begun keeps the run and call it started in", async () => {
@@ -238,6 +244,7 @@ sandboxed("a command the agent was told is running goes on after Esc, and the ag
   fake.script(
     term("call_run", "run", { command, why: "takes a while", wait: 0 }),
     term("call_wait", "read", { shell: "shell 1", wait: 120 }, `"tool_call_id":"call_run"`),
+    // After Esc its end note waits for the person's next message, and goes with it: one turn reads both.
     term("call_later", "read", { shell: "shell 1", wait: 30 }, "is it done"),
     said("call_later", "It finished."),
   )
@@ -281,6 +288,10 @@ sandboxed("a command the agent was told is running goes on after Esc, and the ag
   const later = result(fake, "call_later")!
   expect(later).toMatchObject({ shell: "shell 1", status: "idle", exit: 0 })
   expect(later.output).toContain("finished")
+  // The note and the message reached the model together, the note once.
+  const read = JSON.stringify(fake.requests().at(-2)!.messages)
+  expect(read).toContain("is it done?")
+  expect(read.split(`\`${command}\` ended, exit 0`)).toHaveLength(2)
   // Its record got its exit when it ended, after the agent's wait.
   expect(readRecord(recordOf(h, id, listed(h, id)[0]!.id))!.commands).toMatchObject([{ command, exit: 0 }])
 })

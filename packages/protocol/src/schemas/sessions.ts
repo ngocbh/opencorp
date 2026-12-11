@@ -241,11 +241,12 @@ export const Message = z.strictObject({
    */
   author: Handle.nullable().default(null),
   /**
-   * The instrument whose note this user message is (`isInstrumentNote`): one the office wrote to the agent about its
-   * own work, such as a shell's command that ended, signed by that instrument (its id in the chat's instruments and its
-   * name there, `shell 1`). Only the office sets it. Null for every other message.
+   * The instrument work whose note this user message is (`isInstrumentNote`): one the run wrote to the agent about its
+   * own work, such as a shell's command that ran in the background and ended, signed by that work's label (`shell 1 cmd
+   * 2`, `codex 1 turn 1`), with the background call's handle as its id. Only the office sets it. Null for every other
+   * message.
    */
-  instrument: z.strictObject({ id: Ulid, name: z.string().min(1) }).nullable().default(null),
+  instrument: z.strictObject({ id: z.string().min(1), name: z.string().min(1) }).nullable().default(null),
   /**
    * A user message of a yian chat that waits in its run's inbox: no turn has taken it and the running reply hasn't
    * read it as a steer. Once the run reads it, `message.updated` sends it again with this false, under the same id.
@@ -360,6 +361,36 @@ export const DeliveryReply = z.strictObject({
   text: z.string().nullable().default(null),
 })
 export type DeliveryReply = z.input<typeof DeliveryReply>
+
+/** One of a chat's background calls still open: work its employee left running while their reply goes on, such as a
+ *  shell command or a Codex or Claude Code turn. `handle` is the call's id in the chat's run; `label` names the work as
+ *  the chat's notes sign it (`shell 1 cmd 2`, `codex 1 turn 1`). */
+export const BackgroundCall = z.strictObject({
+  handle: z.string().min(1),
+  label: z.string().min(1),
+})
+export type BackgroundCall = z.input<typeof BackgroundCall>
+
+/** The background calls of a session's run still open (`GET /sessions/{id}/background`). */
+export const BackgroundCalls = z.strictObject({
+  calls: z.array(BackgroundCall),
+})
+export type BackgroundCalls = z.input<typeof BackgroundCalls>
+
+/** Ctrl+X Ctrl+K's second press (`POST /sessions/{id}/background/cancel`): `handles` names the calls its first press
+ *  listed (`BackgroundCall.handle`), so it cancels only those of them still open, and none that started after; null
+ *  cancels every open one. */
+export const CancelBackgroundRequest = z.strictObject({
+  handles: z.array(z.string().min(1).max(1024)).min(1).max(64).nullable().default(null),
+})
+export type CancelBackgroundRequest = z.input<typeof CancelBackgroundRequest>
+
+/** What a cancel of a session's background calls did (`POST /sessions/{id}/background/cancel`): how many it
+ *  cancelled, none when none was open. */
+export const CancelBackgroundReply = z.strictObject({
+  cancelled: z.int().min(0),
+})
+export type CancelBackgroundReply = z.input<typeof CancelBackgroundReply>
 
 export const SetModeRequest = z.strictObject({
   mode: SessionMode,

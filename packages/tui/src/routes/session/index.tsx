@@ -93,6 +93,7 @@ import { freeze, frozenList, unfreeze, type Freeze } from "../chat/freeze"
 import { display } from "../../util/printable"
 import { useLocal } from "../../context/local"
 import { Composer } from "./composer"
+import { useCancelBackground } from "./background"
 import { busyCounts, busyTab, childState, familyQuestions, HARNESS_TITLE, harnessFamily } from "./composer/tabs"
 import { addressedTo, sessionOwner, speakerLabel } from "./speakers"
 import { NoteLine } from "./note-line"
@@ -1507,6 +1508,10 @@ export function Session(props: SessionProps) {
     ],
     bindings: tuiConfig.keybinds.gather("session.mode", ["session.mode.cycle"]),
   }))
+
+  // Ctrl+X Ctrl+K: the employee's background calls, of the chat this view shows; a pane's Codex or Claude Code session
+  // runs its own turns.
+  useCancelBackground({ session, enabled: () => !props.pane && !harnessed() })
 
   useBindings(() => ({
     bindings: tuiConfig.keybinds.gather("session.global", sessionGlobalBindingCommands),

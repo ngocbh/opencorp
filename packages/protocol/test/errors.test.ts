@@ -144,6 +144,10 @@ test("Esc, End, a start or a dismiss by someone who isn't one of the chat's peop
   expect<readonly string[]>(ERROR_CODES).toContain("not_your_chat")
 })
 
+test("a switch to another connection while background calls run has a protocol error code", () => {
+  expect<readonly string[]>(ERROR_CODES).toContain("background_open")
+})
+
 test("a start of an employee's SOP by someone neither the CEO nor up its chain has a protocol error code", () => {
   expect<readonly string[]>(ERROR_CODES).toContain("not_allowed")
 })

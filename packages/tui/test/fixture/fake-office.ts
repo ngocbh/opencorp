@@ -7,6 +7,7 @@ import {
   Approval as ApprovalSchema,
   approvalSessionOption,
   Attachment as AttachmentSchema,
+  CancelBackgroundRequest,
   Instrument as InstrumentSchema,
   InstrumentKeysRequest,
   InstrumentSizeRequest,
@@ -16,10 +17,12 @@ import {
   RuleList as RuleListSchema,
   Session as SessionSchema,
   SessionMode,
+  validationMessage,
 } from "@opencorp/protocol"
 import type {
   Approval,
   Attachment,
+  BackgroundCall,
   BrowserSession,
   Comment,
   Connection,
@@ -310,6 +313,8 @@ export function createFakeOffice(
   // The runs the run reader serves, by id, and the SOP threads' inboxes, by id, where not a message inbox alone.
   const runs = new Map<string, FakeRun>()
   const inboxes = new Map<string, ThreadInboxes>()
+  // The background calls each session's run has open, by session id; a session missing here has none.
+  const background = new Map<string, BackgroundCall[]>()
   const streams = new Set<Stream>()
   const encoder = new TextEncoder()
 
@@ -617,6 +622,27 @@ export function createFakeOffice(
     if (text === "/exit") return refused("the exit command takes no images")
     const connection = state.connections.find((c) => c.name === (s.connection ?? state.defaultConnection))
     return refused(`\`${s.model ?? connection?.model ?? s.connection}\` can't read images`)
+  }
+  /** As the office: the session whose background calls a request reads or cancels, once its people's check passed:
+   *  `409 not_live` without a live run, `422 not_supported` for a Codex or Claude Code session. */
+  function backgroundOf(id: string) {
+    const s = session(id)
+    if (s.harness !== "yian")
+      throw fail(422, "not_supported", "a Codex or Claude Code session runs its own turns, with no background calls")
+    return liveSession(id)
+  }
+  /** As the office: a switch to `target` on another connection refused while `person`'s background calls `open` run. */
+  function backgroundOpen(person: string, target: string, open: readonly BackgroundCall[]) {
+    const labels = open.map((call) => call.label).join(", ")
+    const one = open.length === 1
+    const calls = one ? "background call" : `${open.length} background calls`
+    const [they, end] = one ? ["it", "ends"] : ["they", "end"]
+    return fail(
+      409,
+      "background_open",
+      `Switching to ${target} needs a fresh run, which would end @${person}'s ${calls} (${labels}). Switch once ${they} ` +
+        `${end}, or cancel ${one ? "it" : "them"} first (ctrl+x ctrl+k) and then switch.`,
+    )
   }
   /** SOP thread `s`'s inboxes, as its flow declares them: a message inbox alone unless a test set others. */
   const inboxesOf = (s: Session): ThreadInboxes => inboxes.get(s.id) ?? MESSAGE_INBOX
@@ -1174,7 +1200,8 @@ export function createFakeOffice(
     }
     return login
   }
-  /** The office's switch: the next reply runs on `connection`; its own model is stored as null. */
+  /** The office's switch: the next reply runs on `connection`; its own model is stored as null. Another connection
+   *  starts a fresh run, which the office refuses while the session has background calls open. */
   function setModel(id: string, body: any) {
     check(str(body?.connection) && str(body?.model), "connection and model are required")
     const s = liveSession(id)
@@ -1182,6 +1209,8 @@ export function createFakeOffice(
     const c = state.connections.find((x) => x.name === body.connection)
     // As the office: a 422 echoes nothing of the request.
     if (!c) throw fail(422, "unknown_connection", "no such connection on this office")
+    const open = background.get(id) ?? []
+    if (open.length > 0 && c.name !== (s.connection ?? OFFICE)) throw backgroundOpen(s.person, body.model, open)
     const model = body.model === c.model ? null : body.model
     return upsertSession({ ...s, connection: c.name, model, model_note: null, updated_at: now() })
   }
@@ -1614,6 +1643,34 @@ export function createFakeOffice(
         interrupt(s)
         upsertSession({ ...session(s.id), interrupted_by: actor, interrupted_at: now(), updated_at: now() })
         return Response.json({ ok: true })
+      },
+    ],
+    [
+      "GET",
+      "/sessions/:id/background",
+      ({ params, actor }) => {
+        mayAct(params.id, actor, "see the background calls of")
+        const s = backgroundOf(params.id)
+        return Response.json({ calls: background.get(s.id) ?? [] })
+      },
+    ],
+    [
+      "POST",
+      "/sessions/:id/background/cancel",
+      ({ params, body, actor }) => {
+        // As the office: the body, none being `{}`, is checked before the session is looked up.
+        const parsed = CancelBackgroundRequest.safeParse(body === undefined ? {} : body)
+        if (!parsed.success)
+          throw fail(422, "invalid_body", validationMessage(CancelBackgroundRequest, parsed.error, body))
+        mayAct(params.id, actor, "cancel the background calls of")
+        const s = backgroundOf(params.id)
+        const { handles } = parsed.data
+        const open = background.get(s.id) ?? []
+        // Only the named calls still open go; a named call that ended, or that the run never had, is skipped.
+        const left = handles === null ? [] : open.filter((call) => !handles.includes(call.handle))
+        if (left.length > 0) background.set(s.id, left)
+        else background.delete(s.id)
+        return Response.json({ cancelled: open.length - left.length })
       },
     ],
     [
@@ -2186,6 +2243,9 @@ export function createFakeOffice(
     /** The SOP threads' inboxes, by id, as `GET /sessions/{id}/inboxes` serves them and their messages and values are
      *  sent; a thread missing here has a message inbox alone. */
     inboxes,
+    /** The background calls each session's run has open, by id, as `GET /sessions/{id}/background` lists them and
+     *  its cancel takes them away (those it names, or every one); a session missing here has none. */
+    background,
     newSession,
     addInstrument,
     instrumentOutput,

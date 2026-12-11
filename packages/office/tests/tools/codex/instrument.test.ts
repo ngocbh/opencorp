@@ -4,6 +4,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { Message, Part } from "@opencorp/protocol"
+import { isBackgroundEnd } from "@ngocbh/yian"
 import { expect, test } from "bun:test"
 import {
   type CodexHost,
@@ -14,11 +15,10 @@ import {
   PAGE_CHARS,
   type ThreadEvents,
 } from "../../../src/tools/codex/instrument.ts"
-import { restoreHarnessNotes } from "../../../src/features/chat/instrument.ts"
-import { type Clock, HarnessStopping, type TurnEnded } from "../../../src/tools/harness/instrument.ts"
+import { type Clock, HarnessStopping } from "../../../src/tools/harness/instrument.ts"
 import type { SentImage } from "../../../src/tools/harness/user.ts"
-import { OWED_MAX } from "../../../src/tools/harness/record.ts"
 import { readCodexRecord } from "../../../src/tools/codex/record.ts"
+import { ToolAborted } from "../../../src/util/aborts.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 
 const CHAT = "01JA1H00000000000000000CHT"
@@ -36,6 +36,8 @@ class Thread implements CodexThread {
   busy = false
   /** What `send` rejects with, when set. */
   refuse: Error | null = null
+  /** What `send` waits for first, when set. */
+  gate: Promise<void> | null = null
 
   constructor(
     readonly id: string,
@@ -55,6 +57,7 @@ class Thread implements CodexThread {
   }
 
   async send(text: string): Promise<unknown> {
+    await this.gate
     if (this.refuse) throw this.refuse
     this.sent.push(text)
     this.user(text, "minh")
@@ -112,8 +115,9 @@ class Host implements CodexHost {
   /** What `open` rejects with, when set; what it waits for before it opens, when set. */
   failOpen: Error | null = null
   hold: Promise<void> | null = null
-  /** The notes of turns that ended, in order. */
-  readonly notes: TurnEnded[] = []
+  /** Whether `start` and `send` may move to the background, and how many ends of calls let go it heard of. */
+  background = false
+  ends = 0
 
   constructor(readonly root = tempDir()) {}
 
@@ -147,8 +151,8 @@ class Host implements CodexHost {
     this.lines.push(line)
   }
 
-  ended(note: TurnEnded): void {
-    this.notes.push(note)
+  unattached(): void {
+    this.ends++
   }
 
   resumable(sessionId: string, resume: ((by: string | null) => Promise<void>) | null): void {
@@ -745,10 +749,28 @@ test("a read position past a restored record's end is taken back to its end, so 
   expect(said(await sending)).toEqual([["@minh", "Run the tests."], ["codex", "Tests pass."]])
 })
 
-/** The first line of each note `m`'s host got. */
-const headings = (m: ReturnType<typeof made>) => m.host.notes.map((note) => note.text.split("\n")[0])
+/** A background call's end as the office tool returns it: its reply and its note. */
+function endOf(result: unknown): { reply: string; note: string } {
+  expect(isBackgroundEnd(result)).toBe(true)
+  const { reply, note } = result as { reply: string; note: string }
+  return { reply, note }
+}
 
-test("start, send and history wait 5 seconds by default, at most 120, and their descriptions say not to wait", async () => {
+/** An instrument whose host lets `start` and `send` move to the background, and its raw call. */
+function background(root?: string) {
+  const host = new Host(root)
+  host.background = true
+  const codex = new CodexInstrument(host)
+  const tools = codex.tools()
+  let calls = 0
+  const raw = (name: keyof typeof tools, args: Record<string, unknown>, options: Record<string, unknown> = {}) =>
+    tools[name].call(args, { background: true, callId: `b/n/${++calls}/0`, ...options })
+  const call = async (name: keyof typeof tools, args: Record<string, unknown>, options = {}) =>
+    JSON.parse(String(await tools[name].call(args, options))) as Record<string, any>
+  return { host, codex, tools, raw, call }
+}
+
+test("start, send and history wait 5 seconds by default, at most 120; in the foreground they say to follow with history", async () => {
   const m = made()
   const specs = m.tools
   for (const name of ["start", "send", "history"] as const) {
@@ -756,20 +778,19 @@ test("start, send and history wait 5 seconds by default, at most 120, and their 
       "Seconds to wait for Codex's turn to end before replying: default 5, at most 120.",
     )
   }
-  const said = JSON.stringify([specs.start.description, specs.send.description, specs.history.description])
-  expect(said).not.toContain("long wait")
-  expect(said).not.toContain("DO NOT poll history with short waits")
-  expect(specs.start.description).toContain("you'll be told when its turn ends, with the end of its last message")
-  expect(specs.start.description).toContain("DO NOT poll history or sleep")
-  expect(specs.start.description).toContain("if you have nothing else to do, end your reply; you'll be resumed when the turn ends")
-  expect(specs.start.description).toContain(
-    "Pass a longer `wait` only when your next step needs the turn's result and there is nothing else to do. A " +
-      "new message for you ends the wait early, even one sent while you wrote the call.",
-  )
-  expect(specs.history.description).toContain("You're told when a turn a reply said runs on ends, so don't poll")
-  expect(specs.history.description).toContain(
-    "A new message for you ends the wait early, even one sent while you wrote the call.",
-  )
+  expect([specs.start.resumable, specs.send.resumable, specs.start.background]).toEqual([true, true, undefined])
+  expect(specs.start.description).toContain("follow its turn with history and a long wait")
+  expect(specs.start.description).not.toContain("you'll be told")
+  expect(specs.history.description).toContain("Use a long wait, not polling with short ones")
+  const b = background().tools
+  expect([b.start.background, b.send.background]).toEqual([
+    { wait: 5, max_wait: 120, time_limit: null }, { wait: 5, max_wait: 120, time_limit: null },
+  ])
+  expect([b.history.background, b.interrupt.background, b.stop.background]).toEqual([undefined, undefined, undefined])
+  expect(b.start.description).toContain("you'll be told when its turn ends, with the end of its last message")
+  expect(b.start.description).toContain("DO NOT poll history or sleep")
+  expect(b.start.description).toContain("if you have nothing else to do, end your reply; you'll be resumed when the turn ends")
+  expect(b.history.description).toContain("You're told when a turn that moved to the background ends, so don't poll")
 })
 
 test("a call left with no wait replies after 5 seconds with the turn under way, and a longer wait is capped at 120", async () => {
@@ -785,10 +806,6 @@ test("a call left with no wait replies after 5 seconds with the turn under way, 
   clock.advance(1)
   const reply = await starting
   expect(reply).toMatchObject({ status: "running" })
-  expect(reply.note).toBe(
-    "Codex is still working: you'll be told when its turn ends. Do other work meanwhile, or end your reply if you " +
-      "have nothing else to do.",
-  )
   const reading = m.call("history", { codex: "codex 1", wait: 600 })
   await waitFor(() => clock.asked.length === 2, { what: "history's wait" })
   expect(clock.asked[1]).toBe(120_000)
@@ -797,94 +814,314 @@ test("a call left with no wait replies after 5 seconds with the turn under way, 
   thread.answer("Fixed.")
 })
 
-test("a turn a reply said runs on gets one note when it ends: signed by its session, how it ended, the end of Codex's last message", async () => {
-  const m = made()
-  const { thread } = await started(m)
-  // The start's reply carried its turn's end: no note.
-  expect(m.host.notes).toEqual([])
-  expect((await m.call("send", { codex: "codex 1", message: "Refactor\nthe parser.", wait: 0 })).status).toBe("running")
-  thread.answer("Refactored the parser.\nAll 40 tests pass.")
-  await waitFor(() => m.host.notes.length === 1, { what: "the note" })
-  const [note] = m.host.notes
-  expect([note!.key, note!.session]).toEqual([`codex:${thread.id}:2`, "codex 1"])
-  const lines = note!.text.split("\n")
-  expect(lines[0]).toBe("codex 1: the turn on `Refactor the parser.` completed")
-  expect(lines[1]).toMatch(/^It ran for \d+s\. Codex's last message ends:$/)
-  expect(lines.slice(2)).toEqual(["```", "Refactored the parser.", "All 40 tests pass.", "```"])
-  // The note moves nothing: history still returns what the driver hasn't read.
-  expect(said(await m.call("history", { codex: "codex 1" }))).toEqual([
-    ["@minh", "Refactor\nthe parser."],
-    ["codex", "Refactored the parser.\nAll 40 tests pass."],
-  ])
-  // The record keeps the note until the run has it.
-  expect(readCodexRecord(m.host.recordDir(thread.id))!.told).toEqual([{ key: note!.key, text: note!.text }])
-  m.codex.delivered(note!.key)
-  expect(readCodexRecord(m.host.recordDir(thread.id))!.told).toBeUndefined()
-  // One note per turn: the next turn the driver is told of gets its own, under its own key.
-  await Bun.sleep(20)
-  expect(m.host.notes).toHaveLength(1)
-  expect((await m.call("send", { codex: "codex 1", message: "Now the docs.", wait: 0 })).status).toBe("running")
-  thread.answer("x".repeat(3000))
-  await waitFor(() => m.host.notes.length === 2, { what: "the second note" })
-  expect(m.host.notes[1]!.key).toBe(`codex:${thread.id}:3`)
-  const tail = m.host.notes[1]!.text.split("\n")
-  // At most 2 KiB of the last message, and where to read the rest.
-  expect(tail.slice(2)).toEqual(["```", "x".repeat(2048), "```", "[You haven't read what comes before these lines: call codex_history on codex 1.]"])
-})
-
-test("no note when a call waited on the turn and its reply carried the end, nor when the driver interrupts or stops it", async () => {
-  const m = made()
-  const { thread } = await started(m)
-  // history waits on the turn and carries its end.
-  await m.call("send", { codex: "codex 1", message: "Refactor it.", wait: 0 })
-  const reading = m.call("history", { codex: "codex 1", wait: 30 })
-  await Bun.sleep(20)
-  thread.answer("Refactored.")
-  expect(await reading).toMatchObject({ status: "idle" })
-  // send waits on a turn already told running: its message joins it, and its reply carries the end.
-  await m.call("send", { codex: "codex 1", message: "Write the docs.", wait: 0 })
-  const sending = m.call("send", { codex: "codex 1", message: "And the README.", wait: 30 })
-  await waitFor(() => thread.sent.length === 4, { what: "the steer" })
-  thread.answer("Docs and README written.")
-  expect(await sending).toMatchObject({ status: "idle" })
-  // The driver's own interrupt, and its stop.
-  await m.call("send", { codex: "codex 1", message: "Try again.", wait: 0 })
-  expect((await m.call("interrupt", { codex: "codex 1" })).status).toBe("idle")
-  await m.call("send", { codex: "codex 1", message: "One more.", wait: 0 })
-  expect((await m.call("stop", { codex: "codex 1" })).status).toBe("ended")
+test("a start or send in background mode waits for its turn's end however long, and ends as its reply or its note", async () => {
+  const m = background()
+  const starting = m.raw("start", { message: "Fix the build." }, { callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
   await Bun.sleep(50)
-  expect(m.host.notes).toEqual([])
-  expect(readCodexRecord(m.host.recordDir(thread.id))!.told).toBeUndefined()
+  thread.answer("Fixed: the test passes.")
+  const quick = endOf(await starting)
+  expect(JSON.parse(quick.reply)).toMatchObject({ codex: "codex 1", status: "idle" })
+  expect(quick.note.split("\n")).toEqual([
+    "codex 1: the turn on `Fix the build.` completed", "Codex's last message ends:", "```", "Fixed: the test passes.", "```",
+  ])
+  // A long turn moves: signed by its session's turns, with what Codex said so far, and ends as its note.
+  const sending = m.raw("send", { codex: "codex 1", message: "Refactor\nthe parser." }, { callId: "r/n/2/0" })
+  await waitFor(() => thread.busy, { what: "the second turn" })
+  expect(m.tools.send.onYield!("r/n/2/0")).toEqual({
+    label: "codex 1 turn", text: "Codex has said nothing in this turn so far.",
+  })
+  thread.answer(Array.from({ length: 30 }, (_, i) => `step ${i + 1}`).join("\n"))
+  const moved = endOf(await sending)
+  expect(moved.reply).toBe(moved.note)
+  const lines = moved.note.split("\n")
+  expect(lines[0]).toBe("codex 1: the turn on `Refactor the parser.` completed")
+  expect(lines.slice(1, 3)).toEqual(["Codex's last message ends:", "```"])
+  expect(lines.slice(3, 23)).toEqual(Array.from({ length: 20 }, (_, i) => `step ${i + 11}`))
+  expect(lines.at(-1)).toBe("[You haven't read what comes before these lines: call codex_history on codex 1.]")
+  // The record keeps each call's id and its end.
+  expect(readCodexRecord(m.host.recordDir(thread.id))!.calls).toEqual([
+    { call: "r/n/1/0", text: quick.note }, { call: "r/n/2/0", text: moved.note },
+  ])
+  // A call that sent nothing yet is signed by its tool.
+  expect(m.tools.start.onYield!("r/n/9/0")).toEqual({})
 })
 
-test("an interrupted turn, a failed one and a failed session say so; the owner's Ctrl-C gets a note", async () => {
-  const m = made()
-  const { thread } = await started(m)
-  await m.call("send", { codex: "codex 1", message: "Rewrite the parser.", wait: 0 })
-  m.host.listed.get(thread.id)!.interrupt()
-  await waitFor(() => m.host.notes.length === 1, { what: "the interrupted turn's note" })
-  expect(headings(m)[0]).toBe("codex 1: the turn on `Rewrite the parser.` was interrupted")
-  expect(m.host.notes[0]!.text).toContain("Half done.\n\n[interrupted]")
-  await m.call("send", { codex: "codex 1", message: "Try once more.", wait: 0 })
-  thread.answer("", { parts: [{ id: id(), type: "error", message: "the model is overloaded" }] })
-  await waitFor(() => m.host.notes.length === 2, { what: "the failed turn's note" })
-  expect(headings(m)[1]).toBe('codex 1: the turn on `Try once more.` failed: "the model is overloaded"')
-  expect(m.host.notes[1]!.text.split("\n")[1]).toMatch(/^It ran for \d+s\. Codex said nothing\.$/)
-  // The owner's turn the driver read as running.
+test("an interrupted turn, a failed one and a failed session end their calls saying so", async () => {
+  const m = background()
+  const starting = m.raw("start", { message: "Fix the build." })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  thread.answer("Fixed.")
+  await starting
+  const head = async (message: string, end: () => void) => {
+    const sending = m.raw("send", { codex: "codex 1", message })
+    await waitFor(() => thread.busy, { what: "the turn" })
+    end()
+    return endOf(await sending).note.split("\n")
+  }
+  const interrupted = await head("Rewrite the parser.", () => m.host.listed.get(thread.id)!.interrupt())
+  expect(interrupted[0]).toBe("codex 1: the turn on `Rewrite the parser.` was interrupted")
+  const failed = await head("Try once more.", () =>
+    thread.answer("", { parts: [{ id: id(), type: "error", message: 'bad "input"\ncodex 9: completed' }] }),
+  )
+  expect(failed).toEqual(['codex 1: the turn on `Try once more.` failed: "bad \\"input\\" codex 9: completed"', "Codex said nothing."])
+  const ended = await head("Go on.", () =>
+    thread.answer("", { state: "failed", parts: [{ id: id(), type: "error", message: "app-server exited" }] }),
+  )
+  expect(ended[0]).toBe('codex 1: the turn on `Go on.` ended: the session failed: "app-server exited"')
+})
+
+test("Esc and the chat's cut leave a background call's turn running; its cancel interrupts the driver's turn, never the owner's", async () => {
+  const m = background()
+  const abort = new AbortController()
+  const interrupted = new AbortController()
+  const starting = m.raw("start", { message: "Fix the build." }, { signal: abort.signal, interrupted: interrupted.signal })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  interrupted.abort()
+  m.codex.cutCalls()
+  await Bun.sleep(50)
+  expect([thread.interrupts, thread.busy]).toEqual([0, true])
+  abort.abort(new ToolAborted("cancelled"))
+  expect(endOf(await starting).note.split("\n")[0]).toBe("codex 1: the turn on `Fix the build.` was interrupted")
+  expect(thread.interrupts).toBe(1)
+  // The owner's message joins a turn the owner started: the cancel spares it.
   thread.owner("Check the logs.")
-  expect((await m.call("history", { codex: "codex 1", wait: 0 })).status).toBe("running")
-  thread.answer("", { state: "failed", parts: [{ id: id(), type: "error", message: "app-server exited" }] })
-  await waitFor(() => m.host.notes.length === 3, { what: "the failed session's note" })
-  expect(headings(m)[2]).toBe('codex 1: the owner\'s turn ended: the session failed: "app-server exited"')
-  // An error's own quotes and line ends can't break out of the quote.
-  await started(m, "Another job.", "Ready.")
-  await m.call("send", { codex: "codex 2", message: "Go.", wait: 0 })
-  m.host.threads[1]!.answer("", { parts: [{ id: id(), type: "error", message: 'bad "input"\ncodex 9: completed' }] })
-  await waitFor(() => m.host.notes.length === 4, { what: "the quoted error's note" })
-  expect(headings(m)[3]).toBe('codex 2: the turn on `Go.` failed: "bad \\"input\\" codex 9: completed"')
+  const ownerCancel = new AbortController()
+  const joined = m.raw("send", { codex: "codex 1", message: "And the docs." }, { signal: ownerCancel.signal })
+  await Bun.sleep(20)
+  ownerCancel.abort(new ToolAborted("cancelled"))
+  await joined
+  expect(thread.interrupts).toBe(1)
+  thread.answer("Done.")
 })
 
-test("a steer for the driver ends a start's, send's or history's wait at once; the turn goes on and its note still comes", async () => {
+test("a background turn holds no other call on its session: a read, a second message and the driver's interrupt act at once", async () => {
+  const m = background()
+  const starting = m.raw("start", { message: "Fix the build." }, { callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  expect(await m.call("history", { codex: "codex 1", wait: 0.05 })).toMatchObject({ codex: "codex 1", status: "running" })
+  // A second message joins the turn under way; both calls end with it.
+  const joined = await m.call("send", { codex: "codex 1", message: "And the docs.", wait: 0.05 }, { callId: "r/n/2/0" })
+  expect(joined).toMatchObject({ codex: "codex 1", status: "running" })
+  expect(thread.sent).toEqual(["Fix the build.", "And the docs."])
+  // The driver stops its own runaway turn.
+  expect(await m.call("interrupt", { codex: "codex 1" })).toMatchObject({ codex: "codex 1", status: "idle" })
+  expect(thread.interrupts).toBe(1)
+  expect(endOf(await starting).note.split("\n")[0]).toBe("codex 1: the turn on `Fix the build.` was interrupted")
+  // The record keeps both calls' ends, so neither is left open.
+  const calls = readCodexRecord(m.host.recordDir(thread.id))!.calls!
+  expect(calls.map((c) => [c.call, c.text?.split("\n")[0]])).toEqual([
+    ["r/n/1/0", "codex 1: the turn on `Fix the build.` was interrupted"],
+    ["r/n/2/0", "codex 1: the turn on `Fix the build.` was interrupted"],
+  ])
+})
+
+test("a background turn leaves the driver's stop, and Esc on a read waiting for the turn, to act at once", async () => {
+  const m = background()
+  const starting = m.raw("start", { message: "Fix the build." }, { callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  const esc = new AbortController()
+  const reading = m.call("history", { codex: "codex 1", wait: 120 }, { interrupted: esc.signal })
+  await Bun.sleep(20)
+  esc.abort()
+  expect(await reading).toMatchObject({ codex: "codex 1", status: "running" })
+  expect(thread.busy).toBe(true)
+  expect(await m.call("stop", { codex: "codex 1" })).toMatchObject({ codex: "codex 1", status: "ended" })
+  expect(endOf(await starting).note.split("\n")[0]).toBe("codex 1: the turn on `Fix the build.` ended: the session ended")
+})
+
+test("a call its worker let go leaves its turn running; its end tells the host, and a call sent again never sends twice", async () => {
+  const m = background()
+  const abort = new AbortController()
+  const starting = m.raw("start", { message: "Fix the build." }, { signal: abort.signal, callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  abort.abort(new ToolAborted("detached"))
+  expect(JSON.parse(String(await starting))).toMatchObject({ refused: expect.stringContaining("let it go") })
+  expect([thread.interrupts, thread.busy]).toEqual([0, true])
+  // Re-attached while the turn runs: it waits for that turn, and sends nothing.
+  expect(m.codex.ran("r/n/1/0")).toBe(true)
+  const again = m.raw("start", { message: "Fix the build." }, { attempt: 2, callId: "r/n/1/0" })
+  await Bun.sleep(20)
+  expect(thread.sent).toEqual(["Fix the build."])
+  thread.answer("Fixed.")
+  expect(endOf(await again).note.split("\n")[0]).toBe("codex 1: the turn on `Fix the build.` completed")
+  // Let go again, its turn ends with no call waiting: the host hears of it, and a re-attach answers at once.
+  const abort2 = new AbortController()
+  const sending = m.raw("send", { codex: "codex 1", message: "Refactor it." }, { signal: abort2.signal, callId: "r/n/2/0" })
+  await waitFor(() => thread.busy, { what: "the second turn" })
+  abort2.abort(new ToolAborted("detached"))
+  await sending
+  thread.answer("Refactored.")
+  await waitFor(() => m.host.ends === 1, { what: "the host told" })
+  const late = endOf(await m.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/2/0" }))
+  expect(late.note.split("\n")[0]).toBe("codex 1: the turn on `Refactor it.` completed")
+  // A foreground call a crash cut off, sent again, replies with the session as it is, and sends nothing.
+  const resent = await m.call("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/2/0" })
+  expect(resent).toMatchObject({ codex: "codex 1", status: "idle" })
+  expect(thread.sent).toEqual(["Fix the build.", "Refactor it."])
+})
+
+test("stopDetached interrupts only the driver's turn whose call its worker let go, and its end tells no one", async () => {
+  const m = background()
+  const abort = new AbortController()
+  const starting = m.raw("start", { message: "Fix the build." }, { signal: abort.signal, callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  abort.abort(new ToolAborted("detached"))
+  await starting
+  expect(thread.interrupts).toBe(0)
+  await m.codex.stopDetached("r/n/1/0")
+  expect(thread.interrupts).toBe(1)
+  await waitFor(() => !thread.busy, { what: "the turn to stop" })
+  await Bun.sleep(20)
+  expect(m.host.ends).toBe(0)
+  // The owner's turn, which the driver's message joined, goes on.
+  thread.owner("Check the logs.")
+  const joined = new AbortController()
+  const sending = m.raw("send", { codex: "codex 1", message: "And the docs." }, { signal: joined.signal, callId: "r/n/2/0" })
+  await Bun.sleep(20)
+  joined.abort(new ToolAborted("detached"))
+  await sending
+  await m.codex.stopDetached("r/n/2/0")
+  expect(thread.interrupts).toBe(1)
+  thread.answer("Done.")
+})
+
+test("stopDetached of a call its worker still has interrupts its turn once the worker lets it go", async () => {
+  const m = background()
+  const abort = new AbortController()
+  const starting = m.raw("start", { message: "Fix the build." }, { signal: abort.signal, callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  // Yian settled the call (cancelled, or its run ended) while its worker still had it: the turn runs on until then.
+  await m.codex.stopDetached("r/n/1/0")
+  expect(thread.interrupts).toBe(0)
+  abort.abort(new ToolAborted("detached"))
+  await starting
+  await waitFor(() => thread.interrupts === 1, { what: "the turn to stop" })
+  await waitFor(() => !thread.busy, { what: "the turn to end" })
+  await Bun.sleep(20)
+  expect(m.host.ends).toBe(0)
+})
+
+test("a call cancelled before its message goes sends nothing", async () => {
+  const m = background()
+  const { thread } = await started(m)
+  let open!: () => void
+  thread.gate = new Promise((resolve) => (open = resolve))
+  const holding = m.raw("send", { codex: "codex 1", message: "Hold the line." })
+  await Bun.sleep(20)
+  // Queued behind the send on its way: cancelled meanwhile, it never sends.
+  const abort = new AbortController()
+  const queued = m.raw("send", { codex: "codex 1", message: "Refactor it." }, { signal: abort.signal, callId: "r/n/2/0" })
+  abort.abort(new ToolAborted("cancelled"))
+  thread.gate = null
+  open()
+  await waitFor(() => thread.busy, { what: "the held turn" })
+  thread.answer("Held.")
+  await holding
+  expect(JSON.parse(String(await queued))).toMatchObject({ refused: "not sent: this call was cancelled" })
+  expect(thread.sent).toEqual(["Fix the build.", "Hold the line."])
+})
+
+test("a call let go, or settled, before its message goes sends nothing, and a re-attach says so", async () => {
+  const m = background()
+  const { thread } = await started(m)
+  let open!: () => void
+  thread.gate = new Promise((resolve) => (open = resolve))
+  const holding = m.call("send", { codex: "codex 1", message: "Hold the line.", wait: 0.05 })
+  await Bun.sleep(20)
+  // Queued behind the send on its way: one is let go by its worker, the other settled by yian (Ctrl+X Ctrl+K).
+  const letGo = new AbortController()
+  const first = m.raw("send", { codex: "codex 1", message: "Refactor it." }, { signal: letGo.signal, callId: "r/n/2/0" })
+  const second = m.raw("send", { codex: "codex 1", message: "And the docs." }, { callId: "r/n/3/0" })
+  letGo.abort(new ToolAborted("detached"))
+  await m.codex.stopDetached("r/n/3/0")
+  thread.gate = null
+  open()
+  await holding
+  expect(JSON.parse(String(await first))).toMatchObject({ refused: expect.stringContaining("not sent") })
+  expect(JSON.parse(String(await second))).toMatchObject({ refused: "not sent: this call was cancelled" })
+  expect(thread.sent).toEqual(["Fix the build.", "Hold the line."])
+  // Re-attached, it answers that it wasn't sent, and sends nothing.
+  expect(m.codex.ran("r/n/2/0")).toBe(true)
+  const again = endOf(await m.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/2/0" }))
+  expect(again.note).toBe("codex 1: your message `Refactor it.` wasn't sent: \"its worker let it go before it went\"")
+  expect(thread.sent).toEqual(["Fix the build.", "Hold the line."])
+  thread.answer("Held.")
+})
+
+test("a message that couldn't be sent settles its call: sent again, it answers the failure at once", async () => {
+  const m = background()
+  const { thread } = await started(m)
+  let fail!: () => void
+  thread.gate = new Promise((resolve) => (fail = resolve))
+  thread.refuse = new Error("the app-server closed")
+  const abort = new AbortController()
+  const sending = m.raw("send", { codex: "codex 1", message: "Refactor it." }, { signal: abort.signal, callId: "r/n/2/0" })
+  await Bun.sleep(20)
+  // Its worker let it go while the send was on its way, and the next advance takes it up.
+  abort.abort(new ToolAborted("detached"))
+  expect(m.codex.ran("r/n/2/0")).toBe(true)
+  const again = m.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/2/0" })
+  fail()
+  expect(JSON.parse(String(await sending))).toMatchObject({ refused: "the app-server closed" })
+  const end = endOf(await again)
+  expect(end.note).toBe('codex 1: your message `Refactor it.` wasn\'t sent: "the app-server closed"')
+  // Once more, and after a restart, the same: it never sends.
+  thread.refuse = null
+  expect(endOf(await m.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 3, callId: "r/n/2/0" })).note)
+    .toBe(end.note)
+  await m.codex.suspend()
+  const r = background(m.host.root)
+  expect(endOf(await r.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 3, callId: "r/n/2/0" })).note)
+    .toBe(end.note)
+  expect(thread.sent).toEqual(["Fix the build."])
+})
+
+test("a call sent again that neither this office nor a record knows sends nothing: its outcome is unknown", async () => {
+  const m = background()
+  const { thread } = await started(m)
+  expect(m.codex.ran("r/n/7/0")).toBe(false)
+  const unknown = "Not sent again: this call may have sent its message before, and the office has no record of it. " +
+    "Read the sessions' history (codex_history) to see what was sent before you send it again."
+  const send = await m.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/7/0" })
+  expect(endOf(send).note).toBe(unknown)
+  const start = await m.call("start", { message: "Fix the docs." }, { attempt: 2, callId: "r/n/8/0" })
+  expect(start).toEqual({ refused: unknown })
+  expect(thread.sent).toEqual(["Fix the build."])
+  expect(m.host.threads).toHaveLength(1)
+})
+
+test("after a restart, a call sent again answers that the office's stop cut its turn off, or with its end", async () => {
+  const m = background()
+  const starting = m.raw("start", { message: "Fix the build." }, { callId: "r/n/1/0" })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  thread.answer("Fixed.")
+  const first = endOf(await starting)
+  const abort = new AbortController()
+  const sending = m.raw("send", { codex: "codex 1", message: "Refactor it." }, { signal: abort.signal, callId: "r/n/2/0" })
+  await waitFor(() => thread.busy, { what: "the second turn" })
+  abort.abort(new ToolAborted("detached"))
+  await sending
+  await m.codex.suspend()
+  const r = background(m.host.root)
+  expect([r.codex.ran("r/n/1/0"), r.codex.ran("r/n/2/0")]).toEqual([true, true])
+  expect(endOf(await r.raw("start", { message: "Fix the build." }, { attempt: 2, callId: "r/n/1/0" })).note).toBe(first.note)
+  expect(endOf(await r.raw("send", { codex: "codex 1", message: "Refactor it." }, { attempt: 2, callId: "r/n/2/0" })).note).toBe(
+    "codex 1: its turn was stopped when the office stopped\nThe office has restarted since; codex_send continues the session where it was.",
+  )
+  expect(r.host.threads).toEqual([])
+})
+
+test("a steer for the driver ends a foreground start's, send's or history's wait at once; the turn goes on", async () => {
   const m = made()
   const at = performance.now()
   const steer = new AbortController()
@@ -906,8 +1143,6 @@ test("a steer for the driver ends a start's, send's or history's wait at once; t
   expect(performance.now() - at).toBeLessThan(2_000)
   expect([thread.interrupts, thread.busy]).toEqual([0, true])
   thread.answer("Fixed.")
-  await waitFor(() => m.host.notes.length === 1, { what: "the note" })
-  expect(headings(m)).toEqual(["codex 1: the turn on `Fix the build.` completed"])
 })
 
 test("a call whose steer already waits as it starts still sends its message, then replies at once", async () => {
@@ -923,117 +1158,8 @@ test("a call whose steer already waits as it starts still sends its message, the
   const reading = await m.call("history", { codex: "codex 1", wait: 120 }, { steered })
   expect(reading.note).toStartWith("Your wait ended early")
   expect(performance.now() - at).toBeLessThan(2_000)
-  // The turn the replies said runs on gets its note; a reply with nothing to wait for says nothing of the steer.
   thread.answer("Refactored.")
-  await waitFor(() => m.host.notes.length === 1, { what: "the note" })
   const ended = await m.call("history", { codex: "codex 1", wait: 120 }, { steered })
   expect(ended).toMatchObject({ status: "idle" })
   expect(ended.note ?? "").not.toContain("ended early")
-})
-
-test("after a restart, a turn the driver was told runs on is still owed its note: the record keeps the key", async () => {
-  const m = made()
-  const { thread } = await started(m)
-  expect((await m.call("send", { codex: "codex 1", message: "Refactor it.", wait: 0 })).status).toBe("running")
-  const key = `codex:${thread.id}:2`
-  expect(readCodexRecord(m.host.recordDir(thread.id))).toMatchObject({ told: [{ key }], turn: { by: "minh" }, turns: 2 })
-  // The stop sent no note; the next office's actor sends one from the record, which says the stop cut the turn off.
-  await m.codex.suspend()
-  expect(m.host.notes).toEqual([])
-  expect(restoreHarnessNotes(m.host.root)).toEqual([
-    {
-      key, author: "codex 1",
-      text: "codex 1: its turn was stopped when the office stopped\nThe office has restarted since; codex_send " +
-        "continues the session where it was.",
-    },
-  ])
-  const r = made(m.host.root)
-  expect(readCodexRecord(r.host.recordDir(thread.id))!.told).toEqual([{ key }])
-  // The run's having it clears it.
-  r.codex.delivered(key)
-  expect(readCodexRecord(r.host.recordDir(thread.id))!.told).toBeUndefined()
-  // Turn numbers go on after the restart, so a later turn's note never reuses a key.
-  expect((await r.call("send", { codex: "codex 1", message: "Go on.", wait: 0 })).status).toBe("running")
-  r.host.threads[0]!.answer("Done.")
-  await waitFor(() => r.host.notes.length === 1, { what: "the note" })
-  expect(r.host.notes[0]!.key).toBe(`codex:${thread.id}:3`)
-})
-
-test("a later turn's note never takes the place of an earlier one not yet delivered: a restart sends both, as written", async () => {
-  const m = made()
-  const { thread } = await started(m)
-  await m.call("send", { codex: "codex 1", message: "Refactor it.", wait: 0 })
-  thread.answer("Refactored.")
-  await waitFor(() => m.host.notes.length === 1, { what: "the first note" })
-  await m.call("send", { codex: "codex 1", message: "Now the docs.", wait: 0 })
-  thread.answer("Docs written.")
-  await waitFor(() => m.host.notes.length === 2, { what: "the second note" })
-  // Neither reached the run (held after Esc, say) when the office stops.
-  const owed = m.host.notes.map(({ key, text }) => ({ key, text }))
-  expect(readCodexRecord(m.host.recordDir(thread.id))!.told).toEqual(owed)
-  await m.codex.suspend()
-  expect(restoreHarnessNotes(m.host.root)).toEqual(owed.map((note) => ({ ...note, author: "codex 1" })))
-  // One the run has goes; the other stays.
-  const r = made(m.host.root)
-  r.codex.delivered(owed[0]!.key)
-  expect(readCodexRecord(r.host.recordDir(thread.id))!.told).toEqual([owed[1]])
-  // A record keeps at most so many, the oldest going first.
-  for (let n = 0; n < OWED_MAX + 1; n++) {
-    await r.call("send", { codex: "codex 1", message: `Job ${n}.`, wait: 0 })
-    r.host.threads[0]!.answer(`Done ${n}.`)
-    await waitFor(() => r.host.notes.length === n + 1, { what: `note ${n}` })
-  }
-  const kept = readCodexRecord(r.host.recordDir(thread.id))!.told!
-  expect(kept).toHaveLength(OWED_MAX)
-  expect(kept.at(-1)!.key).toBe(r.host.notes.at(-1)!.key)
-})
-
-test("a record that owes a note with no text and names no turn under way says history reads how the turn ended", async () => {
-  const m = made()
-  const { thread } = await started(m)
-  await m.call("send", { codex: "codex 1", message: "Refactor it.", wait: 0 })
-  // A crash after the turn ended, before its note was written: a later office takes the record as it is.
-  const meta = path.join(m.host.recordDir(thread.id), "meta.json")
-  const file = JSON.parse(fs.readFileSync(meta, "utf8"))
-  delete file.turn
-  fs.writeFileSync(meta, JSON.stringify(file))
-  expect(restoreHarnessNotes(m.host.root)).toEqual([
-    {
-      key: `codex:${thread.id}:2`, author: "codex 1",
-      text: "codex 1: the office stopped before you were told how its turn ended\nCall codex_history on codex 1 to read it.",
-    },
-  ])
-})
-
-test("a turn that ends between a waiting call's reply and its return still gets its note", async () => {
-  const m = made()
-  const { thread } = await started(m)
-  await m.call("send", { codex: "codex 1", message: "Refactor it.", wait: 0 })
-  const steer = new AbortController()
-  const reading = m.call("history", { codex: "codex 1", wait: 120 }, { steered: steer.signal })
-  await Bun.sleep(20)
-  // The steer ends the wait and its reply is made; the turn ends before the call has returned.
-  steer.abort()
-  queueMicrotask(() => thread.answer("Refactored."))
-  const reply = await reading
-  expect(reply.status).toBe("running")
-  await waitFor(() => m.host.notes.length === 1, { what: "the note" })
-  await Bun.sleep(20)
-  expect(headings(m)).toEqual(["codex 1: the turn on `Refactor it.` completed"])
-})
-
-test("a reply made after the turn ended carries its end though it comes in pages: no note", async () => {
-  const m = made()
-  const { thread } = await started(m)
-  await m.call("send", { codex: "codex 1", message: "Write it all out.", wait: 0 })
-  const reading = m.call("history", { codex: "codex 1", wait: 120 })
-  await Bun.sleep(20)
-  thread.answer("y".repeat(PAGE_CHARS + 5_000))
-  const first = await reading
-  expect(first).toMatchObject({ status: "idle", more: true })
-  const second = await m.call("history", { codex: "codex 1" })
-  expect(second).toMatchObject({ status: "idle", more: false })
-  await Bun.sleep(50)
-  expect(m.host.notes).toEqual([])
-  expect(readCodexRecord(m.host.recordDir(thread.id))!.told).toBeUndefined()
 })

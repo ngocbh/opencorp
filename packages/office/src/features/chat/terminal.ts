@@ -1,20 +1,20 @@
 /** An employee's terminal: the pipes shell a main chat's commands run in, in its workspace's sandbox. Each shell is
  *  listed as the session's instrument, which the owner watches and stops, with its record in the session's
- *  `terminal/` folder (each command, who ran it, when, and its exit); every command goes through the office's gate of
- *  the run whose tools were last built (its mode, rules, Auto's check and cards), and acts on what that gate decided
- *  for it. Why a command ran or was refused is in that run's log. The note of a command the agent was told runs on,
- *  once it ends, goes to the session's actor (`onEnded`), and after a restart the actor holds a note of each one
- *  still owed (`restoreNotes`). */
+ *  `terminal/` folder (each command, who ran it, when, its yian call and its exit); every command goes through the
+ *  office's gate of the run whose tools were last built (its mode, rules, Auto's check and cards), and acts on what
+ *  that gate decided for it. Why a command ran or was refused is in that run's log. A command may run as a background
+ *  call (yian's), whose end reaches the run as its end note; one whose worker let it go and that ends with no call
+ *  waiting tells the session's actor (`onUnattached`), and after an office restart a re-attach of its call answers
+ *  from its shell's record (`recorded`). The owner's close of a shell tells the actor too (`onOwnerClose`), which
+ *  records it in the run as the owner's own act. */
 import fs from "node:fs"
 import path from "node:path"
 import { now } from "@opencorp/protocol"
 import type { Mode, Permissions, Where } from "../../runtime/permissions/policy.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { shellInstrument } from "../../tools/terminal/instrument.ts"
-import { clearTold, InstrumentRecord, readRecord, RecordError } from "../../tools/terminal/record.ts"
-import {
-  type CommandEnded, type CommandPlan, restoredNote, Terminal, type TerminalProfile, type TerminalShells,
-} from "../../tools/terminal/terminal.ts"
+import { InstrumentRecord, readRecord, type RecordedCommand, RecordError } from "../../tools/terminal/record.ts"
+import { type CommandPlan, Terminal, type TerminalProfile, type TerminalShells } from "../../tools/terminal/terminal.ts"
 import { newId } from "../../util/ids.ts"
 import { checkFolder, makePrivateFolder } from "../../util/private_files.ts"
 
@@ -23,34 +23,31 @@ import { checkFolder, makePrivateFolder } from "../../util/private_files.ts"
  *  reads back through the session's actor, whose own `where` is the terminal's. */
 const BASE: Where = { profile: "workspace", cwd: null, writable: [] }
 
-/** The notes a restart may have cost the session at `folder`: one (`restoredNote`) for each command of its terminal's
- *  records whose note the agent is still owed, oldest shell first, under that note's key, so a note the run already
- *  has is never sent twice, and signed by its shell's name. A record that can't be read gives none. */
-export function restoreNotes(folder: string): { text: string; key: string; author: string }[] {
+/** The command yian call `callId` ran in one of the terminal records in `folder`'s `terminal/`, and its shell's name;
+ *  null when none ran it. A record that can't be read holds none. */
+export function recordedCommand(
+  folder: string,
+  callId: string,
+): { readonly shell: string; readonly command: RecordedCommand } | null {
   const dir = path.join(folder, "terminal")
   let names: string[]
   try {
     names = fs.readdirSync(dir)
   } catch {
-    return []
+    return null
   }
-  const files = names.flatMap((name) => {
+  for (const name of names) {
+    let file: ReturnType<typeof readRecord>
     try {
-      const file = readRecord(path.join(dir, name))
-      return file === null ? [] : [file]
+      file = readRecord(path.join(dir, name))
     } catch (error) {
-      if (error instanceof RecordError) return []
+      if (error instanceof RecordError) continue
       throw error
     }
-  })
-  files.sort((a, b) => a.started.localeCompare(b.started))
-  return files.flatMap((file) =>
-    file.commands.flatMap((command) =>
-      command.told === undefined
-        ? []
-        : [{ text: restoredNote(file.name, command), key: command.told, author: file.name }],
-    ),
-  )
+    const command = file?.commands.find((c) => c.call === callId)
+    if (file != null && command !== undefined) return { shell: file.name, command }
+  }
+  return null
 }
 
 /** What an employee's terminal is made from; the agent sets none of it. */
@@ -68,6 +65,9 @@ export interface EmployeeTerminalOptions {
   mode(): Mode
 }
 
+/** A shell a person closed from their client: its id and name, and who closed it. */
+export type ClosedShell = { readonly id: string; readonly name: string; readonly by: string }
+
 /** A main chat's terminal, as its harness binds it (see the module). */
 export class EmployeeTerminal {
   readonly #terminal: Terminal
@@ -76,10 +76,10 @@ export class EmployeeTerminal {
   readonly #listed = new Set<string>()
   /** The permissions of the run whose tools were last built: they gate the agent's commands. */
   #permissions: Permissions | null = null
-  /** Who gets the notes of commands that ended: the session's actor. */
-  #onEnded: ((note: CommandEnded) => void) | null = null
-  /** The records of the shells it made, by shell id. */
-  readonly #records = new Map<string, InstrumentRecord>()
+  /** Who hears of a command that ended while no call waited on it: the session's actor. */
+  #onUnattached: (() => void) | null = null
+  /** Who hears of the owner's close of a shell: the session's actor. */
+  #onOwnerClose: ((shell: ClosedShell) => void) | null = null
 
   constructor(o: EmployeeTerminalOptions) {
     this.#o = o
@@ -88,24 +88,28 @@ export class EmployeeTerminal {
       driver: o.person,
       permissions: this.#forwarded(),
       shellHost: (name, profile) => this.#shellHost(name, profile),
-      ended: (note) => this.#onEnded?.(note),
+      background: true,
+      recorded: (callId) => recordedCommand(o.folder, callId),
+      unattached: () => this.#onUnattached?.(),
     })
   }
 
-  /** Gives `listener` (the session's actor) the note of each command the agent was told runs on, once it ends; it
-   *  replaces any listener before it. */
-  onEnded(listener: (note: CommandEnded) => void): void {
-    this.#onEnded = listener
+  /** Gives `listener` (the session's actor) each end of a command whose background call its worker let go, so the run
+   *  moves on and takes it; it replaces any listener before it. */
+  onUnattached(listener: () => void): void {
+    this.#onUnattached = listener
   }
 
-  /** The run has the note under `key` (`terminal:<shell id>:<n>`): the shell's record, this terminal's or one an
-   *  earlier office left, owes it no more, so a restart never sends it again. */
-  delivered(key: string): void {
-    const shell = /^terminal:([^:/]+):\d+$/.exec(key)?.[1]
-    if (shell === undefined) return
-    const record = this.#records.get(shell)
-    if (record?.running) record.untold(key)
-    else clearTold(path.join(this.#o.folder, "terminal", shell), key)
+  /** Gives `listener` (the session's actor) each shell a person closed from their client (`ownerClose`), once; it
+   *  replaces any listener before it. */
+  onOwnerClose(listener: (shell: ClosedShell) => void): void {
+    this.#onOwnerClose = listener
+  }
+
+  /** Whether yian call `callId` is a `run` this terminal ran, or one its records say an earlier office ran
+   *  (`Terminal.ran`): its re-attach only takes up that command. */
+  ran(callId: string): boolean {
+    return this.#terminal.ran(callId)
   }
 
   /** The model-facing tools: the `terminal` group. */
@@ -132,6 +136,12 @@ export class EmployeeTerminal {
   /** Cuts off the agent's calls now (`Terminal.interruptWaits`): the commands they waited on stop. */
   interruptWaits(): void {
     this.#terminal.interruptWaits()
+  }
+
+  /** The run of background call `callId` ended or was replaced: stops its command when its worker let it go
+   *  (`Terminal.stopDetached`). */
+  stopDetached(callId: string): void {
+    this.#terminal.stopDetached(callId)
   }
 
   /** Ends every shell and its record, and removes each listing. */
@@ -173,10 +183,11 @@ export class EmployeeTerminal {
     const record = new InstrumentRecord(path.join(records, id), {
       id, name, kind: "terminal", profile, driver: person, started: now(),
     })
-    this.#records.set(id, record)
     const terminal = this.#terminal
     const shell = () => terminal.shell(id)
-    const close = (by: string) => terminal.ownerClose(id, by)
+    const close = async (by: string) => {
+      if (await terminal.ownerClose(id, by)) this.#onOwnerClose?.({ id, name, by })
+    }
     const listing = shellInstrument({ sessionId, id, name, driver: person, profile, interactive: false, shell, close })
     instruments.add(sessionId, listing)
     this.#listed.add(id)

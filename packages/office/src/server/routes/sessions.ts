@@ -3,6 +3,9 @@
 import {
   Ack,
   Attachment,
+  BackgroundCalls,
+  CancelBackgroundReply,
+  CancelBackgroundRequest,
   CostCapRequest,
   CreateSessionRequest,
   DeliveryReply,
@@ -270,6 +273,31 @@ export async function interrupt(ctx: RequestContext, params: Params, body: unkno
   return { ok: true }
 }
 
+/** The background calls of the session's run still open, for the request's person, who must be one of the session's
+ *  people (`mayAct`): what Ctrl+X Ctrl+K would cancel. */
+export async function backgroundCalls(ctx: RequestContext, params: Params) {
+  const actor = harness(ctx, "GET /sessions/:id/background")
+  const by = actingPerson(ctx)
+  await mayAct(ctx, params.id!, by, "see the background calls of")
+  if (actor.backgroundCalls === undefined) throw new HttpError(422, "not_supported", NO_BACKGROUND)
+  return { calls: await harnessCall(() => actor.backgroundCalls!(params.id!)) }
+}
+
+/** Ctrl+X Ctrl+K, as the request's person, who must be one of the session's people (`mayAct`): cancel the background
+ *  calls of the session's run still open that the body names (those the first press listed), or every one, and say how
+ *  many. The reply goes on; Esc stops it. */
+export async function cancelBackground(ctx: RequestContext, params: Params, body: unknown) {
+  const { handles } = body as z.output<typeof CancelBackgroundRequest>
+  const actor = harness(ctx, "POST /sessions/:id/background/cancel")
+  const by = actingPerson(ctx)
+  await mayAct(ctx, params.id!, by, "cancel the background calls of")
+  if (actor.cancelBackground === undefined) throw new HttpError(422, "not_supported", NO_BACKGROUND)
+  return harnessCall(() => actor.cancelBackground!(params.id!, { by, handles }))
+}
+
+/** Why an office whose sessions leave no calls in the background refuses their routes. */
+const NO_BACKGROUND = "this office's sessions run no background calls"
+
 /**
  * Refused before anything else happens unless `by` is one of the people of session `id` (`checkAct`): a chat's
  * opener and the CEO at HEAD, the employee's approver (else 403 `not_your_chat`); an SOP or ask thread's person and the CEO (else 403
@@ -463,6 +491,15 @@ export const ROUTES: readonly Route<RequestContext>[] = [
     optionalBody: true,
     reply: Ack,
     handler: interrupt,
+  },
+  { method: "GET", path: "/sessions/:id/background", reply: BackgroundCalls, handler: backgroundCalls },
+  {
+    method: "POST",
+    path: "/sessions/:id/background/cancel",
+    body: CancelBackgroundRequest,
+    optionalBody: true,
+    reply: CancelBackgroundReply,
+    handler: cancelBackground,
   },
   { method: "POST", path: "/sessions/:id/end", reply: Ack, handler: end },
   { method: "POST", path: "/sessions/:id/continue", reply: Session, handler: continueSession },

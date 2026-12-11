@@ -5,6 +5,9 @@
 import {
   Ack,
   AnswerRequest,
+  BackgroundCalls,
+  CancelBackgroundReply,
+  CancelBackgroundRequest,
   InterruptRequest,
   Message,
   MessagePage,
@@ -129,6 +132,28 @@ export function localRoutes({ pingMs }: { pingMs?: number } = {}): Route<LocalCo
         const { seen } = body as z.output<typeof InterruptRequest>
         await harnessCall(() => ctx.host.interrupt({ seen, by: ctx.person }))
         return { ok: true }
+      },
+    },
+    // Ctrl+X Ctrl+K, checked as Esc is. The host's run moves no call to the background (`LocalHost.backgroundCalls`),
+    // so the TUI's press says there are none rather than failing.
+    {
+      method: "GET",
+      path: "/sessions/:id/background",
+      reply: BackgroundCalls,
+      handler: async (ctx, params) => {
+        stored(ctx, params)
+        return { calls: await harnessCall(() => ctx.host.backgroundCalls()) }
+      },
+    },
+    {
+      method: "POST",
+      path: "/sessions/:id/background/cancel",
+      body: CancelBackgroundRequest,
+      optionalBody: true,
+      reply: CancelBackgroundReply,
+      handler: (ctx, params) => {
+        stored(ctx, params)
+        return harnessCall(() => ctx.host.cancelBackground())
       },
     },
     {

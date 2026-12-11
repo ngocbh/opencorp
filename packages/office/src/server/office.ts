@@ -324,7 +324,8 @@ export class Office {
     clearTimeout(this.#pinTimer)
     this.#unlistenPins?.()
     await this.#pruning
-    await this.workers?.closeAll()
+    // Let go, not stopped: a run's background calls stay open, and the runs resume after a restart as after a crash.
+    await this.workers?.closeAll(undefined, { detach: true })
     for (const callback of [...this.onStop].reverse()) {
       try {
         await callback()

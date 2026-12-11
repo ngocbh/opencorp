@@ -16,7 +16,6 @@ import type {
   HarnessListing,
   HarnessThread,
   ThreadEvents,
-  TurnEnded,
 } from "../../../src/tools/harness/instrument.ts"
 import { MAX_LIVE } from "../../../src/tools/harness/instrument.ts"
 import type { SentImage } from "../../../src/tools/harness/user.ts"
@@ -74,7 +73,7 @@ class Host implements HarnessHost {
   readonly sessions: Session[] = []
   readonly listed = new Map<string, HarnessListing>()
   failOpen: Error | null = null
-  readonly notes: TurnEnded[] = []
+  readonly background = true
 
   label(author: string | null): string {
     return author === "minh" ? "@minh" : "Ngoc (owner)"
@@ -113,10 +112,6 @@ class Host implements HarnessHost {
     this.listed.delete(instrumentId)
   }
 
-  ended(note: TurnEnded): void {
-    this.notes.push(note)
-  }
-
   async images(): Promise<SentImage[]> {
     return []
   }
@@ -127,7 +122,11 @@ function made() {
   const tools = new ClaudeInstrument(host).tools()
   const call = async (name: keyof typeof tools, args: Record<string, unknown>) =>
     JSON.parse(String(await tools[name].call(args))) as Record<string, any>
-  return { host, tools, call }
+  let calls = 0
+  /** A call in background mode: its end, as yian takes it (`backgroundEnd`). */
+  const moving = (name: keyof typeof tools, args: Record<string, unknown>) =>
+    tools[name].call(args, { background: true, callId: `r/n/${++calls}/0` }) as Promise<{ reply: string; note: string }>
+  return { host, tools, call, moving }
 }
 
 /** A Bash call of Claude Code's that completed with `output`. */
@@ -173,8 +172,8 @@ test("the record is a claude record, Claude Code's words labelled Claude Code, a
 
 test("a command Claude Code refused reaches the employee's reply and the record as one line, and the turn completed, not failed", async () => {
   const m = made()
-  expect((await m.call("start", { message: "Run the eval.", wait: 0 })).status).toBe("running")
-  const [session] = m.host.sessions
+  const starting = m.moving("start", { message: "Run the eval." })
+  const session = await waitFor(() => m.host.sessions[0], { what: "the session" })
   // Claude Code's lines through the translator, as a session's are.
   const translator = new Translator(session!.id, (e) => {
     if (e.type === "message" || e.type === "part") session!.events.event(e)
@@ -191,9 +190,8 @@ test("a command Claude Code refused reaches the employee's reply and the record 
   ]) translator.line(line)
   session!.events.state("idle")
   const refused = `Claude Code refused \`${command}\`: ${why}`
-  await waitFor(() => m.host.notes.length === 1, { what: "the note" })
-  expect(m.host.notes[0]!.text.split("\n")[0]).toBe("claude 1: the turn on `Run the eval.` completed")
-  const reply = await m.call("history", { claude: "claude 1" })
+  expect((await starting).note.split("\n")[0]).toBe("claude 1: the turn on `Run the eval.` completed")
+  const reply = await m.call("history", { claude: "claude 1", from: 0 })
   expect(reply.output).toContainEqual({ author: "claude", text: `${refused}\n\nI'll run it in plain steps.` })
   const dir = m.host.recordDir(session!.id)
   expect(fs.readFileSync(path.join(dir, "conversation.log"), "utf8")).toContain(refused)
@@ -233,17 +231,16 @@ test(`a start past ${MAX_LIVE} live Claude Code sessions is refused, naming them
   expect(m.host.sessions).toHaveLength(MAX_LIVE)
 })
 
-test("a Claude Code turn a reply said runs on gets its note when it ends, signed claude 1, in Claude Code's words", async () => {
+test("a Claude Code turn in the background ends as its note, signed claude 1 turn, in Claude Code's words", async () => {
   const m = made()
-  expect((await m.call("start", { message: "Fix the build.", wait: 0 })).status).toBe("running")
-  const [session] = m.host.sessions
+  const starting = m.moving("start", { message: "Fix the build." })
+  const session = await waitFor(() => m.host.sessions[0], { what: "the session" })
+  await Bun.sleep(20)
+  expect(m.tools.start.onYield!("r/n/1/0")).toMatchObject({ label: "claude 1 turn" })
   session!.answer([bash("bun test", "12 pass"), { id: id(), type: "text", text: "All 12 pass." }])
-  await waitFor(() => m.host.notes.length === 1, { what: "the note" })
-  const [note] = m.host.notes
-  expect([note!.key, note!.session]).toEqual([`claude:${session!.id}:1`, "claude 1"])
-  expect(note!.text.split("\n")).toEqual([
+  expect((await starting).note.split("\n")).toEqual([
     "claude 1: the turn on `Fix the build.` completed",
-    expect.stringMatching(/^It ran for \d+s\. Claude Code's last message ends:$/),
+    "Claude Code's last message ends:",
     "```",
     "All 12 pass.",
     "```",

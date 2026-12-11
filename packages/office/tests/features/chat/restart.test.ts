@@ -186,7 +186,7 @@ test("an approval card survives an office restart, and Yes after it runs the com
   expect(o.office.store.getQuestion(q.id)!.status).toBe("consumed")
 })
 
-test("a restart while an approved command runs never runs it again: the agent reads yian's word that its outcome is unknown", async () => {
+test("a stop while an approved command runs never runs it again: the re-sent call answers from the shell's record", async () => {
   const fake = await fakeLlm()
   fake.script(shellCall("make deploy"), { content: "I'll check first." })
   const o = await chatOffice(fake)
@@ -205,7 +205,9 @@ test("a restart while an approved command runs never runs it again: the agent re
   await actor.restore()
   await waitFor(() => texts(o, sid).includes("I'll check first.") && status(o, sid) === "idle", { what: "the reply" })
   expect(o.pipes.commands).toHaveLength(1)
-  expect(lastAsked(fake, "The tool call was interrupted; its outcome is unknown.")).toBe(true)
+  // The call is resumable: the resumed run sends it again, and the terminal, which ran it, answers from its record.
+  expect(lastAsked(fake, "`make deploy` ended with no exit code: it was stopped when the office stopped")).toBe(true)
+  expect(lastAsked(fake, "The tool call was interrupted; its outcome is unknown.")).toBe(false)
   expect(o.office.store.getQuestion(q.id)!.status).toBe("consumed")
 })
 

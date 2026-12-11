@@ -564,6 +564,20 @@ test("an answer once End has begun is refused, and its command never runs", asyn
   expect(fs.existsSync(path.join(work, "a"))).toBe(false)
 })
 
+test("Ctrl+X Ctrl+K finds no background calls and cancels none, and once End has begun is refused as Esc is", async () => {
+  const fake = await fakeLlm()
+  const { host } = await startHost(fake)
+  await until(host, "idle")
+  expect([host.backgroundCalls(), host.cancelBackground()]).toEqual([[], { cancelled: 0 }])
+  const ending = host.end()
+  for (const call of [() => host.backgroundCalls(), () => host.cancelBackground()]) {
+    expect(thrown(call)).toMatchObject({ status: 409, code: "ending" })
+  }
+  await expect(host.interrupt()).rejects.toMatchObject({ status: 409, code: "ending" })
+  await ending
+  await host.ended
+})
+
 test("a feature's question card is never answered by a session rule", async () => {
   const fake = await fakeLlm()
   fake.script(

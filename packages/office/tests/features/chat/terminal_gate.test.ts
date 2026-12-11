@@ -101,28 +101,38 @@ test("No runs nothing, and the employee reads the approver's words", async () =>
   expect(madeBy(c)).toEqual([["pool_commit", ceo], ["node_step", ceo]])
 })
 
-test("a released command a crash cut off as it ran runs once: the employee reads that its outcome is unknown", async () => {
+test("a released command a crash cut off as it ran runs once: its call, sent again under its id, takes it up", async () => {
   const fake = await fakeLlm()
-  fake.script(shellCall("make deploy"), { match: "its outcome is unknown", content: "I'll check first." })
+  fake.script(shellCall("make deploy"), { match: "`make deploy` ended, exit 0", content: "Deployed." })
   const c = await chat(fake, "ask")
-  // The command runs until it is stopped.
+  // The command runs until the test ends it, or it is stopped.
+  let finish!: () => void
   c.o.pipes.run = (_command, signal) =>
-    new Promise((resolve) => signal.addEventListener("abort", () => resolve({ exit: null }), { once: true }))
+    new Promise((resolve) => {
+      finish = () => resolve({ exit: 0, output: "deployed\n" })
+      signal.addEventListener("abort", () => resolve({ exit: null }), { once: true })
+    })
   await c.actor.prompt("deploy it")
   const q = await card(c.o, c.sid, "approval")
   await c.actor.answer(q.id, YES, "option", { by: CEO })
   await waitFor(() => c.o.pipes.commands.length === 1, { what: "the command to run" })
-  c.o.registry.get(c.sid)!.kill()
-  await waitFor(() => texts(c.o, c.sid).includes("I'll check first.") && status(c.o, c.sid) === "idle", {
-    what: "the reply",
+  const killed = c.o.registry.get(c.sid)!
+  killed.kill()
+  // The run resumes: the gate passes the call it already ran, which waits for the same command.
+  await waitFor(() => c.o.registry.get(c.sid) !== undefined && c.o.registry.get(c.sid) !== killed, {
+    what: "the resumed worker",
   })
+  await Bun.sleep(300)
+  finish()
+  await waitFor(() => texts(c.o, c.sid).includes("Deployed.") && status(c.o, c.sid) === "idle", { what: "the reply" })
   expect(c.o.pipes.commands).toEqual(["make deploy"])
-  expect(lastAsked(fake, UNKNOWN)).toBe(true)
+  expect(lastAsked(fake, UNKNOWN)).toBe(false)
 })
 
 test("a command a crash cut off while the gate decided it never runs", async () => {
   const fake = await fakeLlm()
-  fake.script(shellCall("make deploy"), { match: "its outcome is unknown", content: "I'll ask again." })
+  // Sent again under its id, it ran nowhere: the gate decides it again, and can't hold it for a card.
+  fake.script(shellCall("make deploy"), { match: "it was cut off before it was approved", content: "I'll ask again." })
   // The office hasn't answered the gate when the worker dies.
   const original = ChatApprovals.prototype.gate
   let held = 0

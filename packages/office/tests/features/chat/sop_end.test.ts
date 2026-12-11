@@ -35,8 +35,10 @@ import {
   neverStarted,
   noWorkersLeft,
   running,
+  scriptedWorker,
   status,
   texts,
+  waitingResult,
 } from "./helpers.ts"
 
 setDefaultTimeout(90_000)
@@ -475,6 +477,76 @@ test("the delivery sends only to the thread's own starter, as its row names it, 
   await ends.deliver()
   await ends.deliverEnd(own)
   expect(sent).toHaveLength(1)
+})
+
+test("a starter's threads sign it by name while they may still send it: live, or ended with their end owed", () => {
+  const store = openStore()
+  const starter = store.createSession(session({ run_ids: ["run-1"] }))
+  const thread = (sop: string, over: Partial<SessionRecord>) =>
+    store.createSopThread(
+      session({
+        kind: "sop",
+        sop: { name: sop, inputs: {} },
+        started_from: { session_id: starter.id, run_id: "run-1", node_id: "work", trusted: true },
+        ...over,
+      }),
+    )
+  const live = thread("review", { status: "busy" })
+  const owed = thread("triage", { status: "ended", result: "Done." })
+  thread("summarize", { status: "ended", result: "Done.", result_delivered_at: now() })
+  // Another session's thread signs that session alone.
+  const other = store.createSession(session({ run_ids: ["run-2"] }))
+  const elsewhere = { session_id: other.id, run_id: "run-2", node_id: null, trusted: false }
+  thread("verdicts", { status: "busy", started_from: elsewhere })
+  expect(store.threadSigners(starter.id)).toEqual([live.name!, owed.name!])
+  expect(store.markEndDelivered(owed.id)).toBe(true)
+  store.updateSession(live.id, { status: "failed", result: "Failed: it broke." })
+  expect(store.threadSigners(starter.id)).toEqual([live.name!])
+  expect(store.markEndDelivered(live.id)).toBe(true)
+  expect(store.threadSigners(starter.id)).toEqual([])
+})
+
+test("a starter's worker hears its threads' names as they change, and each job it starts carries them", async () => {
+  const h = await office(await fakeLlm())
+  const workers = scriptedWorker(h)
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  const runId = h.store.getSession(chat.id)!.run_ids.at(-1)!
+  const first = workers[0]!
+  expect(first.job.background?.signers).toEqual([])
+  // A thread the chat's run started: its run's worker hears of it while it runs.
+  const thread = h.store.createSopThread(
+    Session.parse({
+      ...chat,
+      id: newId(),
+      kind: "sop",
+      status: "queued",
+      run_ids: [],
+      sop: { name: "summarize", inputs: {} },
+      started_from: { session_id: chat.id, run_id: runId, node_id: "work", trusted: true },
+    }),
+  )
+  await waitFor(() => first.signers.length === 1, { what: "the thread's name" })
+  expect(first.signers).toEqual([["summarize r1"]])
+  // The next job carries it.
+  first.handlers.result(first.worker, waitingResult(runId))
+  first.handlers.exited(first.worker, 0)
+  await waitFor(() => status(h, chat.id) === "idle" && !running(h.registry, chat.id), { what: "the chat at rest" })
+  const asked = h.harness.prompt(chat.id, "anything new?")
+  await waitFor(() => workers.length === 2, { what: "the prompt's job" })
+  const second = workers[1]!
+  expect(second.job.background?.signers).toEqual(["summarize r1"])
+  const message = second.job.deliver.find((d) => d.op === "send")!
+  second.handlers.deliverReply(second.worker, { type: "deliver_reply", id: message.id, seq: 5 })
+  await asked
+  // It ends: its end is owed, so it still signs; once the chat's run has its end, it signs no more.
+  h.store.updateSession(thread.id, { status: "ended", result: "Summed up." })
+  await waitFor(() => second.given().some((d) => d.op === "send" && d.key === endKey(thread.id)), { what: "the end" })
+  expect(second.signers).toEqual([])
+  const end = second.given().find((d) => d.op === "send" && d.key === endKey(thread.id))!
+  second.handlers.deliverReply(second.worker, { type: "deliver_reply", id: end.id, seq: 9 })
+  await delivered(h, thread.id)
+  await waitFor(() => second.signers.length === 1, { what: "the names after the end" })
+  expect(second.signers).toEqual([[]])
 })
 
 test("a starter that can't take the end now leaves it owed; one with no message inbox never marks it", async () => {

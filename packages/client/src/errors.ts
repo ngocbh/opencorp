@@ -111,6 +111,11 @@ export const isNotYourChat = (e: unknown) => e instanceof OfficeError && e.statu
 /** Whether `e` is an office's `404 no_route`: an office older than the route. */
 export const isMissingRoute = (e: unknown) => e instanceof OfficeError && e.status === 404 && e.code === "no_route"
 
+/** Whether `e` is a model switch's `409 background_open`: another connection starts a fresh run, which would stop the
+ *  employee's background calls, so the office asks for them to end or be cancelled first. */
+export const isBackgroundOpen = (e: unknown) =>
+  e instanceof OfficeError && e.status === 409 && e.code === "background_open"
+
 /** Whether `e` is a take-back's or a move's `409 already_read`: the run read the message first. */
 export const isAlreadyRead = (e: unknown) => e instanceof OfficeError && e.status === 409 && e.code === "already_read"
 

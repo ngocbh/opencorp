@@ -1,7 +1,8 @@
 /** The no-office host's routes, through the office's own pipeline: only the owner answers cards and sends keys, keys
- *  reach the shell and no log, the office's other routes aren't served, and only the host's token is taken. */
-import { expect, setDefaultTimeout, test } from "bun:test"
-import { type Message, MessagePage } from "@opencorp/protocol"
+ *  reach the shell and no log, Ctrl+X Ctrl+K's routes check what Esc's does, the office's other routes aren't served,
+ *  and only the host's token is taken. */
+import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
+import { BackgroundCalls, CancelBackgroundReply, type Message, MessagePage } from "@opencorp/protocol"
 import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
 import type { LocalHost } from "../../../src/server/local/host.ts"
@@ -205,4 +206,26 @@ test("a card's stop is Esc on its chat: only the owner's, and the call is answer
   expect(stopped.json()).toMatchObject({ id: card.id, answer_kind: "interrupted" })
   await until(host, "idle")
   expect(errorOf(await post(asOwner.sock, `/questions/${card.id}/stop`, {}))).toEqual([409, "not_open"])
+})
+
+test("Ctrl+X Ctrl+K's routes check what Esc's does, and its run has no background calls to list or cancel", async () => {
+  const fake = await fakeLlm()
+  const { host } = await startHost(fake)
+  await until(host, "idle")
+  const served = await serveLocal(host, { tmpdir: shortDir() })
+  onTestFinished(() => served.close())
+  const owner = bearer(served.token)
+  // The TUI's requests: the list, its cancel and Esc, each with the body the client sends.
+  const asEsc = [
+    (id: string) => request(served.socket, "GET", `/sessions/${id}/background`, { headers: owner }),
+    (id: string) => post(served.socket, `/sessions/${id}/background/cancel`, {}, owner),
+    (id: string) => post(served.socket, `/sessions/${id}/interrupt`, {}, owner),
+  ]
+  const [list, cancel] = asEsc
+  expect(BackgroundCalls.parse((await list!(host.id)).json())).toEqual({ calls: [] })
+  expect(CancelBackgroundReply.parse((await cancel!(host.id)).json())).toEqual({ cancelled: 0 })
+  for (const call of asEsc) expect(errorOf(await call("01JZZZZZZZZZZZZZZZZZZZZZZZ"))).toEqual([404, "not_found"])
+  expect((await post(served.socket, `/sessions/${host.id}/end`, {}, owner)).status).toBe(200)
+  await host.ended
+  for (const call of asEsc) expect(errorOf(await call(host.id))).toEqual([409, "not_live"])
 })

@@ -18,7 +18,7 @@ import { type FakeSsh, type FakeSshBehavior, installFakeSsh } from "../../../src
 import { InstrumentRecord, readRecord, type RecordFile } from "../../../src/tools/terminal/record.ts"
 import type { ShellState } from "../../../src/tools/terminal/shell.ts"
 import {
-  type CommandEnded, decidedFor, Terminal, type TerminalHost, type TerminalShells,
+  decidedFor, Terminal, type TerminalHost, type TerminalShells,
 } from "../../../src/tools/terminal/terminal.ts"
 import { goldenPolicy, goldenSshPolicy } from "../../runtime/sandbox/helpers.ts"
 
@@ -131,24 +131,33 @@ export function plainShells(dir: string, fake?: FakeSsh, cwd = dir): Extract<Ter
 }
 
 /** A terminal driven by `@minh` in a fresh folder, its shells' records in `<dir>/record-<id>`, over plain PTYs there
- *  unless `shells` says otherwise; with `notes`, it keeps each note of a command that ended in `notes`. The test's end closes it, then removes the folder. */
+ *  unless `shells` says otherwise; with `background`, its `run` may move to the background, and it counts each end of
+ *  a command whose call was let go (`unattached`). `records` is where it looks up a command an earlier office ran, by
+ *  call id (by default its own folder). The test's end closes it, then removes the folder. */
 export function openTerminal(o: {
   perms: Permissions
   fake?: FakeSsh
   shells?: (dir: string) => TerminalShells
-  notes?: boolean
+  background?: boolean
+  records?: string
 }) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oc-term-")))
   const live = new Map<string, Uint8Array[]>()
   const states = new Map<string, ShellState[]>()
-  const notes: CommandEnded[] = []
+  const unattached = { count: 0 }
   let made = 0
   let calls = 0
   const host: TerminalHost = {
     shells: o.shells?.(dir) ?? plainShells(dir, o.fake),
     driver: "@minh",
     permissions: o.perms,
-    ...(o.notes ? { ended: (note: CommandEnded) => void notes.push(note) } : {}),
+    ...(o.background
+      ? {
+          background: true,
+          unattached: () => void (unattached.count += 1),
+          recorded: (callId: string) => recordedIn(o.records ?? dir, callId),
+        }
+      : {}),
     shellHost: (name, profile) => {
       const id = `sh_${++made}`
       const record = new InstrumentRecord(path.join(dir, `record-${id}`), {
@@ -169,21 +178,34 @@ export function openTerminal(o: {
   return {
     terminal,
     dir,
-    /** The notes the host got of commands that ended, in order. */
-    notes,
+    tools,
+    /** How many ends of commands whose calls were let go the host heard of. */
+    unattached,
     /** Calls tool `name` with `args`, as yian would: with a fresh call id unless given, its signal, the agent's
-     *  interrupt and its steer signal, through the permissions' gate, when they have one, first. */
+     *  interrupt and its steer signal, its attempt and whether it is in background mode, through the permissions'
+     *  gate, when they have one, first. */
     call: async (
       name: keyof typeof tools,
       args: Record<string, unknown>,
-      options: { callId?: string; signal?: AbortSignal; interrupted?: AbortSignal; steered?: AbortSignal } = {},
+      options: {
+        callId?: string
+        signal?: AbortSignal
+        interrupted?: AbortSignal
+        steered?: AbortSignal
+        attempt?: number
+        background?: boolean
+      } = {},
     ) => {
       const callId = options.callId ?? `r/n/${++calls}/0`
       const signal = options.signal ? { signal: options.signal } : {}
       const interrupted = options.interrupted ? { interrupted: options.interrupted } : {}
       const steered = options.steered ? { steered: options.steered } : {}
+      const more = {
+        ...(options.attempt === undefined ? {} : { attempt: options.attempt }),
+        ...(options.background === undefined ? {} : { background: options.background }),
+      }
       const out = gate === undefined ? null : await gate.decide(terminal, name, args, callId, options.signal)
-      return out !== null ? out : tools[name].call(args, { callId, ...signal, ...interrupted, ...steered })
+      return out !== null ? out : tools[name].call(args, { callId, ...signal, ...interrupted, ...steered, ...more })
     },
     /** The owner's Yes to held call `callId`: yian releases it, and the call is made again under its id, with its
      *  signal and its steer signal when given. */
@@ -200,6 +222,16 @@ export function openTerminal(o: {
     /** Shell `id`'s record. */
     record: (id: string): RecordFile => readRecord(path.join(dir, `record-${id}`))!,
   }
+}
+
+/** The command yian call `callId` ran in a record under `dir`, and its shell's name; null when none did. */
+function recordedIn(dir: string, callId: string) {
+  for (const name of fs.readdirSync(dir).filter((each) => each.startsWith("record-"))) {
+    const file = readRecord(path.join(dir, name))
+    const command = file?.commands.find((c) => c.call === callId)
+    if (file != null && command !== undefined) return { shell: file.name, command }
+  }
+  return null
 }
 
 /** A reply as the model reads it. */

@@ -8,12 +8,13 @@ import { samePick, useLocal, type ModelPick } from "../context/local"
 import { useOffice } from "../context/office"
 import { useRoute } from "../context/route"
 import { useTheme } from "../context/theme"
-import { sessionModel } from "@opencorp/client"
+import { isBackgroundOpen, sessionModel } from "@opencorp/client"
 import { useDialog } from "../ui/dialog"
 import { DialogPrompt } from "../ui/dialog-prompt"
 import { DialogSelect, type DialogSelectOption, type DialogSelectRef } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
 import { errorMessage } from "../util/error"
+import { display } from "../util/printable"
 import { DialogConnect } from "./dialog-connect"
 
 /** A row's value: a model on a connection, or `model: null` for typing a model name there. */
@@ -169,14 +170,44 @@ export function DialogModel(props: { connection?: string }) {
     try {
       await office.client.sessions.setModel(id, pick)
     } catch (e) {
+      if (isBackgroundOpen(e)) askBackground(id, pick, errorMessage(e))
+      else toast.error(e)
+      return
+    } finally {
+      switching = false
+    }
+    switched(pick)
+  }
+
+  function switched(pick: ModelPick) {
+    local.model.pick(pick)
+    dialog.clear()
+    toast.show({ variant: "success", message: `Next reply uses ${pick.connection}/${pick.model}` })
+  }
+
+  /** The office refused the switch to another connection with `why`: the employee's background calls run, which the
+   *  fresh run it starts would stop. The person cancels them and switches, or keeps them, the chat staying where it is
+   *  until they switch again. */
+  function askBackground(id: string, pick: ModelPick, why: string) {
+    dialog.replace(() => <DialogBackgroundOpen message={why} onCancel={() => void cancelAndSwitch(id, pick)} />)
+  }
+
+  async function cancelAndSwitch(id: string, pick: ModelPick) {
+    if (switching) return
+    switching = true
+    try {
+      await office.client.sessions.cancelBackground(id)
+      await office.client.sessions.setModel(id, pick)
+    } catch (e) {
+      // Another call went to the background meanwhile: the person chooses again, over what runs now.
+      if (isBackgroundOpen(e)) return askBackground(id, pick, errorMessage(e))
+      dialog.clear()
       toast.error(e)
       return
     } finally {
       switching = false
     }
-    local.model.pick(pick)
-    dialog.clear()
-    toast.show({ variant: "success", message: `Next reply uses ${pick.connection}/${pick.model}` })
+    switched(pick)
   }
 
   return (
@@ -209,6 +240,34 @@ export function DialogModel(props: { connection?: string }) {
           onTrigger: () => dialog.replace(() => <DialogConnect />),
         },
       ]}
+    />
+  )
+}
+
+/** A switch to another connection the office refused while the employee's background calls run: its `message`, and
+ *  the two ways on, cancel them and switch (`onCancel`), or keep them, which closes the dialog and changes nothing. */
+function DialogBackgroundOpen(props: { message: string; onCancel: () => void }) {
+  const dialog = useDialog()
+  const { theme } = useTheme()
+  return (
+    <DialogSelect<"cancel" | "keep">
+      title="Background calls running"
+      titleView={
+        <box flexShrink={1} gap={1}>
+          <text fg={theme.text} attributes={TextAttributes.BOLD}>
+            Background calls running
+          </text>
+          <text fg={theme.textMuted} wrapMode="word">
+            {display(props.message)}
+          </text>
+        </box>
+      }
+      renderFilter={false}
+      options={[
+        { title: "Cancel them and switch", value: "cancel" },
+        { title: "Keep them", value: "keep", description: "switch later, once they end" },
+      ]}
+      onSelect={(option) => (option.value === "cancel" ? props.onCancel() : dialog.clear())}
     />
   )
 }

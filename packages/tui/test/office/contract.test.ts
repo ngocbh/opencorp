@@ -5,6 +5,8 @@ import { officeFetch, seg } from "@opencorp/client"
 import { startOffice, type TestOffice } from "@opencorp/office/testing/office"
 import {
   Ack,
+  BackgroundCalls,
+  CancelBackgroundReply,
   ConnectionList,
   HireResponse,
   HqStatus,
@@ -344,6 +346,52 @@ const STEPS: Step[] = [
     pick: (r) => r,
   },
   {
+    name: "the chat's background calls",
+    method: "GET",
+    path: (c) => `/sessions/${c.id}/background`,
+    idle: true,
+    schema: BackgroundCalls,
+    pick: (r) => r,
+  },
+  {
+    name: "cancel the chat's background calls",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/background/cancel`,
+    schema: CancelBackgroundReply,
+    pick: (r) => r,
+  },
+  // A named call that isn't open is skipped, not refused: it may have ended since the first press listed it.
+  {
+    name: "cancel a background call the chat doesn't have open",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/background/cancel`,
+    body: () => ({ handles: ["01JF3Q8Z5V7W2X4Y6Z8A0B1C2D/reply/1/0"] }),
+    schema: CancelBackgroundReply,
+    pick: (r) => r,
+  },
+  {
+    name: "cancel the chat's background calls with a bad body",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/background/cancel`,
+    body: () => ({ handles: [] }),
+    message: true,
+    refused: { status: 422, error: "invalid_body" },
+  },
+  // The body is checked before the session is looked up.
+  {
+    name: "cancel with a bad body the background calls of a session neither office has",
+    method: "POST",
+    path: () => `/sessions/${NO_SESSION}/background/cancel`,
+    body: () => ({ handles: [] }),
+    refused: { status: 422, error: "invalid_body" },
+  },
+  { name: "the background calls of a session neither office has", method: "GET", path: () => `/sessions/${NO_SESSION}/background` },
+  {
+    name: "cancel the background calls of a session neither office has",
+    method: "POST",
+    path: () => `/sessions/${NO_SESSION}/background/cancel`,
+  },
+  {
     name: "keys to an instrument neither office has",
     method: "POST",
     path: (c) => `/sessions/${c.id}/instruments/${NO_INSTRUMENT}/keys`,
@@ -452,6 +500,22 @@ const STEPS: Step[] = [
     token: ANN_TOKEN,
     message: true,
     refused: { status: 403, error: "not_allowed" },
+  },
+  {
+    name: "the chat's background calls, as a person off minh's chain",
+    method: "GET",
+    path: (c) => `/sessions/${c.id}/background`,
+    token: ANN_TOKEN,
+    message: true,
+    refused: { status: 403, error: "not_your_chat" },
+  },
+  {
+    name: "cancel the chat's background calls, as a person off minh's chain",
+    method: "POST",
+    path: (c) => `/sessions/${c.id}/background/cancel`,
+    token: ANN_TOKEN,
+    message: true,
+    refused: { status: 403, error: "not_your_chat" },
   },
   // Ann still chats with minh, but in her own chat neither reads the forms of his SOPs nor starts one.
   {

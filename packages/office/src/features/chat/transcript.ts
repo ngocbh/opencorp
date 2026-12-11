@@ -81,10 +81,10 @@ interface Send {
   by?: string | null
 }
 
-/** The key of an instrument's note, as the office sends it: the shell's or the Codex or Claude Code session's id, the
- *  command's or turn's number there, then, for a note sent again, more. Only the office sends under a key, so it marks
- *  the note as the instrument's. */
-const NOTE_KEY = /^(?:terminal|codex|claude):([0-9A-HJKMNP-TV-Z]{26}):\d+(?::|$)/
+/** The key of a background call's note, as yian sends it: the call's handle, then what the note is (its end, a lost
+ *  note, a note it sent while it ran, or one sent again). Only yian sends under it, so it marks the note as that call's,
+ *  signed by its label (`shell 1 cmd 2`, `codex 1 turn 1`). */
+const NOTE_KEY = /^background:([^:]+):/
 
 /** A step a node recorded: as the log holds it (ints as bigints) when folded, then the copy `slim` keeps. */
 type Step = Readonly<Record<string, unknown>>
@@ -1231,8 +1231,8 @@ function assistantMessage(sessionId: string, runId: string, seq: number, at: str
 
 /** The user message of `send` in the run `runId`, under the runs folder `runs`: its last text part, since earlier ones
  *  are the turn's context, but never its images' label (`writtenText`), then a file part for each of its images, as
- *  its file in the run is now. A send under an instrument's note key (`NOTE_KEY`) is that instrument's note, signed by
- *  it; any other names its human author.
+ *  its file in the run is now. A send under a background call's note key (`NOTE_KEY`) is that call's note, signed by
+ *  its label, its handle as the instrument's id; any other names its human author.
  *  `unread` says it still waits in the run's inbox, or in its queue for a send that went there (`queued`). */
 export function userMessage(sessionId: string, runId: string, send: Send, unread: boolean, runs: string): Message {
   const id = messageId(runId, send.seq)

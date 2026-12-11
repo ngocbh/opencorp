@@ -38,7 +38,9 @@ test("a shell's state, output and size reach the registry; keys, Ctrl-C and a cl
         profile,
         interactive: terminal.interactive,
         shell: () => terminal.shell(id),
-        close: (by) => terminal.ownerClose(id, by),
+        close: async (by) => {
+          await terminal.ownerClose(id, by)
+        },
       })
       registry.add(SESSION, listing)
       return {

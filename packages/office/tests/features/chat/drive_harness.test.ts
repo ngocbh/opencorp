@@ -256,7 +256,7 @@ test.each(["codex", "claude"] as const)(
 )
 
 test.each(["codex", "claude"] as const)(
-  "a resumed SOP never sends a %s call a crash cut off again; the driver reads its outcome is unknown and checks",
+  "a resumed SOP never sends a %s call a crash cut off again: sent again, it reads the turn it started, and the driver checks",
   async (kind) => {
     const fake = await fakeLlm()
     const r = await rig(kind)
@@ -273,7 +273,11 @@ test.each(["codex", "claude"] as const)(
     const resumed = handlers(kind, r.instrument)
     await run(advanceJob(job, { log }), resumed, { env: fake.env() })
     expect(resumed.outcome).toMatchObject({ status: "succeeded", output: "It was already fixed." })
-    expect(toolResult(fake, 2, "c1")).toContain("its outcome is unknown")
+    // The start is resumable: sent again under its id, it takes up the turn it started rather than send again.
+    const again = JSON.parse(toolResult(fake, 2, "c1"))
+    expect(again).toMatchObject({ [kind]: `${kind} 1`, status: "idle" })
+    expect(again.note).toStartWith(`${kind} 1: the turn on \`${TASK}\` completed`)
+    expect(again.note).toContain("The build is fixed.")
     // The driver read the session it had started rather than start another: what the harness did is there.
     expect(toolResult(fake, 3, "c2")).toContain("The build is fixed.")
     expect([r.sessions(), r.messages()]).toEqual([1, 1])
@@ -330,7 +334,9 @@ test.each(["codex", "claude"] as const)(
     const resumed = handlers(kind, r.instrument)
     await run(advanceJob(job, { log }), resumed, { env: fake.env() })
     expect(resumed.outcome).toMatchObject({ status: "succeeded", output: "It was already fixed." })
-    expect(toolResult(fake, 2, "c1")).toContain("its outcome is unknown")
+    // Sent again under its id, the start answers from the session's record: its turn's end, from before the restart.
+    expect(toolResult(fake, 2, "c1")).toStartWith(`${kind} 1: the turn on \`${TASK}\` completed`)
+    expect(toolResult(fake, 2, "c1")).toContain("The build is fixed.")
     expect(toolResult(fake, 3, "c2")).toContain("The build is fixed.")
     expect([r.sessions(), r.resumes(), r.messages()]).toEqual([1, 0, 1])
   },

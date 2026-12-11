@@ -145,7 +145,7 @@ test("an employee who doesn't use the codex harness is told so, and no session s
   expect(h.office.instruments.list(chat.id)[0]).toMatchObject({ status: "failed" })
 })
 
-test("Esc in the chat reaches a running Codex turn through the call's interrupt, and the call replies with it", async () => {
+test("Esc in the chat moves a running Codex turn's call to the background, and the turn and its command go on", async () => {
   const fake = await fakeLlm()
   fake.script({ tool_calls: [{ name: "codex_start", arguments: { message: "Fix the build.", wait: 120 } }] })
   const h = await makeHarness(fake, { codex: true })
@@ -158,18 +158,14 @@ test("Esc in the chat reaches a running Codex turn through the call's interrupt,
   })
   const command = await running(h.codex!)
   await h.harness.interrupt(s.id)
-  await waitFor(() => h.codex!.fake.calls("turn/interrupt").length === 1, { what: "Codex's interrupt" })
-  // The command the turn ran stops with it.
-  await waitFor(command.gone, { what: "Codex's command to stop" })
-  expect(h.codex!.fake.calls("thread/backgroundTerminals/terminate")).toEqual([{ threadId: "thr_1", processId: "p1" }])
   await waitFor(() => h.store.getSession(s.id)?.status === "idle", { what: "the chat's turn to end" })
   const log = fs.readFileSync(path.join(h.office.paths.runs, h.store.getSession(s.id)!.run_ids.at(-1)!, "log.jsonl"), "utf8")
-  // The call's own reply, with what Codex said before the interrupt, is what the run recorded.
-  expect(log).toContain("Reading the build files.")
-  expect(log).toContain("[interrupted]")
-  expect(log).toContain("The owner interrupted you (Esc)")
-  expect(h.office.instruments.list(s.id).find((i) => i.id === listed.id)?.status).toBe("idle")
-  // The agent ended interrupted: no model call came after the tool's reply.
+  // The call moved, signed by its session's turns; Codex's turn and its command run on.
+  expect(log).toContain("Still running in the background as `codex 1 turn 1`")
+  expect(h.codex!.fake.calls("turn/interrupt")).toEqual([])
+  expect(command.gone()).toBe(false)
+  expect(h.office.instruments.list(s.id).find((i) => i.id === listed.id)?.status).toBe("running")
+  // The agent ended interrupted: no model call came after the call moved.
   expect(fake.requests()).toHaveLength(1)
 })
 
@@ -204,31 +200,30 @@ function noTurnRuns(h: Awaited<ReturnType<typeof codexTurn>>["h"], chat: string)
   return listed !== undefined && listed.status !== "running" && listed.status !== "starting"
 }
 
-test("a worker that dies while the employee waits on Codex stops the Codex turn it started", async () => {
+test("a worker that dies while the employee waits on Codex lets its call go: the turn goes on, sent once", async () => {
   const { h, s } = await codexTurn()
   await waitFor(() => h.office.instruments.list(s.id).find((i) => i.status === "running"), { what: "Codex's turn" })
   const command = await running(h.codex!)
   h.registry.get(s.id)!.kill()
-  await waitFor(() => h.codex!.fake.calls("turn/interrupt").length === 1, { what: "Codex's interrupt" })
-  await waitFor(() => noTurnRuns(h, s.id), { what: "the turn's end" })
-  await waitFor(command.gone, { what: "Codex's command to stop" })
+  // The run resumes, and its call, sent again under its id, takes up the same turn.
+  await waitFor(() => h.registry.get(s.id) !== undefined, { what: "the resumed worker" })
+  await Bun.sleep(500)
+  expect(h.codex!.fake.calls("turn/interrupt")).toEqual([])
+  expect(h.codex!.fake.calls("turn/start")).toHaveLength(1)
+  expect(command.gone()).toBe(false)
+  expect(noTurnRuns(h, s.id)).toBe(false)
 })
 
-test("a cost-cap stop while the employee waits on Codex stops the Codex turn, so it spends nothing more", async () => {
-  // The reply that calls codex_start costs $6, over the company's $5 cap: the cap stops the run while the office's
-  // gate decides the call, as the call starts, or as its turn runs.
+test("at the cost cap the reply is cut, never the Codex turn its call runs in the background", async () => {
+  // The reply that calls codex_start costs $6, over the company's $5 cap: the cap cuts the reply, and the call moves.
   const { h, s } = await codexTurn({ usage: { prompt_tokens: 6, completion_tokens: 1 } })
   await waitFor(() => h.store.getSession(s.id)?.capped === true, { what: "the cap" })
-  const stopped = () => h.registry.get(s.id) === undefined || h.registry.get(s.id)!.parked
-  await waitFor(stopped, { timeout: 20_000, what: "the cap's stop" })
-  const settled = () => h.office.instruments.list(s.id).length === 0 || noTurnRuns(h, s.id)
-  await waitFor(settled, { timeout: 20_000, what: "no Codex turn to run on" })
-  // No session started; or its turn was interrupted, or it stopped before its message went.
-  const listed = h.office.instruments.list(s.id)
-  expect(listed.length).toBeLessThanOrEqual(1)
-  const sent = h.codex!.fake.calls("turn/start").length
-  expect(sent === 0 || h.codex!.fake.calls("turn/interrupt").length === 1).toBe(true)
-  expect(listed.every((instrument) => instrument.status !== "running")).toBe(true)
+  const rested = () => h.registry.get(s.id) === undefined || h.registry.get(s.id)!.parked
+  await waitFor(rested, { timeout: 20_000, what: "the run at rest" })
+  // Nothing stopped the run: its log has no stop, and the Codex turn its call started runs on.
+  const log = fs.readFileSync(path.join(h.office.paths.runs, h.store.getSession(s.id)!.run_ids.at(-1)!, "log.jsonl"), "utf8")
+  expect(log).not.toContain('"kind":"run_stopped"')
+  expect(h.codex!.fake.calls("turn/interrupt")).toEqual([])
 })
 
 test("after an office restart, history reads the Codex session's record, and send resumes its thread", async () => {

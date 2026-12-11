@@ -8,13 +8,25 @@ export const STOP_REASON = "the office stopped the run"
 
 const emptyParameters = (): Record<string, unknown> => ({ type: "object", properties: {} })
 
+/** How a tool's calls may move to the background, in seconds, as yian's `background:` option takes it: how long a
+ *  call runs before it moves unless it asks (`wait`), the longest it may ask (`max_wait`), and the longest it runs
+ *  (`time_limit`, null for none). */
+export const ToolBackground = z.strictObject({
+  wait: z.number().min(0),
+  max_wait: z.number().positive(),
+  time_limit: z.number().positive().nullable(),
+})
+export type ToolBackground = z.output<typeof ToolBackground>
+
 /** A tool the office serves over the channel, as the model sees it; `resumable` when a call sent again with its call
- *  id can't act twice, so yian may resend one a crash or stop cut off. */
+ *  id can't act twice, so yian may resend one a crash or stop cut off, or re-attach one an exited worker left in the
+ *  background; `background` when an agent that sets `background_tools` may move its calls to the background. */
 export const ToolSpec = z.strictObject({
   name: z.string(),
   description: z.string().default(""),
   parameters: z.record(z.string(), z.unknown()).default(emptyParameters),
   resumable: z.boolean().optional(),
+  background: ToolBackground.optional(),
 })
 export type ToolSpec = z.output<typeof ToolSpec>
 
@@ -54,7 +66,8 @@ export function byPerson(handle: string | null | undefined): { by?: DeliveryBy }
  *  open it before the run's next take, and `until: "now"` only those reading it now. `seen`, when given, is the seq of
  *  the last record the person's view showed, raised to their own newest send after it (`by`'s): when a take came
  *  after it, the turn they meant is over, only its agents still reading are cut, and with none nothing is appended
- *  (`seq: null`, `turn_over`). */
+ *  (`seq: null`, `turn_over`). A `cancel_background` cancels the background calls of `inbox` that `handles` names,
+ *  else every open one (yian's `cancelBackground`), and its reply lists those it cancelled (`handles`). */
 export const Delivery = z.discriminatedUnion("op", [
   z.strictObject({
     id: deliveryId,
@@ -96,8 +109,30 @@ export const Delivery = z.discriminatedUnion("op", [
     by: DeliveryBy.optional(),
   }),
   z.strictObject({ id: deliveryId, op: z.literal("cancel") }),
+  z.strictObject({
+    id: deliveryId,
+    op: z.literal("cancel_background"),
+    inbox: z.string(),
+    handles: z.array(z.string().min(1)).min(1).readonly().optional(),
+    by: DeliveryBy.optional(),
+  }),
 ])
 export type Delivery = z.output<typeof Delivery>
+
+/** Whom a run's background calls may not sign as (yian's `background` option): the `people` a label may not read as,
+ *  the label stems kept for the tools named (`reserved`, by stem), and the labels others sign the run's inboxes with
+ *  as the job starts (`signers`: the SOP threads started from its session that may still send it their end or a
+ *  question), which a `signers` frame replaces while the worker runs or is parked. */
+export const BackgroundLabels = z.strictObject({
+  people: z.array(z.string().min(1)),
+  reserved: z.record(z.string().min(1), z.array(z.string().min(1))),
+  signers: z.array(z.string().min(1)),
+})
+export type BackgroundLabels = z.output<typeof BackgroundLabels>
+
+/** The office's frame that gives a worker the labels others sign its run's inboxes with now, in place of its job's
+ *  `background.signers`. */
+export const SignersFrame = z.strictObject({ type: z.literal("signers"), labels: BackgroundLabels.shape.signers })
 
 /** The run of the same session a fresh `chat` run replaces: its log, the env that run had, whether to cancel it. */
 export const Seed = z.strictObject({ log: absolute, env: z.record(z.string(), z.string()), cancel: z.boolean() })
@@ -125,7 +160,11 @@ export const MESSAGE_MOVED = "message_moved"
  * memory of the name, on the run call and every `advance`; `writable` names those of them whose changes and undos the
  * worker sends to the office, which takes them only for a memory it bound writable. With `keep`, a worker whose run
  * call comes back `waiting` stays up for the run's next `advance` job (`serve` says how); a `check` or `classify` job
- * never keeps. A `Job` holds the provider key in `llm_config`, so it is never logged.
+ * never keeps. `background` names whom the run's background calls may not sign as, the labels others sign its inboxes
+ * with as it starts among them; the worker then tells the office of each background note that lands (a `background`
+ * frame). With `hold_notes`, the worker holds the run's background
+ * notes (yian's `holdNotes`) before its run call, until a `release_notes` frame. A `Job` holds the provider key in
+ * `llm_config`, so it is never logged.
  */
 export const Job = z
   .strictObject({
@@ -153,6 +192,8 @@ export const Job = z
     advance: z.boolean().default(true),
     seed: Seed.nullable().default(null),
     keep: z.boolean().default(false),
+    background: BackgroundLabels.nullable().default(null),
+    hold_notes: z.boolean().default(false),
   })
   .refine((job) => job.advance || job.kind === "advance", {
     message: "advance false needs kind advance",
@@ -193,18 +234,24 @@ export function personFlow(handle: string, main: string): string {
   return `people/${handle}/${main}`
 }
 
-/** What an office tool declares about itself: for the model, and `resumable` when its call id keys what it does. */
+/** What an office tool declares about itself: for the model, `resumable` when its call id keys what it does, and
+ *  `background` when its calls may move to the background. */
 export interface DeclaredTool {
   readonly description?: string
   readonly parameters?: Record<string, unknown>
   readonly resumable?: boolean
+  readonly background?: ToolBackground
 }
 
 /** The spec a worker needs to offer `tool` under `name`: the declared description and JSON Schema, unchanged, and
- *  `resumable` when it is. */
+ *  `resumable` and `background` when it has them. */
 export function toolSpec(name: string, tool: DeclaredTool): ToolSpec {
   const spec = { name, description: tool.description ?? "", parameters: tool.parameters ?? emptyParameters() }
-  return tool.resumable === true ? { ...spec, resumable: true } : spec
+  return {
+    ...spec,
+    ...(tool.resumable === true ? { resumable: true } : {}),
+    ...(tool.background === undefined ? {} : { background: { ...tool.background } }),
+  }
 }
 
 /** `Job.groups` for office tool groups given as `{group: {tool name: tool}}`, in key order. */

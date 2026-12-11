@@ -329,29 +329,6 @@ test("Esc on an SOP thread whose agents read no steer inbox stops nothing", asyn
   expect(h.store.getSession(thread.id)!).toMatchObject({ result: "Summed up.", interrupted_by: null })
 })
 
-test("a note goes to the thread's message inbox, and is dropped when it has none", async () => {
-  const fake = await fakeLlm()
-  fake.script({ content: "Summed up.", hold: true })
-  const h = await office(fake)
-  // Stored as the harness stores one, its actor in hand.
-  const review = await stored(h, "review", { change: "PR 12" })
-  const actor = makeActor(h, review.id, { spec: (session) => h.harness.spec(session) })
-  await actor.start()
-  await until(h, review.id, "idle")
-  actor.note("make test exited 0", "terminal:shell 1:1", "shell 1")
-  await waitFor(() => sends(h, review.id).length === 1, { what: "the note" })
-  expect(sends(h, review.id)).toEqual([["messages", "terminal:shell 1:1", null]])
-  const summary = await stored(h, "summarize", { task: "Sum up." })
-  const quiet = makeActor(h, summary.id, { spec: (session) => h.harness.spec(session) })
-  await quiet.start()
-  await fake.waitForRequests(1)
-  quiet.note("make test exited 0", "terminal:shell 1:1", "shell 1")
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  fake.release()
-  await until(h, summary.id, "ended")
-  expect(sends(h, summary.id)).toEqual([])
-})
-
 /** A `starting` thread of minh's SOP `sop` with `inputs`, opened by the CEO in the office's folder at the company's
  *  HEAD, stored as `startSop` stores one. */
 async function stored(h: HarnessOffice, sop: string, inputs: Record<string, unknown>): Promise<SessionRecord> {
@@ -397,8 +374,9 @@ test("Stop interrupts the thread's shells and calls, closes its terminal and ins
       cutCalls: () => {},
       close: async () => void closed.push(`${session.name}: codex`),
       suspend: async () => void closed.push(`${session.name}: codex suspended`),
-      onEnded: () => {},
-      delivered: () => {},
+      onUnattached: () => {},
+      ran: () => false,
+      stopDetached: async () => {},
     } as unknown as NonNullable<typeof built.codex>
     return {
       ...built,
