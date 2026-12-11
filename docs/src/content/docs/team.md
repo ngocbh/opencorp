@@ -30,7 +30,7 @@ your prompt. A message they read just before you take it back or delete it stays
 |---|---|
 | Esc | While your employee works, stops them and keeps what you typed; if they were summarizing older messages, those stay as they were. What you sent that they hadn't read, queued or not, is their next turn. Esc stops the turn you see: if it ended just before, the next one goes on, unless your own message started it. Otherwise Esc twice clears what you typed |
 | Ctrl+C | While your employee works, stops them and keeps what you typed. Otherwise it clears what you typed |
-| Ctrl+X Ctrl+K | Twice within 3 seconds, cancels your employee's background calls: the [commands](/instruments/#the-shell) and Codex or Claude Code turns that moved to the background. The first press only says how many run, and which; the second cancels those it listed, not one that started since. They stop, and no note follows. Esc stops only the turn |
+| Ctrl+X Ctrl+K | Twice within 3 seconds, cancels your employee's background calls: the [commands](/instruments/#the-shell) and Codex or Claude Code turns that moved to the background. The first press only says how many run, and which; the second cancels those it listed, not one that started since. They stop, and your employee reads that each was cancelled with their next turn; that note starts no turn, and the chat doesn't show it. Esc stops only the turn |
 | ↑ at the top of the prompt | Takes back your newest message they haven't read, then the one before it, each on its own line ahead of what you typed. With none, brings back what you sent or cleared |
 
 To add an image to a message, press ctrl+v with an image on the clipboard, or paste or drop the path of a PNG, JPEG,

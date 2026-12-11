@@ -233,29 +233,95 @@ test("a job's signers keep its calls' labels off theirs, and a signers frame rep
   expect(fake.requests()).toHaveLength(3)
 })
 
-test("a cancel of a background call reaches the office tool as cancelled, and the run goes on", async () => {
+/** The text of each send under a background call's cancel note key (`background:<handle>:cancelled`) in run log `log`. */
+function cancelNotes(log: string): string[] {
+  return fs
+    .readFileSync(log, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { kind: string; payload: Record<string, any> })
+    .filter((record) => record.kind === "pool_commit" && /^background:[^:]+:cancelled$/.test(record.payload.send_key ?? ""))
+    .map((record) => JSON.stringify(record.payload.value))
+}
+
+test("a cancel of a background call reaches the office tool as cancelled, the run goes on, and the agent reads one quiet note of it", async () => {
   const fake = await fakeLlm()
   const frames = recordFrames()
   const slow = slowTool()
   const { job, worker, rec } = await movedCall(fake, slow)
+  // The turn after the cancel takes its note.
+  fake.script({ content: "Noted." })
   const by = { kind: "user", name: "minh" } as const
   expect(await worker.deliver({ id: "k", op: "cancel_background", inbox: "m", by })).toBe(true)
   const reply = await waitFor(() => rec.replies.find((each) => each.id === "k"), { what: "the cancel's reply" })
-  expect(reply).toEqual({ type: "deliver_reply", id: "k", seq: expect.any(Number), handles: [slow.calls[0]!.callId] })
+  const handle = slow.calls[0]!.callId
+  expect(reply).toEqual({ type: "deliver_reply", id: "k", seq: expect.any(Number), handles: [handle] })
   await waitFor(() => slow.aborted.length > 0, { what: "the call's abort" })
   expect(slow.aborted).toEqual(["cancelled"])
   expect(abortWhys(frames)).toEqual(["cancelled"])
   fake.release()
   expect(await worker.wait()).toBe(EXIT_OK)
   expect(rec.outcome?.status).toBe("waiting")
-  // A cancelled call sends no note.
-  expect(rec.notes).toEqual([])
+  // Yian's cancel note, quiet: the office hears it as the call's end, cancelled, and its tool's own end goes nowhere.
+  expect(rec.notes).toEqual([{ type: "background", kind: "end", handle, quiet: true, seq: expect.any(Number), outcome: "cancelled" }])
+  const [note, ...more] = cancelNotes(job.log)
+  expect(more).toEqual([])
+  expect(note).toContain(`slow 1 (handle \`${handle}\`) was cancelled after`)
+  expect(note).toContain("the host cancelled it.")
   expect(kinds(job.log)).toContain("background_cancelled")
   expect(kinds(job.log)).not.toContain("run_stopped")
   expect(backgroundCalls(job.log)).toEqual([])
+  // The model read it once, in the turn after.
+  expect(fake.requests()).toHaveLength(3)
+  expect(JSON.stringify(fake.requests()[2]).split("was cancelled after")).toHaveLength(2)
 })
 
-test("a stop reaches the office tool of a background call as its run stopped, and cancels the call", async () => {
+test("an idle Esc after a cancel's quiet note cuts no later turn", async () => {
+  const fake = await fakeLlm()
+  const where = bgBase()
+  const registry = makeRegistry(openStore())
+  const slow = slowTool()
+  const first = new Noted(slow.tool)
+  const job = makeJob(where, "flows/bg.yaml", { inputs: {}, background: LABELS, keep: true }, first)
+  const worker = await registry.spawn(job, path.join(where.root, "sessions", "s1"), first, { env: fake.env() })
+  await waitFor(() => first.parks === 1, { what: "the worker to park" })
+  /** Runs `next` on the parked worker, and resolves with its handlers once it parks again. */
+  const parked = async (next: Job) => {
+    const handlers = new Noted(slow.tool)
+    expect(await worker.next(next, handlers)).toBe(true)
+    await waitFor(() => handlers.parks === 1, { what: "the worker to park again" })
+    return handlers
+  }
+  fake.script({ content: "", tool_calls: [{ name: "slow", arguments: {} }] }, { content: "Started." })
+  expect((await parked(advanceJob(job, { deliver: [said("go", "go")] }))).outcome?.status).toBe("waiting")
+  const handle = slow.calls[0]!.callId
+  expect(backgroundCalls(job.log).map((call) => call.handle)).toEqual([handle])
+  // The cancel's note lands while the run waits at its take, and no advance takes it.
+  const by = { kind: "user", name: "minh" } as const
+  const cancel = { id: "k", op: "cancel_background", inbox: "m", by } as const
+  const cancelled = await parked(advanceJob(job, { advance: false, deliver: [cancel] }))
+  expect(cancelled.replies).toEqual([{ type: "deliver_reply", id: "k", seq: expect.any(Number), handles: [handle] }])
+  expect(cancelNotes(job.log)).toHaveLength(1)
+  // Esc now finds the run still waiting for its next message: it appends nothing.
+  const esc = await parked(
+    advanceJob(job, { advance: false, deliver: [{ id: "esc", op: "interrupt", inbox: "m", until: "turn", by }] }),
+  )
+  expect(esc.replies).toEqual([expect.objectContaining({ type: "deliver_reply", id: "esc", seq: null })])
+  // The next message's turn reads the note and answers in full.
+  fake.script({ content: "Went on." })
+  const last = new Noted(slow.tool)
+  expect(await worker.next(advanceJob(job, { keep: false, deliver: [said("next", "what now?")] }), last)).toBe(true)
+  expect(await worker.wait(30_000)).toBe(EXIT_OK)
+  expect(last.outcome?.status).toBe("waiting")
+  expect(kinds(job.log)).not.toContain("interrupted")
+  expect(fake.requests()).toHaveLength(3)
+  const read = JSON.stringify(fake.requests()[2])
+  expect(read).toContain("what now?")
+  expect(read.split("was cancelled after")).toHaveLength(2)
+  expect(fs.readFileSync(job.log, "utf8")).toContain('"Went on."')
+})
+
+test("a stop reaches the office tool of a background call as its run stopped, and cancels the call with a quiet note", async () => {
   const fake = await fakeLlm()
   const frames = recordFrames()
   const slow = slowTool()
@@ -266,7 +332,10 @@ test("a stop reaches the office tool of a background call as its run stopped, an
   await waitFor(() => slow.aborted.length > 0, { what: "the call's abort" })
   expect(slow.aborted).toEqual(["stopped"])
   expect(abortWhys(frames)).toEqual(["stopped"])
-  expect(rec.notes).toEqual([])
+  // The stop's cancel note, quiet, for the stopped agent to read as the run resumes.
+  const handle = slow.calls[0]!.callId
+  expect(rec.notes).toEqual([{ type: "background", kind: "end", handle, quiet: true, seq: expect.any(Number), outcome: "cancelled" }])
+  expect(cancelNotes(job.log)).toEqual([expect.stringContaining("the run was stopped.")])
   expect(inspectRun(job.log).status).toBe("stopped")
   expect(kinds(job.log)).toEqual(expect.arrayContaining(["background_cancelled", "run_stopped"]))
   expect(backgroundCalls(job.log)).toEqual([])

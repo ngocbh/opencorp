@@ -1553,8 +1553,9 @@ export class SessionActor implements LiveCalls {
    * `handles` names, those its first press listed, or every one when null (yian's `cancelBackground`, on each inbox
    * their agents steer from), and resolves with how many it cancelled. A named call that ended meanwhile, or isn't one
    * of the run's, is skipped. Their work stops (a command's process group is killed, a Codex or Claude Code turn the
-   * employee started is interrupted), the work of a call its worker let go too, and no note of them follows; the reply
-   * and the run go on. Refused with `409 not_live` (no live run), `404 not_found` or `503 stopping`.
+   * employee started is interrupted), the work of a call its worker let go too, and Yian's quiet note of each, which
+   * starts no turn and the chat doesn't show, is all the agent reads of them; the reply and the run go on. Refused with
+   * `409 not_live` (no live run), `404 not_found` or `503 stopping`.
    */
   async cancelBackground({
     by = null,

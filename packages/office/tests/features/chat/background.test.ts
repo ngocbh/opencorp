@@ -2,8 +2,8 @@
  *  window ends moves to the background, and its end comes back as yian's end note, signed by its label (`shell 1 cmd
  *  1`). A running reply reads it as a steer, a run at rest takes it as a new turn, Esc holds the notes until the
  *  person speaks, the cost cap holds them until a raise, a model switch keeps the calls, a connection switch waits for
- *  them, Ctrl+X Ctrl+K cancels them, and an office restart lets them go and takes them up again, never running a
- *  command twice. */
+ *  them, Ctrl+X Ctrl+K cancels them with yian's quiet note of each, and an office restart lets them go and takes them
+ *  up again, never running a command twice. */
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
@@ -344,22 +344,40 @@ test("an office restart while a command runs in the background of a resting run 
   expect(notes(o, sid)).toHaveLength(1)
 })
 
-test("Ctrl+X Ctrl+K cancels the employee's background calls: their commands stop, and no note follows", async () => {
+test("Ctrl+X Ctrl+K cancels the employee's background calls: their commands stop, and the employee reads one quiet note of each at its next turn", async () => {
   const fake = await fakeLlm()
-  fake.script(run("make all"), { content: "Started." })
+  fake.script(run("make all"), { content: "Started." }, { content: "The build was cancelled." })
   const { o, running } = await backgroundOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("build it")
   await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
-  expect(actor.backgroundOpen().map((call) => call.label)).toEqual(["shell 1 cmd 1"])
+  const [call] = actor.backgroundOpen()
+  expect(call!.label).toBe("shell 1 cmd 1")
   expect(await actor.cancelBackground({ by: "ngocbh" })).toEqual({ cancelled: 1 })
   await waitFor(() => running().length === 0, { what: "the command to stop" })
   await Bun.sleep(1500)
   expect(actor.backgroundOpen()).toEqual([])
-  expect(loggedNotes(o, actor.runId!)).toHaveLength(0)
+  // Yian's cancel note, and nothing of the office's: quiet, so it starts no turn, and the chat doesn't show it.
+  const logged = loggedNotes(o, actor.runId!)
+  expect(logged).toHaveLength(1)
+  expect(logged[0]).toContain(`"send_key":"background:${call!.handle}:cancelled"`)
   expect(fake.requests()).toHaveLength(2)
+  expect(notes(o, sid)).toEqual([])
   // Nothing more to cancel.
   expect(await actor.cancelBackground({ by: "ngocbh" })).toEqual({ cancelled: 0 })
+  // An Esc with nothing at work cuts nothing: the next message's reply reads the note once, and answers in full.
+  await actor.interrupt({ by: "ngocbh" })
+  await actor.prompt("what happened?")
+  await waitFor(() => texts(o, sid).includes("The build was cancelled.") && status(o, sid) === "idle", {
+    what: "the next reply",
+  })
+  expect(fake.requests()).toHaveLength(3)
+  const read = JSON.stringify(fake.requests()[2]!.messages)
+  expect(read.split("shell 1 cmd 1 (handle")).toHaveLength(2)
+  expect(read).toContain("was cancelled after")
+  expect(read).toContain("the host cancelled it.")
+  expect(read).not.toContain("its background call was cancelled")
+  expect(loggedNotes(o, actor.runId!)).toHaveLength(1)
 })
 
 test("a second press cancels only the calls the first listed: one that ended meanwhile, or isn't the run's, is skipped", async () => {
@@ -501,7 +519,7 @@ test("a fresh run stops the command of a background call whose worker let it go,
   expect(actor.backgroundOpen()).toEqual([])
 })
 
-test("Ctrl+X Ctrl+K stops the command of a background call whose worker let it go, and no note of it follows", async () => {
+test("Ctrl+X Ctrl+K stops the command of a background call whose worker let it go, and only Yian's quiet note of it follows", async () => {
   const fake = await fakeLlm()
   fake.script(run("make all"), { content: "Started." })
   const { o, running } = await backgroundOffice(fake)
@@ -513,6 +531,7 @@ test("Ctrl+X Ctrl+K stops the command of a background call whose worker let it g
   expect(actor.backgroundOpen()).toEqual([])
   expect(fake.requests()).toHaveLength(2)
   expect(notes(o, sid)).toEqual([])
+  expect(loggedNotes(o, actor.runId!)).toEqual([expect.stringMatching(/"send_key":"background:[^"]+:cancelled"/)])
 })
 
 test("a fresh run decided while the old run's worker is parked stops the command once that worker lets its call go", async () => {

@@ -52,7 +52,7 @@ test.if(sandboxAvailable())("esc moves a running shell call to the background, a
   // Esc ends the turn, never the command: its call moved to the background, and the command runs on.
   expect(String(tool!.output)).toStartWith("Still running in the background as `shell 1 cmd 1`")
   expect(await ownSleepers("60.1", { waitMs: 0 })).toEqual(sleeping)
-  // Ctrl+X Ctrl+K's cancel kills it, and no note follows.
+  // Ctrl+X Ctrl+K's cancel kills it, and its quiet note starts no turn.
   expect(await h.harness.cancelBackground(id)).toEqual({ cancelled: 1 })
   expect(await ended(sleeping)).toBe(true)
   await Bun.sleep(500)
