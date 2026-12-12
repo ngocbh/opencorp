@@ -1,6 +1,7 @@
 import { createStore } from "solid-js/store"
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import { Portal, useTerminalDimensions } from "@opentui/solid"
+import { isDeepEqual } from "remeda"
 import type { BoxRenderable, TextareaRenderable } from "@opentui/core"
 import type { AnswerRequest, Question } from "@opencorp/protocol"
 import { escFence, OfficeError, isNotImplemented } from "@opencorp/client"
@@ -427,7 +428,8 @@ function Prompt<const T extends Record<string, string>>(props: {
   // The width the text wraps to: the viewport's, which the header and the footer share; the screen's until it is
   // measured, while nothing counts.
   const width = createMemo(() => Math.max(1, size()?.width ?? dimensions().width))
-  const headerRows = createMemo(() => wrapLines(props.header, width()))
+  // Kept while measuring the width doesn't change them, so they stay mounted and drawn.
+  const headerRows = createMemo(() => wrapLines(props.header, width()), undefined, { equals: isDeepEqual })
   // Wrapped anew when the width changes or full screen toggles; either starts the count again.
   const rows = createMemo(() => {
     void store.expanded
@@ -559,16 +561,16 @@ function Prompt<const T extends Record<string, string>>(props: {
   }))
 
   const color = (tone: Tone) => (tone === "muted" ? theme.textMuted : tone === "warning" ? theme.warning : theme.text)
-  /** Rows drawn as they are, each no wider than the box: a row's mark in its own colour. */
+  /** Rows drawn as they are, each no wider than the box: a row's mark in its own colour. Measuring the body mounts its
+   *  rows, and the choices, while the frame is laid out, too late for a text's children, which would draw blank until
+   *  the next frame: so their text is their `content`. */
   const plain = (list: readonly Row[]) => (
     <For each={list}>
       {(row) => (
         <Show
           when={row.mark}
           fallback={
-            <text fg={color(row.tone)} wrapMode="none">
-              {row.text === "" ? " " : row.text}
-            </text>
+            <text fg={color(row.tone)} wrapMode="none" content={row.text === "" ? " " : row.text} />
           }
         >
           {(mark) => (
@@ -622,9 +624,7 @@ function Prompt<const T extends Record<string, string>>(props: {
         </box>
         {/* Always a row, so the viewport's height doesn't change when the body turns out not to fit. */}
         <box paddingLeft={1} flexShrink={0}>
-          <text fg={theme.textMuted} wrapMode="none">
-            {scrolls() ? position() : " "}
-          </text>
+          <text fg={theme.textMuted} wrapMode="none" content={scrolls() ? position() : " "} />
         </box>
       </box>
       <box
@@ -674,9 +674,8 @@ function Prompt<const T extends Record<string, string>>(props: {
                       <text
                         fg={option === store.selected ? selectedForeground(theme, theme.warning) : theme.textMuted}
                         wrapMode="none"
-                      >
-                        {props.options[option]}
-                      </text>
+                        content={props.options[option]}
+                      />
                     </box>
                   )}
                 </For>

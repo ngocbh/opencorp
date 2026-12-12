@@ -359,7 +359,9 @@ export function QuestionView(
                   {`Question ${store.page + 1} of ${props.pages.length} · ${display(page()?.header ?? "")}`}
                 </text>
               </Show>
-              {/* As tall as its rows, shrunk to what the screen leaves: a basis, since a set height stops it shrinking. */}
+              {/* As tall as its rows, shrunk to what the screen leaves: a basis, since a set height stops it shrinking.
+                  Measuring it remounts the rows while the frame is laid out, too late for a text's children, which
+                  would draw blank until the next frame: so a row's text is its `content`. */}
               <box flexBasis={lines().length} minHeight={1} flexShrink={1}>
                 <Show when={lines()} keyed>
                   {(wrapped) => {
@@ -374,11 +376,7 @@ export function QuestionView(
                     return (
                       <box ref={(r: BoxRenderable) => (el = r)} flexGrow={1} overflow="hidden" onSizeChange={measure}>
                         <For each={visibleLines()}>
-                          {(row) => (
-                            <text fg={theme.text} wrapMode="none">
-                              {row === "" ? " " : row}
-                            </text>
-                          )}
+                          {(row) => <text fg={theme.text} wrapMode="none" content={row === "" ? " " : row} />}
                         </For>
                       </box>
                     )
@@ -386,9 +384,12 @@ export function QuestionView(
                 </Show>
               </box>
               <Show when={scrolls()}>
-                <text fg={theme.textMuted} wrapMode="none" flexShrink={0}>
-                  {`lines ${Math.min(textTop() + 1, lines().length)}–${Math.min(textTop() + view(), lines().length)} of ${lines().length}`}
-                </text>
+                <text
+                  fg={theme.textMuted}
+                  wrapMode="none"
+                  flexShrink={0}
+                  content={`lines ${Math.min(textTop() + 1, lines().length)}–${Math.min(textTop() + view(), lines().length)} of ${lines().length}`}
+                />
               </Show>
             </box>
             <Show when={!read()}>

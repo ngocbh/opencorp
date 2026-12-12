@@ -303,6 +303,32 @@ test("a secret page on a Codex card masks what is typed, and sends it only as th
   }
 })
 
+test.each([
+  ["a short question", 3],
+  ["a question taller than the screen", 60],
+])("the first frame a card is in already shows its question [%s]", async (_case, steps) => {
+  const office = createFakeOffice()
+  const s = office.state.sessions[0]
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  try {
+    await app.until((f) => f.includes("@minh · idle"))
+    // Each frame as it is drawn: the renderer draws some between two polls of `until`.
+    const cards: string[] = []
+    app.setup.renderer.on("frame", () => {
+      if (app.frame().includes("@minh asks")) cards.push(app.frame())
+    })
+    const lines = Array.from({ length: steps }, (_, i) => `  echo step ${i + 1}`)
+    office.addQuestion({ session_id: s.id, question: ["reach.sh:", ...lines].join("\n"), options: ["Save it"] })
+    await app.until(() => cards.length > 0)
+    expect(cards[0]).toContain("reach.sh:")
+    expect(cards[0]).toContain("echo step 3")
+    expect(cards[0]).toContain(steps > 30 ? "of 61" : "1. Save it")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("a question taller than the screen shows its answers only once read to the end", async () => {
   const office = createFakeOffice()
   const s = office.state.sessions[0]
