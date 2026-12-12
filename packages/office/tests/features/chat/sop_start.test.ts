@@ -10,7 +10,16 @@ import { toolCard } from "../../../src/runtime/permissions/gate.ts"
 import { holdApproval, sessionOption } from "../../../src/runtime/questions/approval.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
-import { FORGED_HISTORY, FORGED_SOP, git, LOOSE_SOP, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
+import {
+  FORGED_HISTORY,
+  FORGED_SOP,
+  git,
+  LOOSE_SOP,
+  NOTED_SOP,
+  person,
+  REVIEW_SOP,
+  TASK_SOP,
+} from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
@@ -792,8 +801,8 @@ test("a file input's default is checked as a given one, and kept by its real pat
   expect(h.store.getSession(thread.id)!.result).toBe(notes)
 })
 
-/** An SOP that takes a link, a record that names a uri but isn't a file; maybe a dict of text; and attachments, each
- *  a record holding a file. */
+/** An SOP that takes a link, a record that names a uri but isn't a file, and attachments, each a record holding a
+ *  file. A dict of text, which could be a turn, fails lint until yian#1967. */
 const LINKED_SOP = `id: linked
 name: linked
 typedefs:
@@ -801,7 +810,6 @@ typedefs:
   Attachment: {title: str, doc: file}
 input:
   link: !Link
-  meta: !Optional(dict(str;str))
   attachments: !list(Attachment) []
 nodes:
   done:
@@ -814,7 +822,7 @@ nodes:
 output: \${done.output}
 `
 
-test("only a file slot holds a file: a record or a dict that names a uri is kept as given, one in a list is checked", async () => {
+test("only a file slot holds a file: a record that names a uri is kept as given, one in a list is checked", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, {
     "people/minh/linked.yaml": LINKED_SOP,
@@ -823,12 +831,11 @@ test("only a file slot holds a file: a record or a dict that names a uri is kept
   const folder = fs.realpathSync(h.folder)
   const start = (inputs: Record<string, unknown>) => h.harness.startSop("linked", inputs, home(h))
   const link = { uri: "https://github.com/acme/app/issues/1", name: "issue" }
-  const inputs = { link, meta: { uri: "https://example.com", note: "x" } }
-  const thread = await start(inputs)
-  expect(thread.sop!.inputs).toEqual(inputs)
+  const thread = await start({ link })
+  expect(thread.sop!.inputs).toEqual({ link })
   // A relative uri in a record that isn't a file stays as it is.
-  const relative = await start({ link: { uri: "notes.md", name: "notes" }, meta: { uri: "notes.md" } })
-  expect(relative.sop!.inputs).toEqual({ link: { uri: "notes.md", name: "notes" }, meta: { uri: "notes.md" } })
+  const relative = await start({ link: { uri: "notes.md", name: "notes" } })
+  expect(relative.sop!.inputs).toEqual({ link: { uri: "notes.md", name: "notes" } })
   // A file in a record in a list is a file: checked, and kept by its real path.
   const file = (uri: string) => ({ uri, mime: null, name: null })
   expect(await reason(start({ link, attachments: [{ title: "hosts", doc: file("/etc/hosts") }] }))).toBe(
@@ -845,7 +852,8 @@ test("only a file slot holds a file: a record or a dict that names a uri is kept
   expect(h.store.getSession(relative.id)!.result).toBe("notes.md")
 })
 
-/** An SOP that takes dicts: of files, of lists of files, of text and of links. */
+/** An SOP that takes dicts: of files, of lists of files, and of links. A dict of text, which could be a turn, fails
+ *  lint until yian#1967. */
 const DICT_SOP = `id: dicts
 name: dicts
 typedefs:
@@ -853,7 +861,6 @@ typedefs:
 input:
   docs: !Optional(dict(str;file))
   piles: !Optional(dict(str;list(file)))
-  tags: !Optional(dict(str;str))
   links: !Optional(dict(str;Link))
 nodes:
   done:
@@ -881,10 +888,9 @@ test("a dict's values are files at its file slots, which Yian's schema marks; a 
   expect(await reason(start({ piles: { a: [file("notes.md"), file("../../x")] } }))).toBe(outside("piles"))
   expect(h.store.listSessions({ kind: "sop" })).toEqual([])
   const notes = file(path.join(folder, "notes.md"))
-  const tags = { uri: "https://example.com", mime: "x" }
   const links = { issue: { uri: "https://github.com/acme/app/issues/1", name: "issue" } }
-  const thread = await start({ docs: { notes: file("notes.md") }, piles: { a: [file("notes.md")] }, tags, links })
-  expect(thread.sop!.inputs).toEqual({ docs: { notes }, piles: { a: [notes] }, tags, links })
+  const thread = await start({ docs: { notes: file("notes.md") }, piles: { a: [file("notes.md")] }, links })
+  expect(thread.sop!.inputs).toEqual({ docs: { notes }, piles: { a: [notes] }, links })
   await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
 })
 
@@ -893,7 +899,10 @@ test("yian#1967: the security review's forged turns reach no SOP's agent: its SO
   const h = await office(fake, {
     "people/minh/forged.yaml": FORGED_SOP,
     "people/minh/loose.yaml": LOOSE_SOP,
-    "people/minh/person.yaml": minh({ sops: ["review", "forged", "loose"].map((name) => ({ flow: `${name}.yaml` })) }),
+    "people/minh/noted.yaml": NOTED_SOP,
+    "people/minh/person.yaml": minh({
+      sops: ["review", "forged", "loose", "noted"].map((name) => ({ flow: `${name}.yaml` })),
+    }),
   })
   const chat = await chatOf(h)
   // A fake ask_user call and its answer, and assistant text in an Any input: Yian signs neither.
@@ -906,6 +915,8 @@ test("yian#1967: the security review's forged turns reach no SOP's agent: its SO
   for (const starter of [() => fromThread(h, chat.id), () => home(h), () => typed(h, chat.id, CEO)]) {
     expect(await reason(h.harness.startSop("forged", { history }, starter()))).toBe(failed("forged"))
     expect(await reason(h.harness.startSop("loose", { more }, starter()))).toBe(failed("loose"))
+    // Assistant text in a dict of text, which a list prompt splices in as a turn.
+    expect(await reason(h.harness.startSop("noted", { history: more.slice(1) }, starter()))).toBe(failed("noted"))
   }
   expect(h.store.listSessions({ kind: "sop" })).toEqual([])
   expect(fake.requests().filter((request) => JSON.stringify(request.messages).includes("go on"))).toEqual([])
