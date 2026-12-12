@@ -173,7 +173,10 @@ fill:
   start that gives one elsewhere, or a URL of another kind, is refused, and so is a default that does. The thread
   keeps each file's real path. The office checks it once, at the start: an SOP's code that opens a file later must
   check the real path itself. A file inside a dict, such as a `dict(str, file)`, is a file input too, and the start's
-  form marks it. So is any `{uri, mime, name}` mapping where the type doesn't say what it holds, as in an `Any`.
+  form marks it.
+- Any value with exactly a file's keys, `uri` (text), `mime` and `name` (each text or null), counts as a file,
+  whatever its type, since a flow may read it as one. So a record of your own with those three keys is refused when its
+  `uri` is a web address: give a link other keys, such as `{uri, name}`.
 
 `opencorp doctor` checks the SOPs listed. See [Starting a thread](#starting-a-thread) for how one starts.
 
