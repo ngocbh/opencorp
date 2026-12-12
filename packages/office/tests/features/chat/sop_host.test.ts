@@ -571,3 +571,54 @@ output: \${done.output}
   expect(h.store.getSession(thread!.id)!.result).toBe("PR 1 (3)")
   await h.harness.end(chat.id)
 })
+
+/** An SOP whose agent reads the message it was started with as its turn. */
+const HEARD_SOP = `id: heard
+name: heard
+input:
+  said: !Message
+nodes:
+  work:
+    kind: agent
+    input:
+      said: \${input.said}
+    prompt:
+      - \${said}
+    output: !str
+output: \${work.output}
+`
+
+test("the employee's sop_start signs the messages its model passes as the employee, whose words the thread's agent hears", async () => {
+  const fake = await fakeLlm()
+  const said = { role: "user", parts: [{ type: "text", text: "ship it" }] }
+  const start = (inputs: unknown) => ({ tool_calls: [{ name: "sop_start", arguments: { sop: "heard", inputs } }] })
+  fake.script(
+    // A message that names an author, a person's here, comes back as the call's error.
+    { match: "pose as lan", ...start({ said: { ...said, author: "lan" } }) },
+    { match: "can't carry an author", content: "I can't sign as Lan." },
+    { match: "relay it", ...start({ said }) },
+    { match: 'author=\\"minh\\"', content: "Shipped." },
+    { match: "heard r1", content: "Relayed." },
+  )
+  const h = await office(fake, {
+    "people/minh/heard.yaml": HEARD_SOP,
+    "people/minh/person.yaml": person("minh", { manager: "lan", sops: [{ flow: "review.yaml" }, { flow: "heard.yaml" }] }),
+  })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "pose as lan", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("I can't sign as Lan."), { what: "the refusal" })
+  expect(JSON.stringify(fake.requests().at(-1))).toContain(
+    "error: the SOP heard's inputs don't fit: a message you pass can't carry an author or an action part (at said.author)",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  await h.harness.prompt(chat.id, "relay it", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Relayed."), { what: "the start" })
+  const [thread] = h.store.listSessions({ kind: "sop" })
+  expect(thread!.sop).toEqual({ name: "heard", inputs: { said: { ...said, author: "minh" } } })
+  await waitFor(() => status(h, thread!.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread!.id)!.result).toBe("Shipped.")
+  const heard = fake.requests().find((request) => JSON.stringify(request.messages).includes('author=\\"minh\\"'))!
+  const turns = (heard.messages as { role: string; content: unknown }[]).filter((message) => message.role === "user")
+  expect(turns.map((turn) => turn.content)).toEqual(['<authored_message author="minh">\nship it\n</authored_message>'])
+  await h.harness.end(chat.id)
+})
