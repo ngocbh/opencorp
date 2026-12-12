@@ -466,9 +466,10 @@ export class ChatHarness implements SessionHarness {
    * The employee is the starter thread's, or the one a person names. A start is refused before anything is stored,
    * each with its reason, in this order: the SOP must be listed and pass the company's lint at the new thread's commit
    * (422 `unknown_sop`, 422 `lint_failed`), still be listed at HEAD (422 `unknown_sop`), take only the inputs its flow
-   * takes from a start, each message in them carrying no author or action part, and each the employee's start gives
-   * one it can sign (`startInputs`), each fitting its type and its flow's asserts as its run will check them
-   * (`checkStartInputs`), all 422 `invalid_inputs`, not run up the chain it would start from (422 `sop_cycle`), and pass
+   * takes from a start, each message in them carrying no author or action part and none one only a run makes, and
+   * each the employee's start gives one it can sign (`startInputs`), each fitting its type and its flow's asserts as
+   * its run will check them (`checkStartInputs`), all 422 `invalid_inputs`, not run up the chain it would start from
+   * (422 `sop_cycle`), and pass
    * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
    * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
    * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 422 `invalid_body` for

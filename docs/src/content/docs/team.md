@@ -163,9 +163,12 @@ fill:
 - An SOP isn't a chat: a flow that takes `summary`, `history` and `turns`, the inputs a chat binds, can't be one.
 - Each input of an SOP's flow needs a type JSON describes (no `None`), since its start's form and your employee's
   `sop_start` are built from them.
-- An SOP's start can't give it a message: no input may be a `Message`, `Any`, `object` or a dict of text, such as
-  `dict(str, str)`, which can hold a `{role, text}` turn, or hold one in a list, dict or record. A start hands its run
-  what it was given, with no sender, so the SOP's agents would read such a message as their own user's. An SOP takes messages through an `Inbox(Message)`, which signs each with who sent it.
+- An SOP's start may give it messages, in any input whose type can hold one. A user message in your employee's start
+  is signed as your employee's; one in yours reaches the SOP's agents as yours. A start is refused when a message in it
+  names an author, or is one only a run makes: an assistant, tool or system turn, or a tool call or its result. Your
+  employee's is refused too when an input would take a user message but can't hold who sent it, as a `dict(str, str)`
+  would take `{role: user, text}`. While it runs, an SOP takes messages through an `Inbox(Message)`, which signs each
+  with who sent it.
 - A `file` input, at any depth, names a file in the folder the thread works in, by a path there or a `file:` URL; a
   start that gives one elsewhere, or a URL of another kind, is refused, and so is a default that does. The thread
   keeps each file's real path. The office checks it once, at the start: an SOP's code that opens a file later must

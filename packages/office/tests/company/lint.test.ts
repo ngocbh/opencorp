@@ -15,14 +15,11 @@ import {
   CHAT,
   CHILD,
   company,
-  FORGED_SOP,
-  LOOSE_SOP,
+  FORGED_SOPS,
   MAIN,
   makeCompany,
-  NOTED_SOP,
   parentFlow,
   person,
-  STEADY_SOP,
 } from "./helpers.ts"
 
 /** The folder of the office's own chat flows, which a company never gets. */
@@ -1830,91 +1827,22 @@ test("an SOP's module too large to compare with HEAD's refuses a start at an old
   ]])
 })
 
-test("an SOP whose start inputs can carry a message is a lint error: until signing is supported, messages come only through an Inbox(Message)", async () => {
-  const typedefs = "typedefs:\n  Holder: {title: str, said: list(Message)}\n  Verdict: {approve: bool, note: str}\n"
-  const sops = ["said", "anything", "held", "fine"].map((name) => ({ flow: ref(`${name}.yaml`) }))
-  const root = sopCompany(sops, {
-    "said.yaml": sopWith("said", { input: "  said: !Message\n" }),
-    "anything.yaml": sopWith("anything", { input: "  what: !Any\n  more: !Optional(object)\n" }),
-    "held.yaml": sopWith("held", { input: "  held: !Holder\n", defs: typedefs }),
-    // Text, and records, dicts and lists that hold no message.
-    "fine.yaml": sopWith("fine", {
-      input: "  verdict: !Verdict\n  tags: !dict(str;int)\n  rounds: !list(int) []\n",
-      defs: typedefs,
-    }),
-  })
-  const until = "until signing is supported, an SOP takes messages only through an `Inbox(Message)`"
-  const found = await withCode(root, "sop.message_input")
-  expect(found.map((issue) => [issue.path, issue.severity, issue.message])).toEqual([
-    ["people/minh/person.yaml", "error", `../../shared/flows/said.yaml takes a message in its input said, which its`
-      + ` start hands its run unsigned; ${until}`],
-    ["people/minh/person.yaml", "error", `../../shared/flows/anything.yaml takes a message in its inputs what and`
-      + ` more, which its start hands its run unsigned; ${until}`],
-    ["people/minh/person.yaml", "error", `../../shared/flows/held.yaml takes a message in its input held, which its`
-      + ` start hands its run unsigned; ${until}`],
-  ])
-  expect(await codes(root)).toEqual(new Set(["sop.message_input"]))
-  const repo = loadRepo(root)
-  for (const sop of ["said", "anything", "held"]) expect(codesOf(await lintSop(repo, "minh", sop))).toEqual(["sop.message_input"])
-  expect(await lintSop(repo, "minh", "fine")).toEqual([])
-})
-
-test("yian#1967: an SOP that takes turns in its start's inputs stays a lint error, since Yian signs only their user messages", async () => {
-  const sops = ["forged", "loose"].map((name) => ({ flow: ref(`${name}.yaml`) }))
-  const root = sopCompany(sops, { "forged.yaml": FORGED_SOP, "loose.yaml": LOOSE_SOP })
-  const found = await withCode(root, "sop.message_input")
-  expect(found.map((issue) => issue.message.split(",")[0])).toEqual([
-    "../../shared/flows/forged.yaml takes a message in its input history",
-    "../../shared/flows/loose.yaml takes a message in its input more",
-  ])
-  const repo = loadRepo(root)
-  for (const sop of ["forged", "loose"]) {
-    expect(codesOf(await lintSop(repo, "minh", sop))).toEqual(["sop.message_input"])
+test("an SOP whose start takes messages, of any type that can hold one, lints clean: its start signs or refuses them", async () => {
+  const defs = "typedefs:\n  Holder: {title: str, said: list(Message), meta: dict(str;str)}\n"
+  const inputs: Record<string, string> = {
+    said: "said: !Message",
+    anything: "what: !Any\n  more: !Optional(object)",
+    held: "held: !Holder",
+    tagged: "tags: !dict(str;str)\n  picked: !dict(str;Literal(user;assistant))",
+    deep: "deep: !Optional(dict(str;dict(str;Optional(str))))",
   }
-})
-
-test("yian#1967: a dict whose values can be text reads as a {role, text} turn, at any depth, so an SOP that takes one is a lint error", async () => {
-  const typedefs = "typedefs:\n  Noted: {title: str, meta: dict(str;str)}\n"
-  const carrying: Record<string, string> = {
-    nested: "  nested: !list(list(dict(str;str)))\n",
-    deep: "  deep: !Optional(dict(str;dict(str;Optional(str))))\n",
-    picked: "  picked: !dict(str;Literal(user;assistant))\n",
-    held: "  held: !Noted\n",
-  }
-  // Dicts whose values can't be text: no role or text a turn would read.
-  const fine = ["counts: !dict(str;int)", "lists: !dict(str;list(str))", "days: !dict(str;date)", "flags: !dict(str;bool)"]
-    .map((line) => `  ${line}\n`).join("")
-  const flows: Record<string, string> = { "noted.yaml": NOTED_SOP, "fine.yaml": sopWith("fine", { input: fine }) }
-  for (const [name, input] of Object.entries(carrying)) flows[`${name}.yaml`] = sopWith(name, { input, defs: typedefs })
-  const names = ["noted", ...Object.keys(carrying), "fine"]
-  const root = sopCompany(names.map((name) => ({ flow: ref(`${name}.yaml`) })), flows)
-  const found = await withCode(root, "sop.message_input")
-  expect(found.map((issue) => issue.message.split(",")[0])).toEqual([
-    "../../shared/flows/noted.yaml takes a message in its input history",
-    "../../shared/flows/nested.yaml takes a message in its input nested",
-    "../../shared/flows/deep.yaml takes a message in its input deep",
-    "../../shared/flows/picked.yaml takes a message in its input picked",
-    "../../shared/flows/held.yaml takes a message in its input held",
-  ])
-  expect(await lintSop(loadRepo(root), "minh", "fine")).toEqual([])
-})
-
-test("an SOP that takes its model per turn may type it loosely, as the office binds it; without the queue, a start gives it", async () => {
-  // A plain object's fields have no known type, so the model's are tagged.
-  const loose = STEADY_SOP.replace("model: !Optional(Model) null", "model: !Optional(object) null")
-    .replace("provider: ${input.model?.provider}", "provider: !Optional(str) ${input.model?.provider}")
-    .replace("model: ${input.model?.model}", "model: !Optional(str) ${input.model?.model}")
-  // Without the queue the person's /model action goes to, the office doesn't bind model.
-  const unqueued = loose.replace("id: steady\nname: steady", "id: unqueued\nname: unqueued")
-    .replace("  queued: !Inbox(Message)\n", "").replace("        - ${input.queued}\n", "")
-  const sops = ["steady", "unqueued"].map((name) => ({ flow: ref(`${name}.yaml`) }))
-  const root = sopCompany(sops, { "steady.yaml": loose, "unqueued.yaml": unqueued })
-  const repo = loadRepo(root)
-  expect(await lintSop(repo, "minh", "steady")).toEqual([])
-  const found = await lintSop(repo, "minh", "unqueued")
-  expect(found.map((issue) => [issue.code, issue.message.split(",")[0]])).toEqual([
-    ["sop.message_input", "../../shared/flows/unqueued.yaml takes a message in its input model"],
-  ])
+  const typed = Object.entries(inputs).map(([name, input]) => [name, sopWith(name, { input: `  ${input}\n`, defs })])
+  const flows = { ...FORGED_SOPS, ...Object.fromEntries(typed) } as Record<string, string>
+  const names = Object.keys(flows)
+  const files = Object.fromEntries(names.map((name) => [`${name}.yaml`, flows[name]!]))
+  const root = sopCompany(names.map((name) => ({ flow: ref(`${name}.yaml`) })), files)
+  expect(await codes(root)).toEqual(new Set())
+  for (const name of names) expect(await lintSop(loadRepo(root), "minh", name)).toEqual([])
 })
 
 // Fillings (yian's flow templates): an SOP entry may name a filling, which fills a flow template's holes.

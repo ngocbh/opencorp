@@ -102,15 +102,15 @@ export async function sopForms(
  * inputs as typed: a user message in them stays unsigned, and Yian gives it to the flow's agents as their own user's,
  * the thread's person, who made the start.
  *
- * Refused 422 `invalid_inputs`, in Yian's words, for either start: a message that carries an author or an action part,
- * which only signing sets. The employee's is refused too for a user message its type takes but can't sign, a value
- * nested deeper than Yian signs, under no `YIAN_*` values, as the office runs flows (a person's nested so deep,
- * `checkStartInputs` refuses), and a message to sign when the employee's handle reads as another person's handle or
- * name, as the run's agents know them (`peopleLabels`). Call it on the inputs given, before `checkStartInputs`, whose
- * defaults are the flow's own words. The thread stores what it returns, and each of its runs starts on them: they are
- * signed once, at the start.
- * Until yian#1967 an SOP that takes a message from its start fails the company's lint (`sop.message_input`), so no
- * start gets here with one.
+ * Refused 422 `invalid_inputs`, in Yian's words, for either start, whatever the input's type and at any depth: a
+ * message that carries an author or an action part, which only signing sets, and one that only a run makes, an
+ * assistant, tool or system turn or a tool call or result, which the flow's agents would read as their own turns. The
+ * employee's is refused too for a user message its type takes but can't sign, a value nested deeper than Yian signs,
+ * under no `YIAN_*` values, as the office runs flows, and a message to sign when the employee's handle reads as another
+ * person's handle or name, as the run's agents know them (`peopleLabels`). A person's nested so deep passes here unread,
+ * and `checkStartInputs`, at the same limit, refuses it: call that on what this returns, never on the inputs given,
+ * since the defaults it fills in are the flow's own words. The thread stores the result, and each of its runs starts on
+ * it: the messages are signed once, at the start.
  */
 export function startInputs(
   sop: string,
@@ -121,10 +121,12 @@ export function startInputs(
   const env = () => undefined
   let signed: Record<string, unknown>
   try {
-    // Walked with no one to tell apart, for the messages that name an author; a person's start signs nothing.
+    // Walked with no one to tell apart, for the messages no start may give; a person's start signs nothing.
     signed = signInputs(loaded, inputs, { author: handle, people: [], env })
   } catch (error) {
     if (!(error instanceof SigningRefused)) throw error
+    // Yian looks for a message no start may give in every input before it signs any, but after the depth, which
+    // `checkStartInputs` refuses.
     if (!employee && error.code === "unsigned_message") return { ...inputs }
     throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${cut(error.message)}`)
   }
