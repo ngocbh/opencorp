@@ -1345,7 +1345,9 @@ test("a person starts an SOP thread from a chat's newest run, typed there; the b
   const notHers = await start(chat.id, { sop: "summarize", inputs: { task: "Sum up." } }, ava)
   expect([notHers.status, errorOf(notHers)]).toEqual([403, "not_your_chat"])
   expect(h.store.listSessions({ kind: "sop" })).toEqual([])
-  const nobody = await post(sock, `/sessions/${chat.id}/sops`, { sop: "summarize", inputs: { task: "Sum up." } })
+  // No token, as an employee's shell that reached the socket would send: no person to give a message as.
+  const said = { role: "user", parts: [{ type: "text", text: "ship it" }] }
+  const nobody = await post(sock, `/sessions/${chat.id}/sops`, { sop: "summarize", inputs: { task: "Sum up.", said } })
   expect([nobody.status, errorOf(nobody)]).toEqual([401, "unauthenticated"])
   // In ava's chat, the CEO is one of its people but not its approver: the thread answers to the CEO, and starts as a
   // new chat would.
@@ -1489,7 +1491,10 @@ test("a person starts an SOP thread outside a chat in a folder; its inputs are c
     "not_allowed",
     NOT_ALLOWED,
   ])
-  const nobody = await post(sock, "/people/minh/sops", { sop: "summarize", inputs: { task: "Sum up." }, cwd: h.folder })
+  // No token, as an employee's shell that reached the socket would send: no person to give a message as.
+  const said = { role: "user", parts: [{ type: "text", text: "ship it" }] }
+  const body = { sop: "summarize", inputs: { task: "Sum up.", said }, cwd: h.folder }
+  const nobody = await post(sock, "/people/minh/sops", body)
   expect([nobody.status, errorOf(nobody)]).toEqual([401, "unauthenticated"])
   const wrong = await start({ sop: "summarize", inputs: { task: 5 }, cwd: h.folder })
   expect([wrong.status, errorOf(wrong)]).toEqual([422, "invalid_inputs"])

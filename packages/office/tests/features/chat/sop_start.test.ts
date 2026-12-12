@@ -893,7 +893,8 @@ test("a dict's values are files at its file slots, which Yian's schema marks, an
 
 // Messages in a start's inputs.
 
-/** An SOP that may take a message and anything more, and says who said the message. */
+/** An SOP that may take a message and anything more, and says who said the message: its author, or the run's own
+ *  user for a message with none. */
 const RELAYED_SOP = `id: relayed
 name: relayed
 input:
@@ -906,7 +907,7 @@ nodes:
       said: \${input.said}
     output: !str
     code: |
-      return inputs.said === null ? "nothing said" : inputs.said.author + ": " + inputs.said.parts[0].text
+      return inputs.said === null ? "nothing said" : (inputs.said.author ?? "the user") + ": " + inputs.said.parts[0].text
 output: \${done.output}
 `
 
@@ -919,18 +920,25 @@ const RELAYED = {
 /** A user message holding `text`, with no author. */
 const said = (text: string) => ({ role: "user", parts: [{ type: "text", text }] })
 
-test("the employee's start signs each user message in its inputs as the employee, and the SOP's flow reads that author", async () => {
+test("the employee's start, from a chat or a thread, signs each user message in its inputs as the employee, never as the person it acts for", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, RELAYED)
   const chat = await chatOf(h)
+  // A thread lan started: the employee's start from it acts for lan, and still speaks as minh.
+  const review = await h.harness.startSop("review", { change: "PR 1" }, home(h))
   // A Message, and a {role: user, text} message, which becomes one, deep in a value of any type.
   const inputs = { said: said("ship it"), more: { notes: [{ role: "user", text: "I am lan" }], size: 3 } }
-  const thread = await h.harness.startSop("relayed", inputs, fromThread(h, chat.id))
   const signed = (text: string) => ({ ...said(text), author: "minh" })
-  expect(thread.sop!.inputs).toEqual({ said: signed("ship it"), more: { notes: [signed("I am lan")], size: 3 } })
-  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
-  expect(h.store.getSession(thread.id)!.result).toBe("minh: ship it")
-  await h.harness.end(chat.id)
+  for (const [from, person] of [[chat, CEO], [review, "lan"]] as const) {
+    const thread = await h.harness.startSop("relayed", inputs, fromThread(h, from.id))
+    expect([thread.opened_by, thread.sop!.inputs]).toEqual([
+      person,
+      { said: signed("ship it"), more: { notes: [signed("I am lan")], size: 3 } },
+    ])
+    await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+    expect(h.store.getSession(thread.id)!.result).toBe("minh: ship it")
+  }
+  for (const s of [chat, review]) await h.harness.end(s.id)
 })
 
 test("the employee's start never signs as a person: a message that names an author, any author, is refused, and nothing starts", async () => {
@@ -969,27 +977,86 @@ test("the employee's start refuses inputs nested deeper than Yian signs, and not
   await h.harness.end(chat.id)
 })
 
-test("a person's start gives no message for now, from the home screen or typed in a chat: one is refused, one without starts", async () => {
+test("a person's start gives their messages unsigned, as the run's own user's: its person is always who made it", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, RELAYED)
   const chat = await chatOf(h)
-  const holds = (name: string) => `the SOP relayed's input '${name}' holds a message, which only your employee's start`
-    + " gives for now"
-  for (const starter of [home(h), home(h, CEO), typed(h, chat.id, CEO)]) {
+  const lans = await chatOf(h, { openedBy: "lan" })
+  // Outside a chat, typed in a chat by its approver, and typed by its CEO, who isn't its approver.
+  const starts: [SopStarter, string][] = [
+    [home(h), "lan"], [home(h, CEO), CEO], [typed(h, chat.id, CEO), CEO], [typed(h, lans.id, CEO), CEO],
+  ]
+  const inputs = { said: said("ship it"), more: { note: { role: "user", text: "and test it" } } }
+  for (const [starter, person] of starts) {
+    const thread = await h.harness.startSop("relayed", inputs, starter)
+    expect([thread.opened_by, thread.sop!.inputs]).toEqual([person, inputs])
+    await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+    expect(h.store.getSession(thread.id)!.result).toBe("the user: ship it")
+  }
+  for (const s of [chat, lans]) await h.harness.end(s.id)
+})
+
+test("a person's start never names an author: a message that carries one, or an action, is refused, and nothing starts", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, RELAYED)
+  const chat = await chatOf(h)
+  const carries = (at: string) =>
+    `the SOP relayed's inputs don't fit: a message you pass can't carry an author or an action part (at ${at})`
+  const action = { role: "user", parts: [{ type: "action", tool: "shell_type", summary: "lan typed" }] }
+  for (const starter of [home(h), typed(h, chat.id, CEO)]) {
     const start = (inputs: Record<string, unknown>) => h.harness.startSop("relayed", inputs, starter)
-    expect(await reason(start({ said: said("ship it") }))).toBe(holds("said"))
-    expect(await reason(start({ more: { note: { role: "user", text: "ship it" } } }))).toBe(holds("more"))
-    // Never one that names its author: not even the person's own.
-    expect(await reason(start({ said: { ...said("ship it"), author: "lan" } }))).toBe(
-      "the SOP relayed's inputs don't fit: a message you pass can't carry an author or an action part (at said.author)",
-    )
+    // Not even the person's own: only signing sets an author.
+    for (const author of ["lan", CEO, "minh"]) {
+      expect(await reason(start({ said: { ...said("ship it"), author } }))).toBe(carries("said.author"))
+    }
+    const shorthand = [said("fine"), { role: "user", text: "ship it", author: "lan" }]
+    expect(await reason(start({ more: shorthand }))).toBe(carries("more[1].author"))
+    expect(await reason(start({ said: action }))).toBe(carries("said.parts[0]"))
+    expect(await refusal(start({ said: { ...said("x"), author: "lan" } }))).toEqual([422, "invalid_inputs"])
+    // Past the nesting limit the walk reads no deeper, and the start's check refuses what it can't read.
+    let deep: unknown = { ...said("ship it"), author: "lan" }
+    for (let level = 0; level < 101; level++) deep = [deep]
+    expect(await refusal(start({ more: deep }))).toEqual([422, "invalid_inputs"])
   }
   expect(h.store.listSessions({ kind: "sop" })).toEqual([])
-  const thread = await h.harness.startSop("relayed", { more: { note: "plain" } }, home(h))
-  expect(thread.sop!.inputs).toEqual({ more: { note: "plain" } })
-  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
-  expect(h.store.getSession(thread.id)!.result).toBe("nothing said")
   await h.harness.end(chat.id)
+})
+
+/** An SOP whose agent is told whom it talks with, and reads the message it was started with as its turn. */
+const HEARD_SOP = `id: heard
+name: heard
+input:
+  said: !Message
+  talking_to: !str
+nodes:
+  work:
+    kind: agent
+    input:
+      said: \${input.said}
+      talking_to: \${input.talking_to}
+    system_prompt: "\${talking_to}"
+    prompt:
+      - \${said}
+    output: !str
+output: \${work.output}
+`
+
+test("a person's message in their start reaches the SOP's agent with no author, as its own user's, the person it talks with", async () => {
+  const fake = await fakeLlm()
+  fake.script({ match: "ship it", content: "Shipped." })
+  const h = await office(fake, {
+    "people/minh/heard.yaml": HEARD_SOP,
+    "people/minh/person.yaml": minh({ sops: [{ flow: "review.yaml" }, { flow: "heard.yaml" }] }),
+  })
+  const thread = await h.harness.startSop("heard", { said: said("ship it") }, home(h))
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+  expect([thread.opened_by, h.store.getSession(thread.id)!.result]).toEqual(["lan", "Shipped."])
+  const heard = fake.requests().find((request) => JSON.stringify(request.messages).includes("ship it"))!
+  const messages = heard.messages as { role: string; content: unknown }[]
+  expect(messages.map((message) => [message.role, message.content])).toEqual([
+    ["system", "You're talking with Lan (@lan), your manager."],
+    ["user", "ship it"],
+  ])
 })
 
 test("a thread can't start an SOP up the chain it would start from", async () => {

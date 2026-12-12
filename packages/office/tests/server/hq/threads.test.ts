@@ -222,6 +222,11 @@ test("hq reads an employee's SOP forms and starts one from its form, as the sign
   })
   const hq = await makeHq(office)
   expect((await (await web(hq)).get("/api/people/minh/sops")).status).toBe(401)
+  // A start from no one signed in, as an employee's shell that reached HQ would make: refused before the office hears
+  // of it, its message never given as a person's.
+  const said = { role: "user", parts: [{ type: "text", text: "ship it" }] }
+  const nobody = await (await web(hq)).post("/api/people/minh/sops", { sop: "triage", inputs: { said }, cwd: "/w/app" })
+  expect([nobody.status, (nobody.json() as Body).error]).toEqual([401, "sign_in_required"])
   const ava = await signedInAs(hq, "ava")
   expect((await ava.get("/api/people/minh/sops")).json()).toEqual([form])
   const bad = await ava.post("/api/people/minh/sops", { sop: "triage", inputs: {} })

@@ -1,10 +1,9 @@
 /** An SOP's inputs, from its flow: the forms of a start (the JSON Schema of the inputs it gives, Yian's `inputSchema`
  *  less what the office binds) and of each typed inbox of its thread, as plain JSON for a client's form or a model's
- *  tool; the messages in a start's inputs, signed as the employee's (Yian's `signInputs`); and the check of a start's
- *  inputs, Yian's `checkInputs`, before anything is stored. */
+ *  tool; the messages in the employee's start's inputs, signed as the employee's (Yian's `signInputs`), a person's
+ *  left as theirs; and the check of a start's inputs, Yian's `checkInputs`, before anything is stored. */
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { isDeepStrictEqual } from "node:util"
 import { checkInputs, type ComposedFlow, inputSchema, signInputs, SigningRefused } from "@ngocbh/yian"
 import { FileRef, logJson } from "@ngocbh/yian/run"
 import { type SopForm, sopName, type ThreadInboxes } from "@opencorp/protocol"
@@ -100,13 +99,14 @@ export async function sopForms(
  * The employee's start (`employee`) gives what its model wrote: each user message in them is signed as the employee
  * (Yian's `signInputs`), by their handle, the author of the employee's messages to a thread, so the flow's agents read
  * it as the employee's own words, never a person's. The handle may not read as another person's handle, which is how
- * the run's agents know them. A person's start gives its inputs as typed, and may hold no user message (refused 422
- * `invalid_inputs`, naming the first input that holds one): Yian signs a model's, and refuses an author that reads as
- * one of the run's people, so the office can't yet sign one as the person's.
+ * the run's agents know them. A person's start, which only a signed-in person makes, gives its inputs as typed: a user
+ * message in them stays unsigned, and Yian gives it to the flow's agents as their own user's, the thread's person, who
+ * made the start.
  *
- * Refused 422 `invalid_inputs` for either start, in Yian's words: a message that carries an author or an action part, a
- * user message its type takes but can't sign, or a value nested deeper than Yian signs, under no `YIAN_*` values, as
- * the office runs flows. Call it on the inputs given, before `checkStartInputs`, whose defaults are the flow's own
+ * Refused 422 `invalid_inputs`, in Yian's words, for either start: a message that carries an author or an action part,
+ * which only signing sets. The employee's is refused too for a user message its type takes but can't sign, or a value
+ * nested deeper than Yian signs, under no `YIAN_*` values, as the office runs flows; a person's nested so deep,
+ * `checkStartInputs` refuses. Call it on the inputs given, before `checkStartInputs`, whose defaults are the flow's own
  * words. The thread stores what it returns, and each of its runs starts on them: they are signed once, at the start.
  */
 export function startInputs(
@@ -116,22 +116,15 @@ export function startInputs(
   { employee, handle, repo }: { employee: boolean; handle: string; repo: CompanyRepo },
 ): Record<string, unknown> {
   const people = [...repo.people.keys()].filter((each) => each !== handle)
-  let signed: Record<string, unknown>
   try {
-    signed = signInputs(loaded, inputs, { author: handle, people, env: () => undefined })
+    // A person's are walked as the employee's would be, for the messages that name an author.
+    const signed = signInputs(loaded, inputs, { author: handle, people, env: () => undefined })
+    return employee ? signed : { ...inputs }
   } catch (error) {
     if (!(error instanceof SigningRefused)) throw error
+    if (!employee && error.code === "unsigned_message") return { ...inputs }
     throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${cut(error.message)}`)
   }
-  if (employee) return signed
-  // A person's inputs are walked as the employee's would be: only a user message in them comes back changed.
-  const holding = Object.keys(inputs).find((name) => !isDeepStrictEqual(signed[name], inputs[name]))
-  if (holding === undefined) return { ...inputs }
-  throw new HarnessError(
-    422,
-    "invalid_inputs",
-    `the SOP ${sop}'s input '${holding}' holds a message, which only your employee's start gives for now`,
-  )
 }
 
 /**

@@ -163,11 +163,12 @@ fill:
 - An SOP isn't a chat: a flow that takes `summary`, `history` and `turns`, the inputs a chat binds, can't be one.
 - Each input of an SOP's flow needs a type JSON describes (no `None`), since its start's form and your employee's
   `sop_start` are built from them.
-- An input may hold a message, a `Message` or a `{role: user, text}` record, at any depth. When your employee starts
-  the SOP, each user message in its inputs is signed as your employee, so the SOP's agents read it as your employee's
-  words, never as yours or anyone else's. A message that names its own author, or holds an action, is refused. For
-  now, a start you make yourself can't give a message. Once the thread runs, what you send to its `Inbox(Message)`, if
-  it has one, is signed as yours.
+- An input may hold a message, a `Message` or a `{role: user, text}` record, at any depth. A message in a start you
+  make yourself is yours: the SOP's agents read it as their own user's, the thread's person, who is you. When your
+  employee starts the SOP, each user message in its inputs is signed as your employee, so the SOP's agents read it as
+  your employee's words, never as yours or anyone else's. A message that names its own author, or holds an action, is
+  refused, whoever starts the SOP. Once the thread runs, what you send to its `Inbox(Message)`, if it has one, is
+  signed as yours.
 - A `file` input, at any depth, names a file in the folder the thread works in, by a path there or a `file:` URL; a
   start that gives one elsewhere, or a URL of another kind, is refused, and so is a default that does. The thread
   keeps each file's real path. The office checks it once, at the start: an SOP's code that opens a file later must
