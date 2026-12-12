@@ -112,6 +112,27 @@ test("an approval card shows the upstream TUI's permission prompt: the shell tit
   }
 })
 
+test("the first frame an approval card is in already shows the call and its choices", async () => {
+  const office = createFakeOffice()
+  const s = office.state.sessions[0]
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  try {
+    await app.until((f) => f.includes("shift+tab mode"))
+    // Each frame as it is drawn: the renderer draws some between two polls of `until`. The card takes the prompt's place.
+    const cards: string[] = []
+    app.setup.renderer.on("frame", () => {
+      if (!app.frame().includes("shift+tab mode")) cards.push(app.frame())
+    })
+    office.addApproval(s.id, APPROVAL)
+    await app.until(() => cards.length > 0)
+    for (const text of ["△ @minh wants to run a command", "$ rm -rf build", "Why: clear the old build", " Yes "])
+      expect(cards[0]).toContain(text)
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("a tool card shows the tool's call, and its don't-ask-again page the tool rule it saves", async () => {
   const card: Approval = {
     kind: "tool",
