@@ -173,7 +173,7 @@ fill:
   start that gives one elsewhere, or a URL of another kind, is refused, and so is a default that does. The thread
   keeps each file's real path. The office checks it once, at the start: an SOP's code that opens a file later must
   check the real path itself. A file inside a dict, such as a `dict(str, file)`, is a file input too, and the start's
-  form marks it.
+  form marks it. So is any `{uri, mime, name}` mapping where the type doesn't say what it holds, as in an `Any`.
 
 `opencorp doctor` checks the SOPs listed. See [Starting a thread](#starting-a-thread) for how one starts.
 
@@ -186,8 +186,9 @@ employee, such as `fix-bugs r1`.
   node by node, as [Run Logs](/hq/#run-logs) shows it, and "Chat about this" on one of its questions starts from that
   run.
 - What you send goes to an inbox its flow declares: text to an inbox of messages (`messages` unless you name
-  another), and a value to any other, which only the thread's person may send. A thread whose flow has no inbox can
-  only be watched and stopped.
+  another), and a value to any other, which only the thread's person may send. A value is refused as a start is, for a
+  message that names an author or that only a run makes, and for a file outside the thread's folder. A thread whose
+  flow has no inbox can only be watched and stopped.
 - Its questions, and its flow's, come to its person as cards, and are answered only there: text you type goes to its
   inbox of messages, and the question stays open.
 - Stop ends a thread, and only its person or your CEO stops it: its run is cancelled, and its commands and Codex or
