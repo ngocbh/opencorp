@@ -30,7 +30,7 @@ test("before the TUI was ever online, home shows no overlay for a slow first con
   try {
     await app.until((f) => f.includes("Ask anything"))
     await absentFor(app, PAST_GRACE_MS)
-    expect(app.frame()).not.toContain("Office is not running")
+    expect(await app.until(() => true)).not.toContain("Office is not running")
   } finally {
     release()
     await app.stop()

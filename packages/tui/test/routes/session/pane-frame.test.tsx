@@ -671,7 +671,7 @@ test("a secret card in a pane without the keys reads none of what the owner type
     app.input.pressEnter()
     await until(() => office.requests.some((r) => r.method === "POST" && r.path === `/sessions/${chat.id}/prompt`))
     // No dot was typed into the secret, and nothing answered it.
-    expect(app.frame()).not.toContain("•")
+    expect(await app.until(() => true)).not.toContain("•")
     expect(office.requests.some((r) => r.path === `/questions/${card.id}/answer`)).toBe(false)
   } finally {
     await app.stop()
@@ -928,7 +928,7 @@ test("Esc on a Codex card with text on another page stops the turn and drops non
     office.expire(card.id)
     await app.until((f) => !f.includes("Proceed?"))
     await Bun.sleep(100)
-    expect(app.frame()).not.toContain("keys are dropped")
+    expect(await app.until(() => true)).not.toContain("keys are dropped")
   } finally {
     await app.stop()
     office.stop()
