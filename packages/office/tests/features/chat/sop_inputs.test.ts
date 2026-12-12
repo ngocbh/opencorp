@@ -96,6 +96,14 @@ test("a start's schema leaves out the model of an SOP that takes one per turn, w
   })
 })
 
+test("a start's schema marks a file inside a dict, at any depth, as it marks one anywhere else", async () => {
+  const inputs = "task: !str\n  docs: !dict(str;file)\n  piles: !dict(str;list(dict(str;file)))"
+  const dicts = TASK_SOP.replace("task: !str", inputs)
+  const { properties } = startSchema(await flowOf(dicts)) as { properties: Record<string, any> }
+  expect(properties.docs.additionalProperties["x-yian-kind"]).toBe("file")
+  expect(properties.piles.additionalProperties.items.additionalProperties["x-yian-kind"]).toBe("file")
+})
+
 test("a thread's inboxes: one of messages takes text, a typed one takes values of its item's schema", async () => {
   expect(inboxSchemas(await flowOf(WIDE_SOP))).toEqual({
     message: "messages",

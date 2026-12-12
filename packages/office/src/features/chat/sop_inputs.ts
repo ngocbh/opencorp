@@ -187,11 +187,11 @@ const FILE_KEYS: ReadonlySet<string> = new Set(["uri", "mime", "name"])
  * `folder` it names (`insideFolder`), and how many files it holds; null when one is outside. A file is found by the
  * input's type, walked beside the value through `schema`, the input's JSON Schema (refs into `defs`, unions, lists,
  * records): a value at a `file` slot (`x-yian-kind: file`), as a `FileRef` when given or the mapping of its JSON form
- * when it is a default. A typed record that only looks like a file is no file. But at an open object's slot, and at
- * any depth under one, a mapping in a file's JSON form (exactly its keys, a text `uri`) is taken for a file, given or
- * defaulted: Yian's schema writes every dict as an open object, a dict of files too, with no mark on its values, and
- * Yian leaves them mappings. An int Yian made a `bigint` is a number, or its digits past what a number holds exactly,
- * which Yian reads as the int again.
+ * when it is a default; Yian's schema marks one inside a dict too, whose values have their type's schema. A typed
+ * record that only looks like a file is no file. But at an open object's slot (an `object`, an `Any`'s object or any
+ * dict), and at any depth under one, a mapping in a file's JSON form (exactly its keys, a text `uri`) is taken for a
+ * file, given or defaulted, since a flow may read a value there as a file. An int Yian made a `bigint` is a number, or
+ * its digits past what a number holds exactly, which Yian reads as the int again.
  */
 function placeFiles(
   schema: Json,

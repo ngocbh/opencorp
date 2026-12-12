@@ -845,7 +845,7 @@ test("only a file slot holds a file: a record or a dict that names a uri is kept
   expect(h.store.getSession(relative.id)!.result).toBe("notes.md")
 })
 
-/** An SOP that takes dicts: of files, of lists of files, of text and of links. */
+/** An SOP that takes dicts: of files, of lists of files, of text, of links and of anything. */
 const DICT_SOP = `id: dicts
 name: dicts
 typedefs:
@@ -855,6 +855,7 @@ input:
   piles: !Optional(dict(str;list(file)))
   tags: !Optional(dict(str;str))
   links: !Optional(dict(str;Link))
+  loose: !Optional(dict(str;Any))
 nodes:
   done:
     kind: code
@@ -866,7 +867,7 @@ nodes:
 output: \${done.output}
 `
 
-test("a dict's values are files when they are in a file's form: Yian's schema doesn't mark them, so the form tells", async () => {
+test("a dict's values are files at its file slots, which Yian's schema marks, and in a file's form, as under an object", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, {
     "people/minh/dicts.yaml": DICT_SOP,
@@ -879,12 +880,14 @@ test("a dict's values are files when they are in a file's form: Yian's schema do
     `the SOP dicts's input '${name}' names a file outside the folder the thread works in; give a file there`
   expect(await reason(start({ docs: { hosts: file("/etc/hosts") } }))).toBe(outside("docs"))
   expect(await reason(start({ piles: { a: [file("notes.md"), file("../../x")] } }))).toBe(outside("piles"))
+  expect(await reason(start({ loose: { a: [file("/etc/hosts")] } }))).toBe(outside("loose"))
   expect(h.store.listSessions({ kind: "sop" })).toEqual([])
   const notes = file(path.join(folder, "notes.md"))
   const tags = { uri: "https://example.com", mime: "x" }
   const links = { issue: { uri: "https://github.com/acme/app/issues/1", name: "issue" } }
-  const thread = await start({ docs: { notes: file("notes.md") }, piles: { a: [file("notes.md")] }, tags, links })
-  expect(thread.sop!.inputs).toEqual({ docs: { notes }, piles: { a: [notes] }, tags, links })
+  const given = { docs: { notes: file("notes.md") }, piles: { a: [file("notes.md")] }, tags, links }
+  const thread = await start({ ...given, loose: { a: { b: file("notes.md") } } })
+  expect(thread.sop!.inputs).toEqual({ docs: { notes }, piles: { a: [notes] }, tags, links, loose: { a: { b: notes } } })
   await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
 })
 
