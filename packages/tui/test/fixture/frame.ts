@@ -2,7 +2,9 @@ import { mock } from "bun:test"
 import { RendererControlState } from "@opentui/core"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { Effect } from "effect"
-import type { TuiInput } from "../../src/app"
+// Loaded with the test file, not in `bootFrame`: the whole app takes seconds to load on a cold disk or a busy machine,
+// which would come out of the first test's time.
+import { run, type TuiInput } from "../../src/app"
 import type { Args } from "../../src/context/args"
 import { Global } from "../../src/core/global"
 
@@ -18,7 +20,6 @@ export async function bootFrame(input: Omit<TuiInput, "args">, args: Args = {}, 
   setup.renderer.stdin.emit("data", Buffer.from(DA1_REPLY))
   const core = await import("@opentui/core")
   mock.module("@opentui/core", () => ({ ...core, createCliRenderer: async () => setup.renderer }))
-  const { run } = await import("../../src/app")
   const task = Effect.runPromise(run({ ...input, args }).pipe(Effect.provide(Global.layer)))
   const frame = frameReader(setup)
   return {

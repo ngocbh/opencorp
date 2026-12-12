@@ -2,6 +2,8 @@ import { expect, mock, test } from "bun:test"
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { Effect } from "effect"
 import { Writable } from "node:stream"
+// Loaded here, not in a test: the whole app takes seconds to load on a cold disk, out of the first test's time.
+import { run } from "../src/app"
 import { Global } from "../src/core/global"
 import { createFakeOffice, createStub } from "./fixture/fake-office"
 
@@ -33,7 +35,6 @@ test("SIGHUP destroys the renderer, clears the title and removes its listener", 
   const office = createFakeOffice()
 
   try {
-    const { run } = await import("../src/app")
     // The shape `opencorp` calls it with: no config, so the defaults apply.
     const task = Effect.runPromise(
       run({ socket: office.socket, cwd: "/tmp/proj", args: {} }).pipe(Effect.provide(Global.layer)),
@@ -68,7 +69,6 @@ test("app.exit prints the session epilogue after scoped cleanup", async () => {
   }) as typeof process.stdout.write
 
   try {
-    const { run } = await import("../src/app")
     const task = Effect.runPromise(
       run({ ...createStub(office), args: { sessionID: s.id } }).pipe(Effect.provide(Global.layer)),
     )
