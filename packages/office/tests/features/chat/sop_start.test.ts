@@ -21,7 +21,7 @@ import {
   TASK_SOP,
 } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
-import { waitFor } from "../../helpers.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
 import {
   CHAT_FLOW,
   card,
@@ -895,6 +895,124 @@ test("a dict's values are files at its file slots, which Yian's schema marks; a 
   const thread = await start({ docs: { notes: file("notes.md") }, piles: { a: [file("notes.md")] }, tags, links })
   expect(thread.sop!.inputs).toEqual({ docs: { notes }, piles: { a: [notes] }, tags, links })
   await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+})
+
+/** An SOP that takes values whose type says little or nothing of what they hold, and records that only look like a
+ *  file, `Page` with all a file's keys. Only the type of `id` tells apart the members of `rows`' union, Yian reading
+ *  `Numbered` first. */
+const OPEN_SOP = `id: open
+name: open
+typedefs:
+  Page: {uri: str, mime: Optional(str), name: Optional(str)}
+  Noted: {kind: Literal(noted), more: Any}
+  Paged: {kind: Literal(paged), page: Page}
+  Numbered: {about: Optional(str), id: int, doc: Optional(Page)}
+  Named: {id: str, doc: Optional(Any)}
+input:
+  any: !Optional(Any)
+  anys: !Optional(list(Any))
+  objects: !Optional(list(object))
+  object: !Optional(object)
+  dict: !Optional(dict(str;list(Any)))
+  item: !Optional(Union(Noted;Paged))
+  rows: !Optional(list(Union(Numbered;Named)))
+  page: !Optional(Page)
+  pages: !Optional(list(Page))
+nodes:
+  done: !str ok
+output: \${done.output}
+`
+
+test("a value whose type doesn't say what it holds is searched for files at any depth, through every list in it; a typed record stays none", async () => {
+  const fake = await fakeLlm()
+  const defaulted = (name: string, uri: string) =>
+    OPEN_SOP.replace("id: open\nname: open", `id: ${name}\nname: ${name}`).replace(
+      "any: !Optional(Any)",
+      `any: !Any {seen: [{uri: "${uri}", mime: null, name: null}]}`,
+    )
+  const h = await office(fake, sopFiles({
+    open: OPEN_SOP,
+    outside: defaulted("outside", "/etc/hosts"),
+    inside: defaulted("inside", "notes.md"),
+  }))
+  const folder = fs.realpathSync(h.folder)
+  const file = (uri: string) => ({ uri, mime: null, name: null })
+  // Each case holds the file `doc`, under the input its type is at.
+  const holding = (doc: unknown): [what: string, inputs: Record<string, unknown>][] => [
+    ["a list in an Any", { any: [doc] }],
+    ["a list of lists in an Any", { any: [["x"], [[doc]]] }],
+    ["a list of records in an Any", { any: [{ title: "x", doc }] }],
+    ["a record of lists in an Any", { any: { docs: ["x", doc] } }],
+    ["a list of Anys", { anys: [1, doc] }],
+    ["a list in a list of Anys", { anys: [[doc]] }],
+    ["a list of objects", { objects: [{ title: "x" }, doc] }],
+    ["a record of lists in a list of objects", { objects: [{ docs: [doc] }] }],
+    ["a list in an object", { object: { docs: [doc] } }],
+    ["a dict of lists of Anys", { dict: { docs: [doc] } }],
+    ["a union member's Any", { item: { kind: "noted", more: [doc] } }],
+    ["a union member told apart by a field's type", { rows: [{ id: "x", doc }] }],
+    ["a list in a union member", { rows: [{ id: "x", doc: [doc] }] }],
+  ]
+  const started: string[] = []
+  for (const [what, inputs] of holding(file("/etc/hosts"))) {
+    const why = await reason(h.harness.startSop("open", inputs, home(h))).catch(() => "started")
+    const outside = `the SOP open's input '${Object.keys(inputs)[0]}' names a file outside the folder the thread works in; give a file there`
+    if (why !== outside) started.push(`${what}: ${why}`)
+  }
+  expect(started).toEqual([])
+  expect(await reason(h.harness.startSop("outside", {}, home(h)))).toBe(
+    "the SOP outside's input 'any' names a file outside the folder the thread works in; give a file there",
+  )
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  // One in the folder is kept by its real path, given or by default.
+  const notes = file(path.join(folder, "notes.md"))
+  const merged = (doc: unknown) => Object.assign({}, ...holding(doc).map(([, inputs]) => inputs))
+  const kept = await h.harness.startSop("open", merged(file("notes.md")), home(h))
+  expect(kept.sop!.inputs).toEqual(merged(notes))
+  const byDefault = await h.harness.startSop("inside", {}, home(h))
+  expect(byDefault.sop!.inputs).toEqual({ any: { seen: [notes] } })
+  // A typed record is no file, whatever its keys.
+  const page = file("/etc/hosts")
+  const typed = { page, pages: [page], item: { kind: "paged", page } }
+  const paged = await h.harness.startSop("open", typed, home(h))
+  expect(paged.sop!.inputs).toEqual(typed)
+  for (const s of [kept, byDefault, paged]) {
+    await waitFor(() => status(h, s.id) === "ended", { what: "the thread's end" })
+  }
+})
+
+/** The security review's SOP: it reads the first of its `docs`, an Any, as a file. */
+const READS_SOP = `id: reads
+name: reads
+input:
+  docs: !Any
+nodes:
+  first:
+    kind: code
+    input:
+      doc: !file \${input.docs[0]}
+    output: !str
+    code: |
+      const { readFileSync } = await import("node:fs");
+      return readFileSync(inputs.doc.uri, "utf8");
+output: \${first.output}
+`
+
+test("the employee's start reads no file outside the folder through a list in an Any, and reads one inside it", async () => {
+  const fake = await fakeLlm()
+  fake.script(NOTED)
+  const h = await office(fake, sopFiles({ reads: READS_SOP }))
+  const chat = await chatOf(h)
+  fs.writeFileSync(path.join(h.folder, "notes.md"), "the notes")
+  const secret = path.join(tempDir(), "key")
+  fs.writeFileSync(secret, "the key")
+  const docs = (uri: string) => ({ docs: [{ uri, mime: null, name: null }] })
+  expect(await refusal(h.harness.startSop("reads", docs(secret), fromThread(h, chat.id)))).toEqual([422, "invalid_inputs"])
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+  const thread = await h.harness.startSop("reads", docs("notes.md"), fromThread(h, chat.id))
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe("the notes")
+  await h.harness.end(chat.id)
 })
 
 // What a start's inputs may say, and as whom: Yian signs the employee's messages as theirs, leaves a person's as the

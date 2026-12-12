@@ -148,8 +148,8 @@ export function startInputs(
  * with the model of an SOP that takes one per turn as null, as a thread starts on its connection's own, and its
  * memories bound later, under no `YIAN_*` values, as the office runs flows. Refused 422 `invalid_inputs` naming each
  * input that doesn't fit and each assert that fails, in Yian's words, and naming an input that holds a file at any
- * depth, given or its default, outside `folder`, the real path of the folder the thread works in (`insideFolder`): a
- * file is a value at a `file` slot of the input's type (`placeFiles`).
+ * depth, given or its default, outside `folder`, the real path of the folder the thread works in (`insideFolder`),
+ * found by the input's type (`placeFiles`).
  *
  * The inputs to store are those given, but that an input holding a file, given or by its default, is stored as Yian
  * reads it with each file's uri its real path: the run then reads the file that was checked, never one its worker
@@ -187,7 +187,7 @@ export async function checkStartInputs(
   return stored
 }
 
-/** The keys of a file's JSON form, which a mapping holds only these of, its `uri` text, to be a file's value. */
+/** The keys of a file's JSON form. */
 const FILE_KEYS: ReadonlySet<string> = new Set(["uri", "mime", "name"])
 
 /**
@@ -196,10 +196,11 @@ const FILE_KEYS: ReadonlySet<string> = new Set(["uri", "mime", "name"])
  * input's type, walked beside the value through `schema`, the input's JSON Schema (refs into `defs`, unions, lists,
  * records): a value at a `file` slot (`x-yian-kind: file`), as a `FileRef` when given or the mapping of its JSON form
  * when it is a default; Yian's schema marks one inside a dict too, whose values have their type's schema. A typed
- * record that only looks like a file is no file. But at an open object's slot (an `object`, an `Any`'s object or any
- * dict), and at any depth under one, a mapping in a file's JSON form (exactly its keys, a text `uri`) is taken for a
- * file, given or defaulted, since a flow may read a value there as a file. An int Yian made a `bigint` is a number, or
- * its digits past what a number holds exactly, which Yian reads as the int again.
+ * record that only looks like a file is no file. But at a slot that leaves open what it holds (`openSlot`), and at any
+ * depth under one, a mapping in a file's JSON form (`fileForm`) is taken for a file, given or defaulted, since a flow
+ * may read a value there as a file. A union's value is walked by the one member it may be of (`fits`); when that isn't
+ * one alone, the slot counts as open. An int Yian made a `bigint` is a number, or its digits past what a number holds
+ * exactly, which Yian reads as the int again.
  */
 function placeFiles(
   schema: Json,
@@ -210,14 +211,8 @@ function placeFiles(
   let outside = false
   const place = (raw: Json, at: unknown, under: boolean): unknown => {
     const slot = resolved(raw, defs)
-    const open = under || openObject(slot)
-    const file = FileRef.isFileRef(at)
-      ? at
-      : slot["x-yian-kind"] === "file"
-        ? fileMapping(at)
-        : open && fileForm(at)
-          ? fileMapping(at)
-          : null
+    const open = under || openSlot(slot)
+    const file = FileRef.isFileRef(at) ? at : open || slot["x-yian-kind"] === "file" ? fileForm(at) : null
     if (file !== null) {
       files += 1
       const real = insideFolder(file.uri, folder)
@@ -225,8 +220,8 @@ function placeFiles(
       return { uri: real ?? file.uri, mime: file.mime ?? null, name: file.name ?? null }
     }
     if (Array.isArray(slot.anyOf) && at !== null) {
-      const branch = slot.anyOf.map((option) => resolved(asJson(option), defs)).find((option) => fits(option, at))
-      return place(branch ?? {}, at, under)
+      const members = slot.anyOf.map((option) => resolved(asJson(option), defs)).filter((option) => fits(option, at))
+      return place(members.length === 1 ? members[0]! : {}, at, under)
     }
     if (typeof at === "bigint") return Number.isSafeInteger(Number(at)) ? Number(at) : at.toString()
     if (Array.isArray(at)) {
@@ -248,22 +243,17 @@ function placeFiles(
   return outside ? null : { value: placed, files }
 }
 
-/** Whether `slot`, resolved, is an open object's: an object that takes any key (a dict's, or `object`'s). */
-function openObject(slot: Json): boolean {
-  if (slot.type !== "object" || slot["x-yian-kind"] === "file") return false
-  return slot.additionalProperties === true || !("properties" in slot)
+/** Whether `slot`, resolved, leaves open what a value there holds: an object that takes any key (a dict's, or
+ *  `object`'s), or a schema that says nothing of the value, such as a bare list's items or a ref to nothing. */
+function openSlot(slot: Json): boolean {
+  if (slot["x-yian-kind"] === "file" || Array.isArray(slot.anyOf)) return false
+  if (slot.type === undefined) return true
+  return slot.type === "object" && (slot.additionalProperties === true || !("properties" in slot))
 }
 
-/** Whether `value` is a mapping in a file's JSON form: exactly the keys `uri`, `mime` and `name`, its `uri` text. */
-function fileForm(value: unknown): boolean {
-  if (fileMapping(value) === null) return false
-  const keys = Object.keys(value as object)
-  return keys.length === FILE_KEYS.size
-}
-
-/** Whether `value` may be a value of `option`, a member of a union, resolved: the member a value is walked by. */
+/** Whether `value` may be a value of `option`, a member of a union, resolved: false only when it can't be. */
 function fits(option: Json, value: unknown): boolean {
-  if (option["x-yian-kind"] === "file") return FileRef.isFileRef(value) || fileMapping(value) !== null
+  if (option["x-yian-kind"] === "file") return FileRef.isFileRef(value) || fileForm(value) !== null
   switch (option.type) {
     case "null":
       return value === null
@@ -310,12 +300,13 @@ function put(record: Record<string, unknown>, key: string, value: unknown): void
   Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
-/** `value` as a file when it is a mapping of a file's keys alone with a text `uri`; else null. */
-function fileMapping(value: unknown): { uri: string; mime?: unknown; name?: unknown } | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null
-  const keys = Object.keys(value)
-  const uri = (value as { uri?: unknown }).uri
-  return typeof uri === "string" && keys.every((key) => FILE_KEYS.has(key)) ? (value as { uri: string }) : null
+/** `value` as a file when it is a mapping in a file's JSON form: exactly the keys `uri`, `mime` and `name`, its `uri`
+ *  text; else null. */
+function fileForm(value: unknown): { uri: string; mime?: unknown; name?: unknown } | null {
+  const keys = Object.keys(asJson(value))
+  if (keys.length !== FILE_KEYS.size || !keys.every((key) => FILE_KEYS.has(key))) return null
+  const { uri } = value as { uri: unknown }
+  return typeof uri === "string" ? (value as { uri: string }) : null
 }
 
 /** The real path of the file `uri` names inside `folder` (a real path): `uri` is a path, relative to the folder or
