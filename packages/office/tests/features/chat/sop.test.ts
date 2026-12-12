@@ -819,12 +819,37 @@ const READS = (path: string) => `  then:
       return readFileSync(inputs.doc.uri, "utf8");
 `
 
-/** An office whose minh, who reports to lan, lists each of `sops`, by name. */
+/** It passes the first value, typed records, to a child flow that takes an Any and reads its first as a file. */
+const PASSES = `  then:
+    kind: call
+    call: kid
+    input:
+      docs: \${heard.output.events[0]}
+`
+
+/** The child flow of `PASSES`. */
+const KID = `id: kid
+name: kid
+version: "1"
+input:
+  docs: !Any
+nodes:
+${READS("[0]").replace("heard.output.events[0]", "input.docs")}output: \${then.output}
+`
+
+/** `FACTS_SOP`'s `pages`, whose values are lists of records with a file's keys, for `PASSES`. */
+const PAGES_SOP = FACTS_SOP("pages", "list(Page)", PASSES).replace(
+  "input:\n",
+  "version: \"1\"\nuses:\n  kid: ./kid@1\ntypedefs:\n  Page: {uri: str, mime: Optional(str), name: Optional(str)}\ninput:\n",
+)
+
+/** An office whose minh, who reports to lan, lists each of `sops`, by name, beside the flow `kid`. */
 function factsOffice(fake: Awaited<ReturnType<typeof fakeLlm>>, sops: Readonly<Record<string, string>>) {
   const files = Object.entries(sops).map(([name, text]) => [`people/minh/${name}.yaml`, text])
   const listed = Object.keys(sops).map((name) => ({ flow: `${name}.yaml` }))
   const minh = person("minh", { manager: "lan", sops: listed })
-  return makeHarness(fake, { files: { ...LAN, ...Object.fromEntries(files), "people/minh/person.yaml": minh } })
+  const own = { ...Object.fromEntries(files), "people/minh/kid.yaml": KID, "people/minh/person.yaml": minh }
+  return makeHarness(fake, { files: { ...LAN, ...own } })
 }
 
 test("a value the thread's person sends a typed inbox can't speak as anyone else: a signed or forged turn in it is refused, and their own words pass", async () => {
@@ -869,12 +894,13 @@ test("a value the thread's person sends a typed inbox can't speak as anyone else
   ])
 })
 
-test("a value sent to a typed inbox names only files in the thread's folder, at any depth, and is sent with each one's real path", async () => {
+test("a value sent to a typed inbox names only files in the thread's folder, at any depth and in a typed record too, and is sent with each one's real path", async () => {
   const fake = await fakeLlm()
   const sops = {
     doc: FACTS_SOP("doc", "file", READS("")),
     docs: FACTS_SOP("docs", "list(file)", READS("[0]")),
     any: FACTS_SOP("any", "Any", READS(".docs[0]")),
+    pages: PAGES_SOP,
   }
   const h = await factsOffice(fake, sops)
   fs.writeFileSync(path.join(h.folder, "notes.md"), "the notes")
@@ -882,9 +908,10 @@ test("a value sent to a typed inbox names only files in the thread's folder, at 
   fs.writeFileSync(secret, "the key")
   fs.symlinkSync(secret, path.join(h.folder, "key"))
   const file = (uri: string) => ({ uri, mime: null, name: null })
-  const value = { doc: file, docs: (uri: string) => [file(uri)], any: (uri: string) => ({ docs: [file(uri)] }) }
+  const list = (uri: string) => [file(uri)]
+  const value = { doc: file, docs: list, any: (uri: string) => ({ docs: [file(uri)] }), pages: list }
   const results: unknown[] = []
-  for (const sop of ["doc", "docs", "any"] as const) {
+  for (const sop of ["doc", "docs", "any", "pages"] as const) {
     const thread = await h.harness.startSop(sop, {}, { by: "lan", handle: "minh", cwd: h.folder })
     const send = (sent: unknown) => h.harness.sendValue(thread.id, "facts", sent, { by: "lan" })
     await rested(h, thread.id)
@@ -898,7 +925,7 @@ test("a value sent to a typed inbox names only files in the thread's folder, at 
     results.push([sop, refused, h.store.getSession(thread.id)!.result])
   }
   const outside = [422, "inbox facts takes no file outside the folder the thread works in; give a file there"]
-  expect(results).toEqual(["doc", "docs", "any"].map((sop) => [sop, [outside, outside, outside], "the notes"]))
+  expect(results).toEqual(["doc", "docs", "any", "pages"].map((sop) => [sop, [outside, outside, outside], "the notes"]))
 })
 
 test("a paused thread refuses a switch of model, and keeps its note", async () => {

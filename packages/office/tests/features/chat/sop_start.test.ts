@@ -801,8 +801,8 @@ test("a file input's default is checked as a given one, and kept by its real pat
   expect(h.store.getSession(thread.id)!.result).toBe(notes)
 })
 
-/** An SOP that takes a link, a record that names a uri but isn't a file; maybe a dict of text; and attachments, each
- *  a record holding a file. */
+/** An SOP that takes a link, a record that names a uri but hasn't a file's keys; maybe a dict of text; and
+ *  attachments, each a record holding a file. */
 const LINKED_SOP = `id: linked
 name: linked
 typedefs:
@@ -823,7 +823,7 @@ nodes:
 output: \${done.output}
 `
 
-test("only a file slot holds a file: a record or a dict that names a uri is kept as given, one in a list is checked", async () => {
+test("a record or a dict that names a uri but hasn't a file's keys is kept as given; a file in a record in a list is checked", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, {
     "people/minh/linked.yaml": LINKED_SOP,
@@ -875,7 +875,7 @@ nodes:
 output: \${done.output}
 `
 
-test("a dict's values are files at its file slots, which Yian's schema marks; a typed value that only looks like one is none", async () => {
+test("a file in a dict, or in a list in one, is checked; a value with only some of a file's keys is none", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, {
     "people/minh/dicts.yaml": DICT_SOP,
@@ -897,17 +897,16 @@ test("a dict's values are files at its file slots, which Yian's schema marks; a 
   await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
 })
 
-/** An SOP that takes values whose type says little or nothing of what they hold, and records that only look like a
- *  file, `Page` with all a file's keys. Only the type of `id` tells apart the members of `rows`' union, Yian reading
- *  `Numbered` first. */
-const OPEN_SOP = `id: open
-name: open
+/** An SOP that takes values of many types, each of which may hold a mapping with exactly a file's keys, `Page` among
+ *  them. */
+const HOLDS_SOP = `id: holds
+name: holds
 typedefs:
   Page: {uri: str, mime: Optional(str), name: Optional(str)}
+  Link: {uri: str, name: str}
+  Typed: {uri: str, mime: str}
   Noted: {kind: Literal(noted), more: Any}
   Paged: {kind: Literal(paged), page: Page}
-  Numbered: {about: Optional(str), id: int, doc: Optional(Page)}
-  Named: {id: str, doc: Optional(Any)}
 input:
   any: !Optional(Any)
   anys: !Optional(list(Any))
@@ -915,34 +914,41 @@ input:
   object: !Optional(object)
   dict: !Optional(dict(str;list(Any)))
   item: !Optional(Union(Noted;Paged))
-  rows: !Optional(list(Union(Numbered;Named)))
   page: !Optional(Page)
   pages: !Optional(list(Page))
+  named: !Optional(dict(str;Page))
+  links: !Optional(list(Link))
+  typed: !Optional(list(Typed))
 nodes:
   done: !str ok
 output: \${done.output}
 `
 
-test("a value whose type doesn't say what it holds is searched for files at any depth, through every list in it; a typed record stays none", async () => {
+test("a mapping with exactly a file's keys is a file whatever type holds it, at any depth, given or by default: one outside the folder refuses the start, one inside is kept by its real path", async () => {
   const fake = await fakeLlm()
-  const defaulted = (name: string, uri: string) =>
-    OPEN_SOP.replace("id: open\nname: open", `id: ${name}\nname: ${name}`).replace(
-      "any: !Optional(Any)",
-      `any: !Any {seen: [{uri: "${uri}", mime: null, name: null}]}`,
+  const defaulted = (name: string, input: string, value: string) =>
+    HOLDS_SOP.replace("id: holds\nname: holds", `id: ${name}\nname: ${name}`).replace(
+      new RegExp(`^  ${input}: !Optional\\((.*)\\)$`, "m"),
+      (_line, type: string) => `  ${input}: !${type} ${value}`,
     )
+  const written = (uri: string) => `{uri: "${uri}", mime: null, name: null}`
   const h = await office(fake, sopFiles({
-    open: OPEN_SOP,
-    outside: defaulted("outside", "/etc/hosts"),
-    inside: defaulted("inside", "notes.md"),
+    holds: HOLDS_SOP,
+    anyout: defaulted("anyout", "any", `{seen: [${written("/etc/hosts")}]}`),
+    anyin: defaulted("anyin", "any", `{seen: [${written("notes.md")}]}`),
+    pageout: defaulted("pageout", "page", written("/etc/hosts")),
+    pagein: defaulted("pagein", "page", written("notes.md")),
+    itemout: defaulted("itemout", "item", `{kind: paged, page: ${written("/etc/hosts")}}`),
   }))
   const folder = fs.realpathSync(h.folder)
   const file = (uri: string) => ({ uri, mime: null, name: null })
-  // Each case holds the file `doc`, under the input its type is at.
+  // Each case holds the file `doc`.
   const holding = (doc: unknown): [what: string, inputs: Record<string, unknown>][] => [
     ["a list in an Any", { any: [doc] }],
     ["a list of lists in an Any", { any: [["x"], [[doc]]] }],
     ["a list of records in an Any", { any: [{ title: "x", doc }] }],
     ["a record of lists in an Any", { any: { docs: ["x", doc] } }],
+    ["a record with a file's keys, its mime the file", { any: { uri: "notes.md", mime: doc, name: null } }],
     ["a list of Anys", { anys: [1, doc] }],
     ["a list in a list of Anys", { anys: [[doc]] }],
     ["a list of objects", { objects: [{ title: "x" }, doc] }],
@@ -950,35 +956,73 @@ test("a value whose type doesn't say what it holds is searched for files at any 
     ["a list in an object", { object: { docs: [doc] } }],
     ["a dict of lists of Anys", { dict: { docs: [doc] } }],
     ["a union member's Any", { item: { kind: "noted", more: [doc] } }],
-    ["a union member told apart by a field's type", { rows: [{ id: "x", doc }] }],
-    ["a list in a union member", { rows: [{ id: "x", doc: [doc] }] }],
+    ["a union member's typed record", { item: { kind: "paged", page: doc } }],
+    ["a typed record", { page: doc }],
+    ["a list of typed records", { pages: [doc] }],
+    ["a dict of typed records", { named: { a: doc } }],
   ]
+  const outside = (sop: string, input: string) =>
+    `the SOP ${sop}'s input '${input}' names a file outside the folder the thread works in; give a file there`
   const started: string[] = []
-  for (const [what, inputs] of holding(file("/etc/hosts"))) {
-    const why = await reason(h.harness.startSop("open", inputs, home(h))).catch(() => "started")
-    const outside = `the SOP open's input '${Object.keys(inputs)[0]}' names a file outside the folder the thread works in; give a file there`
-    if (why !== outside) started.push(`${what}: ${why}`)
+  // A web address is no file in the folder either.
+  for (const uri of ["/etc/hosts", "https://example.com/a.md"]) {
+    for (const [what, inputs] of holding(file(uri))) {
+      const why = await reason(h.harness.startSop("holds", inputs, home(h))).catch(() => "started")
+      if (why !== outside("holds", Object.keys(inputs)[0]!)) started.push(`${what}, ${uri}: ${why}`)
+    }
+  }
+  for (const [sop, input] of [["anyout", "any"], ["pageout", "page"], ["itemout", "item"]] as const) {
+    const why = await reason(h.harness.startSop(sop, {}, home(h))).catch(() => "started")
+    if (why !== outside(sop, input)) started.push(`${sop}: ${why}`)
   }
   expect(started).toEqual([])
-  expect(await reason(h.harness.startSop("outside", {}, home(h)))).toBe(
-    "the SOP outside's input 'any' names a file outside the folder the thread works in; give a file there",
-  )
   expect(h.store.listSessions({ kind: "sop" })).toEqual([])
-  // One in the folder is kept by its real path, given or by default.
   const notes = file(path.join(folder, "notes.md"))
-  const merged = (doc: unknown) => Object.assign({}, ...holding(doc).map(([, inputs]) => inputs))
-  const kept = await h.harness.startSop("open", merged(file("notes.md")), home(h))
-  expect(kept.sop!.inputs).toEqual(merged(notes))
-  const byDefault = await h.harness.startSop("inside", {}, home(h))
-  expect(byDefault.sop!.inputs).toEqual({ any: { seen: [notes] } })
-  // A typed record is no file, whatever its keys.
-  const page = file("/etc/hosts")
-  const typed = { page, pages: [page], item: { kind: "paged", page } }
-  const paged = await h.harness.startSop("open", typed, home(h))
-  expect(paged.sop!.inputs).toEqual(typed)
-  for (const s of [kept, byDefault, paged]) {
+  const threads: SessionRecord[] = []
+  for (const [i, [what, inputs]] of holding(file("notes.md")).entries()) {
+    const thread = await h.harness.startSop("holds", inputs, home(h))
+    expect([what, thread.sop!.inputs]).toEqual([what, holding(notes)[i]![1]])
+    threads.push(thread)
+  }
+  const byDefault = [await h.harness.startSop("anyin", {}, home(h)), await h.harness.startSop("pagein", {}, home(h))]
+  expect(byDefault.map((thread) => thread.sop!.inputs)).toEqual([{ any: { seen: [notes] } }, { page: notes }])
+  // Some of a file's keys, or another kind of value under one, make no file.
+  const others = {
+    any: [{ uri: "/etc/hosts", mime: 1, name: null }, { uri: 1, mime: null, name: null }, { ...file("/etc/hosts"), size: 1 }],
+    links: [{ uri: "https://example.com", name: "x" }, { uri: "/etc/hosts", name: "hosts" }],
+    typed: [{ uri: "https://example.com", mime: "text/html" }, { uri: "../x", mime: "text/plain" }],
+  }
+  const kept = await h.harness.startSop("holds", others, home(h))
+  expect(kept.sop!.inputs).toEqual(others)
+  for (const s of [...threads, ...byDefault, kept]) {
     await waitFor(() => status(h, s.id) === "ended", { what: "the thread's end" })
   }
+})
+
+test("inputs holding no file are stored as given, not as Yian reads them, past the integers a number holds too", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake, sopFiles({
+    counts: `id: counts
+name: counts
+input:
+  n: !int
+  more: !Any
+  steps: !int 3
+nodes:
+  done:
+    kind: code
+    input: {n: "\${input.n}", steps: "\${input.steps}"}
+    output: !str
+    code: |
+      return \`\${inputs.n} \${inputs.steps}\`
+output: \${done.output}
+`,
+  }))
+  const inputs = { n: "9007199254740993", more: { n: "9007199254740993", at: [1, 2.5, null, true], doc: { uri: "x" } } }
+  const thread = await h.harness.startSop("counts", inputs, home(h))
+  expect(thread.sop!.inputs).toEqual(inputs)
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+  expect(h.store.getSession(thread.id)!.result).toBe("9007199254740993 3")
 })
 
 /** The security review's SOP: it reads the first of its `docs`, an Any, as a file. */
@@ -998,6 +1042,25 @@ nodes:
 output: \${first.output}
 `
 
+/** Its pages are typed records with a file's keys, which its child flow (`READS_SOP`, as `kid`) takes as an Any. */
+const PAGES_SOP = `id: pages
+name: pages
+version: "1"
+uses:
+  kid: ./kid@1
+typedefs:
+  Page: {uri: str, mime: Optional(str), name: Optional(str)}
+input:
+  pages: !list(Page)
+nodes:
+  go:
+    kind: call
+    call: kid
+    input:
+      docs: \${input.pages}
+output: \${go.output}
+`
+
 test("the employee's start reads no file outside the folder through a list in an Any, and reads one inside it", async () => {
   const fake = await fakeLlm()
   fake.script(NOTED)
@@ -1012,6 +1075,28 @@ test("the employee's start reads no file outside the folder through a list in an
   const thread = await h.harness.startSop("reads", docs("notes.md"), fromThread(h, chat.id))
   await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
   expect(h.store.getSession(thread.id)!.result).toBe("the notes")
+  await h.harness.end(chat.id)
+})
+
+test("a start names no file outside the folder in a typed record a child flow reads as a file, the employee's or a person's, and reads one inside", async () => {
+  const fake = await fakeLlm()
+  fake.script(NOTED)
+  const h = await office(fake, {
+    ...sopFiles({ pages: PAGES_SOP }),
+    "people/minh/kid.yaml": READS_SOP.replace("id: reads\nname: reads", 'id: kid\nname: kid\nversion: "1"'),
+  })
+  const chat = await chatOf(h)
+  fs.writeFileSync(path.join(h.folder, "notes.md"), "the notes")
+  const secret = path.join(tempDir(), "key")
+  fs.writeFileSync(secret, "the key")
+  const pages = (uri: string) => ({ pages: [{ uri, mime: null, name: null }] })
+  for (const starter of [() => fromThread(h, chat.id), () => home(h)]) {
+    expect(await refusal(h.harness.startSop("pages", pages(secret), starter()))).toEqual([422, "invalid_inputs"])
+    const thread = await h.harness.startSop("pages", pages("notes.md"), starter())
+    await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+    expect(h.store.getSession(thread.id)!.result).toBe("the notes")
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toHaveLength(2)
   await h.harness.end(chat.id)
 })
 
