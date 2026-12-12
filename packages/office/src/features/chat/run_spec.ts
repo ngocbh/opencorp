@@ -254,12 +254,17 @@ export function mainSpec({
   }
 }
 
-/** Whom a run's background calls may not sign as: each person of `repo`, by handle and by name, and the instruments'
+/** Whom a run's background calls may not sign as: each person of `repo` (`peopleLabels`), and the instruments'
  *  stems. */
 function backgroundLabels(repo: CompanyRepo): Omit<BackgroundLabels, "signers"> {
-  const people = [...repo.people.values()].flatMap((person) => [person.handle, person.name])
   const reserved = Object.fromEntries(Object.entries(INSTRUMENT_STEMS).map(([stem, tools]) => [stem, [...tools]]))
-  return { people: [...new Set(people.filter((name) => name !== ""))], reserved }
+  return { people: peopleLabels(repo.people.values()), reserved }
+}
+
+/** How a run's agents know `people`, its `background.people`: each one by handle and by name, each label once. */
+export function peopleLabels(people: Iterable<Person>): string[] {
+  const labels = [...people].flatMap((person) => [person.handle, person.name])
+  return [...new Set(labels.filter((name) => name !== ""))]
 }
 
 /**

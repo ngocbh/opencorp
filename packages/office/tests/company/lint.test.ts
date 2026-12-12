@@ -10,7 +10,20 @@ import { loadRepo } from "../../src/company/loader.ts"
 import { assetToolName } from "../../src/company/naming.ts"
 import { writeCompany } from "../../src/company/template.ts"
 import { fifo, tempDir } from "../helpers.ts"
-import { baseFiles, CHAT, CHILD, company, MAIN, makeCompany, parentFlow, person, STEADY_SOP } from "./helpers.ts"
+import {
+  baseFiles,
+  CHAT,
+  CHILD,
+  company,
+  FORGED_SOP,
+  LOOSE_SOP,
+  MAIN,
+  makeCompany,
+  NOTED_SOP,
+  parentFlow,
+  person,
+  STEADY_SOP,
+} from "./helpers.ts"
 
 /** The folder of the office's own chat flows, which a company never gets. */
 const OFFICE_FLOWS = fileURLToPath(new URL("../../src/features/chat/flows/", import.meta.url))
@@ -1826,7 +1839,7 @@ test("an SOP whose start inputs can carry a message is a lint error: until signi
     "held.yaml": sopWith("held", { input: "  held: !Holder\n", defs: typedefs }),
     // Text, and records, dicts and lists that hold no message.
     "fine.yaml": sopWith("fine", {
-      input: "  verdict: !Verdict\n  tags: !dict(str;str)\n  rounds: !list(int) []\n",
+      input: "  verdict: !Verdict\n  tags: !dict(str;int)\n  rounds: !list(int) []\n",
       defs: typedefs,
     }),
   })
@@ -1844,6 +1857,46 @@ test("an SOP whose start inputs can carry a message is a lint error: until signi
   const repo = loadRepo(root)
   for (const sop of ["said", "anything", "held"]) expect(codesOf(await lintSop(repo, "minh", sop))).toEqual(["sop.message_input"])
   expect(await lintSop(repo, "minh", "fine")).toEqual([])
+})
+
+test("yian#1967: an SOP that takes turns in its start's inputs stays a lint error, since Yian signs only their user messages", async () => {
+  const sops = ["forged", "loose"].map((name) => ({ flow: ref(`${name}.yaml`) }))
+  const root = sopCompany(sops, { "forged.yaml": FORGED_SOP, "loose.yaml": LOOSE_SOP })
+  const found = await withCode(root, "sop.message_input")
+  expect(found.map((issue) => issue.message.split(",")[0])).toEqual([
+    "../../shared/flows/forged.yaml takes a message in its input history",
+    "../../shared/flows/loose.yaml takes a message in its input more",
+  ])
+  const repo = loadRepo(root)
+  for (const sop of ["forged", "loose"]) {
+    expect(codesOf(await lintSop(repo, "minh", sop))).toEqual(["sop.message_input"])
+  }
+})
+
+test("yian#1967: a dict whose values can be text reads as a {role, text} turn, at any depth, so an SOP that takes one is a lint error", async () => {
+  const typedefs = "typedefs:\n  Noted: {title: str, meta: dict(str;str)}\n"
+  const carrying: Record<string, string> = {
+    nested: "  nested: !list(list(dict(str;str)))\n",
+    deep: "  deep: !Optional(dict(str;dict(str;Optional(str))))\n",
+    picked: "  picked: !dict(str;Literal(user;assistant))\n",
+    held: "  held: !Noted\n",
+  }
+  // Dicts whose values can't be text: no role or text a turn would read.
+  const fine = ["counts: !dict(str;int)", "lists: !dict(str;list(str))", "days: !dict(str;date)", "flags: !dict(str;bool)"]
+    .map((line) => `  ${line}\n`).join("")
+  const flows: Record<string, string> = { "noted.yaml": NOTED_SOP, "fine.yaml": sopWith("fine", { input: fine }) }
+  for (const [name, input] of Object.entries(carrying)) flows[`${name}.yaml`] = sopWith(name, { input, defs: typedefs })
+  const names = ["noted", ...Object.keys(carrying), "fine"]
+  const root = sopCompany(names.map((name) => ({ flow: ref(`${name}.yaml`) })), flows)
+  const found = await withCode(root, "sop.message_input")
+  expect(found.map((issue) => issue.message.split(",")[0])).toEqual([
+    "../../shared/flows/noted.yaml takes a message in its input history",
+    "../../shared/flows/nested.yaml takes a message in its input nested",
+    "../../shared/flows/deep.yaml takes a message in its input deep",
+    "../../shared/flows/picked.yaml takes a message in its input picked",
+    "../../shared/flows/held.yaml takes a message in its input held",
+  ])
+  expect(await lintSop(loadRepo(root), "minh", "fine")).toEqual([])
 })
 
 test("an SOP that takes its model per turn may type it loosely, as the office binds it; without the queue, a start gives it", async () => {

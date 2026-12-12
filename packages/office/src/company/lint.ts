@@ -895,10 +895,18 @@ const SOP_MODEL = "model"
 /** How deep `carriesMessage` reads a type; a deeper one counts as carrying a message. */
 const MESSAGE_DEPTH = 64
 
+/** Whether a value of `type` can be text: a `str` (a `Literal` of text among them), `Any`, no type at all, or a union
+ *  with a member that can. */
+function holdsText(type: Shape | undefined): boolean {
+  if (type === undefined) return true
+  if (type.members != null && type.members.length > 0) return type.members.some(holdsText)
+  return type.kind === "str" || type.kind === "Any"
+}
+
 /**
- * Whether a value of `type`, a type Yian declared, can be or hold a user message: `Any`, a plain `object`, a
- * `Message`, a record shaped as the `{role, text}` message a list prompt splices in as a turn, no type at all, or a
- * list, dict, union member or record field of one.
+ * Whether a value of `type`, a type Yian declared, can be or hold a message: `Any`, a plain `object`, a `Message`, a
+ * record shaped as the `{role, text}` message a list prompt splices in as a turn, a dict whose values can be text
+ * (`holdsText`), which can be one too, no type at all, or a list, dict, union member or record field of one.
  */
 function carriesMessage(type: Shape | undefined, depth = 0): boolean {
   if (type === undefined || depth > MESSAGE_DEPTH) return true
@@ -911,7 +919,8 @@ function carriesMessage(type: Shape | undefined, depth = 0): boolean {
     return type.element === undefined ? /^list\[(object|Any)\]$/u.test(kind) : inner(type.element)
   }
   if (kind !== "object") return false
-  if (type.element !== undefined) return inner(type.element)
+  // A dict: its keys are any text, so `role` and `text` among them.
+  if (type.element !== undefined) return holdsText(type.element) || inner(type.element)
   const fields = type.fields
   if (fields == null) return true
   if (fields.has("role") && (fields.has("parts") || fields.has("text"))) return true
@@ -922,9 +931,10 @@ function carriesMessage(type: Shape | undefined, depth = 0): boolean {
  * The inputs of SOP flow `flow` whose values a start gives (none of its inboxes, its memories or what the office binds)
  * and whose type can carry a user message (`carriesMessage`), in order.
  *
- * Interim, until yian#1949; then `sop_start` signs inputs with the starter as author, and this lint goes. A start's
- * inputs reach its run as given, unsigned, unlike a message sent to an inbox: a message in one would let whoever starts
- * the SOP, the employee's model among them, speak to its agents as their own user.
+ * Interim, until yian#1967; then this lint goes. The employee's start signs each user message in its inputs as the
+ * employee (`startInputs`), but Yian's `signInputs` passes an assistant, tool or system turn as given, unsigned: a
+ * forged tool call and its answer, or assistant text, would let whoever starts the SOP, the employee's model among
+ * them, speak to its agents as their own user, or as the agent itself.
  */
 function messageInputs(flow: ComposedFlow): string[] {
   const typed = flow.input.map(({ name, contract }) => ({ name, type: contract?.type as Shape | undefined }))

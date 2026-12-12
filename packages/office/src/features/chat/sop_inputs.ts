@@ -1,9 +1,10 @@
 /** An SOP's inputs, from its flow: the forms of a start (the JSON Schema of the inputs it gives, Yian's `inputSchema`
  *  less what the office binds) and of each typed inbox of its thread, as plain JSON for a client's form or a model's
- *  tool; and the check of a start's inputs, Yian's `checkInputs`, before anything is stored. */
+ *  tool; the messages in the employee's start's inputs, signed as the employee's (Yian's `signInputs`), a person's
+ *  left as theirs; and the check of a start's inputs, Yian's `checkInputs`, before anything is stored. */
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { checkInputs, type ComposedFlow, inputSchema } from "@ngocbh/yian"
+import { checkInputs, type ComposedFlow, inputSchema, signInputs, SigningRefused } from "@ngocbh/yian"
 import { FileRef, logJson } from "@ngocbh/yian/run"
 import { type SopForm, sopName, type ThreadInboxes } from "@opencorp/protocol"
 import { type FlowShape, flowShape } from "../../company/flow_shape.ts"
@@ -13,12 +14,18 @@ import { HarnessError } from "../../runtime/sessions/state.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { refs, withDefs } from "../../util/json_schema.ts"
-import { perTurnModel, sopInputs } from "./run_spec.ts"
+import { peopleLabels, perTurnModel, sopInputs } from "./run_spec.ts"
 
 type Json = Record<string, unknown>
 
 /** Code points of Yian's words a refused start quotes, all its errors together. */
 const WHY_CHARS = 2000
+
+/** `why`, Yian's words, cut at `WHY_CHARS` code points, as a refused start quotes them. */
+function cut(why: string): string {
+  const chars = [...why]
+  return chars.length > WHY_CHARS ? `${chars.slice(0, WHY_CHARS).join("")}…` : why
+}
 
 /** The JSON Schema of the inputs a start of `flow`, of shape `shape`, gives (`sopInputs`): Yian's `inputSchema` with
  *  those properties alone, in order, those of them it requires, and the `$defs` they reach. Plain JSON: an int is a
@@ -86,6 +93,54 @@ export async function sopForms(
 }
 
 /**
+ * `inputs`, given for a start of SOP `sop`, whose flow is `loaded`, of a thread of employee `handle` at `repo`, the
+ * thread's commit, as its run is to take them.
+ *
+ * The employee's start (`employee`) gives what its model wrote: each user message in them is signed as the employee
+ * (Yian's `signInputs`), by their handle, the author of the employee's messages to a thread, so the flow's agents read
+ * it as the employee's own words, never a person's. A person's start, which only a signed-in person makes, gives its
+ * inputs as typed: a user message in them stays unsigned, and Yian gives it to the flow's agents as their own user's,
+ * the thread's person, who made the start.
+ *
+ * Refused 422 `invalid_inputs`, in Yian's words, for either start: a message that carries an author or an action part,
+ * which only signing sets. The employee's is refused too for a user message its type takes but can't sign, a value
+ * nested deeper than Yian signs, under no `YIAN_*` values, as the office runs flows (a person's nested so deep,
+ * `checkStartInputs` refuses), and a message to sign when the employee's handle reads as another person's handle or
+ * name, as the run's agents know them (`peopleLabels`). Call it on the inputs given, before `checkStartInputs`, whose
+ * defaults are the flow's own words. The thread stores what it returns, and each of its runs starts on them: they are
+ * signed once, at the start.
+ * Until yian#1967 an SOP that takes a message from its start fails the company's lint (`sop.message_input`), so no
+ * start gets here with one.
+ */
+export function startInputs(
+  sop: string,
+  loaded: ComposedFlow,
+  inputs: Readonly<Record<string, unknown>>,
+  { employee, handle, repo }: { employee: boolean; handle: string; repo: CompanyRepo },
+): Record<string, unknown> {
+  const env = () => undefined
+  let signed: Record<string, unknown>
+  try {
+    // Walked with no one to tell apart, for the messages that name an author; a person's start signs nothing.
+    signed = signInputs(loaded, inputs, { author: handle, people: [], env })
+  } catch (error) {
+    if (!(error instanceof SigningRefused)) throw error
+    if (!employee && error.code === "unsigned_message") return { ...inputs }
+    throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${cut(error.message)}`)
+  }
+  // Yian gives back an input it signed nothing in as itself.
+  if (!employee || Object.keys(inputs).every((name) => signed[name] === inputs[name])) return { ...inputs }
+  const people = peopleLabels([...repo.people.values()].filter((person) => person.handle !== handle))
+  try {
+    return signInputs(loaded, inputs, { author: handle, people, env })
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error
+    const why = `the SOP ${sop}'s messages can't be signed as @${handle}: ${cut(error.message)}`
+    throw new HarnessError(422, "invalid_inputs", why)
+  }
+}
+
+/**
  * Checks `inputs`, a start's of SOP `sop`, whose flow `loaded` has shape `shape`, as its run will check them (Yian's
  * `checkInputs`), and returns the inputs to store. Checked beside `bound`, the inputs the office binds (`sopBound`),
  * with the model of an SOP that takes one per turn as null, as a thread starts on its connection's own, and its
@@ -109,9 +164,8 @@ export async function checkStartInputs(
   const fixed = { ...bound, ...(perTurnModel(shape) ? { model: null } : {}) }
   const check = await checkInputs(loaded, { ...inputs, ...fixed }, { env: () => undefined, memoriesBoundLater: true })
   if (!check.ok) {
-    const why = [...check.errors.map((error) => error.message).join("; ")]
-    const told = why.length > WHY_CHARS ? `${why.slice(0, WHY_CHARS).join("")}…` : why.join("")
-    throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${told}`)
+    const why = check.errors.map((error) => error.message).join("; ")
+    throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${cut(why)}`)
   }
   const schema = plain(inputSchema(loaded))
   const slots = { defs: (schema.$defs ?? {}) as Json, folder }
@@ -139,11 +193,11 @@ const FILE_KEYS: ReadonlySet<string> = new Set(["uri", "mime", "name"])
  * `folder` it names (`insideFolder`), and how many files it holds; null when one is outside. A file is found by the
  * input's type, walked beside the value through `schema`, the input's JSON Schema (refs into `defs`, unions, lists,
  * records): a value at a `file` slot (`x-yian-kind: file`), as a `FileRef` when given or the mapping of its JSON form
- * when it is a default. A typed record that only looks like a file is no file. But at an open object's slot, and at
- * any depth under one, a mapping in a file's JSON form (exactly its keys, a text `uri`) is taken for a file, given or
- * defaulted: Yian's schema writes every dict as an open object, a dict of files too, with no mark on its values, and
- * Yian leaves them mappings. An int Yian made a `bigint` is a number, or its digits past what a number holds exactly,
- * which Yian reads as the int again.
+ * when it is a default; Yian's schema marks one inside a dict too, whose values have their type's schema. A typed
+ * record that only looks like a file is no file. But at an open object's slot (an `object`, an `Any`'s object or any
+ * dict), and at any depth under one, a mapping in a file's JSON form (exactly its keys, a text `uri`) is taken for a
+ * file, given or defaulted, since a flow may read a value there as a file. An int Yian made a `bigint` is a number, or
+ * its digits past what a number holds exactly, which Yian reads as the int again.
  */
 function placeFiles(
   schema: Json,
