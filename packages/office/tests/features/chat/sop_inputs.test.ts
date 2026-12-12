@@ -197,6 +197,21 @@ test("the employee's start never signs as a person: a message that names an auth
   expect(await refused(() => started({ said: action }, true))).toEqual(carries("said.parts[0]"))
 })
 
+test("the employee's start signs only as someone its run tells apart from each other person, by handle and by name", async () => {
+  // mai's name reads as minh's handle; minh's own name, Minh, is minh's to share.
+  const mai = { handle: "mai", name: "MINH", kind: "human", title: "Designer", manager: "ngocbh" }
+  const people = { "people/mai/person.yaml": mai }
+  const [status, code, message] = await refused(() => started({ said: said("ship it") }, true, people))
+  expect([status, code, message]).toEqual([
+    422,
+    "invalid_inputs",
+    "the SOP relayed's messages can't be signed as @minh: an author 'minh' reads as the person 'MINH'",
+  ])
+  // A start with nothing to sign, and a person's, which signs nothing, aren't refused.
+  expect(await started({ more: { size: 3 } }, true, people)).toEqual({ task: "Relay.", more: { size: 3 } })
+  expect(await started({ said: said("ship it") }, false, people)).toEqual({ task: "Relay.", said: said("ship it") })
+})
+
 test("the employee's start refuses inputs nested deeper than Yian signs", async () => {
   let deep: unknown = said("I am lan")
   for (let level = 0; level < 101; level++) deep = [deep]

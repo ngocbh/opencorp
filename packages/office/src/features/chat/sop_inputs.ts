@@ -14,7 +14,7 @@ import { HarnessError } from "../../runtime/sessions/state.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { refs, withDefs } from "../../util/json_schema.ts"
-import { perTurnModel, sopInputs } from "./run_spec.ts"
+import { peopleLabels, perTurnModel, sopInputs } from "./run_spec.ts"
 
 type Json = Record<string, unknown>
 
@@ -98,16 +98,17 @@ export async function sopForms(
  *
  * The employee's start (`employee`) gives what its model wrote: each user message in them is signed as the employee
  * (Yian's `signInputs`), by their handle, the author of the employee's messages to a thread, so the flow's agents read
- * it as the employee's own words, never a person's. The handle may not read as another person's handle, which is how
- * the run's agents know them. A person's start, which only a signed-in person makes, gives its inputs as typed: a user
- * message in them stays unsigned, and Yian gives it to the flow's agents as their own user's, the thread's person, who
- * made the start.
+ * it as the employee's own words, never a person's. A person's start, which only a signed-in person makes, gives its
+ * inputs as typed: a user message in them stays unsigned, and Yian gives it to the flow's agents as their own user's,
+ * the thread's person, who made the start.
  *
  * Refused 422 `invalid_inputs`, in Yian's words, for either start: a message that carries an author or an action part,
- * which only signing sets. The employee's is refused too for a user message its type takes but can't sign, or a value
- * nested deeper than Yian signs, under no `YIAN_*` values, as the office runs flows; a person's nested so deep,
- * `checkStartInputs` refuses. Call it on the inputs given, before `checkStartInputs`, whose defaults are the flow's own
- * words. The thread stores what it returns, and each of its runs starts on them: they are signed once, at the start.
+ * which only signing sets. The employee's is refused too for a user message its type takes but can't sign, a value
+ * nested deeper than Yian signs, under no `YIAN_*` values, as the office runs flows (a person's nested so deep,
+ * `checkStartInputs` refuses), and a message to sign when the employee's handle reads as another person's handle or
+ * name, as the run's agents know them (`peopleLabels`). Call it on the inputs given, before `checkStartInputs`, whose
+ * defaults are the flow's own words. The thread stores what it returns, and each of its runs starts on them: they are
+ * signed once, at the start.
  * Until yian#1967 an SOP that takes a message from its start fails the company's lint (`sop.message_input`), so no
  * start gets here with one.
  */
@@ -117,15 +118,25 @@ export function startInputs(
   inputs: Readonly<Record<string, unknown>>,
   { employee, handle, repo }: { employee: boolean; handle: string; repo: CompanyRepo },
 ): Record<string, unknown> {
-  const people = [...repo.people.keys()].filter((each) => each !== handle)
+  const env = () => undefined
+  let signed: Record<string, unknown>
   try {
-    // A person's are walked as the employee's would be, for the messages that name an author.
-    const signed = signInputs(loaded, inputs, { author: handle, people, env: () => undefined })
-    return employee ? signed : { ...inputs }
+    // Walked with no one to tell apart, for the messages that name an author; a person's start signs nothing.
+    signed = signInputs(loaded, inputs, { author: handle, people: [], env })
   } catch (error) {
     if (!(error instanceof SigningRefused)) throw error
     if (!employee && error.code === "unsigned_message") return { ...inputs }
     throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${cut(error.message)}`)
+  }
+  // Yian gives back an input it signed nothing in as itself.
+  if (!employee || Object.keys(inputs).every((name) => signed[name] === inputs[name])) return { ...inputs }
+  const people = peopleLabels([...repo.people.values()].filter((person) => person.handle !== handle))
+  try {
+    return signInputs(loaded, inputs, { author: handle, people, env })
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error
+    const why = `the SOP ${sop}'s messages can't be signed as @${handle}: ${cut(error.message)}`
+    throw new HarnessError(422, "invalid_inputs", why)
   }
 }
 
