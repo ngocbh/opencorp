@@ -350,7 +350,7 @@ test("an empty typed answer keeps the option picked on that page", async () => {
     // An empty box keeps "stable" picked and stays on the page.
     app.input.pressEnter()
     await Bun.sleep(100)
-    expect(app.frame()).toContain("Question 1 of 2 · Channel")
+    expect(await app.until(() => true)).toContain("Question 1 of 2 · Channel")
     app.input.pressArrow("up")
     app.input.pressArrow("right")
     await app.until((f) => f.includes("Question 2 of 2 · Region"))
@@ -734,7 +734,7 @@ test("sending a discussion back with text in the box drops none of the owner's k
     await app.until(() => office.state.questions[q.id].status !== "open")
     await app.until((f) => !f.includes("Deploy now?"))
     await Bun.sleep(100)
-    expect(app.frame()).not.toContain("keys are dropped")
+    expect(await app.until(() => true)).not.toContain("keys are dropped")
   } finally {
     await app.stop()
     office.stop()
@@ -756,7 +756,7 @@ test("an answer the office refuses as already answered closes the card and drops
     app.input.pressEnter()
     await app.until((f) => f.includes("already answered") && !f.includes("Which branch?"))
     await Bun.sleep(100)
-    expect(app.frame()).not.toContain("keys are dropped")
+    expect(await app.until(() => true)).not.toContain("keys are dropped")
   } finally {
     await app.stop()
     office.stop()

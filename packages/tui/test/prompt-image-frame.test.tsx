@@ -249,7 +249,7 @@ test("↑ to a sent message that had an image says history keeps only its text; 
     app.input.pressArrow("up")
     await app.until((f) => f.includes("Plain words"))
     await Bun.sleep(100)
-    expect(app.frame()).not.toContain("History keeps only text")
+    expect(await app.until(() => true)).not.toContain("History keeps only text")
     app.input.pressArrow("up")
     await app.until((f) => f.includes("Look at [Image 1]") && f.includes("History keeps only text; paste the image again"))
   } finally {

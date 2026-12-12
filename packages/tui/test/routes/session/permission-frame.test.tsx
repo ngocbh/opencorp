@@ -79,7 +79,7 @@ async function pageUntil(app: App, pred: (f: string) => boolean, max = 30) {
     app.input.pressKey(PAGE_DOWN)
     await Bun.sleep(20)
   }
-  throw new Error("never reached:\n" + app.frame())
+  throw new Error("never reached:\n" + (await app.until(() => true)))
 }
 
 const text = (l: CapturedLine) => l.spans.map((s) => s.text).join("")

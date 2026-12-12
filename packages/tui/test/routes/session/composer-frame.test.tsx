@@ -544,7 +544,7 @@ test("closing an idle shell with output the owner hasn't read asks first; once r
     await app.until((f) => row(f, "shell 2").endsWith("Idle") && f.includes("close ctrl+d"))
     app.input.pressKey("d", { ctrl: true })
     await until(() => closes(fake, chat.id, shells[1]!.id).length === 1, 3000)
-    expect(app.frame()).not.toContain("Close shell 2?")
+    expect(await app.until(() => true)).not.toContain("Close shell 2?")
   } finally {
     await app.stop()
     fake.stop()

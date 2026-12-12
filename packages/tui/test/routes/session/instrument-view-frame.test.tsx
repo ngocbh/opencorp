@@ -354,7 +354,7 @@ test("a pipes shell colours the employee's commands, those of the chat's pages n
         .find((span) => span.text.includes(needle))
         ?.fg.toInts()
         .slice(0, 3)
-    await until(() => JSON.stringify(fg("$ make old")) === JSON.stringify(fg("$ make new")))
+    await app.until(() => JSON.stringify(fg("$ make old")) === JSON.stringify(fg("$ make new")), 2000)
     expect(fg("$ make new")).not.toEqual(theme.text.toInts().slice(0, 3))
     expect(fg("old output")).toEqual(theme.text.toInts().slice(0, 3))
   } finally {
@@ -667,7 +667,7 @@ test("a shell the owner opened stays open after its wait ends; a pipes shell's w
     add(office, sid, { ...pipes, status: "waiting", waiting: "secret" })
     await app.until((f) => line(f)?.includes("is waiting for you") ?? false)
     await Bun.sleep(100)
-    expect(app.frame()).not.toContain("┌")
+    expect(await app.until(() => true)).not.toContain("┌")
     add(office, sid, { ...pipes, status: "running", waiting: null })
 
     const ssh = add(office, sid, { name: "shell 2", profile: "ssh", command: "ssh h" })
@@ -893,7 +893,7 @@ test("a shell waiting for a password opens itself only for the session's approve
     update(office, sid, ssh.id, { status: "waiting", waiting: "secret" })
     await app.until((f) => line(f)?.includes("is waiting for you") ?? false)
     await Bun.sleep(200)
-    expect(app.frame()).not.toContain("┌")
+    expect(await app.until(() => true)).not.toContain("┌")
     // Opened by hand, it waits for its approver, not for this viewer.
     let f = await openShell(app, "shell 2")
     expect(title(f)).toStartWith("shell 2 · waiting for you · ssh h")
@@ -1041,7 +1041,7 @@ test("with no opener and no CEO the office names, a waiting shell doesn't open i
     update(office, sid, ssh.id, { status: "waiting", waiting: "secret" })
     await app.until((f) => line(f)?.includes("is waiting for you") ?? false)
     await Bun.sleep(200)
-    expect(app.frame()).not.toContain("┌")
+    expect(await app.until(() => true)).not.toContain("┌")
     // Once its opener is known to be this viewer, it does.
     office.updateSession(sid, { opened_by: "ngocbh" })
     await app.until((f) => f.includes("┌") && title(f).includes("type your password here"))

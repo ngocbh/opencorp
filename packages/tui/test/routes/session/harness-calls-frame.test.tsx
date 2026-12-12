@@ -115,7 +115,7 @@ function fg(app: App, needle: string) {
 
 /** Clicks the row holding `needle`, a few cells into it. */
 async function click(app: App, needle: string) {
-  const at = row(app.frame(), needle)
+  const at = row(await app.until(() => true), needle)
   await app.setup.mockMouse.click(at.x + 2, at.y)
 }
 

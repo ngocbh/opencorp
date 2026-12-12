@@ -92,6 +92,7 @@ async function settle(app: App) {
     await app.setup.renderOnce()
     await Bun.sleep(20)
   }
+  await app.setup.renderOnce()
 }
 
 /** Clicks the group's line and returns its row in every frame rendered afterwards. */

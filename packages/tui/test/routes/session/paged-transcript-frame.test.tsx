@@ -115,15 +115,17 @@ async function runCommand(app: App, title: string) {
 
 /** Wheels up over the transcript until `done(frame)`, a tick a frame; returns each frame's earliest turn. */
 async function wheelUp(app: App, done: (frame: string) => boolean) {
+  let f = await app.until(() => true)
   const recorder = new TestRecorder(app.setup.renderer)
   recorder.rec()
   const deadline = Date.now() + 30_000
-  for (let step = 0; step < 4000 && Date.now() < deadline && !done(app.frame()); step++) {
-    const before = app.frame()
+  for (let step = 0; step < 4000 && Date.now() < deadline && !done(f); step++) {
+    const before = f
     await app.setup.mockMouse.scroll(30, 12, "up")
     await app.setup.renderOnce()
+    f = app.frame()
     // At the top, the page before loads while the wheel waits.
-    if (app.frame() === before) await Bun.sleep(10)
+    if (f === before) await Bun.sleep(10)
   }
   // The anchor that held the view lets go a frame after it mounted the rows above.
   await app.setup.renderOnce()
@@ -209,7 +211,7 @@ test("the previous message, past the newest page, loads the page before it", asy
       app.input.pressKey("F5")
       await app.setup.renderOnce()
       await Bun.sleep(20)
-      seen.push(earliest(app.frame()))
+      seen.push(earliest(await app.until(() => true)))
     }
     await app.until((f) => f.includes("Turn 0 prompt"))
     expect(seen.filter((turn, index) => index > 0 && turn > seen[index - 1]!)).toEqual([])

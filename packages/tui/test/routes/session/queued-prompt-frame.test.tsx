@@ -79,7 +79,7 @@ const sent = (office: ReturnType<typeof createFakeOffice>, path: string) =>
 /** Clicks the row holding `needle`, `dx` cells into it: a click within a cell of the last is a double click, which
  *  selects a word. */
 async function click(app: App, needle: string, dx = 1) {
-  const where = at(app.frame(), needle)
+  const where = at(await app.until(() => true), needle)
   await app.setup.mockMouse.click(where.x + dx, where.y)
 }
 

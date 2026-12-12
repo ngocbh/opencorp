@@ -24,6 +24,8 @@ export async function bootFrame(input: Omit<TuiInput, "args">, args: Args = {}, 
   const frame = frameReader(setup)
   return {
     setup,
+    /** Reads the screen. Like `setup.captureSpans()`, only straight after a render: once the event loop turns, the
+     *  renderer may be drawing a frame of its own, and OpenTUI refuses the read. `until(() => true)` renders first. */
     frame,
     input: setup.mockInput,
     /** Renders until `pred(frame)` holds; returns the frame, or throws with the last one. */
