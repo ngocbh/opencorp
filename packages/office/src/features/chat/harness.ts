@@ -4,6 +4,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import type { ComposedFlow } from "@ngocbh/yian"
 import { type Scheduler, realScheduler } from "@ngocbh/yian/platform"
 import { readRunMedia } from "@ngocbh/yian/run"
 import {
@@ -291,6 +292,7 @@ export class ChatHarness implements SessionHarness {
         const spec = await this.spec(session)
         return { ...spec, groups: (ctx) => this.#counted(spec.groups(ctx)) }
       },
+      sopFlow: (session) => this.#sopFlow(session),
       scheduler,
       environ: workers.environ,
       runIndex: office.runIndex,
@@ -466,9 +468,10 @@ export class ChatHarness implements SessionHarness {
    * The employee is the starter thread's, or the one a person names. A start is refused before anything is stored,
    * each with its reason, in this order: the SOP must be listed and pass the company's lint at the new thread's commit
    * (422 `unknown_sop`, 422 `lint_failed`), still be listed at HEAD (422 `unknown_sop`), take only the inputs its flow
-   * takes from a start, each message in them carrying no author or action part, and each the employee's start gives
-   * one it can sign (`startInputs`), each fitting its type and its flow's asserts as its run will check them
-   * (`checkStartInputs`), all 422 `invalid_inputs`, not run up the chain it would start from (422 `sop_cycle`), and pass
+   * takes from a start, each message in them carrying no author or action part and none one only a run makes, and
+   * each the employee's start gives one it can sign (`startInputs`), each fitting its type and its flow's asserts as
+   * its run will check them (`checkStartInputs`), all 422 `invalid_inputs`, not run up the chain it would start from
+   * (422 `sop_cycle`), and pass
    * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
    * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
    * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 422 `invalid_body` for
@@ -769,11 +772,22 @@ export class ChatHarness implements SessionHarness {
     return this.#trustNow(from, { trusted: true, person: approver, mode: from.mode, rules: [] })
   }
 
-  /** The shape of the flow at `flow` in `pin`, `what` naming it (`the SOP <name>`). Throws 422 `lint_failed` when it
-   *  doesn't load, logging why by its type: the company's lint says what is wrong. */
+  /** The shape of the flow at `flow` in `pin`, `what` naming it, refused as `#loaded` refuses it. */
   async #flowShape(pin: string, flow: string, what: string): Promise<FlowShape> {
+    return flowShape(await this.#loaded(pin, flow, what))
+  }
+
+  /** The flow of SOP thread `session`'s SOP at its commit, refused as `#loaded` refuses it. */
+  async #sopFlow(session: SessionRecord): Promise<ComposedFlow> {
+    const pin = await this.office.git.pin(session.repo_commit)
+    return this.#loaded(pin, sopFlow(loadRepo(pin), session), `the SOP ${session.sop!.name}`)
+  }
+
+  /** The flow at `flow` in `pin`, loaded, `what` naming it (`the SOP <name>`). Throws 422 `lint_failed` when it doesn't
+   *  load, logging why by its type: the company's lint says what is wrong. */
+  async #loaded(pin: string, flow: string, what: string): Promise<ComposedFlow> {
     try {
-      return await readShape(pin, flow)
+      return await loadConfined(pin, path.join(pin, flow))
     } catch (error) {
       this.log(`${what}'s flow doesn't load (${errorName(error)})`)
       throw new HarnessError(422, "lint_failed", `${what}'s flow doesn't load; the company's lint says why`)

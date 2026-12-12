@@ -2,6 +2,7 @@
  *  `yian chat` does (deliver, then `advance`, again while the run waits), its worker process kept between calls. */
 import fs from "node:fs"
 import path from "node:path"
+import type { ComposedFlow } from "@ngocbh/yian"
 import { type Scheduler, SLEEP_CHUNK_MS } from "@ngocbh/yian/platform"
 import {
   backgroundCalls,
@@ -119,6 +120,7 @@ import { type Move, readMoves, readTakenBack, sameMove, writeMoves, writeTakenBa
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
 import { cutResult, outputText, threadResult } from "./sop_end.ts"
+import { sentValue } from "./sop_inputs.ts"
 
 /** What every actor of an office shares. */
 export interface ActorContext {
@@ -170,6 +172,8 @@ export interface ActorContext {
   readonly live: Pick<LiveRelay, "frame" | "detach" | "calls" | "forget" | "unreadShown">
   /** The run spec of `session` (Python's restorers); may throw a `HarnessError`. */
   spec(session: SessionRecord): RunSpec | Promise<RunSpec>
+  /** The loaded flow of SOP thread `session`'s SOP at its commit; may throw a `HarnessError`. */
+  sopFlow(session: SessionRecord): Promise<ComposedFlow>
   /** The clock and sleeps of the wake-at timer (yian's `Scheduler`; `realScheduler` in the office). */
   readonly scheduler: Scheduler
   /** The office's environment its workers start from, for a seed's `workerEnv`: the chat harness passes its
@@ -976,7 +980,9 @@ export class SessionActor implements LiveCalls {
    * has it, as `#sopSend` sends it; Yian's `send` checks it against the inbox's item type. Only the thread's person
    * (its approver: its opener, else the CEO) sends one, since a typed item often decides something. Refused with `403
    * forbidden` for anyone else, `422 not_supported` for a chat, `409 no_inbox`, `422 refused` (a value its type
-   * doesn't take, or an inbox of messages, which takes only text), and as `prompt` refuses a message.
+   * doesn't take, or an inbox of messages, which takes only text; and, as `sentValue` finds them in it, a message that
+   * names its author or that only a run makes, nesting too deep to look for one, and a file outside the thread's
+   * folder), and as `prompt` refuses a message.
    */
   async sendValue(inbox: string, value: unknown, { by = null }: { by?: string | null } = {}): Promise<MessageReply> {
     const pending = await this.#command(async () => {
@@ -1040,8 +1046,8 @@ export class SessionActor implements LiveCalls {
    *  answers its caller with the reply decided now (`#replyNow`); with `text`, the inbox must take messages, and
    *  without, it must take values. With `signed`, it goes under that send key, signed by that author instead. The notes
    *  held since a restart go to the run first. Refused `409 no_inbox` when the thread has no such inbox, or no message
-   *  inbox when `inbox` is null, and `422 refused` for text to an inbox that takes values or a value to an inbox of
-   *  messages, which takes only text the office signs. */
+   *  inbox when `inbox` is null, and `422 refused` for text to an inbox that takes values, a value to an inbox of
+   *  messages, which takes only text the office signs, and a value `sentValue` refuses. */
   async #sopSend(
     session: SessionRecord,
     inbox: string | null,
@@ -1056,11 +1062,14 @@ export class SessionActor implements LiveCalls {
     if (text && !items.message) throw new HarnessError(422, "refused", `inbox ${name} takes values, not text`)
     // A message is signed by the office as who sent it: a value made to look like one would name its own author.
     if (!text && items.message) throw new HarnessError(422, "refused", `inbox ${name} takes messages: send it text`)
+    const sent = text
+      ? event
+      : sentValue(await this.#ctx.sopFlow(session), name, event, { handle: session.person, folder: session.cwd })
     if (this.#capped()) this.#ensureCapItem()
     const delivery: Delivery =
       signed === null
-        ? { id: newId(), op: "send", inbox: name, event, ...byPerson(by ?? (await this.#owner(session))) }
-        : { id: newId(), op: "send", inbox: name, event, key: signed.key, by: signed.by }
+        ? { id: newId(), op: "send", inbox: name, event: sent, ...byPerson(by ?? (await this.#owner(session))) }
+        : { id: newId(), op: "send", inbox: name, event: sent, key: signed.key, by: signed.by }
     this.#unhush()
     // Its reply says whether it waits for a slot, under the limit at HEAD.
     await this.#ctx.slots?.refresh()

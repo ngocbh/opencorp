@@ -19,7 +19,7 @@ import { afterEach, expect, test } from "bun:test"
 import { AuthError, type AuthRequest, AuthStore, HttpResponse, SUPPORTED_LLM_PROVIDERS } from "@ngocbh/yian/llm_clients"
 import { OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import type { ModelCheck } from "../../../src/models/check.ts"
-import { AUTH_FILE_ENV, Connections } from "../../../src/models/connections.ts"
+import { AUTH_FILE_ENV, Connections, pinHash, runSecrets } from "../../../src/models/connections.ts"
 import { loadProvider, Provider, ProviderError } from "../../../src/models/provider.ts"
 import {
   API_KEY,
@@ -1246,6 +1246,53 @@ test("a subscription office.json whose sign-in works is kept, refreshed first wh
   expect(await ensure(expired, new Script([]), { auth: refreshing.auth })).toBe(false)
   expect(refreshing.refreshes.count).toBe(1)
   expect(new AuthStore(signInFile(expired)).savedSecrets("openai")[0]).toBe(fresh.accessToken)
+})
+
+/** A sign-in file byte for byte as yian's `AuthStore` wrote it before its named connections (auth.json version 2): its
+ *  token has expired. */
+const VERSION_1 =
+  '{"default_provider": "openai", "providers": {"openai": {"credential_id": "810b743f506d18378ee7bb4b6f30fb26", ' +
+  `"credentials": {"access_token": "old-access-0123456789", "account_id": "${ACCOUNT}", "expires_at": 1765500000.5, ` +
+  '"refresh_token": "old-refresh-0123456789", "residency": null}, "method": "subscription", "model": "gpt-5.5"}}, ' +
+  '"version": 1}\n'
+
+test("a sign-in saved before yian's auth.json version 2 still loads, refreshes in place and is saved over, all in version 1", async () => {
+  const office = newOffice()
+  await subscribedOffice(office)
+  const auth = signInFile(office)
+  writeFileSync(auth, VERSION_1)
+  const store = new AuthStore(auth)
+  // It loads: the run's sign-in, and the tokens to keep out of what it shows.
+  expect(store.selection("openai")).toMatchObject({ method: "subscription", model: "gpt-5.5" })
+  const run = await new Connections(office).resolve(null, null)
+  expect(run.env).toEqual({ [AUTH_FILE_ENV]: auth })
+  expect(runSecrets(run)).toEqual(["old-access-0123456789", "old-refresh-0123456789", ACCOUNT])
+  const pin = pinHash(run)
+  // It refreshes: new tokens under the same sign-in, so what a run is pinned to holds.
+  const fresh = new OAuthCredentials({
+    accessToken: "fresh-access-0123456789",
+    refreshToken: "fresh-refresh-0123456789",
+    expiresAt: 4102444800.5,
+    accountId: ACCOUNT,
+  })
+  const fake = fakeSubscription({ refreshed: fresh })
+  expect(await ensure(office, new Script([]), { auth: fake.auth })).toBe(false)
+  expect(fake.refreshes.count).toBe(1)
+  const refreshed = VERSION_1.replaceAll("old-", "fresh-").replace("1765500000.5", "4102444800.5")
+  expect(readFileSync(auth, "utf8")).toBe(refreshed)
+  expect(pinHash(run)).toBe(pin)
+  // It is saved over: a new sign-in, in the same form.
+  await store.save("openai", fake.creds, "gpt-5.5")
+  expect(store.savedSecrets("openai")).toEqual([ACCESS_TOKEN, REFRESH_TOKEN, ACCOUNT])
+  const saved = JSON.parse(readFileSync(auth, "utf8"))
+  expect([saved.version, Object.keys(saved), Object.keys(saved.providers.openai)]).toEqual([
+    1,
+    ["default_provider", "providers", "version"],
+    ["credential_id", "credentials", "method", "model"],
+  ])
+  expect(pinHash(run)).not.toBe(pin)
+  // No temporary is left beside it.
+  expect(listing(office)).toEqual([".lock", "office.auth.json", "office.auth.json.lock", "office.json"])
 })
 
 test("a subscription office.json whose sign-in is missing, unreadable or refused says so and signs in again", async () => {

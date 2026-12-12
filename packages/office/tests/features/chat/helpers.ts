@@ -18,10 +18,11 @@ import { ChatHarness } from "../../../src/features/chat/harness.ts"
 import type { SopStarter } from "../../../src/features/chat/sop_start.ts"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
 import { type Lister, ModelCache, ownModels } from "../../../src/models/models.ts"
-import { mainSpec, type RunSpec } from "../../../src/features/chat/run_spec.ts"
+import { mainSpec, type RunSpec, sopFlow } from "../../../src/features/chat/run_spec.ts"
 import { EmployeeTerminal } from "../../../src/features/chat/terminal.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
 import { readShape } from "../../../src/company/flow_shape.ts"
+import { loadConfined } from "../../../src/company/flows.ts"
 import { type ActorContext, type ActorWorker, SessionActor, type Wait } from "../../../src/features/chat/session_actor.ts"
 import { type LiveCalls, pageOf, Transcript } from "../../../src/features/chat/transcript.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
@@ -908,6 +909,10 @@ export async function chatOffice(
           return built
         },
       }
+    },
+    sopFlow: async (session) => {
+      const pin = await git.pin(session.repo_commit)
+      return loadConfined(pin, path.join(pin, sopFlow(loadRepo(pin), session)))
     },
     scheduler: realScheduler,
     log,

@@ -5,6 +5,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { type FlowShape, readShape } from "../../src/company/flow_shape.ts"
+import { loadConfined } from "../../src/company/flows.ts"
 import { tempDir } from "../helpers.ts"
 import { REVIEW_SOP, STEADY_SOP, TASK_SOP } from "./helpers.ts"
 
@@ -44,12 +45,14 @@ test("the chat's shape: its inboxes take messages, its reply steers from message
 /** The office's source root, whose features hold the flows the office runs as its own. */
 const SRC = fileURLToPath(new URL("../../src/", import.meta.url))
 
-test.each([
+/** Every flow the office ships, as its root and path there: the template's, and the office's own. */
+const SHIPPED: [root: string, flow: string][] = [
   [TEMPLATE, "shared/flows/chat.yaml"],
   [TEMPLATE, "shared/flows/compact_history.yaml"],
   [TEMPLATE, "shared/flows/drive_harness.yaml"],
   [TEMPLATE, "shared/flows/issue_to_pr.yaml"],
   [SRC, "features/chat/flows/ask.yaml"],
+  [SRC, "features/chat/flows/compact_history.yaml"],
   [SRC, "features/chat/flows/side_chat.yaml"],
   [SRC, "features/chat/flows/profile_manager.yaml"],
   [SRC, "features/reach/flows/learn_hq.yaml"],
@@ -57,11 +60,79 @@ test.each([
   [SRC, "features/setup/flows/init.yaml"],
   [SRC, "models/flows/check_model.yaml"],
   [SRC, "runtime/permissions/flows/classify_command.yaml"],
-])("every inbox of a flow the office ships holds Messages, which carry their sender, never text [%s%s]", async (root, flow) => {
+]
+
+test("the audits below read every flow file the office ships", () => {
+  const found = fs.readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter((file) => /(^|\/)flows\/[^/]+\.yaml$/.test(file))
+  expect(SHIPPED.map(([root, flow]) => path.relative(SRC, path.join(root, flow))).sort()).toEqual(found.sort())
+})
+
+test.each(SHIPPED)("every inbox of a flow the office ships holds Messages, which carry their sender, never text [%s%s]", async (root, flow) => {
   // A person's, an employee's or a call's words reach an agent only as a signed Message: Yian sends no one's message
   // to an inbox that can't hold its author, and an agent reads an unsigned one as its own user's.
   const shape = await readShape(root, flow)
   for (const [name, inbox] of shape.inboxes) expect([name, inbox.message]).toEqual([name, true])
+})
+
+/** A compiled flow as the audit of flow tools walks it: each node's child flows, an agent's flow tools among them. */
+interface Graph {
+  nodes: ReadonlyMap<string, { flowTools?: readonly { name: string }[]; originChildren(): readonly unknown[] }>
+}
+
+/** The flows the agents of the flow at `flow` in `root`, and of every flow it runs, are granted as tools, by name. */
+async function flowTools(root: string, flow: string): Promise<string[]> {
+  const found: string[] = []
+  const walk = (graph: Graph) => {
+    for (const node of graph.nodes.values()) {
+      found.push(...(node.flowTools ?? []).map((tool) => tool.name))
+      for (const child of node.originChildren()) walk(child as Graph)
+    }
+  }
+  walk((await loadConfined(root, path.join(root, flow))).compiled as unknown as Graph)
+  return found
+}
+
+test.each(SHIPPED)("yian#1968: no agent of a flow the office ships is granted a flow as a tool [%s%s]", async (root, flow) => {
+  // A `{role: user, text}` a model puts in a flow tool's arguments reaches that flow's agents unsigned, as their own
+  // user's words: Yian signs a run's inputs (`signInputs`), not a flow tool's. A flow tool here waits for yian#1968.
+  expect(await flowTools(root, flow)).toEqual([])
+})
+
+/** A flow that calls a def whose agent is granted another def, `shout`, as a tool. */
+const SHOUTER = `id: shouter
+name: shouter
+defs:
+  shout:
+    description: Shout.
+    input:
+      text: !str
+    nodes:
+      loud:
+        kind: code
+        input:
+          text: \${input.text}
+        output: !str
+        code: return inputs.text
+    output: \${loud.output}
+  greet:
+    nodes:
+      reply:
+        kind: agent
+        tools: [shout]
+        prompt: hi
+        output: !str
+    output: \${reply.output}
+nodes:
+  greeted:
+    kind: call
+    call: greet
+output: \${greeted.output}
+`
+
+test("the audit of flow tools finds one granted to an agent inside a child flow", async () => {
+  const pin = tempDir()
+  fs.writeFileSync(path.join(pin, "flow.yaml"), SHOUTER)
+  expect(await flowTools(pin, "flow.yaml")).toEqual(["shout"])
 })
 
 test("the SOP that drives a harness steers both its drivers from its message inbox, which counts once", async () => {
