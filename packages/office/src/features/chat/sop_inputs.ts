@@ -108,6 +108,8 @@ export async function sopForms(
  * nested deeper than Yian signs, under no `YIAN_*` values, as the office runs flows; a person's nested so deep,
  * `checkStartInputs` refuses. Call it on the inputs given, before `checkStartInputs`, whose defaults are the flow's own
  * words. The thread stores what it returns, and each of its runs starts on them: they are signed once, at the start.
+ * Until yian#1967 an SOP that takes a message from its start fails the company's lint (`sop.message_input`), so no
+ * start gets here with one.
  */
 export function startInputs(
   sop: string,

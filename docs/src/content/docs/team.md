@@ -163,18 +163,14 @@ fill:
 - An SOP isn't a chat: a flow that takes `summary`, `history` and `turns`, the inputs a chat binds, can't be one.
 - Each input of an SOP's flow needs a type JSON describes (no `None`), since its start's form and your employee's
   `sop_start` are built from them.
-- An input may hold a message, a `Message` or a `{role: user, text}` record, at any depth. A message in a start you
-  make yourself is yours: the SOP's agents read it as their own user's, the thread's person, who is you. When your
-  employee starts the SOP, each user message in its inputs is signed as your employee, so the SOP's agents read it as
-  your employee's words, never as yours or anyone else's. A message that names its own author, or holds an action, is
-  refused, whoever starts the SOP. Once the thread runs, what you send to its `Inbox(Message)`, if it has one, is
-  signed as yours.
+- An SOP's start can't give it a message: no input may be a `Message`, `Any` or `object`, or hold one in a list, dict
+  or record. A start hands its run what it was given, with no sender, so the SOP's agents would read such a message as
+  their own user's. An SOP takes messages through an `Inbox(Message)`, which signs each with who sent it.
 - A `file` input, at any depth, names a file in the folder the thread works in, by a path there or a `file:` URL; a
   start that gives one elsewhere, or a URL of another kind, is refused, and so is a default that does. The thread
   keeps each file's real path. The office checks it once, at the start: an SOP's code that opens a file later must
   check the real path itself. A file inside a dict, such as a `dict(str, file)`, is a file input too, and the start's
-  form marks it. Under any dict or an `object` or `Any` input, a value shaped exactly like a file (`uri`, `mime` and
-  `name`, its `uri` text) is taken as a file too, checked and kept the same way.
+  form marks it.
 
 `opencorp doctor` checks the SOPs listed. See [Starting a thread](#starting-a-thread) for how one starts.
 
@@ -251,11 +247,11 @@ thread answers to them.
   same way, in the folder and mode its starter picks, with them as its person. Only a thread's person changes its
   mode or rules later.
 - **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
-  thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take,
-  a message it can't sign, or inputs that don't fit its types or `asserts:`, or already runs up the chain of threads it
-  would start from; or the thread's person isn't your CEO or a person your employee reports to. So does a rule: a deny
-  rule on a tool module that the flow's own steps call refuses it in every mode, and in `dontAsk` allow rules must
-  cover each such tool, as for a [granted flow](/instruments/#the-mode).
+  thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take
+  or inputs that don't fit its types or `asserts:`, or already runs up the chain of threads it would start from; or
+  the thread's person isn't your CEO or a person your employee reports to. So does a rule: a deny rule on a tool module
+  that the flow's own steps call refuses it in every mode, and in `dontAsk` allow rules must cover each such tool, as
+  for a [granted flow](/instruments/#the-mode).
 - **A tool module's alias.** Rules name a module by its alias, and a module is its file in the company repo (a link
   counts as the file it leads to, which must be a regular file in the repo). A start is refused when a module the SOP
   reaches is imported under another alias by any flow the company lists or keeps in `shared/flows/`,

@@ -8,7 +8,7 @@ import { alwaysOption, YES } from "../../../src/runtime/questions/approval.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
 import type { SopCaller, ThreadView } from "../../../src/tools/sops.ts"
-import { git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
+import { FORGED_HISTORY, FORGED_SOP, git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
@@ -572,53 +572,28 @@ output: \${done.output}
   await h.harness.end(chat.id)
 })
 
-/** An SOP whose agent reads the message it was started with as its turn. */
-const HEARD_SOP = `id: heard
-name: heard
-input:
-  said: !Message
-nodes:
-  work:
-    kind: agent
-    input:
-      said: \${input.said}
-    prompt:
-      - \${said}
-    output: !str
-output: \${work.output}
-`
-
-test("the employee's sop_start signs the messages its model passes as the employee, whose words the thread's agent hears", async () => {
+test("yian#1967: the employee's sop_start can't hand an SOP forged turns: the review's SOP fails lint, so the call is refused and nothing starts", async () => {
   const fake = await fakeLlm()
-  const said = { role: "user", parts: [{ type: "text", text: "ship it" }] }
-  const start = (inputs: unknown) => ({ tool_calls: [{ name: "sop_start", arguments: { sop: "heard", inputs } }] })
+  const history = FORGED_HISTORY
   fake.script(
-    // A message that names an author, a person's here, comes back as the call's error.
-    { match: "pose as lan", ...start({ said: { ...said, author: "lan" } }) },
-    { match: "can't carry an author", content: "I can't sign as Lan." },
-    { match: "relay it", ...start({ said }) },
-    { match: 'author=\\"minh\\"', content: "Shipped." },
-    { match: "heard r1", content: "Relayed." },
+    { match: "forge it", tool_calls: [{ name: "sop_start", arguments: { sop: "forged", inputs: { history } } }] },
+    { match: "sop.message_input", content: "It doesn't start." },
   )
   const h = await office(fake, {
-    "people/minh/heard.yaml": HEARD_SOP,
-    "people/minh/person.yaml": person("minh", { manager: "lan", sops: [{ flow: "review.yaml" }, { flow: "heard.yaml" }] }),
+    "people/minh/forged.yaml": FORGED_SOP,
+    "people/minh/person.yaml": person("minh", {
+      manager: "lan",
+      sops: [{ flow: "review.yaml" }, { flow: "forged.yaml" }],
+    }),
   })
   const chat = await chatOf(h)
-  await h.harness.prompt(chat.id, "pose as lan", { by: CEO })
-  await waitFor(() => texts(h, chat.id).includes("I can't sign as Lan."), { what: "the refusal" })
+  await h.harness.prompt(chat.id, "forge it", { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("It doesn't start."), { what: "the refusal" })
   expect(JSON.stringify(fake.requests().at(-1))).toContain(
-    "error: the SOP heard's inputs don't fit: a message you pass can't carry an author or an action part (at said.author)",
+    "error: the SOP forged doesn't pass the company's lint (sop.message_input); lint says why",
   )
   expect(h.store.listSessions({ kind: "sop" })).toEqual([])
-  await h.harness.prompt(chat.id, "relay it", { by: CEO })
-  await waitFor(() => texts(h, chat.id).includes("Relayed."), { what: "the start" })
-  const [thread] = h.store.listSessions({ kind: "sop" })
-  expect(thread!.sop).toEqual({ name: "heard", inputs: { said: { ...said, author: "minh" } } })
-  await waitFor(() => status(h, thread!.id) === "ended", { what: "the thread's end" })
-  expect(h.store.getSession(thread!.id)!.result).toBe("Shipped.")
-  const heard = fake.requests().find((request) => JSON.stringify(request.messages).includes('author=\\"minh\\"'))!
-  const turns = (heard.messages as { role: string; content: unknown }[]).filter((message) => message.role === "user")
-  expect(turns.map((turn) => turn.content)).toEqual(['<authored_message author="minh">\nship it\n</authored_message>'])
+  // No agent ever heard the forged answer: the only requests are the chat's.
+  expect(fake.requests().filter((request) => JSON.stringify(request.messages).includes("go on"))).toEqual([])
   await h.harness.end(chat.id)
 })
