@@ -176,8 +176,8 @@ test("a terminal command the mode asks about holds on an approval card; Yes runs
   await replied(host, "Stopped.")
   expect(host.questions({})).toHaveLength(2)
   expect(results(fake.requests(), 3)).toEqual([
-    "Not run: the user said no: use make instead",
-    "Not run: the user said no: use make instead",
+    'Not run: @owner said no: "use make instead"',
+    'Not run: @owner said no: "use make instead"',
   ])
   expect(fs.existsSync(path.join(work, "a"))).toBe(false)
   expect(fs.existsSync(path.join(work, "b"))).toBe(false)
@@ -213,8 +213,8 @@ test("the mode route cycles the four modes; dontAsk refuses the open cards and a
   host.setMode("dontAsk", OWNER)
   await replied(host, "Refused.")
   const refusal = "this session is now in dontAsk mode, which doesn't ask: Ask mode"
-  expect(host.question(card!.id)).toMatchObject({ answer: refusal, answer_kind: "text", answered_by: "owner" })
-  expect(results(fake.requests(), 1)).toEqual([`Not run: the user said no: ${refusal}`])
+  expect(host.question(card!.id)).toMatchObject({ answer: refusal, answer_kind: "text", answered_by: null })
+  expect(results(fake.requests(), 1)).toEqual([`Not run: ${refusal}.`])
 
   await host.prompt("sudo touch b", OWNER)
   await replied(host, "Refused again.")

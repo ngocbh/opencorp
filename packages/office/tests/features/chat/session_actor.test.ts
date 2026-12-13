@@ -772,7 +772,7 @@ test("only the question's addressee answers it: anyone else is refused, and thei
   const answered = await actor.answer(q.id, "A", "text", { by: "lan" })
   expect([answered.answer, answered.answered_by]).toEqual(["A", "lan"])
   await waitFor(() => texts(o, sid).includes("Lan says A.") && status(o, sid) === "idle", { what: "the reply" })
-  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("@lan answered: A")
+  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain('@lan answered: \\"A')
 })
 
 test("a message answers the models open question", async () => {
@@ -789,7 +789,7 @@ test("a message answers the models open question", async () => {
   expect([got.status, got.answer, got.answer_kind, got.answered_by]).toEqual(["consumed", "A", "text", CEO])
   expect(o.jobs.at(-1)!.deliver).toMatchObject([{ op: "complete", call_id: q.call_id }])
   await waitFor(() => texts(o, sid).includes("A it is.") && status(o, sid) === "idle", { what: "the reply" })
-  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("@ngocbh answered: A")
+  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain('@ngocbh answered: \\"A')
   // The answer isn't a message of the transcript.
   expect(texts(o, sid, "user")).toEqual(["hi"])
 })
@@ -865,6 +865,27 @@ test("a message that loses the question to a card answer is the next message", a
   expect(await sent).toBe("queued")
   // The answer never reached the call.
   expect(o.office.store.getQuestionByCall(callId)!.status).toBe("stale")
+})
+
+test("a message the office signs for a run, refused because the run holds its key, is one the run has; a person's isn't", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const workers = scriptedWorker(o)
+  const actor = makeActor(o, await newSession(o))
+  await actor.start()
+  const { worker, handlers, deliveries } = workers[0]!
+  const taken = actor.takeFromThread("It ended.", { key: "sop-end:t1", by: { kind: "run", name: "review r1", run: "R1" } })
+  await waitFor(() => deliveries.length === 1, { what: "the thread's end" })
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, refused: "key_reused" })
+  expect(await taken).toBe(true)
+  // Any other refusal, and the same one of a person's message, is a refusal.
+  const closed = actor.takeFromThread("Again.", { key: "ask:q1", by: { kind: "run", name: "review r1", run: "R1" } })
+  await waitFor(() => deliveries.length === 2, { what: "the thread's question" })
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[1]!.id, refused: "inbox_closed" })
+  await expect(closed).rejects.toMatchObject({ status: 409 })
+  const typed = actor.prompt("hello")
+  await waitFor(() => deliveries.length === 3, { what: "the person's message" })
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[2]!.id, refused: "key_reused" })
+  await expect(typed).rejects.toMatchObject({ status: 422, code: "refused" })
 })
 
 /** A started actor on scripted workers whose first worker's run asked `ASKED` on call `c1`. */

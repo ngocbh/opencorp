@@ -7,6 +7,7 @@ import { LIVE, type SessionRecord, type Store } from "../../runtime/store/store.
 import type { Frame } from "../../runtime/worker/channel.ts"
 import type { DeliveryBy } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
+import { fenced } from "../../util/lines.ts"
 
 /** What a result over `SOP_RESULT_BYTES` ends with, in place of the rest. */
 export const RESULT_CUT = "\n\n[Cut here: the result was over 64 KiB. The thread's run log holds all of it.]"
@@ -80,12 +81,13 @@ export function startedHere(thread: SessionRecord): string {
 }
 
 /** The message ended thread `thread`'s starter gets: which thread it is, who started it there when that isn't the
- *  starter's approver (`startedHere`), how it ended, and its result. Read from its row alone, so every send of it is
- *  the same send. */
+ *  starter's approver (`startedHere`), how it ended, and its result, fenced, so no line of it reads as another
+ *  thread's end or the office's words. Read from its row alone, so every send of it is the same send;
+ *  one the run has in an older office's words counts as sent (its key, `endKey`). */
 export function endMessage(thread: SessionRecord): string {
   const how = thread.status === "failed" ? "failed" : "ended"
   const name = `${thread.name ?? thread.id} (${thread.id})`
-  return `The SOP thread ${name}, ${startedHere(thread)}, has ${how}. Its result:\n\n${thread.result}`
+  return `The SOP thread ${name}, ${startedHere(thread)}, has ${how}. Its result:\n\n${fenced(thread.result ?? "")}`
 }
 
 /** What the delivery of the threads' ends uses. */

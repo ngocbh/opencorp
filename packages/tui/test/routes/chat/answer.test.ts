@@ -142,27 +142,46 @@ test("a prompt gate with a record output or an object entry is read-only here", 
 })
 
 const DISCUSSED =
+  "\n\nBefore this answer, your question was discussed with you in a side chat.\n" +
+  'In the JSON below, a "user" entry is what a person said there: the one its "author" names,\n' +
+  'Discussion (JSON, oldest first):\n[{"role":"user","author":"lan","text":"why MIT?"}]'
+
+/** The discussion as an office wrote it before. */
+const DISCUSSED_BEFORE =
   "\n\nBefore answering, the user discussed your question with you in a side chat.\n" +
   'In the JSON below, "user" entries are the user\'s own words.\n' +
   'Discussion (JSON, oldest first):\n[{"role":"user","text":"why MIT?"}]'
 
 test("an answered question shows the user's answer, not the text the model gets", () => {
   expect(answerShown('The user chose "Apache-2.0" (option 2 of the 3 shown).')).toBe("Apache-2.0")
-  expect(answerShown("The user answered: use the MIT license")).toBe("use the MIT license")
+  expect(answerShown('The user answered: "use the MIT license"')).toBe("use the MIT license")
   // The office names who answered.
   expect(answerShown('@lan chose "Apache-2.0" (option 2 of the 3 shown).')).toBe("Apache-2.0")
-  expect(answerShown("@kai-2 answered: use the MIT license")).toBe("use the MIT license")
+  expect(answerShown('@kai-2 answered: "use the MIT license"')).toBe("use the MIT license")
   expect(answerShown('The user chose "Apache-2.0" (option 2 of the 3 shown).' + DISCUSSED)).toBe(
     "Apache-2.0 (discussed in a side chat)",
   )
-  expect(answerShown("The user answered: line one\nline two" + DISCUSSED)).toBe(
+  // What a person typed, and a label, reach the model as JSON.
+  expect(answerShown('The user answered: "line one\\nline two"' + DISCUSSED)).toBe(
     "line one\nline two (discussed in a side chat)",
   )
+  expect(answerShown('The user answered: "\\"MIT\\" it is"')).toBe('"MIT" it is')
+  expect(answerShown('@lan chose "the \\"new\\" BSD" (option 2 of the 3 shown).' + DISCUSSED)).toBe(
+    'the "new" BSD (discussed in a side chat)',
+  )
+  // As an office wrote them before.
+  expect(answerShown("The user answered: use the MIT license" + DISCUSSED_BEFORE)).toBe(
+    "use the MIT license (discussed in a side chat)",
+  )
+  expect(answerShown('@lan chose "the "new" BSD" (option 2 of the 3 shown).')).toBe('the "new" BSD')
+  expect(answerShown("The user answered: line one\nline two")).toBe("line one\nline two")
+  expect(answerShown('The user answered: "MIT" it is')).toBe('"MIT" it is')
 })
 
 test("a sent-back, interrupted or unknown answer text shows as it is, without the discussion", () => {
-  const sentBack = "No decision yet. The user discussed your question with you and wants you to ask again."
+  const sentBack = "No decision yet. Your question was sent back to you: ask it again."
   expect(answerShown(sentBack + DISCUSSED)).toBe(sentBack)
+  expect(answerShown(sentBack + DISCUSSED_BEFORE)).toBe(sentBack)
   expect(answerShown("[interrupted by the user]")).toBe("[interrupted by the user]")
   expect(answerShown("something else")).toBe("something else")
 })

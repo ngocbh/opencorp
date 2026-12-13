@@ -157,8 +157,9 @@ test("the template ends no session by time and its chats have no loop cap", () =
 test("the template compacts history with yian's compact history flow, its summarizer stopped through a steer inbox", () => {
   const yian = read(fileURLToPath(new URL("../../../../yian/examples/compact_history.yaml", import.meta.url)))
   const ours = read(path.join(ROOT, "shared", "flows", "compact_history.yaml"))
-  // Yian's example, but for `stop`, the summarizer's steer inbox Esc interrupts, and a summary cut short keeping the
-  // old summary and every turn.
+  // Yian's example, but for `stop`, the summarizer's steer inbox Esc interrupts, a summary cut short keeping the old
+  // summary and every turn, and what the summarizer reads and is told (compact_history.test.ts), which is
+  // ngocbh/yian#2006's: newer than the pinned yian's.
   const fold = ours.defs.fold
   expect([ours.input.stop, fold.input.stop, fold.nodes.summarize.steer_inbox, ours.nodes.folded.input.stop]).toEqual([
     "!Inbox(Message)",
@@ -177,6 +178,10 @@ test("the template compacts history with yian's compact history flow, its summar
   delete ours.nodes.folded.input.stop
   fold.nodes.summarize.output = "!str"
   Object.assign(fold.output, { summary: "${summarize.output}", history: "${input.recent}" })
+  const { transcript, summarize } = yian.defs.fold.nodes
+  expect(fold.nodes.transcript.code).not.toBe(transcript.code)
+  fold.nodes.transcript.code = transcript.code
+  fold.nodes.summarize.system_prompt = summarize.system_prompt
   expect(ours).toEqual(yian)
   expect(read(CHAT).uses.compact_history).toBe("compact_history")
 })
@@ -636,7 +641,7 @@ test.each([["chat"], ["side_chat"], ["profile_manager"]])(
     expect(summarizes(fake, 0)).toBe(true)
     const folded = String(requestMessages(fake, 0).at(-1)!.content)
     expect(folded).toContain("u0")
-    expect(folded).toMatch(/empty before the first fold\):\s*New messages/)
+    expect(folded).toStartWith('{"previous_summary":""}\n')
     expect(String(requestMessages(fake, 1)[0]!.content)).toContain("SUMMARY-OF-TURN-0")
     expect(requestMessages(fake, 1).at(-1)).toEqual({ role: "user", content: "two" })
     expect(waitingAt(rec)).toEqual(["chat#2/heard"])

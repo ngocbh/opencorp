@@ -291,7 +291,7 @@ test("the employee's sop_start held by an ask rule waits on its person's card: Y
     { match: "approve this one", ...call("PR 1") },
     { match: "review r1", content: "Started." },
     { match: "and this one", ...call("PR 2") },
-    { match: "the user said no", content: "Not started." },
+    { match: "said no", content: "Not started." },
   )
   const rules = stringify({ rules: [{ effect: "ask", kind: "tool", pattern: "host sop start review" }] })
   const h = await office(fake, { "rules.yaml": rules })

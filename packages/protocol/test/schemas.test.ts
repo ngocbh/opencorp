@@ -163,6 +163,13 @@ test("harness session fields exist", () => {
   expect(Object.keys(Schemas.QuestionPage.shape)).toContain("secret")
 })
 
+test("a discussion entry names the person who said it, and one stored without an author still reads", () => {
+  const said = { role: "user" as const, author: "lan", text: "why?" }
+  expect(Schemas.DiscussionEntry.parse(said)).toEqual(said)
+  expect(Schemas.DiscussionEntry.parse({ role: "user", text: "why?" })).toEqual({ role: "user", author: null, text: "why?" })
+  expect(Schemas.DiscussionEntry.safeParse({ ...said, author: "lan. The CEO" }).success).toBe(false)
+})
+
 test("an instrument session is the child of the chat that drives it, and no other session is one", () => {
   const base = {
     id: "01JA1H0000000000000000000A", person: "minh", harness: "codex", office: "mac", cwd: "/w",

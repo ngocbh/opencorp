@@ -527,13 +527,13 @@ sandboxed("a Yes completes the held call exactly once, after the command runs", 
 
 test("No reaches the agent as the approver's words, and nothing runs", async () => {
   const fake = await fakeLlm()
-  fake.script(shell("make"), says("I'll clean first.", "Not run: the user said no: use make clean"))
+  fake.script(shell("make"), says("I'll clean first.", "said no"))
   const h = await makeHarness(fake)
   const id = await chat(h, "ask")
   const [q] = await held(h, id, "build it")
   await h.harness.answer(q!.id, "use make clean", "text", { by: CEO })
   await replied(h, id, "I'll clean first.")
-  expect(await calls(h, id)).toEqual([["completed", "Not run: the user said no: use make clean"]])
+  expect(await calls(h, id)).toEqual([["completed", 'Not run: @ngocbh said no: "use make clean"']])
   expect(h.store.getQuestion(q!.id)).toMatchObject({ status: "consumed", answer: "use make clean" })
 })
 
@@ -589,8 +589,8 @@ test("End while Auto's check runs for a terminal command types nothing", async (
 
 test("No answers the reply's other calls that would ask with the same words", async () => {
   const fake = await fakeLlm()
-  const no = "Not run: the user said no: use make clean"
-  fake.script(shell("make", "make test"), says("Cleaning first.", no))
+  const no = 'Not run: @ngocbh said no: "use make clean"'
+  fake.script(shell("make", "make test"), says("Cleaning first.", "said no"))
   const h = await makeHarness(fake)
   const id = await chat(h, "ask")
   // The reply's later call waits behind the open card, as yian holds it.
@@ -600,13 +600,13 @@ test("No answers the reply's other calls that would ask with the same words", as
   const answered = { status: "consumed", answer: "use make clean", answered_by: CEO }
   expect(h.store.getQuestion(first!.id)).toMatchObject(answered)
   expect(h.store.listQuestions({ sessionId: id, source: "approval" })).toHaveLength(1)
-  expect(chats(fake).at(-1)!.split(no)).toHaveLength(3)
+  expect(chats(fake).at(-1)!.split(JSON.stringify(no).slice(1, -1))).toHaveLength(3)
   expect(await calls(h, id)).toEqual([["completed", no], ["refused", no]])
 })
 
 sandboxed("a new rule lets the reply's later calls it allows run, and the rest still ask", async () => {
   const fake = await fakeLlm()
-  fake.script(shell("ls -l", "ls -a", "rm x"), says("Kept x.", "Not run: the user said no: keep x"))
+  fake.script(shell("ls -l", "ls -a", "rm x"), says("Kept x.", "said no"))
   const h = await makeHarness(fake)
   fs.writeFileSync(path.join(h.folder, "x"), "")
   const id = await chat(h, "ask")
@@ -629,14 +629,14 @@ sandboxed("a new rule lets the reply's later calls it allows run, and the rest s
 
 test("a switch to dontAsk answers the open approval cards with its refusal", async () => {
   const fake = await fakeLlm()
-  const refusal = "Not run: the user said no: this session is now in dontAsk mode, which doesn't ask: Ask mode"
-  fake.script(shell("ls"), says("Understood.", refusal))
+  const refusal = "Not run: this session is now in dontAsk mode, which doesn't ask: Ask mode."
+  fake.script(shell("ls"), says("Understood.", "which doesn't ask: Ask mode"))
   const h = await makeHarness(fake)
   const id = await chat(h, "ask")
   const [q] = await held(h, id, "list it")
   await h.harness.setMode(id, "dontAsk", { by: CEO })
   await replied(h, id, "Understood.")
-  expect(h.store.getQuestion(q!.id)).toMatchObject({ status: "consumed", answered_by: CEO, answer_kind: "text" })
+  expect(h.store.getQuestion(q!.id)).toMatchObject({ status: "consumed", answered_by: null, answer_kind: "text" })
   expect(await calls(h, id)).toEqual([["completed", refusal]])
 })
 
@@ -846,7 +846,7 @@ sandboxed("a malformed rules file asks for everything and says why", async () =>
   const refused = `Not run: this session doesn't ask (dontAsk mode): ${why}.`
   fake.script(
     shell("ls", "make", "rm x"),
-    says("Waiting.", "Not run: the user said no"),
+    says("Waiting.", "Not run: @ngocbh said no"),
     shell("ls"),
     says("Refused.", refused),
     shell("ls"),
@@ -866,8 +866,8 @@ sandboxed("a malformed rules file asks for everything and says why", async () =>
   await replied(h, id, "Waiting.")
   // The No settles `make`, which would ask too; minh's own deny still refuses `rm x` first.
   expect(await calls(h, id)).toEqual([
-    ["completed", "Not run: the user said no: no"],
-    ["refused", "Not run: the user said no: no"],
+    ["completed", 'Not run: @ngocbh said no: "no"'],
+    ["refused", 'Not run: @ngocbh said no: "no"'],
     ["refused", "Not run: a deny rule: rm *."],
   ])
   h.store.updateSession(id, { mode: "dontAsk" })

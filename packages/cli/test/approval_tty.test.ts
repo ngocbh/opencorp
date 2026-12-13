@@ -174,7 +174,7 @@ describe.skipIf(!TMUX)("an employee's approval cards on a real office, in the TU
     t.type("leave it")
     await t.see("Left the job alone.")
     expect(results("call_scancel")).toHaveLength(1)
-    expect(result("call_scancel")).toBe("Not run: the user said no: leave it")
+    expect(result("call_scancel")).toBe('Not run: @ngocbh said no: "leave it"')
     const answered = await client.questions.get(held.id)
     expect([answered.answer, answered.answer_kind]).toEqual(["leave it", "text"])
   })
@@ -210,7 +210,7 @@ describe.skipIf(!TMUX)("an employee's approval cards on a real office, in the TU
     expect((await client.questions.get(held.id)).status).toBe("open")
     t.type("keep the build for now")
     await t.see("I kept the build.")
-    expect(result("call_rm")).toBe("Not run: the user said no: keep the build for now")
+    expect(result("call_rm")).toBe('Not run: @ngocbh said no: "keep the build for now"')
   })
 
   test("Esc on the card asks to stop @minh, and y stops him with nothing run", async () => {

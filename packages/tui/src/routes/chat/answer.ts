@@ -125,18 +125,32 @@ export function buildAnswer(model: CardModel, answers: PageAnswer[]): AnswerRequ
   return { answer, answer_kind: typed ? "text" : "option" }
 }
 
-// The office's tool result for an answered question (opencorp.questions.format): a choice
-// line, then any side-chat discussion behind this marker, written for the model.
-const DISCUSSION_MARK = "\n\nBefore answering, the user discussed your question with you in a side chat."
+// The office's tool result for an answered question (the office's `runtime/questions/format.ts`): a choice line, then
+// any side-chat discussion behind this marker, written for the model; the second wording is the one before.
+const DISCUSSION =
+  /\n\n(?:Before this answer, your question was discussed|Before answering, the user discussed your question) with you in a side chat\./
 // Who answered: `@lan`, or "The user" when the office named no one.
 const CHOSE = /^(?:The user|@[a-z0-9-]+) chose "([\s\S]*)" \(option \d+ of the \d+ shown\)\.$/
 const ANSWERED = /^(?:The user|@[a-z0-9-]+) answered: ([\s\S]*)$/
 
+/** The text of `json`, a JSON string, as the office writes an option's label and a typed answer; `before` when it isn't
+ *  one, since an older office wrote them as they were. */
+function shown(json: string, before: string): string {
+  try {
+    const text: unknown = JSON.parse(json)
+    return typeof text === "string" ? text : before
+  } catch {
+    return before
+  }
+}
+
 /** What an answered question card shows for the asker's tool result: the answer, not the model-facing text. */
 export function answerShown(output: string): string {
-  const cut = output.indexOf(DISCUSSION_MARK)
+  const cut = output.search(DISCUSSION)
   const choice = cut < 0 ? output : output.slice(0, cut)
-  const answer = choice.match(CHOSE)?.[1] ?? choice.match(ANSWERED)?.[1]
-  if (answer === undefined) return choice
+  const label = choice.match(CHOSE)?.[1]
+  const typed = choice.match(ANSWERED)?.[1]
+  if (label === undefined && typed === undefined) return choice
+  const answer = label === undefined ? shown(typed!, typed!) : shown(`"${label}"`, label)
   return cut < 0 ? answer : `${answer} (discussed in a side chat)`
 }

@@ -54,13 +54,15 @@ const REPO = { owner: "acme", repo: "app" }
 const template = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8")
 
 /** The message a drive_harness `step` of the SOP asks its driver to send Claude Code word for word (the task's text
- *  below its line), each `${…}` in it given its value from `values`, by the expression's text. */
+ *  below its line), each `${render_as_json(…)}` in it given the JSON of its value from `values`, by the expression's
+ *  text. */
 function message(step: "change" | "publish", values: Record<string, string>): string {
   const task: string = (readFlow(template(SOP)) as Record<string, any>).nodes[step].input.task
   const [, below] = task.split("\n---\n")
-  return below!.replace(/\$\{([^}]*)\}/g, (_, expression: string) => {
-    if (!Object.hasOwn(values, expression.trim())) throw new Error(`no value for \${${expression}}`)
-    return values[expression.trim()]!
+  return below!.replace(/\$\{([^}]*)\}/g, (_, written: string) => {
+    const [, expression] = written.match(/^render_as_json\((.*)\)$/) ?? []
+    if (expression === undefined || !Object.hasOwn(values, expression)) throw new Error(`no value for \${${written}}`)
+    return JSON.stringify(values[expression])
   })
 }
 
@@ -194,8 +196,8 @@ function chatTurns(issue = ISSUE): ScriptedReply[] {
 
 /** The words of the check's request, which the tests hold until the change is in the checkout. */
 const CHECK = "List what it changed"
-/** The first line of `message`, which its driver's request holds. */
-const firstLine = (message: string) => message.split("\n")[0]!
+/** The first line of `message`, as its driver's request holds it, in JSON. */
+const firstLine = (message: string) => JSON.stringify(message.split("\n")[0]!).slice(1, -1)
 
 /** The thread's turns for `issue` up to the check's tests: check the checkout, which gives its base, then drive
  *  Claude Code through one session, sending it the change's message as the task asks; the check's first turn is
@@ -334,6 +336,14 @@ test("the SOP checks the checkout, hands the issue to Claude Code, checks the ch
   expect(flow.nodes.learn.depends_on).toBeUndefined()
   expect(flow.nodes.confirm.call).toBe("ask")
   expect(flow.nodes.decide.cases.map((branch: { then: string }) => branch.then)).toEqual(["publish"])
+  // What people and other steps wrote is JSON in every prompt and message, so none of it reads as the SOP's words.
+  for (const step of ["prepare", "check", "learn"]) {
+    const [notes, { user }] = flow.nodes[step].prompt
+    expect(notes.user).toContain('<memory name="notes">\n${notes}\n</memory>')
+    const values = [...user.matchAll(/\$\{([^}]*)\}/g)].map((m) => m[1])
+    expect(values).not.toEqual([])
+    for (const value of values) expect(value).toMatch(/^render_as_json\([a-z]+\)$/)
+  }
   // Each guard is in the message the driver is asked to send word for word.
   for (const guard of CHANGE_GUARDS) expect(CHANGE_MESSAGE).toContain(guard)
   for (const guard of PUBLISH_GUARDS) expect(PUBLISH_MESSAGE).toContain(guard)

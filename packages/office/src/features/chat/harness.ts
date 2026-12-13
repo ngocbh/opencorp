@@ -1589,7 +1589,7 @@ export class ChatHarness implements SessionHarness {
     const switched = this.store.updateSession(sessionId, { mode })
     const actor = this.#actors.get(sessionId)
     if (actor === undefined || !LIVE.includes(switched.status)) return switched
-    await actor.modeChanged(mode, { by })
+    await actor.modeChanged(mode)
     return this.store.getSession(sessionId) ?? switched
   }
 

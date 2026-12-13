@@ -1392,16 +1392,15 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * The session's mode was switched to `mode` by `by` (the owner when null). A switch to `dontAsk`, which never
-   * asks, answers each open approval card of the current run No, with "this session is now in dontAsk mode, which
-   * doesn't ask: <the card's reason>", and completes each call, so the run goes on rather than wait all night.
-   * Nothing runs. Nothing happens once finished or ending, or while Esc's interrupt, which closes the calls, is
-   * unanswered.
+   * The session's mode was switched to `mode`. A switch to `dontAsk`, which never asks, refuses each open approval
+   * card of the current run in the office's own words (`nowDontAsk`), and completes each call, so the run goes on
+   * rather than wait all night. Nothing runs. Nothing happens once finished or ending, or while Esc's interrupt, which
+   * closes the calls, is unanswered.
    */
-  modeChanged(mode: Mode, { by = null }: { by?: string | null } = {}): Promise<void> {
+  modeChanged(mode: Mode): Promise<void> {
     return this.#command(async () => {
       if (mode !== "dontAsk" || this.#finished || this.#ending || this.#runId === null || this.#interrupting()) return
-      await this.#approvals.refuseOpen(by ?? (await this.#owner(this.#session())))
+      await this.#approvals.refuseOpen()
       this.#trySettle("after a mode switch")
     })
   }
@@ -4399,13 +4398,13 @@ export class SessionActor implements LiveCalls {
     const op = p.delivery.op
     // A message a held fresh run carried was answered `queued` at once; it is still shown once taken.
     if (p.done && !(p.early && Object.hasOwn(reply, "seq") && !this.#finished)) return
-    // A person's model action, which the run has (a send again under its key appends nothing): it shows nothing.
-    if (p.told !== null && (Object.hasOwn(reply, "seq") || reply.refused === "key_reused")) {
+    // A person's model action, which the run has: it shows nothing.
+    if (p.told !== null && runHas(p, reply)) {
       this.#toldModel(run.runId, p.told.model)
       p.resolve(p.acked)
       return
     }
-    if (Object.hasOwn(reply, "seq")) {
+    if (runHas(p, reply)) {
       const closed = Array.isArray(reply.closed) ? reply.closed.map(String) : []
       for (const callId of closed) {
         this.#closedCall(run.runId, callId, op === "cancel" ? "cancelled" : "interrupted")
@@ -4418,9 +4417,9 @@ export class SessionActor implements LiveCalls {
       if (p.questionId !== null) this.#consume(p.questionId)
       // The stored status is busy, and a message shown, before the caller hears back.
       this.#trySettle("after a reply")
-      // An SOP thread has no transcript to show it in.
+      // An SOP thread has no transcript to show it in; one the run had from before is in its log already.
       const chat = this.#chat
-      if (op === "send" && chat !== null) {
+      if (op === "send" && chat !== null && Object.hasOwn(reply, "seq")) {
         const { event, key, inbox } = p.delivery
         const sent = withFiles(event, Array.isArray(reply.files) ? reply.files : [])
         this.#publishMessage(run.runId, reply.seq as number, sent, key, inbox === chat.queue)
@@ -5402,7 +5401,7 @@ export class SessionActor implements LiveCalls {
         const answers = (op === "complete" || op === "release") && p.fallback === null
         if (op === "interrupt" || op === "cancel" || answers) p.resolve(undefined)
         else p.reject(fallback)
-      } else if (Object.hasOwn(reply, "seq")) {
+      } else if (runHas(p, reply)) {
         p.resolve(p.acked)
       } else if (typeof reply.failed === "string") {
         p.reject(failure ?? this.#cantWake(reply.failed))
@@ -5770,6 +5769,17 @@ function checkedReply(frame: Frame): Frame {
   if (typeof reason === "string" && !/^[a-z_]{1,40}$/.test(reason)) return { ...frame, refused: "refused" }
   if (typeof frame.failed === "string") return { ...frame, failed: typeName(frame.failed) }
   return frame
+}
+
+/** Whether the run has the delivery that `reply` answers: it took it, or it refused a send `key_reused` whose key is
+ *  that one message's alone: a person's model action (`told`), or what the office signs for a run, a thread's end
+ *  (`endKey`), its question (`askKey`) or an employee's message to its thread (`sop:<call id>`). The run then has it
+ *  from before an office stop, in the words of the office that sent it. A person's other sends have no key, or a
+ *  move's, whose own record says what became of it. */
+function runHas({ delivery, told }: Pending, reply: Frame): boolean {
+  if (Object.hasOwn(reply, "seq")) return true
+  if (reply.refused !== "key_reused" || delivery.op !== "send") return false
+  return told !== null || delivery.by?.kind === "run" || delivery.by?.kind === "agent"
 }
 
 /** The `failure` of a result frame, `{}` when it has none. */

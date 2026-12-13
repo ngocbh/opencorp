@@ -1143,7 +1143,7 @@ test.skipIf(!sandboxAvailable())("learning that ends without a save lists the co
     await callTool(tools, "terminal", "run", { command: "true", why: "look", shell: "shell 1" })
     // The owner says no to the save, with what should change.
     expect(await callTool(tools, "save_access", "save_access", { script: "exit 3\n", notes: NOTES, risks: [] })).toBe(
-      "Not saved: the owner wants a change: find the node first",
+      'Not saved: the owner wants a change: "find the node first"',
     )
   }, { answers: [{ value: "find the node first", typed: true }] })
   const v = visitDeps(dir, fake, { answers: ["1"], learnChat: c.learnChat })

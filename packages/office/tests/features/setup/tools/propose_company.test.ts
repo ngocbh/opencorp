@@ -119,7 +119,7 @@ test("No, or typed words, reach the agent as what to change, and keep nothing", 
     { value: "   ", typed: true },
   ])
   expect(await propose(ACME)).toBe("The owner wants changes; ask what to change")
-  expect(await propose(ACME)).toBe("The owner wants changes: call it Acme Labs")
+  expect(await propose(ACME)).toBe('The owner wants changes: "call it Acme Labs"')
   expect(await propose(ACME)).toBe("The owner wants changes; ask what to change")
   expect(proposal.accepted).toBeNull()
 })

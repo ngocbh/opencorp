@@ -9,7 +9,7 @@
  *  interrupted turn ends with `[interrupted]`. */
 import { type ErrorPart, type HarnessUsage, now, type TextPart, type ToolPart } from "@opencorp/protocol"
 import { newId } from "../../util/ids.ts"
-import { oneLine } from "../../util/lines.ts"
+import { code, oneLine } from "../../util/lines.ts"
 import type { HarnessEvent } from "../harness/adapter.ts"
 import { type SentImage, userMessage } from "../harness/user.ts"
 import { type Msg, isObj } from "./stream.ts"
@@ -233,14 +233,6 @@ export function refusalLine(msg: Msg, input: Record<string, unknown>): string {
   const reason = typeof msg.decision_reason === "string" ? msg.decision_reason : ""
   const why = oneLine(at !== -1 ? told.slice(at + REQUIRED.length) : reason || told, REFUSED_WHY_MAX)
   return `Claude Code refused ${call}: ${why || "it gave no reason"}`
-}
-
-/** `text` as inline code: between runs of backticks longer than any in it, with a space inside each when it starts
- *  or ends with one. */
-function code(text: string): string {
-  const ticks = "`".repeat(Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length)) + 1)
-  const pad = text.startsWith("`") || text.endsWith("`") ? " " : ""
-  return `${ticks}${pad}${text}${pad}${ticks}`
 }
 
 /** Whether a line is the session's own, not one of a subagent's. */

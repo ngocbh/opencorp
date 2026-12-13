@@ -6,7 +6,7 @@ import path from "node:path"
 import type { QuestionCard, SessionBinding } from "../../../runtime/sessions/builtin.ts"
 import type { OfficeTool } from "../../../runtime/worker/rpc.ts"
 import { clean } from "../../setup/prompts.ts"
-import { redact, strip } from "../../../util/redact.ts"
+import { jsonLine, redact, strip } from "../../../util/redact.ts"
 import { writePrivate } from "../../../util/private_files.ts"
 import type { Connection } from "../connect.ts"
 import { chainTest, type ConnectionShell } from "../connection.ts"
@@ -134,7 +134,7 @@ export function saveAccess(args: Record<string, unknown>, callId: string | undef
   return host.binding.ask(saveCard(files, state.ctx.paths, state.name), callId, async (answer, signal) => {
     if (answer.typed) {
       const wanted = strip(answer.value)
-      return wanted ? `Not saved: the owner wants a change: ${wellFormed(wanted)}` : NOT_SAVED
+      return wanted ? `Not saved: the owner wants a change: ${jsonLine(wellFormed(wanted))}` : NOT_SAVED
     }
     if (answer.value !== SAVE) return NOT_SAVED
     if (state.connection !== null) return AGAIN

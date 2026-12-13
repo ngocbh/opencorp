@@ -89,14 +89,14 @@ test("an ask-mode command waits on its card; Yes runs it once, where yian held i
 
 test("No runs nothing, and the employee reads the approver's words", async () => {
   const fake = await fakeLlm()
-  fake.script(shellCall("rm -rf build"), { match: "the user said no", content: "Left it." })
+  fake.script(shellCall("rm -rf build"), { match: "said no", content: "Left it." })
   const c = await chat(fake, "ask")
   await c.actor.prompt("clean up")
   const q = await card(c.o, c.sid, "approval")
   await c.actor.answer(q.id, "keep the build", "text", { by: CEO })
   await waitFor(() => texts(c.o, c.sid).includes("Left it.") && status(c.o, c.sid) === "idle", { what: "the reply" })
   expect(c.o.pipes.commands).toEqual([])
-  expect(lastAsked(fake, "Not run: the user said no: keep the build")).toBe(true)
+  expect(lastAsked(fake, 'Not run: @ngocbh said no: \\"keep the build')).toBe(true)
   const ceo = { kind: "user", name: CEO }
   expect(madeBy(c)).toEqual([["pool_commit", ceo], ["node_step", ceo]])
 })

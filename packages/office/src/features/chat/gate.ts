@@ -10,7 +10,7 @@ import {
 import {
   type ApprovalCard, type Basis, type CheckInput, type Decided, judged, type Verdict,
 } from "../../runtime/permissions/policy.ts"
-import { approvalResult, type HeldCard, readAnswer, YES } from "../../runtime/questions/approval.ts"
+import { approvalResult, type HeldCard, nowDontAsk, readAnswer, YES } from "../../runtime/questions/approval.ts"
 import { LINE_CAP } from "../../runtime/runs/reader.ts"
 import type { AnswerKind } from "../../runtime/sessions/harness.ts"
 import type { QuestionRecord } from "../../runtime/store/store.ts"
@@ -436,12 +436,10 @@ export class CallGate {
     await this.#answerOpen(() => card.answer, card.answer_kind ?? "text", card.answered_by)
   }
 
-  /** A switch to `dontAsk` by `by`, which never asks: each open card of the run is answered No with "this session is
-   *  now in dontAsk mode, which doesn't ask: <the card's reason>", and each call completes. Nothing runs. */
-  async refuseOpen(by: string | null): Promise<void> {
-    const refusal = (card: QuestionRecord) =>
-      `this session is now in dontAsk mode, which doesn't ask: ${card.approval?.reason ?? ""}`
-    await this.#answerOpen(refusal, "text", by)
+  /** A switch to `dontAsk`, which never asks: the office answers each open card of the run No itself (`nowDontAsk`),
+   *  as no one's answer, and each call completes. Nothing runs. */
+  async refuseOpen(): Promise<void> {
+    await this.#answerOpen(nowDontAsk, "text", null)
   }
 
   /** After a "don't ask again" added rules: each held call of the run is decided again (`recheckHolds`), and one
@@ -451,8 +449,8 @@ export class CallGate {
     if (runId !== null) await this.recheckHolds(runId, by)
   }
 
-  /** Answers every open card of the run with `value(card)` (of `kind`) as `by`, and completes each call with what it
-   *  says. */
+  /** Answers every open card of the run with `value(card)` (of `kind`) as `by`, the office when null, and completes
+   *  each call with what it says. */
   async #answerOpen(value: (card: QuestionRecord) => unknown, kind: AnswerKind, by: string | null): Promise<void> {
     const runId = this.#host.liveRun()
     if (runId === null) return

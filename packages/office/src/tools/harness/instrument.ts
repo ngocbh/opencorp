@@ -54,7 +54,7 @@ import { type Instrument, type Message, now } from "@opencorp/protocol"
 import { abortWhy } from "../../util/aborts.ts"
 import { strerror } from "../../util/errors.ts"
 import { newId } from "../../util/ids.ts"
-import { fence, lastLines, oneLine } from "../../util/lines.ts"
+import { code, fence, lastLines, oneLine } from "../../util/lines.ts"
 import type { HarnessEvent } from "./adapter.ts"
 import { HarnessRecord, type RecordFile, type Said, loadRecords, saveNextName } from "./record.ts"
 import { type Entry as Shown, type Harness, type Parsed, parseArgs, refusalText, type Reply, type ReplyStatus,
@@ -841,7 +841,7 @@ export class HarnessInstrument {
   /** `sent`'s message, `message`, couldn't be sent (`why`): its end is that, here and in its session's record. */
   private unsent(sent: Sent, message: string, why: string): void {
     const quoted = JSON.stringify(oneLine(why, NOTE_TEXT))
-    sent.text = `${sent.entry.name}: your message \`${oneLine(message, NOTE_TEXT)}\` wasn't sent: ${quoted}`
+    sent.text = `${sent.entry.name}: your message ${code(oneLine(message, NOTE_TEXT))} wasn't sent: ${quoted}`
     try {
       sent.entry.record.ended(sent.id, sent.text)
     } catch {
@@ -1040,7 +1040,7 @@ export class HarnessInstrument {
   private noteText(entry: Entry, state: ThreadState, settled: readonly Message[]): string {
     const { kind, title } = this.harness
     const turn = entry.command
-      ? `the turn on \`${oneLine(entry.command, NOTE_TEXT)}\``
+      ? `the turn on ${code(oneLine(entry.command, NOTE_TEXT))}`
       : entry.turnBy === this.host.driver ? "your turn" : "the owner's turn"
     const last = [...settled].reverse().find((m) => m.role === "assistant" && textOf(m) !== "")
     const text = last === undefined ? "" : textOf(last)
