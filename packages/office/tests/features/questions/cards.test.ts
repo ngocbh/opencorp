@@ -31,6 +31,7 @@ import {
   GATE,
   GATE_ANSWER,
   GATE_FILES,
+  killApplied,
   LAN,
   makeHarness,
   noWorkersLeft,
@@ -1820,6 +1821,28 @@ test.each([false, true])(
   },
 )
 
+test("a message a side chat's run took unheard before End reaches the model once as it opens again", async () => {
+  const fake = await fakeLlm()
+  fake.script(ASK, { content: "Quota." }, { content: "Per hour." })
+  const h = await sideHarness(fake, { defaults: { side_chat_cost_cap_usd: 5 } })
+  const { q } = await ask(h)
+  const side = await chat(h, q, "why?", 1)
+  await waitFor(() => !running(h.registry, side.id), { what: "the side chat's rest" })
+  h.store.updateSession(side.id, { cost: 6 })
+  let ended: Promise<unknown> | null = null
+  const killed = killApplied(h, () => void (ended = h.harness.end(side.id)))
+  expect(await h.harness.prompt(side.id, "and then?")).toBe("queued")
+  expect(killed()).toBe(true)
+  await ended
+  await waitFor(() => status(h, side.id) === "ended" && !running(h.registry, side.id), { what: "the side chat's end" })
+  h.store.updateSession(side.id, { cost: 0 })
+  await h.office.cards!.openSide(q.id, "how often?")
+  await waitFor(() => texts(h, side.id).at(-1) === "Per hour." && !running(h.registry, side.id), { what: "the reply" })
+  const asked = JSON.stringify(fake.requests().at(-1)!.messages)
+  expect(["and then?", "how often?"].map((text) => asked.split(text).length - 1)).toEqual([1, 1])
+  expect(texts(h, side.id, "user")).toEqual(["why?", "and then?", "how often?"])
+})
+
 test("End before a side chat reopened at its cap has what it carries shows it as not sent; an open sends it", async () => {
   const fake = await fakeLlm()
   const { h, q, side } = await endedAtCap(fake)
@@ -1864,6 +1887,34 @@ test("End before a side chat reopened at its cap has what it carries shows it as
   expect(asked.indexOf("any discount?")).toBeGreaterThan(asked.indexOf("how often?"))
   expect((await h.harness.messages(side.id)).filter((m) => m.role === "user" && (m.not_sent || m.unread))).toEqual([])
   expect(live().sort()).toEqual((await loaded()).sort())
+})
+
+test("an open after an End its record missed takes back what the clients show as not sent, and sends it", async () => {
+  const fake = await fakeLlm()
+  const { h, q, side } = await endedAtCap(fake)
+  const killed = killAtStart(h)
+  await h.office.cards!.openSide(q.id, "how often?")
+  await waitFor(() => killed() && held(h, side.id), { what: "the hold at the cap" })
+  const record = path.join(h.office.paths.sessionDir(side.id), "held.json")
+  fs.chmodSync(record, 0)
+  await h.harness.end(side.id)
+  await waitFor(() => status(h, side.id) === "ended" && !running(h.registry, side.id), { what: "the end" })
+  fs.chmodSync(record, 0o600)
+  const shown = new Map((await h.harness.messages(side.id)).map((m) => [m.id, m]))
+  const unsent = [...shown.values()].flatMap((m) => (m.not_sent ? [[JSON.stringify(m.parts), m.not_sent]] : []))
+  const why = "the chat ended over its cost cap"
+  expect(unsent).toEqual([[expect.stringContaining("and the cost?"), why], [expect.stringContaining("how often?"), why]])
+  const since = h.lives.length
+  await h.office.cards!.openSide(q.id, "any discount?")
+  await waitFor(() => held(h, side.id), { what: "the hold at the cap again" })
+  await h.harness.setCostCap(side.id, 20, { by: CEO })
+  await answeredInOrder(h, fake, side.id)
+  for (const event of h.lives.slice(since).filter((e) => e.session_id === side.id)) {
+    if (event.type === "message.updated") shown.set(event.data.id as string, event.data as Message)
+    if (event.type === "message.removed") shown.delete(event.data.id as string)
+  }
+  const people = (messages: Iterable<Message>) => [...messages].filter((m) => m.role === "user").map((m) => m.id).sort()
+  expect(people(shown.values())).toEqual(people(await h.harness.messages(side.id)))
 })
 
 test("End while a side chat reopens at its cap still shows what its old run never read as not sent", async () => {

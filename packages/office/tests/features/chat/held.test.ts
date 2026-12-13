@@ -12,6 +12,7 @@ import {
   card,
   fakeLlm,
   type HarnessOffice,
+  killApplied,
   makeHarness,
   noWorkersLeft,
   running,
@@ -218,6 +219,8 @@ test("a record that can't be read now is left as it is: a message is refused, an
   fs.chmodSync(record, 0)
   for (let loads = 0; loads < 3; loads++) await h.harness.messages(id)
   expect(await refused()).toBe("cant_wake")
+  expect(h.logs.filter((line) => line.includes("EACCES"))).toHaveLength(2)
+  expect(h.logs.filter((line) => line.includes("held.json"))).toEqual([])
   // Nor can the next office read it as it starts.
   await h.reopen()
   await h.harness.restore()
@@ -363,3 +366,53 @@ test.each(EACH)("an End the office died in, with a fresh run held after %s, show
   expect(fake.requests()).toHaveLength(asked)
   expect(await unsent(h, id)).toEqual([["rome", CEO, NOT_SENT]])
 })
+
+test("End with the record unreadable shows what waited as not sent once it can be read", async () => {
+  const { fake, h, id, record, asked } = await heldFor("a failed reply")
+  await h.harness.prompt(id, "rome")
+  fs.chmodSync(record, 0)
+  await endFree(h, fake, id, asked)
+  fs.chmodSync(record, 0o600)
+  expect(await unsent(h, id)).toEqual([["rome", CEO, "the chat ended first"]])
+})
+
+/** A chat that has answered "hi", whose next run to take a message dies before the office hears that it did, after
+ *  `now`. */
+async function deafChat(fake: Fake, now: (h: HarnessOffice, sid: string) => void = () => {}) {
+  const llmConfig = { provider: "vllm", model: "gpt-4o" }
+  const h = await makeHarness(fake, { llmConfig, connections: { second: "gpt-4o" } })
+  const { id } = await h.harness.startSession("minh", h.folder)
+  await waitFor(() => status(h, id) === "idle", { what: "the start" })
+  fake.script({ content: "One." }, { content: "Two." })
+  await h.harness.prompt(id, "hi")
+  await waitFor(() => texts(h, id).includes("One.") && !running(h.registry, id), { what: "the first reply" })
+  return { h, id, killed: killApplied(h, () => now(h, id)) }
+}
+
+test("End over the cap shows a message its run took once, though the office never heard that it did", async () => {
+  const fake = await fakeLlm()
+  let ended: Promise<unknown> | null = null
+  const { h, id, killed } = await deafChat(fake, (office, sid) => void (ended = office.harness.end(sid)))
+  h.store.updateSession(id, { cost: 6 })
+  expect(await h.harness.prompt(id, "rome", { images: [IMAGE] })).toBe("queued")
+  await ended
+  await waitFor(() => status(h, id) === "ended" && !running(h.registry, id), { what: "the end" })
+  await Bun.sleep(300)
+  expect([killed(), fake.requests().length]).toEqual([true, 1])
+  expect(await unsent(h, id)).toEqual([["rome", CEO, NOT_SENT]])
+})
+
+test.each([false, true])(
+  "a message whose run died before the office heard that it has it reaches the model once [switched %p]",
+  async (switched) => {
+    const fake = await fakeLlm()
+    const { h, id, killed } = await deafChat(fake, (office, sid) => {
+      if (switched) office.store.updateSession(sid, { connection: "second" })
+    })
+    await h.harness.prompt(id, "rome", { images: [IMAGE] })
+    await waitFor(() => texts(h, id).includes("Two.") && !running(h.registry, id), { what: "the reply" })
+    expect([killed(), h.store.getSession(id)!.run_ids.length]).toEqual([true, switched ? 2 : 1])
+    expect(times(JSON.stringify(fake.requests().at(-1)!.messages), ["rome", PNG])).toEqual([1, 1])
+    expect(await sent(h, id)).toEqual([["rome", CEO]])
+  },
+)

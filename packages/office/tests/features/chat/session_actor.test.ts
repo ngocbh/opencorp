@@ -649,7 +649,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
-    unsent: (sessionId, runId, messages, why, options) => o.transcript.unsent(sessionId, runId, messages, why, options),
+    unsent: (...args) => o.transcript.unsent(...args),
   }
 }
 
@@ -869,7 +869,7 @@ test("a message that loses the question to a card answer is the next message", a
   expect(o.office.store.getQuestionByCall(callId)!.status).toBe("stale")
 })
 
-test("a message the office signs for a run, refused because the run holds its key, is one the run has; a person's isn't", async () => {
+test("a message refused because the run holds its key, the office's for a run or a person's, is one the run has", async () => {
   const o = await chatOffice(await fakeLlm())
   const workers = scriptedWorker(o)
   const actor = makeActor(o, await newSession(o))
@@ -879,7 +879,7 @@ test("a message the office signs for a run, refused because the run holds its ke
   await waitFor(() => deliveries.length === 1, { what: "the thread's end" })
   handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, refused: "key_reused" })
   expect(await taken).toBe(true)
-  // Any other refusal, and the same one of a person's message, is a refusal.
+  // Any other refusal is one.
   const closed = actor.takeFromThread("Again.", { key: "ask:q1", by: { kind: "run", name: "review r1", run: "R1" } })
   await waitFor(() => deliveries.length === 2, { what: "the thread's question" })
   handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[1]!.id, refused: "inbox_closed" })
@@ -887,7 +887,7 @@ test("a message the office signs for a run, refused because the run holds its ke
   const typed = actor.prompt("hello")
   await waitFor(() => deliveries.length === 3, { what: "the person's message" })
   handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[2]!.id, refused: "key_reused" })
-  await expect(typed).rejects.toMatchObject({ status: 422, code: "refused" })
+  expect(await typed).toBe("queued")
 })
 
 /** A started actor on scripted workers whose first worker's run asked `ASKED` on call `c1`. */
@@ -1651,7 +1651,7 @@ async function movingChat(o: ChatOffice) {
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
-    unsent: (sessionId, runId, messages, why, options) => o.transcript.unsent(sessionId, runId, messages, why, options),
+    unsent: (...args) => o.transcript.unsent(...args),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()

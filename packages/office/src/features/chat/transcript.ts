@@ -471,28 +471,37 @@ export class Transcript {
   }
 
   /**
-   * `messages` of session `sessionId`, a chat that ended, `why`, with each person's message its last run `runId` never
-   * read shown as never sent (`markUnsent`): those still unread, and, read from its log, those the cost cap's cut took
-   * back that never went back (`neverSentBack`), then those of `held`, which waited for a held fresh run and no run
-   * has (`Held.sends`). A `newest` read (the whole transcript, or its newest page) ends with them all, in the order
-   * sent; an older page gets none of the log's or `held`. So what shows needs nothing but the log and the session's
-   * record, whatever became of the run's hard stop. A log that can't be read adds none, logged.
+   * `messages` of session `sessionId`, a chat that ended, `why`, with each person's message the last of its runs
+   * `runIds` never read shown as never sent (`markUnsent`): those still unread, and, read from its log, those the cost
+   * cap's cut took back that never went back (`neverSentBack`), then those of `held`, which waited for a held fresh run
+   * and none of `runIds` has (`Held.sends`). A `newest` read (the whole transcript, or its newest page) ends with them
+   * all, in the order sent; an older page gets none of the log's or `held`. So what shows needs nothing but the logs
+   * and the session's record, whatever became of the run's hard stop. A log that can't be read adds none, logged.
    */
   unsent(
     sessionId: string,
-    runId: string,
+    runIds: readonly string[],
     messages: readonly Message[],
     why: string,
     { newest = true, held = [] }: { newest?: boolean; held?: readonly HeldSend[] } = {},
   ): Message[] {
+    const runId = runIds.at(-1)!
     const shown = markUnsent(messages, runId, why)
     if (!newest) return shown
+    const has = (id: string, key: string) => {
+      try {
+        return this.keyed(id, key)
+      } catch (error) {
+        this.log(`run ${id} can't be read for whether it has a message that waited (${errorName(error)})`)
+        return false
+      }
+    }
     const waited = held.flatMap(({ at, event, key, by, from }, n) => {
       const run = path.basename(path.dirname(from))
       const message = event as RunMessage
       if (by?.kind !== "user" || actionOnly(message)) return []
       // In a log, or a send of this one's that its cap took back, which `neverSentBack` gives.
-      if (key.startsWith(capHeldKey(runId, "")) || [run, runId].some((id) => this.keyed(id, key))) return []
+      if (key.startsWith(capHeldKey(runId, "")) || runIds.some((id) => has(id, key))) return []
       const send: Send = { seq: HELD_SEQ + n, at, message, key, by: by.name }
       return [{ ...userMessage(sessionId, run, send, false, this.runs), not_sent: why }]
     })

@@ -65,7 +65,7 @@ import {
 } from "../../runtime/store/store.ts"
 import { WorkspaceTools } from "../../tools/workspace.ts"
 import type { OfficePaths } from "../../util/home.ts"
-import { type JobWorker, type OfficeTool, type WorkerHandlers, errorName } from "../../runtime/worker/rpc.ts"
+import { type JobWorker, type OfficeTool, type WorkerHandlers, errorKind, errorName } from "../../runtime/worker/rpc.ts"
 import { RegistryClosed, type Worker, type WorkerRegistry } from "../../runtime/worker/spawn.ts"
 import { BadConnectionName, ConnectionGone, type Connections, isFile } from "../../models/connections.ts"
 import type { Hooks } from "../../runtime/sessions/hooks.ts"
@@ -1740,13 +1740,13 @@ export class ChatHarness implements SessionHarness {
   }
 
   /** `messages` of the ended chat `session` (its newest, unless an older page), each person's message no run read shown
-   *  as never sent, and why, when its chat ended over its cost cap (`notSentWhy`, `Transcript.unsent`). */
+   *  as never sent, and why, when its chat ended over its cost cap or with messages that waited (`notSentWhy`,
+   *  `Transcript.unsent`). */
   #unsent(session: SessionRecord, messages: Message[], { newest = true }: { newest?: boolean } = {}): Message[] {
     const held = this.#held(session)
     const why = notSentWhy(this.store, session, held)
     if (why === null) return messages
-    const runId = shownRuns(session, held).at(-1)!
-    return this.transcript.unsent(session.id, runId, messages, why, { newest, held: held.sends })
+    return this.transcript.unsent(session.id, shownRuns(session, held), messages, why, { newest, held: held.sends })
   }
 
   /** What waits, or waited as it ended, for `session`'s held fresh run (`readHeld`); nothing, logged once, when its
@@ -1756,7 +1756,7 @@ export class ChatHarness implements SessionHarness {
       return readHeld(this.office.paths.sessionDir(session.id))
     } catch (error) {
       if (!this.#heldUnread.has(session.id)) {
-        this.log(`session ${session.id}: its record of the messages that wait can't be shown (${errorName(error)})`)
+        this.log(`session ${session.id}: its record of the messages that wait can't be shown (${errorKind(error)})`)
       }
       this.#heldUnread.add(session.id)
       return nothingHeld()

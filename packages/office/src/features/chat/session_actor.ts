@@ -349,7 +349,8 @@ export function unreadOutput(why: string): string {
 }
 
 /** Why the people's messages `session`'s last run never read, and those that waited for a held fresh run (`held`), were
- *  never sent (`unsent`): its chat ended over its cost cap; else null, a live chat's or one that ended another way. */
+ *  never sent (`unsent`): its chat ended over its cost cap, or, when the end isn't recorded so, ended with messages
+ *  still recorded; else null, a live chat's or one that ended another way. */
 export function notSentWhy(
   store: Pick<Store, "getRun">,
   session: SessionRecord | undefined,
@@ -357,8 +358,9 @@ export function notSentWhy(
 ): string | null {
   const runId = session?.run_ids.at(-1)
   if (session === undefined || runId === undefined || LIVE.includes(session.status)) return null
-  const over = held.ended || store.getRun(runId)?.endReason === ENDED_OVER_CAP
-  return over ? "the chat ended over its cost cap" : null
+  if (held.ended || store.getRun(runId)?.endReason === ENDED_OVER_CAP) return "the chat ended over its cost cap"
+  // The record couldn't be written at the end, or the fresh run couldn't start after a raise.
+  return held.sends.length > 0 ? "the chat ended first" : null
 }
 
 /** `runIds`, a session's runs, without the fresh run that never got what it was to carry (`Held.seed`) and any before
@@ -1144,7 +1146,7 @@ export class SessionActor implements LiveCalls {
     if (this.#capped()) this.#ensureCapItem()
     const delivery: Delivery =
       signed === null
-        ? { id: newId(), op: "send", inbox: name, event: sent, ...byPerson(by ?? (await this.#owner(session))) }
+        ? personSend(name, sent, by ?? (await this.#owner(session)))
         : { id: newId(), op: "send", inbox: name, event: sent, key: signed.key, by: signed.by }
     this.#unhush()
     // Its reply says whether it waits for a slot, under the limit at HEAD.
@@ -1219,7 +1221,7 @@ export class SessionActor implements LiveCalls {
     const event = { role: "user", parts, ...(author ? { author } : {}) }
     // Only a chat's message comes here: an SOP thread's goes by `#sopSend`.
     const inbox = queued ? chat!.queue : chat!.inbox
-    return { delivery: { id: newId(), op: "send", inbox, event, ...byPerson(author) }, reply }
+    return { delivery: personSend(inbox, event, author), reply }
   }
 
   /** Delivers the `send` `delivery`, answering its caller with `reply` once the run has it. */
@@ -3932,7 +3934,7 @@ export class SessionActor implements LiveCalls {
       for (const p of fresh) {
         const { id, op, ...send } = p.delivery as Extract<Delivery, { op: "send" }>
         if (send.key?.startsWith(capHeldKey(runId, ""))) continue
-        const key = send.key ?? `held:${id}`
+        const key = send.key ?? sentKey(id)
         const from = send.from ?? log
         let event = send.event
         if (from === log) {
@@ -3945,7 +3947,7 @@ export class SessionActor implements LiveCalls {
       }
       if (sends.length > before) writeHeld(this.#ctx.paths.sessionDir(this.sessionId), { ...rest, sends })
     } catch (error) {
-      this.#log(`session ${this.sessionId}: a message for its held fresh run can't be recorded (${errorName(error)})`)
+      this.#log(`session ${this.sessionId}: a message for its held fresh run can't be recorded (${errorKind(error)})`)
       for (const p of fresh) p.reject(this.#cantWake())
       return pendings.filter((p) => !fresh.includes(p))
     }
@@ -3972,7 +3974,7 @@ export class SessionActor implements LiveCalls {
       return kept
     } catch (error) {
       // A store that can't be read: the end goes on.
-      this.#log(`session ${this.sessionId}: what it never sent can't be kept (${errorName(error)})`)
+      this.#log(`session ${this.sessionId}: what it never sent can't be kept (${errorKind(error)})`)
       return []
     }
   }
@@ -4002,16 +4004,14 @@ export class SessionActor implements LiveCalls {
     try {
       held = this.#heldToWrite()
     } catch (error) {
-      this.#log(`session ${this.sessionId}: the messages that wait can't be read now (${errorName(error)})`)
+      this.#log(`session ${this.sessionId}: the messages that wait can't be read now (${errorKind(error)})`)
       return []
     }
     this.#heldUnread = false
     const { sends, ended } = held
-    if (ended) {
-      // It is open again, or the office stopped before it stored that end: its clients show them once a run has them.
-      this.#recordHeld(() => ({ ended: false }))
-      for (const [n, send] of sends.entries()) this.#publishRemoved(heldId(send, n))
-    }
+    // It is open again, or the office stopped before it stored its end: its clients show them once a run has them.
+    for (const [n, send] of sends.entries()) this.#publishRemoved(heldId(send, n))
+    if (ended) this.#recordHeld(() => ({ ended: false }))
     const unreadable = new Set<string>()
     const has = (id: string, key: string) => {
       if (unreadable.has(id)) return false
@@ -4043,7 +4043,7 @@ export class SessionActor implements LiveCalls {
     try {
       return this.#heldToWrite()
     } catch (error) {
-      this.#log(`session ${this.sessionId}: its record of the messages that wait can't be read (${errorName(error)})`)
+      this.#log(`session ${this.sessionId}: its record of the messages that wait can't be read (${errorKind(error)})`)
       return this.#heldTold()
     }
   }
@@ -4085,7 +4085,7 @@ export class SessionActor implements LiveCalls {
       const lost = store.getRun(from)?.endReason === COULDNT_RESUME
       if (!lost && transcript.sends(from) === "unread") told.seed = { run_id: newest, from }
     } catch (error) {
-      this.#log(`session ${this.sessionId}: its runs can't tell what waits (${errorName(error)})`)
+      this.#log(`session ${this.sessionId}: its runs can't tell what waits (${errorKind(error)})`)
     }
     return told
   }
@@ -4097,7 +4097,7 @@ export class SessionActor implements LiveCalls {
       const held = this.#heldToWrite()
       writeHeld(this.#ctx.paths.sessionDir(this.sessionId), { ...held, ...change(held) })
     } catch (error) {
-      this.#log(`session ${this.sessionId}: what waits for its held fresh run can't be recorded (${errorName(error)})`)
+      this.#log(`session ${this.sessionId}: what waits for its held fresh run can't be recorded (${errorKind(error)})`)
     }
   }
 
@@ -5752,10 +5752,10 @@ export class SessionActor implements LiveCalls {
       const [session, held] = [store.getSession(this.sessionId), this.#held()]
       const why = notSentWhy(store, session, held)
       if (session === undefined || why === null) return
-      const runId = shownRuns(session, held).at(-1)!
+      const runIds = shownRuns(session, held)
       read = session.run_ids
-      const messages = transcript.messages(this.sessionId, [runId])
-      for (const message of transcript.unsent(this.sessionId, runId, messages, why, { held: held.sends })) {
+      const messages = transcript.messages(this.sessionId, runIds.slice(-1))
+      for (const message of transcript.unsent(this.sessionId, runIds, messages, why, { held: held.sends })) {
         if (message.not_sent) bus.publishLive({ type: "message.updated", session_id: this.sessionId, data: message })
       }
     } catch (error) {
@@ -6160,13 +6160,29 @@ function unapplied(p: Pending): boolean {
 
 /** Whether the run has the delivery that `reply` answers: it took it, or it refused a send `key_reused` whose key is
  *  that one message's alone: a person's model action (`told`), or what the office signs for a run, a thread's end
- *  (`endKey`), its question (`askKey`) or an employee's message to its thread (`sop:<call id>`). The run then has it
- *  from before an office stop, in the words of the office that sent it. A person's other sends have no key, or a
- *  move's, whose own record says what became of it. */
+ *  (`endKey`), its question (`askKey`) or an employee's message to its thread (`sop:<call id>`), or a person's message
+ *  (`sentKey`). The run then has it from before an office stop, in the words of the office that sent it, or from a
+ *  worker that died before it answered. A person's other keyed sends are a move's, whose own record says what became
+ *  of it. */
 function runHas({ delivery, told }: Pending, reply: Frame): boolean {
   if (Object.hasOwn(reply, "seq")) return true
   if (reply.refused !== "key_reused" || delivery.op !== "send") return false
   return told !== null || delivery.by?.kind === "run" || delivery.by?.kind === "agent"
+    || delivery.key?.startsWith(sentKey("")) === true
+}
+
+/** The key the send of delivery `id`, a person's message or value, goes under in every run it is given to; with an
+ *  empty `id`, what all of them begin with. */
+function sentKey(id: string): string {
+  return `sent:${id}`
+}
+
+/** The send of `event` to the inbox `inbox` by the person `by` (unsigned when null), keyed as it is made: a worker that
+ *  dies before it answers may have given it to its run, which then takes it no second time, and the run's log tells
+ *  that it has it (`Transcript.keyed`). */
+function personSend(inbox: string, event: unknown, by: string | null): Delivery {
+  const id = newId()
+  return { id, op: "send", inbox, event, key: sentKey(id), ...byPerson(by) }
 }
 
 /** The `failure` of a result frame, `{}` when it has none. */
