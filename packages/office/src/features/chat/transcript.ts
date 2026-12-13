@@ -20,7 +20,7 @@ import { INTERRUPTED_TEXT } from "../../tools/codex/translate.ts"
 import { CHUNK, HUGE_LINE } from "../../runtime/runs/reader.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
-import { noteHandle } from "../../runtime/worker/background_notes.ts"
+import { noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
 import { writtenText } from "./images.ts"
 
 export { INTERRUPTED_TEXT }
@@ -1051,16 +1051,17 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
   if (kind === "pool_commit" && record instanceof PoolCommitRecord) {
     const queued = record.key === `${record.nodeId}.${queue}`
     if (record.value !== null && (queued || record.key === `${record.nodeId}.${inbox}`)) {
-      let message: RunMessage
+      let message: RunMessage | null
       try {
-        message = checkMessage(TypedValue.fromWire(record.value).toObject())
+        message = shownMessage(checkMessage(TypedValue.fromWire(record.value).toObject()), record.sendKey)
       } catch (error) {
         // Only a value that isn't a Message is skipped; checkMessage refuses one with a RangeError.
         if (!(error instanceof RangeError)) throw error
         return
       }
-      // A person's action, such as a /model choice, is something they did: it never shows as a message.
-      if (actionOnly(message)) return
+      // A person's action, such as a /model choice, is something they did: it never shows as a message, and neither
+      // does a background call's quiet note, but for its end's, whose line shows whether or not it started a turn.
+      if (message === null) return
       const text = message.parts.findLast((part) => part.type === "text") as { text: string } | undefined
       const media = message.parts.flatMap((part) =>
         part.type === "media"

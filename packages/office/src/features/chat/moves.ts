@@ -1,5 +1,6 @@
-/** The moves of a chat's unread messages between its inbox and its queue that may not have finished, and the run whose
- *  cost cap's cut took people's messages back that may not have gone back yet. */
+/** What a chat's folder keeps for the next office start: the moves of its unread messages between its inbox and its
+ *  queue that may not have finished, the run whose cost cap's cut took people's messages back that may not have gone
+ *  back yet, and whether Esc holds its background notes. */
 import fs from "node:fs"
 import path from "node:path"
 import { z } from "zod"
@@ -78,4 +79,29 @@ export function writeTakenBack(folder: string, runId: string | null): void {
   }
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
   replaceFile(folder, TAKEN_BACK, JSON.stringify({ run_id: runId }))
+}
+
+/** The file in a session's folder that says Esc holds its background notes. */
+const NOTES_HELD = "notes_held.json"
+
+/** Whether Esc holds the chat's background notes until a person speaks, as session folder `folder` records it; false
+ *  when the file is missing or isn't a record of it. */
+export function readNotesHeld(folder: string): boolean {
+  try {
+    const text = fs.readFileSync(path.join(folder, NOTES_HELD), "utf8")
+    return z.strictObject({ held: z.literal(true) }).safeParse(JSON.parse(text)).success
+  } catch {
+    return false
+  }
+}
+
+/** Records in session folder `folder` whether Esc holds the chat's background notes, so an office stop ends no hold.
+ *  The actor is its only writer. */
+export function writeNotesHeld(folder: string, held: boolean): void {
+  if (!held) {
+    fs.rmSync(path.join(folder, NOTES_HELD), { force: true })
+    return
+  }
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
+  replaceFile(folder, NOTES_HELD, JSON.stringify({ held }))
 }

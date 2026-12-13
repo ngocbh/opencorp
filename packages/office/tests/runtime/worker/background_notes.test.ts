@@ -1,7 +1,15 @@
 /** What a replaced run's background calls leave the fresh run: the calls that stop, and the notes the run owed. */
 import { expect, test } from "bun:test"
 import type { BackgroundCallInfo, RunInspection, RunLogEntry } from "@ngocbh/yian/run"
-import { noteHandle, owedNotes, quieted, stopNote, stoppedCalls } from "../../../src/runtime/worker/background_notes.ts"
+import {
+  noteHandle,
+  owedNotes,
+  quieted,
+  readAgain,
+  shownMessage,
+  stopNote,
+  stoppedCalls,
+} from "../../../src/runtime/worker/background_notes.ts"
 
 /** Call `handle`, of shell 1, in `state`. */
 function call(handle: string, state: BackgroundCallInfo["state"], outcome: BackgroundCallInfo["outcome"] = null): BackgroundCallInfo {
@@ -68,8 +76,18 @@ test("a quieted note says what it said as an action; an action, or any other sen
   expect(quiet.message.parts).toEqual([
     { type: "action", tool: "background", summary: said(loud!)!, arguments: { handle: "1", tool: "terminal_run" } },
   ])
-  expect([quiet.key, quiet.at, quiet.message.author]).toEqual([loud!.key, 5, "shell 1"])
+  expect([quiet.key, quiet.at, quiet.message.author]).toEqual(["background:1:ended", 5, "shell 1"])
   expect(quieted(quiet)).toBe(quiet)
+  // The chat shows it as the loud one, and not once more when a replaced run's agent has read it.
+  expect(shownMessage(quiet.message, quiet.key)).toEqual(loud!.message)
+  for (const read of [loud!, quiet]) {
+    const again = readAgain(read)
+    expect([again.key, again.message]).toEqual(["background:1:shown", quiet.message])
+    expect(shownMessage(again.message, again.key)).toBeNull()
+  }
+  // A held cancel goes again under an end's key, as the action it was.
+  const cancel = { ...quiet, key: "background:1:end:again:5" }
+  expect([quieted(cancel), readAgain(cancel), shownMessage(cancel.message, cancel.key)]).toEqual([cancel, cancel, null])
   const person = { ...loud!, key: null }
   expect(quieted(person)).toBe(person)
   expect([noteHandle("background:r1/chat#0/reply/2/0:end:again:5"), noteHandle("terminal_close:1"), noteHandle(null)]).toEqual(["r1/chat#0/reply/2/0", null, null])

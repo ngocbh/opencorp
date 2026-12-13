@@ -18,6 +18,7 @@ import {
   capItem,
   type ChatOffice,
   chatOffice,
+  expectSessionPages,
   fakeLlm,
   makeActor,
   newSession,
@@ -499,7 +500,7 @@ test("cancel, then a switch to another connection starts the fresh run", async (
  *  start of an end's first line. */
 function notesRead(fake: Awaited<ReturnType<typeof fakeLlm>>, n: number): string[] {
   const read = JSON.stringify(fake.requests()[n - 1]!.messages)
-  return [...read.matchAll(/(shell \d+ cmd \d+) \(handle [^)]+\) was cancelled|(shell \d+: `[^`]+` ended)/g)].map((m) => m[1] ?? m[2]!)
+  return [...read.matchAll(/(shell \d+ cmd \d+) \(handle [^)]+\) was cancelled|(shell \d+(?: \(gone\))?: `[^`]+` ended)/g)].map((m) => m[1] ?? m[2]!)
 }
 
 test("after a cancel, the fresh run a switch starts tells the agent once that its command was cancelled", async () => {
@@ -659,7 +660,7 @@ for (const [when, then] of [
     expect(notesRead(fake, 3)).toEqual(["shell 1: `make all` ended"])
     expect(fake.requests()).toHaveLength(3)
     // The chat shows it as the instrument's note.
-    expect(notes(o, sid).map(([label]) => label)).toEqual(["shell 1 cmd 1"])
+    await expectLines(o, sid, ["shell 1 cmd 1"])
   })
 }
 
@@ -723,6 +724,9 @@ for (const steps of [
   ["evict", "switch", "close"],
   ["switch", "close", "switch back"],
   ["restart", "a first cap"],
+  ["restart", "a first cap on another chat"],
+  ["switch", "restart", "a first cap on another chat"],
+  ["restart", "restart"],
 ] as const) {
   test(`notes held by Esc, then ${steps.join(", ")}: no turn starts until a person speaks, who has each read once, in order`, async () => {
     const held = await heldNotes([{ content: "On a fresh run." }, { content: "Still." }])
@@ -734,6 +738,7 @@ for (const steps of [
       if (step === "evict") await evict(o, sid)
       if (step === "close") await closeShell(o, sid)
       if (step === "a first cap") await actor.setCostCap(20)
+      if (step === "a first cap on another chat") await actor.capRaised()
       if (step === "restart") {
         actor = await shutDown(o, actor)
         await actor.restore()
@@ -751,6 +756,9 @@ for (const steps of [
     await waitFor(() => texts(o, sid).includes("Still.") && status(o, sid) === "idle", { what: "the next reply" })
     expect(notesRead(fake, 4).toSorted()).toEqual(["shell 1: `make one` ended", "shell 2 cmd 1"])
     expect(fake.requests()).toHaveLength(4)
+    // The chat shows the end's line, and nothing of the cancel.
+    await expectLines(o, sid, ["shell 1 cmd 1"])
+    expect(notes(o, sid)[0]![1]).toContain("error: no rule")
   })
 }
 
@@ -775,9 +783,7 @@ for (const switched of [true, false]) {
     await waitFor(() => texts(o, sid).includes("Next.") && status(o, sid) === "idle", { what: "the reply" })
     expect(notesRead(fake, 3)).toEqual(["shell 1: `make one` ended", "shell 2: `make two` ended"])
     expect(fake.requests()).toHaveLength(3)
-    expect(notes(o, sid).map(([label]) => label)).toEqual(["shell 1 cmd 1", "shell 2 cmd 1"])
-    await waitFor(() => liveNotes(o).length === 2, { what: "each shown once" })
-    expect(liveNotes(o)).toEqual(["shell 1 cmd 1", "shell 2 cmd 1"])
+    await expectLines(o, sid, ["shell 1 cmd 1", "shell 2 cmd 1"])
   })
 }
 
@@ -802,8 +808,116 @@ test("an end a reply read before Esc cut it, then a switch: the fresh run's agen
   await actor.prompt("go on")
   await waitFor(() => texts(o, sid).includes("Next.") && status(o, sid) === "idle", { what: "the reply" })
   expect(notesRead(fake, 4)).toEqual(["shell 1: `make one` ended", "shell 2: `make two` ended"])
-  expect(liveNotes(o)).toEqual(["shell 1 cmd 1", "shell 2 cmd 1"])
+  await expectLines(o, sid, ["shell 1 cmd 1", "shell 2 cmd 1"])
 })
+
+for (const restarts of [1, 2]) {
+  test(`Esc while a command runs, then ${restarts} office restarts: its end waits for a person, who has it read once`, async () => {
+    const fake = await fakeLlm()
+    fake.script(run("make all"), { content: "Started." }, { content: "It stopped." })
+    const { o } = await backgroundOffice(fake)
+    const started = await startActor(o)
+    const { sid } = started
+    let { actor } = started
+    await actor.prompt("build it")
+    await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+    await actor.interrupt({ by: "ngocbh" })
+    for (let n = 0; n < restarts; n++) {
+      actor = await shutDown(o, actor)
+      await actor.restore()
+      await waitFor(() => actor.backgroundOpen().length === 0 && !actor.hasWorker, { what: "its end held" })
+      await Bun.sleep(500)
+      expect(fake.requests()).toHaveLength(2)
+    }
+    await actor.prompt("what happened?")
+    await waitFor(() => texts(o, sid).includes("It stopped.") && status(o, sid) === "idle", { what: "the reply" })
+    expect(notesRead(fake, 3)).toEqual(["shell 1 (gone): `make all` ended"])
+    expect(fake.requests()).toHaveLength(3)
+    await expectLines(o, sid, ["shell 1 cmd 1"])
+  })
+}
+
+test("a message after Esc ends the hold for good: after a restart, a command's end is answered again", async () => {
+  const fake = await fakeLlm()
+  fake.script(run("make all"), { content: "Started." }, { content: "Going on." }, { content: "It stopped." })
+  const { o } = await backgroundOffice(fake)
+  const started = await startActor(o)
+  const { sid } = started
+  let { actor } = started
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  await actor.interrupt({ by: "ngocbh" })
+  await actor.prompt("go on")
+  await waitFor(() => texts(o, sid).includes("Going on.") && status(o, sid) === "idle", { what: "the next reply" })
+  actor = await shutDown(o, actor)
+  await actor.restore()
+  await waitFor(() => texts(o, sid).includes("It stopped.") && status(o, sid) === "idle", { what: "the end's reply" })
+  expect(notesRead(fake, 4)).toEqual(["shell 1 (gone): `make all` ended"])
+})
+
+test("Esc and the next message work when the hold's file can't be written or removed", async () => {
+  const fake = await fakeLlm()
+  fake.script(run("make all"), { content: "Started." }, { content: "It built." })
+  const { o, end } = await backgroundOffice(fake)
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  // A folder in its place: neither replaced by a file nor removed as one.
+  fs.mkdirSync(path.join(o.office.paths.sessionDir(sid), "notes_held.json"), { recursive: true })
+  await actor.interrupt({ by: "ngocbh" })
+  end("make all", 0)
+  await waitFor(() => actor.backgroundOpen().length === 0, { what: "the end held" })
+  await Bun.sleep(500)
+  expect(fake.requests()).toHaveLength(2)
+  await actor.prompt("what happened?")
+  await waitFor(() => texts(o, sid).includes("It built.") && status(o, sid) === "idle", { what: "the reply" })
+  expect(notesRead(fake, 3)).toEqual(["shell 1: `make all` ended"])
+  const logged = o.logs.filter((line) => line.includes("the hold on its notes can't be recorded"))
+  expect(logged).toHaveLength(2)
+  for (const line of logged) expect(line).not.toContain(o.office.paths.sessions)
+})
+
+for (const then of ["the next message", "a closed shell"] as const) {
+  test(`an end shown before Esc, then a switch and ${then}: its line stays, once`, async () => {
+    const fake = await fakeLlm()
+    fake.script(run("make all"), { content: "never shown", hold: true }, { content: "Next." })
+    const { o, end } = await backgroundOffice(fake, { other: "other-model" })
+    const { actor, sid } = await startActor(o)
+    await actor.prompt("build it")
+    await fake.waitForRequests(2, 30_000)
+    end("make all", 2, "error: no rule\n")
+    await waitFor(() => liveNotes(o).length === 1, { what: "the end shown" })
+    const [line] = o.lives.flatMap(({ type, data }) =>
+      type === "message.updated" && isInstrumentNote(data as Message) ? [(data as Message).parts] : [],
+    )
+    await actor.interrupt({ by: "ngocbh" })
+    fake.release()
+    await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "the stopped turn" })
+    const old = actor.runId
+    await actor.setModel("other", null, { by: "ngocbh" })
+    if (then === "a closed shell") {
+      await closeShell(o, sid)
+      await waitFor(() => actor.runId !== old && status(o, sid) === "idle" && !actor.hasWorker, { what: "the fresh run" })
+      await expectLines(o, sid, ["shell 1 cmd 1"])
+      expect(fake.requests()).toHaveLength(2)
+    }
+    await actor.prompt("go on")
+    await waitFor(() => texts(o, sid).includes("Next.") && status(o, sid) === "idle", { what: "the reply" })
+    expect(notesRead(fake, 3)).toEqual(["shell 1: `make all` ended"])
+    await expectLines(o, sid, ["shell 1 cmd 1"])
+    // The same line, with the same note behind it.
+    expect(notes(o, sid)[0]![1]).toBe((line![0] as { text: string }).text)
+  })
+}
+
+/** Checks that the chat shows the background calls' notes labelled `labels`, each once, in order: to its clients now,
+ *  and to one that loads it again, whole or a page at a time. Call it once the chat rests. */
+async function expectLines(o: ChatOffice, sid: string, labels: readonly string[]): Promise<void> {
+  expect(notes(o, sid).map(([label]) => label)).toEqual([...labels])
+  expectSessionPages(o, sid)
+  await waitFor(() => liveNotes(o).length === labels.length, { what: "each shown once" }).catch(() => {})
+  expect(liveNotes(o)).toEqual([...labels])
+}
 
 /** The labels of the background calls' notes `o`'s clients show now: each shown and not removed since, in order. */
 function liveNotes(o: ChatOffice): string[] {
@@ -857,8 +971,7 @@ for (const how of ["as a steer", "in a turn of its own"] as const) {
       expect(stopsRead(fake, n)).toEqual([])
     }
     // The chat keeps the line it showed as the end came.
-    expect(notes(o, sid)).toHaveLength(1)
-    expect(liveNotes(o)).toEqual(["shell 1 cmd 1"])
+    await expectLines(o, sid, ["shell 1 cmd 1"])
   })
 }
 
@@ -877,6 +990,7 @@ test("a command that ended once its worker let it go isn't called stopped: its e
   expect(stopsRead(fake, 3)).toEqual(["shell 1 cmd 1"])
   expect(asked(fake, 3, "was stopped")).toBe(false)
   expect(asked(fake, 3, "Its end wasn't received, so its outcome is unknown; check before retrying.")).toBe(true)
+  await expectLines(o, sid, [])
 })
 
 /** A session of minh's on `o` whose worker never parks: it exits once its run rests, letting its background calls go

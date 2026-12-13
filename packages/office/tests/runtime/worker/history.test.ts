@@ -454,10 +454,12 @@ test("a loud note moves loud, and quiet while the chat's notes are held or once 
   const r3 = fresh("r3", r2)
   expect((await run(r3, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
   expect(fake.requests()).toHaveLength(1)
-  expect(sentTo(r3)).toEqual(["background:one:end"])
+  // Its line stays where r2's agent read it.
+  expect(sentTo(r3)).toEqual(["background:one:shown"])
   // Held, it starts none either, and the next message's reply reads it once.
   const held = fresh("r4", r1, { hold_notes: true })
   expect((await run(held, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
+  expect(sentTo(held)).toEqual(["background:one:ended"])
   expect(fake.requests()).toHaveLength(1)
   for (const [n, job] of [[1, r3], [2, held]] as const) {
     await run(advanceJob(job, { seed: null, hold_notes: false, deliver: [send("m1", "go on")] }), new TemplateOffice(), { env: fake.env() })

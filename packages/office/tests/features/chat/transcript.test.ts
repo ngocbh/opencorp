@@ -329,6 +329,25 @@ test("a person's action never shows: neither unread in the queue nor once a turn
   expect(texts(messages(runs, newId(), ["r1"]))).toEqual([["user", ["hi"]], ["assistant", ["On two."]]])
 })
 
+test("a background call's quiet note shows only when it is its end's, which shows as a loud one does", async () => {
+  const runs = tempDir()
+  const job = await waitingChat(await fakeLlm(), "chat", {}, { runs })
+  const quiet = (id: string, key: string): Delivery => {
+    const summary = `${id} said\n\nwhole`
+    const action = { type: "action", tool: "background", summary, arguments: { handle: id, tool: "terminal_run" } }
+    const event = { role: "user", author: `shell ${id}`, parts: [action] }
+    return { id, op: "send", inbox: "messages", event, key, by: { kind: "tool", name: "terminal_run" } }
+  }
+  // Yian sends a held cancel again under an end's key.
+  const sends = ["1:ended", "2:cancelled", "3:end:again:40", "4:stopped", "5:lost", "6:shown"]
+  await apply(job, await fakeLlm(), sends.map((key) => quiet(key[0]!, `background:${key}`)))
+  const seen = () => messages(runs, newId(), ["r1"]).map((m) => [m.unread, m.instrument, m.parts.map((p) => (p as { text: string }).text)])
+  const line = (unread: boolean, id: string) => [unread, { id, name: `shell ${id}` }, [`${id} said\n\nwhole`]]
+  expect(seen()).toEqual([line(true, "1")])
+  await advance(job, await fakeLlm(), [])
+  expect(seen()).toEqual([line(false, "1")])
+})
+
 test("a user message can name its author", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Done." })

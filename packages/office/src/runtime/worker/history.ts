@@ -12,7 +12,7 @@ import {
   type RunLogEntry,
   TypedValue,
 } from "@ngocbh/yian/run"
-import { noteHandle, owedNotes, quieted, stopNote, stoppedCalls } from "./background_notes.ts"
+import { noteHandle, owedNotes, quieted, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
 import { errorName } from "./rpc.ts"
 import { actionOnly, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 
@@ -126,7 +126,7 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
  * Two kinds of consumed sends move too, since no history holds them. One is an action (a cancelled call's note, a shell
  * its person closed) or a background call's note read since the last turn that answered something: the flow only notes
  * an action for the next answer, and a reply that failed, or was cut off with its run, leaves nothing in the history. A
- * note moves as a quiet one then (`quieted`): its turn came, and one that started another would fail again and again on
+ * note moves as a quiet one then (`readAgain`): its turn came, and one that started another would fail again and again on
  * a connection that fails. The other is a background call's note that a hold took back (Esc's, or the cost cap's) and
  * yian hasn't sent again. A note a hold kept from being sent at all is in `owedNotes`.
  */
@@ -189,7 +189,7 @@ function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
   }
   return [...sends]
     .filter(([seq]) => !consumed.has(seq) || noted.has(seq) || withheld.has(seq))
-    .map(([seq, send]) => (noted.has(seq) ? { ...quieted(send), from: null } : { ...send, from: seq }))
+    .map(([seq, send]) => (noted.has(seq) ? { ...readAgain(send), from: null } : { ...send, from: seq }))
 }
 
 /**

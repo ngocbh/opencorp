@@ -118,7 +118,16 @@ import {
   userMessage,
   withdrawnSends,
 } from "./transcript.ts"
-import { type Move, readMoves, readTakenBack, sameMove, writeMoves, writeTakenBack } from "./moves.ts"
+import {
+  type Move,
+  readMoves,
+  readNotesHeld,
+  readTakenBack,
+  sameMove,
+  writeMoves,
+  writeNotesHeld,
+  writeTakenBack,
+} from "./moves.ts"
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
 import { cutResult, outputText, threadResult } from "./sop_end.ts"
@@ -645,7 +654,8 @@ export class SessionActor implements LiveCalls {
   readonly #nodes = new OpenNodes()
   /** The session's mode, rules, Auto's check and approval cards, as its runs' tools get them. */
   readonly #approvals: ChatApprovals
-  /** Whether Esc came since the last person's message: the run's background notes are held until the next one. */
+  /** Whether Esc came since the last person's message: the run's background notes are held until the next one, over
+   *  an office restart too (`#recordHold`). */
   #hushed = false
   /** The message that shows each background call's end, by the call's handle (`#showNote`). */
   readonly #endsShown = new Map<string, string>()
@@ -1475,6 +1485,7 @@ export class SessionActor implements LiveCalls {
         // before the interrupt goes, so none unread starts the next turn. A thread's may never get one, so its notes
         // go on.
         this.#hushed = true
+        this.#recordHold()
         this.#syncHold()
       }
       this.#interruptShells()
@@ -2042,7 +2053,18 @@ export class SessionActor implements LiveCalls {
   /** A person spoke or answered: the background notes held since Esc go (`#syncHold`). */
   #unhush(): void {
     this.#hushed = false
+    this.#recordHold()
     this.#syncHold()
+  }
+
+  /** Records whether Esc holds the chat's notes (`#hushed`), for the next office start (`readNotesHeld`). A record that
+   *  can't be written or removed is logged, and the hold is right until the office restarts. */
+  #recordHold(): void {
+    try {
+      writeNotesHeld(this.#ctx.paths.sessionDir(this.sessionId), this.#hushed)
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: the hold on its notes can't be recorded (${errorName(error)})`)
+    }
   }
 
   /** Gives what waits in `#next` to the run, in order: to a running worker now, else to a job, which starts now when
@@ -2230,6 +2252,8 @@ export class SessionActor implements LiveCalls {
       this.#restored = true
       this.#sinceRestore = true
       this.#restoring = true
+      // An Esc's hold outlasts the office: nothing the restore starts answers a note before a person speaks.
+      this.#hushed = readNotesHeld(this.#ctx.paths.sessionDir(this.sessionId))
       try {
         await this.#restore()
         // A start queued, or queued again here, asks for its slot within the restore, so the starts keep their order.
@@ -2487,10 +2511,9 @@ export class SessionActor implements LiveCalls {
         throw new HarnessError(422, "cap_too_low", why)
       }
       const item = this.#capItem(session)
-      const capped = this.#capped()
       store.updateSession(capRoot(store, session).id, { cost_cap_usd: usd })
       if (item !== undefined) store.updateWorkItem(item.id, { status: "done" })
-      await this.#wakeAfterRaise(session, capped)
+      await this.#wakeAfterRaise(session)
       return this.#session()
     })
   }
@@ -2499,15 +2522,15 @@ export class SessionActor implements LiveCalls {
    *  session it raised it on (`#wakeAfterRaise`). Nothing once finished. Refused `404 not_found` or `503 stopping`. */
   capRaised(): Promise<void> {
     return this.#command(async () => {
-      if (!this.#finished) await this.#wakeAfterRaise(this.#session(), true)
+      if (!this.#finished) await this.#wakeAfterRaise(this.#session())
     })
   }
 
   /** After a raise: with no worker, an `advance` the cap held back starts now, when one was needed, deliveries wait,
-   *  a settled call waits, the run's waits are unknown, or, when the chat was `capped`, it owes its agent an end no
-   *  parked worker sends (`#owesEnd`) (with a worker, its exit decides); a queued SOP start is admitted (`#admit`);
-   *  then the session settles. A spawn or settle that fails is logged, and the raise stands. */
-  async #wakeAfterRaise(session: SessionRecord, capped: boolean): Promise<void> {
+   *  a settled call waits, the run's waits are unknown, or it owes its agent an end no parked worker sends
+   *  (`#owesEnd`) (with a worker, its exit decides); a queued SOP start is admitted (`#admit`); then the session
+   *  settles. A spawn or settle that fails is logged, and the raise stands. */
+  async #wakeAfterRaise(session: SessionRecord): Promise<void> {
     // The background notes the cap held go now, and wake the run.
     this.#syncHold()
     // So does what the cap's cut took back, should a stop have come before it went back.
@@ -2517,9 +2540,8 @@ export class SessionActor implements LiveCalls {
       return
     }
     const waits = this.#waits
-    const owed = this.#needsAdvance || this.#next.length > 0 || waits === null || waits.some((wait) => wait.settled)
-    // Not under the cap: what is owed then was held by an Esc from before a restart, and waits for a person.
-    const held = owed || (capped && this.#owesEnd())
+    const held =
+      this.#needsAdvance || this.#next.length > 0 || waits === null || waits.some((wait) => wait.settled) || this.#owesEnd()
     if (held && !this.hasWorker && !this.#finished && this.#runId !== null && LIVE.includes(session.status)) {
       try {
         await this.#spawn("advance")

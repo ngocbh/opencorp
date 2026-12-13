@@ -14,6 +14,15 @@ import { fenced } from "../../util/lines.ts"
  *  note is (its end, a lost note, a note it sent while it ran, or one sent again). */
 const NOTE_KEY = /^background:([^:]+):/
 
+/** The key of a call's end as yian sends its note, first or again. A held cancel goes again under one too, but as an
+ *  action, where an end is a text. */
+const END_KEY = /^background:[^:]+:end(:|$)/
+
+/** How the key of an end's quiet note ends: one whose line the chat shows, and one whose line stays where the replaced
+ *  run's agent read it. */
+const QUIET_END = "ended"
+const SHOWN_END = "shown"
+
 /** The most characters of a call's result a note holds, as many as yian's own end notes (`YIAN_BACKGROUND_NOTE_CHARS`). */
 const RESULT_CHARS = 16_000
 
@@ -29,9 +38,29 @@ export interface Note {
   readonly by: PoolCommitRecord["by"]
 }
 
+/** What a send the replaced run leaves its fresh run says: a background call's note, or any other send, under no key or
+ *  another's. */
+type Carried = Pick<Note, "message" | "by"> & { readonly key: string | null }
+
 /** The handle of the background call whose note is sent under `key`; null for any other send's key. */
 export function noteHandle(key: string | null | undefined): string | null {
   return NOTE_KEY.exec(key ?? "")?.[1] ?? null
+}
+
+/** `message`, sent under `key`, as the chat shows it: itself, or, for a quiet note of a background call's end, the loud
+ *  one it was (`quieted`). Null for any other action, which is something a person or a call did, and no message. */
+export function shownMessage(message: Message, key: string | null): Message | null {
+  if (!actionOnly(message)) return message
+  if (key !== noteKey(noteHandle(key), QUIET_END)) return null
+  return { ...message, parts: [{ type: "text", text: (message.parts[0] as { summary: string }).summary }] }
+}
+
+/** `send`, an action or a background call's note that the replaced run's agent read there, as the fresh run gets it:
+ *  quiet (`quieted`), an end's line staying where that agent read it. */
+export function readAgain<T extends Carried>(send: T): T {
+  const quiet = quieted(send)
+  const handle = noteHandle(quiet.key)
+  return quiet.key === noteKey(handle, QUIET_END) ? { ...quiet, key: noteKey(handle, SHOWN_END) } : quiet
 }
 
 /**
@@ -98,13 +127,14 @@ export function stopNote(call: BackgroundCallInfo, at: number): Note {
   return quietNote(call, at, "stopped", `won't report back: ${why}`)
 }
 
-/** `send` as a quiet note, an action the next answered turn reads and that starts none, saying what it said; itself
- *  when it is quiet already, or is no background call's note. */
-export function quieted<T extends Omit<Note, "key" | "at" | "inbox"> & { readonly key: string | null }>(send: T): T {
+/** `send` as a quiet note, an action the next answered turn reads and that starts none, saying what it said, an end's
+ *  under a key that says it is one (`shownMessage`); itself when it is quiet already, or is no background call's note. */
+export function quieted<T extends Carried>(send: T): T {
   const handle = noteHandle(send.key)
   if (handle === null || actionOnly(send.message)) return send
   const said = send.message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-  return { ...send, message: actionOf(send.message.author!, said, handle, send.by?.name) }
+  const key = END_KEY.test(send.key!) ? noteKey(handle, QUIET_END) : send.key
+  return { ...send, key, message: actionOf(send.message.author!, said, handle, send.by?.name) }
 }
 
 function endNote(call: BackgroundCallInfo, at: number, outcome: string, result: string): Note {
@@ -132,7 +162,12 @@ function quietNote(call: BackgroundCallInfo, at: number, suffix: string, said: s
 /** `call`'s note but its message, sent as yian sends one: by the call's tool, under a key a run takes once. */
 function noteOf({ handle, inbox, tool, node }: BackgroundCallInfo, at: number, suffix: string): Omit<Note, "message"> {
   const by = { kind: "tool", name: tool, node } as PoolCommitRecord["by"]
-  return { inbox, at, key: `background:${handle}:${suffix}`, by }
+  return { inbox, at, key: noteKey(handle, suffix), by }
+}
+
+/** The key of background call `handle`'s note that ends in `suffix`, in the form of yian's own (`noteHandle`). */
+function noteKey(handle: string | null, suffix: string): string {
+  return `background:${handle}:${suffix}`
 }
 
 /** The message of a quiet note signed `label`, in the form of yian's own. */
