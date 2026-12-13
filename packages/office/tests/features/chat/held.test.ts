@@ -1,4 +1,5 @@
-/** Messages sent while a fresh run is held at the chat's cost cap: kept in the session's folder until a run has them. */
+/** Messages sent while a fresh run is held at the chat's cost cap: kept in the session's folder until a run has them,
+ *  and shown as not sent when the chat ends first. */
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
@@ -22,47 +23,54 @@ setDefaultTimeout(60_000)
 afterAll(noWorkersLeft)
 
 type Fake = Awaited<ReturnType<typeof fakeLlm>>
+type First = (h: HarnessOffice, sid: string) => unknown
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const IMAGE = { bytes: Buffer.from(PNG, "base64"), mime: "image/png" as const, name: "shot.png" }
 
-/** What holds a fresh run at the cap, each from a chat that read "hi". */
+/** What holds a fresh run at the cap, each from a chat that read "hi", which does `first` just before it is over the
+ *  cap. */
 const REASONS = {
-  "a switch": async (h: HarnessOffice, fake: Fake, sid: string) => {
+  "a switch": async (h: HarnessOffice, fake: Fake, sid: string, first: First) => {
     fake.script(ASK_QUESTION, { content: "Here." }, { content: "Again." }, { content: "Once more." })
     await h.harness.prompt(sid, "hi")
     await card(h, sid, "ask_question")
     await waitFor(() => status(h, sid) === "waiting" && !running(h.registry, sid), { what: "the question" })
+    await first(h, sid)
     h.store.updateSession(sid, { cost: 6 })
     await h.harness.setModel(sid, "second", "gpt-4o")
   },
-  "a failed reply": async (h: HarnessOffice, fake: Fake, sid: string) => {
+  "a failed reply": async (h: HarnessOffice, fake: Fake, sid: string, first: First) => {
     fake.script({ error: 500, hold: true }, { content: "Here." }, { content: "Again." }, { content: "Once more." })
     await h.harness.prompt(sid, "hi")
     await fake.waitForRequests(1)
+    await first(h, sid)
     h.store.updateSession(sid, { cost: 6 })
     fake.release()
     await waitFor(() => status(h, sid) === "waiting" && !running(h.registry, sid), { what: "the failed reply" })
   },
-  "a run that can't be resumed": async (h: HarnessOffice, fake: Fake, sid: string) => {
+  "a run that can't be resumed": async (h: HarnessOffice, fake: Fake, sid: string, first: First) => {
     fake.script({ content: "One." }, { content: "Here." }, { content: "Again." }, { content: "Once more." })
     await h.harness.prompt(sid, "hi")
     await waitFor(() => texts(h, sid).includes("One.") && status(h, sid) === "idle", { what: "the first reply" })
     fs.writeFileSync(runLog(h, sid), "")
+    await first(h, sid)
     h.store.updateSession(sid, { cost: 6 })
     await h.reopen()
     await h.harness.restore()
   },
 }
 
-/** A chat of `fake`'s over its $5 cap whose fresh run is held for `reason`. */
-async function heldFor(reason: keyof typeof REASONS) {
+const EACH = Object.keys(REASONS) as (keyof typeof REASONS)[]
+
+/** A chat over its $5 cap whose fresh run is held for `reason`, which did `first` just before. */
+async function heldFor(reason: keyof typeof REASONS, first: First = () => {}) {
   const fake = await fakeLlm()
   const llmConfig = { provider: "vllm", model: "gpt-4o" }
   const h = await makeHarness(fake, { llmConfig, connections: { second: "gpt-4o" } })
   const { id } = await h.harness.startSession("minh", h.folder)
   await waitFor(() => status(h, id) === "idle", { what: "the start" })
-  await REASONS[reason](h, fake, id)
+  await REASONS[reason](h, fake, id, first)
   const folder = h.office.paths.sessionDir(id)
   return { fake, h, id, record: path.join(folder, "held.json"), asked: fake.requests().length }
 }
@@ -75,7 +83,7 @@ async function sent(h: HarnessOffice, sid: string): Promise<[string, string | nu
     .filter(([text]) => text !== "hi")
 }
 
-test.each(Object.keys(REASONS) as (keyof typeof REASONS)[])(
+test.each(EACH)(
   "messages sent while a fresh run is held after %s outlast an office restart: each once, in order, as its sender's",
   async (reason) => {
     const { fake, h, id, record, asked } = await heldFor(reason)
@@ -137,3 +145,84 @@ test("a message that can't be recorded is refused, and never sent", async () => 
   await waitFor(() => texts(h, id).includes("Here.") && status(h, id) === "idle", { what: "the reply" })
   expect(await sent(h, id)).toEqual([["oslo", CEO]])
 })
+
+const NOT_SENT = "the chat ended over its cost cap"
+
+/** The text, sender and `not_sent` of each of the person's messages the ended chat shows after "hi". */
+async function unsent(h: HarnessOffice, sid: string): Promise<(string | null | undefined)[][]> {
+  const messages = await h.harness.messages(sid)
+  const why = new Map(messages.map((m) => [m.parts.find((p) => p.type === "text")?.text, m.not_sent]))
+  return (await sent(h, sid)).map(([text, by]) => [text, by, why.get(text)])
+}
+
+/** Ends chat `sid`, which must call no model: `fake` was asked `asked` times before. */
+async function endFree(h: HarnessOffice, fake: Fake, sid: string, asked: number): Promise<void> {
+  await h.harness.end(sid)
+  await waitFor(() => status(h, sid) === "ended" && !running(h.registry, sid), { what: "the end" })
+  await Bun.sleep(300)
+  expect(fake.requests()).toHaveLength(asked)
+}
+
+test.each(EACH.flatMap((reason) => [[reason, false], [reason, true]] as const))(
+  "End while a fresh run is held after %s calls no model, and the chat shows what waited as not sent [restart %p]",
+  async (reason, restart) => {
+    const { fake, h, id, asked } = await heldFor(reason)
+    await h.harness.prompt(id, "rome")
+    await h.harness.prompt(id, "oslo", { by: "lan" })
+    await h.harness.prompt(id, "lima", { images: [IMAGE] })
+    if (restart) {
+      await h.reopen()
+      await h.harness.restore()
+      await waitFor(() => !running(h.registry, id), { what: "the restore" })
+    }
+    await endFree(h, fake, id, asked)
+    const waited = [["rome", CEO, NOT_SENT], ["oslo", "lan", NOT_SENT], ["lima", CEO, NOT_SENT]]
+    const live = h.lives
+      .filter((event) => event.type === "message.updated" && event.data.not_sent)
+      .map((event) => event.data.id as string)
+    // What its clients load, from the next office too.
+    for (const office of ["this", "the next"]) {
+      if (office === "the next") await h.reopen()
+      expect(await unsent(h, id)).toEqual(waited)
+      const messages = await h.harness.messages(id)
+      expect((await h.harness.messagesPage(id, 50, null))!.messages).toEqual(messages)
+      const shown = messages.filter((m) => m.not_sent)
+      expect(shown.map((m) => [m.unread, m.id])).toEqual(live.map((each) => [false, each]))
+      const image = (by: string) => h.harness.file(id, shown.at(-1)!.id, 1, { by })
+      expect(await image(CEO)).toEqual({ data: PNG, mime: "image/png", name: "shot.png" })
+      expect(await image("lan").catch((error: HarnessError) => error.code)).toBe("not_found")
+    }
+  },
+)
+
+test.each([false, true])(
+  "End while a switch's fresh run is held shows what the run it replaces never read as not sent, first [restart %p]",
+  async (restart) => {
+    const { fake, h, id, asked } = await heldFor("a switch", async (h, id) => {
+      // To the run whose question is open, which can't read it yet.
+      await h.harness.queue(id, "rome")
+      await waitFor(() => !running(h.registry, id), { what: "it in the run" })
+    })
+    if (restart) {
+      await h.reopen()
+      await h.harness.restore()
+    } else await h.harness.prompt(id, "oslo")
+    await endFree(h, fake, id, asked)
+    const waited = [["rome", CEO, NOT_SENT], ["oslo", CEO, NOT_SENT]]
+    expect(await unsent(h, id)).toEqual(restart ? waited.slice(0, 1) : waited)
+  },
+)
+
+test.each([false, true])(
+  "End while a failed reply's fresh run is held shows what that reply never read as not sent [restart %p]",
+  async (restart) => {
+    const { fake, h, id, asked } = await heldFor("a failed reply", (h, id) => h.harness.prompt(id, "rome"))
+    if (restart) {
+      await h.reopen()
+      await h.harness.restore()
+    } else await h.harness.prompt(id, "oslo")
+    await endFree(h, fake, id, asked)
+    const waited = [["rome", CEO, NOT_SENT], ["oslo", CEO, NOT_SENT]]
+    expect(await unsent(h, id)).toEqual(restart ? waited.slice(0, 1) : waited)
+  },
+)

@@ -22,6 +22,7 @@ import { errorName } from "../../runtime/worker/rpc.ts"
 import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
 import { noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
 import { writtenText } from "./images.ts"
+import type { HeldSend } from "./moves.ts"
 
 export { INTERRUPTED_TEXT }
 
@@ -409,12 +410,7 @@ export class Transcript {
       this.withdrawn(runId, send.inbox, seq) ?? this.withdrawn(runId, send.inbox, seq, { named: false })
     const parts =
       send.state === "withdrawn" ? taken()?.message.parts : sendIn(this.covering(runId, seq), seq)?.message.parts
-    const part = k >= 1 ? parts?.filter((p) => p.type === "media")[k - 1] : undefined
-    const media = part as { mime?: unknown; file?: { uri?: unknown }; name?: unknown } | undefined
-    const uri = media?.file?.uri
-    if (typeof uri !== "string" || typeof media?.mime !== "string") return { by: send.by, file: null }
-    const name = typeof media.name === "string" ? media.name : null
-    return { by: send.by, file: new FileRef({ uri, mime: media.mime, name }) }
+    return { by: send.by, file: imageFile(parts ?? [], k) }
   }
 
   /** The file of each image of the run `runId`'s sends, read on from its log, in order: its uri in the run's `media`
@@ -469,21 +465,32 @@ export class Transcript {
   /**
    * `messages` of session `sessionId`, a chat that ended, `why`, with each person's message its last run `runId` never
    * read shown as never sent (`markUnsent`): those still unread, and, read from its log, those the cost cap's cut took
-   * back that never went back (`neverSentBack`). A `newest` read (the whole transcript, or
-   * its newest page) ends with them all, in the order sent; an older page gets none of the log's. So what shows needs
-   * nothing but the log, whatever became of the run's hard stop. A log that can't be read adds none, logged.
+   * back that never went back (`neverSentBack`), then those of `held`, which waited for a held fresh run and no run
+   * has (`Held.sends`). A `newest` read (the whole transcript, or its newest page) ends with them all, in the order
+   * sent; an older page gets none of the log's or `held`. So what shows needs nothing but the log and the session's
+   * record, whatever became of the run's hard stop. A log that can't be read adds none, logged.
    */
   unsent(
     sessionId: string,
     runId: string,
     messages: readonly Message[],
     why: string,
-    { newest = true }: { newest?: boolean } = {},
+    { newest = true, held = [] }: { newest?: boolean; held?: readonly HeldSend[] } = {},
   ): Message[] {
     const shown = markUnsent(messages, runId, why)
+    if (!newest) return shown
+    const waited = held.flatMap(({ at, event, key, by, from }, n) => {
+      const run = path.basename(path.dirname(from))
+      const message = event as RunMessage
+      if (by?.kind !== "user" || actionOnly(message)) return []
+      // In a log, or a send of this one's that its cap took back, which `neverSentBack` gives.
+      if (key.startsWith(capHeldKey(runId, "")) || [run, runId].some((id) => this.keyed(id, key))) return []
+      const send: Send = { seq: HELD_SEQ + n, at, message, key, by: by.name }
+      return [{ ...userMessage(sessionId, run, send, false, this.runs), not_sent: why }]
+    })
     const log = path.join(this.runs, runId, "log.jsonl")
-    if (!newest || !safeRunId(runId) || !fs.existsSync(log)) return shown
-    let taken: Message[]
+    if (!safeRunId(runId) || !fs.existsSync(log)) return [...shown, ...waited]
+    let taken: Message[] = []
     try {
       taken = neverSentBack(log, runId, [MAIN_CHAT.inbox, MAIN_CHAT.queue])
         .filter((send) => !actionOnly(send.message))
@@ -494,14 +501,13 @@ export class Transcript {
         })
     } catch (error) {
       this.log(`run ${runId}: the sends its cost cap took back can't be read (${errorName(error)})`)
-      return shown
     }
-    if (taken.length === 0) return shown
+    if (taken.length === 0) return [...shown, ...waited]
     // The unread ones end the transcript; those taken back were never read either.
     let tail = shown.length
     while (tail > 0 && shown[tail - 1]!.not_sent) tail--
     const never = [...shown.slice(tail), ...taken].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
-    return [...shown.slice(0, tail), ...never]
+    return [...shown.slice(0, tail), ...never, ...waited]
   }
 
   /** The user message of the send at `seq` of the run `runId` (session `sessionId`'s), unread or not as its log says;
@@ -1314,6 +1320,19 @@ export function userMessage(sessionId: string, runId: string, send: Send, unread
     parts: [...(text === undefined ? [] : [{ id: `${id}:0`, type: "text" as const, text: text.text }]), ...files],
     created_at: send.at,
   }
+}
+
+/** The seq in the id of the first of the messages that waited for a held fresh run, as `unsent` shows them, the next
+ *  ones' after it: past any a run's log gives, so their ids sort after those of its messages. */
+export const HELD_SEQ = 900_000_000_000
+
+/** The file of the `k`th image of the message `parts`, counted from 1, or null when it has none by that number. */
+export function imageFile(parts: RunMessage["parts"], k: number): FileRef | null {
+  const part = k >= 1 ? parts.filter((p) => p.type === "media")[k - 1] : undefined
+  const media = part as { mime?: unknown; file?: { uri?: unknown }; name?: unknown } | undefined
+  const uri = media?.file?.uri
+  if (typeof uri !== "string" || typeof media?.mime !== "string") return null
+  return new FileRef({ uri, mime: media.mime, name: typeof media.name === "string" ? media.name : null })
 }
 
 /** A media file's uri in its run's folder, as yian's writer names it: nothing that leaves the `media` folder. */

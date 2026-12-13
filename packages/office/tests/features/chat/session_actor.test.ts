@@ -3793,7 +3793,7 @@ test("a reply that fails over the cost cap holds its fresh run until the cap is 
     .toEqual([false])
 })
 
-test("end while the fresh run of a failed reply is held closes it without a model call", async () => {
+test("end while the fresh run of a failed reply is held starts no fresh run and calls no model", async () => {
   const fake = await fakeLlm()
   fake.script({ error: 500, hold: true })
   const o = await chatOffice(fake)
@@ -3801,8 +3801,9 @@ test("end while the fresh run of a failed reply is held closes it without a mode
   const requests = fake.requests().length
   await actor.end()
   await waitFor(() => status(o, sid) === "ended", { what: "the end" })
-  expect(o.jobs.slice(before)).toMatchObject([{ kind: "chat", deliver: CLOSES }])
-  expect(o.office.store.getRun(actor.runId!)?.replacesRunId).toBe(old)
+  await actor.stopped
+  expect(o.jobs.slice(before)).toEqual([])
+  expect(actor.runId).toBe(old)
   expect(fake.requests()).toHaveLength(requests)
 })
 

@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import type { ComposedFlow } from "@ngocbh/yian"
 import { type Scheduler, realScheduler } from "@ngocbh/yian/platform"
-import { readRunMedia } from "@ngocbh/yian/run"
+import { type Message as RunMessage, readRunMedia } from "@ngocbh/yian/run"
 import {
   type Attachment,
   CompanyDefaults,
@@ -89,7 +89,7 @@ import {
 } from "./run_spec.ts"
 import { type FlowShape, flowShape, readShape } from "../../company/flow_shape.ts"
 import {
-  type ActorContext, KEEP_MS, notSentWhy, SessionActor, named, ownModel, settleAnswers, unanswered,
+  type ActorContext, KEEP_MS, notSentWhy, SessionActor, named, ownModel, settleAnswers, shownRuns, unanswered,
 } from "./session_actor.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import type { Image } from "../../runtime/sessions/attachments.ts"
@@ -108,7 +108,8 @@ import { EmployeeCodex } from "./codex.ts"
 import { EmployeeClaude } from "./claude.ts"
 import type { ClaudeSessions } from "../claude/sessions.ts"
 import { speakers } from "../../runtime/sessions/speakers.ts"
-import { pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
+import { type Held, readHeld } from "./moves.ts"
+import { HELD_SEQ, imageFile, pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
 
 /** How long, in milliseconds, the stop waits for worker requests, office tool bodies and actor jobs still running. */
 const STOP_WAIT_MS = 10_000
@@ -1340,7 +1341,7 @@ export class ChatHarness implements SessionHarness {
 
   /**
    * The `k`th image of message `messageId` of chat `sessionId`, counted from 1 as its file parts' ids count them, read
-   * from its run, for `by`, who must have sent it; unread, read or taken back, in any run of the chat. 404
+   * from its run, for `by`, who must have sent it; unread, read, taken back or never sent, in any run of the chat. 404
    * `not_found` for no such session, message of `by`'s or image, and `media_gone` once its file is gone.
    */
   async file(sessionId: string, messageId: string, k: number, { by }: { by: string }): Promise<Attachment> {
@@ -1349,7 +1350,12 @@ export class ChatHarness implements SessionHarness {
     const [runId, digits] = [messageId.slice(0, at), messageId.slice(at + 1)]
     const seq = /^[0-9]{1,15}$/.test(digits) ? Number(digits) : 0
     const yian = session !== undefined && session.harness === "yian"
-    const found = yian && session.run_ids.includes(runId) && seq > 0 ? this.transcript.image(runId, seq, k) : null
+    const held = yian && seq >= HELD_SEQ ? this.#held(session).sends[seq - HELD_SEQ] : undefined
+    const image = () =>
+      held === undefined
+        ? this.transcript.image(runId, seq, k)
+        : { by: held.by?.name ?? null, file: imageFile((held.event as RunMessage).parts, k) }
+    const found = yian && session.run_ids.includes(runId) && seq > 0 ? image() : null
     if (found === null || found.by !== by || found.file === null) {
       throw new HarnessError(404, "not_found", `no image ${k} of a message of yours ${messageId} in session ${sessionId}`)
     }
@@ -1693,7 +1699,8 @@ export class ChatHarness implements SessionHarness {
     if (handed) return handed.messages(sessionId)
     const session = this.store.getSession(sessionId)
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
-    const messages = this.transcript.messages(sessionId, session.run_ids, this.#actors.get(sessionId))
+    const runIds = shownRuns(session, this.#held(session))
+    const messages = this.transcript.messages(sessionId, runIds, this.#actors.get(sessionId))
     // The client now holds them unread: the relay publishes each again once the run reads it, even when the run reads
     // it before the relay next renders the run. An ended session's runs are forgotten, and nothing reads them again.
     const last = session.run_ids.at(-1)
@@ -1719,7 +1726,8 @@ export class ChatHarness implements SessionHarness {
     if (handed) return pageOf(handed.messages(sessionId), limit, before)
     const session = this.store.getSession(sessionId)
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
-    const page = await this.transcript.page(sessionId, session.run_ids, { limit, before }, this.#actors.get(sessionId))
+    const runIds = shownRuns(session, this.#held(session))
+    const page = await this.transcript.page(sessionId, runIds, { limit, before }, this.#actors.get(sessionId))
     const last = session.run_ids.at(-1)
     if (page === null || last === undefined) return page
     if (!LIVE.includes(session.status)) {
@@ -1729,13 +1737,19 @@ export class ChatHarness implements SessionHarness {
     return page
   }
 
-  /** `messages` of the ended chat `session` (its newest, unless an older page), each person's message its last run
-   *  never read shown as never sent, and why, when its chat ended over its cost cap (`notSentWhy`,
-   *  `Transcript.unsent`). */
+  /** `messages` of the ended chat `session` (its newest, unless an older page), each person's message no run read shown
+   *  as never sent, and why, when its chat ended over its cost cap (`notSentWhy`, `Transcript.unsent`). */
   #unsent(session: SessionRecord, messages: Message[], { newest = true }: { newest?: boolean } = {}): Message[] {
-    const why = notSentWhy(this.store, session)
+    const held = this.#held(session)
+    const why = notSentWhy(this.store, session, held)
     if (why === null) return messages
-    return this.transcript.unsent(session.id, session.run_ids.at(-1)!, messages, why, { newest })
+    const runId = shownRuns(session, held).at(-1)!
+    return this.transcript.unsent(session.id, runId, messages, why, { newest, held: held.sends })
+  }
+
+  /** What waits, or waited as it ended, for `session`'s held fresh run (`readHeld`). */
+  #held(session: SessionRecord): Held {
+    return readHeld(this.office.paths.sessionDir(session.id))
   }
 
   /**

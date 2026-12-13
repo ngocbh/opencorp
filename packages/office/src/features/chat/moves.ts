@@ -96,12 +96,15 @@ const HeldSend = z.strictObject({
 
 /** What waits for a fresh run held at the chat's cost cap: the messages no run has (`sends`), in the order they were
  *  sent, and `seed`, the fresh run `run_id` that is still to get what run `from` never read (`Seed.hold`), so one that
- *  stops before is replaced from `from` again, null when none is. */
+ *  stops before is replaced from `from` again, null when none is. Once the chat `ended` over its cap with that fresh
+ *  run held, which no run's end may say, its transcript shows what waited as never sent. */
 const Held = z.strictObject({
   sends: z.array(HeldSend),
   seed: z.strictObject({ run_id: z.string().min(1), from: z.string().min(1) }).nullable(),
+  ended: z.boolean().default(false),
 })
 export type Held = z.output<typeof Held>
+export type HeldSend = z.output<typeof HeldSend>
 
 /** The file in a session's folder that holds its `Held`. */
 const HELD = "held.json"
@@ -115,13 +118,13 @@ export function readHeld(folder: string): Held {
   } catch {
     // As one that isn't a record.
   }
-  return { sends: [], seed: null }
+  return { sends: [], seed: null, ended: false }
 }
 
 /** Records in session folder `folder` what waits for a held fresh run; with nothing, removes the record. The actor is
  *  its only writer. */
 export function writeHeld(folder: string, held: Held): void {
-  if (held.sends.length === 0 && held.seed === null) {
+  if (held.sends.length === 0 && held.seed === null && !held.ended) {
     fs.rmSync(path.join(folder, HELD), { force: true })
     return
   }

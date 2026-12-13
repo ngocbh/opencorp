@@ -1800,6 +1800,54 @@ test.each([false, true])(
   },
 )
 
+test("End before a side chat reopened at its cap has what it carries shows it as not sent; an open sends it", async () => {
+  const fake = await fakeLlm()
+  const { h, q, side } = await endedAtCap(fake)
+  const killed = killAtStart(h)
+  await h.office.cards!.openSide(q.id, "how often?")
+  await waitFor(() => killed() && held(h, side.id), { what: "the hold at the cap" })
+  await h.harness.end(side.id)
+  await waitFor(() => status(h, side.id) === "ended" && !running(h.registry, side.id), { what: "the end" })
+  await Bun.sleep(300)
+  expect(fake.requests()).toHaveLength(3)
+  const why = "the chat ended over its cost cap"
+  const users = (await h.harness.messages(side.id)).filter((m) => m.role === "user").slice(-2)
+  expect(users.map((m) => [m.parts.find((p) => p.type === "text")?.text, m.not_sent])).toEqual([
+    ["and the cost?", why],
+    ["how often?", why],
+  ])
+  // Its next open carries both, ahead of what opens it.
+  await h.office.cards!.openSide(q.id, "any discount?")
+  await waitFor(() => held(h, side.id), { what: "the hold at the cap again" })
+  await h.harness.setCostCap(side.id, 20, { by: CEO })
+  await answeredInOrder(h, fake, side.id)
+  const asked = JSON.stringify(fake.requests()[3])
+  const each = ["and the cost?", "how often?", "any discount?"]
+  expect(each.map((text) => asked.split(text).length - 1)).toEqual([1, 1, 1])
+  expect(asked.indexOf("any discount?")).toBeGreaterThan(asked.indexOf("how often?"))
+  expect((await h.harness.messages(side.id)).filter((m) => m.role === "user" && (m.not_sent || m.unread))).toEqual([])
+})
+
+test("End while a side chat reopens at its cap still shows what its old run never read as not sent", async () => {
+  const fake = await fakeLlm()
+  const { h, q, side } = await endedAtCap(fake)
+  // The ended run's hard stop spawns first.
+  const stopped = () => h.jobs.some((job) => job.deliver.some((d) => d.op === "cancel"))
+  await waitFor(() => stopped() && h.registry.get(side.id) === undefined, { what: "the hard stop" })
+  // End lands right behind the start, before the new run has a log.
+  const hold = h.hold()
+  const open = h.office.cards!.openSide(q.id, "how often?").catch(() => null)
+  await hold.entered
+  const end = h.harness.end(side.id)
+  hold.release()
+  await Promise.all([open, end])
+  await waitFor(() => status(h, side.id) === "ended" && !running(h.registry, side.id), { what: "the end" })
+  await Bun.sleep(300)
+  const cost = (await h.harness.messages(side.id)).filter((m) => JSON.stringify(m.parts).includes("and the cost?"))
+  expect(cost.map((m) => m.not_sent)).toEqual(["the chat ended over its cost cap"])
+  expect(fake.requests()).toHaveLength(3)
+})
+
 test("a side chat with no cap anywhere never stops for cost", async () => {
   const fake = await fakeLlm()
   fake.script(ASK, { content: "Quota." }, { content: "Per hour." })
