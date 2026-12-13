@@ -267,6 +267,60 @@ test("a cut never splits a character", () => {
   }
 })
 
+test("a tool output's cut counts its JSON as written, so coloured output leaves room for as many calls", () => {
+  const store = openStore()
+  const asker = store.createSession(session())
+  const coloured = "\x1b[32mpass\x1b[0m tests/features/questions/seed.test.ts\n".repeat(80)
+  const steps = Array.from({ length: 150 }, (_, n) => message(asker.id, [tool(`t${n}`, coloured)], at(0)))
+  const q = store.addQuestion(question(asker.id, { created_at: at(9), updated_at: at(9) }))
+  const seed = buildSeed(store, transcriptOf(new Map([[asker.id, steps]])), makeRepo(), q, { maxChars: 200_000 })
+  const tools = (read(seed).records as { tool?: string; output?: string }[]).filter((r) => r.tool !== undefined)
+  // Each call takes the 2000 characters of its output, and a hundred or so more.
+  expect(tools.length).toBeGreaterThanOrEqual(90)
+  const written = JSON.stringify(tools[0]!.output)
+  expect(written).toEndWith(`… [${coloured.length} chars]"`)
+  expect(written.indexOf("… [")).toBeGreaterThan(1990)
+  expect(written.indexOf("… [")).toBeLessThanOrEqual(2001)
+  // An output whose JSON fits stays as it is, whatever its type.
+  const whole = { lines: ["x".repeat(900), "y".repeat(900)] }
+  const kept = cardOf([message(asker.id, [tool("read", whole), tool("read", "z".repeat(2000))], at(0))])
+  expect(kept.map((r) => r.output)).toEqual([whole, "z".repeat(2000)])
+
+  function cardOf(messages: Message[]) {
+    const one = buildSeed(store, transcriptOf(new Map([[asker.id, messages]])), makeRepo(), q, { maxChars: 200_000 })
+    return (read(one).records as { tool?: string; output?: unknown }[]).filter((r) => r.tool !== undefined)
+  }
+})
+
+test("a seed cut to any length is whole lines: the office's own words and whole JSON", () => {
+  const store = openStore()
+  const repo = makeRepo()
+  const { question: q, byId } = asked(store)
+  const said = 'He said "yes"\n\x1b[1mthen\x1b[0m 😀 \\ '
+  store.updateWorkItem(q.work_item_id!, { summary: said.repeat(40) })
+  for (let n = 0; n < 4; n++) store.addComment(comment(q.work_item_id!, { body: said.repeat(10) }))
+  const long = store.addQuestion(
+    question(q.session_id, { question: said.repeat(30), options: ["Yes", said], created_at: at(5), updated_at: at(5) }),
+  )
+  for (const each of [q, long]) {
+    const full = buildSeed(store, transcriptOf(byId), repo, each, { maxChars: 200_000 })
+    const office = new Set([...read(full).office, "… [the rest of the context is cut]"])
+    for (let maxChars = 1; maxChars <= chars(full) + 10; maxChars += 7) {
+      const seed = buildSeed(store, transcriptOf(byId), repo, each, { maxChars })
+      expect(chars(seed)).toBeLessThanOrEqual(maxChars)
+      const unknown = read(seed).office.filter((line) => !office.has(line) && !/^…\d+ events omitted…$/.test(line))
+      expect(unknown).toEqual([])
+    }
+  }
+  // The question itself is shortened before it is dropped.
+  const short = buildSeed(store, transcriptOf(byId), repo, long, { maxChars: 600 })
+  expect(short).toStartWith("# The question you asked")
+  const [record] = read(short).records as { question: string }[]
+  expect(record!.question).toEndWith("…")
+  expect(said.repeat(30)).toStartWith(record!.question.slice(0, -1))
+  expect(chars(short)).toBeGreaterThan(590)
+})
+
 test("each message keeps who sent it: a person, a colleague, a visitor, an SOP thread or a shell", () => {
   const store = openStore()
   const asker = store.createSession(session({ opened_by: "lan" }))
@@ -429,7 +483,8 @@ test("a big integer keeps its digits, and a value too long shows its start and i
   const { input } = read(seed).records.find((r) => (r as { tool?: string }).tool === "count") as { input: string }
   expect(input).toStartWith('{"id": 1152921504606846976, "list": [7, 7')
   const whole = chars(`{"id": 1152921504606846976, "list": [${Array(3000).fill(7).join(", ")}]}`)
-  expect(input.slice(2000)).toBe(`… [${whole} chars]`)
+  // The cut counts the quotes as they are written, escaped.
+  expect(JSON.stringify(input).slice(2001)).toBe(`… [${whole} chars]"`)
 })
 
 test("the seed says who wrote it and where the person's own words start", () => {
