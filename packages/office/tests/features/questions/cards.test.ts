@@ -1704,8 +1704,8 @@ test("a side chat reopened at its cap gets no turn until its cap is raised", asy
   expect(await lastUser(fake, 3)).toBe("how often?")
 })
 
-test("a side chat reopened at its cap holds what its old run never read until a raise", async () => {
-  const fake = await fakeLlm()
+/** A side chat that ended over its $5 cap, its run having never read "and the cost?"; the next reply is "Per hour.". */
+async function endedAtCap(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   fake.script(ASK, { content: "Quota." }, { content: "Thinking.", hold: true }, { content: "Per hour." })
   const h = await sideHarness(fake, { defaults: { side_chat_cost_cap_usd: 5 } })
   const { q } = await ask(h)
@@ -1719,19 +1719,70 @@ test("a side chat reopened at its cap holds what its old run never read until a 
   await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
   await h.harness.end(side.id)
   await waitFor(() => status(h, side.id) === "ended", { what: "the side session to end" })
-  const again = await h.office.cards!.openSide(q.id, "how often?")
-  expect(again).toMatchObject({ id: side.id, capped: true })
-  await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
-  expect(fake.requests()).toHaveLength(3)
-  expect(h.store.getSession(side.id)!.run_ids).toHaveLength(2)
-  await h.harness.setCostCap(side.id, 20, { by: CEO })
-  await waitFor(() => texts(h, side.id).at(-1) === "Per hour." && status(h, side.id) === "idle", {
+  return { h, q, side }
+}
+
+/** Waits for side session `sid`'s reply, the one after its end: one turn that read what its old run never had, then
+ *  "how often?". */
+async function answeredInOrder(h: Harness, fake: Awaited<ReturnType<typeof fakeLlm>>, sid: string): Promise<void> {
+  await waitFor(() => texts(h, sid).at(-1) === "Per hour." && status(h, sid) === "idle" && !running(h.registry, sid), {
     what: "the side reply",
   })
   expect(fake.requests()).toHaveLength(4)
   const sent = JSON.stringify(fake.requests()[3])
   expect(sent.indexOf("and the cost?")).toBeGreaterThan(0)
   expect(sent.indexOf("how often?")).toBeGreaterThan(sent.indexOf("and the cost?"))
+}
+
+test("a side chat reopened at its cap holds what its old run never read until a raise", async () => {
+  const fake = await fakeLlm()
+  const { h, q, side } = await endedAtCap(fake)
+  const again = await h.office.cards!.openSide(q.id, "how often?")
+  expect(again).toMatchObject({ id: side.id, capped: true })
+  await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
+  expect(fake.requests()).toHaveLength(3)
+  expect(h.store.getSession(side.id)!.run_ids).toHaveLength(2)
+  await h.harness.setCostCap(side.id, 20, { by: CEO })
+  await answeredInOrder(h, fake, side.id)
+})
+
+test("a raise while a side chat reopens at its cap keeps its messages in order, in one turn", async () => {
+  const fake = await fakeLlm()
+  const { h, q, side } = await endedAtCap(fake)
+  // The ended run's hard stop spawns first.
+  const stopped = () => h.jobs.some((job) => job.deliver.some((d) => d.op === "cancel"))
+  await waitFor(() => stopped() && h.registry.get(side.id) === undefined, { what: "the hard stop" })
+  // The raise lands behind the start and ahead of the new message.
+  const hold = h.hold()
+  const open = h.office.cards!.openSide(q.id, "how often?")
+  await hold.entered
+  const raise = h.harness.setCostCap(side.id, 20, { by: CEO })
+  hold.release()
+  await Promise.all([open, raise])
+  await answeredInOrder(h, fake, side.id)
+})
+
+test("a side chat reopened at its cap keeps what it carries when its worker dies as its run starts", async () => {
+  const fake = await fakeLlm()
+  const { h, q, side } = await endedAtCap(fake)
+  const spawn = h.registry.spawn.bind(h.registry)
+  let killed = false
+  h.registry.spawn = (job, dir, handlers, options) => {
+    const event = handlers.event.bind(handlers)
+    handlers.event = (worker, frame) => {
+      if (frame.name === "RunStarted" && !killed) {
+        killed = true
+        process.kill(-worker.pgid, "SIGKILL")
+      }
+      event(worker, frame)
+    }
+    return spawn(job, dir, handlers, options)
+  }
+  await h.office.cards!.openSide(q.id, "how often?")
+  await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
+  expect([killed, fake.requests().length]).toEqual([true, 3])
+  await h.harness.setCostCap(side.id, 20, { by: CEO })
+  await answeredInOrder(h, fake, side.id)
 })
 
 test("a side chat with no cap anywhere never stops for cost", async () => {

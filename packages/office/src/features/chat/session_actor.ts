@@ -276,12 +276,14 @@ const REASON_CAP = 500
 const AUTH_CAUSES = ["AuthenticationError", "PermissionDeniedError", "AuthError"]
 
 /** A fresh run that replaces the current one: the office end reason written on the old run (none when yian ended
- *  it), the result frame `runFinished` gets for it (key redacted), if any, and whether the old run is lost (its log
- *  gone or refused by yian), so the fresh run takes no history and the session is told so. */
+ *  it), the result frame `runFinished` gets for it (key redacted), if any, whether the old run is lost (its log gone
+ *  or refused by yian), so the fresh run takes no history and the session is told so, and the seed it starts from when
+ *  that isn't the old run (`#seed`). */
 interface Fresh {
   why: string | null
   finished: Frame | null
   lost?: boolean
+  seed?: Seed
 }
 
 /** A finished session's end, as `#finish` stores it: the session's final status, the work item it marks done (if
@@ -2826,7 +2828,8 @@ export class SessionActor implements LiveCalls {
   /** Sends `p` to the worker while it hasn't sent its `result`, else adds it to `#next`; true when that leaves
    *  `#next` for a spawn now (no worker runs). Over the cost cap, unless ending, a `send` or `complete` for a worker
    *  whose job may call the model waits in `#next` for a job that only delivers; otherwise nothing goes to the worker
-   *  ahead of what `#next` holds, and a message `#holdsSend` holds waits there for the fresh run. */
+   *  ahead of what `#next` holds, and a message `#holdsSend` holds waits there for the fresh run. Nor does one that
+   *  wakes the agent go ahead of what a run started over the cap is given once it rests (`Seed.hold`), raised since. */
   async #give(p: Pending): Promise<boolean> {
     // The office stopped while the command waited: no worker may start for it.
     if (this.#closed) {
@@ -2840,7 +2843,9 @@ export class SessionActor implements LiveCalls {
       const held =
         !this.#ending && this.#capped()
           ? wakes(p) && run.worker.job.advance
-          : this.#next.length > 0 || (p.delivery.op === "send" && this.#holdsSend())
+          : this.#next.length > 0 ||
+            (p.delivery.op === "send" && this.#holdsSend()) ||
+            (wakes(p) && run.seed?.hold === true)
       if (held) {
         this.#next.push(p)
         return false
@@ -3247,7 +3252,7 @@ export class SessionActor implements LiveCalls {
           store.updateSession(sid, { model_note: note })
         }
         // A lost run's own turns are gone, so an older run's history would be stale context.
-        seed = fresh.lost ? null : await this.#seed(session)
+        seed = fresh.lost ? null : (fresh.seed ?? (await this.#seed(session)))
         await this.#replace(session, spec, fresh.why, fresh.finished)
         // It starts on the session's model.
         this.#retell = false
@@ -5118,9 +5123,10 @@ export class SessionActor implements LiveCalls {
 
   /** `run`'s worker is gone with no outcome (`status` null), or its run `stopped` or `crashed`: the first time, a
    *  plain `advance` takes over with what it carried, an `interrupt` it never answered included (a fresh run, the old
-   *  one ending `WORKER_REPLACED`, when the run's record no longer gives what it ran on). After a worker gone with no
-   *  outcome, one that can't start fails the session (`#cantStartWhy`); after a `stopped` or `crashed` run, a failed
-   *  spawn is only logged and the session waits for the next message (an ending one fails, as `#spawnQuietly` says).
+   *  one ending `WORKER_REPLACED`, when the run's record no longer gives what it ran on, or when it was still to get
+   *  what it carried, `Seed.hold`). After a worker gone with no outcome, one that can't start fails the session
+   *  (`#cantStartWhy`); after a `stopped` or `crashed` run, a failed spawn is only logged and the session waits for the
+   *  next message (an ending one fails, as `#spawnQuietly` says).
    *  Again before a `waiting` or `succeeded` result, the session fails (`WORKER_STOPPED`). */
   async #died(run: WorkerRun, status: string | null): Promise<void> {
     this.#log(`session ${this.sessionId}: ${status === null ? "its worker exited (no outcome)" : `its run ${status}`}`)
@@ -5130,15 +5136,19 @@ export class SessionActor implements LiveCalls {
       return
     }
     this.#deaths += 1
+    // It may have died before it got what it was to carry: another fresh run takes its place, seeded as it was.
+    const seed = status === null && run.seed?.hold === true ? { ...run.seed, hold: false } : null
     // The advance resumes the reply the interrupt was meant to cut; yian keeps a Stop that already took, so the
     // interrupt sent again does nothing more.
-    this.#carry(run, { interrupts: true })
+    if (seed === null) this.#carry(run, { interrupts: true })
+    else this.#carryFresh(run)
     if (status !== null) {
       await this.#spawnQuietly("advance", { moved: WORKER_REPLACED })
       return
     }
     try {
-      await this.#spawn("advance", { moved: WORKER_REPLACED })
+      if (seed === null) await this.#spawn("advance", { moved: WORKER_REPLACED })
+      else await this.#spawn("chat", { replace: { why: WORKER_REPLACED, finished: null, seed } })
     } catch (error) {
       this.#log(`session ${this.sessionId}: a worker can't start (${errorKind(error)})`)
       if (!(error instanceof RegistryClosed) && !this.#closed) this.#finish("failed", null, this.#cantStartWhy(), run)
