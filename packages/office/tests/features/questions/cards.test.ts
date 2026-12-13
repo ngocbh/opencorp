@@ -1800,6 +1800,26 @@ test.each([false, true])(
   },
 )
 
+test.each([false, true])(
+  "a side chat reopened at its cap keeps what it carries when its record is damaged too [restart %p]",
+  async (restart) => {
+    const fake = await fakeLlm()
+    const { h, q, side } = await endedAtCap(fake)
+    const killed = killAtStart(h)
+    await h.office.cards!.openSide(q.id, "how often?")
+    await waitFor(() => killed() && held(h, side.id), { what: "the hold at the cap" })
+    fs.writeFileSync(path.join(h.office.paths.sessionDir(side.id), "held.json"), "{")
+    if (restart) {
+      await h.reopen()
+      await h.harness.restore()
+      // Only this actor knew the message the record held.
+      await h.harness.prompt(side.id, "how often?")
+    }
+    await h.harness.setCostCap(side.id, 20, { by: CEO })
+    await answeredInOrder(h, fake, side.id)
+  },
+)
+
 test("End before a side chat reopened at its cap has what it carries shows it as not sent; an open sends it", async () => {
   const fake = await fakeLlm()
   const { h, q, side } = await endedAtCap(fake)

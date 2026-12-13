@@ -438,6 +438,14 @@ export class Transcript {
     return this.read(runId).some((segment) => segment.keys.has(key))
   }
 
+  /** What became of the sends to the run `runId`'s chat inbox and queue, read on from its log: `none` ever came, one
+   *  still waits `unread`, or each was `read` or taken back. */
+  sends(runId: string): "none" | "unread" | "read" {
+    const read = safeRunId(runId) ? this.read(runId) : []
+    if (read.every(({ sends, withdrawn }) => sends.size + withdrawn.size === 0)) return "none"
+    return read.some(({ sends }) => [...sends.keys()].some((seq) => !readIn(read, seq))) ? "unread" : "read"
+  }
+
   /** Whether the send at `seq` of the run `runId` waits unread in its inbox (its log holds it, no take or steer has
    *  read it, and no withdraw took it back), read on from the run's cached read, whole or from its end; null when
    *  none is cached, so a caller that must stay cheap never reads a whole log. */

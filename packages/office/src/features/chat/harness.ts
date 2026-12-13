@@ -108,7 +108,7 @@ import { EmployeeCodex } from "./codex.ts"
 import { EmployeeClaude } from "./claude.ts"
 import type { ClaudeSessions } from "../claude/sessions.ts"
 import { speakers } from "../../runtime/sessions/speakers.ts"
-import { type Held, readHeld } from "./moves.ts"
+import { type Held, nothingHeld, readHeld } from "./moves.ts"
 import { HELD_SEQ, imageFile, pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
 
 /** How long, in milliseconds, the stop waits for worker requests, office tool bodies and actor jobs still running. */
@@ -209,6 +209,8 @@ export class ChatHarness implements SessionHarness {
   }
   readonly #ctx: ActorContext
   readonly #actors = new Map<string, SessionActor>()
+  /** The sessions whose record of the messages that wait couldn't be read (`#held`), each logged once. */
+  readonly #heldUnread = new Set<string>()
   /** The forms of an employee's SOPs at a commit, by `<commit> <handle>`, oldest first: the same at one commit, so they
    *  are loaded once (`#formsAt`). */
   readonly #forms = new Map<string, Promise<SopForm[]>>()
@@ -1747,9 +1749,18 @@ export class ChatHarness implements SessionHarness {
     return this.transcript.unsent(session.id, runId, messages, why, { newest, held: held.sends })
   }
 
-  /** What waits, or waited as it ended, for `session`'s held fresh run (`readHeld`). */
+  /** What waits, or waited as it ended, for `session`'s held fresh run (`readHeld`); nothing, logged once, when its
+   *  record can't be read. */
   #held(session: SessionRecord): Held {
-    return readHeld(this.office.paths.sessionDir(session.id), (line) => this.log(`session ${session.id}: ${line}`))
+    try {
+      return readHeld(this.office.paths.sessionDir(session.id))
+    } catch (error) {
+      if (!this.#heldUnread.has(session.id)) {
+        this.log(`session ${session.id}: its record of the messages that wait can't be shown (${errorName(error)})`)
+      }
+      this.#heldUnread.add(session.id)
+      return nothingHeld()
+    }
   }
 
   /**

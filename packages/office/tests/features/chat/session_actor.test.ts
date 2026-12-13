@@ -645,6 +645,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     sentMessage: (sessionId, runId, seq) => o.transcript.sentMessage(sessionId, runId, seq),
     send: (runId, seq) => o.transcript.send(runId, seq),
     withdrawn: (runId, inbox, seq) => o.transcript.withdrawn(runId, inbox, seq),
+    sends: (runId) => o.transcript.sends(runId),
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
@@ -1646,6 +1647,7 @@ async function movingChat(o: ChatOffice) {
     send: (runId, seq) => (seq === 7 ? { inbox: "messages", by: CEO, state: "unread" } : o.transcript.send(runId, seq)),
     withdrawn: (_runId, inbox, seq) =>
       logged.taken && inbox === "messages" && seq === 7 ? { message: ROME, by: CEO } : null,
+    sends: (runId) => o.transcript.sends(runId),
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
@@ -3617,7 +3619,7 @@ test("end over the cap in the start window stops the run and keeps the held mess
   await waitFor(() => status(o, sid) === "ended", { what: "the end" })
   expect(o.office.store.getRun(runId)?.endReason).toBe(ENDED_OVER_CAP)
   expect(await sent).toBe("queued")
-  expect(readHeld(o.office.paths.sessionDir(sid), () => {})).toMatchObject({
+  expect(readHeld(o.office.paths.sessionDir(sid))).toMatchObject({
     sends: [{ event: { parts: [{ text: "hi" }] }, by: { name: CEO } }],
     ended: true,
   })

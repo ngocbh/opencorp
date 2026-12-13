@@ -5,7 +5,6 @@ import fs from "node:fs"
 import path from "node:path"
 import { z } from "zod"
 import { DeliveryBy } from "../../runtime/worker/job.ts"
-import { errorName } from "../../runtime/worker/rpc.ts"
 import { replaceFile } from "../../util/private_files.ts"
 
 /**
@@ -110,26 +109,40 @@ export type HeldSend = z.output<typeof HeldSend>
 /** The file in a session's folder that holds its `Held`. */
 const HELD = "held.json"
 
-/** What waits for a held fresh run, as session folder `folder` records it; nothing when the file is missing. One that
- *  can't be read or isn't such a record may hold people's messages: it is set aside under another name, so no later
- *  record replaces it, `log` is told, and it reads as nothing. */
-export function readHeld(folder: string, log: (line: string) => void): Held {
-  const file = path.join(folder, HELD)
-  try {
-    return Held.parse(JSON.parse(fs.readFileSync(file, "utf8")))
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      const aside = `${file}.${Date.now()}`
-      log(`its record of messages that wait can't be read (${errorName(error)}) and is set aside as ${aside}`)
-      try {
-        fs.renameSync(file, aside)
-      } catch (failed) {
-        // Nothing can replace it in such a folder either.
-        log(`that file can't be renamed (${errorName(failed)})`)
-      }
-    }
-  }
+/** A record of nothing that waits. */
+export function nothingHeld(): Held {
   return { sends: [], seed: null, ended: false }
+}
+
+/** A session's `Held` file holds something else. */
+export class HeldDamaged extends Error {
+  override name = "HeldDamaged"
+}
+
+/** What waits for a held fresh run, as session folder `folder` records it; nothing when there is no record. Throws
+ *  `HeldDamaged` when the file holds something else, and what reading it throws: the record may be whole. */
+export function readHeld(folder: string): Held {
+  let text: string
+  try {
+    text = fs.readFileSync(path.join(folder, HELD), "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return nothingHeld()
+    throw error
+  }
+  try {
+    return Held.parse(JSON.parse(text))
+  } catch {
+    throw new HeldDamaged()
+  }
+}
+
+/** Renames the damaged record of session folder `folder`, which may still hold people's messages, so no new one
+ *  replaces it; returns its new path. Only the actor does, as the record's only writer. */
+export function setHeldAside(folder: string): string {
+  const file = path.join(folder, HELD)
+  const aside = `${file}.${Date.now()}`
+  fs.renameSync(file, aside)
+  return aside
 }
 
 /** Records in session folder `folder` what waits for a held fresh run; with nothing, removes the record. The actor is

@@ -191,25 +191,42 @@ test.each(["current", "older"])("a chat whose %s run's log can't be read still r
   expect(unread).toHaveLength(which === "older" ? 0 : 1)
 })
 
-test("a record that can't be read is set aside and logged, and no message writes over it", async () => {
+test("a damaged record is set aside by the chat, never by a look at it, and what waits is recorded again", async () => {
   const { fake, h, id, record, asked } = await heldFor("a switch")
   const folder = path.dirname(record)
   const aside = () => fs.readdirSync(folder).filter((name) => name.startsWith("held.json."))
   await h.harness.prompt(id, "rome")
-  fs.chmodSync(record, 0)
-  // The message that finds it so records what waits again with its own.
+  fs.writeFileSync(record, '{"sends": [{"text": "cut')
+  await h.harness.messages(id)
+  await h.harness.messagesPage(id, 50, null)
+  expect(aside()).toEqual([])
   expect(await h.harness.prompt(id, "oslo")).toBe("queued")
   expect(times(fs.readFileSync(record, "utf8"), ["rome", "oslo"])).toEqual([1, 1])
   expect(aside()).toHaveLength(1)
+  expect(fs.readFileSync(path.join(folder, aside()[0]!), "utf8")).toEndWith("cut")
   expect(h.logs.filter((line) => line.includes("set aside"))).toHaveLength(1)
-  fs.writeFileSync(record, '{"sends": [{"text": "rome, cut')
   await h.reopen()
   await h.harness.restore()
-  expect(h.logs.filter((line) => line.includes("set aside"))).toHaveLength(2)
-  expect(aside()).toHaveLength(2)
-  expect(fs.readFileSync(path.join(folder, aside().sort()[1]!), "utf8")).toEndWith("rome, cut")
-  expect(await h.harness.prompt(id, "lima")).toBe("queued")
-  expect(times(await raised(h, fake, id, asked), ["lima"])).toEqual([1])
+  expect(times(await raised(h, fake, id, asked), ["rome", "oslo"])).toEqual([1, 1])
+})
+
+test("a record that can't be read now is left as it is: a message is refused, and what waits is sent later", async () => {
+  const { fake, h, id, record, asked } = await heldFor("a switch")
+  const files = () => fs.readdirSync(path.dirname(record)).filter((name) => name.startsWith("held.json"))
+  const refused = () => h.harness.prompt(id, "oslo").then(String, ({ code }: HarnessError) => code)
+  await h.harness.prompt(id, "rome")
+  fs.chmodSync(record, 0)
+  for (let loads = 0; loads < 3; loads++) await h.harness.messages(id)
+  expect(await refused()).toBe("cant_wake")
+  // Nor can the next office read it as it starts.
+  await h.reopen()
+  await h.harness.restore()
+  await waitFor(() => !running(h.registry, id), { what: "the restore" })
+  expect(isLive(h.store.getSession(id))).toBe(true)
+  expect(files()).toEqual(["held.json"])
+  fs.chmodSync(record, 0o600)
+  expect(times(await raised(h, fake, id, asked), ["rome", "oslo"])).toEqual([1, 0])
+  expect(files()).toEqual([])
 })
 
 test("a held message whose image is gone reaches the model with a word that it is", async () => {
