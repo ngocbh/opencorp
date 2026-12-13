@@ -134,8 +134,15 @@ export type BackgroundLabels = z.output<typeof BackgroundLabels>
  *  `background.signers`. */
 export const SignersFrame = z.strictObject({ type: z.literal("signers"), labels: BackgroundLabels.shape.signers })
 
-/** The run of the same session a fresh `chat` run replaces: its log, the env that run had, whether to cancel it. */
-export const Seed = z.strictObject({ log: absolute, env: z.record(z.string(), z.string()), cancel: z.boolean() })
+/** The run of the same session a fresh `chat` run replaces: its log, the env that run had, whether to cancel it, and
+ *  whether to `hold` what it never read (the chat is over its cost cap): the fresh run gets it only once it rests at
+ *  its turn, so the next advance answers it. */
+export const Seed = z.strictObject({
+  log: absolute,
+  env: z.record(z.string(), z.string()),
+  cancel: z.boolean(),
+  hold: z.boolean(),
+})
 export type Seed = z.output<typeof Seed>
 
 /** The event a worker sends once it moved one of the replaced run's unread messages into the fresh run: its data is

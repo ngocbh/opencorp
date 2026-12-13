@@ -805,14 +805,14 @@ async function serveJob(
  *  `[]` with a `history_not_seeded` event when they can't be read; the replaced run's unread messages, the background
  *  notes it owed, quiet ones with `hold_notes`, and a note of each background call the replacement stops go to the fresh
  *  run first, as moved deliveries, each that replaces a message of the replaced run followed by a `message_moved` event
- *  naming that run, its seq there and its seq in the fresh run (null when it couldn't be delivered), and with
- *  `seed.cancel` that run is cancelled when it hasn't finished. An advance
- *  job applies the deliveries the run can take now, then moves the run on from its log with yian's `advance` (or,
- *  with `advance: false`, only delivers); when yian refuses the advance before appending anything, the fields are
- *  `{status: "not_resumed", run_id, error_type}` and the deliveries still held are refused `not_started`; so are they
- *  when the run's log is gone or can't be read, with `unreadable: true`, and when it ends inside its run start, with
- *  `error_type: "unstarted"` and `unreadable: true`. Either way, the office's gate decides each tool call the run's
- *  agents make before it runs (`gateHook`). */
+ *  naming that run, its seq there and its seq in the fresh run (null when it couldn't be delivered), or with
+ *  `seed.hold` only after the run call, which then rests at its turn; with `seed.cancel` that run is cancelled when it
+ *  hasn't finished. An advance job applies the deliveries the run can take now, then moves the run on from its log with
+ *  yian's `advance` (or, with `advance: false`, only delivers); when yian refuses the advance before appending
+ *  anything, the fields are `{status: "not_resumed", run_id, error_type}` and the deliveries still held are refused
+ *  `not_started`; so are they when the run's log is gone or can't be read, with `unreadable: true`, and when it ends
+ *  inside its run start, with `error_type: "unstarted"` and `unreadable: true`. Either way, the office's gate decides
+ *  each tool call the run's agents make before it runs (`gateHook`). */
 async function runJob(
   job: Job,
   channel: Channel,
@@ -906,6 +906,8 @@ async function runJob(
   let result: RunResult
   if (flow !== null) {
     let inputs = job.inputs
+    /** Gives the fresh run what the replaced one never read. */
+    let move = () => {}
     if (job.seed !== null) {
       const seedOptions = { env: reader(job.seed.env), codeRoot: job.pin }
       const seeded = await readSeed(job.seed.log, seedOptions, { quiet: job.hold_notes })
@@ -926,32 +928,40 @@ async function runJob(
       // nothing.
       const replaced = path.basename(path.dirname(job.seed.log))
       const copies = new Map(seeded.unread.map(({ from }, n) => [`moved-${n}`, from]))
-      deliveries.pushFront(
-        seeded.unread.map(({ inbox, message, key, by }, n) => ({
-          id: `moved-${n}`,
-          op: "send",
-          inbox,
-          event: message,
-          ...(key === null ? {} : { key }),
-          ...(by === null ? {} : { by }),
-          from: job.seed!.log,
-        })),
-        // The office shows each moved message under its new seq in place of its copy in the replaced run.
-        (delivery, seq) => {
-          const from = copies.get(delivery.id)!
-          if (from === null) return
-          const data = { run_id: replaced, from, seq }
-          channel.send({ type: "event", name: MESSAGE_MOVED, data }).catch(() => {})
-        },
-      )
+      move = () =>
+        deliveries.pushFront(
+          seeded.unread.map(({ inbox, message, key, by }, n) => ({
+            id: `moved-${n}`,
+            op: "send",
+            inbox,
+            event: message,
+            ...(key === null ? {} : { key }),
+            ...(by === null ? {} : { by }),
+            from: job.seed!.log,
+          })),
+          // The office shows each moved message under its new seq in place of its copy in the replaced run.
+          (delivery, seq) => {
+            const from = copies.get(delivery.id)!
+            if (from === null) return
+            const data = { run_id: replaced, from, seq }
+            channel.send({ type: "event", name: MESSAGE_MOVED, data }).catch(() => {})
+          },
+        )
     }
-    // A memory is a flow input.
-    result = await runFlow(flow, { ...inputs, ...memory }, {
-      ...common,
-      runId: job.run_id,
-      numWorkers: job.num_workers,
-      llmConfig: job.llm_config,
-    })
+    const held = job.seed?.hold === true
+    if (!held) move()
+    try {
+      // A memory is a flow input.
+      result = await runFlow(flow, { ...inputs, ...memory }, {
+        ...common,
+        runId: job.run_id,
+        numWorkers: job.num_workers,
+        llmConfig: job.llm_config,
+      })
+    } finally {
+      // After a run call that was stopped too, so nothing the replaced run never read is lost.
+      if (held) move()
+    }
   } else {
     let inspection: ReturnType<typeof inspectRun>
     try {

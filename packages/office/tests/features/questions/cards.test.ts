@@ -1703,6 +1703,36 @@ test("a side chat reopened at its cap gets no turn until its cap is raised", asy
   expect(await lastUser(fake, 3)).toBe("how often?")
 })
 
+test("a side chat reopened at its cap holds what its old run never read until a raise", async () => {
+  const fake = await fakeLlm()
+  fake.script(ASK, { content: "Quota." }, { content: "Thinking.", hold: true }, { content: "Per hour." })
+  const h = await sideHarness(fake, { defaults: { side_chat_cost_cap_usd: 5 } })
+  const { q } = await ask(h)
+  const side = await chat(h, q, "why?", 1)
+  await h.harness.prompt(side.id, "and then?")
+  await fake.waitForRequests(3)
+  await h.harness.prompt(side.id, "and the cost?")
+  // Over the cap its crashed run isn't advanced, and End cancels it: it never reads the last message.
+  h.store.updateSession(side.id, { cost: 6 })
+  process.kill(-h.registry.get(side.id)!.pgid, "SIGKILL")
+  await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
+  await h.harness.end(side.id)
+  await waitFor(() => status(h, side.id) === "ended", { what: "the side session to end" })
+  const again = await h.office.cards!.openSide(q.id, "how often?")
+  expect(again).toMatchObject({ id: side.id, capped: true })
+  await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
+  expect(fake.requests()).toHaveLength(3)
+  expect(h.store.getSession(side.id)!.run_ids).toHaveLength(2)
+  await h.harness.setCostCap(side.id, 20, { by: CEO })
+  await waitFor(() => texts(h, side.id).at(-1) === "Per hour." && status(h, side.id) === "idle", {
+    what: "the side reply",
+  })
+  expect(fake.requests()).toHaveLength(4)
+  const sent = JSON.stringify(fake.requests()[3])
+  expect(sent.indexOf("and the cost?")).toBeGreaterThan(0)
+  expect(sent.indexOf("how often?")).toBeGreaterThan(sent.indexOf("and the cost?"))
+})
+
 test("a side chat with no cap anywhere never stops for cost", async () => {
   const fake = await fakeLlm()
   fake.script(ASK, { content: "Quota." }, { content: "Per hour." })

@@ -3641,13 +3641,16 @@ export class SessionActor implements LiveCalls {
 
   /** What a fresh run of `session` takes its history from: the newest of its runs that has a log, read with the
    *  office's allowed environment and that run's connection's (none when it can't be resolved now), and cancelled
-   *  if it hasn't finished; null when no run has a log, and for an SOP thread, which has no history. */
+   *  if it hasn't finished. Over the cost cap (a reopened side chat's) what that run never read is held for the advance
+   *  after a raise. Null when no run has a log, and for an SOP thread, which has no history. */
   async #seed(session: SessionRecord): Promise<Seed | null> {
     if (this.#thread) return null
     const runId = session.run_ids.findLast((id) => fs.existsSync(this.#logOf(id)))
     if (runId === undefined) return null
     const env = (await this.#ranProvider(runId))?.env ?? {}
-    return { log: this.#logOf(runId), env: { ...workerEnv(this.#ctx.environ), ...env }, cancel: true }
+    await this.#pinsOf(session)
+    const hold = !this.#ending && this.#capped()
+    return { log: this.#logOf(runId), env: { ...workerEnv(this.#ctx.environ), ...env }, cancel: true, hold }
   }
 
   /** The provider run `runId` was given for the connection and model its row records, as its spawn chose it

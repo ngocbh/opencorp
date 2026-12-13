@@ -198,7 +198,7 @@ test("group specs builds a spec for each tool under its key", () => {
 })
 
 test("a chat job carries a seed", () => {
-  const seed = { log: "/abs/runs/r0/log.jsonl", env: { PATH: "/bin" }, cancel: true }
+  const seed = { log: "/abs/runs/r0/log.jsonl", env: { PATH: "/bin" }, cancel: true, hold: true }
   const job = parseJob({ ...BASE, seed })
   expect(job.seed).toEqual(seed)
   expect(parseJob(JSON.parse(JSON.stringify(job)))).toEqual(job)
@@ -206,7 +206,7 @@ test("a chat job carries a seed", () => {
 })
 
 test("a seed needs a chat job with an absolute log", () => {
-  const seed = { log: "/abs/runs/r0/log.jsonl", env: { PATH: "/bin" }, cancel: false }
+  const seed = { log: "/abs/runs/r0/log.jsonl", env: { PATH: "/bin" }, cancel: false, hold: false }
   const cases: Record<string, unknown>[] = [
     { kind: "advance", seed },
     { seed: { ...seed, log: "runs/r0/log.jsonl" } },
@@ -221,7 +221,8 @@ test("a seed needs a chat job with an absolute log", () => {
 
   let caught: unknown
   try {
-    parseJob({ ...BASE, seed: { log: "sk-SECRET-log", env: { TOKEN: 7, KEY: "sk-SECRET-123" }, cancel: true } })
+    const env = { TOKEN: 7, KEY: "sk-SECRET-123" }
+    parseJob({ ...BASE, seed: { log: "sk-SECRET-log", env, cancel: true, hold: false } })
   } catch (error) {
     caught = error
   }
