@@ -112,8 +112,8 @@ export interface TerminalHost {
   /** Whether a `run` may move to the background (see the module): only for the workspace's pipes. */
   readonly background?: boolean
   /** The command yian call `callId` ran, as a shell's record an earlier office of this host left keeps it, and that
-   *  shell's name; null when none ran it. */
-  recorded?(callId: string): { readonly shell: string; readonly command: RecordedCommand } | null
+   *  shell's name; null when none ran it, and undefined when a record can't be read, so it may have. */
+  recorded?(callId: string): { readonly shell: string; readonly command: RecordedCommand } | null | undefined
   /** A command whose background call its worker let go has ended: the run's next advance takes its end. */
   unattached?(): void
 }
@@ -347,10 +347,13 @@ export class Terminal {
 
   /** Whether yian call `callId` is a `run` this terminal ran, or its shell refused in the background, or its shell's
    *  record says it ran: sent again, it only waits for that command or answers from it, so the gate needn't decide it
-   *  again. */
-  ran(callId: string): boolean {
+   *  again. False when it never started: a command is recorded before it starts, and one that can't be recorded is
+   *  refused. Null when the records can't tell. */
+  ran(callId: string): boolean | null {
     const known = this.runs.get(callId)
-    return known?.running != null || known?.refused !== undefined || (this.host.recorded?.(callId) ?? null) !== null
+    if (known?.running != null || known?.refused !== undefined) return true
+    const recorded = this.host.recorded?.(callId)
+    return recorded === undefined ? null : recorded !== null
   }
 
   /** Where `shell` (by id, or by name, as a card names it) runs, as the gate reads it, or a new shell when it names

@@ -741,10 +741,11 @@ export class SessionActor implements LiveCalls {
           args === null ? { decide: false } : (this.#spec?.terminal?.plan(tool, { ...args }) ?? { decide: false }),
         ran: (group, tool, callId) => {
           const spec = this.#spec
-          if (group === "terminal" && tool === "run") return spec?.terminal?.ran(callId) ?? false
-          if (tool !== "start" && tool !== "send") return false
+          if (group === "terminal" && tool === "run") return spec?.terminal?.ran(callId) ?? null
+          if (tool !== "start" && tool !== "send") return null
           const harness = group === "codex" ? spec?.codex : group === "claude" ? spec?.claude : undefined
-          return harness?.ran(callId) ?? false
+          // A harness goes on when it can't record a message it sent, so no record doesn't mean it never sent it.
+          return harness?.ran(callId) ? true : null
         },
         release: (callId, note, card) => {
           const delivery: Delivery = {

@@ -505,6 +505,8 @@ test("a re-attach after an office restart answers from the shell's record, and a
   expect(fake.commands).toEqual([])
   // A call sent again that no shell ran is a new call: the gate decides it, and it runs.
   expect(t.terminal.ran("r/n/7/0")).toBe(false)
+  // A host that keeps no records can't tell.
+  expect(openTerminal({ perms: permissions().perms }).terminal.ran("r/n/7/0")).toBeNull()
   const fresh = t.call("run", { command: "make other", why: "x" }, { background: true, attempt: 2, callId: "r/n/7/0" })
   await waitFor(() => fake.running().includes("make other"), { what: "the new command" })
   fake.end("make other", 0)

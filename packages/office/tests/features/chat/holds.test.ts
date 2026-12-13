@@ -57,6 +57,10 @@ function fakeCheck(asks: string[] = []): { runCheck: CheckRunner; judged: CheckI
   return { runCheck, judged }
 }
 
+/** What the model reads for a call that may have run and wasn't sent again because of `why`. */
+const MAYBE = (why: string) =>
+  `This call was cut off and may have run; it wasn't sent again: ${why} Check what it did before you make it again.`
+
 /**
  * A chat in `mode` on scripted workers, with `rules` (`[effect, pattern]`, each a tool rule) in the company's
  * rules.yaml, `agent` in minh's, and `runCheck` as Auto's check; its run started. `gate` asks the run's gate about a
@@ -314,7 +318,7 @@ test("removing the ask rule that held a call decides it again, and its row now r
 
 test("a call sent again whose first try the run never released is refused; one it released runs", async () => {
   const g = await gated("default")
-  expect(await g.gate(MCP, 0, { title: "Fix" }, 2)).toEqual({ refuse: CUT_OFF })
+  expect(await g.gate(MCP, 0, { title: "Fix" }, 2)).toEqual({ refuse: MAYBE("it now needs approval.") })
   expect(g.cards()).toEqual([])
   expect(isPending(await g.gate(MCP, 1))).toBe(true)
   g.held(1)
@@ -325,6 +329,54 @@ test("a call sent again whose first try the run never released is refused; one i
     run: true,
     note: "released before a stop or crash cut it off",
   })
+})
+
+test("a refusal that stands for a call sent again says that it may have run; its first try reads that it wasn't", async () => {
+  const g = await gated("auto", { rules: [["deny", "mcp github *"], ["deny", "module crm *"]] })
+  const github = "a deny rule: mcp github *."
+  expect(await g.gate(MCP)).toEqual({ refuse: `Not run: ${github}` })
+  expect(await g.gate(MCP, 0, { title: "Fix" }, 2)).toEqual({ refuse: MAYBE(github) })
+  expect(await g.gate(MODULE, 1, { amount: 5 }, 3)).toEqual({ refuse: MAYBE("a deny rule: module crm *.") })
+  g.o.office.store.updateSession(g.sid, { mode: "dontAsk" })
+  const gitlab: ToolSource = { kind: "mcp", server: "gitlab", tool: "merge" }
+  const unasked = "this session doesn't ask (dontAsk mode): no allow rule covers an MCP tool."
+  expect(await g.gate(gitlab, 2)).toEqual({ refuse: `Not run: ${unasked}` })
+  expect(await g.gate(gitlab, 2, { title: "Fix" }, 2)).toEqual({ refuse: MAYBE(unasked) })
+  expect(g.cards()).toEqual([])
+})
+
+test("a No refuses the reply's later calls: one sent again reads that it may have run, and why it wasn't sent again", async () => {
+  const g = await gated("default")
+  expect(isPending(await g.gate(MCP))).toBe(true)
+  g.held()
+  const card = await waitFor(() => g.card(), { what: "the card" })
+  await g.actor.answer(card.id, "use the staging repo", "text", { by: CEO })
+  await g.delivered("complete")
+  const no = '@ngocbh said no: "use the staging repo"'
+  expect(await g.gate(MCP, 1)).toEqual({ refuse: `Not run: ${no}` })
+  expect(await g.gate(MCP, 2, { title: "Fix" }, 2)).toEqual({ refuse: MAYBE(`${no}.`) })
+})
+
+test("an instrument's call sent again reads Not run only when the terminal's records show that it never started", async () => {
+  const g = await gated("ask")
+  const shell: ToolSource = { kind: "host", group: "terminal", tool: "run" }
+  const run = (command: string, attempt: number) => g.gate(shell, 0, { command, why: "as asked" }, attempt)
+  const mode = (to: Mode) => g.o.office.store.updateSession(g.sid, { mode: to })
+  expect(await run("make deploy", 2)).toEqual({ refuse: CUT_OFF })
+  mode("dontAsk")
+  const { refuse } = (await run("sudo make deploy", 1)) as { refuse: string }
+  expect(refuse).toStartWith("Not run: this session doesn't ask (dontAsk mode): ")
+  expect(await run("sudo make deploy", 2)).toEqual({ refuse })
+  // A record there can't be read: it may be the one that holds the call.
+  const record = path.join(g.o.office.paths.sessionDir(g.sid), "terminal", "sh_1")
+  fs.mkdirSync(record, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(path.join(record, "meta.json"), "{")
+  expect(await run("sudo make deploy", 2)).toEqual({ refuse: MAYBE(refuse.slice("Not run: ".length)) })
+  mode("ask")
+  expect(await run("make deploy", 2)).toEqual({ refuse: MAYBE("it now needs approval.") })
+  // A harness goes on when it can't record a message it sent, so it can't tell.
+  const codex: ToolSource = { kind: "host", group: "codex", tool: "start" }
+  expect(await g.gate(codex, 1, { message: "fix it" }, 2)).toEqual({ refuse: MAYBE("it now needs approval.") })
 })
 
 test("a mode switch while Auto's check runs wins over its verdict: ask makes a card, dontAsk refuses", async () => {
@@ -540,7 +592,7 @@ function releases(log: string): string[] {
 
 test("a call a crash cut off while the gate decided is refused when yian sends it again, and never runs", async () => {
   const fake = await fakeLlm()
-  fake.script(QUOTE(5), { match: "cut off before it was approved", content: "It was cut off." })
+  fake.script(QUOTE(5), { match: "it now needs approval", content: "It was cut off." })
   const held = holdFirstDecision()
   const q = await quoting(fake, [["ask", "host toolbox quote"]], "auto", { resumable: true })
   await q.h.harness.prompt(q.id, "quote it")
@@ -555,7 +607,7 @@ test("a call a crash cut off while the gate decided is refused when yian sends i
 
 test("a call an office stop cut off while the gate decided is refused when yian sends it again", async () => {
   const fake = await fakeLlm()
-  fake.script(QUOTE(5), { match: "cut off before it was approved", content: "It was cut off." })
+  fake.script(QUOTE(5), { match: "it now needs approval", content: "It was cut off." })
   const held = holdFirstDecision()
   const q = await quoting(fake, [["ask", "host toolbox quote"]], "auto", { resumable: true })
   await q.h.harness.prompt(q.id, "quote it")

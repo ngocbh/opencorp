@@ -25,6 +25,7 @@
 import type { ToolSource } from "@ngocbh/yian/tools"
 import type { Approval } from "@opencorp/protocol"
 import { toolRuleMatches, toolWords } from "../../company/rules.ts"
+import { oneLine } from "../../util/lines.ts"
 import {
   type Action, type CheckInput, checkInput, decide, dontAskRefusal, type Mode, type Rule, type Verdict, type Where,
 } from "./policy.ts"
@@ -80,9 +81,14 @@ const RELEASED = "released before a stop or crash cut it off"
 const UNNAMED = "its name can't be written in a rule, so no rule covers it"
 const UNREAD = "its arguments couldn't be read"
 const UNREAD_COMMAND = "Not run: the command reader couldn't read what this terminal call would act on."
-/** What the model reads for a call sent again that would ask, whose first try was never released: a stop or crash
- *  may have cut it off while the gate decided, so nobody approved it, and yian can't hold a call that may have run. */
+/** What the model reads for a call sent again that would ask and is known never to have started (`Resent.unstarted`):
+ *  a stop or crash cut it off before anyone approved it. */
 export const CUT_OFF = "Not run: it was cut off before it was approved."
+/** Why a call sent again that may have run isn't sent again when it would ask: yian can't hold it for an answer. */
+const NEEDS_APPROVAL = "it now needs approval."
+/** The most characters of a refusal that `mayHaveRun` quotes, so its text stays within what yian takes of a gate
+ *  (4096 bytes). */
+const WHY_CHARS = 500
 const TOO_LONG = "its arguments are too long for Auto's check: read all of them before you say Yes"
 /** The calls that only read, which ask nothing while a rules file doesn't load, by their words. */
 const READS = new Set([
@@ -242,12 +248,32 @@ export function decideCommand(plan: { action: Action; where: Where }, policy: Ca
   }
 }
 
+/** What the office knows of a call yian sent again: whether the run released it before (`released`), whether it is
+ *  certain that it never started (`unstarted`), and the approver's No to an earlier call of its reply, which settles
+ *  the reply's later calls that would ask (`no`, null when there is none). */
+export interface Resent {
+  readonly released: boolean
+  readonly unstarted: boolean
+  readonly no: string | null
+}
+
 /** What `decision` becomes for a call yian sent again after a stop or crash (`attempt` over 1), which yian can't hold
  *  since it may have run: a run or a refusal stands; one that would ask, or go to Auto's check, runs only when the
- *  run released the call before (`released`), else it is refused (`CUT_OFF`). */
-export function resent(decision: CallDecision, released: boolean): CallDecision {
-  if (decision.verdict === "run" || decision.verdict === "refuse") return decision
-  return released ? { verdict: "run", note: RELEASED } : { verdict: "refuse", reason: CUT_OFF }
+ *  run released the call before, else it is refused. A refusal says that the call may have run (`mayHaveRun`), unless
+ *  it is certain that it never started. */
+export function resent(decision: CallDecision, { released, unstarted, no }: Resent): CallDecision {
+  if (decision.verdict === "run") return decision
+  if (decision.verdict !== "refuse" && released) return { verdict: "run", note: RELEASED }
+  const refusal = decision.verdict === "refuse" ? decision.reason : no
+  return { verdict: "refuse", reason: unstarted ? (refusal ?? CUT_OFF) : mayHaveRun(refusal ?? NEEDS_APPROVAL) }
+}
+
+/** What the model reads for a call sent again that may have run and isn't sent again because of `refusal`, the gate's
+ *  text for a call it never let start, whose "Not run:" would be false here. */
+function mayHaveRun(refusal: string): string {
+  const why = oneLine(refusal.replace(/^Not run: /u, ""), WHY_CHARS)
+  const ended = /[.…]$/u.test(why) ? why : `${why}.`
+  return `This call was cut off and may have run; it wasn't sent again: ${ended} Check what it did before you make it again.`
 }
 
 /** What Auto's check's `verdict` decides for a call it held, with `rules` for its card, in `mode` now: a run runs,
