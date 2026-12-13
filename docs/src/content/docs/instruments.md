@@ -139,7 +139,8 @@ work in the shell.
   your employee works, they read it before their next step; while they rest, it starts a new turn, as a message does.
   The chat shows it as one line, ``↳ shell 1: `make test` ended, exit 2``; click it to read the whole note. After Esc,
   notes wait and go with your next message or answer. At the cost cap, a command already in the background
-  finishes and its note waits for a raise; no new one starts until then. Ctrl+X Ctrl+K in the
+  finishes and its note waits for a raise; no new one starts until then. A switch to another connection meanwhile
+  loses none of them. A note read by a reply that failed is read again with your next message. Ctrl+X Ctrl+K in the
   chat lists your employee's background commands and turns; pressed again within 3 seconds, it cancels those it
   listed: they stop, and your employee reads that each was cancelled with their next turn. That note starts no turn,
   and the chat doesn't show it.

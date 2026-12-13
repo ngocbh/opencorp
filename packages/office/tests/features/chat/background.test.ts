@@ -623,26 +623,260 @@ for (const [when, steps] of [
   })
 }
 
-test("an end the cost cap held reaches the fresh run a switch starts once the cap is raised", async () => {
+for (const [when, then] of [
+  ["", null],
+  [", its shell closed", "close"],
+  [", and a restart", "restart"],
+  [", its worker gone", "evict"],
+] as const) {
+  test(`an end the cost cap held, then a switch${when}: nothing is spent until the raise, which wakes the fresh run with it`, async () => {
+    const fake = await fakeLlm()
+    fake.script(run("make all"), { content: "Started." }, { match: heading("shell 1", "make all", 0), content: "It built." })
+    const { o, end } = await backgroundOffice(fake, { other: "other-model" })
+    const started = await startActor(o)
+    const { sid } = started
+    let { actor } = started
+    await actor.prompt("build it")
+    await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+    await waitFor(() => !actor.hasWorker, { what: "the worker parked" })
+    const old = actor.runId!
+    o.office.store.updateSession(sid, { cost: 6 })
+    await actor.checkCap()
+    end("make all", 0)
+    await waitFor(() => actor.backgroundOpen().length === 0, { what: "the end held" })
+    if (then === "evict") await evict(o, sid)
+    await actor.setModel("other", null, { by: "ngocbh" })
+    if (then === "close") await closeShell(o, sid)
+    if (then === "restart") {
+      actor = await shutDown(o, actor)
+      await actor.restore()
+    }
+    await Bun.sleep(500)
+    expect(fake.requests()).toHaveLength(2)
+    await actor.setCostCap(20)
+    await waitFor(() => texts(o, sid).includes("It built.") && status(o, sid) === "idle", { what: "the reply" })
+    expect(actor.runId).not.toBe(old)
+    expect(notesRead(fake, 3)).toEqual(["shell 1: `make all` ended"])
+    expect(fake.requests()).toHaveLength(3)
+    // The chat shows it as the instrument's note.
+    expect(notes(o, sid).map(([label]) => label)).toEqual(["shell 1 cmd 1"])
+  })
+}
+
+test("an end the cost cap held, its worker gone: the raise wakes the run with it", async () => {
   const fake = await fakeLlm()
   fake.script(run("make all"), { content: "Started." }, { match: heading("shell 1", "make all", 0), content: "It built." })
-  const { o, end } = await backgroundOffice(fake, { other: "other-model" })
+  const { o, end } = await backgroundOffice(fake)
   const { actor, sid } = await startActor(o)
   await actor.prompt("build it")
   await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
   await waitFor(() => !actor.hasWorker, { what: "the worker parked" })
-  const old = actor.runId!
   o.office.store.updateSession(sid, { cost: 6 })
   await actor.checkCap()
   end("make all", 0)
   await waitFor(() => actor.backgroundOpen().length === 0, { what: "the end held" })
-  await actor.setModel("other", null, { by: "ngocbh" })
+  await evict(o, sid)
   await actor.setCostCap(20)
-  await actor.prompt("go on")
   await waitFor(() => texts(o, sid).includes("It built.") && status(o, sid) === "idle", { what: "the reply" })
-  expect(actor.runId).not.toBe(old)
-  expect(notesRead(fake, 3)).toEqual(["shell 1: `make all` ended"])
   expect(fake.requests()).toHaveLength(3)
+})
+
+/** The session's shell is closed, as its person closes it: the run is told, and nothing is asked. */
+async function closeShell(o: ChatOffice, sid: string): Promise<void> {
+  const [shell] = o.office.instruments.list(sid)
+  await o.office.instruments.get(sid, shell!.id)!.close!("ngocbh")
+}
+
+/** The session's parked worker exits, as the idle timer or the registry's cap ends it. */
+async function evict(o: ChatOffice, sid: string): Promise<void> {
+  const worker = o.registry.get(sid)!
+  worker.closeChannel()
+  await worker.wait()
+}
+
+/** An office whose minh rests after "build it", `make one` and `make two` running in the background, then Esc: make
+ *  one's end and the cancel of make two are held. */
+async function heldNotes(replies: ScriptedReply[]) {
+  const fake = await fakeLlm()
+  const both = { tool_calls: [run("make one").tool_calls![0]!, run("make two").tool_calls![0]!] }
+  fake.script(both, { content: "Started." }, ...replies)
+  const { o, end, running } = await backgroundOffice(fake, { other: "other-model" })
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  await waitFor(() => !actor.hasWorker, { what: "the worker parked" })
+  await actor.interrupt({ by: "ngocbh" })
+  end("make one", 2, "error: no rule\n")
+  await waitFor(() => actor.backgroundOpen().length === 1, { what: "the end held" })
+  expect(await actor.cancelBackground({ by: "ngocbh" })).toEqual({ cancelled: 1 })
+  await waitFor(() => running().length === 0 && !actor.hasWorker, { what: "the command to stop" })
+  // Held: neither is sent.
+  expect(loggedNotes(o, actor.runId!)).toEqual([])
+  return { fake, o, actor, sid }
+}
+
+for (const steps of [
+  ["switch", "close"],
+  ["switch", "restart"],
+  ["restart", "switch"],
+  ["evict", "switch"],
+  ["evict", "switch", "close"],
+  ["switch", "close", "switch back"],
+  ["restart", "a first cap"],
+] as const) {
+  test(`notes held by Esc, then ${steps.join(", ")}: no turn starts until a person speaks, who has each read once, in order`, async () => {
+    const held = await heldNotes([{ content: "On a fresh run." }, { content: "Still." }])
+    const { fake, o, sid } = held
+    let { actor } = held
+    for (const step of steps) {
+      if (step === "switch") await actor.setModel("other", null, { by: "ngocbh" })
+      if (step === "switch back") await actor.setModel("office", null, { by: "ngocbh" })
+      if (step === "evict") await evict(o, sid)
+      if (step === "close") await closeShell(o, sid)
+      if (step === "a first cap") await actor.setCostCap(20)
+      if (step === "restart") {
+        actor = await shutDown(o, actor)
+        await actor.restore()
+      }
+      await Bun.sleep(500)
+      await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: `rest after ${step}` })
+      expect(fake.requests()).toHaveLength(2)
+    }
+    await actor.prompt("go on")
+    await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+    expect(notesRead(fake, 3).toSorted()).toEqual(["shell 1: `make one` ended", "shell 2 cmd 1"])
+    expect(loggedNotes(o, actor.runId!).map((line) => /shell \d/.exec(line)![0])).toEqual(["shell 1", "shell 2"])
+    expect(asked(fake, 3, "error: no rule")).toBe(true)
+    await actor.prompt("and now?")
+    await waitFor(() => texts(o, sid).includes("Still.") && status(o, sid) === "idle", { what: "the next reply" })
+    expect(notesRead(fake, 4).toSorted()).toEqual(["shell 1: `make one` ended", "shell 2 cmd 1"])
+    expect(fake.requests()).toHaveLength(4)
+  })
+}
+
+for (const switched of [true, false]) {
+  test(`an end shown before Esc took it back, and one held after${switched ? ", then a switch" : ""}: each is read and shown once`, async () => {
+    const fake = await fakeLlm()
+    const both = { tool_calls: [run("make one").tool_calls![0]!, run("make two").tool_calls![0]!] }
+    fake.script(both, { content: "never shown", hold: true }, { content: "Next." })
+    const { o, end } = await backgroundOffice(fake, { other: "other-model" })
+    const { actor, sid } = await startActor(o)
+    await actor.prompt("build it")
+    await fake.waitForRequests(2, 30_000)
+    end("make one", 0)
+    await waitFor(() => liveNotes(o).length === 1, { what: "the first end shown" })
+    await actor.interrupt({ by: "ngocbh" })
+    fake.release()
+    await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "the stopped turn" })
+    end("make two", 0)
+    await waitFor(() => actor.backgroundOpen().length === 0, { what: "the second end held" })
+    if (switched) await actor.setModel("other", null, { by: "ngocbh" })
+    await actor.prompt("go on")
+    await waitFor(() => texts(o, sid).includes("Next.") && status(o, sid) === "idle", { what: "the reply" })
+    expect(notesRead(fake, 3)).toEqual(["shell 1: `make one` ended", "shell 2: `make two` ended"])
+    expect(fake.requests()).toHaveLength(3)
+    expect(notes(o, sid).map(([label]) => label)).toEqual(["shell 1 cmd 1", "shell 2 cmd 1"])
+    await waitFor(() => liveNotes(o).length === 2, { what: "each shown once" })
+    expect(liveNotes(o)).toEqual(["shell 1 cmd 1", "shell 2 cmd 1"])
+  })
+}
+
+test("an end a reply read before Esc cut it, then a switch: the fresh run's agent reads it once, in the history", async () => {
+  const fake = await fakeLlm()
+  fake.script(run("make one"), { ...run("make two"), hold: true }, { content: "never shown", hold: true }, { content: "Next." })
+  const { o, end } = await backgroundOffice(fake, { other: "other-model" })
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("build it")
+  await fake.waitForRequests(2, 30_000)
+  end("make one", 0)
+  await waitFor(() => liveNotes(o).length === 1, { what: "the end to land" })
+  fake.release()
+  await fake.waitForRequests(3, 30_000)
+  expect(notesRead(fake, 3)).toEqual(["shell 1: `make one` ended"])
+  await actor.interrupt({ by: "ngocbh" })
+  fake.release()
+  await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "the stopped turn" })
+  end("make two", 0)
+  await waitFor(() => actor.backgroundOpen().length === 0, { what: "the second end held" })
+  await actor.setModel("other", null, { by: "ngocbh" })
+  await actor.prompt("go on")
+  await waitFor(() => texts(o, sid).includes("Next.") && status(o, sid) === "idle", { what: "the reply" })
+  expect(notesRead(fake, 4)).toEqual(["shell 1: `make one` ended", "shell 2: `make two` ended"])
+  expect(liveNotes(o)).toEqual(["shell 1 cmd 1", "shell 2 cmd 1"])
+})
+
+/** The labels of the background calls' notes `o`'s clients show now: each shown and not removed since, in order. */
+function liveNotes(o: ChatOffice): string[] {
+  const shown = new Map<string, string>()
+  for (const event of o.lives) {
+    const message = event.data as Message
+    if (event.type === "message.updated" && isInstrumentNote(message)) shown.set(message.id, message.instrument!.name)
+    if (event.type === "message.removed") shown.delete(message.id)
+  }
+  return [...shown.values()]
+}
+
+for (const how of ["as a steer", "in a turn of its own"] as const) {
+  test(`an end a failed reply read ${how} is read once by the next reply, and starts none itself`, async () => {
+    const fake = await fakeLlm()
+    const steered = how === "as a steer"
+    const first = steered ? [{ content: "Tidying.", hold: true }] : []
+    fake.script(run("make all"), { content: "Started." }, ...first, { error: 400 }, { error: 400 }, { content: "It failed." })
+    const { o, end } = await backgroundOffice(fake)
+    const { actor, sid } = await startActor(o)
+    await actor.prompt("build it")
+    await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+    let old = actor.runId
+    if (steered) {
+      await actor.prompt("meanwhile, tidy up")
+      await fake.waitForRequests(3, 30_000)
+    }
+    end("make all", 2, "error: no rule\n")
+    if (steered) {
+      await waitFor(() => liveNotes(o).length === 1, { what: "the end to land" })
+      fake.release()
+    }
+    const failed = async (what: string) => {
+      await waitFor(() => actor.runId !== old && status(o, sid) === "idle" && !actor.hasWorker, { what })
+      old = actor.runId
+      await Bun.sleep(500)
+    }
+    await failed("the first failure")
+    const asks = fake.requests().length
+    expect(asks).toBe(steered ? 4 : 3)
+    // Its next reader fails too.
+    await actor.prompt("is it done?")
+    await failed("the second failure")
+    expect(fake.requests()).toHaveLength(asks + 1)
+    await actor.prompt("is it done now?")
+    await waitFor(() => texts(o, sid).includes("It failed.") && status(o, sid) === "idle", { what: "the reply" })
+    expect(fake.requests()).toHaveLength(asks + 2)
+    for (const n of [asks + 1, asks + 2]) {
+      expect(notesRead(fake, n)).toEqual(["shell 1: `make all` ended"])
+      expect(asked(fake, n, "error: no rule")).toBe(true)
+      expect(stopsRead(fake, n)).toEqual([])
+    }
+    // The chat keeps the line it showed as the end came.
+    expect(notes(o, sid)).toHaveLength(1)
+    expect(liveNotes(o)).toEqual(["shell 1 cmd 1"])
+  })
+}
+
+test("a command that ended once its worker let it go isn't called stopped: its end wasn't received", async () => {
+  const fake = await fakeLlm()
+  fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." })
+  const { o, end } = await backgroundOffice(fake)
+  const { actor, sid } = await letGo(o)
+  const old = actor.runId
+  await rekey(o, fake)
+  end("make all", 0)
+  await waitFor(() => actor.runId !== old && status(o, sid) === "idle" && !actor.hasWorker, { what: "the fresh run" })
+  expect(fake.requests()).toHaveLength(2)
+  await actor.prompt("go on")
+  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+  expect(stopsRead(fake, 3)).toEqual(["shell 1 cmd 1"])
+  expect(asked(fake, 3, "was stopped")).toBe(false)
+  expect(asked(fake, 3, "Its end wasn't received, so its outcome is unknown; check before retrying.")).toBe(true)
 })
 
 /** A session of minh's on `o` whose worker never parks: it exits once its run rests, letting its background calls go
@@ -667,10 +901,10 @@ async function rekey(o: ChatOffice, fake: Awaited<ReturnType<typeof fakeLlm>>): 
   await writePrivate(officeJson, JSON.stringify({ llm_config, env: fake.env(), prices: {} }))
 }
 
-/** The labels of the calls the model's request `n` (from 1) says a fresh run stopped, in order. */
+/** The labels of the calls the model's request `n` (from 1) says won't report back, in order. */
 function stopsRead(fake: Awaited<ReturnType<typeof fakeLlm>>, n: number): string[] {
   const read = JSON.stringify(fake.requests()[n - 1]!.messages)
-  return [...read.matchAll(/(shell \d+ cmd \d+) \(handle `[^`]+`\) was stopped/g)].map((m) => m[1]!)
+  return [...read.matchAll(/(shell \d+ cmd \d+) \(handle `[^`]+`\) won't report back/g)].map((m) => m[1]!)
 }
 
 test("a fresh run stops the command of a background call whose worker let it go, and tells its agent once", async () => {
@@ -696,7 +930,7 @@ test("a fresh run stops the command of a background call whose worker let it go,
   const read = JSON.stringify(fake.requests()[2]!.messages)
   const at = [
     `Still running in the background as \`shell 1 cmd 1\` (handle \`${call!.handle}\``,
-    `shell 1 cmd 1 (handle \`${call!.handle}\`) was stopped: the chat went on in a fresh run. Its outcome is unknown; check before retrying.`,
+    `shell 1 cmd 1 (handle \`${call!.handle}\`) won't report back`,
     "go on",
   ].map((text) => read.indexOf(text))
   expect(at).not.toContain(-1)

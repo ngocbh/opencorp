@@ -7,6 +7,7 @@ import { type Scheduler, SLEEP_CHUNK_MS } from "@ngocbh/yian/platform"
 import {
   backgroundCalls,
   inspectRun,
+  iterRunRecords,
   type LiveViewCall,
   pendingCalls,
   type RunInspection,
@@ -66,6 +67,7 @@ import {
 } from "../../runtime/store/store.ts"
 import type { Env } from "../../util/env.ts"
 import type { OfficePaths } from "../../util/home.ts"
+import { stoppedCalls } from "../../runtime/worker/background_notes.ts"
 import { type Frame, FrameTooLarge, MAX_FRAME } from "../../runtime/worker/channel.ts"
 import { byPerson, type Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, type Seed, STOP_REASON } from "../../runtime/worker/job.ts"
 import {
@@ -81,7 +83,6 @@ import {
   type OfficeGatedCall,
 } from "../../runtime/worker/rpc.ts"
 import { RegistryClosed, type Worker, workerEnv } from "../../runtime/worker/spawn.ts"
-import { stoppedCalls } from "../../runtime/worker/stopped_calls.ts"
 import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import {
   AUTH_FILE_ENV,
@@ -646,6 +647,8 @@ export class SessionActor implements LiveCalls {
   readonly #approvals: ChatApprovals
   /** Whether Esc came since the last person's message: the run's background notes are held until the next one. */
   #hushed = false
+  /** The message that shows each background call's end, by the call's handle (`#showNote`). */
+  readonly #endsShown = new Map<string, string>()
   /** The keys of the people's sends the cap's cut took back that went back to the run (`#takenBack`). */
   readonly #rehomed = new Set<string>()
   /** The cap's cut's withdraws (`#takeBack`), and what settles once the last one's reply arrives, until End no longer
@@ -1616,6 +1619,20 @@ export class SessionActor implements LiveCalls {
     }
   }
 
+  /** Whether the run owes its agent the end of a background call that nothing sends until its next run call: one held
+   *  by a worker that is gone. Not while the notes are held still, nor for a cancel or a lost call, whose notes wake no
+   *  one. */
+  #owesEnd(): boolean {
+    if (this.#runId === null || this.#run !== null || this.#parked !== null || this.#holdsNotes()) return false
+    try {
+      return backgroundCalls(this.#logOf(this.#runId), { maxLineBytes: LINE_CAP }).some(
+        ({ state, outcome }) => state === "owed" && outcome !== "cancelled" && outcome !== "lost",
+      )
+    } catch {
+      return false
+    }
+  }
+
   /** A steer is a message: the running reply reads it before its next model call, else the next turn does. */
   steer(text: string | null, options: { by?: string | null; images?: readonly Image[] } = {}): Promise<MessageReply> {
     return this.prompt(text, options)
@@ -1927,8 +1944,9 @@ export class SessionActor implements LiveCalls {
 
   /** Shows clients background note `frame` of run `runId`, one of the session's runs, which yian sent into the run
    *  itself: an end or a loud note, as the transcript shows it (an instrument's note, named by its label), unread until
-   *  the run reads it, when the live relay shows it again; a note a withdraw took (`taken`) is dropped from their view.
-   *  A quiet note is an action, which the chat doesn't show. */
+   *  the run reads it, when the live relay shows it again; a note a withdraw took (`taken`) is dropped from their view,
+   *  and so is an end that a hold took back, once it is sent again. A quiet note is an action, which the chat doesn't
+   *  show. */
   #showNote(runId: string, frame: Frame): void {
     if (!Number.isSafeInteger(frame.seq) || !this.#ctx.store.getSession(this.sessionId)?.run_ids.includes(runId)) return
     const seq = frame.seq as number
@@ -1940,6 +1958,11 @@ export class SessionActor implements LiveCalls {
     try {
       const message = this.#ctx.transcript.sentMessage(this.sessionId, runId, seq)
       if (message === null) return
+      if (frame.kind === "end") {
+        const before = this.#endsShown.get(String(frame.handle))
+        if (before !== undefined && before !== message.id) this.#publishRemoved(before)
+        this.#endsShown.set(String(frame.handle), message.id)
+      }
       if (message.unread) this.#ctx.live.unreadShown(runId, message.id)
       this.#ctx.bus.publishLive({ type: "message.updated", session_id: this.sessionId, data: message })
     } catch (error) {
@@ -2464,9 +2487,10 @@ export class SessionActor implements LiveCalls {
         throw new HarnessError(422, "cap_too_low", why)
       }
       const item = this.#capItem(session)
+      const capped = this.#capped()
       store.updateSession(capRoot(store, session).id, { cost_cap_usd: usd })
       if (item !== undefined) store.updateWorkItem(item.id, { status: "done" })
-      await this.#wakeAfterRaise(session)
+      await this.#wakeAfterRaise(session, capped)
       return this.#session()
     })
   }
@@ -2475,14 +2499,15 @@ export class SessionActor implements LiveCalls {
    *  session it raised it on (`#wakeAfterRaise`). Nothing once finished. Refused `404 not_found` or `503 stopping`. */
   capRaised(): Promise<void> {
     return this.#command(async () => {
-      if (!this.#finished) await this.#wakeAfterRaise(this.#session())
+      if (!this.#finished) await this.#wakeAfterRaise(this.#session(), true)
     })
   }
 
   /** After a raise: with no worker, an `advance` the cap held back starts now, when one was needed, deliveries wait,
-   *  a settled call waits, or the run's waits are unknown (with a worker, its exit decides); a queued SOP start is
-   *  admitted (`#admit`); then the session settles. A spawn or settle that fails is logged, and the raise stands. */
-  async #wakeAfterRaise(session: SessionRecord): Promise<void> {
+   *  a settled call waits, the run's waits are unknown, or, when the chat was `capped`, it owes its agent an end no
+   *  parked worker sends (`#owesEnd`) (with a worker, its exit decides); a queued SOP start is admitted (`#admit`);
+   *  then the session settles. A spawn or settle that fails is logged, and the raise stands. */
+  async #wakeAfterRaise(session: SessionRecord, capped: boolean): Promise<void> {
     // The background notes the cap held go now, and wake the run.
     this.#syncHold()
     // So does what the cap's cut took back, should a stop have come before it went back.
@@ -2492,7 +2517,9 @@ export class SessionActor implements LiveCalls {
       return
     }
     const waits = this.#waits
-    const held = this.#needsAdvance || this.#next.length > 0 || waits === null || waits.some((wait) => wait.settled)
+    const owed = this.#needsAdvance || this.#next.length > 0 || waits === null || waits.some((wait) => wait.settled)
+    // Not under the cap: what is owed then was held by an Esc from before a restart, and waits for a person.
+    const held = owed || (capped && this.#owesEnd())
     if (held && !this.hasWorker && !this.#finished && this.#runId !== null && LIVE.includes(session.status)) {
       try {
         await this.#spawn("advance")
@@ -2535,7 +2562,7 @@ export class SessionActor implements LiveCalls {
       this.#ctx.store.updateSession(this.sessionId, { connection, model, model_note: null, model_by: by })
       // A fresh run never reuses it, and it holds the old connection's key.
       const parked = this.#parked
-      if (parked !== null && !this.#onPick(parked.ranOn, parked.provider)) await this.#releaseParked({ replaced: true })
+      if (parked !== null && !this.#onPick(parked.ranOn, parked.provider)) await this.#releaseParked()
       if (!(await this.#replaceAsked())) {
         const run = this.#run
         const live = run !== null && run.worker !== null && run.outcome === null && run.runId === this.#runId
@@ -3306,7 +3333,7 @@ export class SessionActor implements LiveCalls {
       }
       if (sent) return parked.worker
     }
-    await this.#releaseParked({ replaced: job.kind === "chat" })
+    await this.#releaseParked()
     return this.#ctx.workers.spawn(job, this.#ctx.paths.sessionDir(this.sessionId), handlers, { env })
   }
 
@@ -3360,7 +3387,7 @@ export class SessionActor implements LiveCalls {
   /** Closes `parked` on the queue, as the idle timer does, if its connection changed; resolves once it has exited. */
   async #checkConnection(parked: Parked): Promise<void> {
     if (!(await this.#connectionChanged(parked))) return
-    this.#post("parked worker release", () => this.#parked === parked && this.#releaseParked({ replaced: true }))
+    this.#post("parked worker release", () => this.#parked === parked && this.#releaseParked())
     // The job just posted: it never rejects, and is skipped once the actor is closed.
     await this.#tail
   }
@@ -3383,23 +3410,16 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** Closes the parked worker, if any; resolves once it has exited. With `replaced`, the chat's next run call is a
-   *  fresh run: the background notes the worker holds (`#holdsNotes`) go first, into the resting run's inbox, from
-   *  which the fresh run takes them, since nothing sends them once the worker is gone. An SOP thread's run is never
-   *  replaced. Never rejects. */
-  async #releaseParked({ replaced = false }: { replaced?: boolean } = {}): Promise<void> {
+  /** Closes the parked worker, if any; resolves once it has exited. The run's log keeps the background notes it held:
+   *  the run's next worker sends them, or a fresh run takes them (`readSeed`). Never rejects. */
+  #releaseParked(): Promise<void> {
     const parked = this.#parked
-    if (parked === null) return
+    if (parked === null) return Promise.resolve()
     this.#parked = null
     parked.timer.abort()
     this.#ctx.workers.unpark(parked.worker)
-    if (replaced && !this.#thread) {
-      await parked.worker.holdNotes(false).catch((error: unknown) => {
-        this.#log(`session ${this.sessionId}: its held notes can't be let go (${errorName(error)})`)
-      })
-    }
     parked.worker.closeChannel()
-    await parked.worker.wait()
+    return parked.worker.wait().then(() => {})
   }
 
   /** What connection `name`'s model calls count at toward the cost cap (`Connections.capPrices`); `provider`'s own
@@ -3630,7 +3650,9 @@ export class SessionActor implements LiveCalls {
     // told here, and the fresh run's agent by its seed (`readSeed`).
     let open: ReturnType<typeof stoppedCalls> = []
     try {
-      open = stoppedCalls(this.#logOf(old), { maxLineBytes: LINE_CAP })
+      const log = this.#logOf(old)
+      const cancels = () => iterRunRecords(log, { kinds: ["background_cancelled"], maxLineBytes: LINE_CAP })
+      open = stoppedCalls(inspectRun(log, { maxLineBytes: LINE_CAP }), cancels)
     } catch {
       // No log, or one that can't be read, names none.
     }
@@ -4625,7 +4647,7 @@ export class SessionActor implements LiveCalls {
     if (!run.exited) {
       this.#keep(run, worker)
       // Switched since its spawn: the next run call is a fresh run, which never reuses it.
-      if (!this.#onPick(run.ranOn, run.provider)) await this.#releaseParked({ replaced: true })
+      if (!this.#onPick(run.ranOn, run.provider)) await this.#releaseParked()
     }
     await this.#callEnded(run)
   }

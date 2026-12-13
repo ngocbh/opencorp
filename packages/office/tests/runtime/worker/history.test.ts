@@ -383,7 +383,8 @@ test("a note a turn took without answering is moved with the unread sends, in th
   const moved = new TemplateOffice()
   await run(r2, moved, { env: fake.env() })
   expect(sentTo(r2)).toEqual(["background:one:cancelled", "background:two:cancelled", "go on", "background:three:cancelled"])
-  expect(moved.frames.filter((frame) => frame.name === MESSAGE_MOVED)).toHaveLength(4)
+  // Those a turn took stay shown where it took them.
+  expect(moved.frames.filter((frame) => frame.name === MESSAGE_MOVED)).toHaveLength(2)
   const asked = JSON.stringify(fake.requests()[0]!.messages)
   for (const id of ["one", "two", "three"]) expect(asked.split(`${id} was cancelled`)).toHaveLength(2)
   // Answered, they are the history's: the next fresh run is sent nothing, and its history holds each once.
@@ -430,6 +431,38 @@ test("a note a hold took back is moved, and one a person's withdraw took isn't",
   const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
   await run(r2, new TemplateOffice(), { env: fake.env() })
   expect(sentTo(r2)).toEqual(["background:one:cancelled"])
+})
+
+/** A send to the messages inbox of shell 1's end note `text`, signed and keyed as yian sends one. */
+function ended(id: string, text: string): Delivery {
+  const event = { role: "user", author: "shell 1 cmd 1", parts: [{ type: "text", text }] }
+  const by = { kind: "tool", name: "terminal_run" } as const
+  return { id, op: "send", inbox: "messages", event, key: `background:${id}:end`, by }
+}
+
+test("a loud note moves loud, and quiet while the chat's notes are held or once a failed reply read it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ error: 400 }, { content: "ok" }, { content: "ok" })
+  const r1 = await waitingChat(fake)
+  await run(advanceJob(r1, { advance: false, deliver: [ended("one", "one ended")] }), new TemplateOffice(), { env: fake.env() })
+  const fresh = (id: string, from: Job, options: Partial<Job> = {}) =>
+    nextRun(from, { run_id: id, log: path.join(path.dirname(path.dirname(from.log)), id, "log.jsonl"), seed: seedOf(from, fake, false), ...options })
+  // Unread, it starts a turn of the fresh run, which fails; the run after that starts none.
+  const r2 = fresh("r2", r1)
+  expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("failed")
+  expect(fake.requests()).toHaveLength(1)
+  const r3 = fresh("r3", r2)
+  expect((await run(r3, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
+  expect(fake.requests()).toHaveLength(1)
+  expect(sentTo(r3)).toEqual(["background:one:end"])
+  // Held, it starts none either, and the next message's reply reads it once.
+  const held = fresh("r4", r1, { hold_notes: true })
+  expect((await run(held, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
+  expect(fake.requests()).toHaveLength(1)
+  for (const [n, job] of [[1, r3], [2, held]] as const) {
+    await run(advanceJob(job, { seed: null, hold_notes: false, deliver: [send("m1", "go on")] }), new TemplateOffice(), { env: fake.env() })
+    expect(JSON.stringify(fake.requests()[n]!.messages).split("one ended")).toHaveLength(2)
+  }
 })
 
 test("an unread queued send is moved into the fresh run's queue, keeping who sent it", async () => {
