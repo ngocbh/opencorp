@@ -660,18 +660,29 @@ async function letGo(o: ChatOffice): Promise<{ actor: SessionActor; sid: string 
   return { actor, sid }
 }
 
-test("a fresh run stops the command of a background call whose worker let it go, and no note of it follows", async () => {
-  const fake = await fakeLlm()
-  fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." })
-  const { o, running } = await backgroundOffice(fake)
-  const { actor, sid } = await letGo(o)
-  expect(running()).toEqual(["make all"])
-  expect(actor.backgroundOpen().map((call) => call.label)).toEqual(["shell 1 cmd 1"])
-  const old = actor.runId
-  // The office connection's key changed: the next run call can't resume the run on it, and starts a fresh one.
+/** Changes the key of `o`'s office connection: the next run call can't resume a run on it, and starts a fresh one. */
+async function rekey(o: ChatOffice, fake: Awaited<ReturnType<typeof fakeLlm>>): Promise<void> {
   const llm_config = { ...LLM_CONFIG, api_key: "sk-rekeyed" }
   const officeJson = path.join(o.office.paths.office, "connections", "office.json")
   await writePrivate(officeJson, JSON.stringify({ llm_config, env: fake.env(), prices: {} }))
+}
+
+/** The labels of the calls the model's request `n` (from 1) says a fresh run stopped, in order. */
+function stopsRead(fake: Awaited<ReturnType<typeof fakeLlm>>, n: number): string[] {
+  const read = JSON.stringify(fake.requests()[n - 1]!.messages)
+  return [...read.matchAll(/(shell \d+ cmd \d+) \(handle `[^`]+`\) was stopped/g)].map((m) => m[1]!)
+}
+
+test("a fresh run stops the command of a background call whose worker let it go, and tells its agent once", async () => {
+  const fake = await fakeLlm()
+  fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." }, { content: "Still." })
+  const { o, running } = await backgroundOffice(fake)
+  const { actor, sid } = await letGo(o)
+  expect(running()).toEqual(["make all"])
+  const [call] = actor.backgroundOpen()
+  expect(call!.label).toBe("shell 1 cmd 1")
+  const old = actor.runId
+  await rekey(o, fake)
   await actor.prompt("go on")
   await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
   expect(actor.runId).not.toBe(old)
@@ -681,6 +692,18 @@ test("a fresh run stops the command of a background call whose worker let it go,
   expect(fake.requests()).toHaveLength(3)
   expect(notes(o, sid)).toEqual([])
   expect(actor.backgroundOpen()).toEqual([])
+  // The agent reads it after the call, which its history holds as running, and before the message.
+  const read = JSON.stringify(fake.requests()[2]!.messages)
+  const at = [
+    `Still running in the background as \`shell 1 cmd 1\` (handle \`${call!.handle}\``,
+    `shell 1 cmd 1 (handle \`${call!.handle}\`) was stopped: the chat went on in a fresh run. Its outcome is unknown; check before retrying.`,
+    "go on",
+  ].map((text) => read.indexOf(text))
+  expect(at).not.toContain(-1)
+  expect(at).toEqual(at.toSorted((a, b) => a - b))
+  await actor.prompt("and now?")
+  await waitFor(() => texts(o, sid).includes("Still.") && status(o, sid) === "idle", { what: "the next reply" })
+  expect(stopsRead(fake, 4)).toEqual(["shell 1 cmd 1"])
 })
 
 test("Ctrl+X Ctrl+K stops the command of a background call whose worker let it go, and only Yian's quiet note of it follows", async () => {
@@ -711,9 +734,7 @@ test("a fresh run decided while the old run's worker is parked stops the command
   await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
   await waitFor(() => o.registry.get(sid) !== undefined && !actor.hasWorker, { what: "the worker parked" })
   const old = actor.runId
-  const llm_config = { ...LLM_CONFIG, api_key: "sk-rekeyed" }
-  const officeJson = path.join(o.office.paths.office, "connections", "office.json")
-  await writePrivate(officeJson, JSON.stringify({ llm_config, env: fake.env(), prices: {} }))
+  await rekey(o, fake)
   await actor.prompt("go on")
   await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
   expect(actor.runId).not.toBe(old)
@@ -721,6 +742,58 @@ test("a fresh run decided while the old run's worker is parked stops the command
   await Bun.sleep(500)
   expect(fake.requests()).toHaveLength(3)
   expect(notes(o, sid)).toEqual([])
+  expect(stopsRead(fake, 3)).toEqual(["shell 1 cmd 1"])
+})
+
+test("a restart onto a changed connection tells the fresh run's agent which of its commands stopped", async () => {
+  const fake = await fakeLlm()
+  fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." })
+  const { o } = await backgroundOffice(fake)
+  const { actor: before, sid } = await startActor(o)
+  await before.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  const old = before.runId
+  const actor = await shutDown(o, before)
+  await rekey(o, fake)
+  await actor.restore()
+  await actor.prompt("go on")
+  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+  expect(actor.runId).not.toBe(old)
+  expect(stopsRead(fake, 3)).toEqual(["shell 1 cmd 1"])
+  expect(fake.requests()).toHaveLength(3)
+})
+
+test("a failed reply's fresh run tells the person and the agent, once each, which commands the failed run's end stopped", async () => {
+  const fake = await fakeLlm()
+  const both = { tool_calls: [run("make one").tool_calls![0]!, run("make two").tool_calls![0]!] }
+  fake.script(both, { content: "Started." }, run("make three"), { error: 400 }, { error: 400 }, { content: "On a fresh run." })
+  const { o, running } = await backgroundOffice(fake)
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  // Cancelled, so its own note says so.
+  const cancelled = actor.backgroundOpen().find((call) => call.label === "shell 1 cmd 1")!
+  expect(await actor.cancelBackground({ by: "ngocbh", handles: [cancelled.handle] })).toEqual({ cancelled: 1 })
+  // Its reply starts a third command, then fails; so does the fresh run's first.
+  for (const [n, text] of ["go on", "go on again"].entries()) {
+    const old = actor.runId
+    await actor.prompt(text)
+    await waitFor(() => actor.runId !== old && status(o, sid) === "idle" && !actor.hasWorker, { what: `failure ${n + 1}` })
+  }
+  await waitFor(() => running().length === 0, { what: "the commands to stop" })
+  await actor.prompt("try once more")
+  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+  expect(fake.requests()).toHaveLength(6)
+  for (const n of [5, 6]) {
+    expect(notesRead(fake, n)).toEqual(["shell 1 cmd 1"])
+    expect(stopsRead(fake, n)).toEqual(["shell 2 cmd 1", "shell 3 cmd 1"])
+  }
+  const told = o.lives.flatMap((event) =>
+    event.type === "message.updated" ? (event.data as Message).parts.flatMap((part) => (part.type === "error" ? [part.message] : [])) : [],
+  )
+  expect(told.filter((text) => text.includes("background calls"))).toEqual([
+    "The chat continues on a fresh run, which stops @minh's background calls (shell 2 cmd 1, shell 3 cmd 1).",
+  ])
 })
 
 test("End stops the command of a background call whose worker let it go", async () => {

@@ -81,6 +81,7 @@ import {
   type OfficeGatedCall,
 } from "../../runtime/worker/rpc.ts"
 import { RegistryClosed, type Worker, workerEnv } from "../../runtime/worker/spawn.ts"
+import { stoppedCalls } from "../../runtime/worker/stopped_calls.ts"
 import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import {
   AUTH_FILE_ENV,
@@ -3625,8 +3626,14 @@ export class SessionActor implements LiveCalls {
   async #replace(session: SessionRecord, spec: RunSpec, why: string | null, finished: Frame | null): Promise<void> {
     const { store, hooks } = this.#ctx
     const old = this.#runId!
-    // The old run's end cancels its background calls, with no note to the agent: the person is told.
-    const open = this.#openCalls()
+    // The old run's end cancels its background calls, or did when its reply failed, and yian tells no one: the person is
+    // told here, and the fresh run's agent by its seed (`readSeed`).
+    let open: ReturnType<typeof stoppedCalls> = []
+    try {
+      open = stoppedCalls(this.#logOf(old), { maxLineBytes: LINE_CAP })
+    } catch {
+      // No log, or one that can't be read, names none.
+    }
     const owner = await this.#owner(session)
     // The office may have stopped during the awaits before: no run may be created for it.
     if (this.#closed) throw stopping()

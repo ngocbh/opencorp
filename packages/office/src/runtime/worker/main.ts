@@ -811,8 +811,8 @@ async function serveJob(
  *  `summary` and `history` inputs are the replaced run's, read from that run's log (confined to the pin), or `""` and
  *  `[]` with a `history_not_seeded` event when they can't be read; the replaced run's unread messages go to the fresh
  *  run first, as moved deliveries, each followed by a `message_moved` event naming the replaced run, its seq there and
- *  its seq in the fresh run (null when it couldn't be delivered), and with `seed.cancel` that run is cancelled when it
- *  hasn't finished. An advance
+ *  its seq in the fresh run (null when it couldn't be delivered), then a note of each background call the replacement
+ *  stops, and with `seed.cancel` that run is cancelled when it hasn't finished. An advance
  *  job applies the deliveries the run can take now, then moves the run on from its log with yian's `advance` (or,
  *  with `advance: false`, only delivers); when yian refuses the advance before appending anything, the fields are
  *  `{status: "not_resumed", run_id, error_type}` and the deliveries still held are refused `not_started`; so are they
@@ -944,7 +944,10 @@ async function runJob(
         })),
         // The office shows each moved message under its new seq in place of its copy in the replaced run.
         (delivery, seq) => {
-          const data = { run_id: replaced, from: from.get(delivery.id)!, seq }
+          const old = from.get(delivery.id)!
+          // A note the seed wrote has no copy there.
+          if (old === null) return
+          const data = { run_id: replaced, from: old, seq }
           channel.send({ type: "event", name: MESSAGE_MOVED, data }).catch(() => {})
         },
       )

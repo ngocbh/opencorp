@@ -133,7 +133,7 @@ work in the shell.
   a quick one replies with its output; one still running after 5 seconds (or the wait your employee asks for, at most
   two minutes) moves to the background, and your employee does other work or ends their reply. A message for your
   employee, or Esc, moves it at once; nothing but its end, a cancel, the chat's end or a fresh run of the chat (which
-  the chat tells you of) stops it.
+  you and your employee are told of) stops it.
 - **When a command ends.** A command in the background ends with a note signed by its label, `shell 1 cmd 1`, then
   `shell 1 cmd 2` for the shell's next one (never by a person): the command, its exit code and its last lines. While
   your employee works, they read it before their next step; while they rest, it starts a new turn, as a message does.

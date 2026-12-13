@@ -1,5 +1,6 @@
 /** What a fresh chat run takes from the run it replaces, read from that run's yian run log. */
 import {
+  type BackgroundCallInfo,
   cancel,
   checkConversation,
   DeliveryRefused,
@@ -13,13 +14,15 @@ import {
   TypedValue,
 } from "@ngocbh/yian/run"
 import { errorName } from "./rpc.ts"
+import { stoppedCalls } from "./stopped_calls.ts"
 import { actionOnly, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 
 /** A send of the replaced run that its agent hasn't read: its inbox (the main chat's or its queue), its seq there, its
- *  message, the key the office sent it under, if any, and who sent it (`by`), if its record says. */
+ *  message, the key the office sent it under, if any, and who sent it (`by`), if its record says. `seq` is null for a
+ *  note the replaced run never had (`stopNote`). */
 export interface UnreadSend {
   readonly inbox: string
-  readonly seq: number
+  readonly seq: number | null
   readonly message: Message
   readonly key: string | null
   readonly by: PoolCommitRecord["by"]
@@ -31,7 +34,7 @@ export interface Seeded {
   /** The kept turns, one list of messages each; one trailing empty turn dropped. */
   readonly history: Message[][]
   /** The replaced run's sends its agent hasn't read (`unreadSends`), each with its key, so a shell's note stays the
-   *  shell's. */
+   *  shell's; then a note of each background call of the main chat the replacement stops (`stopNote`). */
   readonly unread: UnreadSend[]
   /** The type of the error that kept the history from being seeded; `null` when it was seeded. */
   readonly error: string | null
@@ -52,9 +55,10 @@ const TURN_END = new RegExp(`^${MAIN_CHAT.turn.split("/")[0]}#\\d+/__end__$`)
 
 /**
  * The `summary` and `history` the run logged at `log` carried last: its last accepted turn end's, or, when it
- * finished no turn, its START inputs'; and its unread sends to the main chat's inbox and its queue. Never rejects: a failed fold
- * seeds `""` and `[]`, with the error's type in `error`, and still reads the unread sends from the records; a log
- * that can't be read moves none.
+ * finished no turn, its START inputs'; and its unread sends to the main chat's inbox and its queue, with a note of each
+ * call it left running there, so it is read before the run is cancelled. Never rejects: a failed fold seeds `""` and
+ * `[]`, with the error's type in `error`, and still reads the unread sends from the records; a log that can't be read
+ * moves none.
  */
 export async function readSeed(log: string, options: SeedOptions): Promise<Seeded> {
   let entries: RunLogEntry[] | null = null
@@ -69,6 +73,7 @@ export async function readSeed(log: string, options: SeedOptions): Promise<Seede
   let unread: UnreadSend[] = []
   try {
     unread = unreadSends(entries ?? [...iterRunRecords(log)])
+    unread.push(...stoppedCalls(log).filter((call) => INBOXES.has(call.inbox)).map(stopNote))
   } catch {
     // An unreadable log moves nothing; the fresh run starts all the same.
   }
@@ -107,7 +112,8 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
  *
  * Two kinds of consumed sends move too, since no history holds them: an action (a cancelled call's note, a shell its
  * person closed) taken since the last turn that answered something, which the flow only notes for the next answer; and
- * a background call's note that a hold took back (Esc's, or the cost cap's) and yian hasn't sent again.
+ * a background call's note that a hold took back (Esc's, or the cost cap's) and yian hasn't sent again. One held before
+ * it was ever sent is in no record, so it is lost if its worker went without sending it, until yian lists it (yian#2012).
  */
 function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
   const sends = new Map<number, Omit<UnreadSend, "seq">>()
@@ -165,6 +171,19 @@ function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
   return [...sends]
     .filter(([seq]) => !consumed.has(seq) || noted.has(seq) || withheld.has(seq))
     .map(([seq, send]) => ({ seq, ...send }))
+}
+
+/**
+ * What the fresh run's agent is told of a background call the replacement stopped, which its history may say still
+ * runs: a quiet note in the form of yian's own, which starts no turn and the chat doesn't show. Its key names the call,
+ * so a run gets it once.
+ */
+function stopNote({ handle, inbox, tool, label }: BackgroundCallInfo): UnreadSend {
+  const why = "the chat went on in a fresh run. Its outcome is unknown; check before retrying."
+  const summary = `${label} (handle \`${handle}\`) was stopped: ${why}`
+  const part = { type: "action", tool: "background", summary, arguments: { handle, tool } } as const
+  const message: Message = { role: "user", author: label, parts: [part] }
+  return { inbox, seq: null, message, key: `background:${handle}:stopped`, by: null }
 }
 
 /**
