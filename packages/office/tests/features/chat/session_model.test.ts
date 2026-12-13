@@ -1274,6 +1274,24 @@ test("over the cap a switch back lets the run take its answer and what was sent 
   expect(fake.requests().at(-1)!.model).toBe("stub")
 })
 
+test("a switch back whose worker can't start keeps what was sent meanwhile for the next run call", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
+  fake.script(ASK_QUESTION, { content: "A it is." })
+  const { s, q } = await asking(h)
+  h.store.updateSession(s.id, { cost: 6 })
+  await h.harness.setModel(s.id, "second", "stub-5")
+  expect(await h.harness.prompt(s.id, "and b?")).toBe("queued")
+  h.failNextSpawn()
+  await h.harness.setModel(s.id, "office", "stub")
+  expect(texts(h, s.id, "user")).toEqual(["hi"])
+  await h.harness.answer(q.id, "A", "option")
+  await waitFor(() => h.store.getQuestion(q.id)?.status === "consumed" && !running(h.registry, s.id), {
+    what: "the run to take the answer",
+  })
+  expect(texts(h, s.id, "user")).toEqual(["hi", "and b?"])
+})
+
 test("a session that fails before its fresh run starts leaves no card of the run it replaced open", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)

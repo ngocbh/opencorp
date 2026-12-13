@@ -3351,8 +3351,11 @@ export class SessionActor implements LiveCalls {
         this.#log(`session ${sid}: its connection can't be used (${error.message.slice(0, REASON_CAP)})`)
       }
       const refusal = this.#wakeError(error)
-      for (const p of [...pendings, ...later, ...held]) p.reject(refusal)
-      this.#next = this.#next.filter((p) => !held.includes(p))
+      const dropped = [...pendings, ...later, ...held]
+      for (const p of dropped) p.reject(refusal)
+      // A message answered `queued` already has no caller to hear of this: it waits for the next run call.
+      const kept = run.worker === null ? dropped.filter((p) => p.early) : []
+      this.#next = [...kept, ...this.#next.filter((p) => !held.includes(p))]
       if (released !== null && !(error instanceof RegistryClosed) && !this.#closed) {
         // As a failed reply's fresh run that can't start: before the fresh run was stored, the failed result is how
         // the session's run ended; after, the fresh run never started.
