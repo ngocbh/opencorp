@@ -238,7 +238,7 @@ test.each([
   expect(store.listSessions({ kind: "ask" }).map((t) => t.id)).toEqual([thread.id])
   // Answered by its thread, the same call gets the answer, signed by the employee.
   store.answerQuestion(q.id, "Yes, after the tests pass.", "text", { session: thread.id })
-  expect(await tools.ask_question!.call({ question: "Ship it?", to }, CALL)).toBe(`@${who} answered: Yes, after the tests pass.`)
+  expect(await tools.ask_question!.call({ question: "Ship it?", to }, CALL)).toBe(`@${who} answered: "Yes, after the tests pass."`)
 })
 
 test("an employee is asked only where ask threads run: with none bound, the question is refused and nothing is stored", async () => {
@@ -369,7 +369,7 @@ test("the starter chat answers with answer_question; the asking call gets the an
   expect(await answer()).toBe(`answered question ${q.id}`)
   expect(store.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "Postgres, since v2.", answer_kind: "text", answered_by: "minh" })
   expect(await threadTools.ask_question!.call({ question: "Which db?", to: "starter" }, CALL)).toBe(
-    "@minh answered: Postgres, since v2.",
+    '@minh answered: "Postgres, since v2."',
   )
   // A call sent again after a crash, once consumed too: the same reply, and nothing changes.
   expect(await answer()).toBe(`answered question ${q.id}`)

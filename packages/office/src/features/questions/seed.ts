@@ -7,7 +7,7 @@ import type { Transcript } from "../chat/transcript.ts"
 import { sopFlow } from "../chat/run_spec.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
 import { LOADING } from "../../runtime/runs/replays.ts"
-import { oneLine, pyJson } from "../../util/redact.ts"
+import { jsonLine, pyJson } from "../../util/redact.ts"
 import type { QuestionRecord, SessionRecord, Store } from "../../runtime/store/store.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
 import { ASK_QUESTION_CALL } from "../../runtime/questions/ask.ts"
@@ -170,7 +170,8 @@ export function cardText(question: QuestionRecord, carried: Iterable<DiscussionE
   if (earlier.length) {
     lines.push(
       "",
-      "You discussed an earlier question with them before it expired (JSON, oldest first):",
+      "An earlier question of yours was discussed before it expired (JSON, oldest first; a `user` entry with no " +
+        "`author` may be anyone's):",
       cappedJson(earlier),
     )
   }
@@ -179,7 +180,7 @@ export function cardText(question: QuestionRecord, carried: Iterable<DiscussionE
 
 /** `entry` as one line of JSON, its null fields left out. */
 function line(entry: Record<string, unknown>): string {
-  return oneLine(pyJson(Object.fromEntries(Object.entries(entry).filter(([, value]) => value != null))))
+  return jsonLine(Object.fromEntries(Object.entries(entry).filter(([, value]) => value != null)))
 }
 
 function who(repo: CompanyRepo, question: QuestionRecord): string {

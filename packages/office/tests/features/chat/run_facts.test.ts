@@ -100,7 +100,7 @@ test("each fact of a run is read back from the run log, the questions and the te
   expect(fs.readFileSync(checkLog, "utf8")).toContain("builds the project")
   // Who answered: the release's note for a Yes, the call's result for a No, and each card's record.
   expect(of("touch a")).toMatchObject({ held: true, releaseNote: `approved by @${CEO}` })
-  expect(of("touch b")).toMatchObject({ held: true, releaseNote: null, output: "Not run: the user said no: use make instead" })
+  expect(of("touch b")).toMatchObject({ held: true, releaseNote: null, output: 'Not run: the user said no: "use make instead"' })
   expect(o.office.store.getQuestion(yes.id)).toMatchObject({ answer: YES, answered_by: CEO, status: "consumed" })
   expect(o.office.store.getQuestion(no.id)).toMatchObject({ answer: "use make instead", answered_by: CEO })
   // A file call and its result.

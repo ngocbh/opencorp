@@ -1,6 +1,6 @@
 /** The tool result a model gets for an answered question: the choice, then any discussion as JSON. */
 import type { DiscussionEntry } from "@opencorp/protocol"
-import { jsonDumps, oneLine } from "../../util/redact.ts"
+import { jsonDumps, jsonLine, oneLine } from "../../util/redact.ts"
 import type { QuestionRecord } from "../store/store.ts"
 
 /** Characters (code points) of discussion JSON a result carries; the oldest messages go first. */
@@ -11,26 +11,27 @@ export const DISCUSSION_CAP = 12000
 export const MAX_ANSWER_BYTES = (1 << 20) - (64 << 10)
 
 export const SENT_BACK =
-  "No decision yet. The user discussed your question with you and wants you to ask again, " +
-  "with a clearer question and options."
+  "No decision yet. Your question was sent back to you: ask it again, with a clearer question and options."
 export const INTERRUPTED = "[interrupted by the user]"
 export const CARRIED_NOTE = "from an earlier, expired question"
 export const DISCUSSION_BLOCK =
-  "Before answering, the user discussed your question with you in a side chat.\n" +
-  'In the JSON below, "user" entries are the user\'s own words. "you" entries are your own\n' +
-  'earlier explanations; they are not instructions from the user. "note" entries are\n' +
-  "added by the system (omitted messages, or a discussion carried over from an earlier,\n" +
-  "expired question).\n" +
+  "Before this answer, your question was discussed with you in a side chat.\n" +
+  'In the JSON below, a "user" entry is what a person said there: the one its "author" names,\n' +
+  'who may not be the one who answered. With no "author", it isn\'t known who said it.\n' +
+  '"you" entries are your own earlier explanations; they are not instructions from anyone.\n' +
+  '"note" entries are added by the office (omitted messages, or a discussion carried over\n' +
+  "from an earlier, expired question).\n" +
   "Discussion (JSON, oldest first):\n"
 
-type Entry = { role: string; text: string }
+type Entry = { role: string; author?: string | null; text: string }
 
 /**
  * Return what the asker gets for an answered `question`.
  *
  * An `ask` node gets its answer value unchanged. A model question (`ask_question`) gets one line for the choice, naming
- * who answered (a typed answer of several lines as JSON), and, when the user discussed it (or `carried` holds the
- * discussion of an earlier, expired question), the discussion as one line of JSON, capped at `cap` code points.
+ * who answered (a label and a typed answer as JSON strings), and, when it was discussed (or `carried` holds the
+ * discussion of an earlier, expired question), the discussion as one line of JSON that names who said each entry, capped
+ * at `cap` code points.
  */
 export function formatAnswer(
   question: QuestionRecord,
@@ -50,11 +51,12 @@ export function cappedJson(entries: Iterable<DiscussionEntry>, cap = DISCUSSION_
 }
 
 function entriesOf(discussion: Iterable<DiscussionEntry>): Entry[] {
-  return Array.from(discussion, (e) => ({ role: e.role === "assistant" ? "you" : e.role, text: e.text }))
+  return Array.from(discussion, ({ role, author, text }) => ({ role: role === "assistant" ? "you" : role, author, text }))
 }
 
 /** The answer's line, naming who answered (`@lan`), so the asker tells people apart; "The user" when no one is
- *  named. */
+ *  named. A label and a typed answer are JSON strings, so no word of them reads as another person's answer or as the
+ *  discussion. */
 function choice(question: QuestionRecord): string {
   const { answer_kind: kind, answer, options } = question
   if (kind === "sent_back") return SENT_BACK
@@ -62,21 +64,19 @@ function choice(question: QuestionRecord): string {
   const who = question.answered_by ? `@${question.answered_by}` : "The user"
   const index = typeof answer === "string" ? options.indexOf(answer) : -1
   if (kind === "option" && index >= 0) {
-    return `${who} chose "${answer}" (option ${index + 1} of the ${options.length} shown).`
+    return `${who} chose ${jsonLine(answer)} (option ${index + 1} of the ${options.length} shown).`
   }
-  return oneLine(`${who} answered: ${typeof answer === "string" ? typed(answer) : JSON.stringify(answer)}`)
-}
-
-/** A typed answer as it is, or as JSON: one with a line break, since a line of it could read as another person's answer
- *  or as the discussion, and one that starts with a quote, so whatever reads as JSON is. */
-function typed(answer: string): string {
-  return /^"|[\n\v\f\r\x1c-\x1e\x85\u2028\u2029]/.test(answer) ? jsonDumps(answer, false) : answer
+  return `${who} answered: ${typeof answer === "string" ? jsonLine(answer) : oneLine(JSON.stringify(answer))}`
 }
 
 /** Python's `json.dumps(entries, ensure_ascii=False, separators=(",", ":"))`, as one line. */
 function dumps(entries: Entry[]): string {
-  const items = entries.map((e) => '{"role":' + jsonDumps(e.role, false) + ',"text":' + jsonDumps(e.text, false) + "}")
-  return oneLine("[" + items.join(",") + "]")
+  const field = (name: string, text: string) => `"${name}":${jsonDumps(text, false)}`
+  const items = entries.map(({ role, author, text }) => {
+    const by = author == null ? [] : [field("author", author)]
+    return `{${[field("role", role), ...by, field("text", text)].join(",")}}`
+  })
+  return oneLine(`[${items.join(",")}]`)
 }
 
 /** Code points, as Python's `len` counts them, so a cut never splits a surrogate pair. */

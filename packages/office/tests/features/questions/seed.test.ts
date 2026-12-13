@@ -202,7 +202,8 @@ test("the card lists pages and fields and carries an earlier discussion", () => 
     ],
   })
   const carried: DiscussionEntry[] = [
-    { role: "user", text: "why Postgres?" },
+    { role: "user", author: "kai", text: "why Postgres?" },
+    { role: "user", text: "and?" },
     { role: "assistant", text: "scale" },
   ]
   expect(cardText(gate, carried)).toBe(
@@ -212,8 +213,9 @@ test("the card lists pages and fields and carries an earlier discussion", () => 
       '"options": [{"label": "Postgres", "description": "server"}, {"label": "SQLite"}]}\n' +
       '{"page": 2, "of": 2, "header": "features", "pick_any": true, "question": "Which features?", ' +
       '"options": [{"label": "auth"}]}\n\n' +
-      "You discussed an earlier question with them before it expired (JSON, oldest first):\n" +
-      '[{"role":"user","text":"why Postgres?"},{"role":"you","text":"scale"}]',
+      "An earlier question of yours was discussed before it expired (JSON, oldest first; a `user` entry with no " +
+      "`author` may be anyone's):\n" +
+      '[{"role":"user","author":"kai","text":"why Postgres?"},{"role":"user","text":"and?"},{"role":"you","text":"scale"}]',
   )
   const typed = question(newId(), {
     source: "ask",
@@ -364,7 +366,9 @@ test.each([
   const asked = store.addQuestion(question(chat.id, card))
   const repo = loadRepo(root)
   const seed = read(buildSeed(store, transcript, repo, asked, { maxChars: 200_000, carried }))
-  const carriedOver = "You discussed an earlier question with them before it expired (JSON, oldest first):"
+  const carriedOver =
+    "An earlier question of yours was discussed before it expired (JSON, oldest first; a `user` entry with no " +
+    "`author` may be anyone's):"
   expect(seed.office).toEqual([...HEADINGS.filter((h) => h !== "# What you were started with"), carriedOver])
   expect(seed.records).toContainEqual({ role: "user", author: "kai", text: bad })
   expect(seed.records).toContainEqual({ role: "user", author: bad, text: bad })

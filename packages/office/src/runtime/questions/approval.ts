@@ -5,7 +5,7 @@ import {
   APPROVAL_YES, type Approval, approvalAlwaysOption, approvalSessionOption, Question, now, validationMessage,
 } from "@opencorp/protocol"
 import { newId, type QuestionRecord, type SessionRecord } from "../store/store.ts"
-import { strip } from "../../util/redact.ts"
+import { jsonLine, strip } from "../../util/redact.ts"
 import { shownAction } from "../../util/show.ts"
 import type { OnQuestion } from "./ask.ts"
 import { INTERRUPTED } from "./format.ts"
@@ -58,12 +58,13 @@ export function readAnswer(question: QuestionRecord): ApprovalAnswer {
 }
 
 /** What a held call completed with its card's answer returns: the approver's No (with the gate's "Not run:"), or an
- *  interrupt. A Yes releases the call instead; one completed never ran. Never runs anything. */
+ *  interrupt. Their words are a JSON string, so none reads as the office's or as another answer. A Yes releases the
+ *  call instead; one completed never ran. Never runs anything. */
 export function approvalResult(question: QuestionRecord): string {
   const read = readAnswer(question)
   if (read.answer === "interrupted") return INTERRUPTED
   if (read.answer === "no") {
-    return read.say === "" ? "Not run: the user said no." : `Not run: the user said no: ${read.say}`
+    return read.say === "" ? "Not run: the user said no." : `Not run: the user said no: ${jsonLine(read.say)}`
   }
   return NOT_RELEASED
 }

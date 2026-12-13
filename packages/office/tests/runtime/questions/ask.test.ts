@@ -418,9 +418,11 @@ test("a repeated question id is refused", () => {
 
 test("carried returns the expired questions discussion or nothing", () => {
   const { store, sid, answers } = setup()
-  const earlier = store.addQuestion(question(sid, { discussion: [{ role: "user", text: "before" }] }))
+  const earlier = store.addQuestion(question(sid, { discussion: [{ role: "user", author: "kai", text: "before" }] }))
   store.setQuestionStatus(earlier.id, "stale")
-  expect(answers.carried(question(sid, { carried_from: earlier.id }))).toEqual([{ role: "user", text: "before" }])
+  expect(answers.carried(question(sid, { carried_from: earlier.id }))).toEqual([
+    { role: "user", author: "kai", text: "before" },
+  ])
   expect(answers.carried(question(sid, { carried_from: newId() }))).toEqual([])
   expect(answers.carried(question(sid))).toEqual([])
 })

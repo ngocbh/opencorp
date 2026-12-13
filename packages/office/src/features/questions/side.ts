@@ -1,9 +1,8 @@
 /** Side chats: the person who asked a question, in a session of its own, talking it through with the human. */
 import fs from "node:fs"
 import path from "node:path"
-import type { DiscussionEntry } from "@opencorp/protocol"
 import type { Transcript } from "../chat/transcript.ts"
-import { LIVE, type SessionRecord, type Store } from "../../runtime/store/store.ts"
+import { LIVE, type QuestionRecord, type SessionRecord, type Store } from "../../runtime/store/store.ts"
 import { checkFolder, replaceFile } from "../../util/private_files.ts"
 
 export const EXIT_WORDS: ReadonlySet<string> = new Set(["/exit", "/quit", "/end"])
@@ -58,17 +57,18 @@ export function readSeed(sessionDir: string): string | null {
 }
 
 /**
- * The discussion so far in the side session `sideSessionId`: each human message and each reply's final text, in
- * order. A reply still running (the session is starting, busy, waiting or ending and its last run's last reply
- * hasn't finished) isn't final yet, so its assistant messages are left out; a message queued behind it stays. A
- * first reply runs while the session is `starting`, and End's copy can land while it is `ending`. While a reopen
- * starts its new run (`starting`, the new run not added yet), a reply the last run left unfinished is left out too.
+ * The discussion so far in the side session `sideSessionId`: each human message, with who sent it (a question may
+ * have changed hands), and each reply's final text, in order. A reply still running (the session is starting, busy,
+ * waiting or ending and its last run's last reply hasn't finished) isn't final yet, so its assistant messages are left
+ * out; a message queued behind it stays. A first reply runs while the session is `starting`, and End's copy can land
+ * while it is `ending`. While a reopen starts its new run (`starting`, the new run not added yet), a reply the last run
+ * left unfinished is left out too.
  */
 export function discussion(
   store: Store,
   transcript: Pick<Transcript, "messages" | "runningReply">,
   sideSessionId: string,
-): DiscussionEntry[] {
+): QuestionRecord["discussion"] {
   const side = store.getSession(sideSessionId)
   if (side === undefined) return []
   const last = side.run_ids.at(-1)
@@ -81,12 +81,12 @@ export function discussion(
   if (cut !== null) {
     messages = messages.filter((m) => !(m.role === "assistant" && m.id.startsWith(`${last}:`) && m.id >= cut))
   }
-  const entries: DiscussionEntry[] = []
+  const entries: QuestionRecord["discussion"] = []
   for (const message of messages) {
     const texts = message.parts.flatMap((part) => (part.type === "text" && part.text.trim() ? [part.text] : []))
     if (texts.length === 0) continue
-    if (message.role === "user") entries.push({ role: "user", text: texts.join("\n\n") })
-    else entries.push({ role: "assistant", text: texts.at(-1)! })
+    if (message.role === "user") entries.push({ role: "user", author: message.author ?? null, text: texts.join("\n\n") })
+    else entries.push({ role: "assistant", author: null, text: texts.at(-1)! })
   }
   return entries
 }

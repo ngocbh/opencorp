@@ -34,6 +34,9 @@ export type AnswerField = z.input<typeof AnswerField>
 
 export const DiscussionEntry = z.strictObject({
   role: z.enum(["user", "assistant"]),
+  /** Who said a `user` entry. Null for the asker's own, and for one stored before entries named their author, which
+   *  may be anyone's: never show it as the answerer's. */
+  author: Handle.nullable().default(null),
   text: z.string(),
 })
 export type DiscussionEntry = z.input<typeof DiscussionEntry>

@@ -96,7 +96,7 @@ test("No runs nothing, and the employee reads the approver's words", async () =>
   await c.actor.answer(q.id, "keep the build", "text", { by: CEO })
   await waitFor(() => texts(c.o, c.sid).includes("Left it.") && status(c.o, c.sid) === "idle", { what: "the reply" })
   expect(c.o.pipes.commands).toEqual([])
-  expect(lastAsked(fake, "Not run: the user said no: keep the build")).toBe(true)
+  expect(lastAsked(fake, 'Not run: the user said no: \\"keep the build')).toBe(true)
   const ceo = { kind: "user", name: CEO }
   expect(madeBy(c)).toEqual([["pool_commit", ceo], ["node_step", ceo]])
 })

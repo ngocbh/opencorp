@@ -1,6 +1,6 @@
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
 import { useTheme } from "../../context/theme"
-import type { AnswerRequest, Question } from "@opencorp/protocol"
+import type { AnswerRequest, DiscussionEntry, Question } from "@opencorp/protocol"
 import { useOffice } from "../../context/office"
 import { escFence, OfficeError, isMissingRoute, isNotImplemented } from "@opencorp/client"
 import { errorMessage } from "../../util/error"
@@ -42,11 +42,13 @@ export function QuestionCard(props: {
   // The card stays mounted while its question is replaced by a newer copy (a reconnect re-reads
   // it); keep the last copy for the moment the question goes before the card does.
   const question = createMemo<Question>((prev) => props.question ?? prev, props.question!)
-  // Whether this TUI's person may act on it: the office refuses anyone else.
-  const mine = createMemo(() => {
+  // This TUI's person.
+  const me = createMemo(() => {
     const session = office.state.sessions.find((s) => s.id === question().session_id)
-    return addressedTo(question(), office.person ?? sessionOwner(session, office.state.ceo))
+    return office.person ?? sessionOwner(session, office.state.ceo)
   })
+  // Whether they may act on it: the office refuses anyone else.
+  const mine = createMemo(() => addressedTo(question(), me()))
   const model = createMemo(() => (mine() ? cardModel(question()) : undefined))
   const [confirming, setConfirming] = createSignal(false)
 
@@ -61,6 +63,12 @@ export function QuestionCard(props: {
     return id ? (office.state.workItems[id] ?? fetched()) : undefined
   })
   const asker = createMemo(() => personLabel(office.state.people, question().asker))
+  /** Who said `entry` of an earlier discussion; one stored with no author may be anyone's. */
+  const speaker = (entry: DiscussionEntry) => {
+    if (entry.role === "assistant") return asker()
+    if (entry.author == null) return "someone"
+    return entry.author === me() ? "you" : `@${entry.author}`
+  }
   // The expired question this one carries the discussion of. The store holds only open
   // questions from the first load, so read it from the office when it isn't there.
   const [earlierFetched] = createResource(
@@ -238,7 +246,7 @@ export function QuestionCard(props: {
             <text fg={theme.warning}>{`From an earlier, expired question: ${display(q().question)}`}</text>
             <For each={q().discussion ?? []}>
               {(entry) => (
-                <text fg={theme.textMuted}>{`${entry.role === "user" ? "you" : asker()}: ${display(entry.text)}`}</text>
+                <text fg={theme.textMuted}>{`${speaker(entry)}: ${display(entry.text)}`}</text>
               )}
             </For>
           </box>

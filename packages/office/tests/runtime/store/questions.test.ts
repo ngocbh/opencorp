@@ -165,11 +165,25 @@ test("first answer wins", () => {
   expect(store.getQuestion(q.id)!.answer).toBe("first")
 })
 
+test("a discussion stored before its entries named their author still reads, and its question updates", () => {
+  const { store, sid } = withSession()
+  const q = store.addQuestion(question(sid))
+  const old = JSON.stringify([{ role: "user", text: "why?" }, { role: "assistant", text: "quota" }])
+  store.db.prepare("UPDATE questions SET discussion = ? WHERE id = ?").run(old, q.id)
+  const read = store.getQuestion(q.id)!
+  expect(read.discussion.map(({ role, author, text }) => [role, author ?? null, text])).toEqual([
+    ["user", null, "why?"],
+    ["assistant", null, "quota"],
+  ])
+  const said = { role: "user" as const, author: "lan", text: "so?" }
+  expect(store.updateQuestion(q.id, { discussion: [...read.discussion, said] }).discussion.at(-1)).toEqual(said)
+})
+
 test("update question fields", () => {
   const { store, sid } = withSession()
   const q = store.addQuestion(question(sid))
   const side = store.createSession(session())
-  const got = store.updateQuestion(q.id, { side_session_id: side.id, discussion: [{ role: "assistant", text: "hi" }] })
+  const got = store.updateQuestion(q.id, { side_session_id: side.id, discussion: [{ role: "assistant", author: null, text: "hi" }] })
   expect(got.side_session_id).toBe(side.id)
   expect(got.discussion[0]!.text).toBe("hi")
   expect(thrown(() => store.updateQuestion(q.id, { status: "answered" }))).toBeInstanceOf(StoreError)

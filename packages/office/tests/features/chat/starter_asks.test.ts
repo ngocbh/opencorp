@@ -87,7 +87,7 @@ function answering(q: QuestionRecord, answer = "Postgres") {
 
 /** The consult thread's reply once it has `answer`, by @`who`. */
 function done(answer = "Postgres", who = "minh") {
-  return { match: `@${who} answered: ${answer}`, content: "Done." }
+  return { match: `@${who} answered: \\"${answer}`, content: "Done." }
 }
 
 function office(fake: Awaited<ReturnType<typeof fakeLlm>>) {
@@ -270,7 +270,7 @@ test("a thread asks its starter chat: one message keyed by the question, which t
   const [answered] = await toolResults(h, chat.id)
   expect([answered!.name, answered!.isError, answered!.output]).toEqual([ANSWER_QUESTION_CALL, false, `answered question ${q.id}`])
   const [call] = await toolResults(h, thread.id)
-  expect(JSON.stringify(call)).toContain("@minh answered: Postgres")
+  expect(JSON.stringify(call)).toContain('@minh answered: \\"Postgres')
   await waitFor(() => texts(h, chat.id).includes("Noted."), { what: "the chat's turn on the thread's end" })
   await h.harness.end(chat.id)
 })

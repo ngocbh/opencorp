@@ -772,7 +772,7 @@ test("only the question's addressee answers it: anyone else is refused, and thei
   const answered = await actor.answer(q.id, "A", "text", { by: "lan" })
   expect([answered.answer, answered.answered_by]).toEqual(["A", "lan"])
   await waitFor(() => texts(o, sid).includes("Lan says A.") && status(o, sid) === "idle", { what: "the reply" })
-  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("@lan answered: A")
+  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain('@lan answered: \\"A')
 })
 
 test("a message answers the models open question", async () => {
@@ -789,7 +789,7 @@ test("a message answers the models open question", async () => {
   expect([got.status, got.answer, got.answer_kind, got.answered_by]).toEqual(["consumed", "A", "text", CEO])
   expect(o.jobs.at(-1)!.deliver).toMatchObject([{ op: "complete", call_id: q.call_id }])
   await waitFor(() => texts(o, sid).includes("A it is.") && status(o, sid) === "idle", { what: "the reply" })
-  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("@ngocbh answered: A")
+  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain('@ngocbh answered: \\"A')
   // The answer isn't a message of the transcript.
   expect(texts(o, sid, "user")).toEqual(["hi"])
 })

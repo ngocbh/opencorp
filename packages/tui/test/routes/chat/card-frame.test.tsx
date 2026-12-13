@@ -117,8 +117,11 @@ test("a carried card shows the earlier discussion, can send it back, and can dis
     question: "Which database?",
     status: "stale",
     discussion: [
-      { role: "user", text: "why Postgres?" },
+      { role: "user", author: "ngocbh", text: "why Postgres?" },
       { role: "assistant", text: "it scales past one node" },
+      { role: "user", author: "lan", text: "then yes" },
+      // Stored before entries had authors.
+      { role: "user", text: "which version?" },
     ],
   })
   const q = office.addQuestion({
@@ -135,6 +138,8 @@ test("a carried card shows the earlier discussion, can send it back, and can dis
         f.includes("From an earlier, expired question: Which database?") &&
         f.includes("you: why Postgres?") &&
         f.includes("@minh: it scales past one node") &&
+        f.includes("@lan: then yes") &&
+        f.includes("someone: which version?") &&
         f.includes("[Send discussion back]") &&
         f.includes("[Dismiss earlier discussion]"),
     )
@@ -163,7 +168,7 @@ test("a carried card with no discussion of its own can still send the earlier on
     session_id: s.id,
     question: "Which database?",
     status: "stale",
-    discussion: [{ role: "user", text: "why Postgres?" }],
+    discussion: [{ role: "user", author: "ngocbh", text: "why Postgres?" }],
   })
   const q = office.addQuestion({
     session_id: s.id,
@@ -264,7 +269,7 @@ test("a second dismiss or send back while the first is in flight sends nothing a
     session_id: s.id,
     question: "Which database?",
     status: "stale",
-    discussion: [{ role: "user", text: "why Postgres?" }],
+    discussion: [{ role: "user", author: "ngocbh", text: "why Postgres?" }],
   })
   const q = office.addQuestion({
     session_id: s.id,

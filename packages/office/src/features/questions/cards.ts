@@ -239,13 +239,14 @@ export class Cards {
     if (!note.isWellFormed()) throw new HarnessError(422, "invalid_answer", "the note must be valid text")
     // Queued at once, so a close waits for it; refused before anything is written.
     return this.#serial(async () => {
-      await this.#answerer(this.#open(questionId), by)
+      const author = await this.#answerer(this.#open(questionId), by)
       const current = this.snapshot(this.#open(questionId))
       if (current.discussion.length === 0 && !current.carried_from) {
         throw new HarnessError(422, "no_discussion", "chat about the question before sending it back")
       }
       if (strip(note)) {
-        this.store.updateQuestion(questionId, { discussion: [...current.discussion, { role: "user", text: note }] })
+        const said = { role: "user" as const, author, text: note }
+        this.store.updateQuestion(questionId, { discussion: [...current.discussion, said] })
       }
       return this.actor.answer(questionId, null, "sent_back", { by })
     })
@@ -422,7 +423,7 @@ export class Cards {
       .listQuestions({ sessionId: question.session_id })
       .filter((q) => q.id !== question.id && q.created_at <= question.created_at)
     const last = earlier.at(-1)
-    // Only between cards of one addressee: someone else's words must never reach this card's answer.
+    // Only between cards of one addressee: a discussion never reaches a card put to someone else.
     const same = last?.addressee === question.addressee && last?.addressee_session === question.addressee_session
     if (last !== undefined && same && last.status === "stale" && last.discussion.length > 0) {
       this.store.updateQuestion(question.id, { carried_from: last.id })

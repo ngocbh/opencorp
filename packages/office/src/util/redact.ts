@@ -271,6 +271,11 @@ export function oneLine(json: string): string {
   return json.replace(/[\x85\u2028\u2029]/g, (c) => hex4(c.charCodeAt(0)))
 }
 
+/** `value` as one line of JSON, so no text in it adds a line or ends its own quotes. */
+export function jsonLine(value: unknown): string {
+  return oneLine(pyJson(value))
+}
+
 const ALWAYS_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-~"
 const UTF8 = new TextEncoder()
 const PERCENT = Array.from({ length: 256 }, (_, byte) => "%" + byte.toString(16).toUpperCase().padStart(2, "0"))

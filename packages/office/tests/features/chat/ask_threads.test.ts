@@ -129,7 +129,7 @@ test.each([
   expect([answered.answer, answered.answer_kind, answered.answered_by]).toEqual(["Postgres, since v2.", "text", "kai"])
   await waitFor(() => h.store.getQuestion(q.id)!.status === "consumed", { what: "the answer taken" })
   const [call] = await toolResults(h, chat.id)
-  expect(JSON.stringify(call)).toContain("@kai answered: Postgres, since v2.")
+  expect(JSON.stringify(call)).toContain('@kai answered: \\"Postgres, since v2.')
   // Its run nests under the chat's run and the node whose call asked, and the thread keeps no result of its own.
   const [runId] = h.store.getSession(thread.id)!.run_ids
   const node = q.call_id!.slice(q.run_id.length + 1).split("/").slice(0, -2).join("/")
