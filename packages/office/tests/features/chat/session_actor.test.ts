@@ -7,7 +7,7 @@ import { stringify } from "yaml"
 import { AuthStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { inspectRun, iterRunRecords, type Message as RunMessage, type RunLogEntry } from "@ngocbh/yian/run"
 import { type Scheduler, SLEEP_CHUNK_MS } from "@ngocbh/yian/platform"
-import type { LiveEvent, Message } from "@opencorp/protocol"
+import { type LiveEvent, type Message, Question } from "@opencorp/protocol"
 import {
   type ActorContext,
   CHECK_MS,
@@ -19,6 +19,7 @@ import {
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { PING } from "../../../src/runtime/bus.ts"
+import { YES } from "../../../src/runtime/questions/approval.ts"
 import { ASK_QUESTION_CALL } from "../../../src/runtime/questions/ask.ts"
 import { INTERRUPTED, MAX_ANSWER_BYTES } from "../../../src/runtime/questions/format.ts"
 import {
@@ -29,7 +30,7 @@ import {
   NEW_MODEL,
   WORKER_STOPPED,
 } from "../../../src/runtime/runs/outcomes.ts"
-import { type QuestionRecord, StoreUnwritable } from "../../../src/runtime/store/store.ts"
+import { newId, type QuestionRecord, StoreUnwritable } from "../../../src/runtime/store/store.ts"
 import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
 import { type Delivery, MESSAGE_MOVED, STOP_REASON } from "../../../src/runtime/worker/job.ts"
@@ -1210,6 +1211,137 @@ test("an answer whose spawn failed goes with the next advance and is consumed", 
   await waitFor(() => o.office.store.getQuestion(q.id)!.status === "consumed", { what: "the answer taken" })
   await waitFor(() => texts(o, sid).includes("B it is.") && status(o, sid) === "idle", { what: "the reply" })
   expect(texts(o, sid, "user")).toEqual(["hi", "next"])
+})
+
+/** Adds an approval card for call `name` of `actor`'s run in session `sid`, as the gate stores one for a held call. */
+function heldCard(o: ChatOffice, actor: SessionActor, sid: string, name = "held"): QuestionRecord {
+  const t = new Date().toISOString()
+  const runId = actor.runId!
+  return o.office.store.addQuestion(
+    Question.parse({
+      id: newId(), session_id: sid, run_id: runId, node_id: null, call_id: `${runId}/${name}`, source: "approval",
+      asker: "minh", addressee: CEO, question: "rm -rf build", status: "open", created_at: t, updated_at: t,
+      approval: { kind: "command", tool: "terminal_run", action: "rm -rf build", reason: "Ask mode" },
+    }),
+  )
+}
+
+/** `askedOnce`, with the question answered on its card and an approval card approved: each answer is on its way to the
+ *  first worker, which replies to neither. `cards` are the statuses of the two. */
+async function answeredTwice(o: ChatOffice) {
+  const asked = await askedOnce(o)
+  const { actor, sid, q, first } = asked
+  const held = heldCard(o, actor, sid)
+  expect((await actor.answer(q.id, "A", "text")).status).toBe("answered")
+  expect((await actor.answer(held.id, YES, "option")).status).toBe("answered")
+  expect(first.deliveries.map((d) => d.op)).toEqual(["complete", "release"])
+  const cards = () => [q.id, held.id].map((id) => o.office.store.getQuestion(id)!.status)
+  return { ...asked, held, cards }
+}
+
+test("the answers a session that finishes took but its run never read go stale", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { workers, sid, first, cards } = await answeredTwice(o)
+  // Its worker dies twice, the retry given both answers again: the session fails.
+  first.handlers.exited(first.worker, 1)
+  await waitFor(() => workers.length === 2, { what: "the retry" })
+  expect(workers[1]!.job.deliver.map((d) => d.op)).toEqual(["complete", "release"])
+  expect(cards()).toEqual(["answered", "answered"])
+  workers[1]!.handlers.exited(workers[1]!.worker, 1)
+  await waitFor(() => status(o, sid) === "failed", { what: "the failure" })
+  expect(cards()).toEqual(["stale", "stale"])
+})
+
+test.each([
+  ["says the run took it", { seq: 9 }, "consumed"],
+  ["says the run had ended", { refused: "ended" }, "stale"],
+  ["exits without a word of it", null, "stale"],
+])("an answer on its way as its session finishes waits for the worker, which %s", async (_, reply, end) => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, first, cards } = await answeredTwice(o)
+  await actor.fail()
+  expect(status(o, sid)).toBe("failed")
+  // The approved command may have run: its card isn't called unanswered before the worker says.
+  expect(cards()).toEqual(["answered", "answered"])
+  if (reply !== null) for (const d of first.deliveries.slice(0, 2)) replyTo(first, d, reply)
+  first.handlers.exited(first.worker, 0)
+  await waitFor(() => cards().every((s) => s === end), { what: `the answers ${end}` })
+})
+
+test("Stop on an SOP thread leaves no answer its run never read", async () => {
+  const { h, workers, sid } = await scriptedThread(await fakeLlm())
+  const first = workers[0]!
+  const callId = `${first.job.run_id}/c1`
+  await first.handlers.toolCall(first.worker, "company", "ask_question", ASKED, callId)
+  const q = h.store.getQuestionByCall(callId)!
+  expect((await h.harness.answer(q.id, "A", "text")).status).toBe("answered")
+  await h.harness.end(sid)
+  expect(h.store.getSession(sid)!.status).toBe("ended")
+  first.handlers.exited(first.worker, 0)
+  await waitFor(() => h.store.getQuestion(q.id)!.status === "stale", { what: "the answer lost" })
+})
+
+test("a stored answer no delivery carries goes stale as its session finishes, as an open question does", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, q, first, runId, sid } = await askedOnce(o)
+  const held = heldCard(o, actor, sid)
+  first.handlers.result(first.worker, waitingResult(runId, [askWait(q.call_id!)]))
+  first.handlers.exited(first.worker, 0)
+  await waitFor(() => !actor.hasWorker, { what: "the worker to exit" })
+  // Stored with no complete sent, as when the answer's spawn failed.
+  o.office.store.answerQuestion(q.id, "A", "text", "office")
+  await actor.fail()
+  expect(o.office.store.getQuestion(q.id)!.status).toBe("stale")
+  // Answered as the session finished, before its end's hooks: refused, not taken and dropped.
+  await expect(actor.answer(held.id, YES, "option")).rejects.toMatchObject({ status: 409, code: "not_open" })
+})
+
+test("an answer held by a run found busy twice is kept, and goes with the next message", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, q, first, workers, runId, callId } = await askedOnce(o)
+  first.handlers.result(first.worker, waitingResult(runId, [askWait(callId)]))
+  first.handlers.exited(first.worker, 0)
+  await waitFor(() => !actor.hasWorker, { what: "the worker to exit" })
+  await actor.answer(q.id, "A", "text")
+  for (const n of [1, 2]) {
+    await waitFor(() => workers.length === n + 1, { what: `worker ${n + 1}` })
+    const { worker, handlers } = workers[n]!
+    handlers.error(worker, { type: "error", message: `RunBusyError: run ${runId} is running`, traceback: "" })
+    handlers.exited(worker, 1)
+  }
+  await waitFor(() => !actor.hasWorker, { what: "the retry to exit" })
+  await drained(actor)
+  // The run waits still, and its next run call reads the answer.
+  expect(o.office.store.getQuestion(q.id)!.status).toBe("answered")
+  const sent = actor.prompt("next")
+  await waitFor(() => workers.length === 4, { what: "the next run call" })
+  expect(workers[3]!.job.deliver).toMatchObject([{ op: "complete", call_id: callId }, { op: "send" }])
+  for (const [n, d] of workers[3]!.job.deliver.entries()) replyTo(workers[3]!, d, { seq: 20 + n })
+  await sent
+  expect(o.office.store.getQuestion(q.id)!.status).toBe("consumed")
+})
+
+test("an answer held at the cost cap goes stale as its run's reply fails, not only after a raise", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, q, first, runId } = await askedOnce(o)
+  o.office.store.updateSession(sid, { cost: 6 })
+  // Over the cap it waits for a job that only delivers.
+  expect((await actor.answer(q.id, "A", "text")).status).toBe("answered")
+  expect(first.deliveries).toEqual([])
+  first.handlers.result(first.worker, failedReply(runId))
+  first.handlers.exited(first.worker, 1)
+  await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the failed reply" })
+  // The run is over, and its fresh run waits for a raise.
+  expect(session(o, sid).run_ids).toEqual([runId])
+  expect(o.office.store.getQuestion(q.id)!.status).toBe("stale")
+})
+
+test("an office stop keeps an answer its run hasn't read, for the restart to send", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, cards } = await answeredTwice(o)
+  actor.close()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(cards()).toEqual(["answered", "answered"])
 })
 
 /** An office whose `slow` tool call never returns, recording what the actor's handlers answer each tool call with:

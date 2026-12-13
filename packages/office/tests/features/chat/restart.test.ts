@@ -917,18 +917,18 @@ test("fail on a session whose run yian ended writes no end reason", async () => 
   expect(o.office.store.getRun(old)?.endReason ?? null).toBeNull()
 })
 
-test("a question open on a run yian ended goes stale at restore and the session settles idle", async () => {
+test("a question on a run yian ended goes stale at restore, answered or not, and the session is idle", async () => {
   const o = await chatOffice(await fakeLlm())
   const { actor, sid, old } = await endedWhileLive(o)
   // An office that died before it handled the call's close left its card open and the session waiting on it.
   const t = now()
-  const open = o.office.store.addQuestion(
+  const asked = (name: string) => o.office.store.addQuestion(
     Question.parse({
       id: newId(),
       session_id: sid,
       run_id: old,
       node_id: null,
-      call_id: `${old}/ask`,
+      call_id: `${old}/${name}`,
       source: "ask_question",
       asker: "minh",
       addressee: CEO,
@@ -938,10 +938,14 @@ test("a question open on a run yian ended goes stale at restore and the session 
       updated_at: t,
     }),
   )
+  const open = asked("open")
+  // Nor did it hand the run an answer it had stored.
+  const unread = asked("unread")
+  o.office.store.answerQuestion(unread.id, "A", "text", { person: CEO })
   o.office.store.updateSession(sid, { status: "waiting", waiting_on: [CEO] })
   const before = o.kinds.length
   await actor.restore()
-  expect(o.office.store.getQuestion(open.id)!.status).toBe("stale")
+  expect([open, unread].map(({ id }) => o.office.store.getQuestion(id)!.status)).toEqual(["stale", "stale"])
   expect(state(o, sid)).toEqual({ status: "idle", waiting_on: [], capped: false })
   expect(o.kinds.length).toBe(before)
 })

@@ -3217,8 +3217,6 @@ export class SessionActor implements LiveCalls {
         }
         // A lost run's own turns are gone, so an older run's history would be stale context.
         seed = fresh.lost ? null : await this.#seed(session)
-        // Read before the replace moves `#runId`: the old run's stored answers no delivery carries.
-        const unread = this.#unreadAnswers(pendings)
         await this.#replace(session, spec, fresh.why, fresh.finished)
         // It starts on the session's model.
         this.#retell = false
@@ -3228,8 +3226,9 @@ export class SessionActor implements LiveCalls {
               "without them.",
           )
         }
-        pendings = this.#freshCarry(pendings, true)
-        for (const q of unread) this.#loseAnswer(q.id)
+        pendings = this.#freshCarry(pendings)
+        // `run` is still the old run's.
+        this.#loseAnswers(run.runId)
         // Its deliveries, which `close` answers through `#starting`.
         run = new WorkerRun(this.#runId!, "chat", pendings, [], this.#lateSend)
         this.#starting = run
@@ -3778,13 +3777,11 @@ export class SessionActor implements LiveCalls {
   /** What a fresh run carries of `pendings`, none of which its old run applied: the `send`s and `close`s, and a
    *  message's `complete` as the `send` it falls back on, which answers the complete's caller (the fresh run never
    *  asked the question). The rest (a card's `complete`, an `interrupt`, a `cancel`) is answered by the closing
-   *  rule. With `lose` (the old run has ended), the question of each `complete` not carried as itself loses its
-   *  answer, which no run read. */
-  #freshCarry(pendings: readonly Pending[], lose = false): Pending[] {
+   *  rule. */
+  #freshCarry(pendings: readonly Pending[]): Pending[] {
     const carry: Pending[] = []
     for (const p of pendings) {
       const op = p.delivery.op
-      if (lose && (op === "complete" || op === "release") && p.questionId !== null) this.#loseAnswer(p.questionId)
       if (p.told !== null) {
         // A fresh run starts on the session's model.
         p.resolve(undefined)
@@ -3827,10 +3824,24 @@ export class SessionActor implements LiveCalls {
     this.#staleQuestions(replaced)
   }
 
-  /** Marks the open questions of the ended or cancelled runs `runIds` stale; a failure is logged by its type. */
+  /** Run `runId` is over (ended, replaced, or its session's as that finished), so no run reads an answer to its calls
+   *  any more: each question of its answered and not consumed loses its answer, whatever dropped it (its delivery, a
+   *  spawn that failed). While the run can still be advanced nothing is lost: its next run call is given the answer
+   *  again (`#storedAnswers`), after an office stop too. An answer the worker that still runs it was given waits for
+   *  that worker's exit (`#callEnded`), since the run may have taken it: an approved command may have run. */
+  #loseAnswers(runId: string): void {
+    const given = new Set(this.#run?.given.map((p) => p.questionId))
+    for (const q of this.#ctx.store.listQuestions({ runId, status: "answered" })) {
+      if (q.call_id !== null && !given.has(q.id)) this.#loseAnswer(q.id)
+    }
+  }
+
+  /** Marks the questions of the runs `runIds`, which are over, stale: the open ones, and those answered whose answer no
+   *  run read (`#loseAnswers`); a failure is logged by its type. */
   #staleQuestions(runIds: readonly string[]): void {
     const { store } = this.#ctx
     for (const runId of runIds) {
+      this.#loseAnswers(runId)
       for (const question of store.listQuestions({ runId, status: "open" })) {
         try {
           store.setQuestionStatus(question.id, "stale")
@@ -4456,6 +4467,8 @@ export class SessionActor implements LiveCalls {
   #replied(run: WorkerRun, p: Pending): void {
     const reply = p.reply!
     const op = p.delivery.op
+    // Before the return: the session may have finished with the answer on its way (`#loseAnswers`).
+    if (p.questionId !== null && runHas(p, reply)) this.#consume(p.questionId)
     // A message a held fresh run carried was answered `queued` at once; it is still shown once taken.
     if (p.done && !(p.early && Object.hasOwn(reply, "seq") && !this.#finished)) return
     // A person's model action, which the run has: it shows nothing.
@@ -4474,7 +4487,6 @@ export class SessionActor implements LiveCalls {
       if (p.late && (wakesRun || closed.length > 0)) this.#readvance = true
       // A job that only delivers leaves the message for the next advance's take too.
       if (op === "send" && (p.late || run.worker?.job.advance === false)) this.#lateSend = true
-      if (p.questionId !== null) this.#consume(p.questionId)
       // The stored status is busy, and a message shown, before the caller hears back.
       this.#trySettle("after a reply")
       // An SOP thread has no transcript to show it in; one the run had from before is in its log already.
@@ -4687,6 +4699,8 @@ export class SessionActor implements LiveCalls {
     this.#spec?.claude?.cutCalls()
     this.#answerCalls()
     if (this.#finished) {
+      // Every reply it gave is handled: what it never took, no run will.
+      this.#staleQuestions([run.runId])
       // Its hard stop spawns under the session's id, so a parked worker goes first.
       const runIds = this.#stopAfterExit.splice(0)
       void this.#releaseParked()
@@ -5049,7 +5063,8 @@ export class SessionActor implements LiveCalls {
 
   /** Puts what a fresh run carries (`#freshCarry`) of the deliveries `run` never applied (no reply, refused
    *  `not_started`, or failed; a message answered early included) in front of `#next`; the sends it applied move
-   *  with the seed. Every other delivery it was given is answered by the closing rule. */
+   *  with the seed. Every other delivery it was given is answered by the closing rule. The run is over, so an
+   *  answer it never read is lost now (`#loseAnswers`): the fresh run may wait for a raise of the cost cap. */
   #carryFresh(run: WorkerRun): void {
     const unapplied = run.given.filter((p) => {
       const reply = p.reply
@@ -5062,6 +5077,7 @@ export class SessionActor implements LiveCalls {
     )
     // Filtered now, while the replies the closing rule reads are still there.
     this.#requeue(this.#freshCarry(unapplied))
+    this.#loseAnswers(run.runId)
   }
 
   /** Puts `carry` in front of `#next`, each one's reply from the worker that dropped it forgotten, so the next
@@ -5201,6 +5217,7 @@ export class SessionActor implements LiveCalls {
     } finally {
       const given = [...(run?.given ?? []), ...(this.#run?.given ?? []), ...this.#next.splice(0)]
       this.#answerRest(given, new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`))
+      if (runId !== null) this.#staleQuestions([runId])
       this.#stopRuns(!ended ? runId : null, this.#replaced.splice(0))
       // Once the run is quiet, its clients see what it never read as never sent.
       if (runId !== null && !this.#thread) void this.#stopped.then(() => this.#showUnsent(runId))
@@ -5449,8 +5466,8 @@ export class SessionActor implements LiveCalls {
    * The closing rule: answers each of `pendings` that has no answer yet and isn't carried. A held `not_started` is
    * `503 cant_wake`, a held failure `failure` (by default `503 cant_wake` naming its type); a lost `interrupt` or
    * `cancel` (not carried: its worker returned a result, a fresh run replaced the run, or the session finished), or
-   * a dropped `complete` of a card's answer (its question stays answered), is resolved; any other delivery with no
-   * reply, a message's `complete` included, gets `fallback`.
+   * a dropped `complete` of a card's answer (its question stays answered until the run takes it or is over,
+   * `#loseAnswers`), is resolved; any other delivery with no reply, a message's `complete` included, gets `fallback`.
    */
   #answerRest(pendings: readonly Pending[], fallback: HarnessError, failure?: HarnessError): void {
     for (const p of pendings) {
