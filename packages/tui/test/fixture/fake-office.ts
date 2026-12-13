@@ -1977,8 +1977,10 @@ export function createFakeOffice(
           side = newSession({ person: q.asker, cwd, kind: "side", question_id: q.id })
           updateQuestion({ ...q, side_session_id: side.id, updated_at: now() })
         } else if (!LIVE.includes(side.status) || side.status === "ending") {
-          // The office waits for an ending side session's end, then starts it again.
-          setStatus(side.id, "idle")
+          // The office waits for an ending side session's end, then starts it again: at its cap it waits for a raise.
+          const capped = (side.cost ?? 0) >= (side.cost_cap_usd ?? Infinity)
+          if (capped) upsertSession({ ...side, status: "waiting", waiting_on: [human()], capped, updated_at: now() })
+          else setStatus(side.id, "idle")
         }
         turn(side.id, body)
         return Response.json(servedSession(session(side.id)))

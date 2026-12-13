@@ -4,6 +4,9 @@ import { DialogPrompt } from "../ui/dialog-prompt"
 import { useToast } from "../ui/toast"
 import { errorMessage } from "../util/error"
 
+/** What a person is told of a message they sent a chat at its cost cap. */
+export const WAITS_FOR_CAP = "This message waits until the cost cap is raised (/cost-cap)"
+
 /** The text typed after `/cost-cap`, in any case ("" for the bare command), or undefined when `text` isn't that
  * command. */
 export function costCapArgument(text: string): string | undefined {

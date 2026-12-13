@@ -1695,7 +1695,8 @@ test("a side chat reopened at its cap gets no turn until its cap is raised", asy
   // Its cost so far stays with the session it reopens.
   h.store.updateSession(side.id, { cost: 6 })
   const again = await h.office.cards!.openSide(q.id, "how often?")
-  expect(again.id).toBe(side.id)
+  // As it is served: the TUI then says the message waits for the cap.
+  expect(again).toMatchObject({ id: side.id, capped: true })
   await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
   expect(fake.requests()).toHaveLength(2)
   await h.harness.setCostCap(side.id, 20, { by: CEO })

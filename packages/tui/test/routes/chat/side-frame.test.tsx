@@ -436,6 +436,31 @@ test("a message the side session refuses as ending goes again through the side r
   }
 })
 
+test.each([
+  ["reopened", { status: "ended" as const }, "ended"],
+  ["live", { status: "waiting" as const, waiting_on: ["ngocbh"], capped: true }, "cost cap reached"],
+])("a message to a %s side chat at its cap says it waits for the cap", async (_, state, shown) => {
+  const office = createFakeOffice()
+  const s = office.state.sessions[0]
+  const side = { ...s, id: office.nextId(), kind: "side" as const, cost: 1, cost_cap_usd: 1, ...state }
+  office.state.sessions.push(side)
+  office.state.messages[side.id] = []
+  office.addQuestion({ session_id: s.id, question: "Deploy now?", options: ["yes", "no"], side_session_id: side.id })
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  try {
+    await app.until((f) => f.includes("Deploy now?"))
+    app.input.pressKey("o", { ctrl: true })
+    await app.until((f) => f.includes(`Side chat with @minh · ${shown}`))
+    app.input.typeText("still there?")
+    app.input.pressEnter()
+    await app.until((f) => f.includes("waits until the cost cap is raised"))
+    expect(app.frame()).toContain("Side chat with @minh · cost cap reached")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("/cost-cap 20 in a side chat raises the side session's cap and sends nothing to the model", async () => {
   const office = createFakeOffice()
   const s = office.state.sessions[0]

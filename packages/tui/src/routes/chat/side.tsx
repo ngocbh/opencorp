@@ -10,7 +10,7 @@ import { useToast } from "../../ui/toast"
 import { escFence, OfficeError, OfficeUnavailable, isNotImplemented, isNotYourChat, statusLabel } from "@opencorp/client"
 import { errorMessage } from "../../util/error"
 import { interruptible, LIVE } from "../../util/status"
-import { costCapArgument, dollars, useCostCap } from "../../component/cost-cap"
+import { costCapArgument, dollars, useCostCap, WAITS_FOR_CAP } from "../../component/cost-cap"
 import { personLabel } from "../../util/transcript"
 import { leaveBindings } from "./leave"
 import { display } from "../../util/printable"
@@ -141,6 +141,9 @@ export function SideChat(props: {
           // Cleared once the office has the message, so a failed load can't leave it to be sent twice.
           // The view may have closed meanwhile; an edit made since stays.
           if (textarea && !textarea.isDestroyed && textarea.plainText.trim() === text) textarea.setText("")
+          // A side chat at its cap holds the message until someone raises the cap.
+          const at = side ?? office.state.sessions.find((x) => x.id === s?.id)
+          if (at?.capped) toast.show({ message: WAITS_FOR_CAP, variant: "warning" })
           if (side) return office.syncSession(side.id).catch(fail)
         },
         (error) => {
