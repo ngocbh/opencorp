@@ -1762,9 +1762,9 @@ test("a raise while a side chat reopens at its cap keeps its messages in order, 
   await answeredInOrder(h, fake, side.id)
 })
 
-test("a side chat reopened at its cap keeps what it carries when its worker dies as its run starts", async () => {
-  const fake = await fakeLlm()
-  const { h, q, side } = await endedAtCap(fake)
+/** Kills `h`'s next worker as its run starts, before it is given what it carries; the returned function says whether
+ *  it has. */
+function killAtStart(h: Harness): () => boolean {
   const spawn = h.registry.spawn.bind(h.registry)
   let killed = false
   h.registry.spawn = (job, dir, handlers, options) => {
@@ -1778,12 +1778,27 @@ test("a side chat reopened at its cap keeps what it carries when its worker dies
     }
     return spawn(job, dir, handlers, options)
   }
-  await h.office.cards!.openSide(q.id, "how often?")
-  await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
-  expect([killed, fake.requests().length]).toEqual([true, 3])
-  await h.harness.setCostCap(side.id, 20, { by: CEO })
-  await answeredInOrder(h, fake, side.id)
-})
+  return () => killed
+}
+
+test.each([false, true])(
+  "a side chat reopened at its cap keeps what it carries when its worker dies as its run starts [restart %p]",
+  async (restart) => {
+    const fake = await fakeLlm()
+    const { h, q, side } = await endedAtCap(fake)
+    const killed = killAtStart(h)
+    await h.office.cards!.openSide(q.id, "how often?")
+    await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
+    if (restart) {
+      await h.reopen()
+      await h.harness.restore()
+      await waitFor(() => !running(h.registry, side.id), { what: "the restore" })
+    }
+    expect([killed(), fake.requests().length]).toEqual([true, 3])
+    await h.harness.setCostCap(side.id, 20, { by: CEO })
+    await answeredInOrder(h, fake, side.id)
+  },
+)
 
 test("a side chat with no cap anywhere never stops for cost", async () => {
   const fake = await fakeLlm()

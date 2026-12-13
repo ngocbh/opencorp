@@ -1412,8 +1412,9 @@ export function withdrawnSends(log: string, inbox: string, { named = false }: { 
     })
 }
 
-/** The key the send at `seq` of run `runId` goes back to it under once the cost cap's cut took it back. */
-export function capHeldKey(runId: string, seq: number): string {
+/** The key the send at `seq` of run `runId` goes back to it under once the cost cap's cut took it back; with no `seq`,
+ *  what all of the run's begin with. */
+export function capHeldKey(runId: string, seq: number | ""): string {
   return `cap_held:${runId}:${seq}`
 }
 

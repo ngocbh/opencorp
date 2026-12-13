@@ -70,9 +70,9 @@ asked can be answered again. The first pick of an OpenAI model waits a moment wh
 A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in
 `company.yaml`; a side chat's is `defaults.side_chat_cost_cap_usd`). A chat stops at its cap and waits on your
 employee's manager, who gets a work item to raise it. The reply at work is cut (it shows interrupted), and the messages
-it hadn't read yet wait with any sent since, as do your employee's background notes; a side chat opened again at its cap
-holds them too. The commands and Codex or Claude Code turns already in the background finish, and the work item names
-them; no new one starts until the cap is raised.
+it hadn't read yet wait with any sent since, as do your employee's background notes, through an office restart too; a
+side chat opened again at its cap holds them too. The commands and Codex or Claude Code turns already in the background
+finish, and the work item names them; no new one starts until the cap is raised.
 Only spend on a key counts toward the cap, never a subscription's. `/cost-cap` sets a new cap, above that spend so far:
 one turn then answers what waited, and a cut reply with nothing waiting stays cut. Only whoever opened the chat, or
 your employee's manager, may set it. A chat that ends at its cap keeps each message your employee never read, marked
