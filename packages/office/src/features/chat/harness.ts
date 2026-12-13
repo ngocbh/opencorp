@@ -1749,7 +1749,7 @@ export class ChatHarness implements SessionHarness {
 
   /** What waits, or waited as it ended, for `session`'s held fresh run (`readHeld`). */
   #held(session: SessionRecord): Held {
-    return readHeld(this.office.paths.sessionDir(session.id))
+    return readHeld(this.office.paths.sessionDir(session.id), (line) => this.log(`session ${session.id}: ${line}`))
   }
 
   /**

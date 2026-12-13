@@ -5,6 +5,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { z } from "zod"
 import { DeliveryBy } from "../../runtime/worker/job.ts"
+import { errorName } from "../../runtime/worker/rpc.ts"
 import { replaceFile } from "../../util/private_files.ts"
 
 /**
@@ -109,14 +110,24 @@ export type HeldSend = z.output<typeof HeldSend>
 /** The file in a session's folder that holds its `Held`. */
 const HELD = "held.json"
 
-/** What waits for a held fresh run, as session folder `folder` records it; nothing when the file is missing or isn't
- *  such a record. */
-export function readHeld(folder: string): Held {
+/** What waits for a held fresh run, as session folder `folder` records it; nothing when the file is missing. One that
+ *  can't be read or isn't such a record may hold people's messages: it is set aside under another name, so no later
+ *  record replaces it, `log` is told, and it reads as nothing. */
+export function readHeld(folder: string, log: (line: string) => void): Held {
+  const file = path.join(folder, HELD)
   try {
-    const parsed = Held.safeParse(JSON.parse(fs.readFileSync(path.join(folder, HELD), "utf8")))
-    if (parsed.success) return parsed.data
-  } catch {
-    // As one that isn't a record.
+    return Held.parse(JSON.parse(fs.readFileSync(file, "utf8")))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      const aside = `${file}.${Date.now()}`
+      log(`its record of messages that wait can't be read (${errorName(error)}) and is set aside as ${aside}`)
+      try {
+        fs.renameSync(file, aside)
+      } catch (failed) {
+        // Nothing can replace it in such a folder either.
+        log(`that file can't be renamed (${errorName(failed)})`)
+      }
+    }
   }
   return { sends: [], seed: null, ended: false }
 }

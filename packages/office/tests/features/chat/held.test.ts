@@ -135,15 +135,92 @@ test("a message its run took as the office died is never sent again, one its per
 
 test("a message that can't be recorded is refused, and never sent", async () => {
   const { h, id, record } = await heldFor("a switch")
-  // Nothing can replace a folder by a file.
-  fs.mkdirSync(record)
+  fs.chmodSync(path.dirname(record), 0o500)
   const refused = await h.harness.prompt(id, "rome").then(String, ({ status, code }: HarnessError) => `${status} ${code}`)
+  fs.chmodSync(path.dirname(record), 0o700)
   expect(refused).toBe("503 cant_wake")
-  fs.rmdirSync(record)
   expect(await h.harness.prompt(id, "oslo")).toBe("queued")
   await h.harness.setCostCap(id, 100, { by: CEO })
   await waitFor(() => texts(h, id).includes("Here.") && status(h, id) === "idle", { what: "the reply" })
   expect(await sent(h, id)).toEqual([["oslo", CEO]])
+})
+
+/** Raises chat `sid`'s cap; the messages of `fake`'s first request after its `asked`th, once the chat rests. */
+async function raised(h: HarnessOffice, fake: Fake, sid: string, asked: number): Promise<string> {
+  await h.harness.setCostCap(sid, 10_000, { by: CEO })
+  await waitFor(() => fake.requests().length > asked && status(h, sid) === "idle" && !running(h.registry, sid), {
+    what: "the replies after the raise",
+  })
+  return JSON.stringify(fake.requests()[asked]!.messages)
+}
+
+/** How often `text` holds each of `words`. */
+const times = (text: string, words: string[]) => words.map((word) => text.split(word).length - 1)
+
+test.each(["current", "older"])("a chat whose %s run's log can't be read still restores and sends", async (which) => {
+  const { fake, h, id } = await heldFor("a failed reply")
+  if (which === "older") {
+    // A second run, and a fresh one held for its failed reply.
+    expect(await h.harness.prompt(id, "bern")).toBe("queued")
+    await raised(h, fake, id, 1)
+    for (const text of ["Again.", "Once more."]) {
+      await h.harness.prompt(id, "and?")
+      await waitFor(() => texts(h, id).includes(text) && status(h, id) === "idle", { what: text })
+    }
+    fake.script({ error: 500, hold: true }, { content: "At last." })
+    const asked = fake.requests().length
+    await h.harness.prompt(id, "again")
+    await fake.waitForRequests(asked + 1)
+    h.store.updateSession(id, { cost_cap_usd: 5, cost: 6 })
+    fake.release()
+    await waitFor(() => status(h, id) === "waiting" && !running(h.registry, id), { what: "the second failed reply" })
+  }
+  expect(await h.harness.prompt(id, "rome")).toBe("queued")
+  const runs = h.store.getSession(id)!.run_ids
+  expect(runs).toHaveLength(which === "older" ? 2 : 1)
+  await h.reopen()
+  const log = path.join(h.office.paths.runs, runs[0]!, "log.jsonl")
+  fs.renameSync(log, `${log}.gone`)
+  fs.mkdirSync(log)
+  await h.harness.restore()
+  const asked = fake.requests().length
+  expect(times(await raised(h, fake, id, asked), ["rome"])).toEqual([1])
+  expect(h.logs.filter((line) => line.includes("can't be restored"))).toEqual([])
+  const unread = h.logs.filter((line) => line.includes("whether it has a message that waits"))
+  expect(unread).toHaveLength(which === "older" ? 0 : 1)
+})
+
+test("a record that can't be read is set aside and logged, and no message writes over it", async () => {
+  const { fake, h, id, record, asked } = await heldFor("a switch")
+  const folder = path.dirname(record)
+  const aside = () => fs.readdirSync(folder).filter((name) => name.startsWith("held.json."))
+  await h.harness.prompt(id, "rome")
+  fs.chmodSync(record, 0)
+  // The message that finds it so records what waits again with its own.
+  expect(await h.harness.prompt(id, "oslo")).toBe("queued")
+  expect(times(fs.readFileSync(record, "utf8"), ["rome", "oslo"])).toEqual([1, 1])
+  expect(aside()).toHaveLength(1)
+  expect(h.logs.filter((line) => line.includes("set aside"))).toHaveLength(1)
+  fs.writeFileSync(record, '{"sends": [{"text": "rome, cut')
+  await h.reopen()
+  await h.harness.restore()
+  expect(h.logs.filter((line) => line.includes("set aside"))).toHaveLength(2)
+  expect(aside()).toHaveLength(2)
+  expect(fs.readFileSync(path.join(folder, aside().sort()[1]!), "utf8")).toEndWith("rome, cut")
+  expect(await h.harness.prompt(id, "lima")).toBe("queued")
+  expect(times(await raised(h, fake, id, asked), ["lima"])).toEqual([1])
+})
+
+test("a held message whose image is gone reaches the model with a word that it is", async () => {
+  const { fake, h, id, record, asked } = await heldFor("a switch")
+  await h.harness.prompt(id, "lima", { images: [IMAGE] })
+  await h.harness.prompt(id, "oslo")
+  fs.rmSync(path.join(path.dirname(runLog(h, id)), "media"), { recursive: true })
+  const words = ["lima", "[image unavailable: its file is gone]", "oslo"]
+  expect(times(await raised(h, fake, id, asked), words)).toEqual([1, 1, 1])
+  expect((await sent(h, id)).map(([text]) => text)).toEqual(["lima", "oslo"])
+  expect(h.logs.filter((line) => line.includes("image is gone"))).toHaveLength(1)
+  expect(fs.existsSync(record)).toBe(false)
 })
 
 const NOT_SENT = "the chat ended over its cost cap"

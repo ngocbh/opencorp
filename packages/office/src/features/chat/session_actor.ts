@@ -82,7 +82,7 @@ import {
   type WorkerHandlers,
   type OfficeGatedCall,
 } from "../../runtime/worker/rpc.ts"
-import { RunMedia, type Stored } from "../../runtime/worker/media.ts"
+import { noteGone, RunMedia, type Stored } from "../../runtime/worker/media.ts"
 import { RegistryClosed, type Worker, workerEnv } from "../../runtime/worker/spawn.ts"
 import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import {
@@ -2307,10 +2307,10 @@ export class SessionActor implements LiveCalls {
       // An Esc's hold outlasts the office: nothing the restore starts answers a note before a person speaks. A thread,
       // which may never hear from one, has none.
       this.#hushed = !this.#thread && readNotesHeld(this.#ctx.paths.sessionDir(this.sessionId))
-      // Ahead of any run call, which takes them along.
-      const held = this.#heldAgain()
-      this.#next.push(...held)
       try {
+        // Ahead of any run call, which takes them along.
+        const held = this.#heldAgain()
+        this.#next.push(...held)
         await this.#restore()
         // A start queued, or queued again here, asks for its slot within the restore, so the starts keep their order.
         if (this.#unadmitted) await this.#admit()
@@ -2899,7 +2899,7 @@ export class SessionActor implements LiveCalls {
       run.given.push(p)
       let sent: boolean
       try {
-        sent = await run.worker.deliver(p.delivery)
+        sent = await run.worker.deliver(this.#giveable(p))
       } catch (error) {
         run.given.splice(run.given.indexOf(p), 1)
         this.#log(`session ${this.sessionId}: a ${p.delivery.op} can't be sent (${errorName(error)})`)
@@ -3351,7 +3351,7 @@ export class SessionActor implements LiveCalls {
           ? { model: given === null && model !== null ? this.#modelChoice(provider, model) : null }
           : {}),
         seed,
-        deliver: pendings.map((p) => p.delivery),
+        deliver: pendings.map((p) => this.#giveable(p)),
         advance,
         keep: this.#keepMs() > 0,
         holdNotes: this.#holdsNotes(),
@@ -3896,8 +3896,9 @@ export class SessionActor implements LiveCalls {
 
   /** Answers each message of `pendings`, which wait for the held fresh run, `queued` once the session's folder records
    *  it, keyed and its images written into the current run, so an office stop loses none (`#heldAgain`); returns those
-   *  that go on waiting. A message that can't be recorded is refused `503 cant_wake`. One the cap's cut took back needs
-   *  no record of its own: the run's log keeps it (`#takenBack`). */
+   *  that go on waiting. One answered before is recorded again when the record lost it (`readHeld`). A message that
+   *  can't be recorded is refused `503 cant_wake`. One the cap's cut took back needs no record of its own: the run's
+   *  log keeps it (`#takenBack`). */
   #hold(pendings: Pending[]): Pending[] {
     const runId = this.#runId!
     const log = this.#logOf(runId)
@@ -3905,8 +3906,9 @@ export class SessionActor implements LiveCalls {
     try {
       const { sends } = this.#held()
       const before = sends.length
-      for (const p of fresh) {
-        const { id, op, ...send } = p.delivery as Extract<Delivery, { op: "send" }>
+      for (const p of pendings) {
+        if (p.delivery.op !== "send") continue
+        const { id, op, ...send } = p.delivery
         if (send.key?.startsWith(capHeldKey(runId, ""))) continue
         const key = send.key ?? `held:${id}`
         const from = send.from ?? log
@@ -3932,17 +3934,44 @@ export class SessionActor implements LiveCalls {
     return pendings
   }
 
+  /** `p`'s delivery as a run is given it: a message that waited for a held fresh run says so, logged, where an image of
+   *  it is gone since, rather than never reach the run. */
+  #giveable(p: Pending): Delivery {
+    const { delivery } = p
+    if (!p.early || delivery.op !== "send" || delivery.from === undefined) return delivery
+    const event = noteGone(delivery.event, delivery.from)
+    if (event === delivery.event) return delivery
+    this.#log(`session ${this.sessionId}: a message that waited goes without an image of it: the image is gone`)
+    p.delivery = { ...delivery, event }
+    return p.delivery
+  }
+
   /** At restore, or as an ended session starts again, the messages recorded for a held fresh run (`#hold`) that no
-   *  run of the session has, by their keys in its runs' logs, as they waited. Those a run has, read or taken back
-   *  since, leave the record. */
+   *  run of the session has, by their keys in its runs' logs from the one each waited behind on, as they waited.
+   *  Those a run has, read or taken back since, leave the record. One that may be in a log that can't be read stays:
+   *  the run it goes to takes a key it has once, so it is read twice only if a run of such a log had read it. */
   #heldAgain(): Pending[] {
     const { sends, ended } = this.#held()
     const session = this.#ctx.store.getSession(this.sessionId)
     if (session === undefined || !LIVE.includes(session.status)) return []
     // It is open again, or the office stopped before it stored that end.
     if (ended) this.#recordHeld({ ended: false })
-    const has = (key: string) => session.run_ids.some((id) => this.#ctx.transcript.keyed(id, key))
-    const waiting = sends.filter((send) => !has(send.key))
+    const unreadable = new Set<string>()
+    const has = (id: string, key: string) => {
+      if (unreadable.has(id)) return false
+      try {
+        return this.#ctx.transcript.keyed(id, key)
+      } catch (error) {
+        unreadable.add(id)
+        const why = errorName(error)
+        this.#log(`session ${this.sessionId}: run ${id} can't be read for whether it has a message that waits (${why})`)
+        return false
+      }
+    }
+    const waiting = sends.filter(({ key, from }) => {
+      const at = Math.max(0, session.run_ids.indexOf(path.basename(path.dirname(from))))
+      return !session.run_ids.slice(at).some((id) => has(id, key))
+    })
     if (waiting.length < sends.length) this.#recordHeld({ sends: waiting })
     return waiting.map(({ at: _at, ...send }) => {
       const p = new Pending({ id: newId(), op: "send", ...send })
@@ -3954,7 +3983,8 @@ export class SessionActor implements LiveCalls {
 
   /** What waits for a held fresh run, as the session's folder records it (`readHeld`). */
   #held(): Held {
-    return readHeld(this.#ctx.paths.sessionDir(this.sessionId))
+    const folder = this.#ctx.paths.sessionDir(this.sessionId)
+    return readHeld(folder, (line) => this.#log(`session ${this.sessionId}: ${line}`))
   }
 
   /** Records `change` of what waits for a held fresh run. A record that can't be written is logged: the next start
@@ -4620,8 +4650,10 @@ export class SessionActor implements LiveCalls {
     const op = p.delivery.op
     // Before the return: the session may have finished with the answer on its way (`#loseAnswers`).
     if (p.questionId !== null && runHas(p, reply)) this.#consume(p.questionId)
-    // A run has the message, or refused it for good: an office restart sends it no more.
-    if (p.early && reply.refused !== "not_started" && typeof reply.failed !== "string") {
+    if (p.early && typeof reply.failed === "string") {
+      this.#log(`session ${this.sessionId}: a message that waited wasn't given to its run (${reply.failed})`)
+    } else if (p.early && reply.refused !== "not_started") {
+      // A run has the message, or refused it for good: an office restart sends it no more.
       const { key } = p.delivery as Extract<Delivery, { op: "send" }>
       this.#recordHeld({ sends: this.#held().sends.filter((held) => held.key !== key) })
     }
