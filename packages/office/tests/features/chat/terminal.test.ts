@@ -8,9 +8,9 @@ import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from
 import { stringify } from "yaml"
 import type { Instrument, ToolPart } from "@opencorp/protocol"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
-import { EmployeeTerminal } from "../../../src/features/chat/terminal.ts"
+import { EmployeeTerminal, recordedCommand } from "../../../src/features/chat/terminal.ts"
 import { sessionOption } from "../../../src/runtime/questions/approval.ts"
-import { readRecord } from "../../../src/tools/terminal/record.ts"
+import { InstrumentRecord, readRecord } from "../../../src/tools/terminal/record.ts"
 import { decidedFor } from "../../../src/tools/terminal/terminal.ts"
 import { Instruments } from "../../../src/runtime/sessions/instruments.ts"
 import { CEO } from "../../server/helpers.ts"
@@ -360,4 +360,26 @@ sandboxed("terminal_type into the workspace shell is refused", async () => {
   await replied(h, id, "It takes no input.")
   expect(result(fake, "call_type")).toMatchObject({ shell: "shell 1", refused: "this shell takes no input" })
   expect(h.store.listQuestions({ sessionId: id })).toEqual([])
+})
+
+test("a call's recorded command is found by its id; none holding it means it never started, unless a record can't be read", () => {
+  const folder = tempDir()
+  const records = path.join(folder, "terminal")
+  // No shell yet, so no folder.
+  expect(recordedCommand(folder, "r/n/1/0")).toBeNull()
+  fs.mkdirSync(records, { mode: 0o700 })
+  const record = new InstrumentRecord(path.join(records, "sh_1"), {
+    id: "sh_1", name: "shell 1", kind: "terminal", profile: "workspace", driver: "minh", started: "2026-12-13T00:00:00Z",
+  })
+  record.command("make all", "minh", "r/n/1/0")
+  expect(recordedCommand(folder, "r/n/1/0")).toMatchObject({ shell: "shell 1", command: { command: "make all" } })
+  expect(recordedCommand(folder, "r/n/2/0")).toBeNull()
+  // One that can't be read, or has no meta.json, may hold the call.
+  const broken = path.join(records, "sh_2")
+  fs.mkdirSync(broken, { mode: 0o700 })
+  expect(recordedCommand(folder, "r/n/2/0")).toBeUndefined()
+  fs.writeFileSync(path.join(broken, "meta.json"), "{")
+  expect(recordedCommand(folder, "r/n/2/0")).toBeUndefined()
+  expect(recordedCommand(folder, "r/n/1/0")).toMatchObject({ shell: "shell 1" })
+  record.end("ended")
 })

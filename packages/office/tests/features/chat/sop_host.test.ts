@@ -2,8 +2,9 @@
  *  as its call, and status, message and stop, which reach only the threads started below the calling thread. */
 import fs from "node:fs"
 import path from "node:path"
-import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { parse, stringify } from "yaml"
+import { Sops } from "../../../src/features/chat/sop_host.ts"
 import { alwaysOption, YES } from "../../../src/runtime/questions/approval.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
@@ -312,6 +313,38 @@ test("the employee's sop_start held by an ask rule waits on its person's card: Y
   await waitFor(() => texts(h, chat.id).includes("Not started.") && status(h, chat.id) === "idle", { what: "the refusal" })
   expect(h.store.listSessions({ kind: "sop" })).toHaveLength(1)
   for (const s of [chat, thread!]) await h.harness.end(s.id)
+})
+
+test("an sop_start a crash cut off after it started its thread isn't sent again in ask mode, and the employee reads that it may have run", async () => {
+  const fake = await fakeLlm()
+  fake.script(
+    { match: "start a review", tool_calls: [{ name: "sop_start", arguments: { sop: "review", inputs: { change: "PR 1" } } }] },
+    { match: "You work in the office alongside", content: "I'll look for it first." },
+  )
+  // The office starts the thread, and its worker dies before it hears so.
+  const original = Sops.prototype.start
+  const spy = spyOn(Sops.prototype, "start").mockImplementation(async function (this: Sops, ...args) {
+    await original.apply(this, args)
+    return new Promise(() => {})
+  })
+  onTestFinished(() => spy.mockRestore())
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  expect(h.store.getSession(chat.id)!.mode).toBe("auto")
+  await h.harness.prompt(chat.id, "start a review", { by: CEO })
+  const thread = await waitFor(() => h.store.listSessions({ kind: "sop" })[0], { what: "the thread" })
+  await h.harness.setMode(chat.id, "ask", { by: CEO })
+  h.registry.get(chat.id)!.kill()
+  await waitFor(() => texts(h, chat.id).includes("I'll look for it first.") && status(h, chat.id) === "idle", {
+    what: "the reply",
+  })
+  expect(h.store.listSessions({ kind: "sop" }).map((s) => s.id)).toEqual([thread.id])
+  const asked = JSON.stringify(fake.requests().at(-1)!.messages)
+  expect(asked).toContain(
+    "This call was cut off and may have run; it wasn't sent again: it now needs approval. Check what it did before you make it again.",
+  )
+  expect(asked).not.toContain("Not run")
+  for (const s of [chat, thread]) await h.harness.end(s.id)
 })
 
 test("a start typed in a chat by anyone but its approver is outside the chat's subtree, its own starts too; the approver's and the employee's are inside", async () => {

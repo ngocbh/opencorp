@@ -3,7 +3,8 @@
 import { expect, test } from "bun:test"
 import type { ToolSource } from "@ngocbh/yian/tools"
 import {
-  afterCheck, type CallDecision, CUT_OFF, decideCall, decideSopStart, MAX_CHECK_BYTES, resent, type ToolCall, toolCard,
+  afterCheck, type CallDecision, CUT_OFF, decideCall, decideSopStart, MAX_CHECK_BYTES, resent, type Resent,
+  type ToolCall, toolCard,
 } from "../../../src/runtime/permissions/gate.ts"
 import { type Mode, MODES, type Rule } from "../../../src/runtime/permissions/policy.ts"
 
@@ -220,19 +221,64 @@ test("a call sent again after a stop or crash is decided as any other: its first
   }
 })
 
+/** What the office knows of a call sent again: nothing, or `known`. */
+const knowing = (known: Partial<Resent> = {}): Resent => ({ released: false, unstarted: false, no: null, ...known })
+
+/** What the model reads for a call that may have run and wasn't sent again because of `why`. */
+const MAYBE = (why: string) =>
+  `This call was cut off and may have run; it wasn't sent again: ${why} Check what it did before you make it again.`
+
 test("a call sent again that would ask runs only when its first try was released; else it is refused", () => {
   const asked: CallDecision = { verdict: "ask", reason: "Ask mode", rules: [] }
   const check = decideCall(call(MCP), { mode: "auto", rules: [], blocked: null })
+  const no = 'Not run: @ngocbh said no: "use staging"'
   for (const decision of [asked, check]) {
-    expect(resent(decision, false)).toEqual({ verdict: "refuse", reason: CUT_OFF })
-    expect(resent(decision, true)).toEqual(run("released before a stop or crash cut it off"))
+    expect(resent(decision, knowing())).toEqual({ verdict: "refuse", reason: MAYBE("it now needs approval.") })
+    expect(resent(decision, knowing({ unstarted: true }))).toEqual({ verdict: "refuse", reason: CUT_OFF })
+    // The approver's No to an earlier call of its reply is why, where there is one.
+    expect(resent(decision, knowing({ no }))).toEqual({ verdict: "refuse", reason: MAYBE('@ngocbh said no: "use staging".') })
+    expect(resent(decision, knowing({ no, unstarted: true }))).toEqual({ verdict: "refuse", reason: no })
+    for (const each of [null, no]) {
+      expect(resent(decision, knowing({ released: true, no: each }))).toEqual(run("released before a stop or crash cut it off"))
+    }
   }
   expect(CUT_OFF).toBe("Not run: it was cut off before it was approved.")
-  // A run or a refusal stands, released or not.
-  for (const released of [false, true]) {
-    expect(resent(run("read-only"), released)).toEqual(run("read-only"))
-    expect(resent({ verdict: "refuse", reason: "Not run: a deny rule: *." }, released).verdict).toBe("refuse")
+  // A run stands, whatever is known of it.
+  for (const known of [{}, { released: true }, { unstarted: true }, { no }]) {
+    expect(resent(run("read-only"), knowing(known))).toEqual(run("read-only"))
   }
+})
+
+test("a refusal of a call sent again stands, and says that it may have run unless it is certain that it never started", () => {
+  const flow: ToolSource = { kind: "flow", flow: "quote", library: null }
+  const wraps = [{ alias: "crm", export: "quote" }]
+  const asking = "this session doesn't ask (dontAsk mode): "
+  const cases: [CallDecision, string][] = [
+    [decide(MCP, "auto", [rule("deny", "mcp github *")]), "a deny rule: mcp github *."],
+    [decide(MCP, "dontAsk"), `${asking}no allow rule covers an MCP tool.`],
+    [
+      decideCall({ ...call(flow), wraps }, { mode: "auto", rules: [rule("deny", "module crm *")], blocked: null }),
+      "a deny rule: module crm *, on module crm quote, which this flow calls.",
+    ],
+    [
+      decideCall({ ...call(flow), wraps: null }, { mode: "dontAsk", rules: [], blocked: null }),
+      `${asking}the module tools this flow calls can't be read.`,
+    ],
+    [decide(host("terminal", "run"), "auto"), "the command reader couldn't read what this terminal call would act on."],
+  ]
+  for (const [decision, why] of cases) {
+    expect(decision).toEqual({ verdict: "refuse", reason: `Not run: ${why}` })
+    // Released or not, and whatever the approver said of the reply's other calls.
+    for (const known of [{}, { released: true }, { no: "Not run: @ngocbh said no." }]) {
+      expect(resent(decision, knowing(known))).toEqual({ verdict: "refuse", reason: MAYBE(why) })
+    }
+    expect(resent(decision, knowing({ unstarted: true }))).toEqual(decision)
+  }
+  // A long reason is cut, so yian takes the text (4096 bytes at most).
+  const long = resent({ verdict: "refuse", reason: `Not run: ${"\u{1F600}".repeat(4000)}.` }, knowing())
+  const text = (long as { reason: string }).reason
+  expect(text).toEndWith("\u{1F600}… Check what it did before you make it again.")
+  expect(Buffer.byteLength(text)).toBeLessThan(4096)
 })
 
 test("a held call whose arguments couldn't be read asks in every mode, offering nothing, and a deny rule refuses it", () => {

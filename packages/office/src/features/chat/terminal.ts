@@ -24,30 +24,32 @@ import { checkFolder, makePrivateFolder } from "../../util/private_files.ts"
 const BASE: Where = { profile: "workspace", cwd: null, writable: [] }
 
 /** The command yian call `callId` ran in one of the terminal records in `folder`'s `terminal/`, and its shell's name;
- *  null when none ran it. A record that can't be read holds none. */
+ *  null when none ran it, and undefined when no record that can be read holds it but one there can't be read. */
 export function recordedCommand(
   folder: string,
   callId: string,
-): { readonly shell: string; readonly command: RecordedCommand } | null {
+): { readonly shell: string; readonly command: RecordedCommand } | null | undefined {
   const dir = path.join(folder, "terminal")
   let names: string[]
   try {
     names = fs.readdirSync(dir)
-  } catch {
-    return null
+  } catch (error) {
+    // No folder: the session has had no shell.
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : undefined
   }
+  let unread = false
   for (const name of names) {
-    let file: ReturnType<typeof readRecord>
+    let file: ReturnType<typeof readRecord> = null
     try {
       file = readRecord(path.join(dir, name))
     } catch (error) {
-      if (error instanceof RecordError) continue
-      throw error
+      if (!(error instanceof RecordError)) throw error
     }
+    if (file === null) unread = true
     const command = file?.commands.find((c) => c.call === callId)
-    if (file != null && command !== undefined) return { shell: file.name, command }
+    if (file !== null && command !== undefined) return { shell: file.name, command }
   }
-  return null
+  return unread ? undefined : null
 }
 
 /** What an employee's terminal is made from; the agent sets none of it. */
@@ -106,9 +108,9 @@ export class EmployeeTerminal {
     this.#onOwnerClose = listener
   }
 
-  /** Whether yian call `callId` is a `run` this terminal ran, or one its records say an earlier office ran
-   *  (`Terminal.ran`): its re-attach only takes up that command. */
-  ran(callId: string): boolean {
+  /** Whether yian call `callId` is a `run` this terminal ran, or one its records say an earlier office ran: its
+   *  re-attach only takes up that command. Null when a record can't be read, so it can't tell (`Terminal.ran`). */
+  ran(callId: string): boolean | null {
     return this.#terminal.ran(callId)
   }
 

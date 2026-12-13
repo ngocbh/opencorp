@@ -59,8 +59,10 @@ export interface GateHost {
    *  now (`Terminal.plan`); nothing to decide when it has no terminal or the arguments weren't recorded. */
   planCommand(tool: string, args: Readonly<Record<string, unknown>> | null): CommandPlan
   /** Whether the session's instrument already ran call `callId` of its tool `tool` of `group` (a terminal's `run`, a
-   *  harness's `start` or `send`): sent again under its id, it only takes up what it ran. False when it has none. */
-  ran?(group: string, tool: string, callId: string): boolean
+   *  harness's `start` or `send`): true when it did, so the call, sent again under its id, only takes up what it ran;
+   *  false when it is certain that it never started; null when the host can't tell, as for any other tool. A host with
+   *  no `ran` can never tell. */
+  ran?(group: string, tool: string, callId: string): boolean | null
   /** Runs held call `callId` once (`release`), `note` kept in the run log; `card`'s answer is consumed once the run
    *  takes it. */
   release(callId: string, note: string | null, card: QuestionRecord | null): Promise<void>
@@ -179,17 +181,21 @@ export class CallGate {
     const { tool, source, arguments: args, attempt } = call
     // Sent again under its id (a re-attach, or a resume after a crash): an instrument call that already ran acts on
     // nothing new, and only takes up what it ran, so it isn't decided again; the instrument refuses to run it twice.
-    if (attempt > 1 && source.kind === "host" && this.#host.ran?.(source.group ?? "", source.tool, call.callId)) {
-      return undefined
-    }
+    const ran =
+      attempt > 1 && source.kind === "host"
+        ? (this.#host.ran?.(source.group ?? "", source.tool, call.callId) ?? null)
+        : null
+    if (ran === true) return undefined
     const command = this.#planned(call)
     if (command === "passes") return undefined
     const policy = this.#host.policy()
     let decision = command === null ? decideCall(call, policy) : decideCommand(command, policy)
-    // Sent again after a stop or crash, which may have cut it off as the gate decided: yian can't hold it.
+    // The approver's No to an earlier call of the reply, which its later calls that would ask get too.
+    const no = this.#refusedReplies.get(replyOf(call.callId)) ?? null
+    // Sent again after a stop or crash, which cut it off as the gate decided or as it ran: yian can't hold it.
     if (attempt > 1) {
       const released = this.#released.has(call.callId) || this.#host.released(runId, call.callId)
-      decision = resent(decision, released)
+      decision = resent(decision, { released, unstarted: ran === false, no })
     }
     if (decision.verdict === "run") {
       if (command !== null) {
@@ -197,9 +203,7 @@ export class CallGate {
       }
       return decision.note === null ? undefined : { run: true, note: decision.note }
     }
-    // A later call of a reply the approver said No to: the same No, where it would ask.
-    const refused = this.#refusedReplies.get(replyOf(call.callId))
-    if (refused !== undefined && decision.verdict !== "refuse") decision = { verdict: "refuse", reason: refused }
+    if (no !== null && decision.verdict !== "refuse") decision = { verdict: "refuse", reason: no }
     if (decision.verdict === "refuse") return { refuse: decision.reason }
     // A flow's call keeps the module tools it calls, so it is decided again by them.
     const wraps = call.wraps === undefined ? {} : { wraps: call.wraps }

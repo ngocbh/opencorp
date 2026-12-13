@@ -131,7 +131,8 @@ test("a released command a crash cut off as it ran runs once: its call, sent aga
 
 test("a command a crash cut off while the gate decided it never runs", async () => {
   const fake = await fakeLlm()
-  // Sent again under its id, it ran nowhere: the gate decides it again, and can't hold it for a card.
+  // Sent again under its id, no shell's record holds it, so it never started: the gate decides it again, and can't
+  // hold it for a card.
   fake.script(shellCall("make deploy"), { match: "it was cut off before it was approved", content: "I'll ask again." })
   // The office hasn't answered the gate when the worker dies.
   const original = ChatApprovals.prototype.gate
