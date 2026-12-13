@@ -155,9 +155,14 @@ test("an answered question shows the user's answer, not the text the model gets"
   expect(answerShown('The user chose "Apache-2.0" (option 2 of the 3 shown).' + DISCUSSED)).toBe(
     "Apache-2.0 (discussed in a side chat)",
   )
-  expect(answerShown("The user answered: line one\nline two" + DISCUSSED)).toBe(
+  // An answer of several lines reaches the model as JSON.
+  expect(answerShown('The user answered: "line one\\nline two"' + DISCUSSED)).toBe(
     "line one\nline two (discussed in a side chat)",
   )
+  expect(answerShown('The user answered: "\\"MIT\\" it is"')).toBe('"MIT" it is')
+  // As an office wrote them before.
+  expect(answerShown("The user answered: line one\nline two")).toBe("line one\nline two")
+  expect(answerShown('The user answered: "MIT" it is')).toBe('"MIT" it is')
 })
 
 test("a sent-back, interrupted or unknown answer text shows as it is, without the discussion", () => {

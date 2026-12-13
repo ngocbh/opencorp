@@ -132,11 +132,23 @@ const DISCUSSION_MARK = "\n\nBefore answering, the user discussed your question 
 const CHOSE = /^(?:The user|@[a-z0-9-]+) chose "([\s\S]*)" \(option \d+ of the \d+ shown\)\.$/
 const ANSWERED = /^(?:The user|@[a-z0-9-]+) answered: ([\s\S]*)$/
 
+/** A typed answer as it was typed: the office writes one of several lines, or that starts with a quote, as JSON. */
+function typedAnswer(text: string | undefined): string | undefined {
+  if (!text?.startsWith('"')) return text
+  try {
+    const answer: unknown = JSON.parse(text)
+    return typeof answer === "string" ? answer : text
+  } catch {
+    // An older office's answer, written as it was typed.
+    return text
+  }
+}
+
 /** What an answered question card shows for the asker's tool result: the answer, not the model-facing text. */
 export function answerShown(output: string): string {
   const cut = output.indexOf(DISCUSSION_MARK)
   const choice = cut < 0 ? output : output.slice(0, cut)
-  const answer = choice.match(CHOSE)?.[1] ?? choice.match(ANSWERED)?.[1]
+  const answer = choice.match(CHOSE)?.[1] ?? typedAnswer(choice.match(ANSWERED)?.[1])
   if (answer === undefined) return choice
   return cut < 0 ? answer : `${answer} (discussed in a side chat)`
 }

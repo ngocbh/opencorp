@@ -29,8 +29,8 @@ type Entry = { role: string; text: string }
  * Return what the asker gets for an answered `question`.
  *
  * An `ask` node gets its answer value unchanged. A model question (`ask_question`) gets one line for the choice, naming
- * who answered, and, when the user discussed it (or `carried` holds the discussion of an earlier, expired question),
- * the discussion as one line of JSON, capped at `cap` code points.
+ * who answered (a typed answer of several lines as JSON), and, when the user discussed it (or `carried` holds the
+ * discussion of an earlier, expired question), the discussion as one line of JSON, capped at `cap` code points.
  */
 export function formatAnswer(
   question: QuestionRecord,
@@ -64,7 +64,13 @@ function choice(question: QuestionRecord): string {
   if (kind === "option" && index >= 0) {
     return `${who} chose "${answer}" (option ${index + 1} of the ${options.length} shown).`
   }
-  return `${who} answered: ${typeof answer === "string" ? answer : JSON.stringify(answer)}`
+  return oneLine(`${who} answered: ${typeof answer === "string" ? typed(answer) : JSON.stringify(answer)}`)
+}
+
+/** A typed answer as it is, or as JSON: one with a line break, since a line of it could read as another person's answer
+ *  or as the discussion, and one that starts with a quote, so whatever reads as JSON is. */
+function typed(answer: string): string {
+  return /^"|[\n\v\f\r\x1c-\x1e\x85\u2028\u2029]/.test(answer) ? jsonDumps(answer, false) : answer
 }
 
 /** Python's `json.dumps(entries, ensure_ascii=False, separators=(",", ":"))`, as one line. */
