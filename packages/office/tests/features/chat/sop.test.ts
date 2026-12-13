@@ -298,6 +298,8 @@ test("Esc on an SOP thread cuts the turn of the agents reading its steer inboxes
   expect(inspectRun(runLog(h, thread.id)).status).toBe("succeeded")
   expect(h.store.getSession(thread.id)!.interrupted_by).toBe("ngocbh")
   expect(fake.requests()).toHaveLength(1)
+  // A thread may never get a person's message, so its notes aren't held.
+  expect(fs.existsSync(path.join(h.office.paths.sessionDir(thread.id), "notes_held.json"))).toBe(false)
 })
 
 test("a card's stop on an SOP thread's own question only answers it interrupted: the asking agent goes on", async () => {
@@ -325,6 +327,8 @@ test("Esc on an SOP thread whose agents read no steer inbox stops nothing", asyn
   fake.release()
   await until(h, thread.id, "ended")
   expect(interrupts(runLog(h, thread.id))).toEqual([])
+  // Its notes aren't held.
+  expect(fs.existsSync(path.join(h.office.paths.sessionDir(thread.id), "notes_held.json"))).toBe(false)
   // No interrupt was sent, so nobody pressed Esc on it.
   expect(h.store.getSession(thread.id)!).toMatchObject({ result: "Summed up.", interrupted_by: null })
 })

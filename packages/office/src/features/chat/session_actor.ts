@@ -7,6 +7,7 @@ import { type Scheduler, SLEEP_CHUNK_MS } from "@ngocbh/yian/platform"
 import {
   backgroundCalls,
   inspectRun,
+  iterRunRecords,
   type LiveViewCall,
   pendingCalls,
   type RunInspection,
@@ -66,6 +67,7 @@ import {
 } from "../../runtime/store/store.ts"
 import type { Env } from "../../util/env.ts"
 import type { OfficePaths } from "../../util/home.ts"
+import { stoppedCalls } from "../../runtime/worker/background_notes.ts"
 import { type Frame, FrameTooLarge, MAX_FRAME } from "../../runtime/worker/channel.ts"
 import { byPerson, type Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, type Seed, STOP_REASON } from "../../runtime/worker/job.ts"
 import {
@@ -116,7 +118,16 @@ import {
   userMessage,
   withdrawnSends,
 } from "./transcript.ts"
-import { type Move, readMoves, readTakenBack, sameMove, writeMoves, writeTakenBack } from "./moves.ts"
+import {
+  type Move,
+  readMoves,
+  readNotesHeld,
+  readTakenBack,
+  sameMove,
+  writeMoves,
+  writeNotesHeld,
+  writeTakenBack,
+} from "./moves.ts"
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
 import { cutResult, outputText, threadResult } from "./sop_end.ts"
@@ -643,8 +654,11 @@ export class SessionActor implements LiveCalls {
   readonly #nodes = new OpenNodes()
   /** The session's mode, rules, Auto's check and approval cards, as its runs' tools get them. */
   readonly #approvals: ChatApprovals
-  /** Whether Esc came since the last person's message: the run's background notes are held until the next one. */
+  /** Whether Esc came since the last person's message: the run's background notes are held until the next one, over
+   *  an office restart too (`#recordHold`). */
   #hushed = false
+  /** The message that shows each background call's end, by the call's handle (`#showNote`). */
+  readonly #endsShown = new Map<string, string>()
   /** The keys of the people's sends the cap's cut took back that went back to the run (`#takenBack`). */
   readonly #rehomed = new Set<string>()
   /** The cap's cut's withdraws (`#takeBack`), and what settles once the last one's reply arrives, until End no longer
@@ -1471,6 +1485,7 @@ export class SessionActor implements LiveCalls {
         // before the interrupt goes, so none unread starts the next turn. A thread's may never get one, so its notes
         // go on.
         this.#hushed = true
+        this.#recordHold()
         this.#syncHold()
       }
       this.#interruptShells()
@@ -1612,6 +1627,20 @@ export class SessionActor implements LiveCalls {
       return backgroundCalls(this.#logOf(this.#runId), { maxLineBytes: LINE_CAP }).filter((call) => call.state === "open")
     } catch {
       return []
+    }
+  }
+
+  /** Whether the run owes its agent the end of a background call that nothing sends until its next run call: one held
+   *  by a worker that is gone. Not while the notes are held still, nor for a cancel or a lost call, whose notes wake no
+   *  one. */
+  #owesEnd(): boolean {
+    if (this.#runId === null || this.#run !== null || this.#parked !== null || this.#holdsNotes()) return false
+    try {
+      return backgroundCalls(this.#logOf(this.#runId), { maxLineBytes: LINE_CAP }).some(
+        ({ state, outcome }) => state === "owed" && outcome !== "cancelled" && outcome !== "lost",
+      )
+    } catch {
+      return false
     }
   }
 
@@ -1926,8 +1955,9 @@ export class SessionActor implements LiveCalls {
 
   /** Shows clients background note `frame` of run `runId`, one of the session's runs, which yian sent into the run
    *  itself: an end or a loud note, as the transcript shows it (an instrument's note, named by its label), unread until
-   *  the run reads it, when the live relay shows it again; a note a withdraw took (`taken`) is dropped from their view.
-   *  A quiet note is an action, which the chat doesn't show. */
+   *  the run reads it, when the live relay shows it again; a note a withdraw took (`taken`) is dropped from their view,
+   *  and so is an end that a hold took back, once it is sent again. A quiet note is an action, which the chat doesn't
+   *  show. */
   #showNote(runId: string, frame: Frame): void {
     if (!Number.isSafeInteger(frame.seq) || !this.#ctx.store.getSession(this.sessionId)?.run_ids.includes(runId)) return
     const seq = frame.seq as number
@@ -1939,6 +1969,11 @@ export class SessionActor implements LiveCalls {
     try {
       const message = this.#ctx.transcript.sentMessage(this.sessionId, runId, seq)
       if (message === null) return
+      if (frame.kind === "end") {
+        const before = this.#endsShown.get(String(frame.handle))
+        if (before !== undefined && before !== message.id) this.#publishRemoved(before)
+        this.#endsShown.set(String(frame.handle), message.id)
+      }
       if (message.unread) this.#ctx.live.unreadShown(runId, message.id)
       this.#ctx.bus.publishLive({ type: "message.updated", session_id: this.sessionId, data: message })
     } catch (error) {
@@ -2018,7 +2053,18 @@ export class SessionActor implements LiveCalls {
   /** A person spoke or answered: the background notes held since Esc go (`#syncHold`). */
   #unhush(): void {
     this.#hushed = false
+    this.#recordHold()
     this.#syncHold()
+  }
+
+  /** Records whether Esc holds the chat's notes (`#hushed`), for the next office start (`readNotesHeld`). A record that
+   *  can't be written or removed is logged, and the hold is right until the office restarts. */
+  #recordHold(): void {
+    try {
+      writeNotesHeld(this.#ctx.paths.sessionDir(this.sessionId), this.#hushed)
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: the hold on its notes can't be recorded (${errorName(error)})`)
+    }
   }
 
   /** Gives what waits in `#next` to the run, in order: to a running worker now, else to a job, which starts now when
@@ -2206,6 +2252,9 @@ export class SessionActor implements LiveCalls {
       this.#restored = true
       this.#sinceRestore = true
       this.#restoring = true
+      // An Esc's hold outlasts the office: nothing the restore starts answers a note before a person speaks. A thread,
+      // which may never hear from one, has none.
+      this.#hushed = !this.#thread && readNotesHeld(this.#ctx.paths.sessionDir(this.sessionId))
       try {
         await this.#restore()
         // A start queued, or queued again here, asks for its slot within the restore, so the starts keep their order.
@@ -2479,8 +2528,9 @@ export class SessionActor implements LiveCalls {
   }
 
   /** After a raise: with no worker, an `advance` the cap held back starts now, when one was needed, deliveries wait,
-   *  a settled call waits, or the run's waits are unknown (with a worker, its exit decides); a queued SOP start is
-   *  admitted (`#admit`); then the session settles. A spawn or settle that fails is logged, and the raise stands. */
+   *  a settled call waits, the run's waits are unknown, or it owes its agent an end no parked worker sends
+   *  (`#owesEnd`) (with a worker, its exit decides); a queued SOP start is admitted (`#admit`); then the session
+   *  settles. A spawn or settle that fails is logged, and the raise stands. */
   async #wakeAfterRaise(session: SessionRecord): Promise<void> {
     // The background notes the cap held go now, and wake the run.
     this.#syncHold()
@@ -2491,7 +2541,8 @@ export class SessionActor implements LiveCalls {
       return
     }
     const waits = this.#waits
-    const held = this.#needsAdvance || this.#next.length > 0 || waits === null || waits.some((wait) => wait.settled)
+    const held =
+      this.#needsAdvance || this.#next.length > 0 || waits === null || waits.some((wait) => wait.settled) || this.#owesEnd()
     if (held && !this.hasWorker && !this.#finished && this.#runId !== null && LIVE.includes(session.status)) {
       try {
         await this.#spawn("advance")
@@ -3382,7 +3433,8 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** Closes the parked worker, if any; resolves once it has exited. Never rejects. */
+  /** Closes the parked worker, if any; resolves once it has exited. The run's log keeps the background notes it held:
+   *  the run's next worker sends them, or a fresh run takes them (`readSeed`). Never rejects. */
   #releaseParked(): Promise<void> {
     const parked = this.#parked
     if (parked === null) return Promise.resolve()
@@ -3617,8 +3669,16 @@ export class SessionActor implements LiveCalls {
   async #replace(session: SessionRecord, spec: RunSpec, why: string | null, finished: Frame | null): Promise<void> {
     const { store, hooks } = this.#ctx
     const old = this.#runId!
-    // The old run's end cancels its background calls, with no note to the agent: the person is told.
-    const open = this.#openCalls()
+    // The old run's end cancels its background calls, or did when its reply failed, and yian tells no one: the person is
+    // told here, and the fresh run's agent by its seed (`readSeed`).
+    let open: ReturnType<typeof stoppedCalls> = []
+    try {
+      const log = this.#logOf(old)
+      const cancels = () => iterRunRecords(log, { kinds: ["background_cancelled"], maxLineBytes: LINE_CAP })
+      open = stoppedCalls(inspectRun(log, { maxLineBytes: LINE_CAP }), cancels)
+    } catch {
+      // No log, or one that can't be read, names none.
+    }
     const owner = await this.#owner(session)
     // The office may have stopped during the awaits before: no run may be created for it.
     if (this.#closed) throw stopping()

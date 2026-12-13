@@ -6,6 +6,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
+import { isInstrumentNote } from "@opencorp/protocol"
 import { EmployeeCodex } from "../../../src/features/chat/codex.ts"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
 import type { Image } from "../../../src/runtime/sessions/attachments.ts"
@@ -468,3 +469,24 @@ test("the employee sends Codex an image the owner sent the chat, by the id its l
   const images = inputs.map((input) => input.filter((item) => item.type === "image"))
   expect(images).toEqual([[], [{ type: "image", url: `data:image/png;base64,${PNG_BASE64}` }]])
 })
+
+for (const failed of [false, true]) {
+  test(`a Codex turn in the background that ${failed ? "fails" : "completes"} shows as the office's line, with no handle`, async () => {
+    const fake = await fakeLlm()
+    const call = { name: "codex_start", arguments: { message: "Fix the build.", wait: 0 } }
+    fake.script({ tool_calls: [call] }, { content: "Handed over." }, { content: "Noted." })
+    const h = await makeHarness(fake, { codex: true })
+    h.codex!.fake.script([failed ? [fc.error("usage limit reached", { willRetry: false })] : fc.agentMessage("a1", "The build is fixed.")])
+    const s = await h.harness.startSession("minh", h.folder, { openedBy: "ngocbh" })
+    await waitFor(() => h.store.getSession(s.id)?.status === "idle", { what: "the chat's first turn" })
+    await h.harness.prompt(s.id, "Hand the build to Codex.", { by: "ngocbh" })
+    const runs = () => h.store.getSession(s.id)!.run_ids
+    const shown = () => h.transcript.messages(s.id, runs()).filter(isInstrumentNote).map((m) => (m.parts[0] as { text: string }).text)
+    await waitFor(() => shown().length === 1 && h.store.getSession(s.id)?.status === "idle", { what: "the turn's end" })
+    const [line] = shown()[0]!.split("\n")
+    expect(line).toBe(`codex 1: the turn on \`Fix the build.\` ${failed ? 'failed: "Codex: usage limit reached"' : "completed"}`)
+    // Its agent reads yian's head, by which it names the call.
+    const log = fs.readFileSync(path.join(h.office.paths.runs, runs().at(-1)!, "log.jsonl"), "utf8")
+    expect(log).toMatch(/ended after \d+ s: done\.\\n\\ncodex 1: the turn on/)
+  })
+}

@@ -6,6 +6,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { isInstrumentNote } from "@opencorp/protocol"
 import { EmployeeClaude } from "../../../src/features/chat/claude.ts"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { speakers } from "../../../src/runtime/sessions/speakers.ts"
@@ -350,3 +351,24 @@ test("an id that names no image of the chat is refused naming it, and Claude Cod
   expect(JSON.stringify(fake.requests()[2]!.messages)).toContain("no image 0123456789ab in this chat")
   expect(h.claude!.fake.log().filter((e) => e.dir === "start")).toEqual([])
 })
+
+for (const failed of [false, true]) {
+  test(`a Claude Code turn in the background that ${failed ? "fails" : "completes"} shows as the office's line, with no handle`, async () => {
+    const fake = await fakeLlm()
+    const call = { name: "claude_start", arguments: { message: "Fix the build.", wait: 0 } }
+    fake.script({ tool_calls: [call] }, { content: "Handed over." }, { content: "Noted." })
+    const h = await makeHarness(fake, { claude: true })
+    h.claude!.fake.set({ version: "2.1.325", turns: [[failed ? { fail: "API Error: 500 Internal server error", status: 500 } : { say: "The build is fixed." }]] })
+    const s = await h.harness.startSession("minh", h.folder, { openedBy: "ngocbh" })
+    await waitFor(() => h.store.getSession(s.id)?.status === "idle", { what: "the chat's first turn" })
+    await h.harness.prompt(s.id, "Hand the build to Claude Code.", { by: "ngocbh" })
+    const runs = () => h.store.getSession(s.id)!.run_ids
+    const shown = () => h.transcript.messages(s.id, runs()).filter(isInstrumentNote).map((m) => (m.parts[0] as { text: string }).text)
+    await waitFor(() => shown().length === 1 && h.store.getSession(s.id)?.status === "idle", { what: "the turn's end" })
+    const [line] = shown()[0]!.split("\n")
+    expect(line).toBe(`claude 1: the turn on \`Fix the build.\` ${failed ? 'failed: "Claude Code\'s turn failed: API Error: 500 Internal server error"' : "completed"}`)
+    // Its agent reads yian's head, by which it names the call.
+    const log = fs.readFileSync(path.join(h.office.paths.runs, runs().at(-1)!, "log.jsonl"), "utf8")
+    expect(log).toMatch(/ended after \d+ s: done\.\\n\\nclaude 1: the turn on/)
+  })
+}

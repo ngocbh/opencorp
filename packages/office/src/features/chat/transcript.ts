@@ -20,6 +20,7 @@ import { INTERRUPTED_TEXT } from "../../tools/codex/translate.ts"
 import { CHUNK, HUGE_LINE } from "../../runtime/runs/reader.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
+import { noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
 import { writtenText } from "./images.ts"
 
 export { INTERRUPTED_TEXT }
@@ -80,11 +81,6 @@ interface Send {
   queued?: boolean
   by?: string | null
 }
-
-/** The key of a background call's note, as yian sends it: the call's handle, then what the note is (its end, a lost
- *  note, a note it sent while it ran, or one sent again). Only yian sends under it, so it marks the note as that call's,
- *  signed by its label (`shell 1 cmd 2`, `codex 1 turn 1`). */
-const NOTE_KEY = /^background:([^:]+):/
 
 /** A step a node recorded: as the log holds it (ints as bigints) when folded, then the copy `slim` keeps. */
 type Step = Readonly<Record<string, unknown>>
@@ -1055,16 +1051,18 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
   if (kind === "pool_commit" && record instanceof PoolCommitRecord) {
     const queued = record.key === `${record.nodeId}.${queue}`
     if (record.value !== null && (queued || record.key === `${record.nodeId}.${inbox}`)) {
-      let message: RunMessage
+      let message: RunMessage | null
       try {
-        message = checkMessage(TypedValue.fromWire(record.value).toObject())
+        message = shownMessage(checkMessage(TypedValue.fromWire(record.value).toObject()), record.sendKey)
       } catch (error) {
         // Only a value that isn't a Message is skipped; checkMessage refuses one with a RangeError.
         if (!(error instanceof RangeError)) throw error
         return
       }
-      // A person's action, such as a /model choice, is something they did: it never shows as a message.
-      if (actionOnly(message)) return
+      // A person's action, such as a /model choice, is something they did: it never shows as a message, and neither
+      // does a background call's quiet note, but for its end's, whose line shows whether or not it started a turn.
+      // What a note's agent reads stays as the log holds it.
+      if (message === null) return
       const text = message.parts.findLast((part) => part.type === "text") as { text: string } | undefined
       const media = message.parts.flatMap((part) =>
         part.type === "media"
@@ -1291,17 +1289,18 @@ function assistantMessage(sessionId: string, runId: string, seq: number, at: str
 
 /** The user message of `send` in the run `runId`, under the runs folder `runs`: its last text part, since earlier ones
  *  are the turn's context, but never its images' label (`writtenText`), then a file part for each of its images, as
- *  its file in the run is now. A send under a background call's note key (`NOTE_KEY`) is that call's note, signed by
- *  its label, its handle as the instrument's id; any other names its human author.
+ *  its file in the run is now. A send under a background call's note key (`noteHandle`) is that call's note,
+ *  signed by its label (`shell 1 cmd 2`, `codex 1 turn 1`), its handle as the instrument's id: only yian, and the office
+ *  for yian, sends under one. Any other names its human author.
  *  `unread` says it still waits in the run's inbox, or in its queue for a send that went there (`queued`). */
 export function userMessage(sessionId: string, runId: string, send: Send, unread: boolean, runs: string): Message {
   const id = messageId(runId, send.seq)
   const text = writtenText(send.message.parts)
   const images = send.message.parts.filter((part) => part.type === "media")
   const files = images.flatMap((part, k) => filePart(runs, runId, `${id}:${k + 1}`, part))
-  const shell = send.key ? NOTE_KEY.exec(send.key)?.[1] : undefined
+  const call = noteHandle(send.key)
   const name = send.message.author
-  const instrument = shell !== undefined && typeof name === "string" && name !== "" ? { id: shell, name } : null
+  const instrument = call !== null && typeof name === "string" && name !== "" ? { id: call, name } : null
   const author = instrument === null ? Handle.safeParse(name) : null
   return {
     id,
