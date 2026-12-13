@@ -7,7 +7,7 @@ import type { QuestionRecord, SessionRecord, Store } from "../../runtime/store/s
 import type { DeliveryBy } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { fenced } from "../../util/lines.ts"
-import { oneLine } from "../../util/redact.ts"
+import { jsonLine } from "../../util/redact.ts"
 import { startedHere } from "./sop_end.ts"
 
 /** The name a chat's model calls the company group's `answer_question` by. */
@@ -26,17 +26,19 @@ export function askAuthor(thread: SessionRecord, question: QuestionRecord): Deli
 }
 
 /** The message thread `thread`'s starter chat gets of `question`: which thread asks, who started it there when that
- *  isn't the chat's approver (`startedHere`), the question, fenced, and its choices, as JSON, so no word of them reads as
- *  the office's, and how to answer. Read from the rows alone, so every send of it is the same send. */
+ *  isn't the chat's approver (`startedHere`), the question, fenced, and its choices, as JSON, so no word of them reads
+ *  as the office's, and how to answer. Read from the rows alone, so every send of it is the same send; one the run has
+ *  in an older office's words counts as sent (its key, `askKey`). */
 export function askMessage(thread: SessionRecord, question: QuestionRecord): string {
   const choices =
     question.options.length === 0
       ? ""
-      : `\n\nThe choices it offers (you may answer otherwise): ${oneLine(JSON.stringify(question.options))}`
+      : `\n\nThe choices it offers (you may answer otherwise): ${jsonLine(question.options)}`
   return (
     `The SOP thread ${thread.name ?? thread.id} (${thread.id}), ${startedHere(thread)}, asks you (question ` +
-    `${question.id}):\n\n${fenced(question.question)}${choices}\n\nAnswer it in this turn with ${ANSWER_QUESTION_CALL}, ` +
-    `question_id "${question.id}". If this turn ends without an answer, the question goes to the thread's person.`
+    `${question.id}):\n\n${fenced(question.question)}${choices}\n\n` +
+    `Answer it in this turn with ${ANSWER_QUESTION_CALL}, question_id "${question.id}". If this turn ends ` +
+    "without an answer, the question goes to the thread's person."
   )
 }
 

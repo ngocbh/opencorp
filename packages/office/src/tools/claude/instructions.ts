@@ -25,8 +25,9 @@ export interface InstructionsAt {
 /** The instructions Claude Code would load from these places, in its order, or null when there are none: the owner's
  *  `<configDir>/CLAUDE.md`, then the project's `CLAUDE.md` at its repository's root and at its folder, or its
  *  `AGENTS.md` there when neither has a `CLAUDE.md`, as Claude Code reads it by default. Each is named and cut to
- *  `INSTRUCTIONS_MAX_CHARS`, and a project file is fenced, so no line of it reads as the owner's. A project file that isn't a regular file is left out, a link included: the employee may
- *  write the project, and a link would have the office read another file for them. The owner's own may be a link. */
+ *  `INSTRUCTIONS_MAX_CHARS`, and a project file is fenced, so no line of it reads as the owner's. A project file that
+ *  isn't a regular file is left out, a link included: the employee may write the project, and a link would have the
+ *  office read another file for them. The owner's own may be a link. */
 export function claudeInstructions({ configDir, workspace, gitRoot }: InstructionsAt): string | null {
   const dirs = gitRoot !== null && gitRoot !== workspace ? [gitRoot, workspace] : [workspace]
   const project = (name: string) => dirs.map((dir) => path.join(dir, name))

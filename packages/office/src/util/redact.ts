@@ -265,15 +265,10 @@ export function jsonDumps(text: string, ensureAscii = true): string {
   return out + text.slice(start) + "\""
 }
 
-/** `json` as one line: the line breaks JSON text may hold as they are (U+0085, U+2028, U+2029) as escapes, so no text
- *  in it starts a line. */
-export function oneLine(json: string): string {
-  return json.replace(/[\x85\u2028\u2029]/g, (c) => hex4(c.charCodeAt(0)))
-}
-
-/** `value` as one line of JSON, so no text in it adds a line or ends its own quotes. */
+/** `value` as one line of JSON, the line breaks JSON text may hold as they are (U+0085, U+2028, U+2029) as escapes,
+ *  so no text in it adds a line or ends its own quotes. */
 export function jsonLine(value: unknown): string {
-  return oneLine(pyJson(value))
+  return pyJson(value).replace(/[\x85\u2028\u2029]/g, (c) => hex4(c.charCodeAt(0)))
 }
 
 const ALWAYS_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-~"

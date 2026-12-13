@@ -85,7 +85,8 @@ export function discussion(
   for (const message of messages) {
     const texts = message.parts.flatMap((part) => (part.type === "text" && part.text.trim() ? [part.text] : []))
     if (texts.length === 0) continue
-    if (message.role === "user") entries.push({ role: "user", author: message.author ?? null, text: texts.join("\n\n") })
+    const author = message.author ?? null
+    if (message.role === "user") entries.push({ role: "user", author, text: texts.join("\n\n") })
     else entries.push({ role: "assistant", author: null, text: texts.at(-1)! })
   }
   return entries

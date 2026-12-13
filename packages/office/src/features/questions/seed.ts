@@ -79,7 +79,8 @@ export function buildSeed(
   const card = cardLines(question, carried)
   let head: Line[] = []
   for (const comments of [true, false]) {
-    const context = [who(repo, question), flow(repo, asker), inputs(asker), work(store, question.work_item_id, comments)]
+    const items = work(store, question.work_item_id, comments)
+    const context = [who(repo, question), flow(repo, asker), inputs(asker), items]
     head = [FRAMING, "", READING, ...context.flatMap((part) => (part.length ? ["", ...part] : []))]
     if (chars(written(head)) + 2 + chars(written(card)) <= maxChars) break
   }
@@ -125,7 +126,9 @@ export async function runEvents(
       await scheduler.sleep(SEED_POLL_MS)
     }
     if (read === null || read === LOADING) {
-      for (const tool of call.tool_calls ?? []) events.push(line({ role: "tool", tool: tool.name, state: tool.outcome }))
+      for (const { name, outcome } of call.tool_calls ?? []) {
+        events.push(line({ role: "tool", tool: name, state: outcome }))
+      }
       continue
     }
     for (const part of read.reply?.parts ?? []) {

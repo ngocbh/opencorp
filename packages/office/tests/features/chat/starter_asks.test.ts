@@ -169,7 +169,7 @@ test("the message names the thread and the question, gives the choices, and says
   expect(askAuthor(thread, q)).toEqual({ kind: "run", name: "consult r1", run: "run-7" })
   expect(askMessage(thread, q)).toBe(
     `The SOP thread consult r1 (${thread.id}), started from here, asks you (question ${q.id}):\n\n\`\`\`\nWhich db?\n\`\`\`\n\n` +
-      `The choices it offers (you may answer otherwise): ["pg","sqlite"]\n\nAnswer it in this turn with ` +
+      `The choices it offers (you may answer otherwise): ["pg", "sqlite"]\n\nAnswer it in this turn with ` +
       `company_answer_question, question_id "${q.id}". If this turn ends without an answer, the question goes to the ` +
       "thread's person.",
   )

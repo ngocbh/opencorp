@@ -1,6 +1,6 @@
 /** The tool result a model gets for an answered question: the choice, then any discussion as JSON. */
 import type { DiscussionEntry } from "@opencorp/protocol"
-import { jsonDumps, jsonLine, oneLine } from "../../util/redact.ts"
+import { jsonLine } from "../../util/redact.ts"
 import type { QuestionRecord } from "../store/store.ts"
 
 /** Characters (code points) of discussion JSON a result carries; the oldest messages go first. */
@@ -30,8 +30,8 @@ type Entry = { role: string; author?: string | null; text: string }
  *
  * An `ask` node gets its answer value unchanged. A model question (`ask_question`) gets one line for the choice, naming
  * who answered (a label and a typed answer as JSON strings), and, when it was discussed (or `carried` holds the
- * discussion of an earlier, expired question), the discussion as one line of JSON that names who said each entry, capped
- * at `cap` code points.
+ * discussion of an earlier, expired question), the discussion as one line of JSON that names who said each entry,
+ * capped at `cap` code points.
  */
 export function formatAnswer(
   question: QuestionRecord,
@@ -51,7 +51,7 @@ export function cappedJson(entries: Iterable<DiscussionEntry>, cap = DISCUSSION_
 }
 
 function entriesOf(discussion: Iterable<DiscussionEntry>): Entry[] {
-  return Array.from(discussion, ({ role, author, text }) => ({ role: role === "assistant" ? "you" : role, author, text }))
+  return Array.from(discussion, (entry) => ({ ...entry, role: entry.role === "assistant" ? "you" : entry.role }))
 }
 
 /** The answer's line, naming who answered (`@lan`), so the asker tells people apart; "The user" when no one is
@@ -66,17 +66,17 @@ function choice(question: QuestionRecord): string {
   if (kind === "option" && index >= 0) {
     return `${who} chose ${jsonLine(answer)} (option ${index + 1} of the ${options.length} shown).`
   }
-  return `${who} answered: ${typeof answer === "string" ? jsonLine(answer) : oneLine(JSON.stringify(answer))}`
+  return `${who} answered: ${jsonLine(answer)}`
 }
 
 /** Python's `json.dumps(entries, ensure_ascii=False, separators=(",", ":"))`, as one line. */
 function dumps(entries: Entry[]): string {
-  const field = (name: string, text: string) => `"${name}":${jsonDumps(text, false)}`
+  const field = (name: string, text: string) => `"${name}":${jsonLine(text)}`
   const items = entries.map(({ role, author, text }) => {
     const by = author == null ? [] : [field("author", author)]
     return `{${[field("role", role), ...by, field("text", text)].join(",")}}`
   })
-  return oneLine(`[${items.join(",")}]`)
+  return `[${items.join(",")}]`
 }
 
 /** Code points, as Python's `len` counts them, so a cut never splits a surrogate pair. */
