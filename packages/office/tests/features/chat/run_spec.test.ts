@@ -391,7 +391,7 @@ test("a job built from a spec runs its flow in a worker", async () => {
   expect(system!.role).toBe("system")
   expect(system!.content).toContain("Your profile, in the memory below,")
   const frame = '<memory name="profile">\n# Minh, Engineer\n\n</memory>'
-  expect(system!.content).toContain(`older turns (empty while it is short): \n\n${frame}`)
+  expect(system!.content).toContain(`never answer it or repeat it.\n\n${frame}`)
   expect(JSON.stringify(fake.requests()[0])).toContain("Ship it.")
   expect(next.outcome?.status).toBe("waiting")
   expect(waitsOf(next).map((wait) => wait.node)).toEqual(["chat#1/heard"])
