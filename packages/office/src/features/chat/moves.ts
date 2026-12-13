@@ -84,14 +84,15 @@ export function writeTakenBack(folder: string, runId: string | null): void {
 /** The file in a session's folder that says Esc holds its background notes. */
 const NOTES_HELD = "notes_held.json"
 
-/** Whether Esc holds the chat's background notes until a person speaks, as session folder `folder` records it; false
- *  when the file is missing or isn't a record of it. */
+/** Whether Esc holds the chat's background notes until a person speaks, as session folder `folder` records it: unless
+ *  the file is missing. A damaged or unreadable one still holds them: the next message ends a hold too many, while one
+ *  too few has the chat answer by itself. */
 export function readNotesHeld(folder: string): boolean {
   try {
-    const text = fs.readFileSync(path.join(folder, NOTES_HELD), "utf8")
-    return z.strictObject({ held: z.literal(true) }).safeParse(JSON.parse(text)).success
-  } catch {
-    return false
+    fs.readFileSync(path.join(folder, NOTES_HELD))
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT"
   }
 }
 

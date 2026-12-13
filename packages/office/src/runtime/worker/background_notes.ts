@@ -23,6 +23,13 @@ const END_KEY = /^background:[^:]+:end(:|$)/
 const QUIET_END = "ended"
 const SHOWN_END = "shown"
 
+/** How the office's own words for the end of a command or a turn start: the shell or session it ran in, `(gone)` for a
+ *  shell of an earlier office. They start the text its tool gives yian, so no output comes before them. */
+const HEADING = /^(?:shell|codex|claude) \d+(?: \(gone\))?: /
+
+/** What the office's own end note (`endNote`) says before it quotes the call's result. */
+const QUOTES = "It ended with:\n\n"
+
 /** The most characters of a call's result a note holds, as many as yian's own end notes (`YIAN_BACKGROUND_NOTE_CHARS`). */
 const RESULT_CHARS = 16_000
 
@@ -47,12 +54,40 @@ export function noteHandle(key: string | null | undefined): string | null {
   return NOTE_KEY.exec(key ?? "")?.[1] ?? null
 }
 
-/** `message`, sent under `key`, as the chat shows it: itself, or, for a quiet note of a background call's end, the loud
- *  one it was (`quieted`). Null for any other action, which is something a person or a call did, and no message. */
+/** `message`, sent under `key`, as the chat shows it: itself, but a background call's note without the head that tells
+ *  its agent which call it is (`shownText`), a quiet note of an end as the loud one it was (`quieted`). Null for any
+ *  other action, which is something a person or a call did, and no message. */
 export function shownMessage(message: Message, key: string | null): Message | null {
-  if (!actionOnly(message)) return message
-  if (key !== noteKey(noteHandle(key), QUIET_END)) return null
-  return { ...message, parts: [{ type: "text", text: (message.parts[0] as { summary: string }).summary }] }
+  const handle = noteHandle(key)
+  const quiet = actionOnly(message)
+  if (quiet && key !== noteKey(handle, QUIET_END)) return null
+  if (handle === null) return message
+  const shown = (text: string) => ({ type: "text" as const, text: shownText(text, message.author ?? "", handle) })
+  if (quiet) return { ...message, parts: [shown((message.parts[0] as { summary: string }).summary)] }
+  return { ...message, parts: message.parts.map((part) => (part.type === "text" ? shown(part.text) : part)) }
+}
+
+/** `text`, a note of background call `handle` signed `label`, as a person reads it. Yian starts it with a head for the
+ *  agent: the label, the handle, and `done` for a command that failed too. An end that goes on in the office's own
+ *  words (`HEADING`), quoted or not, is those alone; any other note only loses the handle. Text with no such head is
+ *  shown as it is. */
+function shownText(text: string, label: string, handle: string): string {
+  const head = `${label} (handle \`${handle}\`) `
+  if (!text.startsWith(head)) return text
+  const rest = text.slice(head.length)
+  const line = rest.indexOf("\n")
+  if (rest.startsWith("ended") && rest.startsWith("\n\n", line)) {
+    const words = unquoted(rest.slice(line + 2))
+    if (HEADING.test(words)) return words
+  }
+  return `${label} ${rest}`
+}
+
+/** The result `words` quote as the office's own end note does (`endNote`); `words` when they quote none so. */
+function unquoted(words: string): string {
+  if (!words.startsWith(QUOTES)) return words
+  const result = words.slice(QUOTES.length).split("\n").slice(1, -1).join("\n")
+  return words === `${QUOTES}${fenced(result)}` ? result : words
 }
 
 /** `send`, an action or a background call's note that the replaced run's agent read there, as the fresh run gets it:
@@ -141,7 +176,7 @@ function endNote(call: BackgroundCallInfo, at: number, outcome: string, result: 
   const chars = [...result]
   const over = chars.length > RESULT_CHARS
   const cut = over ? `${chars.slice(0, RESULT_CHARS).join("")}\n… cut at ${RESULT_CHARS} characters` : result
-  const said = cut === "" ? "It said nothing." : `It ended with:\n\n${fenced(cut)}`
+  const said = cut === "" ? "It said nothing." : `${QUOTES}${fenced(cut)}`
   const text = `${call.label} (handle \`${call.handle}\`) ended: ${outcome}.\n\n${said}`
   return { ...noteOf(call, at, "end"), message: { role: "user", author: call.label, parts: [{ type: "text", text }] } }
 }

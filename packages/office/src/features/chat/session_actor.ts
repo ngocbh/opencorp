@@ -2252,8 +2252,9 @@ export class SessionActor implements LiveCalls {
       this.#restored = true
       this.#sinceRestore = true
       this.#restoring = true
-      // An Esc's hold outlasts the office: nothing the restore starts answers a note before a person speaks.
-      this.#hushed = readNotesHeld(this.#ctx.paths.sessionDir(this.sessionId))
+      // An Esc's hold outlasts the office: nothing the restore starts answers a note before a person speaks. A thread,
+      // which may never hear from one, has none.
+      this.#hushed = !this.#thread && readNotesHeld(this.#ctx.paths.sessionDir(this.sessionId))
       try {
         await this.#restore()
         // A start queued, or queued again here, asks for its slot within the restore, so the starts keep their order.

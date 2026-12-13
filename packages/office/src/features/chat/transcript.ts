@@ -1061,6 +1061,7 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
       }
       // A person's action, such as a /model choice, is something they did: it never shows as a message, and neither
       // does a background call's quiet note, but for its end's, whose line shows whether or not it started a turn.
+      // What a note's agent reads stays as the log holds it.
       if (message === null) return
       const text = message.parts.findLast((part) => part.type === "text") as { text: string } | undefined
       const media = message.parts.flatMap((part) =>
