@@ -57,14 +57,24 @@ export function readAnswer(question: QuestionRecord): ApprovalAnswer {
   return { answer: "no", say: kind === "text" && typeof answer === "string" ? strip(answer) : "" }
 }
 
-/** What a held call completed with its card's answer returns: the approver's No (with the gate's "Not run:"), or an
- *  interrupt. Their words are a JSON string, so none reads as the office's or as another answer. A Yes releases the
- *  call instead; one completed never ran. Never runs anything. */
+/** What the office answers open `card` with, as no one's answer, when its session is switched to `dontAsk`. */
+export function nowDontAsk(card: QuestionRecord): string {
+  return `this session is now in dontAsk mode, which doesn't ask: ${card.approval?.reason ?? ""}`
+}
+
+/** What a held call completed with its card's answer returns, after the gate's "Not run:": the office's own refusal
+ *  (`nowDontAsk`), the approver's No, naming who answered, or an interrupt. An approver's words are a JSON string, so
+ *  none reads as the office's or as another answer. A Yes releases the call instead; one completed never ran. Never
+ *  runs anything. */
 export function approvalResult(question: QuestionRecord): string {
   const read = readAnswer(question)
   if (read.answer === "interrupted") return INTERRUPTED
   if (read.answer === "no") {
-    return read.say === "" ? "Not run: the user said no." : `Not run: the user said no: ${jsonLine(read.say)}`
+    const { answer, answered_by } = question
+    // Only the office's own answers name no one.
+    if (answered_by === null && answer === nowDontAsk(question)) return `Not run: ${answer}.`
+    const no = `Not run: ${answered_by ? `@${answered_by}` : "the user"} said no`
+    return read.say === "" ? `${no}.` : `${no}: ${jsonLine(read.say)}`
   }
   return NOT_RELEASED
 }

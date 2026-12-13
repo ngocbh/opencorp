@@ -194,7 +194,7 @@ test("No completes the held call with the approver's words, and nothing is relea
   const card = await waitFor(() => g.card(), { what: "the card" })
   await g.actor.answer(card.id, "use the staging repo", "text", { by: CEO })
   expect(await g.delivered("complete")).toMatchObject({
-    result: { output: 'Not run: the user said no: "use the staging repo"' },
+    result: { output: 'Not run: @ngocbh said no: "use the staging repo"' },
   })
   expect(g.deliveries.filter((d) => d.op === "release")).toEqual([])
 })
@@ -471,14 +471,14 @@ test("a call an ask rule holds runs once after Yes, where yian held it, and the 
 
 test("a held call No answers runs nothing, and the employee reads the approver's words", async () => {
   const fake = await fakeLlm()
-  fake.script(QUOTE(5), { match: "the user said no", content: "I won't." })
+  fake.script(QUOTE(5), { match: "said no", content: "I won't." })
   const q = await quoting(fake, [["ask", "host toolbox *"]])
   await q.h.harness.prompt(q.id, "quote it")
   const card = await q.cardOpen()
   await q.h.harness.answer(card.id, "not today", "text", { by: CEO })
   await waitFor(() => texts(q.h, q.id).includes("I won't.") && status(q.h, q.id) === "idle", { what: "the reply" })
   expect(q.quoted).toEqual([])
-  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain('Not run: the user said no: \\"not today')
+  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain('Not run: @ngocbh said no: \\"not today')
 })
 
 test("a deny rule refuses the call, which never runs, and the employee reads why", async () => {

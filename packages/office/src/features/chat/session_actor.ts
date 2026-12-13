@@ -1392,16 +1392,15 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * The session's mode was switched to `mode` by `by` (the owner when null). A switch to `dontAsk`, which never
-   * asks, answers each open approval card of the current run No, with "this session is now in dontAsk mode, which
-   * doesn't ask: <the card's reason>", and completes each call, so the run goes on rather than wait all night.
-   * Nothing runs. Nothing happens once finished or ending, or while Esc's interrupt, which closes the calls, is
-   * unanswered.
+   * The session's mode was switched to `mode`. A switch to `dontAsk`, which never asks, refuses each open approval
+   * card of the current run in the office's own words (`nowDontAsk`), and completes each call, so the run goes on
+   * rather than wait all night. Nothing runs. Nothing happens once finished or ending, or while Esc's interrupt, which
+   * closes the calls, is unanswered.
    */
-  modeChanged(mode: Mode, { by = null }: { by?: string | null } = {}): Promise<void> {
+  modeChanged(mode: Mode): Promise<void> {
     return this.#command(async () => {
       if (mode !== "dontAsk" || this.#finished || this.#ending || this.#runId === null || this.#interrupting()) return
-      await this.#approvals.refuseOpen(by ?? (await this.#owner(this.#session())))
+      await this.#approvals.refuseOpen()
       this.#trySettle("after a mode switch")
     })
   }

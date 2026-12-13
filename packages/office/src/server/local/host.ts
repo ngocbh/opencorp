@@ -658,7 +658,7 @@ export class LocalHost {
     if (by !== OWNER) throw new HarnessError(403, "forbidden", `only @${OWNER} may switch this session's mode`)
     if (this.#record.mode !== mode) this.#write({ mode })
     if (mode === "dontAsk") {
-      this.#post("a switch to dontAsk", () => this.#gate.refuseOpen(by))
+      this.#post("a switch to dontAsk", () => this.#gate.refuseOpen())
       // A feature's question card is refused as it would have been, had it come now; its act never runs.
       for (const held of this.#open()) {
         if (held.answered === undefined) continue

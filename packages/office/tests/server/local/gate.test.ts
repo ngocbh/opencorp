@@ -89,8 +89,8 @@ test("a No completes the call with the owner's words, and settles the reply's la
   host.answer(first!.id, "use make instead", "text", OWNER)
   await replied(host, "Stopped.")
   expect(results(agentRequests(fake.requests()), 1)).toEqual([
-    'Not run: the user said no: "use make instead"',
-    'Not run: the user said no: "use make instead"',
+    'Not run: @owner said no: "use make instead"',
+    'Not run: @owner said no: "use make instead"',
   ])
   expect(host.questions({})).toHaveLength(1)
 

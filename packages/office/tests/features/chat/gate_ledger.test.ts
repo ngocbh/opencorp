@@ -170,5 +170,5 @@ test("a No refuses the reply's later calls that would ask at once, while its ans
   let later: unknown
   a.between.push(() => (later = a.chat.gate(RUN, call("make test", 1))))
   await a.chat.answered(stored)
-  expect(later).toEqual({ refuse: 'Not run: the user said no: "not now"' })
+  expect(later).toEqual({ refuse: 'Not run: @ngocbh said no: "not now"' })
 })

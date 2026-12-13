@@ -352,9 +352,9 @@ export class ChatApprovals {
     return this.#gate.answered(card)
   }
 
-  /** A switch to `dontAsk` by `by` refuses every open card of the run (`CallGate.refuseOpen`). */
-  refuseOpen(by: string | null): Promise<void> {
-    return this.#gate.refuseOpen(by)
+  /** A switch to `dontAsk` refuses every open card of the run (`CallGate.refuseOpen`). */
+  refuseOpen(): Promise<void> {
+    return this.#gate.refuseOpen()
   }
 
   /** What the gate decides by now: the session's mode, its rules and why every call asks, if one does. */
