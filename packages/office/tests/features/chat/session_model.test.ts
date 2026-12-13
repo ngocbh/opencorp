@@ -1274,6 +1274,22 @@ test("over the cap a switch back lets the run take its answer and what was sent 
   expect(fake.requests().at(-1)!.model).toBe("stub")
 })
 
+test("a session that fails before its fresh run starts leaves no card of the run it replaced open", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake)
+  fake.script(ASK_QUESTION)
+  const { s, q } = await asking(h)
+  const provider = { llm_config: { provider: "vllm", model: "stub", api_key: "sk-new-key-3f1a" }, env: fake.env() }
+  await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
+  // The fresh run is stored, and its worker never starts; nor does End's.
+  h.failNextSpawn()
+  await rejection(h.harness.prompt(s.id, "b"))
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+  h.failNextSpawn()
+  await rejection(h.harness.end(s.id))
+  expect([status(h, s.id), h.store.getQuestion(q.id)!.status]).toEqual(["failed", "stale"])
+})
+
 test("an answer after the key changed starts the fresh run and is refused", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)

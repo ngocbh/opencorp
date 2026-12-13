@@ -104,7 +104,7 @@ import type { SummaryProbe } from "../../models/check.ts"
 import { chatJob, perTurnModel, type RunSpec, runCodeRoot } from "./run_spec.ts"
 import type { ClosedShell } from "./terminal.ts"
 import { ChatApprovals } from "./approvals.ts"
-import { releasedIn } from "./gate.ts"
+import { releasedIn, takenIn } from "./gate.ts"
 import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
 import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../runtime/sessions/state.ts"
 import type { Image } from "../../runtime/sessions/attachments.ts"
@@ -308,6 +308,30 @@ type AskEnd =
  *  unanswered, `how` saying how it ended. */
 export function unanswered(handle: string, how: string): string {
   return `@${handle}'s ask thread ended without an answer. ${how}`
+}
+
+/** Settles the questions answered on run `runId`'s calls, but those in `given`, once the run is over and no worker can
+ *  take them: `consumed` when its log `log`, read only when there are any, says the run took the answer (the office
+ *  died before its reply), else `stale`, the answer dropped. A failure is logged by its type through `say`. */
+export function settleAnswers(
+  store: Store,
+  runId: string,
+  log: string,
+  say: (line: string) => void,
+  given: ReadonlySet<string | null> = new Set(),
+): void {
+  const left = store.listQuestions({ runId, status: "answered" }).filter((q) => q.call_id !== null && !given.has(q.id))
+  if (left.length === 0) return
+  const taken = takenIn(log, left.map((q) => q.call_id!))
+  for (const q of left) {
+    try {
+      if (taken.includes(q.call_id!)) store.setQuestionStatus(q.id, "consumed")
+      else store.loseAnswer(q.id)
+    } catch (error) {
+      // Consumed or closed meanwhile: it is no longer answered either way.
+      if (!(error instanceof InvalidTransition)) say(`an ended run's answer can't be settled (${errorName(error)})`)
+    }
+  }
 }
 
 /** The result of an SOP thread whose run succeeded while the office was stopped, when the output it recorded can't be
@@ -3811,20 +3835,6 @@ export class SessionActor implements LiveCalls {
     return carry
   }
 
-  /** Marks the answered question `questionId` stale, its answer dropped: no run read it. A failure is logged by its
-   *  type. */
-  #loseAnswer(questionId: string): void {
-    this.#resent.delete(questionId)
-    try {
-      this.#ctx.store.loseAnswer(questionId)
-    } catch (error) {
-      // Consumed or closed meanwhile: it is no longer answered either way.
-      if (!(error instanceof InvalidTransition)) {
-        this.#log(`session ${this.sessionId}: a lost answer can't go stale (${errorName(error)})`)
-      }
-    }
-  }
-
   /** Marks the open questions of the runs fresh runs replaced stale, and has the live relay forget those runs: the
    *  fresh worker cancelled them before its own started. */
   #staleReplaced(): void {
@@ -3835,15 +3845,14 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Run `runId` is over (ended, replaced, or its session's as that finished), so no run reads an answer to its calls
-   *  any more: each question of its answered and not consumed loses its answer, whatever dropped it (its delivery, a
-   *  spawn that failed). While the run can still be advanced nothing is lost: its next run call is given the answer
-   *  again (`#storedAnswers`), after an office stop too. An answer the worker that still runs it was given waits for
-   *  that worker's exit (`#callEnded`), since the run may have taken it: an approved command may have run. */
+   *  any more: each it never took goes stale (`settleAnswers`), whatever dropped it (its delivery, a spawn that
+   *  failed). While the run can still be advanced nothing is lost: its next run call is given the answer again
+   *  (`#storedAnswers`), after an office stop too. An answer the worker that still runs it was given waits for that
+   *  worker's exit (`#callEnded`), since the run may take it yet. */
   #loseAnswers(runId: string): void {
     const given = new Set(this.#run?.given.map((p) => p.questionId))
-    for (const q of this.#ctx.store.listQuestions({ runId, status: "answered" })) {
-      if (q.call_id !== null && !given.has(q.id)) this.#loseAnswer(q.id)
-    }
+    const say = (line: string) => this.#log(`session ${this.sessionId}: ${line}`)
+    settleAnswers(this.#ctx.store, runId, this.#logOf(runId), say, given)
   }
 
   /** Marks the questions of the runs `runIds`, which are over, stale: the open ones, and those answered whose answer no
@@ -5227,7 +5236,8 @@ export class SessionActor implements LiveCalls {
     } finally {
       const given = [...(run?.given ?? []), ...(this.#run?.given ?? []), ...this.#next.splice(0)]
       this.#answerRest(given, new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`))
-      if (runId !== null) this.#staleQuestions([runId])
+      // Those a fresh run that never started replaced, too.
+      this.#staleQuestions([...this.#replaced, ...(runId === null ? [] : [runId])])
       this.#stopRuns(!ended ? runId : null, this.#replaced.splice(0))
       // Once the run is quiet, its clients see what it never read as never sent.
       if (runId !== null && !this.#thread) void this.#stopped.then(() => this.#showUnsent(runId))
