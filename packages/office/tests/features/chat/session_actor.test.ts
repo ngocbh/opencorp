@@ -4181,6 +4181,39 @@ test("an office stop between End over the cap and the run's hard stop loses none
   expect([sentBack(o, runId), fake.requests().length]).toEqual([[], 1])
 })
 
+test("a message the cap's cut took back shows once, though its worker died before the office heard of it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "One.", hold: true }, { content: "Two." })
+  const o = await chatOffice(fake)
+  const { actor, sid } = await startActor(o)
+  await actor.prompt("hi")
+  await fake.waitForRequests(1)
+  await actor.queue("rome")
+  // What a client that never loads again shows of the owner's messages.
+  const live = () => {
+    const held = new Map<unknown, string>()
+    for (const { type, data } of o.lives) {
+      if (type === "message.removed") held.delete(data.id)
+      if (type === "message.updated" && data.role === "user") held.set(data.id, JSON.stringify(data.parts))
+    }
+    return [...held]
+  }
+  expect(live().map(([, parts]) => parts.includes("rome"))).toEqual([false, true])
+  const { handlers, pgid } = o.registry.get(sid)!
+  const { deliverReply } = handlers
+  handlers.deliverReply = (worker, frame) => {
+    if (Array.isArray(frame.withdrawn) && frame.withdrawn.length > 0) process.kill(-pgid, "SIGKILL")
+    else deliverReply.call(handlers, worker, frame)
+  }
+  o.office.store.updateSession(sid, { cost: 6 })
+  await actor.checkCap()
+  const queued = () => new Set(o.lives.filter(({ data }) => data.queued === true).map(({ data }) => data.id))
+  await waitFor(() => queued().size === 2 && !actor.hasWorker, { what: "it to go back" })
+  const shown = o.transcript.messages(sid, [actor.runId!]).filter((m) => m.role === "user")
+  expect(live().map(([id]) => id)).toEqual(shown.map((m) => m.id))
+  expect(shown).toHaveLength(2)
+})
+
 test("a finished session keeps no record of messages the cap took back", async () => {
   const o = await chatOffice(await fakeLlm())
   scriptedWorker(o)

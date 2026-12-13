@@ -4629,6 +4629,8 @@ export class SessionActor implements LiveCalls {
         this.#retell = true
         continue
       }
+      // Its worker may have died before it said so: the message shows under its new id alone.
+      this.#publishRemoved(messageId(runId, seq))
       const again: Delivery = { id: newId(), op: "send", inbox, event: message, key, ...byPerson(by!.name) }
       back.push(new Pending(again))
     }
