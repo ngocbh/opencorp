@@ -39,7 +39,7 @@ import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import { CEO } from "../../server/helpers.ts"
 import { person, TASK_SOP } from "../../company/helpers.ts"
-import { readMoves, readTakenBack, writeMoves, writeTakenBack } from "../../../src/features/chat/moves.ts"
+import { readHeld, readMoves, readTakenBack, writeMoves, writeTakenBack } from "../../../src/features/chat/moves.ts"
 import { advanceJob, run as runJob } from "../../runtime/worker/helpers.ts"
 import { fold } from "../codex/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -3603,7 +3603,7 @@ test("after a raise while a delivering worker runs esc reaches it after the send
   await cut
 })
 
-test("end over the cap in the start window stops the run and refuses the held message", async () => {
+test("end over the cap in the start window stops the run and keeps the held message as not sent", async () => {
   const o = await chatOffice(await fakeLlm())
   const { workers, actor, runId, sid } = await cappedStart(o)
   const first = workers[0]!
@@ -3616,7 +3616,11 @@ test("end over the cap in the start window stops the run and refuses the held me
   first.handlers.exited(first.worker, 1)
   await waitFor(() => status(o, sid) === "ended", { what: "the end" })
   expect(o.office.store.getRun(runId)?.endReason).toBe(ENDED_OVER_CAP)
-  expect(await sent).toBe("409 not_live")
+  expect(await sent).toBe("queued")
+  expect(readHeld(o.office.paths.sessionDir(sid), () => {})).toMatchObject({
+    sends: [{ event: { parts: [{ text: "hi" }] }, by: { name: CEO } }],
+    ended: true,
+  })
   await waitFor(() => workers.length === 2, { what: "the cancel job" })
   expect(o.jobs.slice(1)).toMatchObject([{ run_id: runId, advance: false, deliver: [{ op: "cancel" }] }])
 })

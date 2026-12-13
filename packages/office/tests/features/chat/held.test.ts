@@ -3,7 +3,8 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
-import type { HarnessError } from "../../../src/runtime/sessions/state.ts"
+import { type HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts"
+import { isLive } from "../../../src/features/questions/side.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
@@ -304,25 +305,44 @@ test.each([false, true])(
   },
 )
 
-test("End during a reply over the cap, after a switch, shows what waited for the fresh run as not sent", async () => {
-  const fake = await fakeLlm()
-  const llmConfig = { provider: "vllm", model: "gpt-4o" }
-  const h = await makeHarness(fake, { llmConfig, connections: { second: "gpt-4o" } })
-  const { id } = await h.harness.startSession("minh", h.folder)
-  await waitFor(() => status(h, id) === "idle", { what: "the start" })
-  fake.script({ content: "One.", hold: true }, { content: "Two." })
-  await h.harness.prompt(id, "hi")
-  await fake.waitForRequests(1)
-  await h.harness.setModel(id, "second", "gpt-4o")
-  h.store.updateSession(id, { cost: 6 })
-  const prompts = [h.harness.prompt(id, "rome"), h.harness.prompt(id, "oslo", { by: "lan" })]
-  const answers = Promise.all(prompts.map((each) => each.catch((error: HarnessError) => error.code)))
-  await Bun.sleep(200)
-  await h.harness.end(id)
-  fake.release()
-  expect(await answers).toEqual(["queued", "queued"])
-  await waitFor(() => status(h, id) === "ended" && !running(h.registry, id), { what: "the end" })
+// With no switch, a worker that stops has read them: its run ended with them in its history.
+test.each([[true, "stops"], [true, "is killed"], [false, "is killed"]] as const)(
+  "End during a reply over the cap shows what waited as not sent [switched %p, its worker %s]",
+  async (switched, how) => {
+    const fake = await fakeLlm()
+    const llmConfig = { provider: "vllm", model: "gpt-4o" }
+    const h = await makeHarness(fake, { llmConfig, connections: { second: "gpt-4o" } })
+    const { id } = await h.harness.startSession("minh", h.folder)
+    await waitFor(() => status(h, id) === "idle", { what: "the start" })
+    fake.script({ content: "One.", hold: true }, { content: "Two." })
+    await h.harness.prompt(id, "hi")
+    await fake.waitForRequests(1)
+    if (switched) await h.harness.setModel(id, "second", "gpt-4o")
+    h.store.updateSession(id, { cost: 6 })
+    const prompts = [h.harness.prompt(id, "rome"), h.harness.prompt(id, "oslo", { by: "lan" })]
+    const answers = Promise.all(prompts.map((each) => each.catch((error: HarnessError) => error.code)))
+    await Bun.sleep(200)
+    const { pgid } = h.registry.get(id)!
+    await h.harness.end(id)
+    if (how === "is killed") process.kill(-pgid, "SIGKILL")
+    fake.release()
+    expect(await answers).toEqual(["queued", "queued"])
+    await waitFor(() => status(h, id) === "ended" && !running(h.registry, id), { what: "the end" })
+    await Bun.sleep(300)
+    expect(fake.requests()).toHaveLength(1)
+    expect(await unsent(h, id)).toEqual([["rome", CEO, NOT_SENT], ["oslo", "lan", NOT_SENT]])
+  },
+)
+
+test.each(EACH)("an End the office died in, with a fresh run held after %s, shows what waited as not sent", async (reason) => {
+  const { fake, h, id, asked } = await heldFor(reason)
+  await h.harness.prompt(id, "rome")
+  // As an End that stored `ending` and no more.
+  h.store.updateSession(id, notWaiting("ending"))
+  await h.reopen()
+  await h.harness.restore()
+  await waitFor(() => !isLive(h.store.getSession(id)) && !running(h.registry, id), { what: "the end" })
   await Bun.sleep(300)
-  expect(fake.requests()).toHaveLength(1)
-  expect(await unsent(h, id)).toEqual([["rome", CEO, NOT_SENT], ["oslo", "lan", NOT_SENT]])
+  expect(fake.requests()).toHaveLength(asked)
+  expect(await unsent(h, id)).toEqual([["rome", CEO, NOT_SENT]])
 })

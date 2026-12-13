@@ -2232,7 +2232,8 @@ export class SessionActor implements LiveCalls {
       // messages with the close, and the flow skips the reply once closed. A held fresh run never starts now: its
       // first take may wake with what waited for it before it reads the close. What the cap's cut took back, and what
       // waited, stays out of the run, and the transcript shows it as never sent.
-      this.#endHeld(this.#unresumable)
+      this.#heldFresh ??= this.#unresumable
+      this.#finish("ended", null, ENDED_OVER_CAP)
       return
     }
     // What the cap's cut took back goes back, so the person's messages show, unread and unanswered, as any message
@@ -3296,7 +3297,8 @@ export class SessionActor implements LiveCalls {
       if (fresh !== null && this.#ending && this.#capped()) {
         // A run that would be replaced, found only now: the chat ends as while a fresh run is held (`#end`).
         this.#next = [...pendings, ...this.#next]
-        this.#endHeld(fresh)
+        this.#heldFresh = fresh
+        this.#finish("ended", null, ENDED_OVER_CAP)
         return false
       }
       if (fresh !== null) {
@@ -3940,12 +3942,25 @@ export class SessionActor implements LiveCalls {
     return pendings
   }
 
-  /** Ends the session over its cap with no fresh run, which `fresh` asks for unless one is held already: what it would
-   *  carry is recorded (`#hold`), so the transcript shows it as not sent. */
-  #endHeld(fresh: Fresh | null): void {
-    this.#heldFresh ??= fresh
-    if (this.#heldFresh !== null) this.#next = this.#hold(this.#freshCarry(this.#next))
-    this.#finish("ended", null, ENDED_OVER_CAP)
+  /** As a chat finishes over its cap, for whatever reason: what waits in `#next`, and what `run`, when its run call is
+   *  over, never applied, is recorded as for a held fresh run (`#hold`), and, when it was `ended` for the cap or a
+   *  message waits, that it ended so (`Held.ended`), so its transcript shows each as not sent. The deliveries so
+   *  answered; none for an SOP thread, or under the cap. */
+  #keepUnsent(run: WorkerRun | null, ended: boolean): Pending[] {
+    if (this.#thread || this.#runId === null) return []
+    try {
+      if (!ended && !this.#capped()) return []
+      const given = run !== null && run !== this.#run ? run.given : []
+      const waiting = [...given, ...this.#next].filter(unapplied)
+      const kept = waiting.filter((p) => p.delivery.op === "send" || p.fallback !== null)
+      if (kept.length > 0) this.#hold(this.#freshCarry(kept))
+      if (ended || this.#held().sends.length > 0) this.#recordHeld({ ended: true })
+      return kept
+    } catch (error) {
+      // A store that can't be read: the end goes on.
+      this.#log(`session ${this.sessionId}: what it never sent can't be kept (${errorName(error)})`)
+      return []
+    }
   }
 
   /** `p`'s delivery as a run is given it: a message that waited for a held fresh run says so, logged, where an image of
@@ -5273,17 +5288,13 @@ export class SessionActor implements LiveCalls {
    *  with the seed. Every other delivery it was given is answered by the closing rule. The run is over, so an
    *  answer it never read is lost now (`#loseAnswers`): the fresh run may wait for a raise of the cost cap. */
   #carryFresh(run: WorkerRun): void {
-    const unapplied = run.given.filter((p) => {
-      const reply = p.reply
-      const answered = reply !== null && reply.refused !== "not_started" && typeof reply.failed !== "string"
-      return (!p.done || p.early) && !answered
-    })
+    const carry = run.given.filter(unapplied)
     this.#answerRest(
-      run.given.filter((p) => !unapplied.includes(p)),
+      run.given.filter((p) => !carry.includes(p)),
       this.#cantWake(),
     )
     // Filtered now, while the replies the closing rule reads are still there.
-    this.#requeue(this.#freshCarry(unapplied))
+    this.#requeue(this.#freshCarry(carry))
     this.#loseAnswers(run.runId)
   }
 
@@ -5346,14 +5357,14 @@ export class SessionActor implements LiveCalls {
    * with `hint` in place of the second sentence when given). `runFinished` (the result frame of how
    * the run ended, key redacted, else null) then `sessionEnded` are notified in order, not awaited, once the end is
    * stored (`#storeEnd`, which retries a store that can't be written). Every delivery not answered gets `409
-   * not_live`. A run yian may still see unfinished gets a hard stop, as does each replaced run no fresh worker
-   * cancelled. The record of what the cap's cut took back is dropped. The terminal closes. An SOP thread's slot, or
+   * not_live`, but over the cap a chat's messages that wait are kept, and shown as not sent (`#keepUnsent`). A run
+   * yian may still see unfinished gets a hard stop, as does each replaced run no fresh worker cancelled. The record
+   * of what the cap's cut took back is dropped. The terminal closes. An SOP thread's slot, or
    * its wait for one, goes to the next thread. The live relay
    * forgets the session's runs now with no worker alive, else at that worker's exit. Throws `HarnessError` (`404`)
    * when the session row is gone; any other failed store write is logged
    * by its type. While a fresh run is held, the run is reported with the held run's result and end reason, as the
-   * fresh run would have reported it; at an End over the cap, `why` stands, and the record says the chat ended so
-   * (`Held.ended`), since that run may have ended otherwise.
+   * fresh run would have reported it; at an End over the cap, `why` stands.
    */
   #finish(
     status: "ended" | "failed",
@@ -5373,12 +5384,13 @@ export class SessionActor implements LiveCalls {
     this.#recordTakenBack(null)
     // The failed run is reported as its held fresh run would have reported it.
     const held = this.#heldFresh
+    const over = why === ENDED_OVER_CAP
     if (held !== null) {
       outcome ??= held.finished
-      if (why === ENDED_OVER_CAP) this.#recordHeld({ ended: true })
-      else why = held.why ?? why
+      if (!over) why = held.why ?? why
       this.#heldFresh = null
     }
+    const kept = this.#keepUnsent(run, over)
     const { store, hooks } = this.#ctx
     this.#disarm()
     const runId = this.#runId
@@ -5431,7 +5443,8 @@ export class SessionActor implements LiveCalls {
       this.#log(`session ${this.sessionId}: can't store the end (${errorName(error)})`)
     } finally {
       const given = [...(run?.given ?? []), ...(this.#run?.given ?? []), ...this.#next.splice(0)]
-      this.#answerRest(given, new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`))
+      const rest = given.filter((p) => !kept.includes(p))
+      this.#answerRest(rest, new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`))
       // Those a fresh run that never started replaced, too.
       this.#staleQuestions([...this.#replaced, ...(runId === null ? [] : [runId])])
       this.#stopRuns(!ended ? runId : null, this.#replaced.splice(0))
@@ -6064,6 +6077,12 @@ function checkedReply(frame: Frame): Frame {
   if (typeof reason === "string" && !/^[a-z_]{1,40}$/.test(reason)) return { ...frame, refused: "refused" }
   if (typeof frame.failed === "string") return { ...frame, failed: typeName(frame.failed) }
   return frame
+}
+
+/** Whether no run has `p`, as far as its worker's reply tells, and its caller has no answer but `queued` (`early`). */
+function unapplied(p: Pending): boolean {
+  const answered = p.reply !== null && p.reply.refused !== "not_started" && typeof p.reply.failed !== "string"
+  return (!p.done || p.early) && !answered
 }
 
 /** Whether the run has the delivery that `reply` answers: it took it, or it refused a send `key_reused` whose key is
