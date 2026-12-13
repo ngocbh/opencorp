@@ -82,7 +82,8 @@ export function startedHere(thread: SessionRecord): string {
 
 /** The message ended thread `thread`'s starter gets: which thread it is, who started it there when that isn't the
  *  starter's approver (`startedHere`), how it ended, and its result, fenced, so no line of it reads as another
- *  thread's end or the office's words. Read from its row alone, so every send of it is the same send. */
+ *  thread's end or the office's words. Read from its row alone, so every send of it is the same send;
+ *  one the run has in an older office's words counts as sent (its key, `endKey`). */
 export function endMessage(thread: SessionRecord): string {
   const how = thread.status === "failed" ? "failed" : "ended"
   const name = `${thread.name ?? thread.id} (${thread.id})`

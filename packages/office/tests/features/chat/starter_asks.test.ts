@@ -469,6 +469,26 @@ test("a question its starter's run had when the office stopped mid-turn, its mar
   await h.harness.end(chat.id)
 })
 
+test("a question its starter's run has in an older office's words is delivered at restore, and still falls back to the thread's person", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const { chat, thread, q, held } = await askedHeld(h, fake)
+  fake.script({ match: `question ${q.id}`, content: "Thinking.", hold: true })
+  held.release()
+  await waitFor(() => h.store.getQuestion(q.id)!.delivered_at !== null, { what: "the question delivered" })
+  await fake.waitForRequests(2)
+  await h.reopen()
+  fake.release()
+  // As if the office had stopped before the mark, and the next one words the question otherwise.
+  h.store.db.prepare("UPDATE questions SET question = 'Other words?', delivered_at = NULL WHERE id = ?").run(q.id)
+  fake.script({ match: `question ${q.id}`, content: "No idea." })
+  await h.harness.restore()
+  await waitFor(() => h.store.getQuestion(q.id)!.addressee === CEO, { what: "the question handed back" })
+  expect(h.store.getQuestion(q.id)!.delivered_at).not.toBeNull()
+  expect(asks(h, chat.id).map(([, key]) => key)).toEqual([askKey(q.id)])
+  for (const s of [thread, chat]) await h.harness.end(s.id)
+})
+
 test("a starter chat whose turn left the question unanswered before the office stopped hands it back at restore", async () => {
   const fake = await fakeLlm()
   fake.script(ASK_STARTER, { match: READ_IT, content: "No idea." })

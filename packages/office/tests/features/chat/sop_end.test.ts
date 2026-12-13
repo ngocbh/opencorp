@@ -414,6 +414,26 @@ test("an SOP starter gets the end in its message inbox; one with none never does
   for (const s of [review, typed]) await h.harness.end(s.id)
 })
 
+test("an end its starter's run has in an older office's words is delivered at restore, and sent no second time", async () => {
+  const fake = await fakeLlm()
+  fake.script(SUMMED, NOTED)
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  const thread = await h.harness.startSop("summarize", { task: "Sum up the week." }, fromThread(h, chat.id))
+  await delivered(h, thread.id)
+  await waitFor(() => status(h, chat.id) === "idle" && !running(h.registry, chat.id), { what: "the chat at rest" })
+  const had = ends(h, chat.id)
+  const requests = fake.requests().length
+  await h.reopen()
+  // As if the office had stopped before the mark, and the next one words the end otherwise.
+  h.store.db.prepare("UPDATE sessions SET result = 'Other words.', result_delivered_at = NULL WHERE id = ?").run(thread.id)
+  await h.harness.restore()
+  await delivered(h, thread.id)
+  expect(ends(h, chat.id)).toEqual(had)
+  expect(fake.requests()).toHaveLength(requests)
+  await h.harness.end(chat.id)
+})
+
 test("an end owed when the office stopped is sent at restore, once, and a stop before its mark sends nothing twice", async () => {
   const fake = await fakeLlm()
   fake.script(SUMMED, NOTED, { ...NOTED })
