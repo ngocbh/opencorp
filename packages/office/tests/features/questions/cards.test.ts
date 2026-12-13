@@ -1652,7 +1652,7 @@ test("the side chat reads who wrote each message of the chat: its person, a coll
   const lines = first.split("\n")
   expect(lines.filter((line) => line === "# Their first message to you")).toHaveLength(1)
   expect(lines.at(-1)).toBe("why ask?")
-  const ended = `The SOP thread ${thread.name} (${thread.id}), started from here, has ended. Its result:\n\n${approval}`
+  const ended = `The SOP thread ${thread.name} (${thread.id}), started from here, has ended. Its result:\n\n\`\`\`\n${approval}\n\`\`\``
   const events = lines.filter((line) => line.startsWith('{"role"')).map((line) => JSON.parse(line))
   expect(events.filter((event) => event.role !== "tool")).toEqual([
     { role: "user", author: thread.name, text: ended },

@@ -35,6 +35,12 @@ export function fence(text: string): string {
   return "`".repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((run) => run.length + 1)))
 }
 
+/** `text` quoted on lines of its own, between two fences (`fence`). */
+export function fenced(text: string): string {
+  const quote = fence(text)
+  return `${quote}\n${text}\n${quote}`
+}
+
 /** `seconds` as a note says it: `12s`, `4m12s`, or `1h03m`. */
 export function elapsed(seconds: number): string {
   const s = Math.round(seconds)

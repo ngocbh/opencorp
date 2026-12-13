@@ -1,7 +1,7 @@
 /** Text as a note to an agent quotes it: an output's last lines in a few bytes, a long text on one line, a fence no
  *  line of the text can close, and how long something ran. */
 import { expect, test } from "bun:test"
-import { elapsed, fence, lastLines, oneLine, tailBytes } from "../../src/util/lines.ts"
+import { elapsed, fence, fenced, lastLines, oneLine, tailBytes } from "../../src/util/lines.ts"
 
 test("the last lines: at most so many, whole lines dropped from the front to fit the bytes, then a long line's end", () => {
   const text = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n") + "\n"
@@ -28,6 +28,11 @@ test("one line: white space collapsed, and the first characters with an ellipsis
 test("a fence is longer than any run of backticks in the text, and at least three", () => {
   expect(fence("plain")).toBe("```")
   expect(fence("a ```` b")).toBe("`````")
+})
+
+test("a fenced text is closed by its own last line only", () => {
+  expect(fenced("plain")).toBe("```\nplain\n```")
+  expect(fenced("a\n```\nb\n````")).toBe("`````\na\n```\nb\n````\n`````")
 })
 
 test("a duration as a note says it", () => {
