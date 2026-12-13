@@ -376,6 +376,31 @@ test("End with the record unreadable shows what waited as not sent once it can b
   expect(await unsent(h, id)).toEqual([["rome", CEO, "the chat ended first"]])
 })
 
+test.each(EACH)(
+  "a fresh run held after %s that can't start after a raise fails the chat, which shows what waited as not sent",
+  async (reason) => {
+    const { fake, h, id, asked } = await heldFor(reason)
+    await h.harness.prompt(id, "rome")
+    await h.harness.prompt(id, "oslo", { by: "lan" })
+    const spawn = h.registry.spawn.bind(h.registry)
+    // The hard stop of the run it replaces still spawns.
+    const none = () => Promise.reject(new Error("no worker"))
+    h.registry.spawn = (job, ...rest) => (job.kind === "chat" ? none() : spawn(job, ...rest))
+    await h.harness.setCostCap(id, 100, { by: CEO }).catch(() => {})
+    await waitFor(() => status(h, id) === "failed" && !running(h.registry, id), { what: "the failure" })
+    await Bun.sleep(300)
+    expect(fake.requests()).toHaveLength(asked)
+    const why = "the chat ended first"
+    const live = h.lives.filter((event) => event.type === "message.updated" && event.data.not_sent === why)
+    for (const office of ["this", "the next"]) {
+      if (office === "the next") await h.reopen()
+      expect(await unsent(h, id)).toEqual([["rome", CEO, why], ["oslo", "lan", why]])
+      const shown = (await h.harness.messages(id)).filter((m) => m.not_sent)
+      expect(shown.map((m) => m.id)).toEqual(live.map((event) => event.data.id as string))
+    }
+  },
+)
+
 /** A chat that has answered "hi", whose next run to take a message dies before the office hears that it did, after
  *  `now`. */
 async function deafChat(fake: Fake, now: (h: HarnessOffice, sid: string) => void = () => {}) {
