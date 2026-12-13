@@ -91,6 +91,17 @@ function loggedNotes(o: ChatOffice, runId: string): string[] {
     .filter((line) => line.includes('"kind":"pool_commit"') && line.includes('"send_key":"background:'))
 }
 
+/** Those of `loggedNotes` no withdraw took back: Esc's hold takes back a note nothing has read yet, and sends it again
+ *  with the person's next message. */
+function standingNotes(o: ChatOffice, runId: string): string[] {
+  const takenBack = fs
+    .readFileSync(path.join(o.office.paths.runs, runId, "log.jsonl"), "utf8")
+    .split("\n")
+    .filter((line) => line.includes('"kind":"inbox_withdrawn"'))
+    .flatMap((line) => (JSON.parse(line) as { payload: { events: number[] } }).payload.events)
+  return loggedNotes(o, runId).filter((line) => !takenBack.includes((JSON.parse(line) as { seq: number }).seq))
+}
+
 /** Whether the model's request `n` (from 1) holds `text`. */
 function asked(fake: Awaited<ReturnType<typeof fakeLlm>>, n: number, text: string): boolean {
   return JSON.stringify(fake.requests()[n - 1]?.messages ?? []).includes(JSON.stringify(text).slice(1, -1))
@@ -377,7 +388,10 @@ test("Ctrl+X Ctrl+K cancels the employee's background calls: their commands stop
   expect(read).toContain("was cancelled after")
   expect(read).toContain("the host cancelled it.")
   expect(read).not.toContain("its background call was cancelled")
-  expect(loggedNotes(o, actor.runId!)).toHaveLength(1)
+  // A cancel that lands just as the reply's run call ends leaves its note unread until the Esc, whose hold takes it
+  // back and sends it again: either way one note stands, and the chat shows none.
+  expect(standingNotes(o, actor.runId!)).toHaveLength(1)
+  expect(notes(o, sid)).toEqual([])
 })
 
 test("a second press cancels only the calls the first listed: one that ended meanwhile, or isn't the run's, is skipped", async () => {
