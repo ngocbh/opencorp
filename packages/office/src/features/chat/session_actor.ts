@@ -2562,7 +2562,8 @@ export class SessionActor implements LiveCalls {
    * reply doesn't read. Another connection is a fresh run at the next run call (`#recordCheck`), and a message
    * meanwhile waits for it (`#holdsSend`); so is another model the run can't take as an action (`#modelChoice`).
    * The parked worker is closed unless it can go on with the new pick (`#onPick`). While a question waits on the run
-   * and no worker runs it, the fresh run starts now and the question goes stale (`#replaceAsked`). An SOP thread
+   * and no worker runs it, the fresh run starts now and the question goes stale (`#replaceAsked`); over the cost cap
+   * it is held for a raise, and a switch back before that lets the run go on and take the answer. An SOP thread
    * never moves to a fresh run: it switches only what its run takes as an action (`#takesSwitch`). Refused with `409
    * not_live`, `409 ending`, `409 model_fixed` (an SOP thread's run can't take the switch), `409 paused` (a paused
    * thread's run takes nothing until its connection is back) or `503 stopping`.
@@ -2586,10 +2587,16 @@ export class SessionActor implements LiveCalls {
       // A fresh run never reuses it, and it holds the old connection's key.
       const parked = this.#parked
       if (parked !== null && !this.#onPick(parked.ranOn, parked.provider)) await this.#releaseParked()
+      // Back on the run's own pick: the run, which the fresh one hadn't replaced yet, goes on. `#replaceAsked` holds
+      // a fresh run again when its record says otherwise (its connection's key changed meanwhile).
+      const back = this.#heldFresh?.why === NEW_MODEL && (await this.#keepsRun(connection, model))
+      if (back) this.#heldFresh = null
       if (!(await this.#replaceAsked())) {
         const run = this.#run
         const live = run !== null && run.worker !== null && run.outcome === null && run.runId === this.#runId
         if (live && this.#onPick(run.ranOn, run.provider)) await this.#tellLive(run)
+        // What waited for the fresh run goes to the run instead.
+        if (back && this.#heldFresh === null) await this.#flushNext()
       }
       this.#trySettle("after a switch")
       return this.#session()

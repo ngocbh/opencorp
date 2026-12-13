@@ -1249,6 +1249,31 @@ test("over the cap a switch with a question open waits for a raise", async () =>
   expect(fake.requests().at(-1)!.model).toBe("stub-5")
 })
 
+test("over the cap a switch back lets the run take its answer and what was sent meanwhile", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2", third: "stub-3" } })
+  fake.script(ASK_QUESTION, { content: "A it is." })
+  const { s, q } = await asking(h)
+  h.store.updateSession(s.id, { cost: 6 })
+  await h.harness.setModel(s.id, "second", "stub-5")
+  // Held for the fresh run the switch needs, as it is through a switch to another connection.
+  expect(await h.harness.prompt(s.id, "and b?")).toBe("queued")
+  await h.harness.setModel(s.id, "third", "stub-3")
+  expect((await rejection(h.harness.answer(q.id, "A", "option"))).code).toBe("not_open")
+  // The run's own pick again: it goes on, and the message reaches it at once.
+  await h.harness.setModel(s.id, "office", "stub")
+  expect((await h.harness.answer(q.id, "A", "option")).status).toBe("answered")
+  await waitFor(() => h.store.getQuestion(q.id)?.status === "consumed" && !running(h.registry, s.id), {
+    what: "the run to take the answer",
+  })
+  expect(fake.requests()).toHaveLength(1)
+  expect(texts(h, s.id, "user")).toEqual(["hi", "and b?"])
+  await h.harness.setCostCap(s.id, 10, { by: CEO })
+  await waitFor(() => texts(h, s.id).includes("A it is.") && status(h, s.id) === "idle", { what: "the reply" })
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
+  expect(fake.requests().at(-1)!.model).toBe("stub")
+})
+
 test("an answer after the key changed starts the fresh run and is refused", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)

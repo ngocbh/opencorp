@@ -63,8 +63,9 @@ something you did, and doesn't answer it. A model of another connection moves th
 conversation and what your employee hasn't read yet, and so does one the office asks for
 [reasoning summaries](/models/#reasoning-summaries) when it doesn't ask the chat's model, or the other way round. The
 office refuses a switch to a fresh run while your employee has background calls running, since it would stop them: the
-TUI names them and offers "Cancel them and switch", or "Keep them", which leaves the chat as it is. The first pick of an
-OpenAI model waits a moment while the office checks it.
+TUI names them and offers "Cancel them and switch", or "Keep them", which leaves the chat as it is. At the chat's cost
+cap the fresh run waits until the cap is raised, and a switch back before then keeps the chat's run, so a question it
+asked can be answered again. The first pick of an OpenAI model waits a moment while the office checks it.
 
 A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in
 `company.yaml`; a side chat's is `defaults.side_chat_cost_cap_usd`). A chat stops at its cap and waits on your
