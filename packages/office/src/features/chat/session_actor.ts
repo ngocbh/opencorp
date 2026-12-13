@@ -112,6 +112,7 @@ import type { Image } from "../../runtime/sessions/attachments.ts"
 import { imageRefusal, imagesLabel, writtenText } from "./images.ts"
 import {
   capHeldKey,
+  heldId,
   type LiveCalls,
   messageId,
   sentUnread,
@@ -357,11 +358,17 @@ export function notSentWhy(
   return over ? "the chat ended over its cost cap" : null
 }
 
-/** The runs whose logs the transcript of `session` shows: all of them, but, once it ended, the fresh run that never got
- *  what it was to carry (`held`), since the run before holds that. */
+/** `runIds`, a session's runs, without the fresh run that never got what it was to carry (`Held.seed`) and any before
+ *  it that didn't either: the run it is `from` holds that. */
+function carried(runIds: string[], { seed }: Held): string[] {
+  if (seed === null) return runIds
+  const [from, last] = [runIds.indexOf(seed.from), runIds.indexOf(seed.run_id)]
+  return runIds.filter((_, n) => n <= from || n > last)
+}
+
+/** The runs whose logs the transcript of `session` shows: all of them, but, once it ended, only those `carried`. */
 export function shownRuns(session: SessionRecord, held: Held): string[] {
-  if (LIVE.includes(session.status)) return session.run_ids
-  return session.run_ids.filter((id) => id !== held.seed?.run_id)
+  return LIVE.includes(session.status) ? session.run_ids : carried(session.run_ids, held)
 }
 
 /** The result of an SOP thread whose start failed with `error`: why, as its refusal says it (the folder gone or
@@ -859,6 +866,7 @@ export class SessionActor implements LiveCalls {
       // An earlier run isn't this start's: a failure here must not end it.
       this.#runId = null
       const runId = newId()
+      const { ended } = this.#held()
       try {
         // The replaced actor's hard stop spawns under the session's id: this start's worker would be refused.
         if (after !== undefined) await Promise.race([after, this.#closing.promise])
@@ -883,6 +891,8 @@ export class SessionActor implements LiveCalls {
         this.#log(`session ${sid} can't start (${errorKind(error)})`)
         // The office stops: the session stays as it was, for the next office to start.
         if (error instanceof RegistryClosed || this.#closed) throw stopping()
+        // What waited shows as not sent again.
+        if (ended) this.#recordHeld({ ended: true })
         // A run stored ends `COULDNT_START`; with none, only the session fails.
         this.#finish("failed", null, COULDNT_START, this.#run, { result: cantStart(error) })
         if (error instanceof HarnessError) throw error
@@ -2222,8 +2232,7 @@ export class SessionActor implements LiveCalls {
       // messages with the close, and the flow skips the reply once closed. A held fresh run never starts now: its
       // first take may wake with what waited for it before it reads the close. What the cap's cut took back, and what
       // waited, stays out of the run, and the transcript shows it as never sent.
-      this.#heldFresh ??= this.#unresumable
-      this.#finish("ended", null, ENDED_OVER_CAP)
+      this.#endHeld(this.#unresumable)
       return
     }
     // What the cap's cut took back goes back, so the person's messages show, unread and unanswered, as any message
@@ -3287,8 +3296,7 @@ export class SessionActor implements LiveCalls {
       if (fresh !== null && this.#ending && this.#capped()) {
         // A run that would be replaced, found only now: the chat ends as while a fresh run is held (`#end`).
         this.#next = [...pendings, ...this.#next]
-        this.#heldFresh = fresh
-        this.#finish("ended", null, ENDED_OVER_CAP)
+        this.#endHeld(fresh)
         return false
       }
       if (fresh !== null) {
@@ -3719,17 +3727,15 @@ export class SessionActor implements LiveCalls {
     this.#trySettle("after its connection was checked")
   }
 
-  /** What a fresh run of `session` takes its history from: the newest of its runs that has a log, or, when that one
-   *  stopped before it had what it was to carry (`Held.seed`), the run it was to take it from; read with the
-   *  office's allowed environment and that run's connection's (none when it can't be resolved now), and cancelled
-   *  if it hasn't finished. Over the cost cap (a reopened side chat's) what that run never read is held for the advance
-   *  after a raise. Null when no run has a log, and for an SOP thread, which has no history. */
+  /** What a fresh run of `session` takes its history from: the newest of its runs that has a log, but none that
+   *  stopped before it had what it was to carry (`carried`); read with the office's allowed environment and that run's
+   *  connection's (none when it can't be resolved now), and cancelled if it hasn't finished. Over the cost cap (a
+   *  reopened side chat's) what that run never read is held for the advance after a raise. Null when no run has a log,
+   *  and for an SOP thread, which has no history. */
   async #seed(session: SessionRecord): Promise<Seed | null> {
     if (this.#thread) return null
-    const newest = session.run_ids.findLast((id) => fs.existsSync(this.#logOf(id)))
-    if (newest === undefined) return null
-    const unseeded = this.#held().seed
-    const runId = unseeded?.run_id === newest ? unseeded.from : newest
+    const runId = carried(session.run_ids, this.#held()).findLast((id) => fs.existsSync(this.#logOf(id)))
+    if (runId === undefined) return null
     const env = (await this.#ranProvider(runId))?.env ?? {}
     await this.#pinsOf(session)
     const hold = !this.#ending && this.#capped()
@@ -3934,6 +3940,14 @@ export class SessionActor implements LiveCalls {
     return pendings
   }
 
+  /** Ends the session over its cap with no fresh run, which `fresh` asks for unless one is held already: what it would
+   *  carry is recorded (`#hold`), so the transcript shows it as not sent. */
+  #endHeld(fresh: Fresh | null): void {
+    this.#heldFresh ??= fresh
+    if (this.#heldFresh !== null) this.#next = this.#hold(this.#freshCarry(this.#next))
+    this.#finish("ended", null, ENDED_OVER_CAP)
+  }
+
   /** `p`'s delivery as a run is given it: a message that waited for a held fresh run says so, logged, where an image of
    *  it is gone since, rather than never reach the run. */
   #giveable(p: Pending): Delivery {
@@ -3954,8 +3968,11 @@ export class SessionActor implements LiveCalls {
     const { sends, ended } = this.#held()
     const session = this.#ctx.store.getSession(this.sessionId)
     if (session === undefined || !LIVE.includes(session.status)) return []
-    // It is open again, or the office stopped before it stored that end.
-    if (ended) this.#recordHeld({ ended: false })
+    if (ended) {
+      // It is open again, or the office stopped before it stored that end: its clients show them once a run has them.
+      this.#recordHeld({ ended: false })
+      for (const [n, send] of sends.entries()) this.#publishRemoved(heldId(send, n))
+    }
     const unreadable = new Set<string>()
     const has = (id: string, key: string) => {
       if (unreadable.has(id)) return false

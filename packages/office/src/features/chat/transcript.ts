@@ -1326,6 +1326,11 @@ export function userMessage(sessionId: string, runId: string, send: Send, unread
  *  ones' after it: past any a run's log gives, so their ids sort after those of its messages. */
 export const HELD_SEQ = 900_000_000_000
 
+/** The id `unsent` shows the `n`th of a session's recorded messages (`Held.sends`) under. */
+export function heldId(send: HeldSend, n: number): string {
+  return messageId(path.basename(path.dirname(send.from)), HELD_SEQ + n)
+}
+
 /** The file of the `k`th image of the message `parts`, counted from 1, or null when it has none by that number. */
 export function imageFile(parts: RunMessage["parts"], k: number): FileRef | null {
   const part = k >= 1 ? parts.filter((p) => p.type === "media")[k - 1] : undefined

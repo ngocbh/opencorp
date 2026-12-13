@@ -7,7 +7,7 @@ import { iterRunRecords } from "@ngocbh/yian/run"
 import { realScheduler, type Scheduler } from "@ngocbh/yian/platform"
 import { afterAll, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { stringify } from "yaml"
-import { type Question, stamp } from "@opencorp/protocol"
+import { type Message, type Question, stamp } from "@opencorp/protocol"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
 import { HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts"
 import type { Office } from "../../../src/server/office.ts"
@@ -1810,12 +1810,29 @@ test("End before a side chat reopened at its cap has what it carries shows it as
   await waitFor(() => status(h, side.id) === "ended" && !running(h.registry, side.id), { what: "the end" })
   await Bun.sleep(300)
   expect(fake.requests()).toHaveLength(3)
+  const text = (m: Message) => [m.parts.find((p) => p.type === "text")?.text, m.not_sent ?? null]
+  const loaded = async () => (await h.harness.messages(side.id)).filter((m) => m.role === "user").map(text)
+  // What a client that stayed open shows.
+  const live = () => {
+    const shown = new Map<string, Message>()
+    for (const event of h.lives.filter((e) => e.session_id === side.id)) {
+      if (event.type === "message.updated") shown.set(event.data.id as string, event.data as Message)
+      if (event.type === "message.removed") shown.delete(event.data.id as string)
+    }
+    return [...shown.values()].filter((m) => m.role === "user").map(text)
+  }
   const why = "the chat ended over its cost cap"
-  const users = (await h.harness.messages(side.id)).filter((m) => m.role === "user").slice(-2)
-  expect(users.map((m) => [m.parts.find((p) => p.type === "text")?.text, m.not_sent])).toEqual([
-    ["and the cost?", why],
-    ["how often?", why],
-  ])
+  const unsent = [["and the cost?", why], ["how often?", why]]
+  expect((await loaded()).slice(-2)).toEqual(unsent)
+  expect(live().slice(-2).sort()).toEqual(unsent)
+  // An open that can't start leaves them so.
+  const spawn = h.registry.spawn
+  h.registry.spawn = () => Promise.reject(new Error("no worker"))
+  await expect(h.office.cards!.openSide(q.id, "hello?")).rejects.toMatchObject({ code: "start_failed" })
+  h.registry.spawn = spawn
+  await Bun.sleep(300)
+  expect((await loaded()).slice(-2)).toEqual(unsent)
+  expect(live().slice(-2).sort()).toEqual(unsent)
   // Its next open carries both, ahead of what opens it.
   await h.office.cards!.openSide(q.id, "any discount?")
   await waitFor(() => held(h, side.id), { what: "the hold at the cap again" })
@@ -1826,6 +1843,7 @@ test("End before a side chat reopened at its cap has what it carries shows it as
   expect(each.map((text) => asked.split(text).length - 1)).toEqual([1, 1, 1])
   expect(asked.indexOf("any discount?")).toBeGreaterThan(asked.indexOf("how often?"))
   expect((await h.harness.messages(side.id)).filter((m) => m.role === "user" && (m.not_sent || m.unread))).toEqual([])
+  expect(live().sort()).toEqual((await loaded()).sort())
 })
 
 test("End while a side chat reopens at its cap still shows what its old run never read as not sent", async () => {

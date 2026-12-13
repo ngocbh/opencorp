@@ -303,3 +303,26 @@ test.each([false, true])(
     expect(await unsent(h, id)).toEqual(restart ? waited.slice(0, 1) : waited)
   },
 )
+
+test("End during a reply over the cap, after a switch, shows what waited for the fresh run as not sent", async () => {
+  const fake = await fakeLlm()
+  const llmConfig = { provider: "vllm", model: "gpt-4o" }
+  const h = await makeHarness(fake, { llmConfig, connections: { second: "gpt-4o" } })
+  const { id } = await h.harness.startSession("minh", h.folder)
+  await waitFor(() => status(h, id) === "idle", { what: "the start" })
+  fake.script({ content: "One.", hold: true }, { content: "Two." })
+  await h.harness.prompt(id, "hi")
+  await fake.waitForRequests(1)
+  await h.harness.setModel(id, "second", "gpt-4o")
+  h.store.updateSession(id, { cost: 6 })
+  const prompts = [h.harness.prompt(id, "rome"), h.harness.prompt(id, "oslo", { by: "lan" })]
+  const answers = Promise.all(prompts.map((each) => each.catch((error: HarnessError) => error.code)))
+  await Bun.sleep(200)
+  await h.harness.end(id)
+  fake.release()
+  expect(await answers).toEqual(["queued", "queued"])
+  await waitFor(() => status(h, id) === "ended" && !running(h.registry, id), { what: "the end" })
+  await Bun.sleep(300)
+  expect(fake.requests()).toHaveLength(1)
+  expect(await unsent(h, id)).toEqual([["rome", CEO, NOT_SENT], ["oslo", "lan", NOT_SENT]])
+})
