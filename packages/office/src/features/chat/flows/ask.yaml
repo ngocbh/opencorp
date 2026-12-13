@@ -50,7 +50,7 @@ nodes:
       ${profile}
       </memory>
     prompt: |-
-      ${question}
+      The question, as JSON: ${render_as_json(question)}
 
-      The choices they offered, if any (you may answer otherwise): ${options}
+      The choices they offered, if any (you may answer otherwise), as JSON: ${render_as_json(options)}
 output: ${answer.output}
