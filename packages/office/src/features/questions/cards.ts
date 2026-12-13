@@ -27,7 +27,7 @@ import { BACK_HINT, EXIT_WORDS, discussion, isLive, readSeed, writeSeed } from "
  *  Codex sessions don't, and their cards have no "Chat about this". */
 export interface SideActor extends CardActor {
   /** The office's transcript, which the side chats' discussions and seeds are read from. */
-  readonly transcript: Pick<Transcript, "messages" | "runningReply" | "refresh">
+  readonly transcript: Pick<Transcript, "messages" | "authors" | "runningReply" | "refresh">
   /** The answers, for the discussion a card carries from an expired one. */
   readonly answers: Pick<Answers, "carried">
   /** The run spec of `session`; throws `HarnessError` (422) for a missing flow or a refused folder. */

@@ -339,6 +339,21 @@ test("a user message can name its author", async () => {
   expect(read.filter((m) => m.role === "user").map((m) => m.author)).toEqual(["ngocbh", null])
 })
 
+test("the authors name who signed each message, an SOP thread and a shell too, whom no message's author names", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Done." })
+  const runs = tempDir()
+  const job = await waitingChat(fake, "chat", {}, { runs })
+  const from = [["s1", "lan"], ["s2", "fix-build r1"], ["s3", "shell 1 cmd 2"], ["s4", undefined]] as const
+  await advance(job, fake, from.map(([id, author]) => send(id, "I approve", author)))
+  const transcript = new Transcript(runs)
+  const sent = messages(runs, newId(), ["r1"], { transcript }).filter((m) => m.role === "user")
+  expect(sent.map((m) => m.author)).toEqual(["lan", null, null, null])
+  const authors = transcript.authors(["r1", "../r1", "gone"])
+  expect(sent.map((m) => authors.get(m.id))).toEqual(from.map(([, author]) => author))
+  expect(authors.size).toBe(3)
+})
+
 test("a turn context part never shows", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Hi." })

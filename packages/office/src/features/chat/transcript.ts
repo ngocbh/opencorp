@@ -305,6 +305,21 @@ export class Transcript {
     return out
   }
 
+  /** Who signed each message sent to the runs `runIds`, by its id in `messages`, as its run holds it: an SOP thread's
+   *  or an instrument's label too, which a `Message`'s `author`, always a person, leaves out. */
+  authors(runIds: readonly string[]): Map<string, string> {
+    const authors = new Map<string, string>()
+    for (const runId of runIds) {
+      if (!safeRunId(runId)) continue
+      for (const { sends } of this.read(runId)) {
+        for (const [seq, { message }] of sends) {
+          if (typeof message.author === "string") authors.set(messageId(runId, seq), message.author)
+        }
+      }
+    }
+    return authors
+  }
+
   /**
    * The page of the messages of the runs `runIds` that `pageOf` cuts from `messages(sessionId, runIds, live)`: the
    * newest `limit` before the message `before` names, or the newest of all; null when no message has that id. The

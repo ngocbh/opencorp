@@ -739,10 +739,10 @@ test("a thread shows no transcript; a client reads its run, and chat about its c
   expect(nodes.nodes.map((node) => node.node_id)).toEqual(expect.arrayContaining(["work", "ship"]))
   const opened = await h.office.cards!.openSide(asked.id, "why ask?", { by: "ngocbh" })
   const seed = fs.readFileSync(path.join(h.office.paths.sessionDir(opened.id), SEED_FILE), "utf8")
-  expect(seed).toContain("# Your instructions: the flow people/minh/decide.yaml")
-  expect(seed).toContain("[you, node work] the version bump")
+  expect(seed).toContain('# Your instructions: the flow you run\n\n{"flow": "people/minh/decide.yaml", "commit": "')
+  expect(seed).toContain('{"role": "you", "node": "work", "text": "the version bump"}')
   expect(seed).toContain("Ship the version bump?")
-  expect(seed).toContain('"task": "Plan the release."')
+  expect(seed).toContain('{"sop": "decide", "inputs": {"task": "Plan the release."}}')
 })
 
 // Review fixes: a chat never builds a spec it didn't before; Stop needs none; text only into an inbox of messages.

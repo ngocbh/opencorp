@@ -1,6 +1,6 @@
 /** The tool result a model gets for an answered question: the choice, then any discussion as JSON. */
 import type { DiscussionEntry } from "@opencorp/protocol"
-import { jsonDumps } from "../../util/redact.ts"
+import { jsonDumps, oneLine } from "../../util/redact.ts"
 import type { QuestionRecord } from "../store/store.ts"
 
 /** Characters (code points) of discussion JSON a result carries; the oldest messages go first. */
@@ -67,10 +67,10 @@ function choice(question: QuestionRecord): string {
   return `${who} answered: ${typeof answer === "string" ? answer : JSON.stringify(answer)}`
 }
 
-/** Python's `json.dumps(entries, ensure_ascii=False, separators=(",", ":"))`. */
+/** Python's `json.dumps(entries, ensure_ascii=False, separators=(",", ":"))`, as one line. */
 function dumps(entries: Entry[]): string {
   const items = entries.map((e) => '{"role":' + jsonDumps(e.role, false) + ',"text":' + jsonDumps(e.text, false) + "}")
-  return "[" + items.join(",") + "]"
+  return oneLine("[" + items.join(",") + "]")
 }
 
 /** Code points, as Python's `len` counts them, so a cut never splits a surrogate pair. */
