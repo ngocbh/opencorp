@@ -128,7 +128,7 @@ test("the save card asks in every mode and is refused in dontAsk", async () => {
 
 test("a No with words reaches the agent as what should change, and saves nothing", async () => {
   const { save, ctx, fake, state } = await learning([{ value: "use squeue", typed: true }, { value: CANCEL, typed: false }])
-  expect(await save({ script: "exit 3\n", notes: NOTES, risks: [] })).toBe("Not saved: the owner wants a change: use squeue")
+  expect(await save({ script: "exit 3\n", notes: NOTES, risks: [] })).toBe('Not saved: the owner wants a change: "use squeue"')
   expect(await save({ script: "exit 3\n", notes: NOTES, risks: [] })).toBe("Not saved: the owner didn't save it.")
   for (const file of [ctx.paths.script, ctx.paths.notes, ctx.paths.access, ctx.paths.approved]) expect(fs.existsSync(file)).toBe(false)
   expect(fake.calls()).toEqual([])

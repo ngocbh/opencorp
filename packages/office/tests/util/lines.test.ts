@@ -1,7 +1,7 @@
 /** Text as a note to an agent quotes it: an output's last lines in a few bytes, a long text on one line, a fence no
  *  line of the text can close, and how long something ran. */
 import { expect, test } from "bun:test"
-import { elapsed, fence, fenced, lastLines, oneLine, tailBytes } from "../../src/util/lines.ts"
+import { code, elapsed, fence, fenced, lastLines, oneLine, tailBytes } from "../../src/util/lines.ts"
 
 test("the last lines: at most so many, whole lines dropped from the front to fit the bytes, then a long line's end", () => {
   const text = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n") + "\n"
@@ -23,6 +23,14 @@ test("a text's end in bytes never splits a character", () => {
 test("one line: white space collapsed, and the first characters with an ellipsis", () => {
   expect(oneLine("make  all\n\tdocs ", 200)).toBe("make all docs")
   expect(oneLine("abcdef", 3)).toBe("abc…")
+  // Every line break, not only the ones `\s` matches.
+  expect(oneLine("a\x1cb\x1dc\x1ed\x85e\u2028f\u2029g", 200)).toBe("a b c d e f g")
+})
+
+test("inline code is closed by its own backticks only", () => {
+  expect(code("make all")).toBe("`make all`")
+  expect(code("Fix `a` completed")).toBe("``Fix `a` completed``")
+  expect(code("`a`` b")).toBe("``` `a`` b ```")
 })
 
 test("a fence is longer than any run of backticks in the text, and at least three", () => {

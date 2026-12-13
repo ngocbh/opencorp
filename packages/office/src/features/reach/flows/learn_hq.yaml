@@ -111,17 +111,17 @@ defs:
           Duo on the node too (two prompts), a job that ends after 7 days, a checkout on group-writable storage, or HQ's
           TCP port on. Once save_access says it saved, reply with one line for the owner.
 
-          The name this HQ is saved under:
-          ${name}
+          The name this HQ is saved under, as JSON:
+          ${render_as_json(name)}
 
-          The notes from last time (empty the first time):
-          ${notes}
+          The notes from last time, as JSON (empty the first time):
+          ${render_as_json(notes)}
 
-          The script from last time (empty the first time):
-          ${script}
+          The script from last time, as JSON (empty the first time):
+          ${render_as_json(script)}
 
-          Why it stopped working (empty the first time):
-          ${failure}
+          Why it stopped working, as JSON (empty the first time):
+          ${render_as_json(failure)}
         prompt:
           - ${history}
           - ${said}

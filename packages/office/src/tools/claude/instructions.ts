@@ -5,6 +5,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { readRegular } from "../../util/files.ts"
+import { fenced } from "../../util/lines.ts"
 
 /** The most of one file passed on, in UTF-16 code units. */
 export const INSTRUCTIONS_MAX_CHARS = 64 * 1024
@@ -24,7 +25,7 @@ export interface InstructionsAt {
 /** The instructions Claude Code would load from these places, in its order, or null when there are none: the owner's
  *  `<configDir>/CLAUDE.md`, then the project's `CLAUDE.md` at its repository's root and at its folder, or its
  *  `AGENTS.md` there when neither has a `CLAUDE.md`, as Claude Code reads it by default. Each is named and cut to
- *  `INSTRUCTIONS_MAX_CHARS`. A project file that isn't a regular file is left out, a link included: the employee may
+ *  `INSTRUCTIONS_MAX_CHARS`, and a project file is fenced, so no line of it reads as the owner's. A project file that isn't a regular file is left out, a link included: the employee may
  *  write the project, and a link would have the office read another file for them. The owner's own may be a link. */
 export function claudeInstructions({ configDir, workspace, gitRoot }: InstructionsAt): string | null {
   const dirs = gitRoot !== null && gitRoot !== workspace ? [gitRoot, workspace] : [workspace]
@@ -32,14 +33,14 @@ export function claudeInstructions({ configDir, workspace, gitRoot }: Instructio
   const claudeMd = project("CLAUDE.md").filter((file) => projectFile(file) !== null)
   const owner = path.join(configDir, "CLAUDE.md")
   // Only the owner's own file speaks for the owner: anyone who may write the project may have written its files.
-  const files: [label: string, text: string | null][] = [
-    [`The owner's instructions (from ${owner}):`, ownerFile(owner)],
-    ...(claudeMd.length > 0 ? claudeMd : project("AGENTS.md")).map((file): [string, string | null] => [
-      `The project's instructions (from ${file}), as anyone who may write the project left them:`,
-      projectFile(file),
-    ]),
-  ]
-  const shown = files.flatMap(([label, text]) => (text === null ? [] : [`${label}\n\n${cut(text)}`]))
+  const owners = ownerFile(owner)
+  const shown = owners === null ? [] : [`The owner's instructions (from ${owner}):\n\n${cut(owners)}`]
+  for (const file of claudeMd.length > 0 ? claudeMd : project("AGENTS.md")) {
+    const text = projectFile(file)
+    if (text === null) continue
+    const label = `The project's instructions (from ${file}), as anyone who may write the project left them:`
+    shown.push(`${label}\n\n${fenced(cut(text))}`)
+  }
   if (shown.length === 0) return null
   return (
     "Instructions from the files Claude Code reads for them (an @ import in them isn't followed).\n\n" +

@@ -53,8 +53,8 @@ threads started there; anyone else who writes in the chat is told whose chat it 
 toast says when someone else pressed Esc, an ended chat says who ended it, and so do the lines the TUI prints as you
 leave and `opencorp end`.
 
-Your employee reads each message with who sent it. That holds when a long chat's older messages are summarized for
-them, and in "Chat about this", so a colleague's approval isn't taken for yours.
+Your employee reads each message with who sent it, so they can tell a colleague's approval from yours. That holds in
+"Chat about this", in the answers to their questions, and for what is read to summarize a long chat's older messages.
 
 `/model` picks the model of your employee's next replies, from the office's connections. Another model of the chat's
 connection takes over at the next reply, in the same chat run: a reply under way finishes on its model, and the

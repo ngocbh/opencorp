@@ -10,7 +10,7 @@ import { isPending } from "@ngocbh/yian/tools"
 import { ToolAborted } from "../../../src/util/aborts.ts"
 import { type Result, run, SandboxUnavailable } from "../../../src/runtime/sandbox/run.ts"
 import type { Where } from "../../../src/runtime/permissions/policy.ts"
-import { Terminal } from "../../../src/tools/terminal/terminal.ts"
+import { goneNote, Terminal } from "../../../src/tools/terminal/terminal.ts"
 import { waitFor } from "../../helpers.ts"
 import {
   ended, goldenPolicy, goldenSshPolicy, makePolicy, ownSleepers, sandboxAvailable,
@@ -497,6 +497,10 @@ test("a re-attach after an office restart answers from the shell's record, and a
   expect(gone.note).toBe(
     "shell 1 (gone): `make all` ended with no exit code: it was stopped when the office stopped\n" +
       "The office has restarted since, so that shell is gone; run the command again in a new shell if you need to.",
+  )
+  // The command's own backticks can't close its quote.
+  expect(goneNote("shell 1", { ...before.t.record("sh_1").commands[0]!, command: "echo `date`" })).toStartWith(
+    "shell 1 (gone): `` echo `date` `` ended",
   )
   expect(fake.commands).toEqual([])
   // A call sent again that no shell ran is a new call: the gate decides it, and it runs.

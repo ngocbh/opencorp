@@ -3,7 +3,7 @@
 import { type Draft, draftProblems, type Teammate } from "../../../company/draft.ts"
 import type { QuestionCard, SessionBinding } from "../../../runtime/sessions/builtin.ts"
 import type { OfficeTool } from "../../../runtime/worker/rpc.ts"
-import { strip } from "../../../util/redact.ts"
+import { jsonLine, strip } from "../../../util/redact.ts"
 import { clean } from "../prompts.ts"
 
 /** The card's title. */
@@ -94,7 +94,7 @@ export function proposeCompany(args: Record<string, unknown>, callId: string | u
   return host.binding.ask(companyCard(draft), callId, async (answer) => {
     if (answer.typed) {
       const words = strip(answer.value)
-      return words ? `The owner wants changes: ${words}` : ASK_WHAT
+      return words ? `The owner wants changes: ${jsonLine(words)}` : ASK_WHAT
     }
     if (answer.value !== CREATE) return ASK_WHAT
     if (host.proposal.accepted !== null) return AGAIN

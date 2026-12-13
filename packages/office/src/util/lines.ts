@@ -25,14 +25,28 @@ export function tailBytes(text: string, bytes: number): string {
 
 /** `text` on one line: each run of white space one space, and its first `chars` characters, `…` after. */
 export function oneLine(text: string, chars: number): string {
-  const flat = [...text.replace(/\s+/g, " ").trim()]
+  // The last four are line breaks `\s` doesn't match.
+  const flat = [...text.replace(/[\s\x1c-\x1e\x85]+/g, " ").trim()]
   return flat.length > chars ? `${flat.slice(0, chars).join("")}…` : flat.join("")
+}
+
+/** `text` as inline code: between runs of backticks longer than any in it, with a space inside each when it starts
+ *  or ends with one. */
+export function code(text: string): string {
+  const ticks = "`".repeat(longestRun(text) + 1)
+  const pad = text.startsWith("`") || text.endsWith("`") ? " " : ""
+  return `${ticks}${pad}${text}${pad}${ticks}`
 }
 
 /** The fence that quotes `text`: backticks, one more than its longest run of them, and at least three, so no line of
  *  it closes the quote. */
 export function fence(text: string): string {
-  return "`".repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((run) => run.length + 1)))
+  return "`".repeat(Math.max(3, longestRun(text) + 1))
+}
+
+/** The length of the longest run of backticks in `text`. */
+function longestRun(text: string): number {
+  return (text.match(/`+/g) ?? []).reduce((most, run) => Math.max(most, run.length), 0)
 }
 
 /** `text` quoted on lines of its own, between two fences (`fence`). */

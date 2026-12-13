@@ -59,7 +59,7 @@ import { SandboxPolicy } from "../../runtime/sandbox/policy.ts"
 import { type Result, type RunOptions, SandboxUnavailable } from "../../runtime/sandbox/run.ts"
 import { SshPolicy } from "../../runtime/sandbox/ssh_policy.ts"
 import { abortWhy, type AbortWhy } from "../../util/aborts.ts"
-import { fence, lastLines, oneLine } from "../../util/lines.ts"
+import { code, fence, lastLines, oneLine } from "../../util/lines.ts"
 import { PipeShell } from "./pipes.ts"
 import { PROMPT_CHECK_MS, PtyShell, type Reply, type ShellHost, shellKind, type ShellState } from "./shell.ts"
 import type { InstrumentRecord, RecordedCommand } from "./record.ts"
@@ -642,7 +642,7 @@ export class Terminal {
         // Settled: a call sent again under its id answers this, and never waits for a command that didn't start.
         if (call.callId !== undefined) {
           const why = reply.refused ?? NO_START
-          const note = `${entry.name}: \`${oneLine(parsed.command, NOTE_COMMAND)}\` didn't run: ${why}`
+          const note = `${entry.name}: ${code(oneLine(parsed.command, NOTE_COMMAND))} didn't run: ${why}`
           this.runs.set(call.callId, { entry, running: null, refused: backgroundEnd({ reply: text, note }) })
         }
         return text
@@ -927,7 +927,7 @@ export function goneNote(shell: string, command: RecordedCommand): string {
     typeof command.exit === "number"
       ? `ended, exit ${command.exit}`
       : "ended with no exit code: it was stopped when the office stopped"
-  const head = `${shell} (gone): \`${oneLine(command.command, NOTE_COMMAND)}\` ${ended}`
+  const head = `${shell} (gone): ${code(oneLine(command.command, NOTE_COMMAND))} ${ended}`
   const gone = "The office has restarted since, so that shell is gone; run the command again in a new shell if you " +
     "need to."
   return `${head}\n${gone}`
@@ -948,7 +948,7 @@ function noteText(entry: Entry, shell: TerminalShell, running: Running): string 
   const { output, start, cursor } = shell.peek(running.from, NOTE_READ)
   const lines = lastLines(output, { lines: NOTE_LINES, bytes: NOTE_BYTES, cut: start > running.from })
   const shownFrom = start + output.replace(/\n$/, "").length - lines.length
-  const head = `${entry.name}: \`${oneLine(running.command, NOTE_COMMAND)}\` ${ended}`
+  const head = `${entry.name}: ${code(oneLine(running.command, NOTE_COMMAND))} ${ended}`
   const quote = fence(lines)
   const body = lines === "" ? ["It printed nothing."] : ["Its last lines:", quote, lines, quote]
   const unread = cursor < shownFrom
