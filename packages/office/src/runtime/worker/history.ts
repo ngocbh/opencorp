@@ -13,9 +13,9 @@ import {
   TypedValue,
 } from "@ngocbh/yian/run"
 import { errorName } from "./rpc.ts"
-import { MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
+import { actionOnly, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 
-/** A send of the replaced run that nothing read: its inbox (the main chat's or its queue), its seq there, its
+/** A send of the replaced run that its agent hasn't read: its inbox (the main chat's or its queue), its seq there, its
  *  message, the key the office sent it under, if any, and who sent it (`by`), if its record says. */
 export interface UnreadSend {
   readonly inbox: string
@@ -30,7 +30,8 @@ export interface Seeded {
   readonly summary: string
   /** The kept turns, one list of messages each; one trailing empty turn dropped. */
   readonly history: Message[][]
-  /** The replaced run's sends no turn or steer read, each with its key, so a shell's note stays the shell's. */
+  /** The replaced run's sends its agent hasn't read (`unreadSends`), each with its key, so a shell's note stays the
+   *  shell's. */
   readonly unread: UnreadSend[]
   /** The type of the error that kept the history from being seeded; `null` when it was seeded. */
   readonly error: string | null
@@ -103,14 +104,26 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
  * orphan one again, but the replaced run never resumes, so its events move. A withdraw's sends are the office's again
  * (Esc sends them anew, a move to the queue or back sends them to the other inbox, and a delete drops them), so none
  * is moved. Nor is a person's `/model` action: the fresh run starts on the session's model.
+ *
+ * Two kinds of consumed sends move too, since no history holds them: an action (a cancelled call's note, a shell its
+ * person closed) taken since the last turn that answered something, which the flow only notes for the next answer; and
+ * a background call's note that a hold took back (Esc's, or the cost cap's) and yian hasn't sent again.
  */
 function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
   const sends = new Map<number, Omit<UnreadSend, "seq">>()
   const takes = new Map<number, readonly number[]>()
   const consumed = new Set<number>()
+  const noted = new Set<number>()
+  const withheld = new Set<number>()
+  let answering = false
+  const read = (seq: number) => {
+    consumed.add(seq)
+    if (actionOnly(sends.get(seq)?.message)) noted.add(seq)
+  }
   for (const entry of entries) {
     const record = entry.envelope.record
     if (record instanceof PoolCommitRecord) {
+      if (record.background !== null && "again" in record.background) withheld.delete(record.background.again)
       const inbox = record.nodeId === START ? SEND_KEYS.get(record.key) : undefined
       if (inbox !== undefined && record.value !== null) {
         const message = TypedValue.fromWire(record.value).toObject() as Message
@@ -123,20 +136,35 @@ function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
     } else if (entry.kind === "node_succeeded") {
       // yian doesn't export the success and step record classes, so their fields are read by the record's kind.
       const commit = (record as { commit?: unknown }).commit
-      for (const seq of typeof commit === "number" ? (takes.get(commit) ?? []) : []) consumed.add(seq)
+      for (const seq of typeof commit === "number" ? (takes.get(commit) ?? []) : []) read(seq)
+      if (entry.nodeId !== null && TURN_END.test(entry.nodeId)) {
+        // An answered turn's end puts what it noted in the history.
+        if (answering) noted.clear()
+        answering = false
+      }
+    } else if (entry.kind === "node_started") {
+      if (MAIN_CHAT.turnWorks([entry.nodeId!])) answering = true
     } else if (entry.kind === "inbox_withdrawn") {
-      const { inbox, events } = record as { inbox?: unknown; events?: unknown }
-      // Event seqs are bigints.
-      if (INBOXES.has(inbox as string) && Array.isArray(events)) for (const seq of events) consumed.add(Number(seq))
+      const { inbox, events, by } = record as { inbox?: unknown; events?: unknown; by?: PoolCommitRecord["by"] }
+      if (!INBOXES.has(inbox as string) || !Array.isArray(events)) continue
+      for (const event of events) {
+        // Event seqs are bigints.
+        const seq = Number(event)
+        consumed.add(seq)
+        // Only a hold withdraws as the call's own tool.
+        if (by?.kind === "tool") withheld.add(seq)
+      }
     } else if (entry.kind === "node_step") {
       const step = (record as { step?: Record<string, unknown> }).step
       if (step?.kind === "steer" && INBOXES.has(step.inbox as string) && Array.isArray(step.from)) {
         // Step ints are bigints.
-        for (const seq of step.from) consumed.add(Number(seq))
+        for (const seq of step.from) read(Number(seq))
       }
     }
   }
-  return [...sends].filter(([seq]) => !consumed.has(seq)).map(([seq, send]) => ({ seq, ...send }))
+  return [...sends]
+    .filter(([seq]) => !consumed.has(seq) || noted.has(seq) || withheld.has(seq))
+    .map(([seq, send]) => ({ seq, ...send }))
 }
 
 /**

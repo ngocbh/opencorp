@@ -564,6 +564,11 @@ class NoteHolder {
     return held
   }
 
+  /** Settles once the last hold or release asked for is done. Never rejects. */
+  settled(): Promise<unknown> {
+    return this.#last
+  }
+
   /** Lets the hold go, so the notes it owes go; a no-op while none is held. */
   release(): Promise<unknown> {
     const held = this.#held
@@ -703,6 +708,8 @@ export async function serve(
     const next = await state.mail.take()
     state.parked = false
     if (next?.type !== "start") {
+      // Asked to let its notes go before it closed, as when a fresh run replaces its run: they reach the log first.
+      await state.notes.settled()
       channel.close()
       return code
     }

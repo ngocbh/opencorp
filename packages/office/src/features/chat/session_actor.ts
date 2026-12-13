@@ -2534,7 +2534,7 @@ export class SessionActor implements LiveCalls {
       this.#ctx.store.updateSession(this.sessionId, { connection, model, model_note: null, model_by: by })
       // A fresh run never reuses it, and it holds the old connection's key.
       const parked = this.#parked
-      if (parked !== null && !this.#onPick(parked.ranOn, parked.provider)) await this.#releaseParked()
+      if (parked !== null && !this.#onPick(parked.ranOn, parked.provider)) await this.#releaseParked({ replaced: true })
       if (!(await this.#replaceAsked())) {
         const run = this.#run
         const live = run !== null && run.worker !== null && run.outcome === null && run.runId === this.#runId
@@ -3305,7 +3305,7 @@ export class SessionActor implements LiveCalls {
       }
       if (sent) return parked.worker
     }
-    await this.#releaseParked()
+    await this.#releaseParked({ replaced: job.kind === "chat" })
     return this.#ctx.workers.spawn(job, this.#ctx.paths.sessionDir(this.sessionId), handlers, { env })
   }
 
@@ -3359,7 +3359,7 @@ export class SessionActor implements LiveCalls {
   /** Closes `parked` on the queue, as the idle timer does, if its connection changed; resolves once it has exited. */
   async #checkConnection(parked: Parked): Promise<void> {
     if (!(await this.#connectionChanged(parked))) return
-    this.#post("parked worker release", () => this.#parked === parked && this.#releaseParked())
+    this.#post("parked worker release", () => this.#parked === parked && this.#releaseParked({ replaced: true }))
     // The job just posted: it never rejects, and is skipped once the actor is closed.
     await this.#tail
   }
@@ -3382,15 +3382,23 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** Closes the parked worker, if any; resolves once it has exited. Never rejects. */
-  #releaseParked(): Promise<void> {
+  /** Closes the parked worker, if any; resolves once it has exited. With `replaced`, the chat's next run call is a
+   *  fresh run: the background notes the worker holds (`#holdsNotes`) go first, into the resting run's inbox, from
+   *  which the fresh run takes them, since nothing sends them once the worker is gone. An SOP thread's run is never
+   *  replaced. Never rejects. */
+  async #releaseParked({ replaced = false }: { replaced?: boolean } = {}): Promise<void> {
     const parked = this.#parked
-    if (parked === null) return Promise.resolve()
+    if (parked === null) return
     this.#parked = null
     parked.timer.abort()
     this.#ctx.workers.unpark(parked.worker)
+    if (replaced && !this.#thread) {
+      await parked.worker.holdNotes(false).catch((error: unknown) => {
+        this.#log(`session ${this.sessionId}: its held notes can't be let go (${errorName(error)})`)
+      })
+    }
     parked.worker.closeChannel()
-    return parked.worker.wait().then(() => {})
+    await parked.worker.wait()
   }
 
   /** What connection `name`'s model calls count at toward the cost cap (`Connections.capPrices`); `provider`'s own
@@ -4610,7 +4618,7 @@ export class SessionActor implements LiveCalls {
     if (!run.exited) {
       this.#keep(run, worker)
       // Switched since its spawn: the next run call is a fresh run, which never reuses it.
-      if (!this.#onPick(run.ranOn, run.provider)) await this.#releaseParked()
+      if (!this.#onPick(run.ranOn, run.provider)) await this.#releaseParked({ replaced: true })
     }
     await this.#callEnded(run)
   }

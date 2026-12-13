@@ -5,7 +5,7 @@ import path from "node:path"
 import { foldRunLog, inspectRun, PoolCommitRecord } from "@ngocbh/yian/run"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
-import { type Job, MESSAGE_MOVED } from "../../../src/runtime/worker/job.ts"
+import { type Delivery, type Job, MESSAGE_MOVED } from "../../../src/runtime/worker/job.ts"
 import { captureStderr, tempDir, waitFor } from "../../helpers.ts"
 import {
   advanceJob,
@@ -348,6 +348,88 @@ test("a send a withdraw took back is not moved", async () => {
   const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
   expect(userTexts(fake, 0)).toEqual(["kept"])
+})
+
+/** A send to the messages inbox of shell 1's quiet note `text`, an action, as yian sends one of a background call. */
+function quiet(id: string, text: string): Delivery {
+  const part = { type: "action", tool: "background", summary: text, arguments: { handle: id, tool: "terminal_run" } }
+  const event = { role: "user", author: "shell 1 cmd 1", parts: [part] }
+  const by = { kind: "tool", name: "terminal_run" } as const
+  return { id, op: "send", inbox: "messages", event, key: `background:${id}:cancelled`, by }
+}
+
+/** The sends run `job`'s log holds, in order: each one's key, or its text. */
+function sentTo(job: Job): string[] {
+  return fs
+    .readFileSync(job.log, "utf8")
+    .split("\n")
+    .filter((line) => line.includes('"key":"__start__.'))
+    .map((line) => JSON.parse(line) as { payload: { send_key?: string; value: { parts: { text?: string }[] } } })
+    .map(({ payload }) => payload.send_key ?? payload.value.parts[0]!.text!)
+}
+
+test("a note a turn took without answering is moved with the unread sends, in the order they came, until an answered turn reads it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "ok" }, { content: "ok" })
+  const r1 = await waitingChat(fake)
+  // Each in a turn of its own that answers nothing, and the last with a person's message still unread.
+  for (const id of ["one", "two"]) {
+    await run(advanceJob(r1, { deliver: [quiet(id, `${id} was cancelled`)] }), new TemplateOffice(), { env: fake.env() })
+  }
+  const last = advanceJob(r1, { advance: false, deliver: [send("m1", "go on"), quiet("three", "three was cancelled")] })
+  expect(waitingAt(await run(last, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#2/heard"])
+  expect(fake.requests()).toHaveLength(0)
+  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const moved = new TemplateOffice()
+  await run(r2, moved, { env: fake.env() })
+  expect(sentTo(r2)).toEqual(["background:one:cancelled", "background:two:cancelled", "go on", "background:three:cancelled"])
+  expect(moved.frames.filter((frame) => frame.name === MESSAGE_MOVED)).toHaveLength(4)
+  const asked = JSON.stringify(fake.requests()[0]!.messages)
+  for (const id of ["one", "two", "three"]) expect(asked.split(`${id} was cancelled`)).toHaveLength(2)
+  // Answered, they are the history's: the next fresh run is sent nothing, and its history holds each once.
+  const r3 = nextRun(r2, {
+    run_id: "r3",
+    log: path.join(path.dirname(path.dirname(r2.log)), "r3", "log.jsonl"),
+    seed: seedOf(r2, fake),
+    deliver: [send("m2", "and now?")],
+  })
+  await run(r3, new TemplateOffice(), { env: fake.env() })
+  expect(sentTo(r3)).toEqual(["and now?"])
+  const again = JSON.stringify(fake.requests()[1]!.messages)
+  for (const id of ["one", "two", "three"]) expect(again.split(`${id} was cancelled`)).toHaveLength(2)
+})
+
+test("a note a failed reply's turn took is moved, since no history holds that turn; the person's message isn't", async () => {
+  const fake = await fakeLlm()
+  fake.script({ error: 400 }, { content: "ok" })
+  const r1 = await waitingChat(fake)
+  await run(advanceJob(r1, { deliver: [quiet("one", "one was cancelled")] }), new TemplateOffice(), { env: fake.env() })
+  const failed = await run(advanceJob(r1, { deliver: [send("m1", "go on")] }), new TemplateOffice(), { env: fake.env() })
+  expect(failed.outcome?.status).toBe("failed")
+  const r2 = nextRun(r1, { seed: seedOf(r1, fake), deliver: [send("m2", "go on again")] })
+  await run(r2, new TemplateOffice(), { env: fake.env() })
+  expect(sentTo(r2)).toEqual(["background:one:cancelled", "go on again"])
+  expect(JSON.stringify(fake.requests()[1]!.messages).split("one was cancelled")).toHaveLength(2)
+})
+
+test("a note a hold took back is moved, and one a person's withdraw took isn't", async () => {
+  const fake = await fakeLlm()
+  const r1 = await waitingChat(fake)
+  const sends = advanceJob(r1, { advance: false, deliver: [quiet("one", "one was cancelled"), quiet("two", "two was cancelled")] })
+  const [one, two] = (await run(sends, new TemplateOffice(), { env: fake.env() })).replies.map((reply) => reply.seq as number)
+  const taken = advanceJob(r1, {
+    advance: false,
+    deliver: [
+      // A hold withdraws as the call's own tool.
+      { id: "w1", op: "withdraw", inbox: "messages", events: [one!], by: { kind: "tool", name: "terminal_run" } },
+      { id: "w2", op: "withdraw", inbox: "messages" },
+    ],
+  })
+  const rec = await run(taken, new TemplateOffice(), { env: fake.env() })
+  expect(rec.replies.map((reply) => (reply.withdrawn as { seq: number }[]).map(({ seq }) => seq))).toEqual([[one], [two]])
+  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  await run(r2, new TemplateOffice(), { env: fake.env() })
+  expect(sentTo(r2)).toEqual(["background:one:cancelled"])
 })
 
 test("an unread queued send is moved into the fresh run's queue, keeping who sent it", async () => {
