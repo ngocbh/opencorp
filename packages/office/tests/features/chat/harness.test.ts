@@ -15,7 +15,7 @@ import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
 import { PING } from "../../../src/runtime/bus.ts"
-import { CARD_CLOSED, COULDNT_START, ENDED_OVER_CAP } from "../../../src/runtime/runs/outcomes.ts"
+import { CARD_CLOSED, COULDNT_START, ENDED_OVER_CAP, WORKER_STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { LIVE, type SessionRecord, type WorkItemRecord, newId } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
@@ -2050,7 +2050,7 @@ test("a chat that ended over its cost cap shows each message its run never read 
   expect(users(await h.harness.messages(id))).toEqual(ended)
   expect(users((await h.harness.messagesPage(id, 50, null))!.messages)).toEqual(ended)
   // A chat that ended another way leaves its unread messages as they are.
-  h.store.db.prepare("UPDATE runs SET end_reason = ? WHERE run_id = ?").run(COULDNT_START, runId)
+  h.store.db.prepare("UPDATE runs SET end_reason = ? WHERE run_id = ?").run(WORKER_STOPPED, runId)
   expect(users(await h.harness.messages(id))).toEqual({ hi: [false, false, null], held: [true, false, null] })
 })
 

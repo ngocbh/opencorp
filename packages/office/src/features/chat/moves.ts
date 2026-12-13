@@ -82,9 +82,9 @@ export function writeTakenBack(folder: string, runId: string | null): void {
   replaceFile(folder, TAKEN_BACK, JSON.stringify({ run_id: runId }))
 }
 
-/** A message answered `queued` before any run had it, since the fresh run that takes it is held at the cost cap: when
- *  it was sent, and its `send`, whose `key` tells whether a run has it since, and whose images are files of the run
- *  whose log is `from`. */
+/** A message answered `queued` before any run had it, since over the cost cap the chat's run was over, or couldn't be
+ *  given it, and the fresh run that takes it waits for a raise: when it was sent, and its `send`, whose `key` tells
+ *  whether a run has it since, and whose images are files of the run whose log is `from`. */
 const HeldSend = z.strictObject({
   at: z.string().min(1),
   inbox: z.string().min(1),

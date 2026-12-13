@@ -1705,6 +1705,40 @@ test("a side chat reopened at its cap gets no turn until its cap is raised", asy
   expect(await lastUser(fake, 3)).toBe("how often?")
 })
 
+const SWITCHED = "a side chat switched over its cap keeps what is sent in its run, and answers it once after a raise"
+test.each([false, true])(`${SWITCHED} [restart %p]`, async (restart) => {
+  const fake = await fakeLlm()
+  fake.script(ASK, { content: "Quota." }, { content: "Per hour." })
+  const h = await sideHarness(fake, { defaults: { side_chat_cost_cap_usd: 5 }, connections: { second: "stub-2" } })
+  const { q } = await ask(h)
+  const side = await chat(h, q, "why?", 1)
+  h.store.updateSession(side.id, { cost: 6 })
+  await h.harness.setModel(side.id, "second", "stub-5")
+  expect(await Promise.all(["rome", "oslo", "lima"].map((text) => h.harness.prompt(side.id, text)))).toEqual([
+    "queued", "queued", "queued",
+  ])
+  await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
+  if (restart) {
+    await h.reopen()
+    await h.harness.restore()
+  }
+  const unread = async () => (await h.harness.messages(side.id)).filter((m) => m.unread)
+  const waiting = async () =>
+    (await unread()).map((m) => `${m.parts.flatMap((p) => (p.type === "text" ? [p.text] : []))} ${m.queued}`)
+  expect(await waiting()).toEqual(["rome false", "oslo false", "lima false"])
+  const [rome, oslo] = await unread()
+  await h.harness.withdraw(side.id, oslo!.id, { by: CEO })
+  expect(await h.harness.setDelivery(side.id, rome!.id, "queue", { by: CEO })).toMatchObject({ moved: true })
+  await waitFor(() => held(h, side.id), { what: "the move" })
+  expect(await waiting()).toEqual(["lima false", "rome true"])
+  await h.harness.setCostCap(side.id, 20, { by: CEO })
+  await waitFor(() => texts(h, side.id).length === 2 && status(h, side.id) === "idle", { what: "the side reply" })
+  expect(fake.requests()).toHaveLength(3)
+  const read = JSON.stringify(fake.requests()[2]!.messages)
+  expect(["rome", "oslo", "lima"].map((text) => read.split(text).length - 1)).toEqual([1, 0, 1])
+  expect(h.store.getSession(side.id)!.run_ids).toHaveLength(2)
+})
+
 /** A side chat that ended over its $5 cap, its run having never read "and the cost?"; the next reply is "Per hour.". */
 async function endedAtCap(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   fake.script(ASK, { content: "Quota." }, { content: "Thinking.", hold: true }, { content: "Per hour." })

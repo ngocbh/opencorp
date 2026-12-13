@@ -1,9 +1,10 @@
-/** Messages sent while a fresh run is held at the chat's cost cap: kept in the session's folder until a run has them,
- *  and shown as not sent when the chat ends first. */
+/** Messages sent to a chat at its cost cap whose next turn is a fresh run's: kept by the run it goes on from, or, when
+ *  that run is over, in the session's folder until a run has them, and shown as not sent when the chat ends first. */
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { type HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts"
+import { nothingHeld, writeHeld } from "../../../src/features/chat/moves.ts"
 import { isLive } from "../../../src/features/questions/side.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
@@ -64,6 +65,8 @@ const REASONS = {
 }
 
 const EACH = Object.keys(REASONS) as (keyof typeof REASONS)[]
+/** Those whose run is over, so it takes no message: the session's folder records them. */
+const OVER = EACH.filter((reason) => reason !== "a switch")
 
 /** A chat over its $5 cap whose fresh run is held for `reason`, which did `first` just before. */
 async function heldFor(reason: keyof typeof REASONS, first: First = () => {}) {
@@ -85,7 +88,7 @@ async function sent(h: HarnessOffice, sid: string): Promise<[string, string | nu
     .filter(([text]) => text !== "hi")
 }
 
-test.each(EACH)(
+test.each(OVER)(
   "messages sent while a fresh run is held after %s outlast an office restart: each once, in order, as its sender's",
   async (reason) => {
     const { fake, h, id, record, asked } = await heldFor(reason)
@@ -116,19 +119,49 @@ test.each(EACH)(
   },
 )
 
+/** Writes the record an office keeps of the messages `texts`, sent to chat `sid`, which waits on its run `from`: as
+ *  one before this one did after a switch too, under `keys`. */
+function recorded(h: HarnessOffice, sid: string, sends: [key: string, text: string, by: string][]): void {
+  const from = runLog(h, sid)
+  writeHeld(h.office.paths.sessionDir(sid), {
+    ...nothingHeld(),
+    sends: sends.map(([key, text, by]) => {
+      const event = { role: "user", parts: [{ type: "text", text }], author: by }
+      return { at: "2026-12-13T18:00:00Z", inbox: "messages", event, key, by: { kind: "user", name: by }, from }
+    }),
+  })
+}
+
+test("messages an earlier office recorded after a switch go to the run the chat was switched from, in order", async () => {
+  const { fake, h, id, record, asked } = await heldFor("a switch")
+  await h.reopen()
+  recorded(h, id, [["sent:1", "rome", CEO], ["sent:2", "oslo", "lan"]])
+  await h.harness.restore()
+  expect(await h.harness.prompt(id, "lima")).toBe("queued")
+  await waitFor(() => !running(h.registry, id), { what: "the run to have them" })
+  expect(fs.existsSync(record)).toBe(false)
+  expect((await h.harness.messages(id)).filter((m) => m.unread).map((m) => [m.parts.at(-1), m.author])).toMatchObject([
+    [{ text: "rome" }, CEO], [{ text: "oslo" }, "lan"], [{ text: "lima" }, CEO],
+  ])
+  const words = ["rome", "oslo", "lima"]
+  const read = await raised(h, fake, id, asked)
+  expect(times(read, words)).toEqual([1, 1, 1])
+  expect(words.toSorted((a, b) => read.indexOf(a) - read.indexOf(b))).toEqual(words)
+  expect(fake.requests()).toHaveLength(asked + 1)
+})
+
 test("a message its run took as the office died is never sent again, one its person took back or moved since among them", async () => {
   const { h, id, record } = await heldFor("a switch")
   for (const text of ["rome", "oslo", "lima"]) await h.harness.prompt(id, text)
-  const kept = fs.readFileSync(record)
-  await h.harness.setModel(id, "office", "gpt-4o")
-  await waitFor(() => !fs.existsSync(record) && !running(h.registry, id), { what: "the run to have them" })
+  await waitFor(() => !running(h.registry, id), { what: "the run to have them" })
+  const keys = [...fs.readFileSync(runLog(h, id), "utf8").matchAll(/"(sent:[^"]+)"/g)].map(([, key]) => key!).slice(-3)
   const ids = (await h.harness.messages(id)).filter((m) => m.role === "user").map((m) => m.id)
   await h.harness.withdraw(id, ids[1]!, { by: CEO })
   expect(await h.harness.setDelivery(id, ids[2]!, "queue", { by: CEO })).toMatchObject({ moved: true })
   await waitFor(() => !running(h.registry, id), { what: "the move" })
   // As an office that died before it dropped the record leaves it.
-  fs.writeFileSync(record, kept)
   await h.reopen()
+  recorded(h, id, [[keys[0]!, "rome", CEO], [keys[1]!, "oslo", CEO], [keys[2]!, "lima", CEO]])
   await h.harness.restore()
   await waitFor(() => !running(h.registry, id), { what: "the restore" })
   expect((await sent(h, id)).map(([text]) => text).sort()).toEqual(["lima", "oslo"])
@@ -136,7 +169,7 @@ test("a message its run took as the office died is never sent again, one its per
 })
 
 test("a message that can't be recorded is refused, and never sent", async () => {
-  const { h, id, record } = await heldFor("a switch")
+  const { h, id, record } = await heldFor("a failed reply")
   fs.chmodSync(path.dirname(record), 0o500)
   const refused = await h.harness.prompt(id, "rome").then(String, ({ status, code }: HarnessError) => `${status} ${code}`)
   fs.chmodSync(path.dirname(record), 0o700)
@@ -193,7 +226,7 @@ test.each(["current", "older"])("a chat whose %s run's log can't be read still r
 })
 
 test("a damaged record is set aside by the chat, never by a look at it, and what waits is recorded again", async () => {
-  const { fake, h, id, record, asked } = await heldFor("a switch")
+  const { fake, h, id, record, asked } = await heldFor("a failed reply")
   const folder = path.dirname(record)
   const aside = () => fs.readdirSync(folder).filter((name) => name.startsWith("held.json."))
   await h.harness.prompt(id, "rome")
@@ -212,7 +245,7 @@ test("a damaged record is set aside by the chat, never by a look at it, and what
 })
 
 test("a record that can't be read now is left as it is: a message is refused, and what waits is sent later", async () => {
-  const { fake, h, id, record, asked } = await heldFor("a switch")
+  const { fake, h, id, record, asked } = await heldFor("a failed reply")
   const files = () => fs.readdirSync(path.dirname(record)).filter((name) => name.startsWith("held.json"))
   const refused = () => h.harness.prompt(id, "oslo").then(String, ({ code }: HarnessError) => code)
   await h.harness.prompt(id, "rome")
@@ -232,15 +265,15 @@ test("a record that can't be read now is left as it is: a message is refused, an
   expect(files()).toEqual([])
 })
 
-test("a held message whose image is gone reaches the model with a word that it is", async () => {
-  const { fake, h, id, record, asked } = await heldFor("a switch")
+const SEEDED = ["a switch", "a failed reply"] as const
+test.each(SEEDED)("a message sent after %s whose image is gone reaches the model with a word that it is", async (reason) => {
+  const { fake, h, id, record, asked } = await heldFor(reason)
   await h.harness.prompt(id, "lima", { images: [IMAGE] })
   await h.harness.prompt(id, "oslo")
   fs.rmSync(path.join(path.dirname(runLog(h, id)), "media"), { recursive: true })
   const words = ["lima", "[image unavailable: its file is gone]", "oslo"]
   expect(times(await raised(h, fake, id, asked), words)).toEqual([1, 1, 1])
   expect((await sent(h, id)).map(([text]) => text)).toEqual(["lima", "oslo"])
-  expect(h.logs.filter((line) => line.includes("image is gone"))).toHaveLength(1)
   expect(fs.existsSync(record)).toBe(false)
 })
 
@@ -376,7 +409,7 @@ test("End with the record unreadable shows what waited as not sent once it can b
   expect(await unsent(h, id)).toEqual([["rome", CEO, "the chat ended first"]])
 })
 
-test.each(EACH)(
+test.each(OVER)(
   "a fresh run held after %s that can't start after a raise fails the chat, which shows what waited as not sent",
   async (reason) => {
     const { fake, h, id, asked } = await heldFor(reason)

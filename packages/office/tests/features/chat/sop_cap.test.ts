@@ -223,6 +223,29 @@ test("a raise on any thread sets the root's cap, closes its item and wakes every
   for (const s of [chat, review, nested]) await h.harness.end(s.id)
 })
 
+test("at the tree's cap a chat switched to another connection and its threads each keep what is sent in their own run", async () => {
+  const fake = await fakeLlm()
+  fake.script(costs(3, "Summed up."), costs(3, "Hello."), free("After the raise."))
+  const h = await makeHarness(fake, { files: FILES, prices: PRICES, connections: { second: "stub-2" } })
+  const { chat, review, nested } = await treeAtTheCap(h)
+  await h.harness.setModel(chat.id, "second", "stub-5")
+  await h.harness.prompt(chat.id, "rome")
+  await h.harness.sendValue(review.id, "verdicts", VERDICT, { by: CEO })
+  await waitFor(() => [chat, review].every((s) => held(h, s.id)), { what: "the deliveries" })
+  expect((await h.harness.messages(chat.id)).filter((m) => m.unread)).toMatchObject([{ parts: [{ text: "rome" }] }])
+  await h.reopen()
+  await h.harness.restore()
+  const jobs = h.jobs.length
+  await h.harness.setCostCap(chat.id, 20, { by: "lan" })
+  const rests = () => [chat, review, nested].every((s) => status(h, s.id) === "idle" && !running(h.registry, s.id))
+  await waitFor(() => rests() && fake.requests().length === 3, { what: "every thread awake" })
+  expect(JSON.stringify(fake.requests()[2]!.messages).split("rome")).toHaveLength(2)
+  // Only the chat moves to a fresh run; the review's takes its verdict.
+  expect([chat, review, nested].map((s) => h.store.getSession(s.id)!.run_ids.length)).toEqual([2, 1, 1])
+  expect(h.jobs.slice(jobs).some((job) => job.session_id === review.id && job.advance)).toBe(true)
+  for (const s of [chat, review, nested]) await h.harness.end(s.id)
+})
+
 test("only the root's approver or the employee's manager raises a cap, a chat's too; a thread's own opener doesn't", async () => {
   const fake = await fakeLlm()
   const h = await office(fake)
