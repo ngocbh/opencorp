@@ -88,7 +88,9 @@ import {
   sopSpec,
 } from "./run_spec.ts"
 import { type FlowShape, flowShape, readShape } from "../../company/flow_shape.ts"
-import { type ActorContext, KEEP_MS, notSentWhy, SessionActor, named, ownModel, unanswered } from "./session_actor.ts"
+import {
+  type ActorContext, KEEP_MS, notSentWhy, SessionActor, named, ownModel, settleAnswers, unanswered,
+} from "./session_actor.ts"
 import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import type { Image } from "../../runtime/sessions/attachments.ts"
 import { SopSlots, takesSlot } from "./sop_slots.ts"
@@ -1821,6 +1823,7 @@ export class ChatHarness implements SessionHarness {
       // First, so no thread of a person who left resumes or starts, nor an ask thread whose question left it.
       await this.offboard()
       await this.#askOrphans()
+      this.#settleFinished()
       for (const session of restoreOrder(this.store.listSessions({ status: [...LIVE] }))) {
         if (this.#closed) return
         if (session.harness !== "yian") continue
@@ -1846,6 +1849,16 @@ export class ChatHarness implements SessionHarness {
     await this.office.codex?.restore()
     if (this.#closed) return
     await this.office.claude?.restore()
+  }
+
+  /** Settles the answers of each session that finished as the office stopped, before its worker said whether its run
+   *  took them. Before any session is restored, so no worker runs. */
+  #settleFinished(): void {
+    for (const { session_id, run_id } of this.store.listQuestions({ status: "answered" })) {
+      const session = this.store.getSession(session_id)
+      if (session === undefined || session.harness !== "yian" || LIVE.includes(session.status)) continue
+      settleAnswers(this.store, run_id, path.join(this.office.paths.runs, run_id, "log.jsonl"), this.log)
+    }
   }
 
   /**

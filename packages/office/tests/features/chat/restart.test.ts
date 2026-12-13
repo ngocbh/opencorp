@@ -23,13 +23,17 @@ import { newId } from "../../../src/runtime/store/store.ts"
 import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
-import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
+import type { OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
+import type { Worker } from "../../../src/runtime/worker/spawn.ts"
 import { sameProcess, startTime } from "../../../src/util/proc.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import { makeRegistry } from "../../runtime/worker/helpers.ts"
 import {
   ASK_QUESTION,
+  ASKED,
+  GATE_ANSWER,
+  GATE_FILES,
   PICK,
   TIMED_CHAT,
   asleep,
@@ -50,6 +54,7 @@ import {
   replyRunning,
   running,
   say,
+  scriptedWorker,
   session,
   startActor,
   state,
@@ -917,18 +922,18 @@ test("fail on a session whose run yian ended writes no end reason", async () => 
   expect(o.office.store.getRun(old)?.endReason ?? null).toBeNull()
 })
 
-test("a question open on a run yian ended goes stale at restore and the session settles idle", async () => {
+test("a question on a run yian ended goes stale at restore, answered or not, and the session is idle", async () => {
   const o = await chatOffice(await fakeLlm())
   const { actor, sid, old } = await endedWhileLive(o)
   // An office that died before it handled the call's close left its card open and the session waiting on it.
   const t = now()
-  const open = o.office.store.addQuestion(
+  const asked = (name: string) => o.office.store.addQuestion(
     Question.parse({
       id: newId(),
       session_id: sid,
       run_id: old,
       node_id: null,
-      call_id: `${old}/ask`,
+      call_id: `${old}/${name}`,
       source: "ask_question",
       asker: "minh",
       addressee: CEO,
@@ -938,12 +943,94 @@ test("a question open on a run yian ended goes stale at restore and the session 
       updated_at: t,
     }),
   )
+  const open = asked("open")
+  // Nor did it hand the run an answer it had stored.
+  const unread = asked("unread")
+  o.office.store.answerQuestion(unread.id, "A", "text", { person: CEO })
   o.office.store.updateSession(sid, { status: "waiting", waiting_on: [CEO] })
   const before = o.kinds.length
   await actor.restore()
-  expect(o.office.store.getQuestion(open.id)!.status).toBe("stale")
+  expect([open, unread].map(({ id }) => o.office.store.getQuestion(id)!.status)).toEqual(["stale", "stale"])
   expect(state(o, sid)).toEqual({ status: "idle", waiting_on: [], capped: false })
   expect(o.kinds.length).toBe(before)
+})
+
+/** Has the office of `h` hear nothing more from its workers once the returned function is called, as an office that
+ *  died while a worker went on. */
+function deafen(h: HarnessOffice): () => void {
+  let dead = false
+  const deaf = (handlers: WorkerHandlers<Worker>) => {
+    for (const name of ["event", "deliverReply", "result", "error", "exited", "parked"] as const) {
+      const own = handlers[name]!.bind(handlers) as (...args: unknown[]) => void
+      Object.assign(handlers, { [name]: (...args: unknown[]) => (dead ? undefined : own(...args)) })
+    }
+    return handlers
+  }
+  const { spawn, next } = h.registry
+  h.registry.spawn = (job, dir, handlers, options) => spawn(job, dir, deaf(handlers), options)
+  h.registry.next = (worker, job, handlers) => next(worker, job, deaf(handlers))
+  return () => void (dead = true)
+}
+
+test("an answer a run took as the office died stays taken when that run has succeeded", async () => {
+  const h = await makeHarness(await fakeLlm(), { files: GATE_FILES })
+  const die = deafen(h)
+  const s = await h.harness.startSession("minh", h.folder)
+  const q = await card(h, s.id, "ask")
+  await waitFor(() => !running(h.registry, s.id), { what: "the run to wait" })
+  die()
+  await h.harness.answer(q.id, GATE_ANSWER, "option")
+  const log = path.join(h.office.paths.runs, session(h, s.id).run_ids[0]!, "log.jsonl")
+  await waitFor(() => inspectRun(log).status === "succeeded", { what: "the run to succeed" })
+  await h.reopen()
+  await h.harness.restore()
+  expect(h.store.getQuestion(q.id)).toMatchObject({ status: "consumed", answer: GATE_ANSWER })
+})
+
+const QUOTED: ScriptedReply = { tool_calls: [{ name: "toolbox_quote", arguments: {} }] }
+const ASKS = { rules: [{ effect: "ask", kind: "tool", pattern: "host toolbox quote" }] }
+
+test.each([
+  ["ask_question", ASK_QUESTION, "B"],
+  ["approval", QUOTED, YES],
+] as const)("an %s card whose answer a reply read stays taken as the chat ends over its cap", async (source, asks, said) => {
+  const fake = await fakeLlm()
+  onTestFinished(() => fake.release())
+  fake.script(asks, { content: "never seen", hold: true })
+  const quote: OfficeTool = { description: "Quotes a price.", parameters: EMPTY, call: async () => "5" }
+  const h = await makeHarness(fake, { files: { "rules.yaml": JSON.stringify(ASKS) }, groups: { toolbox: { quote } } })
+  const die = deafen(h)
+  const s = await h.harness.startSession("minh", h.folder)
+  await waitFor(() => status(h, s.id) === "idle", { what: "the first turn" })
+  await h.harness.prompt(s.id, "hi")
+  const q = await card(h, s.id, source)
+  await waitFor(() => status(h, s.id) === "waiting" && !running(h.registry, s.id), { what: "the run to wait" })
+  die()
+  await h.harness.answer(q.id, said, "option")
+  await fake.waitForRequests(2)
+  h.store.updateSession(s.id, { cost: 6 })
+  await h.reopen()
+  await h.harness.restore()
+  await h.harness.end(s.id)
+  await waitFor(() => status(h, s.id) === "ended", { what: "the end" })
+  expect(h.store.getQuestion(q.id)).toMatchObject({ status: "consumed", answer: said })
+})
+
+test("a restart settles the answers of a session that finished as the office stopped", async () => {
+  const h = await makeHarness(await fakeLlm())
+  const workers = scriptedWorker(h)
+  const { id: sid } = await h.harness.startSession("minh", h.folder)
+  const { worker, handlers, job } = workers[0]!
+  const callId = `${job.run_id}/c1`
+  await handlers.toolCall(worker, "company", "ask_question", ASKED, callId)
+  const q = h.store.getQuestionByCall(callId)!
+  await h.harness.answer(q.id, "A", "text")
+  await h.harness.abandon(sid, OFFICE_REPLACED)
+  // Its worker had the answer, and never said whether the run took it.
+  expect([status(h, sid), h.store.getQuestion(q.id)!.status]).toEqual(["ended", "answered"])
+  await h.reopen()
+  await h.harness.restore()
+  expect(h.store.getQuestion(q.id)!.status).toBe("stale")
 })
 
 test("restore fails a live session that never got a run", async () => {

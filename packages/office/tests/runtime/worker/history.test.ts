@@ -55,8 +55,8 @@ async function startInputs(job: Job, fake: FakeLLM): Promise<Record<string, unkn
 }
 
 /** The seed naming the run `job` started, with the fake's env. */
-function seedOf(job: Job, fake: FakeLLM, cancel = true) {
-  return { log: job.log, env: fake.env(), cancel }
+function seedOf(job: Job, fake: FakeLLM, cancel = true, hold = false) {
+  return { log: job.log, env: fake.env(), cancel, hold }
 }
 
 /** The texts of the user messages in the `index`th model request. */
@@ -228,7 +228,7 @@ test("a failed fold still moves the unread messages", async () => {
   const unread = advanceJob(r1, { advance: false, deliver: [send("m1", "m1")] })
   expect(waitingAt(await run(unread, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
   // A yian default r1 didn't run under makes the fold refuse its log, so the unread send is read from the raw records.
-  const seed = { log: r1.log, env: { ...fake.env(), YIAN_MAX_EVENT_BYTES: "12345" }, cancel: false }
+  const seed = { log: r1.log, env: { ...fake.env(), YIAN_MAX_EVENT_BYTES: "12345" }, cancel: false, hold: false }
   const r2 = nextRun(r1, { seed })
   const rec = await run(r2, new TemplateOffice(), { env: fake.env() })
   expect(rec.outcome?.status).toBe("waiting")
@@ -237,6 +237,27 @@ test("a failed fold still moves the unread messages", async () => {
   const texts = userTexts(fake, 0)
   expect(texts.at(-1)).toBe("m1")
   expect(texts.filter((text) => text === "m1")).toHaveLength(1)
+})
+
+test("a held seed gives the fresh run what the old one never read only at rest, for the next advance", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "ok" })
+  const r1 = await waitingChat(fake)
+  await run(advanceJob(r1, { advance: false, deliver: [send("m1", "m1"), send("m2", "m2")] }), new TemplateOffice(), {
+    env: fake.env(),
+  })
+  const r2 = nextRun(r1, { seed: seedOf(r1, fake, true, true) })
+  const rec = new TemplateOffice()
+  const { outcome } = await run(r2, rec, { env: fake.env() })
+  expect(fake.requests()).toHaveLength(0)
+  expect(sentTo(r2)).toEqual(["m1", "m2"])
+  expect(rec.frames.filter((frame) => frame.name === MESSAGE_MOVED)).toHaveLength(2)
+  // Its turn has something to take, which tells the office that an advance is due.
+  expect(outcome).toMatchObject({ status: "waiting", waits: [expect.objectContaining({ settled: true })] })
+  await run(advanceJob(r2, { seed: null }), new TemplateOffice(), { env: fake.env() })
+  expect(fake.requests()).toHaveLength(1)
+  const asked = JSON.stringify(fake.requests()[0]!.messages)
+  for (const text of ["m1", "m2"]) expect(asked.split(text)).toHaveLength(2)
 })
 
 test("unread sends of a failed run reach the fresh run once in order", async () => {

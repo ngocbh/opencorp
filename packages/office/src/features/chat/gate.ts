@@ -476,6 +476,29 @@ export function releasedIn(log: string, callId: string): boolean {
   return false
 }
 
+/** Which of the calls `callIds` the run log `log` records an answer to that the run took: the `tool_result` of one that
+ *  waited, not a closer's (`closed`), or its `released` step. None past where the log can't be read. */
+export function takenIn(log: string, callIds: readonly string[]): string[] {
+  const taken = new Set<unknown>()
+  // An agent's result names its call by the model's id, which a later reply may use again: the call that waits by it.
+  const waits = new Map<string, unknown>()
+  try {
+    for (const entry of iterRunRecords(log, { kinds: ["node_step"], maxLineBytes: LINE_CAP })) {
+      const { nodeId, step } = entry.envelope?.record as { nodeId: string; step: Record<string, unknown> }
+      if (step.kind === "pending") waits.set(`${nodeId} ${step.tool_call_id ?? step.call_id}`, step.call_id)
+      else if (step.kind === "released") taken.add(step.call_id)
+      else if (step.kind === "tool_result") {
+        const key = `${nodeId} ${step.call_id}`
+        if (typeof step.closed !== "string") taken.add(waits.get(key))
+        waits.delete(key)
+      }
+    }
+  } catch {
+    // What was read stands: no other answer is known to be taken.
+  }
+  return callIds.filter((id) => taken.has(id))
+}
+
 /** The approval card a terminal command or typed line is held on: the command or whole line, the card's arguments
  *  (the folder, or the line and the command typed into), the agent's reason, why it asks and what "don't ask again"
  *  may add. */

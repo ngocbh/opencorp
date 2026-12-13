@@ -42,7 +42,7 @@ import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../pro
 import { imageNumbers, shifted } from "../../prompt/restore"
 import { usePromptStash } from "../../prompt/stash"
 import { DialogStash } from "../dialog-stash"
-import { costCapArgument, dollars, useCostCap } from "../cost-cap"
+import { costCapArgument, dollars, useCostCap, WAITS_FOR_CAP } from "../cost-cap"
 import { type AutocompleteRef, Autocomplete } from "./autocomplete"
 import { PromptWhoRow, type PromptWho } from "./metadata"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
@@ -934,7 +934,7 @@ export function Prompt(props: PromptProps) {
       sending = undefined
       // A capped session holds the message until someone raises the cap.
       if (!renderer.isDestroyed && office.state.sessions.find((s) => s.id === sessionID)?.capped)
-        toast.show({ message: "This message waits until the cost cap is raised (/cost-cap)", variant: "warning" })
+        toast.show({ message: WAITS_FOR_CAP, variant: "warning" })
     } catch (error) {
       // The text stays unsent, so a draft saved from here on keeps it.
       sending = undefined

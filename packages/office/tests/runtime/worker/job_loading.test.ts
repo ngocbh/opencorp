@@ -211,7 +211,7 @@ test("session memory carries history between runs", async () => {
   const r1 = templateJob("chat", first, {}, { deliver: [send("n1", "remember the word teal")] })
   expect((await run(r1, first, { env: fake.env() })).outcome?.status).toBe("waiting")
   const r2 = nextRun(r1, {
-    seed: { log: r1.log, env: fake.env(), cancel: true },
+    seed: { log: r1.log, env: fake.env(), cancel: true, hold: false },
     deliver: [send("n1", "which word?")],
   })
   expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
