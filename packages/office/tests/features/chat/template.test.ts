@@ -109,8 +109,11 @@ test("every chat template takes its turns from its messages and queued inboxes a
     expect([reply.steer_inbox, reply.output, reply.prompt]).toEqual([
       "${input.messages}",
       "!Optional(str)",
-      ["${history}", "${said}"],
+      ["${recap}", "${history}", "${said}"],
     ])
+    // Every one writes the summary's message alike (recap.test.ts).
+    expect(reply.input.recap).toContain("render_as_json(context.output.summary)")
+    expect(reply.input.recap).toBe(read(CHAT).defs.turn.nodes.reply.input.recap)
     // The model of each turn is the loop's, which the person's /model actions choose.
     expect([flow.input.model, turn.input.model, flow.nodes.chat.input.model, turn.output.model]).toEqual([
       "!Optional(Model) null",
@@ -609,11 +612,12 @@ test.each([
   expect(waitingAt(rec)).toEqual(["chat#1/heard"])
   expect(fake.requests().length).toBe(2)
   expect(summarizes(fake, 0)).toBe(true)
-  const reply = requestMessages(fake, 1)
-  expect(reply[0]!.role).toBe("system")
-  expect(String(reply[0]!.content)).toContain("SUMMARY-OF-TURN-0")
+  const [system, summary, ...reply] = requestMessages(fake, 1)
+  expect(String(system!.content)).not.toContain("SUMMARY-OF-TURN-0")
+  // How its message is written: recap.test.ts.
+  expect([summary!.role, String(summary!.content)]).toEqual(["user", expect.stringMatching(/: "SUMMARY-OF-TURN-0"$/)])
   if (name !== "chat") return
-  expect(reply.slice(1)).toEqual([
+  expect(reply).toEqual([
     ...LONG.slice(1).flatMap(([user, assistant]) => [
       { role: "user", content: user!.parts[0]!.text },
       { role: "assistant", content: assistant!.parts[0]!.text },
@@ -642,7 +646,7 @@ test.each([["chat"], ["side_chat"], ["profile_manager"]])(
     const folded = String(requestMessages(fake, 0).at(-1)!.content)
     expect(folded).toContain("u0")
     expect(folded).toStartWith('{"previous_summary":""}\n')
-    expect(String(requestMessages(fake, 1)[0]!.content)).toContain("SUMMARY-OF-TURN-0")
+    expect(String(requestMessages(fake, 1)[1]!.content)).toEndWith('"SUMMARY-OF-TURN-0"')
     expect(requestMessages(fake, 1).at(-1)).toEqual({ role: "user", content: "two" })
     expect(waitingAt(rec)).toEqual(["chat#2/heard"])
   },

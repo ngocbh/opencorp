@@ -2365,7 +2365,7 @@ test("a failed fold says so and starts a new run", async () => {
   await h.harness.prompt(id, "again")
   await waitFor(() => same(texts(h, id).slice(-1), ["Back."]), { what: "the reply" })
   const last = fake.requests().at(-1)!.messages as { role: string; content: unknown }[]
-  expect(String(last[0]!.content)).toContain("SUMMARY")
+  expect(last.map((m) => String(m.content).endsWith('"SUMMARY"')).slice(0, 3)).toEqual([false, true, false])
   expect(last.at(-1)!.role).toBe("user")
   expect(String(last.at(-1)!.content)).toContain("again")
 })
@@ -2411,7 +2411,7 @@ test("esc during a fold stops it at once: the summary and the history stay as th
   const fold = JSON.stringify(fake.requests()[6]!.messages)
   expect(fold).toContain("You keep a running summary")
   expect(fold).toContain("p0")
-  expect(String((fake.requests()[7]!.messages as { content: unknown }[])[0]!.content)).toContain("SUMMARY")
+  expect(String((fake.requests()[7]!.messages as { content: unknown }[])[1]!.content)).toEndWith('"SUMMARY"')
 })
 
 test("end during a fold ends without a reply call", async () => {

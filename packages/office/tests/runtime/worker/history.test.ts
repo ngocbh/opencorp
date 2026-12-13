@@ -95,7 +95,7 @@ function codedPin(): { pin: string; runs: string } {
   return { pin, runs: path.join(root, "runs") }
 }
 
-test("the seeded summary reaches the fresh runs reply", async () => {
+test("the seeded summary reaches the fresh runs reply, once, before the turns seeded with it", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "ok" }, { content: "ok" })
   const first = new TemplateOffice()
@@ -108,9 +108,10 @@ test("the seeded summary reaches the fresh runs reply", async () => {
     deliver: [send("n1", "next")],
   })
   expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
-  const system = (fake.requests()[1]!.messages as Record<string, unknown>[])[0]!
-  expect(system.role).toBe("system")
-  expect(String(system.content)).toContain("SUMMARY-7")
+  const [system, summary, ...rest] = fake.requests()[1]!.messages as Record<string, unknown>[]
+  expect([system!.role, system]).toEqual(["system", (fake.requests()[0]!.messages as unknown[])[0]])
+  expect([summary!.role, String(summary!.content)]).toEqual(["user", expect.stringMatching(/: "SUMMARY-7"$/)])
+  expect(rest.map((m) => m.content)).toEqual(["hi", "ok", "next"])
 })
 
 test("an orphan turn end is skipped", async () => {
