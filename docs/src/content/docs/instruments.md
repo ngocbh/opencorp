@@ -78,9 +78,9 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 Your employee runs their commands in a shell sandboxed to the project folder: a command reaches that folder and a
 private temp folder, and nothing else of your home or of `~/.opencorp`. Each command starts afresh in the project
 folder. A new hire may write the folder and has no network; `harness_policy` in their `people/<handle>/person.yaml`
-says so. In a folder they may write, `.git`'s hooks and config and the project config Codex and Claude Code read
-(`.codex/`, `.agents/`, `.claude/`, `.mcp.json`) stay read-only, so a command can't plant something that later runs
-as you. In a folder with no repository, `.git` stays read-only too: your employee can't start one there, so run
+says so, and can open the network to [a list of hosts](#the-shells-network). In a folder they may write, `.git`'s
+hooks and config and the project config Codex and Claude Code read (`.codex/`, `.agents/`, `.claude/`, `.mcp.json`)
+stay read-only, so a command can't plant something that later runs as you. In a folder with no repository, `.git` stays read-only too: your employee can't start one there, so run
 `git init` yourself. On Linux the shell first makes any of those four folders that is missing, empty (`.git` only
 while a command runs), and a missing `.mcp.json` can still be created. On Linux, the sandbox's filter, which keeps a
 program from typing into the terminal, ends an x32 program, or a 32-bit one on arm64, at its first system call. It
@@ -148,6 +148,40 @@ work in the shell.
 - **A restart.** The office's stop lets a background call go without stopping it, and so does a worker that exits. The
   chat's run then takes it up again under its call id: a command still running is waited on, and one the stop ended
   (the office's shells end with it) reports how it ended, from its shell's record. No command runs twice.
+
+### The shell's network
+
+`network` in `harness_policy` is `false` (no network, the default), `true` (every host), or a list of hosts:
+
+```yaml
+harness_policy:
+  sandbox: workspace-write
+  network:
+    hosts:
+      - registry.npmjs.org     # this host, on any port
+      - "*.github.com"         # every name under github.com, but not github.com itself
+      - api.example.com:443    # one port only
+      - "127.0.0.1:5432"       # a service on your machine
+    localhost: true            # run dev servers and reach them
+```
+
+- **How it works.** A command reaches only OpenCorp's proxy, which connects it to a listed host and refuses any other
+  with an HTTP 403. Programs that use a proxy from their environment (curl, npm, pip, git over HTTPS) work as they
+  are; a program that ignores it reaches nothing. TLS stays end to end: the proxy doesn't read what it carries.
+- **Private addresses.** A name that resolves to a private or local address, or to your machine's own, is refused, so
+  a DNS record can't open your network. An address you list yourself is allowed. An address on your machine needs a
+  port, such as `127.0.0.1:5432` or `localhost:5432`, and any program, such as `psql`, can then connect to it.
+- **`localhost: true`.** Your employee can start a server in one shell and reach it from another at `127.0.0.1`. On
+  macOS this also reaches every service on your machine's loopback, other employees' servers included, because the
+  sandbox can't tell whose port is whose. On Linux each chat has a loopback of its own, where a port you list for your
+  machine can't be used by your employee's server.
+- **Codex and Claude Code** get no network with a list, and the company's lint says so.
+- **On Linux** a list needs `socat`, `unshare` and `nsenter` (util-linux), and `ip` (iproute2). `opencorp doctor`
+  fails when one is missing, and the shell's commands then fail.
+
+The company's lint refuses an entry with a scheme, a path, a space or a bad port, a `*` anywhere but a leading `*.`, a
+wildcard over a whole top-level domain (`*.com`), and an entry listed twice. It warns about a listed address on your
+machine or network, and about `localhost: true`.
 
 ## Tool modules
 
@@ -240,7 +274,7 @@ session by name and its next message continues it, so the work goes on where it 
 ```yaml
 harness_policy:
   sandbox: workspace-write   # they may write the project folder; read-only by default
-  network: false
+  network: false             # or true; a list of hosts is for the shell only
   folders:                   # extra folders, each read-only or writable
     - { path: ~/.cargo, access: read }
     - { path: ~/miniconda3/envs/ml, access: write }
@@ -416,7 +450,8 @@ GitHub's server.
   connecting to a socket elsewhere is unchecked.
 - **The network.** On, Codex's commands get your machine's network: services on localhost and abstract Unix sockets,
   which can act as you, your LAN, and a cloud machine's metadata endpoint. Claude Code won't start with the network
-  on. Off, commands get none, and the harness still reaches its own model.
+  on. Off, or with a [list of hosts](#the-shells-network), commands get none, and the harness still reaches its own
+  model.
 - **No `/tmp`.** Commands get only their own temp folder, so a tool that writes to `/tmp` fails unless a listed
   folder covers where it writes. You can't list `/tmp` itself ([What an employee may touch](#what-an-employee-may-touch)).
 - **Project config.** Only the `.codex/`, `.agents/` and `.claude/` at the top of the project folder and its

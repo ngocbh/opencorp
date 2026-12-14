@@ -633,6 +633,19 @@ Agreement.
   `packages/office/tests/runtime/sandbox/terminal.test.ts`.
 - **License:** Apache-2.0. Codex's NOTICE says "OpenAI Codex, Copyright 2025 OpenAI".
 
+## sandbox-runtime
+
+- **What:** the office proxy, ported in trimmed form: a host list's patterns and the private, loopback and cloud
+  metadata address ranges a listed name may not resolve to; HTTP CONNECT, absolute-URI HTTP and SOCKS5 with username
+  and password auth on one port, the first byte choosing the protocol. Left out: TLS interception, parent proxies,
+  credentials, the Windows code and the violation store.
+- **Upstream:** https://github.com/anthropics/sandbox-runtime, `src/sandbox/domain-pattern.ts`,
+  `src/sandbox/address.ts`, `src/sandbox/resolved-address-guard.ts`, `src/sandbox/http-proxy.ts`,
+  `src/sandbox/socks-proxy.ts` and `src/sandbox/mux-proxy.ts`, at commit `0bbebed`.
+- **Ours:** `packages/office/src/util/hosts.ts`, `packages/office/src/runtime/sandbox/proxy_wire.ts` and
+  `packages/office/src/runtime/sandbox/proxy.ts`.
+- **License:** Apache-2.0, "Copyright 2025 Anthropic"; the license's full text is in `packages/yian/LICENSE`.
+
 ## Flatpak
 
 - **What:** as a design, the seccomp rules that refuse `ioctl` with TIOCSTI (CVE-2017-5226) and TIOCLINUX
