@@ -80,11 +80,11 @@ private temp folder, and nothing else of your home or of `~/.opencorp`. Each com
 folder. A new hire may write the folder and has no network; `harness_policy` in their `people/<handle>/person.yaml`
 says so, and can open the network to [a list of hosts](#the-shells-network). In a folder they may write, `.git`'s
 hooks and config and the project config Codex and Claude Code read (`.codex/`, `.agents/`, `.claude/`, `.mcp.json`)
-stay read-only, so a command can't plant something that later runs as you. In a folder with no repository, `.git` stays read-only too: your employee can't start one there, so run
-`git init` yourself. On Linux the shell first makes any of those four folders that is missing, empty (`.git` only
-while a command runs), and a missing `.mcp.json` can still be created. On Linux, the sandbox's filter, which keeps a
-program from typing into the terminal, ends an x32 program, or a 32-bit one on arm64, at its first system call. It
-also refuses `ptrace`, `process_vm_readv` and `perf_event_open`, so `strace`, `gdb`, `perf` and other tracers don't
+stay read-only, so a command can't plant something that later runs as you. In a folder with no repository, `.git`
+stays read-only too: your employee can't start one there, so run `git init` yourself. On Linux the shell first makes
+any of those four folders that is missing, empty (`.git` only while a command runs), and a missing `.mcp.json` can
+still be created. On Linux, the sandbox's filter, which keeps a program from typing into the terminal, ends an x32
+program, or a 32-bit one on arm64, at its first system call. It also refuses `ptrace`, `process_vm_readv` and `perf_event_open`, so `strace`, `gdb`, `perf` and other tracers don't
 work in the shell.
 
 - **The mode.** Each command and each line typed into a running command goes through [the mode](#the-mode), decided
@@ -166,16 +166,18 @@ harness_policy:
 ```
 
 - **How it works.** A command reaches only OpenCorp's proxy, which connects it to a listed host and refuses any other
-  with an HTTP 403. Programs that use a proxy from their environment (curl, npm, pip, git over HTTPS) work as they
-  are; a program that ignores it reaches nothing. TLS stays end to end: the proxy doesn't read what it carries.
+  with an HTTP 403. Programs that use a proxy from their environment (curl, npm, pnpm, pip, git over HTTPS) work as
+  they are; a program that ignores it reaches nothing, such as `fetch` in Node 20 and older. Debian's own `npm` package
+  fails with a 407, because it drops the proxy's password: install npm from Node.js instead. TLS stays end to end: the
+  proxy doesn't read what it carries.
 - **Private addresses.** A name that resolves to a private or local address, or to your machine's own, is refused, so
   a DNS record can't open your network. An address you list yourself is allowed. An address on your machine needs a
   port, such as `127.0.0.1:5432` or `localhost:5432`, and any program, such as `psql`, can then connect to it.
 - **`localhost: true`.** Your employee can start a server in one shell and reach it from another at `127.0.0.1`. On
   macOS this also reaches every service on your machine's loopback, other employees' servers included, because the
   sandbox can't tell whose port is whose. A command can also use other employees' host lists while their chats are
-  open. On Linux each chat has a loopback of its own, where a port you list for your
-  machine can't be used by your employee's server.
+  open. On Linux each chat has a loopback of its own, where a port you list for your machine can't be used by your
+  employee's server.
 - **Codex and Claude Code** get no network with a list, and the company's lint says so.
 - **On Linux** a list needs `socat`, `unshare` and `nsenter` (util-linux), and `ip` (iproute2). `opencorp doctor`
   fails when one is missing, and the shell's commands then fail.
