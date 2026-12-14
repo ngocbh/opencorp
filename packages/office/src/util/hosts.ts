@@ -55,7 +55,7 @@ export function parseGrant(input: { readonly hosts: readonly string[]; readonly 
       errors.push({ entry, why: parsed })
       continue
     }
-    const text = ruleText(parsed)
+    const text = showRule(parsed)
     if (seen.has(text)) {
       errors.push({ entry, why: "is listed twice" })
       continue
@@ -264,7 +264,8 @@ function literal(host: string): { address: string; family: 4 | 6 } | null {
   return { address: new URL(`http://[${host}]/`).hostname.slice(1, -1), family: 6 }
 }
 
-function ruleText(rule: HostRule): string {
+/** A rule as an entry, canonical: two entries that grant the same show the same. */
+export function showRule(rule: HostRule): string {
   const port = rule.port === null ? "" : `:${rule.port}`
   if (rule.kind === "name") return rule.name + port
   if (rule.kind === "suffix") return `*${rule.suffix}${port}`

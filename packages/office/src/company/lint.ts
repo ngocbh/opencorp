@@ -6,6 +6,7 @@ import { type ComposedFlow, FileMemory, inputSchema, LoadError, memoryUses } fro
 import { loadSkillDir, type Skill, SkillError } from "@ngocbh/yian/skills"
 import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
+import { isLocalRule, parseGrant, showRule } from "../util/hosts.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
 import {
   errno, fillingIdOf, FlowOutsideRepo, loadConfined, MAX_MODULE_FILE, outsideRoot,
@@ -848,6 +849,35 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
   }
 }
 
+/** Each entry of a person's host list (`harness_policy.network.hosts`) parses (`parseGrant`): one that doesn't grants
+ *  nothing. Warnings: a listed local or private literal reaches a service on the owner's machine or network,
+ *  `localhost: true` reaches every loopback service on macOS, and the list reaches only the terminal: Codex and
+ *  Claude Code get no network for a person with one. */
+function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
+  for (const [handle, person] of sorted(repo.people)) {
+    const network = person.harness_policy?.network
+    if (typeof network !== "object") continue
+    const file = personPath(handle)
+    const { grant, errors } = parseGrant({ hosts: network.hosts ?? [], localhost: network.localhost ?? false })
+    for (const error of errors)
+      yield repoIssue(file, "person.network_invalid", `host ${JSON.stringify(error.entry)} ${error.why}`)
+    for (const rule of grant.rules.filter(isLocalRule)) {
+      yield repoIssue(file, "person.network_local",
+        `host ${JSON.stringify(showRule(rule))} reaches a service on your machine or network`, "warning")
+    }
+    if (grant.localhost) {
+      yield repoIssue(file, "person.network_localhost", "localhost: true on macOS reaches every service on your"
+        + " loopback, the office's and other employees' included", "warning")
+    }
+    const harnesses = (["codex", "claude"] as const).filter((name) => person.tools.includes(name))
+    if (harnesses.length > 0) {
+      yield repoIssue(file, "person.network_terminal_only", `the host list reaches @${handle}'s terminal only: their`
+        + ` ${harnesses.map((name) => (name === "codex" ? "Codex" : "Claude Code")).join(" and ")} get no network`,
+        "warning")
+    }
+  }
+}
+
 /** The harnesses' private folder under `/tmp` (`/tmp/opencorp-<uid>`, which holds every session's temp folder and
  *  the programs its sandbox runs), and the same through macOS's `/private/tmp`. */
 function harnessTemps(): string[] {
@@ -1263,4 +1293,4 @@ function sopFlowProblems(ref: string, flow: ComposedFlow): [string, string][] {
 }
 
 const CHECKS: Check[] = [checkIdCase, checkLabels, checkManagers, checkCeo, checkGroups, checkPersonGroups, checkAssets,
-  checkFlows, checkSkills, checkProfiles, checkDevices, checkFolders, checkMcpServers, checkRules, checkSops]
+  checkFlows, checkSkills, checkProfiles, checkDevices, checkFolders, checkMcpServers, checkNetwork, checkRules, checkSops]
