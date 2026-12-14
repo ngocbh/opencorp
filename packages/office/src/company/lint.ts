@@ -851,8 +851,8 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
 
 /** Each entry of a person's host list (`harness_policy.network.hosts`) parses (`parseGrant`): one that doesn't grants
  *  nothing. Warnings: a listed local or private literal reaches a service on the owner's machine or network,
- *  `localhost: true` reaches every loopback service on macOS, and the list reaches only the terminal: Codex and
- *  Claude Code get no network for a person with one. */
+ *  `localhost: true` reaches every loopback service on macOS, the proxy's port of every other session included, and
+ *  the list reaches only the terminal: Codex and Claude Code get no network for a person with one. */
 function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
     const network = person.harness_policy?.network
@@ -867,7 +867,7 @@ function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
     }
     if (grant.localhost) {
       yield repoIssue(file, "person.network_localhost", "localhost: true on macOS reaches every service on your"
-        + " loopback, the office's and other employees' included", "warning")
+        + " loopback, the office's and other employees' included, and the hosts on other employees' lists", "warning")
     }
     const harnesses = (["codex", "claude"] as const).filter((name) => person.tools.includes(name))
     if (harnesses.length > 0) {

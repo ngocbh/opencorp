@@ -1053,6 +1053,8 @@ test("a host list warns of local literals, of localhost on macOS, and that Codex
   ])
   const messages = (await withCode(root, "person.network_local")).map((i) => i.message.split(" ")[1])
   expect(messages).toEqual([`"127.0.0.1:5432"`, `"10.0.0.7"`])
+  const [localhost] = await withCode(root, "person.network_localhost")
+  expect(localhost!.message).toContain("the hosts on other employees' lists")
   const [only] = await withCode(root, "person.network_terminal_only")
   expect(only!.message).toContain("Codex and Claude Code")
   const listed = { hosts: ["registry.npmjs.org"] }

@@ -173,7 +173,8 @@ harness_policy:
   port, such as `127.0.0.1:5432` or `localhost:5432`, and any program, such as `psql`, can then connect to it.
 - **`localhost: true`.** Your employee can start a server in one shell and reach it from another at `127.0.0.1`. On
   macOS this also reaches every service on your machine's loopback, other employees' servers included, because the
-  sandbox can't tell whose port is whose. On Linux each chat has a loopback of its own, where a port you list for your
+  sandbox can't tell whose port is whose. A command can also use other employees' host lists while their chats are
+  open. On Linux each chat has a loopback of its own, where a port you list for your
   machine can't be used by your employee's server.
 - **Codex and Claude Code** get no network with a list, and the company's lint says so.
 - **On Linux** a list needs `socat`, `unshare` and `nsenter` (util-linux), and `ip` (iproute2). `opencorp doctor`
