@@ -394,7 +394,7 @@ export function buildOffice(
     const monitor = new Monitor(paths.company, office.secrets, undefined, {
       log: log("WARNING", "opencorp.perm.monitor"),
     })
-    // Its listener opens on a host list's first command; a crashed office's holders were killed by the reap above.
+    // It listens from a host list's first command; a crashed office's holders were killed by the reap above.
     office.proxy = new OfficeProxy({
       dir: () => proxyRoot(paths.home),
       tools,

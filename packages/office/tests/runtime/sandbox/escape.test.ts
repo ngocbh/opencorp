@@ -354,11 +354,9 @@ async function helloServer(host = "127.0.0.1", port = 0): Promise<number> {
   return (server.address() as net.AddressInfo).port
 }
 
-/** A proxy and a route for a session with `hosts` (and `localhost`), names resolving by `names`, then dialed at
- *  127.0.0.1 when they resolve to `PUBLIC`; or by DNS and to the real address with `internet`. `call` runs a script
- *  in a sandbox with Bun readable, under the grant, through the route. */
-async function listed(hosts: string[], options: { localhost?: boolean; names?: Record<string, string[]>; internet?: boolean } = {}) {
-  const grant = parseGrant({ hosts, localhost: options.localhost ?? false }).grant
+/** A proxy whose names resolve by `names`, then are dialed at 127.0.0.1 when they resolve to `PUBLIC`; or by DNS and
+ *  at the real address with `internet`. */
+function officeProxy(options: { names?: Record<string, string[]>; internet?: boolean } = {}): OfficeProxy {
   const proxy = new OfficeProxy({
     dir: shortDir,
     tools: resolveTools({ PATH: process.env.PATH }),
@@ -372,7 +370,18 @@ async function listed(hosts: string[], options: { localhost?: boolean; names?: R
     log: () => {},
   })
   onTestFinished(() => proxy.stop())
-  const lease = proxy.lease("s1", grant)
+  return proxy
+}
+
+/** A route for `session` with `hosts` (and `localhost`) through `proxy`, or one of its own (`officeProxy`). `call`
+ *  runs a script in a sandbox with Bun readable, under the grant, through the route. */
+async function listed(
+  hosts: string[],
+  options: { localhost?: boolean; session?: string; proxy?: OfficeProxy } & Parameters<typeof officeProxy>[0] = {},
+) {
+  const { localhost = false, session = "s1", proxy = officeProxy(options) } = options
+  const grant = parseGrant({ hosts, localhost }).grant
+  const lease = proxy.lease(session, grant)
   const route = await lease.route()
   const policy = makePolicy().make({ network: grant, readOnly: [BUN] })
   const call = (script: string) => run(policy, ["/bin/sh", "-c", script], { timeout: 20, route })
@@ -397,6 +406,20 @@ hostListTest("a host list reaches a listed name through the proxy, and nothing e
   expect(await status(call, `http://registry.npmjs.org:${port}/`, "--proxytunnel")).toBe("200")
   expect(await status(call, `http://github.com:${port}/`)).toBe("403")
   expect(await status(call, `http://github.com:${port}/`, "--proxytunnel")).not.toBe("200")
+})
+
+// macOS lets a command read another's environment ("macos other process environ is readable"), its proxy URL included.
+test.skipIf(!ON_MAC || !sandboxAvailable())("on macOS a session's proxy URL reaches nothing from another session's command", async () => {
+  const port = await helloServer()
+  const proxy = officeProxy({ names: { "a.example.com": [PUBLIC], "b.example.com": [PUBLIC] } })
+  const a = await listed(["a.example.com"], { proxy, session: "s1" })
+  const b = await listed(["b.example.com"], { proxy, session: "s2" })
+  const theirs = `http://${b.route.session}:${b.route.token}@127.0.0.1`
+  const url = `http://b.example.com:${port}/`
+  expect(await status(b.call, url, `--proxy '${theirs}:${b.route.port}'`)).toBe("200")
+  expect(await status(a.call, url, `--proxy '${theirs}:${b.route.port}'`)).toBe("000")
+  expect(await status(a.call, url, `--proxy '${theirs}:${a.route.port}'`)).toBe("407")
+  expect(await status(a.call, `http://a.example.com:${port}/`)).toBe("200")
 })
 
 hostListTest("a host list has no route around the proxy", async () => {

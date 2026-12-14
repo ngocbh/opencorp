@@ -1,4 +1,4 @@
-/** The office proxy, through its TCP listener, against servers on this machine: a stand-in resolver says which
+/** The office proxy, through its TCP listeners, against servers on this machine: a stand-in resolver says which
  *  address a name has, and a stand-in dialer reaches the stand-in public address on a local server. */
 import { afterEach, expect, test } from "bun:test"
 import http from "node:http"
@@ -110,12 +110,29 @@ test("a listed loopback literal is dialed as written; another port on it is refu
   expect(await connectAndGet(route, `127.0.0.1:${server.port + 1}`)).toStartWith("HTTP/1.1 403")
 })
 
-test("the proxy's own port is refused even when listed", async () => {
-  const { proxy: p } = proxy()
-  const first = await p.lease("s0", grant("a.example.com")).route()
-  const route = await p.lease("s1", grant(`127.0.0.1:${first.port}`)).route()
-  const reply = await connectAndGet(route, `127.0.0.1:${first.port}`)
-  expect(reply).toStartWith("HTTP/1.1 403")
+test("a listed port is refused while it is another session's way to the proxy, and dialed once that session's route ends", async () => {
+  const { proxy: p, dialed } = proxy()
+  const other = p.lease("s0", grant("a.example.com"))
+  const { port } = await other.route()
+  const route = await p.lease("s1", grant(`127.0.0.1:${port}`)).route()
+  for (const host of ["127.0.0.1", "localhost"])
+    expect(await connectAndGet(route, `${host}:${port}`)).toStartWith("HTTP/1.1 403")
+  expect(dialed).toEqual([])
+  await other.release()
+  expect(await connectAndGet(route, `127.0.0.1:${port}`)).toStartWith("HTTP/1.1 502")
+  expect(dialed).toEqual([`127.0.0.1:${port}`])
+})
+
+test("on macOS a session's token works on its own port and gets a 407 on another session's", async () => {
+  const server = await origin()
+  const { proxy: p, dialed } = proxy({ "a.example.com": [PUBLIC], "b.example.com": [PUBLIC] })
+  const a = await p.lease("s1", grant("a.example.com")).route()
+  const b = await p.lease("s2", grant("b.example.com")).route()
+  expect(a.port).not.toBe(b.port)
+  const target = `b.example.com:${server.port}`
+  expect(await connectAndGet({ ...b, port: a.port }, target)).toStartWith("HTTP/1.1 407")
+  expect(dialed).toEqual([])
+  expect(await connectAndGet(b, target)).toEndWith("hello from /")
 })
 
 test("a request without the session's token, or with another session's name, gets a 407", async () => {
@@ -202,7 +219,7 @@ test("one lease gives one route to concurrent callers, and a fresh token after r
   await lease.release()
   const c = await lease.route()
   expect(c.token).not.toBe(a.token)
-  expect(await connectAndGet(a, "a.example.com:443")).toStartWith("HTTP/1.1 407")
+  expect(await connectAndGet({ ...a, port: c.port }, "a.example.com:443")).toStartWith("HTTP/1.1 407")
 })
 
 test("two leases of one session each keep their own token through the other's release", async () => {
@@ -216,18 +233,66 @@ test("two leases of one session each keep their own token through the other's re
   expect(await connectAndGet(kept, `registry.npmjs.org:${server.port}`)).toEndWith("hello from /")
 })
 
-test("after stop no route is given and the listener is closed; stop is idempotent", async () => {
-  const { proxy: p } = proxy()
-  const route = await p.lease("s1", grant("a.example.com")).route()
-  await p.stop()
-  await p.stop()
-  await expect(p.lease("s2", grant("a.example.com")).route()).rejects.toBeInstanceOf(NoRoute)
-  const refused = await new Promise<boolean>((resolve) => {
-    const socket = net.connect({ host: "127.0.0.1", port: route.port })
-    socket.once("connect", () => resolve(false))
-    socket.once("error", () => resolve(true))
+/** Whether something on 127.0.0.1 accepts a connection at `port`. */
+function accepts(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port })
+    socket.once("connect", () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.once("error", () => resolve(false))
   })
-  expect(refused).toBe(true)
+}
+
+test("on macOS release closes the session's port and its open tunnels, and leaves another session's alone", async () => {
+  const upstream = net.createServer((socket) => void socket.on("error", () => {}).pipe(socket))
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve))
+  stops.push(() => new Promise<void>((resolve) => upstream.close(() => resolve())))
+  const target = `127.0.0.1:${(upstream.address() as net.AddressInfo).port}`
+  const { proxy: p } = proxy()
+  const tunnel = async (session: string) => {
+    const lease = p.lease(session, grant(target))
+    const route = await lease.route()
+    const socket = net.connect({ host: "127.0.0.1", port: route.port })
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()))
+    socket.on("error", () => {})
+    const next = () => new Promise<string>((resolve) => socket.once("data", (chunk: Buffer) => resolve(chunk.toString())))
+    const reply = next()
+    socket.write(`CONNECT ${target} HTTP/1.1\r\n${basic(route)}\r\n`)
+    expect(await reply).toStartWith("HTTP/1.1 200")
+    return { lease, port: route.port, socket, closed, next }
+  }
+  const released = await tunnel("s1")
+  const kept = await tunnel("s2")
+  await released.lease.release()
+  await released.closed
+  expect(await accepts(released.port)).toBe(false)
+  const echoed = kept.next()
+  kept.socket.write("still open")
+  expect(await echoed).toBe("still open")
+  expect(await accepts(kept.port)).toBe(true)
+})
+
+test("after stop no route is given and every port is closed; stop is idempotent", async () => {
+  const { proxy: p } = proxy()
+  const routes = [
+    await p.lease("s1", grant("a.example.com")).route(),
+    await p.lease("s2", grant("a.example.com")).route(),
+  ]
+  for (const { port } of routes) expect(await accepts(port)).toBe(true)
+  await p.stop()
+  await p.stop()
+  await expect(p.lease("s3", grant("a.example.com")).route()).rejects.toBeInstanceOf(NoRoute)
+  for (const { port } of routes) expect(await accepts(port)).toBe(false)
+})
+
+test("a route asked for as the proxy stops is refused", async () => {
+  const { proxy: p } = proxy()
+  const route = p.lease("s1", grant("a.example.com")).route()
+  const stopped = p.stop()
+  await expect(route).rejects.toBeInstanceOf(NoRoute)
+  await stopped
 })
 
 test("a Linux proxy whose folder can't be had gives no route, and asks for it again at the next", async () => {

@@ -1,18 +1,21 @@
 /** The office proxy: the one way out of a terminal sandbox whose person has a host list.
  *
- *  One proxy per office, one listener, one map. The listener opens on the first route and closes on `stop`: a TCP
- *  port on 127.0.0.1 on macOS, which Seatbelt lets a call reach and nothing else; a unix socket in `dir` on Linux,
- *  which only a session's namespace holder reaches. Each connection names its session and token as the proxy URL's
- *  user and password; the map, keyed by token, holds each route's session and grant, so two leases of one session
- *  never touch each other's entry. Ported in trimmed form from sandbox-runtime @ 0bbebed (see `proxy_wire.ts`).
+ *  One proxy per office. Each connection names its session and token as the proxy URL's user and password. Ported in
+ *  trimmed form from sandbox-runtime @ 0bbebed (see `proxy_wire.ts`).
  *
- *  On Linux a route also holds the session's network namespace: one process group led by `unshare`, with lo up, a
- *  socat on 127.0.0.1:3128 (the bridge) to the proxy's socket, and one socat per listed loopback address and port that
- *  reaches it through the bridge with a CONNECT (so the proxy still checks the list and the token). Each call joins it with
- *  nsenter. On macOS a route is the map entry alone.
+ *  On macOS a route is a listener of its own, a TCP port on 127.0.0.1 that takes only that route's token and closes
+ *  with it. A macOS command can read another's environment, its token included, so what keeps a token to its session
+ *  is the port: Seatbelt lets a session's calls reach their own route's, and of the rest only what its list allows.
+ *
+ *  On Linux, where a command sees no other session's processes, every route shares one unix socket in `dir`, opened on
+ *  the first route and closed on `stop`, which only a session's namespace holder reaches; a map keyed by token holds
+ *  each route's session and grant, so two leases of one session never touch each other's entry. A route also holds the
+ *  session's network namespace: one process group led by `unshare`, with lo up, a socat on 127.0.0.1:3128 (the bridge)
+ *  to the proxy's socket, and one socat per listed loopback address and port that reaches it through the bridge with a
+ *  CONNECT (so the proxy still checks the list and the token). Each call joins it with nsenter.
  *
  *  Crash: the holder's group is a reaper row (`track`), which the next office's start-up reap kills; `dir` is emptied
- *  when the listener next opens, and a token that outlived its office matches nothing. */
+ *  when the socket next opens, and a token that outlived its office matches nothing. */
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import dns from "node:dns"
@@ -32,7 +35,7 @@ export interface Route {
   readonly session: string
   /** The proxy URL's password: 32 random bytes, base64url. In the call's env only: never argv, never a log. */
   readonly token: string
-  /** The proxy's port on the call's 127.0.0.1: the listener's own on macOS, the holder's bridge on Linux. */
+  /** The proxy's port on the call's 127.0.0.1: the route's own listener on macOS, the holder's bridge on Linux. */
   readonly port: number
   /** Linux: the holder whose network namespace the call joins, and the nsenter that joins it. macOS: null. */
   readonly join: { readonly pid: number; readonly nsenter: string } | null
@@ -45,8 +48,9 @@ export interface Lease {
    *  acquisition. Rejects with `NoRoute` when the proxy can't serve it (stopped, or Linux lacking a program the
    *  holder needs, or a holder that didn't start). */
   route(): Promise<Route>
-  /** Ends the session's route: forgets its token, kills its holder's group, removes its reaper row and auth file.
-   *  Idempotent; a no-op for a session never routed. Waits for an acquisition in flight, then ends it. */
+  /** Ends the session's route: on macOS closes its listener and that listener's connections; on Linux forgets its
+   *  token, kills its holder's group, and removes its reaper row and auth file. Idempotent; a no-op for a session
+   *  never routed. Waits for an acquisition in flight, then ends it. */
   release(): Promise<void>
 }
 
@@ -60,8 +64,8 @@ export const HOLDER_TOOLS = ["socat", "unshare", "nsenter", "ip"] as const
 
 export interface ProxyOptions {
   /** A private folder of the office's: the Linux socket and the holders' auth files. Asked for, emptied and made 0700
-   *  only as the listener opens on Linux, so one that can't be had fails a route, never the office's start. Short, as
-   *  a unix socket's path must be. */
+   *  only as that socket opens, so one that can't be had fails a route, never the office's start. Short, as a unix
+   *  socket's path must be. */
   dir(): string
   /** Default `process.platform`. */
   readonly platform?: string
@@ -77,13 +81,16 @@ export interface ProxyOptions {
   log(line: string): void
 }
 
-/** The listener: a TCP port on macOS, a unix socket on Linux. */
-type Door = { readonly server: net.Server; readonly port: number | null; readonly socket: string | null }
+/** A listening server. `close` stops it and destroys its open connections. */
+interface Listener {
+  readonly server: net.Server
+  close(): Promise<void>
+}
 
 /** One acquired route and how to end it. */
 interface Held {
   readonly route: Route
-  end(): void
+  end(): void | Promise<void>
 }
 
 /** How long a Linux holder has to say it is ready. */
@@ -127,11 +134,14 @@ function forward({ address, family, port }: LoopbackTarget): string[] {
 export class OfficeProxy {
   readonly #options: ProxyOptions
   readonly #platform: string
+  /** macOS: the port of each route's listener. */
+  readonly #ports = new Set<number>()
+  /** Linux: the listener every route shares, on the unix socket at `path`. */
+  #shared: Promise<Listener & { readonly path: string }> | null = null
+  /** Linux: each route's session and grant, by token. */
   readonly #tokens = new Map<string, { readonly session: string; readonly grant: HostGrant }>()
   /** The release of each lease holding or acquiring a route, for `stop`. */
   readonly #live = new Set<() => Promise<void>>()
-  readonly #sockets = new Set<net.Socket>()
-  #door: Promise<Door> | null = null
   #stopped = false
 
   constructor(options: ProxyOptions) {
@@ -146,7 +156,7 @@ export class OfficeProxy {
       const current = held
       held = null
       this.#live.delete(release)
-      if (current !== null) (await current.catch(() => null))?.end()
+      if (current !== null) await (await current.catch(() => null))?.end()
     }
     const route = () => {
       if (held === null) {
@@ -166,79 +176,103 @@ export class OfficeProxy {
     return { route, release }
   }
 
-  /** Releases every held route, closes the listener and empties `dir`. After `stop`, `route` rejects `NoRoute`.
+  /** Releases every held route, closes Linux's socket and removes `dir`. After `stop`, `route` rejects `NoRoute`.
    *  Idempotent. */
   async stop(): Promise<void> {
     this.#stopped = true
     await Promise.all([...this.#live].map((release) => release()))
-    const door = this.#door
-    this.#door = null
-    if (door === null) return
-    const opened = await door.catch(() => null)
-    if (opened === null) return
-    for (const socket of this.#sockets) socket.destroy()
-    await new Promise<void>((resolve) => opened.server.close(() => resolve()))
-    if (opened.socket !== null) fs.rmSync(path.dirname(opened.socket), { recursive: true, force: true })
+    const opening = this.#shared
+    this.#shared = null
+    const shared = await opening?.catch(() => null)
+    if (!shared) return
+    await shared.close()
+    fs.rmSync(path.dirname(shared.path), { recursive: true, force: true })
   }
 
-  /** A route's acquisition: the door, a token, and on Linux the holder, whose own end calls `lost`. */
+  /** A route's acquisition; on Linux its holder's own end calls `lost`. */
   async #acquire(session: string, grant: HostGrant, lost: () => void): Promise<Held> {
     if (this.#stopped) throw new NoRoute("the office proxy has stopped")
-    const linux = this.#platform.startsWith("linux")
-    if (linux) {
-      const missing = HOLDER_TOOLS.filter((name) => this.#options.tools[name] === undefined)
-      if (missing.length > 0) throw new NoRoute(`a host list needs ${missing.join(", ")}, which this machine lacks`)
-    } else if (this.#platform !== "darwin") {
-      throw new NoRoute(`no office proxy for platform ${JSON.stringify(this.#platform)}`)
+    const token = randomBytes(32).toString("base64url")
+    if (this.#platform === "darwin") return this.#ownPort(session, grant, token)
+    if (this.#platform.startsWith("linux")) return this.#ownNamespace(session, grant, token, lost)
+    throw new NoRoute(`no office proxy for platform ${JSON.stringify(this.#platform)}`)
+  }
+
+  /** A macOS route: a listener on a port of its own that takes only `token`. */
+  async #ownPort(session: string, grant: HostGrant, token: string): Promise<Held> {
+    const listener = await this.#listen({ host: "127.0.0.1", port: 0 }, (user, password) =>
+      user === session && password === token ? grant : null,
+    ).catch(cantListen)
+    const { port } = listener.server.address() as net.AddressInfo
+    this.#ports.add(port)
+    const end = () => {
+      this.#ports.delete(port)
+      return listener.close()
     }
-    const opening = (this.#door ??= this.#open(linux))
-    const door = await opening.catch((error: unknown) => {
+    if (this.#stopped) {
+      await end()
+      throw new NoRoute("the office proxy has stopped")
+    }
+    return { route: { session, token, port, join: null }, end }
+  }
+
+  /** A Linux route: the shared socket, and the holder of the session's namespace. */
+  async #ownNamespace(session: string, grant: HostGrant, token: string, lost: () => void): Promise<Held> {
+    const missing = HOLDER_TOOLS.filter((name) => this.#options.tools[name] === undefined)
+    if (missing.length > 0) throw new NoRoute(`a host list needs ${missing.join(", ")}, which this machine lacks`)
+    const opening = (this.#shared ??= this.#openShared())
+    const shared = await opening.catch((error: unknown) => {
       // Forgotten, so the next route tries again.
-      if (this.#door === opening) this.#door = null
-      throw new NoRoute(`the office proxy can't listen (${errorType(error)})`)
+      if (this.#shared === opening) this.#shared = null
+      return cantListen(error)
     })
     if (this.#stopped) throw new NoRoute("the office proxy has stopped")
-    const token = randomBytes(32).toString("base64url")
-    if (!linux) {
-      this.#tokens.set(token, { session, grant })
-      return { route: { session, token, port: door.port!, join: null }, end: () => this.#tokens.delete(token) }
-    }
-    const held = await this.#holder(session, grant, token, door.socket!, lost)
+    const held = await this.#holder(session, grant, token, shared.path, lost)
     this.#tokens.set(token, { session, grant })
     return {
       route: held.route,
       end: () => {
         this.#tokens.delete(token)
-        held.end()
+        return held.end()
       },
     }
   }
 
-  async #open(linux: boolean): Promise<Door> {
-    const gate: Gate<{ session: string; grant: HostGrant }> = {
-      authorize: (user, password) => {
-        const entry = this.#tokens.get(password)
-        return entry !== undefined && entry.session === user ? entry : null
-      },
-      open: (entry, host, port) => this.#dial(entry.grant, host, port),
-    }
-    const server = net.createServer((socket) => {
-      this.#sockets.add(socket)
-      socket.once("close", () => this.#sockets.delete(socket))
-      serve(socket, gate)
-    })
-    server.on("error", (error) => this.#options.log(`office proxy listener error (${errorType(error)})`))
-    if (!linux) {
-      await listen(server, (done) => server.listen(0, "127.0.0.1", done))
-      return { server, port: (server.address() as net.AddressInfo).port, socket: null }
-    }
+  async #openShared(): Promise<Listener & { readonly path: string }> {
     const dir = this.#options.dir()
     fs.rmSync(dir, { recursive: true, force: true })
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     fs.chmodSync(dir, 0o700)
     const socket = path.join(dir, "proxy.sock")
-    await listen(server, (done) => server.listen(socket, done))
-    return { server, port: null, socket }
+    const listener = await this.#listen({ path: socket }, (user, password) => {
+      const entry = this.#tokens.get(password)
+      return entry !== undefined && entry.session === user ? entry.grant : null
+    })
+    return { ...listener, path: socket }
+  }
+
+  /** Serves the proxy at `where`, each connection under the grant `authorize` gives it. */
+  async #listen(where: net.ListenOptions, authorize: Gate<HostGrant>["authorize"]): Promise<Listener> {
+    const gate: Gate<HostGrant> = { authorize, open: (grant, host, port) => this.#dial(grant, host, port) }
+    const sockets = new Set<net.Socket>()
+    const server = net.createServer((socket) => {
+      sockets.add(socket)
+      socket.once("close", () => sockets.delete(socket))
+      serve(socket, gate)
+    })
+    server.on("error", (error) => this.#options.log(`office proxy listener error (${errorType(error)})`))
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(where, () => {
+        server.off("error", reject)
+        resolve()
+      })
+    })
+    const close = () => {
+      for (const socket of sockets) socket.destroy()
+      return new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+    return { server, close }
   }
 
   /** A connected socket to what `grant` lets `host:port` reach, or a `Refusal`. */
@@ -248,7 +282,8 @@ export class OfficeProxy {
     let address: string
     if (verdict.kind === "dial") {
       address = verdict.address
-      if (await this.#isDoor(address, port)) return new Refusal(`${host}:${port} is the office proxy`)
+      const loopback = address === "::1" || address.startsWith("127.")
+      if (loopback && this.#ports.has(port)) return new Refusal(`${host}:${port} is the office proxy`)
     } else {
       const lookup = this.#options.lookup ?? lookupAll
       const picked = pickAddress(await lookup(verdict.name), ownAddresses())
@@ -256,11 +291,6 @@ export class OfficeProxy {
       address = picked
     }
     return connected((this.#options.connect ?? defaultConnect)(address, port))
-  }
-
-  async #isDoor(address: string, port: number): Promise<boolean> {
-    const door = this.#door === null ? null : await this.#door.catch(() => null)
-    return door?.port === port && (address === "::1" || address.startsWith("127."))
   }
 
   /** Starts `session`'s namespace holder and waits for it to say it is ready; `NoRoute` if it doesn't. */
@@ -339,14 +369,8 @@ export class OfficeProxy {
   }
 }
 
-function listen(server: net.Server, start: (done: () => void) => void): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    start(() => {
-      server.off("error", reject)
-      resolve()
-    })
-  })
+function cantListen(error: unknown): never {
+  throw new NoRoute(`the office proxy can't listen (${errorType(error)})`)
 }
 
 async function lookupAll(name: string): Promise<readonly string[]> {
