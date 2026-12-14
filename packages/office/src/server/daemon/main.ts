@@ -394,20 +394,17 @@ export function buildOffice(
     const monitor = new Monitor(paths.company, office.secrets, undefined, {
       log: log("WARNING", "opencorp.perm.monitor"),
     })
-    // It listens from a host list's first command; a crashed office's holders were killed by the reap above.
     office.proxy = new OfficeProxy({
       dir: () => proxyRoot(paths.home),
       tools,
       track: (session, pid) => {
-        // Never the bare session id: a worker's spawn reaps that key.
-        const key = `netns:${session}`
+        const key = `netns:${session}:${pid}`
         store.recordWorker(key, { pid, pgid: pid, startTime: startTime(pid) ?? 0 })
         return () => store.removeWorker(key, pid)
       },
       log: log("WARNING", "opencorp.sandbox.proxy"),
     })
-    // Last of the stops: the harness has closed every session's terminal by then.
-    office.onStop.unshift(() => office.proxy?.stop())
+    office.onStop.push(() => office.proxy?.stop())
     // After the transcript and the relay, which its actors share.
     const harness = new ChatHarness(office, { monitor, hooks, workers, log: log("WARNING", "opencorp.chat.harness") })
     // Office.stop closes its workers first: the harness's stop closes the Codex sessions, then the registry.

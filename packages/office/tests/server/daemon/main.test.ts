@@ -705,7 +705,7 @@ test.skipIf(!ROUTABLE)("build office gives the office a proxy that stops with it
     const { grant } = parseGrant({ hosts: ["registry.npmjs.org"], localhost: false })
     const { join } = await office.proxy!.lease("S1", grant).route()
     expect(office.store.listWorkers().map(({ key, pid, pgid }) => ({ key, pid, pgid }))).toEqual(
-      join === null ? [] : [{ key: "netns:S1", pid: join.pid, pgid: join.pid }],
+      join === null ? [] : [{ key: `netns:S1:${join.pid}`, pid: join.pid, pgid: join.pid }],
     )
     await office.stop()
     expect(office.store.listWorkers()).toEqual([])
