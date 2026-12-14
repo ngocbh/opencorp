@@ -322,6 +322,15 @@ test("a file part may give its name and size, or say its file is missing", () =>
     expect(Schemas.FilePart.safeParse({ ...part, ...bad }).success).toBe(false)
 })
 
+test("a person's network is a boolean or a host list, the list's fields defaulted, its hosts left to lint", () => {
+  expect(Schemas.HarnessPolicy.parse({ network: true }).network).toBe(true)
+  expect(Schemas.HarnessPolicy.parse({ network: {} }).network).toEqual({ hosts: [], localhost: false })
+  const list = { hosts: ["registry.npmjs.org", "*.github.com", "https://not.a.host/"], localhost: true }
+  expect(Schemas.HarnessPolicy.parse({ network: list }).network).toEqual(list)
+  for (const network of ["yes", ["a.b"], { hosts: "a.b" }, { hosts: [], localhost: "yes" }, { hosts: [], ports: [] }])
+    expect(Schemas.HarnessPolicy.safeParse({ network }).success).toBe(false)
+})
+
 test("a person's harness policy lists extra folders, each read-only or writable, and none by default", () => {
   expect(Schemas.HarnessPolicy.parse({})).toEqual({ sandbox: "read-only", network: false, folders: [], mcp_servers: [] })
   const folders: { path: string; access: "read" | "write" }[] = [

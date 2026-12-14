@@ -25,7 +25,15 @@ export type Company = z.input<typeof Company>
 
 export const HarnessPolicy = z.strictObject({
   sandbox: z.enum(["read-only", "workspace-write"]).default("read-only"),
-  network: z.boolean().default(false),
+  /** Whether the person's terminal reaches the network: `false` none, `true` every host, or a host list, reached
+   *  only through the office's proxy (`localhost`: also bind and reach loopback). The office's lint checks each
+   *  host. */
+  network: z
+    .union([
+      z.boolean(),
+      z.strictObject({ hosts: z.array(z.string()).default(() => []), localhost: z.boolean().default(false) }),
+    ])
+    .default(false),
   /** Extra folders the person's harness commands may read, or also write, beside the session's folder: each mounted
    *  as listed, whatever it holds. A path is absolute or starts with `~/`, the owner's home; the office's lint checks
    *  it. */
