@@ -3,7 +3,8 @@
 import { startTime } from "../util/proc.ts"
 import { pyJson, repr, strip } from "../util/redact.ts"
 import type { SandboxPolicy } from "../runtime/sandbox/policy.ts"
-import { fsHelper, type Result, run, type RunOptions } from "../runtime/sandbox/run.ts"
+import type { Lease, Route } from "../runtime/sandbox/proxy.ts"
+import { fsHelper, type Result, run, type RunOptions, SandboxUnavailable } from "../runtime/sandbox/run.ts"
 import { newId, type Store } from "../runtime/store/store.ts"
 import type { ToolCallOptions } from "../runtime/worker/rpc.ts"
 import type { TerminalShells } from "./terminal/terminal.ts"
@@ -182,6 +183,8 @@ export interface WorkspaceOptions {
   fileTimeout?: number
   /** Bytes of a file tool's reply kept; default `FILE_OUTPUT_CAP`. */
   fileOutputCap?: number
+  /** The session's office proxy lease, when its policy has a host list: the terminal's commands take its route. */
+  lease?: Lease | undefined
 }
 
 /** One session's workspace tools; every call runs as its own sandboxed process: file ops as the fs helper
@@ -193,6 +196,7 @@ export class WorkspaceTools {
   readonly #store: Store
   readonly #fileTimeout: number
   readonly #fileOutputCap: number
+  readonly #lease: Lease | undefined
   readonly #active = new Set<AbortController>()
 
   /** Trusts `policy`'s workspace check; only the helper's paths are resolved. Throws `SandboxUnavailable` when
@@ -200,11 +204,13 @@ export class WorkspaceTools {
   constructor(policy: SandboxPolicy, options: WorkspaceOptions) {
     const { argv, helper } = fsHelper(options.officeHome)
     this.#argv = argv
-    this.#filePolicy = policy.withHelper(helper)
+    // The file helper never goes through the office proxy, so it runs with no host list.
+    this.#filePolicy = policy.withoutHosts().withHelper(helper)
     this.#shellPolicy = policy.helper === undefined ? policy : policy.withHelper(undefined)
     this.#store = options.store
     this.#fileTimeout = options.fileTimeout ?? 30
     this.#fileOutputCap = options.fileOutputCap ?? FILE_OUTPUT_CAP
+    this.#lease = options.lease
   }
 
   /** Runs the file tool `name` with `args` (the office side of a `tool_call`); `signal` stops the call as an
@@ -248,15 +254,28 @@ export class WorkspaceTools {
   }
 
   /** The terminal's pipes over this workspace: each command one call in the workspace's sandbox without the file
-   *  helper, writable and online as the workspace is, and tracked for the start-up reaper while it runs. */
+   *  helper, writable and online as the workspace is, and tracked for the start-up reaper while it runs. Under a host
+   *  list each command takes the lease's route, the first acquiring it; `release` ends the route, and a later
+   *  command acquires afresh. A host list with no lease, or a route the proxy can't give, fails the command as a
+   *  sandbox that can't run does. */
   pipes(): Extract<TerminalShells, { kind: "pipes" }> {
     const sandbox = this.#shellPolicy
     return {
       kind: "pipes",
       sandbox,
-      run: (argv: readonly string[], options: RunOptions) =>
-        run(sandbox, argv, { ...options, track: (pid) => this.#track(pid) }),
+      run: async (argv: readonly string[], options: RunOptions) =>
+        run(sandbox, argv, {
+          ...options,
+          ...(sandbox.hosts === null ? {} : { route: await this.#route() }),
+          track: (pid) => this.#track(pid),
+        }),
+      release: () => this.#lease?.release() ?? Promise.resolve(),
     }
+  }
+
+  #route(): Promise<Route> {
+    if (this.#lease === undefined) return Promise.reject(new SandboxUnavailable("a host list needs the office proxy"))
+    return this.#lease.route()
   }
 
   /** Records running call `pid` as a `call:<id>` row for the start-up reaper; returns its removal. */

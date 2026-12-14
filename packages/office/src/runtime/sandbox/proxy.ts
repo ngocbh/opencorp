@@ -23,6 +23,7 @@ import path from "node:path"
 import { killGroup } from "../../util/proc.ts"
 import { decide, type HostGrant, loopbackPorts, pickAddress } from "../../util/hosts.ts"
 import { type Gate, Refusal, serve } from "./proxy_wire.ts"
+import { SAFE_PATH, SandboxUnavailable } from "./run.ts"
 
 /** How a call in the sandbox reaches the proxy. One shape on both platforms; built by the proxy, read by
  *  `scrubbedEnv` (the proxy variables), `seatbelt.profile` (the port) and `bwrap.command` (the namespace to join). */
@@ -49,8 +50,8 @@ export interface Lease {
   release(): Promise<void>
 }
 
-/** The proxy can't route a session's calls; the call fails closed. */
-export class NoRoute extends Error {
+/** The proxy can't route a session's calls; the call fails closed, as when the sandbox can't run. */
+export class NoRoute extends SandboxUnavailable {
   override name = "NoRoute"
 }
 
@@ -257,7 +258,7 @@ export class OfficeProxy {
       child = spawn(tools.unshare!, [...args, tools.ip!, tools.socat!, socket, auth, ...ports.map(String)], {
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+        env: { PATH: SAFE_PATH },
       })
     } catch (error) {
       removeAuth()

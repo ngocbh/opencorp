@@ -13,8 +13,11 @@ import { sessionOption } from "../../../src/runtime/questions/approval.ts"
 import { InstrumentRecord, readRecord } from "../../../src/tools/terminal/record.ts"
 import { decidedFor } from "../../../src/tools/terminal/terminal.ts"
 import { Instruments } from "../../../src/runtime/sessions/instruments.ts"
+import { OfficeProxy } from "../../../src/runtime/sandbox/proxy.ts"
+import { resolveTools } from "../../../src/runtime/service/programs.ts"
+import { person } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
-import { tempDir, waitFor } from "../../helpers.ts"
+import { shortDir, tempDir, waitFor } from "../../helpers.ts"
 import { ended, ownSleepers, sandboxAvailable } from "../../runtime/sandbox/helpers.ts"
 import { fakePipes, json, permissions } from "../../tools/terminal/helpers.ts"
 import { fakeLlm, type HarnessOffice, makeHarness, noWorkersLeft, running, status, texts, toolResults } from "./helpers.ts"
@@ -382,4 +385,58 @@ test("a call's recorded command is found by its id; none holding it means it nev
   expect(recordedCommand(folder, "r/n/2/0")).toBeUndefined()
   expect(recordedCommand(folder, "r/n/1/0")).toMatchObject({ shell: "shell 1" })
   record.end("ended")
+})
+
+sandboxed("a host list's commands take the session's office proxy route, and End releases it", async () => {
+  const fake = await fakeLlm()
+  fake.script(term("call_env", "run", { command: "echo $HTTPS_PROXY", why: "checks" }), said("call_env", "Checked."))
+  const network = { hosts: ["registry.npmjs.org", "https://bad"], localhost: false }
+  const h = await makeHarness(fake, {
+    files: { ...allowing("echo *"), "people/minh/person.yaml": person("minh", { harness_policy: { network } }) },
+  })
+  const proxy = new OfficeProxy({ dir: shortDir(), tools: resolveTools({ PATH: process.env.PATH }), track: () => () => {}, log: () => {} })
+  onTestFinished(() => proxy.stop())
+  const leases: { session: string; hosts: unknown; releases: number }[] = []
+  h.office.proxy = {
+    lease: (session, grant) => {
+      const lease = { session, hosts: grant.rules, releases: 0 }
+      leases.push(lease)
+      const real = proxy.lease(session, grant)
+      return {
+        route: () => real.route(),
+        release: async () => {
+          lease.releases += 1
+          await real.release()
+        },
+      }
+    },
+    stop: () => proxy.stop(),
+  }
+  const id = await chat(h)
+  await h.harness.prompt(id, "check the proxy")
+  await replied(h, id, "Checked.")
+  const port = process.platform === "linux" ? 3128 : "\\d+"
+  expect(result(fake, "call_env")).toMatchObject({
+    exit: 0,
+    output: expect.stringMatching(new RegExp(`^\\$ echo \\$HTTPS_PROXY\nhttp://${id}:[\\w-]{43}@127\\.0\\.0\\.1:${port}\n$`)),
+  })
+  const [lease] = leases.filter((l) => l.session === id)
+  expect(lease!.hosts).toEqual([{ kind: "name", name: "registry.npmjs.org", port: null }])
+  await h.harness.end(id)
+  await waitFor(() => status(h, id) === "ended", { what: "the end" })
+  await waitFor(() => leases.filter((l) => l.session === id).every((l) => l.releases >= 1), { what: "the release" })
+})
+
+sandboxed("a host list's commands fail closed in an office with no proxy", async () => {
+  const fake = await fakeLlm()
+  fake.script(term("call_env", "run", { command: "echo hi", why: "checks" }), said("call_env", "Tried."))
+  const network = { hosts: ["registry.npmjs.org"] }
+  const h = await makeHarness(fake, {
+    files: { ...allowing("echo *"), "people/minh/person.yaml": person("minh", { harness_policy: { network } }) },
+  })
+  const id = await chat(h)
+  await h.harness.prompt(id, "try it")
+  await replied(h, id, "Tried.")
+  expect(raw(fake, "call_env")).toContain("a host list needs the office proxy")
+  expect(raw(fake, "call_env")).not.toContain("hi\n")
 })

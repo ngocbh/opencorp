@@ -4,7 +4,10 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { helperCommand } from "../../src/platform.ts"
+import type { Lease, Route } from "../../src/runtime/sandbox/proxy.ts"
+import { SandboxUnavailable } from "../../src/runtime/sandbox/run.ts"
 import { TOOL_NAMES, tools as workspaceGroup, WorkspaceTools } from "../../src/tools/workspace.ts"
+import { parseGrant } from "../../src/util/hosts.ts"
 import { makePolicy, sandboxAvailable } from "../runtime/sandbox/helpers.ts"
 import { openStore, session, tempDir } from "./helpers.ts"
 import { waitFor } from "../helpers.ts"
@@ -83,4 +86,48 @@ test.skipIf(!sandboxAvailable())("pipes runs each command under the shell policy
   }
   expect(ended.interrupted).toBe(true)
   expect(store.listWorkers()).toEqual([])
+})
+
+/** Workspace tools under a host list, with a lease that counts its routes and releases. */
+function listedTools(withLease = true) {
+  const { make } = makePolicy()
+  const counts = { routes: 0, releases: 0 }
+  const route: Route = { session: "s1", token: "tok", port: 49152, join: null }
+  const lease: Lease = {
+    route: async () => {
+      counts.routes += 1
+      return route
+    },
+    release: async () => {
+      counts.releases += 1
+    },
+  }
+  const network = parseGrant({ hosts: ["registry.npmjs.org"], localhost: false }).grant
+  const tools = new WorkspaceTools(make({ network }), {
+    officeHome: tempDir(),
+    store: openStore(),
+    ...(withLease ? { lease } : {}),
+  })
+  return { tools, counts }
+}
+
+test.skipIf(!sandboxAvailable())("under a host list each command takes the lease's route, and the file tools run offline", async () => {
+  const { tools, counts } = listedTools()
+  const pipes = tools.pipes()
+  const ran = await pipes.run(["/bin/sh", "-c", "echo $HTTPS_PROXY"], { timeout: 30, maxOutput: 4096 })
+  expect(ran.stdout.toString()).toBe("http://s1:tok@127.0.0.1:49152\n")
+  await pipes.run(["/bin/true"], { timeout: 30, maxOutput: 0 })
+  expect(counts.routes).toBe(2)
+  expect(await tools.call("write_file", { path: "a.txt", content: "x" })).not.toStartWith("error")
+  expect(await tools.call("read_file", { path: "a.txt" })).toContain("x")
+  expect(counts.routes).toBe(2)
+  await pipes.release()
+  expect(counts.releases).toBe(1)
+})
+
+test("under a host list with no lease, a command fails as a sandbox that can't run", async () => {
+  const { tools } = listedTools(false)
+  const pipes = tools.pipes()
+  await expect(pipes.run(["/bin/true"], { timeout: 30 })).rejects.toBeInstanceOf(SandboxUnavailable)
+  await pipes.release()
 })

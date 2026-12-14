@@ -2,6 +2,7 @@
  *  never the employee shell's, which the harness's commands may write; the fence an employee's permission names; and
  *  the sweep of what a crash left there. Also each harness's MCP folder in the office's home
  *  (`<OPENCORP_HOME>/office/mcp/<harness>`), with a folder per session for the MCP servers its employee may use. */
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { UnsafeProfile } from "./policy.ts"
@@ -17,6 +18,16 @@ export function harnessRoot(harness: HarnessName, base = "/tmp"): string {
   const root = path.join(top, harness)
   for (const dir of [top, root]) privateDir(dir, uid)
   return root
+}
+
+/** `<base>/opencorp-<uid>/proxy-<hash>`, the office proxy's folder for the office home `officeHome` (its Linux socket
+ *  and the holders' auth files): beside the harnesses' folders, so a unix socket's path in it stays short, and one per
+ *  office home. The top level is made 0700 when missing; the proxy makes the folder itself afresh. */
+export function proxyRoot(officeHome: string, base = "/tmp"): string {
+  const uid = process.getuid!()
+  const top = path.join(base, `opencorp-${uid}`)
+  privateDir(top, uid)
+  return path.join(top, `proxy-${createHash("sha256").update(officeHome).digest("hex").slice(0, 12)}`)
 }
 
 /** Makes `dir` 0700 unless it is there; throws `UnsafeProfile` unless it is then the user's private folder (a link is

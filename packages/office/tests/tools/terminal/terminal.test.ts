@@ -816,7 +816,7 @@ test("the gate reads the profile from the shells' sandbox: workspace only for a 
         fs.writeFileSync(path.join(dir, "src", "x.ts"), "export {}\n")
         const sandbox = goldenPolicy({ workspace: dir, writable: true, network: false, tmpdir: "/tmp" })
         return kind === "pipes"
-          ? { kind, sandbox, run: async () => result(0) }
+          ? { kind, sandbox, run: async () => result(0), release: async () => {} }
           : { ...plainShells(dir), env: { ...plainShells(dir).env, HOME: "/tmp", TMPDIR: "/tmp" }, sandbox }
       },
     })
@@ -933,7 +933,7 @@ describe.skipIf(!sandboxAvailable())("in the sandbox", () => {
       perms,
       shells: () => {
         policy = makePolicy().make()
-        return { kind: "pipes", sandbox: policy, run: (argv, options) => run(policy!, argv, options) }
+        return { kind: "pipes", sandbox: policy, run: (argv, options) => run(policy!, argv, options), release: async () => {} }
       },
     })
     expect(json(await t.call("run", { command: "cd /tmp && X=1 && echo in", why: "x" }))).toMatchObject({ exit: 0 })

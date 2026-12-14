@@ -887,7 +887,7 @@ export async function chatOffice(
       // A workspace's sandbox over the session's folder, which the stand-in runs nothing in.
       const sandbox = goldenPolicy({ workspace: session.cwd, writable: true, network: false, tmpdir: os.tmpdir() })
       const terminal = new EmployeeTerminal({
-        shells: { kind: "pipes", sandbox, run: runner },
+        shells: { kind: "pipes", sandbox, run: runner, release: async () => {} },
         sessionId: session.id,
         person: session.person,
         folder: office.paths.sessionDir(session.id),

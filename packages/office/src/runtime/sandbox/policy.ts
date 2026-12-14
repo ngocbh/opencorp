@@ -342,6 +342,13 @@ export class SandboxPolicy {
     return Object.assign(copy, { ...this, readOnly, office, helper: resolveHelper(helper, lookups()) })
   }
 
+  /** This policy with no host list: for a call that never goes through the office proxy, such as the file helper's.
+   *  `network` is kept. */
+  withoutHosts(): SandboxPolicy {
+    if (this.hosts === null) return this
+    return Object.assign(Object.create(SandboxPolicy.prototype) as SandboxPolicy, { ...this, hosts: null })
+  }
+
   /** The workspace paths that stay read-only in a writable workspace: `.git` (its hooks and config; `.git` itself
    *  can't be renamed), and the harnesses' project config folders and files (`PROJECT_CONFIG_FOLDERS`,
    *  `PROJECT_CONFIG_FILES`). */
