@@ -37,8 +37,9 @@ export interface HostError {
  *
  *  An entry is a name (`a.b`), a leading `*.` wildcard, or an IP literal (`1.2.3.4`, `[::1]`), each with an optional
  *  `:port` (1-65535); `localhost` is the loopback literal. Errors: a scheme (`https://`), a path, whitespace, a bare
- *  `*` or a `*` anywhere but a leading `*.`, a bad port, an entry listed twice (after normalizing), and a loopback
- *  literal without a port (it would grant every service on the owner's loopback: `localhost: true` says that).
+ *  `*` or a `*` anywhere but a leading `*.`, a bad port, an entry listed twice (after normalizing), a loopback
+ *  literal without a port (it would grant every service on the owner's loopback: `localhost: true` says that), and
+ *  the unspecified address (`0.0.0.0`, `[::]`), which reaches loopback too.
  *
  *  An invalid entry grants nothing: the office runs with the grant lint would have, less the errors, so a company
  *  that commits a lint error fails closed for that entry alone. */
@@ -72,13 +73,25 @@ export function isLocalRule(rule: HostRule): boolean {
   return rule.kind === "ip" && isLocalAddress(rule.address)
 }
 
-/** The ports of the grant's loopback literals: Seatbelt allows each directly on macOS; on Linux the session's
- *  namespace forwards each to the owner's port through the proxy. */
+/** A loopback address and port the grant lists. */
+export interface LoopbackTarget {
+  readonly address: string
+  readonly family: 4 | 6
+  readonly port: number
+}
+
+/** The grant's loopback literals: on Linux the session's namespace forwards each to the owner's through the proxy. */
+export function loopbackTargets(grant: HostGrant): readonly LoopbackTarget[] {
+  return grant.rules.flatMap((rule) =>
+    rule.kind === "ip" && rule.port !== null && isLoopback(rule.address)
+      ? [{ address: rule.address, family: rule.family, port: rule.port }]
+      : [],
+  )
+}
+
+/** The ports of the grant's loopback literals, each once: Seatbelt allows each directly on macOS. */
 export function loopbackPorts(grant: HostGrant): readonly number[] {
-  const ports = new Set<number>()
-  for (const rule of grant.rules)
-    if (rule.kind === "ip" && rule.port !== null && isLoopback(rule.address)) ports.add(rule.port)
-  return [...ports]
+  return [...new Set(loopbackTargets(grant).map((target) => target.port))]
 }
 
 /** What the proxy does with a request for `host:port` under `grant`. `host` is as the client sent it (a name or an
@@ -86,7 +99,7 @@ export function loopbackPorts(grant: HostGrant): readonly number[] {
  *
  *  - `dial`: a listed IP literal: connect to `address` as is, no guard.
  *  - `resolve`: a listed name: resolve it once, then connect only to what `pickAddress` keeps.
- *  - `refuse`: not listed; `why` names the host, for the 403 body. */
+ *  - `refuse`: not listed, or not a host name at all; `why` names the host, for the 403 body. */
 export type Verdict =
   | { readonly kind: "dial"; readonly address: string }
   | { readonly kind: "resolve"; readonly name: string }
@@ -101,6 +114,8 @@ export function decide(grant: HostGrant, host: string, port: number): Verdict {
     return grant.rules.some((rule) => rule.kind === "ip" && rule.address === ip.address && portOk(rule))
       ? { kind: "dial", address: ip.address }
       : refuse
+  // SOCKS carries any bytes: a resolver may stop at a NUL, so `evil.com\0.github.com` must never match `*.github.com`.
+  if (!isName(target)) return { kind: "refuse", why: "the request names no valid host" }
   const listed = grant.rules.some(
     (rule) =>
       portOk(rule) &&
@@ -221,6 +236,8 @@ function parseEntry(entry: string): HostRule | string {
   host = normalHost(host)
   const ip = literal(host)
   if (ip !== null) {
+    if (ip.address === "0.0.0.0" || ip.address === "::")
+      return "is the unspecified address: list 127.0.0.1 and a port instead"
     if (port === null && isLoopback(ip.address))
       return "is a loopback address without a port: list its port, or set localhost: true"
     return { kind: "ip", address: ip.address, family: ip.family, port }

@@ -15,11 +15,12 @@ afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
 })
 
-/** An HTTP server on 127.0.0.1 that answers each request with its method, path and proxy header, and its port. */
+/** An HTTP server on 127.0.0.1 and its port; `requests` gets each one's method, path, host and proxy credentials. */
 async function origin(): Promise<{ port: number; requests: string[] }> {
   const requests: string[] = []
   const server = http.createServer((request, response) => {
-    requests.push(`${request.method} ${request.url} ${request.headers["proxy-authorization"] ?? "-"}`)
+    const { host, "proxy-authorization": credentials = "-" } = request.headers
+    requests.push(`${request.method} ${request.url} ${host} ${credentials}`)
     response.end(`hello from ${request.url}`)
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
@@ -129,15 +130,16 @@ test("a request without the session's token, or with another session's name, get
   expect(dialed).toEqual([])
 })
 
-test("an absolute-URI request is relayed in origin form, without the proxy's credentials", async () => {
+test("an absolute-URI request is relayed in origin form, to the checked host and without the proxy's credentials", async () => {
   const server = await origin()
   const { proxy: p } = proxy({ "registry.npmjs.org": [PUBLIC] })
   const route = await p.lease("s1", grant("registry.npmjs.org")).route()
   const url = `http://registry.npmjs.org:${server.port}/a?b=1`
-  const reply = await exchange(route, `GET ${url} HTTP/1.1\r\nHost: registry.npmjs.org\r\n${basic(route)}\r\n`)
+  // A `Host` other than the URL's would ask a shared server for a site the list doesn't name.
+  const reply = await exchange(route, `GET ${url} HTTP/1.1\r\nHost: other.example.com\r\n${basic(route)}\r\n`)
   expect(reply).toStartWith("HTTP/1.1 200")
   expect(reply).toEndWith("hello from /a?b=1")
-  expect(server.requests).toEqual(["GET /a?b=1 -"])
+  expect(server.requests).toEqual([`GET /a?b=1 registry.npmjs.org:${server.port} -`])
   const refused = await exchange(route, `GET http://github.com/ HTTP/1.1\r\nHost: github.com\r\n${basic(route)}\r\n`)
   expect(refused).toStartWith("HTTP/1.1 403")
 })
@@ -179,6 +181,15 @@ test("SOCKS5 reaches a listed name, refuses an unlisted one by ruleset, and refu
   expect(Buffer.from(ok.slice(14)).toString()).toEndWith("hello from /s")
   expect((await socks(route, "github.com", server.port)).slice(0, 6)).toEqual([0x05, 0x02, 0x01, 0x00, 0x05, 0x02])
   expect(await socks(route, "registry.npmjs.org", server.port, "wrong")).toEqual([0x05, 0x02, 0x01, 0x01])
+})
+
+test("a SOCKS5 name with a NUL byte never passes for a name under a listed wildcard", async () => {
+  const server = await origin()
+  const { proxy: p, dialed } = proxy({ "a.github.com": [PUBLIC], "evil.com\0.github.com": [PUBLIC] })
+  const route = await p.lease("s1", grant("*.github.com")).route()
+  expect((await socks(route, "a.github.com", server.port)).slice(4, 6)).toEqual([0x05, 0x00])
+  expect((await socks(route, "evil.com\0.github.com", server.port)).slice(4, 6)).toEqual([0x05, 0x02])
+  expect(dialed).toEqual([`${PUBLIC}:${server.port}`])
 })
 
 test("one lease gives one route to concurrent callers, and a fresh token after release", async () => {

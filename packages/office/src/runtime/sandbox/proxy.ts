@@ -7,8 +7,8 @@
  *  never touch each other's entry. Ported in trimmed form from sandbox-runtime @ 0bbebed (see `proxy_wire.ts`).
  *
  *  On Linux a route also holds the session's network namespace: one process group led by `unshare`, with lo up, a
- *  socat on 127.0.0.1:3128 to the proxy's socket, and one socat per listed loopback port that reaches it through the
- *  same 3128 bridge with a CONNECT (so the proxy still checks the list and the token). Each call joins it with
+ *  socat on 127.0.0.1:3128 (the bridge) to the proxy's socket, and one socat per listed loopback address and port that
+ *  reaches it through the bridge with a CONNECT (so the proxy still checks the list and the token). Each call joins it with
  *  nsenter. On macOS a route is the map entry alone.
  *
  *  Crash: the holder's group is a reaper row (`track`), which the next office's start-up reap kills; `dir` is emptied
@@ -21,7 +21,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { killGroup } from "../../util/proc.ts"
-import { decide, type HostGrant, loopbackPorts, pickAddress } from "../../util/hosts.ts"
+import { decide, type HostGrant, loopbackPorts, type LoopbackTarget, loopbackTargets, pickAddress } from "../../util/hosts.ts"
 import { type Gate, Refusal, serve } from "./proxy_wire.ts"
 import { SAFE_PATH, SandboxUnavailable } from "./run.ts"
 
@@ -32,7 +32,7 @@ export interface Route {
   readonly session: string
   /** The proxy URL's password: 32 random bytes, base64url. In the call's env only: never argv, never a log. */
   readonly token: string
-  /** The proxy's port on the call's 127.0.0.1: the listener's own on macOS, the holder's bridge (3128) on Linux. */
+  /** The proxy's port on the call's 127.0.0.1: the listener's own on macOS, the holder's bridge on Linux. */
   readonly port: number
   /** Linux: the holder whose network namespace the call joins, and the nsenter that joins it. macOS: null. */
   readonly join: { readonly pid: number; readonly nsenter: string } | null
@@ -89,25 +89,38 @@ interface Held {
 const HOLDER_READY_MS = 5_000
 /** How long a dial has to connect. */
 const DIAL_MS = 10_000
-/** The holder's bridge to the proxy, on the namespace's own 127.0.0.1. */
-export const BRIDGE_PORT = 3128
+/** The holder's bridge to the proxy, on the namespace's own 127.0.0.1: this port, or the next the list leaves free. */
+const BRIDGE_PORT = 3128
 
-// The Linux holder: lo up, the bridge on 3128 to the proxy's socket, one forward per listed loopback port through the
-// bridge (the token from a 0600 file, never argv), then "ready" once each port listens, and a sleep that holds the
-// namespace. Its arguments: ip, socat, the proxy's socket, the auth file, then the ports.
-const HOLDER_SCRIPT = `ip=$1 socat=$2 sock=$3 auth=$4; shift 4
+// The Linux holder: lo up, the bridge to the proxy's socket, one forward per listed loopback address and port through
+// the bridge (the token from a 0600 file, never argv), then "ready" once each listens, and a sleep that holds the
+// namespace. Its arguments: ip, socat, the proxy's socket, the auth file, the bridge's port, then three per forward:
+// its socat listener, its CONNECT target, and the line /proc/net/tcp or tcp6 shows once it listens.
+const HOLDER_SCRIPT = `ip=$1 socat=$2 sock=$3 auth=$4 bridge=$5; shift 5
+listening() {
+  i=0
+  until cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -q "$1"; do
+    i=$((i+1)); [ "$i" -gt 200 ] && exit 1; sleep 0.02
+  done
+}
 "$ip" link set lo up || exit 1
-"$socat" TCP-LISTEN:${BRIDGE_PORT},bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:"$sock" &
-for p in "$@"; do
-  "$socat" TCP-LISTEN:"$p",bind=127.0.0.1,fork,reuseaddr \\
-    PROXY:127.0.0.1:127.0.0.1:"$p",proxyport=${BRIDGE_PORT},proxy-authorization-file="$auth" &
-done
-for p in ${BRIDGE_PORT} "$@"; do
-  h=$(printf ':%04X 00000000:0000 0A' "$p"); i=0
-  until grep -q "$h" /proc/net/tcp; do i=$((i+1)); [ "$i" -gt 200 ] && exit 1; sleep 0.02; done
+"$socat" TCP4-LISTEN:"$bridge",bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:"$sock" &
+listening "$(printf ':%04X 0*:0000 0A' "$bridge")"
+while [ $# -gt 0 ]; do
+  "$socat" "$1" "PROXY:127.0.0.1:$2,proxyport=$bridge,proxy-authorization-file=$auth" &
+  listening "$3"
+  shift 3
 done
 echo ready
 exec sleep infinity`
+
+/** The holder script's three arguments for one forward (see `HOLDER_SCRIPT`). */
+function forward({ address, family, port }: LoopbackTarget): string[] {
+  const host = family === 6 ? `[${address}]` : address
+  const remote = "0".repeat(family === 6 ? 32 : 8)
+  const listens = `:${port.toString(16).toUpperCase().padStart(4, "0")} ${remote}:0000 0A`
+  return [`TCP${family}-LISTEN:${port},bind=${host},fork,reuseaddr`, `${host}:${port}`, listens]
+}
 
 /** The office's proxy (see the module). */
 export class OfficeProxy {
@@ -177,8 +190,12 @@ export class OfficeProxy {
     } else if (this.#platform !== "darwin") {
       throw new NoRoute(`no office proxy for platform ${JSON.stringify(this.#platform)}`)
     }
-    this.#door ??= this.#open(linux)
-    const door = await this.#door
+    const opening = (this.#door ??= this.#open(linux))
+    const door = await opening.catch((error: unknown) => {
+      // Forgotten, so the next route tries again.
+      if (this.#door === opening) this.#door = null
+      throw new NoRoute(`the office proxy can't listen (${errorType(error)})`)
+    })
     if (this.#stopped) throw new NoRoute("the office proxy has stopped")
     const token = randomBytes(32).toString("base64url")
     if (!linux) {
@@ -248,14 +265,18 @@ export class OfficeProxy {
   /** Starts `session`'s namespace holder and waits for it to say it is ready; `NoRoute` if it doesn't. */
   async #holder(session: string, grant: HostGrant, token: string, socket: string, lost: () => void): Promise<Held> {
     const { tools, dir, track, log } = this.#options
-    const ports = loopbackPorts(grant)
+    const targets = loopbackTargets(grant)
+    const listed = loopbackPorts(grant)
+    let bridge = BRIDGE_PORT
+    while (listed.includes(bridge)) bridge += 1
     const auth = path.join(dir, `${randomBytes(8).toString("hex")}.auth`)
-    if (ports.length > 0) fs.writeFileSync(auth, `${session}:${token}`, { mode: 0o600, flag: "wx" })
+    if (targets.length > 0) fs.writeFileSync(auth, `${session}:${token}`, { mode: 0o600, flag: "wx" })
     const removeAuth = () => fs.rmSync(auth, { force: true })
     const args = ["--user", "--map-current-user", "--net", "--keep-caps", "--", "/bin/sh", "-c", HOLDER_SCRIPT, "sh"]
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn(tools.unshare!, [...args, tools.ip!, tools.socat!, socket, auth, ...ports.map(String)], {
+      const given = [tools.ip!, tools.socat!, socket, auth, String(bridge), ...targets.flatMap(forward)]
+      child = spawn(tools.unshare!, [...args, ...given], {
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
         env: { PATH: SAFE_PATH },
@@ -313,7 +334,7 @@ export class OfficeProxy {
         lost()
       }
     })
-    return { route: { session, token, port: BRIDGE_PORT, join: { pid, nsenter: tools.nsenter! } }, end }
+    return { route: { session, token, port: bridge, join: { pid, nsenter: tools.nsenter! } }, end }
   }
 }
 

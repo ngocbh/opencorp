@@ -41,7 +41,8 @@ export function serve<G>(socket: net.Socket, gate: Gate<G>): void {
   })().catch(() => socket.destroy())
 }
 
-/** Buffers what a socket sends until a handler has read its handshake, then hands the rest to a tunnel. */
+/** Buffers what a socket sends until a handler has read its handshake, then hands the rest to a tunnel. Past
+ *  `MAX_HEAD` unread bytes it stops reading, so a client can't fill the office's memory while its dial is pending. */
 class Reader {
   #buffer = Buffer.alloc(0)
   #ended = false
@@ -49,6 +50,7 @@ class Reader {
   readonly #socket: net.Socket
   readonly #onData = (chunk: Buffer) => {
     this.#buffer = Buffer.concat([this.#buffer, chunk])
+    if (this.#buffer.length > MAX_HEAD) this.#socket.pause()
     this.#wake?.()
   }
   readonly #onEnd = () => {
@@ -102,7 +104,6 @@ class Reader {
 
 /** Pipes `client` and `upstream` both ways, `rest` (what the client sent past its handshake) first. */
 function tunnel(client: net.Socket, upstream: net.Socket, rest: Buffer): void {
-  client.setTimeout(0)
   const destroy = () => {
     client.destroy()
     upstream.destroy()
@@ -143,10 +144,10 @@ async function http<G>(socket: net.Socket, reader: Reader, gate: Gate<G>): Promi
   const host = url.hostname.startsWith("[") ? url.hostname.slice(1, -1) : url.hostname
   const upstream = await opened(socket, gate, grant, host, url.port === "" ? 80 : Number(url.port))
   if (upstream === null) return
-  const hop = /^(proxy-authorization|proxy-connection|connection|keep-alive):/iu
-  const headers = headerLines.filter((line) => !hop.test(line))
-  const request = [`${method} ${url.pathname}${url.search} ${version}`, ...headers, "Connection: close", "", ""]
-  upstream.write(request.join("\r\n"))
+  // The URL's host was checked, so it replaces whatever `Host` the client sent.
+  const dropped = /^(proxy-authorization|proxy-connection|connection|keep-alive|host):/iu
+  const headers = [`Host: ${url.host}`, ...headerLines.filter((line) => !dropped.test(line)), "Connection: close"]
+  upstream.write([`${method} ${url.pathname}${url.search} ${version}`, ...headers, "", ""].join("\r\n"), "latin1")
   tunnel(socket, upstream, reader.detach())
 }
 
@@ -158,17 +159,9 @@ function authorized<G>(headerLines: readonly string[], gate: Gate<G>): G | null 
     const decoded = Buffer.from(match[1]!, "base64").toString("utf8")
     const colon = decoded.indexOf(":")
     if (colon === -1) return null
-    return gate.authorize(decodeURIComponentSafe(decoded.slice(0, colon)), decoded.slice(colon + 1))
+    return gate.authorize(decoded.slice(0, colon), decoded.slice(colon + 1))
   }
   return null
-}
-
-function decodeURIComponentSafe(text: string): string {
-  try {
-    return decodeURIComponent(text)
-  } catch {
-    return text
-  }
 }
 
 /** `host:port` or `[v6]:port` of a CONNECT target, brackets dropped. */
@@ -190,6 +183,8 @@ async function opened<G>(
   host: string,
   port: number,
 ): Promise<net.Socket | null> {
+  // The handshake is over: the dial has its own time limit.
+  socket.setTimeout(0)
   let upstream: net.Socket | Refusal
   try {
     upstream = await gate.open(grant, host, port)
@@ -271,6 +266,7 @@ async function socks<G>(socket: net.Socket, reader: Reader, gate: Gate<G>): Prom
       : type === 0x03
         ? bytes.toString("utf8")
         : Array.from({ length: 8 }, (_, i) => bytes.readUInt16BE(i * 2).toString(16)).join(":")
+  socket.setTimeout(0)
   let upstream: net.Socket | Refusal
   try {
     upstream = await gate.open(grant, host, port)

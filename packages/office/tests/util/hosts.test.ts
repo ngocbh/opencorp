@@ -1,6 +1,14 @@
 /** A person's host list: its grammar, what it grants, and which resolved addresses the proxy may dial. */
 import { expect, test } from "bun:test"
-import { decide, isLocalAddress, isLocalRule, loopbackPorts, parseGrant, pickAddress } from "../../src/util/hosts.ts"
+import {
+  decide,
+  isLocalAddress,
+  isLocalRule,
+  loopbackPorts,
+  loopbackTargets,
+  parseGrant,
+  pickAddress,
+} from "../../src/util/hosts.ts"
 
 const grantOf = (hosts: string[], localhost = false) => parseGrant({ hosts, localhost }).grant
 const errorsOf = (...hosts: string[]) => parseGrant({ hosts, localhost: false }).errors
@@ -59,6 +67,9 @@ test.each([
   ["127.0.0.1", "loopback without a port"],
   ["localhost", "localhost without a port"],
   ["[::1]", "IPv6 loopback without a port"],
+  ["0.0.0.0", "unspecified address"],
+  ["0.0.0.0:5432", "unspecified address with a port"],
+  ["[::]:5432", "unspecified IPv6 address"],
   ["intranet", "single-label name"],
   ["exa_mple-.com", "label ending in a dash"],
   ["", "empty entry"],
@@ -94,6 +105,13 @@ test("a wildcard matches names under its domain, never the domain itself or an I
   expect(decide(grant, "evilgithub.com", 443).kind).toBe("refuse")
   expect(decide(grant, "github.com.evil.com", 443).kind).toBe("refuse")
 })
+
+test.each(["evil.com\0.github.com", "evil.com/.github.com", "::ffff:1.2.3.4%x.github.com", "evil.com .github.com", ".github.com"])(
+  "%j is no host name, so a wildcard never matches it",
+  (host) => {
+    expect(decide(grantOf(["*.github.com"]), host, 443).kind).toBe("refuse")
+  },
+)
 
 test("an IP target is dialed as written only when the same literal is listed", () => {
   const grant = grantOf(["127.0.0.1:5432", "[::1]:6379", "10.0.0.7"])
@@ -169,4 +187,9 @@ test("the loopback ports are those of listed loopback literals, each once", () =
   const grant = grantOf(["127.0.0.1:5432", "[::1]:5432", "localhost:6379", "10.0.0.7:22", "a.example.com:80"])
   expect(loopbackPorts(grant)).toEqual([5432, 6379])
   expect(loopbackPorts(grantOf(["a.example.com"]))).toEqual([])
+  expect(loopbackTargets(grant)).toEqual([
+    { address: "127.0.0.1", family: 4, port: 5432 },
+    { address: "::1", family: 6, port: 5432 },
+    { address: "127.0.0.1", family: 4, port: 6379 },
+  ])
 })

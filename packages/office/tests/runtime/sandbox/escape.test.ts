@@ -12,7 +12,8 @@ import { HOLDER_TOOLS, OfficeProxy } from "../../../src/runtime/sandbox/proxy.ts
 import { run } from "../../../src/runtime/sandbox/run.ts"
 import { resolveTools } from "../../../src/runtime/service/programs.ts"
 import { parseGrant } from "../../../src/util/hosts.ts"
-import { shortDir } from "../../helpers.ts"
+import { groupMembers } from "../../../src/util/proc.ts"
+import { shortDir, waitFor } from "../../helpers.ts"
 import { envInChild, gone, helperTool, makePolicy, sandboxAvailable } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
@@ -339,14 +340,17 @@ test.skipIf(!ON_MAC || !sandboxAvailable())("macos launch services and launchd a
 /** A public address no test reaches: the proxy's stand-in dialer sends it to the test's own server. */
 const PUBLIC = "93.184.216.34"
 
-/** An HTTP server on the host's 127.0.0.1 answering `hello`, and its port. */
-async function helloServer(): Promise<number> {
+/** An HTTP server on the host's `host` answering `hello`, and its port. */
+async function helloServer(host = "127.0.0.1", port = 0): Promise<number> {
   const server = http.createServer((_, response) => response.end("hello"))
   onTestFinished(() => {
     server.closeAllConnections()
     server.close()
   })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(port, host, resolve)
+  })
   return (server.address() as net.AddressInfo).port
 }
 
@@ -430,6 +434,37 @@ hostListTest("a listed host port is reached by a plain TCP client; an unlisted o
   const connect = (target: number) => call(`${BUN} ${BUN_FLAGS.join(" ")} -e '${connectCode(target)}'`)
   expect((await connect(port)).stdout.toString()).toContain("CONNECTED")
   expect((await connect(other)).stdout.toString()).toContain("REFUSED")
+})
+
+const HAS_IPV6 = Object.values(os.networkInterfaces()).some((all) => all?.some((entry) => entry.address === "::1"))
+
+test.skipIf(!sandboxAvailable() || LINUX_TOOLS_MISSING || !HAS_IPV6)("a listed IPv6 loopback port is reached at ::1", async () => {
+  const port = await helloServer("::1")
+  const { call } = await listed([`[::1]:${port}`])
+  expect(await status(call, `http://[::1]:${port}/`, "--noproxy '*'")).toBe("200")
+})
+
+const holderTest = test.skipIf(!ON_LINUX || !sandboxAvailable() || LINUX_TOOLS_MISSING)
+
+holderTest("a listed port that is the bridge's own reaches the host's service, and the proxy still works", async () => {
+  await helloServer("127.0.0.1", 3128)
+  const { call } = await listed(["127.0.0.1:3128", "registry.npmjs.org"], { names: { "registry.npmjs.org": [PUBLIC] } })
+  expect(await status(call, "http://127.0.0.1:3128/", "--noproxy '*'")).toBe("200")
+  expect(await status(call, "http://registry.npmjs.org:3128/")).toBe("200")
+})
+
+holderTest("release ends the session's namespace, and a command after it, or after the holder died, gets a fresh one", async () => {
+  const { lease, route } = await listed(["127.0.0.1:5432"])
+  await lease.release()
+  await waitFor(() => (groupMembers(route.join!.pid) ?? []).length === 0, { what: "the holder's end" })
+  const second = await lease.route()
+  expect(second.token).not.toBe(route.token)
+  process.kill(-second.join!.pid, "SIGKILL")
+  const third = await waitFor(async () => {
+    const now = await lease.route()
+    return now.token === second.token ? undefined : now
+  }, { what: "a fresh route" })
+  expect((groupMembers(third.join!.pid) ?? []).length).toBeGreaterThan(0)
 })
 
 test.skipIf(!sandboxAvailable() || LINUX_TOOLS_MISSING || process.env.OPENCORP_TEST_INTERNET !== "1")(
