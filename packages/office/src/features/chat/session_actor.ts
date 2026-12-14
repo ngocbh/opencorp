@@ -114,6 +114,8 @@ import {
   CAP_HELD,
   capHeldKey,
   heldId,
+  heldMessage,
+  isHeldId,
   type LiveCalls,
   messageId,
   sentUnread,
@@ -122,8 +124,10 @@ import {
   withdrawnSends,
 } from "./transcript.ts"
 import {
+  apart,
   type Held,
   HeldDamaged,
+  type HeldSend,
   type Move,
   nothingHeld,
   readHeld,
@@ -188,7 +192,8 @@ export interface ActorContext {
   readonly answers: Answers
   readonly transcript: Pick<
     Transcript,
-    "forget" | "unread" | "sentMessage" | "send" | "sends" | "withdrawn" | "keyed" | "shown" | "messages" | "unsent"
+    | "forget" | "unread" | "sentMessage" | "send" | "sends" | "withdrawn" | "keyed" | "shown" | "messages" | "unsent"
+    | "waiting"
   >
   /** The office's live relay, fed each worker's live frames; the actor's `calls` reads it. */
   readonly live: Pick<LiveRelay, "frame" | "detach" | "calls" | "forget" | "unreadShown">
@@ -1782,9 +1787,14 @@ export class SessionActor implements LiveCalls {
     const asked = await this.#command(async () => {
       this.#live()
       if (this.#thread) throw notAChat()
+      if (isHeldId(messageId)) {
+        this.#changeHeld(this.#ownHeld(messageId, by), null)
+        return null
+      }
       const found = this.#ownUnread(messageId, by)
       return { found, p: await this.#withdrawOwn(found, by) }
     })
+    if (asked === null) return
     try {
       await this.#taken(asked.p, asked.found)
     } finally {
@@ -1809,12 +1819,16 @@ export class SessionActor implements LiveCalls {
     const asked = await this.#command(async () => {
       const session = this.#live()
       if (this.#thread) throw notAChat()
-      const found = this.#ownUnread(messageId, by)
+      const found = isHeldId(messageId) ? this.#ownHeld(messageId, by) : this.#ownUnread(messageId, by)
       const chat = await this.#chatOf(session)
       const to = delivery === "queue" ? chat.queue : chat.inbox
       if (found.inbox === to) return null
       // Checked before anything is taken back: a send to a queue the flow doesn't keep is refused.
       if (!(await this.#keepsQueue(session))) throw noQueue()
+      if ("event" in found) {
+        this.#changeHeld(found, to)
+        return null
+      }
       const move: Move = { run_id: found.runId, seq: found.seq, from: found.inbox, to, by, back: false }
       this.#recordMove(move)
       try {
@@ -1844,19 +1858,55 @@ export class SessionActor implements LiveCalls {
    * The send of the current run that `messageId` names, `by`'s and unread, checked before anything is asked of the run:
    * `404 not_found` for an id that names no send of `by`'s to the run (another run's, another person's, an
    * instrument's note, or none), then `409 already_read`, and `409 already_withdrawn` for one taken back or being taken
-   * back now. Refused as a message is for a session that isn't live.
+   * back now. `422 refused` when the run is over, which takes no withdraw: a failed one, or the one before a fresh run
+   * that never started, whose messages still show. Refused as a message is for a session that isn't live.
    */
   #ownUnread(messageId: string, by: string): Own {
-    this.#live()
+    const session = this.#live()
     const at = messageId.lastIndexOf(":")
     const [runId, digits] = [messageId.slice(0, at), messageId.slice(at + 1)]
     const seq = /^[0-9]{1,15}$/.test(digits) ? Number(digits) : 0
-    const send = at > 0 && runId === this.#runId && seq > 0 ? this.#ctx.transcript.send(runId, seq) : null
+    const shown = shownRuns(this.#ctx.store, this.#ctx.paths.runs, session, nothingHeld()).at(-1)
+    const send = at > 0 && runId === shown && seq > 0 ? this.#ctx.transcript.send(runId, seq) : null
     if (send === null || send.by !== by) throw noSuchSend()
     if (send.state === "read") throw alreadyRead()
     const found = { messageId, runId, seq, inbox: send.inbox }
     if (send.state === "withdrawn" || this.#moving.has(sendKeyOf(found))) throw alreadyWithdrawn()
+    if (runId !== this.#runId || this.#unresumable !== null) throw runOver()
     return found
+  }
+
+  /** The message recorded for a held fresh run (`#hold`) that `messageId` names, `by`'s. Refused `404 not_found` when
+   *  the record has none of `by`'s by that id, or no more, and `409 already_read` when a run has it, though the office
+   *  never heard so, or is being given it. */
+  #ownHeld(messageId: string, by: string): HeldSend {
+    if (this.#heldUnread) this.#next.unshift(...this.#heldAgain())
+    const send = this.#held().sends.find((held) => heldId(held) === messageId)
+    if (send === undefined || send.by?.name !== by) throw noSuchSend()
+    const waits = this.#ctx.transcript.waiting(this.sessionId, this.#session().run_ids, [send]).length > 0
+    if (!waits || !this.#next.some((p) => isSendOf(p, send))) throw alreadyRead()
+    return send
+  }
+
+  /** Moves recorded message `send` to `inbox`, or takes it back (null), in the record and where it waits, and shows
+   *  clients so. Refused `503 cant_wake`, nothing changed, when that can't be recorded. */
+  #changeHeld(send: HeldSend, inbox: string | null): void {
+    try {
+      const { sends, ...rest } = this.#heldToWrite()
+      const left = inbox === null ? [] : [{ ...send, inbox }]
+      const changed = sends.flatMap((held) => (held.key === send.key ? left : [held]))
+      writeHeld(this.#ctx.paths.sessionDir(this.sessionId), { ...rest, sends: changed })
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: a message that waits can't be changed (${errorKind(error)})`)
+      throw this.#cantWake()
+    }
+    if (inbox === null) {
+      this.#next = this.#next.filter((p) => !isSendOf(p, send))
+      this.#publishRemoved(heldId(send))
+      return
+    }
+    for (const p of this.#next) if (isSendOf(p, send)) p.delivery = { ...p.delivery, inbox } as Delivery
+    this.#publishHeld({ ...send, inbox })
   }
 
   /** Delivers a withdraw of `found` alone, by `by`, marked in flight until its caller is done with it. */
@@ -3989,13 +4039,14 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Answers each message of `pendings`, which wait for the held fresh run, `queued` once the session's folder records
-   *  it, keyed and its images written into the current run, so an office stop loses none (`#heldAgain`); returns those
-   *  that go on waiting. A message that can't be recorded is refused `503 cant_wake`. One the cap's cut took back needs
-   *  no record of its own: the run's log keeps it (`#takenBack`). */
+   *  it, keyed and its images written into the current run, so an office stop loses none (`#heldAgain`), and shows it
+   *  unread; returns those that go on waiting. A message that can't be recorded is refused `503 cant_wake`. One the
+   *  cap's cut took back needs no record of its own: the run's log keeps it (`#takenBack`). */
   #hold(pendings: Pending[]): Pending[] {
     const runId = this.#runId!
     const log = this.#logOf(runId)
     const fresh = pendings.filter((p) => p.delivery.op === "send" && !p.done)
+    let added: HeldSend[] = []
     try {
       const { sends, ...rest } = this.#heldToWrite()
       const before = sends.length
@@ -4013,12 +4064,16 @@ export class SessionActor implements LiveCalls {
         p.delivery = { ...send, id, op, event, key, from }
         if (!sends.some((held) => held.key === key)) sends.push({ ...send, at: now(), event, key, from })
       }
-      if (sends.length > before) writeHeld(this.#ctx.paths.sessionDir(this.sessionId), { ...rest, sends })
+      const kept = apart(sends)
+      added = kept.slice(before)
+      if (added.length > 0) writeHeld(this.#ctx.paths.sessionDir(this.sessionId), { ...rest, sends: kept })
     } catch (error) {
       this.#log(`session ${this.sessionId}: a message for its held fresh run can't be recorded (${errorKind(error)})`)
       for (const p of fresh) p.reject(this.#cantWake())
       return pendings.filter((p) => !fresh.includes(p))
     }
+    // As the chat finishes they show as not sent instead (`#showUnsent`).
+    if (!this.#finished) for (const send of added) this.#publishHeld(send)
     for (const p of fresh) {
       p.early = true
       p.resolve("queued")
@@ -4065,8 +4120,6 @@ export class SessionActor implements LiveCalls {
     }
     this.#heldUnread = false
     const { sends, ended } = held
-    // It is open again, or the office stopped before it stored its end: its clients show them once a run has them.
-    for (const [n, send] of sends.entries()) this.#publishRemoved(heldId(send, n))
     if (ended) this.#recordHeld(() => ({ ended: false }))
     const unreadable = new Set<string>()
     const has = (id: string, key: string) => {
@@ -4085,6 +4138,11 @@ export class SessionActor implements LiveCalls {
       return !session.run_ids.slice(at).some((id) => has(id, key))
     })
     if (waiting.length < sends.length) this.#recordHeld(() => ({ sends: waiting }))
+    // An ended chat that is open again showed each as not sent.
+    for (const send of sends) {
+      if (waiting.includes(send)) this.#publishHeld(send)
+      else this.#publishRemoved(heldId(send))
+    }
     return waiting.map(({ at: _at, ...send }) => {
       const p = new Pending({ id: newId(), op: "send", ...send })
       p.early = true
@@ -4133,6 +4191,7 @@ export class SessionActor implements LiveCalls {
       if (key === undefined || from === undefined || key.startsWith(capHeldKey(this.#runId!, ""))) continue
       told.sends.push({ ...send, at: now(), key, from })
     }
+    told.sends = apart(told.sends)
     try {
       const runIds = store.getSession(this.sessionId)?.run_ids ?? []
       const logged = this.#thread ? [] : runIds.filter((id) => fs.existsSync(this.#logOf(id)))
@@ -4817,8 +4876,10 @@ export class SessionActor implements LiveCalls {
       this.#log(`session ${this.sessionId}: a message that waited wasn't given to its run (${reply.failed})`)
     } else if (p.early && !heldRefusal(p)) {
       // A run has the message, or refused it for good: an office restart sends it no more.
-      const { key } = p.delivery as Extract<Delivery, { op: "send" }>
-      this.#recordHeld(({ sends }) => ({ sends: sends.filter((held) => held.key !== key) }))
+      const held = this.#held().sends.find((send) => isSendOf(p, send))
+      this.#recordHeld(({ sends }) => ({ sends: sends.filter((send) => !isSendOf(p, send)) }))
+      // The run's own shows in its place. A finished session showed it as not sent.
+      if (held !== undefined && !this.#finished) this.#publishRemoved(heldId(held))
     }
     // A message a held fresh run carried was answered `queued` at once; it is still shown once taken.
     if (p.done && !(p.early && Object.hasOwn(reply, "seq") && !this.#finished)) return
@@ -4912,6 +4973,16 @@ export class SessionActor implements LiveCalls {
       this.#ctx.bus.publishLive({ type: "message.removed", session_id: this.sessionId, data })
     } catch (error) {
       this.#log(`session ${this.sessionId}: a message can't be dropped (${errorName(error)})`)
+    }
+  }
+
+  /** Shows the session's clients message `send` of its record, unread where it waits. */
+  #publishHeld(send: HeldSend): void {
+    try {
+      const data = heldMessage(this.sessionId, send, this.#ctx.paths.runs)
+      if (data !== null) this.#ctx.bus.publishLive({ type: "message.updated", session_id: this.sessionId, data })
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: a message that waits can't be shown (${errorName(error)})`)
     }
   }
 
@@ -6221,6 +6292,11 @@ function unapplied(p: Pending): boolean {
   return (!p.done || p.early) && !answered
 }
 
+/** Whether `p` gives a run recorded message `send` (`Held.sends`). */
+function isSendOf({ delivery }: Pending, send: HeldSend): boolean {
+  return delivery.op === "send" && delivery.key === send.key
+}
+
 /** Whether another run call may take `p`, which its run refused: the run hadn't started, or it has ended and a fresh
  *  one takes its messages. */
 function heldRefusal({ delivery, reply }: Pending): boolean {
@@ -6463,6 +6539,12 @@ function noSuchSend(): HarnessError {
 
 function alreadyRead(): HarnessError {
   return new HarnessError(409, "already_read", "the message was already read")
+}
+
+/** A message of the acting person's in a run that is over, which takes no withdraw: the next run's seed has it. */
+function runOver(): HarnessError {
+  const why = "the run that has the message is over, so it can't be taken back or moved: the chat's next run reads it"
+  return new HarnessError(422, "refused", `${why}; send another message to correct it`)
 }
 
 function alreadyWithdrawn(): HarnessError {

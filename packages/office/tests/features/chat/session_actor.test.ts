@@ -650,6 +650,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     shown: (runId, id) => o.transcript.shown(runId, id),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
     unsent: (...args) => o.transcript.unsent(...args),
+    waiting: (...args) => o.transcript.waiting(...args),
   }
 }
 
@@ -1652,6 +1653,7 @@ async function movingChat(o: ChatOffice) {
     shown: (runId, id) => o.transcript.shown(runId, id),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
     unsent: (...args) => o.transcript.unsent(...args),
+    waiting: (...args) => o.transcript.waiting(...args),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()
@@ -3788,6 +3790,7 @@ test("a reply that fails over the cost cap holds its fresh run until the cap is 
   // its id.
   const shown = new Map<unknown, string>()
   for (const event of o.lives) {
+    if (event.type === "message.removed") shown.delete(event.data.id)
     if (event.type === "message.updated" && event.data.role === "user") {
       shown.set(event.data.id, (event.data.parts as { text: string }[]).at(-1)!.text)
     }
