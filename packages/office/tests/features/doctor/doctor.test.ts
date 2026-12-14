@@ -1819,6 +1819,40 @@ test("the MCP line lists each employee's allowed servers and whether each is def
   expect(doctor.mcpCheck(loadRepo(makeCompany()), { codex: [], claude: [] })).toBeNull()
 })
 
+test("on Linux, a host list whose programs the office lacks fails doctor, naming each and its package", () => {
+  const all = { socat: "/usr/bin/socat", unshare: "/usr/bin/unshare", nsenter: "/usr/bin/nsenter", ip: "/usr/sbin/ip" }
+  expect(doctor.hostListCheck("linux", true, all)).toBeNull()
+  expect(doctor.hostListCheck("linux", true, { unshare: "/usr/bin/unshare" })).toEqual({
+    name: "host list",
+    status: "fail",
+    detail:
+      "an employee's terminal has a host list, which on Linux needs socat, nsenter, ip, not found on the office's " +
+      "PATH, so their commands can't run; install socat and util-linux and iproute2",
+  })
+  expect(doctor.hostListCheck("linux", false, {})).toBeNull()
+  expect(doctor.hostListCheck("darwin", true, {})).toBeNull()
+})
+
+test("doctor on Linux reads the employees' host lists and the office's PATH for their programs", async () => {
+  const dir = tempDir()
+  const paths = await onboarded(dir)
+  const bin = path.join(dir, "bin")
+  fs.mkdirSync(bin)
+  for (const name of ["socat", "unshare", "nsenter"]) fs.writeFileSync(path.join(bin, name), "#!/bin/sh\n", { mode: 0o755 })
+  fs.mkdirSync(path.join(paths.company, "people/minh"), { recursive: true })
+  const write = (network: unknown) =>
+    fs.writeFileSync(
+      path.join(paths.company, "people/minh/person.yaml"),
+      writeYaml(person("minh", { harness_policy: { network } })),
+    )
+  const line = async () =>
+    byName(await runChecks(dir, paths, { platform: "linux", environ: { PATH: bin }, ptraceScope: () => "1\n" }))["host list"]
+  write({ hosts: ["registry.npmjs.org"] })
+  expect(await line()).toMatchObject({ status: "fail", detail: expect.stringContaining("needs ip,") })
+  write(true)
+  expect(await line()).toBeUndefined()
+})
+
 test("doctor's MCP line reads the names Codex's check found and the owner's .claude.json, never a definition", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir)

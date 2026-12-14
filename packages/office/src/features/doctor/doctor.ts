@@ -40,7 +40,7 @@ import { probeStart } from "../../tools/claude/probe.ts"
 import { SocatUnusable } from "../../tools/claude/socat.ts"
 import { type Probed, threadProbe } from "../codex/thread.ts"
 import { LINE_CAP as LOG_LINE_CAP, SCHEMA } from "../../runtime/runs/reader.ts"
-import { writableFolders } from "../../runtime/sessions/permission.ts"
+import { terminalNetwork, writableFolders } from "../../runtime/sessions/permission.ts"
 import { type HarnessInstall, checkHarnessBinary } from "../../runtime/sandbox/harness_profile.ts"
 import { SANDBOX_FIX } from "../../tools/terminal/terminal.ts"
 import { selfCommand, tuiAssetRoot } from "../../platform.ts"
@@ -52,6 +52,7 @@ import {
   UnsafeProfile,
   UnsafeWorkspace,
 } from "../../runtime/sandbox/policy.ts"
+import { HOLDER_TOOLS } from "../../runtime/sandbox/proxy.ts"
 import { fsHelper, run, startOnTerminal } from "../../runtime/sandbox/run.ts"
 import { hostFilter } from "../../runtime/sandbox/seccomp.ts"
 import { SEALED_DIR } from "../../runtime/sandbox/sealed.ts"
@@ -612,6 +613,35 @@ function readLegacyTiocsti(): string | null {
     return fs.readFileSync(LEGACY_TIOCSTI, "utf8")
   } catch {
     return null
+  }
+}
+
+/** The package that has each program a host list needs on Linux. */
+const HOLDER_PACKAGES: Readonly<Record<(typeof HOLDER_TOOLS)[number], string>> = {
+  socat: "socat",
+  unshare: "util-linux",
+  nsenter: "util-linux",
+  ip: "iproute2",
+}
+
+/** On Linux, with an employee whose terminal has a host list (`listed`), a failing check naming each program the
+ *  list needs that the office didn't find in `tools`, since without it their commands can't run; null elsewhere, or
+ *  when none is missing. */
+export function hostListCheck(
+  platform: NodeJS.Platform,
+  listed: boolean,
+  tools: { readonly [K in (typeof HOLDER_TOOLS)[number]]?: string },
+): Check | null {
+  if (platform !== "linux" || !listed) return null
+  const missing = HOLDER_TOOLS.filter((name) => tools[name] === undefined)
+  if (missing.length === 0) return null
+  const packages = [...new Set(missing.map((name) => HOLDER_PACKAGES[name]))]
+  return {
+    name: "host list",
+    status: "fail",
+    detail:
+      `an employee's terminal has a host list, which on Linux needs ${missing.join(", ")}, not found on the office's`
+      + ` PATH, so their commands can't run; install ${packages.join(" and ")}`,
   }
 }
 
@@ -1792,6 +1822,9 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
     const claudeNames = claudeMcp === null ? null : Object.keys(claudeMcp)
     const line = mcpCheck(company, { codex: codexMcp ?? null, claude: claudeNames })
     if (line !== null) found.push(line)
+    const listed = [...company.people.values()].some((p) => typeof terminalNetwork(p.harness_policy) === "object")
+    const hostList = hostListCheck(host.platform, listed, resolveTools(run.env))
+    if (hostList !== null) found.push(hostList)
   }
   return found
 }
