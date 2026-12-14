@@ -938,7 +938,6 @@ export class ChatHarness implements SessionHarness {
     }
     const policy = repo.people.get(session.person)?.harness_policy
     const network = terminalNetwork(policy)
-    // No I/O: the lease routes on the terminal's first command, so a finished session's spec holds nothing.
     const workspace = this.#workspace(session, {
       writable: policy?.sandbox === "workspace-write",
       network,

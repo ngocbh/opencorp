@@ -10,7 +10,7 @@
  *  On Linux, where a command sees no other session's processes, every route shares one unix socket in `dir`, opened on
  *  the first route and closed on `stop`, which only a session's namespace holder reaches; a map keyed by token holds
  *  each route's session and grant, so two leases of one session never touch each other's entry. A route also holds the
- *  session's network namespace: one process group led by `unshare`, with lo up, a socat on 127.0.0.1:3128 (the bridge)
+ *  session's network namespace: one process group led by `unshare`, with lo up, a socat on 127.0.0.1 (the bridge)
  *  to the proxy's socket, and one socat per listed loopback address and port that reaches it through the bridge with a
  *  CONNECT (so the proxy still checks the list and the token). Each call joins it with nsenter.
  *
@@ -59,7 +59,7 @@ export class NoRoute extends SandboxUnavailable {
   override name = "NoRoute"
 }
 
-/** The programs a Linux holder runs. */
+/** The programs a Linux route needs: the holder's, and the nsenter each call joins it with. */
 export const HOLDER_TOOLS = ["socat", "unshare", "nsenter", "ip"] as const
 
 export interface ProxyOptions {
@@ -69,7 +69,7 @@ export interface ProxyOptions {
   dir(): string
   /** Default `process.platform`. */
   readonly platform?: string
-  /** The programs a Linux holder runs, as the office resolved them; unused on macOS. */
+  /** `HOLDER_TOOLS`, as the office resolved them; unused on macOS. */
   readonly tools: { readonly [K in (typeof HOLDER_TOOLS)[number]]?: string }
   /** Records a holder's group for the start-up reaper; returns its removal. */
   track(session: string, pid: number): () => void
@@ -222,7 +222,6 @@ export class OfficeProxy {
     if (missing.length > 0) throw new NoRoute(`a host list needs ${missing.join(", ")}, which this machine lacks`)
     const opening = (this.#shared ??= this.#openShared())
     const shared = await opening.catch((error: unknown) => {
-      // Forgotten, so the next route tries again.
       if (this.#shared === opening) this.#shared = null
       return cantListen(error)
     })
@@ -391,8 +390,6 @@ function connected(socket: net.Socket): Promise<net.Socket> {
     }, DIAL_MS)
     socket.once("connect", () => {
       clearTimeout(timer)
-      // The tunnel adds its own handler; until then an error must not go unhandled.
-      socket.on("error", () => {})
       resolve(socket)
     })
     socket.once("error", (error) => {

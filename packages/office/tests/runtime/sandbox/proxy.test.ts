@@ -152,7 +152,6 @@ test("an absolute-URI request is relayed in origin form, to the checked host and
   const { proxy: p } = proxy({ "registry.npmjs.org": [PUBLIC] })
   const route = await p.lease("s1", grant("registry.npmjs.org")).route()
   const url = `http://registry.npmjs.org:${server.port}/a?b=1`
-  // A `Host` other than the URL's would ask a shared server for a site the list doesn't name.
   const reply = await exchange(route, `GET ${url} HTTP/1.1\r\nHost: other.example.com\r\n${basic(route)}\r\n`)
   expect(reply).toStartWith("HTTP/1.1 200")
   expect(reply).toEndWith("hello from /a?b=1")

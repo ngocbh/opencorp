@@ -384,7 +384,8 @@ async function listed(
   const lease = proxy.lease(session, grant)
   const route = await lease.route()
   const policy = makePolicy().make({ network: grant, readOnly: [BUN] })
-  const call = (script: string) => run(policy, ["/bin/sh", "-c", script], { timeout: 20, route })
+  const call = (script: string, signal?: AbortSignal) =>
+    run(policy, ["/bin/sh", "-c", script], { timeout: 20, route, ...(signal && { signal }) })
   return { policy, route, call, lease }
 }
 
@@ -440,14 +441,15 @@ hostListTest("a listed name that resolves to a local address is refused", async 
 hostListTest("with localhost, a server started in one call answers curl 127.0.0.1 from another", async () => {
   const { call } = await listed([], { localhost: true })
   const port = 20000 + Math.floor(Math.random() * 20000)
-  const server = call(`exec python3 -m http.server --bind 127.0.0.1 ${port}`)
+  const stop = new AbortController()
+  const server = call(`exec python3 -m http.server --bind 127.0.0.1 ${port}`, stop.signal)
   const out = await call(
     `for i in $(seq 1 100); do c=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${port}/); ` +
       `[ "$c" = 200 ] && break; sleep 0.1; done; echo $c`,
   )
+  stop.abort()
+  await server
   expect(out.stdout.toString().trim()).toBe("200")
-  // The server's call ends only by its timeout; its group dies with it.
-  void server
 })
 
 hostListTest("a listed host port is reached by a plain TCP client; an unlisted one is not", async () => {

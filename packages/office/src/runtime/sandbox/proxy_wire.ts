@@ -183,7 +183,6 @@ async function opened<G>(
   host: string,
   port: number,
 ): Promise<net.Socket | null> {
-  // The handshake is over: the dial has its own time limit.
   socket.setTimeout(0)
   let upstream: net.Socket | Refusal
   try {

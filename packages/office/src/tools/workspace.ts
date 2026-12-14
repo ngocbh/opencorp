@@ -204,7 +204,6 @@ export class WorkspaceTools {
   constructor(policy: SandboxPolicy, options: WorkspaceOptions) {
     const { argv, helper } = fsHelper(options.officeHome)
     this.#argv = argv
-    // The file helper never goes through the office proxy, so it runs with no host list.
     this.#filePolicy = policy.withoutHosts().withHelper(helper)
     this.#shellPolicy = policy.helper === undefined ? policy : policy.withHelper(undefined)
     this.#store = options.store
