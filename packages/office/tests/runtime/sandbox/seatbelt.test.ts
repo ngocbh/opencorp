@@ -3,7 +3,9 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import { SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
+import type { Route } from "../../../src/runtime/sandbox/proxy.ts"
 import { MACH_SERVICES, NETWORK_MACH_SERVICES, profile, sshProfile } from "../../../src/runtime/sandbox/seatbelt.ts"
+import { parseGrant } from "../../../src/util/hosts.ts"
 import { goldenPolicy, goldenSshPolicy, makePolicy } from "./helpers.ts"
 
 /** `makePolicy()` with the read-only path `<root>/py` (Python's `make` fixture). */
@@ -436,4 +438,45 @@ test("the profile lets a call connect to sockets in ~/.ssh and the ControlPath f
   expect(lines.filter((l) => l.includes("file-write") && l.includes("/Users/me/"))).toEqual([
     '(allow file-read* file-write-data (literal "/Users/me/.ssh/known_hosts") (literal "/Users/me/.opencorp/hq/ssh/status.4242") (literal "/private/tmp/krb5cc_501"))',
   ])
+})
+
+const ROUTE: Route = { session: "s1", token: "t", port: 49152, join: null }
+
+/** G2 up to its network rules: the same profile offline. */
+const G2_OFFLINE = G2.slice(0, G2.indexOf(";; IP networking only"))
+
+test("a host list reaches only the proxy and its loopback ports, with trustd and no DNS", () => {
+  const network = parseGrant({ hosts: ["registry.npmjs.org", "127.0.0.1:5432", "[::1]:6379"], localhost: false }).grant
+  const policy = goldenPolicy({ ...SHELL, writable: false, network, readOnly: ["/opt/tools/python"] })
+  expect(profile(policy, { developerDir: null, route: ROUTE })).toBe(
+    G2_OFFLINE +
+      `;; A host list: the office proxy, and the listed loopback ports; names resolve only at the proxy.
+(allow network-outbound (remote ip "localhost:49152"))
+(allow network-outbound (remote ip "localhost:5432"))
+(allow network-outbound (remote ip "localhost:6379"))
+(allow mach-lookup (global-name "com.apple.trustd.agent"))
+`,
+  )
+})
+
+test("a host list with localhost also binds, accepts and reaches loopback", () => {
+  const network = parseGrant({ hosts: [], localhost: true }).grant
+  const policy = goldenPolicy({ ...SHELL, writable: false, network, readOnly: ["/opt/tools/python"] })
+  expect(profile(policy, { developerDir: null, route: ROUTE })).toBe(
+    G2_OFFLINE +
+      `;; A host list: the office proxy, and the listed loopback ports; names resolve only at the proxy.
+(allow network-outbound (remote ip "localhost:49152"))
+(allow mach-lookup (global-name "com.apple.trustd.agent"))
+;; localhost: true: bind, accept and reach loopback.
+(allow network-bind (local ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+`,
+  )
+})
+
+test("a host list without a route gets no network rule at all", () => {
+  const network = parseGrant({ hosts: ["registry.npmjs.org"], localhost: true }).grant
+  const policy = goldenPolicy({ ...SHELL, writable: false, network, readOnly: ["/opt/tools/python"] })
+  expect(profile(policy, { developerDir: null })).toBe(G2_OFFLINE)
 })

@@ -19,6 +19,7 @@ import {
   spawnPty,
 } from "../../platform.ts"
 import { helperFiles, isInside, type SandboxPolicy } from "./policy.ts"
+import type { Route } from "./proxy.ts"
 import { hostFilter } from "./seccomp.ts"
 import { profile, sshProfile } from "./seatbelt.ts"
 import { SEALED_DIR, sealedCopy } from "./sealed.ts"
@@ -82,8 +83,11 @@ export interface Result {
 
 /** Returns the whole environment of a sandboxed call; nothing is inherited; the checkout helper also turns
  *  off Bun's transpiler cache. An SSH-only call's HOME is the owner's home, as ssh's `~` is, and it gets the agent's
- *  socket and a ticket file where the policy binds them. */
-export function scrubbedEnv(policy: CallPolicy): Record<string, string> {
+ *  socket and a ticket file where the policy binds them. With `route`, the office proxy's variables: `HTTP_PROXY`,
+ *  `HTTPS_PROXY` and their lowercase forms as `http://<session>:<token>@127.0.0.1:<port>`, `ALL_PROXY` and
+ *  `all_proxy` as `socks5h://…` (names resolve at the proxy: the call has no DNS), `NODE_USE_ENV_PROXY=1`, and, only
+ *  with the policy's `localhost`, `NO_PROXY` and `no_proxy` for loopback. */
+export function scrubbedEnv(policy: CallPolicy, route?: Route): Record<string, string> {
   const ssh = isSsh(policy)
   const env: Record<string, string> = {
     PATH: SAFE_PATH,
@@ -101,6 +105,25 @@ export function scrubbedEnv(policy: CallPolicy): Record<string, string> {
   }
   // Bun would cache the helper's transpiled code under HOME, which sandboxed calls can write.
   if (policy.helper !== undefined && "entry" in policy.helper) env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"
+  if (route !== undefined) Object.assign(env, proxyEnv(route, policy.hosts?.localhost ?? false))
+  return env
+}
+
+/** The proxy variables of `route` (see `scrubbedEnv`). */
+function proxyEnv(route: Route, localhost: boolean): Record<string, string> {
+  const credentials = `${encodeURIComponent(route.session)}:${encodeURIComponent(route.token)}`
+  const http = `http://${credentials}@127.0.0.1:${route.port}`
+  const socks = `socks5h://${credentials}@127.0.0.1:${route.port}`
+  const env: Record<string, string> = {
+    HTTP_PROXY: http,
+    HTTPS_PROXY: http,
+    http_proxy: http,
+    https_proxy: http,
+    ALL_PROXY: socks,
+    all_proxy: socks,
+    NODE_USE_ENV_PROXY: "1",
+  }
+  if (localhost) env.NO_PROXY = env.no_proxy = "localhost,127.0.0.1,::1"
   return env
 }
 
@@ -186,17 +209,19 @@ export function filterInput(): number | undefined {
  *  `canary` marks the call's processes on macOS (see `escapees.ts`). On Linux, where this machine has the seccomp
  *  filter, bubblewrap reads it from `FILTER_FD`, which the spawn must hand it (`filterInput`). `nproc` caps the call's
  *  soft and hard RLIMIT_NPROC (default: the office's cap, see `processCap`; null: no cap) through a `/bin/sh` that
- *  then execs the runner, so the pid, the process group and bwrap's `--die-with-parent` stay the same. Throws
- *  `SandboxUnavailable` when the platform is neither macOS nor Linux, and a `RangeError` when `nproc` is not a
- *  positive safe integer. */
+ *  then execs the runner, so the pid, the process group and bwrap's `--die-with-parent` stay the same. `route` is how
+ *  a call under a host list reaches the office proxy: required with one, refused without. Throws
+ *  `SandboxUnavailable` when the platform is neither macOS nor Linux or the route doesn't pair with the policy, and a
+ *  `RangeError` when `nproc` is not a positive safe integer. */
 export function command(
   policy: CallPolicy,
   argv: readonly string[],
   canary?: string,
   platform: string = process.platform,
   nproc?: number | null,
+  route?: Route,
 ): string[] {
-  return runner(policy, argv, canary, platform, { tty: false }, nproc)
+  return runner(policy, argv, canary, platform, { tty: false, route }, nproc)
 }
 
 // Runs on a terminal call's terminal: reads that terminal's path (the PTY slave on its input) and execs sandbox-exec
@@ -226,17 +251,20 @@ function runner(
   argv: readonly string[],
   canary: string | undefined,
   platform: string,
-  call: { tty: boolean; sealed?: readonly (readonly [copy: string, target: string])[] },
+  call: { tty: boolean; sealed?: readonly (readonly [copy: string, target: string])[]; route?: Route | undefined },
   nproc?: number | null,
 ): string[] {
   let sandboxed: string[]
   const ssh = isSsh(policy)
-  const { tty, sealed = [] } = call
+  const { tty, sealed = [], route } = call
+  const listed = !ssh && policy.hosts !== null
+  if (listed && route === undefined) throw new SandboxUnavailable("a host list needs the office proxy")
+  if (!listed && route !== undefined) throw new SandboxUnavailable("a route to the office proxy without a host list")
   if (platform === "darwin") {
-    const text = ssh ? sshProfile(policy, { canary, tty }) : profile(policy, { canary, tty })
+    const text = ssh ? sshProfile(policy, { canary, tty }) : profile(policy, { canary, tty, route })
     sandboxed = tty ? ["/bin/sh", "-c", TTY_SCRIPT, "sh", text, ...argv] : ["/usr/bin/sandbox-exec", "-p", text, ...argv]
   } else if (platform.startsWith("linux")) {
-    const options = { tty, sealed, ...(hostFilter().program === null ? {} : { seccomp: FILTER_FD }) }
+    const options = { tty, sealed, route, ...(hostFilter().program === null ? {} : { seccomp: FILTER_FD }) }
     sandboxed = ssh ? bwrap.sshCommand(policy, argv, options) : bwrap.command(policy, argv, options)
   } else throw new SandboxUnavailable(`no sandbox for platform ${JSON.stringify(platform)}`)
   const n = nproc === undefined ? callCap() : nproc
@@ -268,6 +296,8 @@ export interface RunOptions {
    *  the group kill and the sweep, on every path. A `track` that throws still has the call killed and
    *  swept, and `run` then rejects with its error. */
   track?: (pid: number) => () => void
+  /** How the call reaches the office proxy: required when the policy has a host list, refused otherwise. */
+  route?: Route
   /** Called with each chunk of the call's output as it comes, before the call's `Result` keeps (or drops) its
    *  bytes; every chunk is passed on, so the caller caps what it keeps. One that throws has the call killed and
    *  swept, as a `track` that throws does, and `run` then rejects with its error. */
@@ -290,7 +320,7 @@ export interface RunOptions {
  * killed and swept.
  */
 export async function run(policy: CallPolicy, argv: readonly string[], options: RunOptions = {}): Promise<Result> {
-  const { stdin, timeout = 120, signal, maxOutput = 1 << 20, tailOutput = 0, track, onOutput } = options
+  const { stdin, timeout = 120, signal, maxOutput = 1 << 20, tailOutput = 0, track, onOutput, route } = options
   if (!(timeout > 0 && timeout <= MAX_TIMEOUT_S)) {
     throw new RangeError(`timeout must be more than 0 and at most ${MAX_TIMEOUT_S} seconds, got ${timeout}`)
   }
@@ -303,7 +333,7 @@ export async function run(policy: CallPolicy, argv: readonly string[], options: 
   try {
     if (process.platform === "darwin") canary = new Canary(writableDirs(policy))
     releaseGit = holdGitFor(policy)
-    const [file, ...args] = command(policy, argv, canary?.allowed)
+    const [file, ...args] = command(policy, argv, canary?.allowed, process.platform, undefined, route)
     let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined
     let reason: "exit" | "timeout" | "abort" | undefined
     let wake!: () => void
@@ -323,7 +353,7 @@ export async function run(policy: CallPolicy, argv: readonly string[], options: 
     try {
       child = spawn(file!, args, {
         cwd: workDir(policy),
-        env: scrubbedEnv(policy),
+        env: scrubbedEnv(policy, route),
         detached: true,
         stdio: own?.stdio ?? [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       })

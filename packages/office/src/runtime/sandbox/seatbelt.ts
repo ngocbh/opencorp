@@ -1,7 +1,9 @@
 /** Seatbelt (macOS `sandbox-exec`) profiles for sandboxed calls. */
 import fs from "node:fs"
 import path from "node:path"
+import { type HostGrant, loopbackPorts } from "../../util/hosts.ts"
 import { helperFiles, type SandboxPolicy } from "./policy.ts"
+import type { Route } from "./proxy.ts"
 import type { SshPolicy } from "./ssh_policy.ts"
 
 export const SYSTEM_SUBPATHS: readonly string[] = [
@@ -96,7 +98,8 @@ export const SETUID_PROGRAMS: readonly string[] = [
  * Allowed: system and toolchain paths read-only, the workspace (read, or read-write
  * with its `protectedPaths` read-only), the private tmpdir, the
  * policy's extra read-only paths, the helper's own files when `policy.helper` is set,
- * a few mach services, and IP networking only if `policy.network`. The install folders
+ * a few mach services, and IP networking only if `policy.network`; with a host list (`policy.hosts`) and the
+ * `route` to the office proxy, only the proxy's port and the list's loopback ports (`hostRules`). The install folders
  * of the office and its programs are write-denied. Everything else, including unix
  * sockets, Apple Events, and LaunchServices, is denied.
  *
@@ -117,7 +120,7 @@ export const SETUID_PROGRAMS: readonly string[] = [
  */
 export function profile(
   policy: SandboxPolicy,
-  options: { canary?: string; developerDir?: string | null; tty?: boolean } = {},
+  options: { canary?: string; developerDir?: string | null; tty?: boolean; route?: Route } = {},
 ): string {
   const developer = options.developerDir === undefined ? developerDir() : options.developerDir
   const ws = policy.workspace
@@ -176,7 +179,29 @@ export function profile(
     )
   }
   if (policy.network) lines.push(";; IP networking only: unix sockets (office, tmux) stay denied.", ...NETWORK_RULES)
+  if (policy.hosts !== null && options.route !== undefined) lines.push(...hostRules(policy.hosts, options.route))
   return end(lines, options.tty ?? false)
+}
+
+/** A host list's network rules: the office proxy's port on loopback, each listed loopback port, and trustd for TLS
+ *  checks; no DNS socket and no configd or dnssd, so a name resolves only at the proxy. With `localhost`, also binding,
+ *  accepting and reaching any loopback port: the owner's whole loopback, since Seatbelt can't tell whose port it is. */
+export function hostRules(grant: HostGrant, route: Route): string[] {
+  const ports = [route.port, ...loopbackPorts(grant).filter((port) => port !== route.port)]
+  const lines = [
+    ";; A host list: the office proxy, and the listed loopback ports; names resolve only at the proxy.",
+    ...ports.map((port) => `(allow network-outbound (remote ip "localhost:${port}"))`),
+    '(allow mach-lookup (global-name "com.apple.trustd.agent"))',
+  ]
+  if (grant.localhost) {
+    lines.push(
+      ";; localhost: true: bind, accept and reach loopback.",
+      '(allow network-bind (local ip "localhost:*"))',
+      '(allow network-inbound (local ip "localhost:*"))',
+      '(allow network-outbound (remote ip "localhost:*"))',
+    )
+  }
+  return lines
 }
 
 /**
