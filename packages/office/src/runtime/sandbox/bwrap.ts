@@ -1,6 +1,7 @@
 /** bubblewrap (Linux) command lines for sandboxed calls. */
 import fs from "node:fs"
 import { helperFiles, type SandboxPolicy } from "./policy.ts"
+import type { Route } from "./proxy.ts"
 import type { SshPolicy } from "./ssh_policy.ts"
 
 // Top-level system directories; on merged-/usr systems some are links into /usr.
@@ -51,9 +52,14 @@ export const SSH_SYSTEM_FILES: readonly string[] = [
  * (`seccomp.ts`: it refuses TIOCSTI and TIOCLINUX), as Linux 6.2's `dev.tty.legacy_tiocsti` off does: bubblewrap
  * reads it from the descriptor `seccomp`, which the spawn hands it, and closes it before the call runs. A call given
  * `seccomp` but not that descriptor fails to start. A call's `sealed` programs are bound last (see `CallOptions`).
+ *
+ * With a host list (`policy.hosts`), the call joins the session's network namespace, `options.route`'s holder, with
+ * nsenter before bwrap, and bwrap makes none of its own: its only way out is the holder's bridge to the office proxy.
+ * It gets no resolver stub, so names resolve only at the proxy. A host list without a Linux route throws.
  */
 export function command(policy: SandboxPolicy, argv: readonly string[], options: CallOptions = {}): string[] {
-  const args = system({ ...options, network: policy.network, files: SYSTEM_FILES })
+  const join = joinNamespace(policy, options.route)
+  const args = system({ ...options, network: policy.network, joined: join.length > 0, files: SYSTEM_FILES })
   for (const p of policy.readOnly) args.push("--ro-bind-try", p, p)
   args.push("--bind", policy.tmpdir, policy.tmpdir)
   const ws = policy.workspace
@@ -64,7 +70,15 @@ export function command(policy: SandboxPolicy, argv: readonly string[], options:
   }
   // The tmpfs root holds only mount points; read-only, so writes outside the
   // binds fail instead of landing in a throwaway directory.
-  return [...args, ...sealedBinds(options), "--remount-ro", "/", "--chdir", ws, "--", ...argv]
+  return [...join, ...args, ...sealedBinds(options), "--remount-ro", "/", "--chdir", ws, "--", ...argv]
+}
+
+/** The nsenter that joins a host list's call to its session's network namespace, or nothing without a host list. */
+function joinNamespace(policy: SandboxPolicy, route: Route | undefined): string[] {
+  if (policy.hosts === null) return []
+  if (route?.join == null) throw new Error("a host list's call on Linux needs its session's network namespace")
+  const { nsenter, pid } = route.join
+  return [nsenter, "-U", "-n", "--preserve-credentials", "-t", String(pid), "--"]
 }
 
 /**
@@ -107,6 +121,8 @@ export interface CallOptions {
   tty?: boolean
   seccomp?: number
   sealed?: readonly (readonly [copy: string, target: string])[]
+  /** How a call under a host list reaches the office proxy: the namespace it joins. */
+  route?: Route | undefined
 }
 
 /** The mounts of a call's `sealed` copies. */
@@ -115,14 +131,14 @@ function sealedBinds(options: CallOptions): string[] {
 }
 
 /** The start of every call's argv: the namespaces, a new session unless `tty`, the seccomp filter at `seccomp`, the
- *  network only if `network`, the system directories, `files` (and `NETWORK_PATHS` with the network) read-only,
- *  `/proc` and `/dev`. */
-function system(options: CallOptions & { network: boolean; files: readonly string[] }): string[] {
-  const { tty = false, seccomp, network, files } = options
+ *  network only if `network` or `joined` (a namespace the call joined before bwrap), the system directories, `files`
+ *  (and `NETWORK_PATHS` with the network) read-only, `/proc` and `/dev`. */
+function system(options: CallOptions & { network: boolean; joined?: boolean; files: readonly string[] }): string[] {
+  const { tty = false, seccomp, network, joined = false, files } = options
   const args = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"]
   if (!tty) args.push("--new-session")
   if (seccomp !== undefined) args.push("--seccomp", String(seccomp))
-  if (!network) args.push("--unshare-net")
+  if (!network && !joined) args.push("--unshare-net")
   for (const p of SYSTEM_DIRS) {
     if (lstat(p)?.isSymbolicLink()) args.push("--symlink", fs.readlinkSync(p), p)
     else args.push("--ro-bind-try", p, p)
