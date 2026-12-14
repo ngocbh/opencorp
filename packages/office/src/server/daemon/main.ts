@@ -396,7 +396,7 @@ export function buildOffice(
     })
     // Its listener opens on a host list's first command; a crashed office's holders were killed by the reap above.
     office.proxy = new OfficeProxy({
-      dir: proxyRoot(paths.home),
+      dir: () => proxyRoot(paths.home),
       tools,
       track: (session, pid) => {
         // Never the bare session id: a worker's spawn reaps that key.

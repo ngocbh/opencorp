@@ -59,9 +59,10 @@ export class NoRoute extends SandboxUnavailable {
 export const HOLDER_TOOLS = ["socat", "unshare", "nsenter", "ip"] as const
 
 export interface ProxyOptions {
-  /** A private folder of the office's: the Linux socket and the holders' auth files. Emptied and made 0700 when the
-   *  listener opens on Linux; unused on macOS. Short, as a unix socket's path must be. */
-  readonly dir: string
+  /** A private folder of the office's: the Linux socket and the holders' auth files. Asked for, emptied and made 0700
+   *  only as the listener opens on Linux, so one that can't be had fails a route, never the office's start. Short, as
+   *  a unix socket's path must be. */
+  dir(): string
   /** Default `process.platform`. */
   readonly platform?: string
   /** The programs a Linux holder runs, as the office resolved them; unused on macOS. */
@@ -177,7 +178,7 @@ export class OfficeProxy {
     if (opened === null) return
     for (const socket of this.#sockets) socket.destroy()
     await new Promise<void>((resolve) => opened.server.close(() => resolve()))
-    if (opened.socket !== null) fs.rmSync(this.#options.dir, { recursive: true, force: true })
+    if (opened.socket !== null) fs.rmSync(path.dirname(opened.socket), { recursive: true, force: true })
   }
 
   /** A route's acquisition: the door, a token, and on Linux the holder, whose own end calls `lost`. */
@@ -231,7 +232,7 @@ export class OfficeProxy {
       await listen(server, (done) => server.listen(0, "127.0.0.1", done))
       return { server, port: (server.address() as net.AddressInfo).port, socket: null }
     }
-    const dir = this.#options.dir
+    const dir = this.#options.dir()
     fs.rmSync(dir, { recursive: true, force: true })
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     fs.chmodSync(dir, 0o700)
@@ -264,12 +265,12 @@ export class OfficeProxy {
 
   /** Starts `session`'s namespace holder and waits for it to say it is ready; `NoRoute` if it doesn't. */
   async #holder(session: string, grant: HostGrant, token: string, socket: string, lost: () => void): Promise<Held> {
-    const { tools, dir, track, log } = this.#options
+    const { tools, track, log } = this.#options
     const targets = loopbackTargets(grant)
     const listed = loopbackPorts(grant)
     let bridge = BRIDGE_PORT
     while (listed.includes(bridge)) bridge += 1
-    const auth = path.join(dir, `${randomBytes(8).toString("hex")}.auth`)
+    const auth = path.join(path.dirname(socket), `${randomBytes(8).toString("hex")}.auth`)
     if (targets.length > 0) fs.writeFileSync(auth, `${session}:${token}`, { mode: 0o600, flag: "wx" })
     const removeAuth = () => fs.rmSync(auth, { force: true })
     const args = ["--user", "--map-current-user", "--net", "--keep-caps", "--", "/bin/sh", "-c", HOLDER_SCRIPT, "sh"]

@@ -37,7 +37,9 @@ import { register } from "../../../src/features/questions/extension.ts"
 import { CodexSessions } from "../../../src/features/codex/sessions.ts"
 import { daemonEnv, launch as officeLaunch, resolveHome } from "../../../src/runtime/service/launch.ts"
 import { args, killGroup, sameProcess, startTime } from "../../../src/util/proc.ts"
+import { HOLDER_TOOLS, NoRoute } from "../../../src/runtime/sandbox/proxy.ts"
 import { resolveTools } from "../../../src/runtime/service/programs.ts"
+import { parseGrant } from "../../../src/util/hosts.ts"
 import { selfCommand } from "../../../src/platform.ts"
 import { OFFICE_STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { SCHEMA } from "../../../src/runtime/runs/reader.ts"
@@ -686,6 +688,28 @@ test("build office gives the office a worker registry that stops with it", async
     const spawning = workers.spawn(makeJob(where), path.join(where.root, "sessions", "s1"), new Recorder())
     await expect(spawning).rejects.toBeInstanceOf(RegistryClosed)
     expect(office.store.listWorkers()).toEqual([])
+  } finally {
+    office.store.close()
+  }
+})
+
+const PROGRAMS = resolveTools({ PATH: process.env.PATH })
+const ROUTABLE = process.platform !== "linux" || HOLDER_TOOLS.every((name) => PROGRAMS[name] !== undefined)
+
+test.skipIf(!ROUTABLE)("build office gives the office a proxy that stops with it, each Linux namespace recorded for the reaper", async () => {
+  const rec = recordingGit(tempDir())
+  const tools = { ...PROGRAMS, git: rec.git }
+  const office = buildOffice(new OfficePaths(home()), { environ: testEnviron(tempDir()), tools, guards: {}, write: collect().write })
+  try {
+    await office.start()
+    const { grant } = parseGrant({ hosts: ["registry.npmjs.org"], localhost: false })
+    const { join } = await office.proxy!.lease("S1", grant).route()
+    expect(office.store.listWorkers().map(({ key, pid, pgid }) => ({ key, pid, pgid }))).toEqual(
+      join === null ? [] : [{ key: "netns:S1", pid: join.pid, pgid: join.pid }],
+    )
+    await office.stop()
+    expect(office.store.listWorkers()).toEqual([])
+    await expect(office.proxy!.lease("S1", grant).route()).rejects.toBeInstanceOf(NoRoute)
   } finally {
     office.store.close()
   }

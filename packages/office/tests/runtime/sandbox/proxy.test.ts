@@ -32,7 +32,7 @@ async function origin(): Promise<{ port: number; requests: string[] }> {
 function proxy(names: Record<string, string[]> = {}) {
   const dialed: string[] = []
   const p = new OfficeProxy({
-    dir: tempDir(),
+    dir: tempDir,
     platform: "darwin",
     tools: {},
     track: () => () => {},
@@ -230,8 +230,27 @@ test("after stop no route is given and the listener is closed; stop is idempoten
   expect(refused).toBe(true)
 })
 
+test("a Linux proxy whose folder can't be had gives no route, and asks for it again at the next", async () => {
+  const program = "/usr/bin/false"
+  let asked = 0
+  const p = new OfficeProxy({
+    dir: () => {
+      asked += 1
+      throw new Error("not private")
+    },
+    platform: "linux",
+    tools: { socat: program, unshare: program, nsenter: program, ip: program },
+    track: () => () => {},
+    log: () => {},
+  })
+  const lease = p.lease("s1", grant("a.example.com"))
+  await expect(lease.route()).rejects.toBeInstanceOf(NoRoute)
+  await expect(lease.route()).rejects.toBeInstanceOf(NoRoute)
+  expect(asked).toBe(2)
+})
+
 test("a Linux proxy without the holder's programs gives no route, naming them", async () => {
-  const p = new OfficeProxy({ dir: tempDir(), platform: "linux", tools: { socat: "/usr/bin/socat" }, track: () => () => {}, log: () => {} })
+  const p = new OfficeProxy({ dir: tempDir, platform: "linux", tools: { socat: "/usr/bin/socat" }, track: () => () => {}, log: () => {} })
   stops.push(() => p.stop())
   const route = p.lease("s1", grant("a.example.com")).route()
   await expect(route).rejects.toBeInstanceOf(NoRoute)

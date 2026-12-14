@@ -360,7 +360,7 @@ async function helloServer(host = "127.0.0.1", port = 0): Promise<number> {
 async function listed(hosts: string[], options: { localhost?: boolean; names?: Record<string, string[]>; internet?: boolean } = {}) {
   const grant = parseGrant({ hosts, localhost: options.localhost ?? false }).grant
   const proxy = new OfficeProxy({
-    dir: shortDir(),
+    dir: shortDir,
     tools: resolveTools({ PATH: process.env.PATH }),
     track: () => () => {},
     ...(options.internet

@@ -101,7 +101,7 @@ const ROUTABLE = process.platform !== "linux" || HOLDER_TOOLS.every((name) => PR
 test.skipIf(!sandboxAvailable() || !ROUTABLE)(
   "under a host list commands share the lease's route until release",
   async () => {
-    const proxy = new OfficeProxy({ dir: shortDir(), tools: PROGRAMS, track: () => () => {}, log: () => {} })
+    const proxy = new OfficeProxy({ dir: shortDir, tools: PROGRAMS, track: () => () => {}, log: () => {} })
     onTestFinished(() => proxy.stop())
     const tools = listedTools(proxy.lease("s1", LISTED))
     const pipes = tools.pipes()

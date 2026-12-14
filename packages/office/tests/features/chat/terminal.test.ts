@@ -394,7 +394,7 @@ sandboxed("a host list's commands take the session's office proxy route, and End
   const h = await makeHarness(fake, {
     files: { ...allowing("echo *"), "people/minh/person.yaml": person("minh", { harness_policy: { network } }) },
   })
-  const proxy = new OfficeProxy({ dir: shortDir(), tools: resolveTools({ PATH: process.env.PATH }), track: () => () => {}, log: () => {} })
+  const proxy = new OfficeProxy({ dir: shortDir, tools: resolveTools({ PATH: process.env.PATH }), track: () => () => {}, log: () => {} })
   onTestFinished(() => proxy.stop())
   const leases: { session: string; hosts: unknown; releases: number }[] = []
   h.office.proxy = {
