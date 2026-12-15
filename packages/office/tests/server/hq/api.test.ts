@@ -393,8 +393,15 @@ test("one runs routes are on the allowlist", async () => {
   chatLog(file)
   for (const suffix of ["", "/nodes", "/nodes/1", "/events", "/events/0", "/log"])
     expect([(await client.get(`/api/runs/${runId}${suffix}`)).status, suffix]).toEqual([200, suffix])
-  // A node's view is served: yian can't replay a synthetic log, whose flow was built in code.
-  const view = await client.get(`/api/runs/${runId}/nodes/1/view`)
+  // A node's view is served: yian can't replay a synthetic log, whose flow was built in code. It answers 202 while
+  // the office still reads the log.
+  const view = await waitFor(
+    async () => {
+      const answer = await client.get(`/api/runs/${runId}/nodes/1/view`)
+      return answer.status === 202 ? null : answer
+    },
+    { what: "the node's view" },
+  )
   expect([view.status, (view.json() as { error: string }).error]).toEqual([409, "not_supported"])
   // No HEAD on the download or a node's view: HQ's GET catch-all answers it, as any method HQ doesn't serve.
   for (const suffix of ["/log", "/nodes/1/view"])
