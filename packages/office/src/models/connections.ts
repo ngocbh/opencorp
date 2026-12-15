@@ -762,6 +762,22 @@ export function runSecrets(provider: Pick<Provider, "store" | "id">): string[] {
   return [...seen]
 }
 
+/** `runSecrets` of `provider` and of every other connection in its store, as the store lists them now: a chat's run
+ *  may call any of them. Only `provider`'s when the store can't be listed. */
+export function storeSecrets(provider: Pick<Provider, "store" | "id">): string[] {
+  const all = new Set(runSecrets(provider))
+  const { store } = provider
+  if (store === null) return [...all]
+  let ids: string[] = []
+  try {
+    ids = new ConnectionStore(store).list().map((saved) => saved.id)
+  } catch (error) {
+    if (!(error instanceof AuthError)) throw error
+  }
+  for (const id of ids) if (id !== provider.id) for (const secret of runSecrets({ store, id })) all.add(secret)
+  return [...all]
+}
+
 /** Every secret `runSecrets` read of each connection in this process: an old access token stays valid, and may be
  *  quoted, after a refresh replaced it. */
 const SEEN = new Map<string, Set<string>>()

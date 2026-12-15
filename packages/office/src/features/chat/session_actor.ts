@@ -94,7 +94,7 @@ import {
   configHash,
   runRecord,
   runsOnSubscription,
-  runSecrets,
+  storeSecrets,
 } from "../../models/connections.ts"
 import { type CallUsage, type ChargedCall, callUsd, costCap } from "../../models/cost.ts"
 import type { Hooks } from "../../runtime/sessions/hooks.ts"
@@ -871,7 +871,7 @@ export class SessionActor implements LiveCalls {
           const live = this.#run?.runId === runId ? this.#run.provider : null
           const provider = live ?? (await this.#ranProvider(runId))
           if (provider === null) throw new Error("the run's connection can't be resolved")
-          return [...runSecrets(provider), ...((await this.#ctx.secretValues?.()) ?? [])]
+          return [...storeSecrets(provider), ...((await this.#ctx.secretValues?.()) ?? [])]
         },
       },
       ...(ctx.checkTimeoutMs === undefined ? {} : { checkTimeoutMs: ctx.checkTimeoutMs }),
@@ -3572,7 +3572,7 @@ export class SessionActor implements LiveCalls {
       if (this.#closed) throw stopping()
       run.provider = provider
       // Read before the run starts, so a token its first call refreshes away is still scrubbed from its failure.
-      runSecrets(provider)
+      storeSecrets(provider)
       run.ranOn = { name, model: given }
       if (provider.id !== null && pricing !== null) run.prices.set(provider.id, pricing)
       run.seed = seed
@@ -6647,10 +6647,10 @@ function endedFrame(runId: string, inspection: RunInspection, provider: Provider
   return redactKey(frame, provider) as Frame
 }
 
-/** `value` with `provider`'s model key, or its subscription's tokens as they are now, replaced by `[redacted]`
- *  wherever they appear. */
+/** `value` with the model keys, or subscriptions' tokens as they are now, of `provider` and the other connections of
+ *  its store (`storeSecrets`: a chat's run may call any of them) replaced by `[redacted]` wherever they appear. */
 function redactKey(value: unknown, provider: Pick<Provider, "store" | "id"> | null): unknown {
-  const secrets = provider === null ? [] : runSecrets(provider)
+  const secrets = provider === null ? [] : storeSecrets(provider)
   return secrets.length > 0 ? redact(value, [], secrets) : value
 }
 

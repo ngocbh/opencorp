@@ -23,6 +23,7 @@ import {
   runConnections,
   runRecord,
   runSecrets,
+  storeSecrets,
   SIGN_IN_UNHELD,
   SignInUnheld,
   STORE_FILE,
@@ -532,6 +533,20 @@ test("a subscription's secrets are its tokens, read now, and the old ones are ke
   expect(secrets).toContain("access-2-0123456789")
   // A provider with no store has none.
   expect(runSecrets(Provider.parse({ llm_config: { provider: "vllm", model: "m" } }))).toEqual([])
+})
+
+test("a chat run's secrets are those of every connection in its store, since it may call any of them", async () => {
+  const c = new Connections(officeDir())
+  await save(c, "second", openai())
+  await save(c, "third", openai(OTHER_KEY))
+  const secrets = storeSecrets(await c.resolve("second", null))
+  expect(secrets).toContain(SENTINEL)
+  expect(secrets).toContain(OTHER_KEY)
+  // One that names no store has none; one whose store can't be read has its own, as `runSecrets` reads them.
+  expect(storeSecrets(Provider.parse({ llm_config: { provider: "vllm", model: "m" } }))).toEqual([])
+  const provider = await c.resolve("third", null)
+  fs.chmodSync(c.store.path, 0o644)
+  expect(storeSecrets(provider)).toContain(OTHER_KEY)
 })
 
 test("a run gets the store and only its own connection, and one that calls no model gets none", async () => {
