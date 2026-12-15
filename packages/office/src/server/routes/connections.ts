@@ -15,7 +15,7 @@ import {
   SetDefaultConnectionRequest,
   StartLoginRequest,
 } from "@opencorp/protocol"
-import { ApiKeyCredentials } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, validateEndpoint } from "@ngocbh/yian/llm_clients"
 import type { z } from "zod"
 import { identityPath, readIdentity } from "../../runtime/auth/identity.ts"
 import {
@@ -26,10 +26,11 @@ import {
   connectionLabel,
   type Login,
   PendingLogin,
+  SignInUnheld,
 } from "../../models/connections.ts"
 import { withSummaries } from "../../models/check.ts"
 import { LoginNotFound, LoginsClosed } from "../../models/logins.ts"
-import { DEADLINE_MS, DEFAULT_MODELS, type Listing } from "../../models/models.ts"
+import { DEADLINE_MS, DEFAULT_MODELS, KEYLESS, type Listing } from "../../models/models.ts"
 import { ProviderError } from "../../models/provider.ts"
 import { loadRepo } from "../../company/loader.ts"
 import { checkKey, checkModel, checkProvider } from "../../features/setup/onboard.ts"
@@ -102,19 +103,37 @@ async function connectionList(office: Office, canManage: boolean): Promise<Conne
 const UNCHOSEN = "unchosen"
 
 /** The login `body` asks for, as `opencorp onboard` builds one, on its model or, without one, `UNCHOSEN`. A provider
- *  `opencorp onboard` doesn't take, or a key or model Yian won't, is a 422 `invalid_connection` saying which; its
- *  message never holds the key. */
+ *  `opencorp onboard` doesn't take, a key missing where it needs one (`KEYLESS` providers need none), or a key, model
+ *  or endpoint Yian won't take, is a 422 `invalid_connection` saying which; its message never holds the key. */
 function loginOf(body: AddBody): Login {
-  const endpoint = (body.endpoint ?? "").trim()
+  let login: Login
   try {
-    checkProvider(body.provider)
-    if (body.model) checkModel(body.model)
-    checkKey(body.api_key)
+    login = requestedLogin(body)
   } catch (error) {
     if (error instanceof OnboardError) throw new HttpError(422, "invalid_connection", error.message)
     throw error
   }
-  const credentials = new ApiKeyCredentials(body.api_key)
+  if (login.endpoint) {
+    try {
+      validateEndpoint(login.endpoint)
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error
+      // Yian names the field as its config does; the request calls it `endpoint`. Its messages never hold the value.
+      throw new HttpError(422, "invalid_connection", error.message.replace(/^base_url\b/, "endpoint"))
+    }
+  }
+  return login
+}
+
+/** `loginOf`'s login before Yian's check of its endpoint. Throws `OnboardError` or `HttpError` saying why not. */
+function requestedLogin(body: AddBody): Login {
+  const endpoint = (body.endpoint ?? "").trim()
+  checkProvider(body.provider)
+  if (body.model) checkModel(body.model)
+  const key = body.api_key
+  if (key !== null) checkKey(key)
+  else if (!KEYLESS.includes(body.provider)) throw new OnboardError(`api_key is missing; ${body.provider} needs a key`)
+  const credentials = key === null ? null : new ApiKeyCredentials(key)
   const model = body.model || UNCHOSEN
   if (body.provider === "azure") {
     if (!endpoint) {
@@ -192,6 +211,8 @@ async function pendingOf(office: Office, login: Login, name: string): Promise<Pe
   try {
     return await PendingLogin.create(login, name, dir)
   } catch (error) {
+    // The office's folder, not the login: as a store that can't be used.
+    if (error instanceof SignInUnheld) throw unusable(office, error)
     if (error instanceof ProviderError) throw new HttpError(422, "invalid_connection", error.message)
     throw error
   }

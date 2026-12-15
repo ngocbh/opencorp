@@ -3,11 +3,12 @@
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
-import { AuthError, ConnectionStore, type Credentials, type SavedConnection } from "@ngocbh/yian/llm_clients"
+import { AuthError, ConnectionStore, type Credentials, isStorageError, type SavedConnection } from "@ngocbh/yian/llm_clients"
 import { type FileLock, FileLockError, isLocked, lockFile } from "@ngocbh/yian/platform"
 import { type Connection, OFFICE } from "@opencorp/protocol"
 import { z } from "zod"
 import { connectionFields } from "../runtime/worker/job.ts"
+import { errorKind } from "../runtime/worker/rpc.ts"
 import { readRegular } from "../util/files.ts"
 import { writePrivate } from "../util/private_files.ts"
 import { PriceCatalog } from "./catalog.ts"
@@ -25,6 +26,23 @@ export const PENDING_PREFIX = ".pending-"
 
 /** The lock a waiting login's process holds in its folder until it removes the folder: free, the login was left. */
 export const PENDING_LOCK = "pending.lock"
+
+/** How long, in ms, a sign-in's folder may be without its lock: `PendingLogin.create` makes the folder, then takes the
+ *  lock, so the sweep (`Connections.sweepPending`) leaves a folder changed more recently. */
+export const PENDING_GRACE_MS = 5000
+
+/** What the office says of a login it can't hold in a store of its own to be checked (`SignInUnheld`). */
+export const SIGN_IN_UNHELD = "the login can't be held in the connections folder to be checked; run `opencorp doctor`"
+
+/** A login that can't be saved in a store of its own to be checked: the store in its folder can't be written, a
+ *  Yian `StorageError`, whose text names the file. The office's problem, not the login's: its message is fixed. */
+export class SignInUnheld extends ProviderError {
+  override name = "SignInUnheld"
+
+  constructor() {
+    super(SIGN_IN_UNHELD)
+  }
+}
 
 /** The store's file in office/connections. */
 export const STORE_FILE = "auth.json"
@@ -144,6 +162,28 @@ function pendingFolders(dir: string): string[] {
     .sort()
 }
 
+/** Removes sign-in folder `folder` unless its process holds its lock, or it changed less than `PENDING_GRACE_MS` before
+ *  `now`; whether it did. Throws as `fs` and Yian's `lockFile` do; a folder gone meanwhile is left. */
+function sweptSignIn(folder: string, now: number): boolean {
+  const changed = fs.lstatSync(folder, { throwIfNoEntry: false })?.mtimeMs
+  if (changed === undefined || now - changed < PENDING_GRACE_MS) return false
+  let lock: FileLock
+  try {
+    lock = lockFile(path.join(folder, PENDING_LOCK), { private: true })
+  } catch (error) {
+    // In progress, or gone since it was listed.
+    if (error instanceof FileLockError && error.reason === "busy") return false
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return false
+    throw error
+  }
+  try {
+    fs.rmSync(folder, { recursive: true, force: true })
+    return true
+  } finally {
+    lock.release()
+  }
+}
+
 /**
  * A login saved alone in a store of its own, in a private folder of its own, so it can be checked before it is saved
  * to the office's store (`Connections.addFrom`). The folder is made inside the connections folder it is for, which
@@ -166,8 +206,9 @@ export class PendingLogin {
   }
 
   /** `login` saved as connection `name` in a fresh store in a new folder in `dir`, a private folder (a `Connections`'
-   *  `dir`, made by `ensureDir`). Rejects with `ProviderError` when Yian refuses it, as for a key or endpoint it can't
-   *  use; the message names no value. */
+   *  `dir`, made by `ensureDir`). Rejects with `SignInUnheld` when that store can't be written, and with
+   *  `ProviderError` when Yian refuses the login, as for a key or endpoint it can't use; neither message names a
+   *  value or a file. */
   static async create(login: Login, name: string, dir: string): Promise<PendingLogin> {
     const folder = fs.mkdtempSync(path.join(dir, PENDING_PREFIX))
     let lock: FileLock
@@ -187,7 +228,7 @@ export class PendingLogin {
       })
     } catch (error) {
       pending.remove()
-      throw storeError(error)
+      throw isStorageError(error) ? new SignInUnheld() : storeError(error)
     }
     return pending
   }
@@ -413,26 +454,20 @@ export class Connections {
 
   /**
    * Removes the logins a crash or a kill left waiting in the connections folder (`leftSignIns`), each with a key or
-   * tokens; one whose process still holds its lock is in progress and stays. Returns how many it removed. Throws as
-   * `fs` does, and Yian's `lockFile` for a lock that isn't safe to take; a missing folder holds none.
+   * tokens, as of `now`; one whose process still holds its lock is in progress and stays, as does one changed less
+   * than `PENDING_GRACE_MS` before, which may not have taken its lock yet. One that can't be removed, as when its lock
+   * isn't safe to take (a link, or readable by others), stays too, logged by its error's type to `log`, and the sweep
+   * goes on. Returns how many it removed. Throws as `fs` does when the folder can't be listed; a missing one holds none.
    */
-  sweepPending(): number {
+  sweepPending(log: (line: string) => void = () => {}, now: number = Date.now()): number {
     let removed = 0
     for (const folder of pendingFolders(this.dir)) {
-      let lock: FileLock
       try {
-        lock = lockFile(path.join(folder, PENDING_LOCK), { private: true })
+        if (sweptSignIn(folder, now)) removed++
       } catch (error) {
-        // In progress, or gone since it was listed.
-        if (error instanceof FileLockError && error.reason === "busy") continue
-        if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") continue
-        throw error
-      }
-      try {
-        fs.rmSync(folder, { recursive: true, force: true })
-        removed++
-      } finally {
-        lock.release()
+        // By its type: a lock's error names its file.
+        const reason = error instanceof FileLockError ? ` ${error.reason}` : ""
+        log(`a sign-in left unfinished can't be removed (${errorKind(error)}${reason})`)
       }
     }
     return removed

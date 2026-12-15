@@ -929,7 +929,7 @@ test("each credential pattern names its credentials", () => {
     "**/.opencorp/**/connections/**": "~/.opencorp/office/connections/x/token",
     $OPENCORP_HOME: "$OPENCORP_HOME/hq/x",
     "**/.config/yian/auth.json": "~/.config/yian/auth.json",
-    "**/.yian/**": "/home/u/.yian/connections.json",
+    "~/.yian/**": "/home/u/.yian/connections.json",
     $YIAN_AUTH_FILE: "$YIAN_AUTH_FILE",
   }
   expect(CREDENTIALS.map((c) => c.path).sort()).toEqual(Object.keys(examples).sort())
@@ -1242,8 +1242,15 @@ test("a program that reads folders recursively names credentials when a path is 
     ["ls -R ~"], ["du -sh ~"], ["find ~ -name x"], ["grep -r x src", "/w"], ["grep -r x ..", "/w/s"],
     ["diff ~/a ~/b"], ["grep x ~/notes"], ["grep -r x src"], ["cp ~/a /tmp/b"], ["wc -l *.ts", "/w"],
     ["cat /var/log/*.log"], ["grep -r x /w/s", "/w"], ["find . -type f"],
+    // A Yian memory folder in a company repo is no store of logins: only the home's ~/.yian is.
+    ["cat people/minh/memory/notes/.yian/journal.jsonl", "/home/u/company"],
+    ["cat /w/people/minh/memory/.yian/journal.jsonl"], ["cat ~/company/notes/.yian/journal.jsonl"],
   ])
     expect([line, cred(line!, cwd)]).toEqual([line, null])
+  for (const [line, cwd] of [
+    ["cat .yian/auth.json", "/home/u"], ["cat /root/.yian/auth.json"], ["cat $HOME/.yian/x"], ["cat /*/u/.yian/auth.json"],
+  ])
+    expect([line, cred(line!, cwd)]).toEqual([line, `it names a credential path: ${line!.slice(4)}`])
 })
 
 test("a content reader given a path through an expansion may read a credential; a names-only program may not", () => {

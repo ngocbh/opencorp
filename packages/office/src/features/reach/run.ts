@@ -319,7 +319,7 @@ export async function visit(options: VisitOptions, deps: VisitDeps): Promise<num
   using _lock = lock
   // What a crash left of a sign-in, with a key or tokens in it; one another visit has in progress holds its lock.
   try {
-    const removed = hqConnections(paths).sweepPending()
+    const removed = hqConnections(paths).sweepPending((line) => deps.error(`opencorp hq: ${line} in ${paths.connections}`))
     if (removed > 0) {
       deps.prompter.say(`Removed ${removed} sign-in${removed === 1 ? "" : "s"} left unfinished in ${paths.connections}.`)
     }

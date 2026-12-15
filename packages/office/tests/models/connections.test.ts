@@ -3,8 +3,8 @@
 import fs from "node:fs"
 import path from "node:path"
 import { inspect } from "node:util"
-import { expect, test } from "bun:test"
-import { ApiKeyCredentials, ConnectionStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { expect, onTestFinished, spyOn, test } from "bun:test"
+import { ApiKeyCredentials, ConnectionStore, isStorageError, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { lockFile } from "@ngocbh/yian/platform"
 import { OFFICE } from "@opencorp/protocol"
 import {
@@ -26,6 +26,8 @@ import {
   runConnections,
   runRecord,
   runSecrets,
+  SIGN_IN_UNHELD,
+  SignInUnheld,
   STORE_FILE,
   storePath,
 } from "../../src/models/connections.ts"
@@ -110,14 +112,70 @@ const summarized = (reasoning: Record<string, unknown> = {}) => ({
   openai: { reasoning: { ...reasoning, summary: "auto" } },
 })
 
-/** A sign-in a crash left waiting in `c`'s folder: a folder of its own holding a store with a key, and its lock held
- *  by no one (with `withLockFile`, the lock's file is there, as one taken and freed leaves it). */
+/** A sign-in a crash left waiting in `c`'s folder a minute ago: a folder of its own holding a store with a key, and
+ *  its lock held by no one (with `withLockFile`, the lock's file is there, as one taken and freed leaves it). */
 async function crashedSignIn(c: Connections, withLockFile = false): Promise<string> {
   const folder = fs.mkdtempSync(path.join(c.ensureDir(), PENDING_PREFIX))
   await new ConnectionStore(path.join(folder, STORE_FILE)).add("lan", anthropic(OTHER_KEY))
   if (withLockFile) lockFile(path.join(folder, PENDING_LOCK), { private: true }).release()
+  return aged(folder)
+}
+
+/** `folder`, last changed a minute ago: older than a sign-in's grace to take its lock (`PENDING_GRACE_MS`). */
+function aged(folder: string): string {
+  const then = new Date(Date.now() - 60_000)
+  fs.utimesSync(folder, then, then)
   return folder
 }
+
+test("sweepPending goes on past a sign-in whose lock isn't safe to take, logging its type, and leaves a new one", async () => {
+  const c = new Connections(officeDir())
+  const dir = c.ensureDir()
+  // First in order: one whose lock is a link, then one whose lock others can read. Each holds a key.
+  const linked = path.join(dir, `${PENDING_PREFIX}-a`)
+  const loose = path.join(dir, `${PENDING_PREFIX}-b`)
+  for (const folder of [linked, loose]) {
+    fs.mkdirSync(folder, { mode: 0o700 })
+    await new ConnectionStore(path.join(folder, STORE_FILE)).add("lan", anthropic(OTHER_KEY))
+  }
+  fs.symlinkSync(path.join(dir, "elsewhere"), path.join(linked, PENDING_LOCK))
+  fs.writeFileSync(path.join(loose, PENDING_LOCK), "", { mode: 0o644 })
+  aged(linked)
+  aged(loose)
+  const left = await crashedSignIn(c)
+  // Just made: `PendingLogin.create` makes its folder, then takes the lock.
+  const young = fs.mkdtempSync(path.join(dir, PENDING_PREFIX))
+  const lines: string[] = []
+  expect(c.sweepPending((line) => lines.push(line))).toBe(1)
+  expect([linked, loose, left, young].map((folder) => fs.existsSync(folder))).toEqual([true, true, false, true])
+  // By type and reason: a lock's error names its file.
+  expect(lines).toEqual([
+    "a sign-in left unfinished can't be removed (FileLockError unsafe)",
+    "a sign-in left unfinished can't be removed (FileLockError not-private)",
+  ])
+  aged(young)
+  expect(c.sweepPending()).toBe(1)
+  expect(fs.existsSync(young)).toBe(false)
+})
+
+test("a login that can't be held in a store of its own is refused in fixed words, and its folder goes", async () => {
+  const c = new Connections(officeDir())
+  const dir = c.ensureDir()
+  const file = path.join(tempDir(), STORE_FILE)
+  fs.writeFileSync(file, "{}", { mode: 0o644 })
+  let refused: unknown = null
+  try {
+    new ConnectionStore(file).list()
+  } catch (error) {
+    refused = error
+  }
+  expect(isStorageError(refused)).toBe(true)
+  const add = spyOn(ConnectionStore.prototype, "add").mockRejectedValueOnce(refused)
+  onTestFinished(() => add.mockRestore())
+  const error = await PendingLogin.create(anthropic(), "lan", dir).catch((e: unknown) => e)
+  expect([error instanceof SignInUnheld, (error as Error).message]).toEqual([true, SIGN_IN_UNHELD])
+  expect(fs.readdirSync(dir).filter((name) => name.startsWith(PENDING_PREFIX))).toEqual([])
+})
 
 test("sweepPending removes the sign-ins a crash left waiting, key and all, and leaves one in progress", async () => {
   const office = officeDir()

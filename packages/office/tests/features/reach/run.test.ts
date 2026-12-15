@@ -543,6 +543,9 @@ test("a visit's start removes the sign-ins a crash left in hq's connections, and
   const left = fs.mkdtempSync(path.join(paths.connections, PENDING_PREFIX))
   const credentials = new ApiKeyCredentials("sk-ant-left-0123456789")
   await new ConnectionStore(path.join(left, STORE_FILE)).add(OFFICE, { provider: "anthropic", credentials, model: "m" })
+  // A minute ago: older than a sign-in's grace to take its lock.
+  const then = new Date(Date.now() - 60_000)
+  fs.utimesSync(left, then, then)
   const v = await connected(dir, fake, { signIn: false, open: false })
   expect(fs.existsSync(left)).toBe(false)
   expect(v.prompter.seen).toEqual([`Removed 1 sign-in left unfinished in ${paths.connections}.`])

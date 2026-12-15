@@ -8,6 +8,7 @@ import {
   type AuthRequest,
   ConnectionStore,
   HttpResponse,
+  isStorageError,
   OAuthCredentials,
   OpenAIAuth,
 } from "@ngocbh/yian/llm_clients"
@@ -16,7 +17,7 @@ import { stringify } from "yaml"
 import { Identity, identityPath, writeIdentity } from "../../../src/runtime/auth/identity.ts"
 import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import { type ModelCheck, modelProblem } from "../../../src/models/check.ts"
-import { connectionLabel, PENDING_PREFIX } from "../../../src/models/connections.ts"
+import { connectionLabel, PENDING_PREFIX, SIGN_IN_UNHELD } from "../../../src/models/connections.ts"
 import type { LoginsOptions } from "../../../src/models/logins.ts"
 import { DEADLINE_MS, type Lister, listModels, ownModels } from "../../../src/models/models.ts"
 import { type LlmConfig, type Provider, ProviderError } from "../../../src/models/provider.ts"
@@ -37,7 +38,7 @@ import {
   testScheduler,
 } from "../../features/chat/helpers.ts"
 import { git } from "../../company/helpers.ts"
-import { waitFor } from "../../helpers.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
 import { recordEvents } from "../../runtime/store/helpers.ts"
 import { addHuman, bearer, giveDevice, makeOffice, type Reply, request, served } from "../helpers.ts"
 
@@ -549,6 +550,64 @@ test("a provider OpenCorp doesn't know, or a model Yian won't take, is refused s
   expect(await refused({ provider: "openai", model: "gpt 5" })).toEqual([422, { error: "invalid_connection", message: model }])
   expect(checks.calls).toEqual([])
 })
+
+test("ollama and vllm need no key, as onboard takes them; any other provider does", async () => {
+  const { office, sock } = await setup()
+  const owner = await asOwner(office)
+  let r = await post(sock, "/connections", owner, { provider: "ollama", model: "llama3" })
+  expect([r.status, r.json()]).toEqual([
+    200,
+    { name: "ollama", provider: "ollama", method: "none", model: "llama3", default: false },
+  ])
+  r = await post(sock, "/connections", owner, { provider: "vllm", api_key: null, model: "qwen" })
+  expect([r.status, (r.json() as { method: string }).method]).toEqual([200, "none"])
+  r = await post(sock, "/connections", owner, { provider: "openai" })
+  expect([r.status, r.json()]).toEqual([
+    422,
+    { error: "invalid_connection", message: "api_key is missing; openai needs a key" },
+  ])
+})
+
+test("an endpoint Yian won't take is refused naming the endpoint, the field the request gave", async () => {
+  const { office, sock } = await setup()
+  const owner = await asOwner(office)
+  for (const endpoint of ["ftp://gw.example/v1", "http://gw.example/v1", "https://gw.example/v1?x=1"]) {
+    const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, endpoint, model: "m" })
+    const { error, message } = r.json() as { error: string; message: string }
+    expect([r.status, error, message.startsWith("endpoint "), message.includes("base_url")]).toEqual([
+      422,
+      "invalid_connection",
+      true,
+      false,
+    ])
+  }
+  onlyOffice(office)
+})
+
+test("a login that can't be held to be checked is a 409, in words that name no file", async () => {
+  const { office, sock, lines } = await setup()
+  const owner = await asOwner(office)
+  const add = spyOn(ConnectionStore.prototype, "add").mockRejectedValueOnce(storageError())
+  onTestFinished(() => add.mockRestore())
+  const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL })
+  expect([r.status, r.json()]).toEqual([409, UNUSABLE])
+  expect(lines.some((l) => l.includes(SIGN_IN_UNHELD))).toBe(true)
+  expect(lines.filter((l) => l.includes(PENDING_PREFIX) || l.includes(SENTINEL))).toEqual([])
+  onlyOffice(office)
+})
+
+/** A real `StorageError` from Yian, whose text names a store's file: one refused as readable by others. */
+function storageError(): unknown {
+  const file = path.join(tempDir(), "auth.json")
+  fs.writeFileSync(file, "{}", { mode: 0o644 })
+  try {
+    new ConnectionStore(file).list()
+  } catch (error) {
+    if (isStorageError(error)) return error
+    throw error
+  }
+  throw new Error("the store was read")
+}
 
 test("an endpoint is only for azure or openai", async () => {
   const { office, sock } = await setup()

@@ -93,8 +93,8 @@ export interface Where {
   readonly credentials?: readonly string[]
 }
 
-/** Paths whose contents are credentials, as globs over a path's folders: `**` is any folders, none included, and
- *  `*` stays inside one name; `except` names files a literal path may name without counting, and `at` is where the
+/** Paths whose contents are credentials, as globs over a path's folders: `**` is any folders, none included, `*`
+ *  stays inside one name, and a leading `~` is any home; `except` names files a literal path may name without counting, and `at` is where the
  *  file or folder usually lives, for a read of a folder above it. `$NAME` is a variable that names one. A command
  *  that names one, even a read-only one, asks the owner in every mode and dontAsk refuses it: nothing scrubs what
  *  the model sees, and the SSH-only profile lets ssh read `~/.ssh`.
@@ -138,7 +138,8 @@ export const CREDENTIALS: readonly {
   { path: "$OPENCORP_HOME" },
   // Yian's own stores of the owner's model logins, which a harness or the yian command may have saved.
   { path: "**/.config/yian/auth.json", at: "~/.config/yian/auth.json" },
-  { path: "**/.yian/**", at: "~/.yian" },
+  // Only the home's: a `.yian` folder elsewhere, as in a company repo's memory, holds no login.
+  { path: "~/.yian/**", at: "~/.yian" },
   { path: "$YIAN_AUTH_FILE" },
 ]
 /** The folders that hold every home: a read of one reads them all. */
@@ -1974,7 +1975,12 @@ function credentialPath(word: string, cwd?: string, marked: readonly string[] = 
   return CREDENTIALS.some(({ path: pattern, except }) => {
     if (pattern.startsWith("$")) return word.includes(pattern) || word.includes(`\${${pattern.slice(1)}`)
     if (literal && !/[*?[{]/.test(name) && except?.some((e) => overlap(name, e.toLowerCase()))) return false
-    return couldMatch(path, pattern.toLowerCase().split("/"), true)
+    const parts = pattern.toLowerCase().split("/")
+    if (parts[0] !== "~") return couldMatch(path, parts, true)
+    // In a home: the path may reach it there, and a literal part of the path names the rest, as a home alone doesn't.
+    const rest = parts.slice(1)
+    const homes = [["~"], ...HOMES.map((home) => home.toLowerCase().split("/"))]
+    return homes.some((home) => couldMatch(path, [...home, ...rest], false)) && couldMatch(path, ["**", ...rest], true)
   })
 }
 

@@ -293,7 +293,7 @@ async function sweepOnStart(office: Office, log: ReturnType<typeof officeLogger>
  *  type, and never stops the start. */
 function sweepSignIns(office: Office, log: ReturnType<typeof officeLogger>): void {
   try {
-    const removed = office.connections.sweepPending()
+    const removed = office.connections.sweepPending(log("WARNING", "opencorp.daemon.main"))
     if (removed > 0) {
       const what = `${removed} sign-in${removed === 1 ? "" : "s"}`
       log("INFO", "opencorp.daemon.main")(`removed ${what} left unfinished in office/connections`)

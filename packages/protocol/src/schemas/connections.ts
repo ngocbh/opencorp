@@ -48,7 +48,8 @@ export type SetModelRequest = z.input<typeof SetModelRequest>
 /** A new API-key connection. The office never echoes it: a 422 names fields only. */
 export const AddConnectionRequest = z.strictObject({
   provider: z.string(),
-  api_key: z.string().min(1),
+  /** Every provider's but ollama's and vllm's, which may run with none. */
+  api_key: z.string().min(1).nullable().default(null),
   /** Azure: the resource name or URL. provider openai: an OpenAI-compatible base URL. */
   endpoint: z.string().nullable().default(null),
   model: z.string().nullable().default(null),

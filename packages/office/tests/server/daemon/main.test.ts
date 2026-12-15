@@ -1142,12 +1142,14 @@ test("build office prunes orphan pins on start", async () => {
   expect(fs.existsSync(orphan)).toBe(false)
 })
 
-/** A sign-in a crash left waiting in the office's connections folder: a folder of its own holding a store with a
- *  key, whose lock no one holds. Its folder. */
+/** A sign-in a crash left waiting in the office's connections folder a minute ago: a folder of its own holding a
+ *  store with a key, whose lock no one holds. Its folder. */
 async function leftPending(paths: OfficePaths): Promise<string> {
   const folder = fs.mkdtempSync(path.join(new Connections(paths.office).ensureDir(), PENDING_PREFIX))
   const credentials = new ApiKeyCredentials("sk-ant-left-0123456789")
   await new ConnectionStore(path.join(folder, STORE_FILE)).add("lan", { provider: "anthropic", credentials, model: "m" })
+  const then = new Date(Date.now() - 60_000)
+  fs.utimesSync(folder, then, then)
   return folder
 }
 
