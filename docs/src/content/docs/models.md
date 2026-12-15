@@ -73,8 +73,8 @@ model, in USD per million tokens. `opencorp doctor` shows each connection's id.
 { "<connection id>": { "claude-sonnet-4-5": { "input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75 } } }
 ```
 
-Prices given with `--provider-stdin` or when a connection is added are saved there. Removing a connection removes
-its prices.
+Prices given to `opencorp init` or `opencorp onboard` with `--provider-stdin` are saved there. `/connect` takes none:
+add a connection's prices to the file by hand. Removing a connection removes its prices.
 
 A call to a model neither the file nor models.dev lists is unpriced: it counts $0, toward the cost cap too. A chat
 whose calls are all unpriced shows a dash for its cost, and one switched to such a model partway shows what its

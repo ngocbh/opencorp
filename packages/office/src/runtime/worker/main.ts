@@ -354,8 +354,9 @@ function waitingFields(log: string): Frame {
 /** Whether an `advance` that threw `error` was refused before it appended anything, so the office may start a fresh
  *  run in its place: a yian refusal (each is a `RangeError`: `LoadError`, `DefaultsMismatchError`, a resume refusal
  *  such as a memory whose settings differ from the recorded ones) and nothing of its own appended. Not a refused
- *  rebind (`RebindRefused`): the office asked to move the run to another connection, and a fresh run in its place
- *  would lose it. A job that forgot the run's connections can't reach here: the `Job` requires them. */
+ *  rebind (`RebindRefused`): the office asks for no rebind yet, so none comes now, but one would mean it asked to move
+ *  the run to another connection, and a fresh run in its place would lose that. A job that forgot the run's
+ *  connections can't reach here: the `Job` requires them. */
 export function notResumed(error: unknown, appended: boolean): boolean {
   return error instanceof RangeError && !(error instanceof RebindRefused) && !appended
 }
