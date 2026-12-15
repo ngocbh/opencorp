@@ -370,7 +370,7 @@ test("on Linux, an employee whose folder is read-only is refused Claude Code, sa
   expect(session.status).toBe("idle")
 })
 
-test("an employee with a host list starts Claude Code with no network, and one whose network is on is refused", async () => {
+test("an employee with a host list starts Claude Code held to it, and one whose network is on starts it with every host", async () => {
   const files = (network: unknown) => ({
     "people/minh/person.yaml": person("minh", {
       tools: ["yian", "claude"],
@@ -379,15 +379,19 @@ test("an employee with a host list starts Claude Code with no network, and one w
   })
   const listed = makeClaude({ files: files({ hosts: ["registry.npmjs.org"], localhost: true }) })
   await started(listed)
-  expect(starts(listed)[0]!.flags!.settings.sandbox.network).toEqual({ allowedDomains: [], strictAllowlist: true })
+  expect(starts(listed)[0]!.flags!.settings.sandbox.network).toEqual({
+    allowedDomains: ["registry.npmjs.org"],
+    strictAllowlist: true,
+    allowLocalBinding: true,
+  })
 
   const on = makeClaude({ files: files(true) })
-  const chat = await chatOf(on)
-  const id = "01JA1H0000000000000000CA05"
-  const error = await on.sessions.startInstrument(chat, id, { observer: new Heard(), label, owner: "ngocbh" }).catch((e) => e)
-  expect(error).toMatchObject({ status: 422, code: "start_failed" })
-  expect(error.message).toContain("turns the network on")
-  expect(starts(on)).toEqual([])
+  await started(on)
+  expect(starts(on)[0]!.flags!.settings.sandbox.network).toEqual({
+    allowedDomains: ["*"],
+    strictAllowlist: true,
+    allowLocalBinding: true,
+  })
 })
 
 test("an employee who doesn't use the claude harness is refused, and no session is made", async () => {

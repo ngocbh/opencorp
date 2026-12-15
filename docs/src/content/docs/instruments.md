@@ -152,7 +152,8 @@ work in the shell.
 ### The shell's network
 
 `network` in `harness_policy` is `false` (no network, the default), `true` (every host), or a list of hosts. A list
-holds your employee's shell and [their Codex](#a-list-of-hosts-in-codex); their Claude Code gets no network with one.
+holds your employee's shell, [their Codex](#a-list-of-hosts-in-codex) and
+[their Claude Code](#a-list-of-hosts-in-claude-code).
 
 ```yaml
 harness_policy:
@@ -186,7 +187,8 @@ harness_policy:
 
 The company's lint refuses an entry with a scheme, a path, a space or a bad port, a `*` anywhere but a leading `*.`, a
 wildcard over a whole top-level domain (`*.com`), and an entry listed twice. It warns about a listed address on your
-machine or network, about `localhost: true`, and about what a list doesn't do in your employee's Codex or Claude Code.
+machine or network, about `localhost: true`, and about what a list does differently in your employee's Codex or Claude
+Code.
 
 #### A list of hosts in Codex
 
@@ -201,6 +203,18 @@ from the shell in two ways:
 That proxy is Codex's `network_proxy` feature. A session starts only once Codex says the feature is on, since without
 it commands would reach every host. Codex would also add your own `[features.network_proxy]` settings to the list, so
 while your `~/.codex/config.toml` has any there but `enabled`, the session doesn't start or takes no message.
+
+#### A list of hosts in Claude Code
+
+Claude Code holds its commands to the list with its own proxy, and refuses an unlisted host without asking you. It
+differs from the shell in three ways:
+
+- **A listed name can reach your private network.** A name that resolves to a private address, such as `192.168.1.10`,
+  is reached; one that resolves to your machine's loopback is refused. List only names whose DNS you trust.
+- **Most programs can't reach a listed local address.** Claude Code tells programs to skip its proxy for addresses such
+  as `127.0.0.1:5432` or `10.0.0.7`, and its sandbox blocks them from connecting directly.
+- **`localhost: true`** reaches every service on your machine's loopback on macOS, as in the shell. On Linux a command
+  reaches only a server it started itself.
 
 ## Tool modules
 
@@ -293,7 +307,7 @@ session by name and its next message continues it, so the work goes on where it 
 ```yaml
 harness_policy:
   sandbox: workspace-write   # they may write the project folder; read-only by default
-  network: false             # or true, or a list of hosts (not in Claude Code)
+  network: false             # or true (every host), or a list of hosts
   folders:                   # extra folders, each read-only or writable
     - { path: ~/.cargo, access: read }
     - { path: ~/miniconda3/envs/ml, access: write }
@@ -329,9 +343,8 @@ sessions and agent view are off. Only a `/login` sign-in
 reaches it: an API key in your shell or your settings doesn't. OpenCorp passes it your `~/.claude/CLAUDE.md` and the
 project's `CLAUDE.md` (at the folder and at its repository's root, or its `AGENTS.md` when there's none) as text; an `@`
 import in them isn't followed. It doesn't take messages from your other Claude Code sessions, and can't message or list
-them. Claude Code doesn't hold commands to a network that's on, so an employee whose permission turns it on can't start
-it. On Linux its sandbox fails every command in a folder your employee may only read, so an employee whose
-`harness_policy` keeps the folder read-only can't start it either: make it `workspace-write`, or have them use Codex.
+them. On Linux its sandbox fails every command in a folder your employee may only read, so an employee whose
+`harness_policy` keeps the folder read-only can't start it: make it `workspace-write`, or have them use Codex.
 `opencorp doctor` names them.
 
 Claude Code also refuses a command it can't check before it runs, such as one with a `( )` group or a `$(…)`
@@ -468,10 +481,11 @@ GitHub's server.
   where the sockets of your tmux, ssh-agent and desktop session live. Whether its Linux sandbox also blocks
   connecting to a socket elsewhere is unchecked.
 - **The network.** On, Codex's commands get your machine's network: services on localhost and abstract Unix sockets,
-  which can act as you, your LAN, and a cloud machine's metadata endpoint. With a
-  [list of hosts](#the-shells-network) they reach those hosts, and can send them anything they can read. Claude Code
-  won't start with the network on, and its commands get none with a list. Off, commands get none, and the harness still
-  reaches its own model.
+  which can act as you, your LAN, and a cloud machine's metadata endpoint. Claude Code's reach every host through its
+  proxy, your LAN included, and on macOS every service on localhost. With a [list of hosts](#the-shells-network) both
+  reach those hosts, and Claude Code's also a listed name
+  [on your private network](#a-list-of-hosts-in-claude-code). Commands can send any host they reach anything they can
+  read. Off, commands get none, and the harness still reaches its own model.
 - **No `/tmp`.** Commands get only their own temp folder, so a tool that writes to `/tmp` fails unless a listed
   folder covers where it writes. You can't list `/tmp` itself ([What an employee may touch](#what-an-employee-may-touch)).
 - **Project config.** Only the `.codex/`, `.agents/` and `.claude/` at the top of the project folder and its

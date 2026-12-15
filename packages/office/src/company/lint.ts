@@ -6,7 +6,7 @@ import { type ComposedFlow, FileMemory, inputSchema, LoadError, memoryUses } fro
 import { loadSkillDir, type Skill, SkillError } from "@ngocbh/yian/skills"
 import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
-import { codexDomains, isLocalRule, parseGrant, showRule } from "../util/hosts.ts"
+import { codexDomains, isLocalRule, loopbackTargets, parseGrant, showRule } from "../util/hosts.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
 import {
   errno, fillingIdOf, FlowOutsideRepo, loadConfined, MAX_MODULE_FILE, outsideRoot,
@@ -851,9 +851,11 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
 
 /** Each entry of a person's host list (`harness_policy.network.hosts`) parses (`parseGrant`): one that doesn't grants
  *  nothing. Warnings: a listed local or private literal reaches a service on the owner's machine or network,
- *  `localhost: true` reaches every loopback service on macOS, the proxy's port of every other session included; Claude
- *  Code gets no network for a person with a list; and for one who uses Codex, an entry with a port grants nothing there
- *  (`codexDomains`), and with `localhost: true` Codex lets a listed name resolve to a private address. */
+ *  `localhost: true` reaches every loopback service on macOS, the proxy's port of every other session included; for a
+ *  person who uses Claude Code, most programs there can't reach a local or private literal (a loopback one only on
+ *  Linux, with `localhost: true`), and a listed name may resolve to a private address; and for one who uses Codex, an
+ *  entry with a port grants nothing there (`codexDomains`), and with `localhost: true` Codex lets a listed name resolve
+ *  to a private address. */
 function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
     const network = person.harness_policy?.network
@@ -871,8 +873,17 @@ function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
         + " loopback, the office's and other employees' included, and the hosts on other employees' lists", "warning")
     }
     if (person.tools.includes("claude")) {
-      yield repoIssue(file, "person.network_claude_offline", `the host list doesn't reach @${handle}'s Claude Code:`
-        + " Claude Code gets no network", "warning")
+      const loopback = new Set(loopbackTargets(grant).map((target) => target.address))
+      for (const rule of grant.rules.filter(isLocalRule)) {
+        // With localhost: true, macOS lets its commands reach the owner's loopback directly.
+        const where = grant.localhost && rule.kind === "ip" && loopback.has(rule.address) ? " on Linux" : ""
+        yield repoIssue(file, "person.network_claude_local", `host ${JSON.stringify(showRule(rule))} is out of reach${where}`
+          + ` for most programs in @${handle}'s Claude Code, which has them skip its proxy for local addresses`, "warning")
+      }
+      if (grant.rules.some((rule) => rule.kind !== "ip")) {
+        yield repoIssue(file, "person.network_claude_private", `@${handle}'s Claude Code also reaches a listed name`
+          + " that resolves to a private address, on your network", "warning")
+      }
     }
     if (!person.tools.includes("codex")) continue
     const { dropped } = codexDomains(grant)

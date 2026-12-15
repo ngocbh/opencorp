@@ -67,8 +67,8 @@ export function employeePermission(
 }
 
 /** A person's network, from their `harness_policy.network`: `true`, `false`, or the grant of their host list's valid
- *  entries. A list that grants no host and no `localhost` is `false`, the same sandbox as no network. Their terminal
- *  and Codex are held to a grant; Claude Code gets no network with one (`claudeStart`). */
+ *  entries. A list that grants no host and no `localhost` is `false`, the same sandbox as no network. Their terminal,
+ *  Codex and Claude Code are each held to a grant. */
 export function personNetwork(policy: Pick<HarnessPolicy, "network"> | null | undefined): boolean | HostGrant {
   const network = policy?.network
   if (typeof network !== "object") return network === true

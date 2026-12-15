@@ -8,7 +8,7 @@
  *  already trusts it (the load then refuses). */
 import fs from "node:fs"
 import path from "node:path"
-import { type HostGrant, codexDomains } from "../../util/hosts.ts"
+import { type HostGrant, codexDomains, showRule } from "../../util/hosts.ts"
 import { MCP_CWD } from "./harness_temp.ts"
 import {
   checkClearOf,
@@ -93,8 +93,8 @@ export function systemPath(): string[] {
  *  are all denied, but what a listed folder covers; the session's folder and temp folder (`allowRead`) are re-opened
  *  inside them. macOS's per-user temp folders are under `/var/folders`.
  *
- *  - When the network may be on, `/run/systemd/resolve` must be re-allowed: `/etc/resolv.conf` often links to its
- *    stub, the local DNS resolver.
+ *  - `/run/systemd/resolve`, whose stub `/etc/resolv.conf` often links to, stays denied with a network too:
+ *    Claude Code's proxy resolves names outside the sandbox, so commands need no resolver.
  *  - Unverified with a real Claude Code: that the temp folder, an `allowRead` under the `/tmp` deny, works, and that
  *    the sandbox's proxy bridge puts its sockets in the session's temp folder (its `TMPDIR`), not in `/tmp`. */
 const SOCKET_ROOTS: readonly string[] = [
@@ -290,18 +290,14 @@ export function mcpServersOff(defined: readonly string[]): Record<string, { enab
  *  Its Bash sandbox reads everything but `denyRead` (where `allowRead` re-opens a folder), and can always write its
  *  working folders (its own, and each `--add-dir` folder: the listed folders and the temp folder), with `denyWrite`
  *  winning over every write allow; its own file tools are held by its permission rules, not the OS, so its `Read`
- *  denies mirror the folders denied by name. Its commands get no network, under a host list too. Throws as
- *  `checkPermission` does, and for the network on: its sandbox takes only a list of allowed hosts, and no setting that
- *  allows every host has been checked against a real Claude Code. */
+ *  denies mirror the folders denied by name. Its commands get the network `claudeNetwork` opens. Throws as
+ *  `checkPermission` does. */
 export function claudeStart(p: EmployeePermission): {
   settings: Record<string, unknown>
   addDirs: string[]
   env: Record<string, string>
 } {
   const c = checked(p)
-  if (c.network === true) {
-    throw new Error("Claude Code with the network on isn't supported yet: its sandbox can't allow every host")
-  }
   const covered = (denied: string) => c.folders.some((folder) => within(denied, folder.path))
   // A Read deny beats any allow, so a denied folder holding a folder Claude Code may read isn't mirrored.
   const opened = [c.workspace, c.tmpdir, ...c.folders.map((folder) => folder.path)]
@@ -336,7 +332,7 @@ export function claudeStart(p: EmployeePermission): {
           ...c.held.map((held) => held.path),
         ],
       },
-      network: { allowedDomains: [], strictAllowlist: true },
+      network: claudeNetwork(c.network),
     },
     permissions: {
       blockReadsOutsideWorkingDirectories: true,
@@ -379,6 +375,31 @@ export function claudeStart(p: EmployeePermission): {
   // `--add-dir` toward the block (not an `additionalDirectories` in `--settings`), and with no settings source
   // (`--setting-sources=`) load no skills, commands or agents from such a folder, as the writable listed ones rely on.
   return { settings, addDirs: [...c.folders.map((folder) => folder.path), c.tmpdir], env }
+}
+
+/** The `network` of Claude Code's sandbox: none, every host (`*`) and the owner's loopback, or a grant's entries as
+ *  listed. Claude Code's own proxy holds it, and refuses any other host without asking (`strictAllowlist`). A grant
+ *  differs from the terminal's in two entries:
+ *
+ *  - A listed name that resolves to a private address is connected, and no setting stops it; one that resolves to
+ *    loopback is refused.
+ *  - A local literal is out of most programs' reach: Claude Code's `NO_PROXY` has them connect to it directly, which
+ *    the sandbox blocks.
+ *
+ *  `allowLocalBinding` lets commands bind and reach the owner's loopback on macOS. On Linux it does nothing: the
+ *  sandbox has a loopback of its own there. */
+function claudeNetwork(network: boolean | HostGrant): {
+  allowedDomains: string[]
+  strictAllowlist: true
+  allowLocalBinding?: true
+} {
+  if (network === false) return { allowedDomains: [], strictAllowlist: true }
+  if (network === true) return { allowedDomains: ["*"], strictAllowlist: true, allowLocalBinding: true }
+  return {
+    allowedDomains: network.rules.map(showRule),
+    strictAllowlist: true,
+    ...(network.localhost ? { allowLocalBinding: true } : {}),
+  }
 }
 
 /** Claude Code's `denyWrite` entries for a kept path. While a command runs, its Linux sandbox holds a missing path with
