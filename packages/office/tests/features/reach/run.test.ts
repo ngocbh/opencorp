@@ -8,10 +8,10 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
-import { ApiKeyCredentials } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { OFFICE } from "@opencorp/protocol"
 import { providerSecrets } from "../../../src/models/check.ts"
-import { STORE_FILE } from "../../../src/models/connections.ts"
+import { PENDING_PREFIX, STORE_FILE } from "../../../src/models/connections.ts"
 import { Provider } from "../../../src/models/provider.ts"
 import { hqConnections } from "../../../src/features/reach/provider.ts"
 import { Learning } from "../../../src/features/reach/learning.ts"
@@ -533,6 +533,19 @@ test("a replay reads no model connection", async () => {
   fs.writeFileSync(path.join(paths.connections, STORE_FILE), "{nope", { mode: 0o000 })
   const v = await connected(dir, fake, { signIn: false, open: false })
   expect(v.prompter.seen).toEqual([])
+  v.sigint()
+  expect(await v.done).toBe(0)
+})
+
+test("a visit's start removes the sign-ins a crash left in hq's connections, and says how many, naming none", async () => {
+  const { dir, fake, paths } = await approvedHome({}, { signed_in_at: new Date().toISOString() })
+  fs.mkdirSync(paths.connections, { mode: 0o700 })
+  const left = fs.mkdtempSync(path.join(paths.connections, PENDING_PREFIX))
+  const credentials = new ApiKeyCredentials("sk-ant-left-0123456789")
+  await new ConnectionStore(path.join(left, STORE_FILE)).add(OFFICE, { provider: "anthropic", credentials, model: "m" })
+  const v = await connected(dir, fake, { signIn: false, open: false })
+  expect(fs.existsSync(left)).toBe(false)
+  expect(v.prompter.seen).toEqual([`Removed 1 sign-in left unfinished in ${paths.connections}.`])
   v.sigint()
   expect(await v.done).toBe(0)
 })

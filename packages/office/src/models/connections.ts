@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { AuthError, ConnectionStore, type Credentials, type SavedConnection } from "@ngocbh/yian/llm_clients"
+import { type FileLock, FileLockError, isLocked, lockFile } from "@ngocbh/yian/platform"
 import { type Connection, OFFICE } from "@opencorp/protocol"
 import { z } from "zod"
 import { connectionFields } from "../runtime/worker/job.ts"
@@ -21,6 +22,9 @@ export const NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 
 /** The start of the name of a folder a login waits in while it is checked (`PendingLogin`). */
 export const PENDING_PREFIX = ".pending-"
+
+/** The lock a waiting login's process holds in its folder until it removes the folder: free, the login was left. */
+export const PENDING_LOCK = "pending.lock"
 
 /** The store's file in office/connections. */
 export const STORE_FILE = "auth.json"
@@ -116,19 +120,48 @@ export function runConnections(provider: Pick<Provider, "store">): {
 }
 
 /**
+ * The folders of the logins left waiting in the connections folder `dir`: a crash or a kill ended the process that
+ * held their lock (`PENDING_LOCK`), and each may hold a key or tokens. None when `dir` is missing. Throws as `fs` and
+ * Yian's `isLocked` do.
+ */
+export function leftSignIns(dir: string): string[] {
+  return pendingFolders(dir).filter((folder) => !isLocked(path.join(folder, PENDING_LOCK)))
+}
+
+/** The folders in `dir` a login waits in (`PENDING_PREFIX`), sorted; not a file or a link of that name. */
+function pendingFolders(dir: string): string[] {
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return []
+    throw error
+  }
+  return names
+    .filter((name) => name.startsWith(PENDING_PREFIX))
+    .map((name) => path.join(dir, name))
+    .filter((folder) => fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() === true)
+    .sort()
+}
+
+/**
  * A login saved alone in a store of its own, in a private folder of its own, so it can be checked before it is saved
  * to the office's store (`Connections.addFrom`). The folder is made inside the connections folder it is for, which
- * sandboxes and the command reader keep shells out of as they keep them from the store. `remove` deletes the folder;
- * a subscription's copy shares its refresh token with the one saved from it, so it isn't used after.
+ * sandboxes and the command reader keep shells out of as they keep them from the store. Its process holds the
+ * folder's lock (`PENDING_LOCK`) until `remove` deletes the folder, so a folder whose lock is free was left by a crash
+ * (`Connections.sweepPending`). A subscription's copy shares its refresh token with the one saved from it, so it
+ * isn't used after.
  */
 export class PendingLogin {
   readonly store: ConnectionStore
   readonly name: string
   readonly #folder: string
+  readonly #lock: FileLock
 
-  private constructor(folder: string, name: string) {
+  private constructor(folder: string, name: string, lock: FileLock) {
     this.#folder = folder
     this.name = name
+    this.#lock = lock
     this.store = new ConnectionStore(path.join(folder, STORE_FILE))
   }
 
@@ -137,7 +170,14 @@ export class PendingLogin {
    *  use; the message names no value. */
   static async create(login: Login, name: string, dir: string): Promise<PendingLogin> {
     const folder = fs.mkdtempSync(path.join(dir, PENDING_PREFIX))
-    const pending = new PendingLogin(folder, name)
+    let lock: FileLock
+    try {
+      lock = lockFile(path.join(folder, PENDING_LOCK), { private: true })
+    } catch (error) {
+      fs.rmSync(folder, { recursive: true, force: true })
+      throw error
+    }
+    const pending = new PendingLogin(folder, name, lock)
     try {
       await pending.store.add(name, {
         provider: login.provider,
@@ -171,9 +211,13 @@ export class PendingLogin {
     })
   }
 
-  /** Deletes the store and its folder. */
+  /** Deletes the store and its folder, then frees the folder's lock. */
   remove(): void {
-    fs.rmSync(this.#folder, { recursive: true, force: true })
+    try {
+      fs.rmSync(this.#folder, { recursive: true, force: true })
+    } finally {
+      this.#lock.release()
+    }
   }
 }
 
@@ -365,6 +409,33 @@ export class Connections {
         throw storeError(error)
       }
     })
+  }
+
+  /**
+   * Removes the logins a crash or a kill left waiting in the connections folder (`leftSignIns`), each with a key or
+   * tokens; one whose process still holds its lock is in progress and stays. Returns how many it removed. Throws as
+   * `fs` does, and Yian's `lockFile` for a lock that isn't safe to take; a missing folder holds none.
+   */
+  sweepPending(): number {
+    let removed = 0
+    for (const folder of pendingFolders(this.dir)) {
+      let lock: FileLock
+      try {
+        lock = lockFile(path.join(folder, PENDING_LOCK), { private: true })
+      } catch (error) {
+        // In progress, or gone since it was listed.
+        if (error instanceof FileLockError && error.reason === "busy") continue
+        if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") continue
+        throw error
+      }
+      try {
+        fs.rmSync(folder, { recursive: true, force: true })
+        removed++
+      } finally {
+        lock.release()
+      }
+    }
+    return removed
   }
 
   /** office/connections, made 0700 (yian's store refuses a directory others can open). Throws `ProviderError` when it

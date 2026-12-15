@@ -7,6 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { ApiKeyCredentials, ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { isLocked, openSqlite } from "@ngocbh/yian/platform"
 import { readRunIndex, updateRunIndex } from "@ngocbh/yian/run"
 import { now } from "@opencorp/protocol"
@@ -16,7 +17,7 @@ import { Identity, identityPath, writeIdentity } from "../../../src/runtime/auth
 import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import { ChatHarness } from "../../../src/features/chat/harness.ts"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
-import { storePath } from "../../../src/models/connections.ts"
+import { Connections, PENDING_PREFIX, PendingLogin, STORE_FILE, storePath } from "../../../src/models/connections.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { HANDLER_WAIT_MS, trackRequests } from "../../../src/server/http.ts"
@@ -1139,6 +1140,56 @@ test("build office prunes orphan pins on start", async () => {
   expect(prune).toHaveBeenCalled()
   await office.prunePins()
   expect(fs.existsSync(orphan)).toBe(false)
+})
+
+/** A sign-in a crash left waiting in the office's connections folder: a folder of its own holding a store with a
+ *  key, whose lock no one holds. Its folder. */
+async function leftPending(paths: OfficePaths): Promise<string> {
+  const folder = fs.mkdtempSync(path.join(new Connections(paths.office).ensureDir(), PENDING_PREFIX))
+  const credentials = new ApiKeyCredentials("sk-ant-left-0123456789")
+  await new ConnectionStore(path.join(folder, STORE_FILE)).add("lan", { provider: "anthropic", credentials, model: "m" })
+  return folder
+}
+
+/** An office at a new home, built and stopped when the test ends; its log goes to `out`. */
+function startable(out: ReturnType<typeof collect>): { paths: OfficePaths; office: Office } {
+  const paths = new OfficePaths(home())
+  const office = buildOffice(paths, {
+    environ: testEnviron(tempDir()),
+    tools: { git: recordingGit(tempDir()).git },
+    guards: {},
+    write: out.write,
+  })
+  onTestFinished(async () => {
+    try {
+      await office.stop()
+    } finally {
+      office.store.close()
+    }
+  })
+  spyOn(office.models, "warm").mockImplementation(() => new Promise(() => {}))
+  return { paths, office }
+}
+
+test("the office's start removes the sign-ins a crash left waiting, and logs how many, naming none", async () => {
+  const out = collect()
+  const { paths, office } = startable(out)
+  const left = [await leftPending(paths), await leftPending(paths)]
+  await office.start()
+  for (const folder of left) expect(fs.existsSync(folder)).toBe(false)
+  expect(out.text()).toContain("removed 2 sign-ins left unfinished in office/connections")
+  for (const folder of left) expect(out.text()).not.toContain(path.basename(folder))
+})
+
+test("a sign-in in progress as the office starts, as an onboard's, keeps its folder: it holds its lock", async () => {
+  const out = collect()
+  const { paths, office } = startable(out)
+  const login = { provider: "anthropic", credentials: new ApiKeyCredentials("sk-ant-live-0123456789"), model: "m" }
+  const live = await PendingLogin.create(login, "lan", new Connections(paths.office).ensureDir())
+  onTestFinished(() => live.remove())
+  await office.start()
+  expect(fs.existsSync(live.store.path)).toBe(true)
+  expect(out.text()).not.toContain("left unfinished")
 })
 
 test("a failing start sweep does not stop the office start", async () => {

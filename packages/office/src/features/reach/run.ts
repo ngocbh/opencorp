@@ -45,7 +45,7 @@ import {
 } from "./destinations.ts"
 import { Learning } from "./learning.ts"
 import { isTemp, makeDirs, nameProblem, pathProblem, ReachPaths, tempName } from "./paths.ts"
-import { learnProvider } from "./provider.ts"
+import { hqConnections, learnProvider } from "./provider.ts"
 import {
   cleanOutput,
   defaultIncludes,
@@ -317,6 +317,17 @@ export async function visit(options: VisitOptions, deps: VisitDeps): Promise<num
   const lock = takeLock(paths)
   if (lock === null) return alreadyRunning(options, deps, paths, ssh)
   using _lock = lock
+  // What a crash left of a sign-in, with a key or tokens in it; one another visit has in progress holds its lock.
+  try {
+    const removed = hqConnections(paths).sweepPending()
+    if (removed > 0) {
+      deps.prompter.say(`Removed ${removed} sign-in${removed === 1 ? "" : "s"} left unfinished in ${paths.connections}.`)
+    }
+  } catch (error) {
+    // Named by its type, as the office logs it: a lock's error names the folder. The visit goes on.
+    const type = error instanceof Error ? error.name : typeof error
+    deps.error(`opencorp hq: can't remove the sign-ins left unfinished in ${paths.connections} (${type})`)
+  }
   let access: Access | null = null
   if (!learnFirst) {
     try {

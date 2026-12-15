@@ -4,7 +4,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { inspect } from "node:util"
 import { expect, test } from "bun:test"
-import { ApiKeyCredentials, OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, ConnectionStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { lockFile } from "@ngocbh/yian/platform"
 import { OFFICE } from "@opencorp/protocol"
 import {
   azureBaseUrl,
@@ -16,12 +17,16 @@ import {
   ConnectionUnusable,
   configHash,
   type Login,
+  leftSignIns,
+  PENDING_LOCK,
+  PENDING_PREFIX,
   PendingLogin,
   pinHash,
   RunMoved,
   runConnections,
   runRecord,
   runSecrets,
+  STORE_FILE,
   storePath,
 } from "../../src/models/connections.ts"
 import { type Price, Provider, ProviderError } from "../../src/models/provider.ts"
@@ -103,6 +108,40 @@ function writeCatalog(office: string, providers: Record<string, Record<string, P
 
 const summarized = (reasoning: Record<string, unknown> = {}) => ({
   openai: { reasoning: { ...reasoning, summary: "auto" } },
+})
+
+/** A sign-in a crash left waiting in `c`'s folder: a folder of its own holding a store with a key, and its lock held
+ *  by no one (with `withLockFile`, the lock's file is there, as one taken and freed leaves it). */
+async function crashedSignIn(c: Connections, withLockFile = false): Promise<string> {
+  const folder = fs.mkdtempSync(path.join(c.ensureDir(), PENDING_PREFIX))
+  await new ConnectionStore(path.join(folder, STORE_FILE)).add("lan", anthropic(OTHER_KEY))
+  if (withLockFile) lockFile(path.join(folder, PENDING_LOCK), { private: true }).release()
+  return folder
+}
+
+test("sweepPending removes the sign-ins a crash left waiting, key and all, and leaves one in progress", async () => {
+  const office = officeDir()
+  const c = new Connections(office)
+  // No folder yet: nothing to remove.
+  expect(c.sweepPending()).toBe(0)
+  await save(c, OFFICE, anthropic(), { replace: true })
+  const left = [await crashedSignIn(c), await crashedSignIn(c, true)]
+  // One in progress holds its lock until it is removed.
+  const live = await PendingLogin.create(chatgpt(), "chatgpt", c.dir)
+  // A file and a link that only share the prefix are the doctor's to name, not the sweep's to remove.
+  fs.writeFileSync(path.join(c.dir, `${PENDING_PREFIX}note`), "")
+  fs.symlinkSync(left[0]!, path.join(c.dir, `${PENDING_PREFIX}link`))
+  const kept = fs.readdirSync(c.dir).filter((name) => !left.includes(path.join(c.dir, name))).sort()
+  expect(leftSignIns(c.dir)).toEqual(left.sort())
+  expect(c.sweepPending()).toBe(2)
+  expect(fs.readdirSync(c.dir).sort()).toEqual(kept)
+  expect(leftSignIns(c.dir)).toEqual([])
+  expect(c.store.require(OFFICE).provider).toBe("anthropic")
+  // The one in progress goes on, and its removal frees its lock.
+  expect(await c.addFrom(live, { name: "chatgpt" })).toBe("chatgpt")
+  live.remove()
+  expect(fs.existsSync(path.dirname(live.store.path))).toBe(false)
+  expect(c.sweepPending()).toBe(0)
 })
 
 test("a login saved through a store of its own lands in office/connections/auth.json, 0600 in a 0700 folder", async () => {

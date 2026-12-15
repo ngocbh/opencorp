@@ -16,6 +16,7 @@ import { OFFICE } from "@opencorp/protocol"
 import {
   connectionLabel,
   Connections,
+  leftSignIns,
   PENDING_PREFIX,
   PRICES_FILE,
   STORE_FILE,
@@ -301,6 +302,28 @@ function oldFilesCheck(paths: OfficePaths): Check | null {
     name: "old files",
     status: "warn",
     detail: `an older OpenCorp left ${old.join(", ")}, which this one doesn't read and which may hold keys; ${REINIT}`,
+  }
+}
+
+/** The sign-ins a crash or a kill left unfinished in office/connections and hq/connections (`leftSignIns`), each with
+ *  its key or tokens, named; null when there are none. A folder that can't be listed is skipped: the office's
+ *  connections line says why. */
+function leftSignInsCheck(paths: OfficePaths): Check | null {
+  const left = [path.join(paths.office, "connections"), path.join(paths.home, "hq", "connections")].flatMap((dir) => {
+    try {
+      return leftSignIns(dir)
+    } catch (error) {
+      if (errnoCode(error) === undefined && sqliteErrorCode(error) === undefined) throw error
+      return []
+    }
+  })
+  if (left.length === 0) return null
+  return {
+    name: "unfinished sign-ins",
+    status: "warn",
+    detail:
+      `${left.join(", ")} hold sign-ins that never finished, each with its key or tokens; they're safe to delete, and ` +
+      "the office, or `opencorp hq` for hq's, removes them when it starts",
   }
 }
 
@@ -1719,6 +1742,8 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
   if (logins !== null) found.push(logins)
   const old = oldFilesCheck(paths)
   if (old !== null) found.push(old)
+  const unfinished = leftSignInsCheck(paths)
+  if (unfinished !== null) found.push(unfinished)
   const added = connectionsCheck(paths, lstat)
   if (added !== null) found.push(added)
   const prices = await pricesCheck(paths)

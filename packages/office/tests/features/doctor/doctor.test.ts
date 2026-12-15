@@ -19,7 +19,7 @@ import { Launch, launch } from "../../../src/runtime/service/launch.ts"
 import * as launchd from "../../../src/runtime/service/launchd.ts"
 import { sameProcess, startTime } from "../../../src/util/proc.ts"
 import { SET_UP } from "../../../src/features/setup/onboard.ts"
-import { PRICES_FILE, STORE_FILE } from "../../../src/models/connections.ts"
+import { PENDING_PREFIX, PendingLogin, PRICES_FILE, STORE_FILE } from "../../../src/models/connections.ts"
 import type { ConnectionInput } from "../../../src/testing/fake_llm.ts"
 import * as service from "../../../src/runtime/service/service.ts"
 import { installPaths } from "../../../src/runtime/service/programs.ts"
@@ -334,6 +334,34 @@ test("a key whose model has no price warns that its chats count nothing toward a
   fs.rmSync(prices)
   await saveProvider(paths, { ...house, model: "claude-haiku-4-5" })
   expect(byName(await runChecks(dir, paths)).prices).toBeUndefined()
+})
+
+/** A sign-in a crash left unfinished in the connections folder `dir`: a folder of its own holding a store with a key,
+ *  whose lock no one holds. Its folder. */
+async function crashedSignIn(dir: string): Promise<string> {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const folder = fs.mkdtempSync(path.join(dir, PENDING_PREFIX))
+  await new ConnectionStore(path.join(folder, STORE_FILE)).add("lan", PROVIDER)
+  return folder
+}
+
+test("sign-ins a crash left unfinished, the office's and hq's, are named as safe to delete; one in progress isn't", async () => {
+  const dir = tempDir()
+  const paths = await onboarded(dir, PROVIDER)
+  const office = path.join(paths.office, "connections")
+  expect(byName(await runChecks(dir, paths))["unfinished sign-ins"]).toBeUndefined()
+  const left = [await crashedSignIn(office), await crashedSignIn(path.join(paths.home, "hq", "connections"))]
+  const live = await PendingLogin.create(PROVIDER, "kai", office)
+  onTestFinished(() => live.remove())
+  const got = byName(await runChecks(dir, paths))
+  expect(got["unfinished sign-ins"]).toEqual({
+    name: "unfinished sign-ins",
+    status: "warn",
+    detail:
+      `${left.join(", ")} hold sign-ins that never finished, each with its key or tokens; they're safe to delete, and ` +
+      "the office, or `opencorp hq` for hq's, removes them when it starts",
+  })
+  expect(got.connections!.status).toBe("ok")
 })
 
 test("a subscription whose model has no price doesn't warn: it pays nothing and only loses its estimate", async () => {

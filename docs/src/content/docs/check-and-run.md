@@ -32,6 +32,10 @@ read; doctor names any left behind. To move on, start clean as above, then add y
 (`opencorp init` asks for the office's, `/connect` adds the others) and sign in to ChatGPT again.
 Delete the old files: they may still hold a key.
 
+A sign-in is checked in a `.pending-` folder beside the store before it's saved. One that a crash
+cut off leaves its folder, with the key or tokens in it. The office removes these when it starts,
+and `opencorp hq` removes hq's; doctor names any it finds, and they're safe to delete.
+
 Your company repo keeps its own copy of the flows your employees' chats run, in `shared/flows/`, as `opencorp init`
 wrote them; an update doesn't change them. To take an update's flows, start clean as above, or copy
 `packages/office/src/company/template/shared/flows/` from OpenCorp's repo into your company repo and commit them. A chat
