@@ -24,6 +24,7 @@ import { approverAt, type SessionHarness } from "../runtime/sessions/harness.ts"
 import { peopleAt } from "../runtime/sessions/people.ts"
 import { Instruments } from "../runtime/sessions/instruments.ts"
 import type { OfficePaths as SandboxOfficePaths } from "../runtime/sandbox/policy.ts"
+import type { OfficeProxy } from "../runtime/sandbox/proxy.ts"
 import { SecretStore } from "../runtime/secrets.ts"
 import type { HqSessionRecord, SessionRecord, Store } from "../runtime/store/store.ts"
 import type { OfficePaths } from "../util/home.ts"
@@ -115,6 +116,8 @@ export class Office {
   codex: CodexSessions | undefined
   /** The office's live Claude Code sessions, each an employee chat's instrument; set by buildOffice. */
   claude: ClaudeSessions | undefined
+  /** The office's proxy, a host list's only way out of the terminal sandbox; set by buildOffice. */
+  proxy: Pick<OfficeProxy, "lease" | "stop"> | undefined
   /** The office's one transcript of the run logs, set by `buildOffice`; the session actors' context takes it. */
   transcript: Transcript | undefined
   /** The office's one live relay, set by `buildOffice`; the session actors' context takes it. */

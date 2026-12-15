@@ -8,6 +8,7 @@ import { type Helper, helperCommand } from "../../../src/platform.ts"
 import { type OfficePaths, SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
 import { command, filterInput, fsHelper, run, scrubbedEnv } from "../../../src/runtime/sandbox/run.ts"
 import { SshPolicy } from "../../../src/runtime/sandbox/ssh_policy.ts"
+import type { HostGrant } from "../../../src/util/hosts.ts"
 import { sameProcess, startTime } from "../../../src/util/proc.ts"
 import { tempDir } from "../../helpers.ts"
 
@@ -20,7 +21,7 @@ export function makePolicy(): {
   tmp: string
   make(opts?: {
     writable?: boolean
-    network?: boolean
+    network?: boolean | HostGrant
     readOnly?: readonly string[]
     helper?: Helper
     office?: OfficePaths
@@ -44,7 +45,7 @@ export function makePolicy(): {
 export function goldenPolicy(fields: {
   workspace: string
   writable: boolean
-  network: boolean
+  network: boolean | HostGrant
   tmpdir: string
   readOnly?: readonly string[]
   install?: readonly string[]
@@ -53,7 +54,8 @@ export function goldenPolicy(fields: {
   return Object.assign(Object.create(SandboxPolicy.prototype), {
     workspace: fields.workspace,
     writable: fields.writable,
-    network: fields.network,
+    network: fields.network === true,
+    hosts: typeof fields.network === "object" ? fields.network : null,
     tmpdir: fields.tmpdir,
     readOnly: fields.readOnly ?? [],
     helper: fields.helper,

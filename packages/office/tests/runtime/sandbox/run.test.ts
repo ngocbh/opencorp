@@ -24,8 +24,10 @@ import {
   scrubbedEnv,
   terminalCommand,
 } from "../../../src/runtime/sandbox/run.ts"
+import type { Route } from "../../../src/runtime/sandbox/proxy.ts"
 import { profile, sshProfile } from "../../../src/runtime/sandbox/seatbelt.ts"
 import { hostFilter } from "../../../src/runtime/sandbox/seccomp.ts"
+import { parseGrant } from "../../../src/util/hosts.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import { envInChild, gone, goldenPolicy, goldenSshPolicy, helperTool, makePolicy, sandboxAvailable } from "./helpers.ts"
 
@@ -841,6 +843,48 @@ test("scrubbed env is pinned and only the checkout helper adds the transpiler ca
   const checkout = scrubbedEnv(policy({ bun: "/opt/bun", entry: "/c/packages/office/src/sandbox/fs_helper.ts" }))
   expect(checkout).toEqual({ ...fixed, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" })
   expect(Object.keys(checkout)).toEqual([...Object.keys(fixed), "BUN_RUNTIME_TRANSPILER_CACHE_PATH"])
+})
+
+test("a call with a route gets the proxy's variables, and loopback skips the proxy only with localhost", () => {
+  const tmp = "/private/tmp/call"
+  const fixed = { PATH: SAFE_PATH, HOME: tmp, TMPDIR: tmp, LANG: "en_US.UTF-8", TERM: "dumb", GIT_CONFIG_NOSYSTEM: "1" }
+  const route: Route = { session: "s 1", token: "tok/en", port: 3128, join: null }
+  const policy = (localhost: boolean) =>
+    goldenPolicy({ workspace: "/w", writable: true, network: parseGrant({ hosts: [], localhost }).grant, tmpdir: tmp })
+  const http = "http://s%201:tok%2Fen@127.0.0.1:3128"
+  const socks = "socks5h://s%201:tok%2Fen@127.0.0.1:3128"
+  const proxied = {
+    ...fixed,
+    HTTP_PROXY: http,
+    HTTPS_PROXY: http,
+    http_proxy: http,
+    https_proxy: http,
+    ALL_PROXY: socks,
+    all_proxy: socks,
+    NODE_USE_ENV_PROXY: "1",
+  }
+  expect(scrubbedEnv(policy(false), route)).toEqual(proxied)
+  const loopback = "localhost,127.0.0.1,::1"
+  expect(scrubbedEnv(policy(true), route)).toEqual({ ...proxied, NO_PROXY: loopback, no_proxy: loopback })
+  expect(scrubbedEnv(policy(true))).toEqual(fixed)
+})
+
+test("a host list runs only with a route, and a route only with a host list", () => {
+  const route: Route = { session: "s1", token: "t", port: 49152, join: null }
+  const listed = goldenPolicy({
+    workspace: tempDir(),
+    writable: false,
+    network: parseGrant({ hosts: ["a.example.com"], localhost: false }).grant,
+    tmpdir: "/private/tmp/call",
+  })
+  const plain = goldenPolicy({ workspace: tempDir(), writable: false, network: true, tmpdir: "/private/tmp/call" })
+  for (const platform of ["darwin", "linux"]) {
+    expect(() => command(listed, ["x"], undefined, platform, null)).toThrow(SandboxUnavailable)
+    expect(() => command(plain, ["x"], undefined, platform, null, route)).toThrow(SandboxUnavailable)
+    expect(() => terminalCommand(listed, ["x"], undefined, platform, null)).toThrow(SandboxUnavailable)
+  }
+  const [, , text] = command(listed, ["x"], undefined, "darwin", null, route)
+  expect(text).toContain('(allow network-outbound (remote ip "localhost:49152"))')
 })
 
 test.skipIf(!sandboxAvailable() || "binary" in helperCommand().helper)(

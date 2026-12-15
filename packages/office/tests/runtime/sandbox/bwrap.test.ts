@@ -3,9 +3,11 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import { command, holdGit, sshCommand, SYSTEM_DIRS } from "../../../src/runtime/sandbox/bwrap.ts"
+import type { Route } from "../../../src/runtime/sandbox/proxy.ts"
 import { SEALED_DIR } from "../../../src/runtime/sandbox/sealed.ts"
 import { REAL_SSH } from "../../../src/runtime/sandbox/ssh_policy.ts"
 import type { Helper } from "../../../src/platform.ts"
+import { parseGrant } from "../../../src/util/hosts.ts"
 import { goldenPolicy, goldenSshPolicy, makePolicy } from "./helpers.ts"
 
 /** `makePolicy()` with its root as a read-only path (Python's `make` fixture). */
@@ -494,4 +496,26 @@ test("the SSH-only argv shares the network, keeps the terminal, and binds only t
   const end = s1().indexOf("--remount-ro")
   const binds = sshOver.flatMap(([source, target]) => ["--ro-bind", source, target])
   expect(over).toEqual([...s1().slice(0, end), ...binds, ...s1().slice(end)])
+})
+
+test("a host list's call joins its session's namespace before bwrap, with no network of its own and no resolver", () => {
+  const fields = {
+    workspace: "/home/me/project",
+    writable: false,
+    tmpdir: "/home/me/.opencorp/office/sessions/s1/tmp",
+    readOnly: ["/opt/tools/python"],
+  }
+  const network = parseGrant({ hosts: ["registry.npmjs.org"], localhost: false }).grant
+  const route: Route = { session: "s1", token: "t", port: 3128, join: { pid: 4242, nsenter: "/usr/bin/nsenter" } }
+  const argv = command(goldenPolicy({ ...fields, network }), SHELL, { route })
+  const shared = b2()
+  const resolver = shared.indexOf("/run/systemd/resolve") - 1
+  expect(argv).toEqual([
+    "/usr/bin/nsenter", "-U", "-n", "--preserve-credentials", "-t", "4242", "--",
+    ...shared.slice(0, resolver),
+    ...shared.slice(resolver + 3),
+  ])
+  expect(() => command(goldenPolicy({ ...fields, network }), SHELL)).toThrow()
+  expect(() => command(goldenPolicy({ ...fields, network }), SHELL, { route: { ...route, join: null } })).toThrow()
+  expect(command(goldenPolicy({ ...fields, network: false }), SHELL, { route })).toContain("--unshare-net")
 })

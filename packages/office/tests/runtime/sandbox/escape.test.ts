@@ -1,14 +1,19 @@
 /** Escape tests: what a sandboxed call must not reach, each one through `run.ts`. */
 import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
+import http from "node:http"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { helperCommand } from "../../../src/platform.ts"
 import { helperFiles, type SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
+import { HOLDER_TOOLS, OfficeProxy } from "../../../src/runtime/sandbox/proxy.ts"
 import { run } from "../../../src/runtime/sandbox/run.ts"
-import { shortDir } from "../../helpers.ts"
+import { resolveTools } from "../../../src/runtime/service/programs.ts"
+import { parseGrant } from "../../../src/util/hosts.ts"
+import { groupMembers } from "../../../src/util/proc.ts"
+import { shortDir, waitFor } from "../../helpers.ts"
 import { envInChild, gone, helperTool, makePolicy, sandboxAvailable } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
@@ -331,3 +336,168 @@ test.skipIf(!ON_MAC || !sandboxAvailable())("macos launch services and launchd a
   const pbcopy = await shell(policy, "echo x | /usr/bin/pbcopy")
   expect(pbcopy.exit, `pbcopy: ${pbcopy.output}`).not.toBe(0)
 })
+
+/** A public address no test reaches: the proxy's stand-in dialer sends it to the test's own server. */
+const PUBLIC = "93.184.216.34"
+
+/** An HTTP server on the host's `host` answering `hello`, and its port. */
+async function helloServer(host = "127.0.0.1", port = 0): Promise<number> {
+  const server = http.createServer((_, response) => response.end("hello"))
+  onTestFinished(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(port, host, resolve)
+  })
+  return (server.address() as net.AddressInfo).port
+}
+
+/** A proxy whose names resolve by `names`, then are dialed at 127.0.0.1 when they resolve to `PUBLIC`; or by DNS and
+ *  at the real address with `internet`. */
+function officeProxy(options: { names?: Record<string, string[]>; internet?: boolean } = {}): OfficeProxy {
+  const proxy = new OfficeProxy({
+    dir: shortDir,
+    tools: resolveTools({ PATH: process.env.PATH }),
+    track: () => () => {},
+    ...(options.internet
+      ? {}
+      : {
+          lookup: async (name: string) => options.names?.[name] ?? [],
+          connect: (address: string, port: number) => net.connect({ host: address === PUBLIC ? "127.0.0.1" : address, port }),
+        }),
+    log: () => {},
+  })
+  onTestFinished(() => proxy.stop())
+  return proxy
+}
+
+/** A route for `session` with `hosts` (and `localhost`) through `proxy`, or one of its own (`officeProxy`). `call`
+ *  runs a script in a sandbox with Bun readable, under the grant, through the route. */
+async function listed(
+  hosts: string[],
+  options: { localhost?: boolean; session?: string; proxy?: OfficeProxy } & Parameters<typeof officeProxy>[0] = {},
+) {
+  const { localhost = false, session = "s1", proxy = officeProxy(options) } = options
+  const grant = parseGrant({ hosts, localhost }).grant
+  const lease = proxy.lease(session, grant)
+  const route = await lease.route()
+  const policy = makePolicy().make({ network: grant, readOnly: [BUN] })
+  const call = (script: string, signal?: AbortSignal) =>
+    run(policy, ["/bin/sh", "-c", script], { timeout: 20, route, ...(signal && { signal }) })
+  return { policy, route, call, lease }
+}
+
+/** Curl's HTTP status for `url` in the sandbox (`000` when it got no reply), with `flags`. */
+async function status(call: (script: string) => Promise<{ stdout: Buffer }>, url: string, flags = ""): Promise<string> {
+  const out = await call(`curl -sS -m 10 -o /dev/null -w '%{http_code}' ${flags} '${url}' 2>/dev/null; true`)
+  return out.stdout.toString()
+}
+
+const LINUX_TOOLS_MISSING =
+  ON_LINUX && HOLDER_TOOLS.some((name) => resolveTools({ PATH: process.env.PATH })[name] === undefined)
+const hostListTest = test.skipIf(!sandboxAvailable() || LINUX_TOOLS_MISSING)
+
+hostListTest("a host list reaches a listed name through the proxy, and nothing else", async () => {
+  const port = await helloServer()
+  const names = { "registry.npmjs.org": [PUBLIC], "github.com": [PUBLIC] }
+  const { call } = await listed(["registry.npmjs.org"], { names })
+  expect(await status(call, `http://registry.npmjs.org:${port}/`)).toBe("200")
+  expect(await status(call, `http://registry.npmjs.org:${port}/`, "--proxytunnel")).toBe("200")
+  expect(await status(call, `http://github.com:${port}/`)).toBe("403")
+  expect(await status(call, `http://github.com:${port}/`, "--proxytunnel")).not.toBe("200")
+})
+
+// macOS lets a command read another's environment ("macos other process environ is readable"), its proxy URL included.
+test.skipIf(!ON_MAC || !sandboxAvailable())("on macOS a session's proxy URL reaches nothing from another session's command", async () => {
+  const port = await helloServer()
+  const proxy = officeProxy({ names: { "a.example.com": [PUBLIC], "b.example.com": [PUBLIC] } })
+  const a = await listed(["a.example.com"], { proxy, session: "s1" })
+  const b = await listed(["b.example.com"], { proxy, session: "s2" })
+  const theirs = `http://${b.route.session}:${b.route.token}@127.0.0.1`
+  const url = `http://b.example.com:${port}/`
+  expect(await status(b.call, url, `--proxy '${theirs}:${b.route.port}'`)).toBe("200")
+  expect(await status(a.call, url, `--proxy '${theirs}:${b.route.port}'`)).toBe("000")
+  expect(await status(a.call, url, `--proxy '${theirs}:${a.route.port}'`)).toBe("407")
+  expect(await status(a.call, `http://a.example.com:${port}/`)).toBe("200")
+})
+
+hostListTest("a host list has no route around the proxy", async () => {
+  const port = await helloServer()
+  const { call } = await listed(["registry.npmjs.org"], { names: { "registry.npmjs.org": [PUBLIC] } })
+  expect(await status(call, `http://127.0.0.1:${port}/`, "--noproxy '*'")).toBe("000")
+  expect(await status(call, `http://registry.npmjs.org:${port}/`, "--noproxy '*'")).toBe("000")
+  const out = await call(`${BUN} ${BUN_FLAGS.join(" ")} -e '${connectCode(port)}'`)
+  expect(out.stdout.toString()).toContain("REFUSED")
+})
+
+hostListTest("a listed name that resolves to a local address is refused", async () => {
+  const port = await helloServer()
+  const { call } = await listed(["intranet.example.com"], { names: { "intranet.example.com": ["127.0.0.1"] } })
+  expect(await status(call, `http://intranet.example.com:${port}/`)).toBe("403")
+})
+
+hostListTest("with localhost, a server started in one call answers curl 127.0.0.1 from another", async () => {
+  const { call } = await listed([], { localhost: true })
+  const port = 20000 + Math.floor(Math.random() * 20000)
+  const stop = new AbortController()
+  const server = call(`exec python3 -m http.server --bind 127.0.0.1 ${port}`, stop.signal)
+  const out = await call(
+    `for i in $(seq 1 100); do c=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${port}/); ` +
+      `[ "$c" = 200 ] && break; sleep 0.1; done; echo $c`,
+  )
+  stop.abort()
+  await server
+  expect(out.stdout.toString().trim()).toBe("200")
+})
+
+hostListTest("a listed host port is reached by a plain TCP client; an unlisted one is not", async () => {
+  const port = await helloServer()
+  const other = await helloServer()
+  const { call } = await listed([`127.0.0.1:${port}`])
+  const connect = (target: number) => call(`${BUN} ${BUN_FLAGS.join(" ")} -e '${connectCode(target)}'`)
+  expect((await connect(port)).stdout.toString()).toContain("CONNECTED")
+  expect((await connect(other)).stdout.toString()).toContain("REFUSED")
+})
+
+const HAS_IPV6 = Object.values(os.networkInterfaces()).some((all) => all?.some((entry) => entry.address === "::1"))
+
+test.skipIf(!sandboxAvailable() || LINUX_TOOLS_MISSING || !HAS_IPV6)("a listed IPv6 loopback port is reached at ::1", async () => {
+  const port = await helloServer("::1")
+  const { call } = await listed([`[::1]:${port}`])
+  expect(await status(call, `http://[::1]:${port}/`, "--noproxy '*'")).toBe("200")
+})
+
+const holderTest = test.skipIf(!ON_LINUX || !sandboxAvailable() || LINUX_TOOLS_MISSING)
+
+holderTest("a listed port that is the bridge's own reaches the host's service, and the proxy still works", async () => {
+  await helloServer("127.0.0.1", 3128)
+  const { call } = await listed(["127.0.0.1:3128", "registry.npmjs.org"], { names: { "registry.npmjs.org": [PUBLIC] } })
+  expect(await status(call, "http://127.0.0.1:3128/", "--noproxy '*'")).toBe("200")
+  expect(await status(call, "http://registry.npmjs.org:3128/")).toBe("200")
+})
+
+holderTest("release ends the session's namespace, and a command after it, or after the holder died, gets a fresh one", async () => {
+  const { lease, route } = await listed(["127.0.0.1:5432"])
+  await lease.release()
+  await waitFor(() => (groupMembers(route.join!.pid) ?? []).length === 0, { what: "the holder's end" })
+  const second = await lease.route()
+  expect(second.token).not.toBe(route.token)
+  process.kill(-second.join!.pid, "SIGKILL")
+  const third = await waitFor(async () => {
+    const now = await lease.route()
+    return now.token === second.token ? undefined : now
+  }, { what: "a fresh route" })
+  expect((groupMembers(third.join!.pid) ?? []).length).toBeGreaterThan(0)
+})
+
+test.skipIf(!sandboxAvailable() || LINUX_TOOLS_MISSING || process.env.OPENCORP_TEST_INTERNET !== "1")(
+  "on the internet, a host list reaches the npm registry and not github.com",
+  async () => {
+    const { call } = await listed(["registry.npmjs.org"], { internet: true })
+    expect(await status(call, "https://registry.npmjs.org/")).toBe("200")
+    expect(await status(call, "https://github.com/")).not.toBe("200")
+    expect(await status(call, "https://registry.npmjs.org/", "--noproxy '*'")).toBe("000")
+  },
+)

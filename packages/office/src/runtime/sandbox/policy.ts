@@ -3,6 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type { Helper } from "../../platform.ts"
+import type { HostGrant } from "../../util/hosts.ts"
 
 /** Home paths holding credentials or office state; a workspace may not be one of them or
  *  lie inside one, since the workspace is readable (and maybe writable) by model code. */
@@ -275,7 +276,10 @@ export function checkClearOf(workspace: string, kept: readonly string[]): void {
 export interface PolicyInit {
   workspace: string
   writable: boolean
-  network: boolean
+  /** `true`: every host. `false`: none. A grant: only its hosts, through the office proxy. */
+  network: boolean | HostGrant
+  /** The grant when `network` is `false`: what a policy spread into a rebuild carries. */
+  hosts?: HostGrant | null
   tmpdir: string
   readOnly?: readonly string[]
   helper?: Helper | undefined
@@ -293,8 +297,12 @@ export class SandboxPolicy {
   /** Whether the workspace is writable (`harness_policy.sandbox` is `workspace-write`). Its `protectedPaths`
    *  stay read-only. */
   readonly writable: boolean
-  /** Whether the call may use IP networking (`harness_policy.network`). */
+  /** Whether the call may use IP networking directly (`harness_policy.network: true`). False for a host list, so a
+   *  reader that doesn't know host lists treats one as no network. */
   readonly network: boolean
+  /** The host list's grant, or null; never set with `network`. A call under a policy with one needs a `Route` to the
+   *  office proxy, its only way out. */
+  readonly hosts: HostGrant | null
   /** A private, writable temp directory; also the call's `HOME` and `TMPDIR`. */
   readonly tmpdir: string
   /** Extra read-only paths, such as the interpreter the file tools run on. */
@@ -308,7 +316,8 @@ export class SandboxPolicy {
     const cache = lookups()
     this.workspace = existingDir("workspace", init.workspace, cache)
     this.writable = init.writable
-    this.network = init.network
+    this.network = init.network === true
+    this.hosts = typeof init.network === "object" ? init.network : init.network ? null : (init.hosts ?? null)
     this.tmpdir = existingDir("tmpdir", init.tmpdir, cache)
     this.readOnly = (init.readOnly ?? []).map((p) => walk(p, undefined, cache))
     this.helper = resolveHelper(init.helper, cache)
@@ -331,6 +340,13 @@ export class SandboxPolicy {
     const office = { home, install: [...install], tools: [...tools], path: [...entries] }
     const readOnly = [...this.readOnly]
     return Object.assign(copy, { ...this, readOnly, office, helper: resolveHelper(helper, lookups()) })
+  }
+
+  /** This policy with no host list: for a call that never goes through the office proxy, such as the file helper's.
+   *  `network` is kept. */
+  withoutHosts(): SandboxPolicy {
+    if (this.hosts === null) return this
+    return Object.assign(Object.create(SandboxPolicy.prototype) as SandboxPolicy, { ...this, hosts: null })
   }
 
   /** The workspace paths that stay read-only in a writable workspace: `.git` (its hooks and config; `.git` itself

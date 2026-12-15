@@ -146,13 +146,15 @@ export class EmployeeTerminal {
     this.#terminal.stopDetached(callId)
   }
 
-  /** Ends every shell and its record, and removes each listing. */
+  /** Ends every shell and its record, removes each listing, then releases what the pipes hold (a host list's route
+   *  to the office proxy). Idempotent: a session's end, its stop and the office's stop may each close it. */
   async close(): Promise<void> {
     try {
       await this.#terminal.close()
     } finally {
       for (const id of [...this.#listed]) this.#o.instruments.remove(this.#o.sessionId, id)
       this.#listed.clear()
+      await this.#o.shells.release()
     }
   }
 

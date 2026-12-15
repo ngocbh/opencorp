@@ -40,7 +40,7 @@ function pipesTerminal(): Terminal {
   }
   const sandbox = goldenPolicy({ workspace: "/w", writable: true, network: false, tmpdir: "/tmp" })
   return new Terminal({
-    shells: { kind: "pipes", sandbox, run: never },
+    shells: { kind: "pipes", sandbox, run: never, release: async () => {} },
     driver: "minh",
     permissions: { mode: () => "auto", rules: () => [], where: () => ({ profile: "workspace", cwd: null, writable: [] }), decided: never },
     shellHost: never,

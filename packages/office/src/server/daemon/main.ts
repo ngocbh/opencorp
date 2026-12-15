@@ -30,7 +30,9 @@ import { type Tools, resolveTools, workspaceGuards } from "../../runtime/service
 import { Monitor } from "../../runtime/permissions/monitor.ts"
 import { selfCommand } from "../../platform.ts"
 import { Inspections, YianRuns, sweep } from "../../runtime/runs/records.ts"
+import { proxyRoot } from "../../runtime/sandbox/harness_temp.ts"
 import type { OfficePaths as SandboxOfficePaths } from "../../runtime/sandbox/policy.ts"
+import { OfficeProxy } from "../../runtime/sandbox/proxy.ts"
 import { storeProblem } from "../../runtime/store/problem.ts"
 import { Store } from "../../runtime/store/store.ts"
 import { OfficePaths } from "../../util/home.ts"
@@ -392,6 +394,17 @@ export function buildOffice(
     const monitor = new Monitor(paths.company, office.secrets, undefined, {
       log: log("WARNING", "opencorp.perm.monitor"),
     })
+    office.proxy = new OfficeProxy({
+      dir: () => proxyRoot(paths.home),
+      tools,
+      track: (session, pid) => {
+        const key = `netns:${session}:${pid}`
+        store.recordWorker(key, { pid, pgid: pid, startTime: startTime(pid) ?? 0 })
+        return () => store.removeWorker(key, pid)
+      },
+      log: log("WARNING", "opencorp.sandbox.proxy"),
+    })
+    office.onStop.push(() => office.proxy?.stop())
     // After the transcript and the relay, which its actors share.
     const harness = new ChatHarness(office, { monitor, hooks, workers, log: log("WARNING", "opencorp.chat.harness") })
     // Office.stop closes its workers first: the harness's stop closes the Codex sessions, then the registry.

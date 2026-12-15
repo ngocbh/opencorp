@@ -118,6 +118,7 @@ test("the tool specs: names, arguments and the JSON reply", async () => {
       kind: "pipes",
       sandbox: goldenPolicy({ workspace: dir, writable: true, network: false, tmpdir: dir }),
       run: () => Promise.reject(new Error("unused")),
+      release: async () => {},
     }),
   })
   const offered = specs(pipes.terminal.tools())

@@ -1019,6 +1019,51 @@ test("each MCP server a person allows is a lint warning that it runs as the owne
   ])
 })
 
+test("a host list's bad entries fail lint, each naming the entry", async () => {
+  const hosts = ["registry.npmjs.org", "https://github.com", "*", "a.example.com:99999", "registry.npmjs.org", "::1"]
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { network: { hosts } } }) })
+  const found = (await withCode(root, "person.network_invalid")).map((i) => [i.path, i.message.split(" ")[1], i.severity])
+  const file = "people/minh/person.yaml"
+  expect(found).toEqual([
+    [file, `"https://github.com"`, "error"],
+    [file, `"*"`, "error"],
+    [file, `"a.example.com:99999"`, "error"],
+    [file, `"registry.npmjs.org"`, "error"],
+    [file, `"::1"`, "error"],
+  ])
+})
+
+test("a clean host list of public names lints with no finding", async () => {
+  const network = { hosts: ["registry.npmjs.org", "*.github.com:443", "93.184.216.34"] }
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { network } }) })
+  expect(await lint(loadRepo(root))).toEqual([])
+})
+
+test("a host list warns of local literals, of localhost on macOS, and that Codex and Claude Code stay offline", async () => {
+  const network = { hosts: ["127.0.0.1:5432", "10.0.0.7", "registry.npmjs.org"], localhost: true }
+  const minh = (changes: Record<string, unknown>) => makeCompany({ "people/minh/person.yaml": person("minh", changes) })
+  const root = minh({ tools: ["codex", "claude"], harness_policy: { network } })
+  const found = (await lint(loadRepo(root))).map((i) => [i.code, i.path, i.severity])
+  const file = "people/minh/person.yaml"
+  expect(found).toEqual([
+    ["person.network_local", file, "warning"],
+    ["person.network_local", file, "warning"],
+    ["person.network_localhost", file, "warning"],
+    ["person.network_terminal_only", file, "warning"],
+  ])
+  const messages = (await withCode(root, "person.network_local")).map((i) => i.message.split(" ")[1])
+  expect(messages).toEqual([`"127.0.0.1:5432"`, `"10.0.0.7"`])
+  const [localhost] = await withCode(root, "person.network_localhost")
+  expect(localhost!.message).toContain("the hosts on other employees' lists")
+  const [only] = await withCode(root, "person.network_terminal_only")
+  expect(only!.message).toContain("Codex and Claude Code")
+  const listed = { hosts: ["registry.npmjs.org"] }
+  expect(await lint(loadRepo(minh({ tools: ["yian"], harness_policy: { network: listed } })))).toEqual([])
+  expect(await lint(loadRepo(minh({ tools: ["codex"], harness_policy: { network: true } })))).toEqual([])
+  expect(await withCode(minh({ tools: ["claude"], harness_policy: { network: listed } }), "person.network_terminal_only"))
+    .toHaveLength(1)
+})
+
 test("an MCP server name that isn't plain, or is listed twice, fails lint and allows nothing", async () => {
   const mcp_servers = ["github", "", "a.b", "my server", "mcp__x", "gh__evil", "*", "../x", "x\0y", "my_docs-2", "github"]
   const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { mcp_servers } }) })

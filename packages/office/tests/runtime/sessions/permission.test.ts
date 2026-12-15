@@ -4,7 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import { loadRepo } from "../../../src/company/loader.ts"
-import { type Others, employeePermission } from "../../../src/runtime/sessions/permission.ts"
+import { type Others, employeePermission, terminalNetwork } from "../../../src/runtime/sessions/permission.ts"
 import { claudeStart, codexThread, harnessPath } from "../../../src/runtime/sandbox/harness_profile.ts"
 import { UnsafeProfile } from "../../../src/runtime/sandbox/policy.ts"
 import { makeCompany, person } from "../../company/helpers.ts"
@@ -188,6 +188,29 @@ test("a server revoked at head isn't allowed, whatever the session's commit allo
   // minh gone at head, or with no policy there: nothing.
   expect(permission(pinned, "minh", { repos: [company({ minh: null })] }).allowedMcp).toEqual([])
   expect(permission(pinned, "minh", { repos: [company({ minh: minh(null) })] }).allowedMcp).toEqual([])
+})
+
+test("a host list leaves the person's Codex and Claude Code offline", () => {
+  const { install, permission } = layout()
+  const listed = permission({ minh: minh({ network: { hosts: ["registry.npmjs.org"], localhost: true } }) })
+  expect(listed.network).toBe(false)
+  const config = codexThread(listed, "opencorp-s1", { install }).config as { permissions: Record<string, { network: unknown }> }
+  expect(config.permissions["opencorp-s1"]?.network).toEqual({ enabled: false })
+  expect(permission({ minh: minh({ network: true }) }).network).toBe(true)
+})
+
+test("the terminal gets the host list's valid entries as a grant, and no network for a list that grants nothing", () => {
+  expect(terminalNetwork(null)).toBe(false)
+  expect(terminalNetwork({ network: false })).toBe(false)
+  expect(terminalNetwork({ network: true })).toBe(true)
+  expect(terminalNetwork({ network: { hosts: ["https://x.example.com", "a.example.com"] } })).toEqual({
+    kind: "hosts",
+    rules: [{ kind: "name", name: "a.example.com", port: null }],
+    localhost: false,
+  })
+  expect(terminalNetwork({ network: { hosts: [], localhost: true } })).toEqual({ kind: "hosts", rules: [], localhost: true })
+  expect(terminalNetwork({ network: { hosts: ["*", "https://x.example.com"] } })).toBe(false)
+  expect(terminalNetwork({ network: {} })).toBe(false)
 })
 
 test("with no harness policy the folder is read-only and offline, and a path that isn't absolute is refused at start", () => {

@@ -248,6 +248,7 @@ export function fakePipes(dir: string) {
   const shells: Extract<TerminalShells, { kind: "pipes" }> = {
     kind: "pipes",
     sandbox,
+    release: async () => {},
     run: (argv, options) =>
       new Promise((resolve) => {
         const command = argv[2]!.replace(/^exec 2>&1; /, "")

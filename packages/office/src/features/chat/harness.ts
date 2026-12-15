@@ -52,6 +52,8 @@ import { capRootId, checkRaise } from "../../runtime/sessions/cap.ts"
 import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../../runtime/sessions/people.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
+import type { Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
+import { terminalNetwork } from "../../runtime/sessions/permission.ts"
 import {
   DuplicateKey,
   InvalidTransition,
@@ -65,6 +67,7 @@ import {
 } from "../../runtime/store/store.ts"
 import { WorkspaceTools } from "../../tools/workspace.ts"
 import type { OfficePaths } from "../../util/home.ts"
+import type { HostGrant } from "../../util/hosts.ts"
 import { type JobWorker, type OfficeTool, type WorkerHandlers, errorKind, errorName } from "../../runtime/worker/rpc.ts"
 import { RegistryClosed, type Worker, type WorkerRegistry } from "../../runtime/worker/spawn.ts"
 import { BadConnectionName, ConnectionGone, type Connections, isFile } from "../../models/connections.ts"
@@ -159,6 +162,9 @@ export interface ChatOffice {
   runChanged(runId: string): void
   /** The company at HEAD from git objects, loaded once per commit: the limit of SOP threads is read there. */
   readonly snapshots: Pick<CompanySnapshots, "head">
+  /** The office proxy, a host list's only way out; undefined where the office has none (a test's), and then a
+   *  host-list session's commands fail closed. */
+  readonly proxy: Pick<OfficeProxy, "lease"> | undefined
 }
 
 /** What the chat harness is built on. `workers` is the registry its runs' workers start in; `hooks` are shared with
@@ -938,9 +944,11 @@ export class ChatHarness implements SessionHarness {
       return askSpec({ store, git, repo, session, workspace, question, root, shape })
     }
     const policy = repo.people.get(session.person)?.harness_policy
+    const network = terminalNetwork(policy)
     const workspace = this.#workspace(session, {
       writable: policy?.sandbox === "workspace-write",
-      network: policy?.network === true,
+      network,
+      lease: typeof network === "object" ? this.office.proxy?.lease(session.id, network) : undefined,
     })
     const carried = (question: QuestionRecord) => this.answers.carried(question)
     const terminal = new EmployeeTerminal({
@@ -983,8 +991,12 @@ export class ChatHarness implements SessionHarness {
   }
 
   /** The workspace tools of `session`'s folder, checked again (422 when it is gone or unsafe), under a sandbox
-   *  `writable` and with `network` as given, with a private tmp dir under the session's folder. */
-  #workspace(session: SessionRecord, { writable, network }: { writable: boolean; network: boolean }): WorkspaceTools {
+   *  `writable` and with `network` as given (a host list's commands taking `lease`'s route), with a private tmp dir
+   *  under the session's folder. */
+  #workspace(
+    session: SessionRecord,
+    { writable, network, lease }: { writable: boolean; network: boolean | HostGrant; lease?: Lease | undefined },
+  ): WorkspaceTools {
     const { store, paths } = this.office
     const log = (line: string) => this.log(`session ${session.id}: ${line}`)
     const real = folderOf(session.cwd)
@@ -1002,7 +1014,7 @@ export class ChatHarness implements SessionHarness {
       throw error
     }
     checkOverlap(this.office, real, log)
-    return new WorkspaceTools(sandbox, { officeHome: paths.home, store })
+    return new WorkspaceTools(sandbox, { officeHome: paths.home, store, lease })
   }
 
   /** Continues an ended Codex session as a new one opened by `by` (the Codex sessions' continuation). */

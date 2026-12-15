@@ -89,6 +89,9 @@ export type TerminalShells =
       readonly sandbox: SandboxPolicy
       /** Runs one command's argv in `sandbox`: `run` from runtime/sandbox, with the host's tracking. */
       run(argv: readonly string[], options: RunOptions): Promise<Result>
+      /** Ends what the pipes hold beyond their commands (a host list's route to the office proxy); idempotent, and
+       *  the pipes may run again after it, acquiring afresh. */
+      readonly release: () => Promise<void>
     }
 
 /** The sandbox a terminal's shells run in, as an instrument and its record name it. */

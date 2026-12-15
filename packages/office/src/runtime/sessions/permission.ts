@@ -6,6 +6,7 @@ import path from "node:path"
 import type { HarnessPolicy } from "@opencorp/protocol"
 import type { CompanyRepo } from "../../company/loader.ts"
 import { MCP_SERVER_NAME } from "../../company/naming.ts"
+import { type HostGrant, parseGrant } from "../../util/hosts.ts"
 import type { EmployeePermission } from "../sandbox/harness_profile.ts"
 import type { OfficePaths as SandboxOfficePaths } from "../sandbox/policy.ts"
 
@@ -63,6 +64,16 @@ export function employeePermission(
     othersWritable: [...new Set([...othersWritable, ...(others.workspaces ?? [])])],
     allowedMcp: allowedMcp(repo, others.repos ?? [], session.person),
   }
+}
+
+/** What a person's terminal sandbox gets from their `harness_policy.network`: `true`, `false`, or the grant of their
+ *  host list's valid entries. A list that grants no host and no `localhost` is `false`, the same sandbox as no
+ *  network. Codex and Claude Code read `network === true` (`employeePermission`), so a list leaves them offline. */
+export function terminalNetwork(policy: Pick<HarnessPolicy, "network"> | null | undefined): boolean | HostGrant {
+  const network = policy?.network
+  if (typeof network !== "object") return network === true
+  const { grant } = parseGrant({ hosts: network.hosts ?? [], localhost: network.localhost ?? false })
+  return grant.rules.length === 0 && !grant.localhost ? false : grant
 }
 
 /** The MCP servers `handle` may use: each plain name (as lint has it) that their person allows in `repo`, the
