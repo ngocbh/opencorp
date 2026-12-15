@@ -369,6 +369,43 @@ test("an answer that finds the card already stale says Codex stopped waiting, no
   }
 })
 
+test("an answer refused while the card stays open shows the office's words, not that it was answered", async () => {
+  const { office, s } = codexOffice()
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  try {
+    await app.until((f) => f.includes("@minh · busy"))
+    const a = office.addQuestion(approval(s.id, "1", "$ touch a", ["Approve", "Deny and stop"]))
+    await app.until((f) => f.includes("$ touch a"))
+    office.answerRefusals.set(a.id, { status: 409, error: "ending", message: "the session is ending" })
+    app.input.pressKey("1")
+    const f = await app.until((f) => f.includes("Answering failed") && f.includes("ending"))
+    expect(f).not.toContain("already answered")
+    expect(f).toContain("$ touch a")
+    expect(office.state.questions[a.id].status).toBe("open")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("an answer refused because the card was answered elsewhere says so", async () => {
+  const { office, s } = codexOffice()
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  try {
+    await app.until((f) => f.includes("@minh · busy"))
+    const a = office.addQuestion(approval(s.id, "1", "$ touch a", ["Approve", "Deny and stop"]))
+    await app.until((f) => f.includes("$ touch a"))
+    // Answered from another device, with no event yet.
+    office.state.questions[a.id] = { ...office.state.questions[a.id], status: "consumed", answer: "Approve" }
+    app.input.pressKey("1")
+    const f = await app.until((f) => f.includes("This card was already answered") && !f.includes("$ touch a"))
+    expect(f).not.toContain("Answering failed")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
 test("ctrl+t back to the card closes the prompt's command menu and leaves the typed text", async () => {
   const { office, s } = codexOffice()
   const app = await bootFrame(createStub(office), { sessionID: s.id })
