@@ -789,3 +789,38 @@ test("a tall model note under the chat's header never pushes the card's choices 
     office.stop()
   }
 })
+
+test("an answer refused while the card stays open shows the office's words, not that it was answered", async () => {
+  const { office, q, app } = await boot()
+  try {
+    await app.until((f) => f.includes(CHOICES))
+    // Over the cost cap after a switch: no run takes the answer until a raise, so the card stays open.
+    const message = `question ${q.id} can't be answered: the chat continues on a fresh run`
+    office.answerRefusals.set(q.id, { status: 409, error: "not_open", message })
+    app.input.pressKey("1")
+    app.input.pressEnter()
+    const f = await app.until((f) => f.includes("Answering failed") && f.includes("continues"))
+    expect(f).not.toContain("already answered")
+    expect(f).toContain("# Shell command")
+    expect(office.state.questions[q.id].status).toBe("open")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("an answer refused because the card was answered elsewhere says so and closes the card", async () => {
+  const { office, q, app } = await boot()
+  try {
+    await app.until((f) => f.includes(CHOICES))
+    // Answered from another device, with no event yet.
+    office.state.questions[q.id] = { ...office.state.questions[q.id]!, status: "answered", answer: "No" }
+    app.input.pressKey("1")
+    app.input.pressEnter()
+    const f = await app.until((f) => f.includes("This question was already answered") && !f.includes("# Shell command"))
+    expect(f).not.toContain("Answering failed")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})

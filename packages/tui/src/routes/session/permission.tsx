@@ -4,7 +4,7 @@ import { Portal, useTerminalDimensions } from "@opentui/solid"
 import { isDeepEqual } from "remeda"
 import type { BoxRenderable, TextareaRenderable } from "@opentui/core"
 import type { AnswerRequest, Question } from "@opencorp/protocol"
-import { escFence, OfficeError, isNotImplemented } from "@opencorp/client"
+import { escFence, isNotImplemented } from "@opencorp/client"
 import { useTheme, selectedForeground } from "../../context/theme"
 import { SplitBorder } from "../../ui/border"
 import { useOffice } from "../../context/office"
@@ -21,6 +21,7 @@ import { personLabel } from "../../util/transcript"
 import { permissionAlwaysLines, permissionOptions, permissionPresentation } from "../../util/permission"
 import { leaveBindings } from "../chat/leave"
 import { QUESTION_MODE } from "../chat/question-view"
+import { showRefusal } from "../chat/refusal"
 
 type PermissionStage = "permission" | "always" | "reject"
 
@@ -191,13 +192,8 @@ export function PermissionPrompt(props: {
       office.client.questions
         .answer(id, req)
         .then((q) => office.putQuestion(q))
-        .catch((error) => {
-          if (error instanceof OfficeError && error.status === 409) {
-            toast.show({ message: "This question was already answered", variant: "warning" })
-            return office.refreshQuestion(id).catch(() => {})
-          }
-          toast.show({ title: "Answering failed", message: errorMessage(error), variant: "error" })
-        }),
+        // A stale question closes the card, which says it expired.
+        .catch((error) => showRefusal(office, toast, id, error, { answered: "This question was already answered" })),
     )
   }
 
