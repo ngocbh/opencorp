@@ -12,6 +12,7 @@ import { COULDNT_START, PERSON_REMOVED, STOPPED } from "../../../src/runtime/run
 import { LOADING } from "../../../src/runtime/runs/replays.ts"
 import { ASK_FLOW } from "../../../src/features/chat/run_spec.ts"
 import { unanswered } from "../../../src/features/chat/session_actor.ts"
+import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { git, person } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -325,6 +326,28 @@ test("an ask thread that fails hands the question to the chat's person with a no
   await h.harness.answer(q.id, "SQLite", "text", { by: CEO })
   await waitFor(() => texts(h, chat.id).includes("Thanks."), { what: "the chat's next reply" })
   expect(h.store.getQuestion(q.id)!.answered_by).toBe(CEO)
+  await h.harness.end(chat.id)
+})
+
+test("a failed thread's note scrubs its own connection's key, and leaves another connection's key text alone", async () => {
+  const own = "sk-test-own-key-4b7e19"
+  const other = "sk-test-other-key-8d2c60"
+  const fake = await fakeLlm()
+  fake.script(
+    { match: ASKS_YOU, error: 400, error_message: `malformed: ${own} and ${other}` },
+    asking("ask kai", "@kai"),
+    { match: "ask kai", content: "Thanks." },
+  )
+  const h = await makeHarness(fake, { files: FILES, questions: true, llmConfig: { ...LLM_CONFIG, api_key: own } })
+  // A connection the thread's run can't call: its key is no secret of the thread's.
+  await fake.provider({ store: h.office.connections.store.path, name: "second", apiKey: other })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { q, thread } = await asked(h, chat.id)
+  await until(h, thread.id, "failed")
+  const note = h.store.getQuestion(q.id)!.fallback_note!
+  expect(note).toContain(`malformed: [REDACTED] and ${other}`)
+  expect(note).not.toContain(own)
   await h.harness.end(chat.id)
 })
 
