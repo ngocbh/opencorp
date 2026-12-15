@@ -824,6 +824,27 @@ test("under a host list Codex's commands reach its domains only, through Codex's
   expect([true, false].map((network) => codexFiltered(permission({ network })))).toEqual([false, false])
 })
 
+test("under a host list Claude Code's sandbox allows its entries as listed, refuses any other, and web tools stay denied", () => {
+  const { permission } = layout()
+  const of = (network: EmployeePermission["network"]) => {
+    const { sandbox, permissions } = claudeStart(permission({ network })).settings as {
+      sandbox: { network: unknown }
+      permissions: { deny: string[] }
+    }
+    expect(permissions.deny).toEqual(expect.arrayContaining(["WebFetch", "WebSearch"]))
+    return sandbox.network
+  }
+  const hosts = ["registry.npmjs.org", "*.github.com", "api.example.com:443", "127.0.0.1:5432", "10.0.0.7"]
+  expect(of(grantOf(hosts))).toEqual({ allowedDomains: hosts, strictAllowlist: true })
+  expect(of(grantOf(["registry.npmjs.org"], true))).toEqual({
+    allowedDomains: ["registry.npmjs.org"],
+    strictAllowlist: true,
+    allowLocalBinding: true,
+  })
+  expect(of(grantOf([], true))).toEqual({ allowedDomains: [], strictAllowlist: true, allowLocalBinding: true })
+  expect(of(false)).toEqual({ allowedDomains: [], strictAllowlist: true })
+})
+
 test("Claude Code with the network on is refused: its sandbox has no checked way to allow every host", () => {
   const { permission } = layout()
   expect(() => claudeStart(permission({ network: true }))).toThrow(/network on isn't supported yet/)

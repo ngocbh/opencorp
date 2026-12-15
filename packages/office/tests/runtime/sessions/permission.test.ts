@@ -190,7 +190,7 @@ test("a server revoked at head isn't allowed, whatever the session's commit allo
   expect(permission(pinned, "minh", { repos: [company({ minh: minh(null) })] }).allowedMcp).toEqual([])
 })
 
-test("a host list reaches the person's Codex, and leaves their Claude Code offline", () => {
+test("a host list reaches the person's Codex and their Claude Code", () => {
   const { install, permission } = layout()
   const listed = permission({ minh: minh({ network: { hosts: ["registry.npmjs.org"] } }) })
   const config = codexThread(listed, "opencorp-s1", { install }).config as {
@@ -201,7 +201,7 @@ test("a host list reaches the person's Codex, and leaves their Claude Code offli
     domains: { "registry.npmjs.org": "allow" },
   })
   const { network } = claudeStart(listed).settings.sandbox as { network: unknown }
-  expect(network).toEqual({ allowedDomains: [], strictAllowlist: true })
+  expect(network).toEqual({ allowedDomains: ["registry.npmjs.org"], strictAllowlist: true })
   expect(permission({ minh: minh({ network: true }) }).network).toBe(true)
   expect(permission({ minh: minh({ network: { hosts: ["https://bad.example.com"] } }) }).network).toBe(false)
 })

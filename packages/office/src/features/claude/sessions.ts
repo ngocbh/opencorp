@@ -442,8 +442,8 @@ export class ClaudeSessions {
     })
     if (permission.network === true) {
       throw new UnsafeProfile(
-        `@${live.person}'s permission turns the network on, which Claude Code can't hold to a list of hosts yet; the ` +
-          "owner turns it off in their person's harness_policy, or they use Codex for work that needs the network",
+        `@${live.person}'s permission turns the network on, and Claude Code can't open every host; the owner gives them ` +
+          "a list of hosts in their person's harness_policy, or turns the network off",
       )
     }
     if (!permission.writable && readOnlyFails(this.#platform)) {
