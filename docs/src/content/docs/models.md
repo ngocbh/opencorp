@@ -7,8 +7,8 @@ Your employees' chats run on the office's connections: the one `opencorp init` s
 covers what the office asks of a model beyond the connection itself, and how to turn it off.
 
 A run uses only its own connection: the chat's or SOP's, the office's for Auto's check, and HQ's for learning. An
-agent in a flow whose `llm_config` names another connection, or another provider, fails with a reason, so every call
-is priced and capped as the run's.
+agent in a flow whose `llm_config` names another connection, or another provider, fails the run, which says what the
+agent asked for and the connection the run may use, so every call is priced and capped as the run's.
 
 ## Reasoning summaries
 

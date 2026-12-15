@@ -16,7 +16,7 @@ import {
   MemoryMissingError,
   type MemorySession,
 } from "@ngocbh/yian"
-import { AuthError, ConnectionStore } from "@ngocbh/yian/llm_clients"
+import { AuthError, ConnectionStore, isStorageError } from "@ngocbh/yian/llm_clients"
 import { isPending, isReportedToolError, pending, ReportedToolError, ToolSet } from "@ngocbh/yian/tools"
 import { z } from "zod"
 import { Channel, ChannelClosed, FrameTooLarge, type Frame } from "../../../src/runtime/worker/channel.ts"
@@ -1384,7 +1384,7 @@ test("the kind of an error for a log line adds its errno code and syscall, never
   expect(errorKind("secret")).toBe("string")
 })
 
-test("a plain AuthError is shown as it is only when it names no file: Yian's 'There is no connection' names its store", async () => {
+test("a plain AuthError is shown as it is: Yian's 'There is no connection' names no file, and only its store's faults do", async () => {
   const store = new ConnectionStore(`${tempDir()}/connections/auth.json`)
   let gone: unknown
   try {
@@ -1393,9 +1393,18 @@ test("a plain AuthError is shown as it is only when it names no file: Yian's 'Th
     gone = error
   }
   expect(gone).toBeInstanceOf(AuthError)
-  expect((gone as Error).message).toContain(store.path)
-  expect(plainAuthError(gone)).toBe(false)
-  expect(plainAuthError(new AuthError("There is no connection 'x'; run `yian connection list --auth-file /a/auth.json`"))).toBe(false)
+  expect((gone as Error).message).toBe("There is no connection 'gone'")
+  expect(plainAuthError(gone)).toBe(true)
+  // A store that can't be read names its file.
+  const damaged = `${tempDir()}/auth.json`
+  fs.writeFileSync(damaged, "{")
+  let fault: unknown
+  try {
+    new ConnectionStore(damaged).require("x")
+  } catch (error) {
+    fault = error
+  }
+  expect([isStorageError(fault), (fault as Error).message.includes(damaged), plainAuthError(fault)]).toEqual([true, true, false])
   expect(plainAuthError(new AuthError("Subscription credentials expired; sign in again"))).toBe(true)
   expect(plainAuthError(new AuthError("OpenAI authentication request failed (HTTP 401)", { status: 401 }))).toBe(true)
   expect(plainAuthError(new AuthError("Invalid OPENAI_BASE_URL: https://example.com/v1 holds a query"))).toBe(true)

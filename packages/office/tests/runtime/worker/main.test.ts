@@ -13,7 +13,12 @@ import {
 } from "@ngocbh/yian/run"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { OFFICE } from "@opencorp/protocol"
-import { ApiKeyCredentials, ConnectionFault } from "@ngocbh/yian/llm_clients"
+import {
+  ApiKeyCredentials,
+  ConnectionFault,
+  ConnectionUnavailable,
+  type ConnectionUnavailableReason,
+} from "@ngocbh/yian/llm_clients"
 import { LLM_CONFIG, savedProvider } from "../../../src/testing/fake_llm.ts"
 import { type Channel, ChannelClosed, type Frame } from "../../../src/runtime/worker/channel.ts"
 import { connectionFields, groupSpecs, type Job, type JobInput, STOP_REASON } from "../../../src/runtime/worker/job.ts"
@@ -672,24 +677,46 @@ test("a flow's agent gets only its run's connection: naming another, or another 
     said.push((rec.outcome as { message: string }).message)
     faults.push((rec.outcome as { connection_fault?: unknown }).connection_fault)
   }
-  // The fault names the connection the agent asked for, not the run's own, so the office fails the run saying why.
-  expect(faults).toEqual([
-    undefined,
-    { code: "provider.connection_missing", connection: "pricey" },
-    { code: "provider.connection_missing", connection: "env:ANTHROPIC_API_KEY" },
-  ])
-  // A connection the flow names itself is refused at its site, in yian's words, as any other config the run can't take.
-  expect(said[0]).toContain("connection 'pricey' isn't one the host allows here")
-  // One yian found for a provider, in the office's words: the connection the run may use, and nothing of how yian
-  // names the other (a provider's default in the store, or its key's variable) or its options.
+  // The run's start refuses the connection the flow names, and the provider's default (pricey) it would take, so no
+  // run starts; an agent that would take its provider's key from the environment stops at its start, the fault naming
+  // what it asked for, so the office fails the run saying why.
+  expect(faults).toEqual([undefined, undefined, { code: "provider.connection_missing", connection: "env:ANTHROPIC_API_KEY" }])
+  // Each in the office's words, naming the connection the run may use; none in Yian's, which name the host's options,
+  // and nothing of how Yian named the other (a provider's default in the store, or its key's variable).
   const name = saved.llm_config!.connection as string
-  expect(said.slice(1).map((message) => message.slice(message.indexOf(": ") + 2))).toEqual([
-    otherConnection(name),
-    otherConnection(name),
+  expect(said).toEqual([
+    `ConnectionUnavailable: an agent of the run's flow asks for the connection 'pricey'; a run may use only its own connection, '${name}'`,
+    `ConnectionUnavailable: an agent of the run's flow asks for the openai provider's default connection; a run may use only its own connection, '${name}'`,
+    `ConnectionFault: ${otherConnection(name)}`,
   ])
   expect(said.slice(1).join("\n")).not.toMatch(/pricey|env:|allowConnections/)
   expect(pricey.requests()).toEqual([])
   expect(own.requests()).toEqual([])
+})
+
+test("a connection a fresh run can't have is told in the office's words for each reason, naming the run's own", () => {
+  const job = makeJob(base(), undefined, { llm_config: { connection: OFFICE, provider: "openai", model: "gpt-5" } })
+  // Yian's words: how its CLI adds or allows a connection, which isn't how the office does.
+  const yian = "there is no connection to use; add it with `yian connection add`, or pick one `yian connection list` lists"
+  const shown = (connection: string | null, provider: string | null, reason: ConnectionUnavailableReason) =>
+    shownMessage(new ConnectionUnavailable({ connection, provider, reason }, yian), job)
+  const may = `a run may use only its own connection, '${OFFICE}'`
+  expect([
+    shown("pricey", "openai", "not_allowed"),
+    shown(null, "openai", "not_allowed"),
+    shown("gone", null, "no_such_connection"),
+    shown("env:OPENAI_API_KEY", "openai", "variable_unset"),
+    shown(null, null, "no_default"),
+  ]).toEqual([
+    `an agent of the run's flow asks for the connection 'pricey'; ${may}`,
+    `an agent of the run's flow asks for the openai provider's default connection; ${may}`,
+    `an agent of the run's flow asks for the connection 'gone', which the office doesn't have; ${may}`,
+    `an agent of the run's flow asks for a key from the environment, which the office never gives a run; ${may}`,
+    `an agent of the run's flow asks for the default connection, which the office doesn't have; ${may}`,
+  ])
+  // Not a fault the office acts on: the run never started, so there is nothing to resume or rebind.
+  expect(faultFields(new ConnectionUnavailable({ connection: "gone", provider: null, reason: "no_such_connection" }, yian)))
+    .toEqual({})
 })
 
 test("a memory with no login to embed with is told in the office's words, naming the memory and its login", () => {

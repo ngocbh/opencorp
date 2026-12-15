@@ -86,7 +86,7 @@ test("a listed tool call held, started or not started has no result step, and an
     ({ name, callId, outcome: outcome as "ok", closed: null, startedAt: null, resultN: null, resultAt: null })
   const entry = {
     nodeId: "writer", n: 3, purpose: "chat", model: "stub", startedAt: "2026-10-20T10:00:00.000Z", attempts: 1,
-    finish: "tool_calls", toolCalls: [listed("save", "c1", "held"), listed("lookup", "c2", "pending"),
+    finish: "tool_calls", connection: null, toolCalls: [listed("save", "c1", "held"), listed("lookup", "c2", "pending"),
                                       listed("send", "c3", "not_started"), listed("wipe", "c4", "deferred")],
   }
   expect(entryWire(entry).tool_calls).toEqual([
@@ -173,6 +173,7 @@ function view(over: Partial<AgentCallView> = {}): AgentCallView {
     toolResults: [],
     usage: null,
     finish: "stop",
+    connection: null,
     interrupted: false,
     ...over,
   }

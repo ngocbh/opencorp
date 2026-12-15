@@ -33,7 +33,14 @@ import {
   type RunResult,
   runLogPath,
 } from "@ngocbh/yian/run"
-import { AuthError, ConnectionFault, isStorageError, waitForRefreshes } from "@ngocbh/yian/llm_clients"
+import {
+  AuthError,
+  ConnectionFault,
+  ConnectionUnavailable,
+  type ConnectionUnavailableReason,
+  isStorageError,
+  waitForRefreshes,
+} from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
 import { cancelReplaced, readSeed, START } from "./history.ts"
 import { loadConfined } from "../../company/flows.ts"
@@ -341,6 +348,33 @@ export function otherConnection(own: string): string {
   return `a run may use only its own connection, '${own}'; an agent of its flow asked for another`
 }
 
+/** Why a fresh run can't have a connection an agent of its flow asks for, after what it asked for: nothing for one the
+ *  run may not use, which the run's own connection says. */
+const UNAVAILABLE: Readonly<Record<ConnectionUnavailableReason, string>> = {
+  not_allowed: "",
+  no_such_connection: ", which the office doesn't have",
+  variable_unset: ", which the office never gives a run",
+  no_default: ", which the office doesn't have",
+}
+
+/** What the office says when a fresh run's start refuses a connection an agent of its flow asks for (`error`), for a
+ *  run on connection `own`: what the flow asked for and why it can't have it, by its `reason`, then the connection the
+ *  run may use. Yian's words name how its CLI adds or allows a connection, which the office doesn't, and a provider's
+ *  default by its name in the store or its key's variable. */
+export function unavailableConnection(error: ConnectionUnavailable, own: string | null): string {
+  const asked =
+    error.reason === "variable_unset"
+      ? "a key from the environment"
+      : error.connection !== null
+        ? `the connection '${error.connection}'`
+        : error.provider !== null
+          ? `the ${error.provider} provider's default connection`
+          : "the default connection"
+  const why = UNAVAILABLE[error.reason] ?? ", which it can't have"
+  const may = own === null ? "" : `; a run may use only its own connection, '${own}'`
+  return `an agent of the run's flow asks for ${asked}${why}${may}`
+}
+
 /** What the office says when the memory input `memory` of a run's flow has no login to embed with: its provider's
  *  default connection, `connection` as Yian requested it, is gone or isn't one the run may use. No rebind helps. */
 export function memoryLoginGone(memory: string, connection: string): string {
@@ -350,14 +384,16 @@ export function memoryLoginGone(memory: string, connection: string): string {
   )
 }
 
-/** `error`'s message for the office to show, for a job on `job`'s connection. A memory's lost login, and an agent's
- *  ask for another connection than the run's own, get the office's words (`memoryLoginGone`, `otherConnection`). Any
- *  other `ConnectionFault`'s says which connection the run can't use and why, and Yian keeps paths and secrets out of
- *  it. yian's other credential store errors (an `AuthError` that isn't plain) may name the auth file, which the office
- *  never shows a person: fixed text in their place, and a line here naming the error's type. */
+/** `error`'s message for the office to show, for a job on `job`'s connection. A connection a fresh run can't have, a
+ *  memory's lost login, and an agent's ask for another connection than the run's own get the office's words
+ *  (`unavailableConnection`, `memoryLoginGone`, `otherConnection`). Any other `ConnectionFault`'s says which connection
+ *  the run can't use and why, and Yian keeps paths and secrets out of it. yian's other credential store errors (an
+ *  `AuthError` that isn't plain) may name the auth file, which the office never shows a person: fixed text in their
+ *  place, and a line here naming the error's type. */
 export function shownMessage(error: unknown, job: Job | null): string {
-  if (error instanceof ConnectionFault && error.memory !== null) return memoryLoginGone(error.memory, error.connection)
   const own = job?.llm_config?.connection
+  if (error instanceof ConnectionUnavailable) return unavailableConnection(error, typeof own === "string" ? own : null)
+  if (error instanceof ConnectionFault && error.memory !== null) return memoryLoginGone(error.memory, error.connection)
   if (typeof own === "string" && error instanceof ConnectionFault && error.connection !== own) return otherConnection(own)
   if (error instanceof ConnectionFault || plainAuthError(error) || !(error instanceof AuthError)) return errorMessage(error)
   process.stderr.write(`opencorp __worker: ${SIGN_IN_UNUSABLE} (${error.constructor.name})\n`)
