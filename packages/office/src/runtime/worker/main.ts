@@ -342,14 +342,22 @@ function wireWaits(waits: RunInspection["waits"]): Frame[] {
   }))
 }
 
-/** What the office says when an agent of a run's flow asks for another connection than the run's own, `own`: Yian's
- *  words name the other by how it found it (a provider's default, or its key's variable) and the host's options. */
-export function otherConnection(own: string): string {
-  return `a run may use only its own connection, '${own}'; an agent of its flow asked for another`
+/** The connections a run may use, `allowed` (its job's `allow_connections`), as the office says them. */
+function mayUse(allowed: readonly string[]): string {
+  if (allowed.length === 1) return `a run may use only its own connection, '${allowed[0]}'`
+  const names = allowed.map((name) => `'${name}'`)
+  return `a run may use only the connections ${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+}
+
+/** What the office says when an agent of a run's flow asks for a connection the run may not use, for a run that may
+ *  use `allowed`: Yian's words name the other by how it found it (a provider's default, or its key's variable) and the
+ *  host's options. */
+export function otherConnection(allowed: readonly string[]): string {
+  return `${mayUse(allowed)}; an agent of its flow asked for another`
 }
 
 /** Why a fresh run can't have a connection an agent of its flow asks for, after what it asked for: nothing for one the
- *  run may not use, which the run's own connection says. */
+ *  run may not use, which the connections it may use say. */
 const UNAVAILABLE: Readonly<Record<ConnectionUnavailableReason, string>> = {
   not_allowed: "",
   no_such_connection: ", which the office doesn't have",
@@ -358,10 +366,15 @@ const UNAVAILABLE: Readonly<Record<ConnectionUnavailableReason, string>> = {
 }
 
 /** What the office says when a fresh run's start refuses a connection an agent of its flow asks for (`error`), for a
- *  run on connection `own`: what the flow asked for and why it can't have it, by its `reason`, then the connection the
- *  run may use; when it is the run's own that is gone, only that. Yian's words name how its CLI adds or allows a
- *  connection, which the office doesn't, and a provider's default by its name in the store or its key's variable. */
-export function unavailableConnection(error: ConnectionUnavailable, own: string | null): string {
+ *  run that may use `allowed`, on its own connection `own`: what the flow asked for and why it can't have it, by its
+ *  `reason`, then the connections the run may use; when it is the run's own that is gone, only that. Yian's words name
+ *  how its CLI adds or allows a connection, which the office doesn't, and a provider's default by its name in the store
+ *  or its key's variable. */
+export function unavailableConnection(
+  error: ConnectionUnavailable,
+  allowed: readonly string[],
+  own: string | null = null,
+): string {
   if (error.reason === "no_such_connection" && error.connection !== null && error.connection === own) {
     return `the run's own connection, '${own}', is gone from the office`
   }
@@ -374,7 +387,7 @@ export function unavailableConnection(error: ConnectionUnavailable, own: string 
           ? `the ${error.provider} provider's default connection`
           : "the default connection"
   const why = UNAVAILABLE[error.reason] ?? ", which it can't have"
-  const may = own === null ? "" : `; a run may use only its own connection, '${own}'`
+  const may = allowed.length === 0 ? "" : `; ${mayUse(allowed)}`
   return `an agent of the run's flow asks for ${asked}${why}${may}`
 }
 
@@ -387,17 +400,22 @@ export function memoryLoginGone(memory: string, connection: string): string {
   )
 }
 
-/** `error`'s message for the office to show, for a job on `job`'s connection. A connection a fresh run can't have, a
- *  memory's lost login, and an agent's ask for another connection than the run's own get the office's words
- *  (`unavailableConnection`, `memoryLoginGone`, `otherConnection`). Any other `ConnectionFault`'s says which connection
- *  the run can't use and why, and Yian keeps paths and secrets out of it. yian's other credential store errors (an
- *  `AuthError` that isn't plain) may name the auth file, which the office never shows a person: fixed text in their
- *  place, and a line here naming the error's type. */
+/** `error`'s message for the office to show, for a job on `job`'s connections. A connection a fresh run can't have, a
+ *  memory's lost login, and an agent's ask for a connection the run may not use (not in `allow_connections`) get the
+ *  office's words (`unavailableConnection`, `memoryLoginGone`, `otherConnection`). Any other `ConnectionFault`'s says
+ *  which connection the run can't use and why, and Yian keeps paths and secrets out of it. yian's other credential
+ *  store errors (an `AuthError` that isn't plain) may name the auth file, which the office never shows a person: fixed
+ *  text in their place, and a line here naming the error's type. */
 export function shownMessage(error: unknown, job: Job | null): string {
+  const allowed = job?.allow_connections ?? []
   const own = job?.llm_config?.connection
-  if (error instanceof ConnectionUnavailable) return unavailableConnection(error, typeof own === "string" ? own : null)
+  if (error instanceof ConnectionUnavailable) {
+    return unavailableConnection(error, allowed, typeof own === "string" ? own : null)
+  }
   if (error instanceof ConnectionFault && error.memory !== null) return memoryLoginGone(error.memory, error.connection)
-  if (typeof own === "string" && error instanceof ConnectionFault && error.connection !== own) return otherConnection(own)
+  if (allowed.length > 0 && error instanceof ConnectionFault && !allowed.includes(error.connection)) {
+    return otherConnection(allowed)
+  }
   if (error instanceof ConnectionFault || plainAuthError(error) || !(error instanceof AuthError)) return errorMessage(error)
   process.stderr.write(`opencorp __worker: ${SIGN_IN_UNUSABLE} (${error.constructor.name})\n`)
   return SIGN_IN_UNUSABLE

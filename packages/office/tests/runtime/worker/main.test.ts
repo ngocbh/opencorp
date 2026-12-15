@@ -687,15 +687,16 @@ test("a flow's agent gets only its run's connection: naming another, or another 
   expect(said).toEqual([
     `ConnectionUnavailable: an agent of the run's flow asks for the connection 'pricey'; a run may use only its own connection, '${name}'`,
     `ConnectionUnavailable: an agent of the run's flow asks for the openai provider's default connection; a run may use only its own connection, '${name}'`,
-    `ConnectionFault: ${otherConnection(name)}`,
+    `ConnectionFault: ${otherConnection([name])}`,
   ])
   expect(said.slice(1).join("\n")).not.toMatch(/pricey|env:|allowConnections/)
   expect(pricey.requests()).toEqual([])
   expect(own.requests()).toEqual([])
 })
 
-test("a connection a fresh run can't have is told in the office's words for each reason, naming the run's own", () => {
-  const job = makeJob(base(), undefined, { llm_config: { connection: OFFICE, provider: "openai", model: "gpt-5" } })
+test("a connection a fresh run can't have is told in the office's words for each reason, naming those it may use", () => {
+  const llm_config = { connection: OFFICE, provider: "openai", model: "gpt-5" }
+  const job = makeJob(base(), undefined, { llm_config, connections: "/nowhere/auth.json", allow_connections: [OFFICE] })
   // Yian's words: how its CLI adds or allows a connection, which isn't how the office does.
   const yian = "there is no connection to use; add it with `yian connection add`, or pick one `yian connection list` lists"
   const shown = (connection: string | null, provider: string | null, reason: ConnectionUnavailableReason) =>
@@ -716,9 +717,28 @@ test("a connection a fresh run can't have is told in the office's words for each
   ])
   // Its own, gone just before it started.
   expect(shown(OFFICE, "openai", "no_such_connection")).toBe(`the run's own connection, '${OFFICE}', is gone from the office`)
-  // Not a fault the office acts on: the run never started, so there is nothing to resume or rebind.
-  expect(faultFields(new ConnectionUnavailable({ connection: "gone", provider: null, reason: "no_such_connection" }, yian)))
-    .toEqual({})
+  // A chat's run may use any connection of the office. Not a fault the office acts on: the run never started, so there
+  // is nothing to resume or rebind.
+  const chat = makeJob(base(), undefined, { llm_config, connections: "/nowhere/auth.json", allow_connections: [OFFICE, "b"] })
+  const gone = new ConnectionUnavailable({ connection: "gone", provider: null, reason: "no_such_connection" }, yian)
+  expect(faultFields(gone)).toEqual({})
+  expect(shownMessage(gone, chat)).toBe(
+    "an agent of the run's flow asks for the connection 'gone', which the office doesn't have; a run may use only the " +
+      "connections 'office' and 'b'",
+  )
+})
+
+test("a fault on a connection the run may use is told in yian's words; one on another names those it may use", () => {
+  const fault = (connection: string) => new ConnectionFault({ code: "provider.connection_missing", connection })
+  const llm_config = { connection: OFFICE, provider: "openai", model: "gpt-5" }
+  const job = makeJob(base(), undefined, { llm_config, connections: "/nowhere/auth.json", allow_connections: [OFFICE, "b"] })
+  // A chat may move to any connection of the office: one of them gone is its own, not an agent's ask for another.
+  expect(shownMessage(fault("b"), job)).not.toBe(otherConnection([OFFICE, "b"]))
+  expect(shownMessage(fault("b"), job)).toContain("'b'")
+  expect(shownMessage(fault("c"), job)).toBe(otherConnection([OFFICE, "b"]))
+  expect(otherConnection([OFFICE, "b"])).toBe(
+    "a run may use only the connections 'office' and 'b'; an agent of its flow asked for another",
+  )
 })
 
 test("a memory with no login to embed with is told in the office's words, naming the memory and its login", () => {
