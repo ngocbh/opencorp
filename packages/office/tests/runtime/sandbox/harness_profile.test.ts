@@ -13,6 +13,7 @@ import {
   checkPermission,
   checkSocatInstall,
   claudeStart,
+  codexFiltered,
   codexThread,
   deniedHolding,
   type EmployeePermission,
@@ -25,6 +26,7 @@ import {
 import { mcpFolder } from "../../../src/runtime/sandbox/harness_temp.ts"
 import { UnsafeProfile, UnsafeWorkspace } from "../../../src/runtime/sandbox/policy.ts"
 import { nativeCodex } from "../../../src/tools/codex/codex.ts"
+import { parseGrant } from "../../../src/util/hosts.ts"
 import { tempDir } from "../../helpers.ts"
 import { sandboxAvailable, standaloneCodex } from "./helpers.ts"
 
@@ -790,6 +792,36 @@ test("Claude Code's start refuses messages from the owner's other sessions, and 
     expect(settings.crossSessionInbound).toBe("refuse")
     expect((settings.permissions as { deny: string[] }).deny).toEqual(expect.arrayContaining(["SendMessage", "ListAgents"]))
   }
+})
+
+/** The grant of a host list. */
+const grantOf = (hosts: string[], localhost = false) => parseGrant({ hosts, localhost }).grant
+
+test("under a host list Codex's commands reach its domains only, through Codex's own filter, with web search off", () => {
+  const { permission, thread } = layout()
+  const of = (p: EmployeePermission) => {
+    const { config } = thread(p)
+    const { network } = (config.permissions as Record<string, { network: unknown }>)["opencorp-s1"]!
+    return { network, features: config.features, web: config.web_search, filtered: codexFiltered(p) }
+  }
+  const filter = { enabled: true, allow_local_binding: false, allow_upstream_proxy: false }
+  const filtered = { features: { ...FEATURES, network_proxy: true }, web: "disabled", filtered: true }
+  expect(of(permission({ network: grantOf(["registry.npmjs.org", "github.com:443"]) }))).toEqual({
+    network: { ...filter, domains: { "registry.npmjs.org": "allow" } },
+    ...filtered,
+  })
+  expect(of(permission({ network: grantOf([], true) }))).toEqual({
+    network: { ...filter, allow_local_binding: true, domains: {} },
+    ...filtered,
+  })
+  // Nothing Codex can hold its commands to is left, so they get no network.
+  expect(of(permission({ network: grantOf(["github.com:443", "127.0.0.1:5432"]) }))).toEqual({
+    network: { enabled: false },
+    features: FEATURES,
+    web: "disabled",
+    filtered: false,
+  })
+  expect([true, false].map((network) => codexFiltered(permission({ network })))).toEqual([false, false])
 })
 
 test("Claude Code with the network on is refused: its sandbox has no checked way to allow every host", () => {

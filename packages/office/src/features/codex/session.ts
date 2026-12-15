@@ -10,7 +10,17 @@ import type { ThreadEvents } from "../../tools/codex/instrument.ts"
 import { type SentImage, harnessText } from "../../tools/harness/user.ts"
 import { type Issued, NOT_AN_OPTION, NOT_A_NUMBER, TURNLESS, Translator, Unserved, Unshowable, declined } from "../../tools/codex/translate.ts"
 import type { CodexSessions } from "./sessions.ts"
-import { McpServersAdded, ProjectConfigLoads, checkLoaded, employeeLoad, ownerConfig } from "./thread.ts"
+import { codexFiltered } from "../../runtime/sandbox/harness_profile.ts"
+import {
+  HostListUnheld,
+  McpServersAdded,
+  ProjectConfigLoads,
+  ProxySettingsMerge,
+  checkFiltered,
+  checkLoaded,
+  employeeLoad,
+  ownerConfig,
+} from "./thread.ts"
 
 /** Milliseconds office stop waits for the session to finish the job it is in. */
 export const STOP_WAIT_MS = 10_000
@@ -30,9 +40,16 @@ function isTimeout(error: unknown): error is Error {
   return error instanceof Error && error.name === "TimeoutError"
 }
 
+/** Whether `error` is a load refused for something in the owner's Codex, whose message tells them what to do. */
+function refusedForOwner(error: unknown): error is Error {
+  return (
+    error instanceof ProjectConfigLoads || error instanceof ProxySettingsMerge || error instanceof HostListUnheld
+  )
+}
+
 /** What an error part says about a failed load: what went wrong and what to do, never Codex's stderr. */
 export function why(error: unknown): string {
-  if (error instanceof CodexStartError || error instanceof ProjectConfigLoads) return error.message
+  if (error instanceof CodexStartError || refusedForOwner(error)) return error.message
   if (error instanceof UnsafeWorkspace) return `Codex can't run in this folder: ${error.reason} (the office log has the paths).`
   if (error instanceof UnsafeProfile) {
     return "Codex can't run under this employee's permission here; the office log says why."
@@ -189,6 +206,8 @@ export class CodexSession {
   #serversNamed = new Set<string>()
   /** The MCP servers the employee could use at the last load. */
   #serversAllowed = new Set<string>()
+  /** Whether the last load put the thread under a host list, which Codex's proxy holds it to. */
+  #filtered = false
 
   constructor(
     owner: CodexSessions,
@@ -510,6 +529,7 @@ export class CodexSession {
     let result: Loaded
     let servers: string[] = []
     let allowed: readonly string[] = []
+    let filtered = false
     try {
       // Each load runs under the employee's permission as it is now, in a fresh temp folder.
       const prepared = await this.owner.prepare(this)
@@ -518,6 +538,7 @@ export class CodexSession {
       const loaded = await employeeLoad(proc.rpc!, prepared.permission, id, prepared.install)
       servers = Object.keys((loaded.config as { mcp_servers?: Record<string, unknown> }).mcp_servers ?? {})
       allowed = prepared.permission.allowedMcp ?? []
+      filtered = codexFiltered(prepared.permission)
       const params =
         this.instrument === null ? loaded : { ...loaded, developerInstructions: this.instrument.instructions }
       // The office never reads past turns, so a resume needn't send them.
@@ -525,6 +546,7 @@ export class CodexSession {
         ? proc.rpc!.request("thread/resume", { threadId: this.threadId, excludeTurns: true, ...params })
         : proc.rpc!.request("thread/start", params))) as Loaded
       checkLoaded(result, id)
+      if (filtered) await checkFiltered(proc.rpc!, result.thread.id)
     } catch (error) {
       let failure = error
       const launching = this.launching
@@ -546,6 +568,7 @@ export class CodexSession {
     this.process = proc
     this.#serversNamed = new Set(servers)
     this.#serversAllowed = new Set(allowed)
+    this.#filtered = filtered
     this.#loaded = true
     this.threadId = result.thread.id
     this.store.updateSession(this.sessionId, { harness_session_id: this.threadId, harness_model: result.model ?? null })
@@ -557,7 +580,7 @@ export class CodexSession {
     // A start error names codex.log already.
     const named = proc === null || error instanceof CodexStartError
     const where = named ? "" : `; Codex's output is in ${this.log}`
-    const said = error instanceof UnsafeProfile || error instanceof UnsafeWorkspace || error instanceof ProjectConfigLoads
+    const said = error instanceof UnsafeProfile || error instanceof UnsafeWorkspace || refusedForOwner(error)
     if (error instanceof CodexStartError || error instanceof RpcError || isTimeout(error) || said)
       this.owner.log(`codex session ${this.sessionId} can't load its thread: ${error.message}${where}`)
     else this.owner.log(`codex session ${this.sessionId} can't load its thread (${nameOf(error)})${where}`)
@@ -612,13 +635,13 @@ export class CodexSession {
    *  answer naming a turn not seen yet says a new one started). `queued` when Codex had unloaded the thread: the
    *  message waits for the reload. First the owner's config is read again for the folder (`ownerConfig`), as a load
    *  reads it, since a turn reloads it: a project the owner trusted since the load refuses the message with the load's
-   *  words, and so does an MCP server the owner added since, which the thread's override doesn't name, unless the
+   *  words, and so do settings for Codex's proxy under a host list, and an MCP server the owner added since, which the thread's override doesn't name, unless the
    *  employee may use it and Codex reaches it by URL, starting nothing (a program would start in their folder). */
   async #send(proc: CodexProcess, message: UserInput[], busy: boolean): Promise<"turn" | "steer" | "queued"> {
     this.#sending++
     this.#settle()
     try {
-      const { mcpServers, stdio } = await ownerConfig(proc.rpc!, this.cwd)
+      const { mcpServers, stdio } = await ownerConfig(proc.rpc!, this.cwd, { filtered: this.#filtered })
       const harmless = (name: string) => this.#serversAllowed.has(name) && !stdio.includes(name)
       const added = mcpServers.filter((name) => !this.#serversNamed.has(name) && !harmless(name))
       if (added.length > 0) throw new McpServersAdded(added)
@@ -633,7 +656,7 @@ export class CodexSession {
         this.#reload(proc, message)
         return "queued"
       }
-      if (error instanceof ProjectConfigLoads || error instanceof McpServersAdded) {
+      if (refusedForOwner(error) || error instanceof McpServersAdded) {
         throw new HarnessError(409, "codex_refused", error.message)
       }
       if (error instanceof RpcError || error instanceof RpcClosed || isTimeout(error))

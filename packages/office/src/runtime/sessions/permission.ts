@@ -1,5 +1,5 @@
 /** An employee's permission for their harness, from their person: the session's folder writable or read-only and the
- *  network on or off as their `harness_policy` sets them, the folders it lists, each mounted as listed, and the owner's
+ *  network on, off or a host list as their `harness_policy` sets them, the folders it lists, each mounted as listed, and the owner's
  *  MCP servers it allows. */
 import fs from "node:fs"
 import path from "node:path"
@@ -56,7 +56,7 @@ export function employeePermission(
     workspace: session.cwd,
     ...thread,
     writable: policy?.sandbox === "workspace-write",
-    network: policy?.network === true,
+    network: personNetwork(policy),
     folders: listedFolders(session.person, policy, office.home, note),
     home: office.home,
     officeHome: office.officeHome,
@@ -66,10 +66,10 @@ export function employeePermission(
   }
 }
 
-/** What a person's terminal sandbox gets from their `harness_policy.network`: `true`, `false`, or the grant of their
- *  host list's valid entries. A list that grants no host and no `localhost` is `false`, the same sandbox as no
- *  network. Codex and Claude Code read `network === true` (`employeePermission`), so a list leaves them offline. */
-export function terminalNetwork(policy: Pick<HarnessPolicy, "network"> | null | undefined): boolean | HostGrant {
+/** A person's network, from their `harness_policy.network`: `true`, `false`, or the grant of their host list's valid
+ *  entries. A list that grants no host and no `localhost` is `false`, the same sandbox as no network. Their terminal
+ *  and Codex are held to a grant; Claude Code gets no network with one (`claudeStart`). */
+export function personNetwork(policy: Pick<HarnessPolicy, "network"> | null | undefined): boolean | HostGrant {
   const network = policy?.network
   if (typeof network !== "object") return network === true
   const { grant } = parseGrant({ hosts: network.hosts ?? [], localhost: network.localhost ?? false })

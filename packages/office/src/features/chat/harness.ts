@@ -53,7 +53,7 @@ import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import type { Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
-import { terminalNetwork } from "../../runtime/sessions/permission.ts"
+import { personNetwork } from "../../runtime/sessions/permission.ts"
 import {
   DuplicateKey,
   InvalidTransition,
@@ -944,7 +944,7 @@ export class ChatHarness implements SessionHarness {
       return askSpec({ store, git, repo, session, workspace, question, root, shape })
     }
     const policy = repo.people.get(session.person)?.harness_policy
-    const network = terminalNetwork(policy)
+    const network = personNetwork(policy)
     const workspace = this.#workspace(session, {
       writable: policy?.sandbox === "workspace-write",
       network,

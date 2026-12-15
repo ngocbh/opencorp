@@ -25,8 +25,9 @@ export type Company = z.input<typeof Company>
 
 export const HarnessPolicy = z.strictObject({
   sandbox: z.enum(["read-only", "workspace-write"]).default("read-only"),
-  /** Whether the person's terminal reaches the network: `false` none, `true` every host, or a host list, reached
-   *  only through the office's proxy (`localhost`: also bind and reach loopback). The office's lint checks each
+  /** Whether the person's sessions reach the network: `false` none, `true` every host (Claude Code then won't start),
+   *  or a host list, which holds their terminal through the office's proxy and their Codex through Codex's own, and
+   *  leaves their Claude Code with none (`localhost`: also bind and reach loopback). The office's lint checks each
    *  host. */
   network: z
     .union([

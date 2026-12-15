@@ -1,12 +1,13 @@
 /** What a Codex thread runs under beside its employee's permission: the private folder under `/tmp` holding each
- *  thread's temp folder and the fence, the app-server's PATH and TMPDIR, and the load that turns the owner's MCP
- *  servers off but those the employee may use. Also doctor's probe of a thread that starts but can't be used, or whose
+ *  thread's temp folder and the fence, the app-server's PATH and TMPDIR, the load that turns the owner's MCP servers
+ *  off but those the employee may use, and the checks that Codex holds it to the employee's host list. Also doctor's probe of a thread that starts but can't be used, or whose
  *  sandbox can't run a command. */
 import fs from "node:fs"
 import path from "node:path"
 import {
   type EmployeePermission,
   type HarnessInstall,
+  codexFiltered,
   codexThread,
   harnessHomes,
   harnessPath,
@@ -18,7 +19,7 @@ import { APP_SERVER_ARGS, CodexProcess, CodexStartError, threadLoad } from "../.
 import { type JsonRpc, RpcClosed, RpcError, nameOf } from "../../tools/codex/rpc.ts"
 import { copiesFolder, threadCodex } from "./install.ts"
 
-/** Milliseconds `config/read` has to answer. */
+/** Milliseconds `config/read` and `experimentalFeature/list` have to answer. */
 const CONFIG_READ_MS = 30_000
 /** Milliseconds the probe's app-server has to exit once its stdin closes. */
 const PROBE_GRACE_MS = 2_000
@@ -65,17 +66,56 @@ export class McpServersAdded extends Error {
   }
 }
 
+/** Settings the owner's Codex config has in `[features.network_proxy]`. Codex merges them into the employee's host
+ *  list, whatever the thread's override says (a domain allowed there is open to the employee too), so a thread under a
+ *  host list isn't loaded, nor sent a message, with them there. */
+export class ProxySettingsMerge extends Error {
+  override name = "ProxySettingsMerge"
+
+  constructor(readonly settings: readonly string[]) {
+    super(
+      `Your Codex config.toml sets ${settings.join(", ")} in [features.network_proxy], which Codex would add to your ` +
+        "employee's host list. Remove that table, or leave only `enabled` in it, then send your message again.",
+    )
+  }
+}
+
+/** Codex doesn't say that its proxy holds a thread to the employee's host list. Without it the thread's commands would
+ *  reach every host. */
+export class HostListUnheld extends Error {
+  override name = "HostListUnheld"
+
+  constructor(readonly reason: string) {
+    super(
+      `Codex can't be held to your employee's host list: ${reason}, and without it their commands would reach every ` +
+        "host. Let Codex turn network_proxy on (your organization's Codex settings may forbid it), or set `network: " +
+        "false` in the employee's person.yaml.",
+    )
+  }
+}
+
 /** The owner's Codex config as the app-server reads it for a thread in `cwd` (`config/read` with its layers; nothing
  *  is written): the MCP servers it defines, and those of them Codex starts as a program (`stdio`: a `command`, as
- *  against a `url`). Throws `ProjectConfigLoads` when a project layer would load, and rejects as the request does. */
-export async function ownerConfig(rpc: JsonRpc, cwd: string): Promise<{ mcpServers: string[]; stdio: string[] }> {
+ *  against a `url`). Throws `ProjectConfigLoads` when a project layer would load, `ProxySettingsMerge` for a thread
+ *  under a host list (`filtered`) whose proxy it has settings for, and rejects as the request does. */
+export async function ownerConfig(
+  rpc: JsonRpc,
+  cwd: string,
+  { filtered = false }: { filtered?: boolean } = {},
+): Promise<{ mcpServers: string[]; stdio: string[] }> {
   const read = (await rpc.request("config/read", { cwd, includeLayers: true }, { timeout: CONFIG_READ_MS })) as {
-    config?: { mcp_servers?: unknown }
+    config?: { mcp_servers?: unknown; features?: unknown }
     layers?: { name?: { type?: unknown; dotCodexFolder?: unknown }; disabledReason?: unknown }[] | null
   } | null
   // Codex lists a project layer it won't load (the project isn't trusted) with the reason it doesn't.
   const loaded = (read?.layers ?? []).filter((layer) => layer.name?.type === "project" && !layer.disabledReason)
   if (loaded.length > 0) throw new ProjectConfigLoads(loaded.map((layer) => String(layer.name?.dotCodexFolder)))
+  if (filtered) {
+    const features = read?.config?.features
+    const proxy = isRecord(features) ? features.network_proxy : undefined
+    const settings = isRecord(proxy) ? Object.keys(proxy).filter((key) => key !== "enabled") : []
+    if (settings.length > 0) throw new ProxySettingsMerge(settings)
+  }
   const servers = read?.config?.mcp_servers
   const defined = isRecord(servers) ? Object.entries(servers) : []
   const stdio = defined.filter(([, server]) => isRecord(server) && server.command !== undefined).map(([name]) => name)
@@ -85,9 +125,10 @@ export async function ownerConfig(rpc: JsonRpc, cwd: string): Promise<{ mcpServe
 /** The `thread/start` (or `thread/resume`) params of a thread in `p.workspace` under `p`, with profile `id`: every MCP
  *  server the owner's config defines (`ownerConfig`) turned off but those `p` allows, each of those Codex starts as a
  *  program started in the office's empty folder, and `install` read (`codexThread`). Rejects when the config can't be
- *  read, since a server left on would run as the owner; throws `ProjectConfigLoads`, and as `codexThread` does. */
+ *  read, since a server left on would run as the owner; throws `ProjectConfigLoads`, `ProxySettingsMerge`, and as
+ *  `codexThread` does. */
 export async function employeeLoad(rpc: JsonRpc, p: EmployeePermission, id: string, install: string) {
-  const { mcpServers, stdio } = await ownerConfig(rpc, p.workspace)
+  const { mcpServers, stdio } = await ownerConfig(rpc, p.workspace, { filtered: codexFiltered(p) })
   return threadLoad(p.workspace, codexThread(p, id, { install, mcpServers, stdio }))
 }
 
@@ -101,6 +142,22 @@ export function checkLoaded(answer: unknown, id: string): void {
     `Codex loaded the thread with approval policy ${JSON.stringify(loaded.approvalPolicy ?? null)} and profile ` +
       `${JSON.stringify(profile ?? null)}, not "never" and ${JSON.stringify(id)}`,
   )
+}
+
+/** Throws `HostListUnheld` unless Codex says its `network_proxy` feature is on for the loaded thread `threadId`, as a
+ *  thread under a host list (`codexFiltered`) needs before its first turn; rejects when Codex doesn't answer. */
+export async function checkFiltered(rpc: JsonRpc, threadId: string): Promise<void> {
+  let answer: unknown
+  try {
+    answer = await rpc.request("experimentalFeature/list", { threadId, limit: 200 }, { timeout: CONFIG_READ_MS })
+  } catch (error) {
+    if (!(error instanceof RpcError)) throw error
+    throw new HostListUnheld(`it doesn't say whether its network_proxy feature is on (${error.rpcMessage})`)
+  }
+  const features = isRecord(answer) && Array.isArray(answer.data) ? answer.data.filter(isRecord) : []
+  const proxy = features.find((feature) => feature.name === "network_proxy")
+  if (proxy === undefined) throw new HostListUnheld("it lists no network_proxy feature")
+  if (proxy.enabled !== true) throw new HostListUnheld("its network_proxy feature is off")
 }
 
 /** What `threadProbe` runs. */
