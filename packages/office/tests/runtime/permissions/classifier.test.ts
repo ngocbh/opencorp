@@ -80,7 +80,7 @@ function inProcess(model: () => Promise<CheckModel>, logDir: string): CheckRunne
       flow: "classify_command.yaml",
       log: path.join(logDir, `${runId}.jsonl`),
       llm_config: connection.llm_config,
-      ...connectionFields(connection.store),
+      ...connectionFields(connection.store, connection.llm_config),
       inputs: { ...input },
     })
     try {

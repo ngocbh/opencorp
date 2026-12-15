@@ -170,7 +170,7 @@ export function inWorker(workers: CheckWorkers, model: () => Promise<CheckModel>
         flow: "classify_command.yaml",
         log: path.join(o.logDir, `${runId}.jsonl`),
         llm_config: connection.llm_config,
-        ...connectionFields(connection.store),
+        ...connectionFields(connection.store, connection.llm_config),
         inputs: fieldsOf(input),
       })
       const handlers = new ClassifyHandlers()

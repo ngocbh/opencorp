@@ -589,9 +589,8 @@ export function sopSpec({
  * `spec.writes` binds for `runId`. With `keep`, the worker stays parked after a run call that leaves the run waiting,
  * for the run's next job. Its background calls' labels avoid `spec.labels` and `signers`, the labels others sign the
  * run's inboxes with as it starts. The run's model calls go through `llmConfig`'s connection in the store at `store`,
- * each connection saved there allowed; a job whose run calls no model gets a null `store`, and so no connections.
- * Throws `JobError`, whose message holds no value, when a field is invalid, and yian's `AuthError` when the store
- * can't be read.
+ * the only one allowed (`connectionFields`); a job whose run calls no model gets a null `store`, and so no
+ * connections. Throws `JobError`, whose message holds no value, when a field is invalid.
  */
 export function chatJob(
   spec: RunSpec,
@@ -644,7 +643,7 @@ export function chatJob(
       ...(model === undefined ? {} : { model }),
     },
     llm_config: llmConfig,
-    ...connectionFields(store),
+    ...connectionFields(store, llmConfig),
     skills: spec.skills,
     groups: groupSpecs(tools),
     memory: Object.keys(spec.memories),

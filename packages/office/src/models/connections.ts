@@ -104,19 +104,19 @@ function reading<T>(fn: () => T): T {
   }
 }
 
-/** The names of the connections saved in the store at `store`; none for `null`. Throws `ProviderError` when the store
- *  can't be read. A run is allowed these (`allowConnections`): everyone may use every connection of the office. */
-export function storeNames(store: string | null): string[] {
-  return reading(() => connectionFields(store).allow_connections)
+/** The connections a run on `provider` may use (`allowConnections`): only its own, the one its `llm_config` names, in
+ *  its store; none on no store (`connectionFields`). */
+export function ownConnections(provider: Pick<Provider, "store" | "llm_config">): string[] {
+  return connectionFields(provider.store, provider.llm_config).allow_connections
 }
 
 /** The options of Yian's `runFlow` and `advance` that give a run on `provider` its connections: the store, or `false`
- *  for none, and every name in it. Never the user's own store. Throws as `storeNames` does. */
-export function runConnections(provider: Pick<Provider, "store">): {
+ *  for none, and only its own connection (`ownConnections`). Never the user's own store. */
+export function runConnections(provider: Pick<Provider, "store" | "llm_config">): {
   connections: string | false
   allowConnections: string[]
 } {
-  return { connections: provider.store ?? false, allowConnections: storeNames(provider.store) }
+  return { connections: provider.store ?? false, allowConnections: ownConnections(provider) }
 }
 
 /**

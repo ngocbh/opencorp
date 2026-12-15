@@ -2,7 +2,7 @@
  *  message's images to the chat's model, so the employee can pass one on to Codex or Claude Code by its id. */
 import { createHash } from "node:crypto"
 import { chatModelTakesImages } from "@ngocbh/yian/llm_clients"
-import { storeNames } from "../../models/connections.ts"
+import { ownConnections } from "../../models/connections.ts"
 import type { Provider } from "../../models/provider.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 
@@ -16,7 +16,7 @@ export function modelTakesImages(
     return chatModelTakesImages(provider.llm_config ?? {}, {
       env: (name) => (Object.hasOwn(env, name) ? env[name] : undefined),
       connections: provider.store ?? false,
-      allow: storeNames(provider.store),
+      allow: ownConnections(provider),
     })
   } catch {
     // A config Yian refuses here fails the run on its own; an image never goes to a model it can't vouch for.

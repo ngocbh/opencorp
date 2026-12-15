@@ -6,6 +6,10 @@ description: "The reasoning summaries the office asks OpenAI models for, the key
 Your employees' chats run on the office's connections: the one `opencorp init` saves, and any you add. This page
 covers what the office asks of a model beyond the connection itself, and how to turn it off.
 
+A run uses only its own connection: the chat's or SOP's, the office's for Auto's check, and HQ's for learning. An
+agent in a flow whose `llm_config` names another connection, or another provider, fails with a reason, so every call
+is priced and capped as the run's.
+
 ## Reasoning summaries
 
 OpenAI shares a model's reasoning only as a summary, and only when a request asks for one. So every run on an OpenAI

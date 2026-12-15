@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { inspect } from "node:util"
 import { workspaceToolFunctions } from "../../../src/tools/workspace.ts"
 import { decode, encode } from "../../../src/runtime/worker/codec.ts"
-import { groupSpecs, JobError, parseJob, personFlow, toolSpec } from "../../../src/runtime/worker/job.ts"
+import { connectionFields, groupSpecs, JobError, parseJob, personFlow, toolSpec } from "../../../src/runtime/worker/job.ts"
 
 const BASE = {
   kind: "chat",
@@ -286,4 +286,15 @@ test("tool spec takes a tool's background, and says nothing of one it lacks", ()
     name: "run", description: "", parameters: { type: "object", properties: {} }, resumable: true, background,
   })
   expect(toolSpec("read", {})).not.toHaveProperty("background")
+})
+
+test("a run is allowed only the connection its llm_config names, in its store; one on no store, or naming none, gets none", () => {
+  const store = "/office/connections/auth.json"
+  expect(connectionFields(store, { connection: "chatgpt", provider: "openai", model: "gpt-5" })).toEqual({
+    connections: store,
+    allow_connections: ["chatgpt"],
+  })
+  expect(connectionFields(store, { provider: "openai", model: "gpt-5" })).toEqual({ connections: store, allow_connections: [] })
+  expect(connectionFields(store, null)).toEqual({ connections: store, allow_connections: [] })
+  expect(connectionFields(null, { connection: "office" })).toEqual({ connections: null, allow_connections: [] })
 })

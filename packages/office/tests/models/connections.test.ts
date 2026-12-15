@@ -449,13 +449,14 @@ test("a subscription's secrets are its tokens, read now, and the old ones are ke
   expect(runSecrets(Provider.parse({ llm_config: { provider: "vllm", model: "m" } }))).toEqual([])
 })
 
-test("a run gets the store and every connection in it, and one that calls no model gets none", async () => {
+test("a run gets the store and only its own connection, and one that calls no model gets none", async () => {
   const c = new Connections(officeDir())
   await save(c, OFFICE, anthropic(), { replace: true })
   await save(c, "second", openai())
-  expect(runConnections(await c.resolve(OFFICE, null))).toEqual({
+  expect(runConnections(await c.resolve(OFFICE, null))).toEqual({ connections: c.store.path, allowConnections: [OFFICE] })
+  expect(runConnections(await c.resolve("second", null))).toEqual({
     connections: c.store.path,
-    allowConnections: [OFFICE, "second"],
+    allowConnections: ["second"],
   })
   expect(runConnections(Provider.parse({}))).toEqual({ connections: false, allowConnections: [] })
 })

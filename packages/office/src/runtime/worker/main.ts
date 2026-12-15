@@ -33,7 +33,7 @@ import {
   type RunResult,
   runLogPath,
 } from "@ngocbh/yian/run"
-import { AuthError, waitForRefreshes } from "@ngocbh/yian/llm_clients"
+import { AuthError, ConnectionFault, waitForRefreshes } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
 import { cancelReplaced, readSeed, START } from "./history.ts"
 import { loadConfined } from "../../company/flows.ts"
@@ -335,11 +335,12 @@ function wireWaits(waits: RunInspection["waits"]): Frame[] {
   }))
 }
 
-/** `error`'s message for the office to show. yian's credential store errors (an `AuthError` that isn't plain) name
- *  the auth file, which the office never shows a person: fixed text in their place, and a line here naming the
- *  error's type. */
+/** `error`'s message for the office to show. A `ConnectionFault`'s says which connection the run can't use and why,
+ *  and Yian keeps paths and secrets out of it. yian's other credential store errors (an `AuthError` that isn't plain)
+ *  may name the auth file, which the office never shows a person: fixed text in their place, and a line here naming
+ *  the error's type. */
 function shownMessage(error: unknown): string {
-  if (plainAuthError(error) || !(error instanceof AuthError)) return errorMessage(error)
+  if (error instanceof ConnectionFault || plainAuthError(error) || !(error instanceof AuthError)) return errorMessage(error)
   process.stderr.write(`opencorp __worker: ${SIGN_IN_UNUSABLE} (${error.constructor.name})\n`)
   return SIGN_IN_UNUSABLE
 }

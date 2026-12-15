@@ -14,7 +14,7 @@ import type { Frame } from "../runtime/worker/channel.ts"
 import { type Job, parseJob, type WorkerEnv } from "../runtime/worker/job.ts"
 import { BaseHandlers } from "../runtime/worker/rpc.ts"
 import { RegistryClosed, type WorkerRegistry, workerEnv } from "../runtime/worker/spawn.ts"
-import { type Connections, runConnections, storeNames } from "./connections.ts"
+import { type Connections, ownConnections, runConnections } from "./connections.ts"
 import * as models from "./models.ts"
 import { Provider } from "./provider.ts"
 import { mentionsReasoning, withoutSummary, withSummary } from "./summaries.ts"
@@ -72,7 +72,7 @@ export async function oneReplyProblem(
       log: path.join(dir, "log.jsonl"),
       llm_config: provider.llm_config,
       connections: provider.store,
-      allow_connections: storeNames(provider.store),
+      allow_connections: ownConnections(provider),
     })
     const handlers = new CheckHandlers()
     const worker = await workers.spawn(job, dir, handlers, { env: { ...provider.env } })

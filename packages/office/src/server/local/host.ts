@@ -447,7 +447,7 @@ export class LocalHost {
       log: path.join(spec.folder, "runs", this.#runId, "log.jsonl"),
       inputs: { ...spec.inputs },
       llm_config: { ...spec.model.llm_config },
-      ...connectionFields(spec.model.store),
+      ...connectionFields(spec.model.store, spec.model.llm_config),
       groups: groupSpecs(tools),
       deliver,
       keep: true,

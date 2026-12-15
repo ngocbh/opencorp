@@ -1,6 +1,5 @@
 /** The job the office hands a worker, the worker's environment type, and helpers that describe office-side tools. */
 import path from "node:path"
-import { ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { validationMessage } from "@opencorp/protocol"
 import { z } from "zod"
 
@@ -235,12 +234,17 @@ export class JobError extends Error {
   }
 }
 
-/** A job's `connections` and `allow_connections` for a run on the connections saved in the store at `store`, or on
- *  none for null: the store, and every name in it, since everyone may use every connection of the office. Throws
- *  yian's `AuthError` when the store can't be read. */
-export function connectionFields(store: string | null): { connections: string | null; allow_connections: string[] } {
+/** A job's `connections` and `allow_connections` for a run on `llmConfig` in the store at `store`, or on none for
+ *  null: the store, and only the connection `llmConfig` names, the run's own, which its costs are priced and capped
+ *  by. An agent of the flow that names another, or another provider, fails rather than spend on a key no cap counts;
+ *  a config that names none gets none. */
+export function connectionFields(
+  store: string | null,
+  llmConfig: Readonly<Record<string, unknown>> | null,
+): { connections: string | null; allow_connections: string[] } {
   if (store === null) return { connections: null, allow_connections: [] }
-  return { connections: store, allow_connections: new ConnectionStore(store).list().map((saved) => saved.name) }
+  const own = llmConfig?.connection
+  return { connections: store, allow_connections: typeof own === "string" ? [own] : [] }
 }
 
 /** `data` as a `Job`. Throws a `JobError` with value-free text and no cause, since `data` holds a run's inputs. */

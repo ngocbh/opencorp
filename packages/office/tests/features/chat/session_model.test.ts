@@ -1313,7 +1313,8 @@ test("a subscription chat runs on its own sign in without a key", async () => {
   const [env] = envs
   expect(h.jobs).toHaveLength(1)
   // The job names the office's store and its connections; the sign-in stays in the store.
-  expect([job!.connections, job!.allow_connections]).toEqual([h.office.connections.store.path, ["chatgpt", OFFICE]])
+  // Only its own: an agent of its flow that names another connection fails.
+  expect([job!.connections, job!.allow_connections]).toEqual([h.office.connections.store.path, ["chatgpt"]])
   // With the reasoning summary every run on OpenAI asks for.
   expect(job!.llm_config).toEqual({
     connection: "chatgpt",

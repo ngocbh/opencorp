@@ -13,9 +13,10 @@ import {
 } from "@ngocbh/yian/run"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { OFFICE } from "@opencorp/protocol"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
+import { ApiKeyCredentials } from "@ngocbh/yian/llm_clients"
+import { LLM_CONFIG, savedProvider } from "../../../src/testing/fake_llm.ts"
 import { type Channel, ChannelClosed, type Frame } from "../../../src/runtime/worker/channel.ts"
-import { groupSpecs, type Job, type JobInput, STOP_REASON } from "../../../src/runtime/worker/job.ts"
+import { connectionFields, groupSpecs, type Job, type JobInput, STOP_REASON } from "../../../src/runtime/worker/job.ts"
 import {
   EXIT_FAILED,
   EXIT_OK,
@@ -32,6 +33,7 @@ import { fakeLlm, logPrefix, send, TemplateOffice, waitingChat } from "../../fea
 import { captureStderr, shortDir, tempDir, waitFor } from "../../helpers.ts"
 import {
   advanceJob,
+  agentFlow,
   base,
   channelPair,
   inProcessWorker,
@@ -45,6 +47,7 @@ import {
   startWorker,
   type TestWorker,
   type WorkerOut,
+  writeFiles,
 } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
@@ -631,6 +634,36 @@ test("a store refusal at run start reaches the office without its path", async (
   expect(rec.outcome).toMatchObject({ type: "error", message: `AuthError: ${SIGN_IN_UNUSABLE}` })
   expect(lines).toContain("opencorp __worker: the connection's sign-in can't be used (StorageError)")
   expect(JSON.stringify(rec.outcome) + lines.join("\n")).not.toContain(dir)
+})
+
+test("a flow's agent gets only its run's connection: naming another, or another provider, fails and calls neither", async () => {
+  const own = await fakeLlm()
+  const pricey = await fakeLlm()
+  const saved = await own.provider()
+  // In the same store: before, every connection there was the run's to use.
+  await savedProvider(
+    { provider: "openai", credentials: new ApiKeyCredentials("sk-pricey-0123456789"), model: "gpt-5", endpoint: pricey.endpoint },
+    { store: saved.store!, name: "pricey" },
+  )
+  pricey.script({ content: "spent" }, { content: "spent" })
+  const b = base()
+  writeFiles(b.pin, {
+    "flows/named.yaml": agentFlow("named", { node: "    llm_config:\n      connection: pricey\n" }),
+    "flows/other.yaml": agentFlow("other", { node: "    llm_config:\n      provider: openai\n      model: gpt-5\n" }),
+  })
+  const said: string[] = []
+  for (const [flow, runId] of [["flows/named.yaml", "r1"], ["flows/other.yaml", "r2"]] as const) {
+    const fields = connectionFields(saved.store, saved.llm_config)
+    const job = makeJob(b, flow, { run_id: runId, llm_config: saved.llm_config, ...fields })
+    const rec = await run(job, new Recorder())
+    expect(rec.outcome).toMatchObject({ type: "error" })
+    said.push((rec.outcome as { message: string }).message)
+  }
+  expect(said[0]).toContain("connection 'pricey' isn't one the host allows here")
+  // The provider's default connection in the store, which is another.
+  expect(said[1]).toContain("connection 'pricey' isn't one the host allows here")
+  expect(pricey.requests()).toEqual([])
+  expect(own.requests()).toEqual([])
 })
 
 test("an event with no value field gets only the minimal stub", () => {
