@@ -6,7 +6,7 @@ import { type ComposedFlow, FileMemory, inputSchema, LoadError, memoryUses } fro
 import { loadSkillDir, type Skill, SkillError } from "@ngocbh/yian/skills"
 import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
-import { isLocalRule, parseGrant, showRule } from "../util/hosts.ts"
+import { codexDomains, isLocalRule, parseGrant, showRule } from "../util/hosts.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
 import {
   errno, fillingIdOf, FlowOutsideRepo, loadConfined, MAX_MODULE_FILE, outsideRoot,
@@ -851,8 +851,9 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
 
 /** Each entry of a person's host list (`harness_policy.network.hosts`) parses (`parseGrant`): one that doesn't grants
  *  nothing. Warnings: a listed local or private literal reaches a service on the owner's machine or network,
- *  `localhost: true` reaches every loopback service on macOS, the proxy's port of every other session included, and
- *  the list reaches only the terminal: Codex and Claude Code get no network for a person with one. */
+ *  `localhost: true` reaches every loopback service on macOS, the proxy's port of every other session included; Claude
+ *  Code gets no network for a person with a list; and for one who uses Codex, an entry with a port grants nothing there
+ *  (`codexDomains`), and with `localhost: true` Codex lets a listed name resolve to a private address. */
 function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
     const network = person.harness_policy?.network
@@ -869,11 +870,19 @@ function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
       yield repoIssue(file, "person.network_localhost", "localhost: true on macOS reaches every service on your"
         + " loopback, the office's and other employees' included, and the hosts on other employees' lists", "warning")
     }
-    const harnesses = (["codex", "claude"] as const).filter((name) => person.tools.includes(name))
-    if (harnesses.length > 0) {
-      yield repoIssue(file, "person.network_terminal_only", `the host list reaches @${handle}'s terminal only: their`
-        + ` ${harnesses.map((name) => (name === "codex" ? "Codex" : "Claude Code")).join(" and ")} get no network`,
-        "warning")
+    if (person.tools.includes("claude")) {
+      yield repoIssue(file, "person.network_claude_offline", `the host list doesn't reach @${handle}'s Claude Code:`
+        + " Claude Code gets no network", "warning")
+    }
+    if (!person.tools.includes("codex")) continue
+    const { dropped } = codexDomains(grant)
+    for (const rule of dropped) {
+      yield repoIssue(file, "person.network_codex_port", `host ${JSON.stringify(showRule(rule))} grants nothing in`
+        + ` @${handle}'s Codex, which can't hold a host to one port`, "warning")
+    }
+    if (grant.localhost && grant.rules.some((rule) => rule.kind !== "ip" && !dropped.includes(rule))) {
+      yield repoIssue(file, "person.network_codex_private", `with localhost: true, @${handle}'s Codex also reaches a`
+        + " listed name that resolves to a private address, on your machine or network", "warning")
     }
   }
 }

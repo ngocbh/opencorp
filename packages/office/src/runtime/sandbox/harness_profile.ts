@@ -8,6 +8,7 @@
  *  already trusts it (the load then refuses). */
 import fs from "node:fs"
 import path from "node:path"
+import { type HostGrant, codexDomains } from "../../util/hosts.ts"
 import { MCP_CWD } from "./harness_temp.ts"
 import {
   checkClearOf,
@@ -31,8 +32,8 @@ export interface EmployeePermission {
   gitRoot: string | null
   /** `harness_policy.sandbox === "workspace-write"`. */
   writable: boolean
-  /** `harness_policy.network === true`. */
-  network: boolean
+  /** The person's network (`personNetwork`): every host, none, or their host list's grant. */
+  network: boolean | HostGrant
   /** A fresh, empty, private folder for this thread (0700, the user's, not a link), outside `<OPENCORP_HOME>` and never
    *  the employee shell's `<sessionDir>/tmp`: the harness's TMPDIR (and Claude Code's `CLAUDE_CODE_TMPDIR`). */
   tmpdir: string
@@ -125,7 +126,7 @@ interface Checked {
   workspace: string
   gitRoot: string | null
   writable: boolean
-  network: boolean
+  network: boolean | HostGrant
   tmpdir: string
   fence: string
   folders: Listed[]
@@ -171,7 +172,11 @@ interface Kept {
  *  allowed, each that Codex starts as a program (`stdio`, as against one it reaches by URL, where Codex takes no
  *  folder) starts in the office's empty folder (`mcpCwd`), never the employee's, where a launcher (npx, uvx, python)
  *  would load what they planted. Throws as `checkPermission` does, and when such a server needs that folder but `p`
- *  has none. */
+ *  has none.
+ *
+ *  Under a host list Codex's own proxy holds its commands to the list (`codexNetwork`), and only with its
+ *  `network_proxy` feature on: without it they would reach every host, so the load also checks that it is
+ *  (`codexFiltered`). */
 export function codexThread(
   p: EmployeePermission,
   id: string,
@@ -216,14 +221,18 @@ export function codexThread(
   const untrusted = { trust_level: "untrusted" }
   const projects: Record<string, unknown> = { [c.workspace]: untrusted }
   if (c.gitRoot !== null) projects[c.gitRoot] = untrusted
+  // Memories write the owner's Codex home; a skill's MCP dependency installs a server that runs as the owner.
+  const features: Record<string, boolean> = {
+    hooks: false, apps: false, plugins: false, memories: false, skill_mcp_dependency_install: false,
+  }
+  if (codexFiltered(p)) features.network_proxy = true
   const config: Record<string, unknown> = {
     // The thread's own profile is also the config's default: Codex reloads the config for a turn (and for its MCP
     // list), and a config that defines a profile but sets no default fails to load, so every turn would fail.
     default_permissions: id,
-    permissions: { [id]: { filesystem, network: { enabled: c.network } } },
+    permissions: { [id]: { filesystem, network: codexNetwork(c.network) } },
     projects,
-    // Memories write the owner's Codex home; a skill's MCP dependency installs a server that runs as the owner.
-    features: { hooks: false, apps: false, plugins: false, memories: false, skill_mcp_dependency_install: false },
+    features,
     notify: [],
   }
   // An allowed server keeps what the owner's config sets for it but where it starts; a project's own servers never
@@ -236,9 +245,25 @@ export function codexThread(
     for (const name of started) servers[name] = { cwd }
   }
   if (Object.keys(servers).length > 0) config.mcp_servers = servers
-  // Codex's own web search reaches the web from the harness, outside the sandbox.
-  if (!c.network) config.web_search = "disabled"
+  // Codex's own web search reaches the web from the harness, outside the sandbox, where no host list holds it.
+  if (c.network !== true) config.web_search = "disabled"
   return { permissions: id, config }
+}
+
+/** The `network` of Codex's profile: on or off, or on and held to a grant's domains (`codexDomains`) by Codex's proxy.
+ *  A grant Codex can hold its commands to nothing of (no domain, no `localhost`) is off. `allow_local_binding` lets
+ *  them bind and reach the owner's loopback; it also lets a listed name resolve to a private address. */
+function codexNetwork(network: boolean | HostGrant): { enabled: boolean; domains?: Record<string, "allow"> } {
+  if (typeof network === "boolean") return { enabled: network }
+  const { domains } = codexDomains(network)
+  if (Object.keys(domains).length === 0 && !network.localhost) return { enabled: false }
+  const filter = { allow_local_binding: network.localhost, allow_upstream_proxy: false }
+  return { enabled: true, domains, ...filter }
+}
+
+/** Whether Codex's proxy must hold the commands of a thread under `p` to a host list. */
+export function codexFiltered(p: Pick<EmployeePermission, "network">): boolean {
+  return codexNetwork(p.network).domains !== undefined
 }
 
 /** The folder `p` denies by name (`<OPENCORP_HOME>`, a credential folder or a harness's own config folder, less any a
@@ -265,16 +290,16 @@ export function mcpServersOff(defined: readonly string[]): Record<string, { enab
  *  Its Bash sandbox reads everything but `denyRead` (where `allowRead` re-opens a folder), and can always write its
  *  working folders (its own, and each `--add-dir` folder: the listed folders and the temp folder), with `denyWrite`
  *  winning over every write allow; its own file tools are held by its permission rules, not the OS, so its `Read`
- *  denies mirror the folders denied by name. Throws as `checkPermission` does, and for the network on: its sandbox
- *  takes only a list of allowed hosts, and no setting that allows every host has been checked against a real Claude
- *  Code. */
+ *  denies mirror the folders denied by name. Its commands get no network, under a host list too. Throws as
+ *  `checkPermission` does, and for the network on: its sandbox takes only a list of allowed hosts, and no setting that
+ *  allows every host has been checked against a real Claude Code. */
 export function claudeStart(p: EmployeePermission): {
   settings: Record<string, unknown>
   addDirs: string[]
   env: Record<string, string>
 } {
   const c = checked(p)
-  if (c.network) {
+  if (c.network === true) {
     throw new Error("Claude Code with the network on isn't supported yet: its sandbox can't allow every host")
   }
   const covered = (denied: string) => c.folders.some((folder) => within(denied, folder.path))

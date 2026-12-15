@@ -40,7 +40,7 @@ import { probeStart } from "../../tools/claude/probe.ts"
 import { SocatUnusable } from "../../tools/claude/socat.ts"
 import { type Probed, threadProbe } from "../codex/thread.ts"
 import { LINE_CAP as LOG_LINE_CAP, SCHEMA } from "../../runtime/runs/reader.ts"
-import { terminalNetwork, writableFolders } from "../../runtime/sessions/permission.ts"
+import { personNetwork, writableFolders } from "../../runtime/sessions/permission.ts"
 import { type HarnessInstall, checkHarnessBinary } from "../../runtime/sandbox/harness_profile.ts"
 import { SANDBOX_FIX } from "../../tools/terminal/terminal.ts"
 import { selfCommand, tuiAssetRoot } from "../../platform.ts"
@@ -1822,7 +1822,7 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
     const claudeNames = claudeMcp === null ? null : Object.keys(claudeMcp)
     const line = mcpCheck(company, { codex: codexMcp ?? null, claude: claudeNames })
     if (line !== null) found.push(line)
-    const listed = [...company.people.values()].some((p) => typeof terminalNetwork(p.harness_policy) === "object")
+    const listed = [...company.people.values()].some((p) => typeof personNetwork(p.harness_policy) === "object")
     const hostList = hostListCheck(host.platform, listed, resolveTools(run.env))
     if (hostList !== null) found.push(hostList)
   }

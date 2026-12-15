@@ -1,6 +1,7 @@
 /** A person's host list: its grammar, what it grants, and which resolved addresses the proxy may dial. */
 import { expect, test } from "bun:test"
 import {
+  codexDomains,
   decide,
   isLocalAddress,
   isLocalRule,
@@ -192,4 +193,16 @@ test("the loopback ports are those of listed loopback literals, each once", () =
     { address: "::1", family: 6, port: 5432 },
     { address: "127.0.0.1", family: 4, port: 6379 },
   ])
+})
+
+test("Codex gets each entry without a port as an allowed domain, and an entry with one, which it would open on every port, is dropped", () => {
+  const hosts = ["Registry.npmjs.org", "*.github.com", "10.0.0.7", "[2001:db8::1]", "github.com:443", "127.0.0.1:5432"]
+  expect(codexDomains(grantOf(hosts))).toEqual({
+    domains: { "registry.npmjs.org": "allow", "*.github.com": "allow", "10.0.0.7": "allow", "[2001:db8::1]": "allow" },
+    dropped: [
+      { kind: "name", name: "github.com", port: 443 },
+      { kind: "ip", address: "127.0.0.1", family: 4, port: 5432 },
+    ],
+  })
+  expect(codexDomains(grantOf([], true))).toEqual({ domains: {}, dropped: [] })
 })

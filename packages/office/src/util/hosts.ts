@@ -1,7 +1,8 @@
 /** A person's host list: its grammar, what each entry grants, and which addresses a resolved name may reach. Pure,
- *  with no I/O. Lint reports from `parseGrant`'s errors and rules; the office builds a policy from its grant; the
- *  proxy decides each connection with `decide` and `pickAddress`. Ported in part from sandbox-runtime @ 0bbebed
- *  (`src/sandbox/domain-pattern.ts`, `src/sandbox/address.ts`, the pure half of `resolved-address-guard.ts`).
+ *  with no I/O. Lint reports from `parseGrant`'s errors and rules; the office builds a policy from its grant, and
+ *  Codex's from `codexDomains`; the proxy decides each connection with `decide` and `pickAddress`. Ported in part from
+ *  sandbox-runtime @ 0bbebed (`src/sandbox/domain-pattern.ts`, `src/sandbox/address.ts`, the pure half of
+ *  `resolved-address-guard.ts`).
  *
  *  Lives in util, not runtime/sandbox: company/lint may import only util, and it must read the grammar the proxy
  *  enforces. */
@@ -18,7 +19,7 @@ export type HostRule =
    *  explicit choice. A loopback literal must name its port (see `parseGrant`). */
   | { readonly kind: "ip"; readonly address: string; readonly family: 4 | 6; readonly port: number | null }
 
-/** What a host list grants one session's terminal. Built only by `parseGrant`, so every rule in it is valid. */
+/** What a host list grants one person's sessions. Built only by `parseGrant`, so every rule in it is valid. */
 export interface HostGrant {
   readonly kind: "hosts"
   readonly rules: readonly HostRule[]
@@ -71,6 +72,17 @@ export function parseGrant(input: { readonly hosts: readonly string[]; readonly 
  *  literal. Lint warns on each ("reaches a service on your machine"). */
 export function isLocalRule(rule: HostRule): boolean {
   return rule.kind === "ip" && isLocalAddress(rule.address)
+}
+
+/** The grant as Codex's own filter takes it: each entry without a port as an allowed domain (`*.x` is there, as here,
+ *  every name under `x` but `x` itself), and the entries with one, `dropped`: Codex reads the host alone, so one would
+ *  open every port of its host. */
+export function codexDomains(grant: HostGrant): { domains: Record<string, "allow">; dropped: readonly HostRule[] } {
+  const kept = grant.rules.filter((rule) => rule.port === null)
+  return {
+    domains: Object.fromEntries(kept.map((rule) => [showRule(rule), "allow" as const])),
+    dropped: grant.rules.filter((rule) => rule.port !== null),
+  }
 }
 
 /** A loopback address and port the grant lists. */

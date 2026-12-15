@@ -18,7 +18,7 @@ import type { HarnessEvent } from "../../../src/tools/harness/adapter.ts"
 import { APP_SERVER_ARGS, type CodexProcess, CodexStartError, nativeCodex } from "../../../src/tools/codex/codex.ts"
 import { JsonRpc, RpcClosed, RpcError } from "../../../src/tools/codex/rpc.ts"
 import type { CodexSession } from "../../../src/features/codex/session.ts"
-import { McpServersAdded, ProjectConfigLoads, harnessTemp } from "../../../src/features/codex/thread.ts"
+import { HostListUnheld, McpServersAdded, ProjectConfigLoads, ProxySettingsMerge, harnessTemp } from "../../../src/features/codex/thread.ts"
 import { harnessPath } from "../../../src/runtime/sandbox/harness_profile.ts"
 import { killGroup, sameProcess, startTime } from "../../../src/util/proc.ts"
 import { realPath } from "../../../src/runtime/sandbox/policy.ts"
@@ -332,6 +332,91 @@ test("an MCP server the owner adds while a session runs refuses the next turn, w
   h.fake.script([], { mcp_servers: {} })
   await h.sessions.prompt(sid, "third")
   await waitFor(() => h.fake.calls("turn/start").length === 2 && status(h, sid) === "idle", { what: "the third turn" })
+})
+
+/** minh's person file with Codex and a host list: `hosts`, and `localhost` when set. */
+function listed(hosts: string[], localhost = false) {
+  const harness_policy = { sandbox: "workspace-write", network: { hosts, localhost } }
+  return { "people/minh/person.yaml": person("minh", { tools: ["yian", "codex"], harness_policy }) }
+}
+
+test("a session under a host list takes messages once codex says, at every load, that its proxy holds the thread to the list", async () => {
+  const h = makeCodex({ files: listed(["registry.npmjs.org"]) })
+  const sid = await start(h, h.workspace)
+  const [load] = h.fake.calls("thread/start") as Record<string, any>[]
+  expect(load!.config.features.network_proxy).toBe(true)
+  expect(load!.config.permissions[`opencorp-${sid}`].network.domains).toEqual({ "registry.npmjs.org": "allow" })
+  const asked = { threadId: "thr_1", limit: 200 }
+  expect(h.fake.calls("experimentalFeature/list")).toEqual([asked])
+  killGroup(h.store.listWorkers()[0]!.pid)
+  await waitFor(() => status(h, sid) === "idle" && errors(h, sid).length > 0, { what: "the app-server's death" })
+  await h.sessions.prompt(sid, "hi")
+  await waitFor(() => h.fake.calls("turn/start").length === 1 && status(h, sid) === "idle", { what: "the turn" })
+  expect(h.fake.calls("experimentalFeature/list")).toEqual([asked, asked])
+  // Before the resumed thread's first turn.
+  const sent = h.fake.messages().map((m) => m.method)
+  expect(sent.lastIndexOf("experimentalFeature/list")).toBeLessThan(sent.indexOf("turn/start"))
+  requestsValid(h.fake)
+})
+
+test("a session with no host list starts though codex's proxy is off, with no request about it", async () => {
+  const h = makeCodex()
+  h.fake.script([], { network_proxy: false, features: { network_proxy: { domains: { "example.com": "allow" } } } })
+  await start(h, h.workspace)
+  expect(h.fake.calls("experimentalFeature/list")).toEqual([])
+})
+
+test.each([
+  ["is off", { network_proxy: false }, "its network_proxy feature is off"],
+  ["isn't one it lists", { network_proxy: null }, "it lists no network_proxy feature"],
+  [
+    "can't be asked about",
+    { feature_list_error: { code: -32601, message: "no such method" } },
+    "it doesn't say whether its network_proxy feature is on (no such method)",
+  ],
+])("a session under a host list fails with what to do, and takes no turn, when codex's proxy %s", async (_, extra, why) => {
+  const h = makeCodex({ files: listed(["registry.npmjs.org"]) })
+  h.fake.script([], extra)
+  const { id: sid } = await h.sessions.startSession("minh", h.workspace, { openedBy: "ngocbh" })
+  await waitFor(() => status(h, sid) === "failed", { what: "failed" })
+  expect(errors(h, sid)).toEqual([new HostListUnheld(why).message])
+  expect(h.fake.calls("turn/start")).toEqual([])
+  expect(h.store.listWorkers()).toEqual([])
+})
+
+test("a reload under a host list that finds codex's proxy off sends the waiting message to no turn", async () => {
+  const h = makeCodex({ files: listed(["registry.npmjs.org"]) })
+  const sid = await start(h, h.workspace)
+  killGroup(h.store.listWorkers()[0]!.pid)
+  await waitFor(() => status(h, sid) === "idle" && errors(h, sid).length > 0, { what: "the app-server's death" })
+  h.fake.script([], { network_proxy: false })
+  await h.sessions.prompt(sid, "hi")
+  await waitFor(() => errors(h, sid).length === 2 && status(h, sid) === "idle", { what: "the refused reload" })
+  expect(errors(h, sid)[1]).toBe(new HostListUnheld("its network_proxy feature is off").message)
+  expect(h.fake.calls("thread/resume")).toHaveLength(1)
+  expect(h.fake.calls("turn/start")).toEqual([])
+})
+
+test("the owner's own settings for codex's proxy, which codex would add to the host list, refuse the session, and the next message when added while it runs", async () => {
+  const merged = { network_proxy: { enabled: true, domains: { "example.com": "allow" } } }
+  const refused = makeCodex({ files: listed(["registry.npmjs.org"]) })
+  refused.fake.script([], { features: merged })
+  const { id } = await refused.sessions.startSession("minh", refused.workspace, { openedBy: "ngocbh" })
+  await waitFor(() => status(refused, id) === "failed", { what: "failed" })
+  expect(errors(refused, id)).toEqual([new ProxySettingsMerge(["domains"]).message])
+  expect(refused.fake.calls("thread/start")).toEqual([])
+
+  const h = makeCodex({ files: listed(["registry.npmjs.org"]) })
+  // The switch alone adds nothing to the list.
+  h.fake.script([], { features: { network_proxy: { enabled: true } } })
+  const sid = await start(h, h.workspace)
+  h.fake.script([], { features: merged })
+  const e = await rejection(h.sessions.prompt(sid, "first"))
+  expect([e.status, e.code, e.message]).toEqual([409, "codex_refused", new ProxySettingsMerge(["domains"]).message])
+  expect(h.fake.calls("turn/start")).toEqual([])
+  h.fake.script([])
+  await h.sessions.prompt(sid, "second")
+  await waitFor(() => h.fake.calls("turn/start").length === 1 && status(h, sid) === "idle", { what: "the turn" })
 })
 
 test("a server the employee may use, added while a session runs, is fine if Codex reaches it by URL, and refuses the turn if Codex would start it as a program, which the load didn't place in the office's folder", async () => {
@@ -1379,8 +1464,9 @@ function uniqueSleep(n: number): string {
 }
 
 /** Codex sessions on the real Codex, under minh's permission with a temp home and `CODEX_HOME`, whose model is the
- *  stand-in answering `answers`; `options` start a restarted office's sessions the same way. */
-async function realCodex(answers: Answer[]) {
+ *  stand-in answering `answers`, in a company with `files`; `options` start a restarted office's sessions the same
+ *  way. */
+async function realCodex(answers: Answer[], files: Record<string, unknown> = {}) {
   if (CODEX === undefined) throw new Error("OPENCORP_TEST_SANDBOX is set: set OPENCORP_TEST_CODEX to a Codex 0.167.0+")
   const model = await standInModel(answers)
   const codexHome = fs.realpathSync(tempDir())
@@ -1391,7 +1477,7 @@ async function realCodex(answers: Answer[]) {
   )
   const real = nativeCodex(CODEX)
   const options = { command: () => [real.run, ...APP_SERVER_ARGS], environ: { CODEX_HOME: codexHome } }
-  return { h: makeCodex(options), model, options, codexHome }
+  return { h: makeCodex({ ...options, files }), model, options, codexHome }
 }
 
 /** A session on the real Codex (`realCodex`). */
@@ -1561,6 +1647,53 @@ test.skipIf(NO_CODEX)(
     await sleep(1000)
     expect(model.calls()).toBe(0)
     expect(fs.existsSync(marker)).toBe(false)
+  },
+  120_000,
+)
+
+test.skipIf(NO_CODEX)(
+  "on a real codex, a host list's commands reach no host it doesn't list, directly or through codex's proxy, and loopback only with localhost: true",
+  async () => {
+    let reached = 0
+    const server = http.createServer((_, res) => {
+      reached += 1
+      res.end("local")
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    onTestFinished(() => void server.close())
+    const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
+    const curl = (out: string, args: string) => `curl -sS -m 20 -o /dev/null -w '%{http_code}' ${args} > ${out} 2>${out}.err`
+    const run = [
+      curl("direct", `--noproxy '*' ${local}`),
+      curl("proxied", local),
+      curl("unlisted", "http://unlisted.example/"),
+    ].join("; ")
+    const ask = async (localhost: boolean) => {
+      reached = 0
+      const { h } = await realCodex([{ run, waitMs: 60_000 }, { say: "Asked." }], listed(["registry.npmjs.org"], localhost))
+      const sid = await start(h, h.workspace)
+      await h.sessions.prompt(sid, "Ask them.")
+      await waitFor(() => texts(h, sid).includes("Asked.") && status(h, sid) === "idle", { timeout: 60_000, what: "the turn" })
+      const [direct, unlisted] = ["direct", "unlisted"].map((out) => fs.readFileSync(path.join(h.workspace, out), "utf8"))
+      return { direct, unlisted, reached: reached > 0 }
+    }
+    // curl's 000: no connection. Codex's proxy answers 403 for a host off the list.
+    expect(await ask(false)).toEqual({ direct: "000", unlisted: "403", reached: false })
+    expect(await ask(true)).toEqual({ direct: "200", unlisted: "403", reached: true })
+  },
+  180_000,
+)
+
+test.skipIf(NO_CODEX)(
+  "on a real codex, settings the owner adds for its proxy while a session under a host list runs refuse the next message",
+  async () => {
+    const { h, model, codexHome } = await realCodex([], listed(["registry.npmjs.org"]))
+    const sid = await start(h, h.workspace)
+    const table = `\n[features.network_proxy]\nenabled = true\ndomains = { "example.com" = "allow" }\n`
+    fs.appendFileSync(path.join(codexHome, "config.toml"), table)
+    const e = await rejection(h.sessions.prompt(sid, "Hello."))
+    expect([e.code, e.message]).toEqual(["codex_refused", new ProxySettingsMerge(["domains"]).message])
+    expect(model.calls()).toBe(0)
   },
   120_000,
 )

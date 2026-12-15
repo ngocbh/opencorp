@@ -151,7 +151,8 @@ work in the shell.
 
 ### The shell's network
 
-`network` in `harness_policy` is `false` (no network, the default), `true` (every host), or a list of hosts:
+`network` in `harness_policy` is `false` (no network, the default), `true` (every host), or a list of hosts. A list
+holds your employee's shell and [their Codex](#a-list-of-hosts-in-codex); their Claude Code gets no network with one.
 
 ```yaml
 harness_policy:
@@ -178,13 +179,28 @@ harness_policy:
   sandbox can't tell whose port is whose. A command can also use other employees' host lists while their chats are
   open. On Linux each chat has a loopback of its own, where a port you list for your machine can't be used by your
   employee's server.
-- **Codex and Claude Code** get no network with a list, and the company's lint says so.
+- **Listing a host lets your employee send to it too.** With `github.com` listed, a command can push there whatever
+  it can read. List only hosts you would let them write to.
 - **On Linux** a list needs `socat`, `unshare` and `nsenter` (util-linux), and `ip` (iproute2). `opencorp doctor`
   fails when one is missing, and the shell's commands then fail.
 
 The company's lint refuses an entry with a scheme, a path, a space or a bad port, a `*` anywhere but a leading `*.`, a
 wildcard over a whole top-level domain (`*.com`), and an entry listed twice. It warns about a listed address on your
-machine or network, and about `localhost: true`.
+machine or network, about `localhost: true`, and about what a list doesn't do in your employee's Codex or Claude Code.
+
+#### A list of hosts in Codex
+
+Codex holds its commands to the list with its own proxy, and refuses an unlisted host without asking you. It differs
+from the shell in two ways:
+
+- **An entry with a port grants nothing.** Codex can't hold a host to one port, so `api.example.com:443` and
+  `127.0.0.1:5432` are left out. List the host without its port to open it in Codex, on every port.
+- **`localhost: true` drops the check on private addresses.** A listed name that resolves to a private or local address
+  is then reached.
+
+That proxy is Codex's `network_proxy` feature. A session starts only once Codex says the feature is on, since without
+it commands would reach every host. Codex would also add your own `[features.network_proxy]` settings to the list, so
+while your `~/.codex/config.toml` has any there but `enabled`, the session doesn't start or takes no message.
 
 ## Tool modules
 
@@ -277,7 +293,7 @@ session by name and its next message continues it, so the work goes on where it 
 ```yaml
 harness_policy:
   sandbox: workspace-write   # they may write the project folder; read-only by default
-  network: false             # or true; a list of hosts is for the shell only
+  network: false             # or true, or a list of hosts (not in Claude Code)
   folders:                   # extra folders, each read-only or writable
     - { path: ~/.cargo, access: read }
     - { path: ~/miniconda3/envs/ml, access: write }
@@ -290,7 +306,7 @@ the listed folders.
 
 **Codex** asks you nothing: every command and file edit runs at once inside that permission, and one it refuses goes
 back to Codex. In your employee's Codex threads your hooks, `notify`, apps and plugins are off, and so are your MCP
-servers but those you [allow them](#mcp-servers), and so is web search when the network is off. Your
+servers but those you [allow them](#mcp-servers), and so is web search unless `network` is `true`. Your
 `~/.codex/config.toml` is left as it is. An MCP server you add while a session runs would start at its next turn, so
 the session takes no message until you remove it or start a new session, which turns it off; one you allow them that
 Codex reaches by URL is fine.
@@ -452,9 +468,10 @@ GitHub's server.
   where the sockets of your tmux, ssh-agent and desktop session live. Whether its Linux sandbox also blocks
   connecting to a socket elsewhere is unchecked.
 - **The network.** On, Codex's commands get your machine's network: services on localhost and abstract Unix sockets,
-  which can act as you, your LAN, and a cloud machine's metadata endpoint. Claude Code won't start with the network
-  on. Off, or with a [list of hosts](#the-shells-network), commands get none, and the harness still reaches its own
-  model.
+  which can act as you, your LAN, and a cloud machine's metadata endpoint. With a
+  [list of hosts](#the-shells-network) they reach those hosts, and can send them anything they can read. Claude Code
+  won't start with the network on, and its commands get none with a list. Off, commands get none, and the harness still
+  reaches its own model.
 - **No `/tmp`.** Commands get only their own temp folder, so a tool that writes to `/tmp` fails unless a listed
   folder covers where it writes. You can't list `/tmp` itself ([What an employee may touch](#what-an-employee-may-touch)).
 - **Project config.** Only the `.codex/`, `.agents/` and `.claude/` at the top of the project folder and its
