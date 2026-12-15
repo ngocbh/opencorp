@@ -549,6 +549,38 @@ test("a chat run's secrets are those of every connection in its store, since it 
   expect(storeSecrets(provider)).toContain(OTHER_KEY)
 })
 
+test("a chat run's other connections give only their keys and tokens, never header values or account ids", async () => {
+  const c = new Connections(officeDir())
+  const header = "team-header-value-0123"
+  await save(c, "second", { ...openai(OTHER_KEY), credentials: new ApiKeyCredentials(OTHER_KEY, { "x-team": header }) })
+  await save(c, "chatgpt", chatgpt(1))
+  await save(c, "third", openai())
+  const secrets = storeSecrets(await c.resolve("third", null))
+  expect(secrets).toEqual(expect.arrayContaining([SENTINEL, OTHER_KEY, "access-1-0123456789", "refresh-1-0123456789"]))
+  expect(secrets).not.toContain(header)
+  expect(secrets).not.toContain("account-0123456789")
+  // The run's own connection gives all of its secrets, as before.
+  const own = storeSecrets(await c.resolve("second", null))
+  expect(own).toEqual(expect.arrayContaining([OTHER_KEY, header]))
+  expect(storeSecrets(await c.resolve("chatgpt", null))).toContain("account-0123456789")
+})
+
+test("a chat run's secrets keep the keys of connections removed or added again since, and all of them when the store can't be read", async () => {
+  const c = new Connections(officeDir())
+  await save(c, "second", openai())
+  await save(c, "third", openai(OTHER_KEY))
+  await save(c, "fourth", anthropic("sk-ant-fourth-0a1b2c3d4e5f"))
+  const provider = await c.resolve("second", null)
+  expect(storeSecrets(provider)).toContain(OTHER_KEY)
+  await c.remove("third")
+  await c.remove("fourth")
+  await save(c, "fourth", anthropic("sk-ant-fourth-again-9f8e7d6c"))
+  const after = storeSecrets(provider)
+  expect(after).toEqual(expect.arrayContaining([SENTINEL, OTHER_KEY, "sk-ant-fourth-0a1b2c3d4e5f", "sk-ant-fourth-again-9f8e7d6c"]))
+  fs.chmodSync(c.store.path, 0o644)
+  expect(storeSecrets(provider)).toEqual(expect.arrayContaining(after))
+})
+
 test("a run gets the store and only its own connection, and one that calls no model gets none", async () => {
   const c = new Connections(officeDir())
   await save(c, OFFICE, anthropic(), { replace: true })

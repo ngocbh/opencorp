@@ -742,45 +742,65 @@ export function runsOnSubscription(provider: Pick<Provider, "method">): boolean 
 }
 
 /** What a run on `provider` sends that text must never show: its connection's key and header values, or its
- *  subscription's tokens, read now from its store, since yian refreshes them during runs; none when it can't be read. */
+ *  subscription's tokens and account id, read now from its store, since yian refreshes them during runs, with those
+ *  read before; only those read before when it can't be read. */
 export function runSecrets(provider: Pick<Provider, "store" | "id">): string[] {
   const { store, id } = provider
   if (store === null || id === null) return []
   const where = `${store}\0${id}`
-  let seen = SEEN.get(where)
-  if (seen === undefined) SEEN.set(where, (seen = new Set()))
   try {
-    for (const secret of new ConnectionStore(store).secrets(id)) {
-      // Moved to the end, so the oldest go first.
-      seen.delete(secret)
-      seen.add(secret)
-    }
+    const read = new ConnectionStore(store)
+    const secrets = read.secrets(id)
+    remember(SEEN, where, secrets)
+    remember(KEYS_SEEN, where, keysOf(secrets, read.getById(id)?.method ?? null))
   } catch (error) {
     if (!(error instanceof AuthError)) throw error
   }
-  while (seen.size > MAX_SEEN) seen.delete(seen.values().next().value!)
-  return [...seen]
+  return [...(SEEN.get(where) ?? [])]
 }
 
-/** `runSecrets` of `provider` and of every other connection in its store, as the store lists them now: a chat's run
- *  may call any of them. Only `provider`'s when the store can't be listed. */
+/** `runSecrets` of `provider`, with the keys and tokens of every other connection of its store, as it lists them
+ *  now and as they were read before (one since removed or added again, or every one when the store can't be read): a
+ *  chat's run may call any of them. Never their header values or account ids, which may be short or common words. */
 export function storeSecrets(provider: Pick<Provider, "store" | "id">): string[] {
   const all = new Set(runSecrets(provider))
   const { store } = provider
   if (store === null) return [...all]
-  let ids: string[] = []
   try {
-    ids = new ConnectionStore(store).list().map((saved) => saved.id)
+    const read = new ConnectionStore(store)
+    for (const { id, method } of read.list()) {
+      if (id !== provider.id) remember(KEYS_SEEN, `${store}\0${id}`, keysOf(read.secrets(id), method))
+    }
   } catch (error) {
     if (!(error instanceof AuthError)) throw error
   }
-  for (const id of ids) if (id !== provider.id) for (const secret of runSecrets({ store, id })) all.add(secret)
+  for (const [where, keys] of KEYS_SEEN) if (where.startsWith(`${store}\0`)) for (const key of keys) all.add(key)
   return [...all]
 }
 
-/** Every secret `runSecrets` read of each connection in this process: an old access token stays valid, and may be
- *  quoted, after a refresh replaced it. */
+/** Of a connection's `secrets` as yian lists them (its key, then its header values; or its access and refresh tokens,
+ *  then its account id), the key or the tokens, by the connection's `method`. */
+function keysOf(secrets: readonly string[], method: string | null): readonly string[] {
+  return secrets.slice(0, method === "subscription" ? 2 : 1)
+}
+
+/** Adds `secrets` to `seen`'s set at `where`, each moved to the end, so the oldest go first past `MAX_SEEN`. */
+function remember(seen: Map<string, Set<string>>, where: string, secrets: readonly string[]): void {
+  let kept = seen.get(where)
+  if (kept === undefined) seen.set(where, (kept = new Set()))
+  for (const secret of secrets) {
+    kept.delete(secret)
+    kept.add(secret)
+  }
+  while (kept.size > MAX_SEEN) kept.delete(kept.values().next().value!)
+}
+
+/** Every secret `runSecrets` read of each connection in this process, by store and id: an old access token stays
+ *  valid, and may be quoted, after a refresh replaced it. */
 const SEEN = new Map<string, Set<string>>()
+
+/** Every key and token read of each connection in this process, by store and id (`keysOf`). */
+const KEYS_SEEN = new Map<string, Set<string>>()
 
 /** The most secrets kept per connection: about ten refreshes' worth, each older one long expired. */
 const MAX_SEEN = 32

@@ -95,6 +95,7 @@ import {
   configHash,
   runRecord,
   runsOnSubscription,
+  runSecrets,
   storeSecrets,
 } from "../../models/connections.ts"
 import { type CallUsage, type ChargedCall, callUsd, costCap } from "../../models/cost.ts"
@@ -880,7 +881,7 @@ export class SessionActor implements LiveCalls {
           const live = this.#run?.runId === runId ? this.#run.provider : null
           const provider = live ?? (await this.#ranProvider(runId))
           if (provider === null) throw new Error("the run's connection can't be resolved")
-          return [...storeSecrets(provider), ...((await this.#ctx.secretValues?.()) ?? [])]
+          return [...secretsOf(this.#source(provider)!), ...((await this.#ctx.secretValues?.()) ?? [])]
         },
       },
       ...(ctx.checkTimeoutMs === undefined ? {} : { checkTimeoutMs: ctx.checkTimeoutMs }),
@@ -2558,7 +2559,7 @@ export class SessionActor implements LiveCalls {
     const status = inspection.status
     if (this.#thread && (status === "succeeded" || status === "failed" || status === "cancelled")) {
       // A thread's run is the thread: it ends as its run did.
-      const finished = endedFrame(runId, inspection, await this.#ranProvider(runId))
+      const finished = endedFrame(runId, inspection, this.#source(await this.#ranProvider(runId)))
       if (status === "failed") this.#finish("failed", finished, null)
       else if (status === "cancelled") this.#finish("ended", finished, STOPPED)
       else {
@@ -2571,7 +2572,7 @@ export class SessionActor implements LiveCalls {
     }
     if (status === "succeeded" || status === "failed" || status === "cancelled") {
       // How yian ended the run, kept so no office end reason or hard stop hides it.
-      this.#unresumable = { why: null, finished: endedFrame(runId, inspection, await this.#ranProvider(runId)) }
+      this.#unresumable = { why: null, finished: endedFrame(runId, inspection, this.#source(await this.#ranProvider(runId))) }
       if (ending) {
         await this.#end(session, false)
       } else {
@@ -3580,7 +3581,7 @@ export class SessionActor implements LiveCalls {
       if (this.#closed) throw stopping()
       run.provider = provider
       // Read before the run starts, so a token its first call refreshes away is still scrubbed from its failure.
-      storeSecrets(provider)
+      secretsOf(this.#source(provider)!)
       run.ranOn = { name, model: given }
       if (provider.id !== null && pricing !== null) run.prices.set(provider.id, pricing)
       run.seed = seed
@@ -3818,6 +3819,11 @@ export class SessionActor implements LiveCalls {
 
   /** The connections a chat's run may use: every one of the office's, which its person may switch to; each call
    *  counts at the prices of the connection it ran on. Rejects as `Connections.names` does. */
+  /** Whose secrets text about this session's run on `provider` is scrubbed of (`SecretSource`): a thread's own alone. */
+  #source(provider: Provider | null): SecretSource | null {
+    return provider === null ? null : { store: provider.store, id: provider.id, own: this.#thread }
+  }
+
   async #allowed(): Promise<string[]> {
     return await this.#ctx.connections.names()
   }
@@ -5362,7 +5368,7 @@ export class SessionActor implements LiveCalls {
         status === "error"
           ? `error: ${errorType(outcome!)}${errnoOf(outcome!)}`
           : status === "failed"
-            ? failedAt(outcome!, run.provider)
+            ? failedAt(outcome!, this.#source(run.provider))
             : status
       this.#log(`session ${this.sessionId}: its run ended (${ended})${neverMade}`)
       // An error frame isn't how yian ended the run, so the office records why.
@@ -5737,13 +5743,13 @@ export class SessionActor implements LiveCalls {
    */
   async #replyFailed(run: WorkerRun, outcome: Frame): Promise<void> {
     const failure = failureOf(outcome)
-    const type = typeName(redactKey(failure.cause_type, run.provider))
+    const type = typeName(redactKey(failure.cause_type, this.#source(run.provider)))
     const id = String(failure.node_id)
     // Only a chat's reply recovers (`#recovers`).
     const chat = this.#chat!
-    const where = chat.isReply(id) ? "its reply failed" : `its context failed at ${nodePath(id, run.provider)}`
+    const where = chat.isReply(id) ? "its reply failed" : `its context failed at ${nodePath(id, this.#source(run.provider))}`
     this.#log(`session ${this.sessionId}: ${where} (${type})`)
-    const reason = whyFailed(outcome, run.provider)
+    const reason = whyFailed(outcome, this.#source(run.provider))
     const ranOn = this.#ranOn(run.runId)
     // Only a terminal can sign the office's own subscription in again.
     const fix =
@@ -5757,7 +5763,7 @@ export class SessionActor implements LiveCalls {
     this.#deaths = 0
     this.#carryFresh(run)
     try {
-      await this.#spawn("chat", { replace: { why: null, finished: redactKey(outcome, run.provider) as Frame } })
+      await this.#spawn("chat", { replace: { why: null, finished: redactKey(outcome, this.#source(run.provider)) as Frame } })
     } catch (error) {
       this.#log(`session ${this.sessionId}: a worker can't start (${errorKind(error)})`)
       if (error instanceof RegistryClosed || this.#closed) return
@@ -5775,8 +5781,8 @@ export class SessionActor implements LiveCalls {
    * (`NO_SUMMARIES`).
    */
   async #threadFailed(run: WorkerRun, outcome: Frame): Promise<void> {
-    this.#log(`session ${this.sessionId}: its run ended (${failedAt(outcome, run.provider)})`)
-    const refused = await this.#refusedSummary(run, whyFailed(outcome, run.provider))
+    this.#log(`session ${this.sessionId}: its run ended (${failedAt(outcome, this.#source(run.provider))})`)
+    const refused = await this.#refusedSummary(run, whyFailed(outcome, this.#source(run.provider)))
     this.#finish("failed", outcome, null, run, { hint: refused ? NO_SUMMARIES : null })
   }
 
@@ -5942,7 +5948,7 @@ export class SessionActor implements LiveCalls {
       } catch (error) {
         this.#log(`session ${this.sessionId}: can't cancel its cap item (${errorName(error)})`)
       }
-      const failed = whyFailed(reported, run?.provider ?? null)
+      const failed = whyFailed(reported, this.#source(run?.provider ?? null))
       if (status === "failed") {
         // A thread is started again, not chatted with.
         const after = hint ?? (this.#thread ? null : "Start a new chat.")
@@ -5950,7 +5956,7 @@ export class SessionActor implements LiveCalls {
       }
       let final: SessionRecord["status"] = status
       if (status === "ended") final = hooks.fire("endStatus", session).find((result) => !!result) ?? "ended"
-      const frame = reported?.type === "result" ? (redactKey(reported, run?.provider ?? null) as Frame) : null
+      const frame = reported?.type === "result" ? (redactKey(reported, this.#source(run?.provider ?? null)) as Frame) : null
       // The office's own reason when no yian outcome says why.
       const said = reported === null && why !== null ? why : failed
       const ending = { status, frame, why, failed: said, hint }
@@ -6105,6 +6111,7 @@ export class SessionActor implements LiveCalls {
       const session = this.#session()
       // It reads, so it calls no model: a connection that can't be resolved now doesn't stop it.
       const provider = await this.#ranProvider(runId)
+      const source = this.#source(provider)
       const job = chatJob(await this.#specOf(session), {}, {
         kind: "advance",
         session,
@@ -6120,7 +6127,7 @@ export class SessionActor implements LiveCalls {
       const outcome = new Promise<{ frame: Frame } | { why: string }>((resolve) => (read = resolve))
       const handlers = new (class extends BaseHandlers {
         override result(_worker: unknown, frame: Frame): void {
-          if (ENDING.includes(String(frame.status))) read({ frame: redactKey(frame, provider) as Frame })
+          if (ENDING.includes(String(frame.status))) read({ frame: redactKey(frame, source) as Frame })
           else read({ why: `its log reads ${typeName(frame.status === "not_resumed" ? frame.error_type : frame.status)}` })
         }
 
@@ -6574,14 +6581,14 @@ function typeName(value: unknown): string {
 
 /** The static path of node id `id` when it reads as one, `provider`'s key redacted, else `a node`: a log line
  *  carries nothing else a worker sent. */
-function nodePath(id: unknown, provider: Provider | null): string {
+function nodePath(id: unknown, provider: SecretSource | null): string {
   const at = redactKey(typeof id === "string" ? staticPathOf(id) : "", provider)
   return typeof at === "string" && /^[A-Za-z_][\w./-]{0,199}$/.test(at) ? at : "a node"
 }
 
 /** Where and how the failed result `outcome` failed, for a log line: the node's static path and the error type,
  *  `provider`'s key redacted. */
-function failedAt(outcome: Frame, provider: Provider | null): string {
+function failedAt(outcome: Frame, provider: SecretSource | null): string {
   const failure = failureOf(outcome)
   return `failed at ${nodePath(failure.node_id, provider)}: ${typeName(redactKey(failure.cause_type, provider))}`
 }
@@ -6647,7 +6654,7 @@ function failureOf(frame: Frame): Record<string, unknown> {
 
 /** Why a run failed, by its outcome (a `result` or `error` frame; null when its worker stopped or couldn't start),
  *  without `provider`'s model key or sign-in tokens, and in at most `WHY_CHARS` characters. */
-function whyFailed(outcome: Frame | null, provider: Pick<Provider, "store" | "id"> | null): string {
+function whyFailed(outcome: Frame | null, provider: SecretSource | null): string {
   if (outcome === null) return "its worker stopped or couldn't start; see the office log"
   const failure = failureOf(outcome)
   const cause = failure.cause_type
@@ -6668,16 +6675,25 @@ export function refusedKey(failure: Record<string, unknown>, why: string): boole
 
 /** The result frame of run `runId`, which yian ended as `inspection` says, in a worker's result frame's form, the key
  *  of `provider` redacted. */
-function endedFrame(runId: string, inspection: RunInspection, provider: Provider | null): Frame {
+function endedFrame(runId: string, inspection: RunInspection, provider: SecretSource | null): Frame {
   const failure = inspection.failure?.toJSON() ?? null
   const frame = { type: "result", status: inspection.status, run_id: runId, output: null, failure, waits: [] }
   return redactKey(frame, provider) as Frame
 }
 
-/** `value` with the model keys, or subscriptions' tokens as they are now, of `provider` and the other connections of
- *  its store (`storeSecrets`: a chat's run may call any of them) replaced by `[redacted]` wherever they appear. */
-function redactKey(value: unknown, provider: Pick<Provider, "store" | "id"> | null): unknown {
-  const secrets = provider === null ? [] : storeSecrets(provider)
+/** Whose secrets a text is scrubbed of: a connection of a store, and unless `own`, the keys and tokens of every other
+ *  connection of the store, which a chat's run may call (an SOP or ask thread's runs on its own alone). */
+type SecretSource = Pick<Provider, "store" | "id"> & { readonly own: boolean }
+
+/** The secrets of `source` (`runSecrets`, or `storeSecrets` unless `own`), read now with those read before. */
+function secretsOf(source: SecretSource): string[] {
+  return source.own ? runSecrets(source) : storeSecrets(source)
+}
+
+/** `value` with the secrets of `provider` (`secretsOf`), as they are now and were before, replaced by `[redacted]`
+ *  wherever they appear. */
+function redactKey(value: unknown, provider: SecretSource | null): unknown {
+  const secrets = provider === null ? [] : secretsOf(provider)
   return secrets.length > 0 ? redact(value, [], secrets) : value
 }
 
