@@ -1094,10 +1094,20 @@ export function errorKind(error: unknown): string {
 /** What the office says, in place of its message, of an auth error that isn't a plain `AuthError`. */
 export const SIGN_IN_UNUSABLE = "the connection's sign-in can't be used"
 
-/** Whether `error` is a plain `AuthError`: fixed text naming what failed and its HTTP status, never a path or a
- *  key. yian's credential store throws a subclass, whose message names the auth file and how to fix it. */
+/** An absolute path in a message: a `/` that starts a word, as the store's file does in Yian's "run `yian connection
+ *  list --auth-file '/…'`". Not a URL's, whose slashes follow `:` or `/`. */
+const NAMES_A_FILE = /(?:^|[\s'"`(=])\//
+
+/** Whether `error` is a plain `AuthError` whose text names no file: fixed text naming what failed and its HTTP
+ *  status, never a path or a key, which the office may show a person. yian's credential store throws a subclass,
+ *  whose message names the auth file and how to fix it, and a plain one for a name it doesn't hold ("There is no
+ *  connection …"), which names it too: the office says its own words for these, and doctor names the file. */
 export function plainAuthError(error: unknown): error is AuthError {
-  return error instanceof AuthError && Object.getPrototypeOf(error) === AuthError.prototype
+  return (
+    error instanceof AuthError &&
+    Object.getPrototypeOf(error) === AuthError.prototype &&
+    !NAMES_A_FILE.test(error.message)
+  )
 }
 
 /** A thrown value's message for a reply; never throws. `String(value)` can, so another non-`Error` gets fixed text. */

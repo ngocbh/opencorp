@@ -16,6 +16,7 @@ import {
   MemoryMissingError,
   type MemorySession,
 } from "@ngocbh/yian"
+import { AuthError, ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { isPending, isReportedToolError, pending, ReportedToolError, ToolSet } from "@ngocbh/yian/tools"
 import { z } from "zod"
 import { Channel, ChannelClosed, FrameTooLarge, type Frame } from "../../../src/runtime/worker/channel.ts"
@@ -33,6 +34,7 @@ import {
   isRequest,
   modelFromSchema,
   OfficeRequests,
+  plainAuthError,
   type OfficeTool,
   RemoteError,
   remoteTool,
@@ -1380,4 +1382,21 @@ test("the kind of an error for a log line adds its errno code and syscall, never
   })
   expect(errorKind(trap)).toBe("Error")
   expect(errorKind("secret")).toBe("string")
+})
+
+test("a plain AuthError is shown as it is only when it names no file: Yian's 'There is no connection' names its store", async () => {
+  const store = new ConnectionStore(`${tempDir()}/connections/auth.json`)
+  let gone: unknown
+  try {
+    store.require("gone")
+  } catch (error) {
+    gone = error
+  }
+  expect(gone).toBeInstanceOf(AuthError)
+  expect((gone as Error).message).toContain(store.path)
+  expect(plainAuthError(gone)).toBe(false)
+  expect(plainAuthError(new AuthError("There is no connection 'x'; run `yian connection list --auth-file /a/auth.json`"))).toBe(false)
+  expect(plainAuthError(new AuthError("Subscription credentials expired; sign in again"))).toBe(true)
+  expect(plainAuthError(new AuthError("OpenAI authentication request failed (HTTP 401)", { status: 401 }))).toBe(true)
+  expect(plainAuthError(new AuthError("Invalid OPENAI_BASE_URL: https://example.com/v1 holds a query"))).toBe(true)
 })
