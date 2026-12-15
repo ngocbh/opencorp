@@ -419,6 +419,27 @@ export function unreadableNote(resend: boolean): string {
   return resend ? `${note} Send your message again.` : note
 }
 
+/** The note of a chat whose run stopped because its memory input `memory` has no login to embed with, its provider's
+ *  default connection `connection` (`#memoryStop`); `resend` when a message it carried was refused, not taken. */
+export function memoryNote(memory: string, connection: string, resend: boolean): string {
+  const note =
+    `This chat's memory '${memory}' has no login to embed with (connection '${connection}'), so it waits; the ` +
+    "office's owner must restore that login."
+  return resend ? `${note} Send your message again.` : note
+}
+
+/** The note of an SOP thread paused because its memory input `memory` has no login to embed with, its provider's
+ *  default connection `connection` (`#memoryStop`). */
+function memoryPauseNote(memory: string, connection: string): string {
+  return (
+    `${MEMORY_PAUSE}'${memory}' has no login to embed with (connection '${connection}'): this thread waits until the ` +
+    "office's owner restores it; Stop ends it."
+  )
+}
+
+/** How a thread's memory pause note (`memoryPauseNote`) starts. */
+const MEMORY_PAUSE = "This thread's memory "
+
 /** How long, in ms, a run whose worker found the office's connections busy waits before it is tried again. */
 const STORE_RETRY_MS = 1000
 
@@ -5286,6 +5307,8 @@ export class SessionActor implements LiveCalls {
     } else if (status === "cancelled" && this.#thread) {
       // Cancelled from outside the office: a thread ends as its run did, as Stop ends it.
       this.#finish("ended", outcome, STOPPED, run)
+    } else if (status === "error" && memoryFault(outcome!) !== null) {
+      this.#memoryStop(run, memoryFault(outcome!)!)
     } else if (status === "error" && this.#ownFault(run, outcome!) && !this.#faulted) {
       await this.#connectionFault(run, outcome!)
     } else if (status === "error" && isFields(outcome!.storage_fault)) {
@@ -5373,16 +5396,46 @@ export class SessionActor implements LiveCalls {
     this.#storeTries = 0
     const why = `${errorType(outcome)}${errnoOf(outcome)}${fault.damaged === true ? ", damaged" : ""}`
     this.#log(`session ${this.sessionId}: its run can't read the office's connections (${why}); it waits`)
+    this.#waitWith(run, { chat: unreadableNote, thread: pauseNote(this.#ranOn(run.runId), "unreadable"), refusal: cantRead })
+  }
+
+  /**
+   * `run` stopped because its flow's memory input has no login to embed with (`fault`, a `ConnectionFault` with its
+   * `memory`): its provider's default connection is gone, or isn't one the run may use. No rebind helps, and nothing
+   * fails: the session waits (`#waitWith`) with a note naming the memory and its login, which the office's owner must
+   * restore. A run call after then makes the call again, and stops again while the login is still missing.
+   */
+  #memoryStop(run: WorkerRun, fault: Frame): void {
+    const memory = String(fault.memory)
+    const connection = String(fault.connection)
+    this.#log(`session ${this.sessionId}: its memory ${JSON.stringify(memory)} has no login to embed with; it waits`)
+    this.#waitWith(run, {
+      chat: (resend) => memoryNote(memory, connection, resend),
+      thread: memoryPauseNote(memory, connection),
+      refusal: memoryUnusable,
+    })
+  }
+
+  /**
+   * Leaves the session as it is after `run` stopped on what only the office's owner can put right, not failed: an SOP
+   * thread pauses on its person with `thread` (`#pause`), what it carried kept for the run call after the pause; a
+   * chat's deliveries the run didn't take are refused with `refusal()`, and the chat is told `chat(resend)`, `resend`
+   * when a message it carried was refused, not taken. The next message, or the thread's next check, tries again.
+   */
+  #waitWith(
+    run: WorkerRun,
+    says: { chat: (resend: boolean) => string; thread: string; refusal: () => HarnessError },
+  ): void {
     if (this.#thread) {
       this.#carry(run, { failed: true })
-      this.#pause(pauseNote(this.#ranOn(run.runId), "unreadable"))
+      this.#pause(says.thread)
       this.#holdPaused()
       return
     }
     const pendings = [...run.given, ...this.#next.splice(0)]
     const resend = pendings.some((p) => !p.done && p.delivery.op === "send" && !(p.reply !== null && runHas(p, p.reply)))
-    this.#answerRest(pendings, cantRead(), cantRead())
-    this.#notice(unreadableNote(resend))
+    this.#answerRest(pendings, says.refusal(), says.refusal())
+    this.#notice(says.chat(resend))
     if (this.#rested) this.#arm(this.#waits ?? [])
   }
 
@@ -6720,8 +6773,9 @@ function pauseNote(name: string, what: PauseWhy): string {
   )
 }
 
-/** Whether `note` is a pause note (`pauseNote`) of connection `name`. */
+/** Whether `note` is a pause note (`pauseNote`) of connection `name`, or a memory's (`memoryPauseNote`). */
 function isPauseNote(note: string | null | undefined, name: string): boolean {
+  if (note?.startsWith(MEMORY_PAUSE)) return true
   return (["changed", "replaced", "removed", "unusable", "unreadable"] as const).some((what) => pauseNote(name, what) === note)
 }
 
@@ -6767,6 +6821,17 @@ function isFields(value: unknown): value is Frame {
 /** The refusal of what a run took when its worker couldn't read the office's connections (`#storeFault`). */
 function cantRead(): HarnessError {
   return new HarnessError(503, "connections_unreadable", "the office's connections can't be read now; try again")
+}
+
+/** The `connection_fault` of a worker's `outcome` that a memory met (one naming its `memory`), else null. */
+function memoryFault(outcome: Frame): Frame | null {
+  const fault = outcome.connection_fault
+  return isFields(fault) && typeof fault.memory === "string" ? fault : null
+}
+
+/** The refusal of what a run took when it stopped as its memory has no login to embed with (`#memoryStop`). */
+function memoryUnusable(): HarnessError {
+  return new HarnessError(503, "memory_unusable", "a memory of this chat has no login to embed with; try again once it has")
 }
 
 function runBusy(): HarnessError {

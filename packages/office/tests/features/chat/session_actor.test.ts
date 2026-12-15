@@ -14,6 +14,7 @@ import {
   INDEX_WAIT_MS,
   INTERRUPTED_CALL,
   type SessionActor,
+  memoryNote,
   unreadableNote,
   type Wait,
 } from "../../../src/features/chat/session_actor.ts"
@@ -2943,6 +2944,29 @@ test("connections that can't be read as the run goes on leave the chat waiting w
   expect(o.logs.filter((line) => line.includes("can't read the office's connections"))).toEqual([
     expect.stringContaining("(AuthError, damaged)"),
   ])
+})
+
+test("a memory with no login to embed with leaves the chat waiting with a note naming it, and doesn't fail it", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  void outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
+  const { worker, handlers, deliveries } = workers[0]!
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
+  handlers.error(worker, {
+    type: "error",
+    message: "ConnectionFault: the memory 'notes' has no login to embed with",
+    traceback: "",
+    connection_fault: { code: "provider.connection_missing", connection: "embedder", memory: "notes" },
+  })
+  handlers.exited(worker, 1)
+  await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
+  // The run took the message: it goes on with it once the login is back.
+  expect([errors(o, sid), status(o, sid), workers.length]).toEqual([[memoryNote("notes", "embedder", false)], "idle", 1])
+  expect(memoryNote("notes", "embedder", true)).toBe(
+    "This chat's memory 'notes' has no login to embed with (connection 'embedder'), so it waits; the office's owner " +
+      "must restore that login. Send your message again.",
+  )
 })
 
 test("connections that can't be read after the run took the message ask for it again only when it wasn't taken", async () => {

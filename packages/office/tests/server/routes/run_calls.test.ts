@@ -88,8 +88,9 @@ test("a node's calls, and one call rebuilt with its request, reply, results and 
   const list = await get(sock, `/runs/${runId}/calls?node=writer`)
   expect(list.status).toBe(200)
   const listed = RunCallList.parse(list.json()).calls
-  // Each start of the agent records its model's settings (an `llm_config` step) before it calls the model.
-  expect(listed.map(({ n, attempts }) => [n, attempts])).toEqual([[2, 1], [10, 2]])
+  // Each start of the agent records its model's settings (an `llm_config` step) before it calls the model, and each
+  // group of tool calls that starts is named first (a `calls_started` step).
+  expect(listed.map(({ n, attempts }) => [n, attempts])).toEqual([[2, 1], [12, 2]])
   // Each call's tool calls, by how they stand: the refused one is an error that yian closed.
   expect(listed.map((c) => c.tool_calls.map(({ name, outcome, closed }) => [name, outcome, closed]))).toEqual([
     [["lookup", "ok", null], ["save", "ok", null], ["wipe", "error", "refused"]],
@@ -107,11 +108,11 @@ test("a node's calls, and one call rebuilt with its request, reply, results and 
       ["wipe", null, false, null, "refused"],
     ])
   // A retried call by its first attempt.
-  const retried = RunCall.parse((await get(sock, `/runs/${runId}/calls/writer/9`)).json())
-  expect([retried.n, retried.attempts.map((a) => a.error?.kind ?? null)]).toEqual([10, ["incomplete", null]])
+  const retried = RunCall.parse((await get(sock, `/runs/${runId}/calls/writer/11`)).json())
+  expect([retried.n, retried.attempts.map((a) => a.error?.kind ?? null)]).toEqual([12, ["incomplete", null]])
   // The run's key and the header value sent with it reach neither reply.
   for (const secret of [RUN_KEY, RUN_HEADER])
-    expect([list.text.includes(secret), r.text.includes(secret), retried.n]).toEqual([false, false, 10])
+    expect([list.text.includes(secret), r.text.includes(secret), retried.n]).toEqual([false, false, 12])
 })
 
 test("an interrupted call says it was interrupted", async () => {

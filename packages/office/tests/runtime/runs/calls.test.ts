@@ -65,33 +65,35 @@ test("a node's calls are listed oldest first, a retried call once with its attem
   // Each tool call its reply asked for, in call order: how it stands, and the step and time of its result.
   const tool = (name: string, call_id: string, outcome: string, closed: string | null): RunCallToolCall =>
     ({ name, call_id, outcome, closed, result_n: expect.any(Number), result_at: expect.stringMatching(/Z$/) })
-  // Each start of the agent records its model's settings (an `llm_config` step) before it calls the model.
+  // Each start of the agent records its model's settings (an `llm_config` step) before it calls the model, and each
+  // group of tool calls that starts is named first (a `calls_started` step).
   expect(nodeCalls(gated, "writer")).toEqual([
     call(2, 1, "tool_calls", [
       tool("lookup", "c1", "ok", null),
       tool("save", "c2", "ok", null),
       tool("wipe", "c3", "error", "refused"),
     ]),
-    call(10, 2, "stop"),
+    call(12, 2, "stop"),
   ])
   expect(nodeCalls(gated, "reply")).toEqual([])
   // Either attempt names the retried call; a step between calls names none.
   const listed = nodeCalls(gated, "writer")
-  expect([9, 10, 2, 3, 8, 11].map((n) => callAt(listed, n)?.n ?? null)).toEqual([10, 10, 2, null, null, null])
+  expect([11, 12, 2, 3, 10, 13].map((n) => callAt(listed, n)?.n ?? null)).toEqual([12, 12, 2, null, null, null])
 })
 
-test("a listed tool call held or without a result has no result step, and an outcome yian adds later passes as it is", () => {
+test("a listed tool call held, started or not started has no result step, and an outcome yian adds later passes as it is", () => {
   const listed = (name: string, callId: string, outcome: string) =>
-    ({ name, callId, outcome: outcome as "ok", closed: null, resultN: null, resultAt: null })
+    ({ name, callId, outcome: outcome as "ok", closed: null, startedAt: null, resultN: null, resultAt: null })
   const entry = {
     nodeId: "writer", n: 3, purpose: "chat", model: "stub", startedAt: "2026-10-20T10:00:00.000Z", attempts: 1,
     finish: "tool_calls", toolCalls: [listed("save", "c1", "held"), listed("lookup", "c2", "pending"),
-                                      listed("wipe", "c3", "deferred")],
+                                      listed("send", "c3", "not_started"), listed("wipe", "c4", "deferred")],
   }
   expect(entryWire(entry).tool_calls).toEqual([
     { name: "save", call_id: "c1", outcome: "held", closed: null, result_n: null, result_at: null },
     { name: "lookup", call_id: "c2", outcome: "pending", closed: null, result_n: null, result_at: null },
-    { name: "wipe", call_id: "c3", outcome: "deferred", closed: null, result_n: null, result_at: null },
+    { name: "send", call_id: "c3", outcome: "not_started", closed: null, result_n: null, result_at: null },
+    { name: "wipe", call_id: "c4", outcome: "deferred", closed: null, result_n: null, result_at: null },
   ])
 })
 
@@ -119,10 +121,10 @@ test("a rebuilt call holds the request, the reply and each tool call's result wi
 })
 
 test("a retried call shows each attempt, the failed one's error and wait", async () => {
-  const call = await readCall(gated, "writer", 9, FOLD)
-  expect(call.n).toBe(10)
+  const call = await readCall(gated, "writer", 11, FOLD)
+  expect(call.n).toBe(12)
   expect(call.attempts.map(({ n, error, retry_in }) => ({ n, kind: error?.kind ?? null, waited: retry_in !== null })))
-    .toEqual([{ n: 9, kind: "incomplete", waited: true }, { n: 10, kind: null, waited: false }])
+    .toEqual([{ n: 11, kind: "incomplete", waited: true }, { n: 12, kind: null, waited: false }])
   expect(call.reply).toEqual({ role: "assistant", author: null, parts: [{ type: "text", text: "Done." }] })
   expect(call.usage).toMatchObject({ input_tokens: 10, output_tokens: 5 })
   // The request carries the three results the model read.

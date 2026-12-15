@@ -13,7 +13,7 @@ import {
 } from "@ngocbh/yian/run"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { OFFICE } from "@opencorp/protocol"
-import { ApiKeyCredentials } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, ConnectionFault } from "@ngocbh/yian/llm_clients"
 import { LLM_CONFIG, savedProvider } from "../../../src/testing/fake_llm.ts"
 import { type Channel, ChannelClosed, type Frame } from "../../../src/runtime/worker/channel.ts"
 import { connectionFields, groupSpecs, type Job, type JobInput, STOP_REASON } from "../../../src/runtime/worker/job.ts"
@@ -23,8 +23,11 @@ import {
   EXIT_ORPHANED,
   eventStubs,
   isOfficeChannel,
+  faultFields,
   jobMemory,
+  memoryLoginGone,
   otherConnection,
+  shownMessage,
   READ_KEYS,
   report,
   serve,
@@ -687,6 +690,20 @@ test("a flow's agent gets only its run's connection: naming another, or another 
   expect(said.slice(1).join("\n")).not.toMatch(/pricey|env:|allowConnections/)
   expect(pricey.requests()).toEqual([])
   expect(own.requests()).toEqual([])
+})
+
+test("a memory with no login to embed with is told in the office's words, naming the memory and its login", () => {
+  const fault = new ConnectionFault({ code: "provider.connection_missing", connection: "embedder", memory: "notes" })
+  const job = makeJob(base(), undefined, { llm_config: { connection: OFFICE, provider: "openai", model: "gpt-5" } })
+  // Not an agent's ask for another connection: the memory's own login, which only the owner can put back.
+  expect(shownMessage(fault, job)).toBe(memoryLoginGone("notes", "embedder"))
+  expect(memoryLoginGone("notes", "embedder")).toBe(
+    "the memory 'notes' has no login to embed with: its provider's default connection, 'embedder', is gone or isn't " +
+      "one this run may use; the office's owner must restore it",
+  )
+  expect(faultFields(fault)).toEqual({
+    connection_fault: { code: "provider.connection_missing", connection: "embedder", memory: "notes" },
+  })
 })
 
 test("an event with no value field gets only the minimal stub", () => {

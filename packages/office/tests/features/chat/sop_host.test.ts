@@ -340,8 +340,9 @@ test("an sop_start a crash cut off after it started its thread isn't sent again 
   })
   expect(h.store.listSessions({ kind: "sop" }).map((s) => s.id)).toEqual([thread.id])
   const asked = JSON.stringify(fake.requests().at(-1)!.messages)
+  // Yian's words first: the call may have run; then the office's, why it wasn't sent again.
   expect(asked).toContain(
-    "This call was cut off and may have run; it wasn't sent again: it now needs approval. Check what it did before you make it again.",
+    "The tool call was interrupted; its outcome is unknown. Check its effect before retrying. It wasn't sent again: it now needs approval.",
   )
   expect(asked).not.toContain("Not run")
   for (const s of [chat, thread]) await h.harness.end(s.id)

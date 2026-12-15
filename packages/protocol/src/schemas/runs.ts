@@ -320,7 +320,8 @@ export type RunUpdated = z.input<typeof RunUpdated>
 export const RunCallToolCall = z.strictObject({
   name: z.string(),
   call_id: z.string(),
-  /** ok, error, held or pending. Yian may add more: a client shows one it doesn't know as it is. */
+  /** ok, error, held, pending (it started and has no result yet, so it may have run) or not_started. Yian may add
+   *  more: a client shows one it doesn't know as it is. */
   outcome: z.string().min(1),
   /** skipped, refused, crashed, interrupted, timed_out or failed for a result yian wrote in place of running the call
    *  (an error); null otherwise. */

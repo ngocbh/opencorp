@@ -231,7 +231,8 @@ employee, such as `fix-bugs r1`.
   thread: it waits on you, with a note naming the connection, and takes no message until the connection is back as it
   was. A change to its endpoint, header names or sign-in makes it another login, as does a login added again under its
   name; that, or removing the connection, pauses it for good, with a note saying so: start it again to go on. Stop
-  ends a paused thread.
+  ends a paused thread. A memory with no login to embed with (its provider's default connection) pauses a thread too,
+  and leaves a chat waiting, with a note naming that login: restore it, then send again.
 - When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads whose runs a
   crash cut off get their slots back first; then the others whose runs go on, then those waiting to start, each
   oldest first.

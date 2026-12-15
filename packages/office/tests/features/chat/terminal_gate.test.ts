@@ -129,11 +129,9 @@ test("a released command a crash cut off as it ran runs once: its call, sent aga
   expect(lastAsked(fake, UNKNOWN)).toBe(false)
 })
 
-test("a command a crash cut off while the gate decided it never runs", async () => {
+test("a command a crash cut off while the gate decided is decided again when its run goes on: its card opens, and Yes runs it once", async () => {
   const fake = await fakeLlm()
-  // Sent again under its id, no shell's record holds it, so it never started: the gate decides it again, and can't
-  // hold it for a card.
-  fake.script(shellCall("make deploy"), { match: "it was cut off before it was approved", content: "I'll ask again." })
+  fake.script(shellCall("make deploy"), { content: "Deployed." })
   // The office hasn't answered the gate when the worker dies.
   const original = ChatApprovals.prototype.gate
   let held = 0
@@ -146,14 +144,18 @@ test("a command a crash cut off while the gate decided it never runs", async () 
     return original.call(this, runId, call)
   })
   onTestFinished(() => spy.mockRestore())
-  const c = await chat(fake, "auto")
+  const c = await chat(fake, "ask")
+  c.o.pipes.run = async () => ({ output: "deployed\n", exit: 0 })
   await c.actor.prompt("deploy it")
   await waitFor(() => held === 1, { what: "the held decision" })
   c.o.registry.get(c.sid)!.kill()
-  await waitFor(() => texts(c.o, c.sid).includes("I'll ask again.") && status(c.o, c.sid) === "idle", {
-    what: "the reply",
-  })
+  // It never started, so yian asks about it again as a first try, which the gate holds for a card.
+  const q = await card(c.o, c.sid, "approval")
+  expect(q.approval).toMatchObject({ kind: "command", tool: "terminal_run", action: "make deploy", reason: "Ask mode" })
   expect(c.o.pipes.commands).toEqual([])
+  await c.actor.answer(q.id, YES, "option", { by: CEO })
+  await waitFor(() => texts(c.o, c.sid).includes("Deployed.") && status(c.o, c.sid) === "idle", { what: "the reply" })
+  expect(c.o.pipes.commands).toEqual(["make deploy"])
 })
 
 test("a shell that moved after the gate decided its command runs nothing: the command is to be run and checked again", async () => {

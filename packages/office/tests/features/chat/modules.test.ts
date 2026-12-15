@@ -205,7 +205,8 @@ test.each<[string, [string, string][], SessionRecord["mode"], string]>([
     await m.replied("I'll check first.")
     expect(called()).toBe("5\n")
     const asked = JSON.stringify(fake.requests().at(-1)!.messages)
-    expect(asked).toContain(`This call was cut off and may have run; it wasn't sent again: ${why} Check what it did`)
+    // Yian's words first: the call may have run; then the office's, why it wasn't sent again.
+    expect(asked).toContain(`The tool call was interrupted; its outcome is unknown. Check its effect before retrying. It wasn't sent again: ${why}`)
     expect(asked).not.toContain("Not run")
   },
 )

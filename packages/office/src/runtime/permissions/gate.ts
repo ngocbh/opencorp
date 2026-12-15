@@ -31,8 +31,8 @@ import {
 } from "./policy.ts"
 
 /** A model's tool call as the gate decides it: the name the model sees, where the tool comes from, the model's
- *  arguments (null when a restored hold recorded none), and 1, or more for a call sent again after a stop or crash
- *  (yian's count, never the model's). */
+ *  arguments (null when a restored hold recorded none), and 1, or more for a call sent again that a stop or crash cut
+ *  off after it started, so it may have run (yian's count, never the model's). */
 export interface ToolCall {
   readonly tool: string
   readonly source: ToolSource
@@ -81,12 +81,9 @@ const RELEASED = "released before a stop or crash cut it off"
 const UNNAMED = "its name can't be written in a rule, so no rule covers it"
 const UNREAD = "its arguments couldn't be read"
 const UNREAD_COMMAND = "Not run: the command reader couldn't read what this terminal call would act on."
-/** What the model reads for a call sent again that would ask and is known never to have started (`Resent.unstarted`):
- *  a stop or crash cut it off before anyone approved it. */
-export const CUT_OFF = "Not run: it was cut off before it was approved."
 /** Why a call sent again that may have run isn't sent again when it would ask: yian can't hold it for an answer. */
 const NEEDS_APPROVAL = "it now needs approval."
-/** The most characters of a refusal that `mayHaveRun` quotes, so its text stays within what yian takes of a gate
+/** The most characters of a refusal that `notSentAgain` quotes, so its text stays within what yian takes of a gate
  *  (4096 bytes). */
 const WHY_CHARS = 500
 const TOO_LONG = "its arguments are too long for Auto's check: read all of them before you say Yes"
@@ -248,32 +245,30 @@ export function decideCommand(plan: { action: Action; where: Where }, policy: Ca
   }
 }
 
-/** What the office knows of a call yian sent again: whether the run released it before (`released`), whether it is
- *  certain that it never started (`unstarted`), and the approver's No to an earlier call of its reply, which settles
- *  the reply's later calls that would ask (`no`, null when there is none). */
+/** What the office knows of a call yian sent again: whether the run released it before (`released`), and the
+ *  approver's No to an earlier call of its reply, which settles the reply's later calls that would ask (`no`, null
+ *  when there is none). */
 export interface Resent {
   readonly released: boolean
-  readonly unstarted: boolean
   readonly no: string | null
 }
 
-/** What `decision` becomes for a call yian sent again after a stop or crash (`attempt` over 1), which yian can't hold
- *  since it may have run: a run or a refusal stands; one that would ask, or go to Auto's check, runs only when the
- *  run released the call before, else it is refused. A refusal says that the call may have run (`mayHaveRun`), unless
- *  it is certain that it never started. */
-export function resent(decision: CallDecision, { released, unstarted, no }: Resent): CallDecision {
+/** What `decision` becomes for a call yian sent again (`attempt` over 1): a stop or crash cut it off after it started,
+ *  so it may have run, and yian can't hold it. A run or a refusal stands; one that would ask, or go to Auto's check,
+ *  runs only when the run released the call before, else it is refused, saying why it isn't sent again
+ *  (`notSentAgain`). */
+export function resent(decision: CallDecision, { released, no }: Resent): CallDecision {
   if (decision.verdict === "run") return decision
   if (decision.verdict !== "refuse" && released) return { verdict: "run", note: RELEASED }
   const refusal = decision.verdict === "refuse" ? decision.reason : no
-  return { verdict: "refuse", reason: unstarted ? (refusal ?? CUT_OFF) : mayHaveRun(refusal ?? NEEDS_APPROVAL) }
+  return { verdict: "refuse", reason: notSentAgain(refusal ?? NEEDS_APPROVAL) }
 }
 
-/** What the model reads for a call sent again that may have run and isn't sent again because of `refusal`, the gate's
- *  text for a call it never let start, whose "Not run:" would be false here. */
-function mayHaveRun(refusal: string): string {
+/** What the model reads, after yian's words that the call's outcome is unknown, for a call sent again that isn't sent
+ *  again because of `refusal`: the gate's text for a call it never let start, whose "Not run:" would be false here. */
+function notSentAgain(refusal: string): string {
   const why = oneLine(refusal.replace(/^Not run: /u, ""), WHY_CHARS)
-  const ended = /[.…]$/u.test(why) ? why : `${why}.`
-  return `This call was cut off and may have run; it wasn't sent again: ${ended} Check what it did before you make it again.`
+  return `It wasn't sent again: ${/[.…]$/u.test(why) ? why : `${why}.`}`
 }
 
 /** What Auto's check's `verdict` decides for a call it held, with `rules` for its card, in `mode` now: a run runs,

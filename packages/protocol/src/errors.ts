@@ -44,6 +44,7 @@ export const ERROR_CODES = [
   "lint_failed",
   "live",
   "media_gone",
+  "memory_unusable",
   "method_not_allowed",
   "mode_fixed",
   "model_fixed",

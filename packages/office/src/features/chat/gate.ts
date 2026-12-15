@@ -181,21 +181,19 @@ export class CallGate {
     const { tool, source, arguments: args, attempt } = call
     // Sent again under its id (a re-attach, or a resume after a crash): an instrument call that already ran acts on
     // nothing new, and only takes up what it ran, so it isn't decided again; the instrument refuses to run it twice.
-    const ran =
-      attempt > 1 && source.kind === "host"
-        ? (this.#host.ran?.(source.group ?? "", source.tool, call.callId) ?? null)
-        : null
-    if (ran === true) return undefined
+    if (attempt > 1 && source.kind === "host" && this.#host.ran?.(source.group ?? "", source.tool, call.callId) === true) {
+      return undefined
+    }
     const command = this.#planned(call)
     if (command === "passes") return undefined
     const policy = this.#host.policy()
     let decision = command === null ? decideCall(call, policy) : decideCommand(command, policy)
     // The approver's No to an earlier call of the reply, which its later calls that would ask get too.
     const no = this.#refusedReplies.get(replyOf(call.callId)) ?? null
-    // Sent again after a stop or crash, which cut it off as the gate decided or as it ran: yian can't hold it.
+    // Sent again after a stop or crash cut it off as it ran: yian can't hold it.
     if (attempt > 1) {
       const released = this.#released.has(call.callId) || this.#host.released(runId, call.callId)
-      decision = resent(decision, { released, unstarted: ran === false, no })
+      decision = resent(decision, { released, no })
     }
     if (decision.verdict === "run") {
       if (command !== null) {
