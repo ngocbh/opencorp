@@ -23,8 +23,8 @@ test("a model call opens from node detail: its request, reply, tool calls with t
   const calls = detail.getByRole("list", { name: "Model calls" })
   // Numbered 1, 2 within the node, though they are its steps 2 and 5; each finish in words, its raw value the tooltip.
   await expect(calls.getByRole("button", { name: /^Call / })).toHaveText([
-    "Call 1 · gpt-5 · asked for tools · 2 attempts",
-    "Call 2 · gpt-5 · replied",
+    "Call 1 · gpt-5 on office · asked for tools · 2 attempts",
+    "Call 2 · gpt-5 on office · replied",
   ])
   // Under call 1, the tools its reply asked for, in call order, each as it stands; call 2 asked for none.
   await expect(calls.getByRole("list", { name: "Tool calls of call 1" }).getByRole("button")).toHaveText([
@@ -34,9 +34,12 @@ test("a model call opens from node detail: its request, reply, tool calls with t
   await expect(calls.getByRole("list", { name: "Tool calls of call 2" })).toHaveCount(0)
   await expect(calls.getByText("asked for tools", { exact: true })).toHaveAttribute("title", "tool_calls")
   await expect(calls.getByText("replied", { exact: true })).toHaveAttribute("title", "stop")
-  await calls.getByRole("button", { name: "Call 1 · gpt-5 · asked for tools · 2 attempts" }).click()
+  // The connection it ran on after its model, the connection's details the tooltip.
+  await expect(calls.getByText("gpt-5 on office").first()).toHaveAttribute("title", "openai · API key · https://api.openai.com/v1")
+  await calls.getByRole("button", { name: "Call 1 · gpt-5 on office · asked for tools · 2 attempts" }).click()
   const call = page.getByRole("region", { name: "Model call 1" })
   await expect(call).toContainText("1,200 in · 80 out · 800 cached · 40 reasoning")
+  await expect(call).toContainText("office openai · API key · https://api.openai.com/v1")
   await expect(call.getByText("asked for tools", { exact: true })).toHaveAttribute("title", "tool_calls")
 
   // The request: the system prompt, the conversation with who said each message, the tools and the settings.
@@ -78,6 +81,8 @@ test("a model call opens from node detail: its request, reply, tool calls with t
   await expect(attempts.getByRole("listitem")).toHaveCount(2)
   await expect(attempts.getByRole("listitem").first()).toContainText("incomplete: the stream ended before its finish event")
   await expect(attempts.getByRole("listitem").first()).toContainText("retried after 0.4 s")
+  // Each attempt names the connection it ran on.
+  await expect(attempts.getByRole("listitem")).toContainText([/on office/, /on office/])
 
   // Back to the node, focus on the call it came from.
   await call.getByRole("button", { name: "Back to the node" }).click()
@@ -136,7 +141,7 @@ test("HTML in a reply shows as text and never runs", async ({ page }) => {
 test("an interrupted call says so", async ({ page }) => {
   await page.goto(`/runs/${rid(6)}`)
   await timeline(page).getByRole("treeitem", { name: /chat#0\/reply/ }).click()
-  await nodeDetail(page, "chat#0/reply").getByRole("button", { name: "Call 1 · gpt-5 · interrupted" }).click()
+  await nodeDetail(page, "chat#0/reply").getByRole("button", { name: "Call 1 · gpt-5 on office · interrupted" }).click()
   const call = page.getByRole("region", { name: "Model call 1" })
   await expect(call).toContainText("An interrupt cut this reply")
   await expect(call.getByRole("region", { name: "Reply" })).toContainText("Let me")

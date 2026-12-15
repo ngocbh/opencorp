@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
-import type { RunCallEntry, RunCallToolCall, RunCallToolResult } from "@opencorp/protocol"
+import type { RunCallConnection, RunCallEntry, RunCallToolCall, RunCallToolResult } from "@opencorp/protocol"
 import {
   argsLine,
   callLine,
   callParts,
+  connectionText,
   cutAt,
   finishText,
   FOLD_CHARS,
@@ -44,6 +45,34 @@ test("a listed call names its place among the node's calls, never its step, then
     { text: "asked for tools", title: "tool_calls" },
   ])
   expect(callParts(entry({ finish: null }), 1)[2]).toEqual({ text: "failed" })
+})
+
+const work: RunCallConnection = {
+  name: "work", id: "c_1", provider: "openai", method: "api_key", endpoint: "https://api.openai.com/v1",
+  organization: "org-acme", project: null, header_names: ["x-team-token"],
+}
+
+test("a listed call names the connection it ran on after its model, the connection's details its tooltip", () => {
+  expect(callLine(entry({ connection: work }), 2)).toBe("Call 2 · gpt-5 on work · replied")
+  expect(callParts(entry({ connection: work }), 2)[1]).toEqual({
+    text: "gpt-5 on work",
+    title: "openai · API key · https://api.openai.com/v1 · org-acme",
+  })
+  // A call on none, as on a host's own models, names only its model.
+  expect(callParts(entry({ connection: null }), 2)[1]).toEqual({ text: "gpt-5" })
+})
+
+test("a connection reads as its provider, how it signs in, where its calls went, and its OpenAI organization and project", () => {
+  expect(connectionText(work)).toBe("openai · API key · https://api.openai.com/v1 · org-acme")
+  const chatgpt = { ...work, method: "subscription", endpoint: "https://chatgpt.com/backend-api/codex", organization: null }
+  expect(connectionText(chatgpt)).toBe("openai · subscription · https://chatgpt.com/backend-api/codex")
+  expect(connectionText({ ...work, provider: "azure", method: "ad_token", organization: null, project: "p1" }))
+    .toBe("azure · Azure AD token · https://api.openai.com/v1 · p1")
+  expect(connectionText({ ...work, provider: "vllm", method: "none", organization: null })).toBe(
+    "vllm · no sign-in · https://api.openai.com/v1",
+  )
+  // A method Yian adds later shows as it is.
+  expect(connectionText({ ...work, method: "mtls", organization: null })).toBe("openai · mtls · https://api.openai.com/v1")
 })
 
 test("a finish reason reads in plain words, and any other provider text as it is", () => {

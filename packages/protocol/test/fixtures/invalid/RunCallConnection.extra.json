@@ -1,0 +1,1 @@
+{"name": "work", "id": "c_01JA1H0000000000000000000W", "provider": "openai", "method": "api_key", "endpoint": "https://api.openai.com/v1", "organization": "org-acme", "project": null, "header_names": ["x-team-token"], "key": "sk-not-shown"}

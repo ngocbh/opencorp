@@ -25,7 +25,7 @@ const NAMES = [
   "RunPage", "RunUsage", "RunDetail", "RunNode", "RunDivider", "RunNodePage", "RunNodeValue", "RunNodeFailure",
   "RunNodeDetail", "RunLoading", "RunNodeView", "RunEvent", "RunEventPage", "RunLiveRecord", "RunLiveCall",
   "RunLiveStart", "RunLiveChunk",
-  "RunLiveEnd", "RunUpdated", "RunCallToolCall", "RunCallEntry",
+  "RunLiveEnd", "RunUpdated", "RunCallToolCall", "RunCallConnection", "RunCallEntry",
   "RunCallList", "RunCallUsage", "RunCallAttempt", "RunCallPart", "RunCallMessage", "RunCallTool", "RunCallRequest",
   "RunCallToolResult", "RunCall", "PersonCost",
   "CostReport", "ApiVersion", "AppBuild", "Health", "HqTcp", "HqStatus",

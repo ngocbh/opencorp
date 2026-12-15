@@ -264,6 +264,9 @@ export function runCalls(): RunCalls {
   const at = (second: number) => new Date(BASE + 30 * 60_000 + second * 1000).toISOString()
   const usage = { input_tokens: 1200, output_tokens: 80, cache_read_tokens: 800, cache_creation_tokens: null,
                   reasoning_tokens: 40 }
+  // The office's connection each attempt ran on, as the log recorded it.
+  const connection = { name: "office", id: "c_01JA1H00000000000000000OFC", provider: "openai", method: "api_key",
+                       endpoint: "https://api.openai.com/v1", organization: null, project: null, header_names: [] }
   const tools = [
     { name: "workspace_save", description: "Save a file in the workspace.", strict: null,
       parameters: { type: "object", properties: { path: { type: "string" }, text: { type: "string" } } } },
@@ -290,9 +293,10 @@ export function runCalls(): RunCalls {
   const call2: RunCall = {
     node_id: "chat#2/reply", n: 2, purpose: "chat", request: request(asked), digest_mismatch: false,
     attempts: [
-      { n: 1, started_at: at(0), first_token_at: at(1), finished_at: at(1), retry_in: 0.4, usage: null,
+      { n: 1, started_at: at(0), first_token_at: at(1), finished_at: at(1), retry_in: 0.4, usage: null, connection,
         error: { kind: "incomplete", message: "the stream ended before its finish event" } },
-      { n: 2, started_at: at(2), first_token_at: at(3), finished_at: at(4), error: null, retry_in: null, usage },
+      { n: 2, started_at: at(2), first_token_at: at(3), finished_at: at(4), error: null, retry_in: null, usage,
+        connection },
     ],
     reply: reply2,
     tool_results: [
@@ -301,7 +305,7 @@ export function runCalls(): RunCalls {
       { call_id: "c2", name: "terminal_run", arguments: { command: "ls" }, output: LISTING, is_error: false,
         closed: null, started_at: at(10), note: "read-only", held: false, release_note: null },
     ],
-    usage, finish: "tool_calls", interrupted: false, cut: [],
+    usage, finish: "tool_calls", connection, interrupted: false, cut: [],
   }
   const results = { role: "tool", author: null, parts: [
     { type: "tool_result" as const, call_id: "c1", name: "workspace_save", content: "saved notes.md", is_error: false },
@@ -311,26 +315,26 @@ export function runCalls(): RunCalls {
     node_id: "chat#2/reply", n: 5, purpose: "chat", request: request([...asked, reply2, results]),
     digest_mismatch: false,
     attempts: [{ n: 5, started_at: at(11), first_token_at: at(12), finished_at: at(12), error: null, retry_in: null,
-                 usage }],
+                 usage, connection }],
     // A thought the provider didn't share: its text is empty, its tokens in the usage.
     reply: { role: "assistant", author: null, parts: [{ type: "reasoning", text: "" }, { type: "text", text: "Done." },
                                                        { type: "text", text: HTML }] },
     // As if its system prompt had been too long to send whole.
-    tool_results: [], usage, finish: "stop", interrupted: false, cut: ["/request/system"],
+    tool_results: [], usage, finish: "stop", connection, interrupted: false, cut: ["/request/system"],
   }
   const cutShort: RunCall = {
     node_id: "chat#0/reply", n: 1, purpose: "chat", digest_mismatch: false,
     request: request([{ role: "user", author: "ann", parts: [{ type: "text", text: "What's our quota?" }] }]),
     attempts: [{ n: 1, started_at: at(0), first_token_at: at(1), finished_at: at(2), error: null, retry_in: null,
-                 usage: null }],
+                 usage: null, connection }],
     reply: { role: "assistant", author: null, parts: [{ type: "reasoning", text: "" }, { type: "text", text: "Let me" }] },
-    tool_results: [], usage: null, finish: "interrupted", interrupted: true, cut: [],
+    tool_results: [], usage: null, finish: "interrupted", connection, interrupted: true, cut: [],
   }
   // A listed call's tool calls, as yian lists them from the steps its rebuilt results come from: each result its step
   // after the call's.
   const entry = (call: RunCall, model = "gpt-5"): RunCallEntry => ({
     node_id: call.node_id, n: call.n, purpose: call.purpose, model, started_at: call.attempts[0]!.started_at,
-    attempts: call.attempts.length, finish: call.finish ?? null,
+    attempts: call.attempts.length, finish: call.finish ?? null, connection: call.connection ?? null,
     tool_calls: (call.tool_results ?? []).map((r, k) => {
       const done = r.output != null
       const outcome = !done ? (r.held && !r.release_note ? "held" : "pending") : r.is_error ? "error" : "ok"

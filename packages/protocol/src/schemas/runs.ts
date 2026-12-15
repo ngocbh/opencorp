@@ -334,6 +334,25 @@ export const RunCallToolCall = z.strictObject({
 })
 export type RunCallToolCall = z.input<typeof RunCallToolCall>
 
+/** The connection a model call's attempt used, as its run log recorded it when the attempt's node bound it, whatever
+ *  the office's connections hold now: never a key or a header's value. */
+export const RunCallConnection = z.strictObject({
+  /** Its name, such as `office` or `work`. */
+  name: z.string(),
+  id: z.string(),
+  provider: z.string(),
+  /** api_key, subscription, ad_token or none. */
+  method: z.string(),
+  /** Where its calls went. */
+  endpoint: z.string(),
+  /** The OpenAI organization and project its calls sent. */
+  organization: z.string().nullable().default(null),
+  project: z.string().nullable().default(null),
+  /** The names of the extra headers its calls sent. */
+  header_names: z.array(z.string()).default(() => []),
+})
+export type RunCallConnection = z.input<typeof RunCallConnection>
+
 /** One AGENT model call of a run, as GET /runs/{id}/calls lists it (yian's `agentCalls`). */
 export const RunCallEntry = z.strictObject({
   /** The agent node that made it. */
@@ -350,6 +369,8 @@ export const RunCallEntry = z.strictObject({
   attempts: z.int().min(1),
   /** The last attempt's finish reason (`interrupted` for a reply an interrupt cut); null when it failed. */
   finish: z.string().nullable().default(null),
+  /** The connection its last attempt used; null for none. */
+  connection: RunCallConnection.nullable().default(null),
   /** The tool calls its reply asked for, in call order; none for a structured call or a failed one. */
   tool_calls: z.array(RunCallToolCall).default(() => []),
 })
@@ -374,6 +395,8 @@ export type RunCallUsage = z.input<typeof RunCallUsage>
 /** One attempt of a model call. */
 export const RunCallAttempt = z.strictObject({
   n: z.int().min(1),
+  /** The connection it used; null for none. */
+  connection: RunCallConnection.nullable().default(null),
   started_at: z.string(),
   /** When its first event arrived; null when none did. */
   first_token_at: z.string().nullable().default(null),
@@ -498,6 +521,8 @@ export const RunCall = z.strictObject({
   usage: RunCallUsage.nullable().default(null),
   /** The last attempt's finish reason; null when it failed. */
   finish: z.string().nullable().default(null),
+  /** The connection the last attempt used; null for none. */
+  connection: RunCallConnection.nullable().default(null),
   /** An interrupt cut the reply, or the agent stopped before acting on all of it. */
   interrupted: z.boolean().default(false),
   /** JSON pointers of the strings cut at 64K characters. */
