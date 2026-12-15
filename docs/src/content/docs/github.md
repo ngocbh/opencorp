@@ -96,8 +96,8 @@ doesn't run.
 
 Name the server in its employee's `people/<handle>/person.yaml`, and in no one else's, so each employee acts as itself
 on GitHub. OpenCorp doesn't check this: a server two people list works for both, as one account. The SOP below
-commits in their folder and works through Claude Code, which needs the network off, or a
-[list of hosts](/instruments/#the-shells-network) that doesn't reach Claude Code
+commits in their folder and works through Claude Code, which needs the network off or held to a
+[list of hosts](/instruments/#a-list-of-hosts-in-claude-code)
 ([Codex and Claude Code](/instruments/#codex-and-claude-code)):
 
 ```yaml

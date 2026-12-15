@@ -16,8 +16,8 @@
 # the SOP's own.
 #
 # Its employee needs Claude Code (`tools: [yian, claude]`), a folder they may write (`sandbox: workspace-write`), the
-# network off, as Claude Code needs it, and its own server allowed (`mcp_servers: [github-<handle>]`), with a token of
-# its own GitHub account. The checkout's own git config names who commits: the sandbox's HOME is a temp folder and
+# network off or held to a list of hosts, as Claude Code needs it, and its own server allowed
+# (`mcp_servers: [github-<handle>]`), with a token of its own GitHub account. The checkout's own git config names who commits: the sandbox's HOME is a temp folder and
 # `.git/config` is read-only there.
 #
 # The agents that read `messages` steer from what people send while they work, and an interrupt (Esc) cuts the one at
