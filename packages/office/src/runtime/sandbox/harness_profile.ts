@@ -389,8 +389,8 @@ export function claudeStart(p: EmployeePermission): {
  *  - A local literal is out of most programs' reach: Claude Code's `NO_PROXY` has them connect to it directly, which
  *    the sandbox blocks.
  *
- *  `allowLocalBinding` lets commands bind and reach the owner's loopback on macOS. On Linux, by Claude Code's docs, it
- *  does nothing: the sandbox has a loopback of its own there. */
+ *  `allowLocalBinding` lets commands bind and reach the owner's loopback on macOS. On Linux it does nothing: the
+ *  sandbox has a loopback of its own there. */
 function claudeNetwork(network: false | HostGrant): {
   allowedDomains: string[]
   strictAllowlist: true

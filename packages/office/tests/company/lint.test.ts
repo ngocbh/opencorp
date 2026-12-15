@@ -1061,6 +1061,12 @@ test("a host list warns of local literals, of localhost on macOS, and of what di
   expect(localhost!.message).toContain("the hosts on other employees' lists")
   const unreached = (await withCode(root, "person.network_claude_local")).map((i) => i.message.split(" ")[1])
   expect(unreached).toEqual([`"127.0.0.1:5432"`, `"10.0.0.7"`])
+  // macOS reaches the owner's loopback with localhost: true, and only then.
+  const onLinux = async (localhost: boolean) =>
+    (await withCode(minh({ tools: ["claude"], harness_policy: { network: { ...network, localhost } } }), "person.network_claude_local"))
+      .map((i) => i.message.includes("out of reach on Linux"))
+  expect(await onLinux(true)).toEqual([true, false])
+  expect(await onLinux(false)).toEqual([false, false])
   const [port] = await withCode(root, "person.network_codex_port")
   expect(port!.message).toContain(`"127.0.0.1:5432"`)
 
