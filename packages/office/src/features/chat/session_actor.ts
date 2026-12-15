@@ -3224,7 +3224,6 @@ export class SessionActor implements LiveCalls {
           connection: told.connection,
           model: told.model,
           configSha256: told.hash ?? row.configSha256,
-          pinSha256: row.pinSha256,
           connectionId,
         })
       }
