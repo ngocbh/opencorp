@@ -359,9 +359,12 @@ const UNAVAILABLE: Readonly<Record<ConnectionUnavailableReason, string>> = {
 
 /** What the office says when a fresh run's start refuses a connection an agent of its flow asks for (`error`), for a
  *  run on connection `own`: what the flow asked for and why it can't have it, by its `reason`, then the connection the
- *  run may use. Yian's words name how its CLI adds or allows a connection, which the office doesn't, and a provider's
- *  default by its name in the store or its key's variable. */
+ *  run may use; when it is the run's own that is gone, only that. Yian's words name how its CLI adds or allows a
+ *  connection, which the office doesn't, and a provider's default by its name in the store or its key's variable. */
 export function unavailableConnection(error: ConnectionUnavailable, own: string | null): string {
+  if (error.reason === "no_such_connection" && error.connection !== null && error.connection === own) {
+    return `the run's own connection, '${own}', is gone from the office`
+  }
   const asked =
     error.reason === "variable_unset"
       ? "a key from the environment"

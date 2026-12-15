@@ -714,6 +714,8 @@ test("a connection a fresh run can't have is told in the office's words for each
     `an agent of the run's flow asks for a key from the environment, which the office never gives a run; ${may}`,
     `an agent of the run's flow asks for the default connection, which the office doesn't have; ${may}`,
   ])
+  // Its own, gone just before it started.
+  expect(shown(OFFICE, "openai", "no_such_connection")).toBe(`the run's own connection, '${OFFICE}', is gone from the office`)
   // Not a fault the office acts on: the run never started, so there is nothing to resume or rebind.
   expect(faultFields(new ConnectionUnavailable({ connection: "gone", provider: null, reason: "no_such_connection" }, yian)))
     .toEqual({})
