@@ -34,7 +34,8 @@ test("the runtime is the repo's patched solid-js 1.9.10", () => {
   expect(pkg.version).toBe("1.9.10")
 })
 
-test("every solid-js/web helper the compiler emits for the app exists in the runtime's browser build", () => {
+// It compiles the whole app, which takes far over bun's 5 s default on a busy machine.
+test("every solid-js/web helper the compiler emits for the app exists in the runtime's browser build", { timeout: 60_000 }, () => {
   // Under bun, "solid-js/web" resolves to the server build; the browser build sits next to it.
   const web = readFileSync(path.join(path.dirname(resolveFrom("solid-js/web", APP)), "web.js"), "utf8")
   const exported = new Set(names(web, /export\s*\{([^}]*)\}/g))
