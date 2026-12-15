@@ -76,7 +76,7 @@ side chat opened again at its cap holds them too. The commands and Codex or Clau
 finish, and the work item names them; no new one starts until the cap is raised.
 Only spend on a key counts toward the cap, never a subscription's. `/cost-cap` sets a new cap, above that spend so far:
 one turn then answers what waited, and a cut reply with nothing waiting stays cut. If that turn can't start, the chat
-says so, and the next message tries again. Only whoever opened the chat, or
+says so; send a message to try again. Only whoever opened the chat, or
 your employee's manager, may set it. A chat that ends at its cap keeps each message your employee never read, marked
 "not sent: the chat ended over its cost cap".
 

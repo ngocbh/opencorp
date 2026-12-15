@@ -2345,6 +2345,8 @@ export class SessionActor implements LiveCalls {
       // which may never hear from one, has none.
       this.#hushed = !this.#thread && readNotesHeld(this.#ctx.paths.sessionDir(this.sessionId))
       try {
+        // So an end here clears it.
+        this.#raised = this.#held().raised
         // Ahead of any run call, which takes them along.
         const held = this.#heldAgain()
         this.#next.push(...held)
@@ -2364,8 +2366,7 @@ export class SessionActor implements LiveCalls {
           await this.#spawnQuietly("advance")
         }
         // The office stopped at a raise before what that starts had run: it starts now, as the raise would have it.
-        if (this.#held().raised && !this.#finished && !this.#ending) {
-          this.#raised = true
+        if (this.#raised && !this.#finished && !this.#ending) {
           if (this.#capped()) this.#setRaised(false)
           else await this.#wakeAfterRaise(this.#session())
         }
@@ -2609,11 +2610,12 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Sets the cost cap of the session's cap tree, its root's, to `usd`, closes the root's "raise the cost cap" item,
-   * wakes the session (`#wakeAfterRaise`) and returns the stored session; `raising` runs right before the raise is
-   * stored, and the chat harness then wakes the tree's other threads (`capRaised`). Refused with `422 cap_too_low`
+   * wakes the session (`#wakeAfterRaise`) and returns the stored session; `raising(true)` runs right before the raise
+   * is stored, `raising(false)` if it can't be, and the chat harness then wakes the tree's other threads
+   * (`capRaised`). Refused with `422 cap_too_low`
    * (not above the tree's cost so far), `404 not_found` or `503 stopping`.
    */
-  setCostCap(usd: number, raising: () => void = () => {}): Promise<SessionRecord> {
+  setCostCap(usd: number, raising: (raised: boolean) => void = () => {}): Promise<SessionRecord> {
     return this.#command(async () => {
       const { store } = this.#ctx
       const session = this.#session()
@@ -2623,20 +2625,26 @@ export class SessionActor implements LiveCalls {
         throw new HarnessError(422, "cap_too_low", why)
       }
       const item = this.#capItem(session)
-      this.capRaising()
-      raising()
-      store.updateSession(capRoot(store, session).id, { cost_cap_usd: usd })
+      this.capRaising(true)
+      raising(true)
+      try {
+        store.updateSession(capRoot(store, session).id, { cost_cap_usd: usd })
+      } catch (error) {
+        this.capRaising(false)
+        raising(false)
+        throw error
+      }
       if (item !== undefined) store.updateWorkItem(item.id, { status: "done" })
       await this.#wakeAfterRaise(session)
       return this.#session()
     })
   }
 
-  /** Records that its cap tree's cap goes up now, which starts what the cap held (`Held.raised`): ahead of the raise,
-   *  so an office stopped right after it finds the record, and one stopped before it finds the chat still capped. An
-   *  SOP thread's restore goes on by itself. */
-  capRaising(): void {
-    if (!this.#thread && !this.#finished && this.#capped()) this.#setRaised(true)
+  /** Records that its cap tree's cap goes up now (`raised`), which starts what the cap held (`Held.raised`): ahead of
+   *  the raise, so an office stopped right after it finds the record, and one stopped before it finds the chat still
+   *  capped; or that the raise failed. An SOP thread's restore goes on by itself. */
+  capRaising(raised: boolean): void {
+    if (!this.#thread && !this.#finished && this.#capped()) this.#setRaised(raised)
   }
 
   /** Wakes the session after its cap tree's cap was raised on another session of the tree, as `setCostCap` wakes the
@@ -2675,6 +2683,7 @@ export class SessionActor implements LiveCalls {
       } catch (error) {
         // Its deliveries' callers have their answer; the session waits for the next message.
         this.#log(`session ${this.sessionId}: a worker can't start after its cap was raised (${errorKind(error)})`)
+        this.#raiseFailed(error)
       }
     } else await this.#replaceAsked()
     if (!this.hasWorker) this.#setRaised(false)
@@ -2690,11 +2699,12 @@ export class SessionActor implements LiveCalls {
     this.#recordHeld(() => ({ raised }))
   }
 
-  /** What a raise was to start can't start, for `error`: the chat is told so, and waits for its person. */
+  /** What a raise was to start can't start, for `error`: the chat is told so, and waits for its person. Nothing when
+   *  the office stops, or the chat finished (which said why). */
   #raiseFailed(error: unknown): void {
-    if (!this.#raised) return
+    if (!this.#raised || this.#finished || error instanceof RegistryClosed || this.#closed) return
     this.#setRaised(false)
-    this.#notice(`The reply couldn't start${spawnWhy(error)}. The next message tries again.`)
+    this.#notice(`The reply couldn't start${spawnWhy(error)}. Send a message to try again.`)
   }
 
   /**
@@ -3489,7 +3499,7 @@ export class SessionActor implements LiveCalls {
         // the session's run ended; after, the fresh run never started.
         const stored = this.#runId !== from
         this.#finish("failed", stored ? null : replace.finished, COULDNT_START, null)
-      } else if (!stops) this.#raiseFailed(error)
+      }
       throw error
     } finally {
       if (this.#starting === run) this.#starting = null
@@ -4251,6 +4261,7 @@ export class SessionActor implements LiveCalls {
       if (this.#ending && !(error instanceof RegistryClosed) && !this.#closed) {
         this.#finish("failed", null, this.#cantStartWhy())
       }
+      this.#raiseFailed(error)
       return false
     }
   }

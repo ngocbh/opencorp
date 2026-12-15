@@ -149,7 +149,8 @@ test.each(["waits", "still runs"])(
       const ended = Promise.withResolvers<void>()
       h.registry.get(id)!.handlers.result = (...args) => void ended.promise.then(() => result(...args))
       fake.release()
-      await card(h, id, "ask_question")
+      // The cap's cut may close it as soon as it opens.
+      await waitFor(() => question() !== "undefined undefined", { what: "the question" })
       const replies = said.map((text) => h.harness.prompt(id, text))
       await Bun.sleep(200)
       ended.resolve()
@@ -321,10 +322,7 @@ test.each([false, true])(
     const revive = CANT_TAKE["has no worker that starts"](h)
     await h.harness.setCostCap(id, 10_000, { by: CEO })
     expect(status(h, id)).toBe("idle")
-    const said = h.lives.filter(({ data }) => JSON.stringify(data.parts ?? "").includes('"type":"error"'))
-    expect(said.map(({ data }) => data.parts)).toMatchObject([
-      [{ message: "The reply couldn't start; see the office log. The next message tries again." }],
-    ])
+    expect(notices(h)).toEqual(["The reply couldn't start; see the office log. Send a message to try again."])
     revive()
     restore()
     await restarted(h, id)
@@ -335,6 +333,68 @@ test.each([false, true])(
     inOrder(JSON.stringify(fake.requests()[1]!.messages), ["rome", "oslo"])
   },
 )
+
+type Part = { type: string; message?: string }
+
+/** The notices chat `h` was shown, as error parts. */
+function notices(h: HarnessOffice): string[] {
+  const parts = h.lives.flatMap(({ data }) => (Array.isArray(data.parts) ? (data.parts as Part[]) : []))
+  return parts.flatMap((part) => (part.type === "error" ? [part.message!] : []))
+}
+
+test("a raise's worker that dies, whose replacement can't start, fails the chat with one notice", async () => {
+  const { h, id } = await switched()
+  await h.harness.prompt(id, "rome")
+  await rested(h, id)
+  const spawn = h.registry.spawn.bind(h.registry)
+  let tries = 0
+  h.registry.spawn = async (...args) => {
+    if (++tries > 1) throw new Error("no worker")
+    const worker = await spawn(...args)
+    process.kill(-worker.pgid, "SIGKILL")
+    return worker
+  }
+  await h.harness.setCostCap(id, 10_000, { by: CEO })
+  await waitFor(() => status(h, id) === "failed", { what: "the failure" })
+  await Bun.sleep(200)
+  expect(notices(h).map((text) => text.split(" (")[0])).toEqual(["The session failed"])
+})
+
+test("a raise whose cap can't be stored leaves nothing for an office start", async () => {
+  const { fake, h, id, record } = await switched()
+  await h.harness.prompt(id, "rome")
+  await rested(h, id)
+  const update = h.store.updateSession.bind(h.store)
+  h.store.updateSession = (sid, fields) => {
+    if ("cost_cap_usd" in fields) throw new Error("disk full")
+    return update(sid, fields)
+  }
+  expect(h.harness.setCostCap(id, 10_000, { by: CEO })).rejects.toThrow("disk full")
+  h.store.updateSession = update
+  expect(fs.existsSync(record)).toBe(false)
+  await restarted(h, id)
+  expect(fake.requests()).toHaveLength(1)
+})
+
+test("End at a raise, and an office stop before the end: what the raise started is gone", async () => {
+  const { h, id, record } = await switched()
+  await h.harness.prompt(id, "rome")
+  await rested(h, id)
+  const spawn = h.registry.spawn.bind(h.registry)
+  // Its run never ends while this office runs.
+  h.registry.spawn = async (...args) => {
+    const worker = await spawn(...args)
+    process.kill(-worker.pgid, "SIGSTOP")
+    return worker
+  }
+  await h.harness.setCostCap(id, 10_000, { by: CEO })
+  const end = h.harness.end(id).catch(() => {})
+  await waitFor(() => status(h, id) === "ending", { what: "the end" })
+  await restarted(h, id)
+  await end
+  await waitFor(() => status(h, id) === "ended", { what: "the end at restore" })
+  expect(fs.existsSync(record) && JSON.parse(fs.readFileSync(record, "utf8")).raised).toBe(false)
+})
 
 /** What keeps the run a chat was switched from from taking what is sent: each is in force until the function it
  *  returns is called. */

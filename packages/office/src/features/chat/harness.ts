@@ -1480,8 +1480,8 @@ export class ChatHarness implements SessionHarness {
     // it (a thread still starting with none would be refused).
     const through = LIVE.includes(session.status) ? undefined : live.find((s) => this.#actors.has(s.id))
     const raiser = this.#actor(through?.id ?? sessionId)
-    await raiser.setCostCap(usd, () => {
-      for (const s of live) this.#actors.get(s.id)?.capRaising()
+    await raiser.setCostCap(usd, (raised) => {
+      for (const s of live) this.#actors.get(s.id)?.capRaising(raised)
     })
     await Promise.all(
       live
