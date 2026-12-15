@@ -8,12 +8,14 @@ import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
   ASK_QUESTION,
+  breakConnection,
   card,
   fakeLlm,
   type HarnessOffice,
   killApplied,
   makeHarness,
   noWorkersLeft,
+  resave,
   running,
   status,
   texts,
@@ -304,15 +306,14 @@ test.each([false, true])(
   },
 )
 
-test("a message queued while a question waits starts nothing at an office start, its run's key changed", async () => {
+test("a message queued while a question waits starts nothing at an office start, its run's login saved again", async () => {
   const { fake, h, id } = await switched()
   await h.harness.setModel(id, "office", "gpt-4o")
   await h.harness.setCostCap(id, 10_000, { by: CEO })
   expect(await h.harness.queue(id, "rome")).toBe("queued")
   await rested(h, id)
-  const file = path.join(h.office.connections.dir, "office.json")
-  const { llm_config, ...rest } = JSON.parse(fs.readFileSync(file, "utf8"))
-  fs.writeFileSync(file, JSON.stringify({ ...rest, llm_config: { ...llm_config, api_key: "another" } }))
+  // Removed and saved again with another key: another login, which the run's record no longer gives.
+  await resave(h, fake, "office", "gpt-4o")
   await restarted(h, id)
   await Bun.sleep(500)
   expect(fake.requests()).toHaveLength(1)
@@ -412,9 +413,7 @@ const CANT_TAKE = {
   "lost its connection": (h: HarnessOffice, sid: string) => {
     // The run's own, then the one it was switched to, which can't be read.
     h.store.setRunConfig(h.store.getSession(sid)!.run_ids[0]!, { connection: "gone", model: null, configSha256: "x", pinSha256: "x" })
-    const file = path.join(h.office.connections.dir, "second.json")
-    fs.chmodSync(file, 0o644)
-    return () => fs.chmodSync(file, 0o600)
+    return breakConnection(h, "second")
   },
   "has a worker that dies before it says it took one": (h: HarnessOffice) => (killApplied(h), () => {}),
   "has no worker that starts": (h: HarnessOffice) => {
