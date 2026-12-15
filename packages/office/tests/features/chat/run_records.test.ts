@@ -6,7 +6,7 @@ import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:t
 import { now, OFFICE, Question } from "@opencorp/protocol"
 import { runRecord } from "../../../src/models/connections.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
-import { type SessionActor, unreadableNote } from "../../../src/features/chat/session_actor.ts"
+import { type SessionActor, reloginNote, unreadableNote } from "../../../src/features/chat/session_actor.ts"
 import { COULDNT_START } from "../../../src/runtime/runs/outcomes.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
@@ -189,7 +189,7 @@ test("restore after the connection was removed and saved again goes on in the sa
     ["advance", { [OFFICE]: OFFICE }],
   ])
   const stored = session(o, sid)
-  expect([stored.run_ids.length, stored.model_note]).toEqual([1, null])
+  expect([stored.run_ids.length, stored.model_note]).toEqual([1, reloginNote(OFFICE)])
   expect(fake.authorizations().at(-1)).toBe("Bearer sk-new-key-3f1a")
   expect(recordOf(o, sid).connectionId).toBe(o.office.connections.store.get(OFFICE)!.id)
 })
@@ -222,7 +222,7 @@ test("a crash resume after the connection was saved again goes on in the same ru
   expect(texts(o, sid).at(-1)).toBe("after")
   expect(fake.authorizations().at(-1)).toBe("Bearer sk-new-key-3f1a")
   const stored = session(o, sid)
-  expect([stored.run_ids.length, stored.model_note]).toEqual([1, null])
+  expect([stored.run_ids.length, stored.model_note]).toEqual([1, reloginNote(OFFICE)])
 })
 test("a crash resume after the same login's model changed resumes the reply on its model, and the next turn runs on the new one", async () => {
   const fake = await fakeLlm()
@@ -358,7 +358,12 @@ test("a connection removed and added again under its name: the chat stays on it,
   expect(await say(o, actor, sid, "b")).toBe("from the new two")
   expect(fake.requests().at(-1)!.model).toBe("stub-2")
   const stored = session(o, sid)
-  expect([stored.connection, stored.model, stored.run_ids.length, stored.model_note]).toEqual(["second", null, 1, null])
+  expect([stored.connection, stored.model, stored.run_ids.length, stored.model_note]).toEqual([
+    "second",
+    null,
+    1,
+    reloginNote("second"),
+  ])
   expect([recordOf(o, sid).connection, recordOf(o, sid).connectionId]).toEqual(["second", store.get("second")!.id])
 })
 test("a crash resume after removal moves to the default", async () => {

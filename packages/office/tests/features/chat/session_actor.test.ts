@@ -16,6 +16,7 @@ import {
   type SessionActor,
   memoryNote,
   reboundNote,
+  reloginNote,
   unreadableNote,
   type Wait,
 } from "../../../src/features/chat/session_actor.ts"
@@ -3358,11 +3359,40 @@ test("a run that stops on its connection added again under its name is moved the
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the run at its turn" })
   await reply
-  expect([session(o, sid).run_ids, session(o, sid).model_note, errors(o, sid)]).toEqual([[runId], null, []])
+  // The chat says the login behind the name changed.
+  expect([session(o, sid).run_ids, session(o, sid).model_note, errors(o, sid)]).toEqual([[runId], reloginNote(OFFICE), []])
+  expect(reloginNote(OFFICE)).toBe("The login behind connection 'office' changed; this chat goes on with the new one.")
   // The next run call binds each name as the run has it.
   void outcome(actor.prompt("c"))
   await waitFor(() => workers.length === 3, { what: "the next run call" })
   expect(workers[2]!.job.rebind).toEqual({})
+})
+
+test("a fault on a connection added after its worker started, which the chat switched to, advances its run again", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { actor, sid, workers } = await startedScripted(o)
+  const runId = actor.runId!
+  expect(workers[0]!.job.allow_connections).toEqual([OFFICE])
+  await fake.provider({ store: o.office.connections.store.path, name: "late", model: "stub-late" })
+  await actor.setModel("late", null)
+  const reply = outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 2, { what: "the switch and the message" })
+  const { worker, handlers, deliveries } = workers[0]!
+  deliveries.forEach((d, i) => handlers.deliverReply(worker, { type: "deliver_reply", id: d.id, seq: 7 + i }))
+  // The run's next turn binds the connection, which the worker's list didn't have.
+  handlers.error(worker, connectionFault("late", "provider.connection_missing"))
+  handlers.exited(worker, 1)
+  await waitFor(() => workers.length === 2, { what: "the next run call" })
+  // The same run, on a worker that may use it; the message it took isn't sent again.
+  expect(workers[1]!.job).toMatchObject({ kind: "advance", run_id: runId, rebind: {}, allow_connections: [OFFICE, "late"] })
+  expect(workers[1]!.given().filter((d) => d.op === "send" && d.inbox === "messages")).toEqual([])
+  workers[1]!.handlers.result(workers[1]!.worker, waitingResult(runId))
+  workers[1]!.handlers.exited(workers[1]!.worker, 0)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the run at its turn" })
+  await reply
+  expect([session(o, sid).run_ids, errors(o, sid)]).toEqual([[runId], []])
+  expect(o.kinds.filter((kind) => kind === "chat")).toHaveLength(1)
 })
 
 test("a rebind yian refuses starts a fresh run whose note says why, asking for the message again", async () => {

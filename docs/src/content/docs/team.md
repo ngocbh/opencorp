@@ -58,15 +58,17 @@ leave and `opencorp end`.
 Your employee reads each message with who sent it, so they can tell a colleague's approval from yours. That holds in
 "Chat about this", in the answers to their questions, and for what is read to summarize a long chat's older messages.
 
-`/model` picks the model of your employee's next replies, from any of the office's connections. The switch takes over
+`/model` picks the model of your employee's next replies, from any of the office's connections; only the chat's people
+may switch it (in a side chat, the question's addressee). The switch takes over
 at the next reply, in the same chat run: a reply under way finishes on its model, a question your employee asked stays
 open, and the commands and Codex or Claude Code turns your employee started keep running. The summary of a long chat's
 older messages runs on the new model too. Your employee reads the switch as something you did, and doesn't answer it.
 The first pick of an OpenAI model waits a moment while the office checks it. A chat whose flow's `model` input takes
 no connection keeps the model it started on: the office refuses `/model`, and lint warns about the flow.
 
-A chat whose connection is removed moves to the default connection, with a note. One whose connection was saved again
-under its name, with a new key, endpoint or sign-in, goes on in the same run on the new login. When the new login is
+A chat whose connection is removed moves to the default connection, with a note; your employee reads the move as the
+office's. One whose connection was saved again under its name, with a new key, endpoint or sign-in, goes on in the same
+run on the new login, with a note saying so. When the new login is
 another kind (another provider, or another way to sign in), the chat goes on in a fresh run that keeps the
 conversation, with a note saying why; send again a message that got no reply.
 

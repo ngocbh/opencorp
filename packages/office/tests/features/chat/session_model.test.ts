@@ -7,7 +7,7 @@ import { modelProblem } from "../../../src/models/check.ts"
 import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
 import { type Lister, TIMED_OUT, ownModels } from "../../../src/models/models.ts"
-import { type SessionActor, reboundNote, refusedKey } from "../../../src/features/chat/session_actor.ts"
+import { type SessionActor, reboundNote, refusedKey, reloginNote } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { CONNECTION_LOST, REBIND_REFUSED } from "../../../src/runtime/runs/outcomes.ts"
@@ -684,11 +684,13 @@ test("the person who switched signs the run's /model action, even after a restar
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { files: LAN })
   fake.script({ content: "on two" })
-  const s = await start(h)
-  expect((await h.harness.setModel(s.id, OFFICE, "stub-2", { by: "lan" })).model_by).toBe("lan")
+  // Opened by lan, switched by the CEO: the switch is the CEO's.
+  const s = await h.harness.startSession("minh", h.folder, { openedBy: "lan" })
+  await waitFor(() => status(h, s.id) === "idle", { what: "the first turn" })
+  expect((await h.harness.setModel(s.id, OFFICE, "stub-2", { by: CEO })).model_by).toBe(CEO)
   await h.reopen()
   expect(await tell(h, s.id, "b")).toBe("on two")
-  expect(userTexts(fake.requests()[0]!).at(-2)).toContain('<authored_message author="lan">')
+  expect(userTexts(fake.requests()[0]!).at(-2)).toContain(`<authored_message author="${CEO}">`)
 })
 
 test("the cost cap counts each turn at its own model's price", async () => {
@@ -767,6 +769,42 @@ test("a chat whose connection is removed while it rests, then switched to anothe
   expect([stored.run_ids.length, stored.model_note, errors(h, s.id)]).toEqual([1, null, []])
   // On the connection's own model, which is stored as null.
   expect(recordOf(h, s.id)).toEqual(["third", null])
+})
+
+test("the office signs the /model action that moves a chat off its removed connection", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
+  fake.script({ content: "on two" }, { content: "on the default" })
+  const s = await start(h, { connection: "second" })
+  expect(await tell(h, s.id, "a")).toBe("on two")
+  await h.office.connections.remove("second")
+  expect(await tell(h, s.id, "b")).toBe("on the default")
+  const stored = h.store.getSession(s.id)!
+  expect([stored.connection, stored.model_by, stored.run_ids.length]).toEqual([OFFICE, OFFICE, 1])
+  expect(stored.model_note).toStartWith("Connection 'second' was removed; this chat now uses ")
+  expect(userTexts(fake.requests().at(-1)!).join("\n")).toContain('<authored_message author="office">')
+  const log = fs.readFileSync(path.join(h.office.paths.runs, stored.run_ids[0]!, "log.jsonl"), "utf8")
+  const told = log.split("\n").filter((line) => line.includes('"send_key":"model:') && line.includes('"/model"'))
+  expect(told.at(-1)).toContain('"by":{"kind":"host","name":"office"}')
+})
+
+test("after a restart, a fault on the connection its run started on moves the chat to a fresh run, never failing it", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2", third: "stub-3" } })
+  fake.script(ASK_QUESTION, { content: "on five" })
+  const { s, q } = await asking(h, { connection: "second" })
+  const old = h.store.getSession(s.id)!.run_ids[0]!
+  await h.harness.setModel(s.id, "third", "stub-5")
+  // The office stopped and started again, and the connection the asking reply runs on went.
+  await h.reopen()
+  await h.office.connections.remove("second")
+  await h.harness.answer(q.id, "A", "option")
+  await waitFor(() => h.store.getSession(s.id)!.run_ids.length === 2 && status(h, s.id) === "idle", {
+    what: "the fresh run",
+  })
+  expect(h.store.getRun(old)!.endReason).toBe(CONNECTION_LOST)
+  expect(await tell(h, s.id, "b")).toBe("on five")
+  expect(fake.requests().at(-1)!.model).toBe("stub-5")
 })
 
 test("only a chat's people switch its model: anyone else is refused, and nothing of the chat changes", async () => {
@@ -1110,9 +1148,9 @@ test("a switch right after start runs the first turn on the new model", async ()
   expect(recordOf(h, s.id)).toEqual(["second", "stub-5"])
 })
 
-/** Starts minh's chat in `h` and has the model ask its question; returns the session and the question. */
-async function asking(h: Harness) {
-  const s = await start(h)
+/** Starts minh's chat in `h` on `pick` and has the model ask its question; returns the session and the question. */
+async function asking(h: Harness, pick: { connection?: string; model?: string } = {}) {
+  const s = await start(h, pick)
   await h.harness.prompt(s.id, "hi")
   const q = await card(h, s.id, "ask_question")
   await waitFor(() => status(h, s.id) === "waiting" && h.registry.get(s.id)?.parked !== false, {
@@ -1181,7 +1219,7 @@ test("an answer after the connection was saved again goes to its run, which move
   expect((await h.harness.answer(q.id, "A", "option")).status).toBe("answered")
   await waitFor(() => texts(h, s.id).at(-1) === "answered" && status(h, s.id) === "idle", { what: "the answer" })
   expect(await tell(h, s.id, "b")).toBe("on the new key")
-  expect(h.store.getSession(s.id)!).toMatchObject({ run_ids: [expect.any(String)], model_note: null })
+  expect(h.store.getSession(s.id)!).toMatchObject({ run_ids: [expect.any(String)], model_note: reloginNote(OFFICE) })
   expect(fake.authorizations()).toEqual(["Bearer sk-test-old-0000", "Bearer sk-new-key-3f1a", "Bearer sk-new-key-3f1a"])
   expect(errors(h, s.id)).toEqual([])
 })
