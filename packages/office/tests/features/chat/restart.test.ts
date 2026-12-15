@@ -450,7 +450,9 @@ test("a fresh run's start with held image messages past the start frame's bytes 
   await reopen(o, first).then((actor) => actor.close())
   const image = (data: string) => ({ bytes: Buffer.from(data, "base64"), mime: "image/gif" as const, name: null })
   const gifs = [GIF, `${GIF.slice(0, -4)}AQA7`, `${GIF.slice(0, -4)}AgA7`].map(image)
-  const actor = makeActor(o, sid, { startBytes: 600 })
+  // Room for one held message's send, which names its image's file under the runs folder, and not for two, however
+  // long the temp folder's path.
+  const actor = makeActor(o, sid, { startBytes: 600 + o.office.paths.runs.length })
   o.office.store.updateSession(sid, { cost: 6 })
   await actor.restore()
   for (const [n, gif] of gifs.entries()) expect(await actor.prompt(`look ${n}`, { images: [gif] })).toBe("queued")
