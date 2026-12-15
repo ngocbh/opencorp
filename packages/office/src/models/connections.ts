@@ -749,58 +749,45 @@ export function runSecrets(provider: Pick<Provider, "store" | "id">): string[] {
   if (store === null || id === null) return []
   const where = `${store}\0${id}`
   try {
-    const read = new ConnectionStore(store)
-    const secrets = read.secrets(id)
-    remember(SEEN, where, secrets)
-    remember(KEYS_SEEN, where, keysOf(secrets, read.getById(id)?.method ?? null))
+    remember(where, new ConnectionStore(store).secrets(id))
   } catch (error) {
     if (!(error instanceof AuthError)) throw error
   }
   return [...(SEEN.get(where) ?? [])]
 }
 
-/** `runSecrets` of `provider`, with the keys and tokens of every other connection of its store, as it lists them
- *  now and as they were read before (one since removed or added again, or every one when the store can't be read): a
- *  chat's run may call any of them. Never their header values or account ids, which may be short or common words. */
+/** `runSecrets` of `provider` and of every other connection of its store, as it lists them now and as they were read
+ *  before (one since removed or added again, or every one when the store can't be read): a chat's run may call any of
+ *  them, and a header the store allows may carry a credential, which it can't tell from any other header. */
 export function storeSecrets(provider: Pick<Provider, "store" | "id">): string[] {
   const all = new Set(runSecrets(provider))
   const { store } = provider
   if (store === null) return [...all]
   try {
     const read = new ConnectionStore(store)
-    for (const { id, method } of read.list()) {
-      if (id !== provider.id) remember(KEYS_SEEN, `${store}\0${id}`, keysOf(read.secrets(id), method))
-    }
+    for (const { id } of read.list()) if (id !== provider.id) remember(`${store}\0${id}`, read.secrets(id))
   } catch (error) {
     if (!(error instanceof AuthError)) throw error
   }
-  for (const [where, keys] of KEYS_SEEN) if (where.startsWith(`${store}\0`)) for (const key of keys) all.add(key)
+  for (const [where, seen] of SEEN) if (where.startsWith(`${store}\0`)) for (const secret of seen) all.add(secret)
   return [...all]
 }
 
-/** Of a connection's `secrets` as yian lists them (its key, then its header values; or its access and refresh tokens,
- *  then its account id), the key or the tokens, by the connection's `method`. */
-function keysOf(secrets: readonly string[], method: string | null): readonly string[] {
-  return secrets.slice(0, method === "subscription" ? 2 : 1)
-}
-
-/** Adds `secrets` to `seen`'s set at `where`, each moved to the end, so the oldest go first past `MAX_SEEN`. */
-function remember(seen: Map<string, Set<string>>, where: string, secrets: readonly string[]): void {
-  let kept = seen.get(where)
-  if (kept === undefined) seen.set(where, (kept = new Set()))
+/** Adds `secrets` to those seen of the connection at `where`, each moved to the end, so the oldest go first past
+ *  `MAX_SEEN`. */
+function remember(where: string, secrets: readonly string[]): void {
+  let seen = SEEN.get(where)
+  if (seen === undefined) SEEN.set(where, (seen = new Set()))
   for (const secret of secrets) {
-    kept.delete(secret)
-    kept.add(secret)
+    seen.delete(secret)
+    seen.add(secret)
   }
-  while (kept.size > MAX_SEEN) kept.delete(kept.values().next().value!)
+  while (seen.size > MAX_SEEN) seen.delete(seen.values().next().value!)
 }
 
-/** Every secret `runSecrets` read of each connection in this process, by store and id: an old access token stays
- *  valid, and may be quoted, after a refresh replaced it. */
+/** Every secret read of each connection in this process, by store and id: an old access token stays valid, and may be
+ *  quoted, after a refresh replaced it. */
 const SEEN = new Map<string, Set<string>>()
-
-/** Every key and token read of each connection in this process, by store and id (`keysOf`). */
-const KEYS_SEEN = new Map<string, Set<string>>()
 
 /** The most secrets kept per connection: about ten refreshes' worth, each older one long expired. */
 const MAX_SEEN = 32

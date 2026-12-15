@@ -4,7 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
-import { OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, ConnectionStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { inspectRun, iterRunRecords, type Message as RunMessage, type RunLogEntry } from "@ngocbh/yian/run"
 import { type Scheduler, SLEEP_CHUNK_MS } from "@ngocbh/yian/platform"
 import { type LiveEvent, type Message, OFFICE, Question } from "@opencorp/protocol"
@@ -64,6 +64,7 @@ import {
   errors,
   expectSessionPages,
   fakeLlm,
+  fakeLogin,
   free,
   interrupts,
   LAN,
@@ -2120,6 +2121,34 @@ test("the provider key never reaches a reason a hook a log or the store", async 
   const stored = JSON.stringify([session(o, sid), o.office.store.getRun(runId)])
   for (const text of [JSON.stringify(seen), o.logs.join("\n"), JSON.stringify(live), stored]) {
     expect(text).not.toContain(key)
+  }
+})
+
+test("a chat switched to a connection that sends a credential header scrubs that header's value", async () => {
+  const header = "helicone-credential-7e30c2d9"
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const workers = scriptedWorker(o)
+  const seen: unknown[] = []
+  o.hooks.runFinished.push((...args) => void seen.push(args))
+  const store = new ConnectionStore(o.office.connections.store.path)
+  const login = fakeLogin(fake, { provider: "openai", model: "gpt-5.5" })
+  await store.add("second", { ...login, credentials: new ApiKeyCredentials("sk-test-second-0000", { "Helicone-Auth": header }) })
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid)
+  await actor.start()
+  const runId = actor.runId!
+  await actor.setModel("second", null)
+  const { worker, handlers } = workers[0]!
+  // The run sends the header on its next call; the provider quotes it back in its error.
+  const failure = { node_id: "chat", cause_type: "ProviderError", message: `bad auth ${header} ${"x".repeat(20)}` }
+  handlers.result(worker, { type: "result", status: "failed", run_id: runId, output: null, failure, waits: [] })
+  handlers.exited(worker, 1)
+  await waitFor(() => status(o, sid) === "failed" && seen.length === 1, { what: "the failure" })
+  const [[, , frame]] = seen as [[unknown, string, { failure: typeof failure }]]
+  expect(frame.failure.message).toStartWith("bad auth [redacted] xxx")
+  for (const text of [JSON.stringify(seen), o.logs.join("\n"), JSON.stringify(session(o, sid))]) {
+    expect(text).not.toContain(header)
   }
 })
 

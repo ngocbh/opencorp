@@ -549,23 +549,23 @@ test("a chat run's secrets are those of every connection in its store, since it 
   expect(storeSecrets(provider)).toContain(OTHER_KEY)
 })
 
-test("a chat run's other connections give only their keys and tokens, never header values or account ids", async () => {
+test("a chat run's secrets are every value of every connection it may use, a credential header's too", async () => {
   const c = new Connections(officeDir())
-  const header = "team-header-value-0123"
-  await save(c, "second", { ...openai(OTHER_KEY), credentials: new ApiKeyCredentials(OTHER_KEY, { "x-team": header }) })
+  // A header the store allows that carries a credential, which the store can't tell from any other header.
+  const header = "helicone-credential-0123"
+  await save(c, "second", { ...openai(OTHER_KEY), credentials: new ApiKeyCredentials(OTHER_KEY, { "Helicone-Auth": header }) })
   await save(c, "chatgpt", chatgpt(1))
   await save(c, "third", openai())
   const secrets = storeSecrets(await c.resolve("third", null))
-  expect(secrets).toEqual(expect.arrayContaining([SENTINEL, OTHER_KEY, "access-1-0123456789", "refresh-1-0123456789"]))
-  expect(secrets).not.toContain(header)
-  expect(secrets).not.toContain("account-0123456789")
-  // The run's own connection gives all of its secrets, as before.
-  const own = storeSecrets(await c.resolve("second", null))
-  expect(own).toEqual(expect.arrayContaining([OTHER_KEY, header]))
-  expect(storeSecrets(await c.resolve("chatgpt", null))).toContain("account-0123456789")
+  expect(secrets).toEqual(
+    expect.arrayContaining([SENTINEL, OTHER_KEY, header, "access-1-0123456789", "refresh-1-0123456789", "account-0123456789"]),
+  )
+  // A thread's run uses its own connection alone: another's header is none of its secrets.
+  expect(runSecrets(await c.resolve("third", null))).not.toContain(header)
+  expect(runSecrets(await c.resolve("second", null))).toContain(header)
 })
 
-test("a chat run's secrets keep the keys of connections removed or added again since, and all of them when the store can't be read", async () => {
+test("a chat run's secrets keep those of connections removed or added again since, and all of them when the store can't be read", async () => {
   const c = new Connections(officeDir())
   await save(c, "second", openai())
   await save(c, "third", openai(OTHER_KEY))

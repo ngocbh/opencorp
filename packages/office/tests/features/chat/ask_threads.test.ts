@@ -5,6 +5,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
+import { ApiKeyCredentials, ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { READ_TOOLS, type WorkspaceTools } from "../../../src/tools/workspace.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { QuestionRecord, SessionRecord } from "../../../src/runtime/store/store.ts"
@@ -19,6 +20,7 @@ import { tempDir, waitFor } from "../../helpers.ts"
 import { sandboxAvailable } from "../../runtime/sandbox/helpers.ts"
 import {
   fakeLlm,
+  fakeLogin,
   free,
   type HarnessOffice,
   LAN,
@@ -329,24 +331,27 @@ test("an ask thread that fails hands the question to the chat's person with a no
   await h.harness.end(chat.id)
 })
 
-test("a failed thread's note scrubs its own connection's key, and leaves another connection's key text alone", async () => {
+test("a failed thread's note scrubs its own connection's key, and leaves another connection's key and header alone", async () => {
   const own = "sk-test-own-key-4b7e19"
   const other = "sk-test-other-key-8d2c60"
+  const header = "helicone-credential-51ab0e"
   const fake = await fakeLlm()
   fake.script(
-    { match: ASKS_YOU, error: 400, error_message: `malformed: ${own} and ${other}` },
+    { match: ASKS_YOU, error: 400, error_message: `malformed: ${own} and ${other} ${header}` },
     asking("ask kai", "@kai"),
     { match: "ask kai", content: "Thanks." },
   )
   const h = await makeHarness(fake, { files: FILES, questions: true, llmConfig: { ...LLM_CONFIG, api_key: own } })
   // A connection the thread's run can't call: its key is no secret of the thread's.
-  await fake.provider({ store: h.office.connections.store.path, name: "second", apiKey: other })
+  const second = fakeLogin(fake, { provider: "openai", model: "gpt-5.5" })
+  const credentials = new ApiKeyCredentials(other, { "Helicone-Auth": header })
+  await new ConnectionStore(h.office.connections.store.path).add("second", { ...second, credentials })
   const chat = await chatOf(h)
   await h.harness.prompt(chat.id, "ask kai", { by: CEO })
   const { q, thread } = await asked(h, chat.id)
   await until(h, thread.id, "failed")
   const note = h.store.getQuestion(q.id)!.fallback_note!
-  expect(note).toContain(`malformed: [REDACTED] and ${other}`)
+  expect(note).toContain(`malformed: [REDACTED] and ${other} ${header}`)
   expect(note).not.toContain(own)
   await h.harness.end(chat.id)
 })

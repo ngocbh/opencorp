@@ -6681,8 +6681,8 @@ function endedFrame(runId: string, inspection: RunInspection, provider: SecretSo
   return redactKey(frame, provider) as Frame
 }
 
-/** Whose secrets a text is scrubbed of: a connection of a store, and unless `own`, the keys and tokens of every other
- *  connection of the store, which a chat's run may call (an SOP or ask thread's runs on its own alone). */
+/** Whose secrets a text is scrubbed of: a connection of a store, and unless `own`, every other connection of the
+ *  store, which a chat's run may call (an SOP or ask thread's runs on its own alone). */
 type SecretSource = Pick<Provider, "store" | "id"> & { readonly own: boolean }
 
 /** The secrets of `source` (`runSecrets`, or `storeSecrets` unless `own`), read now with those read before. */
