@@ -78,6 +78,7 @@ model, in USD per million tokens. `opencorp doctor` shows each connection's id.
 Prices given to `opencorp init` or `opencorp onboard` with `--provider-stdin` are saved there. `/connect` takes none:
 add a connection's prices to the file by hand. Removing a connection removes its prices.
 
-A call to a model neither the file nor models.dev lists is unpriced: it counts $0, toward the cost cap too. A chat
-whose calls are all unpriced shows a dash for its cost, and one switched to such a model partway shows what its
-priced calls cost as a floor, like `≥$0.40`. `opencorp doctor` warns about a key connection whose model has no price.
+A call to a model neither the file nor models.dev lists is unpriced, as is a call whose run log names no connection:
+it counts $0, toward the cost cap too. A chat whose calls are all unpriced shows a dash for its cost, and one switched
+to such a model partway shows what its priced calls cost as a floor, like `≥$0.40`. `opencorp doctor` warns about a
+key connection whose model has no price.
