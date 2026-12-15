@@ -51,7 +51,8 @@ these for logs up to 16 MiB.
 ### Model calls
 
 Click an agent node: its detail lists the node's model calls, numbered from 1, each with its model, the connection
-it ran on (hover for its provider, sign-in and endpoint) and how it finished (replied, asked for tools, cut off at
+it ran on (hover for its provider, sign-in and endpoint; a call the log names no connection for shows only its model)
+and how it finished (replied, asked for tools, cut off at
 the token limit, refused by the provider, interrupted or failed; hover for the finish reason Yian recorded). Under
 each call are the tools its reply asked for, each with how it stands: `ok`, `error`, `held` (waiting for approval),
 `pending` (it started and has no result yet, so it may have run), `not_started` (being checked, or waiting for a
