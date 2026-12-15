@@ -680,7 +680,8 @@ test("a flow's agent gets only its run's connection: naming another, or another 
   // The run's start refuses the connection the flow names, and the provider's default (pricey) it would take, so no
   // run starts; an agent that would take its provider's key from the environment stops at its start, the fault naming
   // what it asked for, so the office fails the run saying why.
-  expect(faults).toEqual([undefined, undefined, { code: "provider.connection_missing", connection: "env:ANTHROPIC_API_KEY" }])
+  const asked = { code: "provider.connection_missing", connection: "env:ANTHROPIC_API_KEY", bound: false }
+  expect(faults).toEqual([undefined, undefined, asked])
   // Each in the office's words, naming the connection the run may use; none in Yian's, which name the host's options,
   // and nothing of how Yian named the other (a provider's default in the store, or its key's variable).
   const name = saved.llm_config!.connection as string
@@ -736,6 +737,12 @@ test("a fault on a connection the run may use is told in yian's words; one on an
   expect(shownMessage(fault("b"), job)).not.toBe(otherConnection([OFFICE, "b"]))
   expect(shownMessage(fault("b"), job)).toContain("'b'")
   expect(shownMessage(fault("c"), job)).toBe(otherConnection([OFFICE, "b"]))
+  // One the run bound, since switched from and removed, is its own: the office tells it by `bound`.
+  const missing = "provider.connection_missing"
+  const bound = new ConnectionFault({ code: missing, connection: "c", recordedId: `c_${"a".repeat(32)}` })
+  expect(shownMessage(bound, job)).not.toBe(otherConnection([OFFICE, "b"]))
+  expect(faultFields(bound)).toEqual({ connection_fault: { code: missing, connection: "c", bound: true } })
+  expect(faultFields(fault("c"))).toEqual({ connection_fault: { code: missing, connection: "c", bound: false } })
   expect(otherConnection([OFFICE, "b"])).toBe(
     "a run may use only the connections 'office' and 'b'; an agent of its flow asked for another",
   )
@@ -751,7 +758,7 @@ test("a memory with no login to embed with is told in the office's words, naming
       "one this run may use; the office's owner must restore it",
   )
   expect(faultFields(fault)).toEqual({
-    connection_fault: { code: "provider.connection_missing", connection: "embedder", memory: "notes" },
+    connection_fault: { code: "provider.connection_missing", connection: "embedder", bound: false, memory: "notes" },
   })
 })
 

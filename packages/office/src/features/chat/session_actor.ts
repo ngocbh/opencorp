@@ -5384,15 +5384,17 @@ export class SessionActor implements LiveCalls {
   /** Whether the worker's `error` frame `outcome` is a `ConnectionFault` of `run`'s own connection (`faultFields`):
    *  gone or changed past the office's checks, as when another process removed it. An SOP thread's is the one it runs
    *  on; a chat's run may also use any connection of the office its job allows (`#allowed`), any this actor gave it
-   *  (`#given`), and any its log shows a model call made on, since removed: a restart forgets what was given. Not one
-   *  an agent of the flow asked for that the run may not use: that run fails, saying which. */
+   *  (`#given`), any the run bound (`bound`: a call went out on it, maybe one that never finished), and any its log
+   *  shows a model call made on, since removed: a restart forgets what was given. Not one an agent of the flow asked
+   *  for that the run may not use: that run fails, saying which. */
   #ownFault(run: WorkerRun, outcome: Frame): boolean {
     const fault = outcome.connection_fault
     if (!isFields(fault) || typeof fault.connection !== "string") return false
     const name = fault.connection
     if (name === this.#ranOn(run.runId)) return true
     if (this.#thread) return false
-    if (this.#given.has(name) || (run.worker?.job.allow_connections ?? []).includes(name)) return true
+    if (fault.bound === true || this.#given.has(name)) return true
+    if ((run.worker?.job.allow_connections ?? []).includes(name)) return true
     try {
       return agentCalls(this.#logOf(run.runId), { maxLineBytes: LINE_CAP }).some((call) => call.connection?.name === name)
     } catch {

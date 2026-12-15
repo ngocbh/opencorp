@@ -17,7 +17,13 @@ import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { type LiveCalls, Transcript } from "../../../src/features/chat/transcript.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
 import { formatAnswer } from "../../../src/runtime/questions/format.ts"
-import { COULDNT_RESUME, COULDNT_START, OFFICE_STOPPED, REBIND_REFUSED } from "../../../src/runtime/runs/outcomes.ts"
+import {
+  CONNECTION_LOST,
+  COULDNT_RESUME,
+  COULDNT_START,
+  OFFICE_STOPPED,
+  REBIND_REFUSED,
+} from "../../../src/runtime/runs/outcomes.ts"
 import { SCHEMA } from "../../../src/runtime/runs/reader.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
@@ -80,6 +86,28 @@ async function heldReply(fake: Awaited<ReturnType<typeof fakeLlm>>, actor: Sessi
   await actor.prompt(text)
   await fake.waitForRequests(before + 1, 30_000)
 }
+
+test("a reply stopped at its call on a connection switched from and removed since goes on in a fresh run", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake, { connections: { second: "stub-2", third: "stub-3" } })
+  const { actor: first, sid } = await startActor(o)
+  const runId = session(o, sid).run_ids[0]!
+  await first.setModel("second", null)
+  fake.script({ content: "held on two", hold: true })
+  await heldReply(fake, first, "a")
+  expect(fake.requests().at(-1)!.model).toBe("stub-2")
+  // A switch while the call is out: the run's row says third, and no call on second has finished.
+  await first.setModel("third", null)
+  await waitFor(() => o.office.store.getRun(runId)!.connection === "third", { what: "the switch told to the run" })
+  const second = await stopMidReply(o, first)
+  fake.release()
+  await o.office.connections.remove("second")
+  fake.script({ content: "on three" })
+  await second.restore()
+  await waitFor(() => session(o, sid).run_ids.length === 2 && status(o, sid) === "idle", { what: "the fresh run" })
+  expect(o.office.store.getRun(runId)!.endReason).toBe(CONNECTION_LOST)
+  expect(session(o, sid).status).not.toBe("failed")
+})
 
 /** A 1x1 GIF, as base64. */
 const GIF = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"

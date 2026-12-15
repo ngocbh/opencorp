@@ -400,23 +400,24 @@ export function shownMessage(error: unknown, job: Job | null): string {
     return unavailableConnection(error, allowed, typeof own === "string" ? own : null)
   }
   if (error instanceof ConnectionFault && error.memory !== null) return memoryLoginGone(error.memory, error.connection)
-  if (allowed.length > 0 && error instanceof ConnectionFault && !allowed.includes(error.connection)) {
-    return otherConnection(allowed)
-  }
+  const asked = error instanceof ConnectionFault && error.recordedId === null && !allowed.includes(error.connection)
+  if (allowed.length > 0 && asked) return otherConnection(allowed)
   if (error instanceof ConnectionFault || plainAuthError(error) || !(error instanceof AuthError)) return errorMessage(error)
   process.stderr.write(`opencorp __worker: ${SIGN_IN_UNUSABLE} (${error.constructor.name})\n`)
   return SIGN_IN_UNUSABLE
 }
 
 /** What the office reads of a connection or store fault that ended a job, beside its message: a `ConnectionFault`'s
- *  code, the name its run asked for the connection by, and the memory input that needed it, if one did
- *  (`connection_fault`), so the office can tell its run's own connection gone or changed from an agent's ask for
- *  another or a memory's lost login; a store fault's (`StorageError`) `retryable` and
- *  `damaged` (`storage_fault`). Nothing for any other error. Neither holds a path or a secret. */
+ *  code, the name its run asked for the connection by, whether the run had bound it (`bound`: a call went out on it,
+ *  maybe one that never finished), and the memory input that needed it, if one did (`connection_fault`), so the
+ *  office can tell its run's own connection gone or changed from an agent's ask for another or a memory's lost login;
+ *  a store fault's (`StorageError`) `retryable` and `damaged` (`storage_fault`). Nothing for any other error. Neither
+ *  holds a path or a secret. */
 export function faultFields(error: unknown): Frame {
   if (error instanceof ConnectionFault) {
     const memory = error.memory === null ? {} : { memory: error.memory }
-    return { connection_fault: { code: error.code, connection: error.connection, ...memory } }
+    const bound = error.recordedId !== null
+    return { connection_fault: { code: error.code, connection: error.connection, bound, ...memory } }
   }
   if (isStorageError(error)) return { storage_fault: { retryable: error.retryable, damaged: error.damaged } }
   return {}
