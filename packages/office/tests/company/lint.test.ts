@@ -1039,7 +1039,7 @@ test("a clean host list of public names lints with no finding", async () => {
   expect(await lint(loadRepo(root))).toEqual([])
 })
 
-test("a host list warns of local literals, of localhost on macOS, that Claude Code stays offline, and of what Codex can't hold", async () => {
+test("a host list warns of local literals, of localhost on macOS, and of what differs in Claude Code and Codex", async () => {
   const network = { hosts: ["127.0.0.1:5432", "10.0.0.7", "registry.npmjs.org"], localhost: true }
   const minh = (changes: Record<string, unknown>) => makeCompany({ "people/minh/person.yaml": person("minh", changes) })
   const root = minh({ tools: ["codex", "claude"], harness_policy: { network } })
@@ -1049,7 +1049,9 @@ test("a host list warns of local literals, of localhost on macOS, that Claude Co
     ["person.network_local", file, "warning"],
     ["person.network_local", file, "warning"],
     ["person.network_localhost", file, "warning"],
-    ["person.network_claude_offline", file, "warning"],
+    ["person.network_claude_local", file, "warning"],
+    ["person.network_claude_local", file, "warning"],
+    ["person.network_claude_private", file, "warning"],
     ["person.network_codex_port", file, "warning"],
     ["person.network_codex_private", file, "warning"],
   ])
@@ -1057,8 +1059,8 @@ test("a host list warns of local literals, of localhost on macOS, that Claude Co
   expect(messages).toEqual([`"127.0.0.1:5432"`, `"10.0.0.7"`])
   const [localhost] = await withCode(root, "person.network_localhost")
   expect(localhost!.message).toContain("the hosts on other employees' lists")
-  const [offline] = await withCode(root, "person.network_claude_offline")
-  expect(offline!.message).toContain("Claude Code gets no network")
+  const unreached = (await withCode(root, "person.network_claude_local")).map((i) => i.message.split(" ")[1])
+  expect(unreached).toEqual([`"127.0.0.1:5432"`, `"10.0.0.7"`])
   const [port] = await withCode(root, "person.network_codex_port")
   expect(port!.message).toContain(`"127.0.0.1:5432"`)
 
@@ -1066,7 +1068,13 @@ test("a host list warns of local literals, of localhost on macOS, that Claude Co
     (await lint(loadRepo(minh({ tools, harness_policy: { network } })))).map((i) => i.code)
   const listed = { hosts: ["registry.npmjs.org"] }
   for (const tools of [["yian"], ["codex"]]) expect(await codes(tools, listed)).toEqual([])
-  expect(await codes(["claude"], listed)).toEqual(["person.network_claude_offline"])
+  // One warning however many names are listed, with a port or not; none for a public address.
+  const names = { hosts: ["registry.npmjs.org", "*.github.com:443"] }
+  for (const network of [listed, names]) expect(await codes(["claude"], network)).toEqual(["person.network_claude_private"])
+  expect(await codes(["claude"], { hosts: ["*.github.com"] })).toEqual(["person.network_claude_private"])
+  expect(await codes(["claude"], { hosts: ["93.184.216.34"] })).toEqual([])
+  expect(await codes(["claude"], { hosts: ["10.0.0.7"] })).toEqual(["person.network_local", "person.network_claude_local"])
+  for (const network of [true, false]) expect(await codes(["claude"], network)).toEqual([])
   expect(await codes(["codex"], true)).toEqual([])
   // One warning for each entry with a port, and only to a person who uses Codex.
   const ports = { hosts: ["github.com:443", "*.example.com:8443", "registry.npmjs.org"] }

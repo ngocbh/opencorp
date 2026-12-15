@@ -851,8 +851,9 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
 
 /** Each entry of a person's host list (`harness_policy.network.hosts`) parses (`parseGrant`): one that doesn't grants
  *  nothing. Warnings: a listed local or private literal reaches a service on the owner's machine or network,
- *  `localhost: true` reaches every loopback service on macOS, the proxy's port of every other session included; Claude
- *  Code gets no network for a person with a list; and for one who uses Codex, an entry with a port grants nothing there
+ *  `localhost: true` reaches every loopback service on macOS, the proxy's port of every other session included; for a
+ *  person who uses Claude Code, most programs there can't reach a local or private literal, and a listed name may
+ *  resolve to a private address; and for one who uses Codex, an entry with a port grants nothing there
  *  (`codexDomains`), and with `localhost: true` Codex lets a listed name resolve to a private address. */
 function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
@@ -871,8 +872,14 @@ function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
         + " loopback, the office's and other employees' included, and the hosts on other employees' lists", "warning")
     }
     if (person.tools.includes("claude")) {
-      yield repoIssue(file, "person.network_claude_offline", `the host list doesn't reach @${handle}'s Claude Code:`
-        + " Claude Code gets no network", "warning")
+      for (const rule of grant.rules.filter(isLocalRule)) {
+        yield repoIssue(file, "person.network_claude_local", `host ${JSON.stringify(showRule(rule))} is out of reach`
+          + ` for most programs in @${handle}'s Claude Code, which has them skip its proxy for local addresses`, "warning")
+      }
+      if (grant.rules.some((rule) => rule.kind !== "ip")) {
+        yield repoIssue(file, "person.network_claude_private", `@${handle}'s Claude Code also reaches a listed name`
+          + " that resolves to a private address, on your network", "warning")
+      }
     }
     if (!person.tools.includes("codex")) continue
     const { dropped } = codexDomains(grant)
