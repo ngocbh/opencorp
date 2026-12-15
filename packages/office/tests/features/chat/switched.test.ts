@@ -136,8 +136,7 @@ test.each(["waits", "still runs"])(
   "text typed after a switch over the cap while a question is open is a message, never its answer [its run %s]",
   async (when) => {
     const { fake, h, id } = await switched({ during: when === "still runs" })
-    // The cap's cut closes the question of a reply it finds at work.
-    const unanswered = when === "still runs" ? "consumed interrupted" : "open null"
+    const unanswered = "open null"
     const question = () => {
       const [asked] = h.store.listQuestions({ sessionId: id, source: "ask_question" })
       return `${asked?.status} ${asked?.answer_kind}`
@@ -145,12 +144,22 @@ test.each(["waits", "still runs"])(
     const said = ["rome", "oslo", "lima"]
     if (when === "still runs") {
       // The reply asks, and its run call hasn't ended yet as the person types.
-      const { result } = h.registry.get(id)!.handlers
+      const { handlers } = h.registry.get(id)!
+      const { result, event } = handlers
       const ended = Promise.withResolvers<void>()
-      h.registry.get(id)!.handlers.result = (...args) => void ended.promise.then(() => result(...args))
+      handlers.result = (...args) => void ended.promise.then(() => result(...args))
+      // The cap's cut comes with the reply's charge, and could stop it before it asks: the worker's events from the
+      // charge on reach the office, in order, once the question is stored. Held from before the release, none is
+      // missed; the cut then finds the reply waiting, and leaves the question open.
+      const later: Parameters<typeof event>[] = []
+      handlers.event = (...args) => {
+        if (later.length > 0 || args[1].name === "ModelCallFinished") later.push(args)
+        else event.apply(handlers, args)
+      }
       fake.release()
-      // The cap's cut may close it as soon as it opens.
       await waitFor(() => question() !== "undefined undefined", { what: "the question" })
+      handlers.event = event
+      for (const args of later.splice(0)) event.apply(handlers, args)
       const replies = said.map((text) => h.harness.prompt(id, text))
       await Bun.sleep(200)
       ended.resolve()
