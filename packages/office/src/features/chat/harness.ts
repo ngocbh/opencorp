@@ -162,8 +162,8 @@ export interface ChatOffice {
   runChanged(runId: string): void
   /** The company at HEAD from git objects, loaded once per commit: the limit of SOP threads is read there. */
   readonly snapshots: Pick<CompanySnapshots, "head">
-  /** The office proxy, the terminal's only way out under a host list; undefined where the office has none (a test's), and then a
-   *  host-list session's commands fail closed. */
+  /** The office proxy, the terminal's only way out under a host list; undefined where the office has none (a test's),
+   *  and then a host-list session's commands fail closed. */
   readonly proxy: Pick<OfficeProxy, "lease"> | undefined
 }
 

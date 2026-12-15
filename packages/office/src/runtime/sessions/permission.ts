@@ -1,6 +1,6 @@
 /** An employee's permission for their harness, from their person: the session's folder writable or read-only and the
- *  network on, off or a host list as their `harness_policy` sets them, the folders it lists, each mounted as listed, and the owner's
- *  MCP servers it allows. */
+ *  network on, off or a host list as their `harness_policy` sets them, the folders it lists, each mounted as listed,
+ *  and the owner's MCP servers it allows. */
 import fs from "node:fs"
 import path from "node:path"
 import type { HarnessPolicy } from "@opencorp/protocol"

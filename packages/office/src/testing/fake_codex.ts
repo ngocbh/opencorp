@@ -5,17 +5,17 @@
  *  A script is `{"thread": {"id", "model"}, "account": {...} | null, "initialize_error": {...}, "initialize_delay":
  *  seconds, "interrupt_hangs": bool, "load_exit": code, "resume_error": {...}, "load_answer": {...}, "mcp_servers":
  *  {name: {...}}, "projects": {path: {...}}, "project_layers": {cwd: [{"dotCodexFolder", "disabledReason"?}]},
- *  "features": {name: bool | {...}}, "network_proxy": bool, "feature_list_error": {...}, "config_read_error": {...},
- *  "mcp_status_error": {...}, "stderr": "...", "turns": [[step, ...], ...]}`; `load_exit` dies with `code` on
+ *  "features": {name: bool | {...}}, "network_proxy": bool | null, "feature_list_error": {...}, "config_read_error":
+ *  {...}, "mcp_status_error": {...}, "stderr": "...", "turns": [[step, ...], ...]}`; `load_exit` dies with `code` on
  *  `thread/start` or `thread/resume`, before answering, and `load_answer`'s keys replace its answer's. `config/read`
  *  answers the owner's config with `mcp_servers`, `projects` and `features` (none by default) and, asked for a `cwd`'s
  *  layers, the project layers `project_layers` gives that cwd, all read from the script file as it is then, so a test
  *  can change the owner's config while the fake runs. `mcpServerStatus/list` lists the servers, each disabled when the
  *  thread's config turned it off, and fails as Codex does when the thread's config defines a permission profile but no
  *  `default_permissions`. `experimentalFeature/list` lists `network_proxy` alone, on or off as the script's
- *  `network_proxy` says, else as the thread's config, or the owner's, has it. Each `turn/start` that starts a turn
- *  takes the next list of steps (an unscripted turn just completes). The count is kept next to `--log`, so a restarted
- *  fake goes on with the next turn. A step is one of:
+ *  `network_proxy` says (null: not listed at all), else as the thread's config, or the owner's, has it. Each
+ *  `turn/start` that starts a turn takes the next list of steps (an unscripted turn just completes). The count is kept
+ *  next to `--log`, so a restarted fake goes on with the next turn. A step is one of:
  *
  *  - `{"notify": method, "params": {...}}` sends a notification;
  *  - `{"request": method, "params": {...}, "id": n, "wait": bool}` sends a server request, waiting for the reply when
@@ -266,6 +266,7 @@ export class Fake {
     if (truthy(this.script.feature_list_error)) return this.reply(requestId, undefined, this.script.feature_list_error)
     if (params.threadId !== this.thread.id)
       return this.reply(requestId, undefined, { code: -32600, message: `thread not found: ${params.threadId}` })
+    if (this.script.network_proxy === null) return this.reply(requestId, { data: [], nextCursor: null })
     const set = this.config.features?.network_proxy ?? this.script.features?.network_proxy ?? false
     const enabled = this.script.network_proxy ?? (typeof set === "boolean" ? set : set.enabled === true)
     const beta = { displayName: null, description: null, announcement: null }

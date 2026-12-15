@@ -1,7 +1,8 @@
 /** A person's host list: its grammar, what each entry grants, and which addresses a resolved name may reach. Pure,
  *  with no I/O. Lint reports from `parseGrant`'s errors and rules; the office builds a policy from its grant, and
- *  Codex's from `codexDomains`; the proxy decides each connection with `decide` and `pickAddress`. Ported in part from sandbox-runtime @ 0bbebed
- *  (`src/sandbox/domain-pattern.ts`, `src/sandbox/address.ts`, the pure half of `resolved-address-guard.ts`).
+ *  Codex's from `codexDomains`; the proxy decides each connection with `decide` and `pickAddress`. Ported in part from
+ *  sandbox-runtime @ 0bbebed (`src/sandbox/domain-pattern.ts`, `src/sandbox/address.ts`, the pure half of
+ *  `resolved-address-guard.ts`).
  *
  *  Lives in util, not runtime/sandbox: company/lint may import only util, and it must read the grammar the proxy
  *  enforces. */

@@ -368,6 +368,7 @@ test("a session with no host list starts though codex's proxy is off, with no re
 
 test.each([
   ["is off", { network_proxy: false }, "its network_proxy feature is off"],
+  ["isn't one it lists", { network_proxy: null }, "it lists no network_proxy feature"],
   [
     "can't be asked about",
     { feature_list_error: { code: -32601, message: "no such method" } },

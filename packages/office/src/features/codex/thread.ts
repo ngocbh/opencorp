@@ -1,7 +1,7 @@
 /** What a Codex thread runs under beside its employee's permission: the private folder under `/tmp` holding each
  *  thread's temp folder and the fence, the app-server's PATH and TMPDIR, the load that turns the owner's MCP servers
- *  off but those the employee may use, and the checks that Codex holds it to the employee's host list. Also doctor's probe of a thread that starts but can't be used, or whose
- *  sandbox can't run a command. */
+ *  off but those the employee may use, and the checks that Codex holds it to the employee's host list. Also doctor's
+ *  probe of a thread that starts but can't be used, or whose sandbox can't run a command. */
 import fs from "node:fs"
 import path from "node:path"
 import {

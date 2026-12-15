@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Message } from "@opencorp/protocol"
 import { HarnessError, notWaiting, runState, writeState } from "../../runtime/sessions/state.ts"
 import { type SessionRecord, type Store, newId } from "../../runtime/store/store.ts"
+import { codexFiltered } from "../../runtime/sandbox/harness_profile.ts"
 import { UnsafeProfile, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import { type CodexProcess, CodexStartError } from "../../tools/codex/codex.ts"
 import { RpcClosed, RpcError, nameOf } from "../../tools/codex/rpc.ts"
@@ -10,7 +11,6 @@ import type { ThreadEvents } from "../../tools/codex/instrument.ts"
 import { type SentImage, harnessText } from "../../tools/harness/user.ts"
 import { type Issued, NOT_AN_OPTION, NOT_A_NUMBER, TURNLESS, Translator, Unserved, Unshowable, declined } from "../../tools/codex/translate.ts"
 import type { CodexSessions } from "./sessions.ts"
-import { codexFiltered } from "../../runtime/sandbox/harness_profile.ts"
 import {
   HostListUnheld,
   McpServersAdded,
@@ -635,8 +635,9 @@ export class CodexSession {
    *  answer naming a turn not seen yet says a new one started). `queued` when Codex had unloaded the thread: the
    *  message waits for the reload. First the owner's config is read again for the folder (`ownerConfig`), as a load
    *  reads it, since a turn reloads it: a project the owner trusted since the load refuses the message with the load's
-   *  words, and so do settings for Codex's proxy under a host list, and an MCP server the owner added since, which the thread's override doesn't name, unless the
-   *  employee may use it and Codex reaches it by URL, starting nothing (a program would start in their folder). */
+   *  words, and so do settings for Codex's proxy under a host list, and an MCP server the owner added since, which the
+   *  thread's override doesn't name, unless the employee may use it and Codex reaches it by URL, starting nothing (a
+   *  program would start in their folder). */
   async #send(proc: CodexProcess, message: UserInput[], busy: boolean): Promise<"turn" | "steer" | "queued"> {
     this.#sending++
     this.#settle()
