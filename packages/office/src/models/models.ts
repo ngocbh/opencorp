@@ -1,18 +1,21 @@
 /** The models each connection offers, listed from its provider. */
 import {
+  ApiKeyCredentials,
   type AuthRequest,
-  AuthStore,
+  AuthError,
+  type ConnectionStore,
   ModelListError as HostListError,
   HttpResponse,
+  listConnectionModels,
   listModels as hostModels,
-  OAuthCredentials,
   OpenAIAuth,
+  type SavedConnection,
 } from "@ngocbh/yian/llm_clients"
 import type { ModelList } from "@opencorp/protocol"
 import type { z } from "zod"
 import { plainAuthError } from "../runtime/worker/rpc.ts"
-import { BadConnectionName, type ConnectionFile, type Connections, configHash, providerLabel } from "./connections.ts"
-import { type LlmConfig, type Provider, ProviderError } from "./provider.ts"
+import { BadConnectionName, type Connections, connectionLabel } from "./connections.ts"
+import { ProviderError } from "./provider.ts"
 
 /** How long one listing may take, in ms: under the TUI's 15 s read timeout. */
 export const DEADLINE_MS = 8_000
@@ -31,19 +34,8 @@ export const DEFAULT_MODELS: Readonly<Record<string, string>> = Object.freeze(
   Object.assign(Object.create(null), { openai: "gpt-5.5", anthropic: "claude-sonnet-4-5" }),
 )
 
-/** Providers whose runs need no key, so they are listed without one. */
+/** Providers whose servers may take no key. */
 export const KEYLESS: readonly string[] = Object.freeze(["ollama", "vllm"])
-
-/** The variable yian's client for a provider reads its endpoint from when `llm_config` gives none. */
-export const ENV_BASE_URL: Readonly<Record<string, string>> = { ollama: "OLLAMA_BASE_URL", vllm: "VLLM_BASE_URL" }
-
-/** Variables the SDK under yian's client for a provider reads to send runs to another host than the one yian
- *  lists, when `llm_config` gives no endpoint. */
-const ENV_ELSEWHERE: Readonly<Record<string, readonly string[]>> = {
-  openai: ["OPENAI_API_BASE", "OPENAI_BASE_URL"],
-  anthropic: ["ANTHROPIC_API_URL", "ANTHROPIC_BASE_URL"],
-  google: ["GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_USE_VERTEXAI"],
-}
 
 /** Models couldn't be listed; the message says why and never holds the key. `status` is the HTTP status of a reply
  *  that refused the listing. */
@@ -177,111 +169,85 @@ export async function providerModels(
   return provider === "openai" && baseUrl === null ? textModels(ids) : [...ids]
 }
 
-/**
- * The models the ChatGPT subscription signed in at `authFile` offers, in its order, refreshing a sign-in about to
- * expire first; each request gets what is left of `timeoutMs`. `request` stands in for yian's sender.
- *
- * Throws `ModelListError`: they couldn't be listed.
- */
-export async function subscriptionModels(
-  authFile: string,
-  options: { timeoutMs: number; request?: AuthRequest },
-): Promise<string[]> {
-  const { timeoutMs, request } = options
-  const end = performance.now() + timeoutMs
-  const auth = () => {
-    const remaining = end - performance.now()
-    if (remaining <= 0) throw new ModelListError(TIMED_OUT)
-    return new OpenAIAuth({ request, requestTimeoutMs: remaining })
-  }
-  const store = new AuthStore(authFile)
-  try {
-    const selection = store.selection("openai")
-    if (selection === null) throw new ModelListError("no sign-in")
-    const credentials = await store.credentials("openai", selection.credentialId, {
-      refresh: (old) => auth().refresh(old),
-    })
-    if (!(credentials instanceof OAuthCredentials)) throw new TypeError("not a subscription sign-in")
-    return [...(await auth().subscriptionModels(credentials))]
-  } catch (error) {
-    // A plain AuthError says only what failed and its status; the store's own errors name the auth file, so they go
-    // on to be logged by type.
-    if (plainAuthError(error)) throw new ModelListError(error.message, error.status)
-    throw error
-  }
-}
-
-/** Whether the host a connection with `llm` and `env` runs on is known, and its base URL (null: the provider's
- *  own). */
-function runsHost(llm: LlmConfig, env: Readonly<Record<string, string>>): [boolean, unknown] {
-  if (llm["base_url"]) return [true, llm["base_url"]]
-  const provider = llm["provider"]
-  if (typeof provider !== "string") return [true, null]
-  if (Object.hasOwn(ENV_ELSEWHERE, provider) && ENV_ELSEWHERE[provider]!.some((name) => Object.hasOwn(env, name))) {
-    return [false, null]
-  }
-  const variable = Object.hasOwn(ENV_BASE_URL, provider) ? ENV_BASE_URL[provider]! : undefined
-  return [true, variable !== undefined && Object.hasOwn(env, variable) ? env[variable] : null]
-}
-
-/** Connection `name` unlisted: it offers only its configured model, and `error` says why when it couldn't be
- *  listed; `refused` says whether its provider refused the key. */
+/** Connection `name` unlisted: it offers only `model`, its configured one (null: none), and `error` says why when it
+ *  couldn't be listed; `refused` says whether its provider refused the key. */
 export function ownModels(
-  conn: Provider,
+  model: string | null,
   name: string,
   error: string | null = null,
   options: { refused?: boolean } = {},
 ): Listing {
-  const model = conn.llm_config?.["model"]
-  const models = typeof model === "string" && model ? [{ id: model, name: null }] : []
+  const models = model ? [{ id: model, name: null }] : []
   return listing({ connection: name, models, listed: false, error }, options.refused ?? false)
 }
 
 /** The type of `error`, the only thing logged about an unexpected one: its message could quote a request. */
 export const typeName = (error: unknown): string => (error instanceof Error ? error.constructor.name : typeof error)
 
-/** Lists connection `name` within `timeoutMs` per request; never rejects. */
-async function listed(
-  conn: Provider,
-  name: string,
+/** The ids `store`'s connection `saved` is offered, in its provider's order or sorted, or null when it has no listing;
+ *  at OpenAI's own host, only its text models. Azure is listed by its deployments, with the key read from `store`. */
+async function connectionModels(
+  store: ConnectionStore,
+  saved: SavedConnection,
   timeoutMs: number,
   request: AuthRequest | undefined,
-  authFile: string | null,
+): Promise<string[] | null> {
+  const label = connectionLabel(saved)
+  // The office's Azure connections are provider openai at a resource's v1 endpoint, which lists no models.
+  if (saved.provider === "openai" && label === "azure") {
+    const { credentials } = await store.credentials(saved.id, { name: saved.name })
+    if (!(credentials instanceof ApiKeyCredentials)) return null
+    return azureDeployments(saved.endpoint, credentials.apiKey, { timeoutMs, request })
+  }
+  const ids = await listConnectionModels(store, saved.name, {
+    timeout: timeoutMs / 1000,
+    ...(request === undefined
+      ? {}
+      : {
+          listModels: (provider, options) => hostModels(provider, { ...options, request }),
+          openAIAuth: (options) => new OpenAIAuth({ ...options, request }),
+        }),
+  })
+  if (ids === null) return null
+  return saved.provider === "openai" && label === "openai" ? textModels(ids) : [...ids]
+}
+
+/** Lists connection `name` of `store` within `timeoutMs` per request, `model` first; never rejects. */
+async function listed(
+  store: ConnectionStore,
+  name: string,
+  model: string | null,
+  timeoutMs: number,
+  request: AuthRequest | undefined,
   log: (line: string) => void,
 ): Promise<Listing> {
-  const llm = conn.llm_config ?? {}
-  const provider = llm["provider"]
-  const key = llm["api_key"]
   let ids: string[]
   try {
-    const [known, baseUrl] = runsHost(llm, conn.env)
-    if (authFile !== null) {
-      ids = await subscriptionModels(authFile, { timeoutMs, request })
-    } else if (typeof key === "string" && providerLabel(llm) === "azure" && baseUrl) {
-      ids = await azureDeployments(baseUrl as string, key, { timeoutMs, request })
-    } else if (!provider || !known || !(typeof key === "string" || KEYLESS.includes(provider as string))) {
-      // A connection's env can't hold a key, so a key not in llm_config is one its runs don't have either.
-      return ownModels(conn, name)
-    } else {
-      // A value that isn't a string goes on to yian, which refuses it in its own words.
-      const found = await providerModels(provider as string, (key ?? null) as string | null, baseUrl as string | null, {
-        timeoutMs,
-        request,
-      })
-      if (found === null) return ownModels(conn, name)
-      ids = found
-    }
+    const saved = store.get(name)
+    if (saved === null) return ownModels(model, name, "the connection is gone")
+    const found = await connectionModels(store, saved, timeoutMs, request)
+    if (found === null) return ownModels(model, name)
+    ids = found
   } catch (error) {
+    if (error instanceof HostListError) {
+      const message = error.timedOut ? TIMED_OUT : error.message
+      return ownModels(model, name, message, { refused: error.status === 401 || error.status === 403 })
+    }
     if (error instanceof ModelListError) {
-      return ownModels(conn, name, error.message, { refused: error.status === 401 || error.status === 403 })
+      return ownModels(model, name, error.message, { refused: error.status === 401 || error.status === 403 })
+    }
+    // A plain AuthError says only what failed and its status, as a subscription's refusal does; the store's own
+    // errors, which may name its file, are its subclasses, logged by type below.
+    if (plainAuthError(error)) {
+      const refused = error.status === 401 || error.status === 403
+      return ownModels(model, name, error.message, { refused })
     }
     log(`listing the models of connection ${name} failed (${typeName(error)})`)
-    return ownModels(conn, name, "the listing failed")
+    return ownModels(model, name, "the listing failed")
   }
   // The configured model answered when the connection was added, though a host may list only dated ids for an
   // alias, and textModels may drop it.
-  const model = llm["model"]
-  if (typeof model === "string" && model && !ids.includes(model)) ids = [model, ...ids]
+  if (model && !ids.includes(model)) ids = [model, ...ids]
   return listing({ connection: name, models: ids.map((id) => ({ id, name: null })), listed: true, error: null }, false)
 }
 
@@ -291,32 +257,38 @@ export interface ListOptions {
   deadlineMs?: number
   /** Stands in for the HTTP senders (yian's, and the office's for Azure). */
   request?: AuthRequest
-  /** The auth file holding a subscription connection's sign-in; null for any other connection. */
-  authFile?: string | null
+  /** The model offered first, as the connection's own; its saved model by default, none for null. */
+  model?: string | null
   /** Where a failure's line goes; `console.error` by default. */
   log?: (line: string) => void
 }
 
 /**
- * The models connection `name` (`conn`) offers, within `deadlineMs`.
+ * The models connection `name` of `store` offers, within `deadlineMs`.
  *
- * A subscription is listed through its sign-in at `authFile`; without one, it offers only its configured model.
- * Azure is listed by its deployments, and any other provider by yian's listing of the host its runs go to, with
- * the key they use; a listed connection offers its configured model first if its host doesn't list it. A
- * connection whose provider has no listing, whose runs need a key it doesn't hold, or whose runs an environment
- * variable sends to another host offers only its configured model. A listing that fails offers the same, with
- * `error` giving the HTTP status or another reason, never the key.
+ * Listed through Yian's `listConnectionModels`, with the connection's own key, sign-in and endpoint; Azure by its
+ * deployments. A listed connection offers its own model first if its host doesn't list it. A connection whose provider
+ * has no listing offers only its own model; so does a listing that fails, with `error` giving the HTTP status or
+ * another reason, never the key.
  */
-export async function listModels(conn: Provider, name: string, options: ListOptions = {}): Promise<Listing> {
-  const { deadlineMs = DEADLINE_MS, request, authFile = null, log = console.error } = options
+export async function listModels(store: ConnectionStore, name: string, options: ListOptions = {}): Promise<Listing> {
+  const { deadlineMs = DEADLINE_MS, request, log = console.error } = options
+  let model: string | null
+  try {
+    model = options.model === undefined ? (store.get(name)?.model ?? null) : options.model
+  } catch (error) {
+    if (!(error instanceof AuthError)) throw error
+    log(`the store of connection ${name} can't be read (${typeName(error)})`)
+    return ownModels(null, name, "the connection can't be read")
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   // A listing past the deadline is left to finish, not aborted: stopping a subscription mid-refresh could drop a
   // token OpenAI has already rotated.
   const late = new Promise<Listing>((resolve) => {
-    timer = setTimeout(() => resolve(ownModels(conn, name, TIMED_OUT)), deadlineMs)
+    timer = setTimeout(() => resolve(ownModels(model, name, TIMED_OUT)), deadlineMs)
   })
   try {
-    return await Promise.race([listed(conn, name, deadlineMs, request, authFile, log), late])
+    return await Promise.race([listed(store, name, model, deadlineMs, request, log), late])
   } finally {
     clearTimeout(timer)
   }
@@ -327,12 +299,12 @@ export class ListTimeout extends Error {
   override name = "ListTimeout"
 }
 
-/** Lists connection `name` (`conn`) within `deadlineMs`, through `authFile` for a subscription, as `listModels`
- *  does. */
+/** Lists connection `name` of `store` within `deadlineMs`, as `listModels` does; `model` is offered first as its
+ *  own (its saved one by default, none for null). */
 export type Lister = (
-  conn: ConnectionFile,
+  store: ConnectionStore,
   name: string,
-  options: { deadlineMs: number; authFile: string | null },
+  options: { deadlineMs: number; model?: string | null },
 ) => Promise<ModelListing>
 
 /** Options for `ModelCache`. */
@@ -346,6 +318,9 @@ export interface ModelCacheOptions {
 }
 
 type Entry = { at: number; hash: string; listing: ModelListing }
+
+/** What a listing of `saved` depends on: its id, which a login saved again doesn't keep, and its model. */
+const listingHash = (saved: SavedConnection): string => `${saved.id}\0${saved.model}`
 
 /** Whether `promise` settles, either way, within `ms`. */
 async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
@@ -383,8 +358,7 @@ export class ModelCache {
     this.connections = connections
     this.#log = options.log ?? console.error
     const log = this.#log
-    this.lister =
-      options.lister ?? ((conn, name, { deadlineMs, authFile }) => listModels(conn, name, { deadlineMs, authFile, log }))
+    this.lister = options.lister ?? ((store, name, { deadlineMs, model }) => listModels(store, name, { deadlineMs, model, log }))
     this.#clock = options.clock ?? (() => performance.now())
   }
 
@@ -393,7 +367,7 @@ export class ModelCache {
    * listing failed; by `deadlineMs` (`DEADLINE_MS` by default).
    *
    * Rejects with `BadConnectionName` when `name` isn't a connection name, `ConnectionGone` when there is no such
-   * connection, and `ProviderError` when its file can't be used.
+   * connection, and `ProviderError` when the store can't be read.
    */
   async get(name: string, options: { refresh?: boolean; deadlineMs?: number } = {}): Promise<ModelListing> {
     const end = performance.now() + (options.deadlineMs ?? DEADLINE_MS)
@@ -402,7 +376,7 @@ export class ModelCache {
     if (
       !options.refresh &&
       entry !== undefined &&
-      entry.hash === configHash(conn) &&
+      entry.hash === listingHash(conn) &&
       entry.listing.error === null &&
       this.#clock() - entry.at < FRESH_MS
     ) {
@@ -427,7 +401,7 @@ export class ModelCache {
       // A listing that failed says nothing about the models, so it doesn't count as an answer.
       if (
         entry !== undefined &&
-        entry.hash === configHash(conn) &&
+        entry.hash === listingHash(conn) &&
         (entry.listing.listed || entry.listing.error === null)
       ) {
         got = entry.listing
@@ -477,19 +451,18 @@ export class ModelCache {
 
   /** Lists connection `name`, unless another caller lists it while this one waits; `seen` is the entry this caller
    *  found, and `end` the `performance.now()` it must be done by. */
-  async #list(name: string, conn: ConnectionFile, seen: Entry | undefined, end: number): Promise<ModelListing> {
+  async #list(name: string, conn: SavedConnection, seen: Entry | undefined, end: number): Promise<ModelListing> {
     for (let running = this.#flights.get(name); running !== undefined; running = this.#flights.get(name)) {
-      if (!(await settlesWithin(running, end - performance.now()))) return ownModels(conn, name, TIMED_OUT)
+      if (!(await settlesWithin(running, end - performance.now()))) return ownModels(conn.model, name, TIMED_OUT)
       const entry = this.#entries.get(name)
       // listed while this caller waited
-      if (entry !== undefined && entry !== seen && entry.hash === configHash(conn)) return entry.listing
+      if (entry !== undefined && entry !== seen && entry.hash === listingHash(conn)) return entry.listing
     }
     const remaining = end - performance.now()
-    if (remaining <= 0) return ownModels(conn, name, TIMED_OUT)
-    const authFile = conn.method === "subscription" ? this.connections.authFile(name) : null
-    const flight: Promise<ModelListing> = this.lister(conn, name, { deadlineMs: remaining, authFile })
+    if (remaining <= 0) return ownModels(conn.model, name, TIMED_OUT)
+    const flight: Promise<ModelListing> = this.lister(this.connections.store, name, { deadlineMs: remaining })
       .then((listing) => {
-        this.#entries.set(name, { at: this.#clock(), hash: configHash(conn), listing })
+        this.#entries.set(name, { at: this.#clock(), hash: listingHash(conn), listing })
         return listing
       })
       .finally(() => {

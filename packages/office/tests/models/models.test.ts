@@ -1,4 +1,4 @@
-/** Listing the models a connection offers (Python's `tests/chat/test_models.py`). */
+/** Listing the models a connection offers, through the store it is saved in. */
 import { once } from "node:events"
 import fs from "node:fs"
 import http from "node:http"
@@ -6,17 +6,19 @@ import type { AddressInfo } from "node:net"
 import path from "node:path"
 import { expect, test } from "bun:test"
 import {
+  ApiKeyCredentials,
   type AuthRequest,
   type AuthRequestOptions,
-  AuthStore,
+  ConnectionStore,
   HttpResponse,
   OAuthCredentials,
 } from "@ngocbh/yian/llm_clients"
-import { ModelList } from "@opencorp/protocol"
-import { ConnectionFile, ConnectionGone, Connections } from "../../src/models/connections.ts"
+import { ModelList, OFFICE } from "@opencorp/protocol"
+import { ConnectionGone, Connections, type Login, PendingLogin } from "../../src/models/connections.ts"
 import {
   azureDeployments,
   FRESH_MS,
+  type ListOptions,
   ListTimeout,
   listModels,
   ModelCache,
@@ -26,18 +28,36 @@ import {
   providerModels,
   TIMED_OUT,
 } from "../../src/models/models.ts"
-import { writePrivate } from "../../src/util/private_files.ts"
 import { tempDir, waitFor } from "../helpers.ts"
 
 const SENTINEL = "sk-sentinel-3c9e10b7a2f4"
 const ANTHROPIC_KEY = "sk-ant-sentinel-a7d93c10e5b2"
 const AZURE = "https://acme.openai.azure.com/openai/v1/"
 
-const azure = (model = "gpt-5.4") =>
-  ConnectionFile.parse({ llm_config: { provider: "openai", base_url: AZURE, api_key: SENTINEL, model } })
+const keyed = (provider: string, key: string, model: string, endpoint: string | null = null): Login => ({
+  provider,
+  credentials: new ApiKeyCredentials(key),
+  model,
+  endpoint,
+})
 
-const openai = (model = "gpt-5") =>
-  ConnectionFile.parse({ llm_config: { provider: "openai", api_key: SENTINEL, model } })
+const azure = (model = "gpt-5.4") => keyed("openai", SENTINEL, model, AZURE)
+
+const openai = (model = "gpt-5") => keyed("openai", SENTINEL, model)
+
+/** A store in a private folder of its own, with `login` saved in it as `name`. */
+async function stored(login: Login, name: string): Promise<ConnectionStore> {
+  const dir = path.join(tempDir(), "connections")
+  fs.mkdirSync(dir, { mode: 0o700 })
+  const store = new ConnectionStore(path.join(dir, "auth.json"))
+  await store.add(name, { ...login, endpoint: login.endpoint ?? null })
+  return store
+}
+
+/** `login` listed as connection `name`, saved alone in a store. */
+async function listOf(login: Login, name: string, options: ListOptions = {}): Promise<ModelListing> {
+  return listModels(await stored(login, name), name, options)
+}
 
 function deploymentsReply(): HttpResponse {
   const data = [
@@ -101,7 +121,7 @@ test("azure lists ready chat deployments", async () => {
   const [[method, url, options]] = fake.calls as [[string, string, AuthRequestOptions]]
   expect([method, url]).toEqual(["GET", "https://acme.openai.azure.com/openai/deployments?api-version=2022-12-01"])
   expect(options.headers["api-key"]).toBe(SENTINEL)
-  const got = await listModels(azure(), "azure", { request: new FakeRequest(deploymentsReply()).send })
+  const got = await listOf(azure(), "azure", { request: new FakeRequest(deploymentsReply()).send })
   expect(got as ModelListing).toEqual({
     connection: "azure",
     models: [
@@ -136,7 +156,7 @@ test("openai with a key lists text models", async () => {
     "o4-mini",
   ]
   const fake = new FakeRequest(new HttpResponse(200, { data: ids.map((id) => ({ id })) }))
-  const got = await listModels(openai(), "openai", { deadlineMs: 6000, request: fake.send })
+  const got = await listOf(openai(), "openai", { deadlineMs: 6000, request: fake.send })
   expect(got.models.map((m) => m.id)).toEqual(["gpt-5", "o3", "o4-mini"])
   expect([got.listed, got.error]).toEqual([true, null])
   expect(fake.calls).toHaveLength(1)
@@ -149,27 +169,26 @@ test("openai with a key lists text models", async () => {
 test.each([
   [
     "anthropic",
-    { provider: "anthropic", api_key: ANTHROPIC_KEY },
+    keyed("anthropic", ANTHROPIC_KEY, "claude-x"),
     "https://api.anthropic.com/v1/models?limit=1000",
     ["x-api-key", ANTHROPIC_KEY],
   ],
   [
     "openrouter",
-    { provider: "openrouter", api_key: SENTINEL },
+    keyed("openrouter", SENTINEL, "claude-x"),
     "https://openrouter.ai/api/v1/models",
     ["Authorization", `Bearer ${SENTINEL}`],
   ],
   [
     "gateway",
-    { provider: "openai", base_url: "https://gw.example/v1", api_key: SENTINEL },
+    keyed("openai", SENTINEL, "claude-x", "https://gw.example/v1"),
     "https://gw.example/v1/models",
     ["Authorization", `Bearer ${SENTINEL}`],
   ],
-] as const)("other providers list every model their host offers [%s]", async (_, llm, url, [header, value]) => {
+] as const)("other providers list every model their host offers [%s]", async (_, login, url, [header, value]) => {
   const ids = ["claude-x", "gpt-x", "llama-4"]
   const fake = new FakeRequest(new HttpResponse(200, { data: ids.map((id) => ({ id })), has_more: false }))
-  const conn = ConnectionFile.parse({ llm_config: { ...llm, model: "claude-x" } })
-  const got = await listModels(conn, "other", { deadlineMs: 6000, request: fake.send })
+  const got = await listOf(login, "other", { deadlineMs: 6000, request: fake.send })
   expect([got.listed, got.error, got.models.map((m) => m.id)]).toEqual([true, null, ids])
   expect(fake.calls).toHaveLength(1)
   const [[method, sent, options]] = fake.calls as [[string, string, AuthRequestOptions]]
@@ -179,21 +198,12 @@ test.each([
 })
 
 test.each([
-  [
-    "vllm",
-    { provider: "vllm", model: "stub" },
-    { VLLM_BASE_URL: "http://127.0.0.1:9/v1" },
-    "http://127.0.0.1:9/v1/models",
-  ],
-  [
-    "ollama",
-    { provider: "ollama", model: "stub" },
-    { OLLAMA_BASE_URL: "http://127.0.0.1:9" },
-    "http://127.0.0.1:9/api/tags",
-  ],
-] as const)("a provider without a key lists the host its runs go to [%s]", async (_, llm, env, url) => {
+  ["vllm", "http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1/models"],
+  ["ollama", "http://127.0.0.1:9", "http://127.0.0.1:9/api/tags"],
+] as const)("a provider without a key lists the endpoint its runs go to [%s]", async (provider, endpoint, url) => {
   const fake = new FakeRequest(new HttpResponse(200, { data: [{ id: "stub" }], models: [{ name: "stub" }] }))
-  const got = await listModels(ConnectionFile.parse({ llm_config: llm, env }), "local", { request: fake.send })
+  const login: Login = { provider, credentials: null, model: "stub", endpoint }
+  const got = await listOf(login, "local", { request: fake.send })
   expect([got.listed, got.models.map((m) => m.id)]).toEqual([true, ["stub"]])
   expect(fake.calls).toHaveLength(1)
   const [[, sent, options]] = fake.calls as [[string, string, AuthRequestOptions]]
@@ -201,34 +211,14 @@ test.each([
   expect("Authorization" in options.headers).toBe(false)
 })
 
-test.each([
-  [
-    "openai",
-    { provider: "openai", base_url: "https://gw.example/v1", api_key: SENTINEL },
-    { OPENAI_BASE_URL: "https://elsewhere.example/v1" },
-  ],
-  [
-    "vllm",
-    { provider: "vllm", base_url: "https://gw.example/v1", api_key: SENTINEL },
-    { VLLM_BASE_URL: "http://127.0.0.1:9/v1" },
-  ],
-] as const)("the connections base url wins over the environment [%s]", async (_, llm, env) => {
-  const fake = new FakeRequest(new HttpResponse(200, { data: [{ id: "llama-4" }] }))
-  const conn = ConnectionFile.parse({ llm_config: { ...llm, model: "llama-4" }, env })
-  const got = await listModels(conn, "custom", { request: fake.send })
-  expect([got.listed, got.models.map((m) => m.id)]).toEqual([true, ["llama-4"]])
-  expect(fake.calls).toHaveLength(1)
-  expect(fake.calls[0]![1]).toBe("https://gw.example/v1/models")
-})
-
 test.each(["401", "403"])("a refused key says the status never the key [%s]", async (code) => {
   const status = Number(code)
   const lines: string[] = []
   const log = (line: string) => void lines.push(line)
   const fake = new FakeRequest(new HttpResponse(status, { error: { message: `bad key ${SENTINEL} ${ANTHROPIC_KEY}` } }))
-  const anthropic = ConnectionFile.parse({ llm_config: { provider: "anthropic", api_key: ANTHROPIC_KEY } })
-  for (const conn of [openai(), anthropic]) {
-    const got = await listModels(conn, "openai", { request: fake.send, log })
+  const anthropic = keyed("anthropic", ANTHROPIC_KEY, "claude-x")
+  for (const login of [openai(), anthropic]) {
+    const got = await listOf(login, "openai", { request: fake.send, log })
     expect([got.error, got.refused]).toEqual([`HTTP ${status}`, true])
     const dumped = JSON.stringify(got)
     expect(dumped).not.toContain(SENTINEL)
@@ -236,7 +226,7 @@ test.each(["401", "403"])("a refused key says the status never the key [%s]", as
     expect(dumped).not.toContain("refused")
     expect(() => ModelList.parse(got)).not.toThrow()
   }
-  const got = await listModels(azure(), "azure", { request: new FakeRequest(new HttpResponse(status, null)).send, log })
+  const got = await listOf(azure(), "azure", { request: new FakeRequest(new HttpResponse(status, null)).send, log })
   expect([got.error, got.refused]).toEqual([`HTTP ${status}`, true])
   const logged = lines.join("\n")
   expect(logged).not.toContain(SENTINEL)
@@ -244,7 +234,7 @@ test.each(["401", "403"])("a refused key says the status never the key [%s]", as
 })
 
 test("a failure that isnt a refusal isnt refused", async () => {
-  const got = await listModels(openai(), "openai", { request: new FakeRequest(new HttpResponse(500, {})).send })
+  const got = await listOf(openai(), "openai", { request: new FakeRequest(new HttpResponse(500, {})).send })
   expect([got.error, got.refused, got.listed]).toEqual(["HTTP 500", false, false])
   expect(got.models).toEqual([{ id: "gpt-5", name: null }])
 })
@@ -272,41 +262,32 @@ test.each([
     }
     const response =
       problem === "invalid response" ? new HttpResponse(200, { data: "x" }) : new Error(`refused ${SENTINEL}`)
-    const got = await listModels(openai(), "openai", { request: new FakeRequest(response).send })
+    const got = await listOf(openai(), "openai", { request: new FakeRequest(response).send })
     expect([got.error, got.refused, got.listed]).toEqual([problem, false, false])
     expect(JSON.stringify(got)).not.toContain(SENTINEL)
   },
 )
 
-test.each([
-  ["subscription", { method: "subscription", llm_config: { provider: "openai", model: "claude-x" } }],
-  // No key: runs have none either.
-  ["anthropic without a key", { llm_config: { provider: "anthropic", model: "claude-x" } }],
+test("a provider that cant list gives its own model", async () => {
   // Yian has no listing for azure.
-  ["azure", { llm_config: { provider: "azure", api_key: SENTINEL, model: "claude-x" } }],
-  [
-    "openai elsewhere",
-    {
-      llm_config: { provider: "openai", api_key: SENTINEL, model: "claude-x" },
-      env: { OPENAI_BASE_URL: "https://gw.example/v1" },
-    },
-  ],
-  [
-    "anthropic elsewhere",
-    {
-      llm_config: { provider: "anthropic", api_key: ANTHROPIC_KEY, model: "claude-x" },
-      env: { ANTHROPIC_BASE_URL: "https://gw.example" },
-    },
-  ],
-] as const)("a provider that cant list gives its own model [%s]", async (_, data) => {
   const request = never()
-  const got = await listModels(ConnectionFile.parse(data), "other", { request: request.send })
+  const got = await listOf(keyed("azure", SENTINEL, "claude-x", "https://acme.openai.azure.com"), "other", {
+    request: request.send,
+  })
   const want = { connection: "other", models: [{ id: "claude-x", name: null }], listed: false, error: null }
   expect(got as ModelListing).toEqual(want)
-  const bare = ConnectionFile.parse({ method: "subscription", llm_config: { provider: "openai" } })
-  const unnamed = await listModels(bare, "other", { request: request.send })
-  expect([unnamed.models, unnamed.listed]).toEqual([[], false])
   expect(request.calls()).toBe(0)
+})
+
+test("a connection gone from its store offers nothing, and one asked with no model is listed without one", async () => {
+  const request = never()
+  const store = await stored(openai(), "openai")
+  const gone = await listModels(store, "gone", { request: request.send })
+  expect([gone.listed, gone.error, gone.models]).toEqual([false, "the connection is gone", []])
+  expect(request.calls()).toBe(0)
+  const fake = new FakeRequest(new HttpResponse(200, { data: [{ id: "o3" }] }))
+  const bare = await listModels(store, "openai", { request: fake.send, model: null })
+  expect(bare.models.map((m) => m.id)).toEqual(["o3"])
 })
 
 // Subscriptions.
@@ -324,22 +305,20 @@ const CATALOG = new HttpResponse(200, {
   ],
 })
 
-const subscription = (model = "gpt-5.5") =>
-  ConnectionFile.parse({ method: "subscription", llm_config: { provider: "openai", model } })
-
-/** A sign-in saved in `dir` (made 0700), with fake tokens expiring in `expiresInS` seconds; returns its file. */
-async function signedIn(dir: string, expiresInS = 3600): Promise<string> {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const auth = path.join(dir, "chatgpt.auth.json")
-  const creds = new OAuthCredentials({
+/** A subscription with fake tokens expiring in `expiresInS` seconds. */
+const subscription = (expiresInS = 3600): Login => ({
+  provider: "openai",
+  credentials: new OAuthCredentials({
     accessToken: ACCESS,
     refreshToken: REFRESH,
     expiresAt: Date.now() / 1000 + expiresInS,
     accountId: "account-test",
-  })
-  await new AuthStore(auth).save("openai", creds, "gpt-5.5")
-  return auth
-}
+  }),
+  model: "gpt-5.5",
+})
+
+/** A store holding a subscription saved as `chatgpt`, its tokens expiring in `expiresInS` seconds. */
+const signedIn = (expiresInS = 3600) => stored(subscription(expiresInS), "chatgpt")
 
 /** An HTTP sender (`send`) answering each call with the next of `responses`, recording each call. */
 class Replies {
@@ -353,10 +332,10 @@ class Replies {
   }
 }
 
-test("subscription models are listed through its auth file", async () => {
-  const auth = await signedIn(path.join(tempDir(), "connections"))
+test("subscription models are listed through its store", async () => {
+  const store = await signedIn()
   const fake = new FakeRequest(CATALOG)
-  const got = await listModels(subscription(), "chatgpt", { deadlineMs: 6000, request: fake.send, authFile: auth })
+  const got = await listModels(store, "chatgpt", { deadlineMs: 6000, request: fake.send })
   expect([got.listed, got.error, got.models.map((m) => m.id)]).toEqual([true, null, ["gpt-5.5", "gpt-5.5-codex"]])
   expect(fake.calls).toHaveLength(1)
   const [[method, url, options]] = fake.calls as [[string, string, AuthRequestOptions]]
@@ -365,16 +344,11 @@ test("subscription models are listed through its auth file", async () => {
   expect(options.timeoutMs).toBeLessThanOrEqual(6000)
 })
 
-test("an expiring sign in is refreshed and each request gets the time left", async () => {
+test("an expiring sign in is refreshed and saved where runs read it", async () => {
   // Inside yian's refresh margin.
-  const auth = await signedIn(path.join(tempDir(), "connections"), 10)
+  const store = await signedIn(10)
   const replies = new Replies([new HttpResponse(200, { access_token: NEW_ACCESS, expires_in: 3600n }), CATALOG])
-  const send: AuthRequest = async (method, url, options) => {
-    const reply = await replies.send(method, url, options)
-    if (url.endsWith("/oauth/token")) await new Promise((resolve) => setTimeout(resolve, 300))
-    return reply
-  }
-  const got = await listModels(subscription(), "chatgpt", { deadlineMs: 6000, request: send, authFile: auth })
+  const got = await listModels(store, "chatgpt", { deadlineMs: 6000, request: replies.send })
   expect([got.listed, got.error]).toEqual([true, null])
   expect(replies.calls).toHaveLength(2)
   const [[, refreshUrl, refresh], [, , listing]] = replies.calls as [
@@ -384,23 +358,19 @@ test("an expiring sign in is refreshed and each request gets the time left", asy
   expect(refreshUrl).toBe("https://auth.openai.com/oauth/token")
   expect(refresh.form?.["refresh_token"]).toBe(REFRESH)
   expect(listing.headers["Authorization"]).toBe(`Bearer ${NEW_ACCESS}`)
-  expect(refresh.timeoutMs).toBeLessThanOrEqual(6000)
-  // The listing gets only what the refresh left.
-  expect(refresh.timeoutMs - listing.timeoutMs).toBeGreaterThanOrEqual(300)
-  expect(refresh.timeoutMs - listing.timeoutMs).toBeLessThan(6000)
-  // Yian saved the refreshed sign-in where runs read it.
-  expect(fs.readFileSync(auth, "utf8")).toContain(NEW_ACCESS)
+  expect(listing.timeoutMs).toBeLessThanOrEqual(6000)
+  expect(fs.readFileSync(store.path, "utf8")).toContain(NEW_ACCESS)
 })
 
 test.each([
   ["401", 401, true],
   ["500", 500, false],
 ] as const)("a subscription that cant be listed says the status never a token [%s]", async (_, status, refused) => {
-  const auth = await signedIn(path.join(tempDir(), "connections"))
+  const store = await signedIn()
   const lines: string[] = []
   const log = (line: string) => void lines.push(line)
   const fake = new FakeRequest(new HttpResponse(status, { error: `bad token ${ACCESS} ${REFRESH}` }))
-  const got = await listModels(subscription(), "chatgpt", { request: fake.send, authFile: auth, log })
+  const got = await listModels(store, "chatgpt", { request: fake.send, log })
   expect([got.listed, got.refused, got.models]).toEqual([false, refused, [{ id: "gpt-5.5", name: null }]])
   expect(got.error?.endsWith(`(HTTP ${status})`)).toBe(true)
   for (const text of [JSON.stringify(got), lines.join("\n")]) {
@@ -409,87 +379,32 @@ test.each([
   }
 })
 
-test("a subscription whose sign in file can't be used names no path", async () => {
-  const dir = path.join(tempDir(), "connections")
-  const auth = await signedIn(dir)
+test("a store that can't be used names no path", async () => {
+  const store = await signedIn()
   // Readable by others: yian's store refuses it, naming the file and the chmod that fixes it.
-  fs.chmodSync(auth, 0o644)
+  fs.chmodSync(store.path, 0o644)
   const lines: string[] = []
-  const got = await listModels(subscription(), "chatgpt", {
-    request: never().send,
-    authFile: auth,
-    log: (line) => void lines.push(line),
-  })
-  expect([got.listed, got.error, got.models]).toEqual([false, "the listing failed", [{ id: "gpt-5.5", name: null }]])
-  expect(lines).toEqual(["listing the models of connection chatgpt failed (StorageError)"])
-  expect(JSON.stringify(got) + lines.join("\n")).not.toContain(dir)
+  const got = await listModels(store, "chatgpt", { request: never().send, log: (line) => void lines.push(line) })
+  expect([got.listed, got.error, got.models]).toEqual([false, "the connection can't be read", []])
+  expect(lines).toEqual(["the store of connection chatgpt can't be read (StorageError)"])
+  expect(JSON.stringify(got) + lines.join("\n")).not.toContain(path.dirname(store.path))
+  // Asked with its model, the listing itself fails.
+  const listed = await listModels(store, "chatgpt", { request: never().send, model: "gpt-5.5", log: () => {} })
+  expect([listed.error, listed.models]).toEqual(["the listing failed", [{ id: "gpt-5.5", name: null }]])
 })
 
-test("a subscription without its sign in offers its own model", async () => {
-  const request = never()
-  const dir = path.join(tempDir(), "connections")
-  fs.mkdirSync(dir, { mode: 0o700 })
-  const got = await listModels(subscription(), "chatgpt", {
-    request: request.send,
-    authFile: path.join(dir, "gone.auth.json"),
-  })
-  expect([got.listed, got.error, got.models]).toEqual([false, "no sign-in", [{ id: "gpt-5.5", name: null }]])
-  expect(request.calls()).toBe(0)
-})
-
-test("the cache lists a subscription through its own auth file", async () => {
-  const office = path.join(tempDir(), "office")
-  fs.mkdirSync(office, { mode: 0o700 })
-  const conns = new Connections(office)
-  const creds = new OAuthCredentials({
-    accessToken: ACCESS,
-    refreshToken: REFRESH,
-    expiresAt: Date.now() / 1000 + 3600,
-    accountId: "account-test",
-  })
-  await conns.add("chatgpt", subscription(), {
-    signIn: async (auth) => {
-      await new AuthStore(auth).save("openai", creds, "gpt-5.5")
-    },
-  })
-  await conns.put("openai", openai())
-  const seen: Record<string, string | null> = {}
+test("the cache lists each connection through the office's store", async () => {
+  const conns = await connections()
+  await save(conns, "chatgpt", subscription())
+  const seen: string[] = []
   const cache = new ModelCache(conns, {
-    lister: (conn, name, { deadlineMs, authFile }) => {
-      seen[name] = authFile
-      return listModels(conn, name, { deadlineMs, request: new FakeRequest(CATALOG).send, authFile })
+    lister: (store, name, { deadlineMs }) => {
+      seen.push(store.path)
+      return listModels(store, name, { deadlineMs, request: new FakeRequest(CATALOG).send })
     },
   })
   expect((await cache.get("chatgpt")).models.map((m) => m.id)).toEqual(["gpt-5.5", "gpt-5.5-codex"])
-  await cache.get("openai")
-  expect(seen).toEqual({ chatgpt: conns.authFile("chatgpt"), openai: null })
-})
-
-test("the cache lists an office connection on a subscription through office.auth.json", async () => {
-  const office = path.join(tempDir(), "office")
-  fs.mkdirSync(path.join(office, "connections"), { recursive: true, mode: 0o700 })
-  fs.chmodSync(office, 0o700)
-  await writePrivate(
-    path.join(office, "connections", "office.json"),
-    JSON.stringify({ method: "subscription", llm_config: { provider: "openai", model: "gpt-5.5" } }),
-  )
-  const conns = new Connections(office)
-  const creds = new OAuthCredentials({
-    accessToken: ACCESS,
-    refreshToken: REFRESH,
-    expiresAt: Date.now() / 1000 + 3600,
-    accountId: "account-test",
-  })
-  await new AuthStore(conns.authFile("office")).save("openai", creds, "gpt-5.5")
-  const seen: Record<string, string | null> = {}
-  const cache = new ModelCache(conns, {
-    lister: (conn, name, { deadlineMs, authFile }) => {
-      seen[name] = authFile
-      return listModels(conn, name, { deadlineMs, request: new FakeRequest(CATALOG).send, authFile })
-    },
-  })
-  expect((await cache.get("office")).models.map((m) => m.id)).toEqual(["gpt-5.5", "gpt-5.5-codex"])
-  expect(seen).toEqual({ office: path.join(office, "connections", "office.auth.json") })
+  expect(seen).toEqual([conns.store.path])
 })
 
 test("listing returns by the deadline", async () => {
@@ -505,7 +420,7 @@ test("listing returns by the deadline", async () => {
   const start = performance.now()
   let got: Awaited<ReturnType<typeof listModels>>
   try {
-    got = await listModels(azure(), "azure", { deadlineMs: 500, request: send })
+    got = await listOf(azure(), "azure", { deadlineMs: 500, request: send })
   } finally {
     release()
     clearTimeout(cap)
@@ -624,9 +539,9 @@ class Lister {
   }
 
   readonly list = async (
-    _conn: ConnectionFile,
+    _store: ConnectionStore,
     name: string,
-    { deadlineMs }: { deadlineMs: number; authFile: string | null },
+    { deadlineMs }: { deadlineMs: number },
   ): Promise<ModelListing> => {
     this.calls.push(name)
     this.deadlines.set(name, deadlineMs)
@@ -649,17 +564,23 @@ class Lister {
   }
 }
 
+/** Saves `login` to `conns` as `name`, in place of one of that name. */
+async function save(conns: Connections, name: string, login: Login): Promise<void> {
+  const pending = await PendingLogin.create(login, name)
+  try {
+    await conns.addFrom(pending, { name, replace: true })
+  } finally {
+    pending.remove()
+  }
+}
+
 /** An office whose `office` connection holds the sentinel key, with `fast`, `slow` and `second` added. */
 async function connections(): Promise<Connections> {
   const office = path.join(tempDir(), "office")
   fs.mkdirSync(office, { mode: 0o700 })
   const conns = new Connections(office)
-  const dir = conns.ensureDir()
-  await writePrivate(
-    path.join(dir, "office.json"),
-    JSON.stringify({ llm_config: { provider: "anthropic", api_key: SENTINEL } }),
-  )
-  for (const name of ["fast", "slow", "second"]) await conns.put(name, openai())
+  await save(conns, OFFICE, keyed("anthropic", ANTHROPIC_KEY, "claude-x"))
+  for (const name of ["fast", "slow", "second"]) await save(conns, name, openai())
   return conns
 }
 
@@ -693,7 +614,7 @@ test("a failed listing or a changed connection is listed again", async () => {
   lister.gates.clear()
   expect((await cache.get("fast")).error).toBeNull()
   expect(lister.calls).toEqual(["fast", "fast"])
-  await conns.put("fast", openai("gpt-6"))
+  await save(conns, "fast", openai("gpt-6"))
   await cache.get("fast")
   expect(lister.calls).toEqual(["fast", "fast", "fast"])
 })
@@ -783,21 +704,19 @@ test("offers uses an old entry and lists a missing one", async () => {
 
 test("a listed connection offers its own model first when its host doesnt list it", async () => {
   // Anthropic lists dated ids, not the aliases that answer as well.
-  const conn = ConnectionFile.parse({
-    llm_config: { provider: "anthropic", api_key: ANTHROPIC_KEY, model: "claude-sonnet-4-5" },
-  })
+  const login = keyed("anthropic", ANTHROPIC_KEY, "claude-sonnet-4-5")
   const dated = ["claude-opus-4-1-20250805", "claude-sonnet-4-5-20250929"]
   const request = new FakeRequest(new HttpResponse(200, { data: dated.map((id) => ({ id })), has_more: false }))
-  let got = await listModels(conn, "anthropic", { request: request.send })
+  let got = await listOf(login, "anthropic", { request: request.send })
   expect([got.listed, got.models.map((m) => m.id)]).toEqual([true, ["claude-sonnet-4-5", ...dated]])
   const conns = await connections()
-  await conns.put("anthropic", conn)
-  const cache = new ModelCache(conns, { lister: (conn, name) => listModels(conn, name, { request: request.send }) })
+  await save(conns, "anthropic", login)
+  const cache = new ModelCache(conns, { lister: (store, name) => listModels(store, name, { request: request.send }) })
   expect(await cache.offers(["anthropic", "fast"], "claude-sonnet-4-5", { deadlineMs: 5000 })).toEqual(["anthropic"])
   const o3 = () => new FakeRequest(new HttpResponse(200, { data: [{ id: "o3" }] })).send
-  got = await listModels(openai("gpt-5"), "openai", { request: o3() })
+  got = await listOf(openai("gpt-5"), "openai", { request: o3() })
   expect(got.models.map((m) => m.id)).toEqual(["gpt-5", "o3"])
-  got = await listModels(openai("o3"), "openai", { request: o3() })
+  got = await listOf(openai("o3"), "openai", { request: o3() })
   expect(got.models.map((m) => m.id)).toEqual(["o3"])
 })
 
@@ -829,11 +748,14 @@ test("a host that times out in composer makes offers time out", async () => {
       requests += 1
     })
     server = started.server
-    const host = ConnectionFile.parse({
-      llm_config: { provider: "vllm", model: "gpt-5" },
-      env: { VLLM_BASE_URL: `http://127.0.0.1:${started.port}/v1` },
-    })
-    const cache = new ModelCache(conns, { lister: (_, name) => listModels(host, name, { deadlineMs: 300 }) })
+    const login: Login = {
+      provider: "vllm",
+      credentials: null,
+      model: "gpt-5",
+      endpoint: `http://127.0.0.1:${started.port}/v1`,
+    }
+    const host = await stored(login, "host")
+    const cache = new ModelCache(conns, { lister: () => listModels(host, "host", { deadlineMs: 300 }) })
     const start = performance.now()
     await expect(cache.offers(["fast"], "gpt-5", { deadlineMs: 5000 })).rejects.toBeInstanceOf(ListTimeout)
     expect(performance.now() - start).toBeLessThan(2000)
@@ -859,15 +781,12 @@ test.each([
 
 test("offers uses a kept listing of a connection that cant list", async () => {
   const conns = await connections()
-  await conns.put(
-    "other",
-    ConnectionFile.parse({ llm_config: { provider: "anthropic", api_key: SENTINEL, model: "claude-x" } }),
-  )
+  await save(conns, "other", keyed("anthropic", ANTHROPIC_KEY, "claude-x"))
   const calls: string[] = []
   const cache = new ModelCache(conns, {
-    lister: async (conn, name) => {
+    lister: async (store, name) => {
       calls.push(name)
-      return ownModels(conn, name)
+      return ownModels(store.get(name)!.model, name)
     },
   })
   await cache.get("other")
@@ -875,15 +794,15 @@ test("offers uses a kept listing of a connection that cant list", async () => {
   expect(calls).toEqual(["other"])
 })
 
-test("warm survives a connection that cant be read", async () => {
+test("warm survives a store that cant be read", async () => {
   const conns = await connections()
-  await writePrivate(path.join(conns.dir, "broken.json"), JSON.stringify({ llm_config: 1 }))
+  fs.chmodSync(conns.store.path, 0o644)
   const lines: string[] = []
   const lister = new Lister()
   const cache = new ModelCache(conns, { lister: lister.list, log: (line) => void lines.push(line) })
   await cache.warm()
-  expect(lines).toContain("connection broken can't be read; its models aren't listed ahead of time")
-  expect([...lister.calls].sort()).toEqual(["fast", "office", "second", "slow"])
+  expect(lines).toEqual(["the office's connections can't be read; no models are listed ahead of time"])
+  expect(lister.calls).toEqual([])
 })
 
 test("invalidate forgets one listing or all", async () => {
