@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { ApiKeyCredentials, HttpResponse, OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, ConnectionStore, HttpResponse, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { realScheduler, type Scheduler } from "@ngocbh/yian/platform"
 import { agentCall, agentCalls, type AgentToolResult, iterRunRecords, type RunLogEntry } from "@ngocbh/yian/run"
 import { pending } from "@ngocbh/yian/tools"
@@ -1214,6 +1214,28 @@ export const TAKE: Wait = {
 /** A `waiting` result frame of run `runId` waiting on `waits`. */
 export function waitingResult(runId: string, waits: Wait[] = [TAKE]): Record<string, unknown> {
   return { type: "result", status: "waiting", run_id: runId, output: null, failure: null, waits }
+}
+
+/** A connection as yian's model call events name it. */
+export type CalledConnection = { name: string; id: string }
+
+/** The connection `job`'s run is allowed, as a model call on it names it: its name, and its id in the job's store. */
+export function jobConnection(job: Job): CalledConnection {
+  const name = job.allow_connections[0]!
+  return { name, id: new ConnectionStore(job.connections!).get(name)!.id }
+}
+
+/** `scripted`'s run finishes a model call of `model` that used `usage`, as its worker forwards yian's
+ *  `ModelCallFinished`, on `on.connection` (by default its job's, `jobConnection`) of `on.provider`. */
+export function callFinished(
+  scripted: ScriptedWorker,
+  model: string,
+  usage: Record<string, unknown>,
+  on: { connection?: CalledConnection | null; provider?: string } = {},
+): void {
+  const connection = on.connection === undefined ? jobConnection(scripted.job) : on.connection
+  const data = { provider: on.provider ?? "vllm", model, usage, connection }
+  scripted.handlers.event(scripted.worker, { type: "event", name: "ModelCallFinished", data })
 }
 
 /** A worker a test drives in place of a process: its job, the handlers the actor gave it, each delivery sent to it,

@@ -7,7 +7,7 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { parse, stringify } from "yaml"
 import { inspectRun } from "@ngocbh/yian/run"
 import type { GatedCall, ToolSource } from "@ngocbh/yian/tools"
-import type { Message, ToolPart } from "@opencorp/protocol"
+import { type Message, OFFICE, type ToolPart } from "@opencorp/protocol"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { type ApprovalHost, ChatApprovals } from "../../../src/features/chat/approvals.ts"
 import { alwaysOption, sessionOption, YES } from "../../../src/runtime/questions/approval.ts"
@@ -312,6 +312,9 @@ test("the check runs on the office's connection, and its cost is the session's",
   const spent = usage.filter((u) => u.runId === run)
   expect(spent.map((u) => [u.model, u.usd])).toEqual([["stub", (7 * 1000 + 3 * 2000) / 1_000_000]])
   expect(usage.some((u) => u.runId === session(h, id).run_ids.at(-1))).toBe(true)
+  // The chat's calls and the check's each name the connection they ran on.
+  const office = h.office.connections.store.get(OFFICE)!.id
+  expect(usage.map((u) => u.connectionId)).toEqual(usage.map(() => office))
   expect(session(h, id).cost).toBeCloseTo(usage.reduce((sum, u) => sum + u.usd, 0), 10)
   // Its run log is the session's.
   expect(fs.existsSync(path.join(h.office.paths.sessionDir(id), "checks", `${run}.jsonl`))).toBe(true)

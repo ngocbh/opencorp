@@ -53,9 +53,11 @@ turns reasoning summaries off until it's fixed, and the office log says why.
 
 ## Prices
 
-A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price. The price
-is the connection's own, when it lists the model, else the one [models.dev](https://models.dev) lists for the
-connection's provider. A ChatGPT subscription shows its cost at OpenAI's API price, and no cost cap counts it.
+A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price on the
+connection the call ran on. The price is that connection's own, when it lists the model, else the one
+[models.dev](https://models.dev) lists for the connection's provider. A ChatGPT subscription shows its cost at OpenAI's
+API price, and no cost cap counts it. A call on a connection that has since been removed costs what models.dev lists
+for its provider, as on a key.
 
 The office ships a copy of models.dev's prices and, while it runs, refreshes it about once a day into
 `~/.opencorp/office/prices.json`. The refresh is a plain download of models.dev's public catalog and sends nothing

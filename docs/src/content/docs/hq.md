@@ -28,8 +28,9 @@ Click a node in Overview or the Timeline to see what happened in it. The page's 
 (`?node=<seq>`), so a link opens it; a link to a node Overview hides opens in the Timeline. The node view has
 these sections:
 
-- **Metadata**: its kind (agent, code, case, loop, call, start, end, …), its status, an agent's model, and when it
-  started and how long it took. A flow call or a loop shows what it came to, as its row in Overview does.
+- **Metadata**: its kind (agent, code, case, loop, call, start, end, …), its status, the model an agent's attempt
+  ran on, and when it started and how long it took. A flow call or a loop shows what it came to, as its row in
+  Overview does.
 - **Inputs**: each input the node declares, as it was bound when the node started: a memory as the run recorded
   it, and an optional input the run wasn't given as `not given`.
 - **Model calls** for an agent, or **Route** for a case: the case it took.

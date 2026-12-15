@@ -36,6 +36,7 @@ import {
   PRICES,
   PRICEY,
   TAKE,
+  callFinished,
   capGate,
   card,
   errors,
@@ -1395,8 +1396,7 @@ test("nothing the harness does touches the store after close all", async () => {
   const before = stored()
   const { worker, handlers } = workers[0]!
   // A model call over the cap, then the worker's exit: each would write had the harness not stopped.
-  const usage = { input_tokens: 6, output_tokens: 0 }
-  handlers.event(worker, { type: "event", name: "ModelCallFinished", data: { model: "stub", usage } })
+  callFinished(workers[0]!, "stub", { input_tokens: 6, output_tokens: 0 })
   handlers.exited(worker, 1)
   await Bun.sleep(50)
   expect(stored()).toBe(before)
@@ -1742,9 +1742,7 @@ test("a cap item belongs to one session even without a work item", async () => {
     }),
   )
   // A model call over the cap: the session opens its own item, not s-other's.
-  const { worker, handlers } = workers[0]!
-  const usage = { input_tokens: 6, output_tokens: 0 }
-  handlers.event(worker, { type: "event", name: "ModelCallFinished", data: { model: "stub", usage } })
+  callFinished(workers[0]!, "stub", { input_tokens: 6, output_tokens: 0 })
   await waitFor(() => capItems(h).length === 2, { what: "the cap item" })
   const mine = capItems(h).find((item) => item.id !== other.id)!
   expect(mine).toMatchObject({ status: "open", parent_id: null })

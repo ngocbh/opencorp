@@ -13,6 +13,17 @@ export interface CallUsage {
   cache_creation_tokens?: number | null
 }
 
+/** One model call as the session's cost records it: its run, its model (null when not known), its price (null when no
+ *  price list priced its model), whether it ran on a subscription, and the id of the connection it ran on (null when
+ *  it named none). */
+export interface ChargedCall {
+  runId: string
+  model: string | null
+  usd: number | null
+  subscription: boolean
+  connectionId: string | null
+}
+
 /** The price of one model call's `usage`, its cache reads and writes at the price's cache rates; null when `prices`
  *  doesn't list its model. */
 export function callUsd(

@@ -63,6 +63,13 @@ const MAX_PRICES_BYTES = 4 * 1024 * 1024
  *  provider refused one. */
 type SummaryRecord = { accepted: string[]; refused: string[] }
 
+/** What a connection's model calls count at toward the cost cap, by model, and whether it is a subscription, which pays
+ *  nothing for them (`Connections.capPrices`). */
+export interface CapPrices {
+  prices: Record<string, Price>
+  subscription: boolean
+}
+
 /** The prices file: each connection's own prices, by model, under its id. */
 const pricesSchema = z.record(z.string(), z.record(z.string(), priceSchema))
 
@@ -373,8 +380,25 @@ export class Connections {
    * no cap counts it, but its chats show what the same tokens would cost on the API: its own list over the keys'
    * lists, `office` first, over models.dev's prices for openai. A model none lists is unpriced. Rejects as `get` does.
    */
-  async capPrices(name: string): Promise<{ prices: Record<string, Price>; subscription: boolean }> {
-    const saved = this.#saved(name)
+  async capPrices(name: string): Promise<CapPrices> {
+    return this.#capPrices(this.#saved(name))
+  }
+
+  /** What a model call on the connection whose id is `id` counts at, as `capPrices` says for its name; null when no
+   *  connection has that id now: it was removed, or added again as another. Throws `ProviderError` when the store
+   *  can't be read. */
+  callPrices(id: string): CapPrices | null {
+    const saved = reading(() => this.store.list()).find((each) => each.id === id)
+    return saved === undefined ? null : this.#capPrices(saved)
+  }
+
+  /** models.dev's prices for `provider`'s models: what a call on a connection no longer here counts at, as a key's. */
+  catalogPrices(provider: unknown): Record<string, Price> {
+    return this.#catalog.prices(provider)
+  }
+
+  #capPrices(saved: SavedConnection): CapPrices {
+    const { name } = saved
     const own = this.#prices()
     const catalog = this.#catalog.prices(saved.provider)
     if (saved.method !== "subscription") return { prices: { ...catalog, ...own[saved.id] }, subscription: false }

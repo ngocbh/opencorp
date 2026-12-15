@@ -3,7 +3,6 @@
  * answers at once however long the log: its times, a flow call's or a loop's outcome, its failure, and the outputs
  * its success's commits hold. Its inputs, and a value derived from others, need a replay: that is its view (`view.ts`).
  */
-import { staticPathOf } from "@ngocbh/yian/run"
 import type { RunEvent, RunNode, RunNodeDetail, RunNodeFailure, RunNodeValue } from "@opencorp/protocol"
 import { cutReason } from "../store/store.ts"
 import { kindOf } from "./nodes.ts"
@@ -125,10 +124,10 @@ export function latestAttempt(index: Index, nodeId: string): Attempt | null {
 }
 
 /**
- * Attempt `a`'s detail from the log `path` that `index` indexes, read from its records alone: its row, model and record
- * times; for a flow call or a loop, what it came to; the outputs its success (for a flow call or a loop, what returns
- * its value) commits hold, a derived one as such, fitted as one opened record is; its route's handle whole; its
- * failure.
+ * Attempt `a`'s detail from the log `path` that `index` indexes, read from its records alone: its row, the model it
+ * bound and its record times; for a flow call or a loop, what it came to; the outputs its success (for a flow call or
+ * a loop, what returns its value) commits hold, a derived one as such, fitted as one opened record is; its route's
+ * handle whole; its failure.
  */
 export function nodeDetail(
   path: string,
@@ -155,7 +154,7 @@ export function nodeDetail(
   const endedSeq = a.status === "expanded" ? (ender?.endSeq ?? null) : a.endSeq
   return {
     node,
-    model: Object.hasOwn(index.models, staticPathOf(a.nodeId)) ? index.models[staticPathOf(a.nodeId)]! : null,
+    model: a.model,
     started_at: recordTime(path, index, a.seq),
     ended_at: endedSeq === null ? null : recordTime(path, index, endedSeq),
     outcome,

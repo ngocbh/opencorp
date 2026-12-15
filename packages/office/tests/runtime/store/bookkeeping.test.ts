@@ -30,6 +30,14 @@ test("an unpriced call is kept as one, and a session is unpriced in all its call
   expect(store.sessionUnpriced("s2")).toBe("none")
 })
 
+test("a usage row keeps the id of the connection its call ran on; none when it named none", () => {
+  const store = openStore()
+  const on = store.recordUsage({ sessionId: "s1", runId: "r1", model: "m", usd: 0.5, connectionId: "c-1" })
+  const off = store.recordUsage({ sessionId: "s1", runId: "r1", model: "m", usd: 0, unpriced: true })
+  expect([on.connectionId, off.connectionId]).toEqual(["c-1", null])
+  expect(store.listUsage("s1")).toEqual([on, off])
+})
+
 test("worker rows", () => {
   const store = openStore()
   store.recordWorker("s1", { pid: 100, pgid: 100, startTime: 1.5 })

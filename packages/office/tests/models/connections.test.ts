@@ -450,6 +450,31 @@ test("a subscription is priced from models.dev's openai prices, under the keys' 
   })
 })
 
+test("a call is priced by the id of the connection it ran on, until no connection has that id", async () => {
+  const office = officeDir()
+  writeCatalog(office, {
+    anthropic: { "claude-x": { input: 2, output: 10 } },
+    openai: { "gpt-5.5": { input: 5, output: 30 } },
+  })
+  const c = new Connections(office)
+  await save(c, OFFICE, anthropic(), { replace: true, prices: { "claude-x": { input: 7, output: 9 } } })
+  await save(c, "second", anthropic())
+  await save(c, "chatgpt", chatgpt())
+  expect(c.callPrices((await c.get(OFFICE)).id)).toEqual(await c.capPrices(OFFICE))
+  expect(c.callPrices((await c.get("chatgpt")).id)).toEqual(await c.capPrices("chatgpt"))
+  const { id } = await c.get("second")
+  expect(c.callPrices(id)).toEqual(await c.capPrices("second"))
+  // Removed, then added again under its name, it is another connection: the old id prices nothing.
+  await c.remove("second")
+  expect(c.callPrices(id)).toBeNull()
+  await save(c, "second", anthropic())
+  expect(c.callPrices(id)).toBeNull()
+  expect(c.callPrices("no-such-id")).toBeNull()
+  // models.dev's prices for a provider, which a call on a connection no longer here counts at.
+  expect(c.catalogPrices("openai")).toEqual({ "gpt-5.5": { input: 5, output: 30 } })
+  expect(c.catalogPrices("no-such-provider")).toEqual({})
+})
+
 test("a prices file that can't be read gives no own prices, logged once", async () => {
   const { lines, log } = logs()
   const office = officeDir()

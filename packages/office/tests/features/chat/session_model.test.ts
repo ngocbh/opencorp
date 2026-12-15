@@ -19,6 +19,8 @@ import {
   ACCESS,
   ASK_QUESTION,
   breakConnection,
+  type CalledConnection,
+  callFinished,
   CHAT_FLOW,
   type ChatOffice,
   card,
@@ -81,10 +83,17 @@ function recordEnvs(o: ChatOffice): Record<string, string>[] {
   return envs
 }
 
-/** Reports a model call of `model` on `scripted`'s run that took `input` and gave `output` tokens. */
-function modelCall(scripted: ScriptedWorker, model: string, input: number, output: number): void {
+/** Reports a model call of `model` on `scripted`'s run that took `input` and gave `output` tokens, on `connection`
+ *  (by default its job's). */
+function modelCall(
+  scripted: ScriptedWorker,
+  model: string,
+  input: number,
+  output: number,
+  connection?: CalledConnection | null,
+): void {
   const usage = { input_tokens: input, output_tokens: output, total_tokens: input + output }
-  scripted.handlers.event(scripted.worker, { type: "event", name: "ModelCallFinished", data: { model, usage } })
+  callFinished(scripted, model, usage, { connection })
 }
 
 /** Waits for session `sid`'s first usage row; returns its model and price. */
@@ -1435,6 +1444,7 @@ test("a connection removed as its chat starts is priced as a key", async () => {
   const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" } })
   const workers = scriptedWorker(h)
   const connections = h.office.connections
+  const second = { name: "second", id: connections.store.get("second")!.id }
   const resolve = connections.resolve.bind(connections)
   const calls: (string | null)[] = []
   connections.resolve = async (name, model) => {
@@ -1447,9 +1457,56 @@ test("a connection removed as its chat starts is priced as a key", async () => {
   const s = await h.harness.startSession("minh", h.folder, { connection: "second" })
   expect(h.store.getSession(s.id)!.connection).toBe("second")
   expect(await connections.names()).not.toContain("second")
-  modelCall(workers[0]!, "unpriced", 100_000, 0)
+  modelCall(workers[0]!, "unpriced", 100_000, 0, second)
   expect(await charged(h, s.id)).toEqual(["unpriced", 0])
   expect(h.store.listUsage(s.id).map((u) => [u.subscription, u.unpriced])).toEqual([[false, true]])
+})
+
+test("each model call counts at the prices of the connection it ran on, and its usage row names it", async () => {
+  const prices = { stub: { input: 1, output: 0 } }
+  const h = await makeHarness(await fakeLlm(), { prices, connections: { second: "stub-2" } })
+  const connections = h.office.connections
+  const second = { name: "second", id: connections.store.get("second")!.id }
+  await connections.setPrices(second.id, { "stub-2": { input: 2, output: 0 } })
+  const workers = scriptedWorker(h)
+  const s = await h.harness.startSession("minh", h.folder)
+  // The run started on office; its second call ran on another connection.
+  modelCall(workers[0]!, "stub", 1_000_000, 0)
+  modelCall(workers[0]!, "stub-2", 1_000_000, 0, second)
+  await waitFor(() => h.store.listUsage(s.id).length === 2, { what: "both charges" })
+  expect(h.store.listUsage(s.id).map((u) => [u.model, u.usd, u.connectionId])).toEqual([
+    ["stub", 1, connections.store.get(OFFICE)!.id],
+    ["stub-2", 2, second.id],
+  ])
+  expect(h.store.getSession(s.id)).toMatchObject({ cost: 3, unpriced: "none" })
+})
+
+test("a model call on a connection no longer here counts at models.dev's prices for its provider, as a key's", async () => {
+  const h = await makeHarness(await fakeLlm())
+  const providers = { openai: { "gpt-x": { input: 3, output: 0 } } }
+  fs.writeFileSync(path.join(h.office.connections.office, "prices.json"), JSON.stringify({ providers }))
+  const workers = scriptedWorker(h)
+  const s = await h.harness.startSession("minh", h.folder)
+  const gone = { name: "chatgpt", id: "c-removed" }
+  const usage = { input_tokens: 1_000_000, output_tokens: 0 }
+  callFinished(workers[0]!, "gpt-x", usage, { connection: gone, provider: "openai" })
+  expect(await charged(h, s.id)).toEqual(["gpt-x", 3])
+  expect(h.store.listUsage(s.id).map((u) => [u.subscription, u.unpriced, u.connectionId])).toEqual([
+    [false, false, "c-removed"],
+  ])
+  expect(h.logs.filter((line) => line.includes("no longer on this office"))).toHaveLength(1)
+  // Counted toward the cap like any key's call.
+  expect(h.store.getSession(s.id)!.cost).toBe(3)
+})
+
+test("a model call that names no connection is unpriced, and logged", async () => {
+  const h = await makeHarness(await fakeLlm(), { prices: { stub: { input: 1, output: 0 } } })
+  const workers = scriptedWorker(h)
+  const s = await h.harness.startSession("minh", h.folder)
+  modelCall(workers[0]!, "stub", 1_000_000, 0, null)
+  expect(await charged(h, s.id)).toEqual(["stub", 0])
+  expect(h.store.listUsage(s.id).map((u) => [u.unpriced, u.connectionId])).toEqual([[true, null]])
+  expect(h.logs.some((line) => line.includes("names no connection"))).toBe(true)
 })
 
 test("a refused key says which connection to check", async () => {

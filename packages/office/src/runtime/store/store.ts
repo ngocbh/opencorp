@@ -518,6 +518,8 @@ export interface UsageRecord {
   subscription: boolean
   /** Whether no price list priced the call's model, so `usd` is 0 whatever it spent. */
   unpriced: boolean
+  /** The id of the connection the call ran on; null when it named none. */
+  connectionId: string | null
 }
 
 /** A spawned process under its key, for the reaper. */
@@ -1725,8 +1727,8 @@ export class Store {
 
   // Usage, workers: office bookkeeping, no events.
 
-  /** Appends the price of one model call; `subscription` when it ran on one, which pays nothing for it, and `unpriced`
-   *  when no price list priced its model. */
+  /** Appends the price of one model call; `subscription` when it ran on one, which pays nothing for it, `unpriced`
+   *  when no price list priced its model, and `connectionId` the connection it ran on (none by default). */
   recordUsage(usage: {
     sessionId: string
     runId: string
@@ -1734,13 +1736,14 @@ export class Store {
     usd: number
     subscription?: boolean
     unpriced?: boolean
+    connectionId?: string | null
   }): UsageRecord {
     const at = now()
-    const { sessionId, runId, model, usd, subscription = false, unpriced = false } = usage
+    const { sessionId, runId, model, usd, subscription = false, unpriced = false, connectionId = null } = usage
     const row = this.transaction((tx) =>
       tx.get(
-        "INSERT INTO usage (at, session_id, run_id, model, usd, subscription, unpriced) VALUES (?, ?, ?, ?, ?, ?, ?) " +
-          "RETURNING id",
+        "INSERT INTO usage (at, session_id, run_id, model, usd, subscription, unpriced, connection_id) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         at,
         sessionId,
         runId,
@@ -1748,9 +1751,10 @@ export class Store {
         usd,
         subscription ? 1 : 0,
         unpriced ? 1 : 0,
+        connectionId,
       ),
     )!
-    return { id: row.id as number, at, sessionId, runId, model, usd, subscription, unpriced }
+    return { id: row.id as number, at, sessionId, runId, model, usd, subscription, unpriced, connectionId }
   }
 
   /** A session's usage rows in the order they were written. */
@@ -1767,6 +1771,7 @@ export class Store {
         usd: r.usd as number,
         subscription: r.subscription === 1,
         unpriced: r.unpriced === 1,
+        connectionId: (r.connection_id as string | null) ?? null,
       }))
   }
 
