@@ -128,7 +128,8 @@ export interface SessionHarness extends CardActor {
    *  anyone else, 409 live while it has no result, 422 not_supported for any other session. The chat harness
    *  implements it. */
   dismissResult?(sessionId: string, options: { by: string }): Promise<SessionRecord>
-  /** Switches the session's connection and model for its next turn, as `by` (the opener when null). */
+  /** Switches the session's connection and model for its next turn, as `by` (the opener when null), who must be one
+   *  of its people (`checkPeople`: 403 `not_your_chat` or `forbidden`), in a side chat its question's addressee. */
   setModel(sessionId: string, connection: string, model: string, options?: { by?: string | null }): Promise<SessionRecord>
   /** Switches the session's mode as `by`, who must be its approver (`approverOf`); throws `HarnessError` 404
    *  not_found, 409 not_live for a session whose run has ended, 403 forbidden for anyone but the approver, and 422

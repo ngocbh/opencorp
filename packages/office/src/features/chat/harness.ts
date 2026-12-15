@@ -1539,9 +1539,11 @@ export class ChatHarness implements SessionHarness {
 
   /**
    * Switches the session to `connection`/`model` as `by` (the opener when null); its next turn runs on them, and a
-   * reply already running finishes where it is. A chat keeps its run on any connection of the office, which `by`'s
-   * `/model` action tells; an SOP thread switches only among its connection's models (`SessionActor.setModel`). A
-   * model equal to the connection's own is stored as null, and the note is cleared.
+   * reply already running finishes where it is. `by` must be one of the session's people (`checkAct`: 403
+   * `not_your_chat`, or `forbidden` for a thread), and in a side chat its question's addressee (403 `forbidden`).
+   * A chat keeps its run on any connection of the office, which `by`'s `/model` action tells; an SOP thread
+   * switches only among its connection's models (`SessionActor.setModel`). A model equal to the connection's own
+   * is stored as null, and the note is cleared.
    * A live chat switches through its actor (`SessionActor.setModel`); one `starting` that no start of this harness's
    * holds has the store written, which its start reads. A Codex session's model is Codex's own.
    * 409 `not_live` or `ending` for a session that ended or is ending; 422 `unknown_connection` for a connection not
@@ -1553,6 +1555,8 @@ export class ChatHarness implements SessionHarness {
     model: string,
     { by = null }: { by?: string | null } = {},
   ): Promise<SessionRecord> {
+    if (this.store.getSession(sessionId)?.kind === "side") await this.#mayDiscuss(sessionId, by)
+    else if (by !== null) await this.#mayAct(sessionId, by, "switch the model of")
     const claude = this.#claudeFor(sessionId)
     if (claude) return claude.notSupported(sessionId)
     const codex = this.#codexFor(sessionId, notSupported)

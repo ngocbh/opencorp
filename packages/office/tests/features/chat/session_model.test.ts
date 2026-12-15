@@ -769,6 +769,40 @@ test("a chat whose connection is removed while it rests, then switched to anothe
   expect(recordOf(h, s.id)).toEqual(["third", null])
 })
 
+test("only a chat's people switch its model: anyone else is refused, and nothing of the chat changes", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2" }, files: LAN })
+  const s = await start(h)
+  const before = h.store.getSession(s.id)!
+  // lan is neither its opener nor the CEO.
+  const refused = await rejection(h.harness.setModel(s.id, "second", "stub-5", { by: "lan" }))
+  expect([refused.status, refused.code, refused.message]).toEqual([
+    403,
+    "not_your_chat",
+    expect.stringMatching(/^only @.+ may switch the model of this chat$/),
+  ])
+  const after = h.store.getSession(s.id)!
+  expect([...picked(after), after.model_by]).toEqual([...picked(before), before.model_by])
+  await h.harness.setModel(s.id, "second", "stub-5", { by: CEO })
+  expect([...picked(h.store.getSession(s.id)!), h.store.getSession(s.id)!.model_by]).toEqual(["second", "stub-5", null, CEO])
+})
+
+test("only a side chat's question's addressee switches its model", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2" }, questions: true, files: LAN })
+  fake.script(ASK_QUESTION, { content: "Quota." })
+  const { q } = await asking(h)
+  const opened = await h.office.cards!.openSide(q.id, "why?")
+  await waitFor(() => texts(h, opened.id).length === 1 && status(h, opened.id) === "idle", { what: "the side reply" })
+  const before = picked(h.store.getSession(opened.id)!)
+  const refused = await rejection(h.harness.setModel(opened.id, "second", "stub-5", { by: "lan" }))
+  expect([refused.status, refused.code, refused.message]).toEqual([403, "forbidden", `only @${q.addressee} may chat about this question`])
+  expect(picked(h.store.getSession(opened.id)!)).toEqual(before)
+  expect(before[0]).not.toBe("second")
+  await h.harness.setModel(opened.id, "second", "stub-5", { by: q.addressee })
+  expect(h.store.getSession(opened.id)!.connection).toBe("second")
+})
+
 test("a side chat switched to another connection stays in its run, linked to the card's run", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" }, questions: true })

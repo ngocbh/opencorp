@@ -10,6 +10,7 @@ import {
   MAX_IMAGE_BASE64,
   Message,
   MessagePage,
+  OFFICE,
   Session,
   SopForm,
   ThreadInboxes,
@@ -578,7 +579,7 @@ const headOf = (route: string, length: number) =>
 /** A prompt's head declaring a 2 MiB body. */
 const BIG_HEAD = headOf("prompt", 2 * 1024 * 1024)
 
-test("anyone who may chat may switch its model", async () => {
+test("a chat's people switch its model, and anyone else is refused, changing nothing", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
   const company = h.office.paths.company
@@ -592,17 +593,21 @@ test("anyone who may chat may switch its model", async () => {
   expect(started.status).toBe(200)
   const sid = (started.json() as { id: string }).id
   await waitFor(() => h.store.getSession(sid)!.status === "idle", { what: "the first turn" })
+  // ava is neither its opener nor the CEO.
   let r = await post(sock, `/sessions/${sid}/model`, { connection: "second", model: "stub-5" }, bearer(ava))
+  expect([r.status, errorOf(r)]).toEqual([403, "not_your_chat"])
+  expect([h.store.getSession(sid)!.connection, h.store.getSession(sid)!.model_by]).toEqual([OFFICE, null])
+  r = await post(sock, `/sessions/${sid}/model`, { connection: "second", model: "stub-5" }, bearer(ceo))
   expect(r.status).toBe(200)
-  const switched = r.json() as { connection: string; model: string | null; model_note: string | null }
-  expect([switched.connection, switched.model, switched.model_note]).toEqual(["second", "stub-5", null])
-  r = await post(sock, `/sessions/${sid}/model`, { connection: "gone", model: "stub-5" }, bearer(ava))
+  const switched = r.json() as { connection: string; model: string | null; model_note: string | null; model_by: string }
+  expect([switched.connection, switched.model, switched.model_note, switched.model_by]).toEqual(["second", "stub-5", null, CEO])
+  r = await post(sock, `/sessions/${sid}/model`, { connection: "gone", model: "stub-5" }, bearer(ceo))
   expect([r.status, errorOf(r)]).toEqual([422, "unknown_connection"])
   // Security: the refusal echoes nothing of the request.
   expect(r.text).not.toContain("gone")
   await fake.provider({ store: h.office.connections.store.path, name: "third", model: "stub-3" })
   breakConnection(h, "third", "connection 'third': yian won't take provider nope-provider")
-  r = await post(sock, `/sessions/${sid}/model`, { connection: "third", model: "stub-5" }, bearer(ava))
+  r = await post(sock, `/sessions/${sid}/model`, { connection: "third", model: "stub-5" }, bearer(ceo))
   expect([r.status, errorOf(r)]).toEqual([409, "connection_unusable"])
   // Security: it names the connection, never its file or what the file holds.
   expect(r.text).not.toContain(h.office.paths.home)
