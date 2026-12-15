@@ -462,7 +462,6 @@ export function RunPage(props: { id: string; inThread?: boolean }) {
                     id={detailId}
                     runId={props.id}
                     node={node()}
-                    detail={d()}
                     modal={!desktop()}
                     onClose={closeDetail}
                     returnTo={returnTo}

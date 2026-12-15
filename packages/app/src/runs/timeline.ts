@@ -15,9 +15,6 @@ export function iterationOf(nodeId: string): string | null {
   return first.includes("#") ? first : null
 }
 
-/** A node id without each segment's occurrence (`#k` or `~k`): the key of `RunDetail.models`. */
-export const staticPath = (nodeId: string) => nodeId.split("/").map((s) => s.replace(/[#~]\d+$/, "")).join("/")
-
 /** Rows for `nodes` (newest start first) and `dividers`. */
 export function timeline(nodes: RunNode[], dividers: RunDivider[]): Row[] {
   const rows: Row[] = []

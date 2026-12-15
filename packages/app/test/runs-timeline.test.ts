@@ -9,7 +9,6 @@ import {
   nodeStatus,
   overview,
   pathTo,
-  staticPath,
   takeNewest,
   timeline,
   timelineTree,
@@ -22,7 +21,6 @@ const n = (seq: number, node_id: string, over: Partial<RunNode> = {}) => ({ seq,
 
 test("a node's iteration is its first segment with an occurrence; a loop driver clone joins its iteration", () => {
   expect(["chat#12/reply", "chat~12", "chat", "m#0/a/b"].map(iterationOf)).toEqual(["chat#12", "chat#12", null, "m#0"])
-  expect(["chat~3", "chat#3/reply", "m#0/a~2/b"].map(staticPath)).toEqual(["chat", "chat/reply", "m/a/b"])
 })
 
 test("consecutive nodes of one iteration group, newest first, with dividers where their seq falls", () => {
