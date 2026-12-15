@@ -145,7 +145,7 @@ export function startInputs(
   const given = signed(loaded, inputs, handle)
   if (given instanceof SigningRefused) {
     // A person's start signs nothing, and `checkStartInputs` refuses the depth.
-    if (!employee && given.code === "unsigned_message") return { ...inputs }
+    if (!employee && (given.code === "unsigned_message" || given.code === "too_deep")) return { ...inputs }
     throw new HarnessError(422, "invalid_inputs", `the SOP ${sop}'s inputs don't fit: ${cut(given.message)}`)
   }
   // Yian gives back an input it signed nothing in as itself.
