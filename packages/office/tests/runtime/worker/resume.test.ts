@@ -119,18 +119,18 @@ test("a killed run whose provider has a key resumes with that key", async () => 
   expect(fake.authorizations().at(-1)).toBe(`Bearer ${key}`)
 })
 
-test("a not resumed advance refuses the deliveries it still holds", async () => {
+test("a not resumed advance has applied its deliveries offline first", async () => {
   const fake = await fakeLlm()
   const chat = makeJob(base(), "flows/steerable.yaml", { groups: shout("Shouts the text.") })
   await stoppedRun(fake, chat)
-  // Offline, the interrupt waits for RunResumed, which a refused advance never writes.
+  // Offline, the interrupt names the agent the stop left in flight, before the advance is refused.
   const job = advanceJob(chat, {
     groups: shout("Whispers the text."),
     deliver: [{ id: "i1", op: "interrupt", inbox: "steers", until: "turn" }],
   })
   const rec = await run(job, new Recorder(), { env: fake.env() })
   expect(rec.order).toEqual(["deliver_reply", "result"])
-  expect(rec.replies).toEqual([{ type: "deliver_reply", id: "i1", refused: "not_started" }])
+  expect(rec.replies).toEqual([{ type: "deliver_reply", id: "i1", seq: expect.any(Number), closed: [] }])
   expect(rec.outcome).toEqual({ type: "result", status: "not_resumed", run_id: "r1", error_type: "RangeError" })
 })
 
@@ -364,7 +364,7 @@ test("a run whose login was added again under its name stops on it, and a rebind
   expect(fake.authorizations().at(-1)).toBe("Bearer sk-again-0123456789")
 })
 
-test("a rebind to another kind of login is not resumed, saying why, and refuses the deliveries it holds", async () => {
+test("a rebind to another kind of login is not resumed, saying why, after its deliveries apply offline", async () => {
   const fake = await fakeLlm()
   const job = await stoppedOnSaved(fake)
   const store = new ConnectionStore(job.connections!)
@@ -380,7 +380,8 @@ test("a rebind to another kind of login is not resumed, saying why, and refuses 
     error_type: "RebindRefused",
     rebind_refused: "rebind.provider",
   })
-  expect(rec.replies).toEqual([{ type: "deliver_reply", id: "i1", refused: "not_started" }])
+  // Applied offline first, as yian answers it: this flow has no such inbox.
+  expect(rec.replies).toEqual([{ type: "deliver_reply", id: "i1", refused: "unknown_inbox" }])
   expect(fs.readFileSync(job.log, "utf8")).toBe(before)
 })
 

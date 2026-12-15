@@ -188,19 +188,6 @@ class Deliveries {
     this.#pump()
   }
 
-  /** Only for a held queue: applies the first `n` queued deliveries one at a time, each answered as usual, while
-   *  the queue stays held; the rest wait for `open()`. */
-  async applyFirst(n: number): Promise<void> {
-    const first = this.#queue.splice(0, n)
-    this.#busy = true
-    try {
-      for (const queued of first) await this.#run(queued)
-    } finally {
-      this.#busy = false
-      this.#pump()
-    }
-  }
-
   /** Resolves once nothing is queued or being applied and every reply is written; on a held queue with deliveries
    *  queued, only after `open()` or `refuse()`. */
   async drained(): Promise<void> {
@@ -1076,13 +1063,10 @@ async function runJob(
       await deliveries.drained()
       return { run_id: job.run_id, output: null, ...waitingFields(log) }
     }
-    if (status === "stopped" || status === "crashed") {
-      // Offline, an interrupt or close finds no agent to cut, so it and everything after waits for RunResumed;
-      // the ones before it reach the log before the resumed run replays it.
-      const cut = job.deliver.findIndex((delivery) => delivery.op === "interrupt" || delivery.op === "close")
-      await deliveries.applyFirst(cut === -1 ? job.deliver.length : cut)
-    } else if (status !== "running") {
-      // A waiting run reads its deliveries when it wakes, and an ended one refuses them; no RunResumed comes.
+    if (status !== "running") {
+      // A waiting run reads its deliveries when it wakes, and an ended one refuses them; no RunResumed comes. Offline,
+      // an interrupt names the agents a stopped run left in flight on its inbox, which stop when they run again, and
+      // one that never made its call asks for no connection: so an Esc frees a turn stuck on a login that is gone.
       deliveries.open()
       await deliveries.drained()
     }

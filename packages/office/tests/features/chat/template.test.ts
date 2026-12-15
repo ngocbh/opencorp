@@ -3,6 +3,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { inspectRun } from "@ngocbh/yian/run"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { readFlow } from "../../../src/company/flow_yaml.ts"
@@ -440,6 +441,38 @@ test("a /model action moves the next fold and reply to another connection, in th
   expect(a.requests()).toEqual([])
   expect(b.requests().map((request) => request.model)).toEqual(["stub-b", "stub-b"])
   expect(summarizes(b, 0)).toBe(true)
+})
+
+test("Esc frees a turn whose fold can't bind its connection, before its call, and the next turn folds on the new choice", async () => {
+  const a = await fakeLlm()
+  const b = await fakeLlm()
+  b.script({ content: "SUMMARY-OF-TURN-0" }, { content: "From b." })
+  const store = path.join(tempDir(), "auth.json")
+  const onA = await a.provider({ store, name: "a" })
+  await b.provider({ store, name: "b", model: "stub-b" })
+  const job = await waitingChat(a, "chat", { history: LONG }, {
+    job: { llm_config: onA.llm_config, connections: store, allow_connections: ["a", "b"] },
+  })
+  // a's login goes: the turn's fold can't bind it, so the run stops at the fold's start, before any model call.
+  await new ConnectionStore(store).remove("a")
+  const stuck = await advance(job, a, [send("s1", "next")])
+  const fault = { code: "provider.connection_missing", connection: "a" }
+  expect(stuck.outcome).toMatchObject({ type: "error", connection_fault: fault })
+  // Esc's interrupts, on the inboxes the fold and the reply steer from, end the fold before it binds, its summary
+  // null, and the reply before its own call: the turn keeps its history unfolded and ends.
+  const stop = (inbox: string) => ({ id: `cut-${inbox}`, op: "interrupt", inbox, until: "turn" }) as const
+  const stopped = await advance(job, a, [stop("messages"), stop("fold_stop")])
+  const cut = (node: string) => succeeded(stopped, node).map((done) => [done.interrupted, done.output])
+  expect(cut("chat#0/context/compacted/folded/summarize")).toEqual([[true, null]])
+  expect(cut("chat#0/reply")).toEqual([[true, null]])
+  expect(waitingAt(stopped)).toEqual(["chat#1/heard"])
+  // The next turn's fold is a new start, on the connection a /model action chose, and so is its reply.
+  const rec = await advance(job, b, [chose("m1", "stub-b", "ngocbh", "b"), send("s2", "two")])
+  expect(a.requests()).toEqual([])
+  expect(b.requests().map((request) => request.model)).toEqual(["stub-b", "stub-b"])
+  expect(summarizes(b, 0)).toBe(true)
+  expect(String(requestMessages(b, 0).at(-1)!.content)).toStartWith('{"previous_summary":""}\n')
+  expect(waitingAt(rec)).toEqual(["chat#2/heard"])
 })
 
 test("a long history folds on the model a /model action chose", async () => {
