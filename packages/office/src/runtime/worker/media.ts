@@ -1,5 +1,7 @@
 /** The media files of a worker's run: a message's images written or copied into the run's `media` folder before it is
  *  sent, since yian refuses a message holding media inline and its log keeps only the reference. */
+import fs from "node:fs"
+import path from "node:path"
 import { copyRunMedia, FileRef, writeRunMedia } from "@ngocbh/yian/run"
 import { errorName } from "./rpc.ts"
 
@@ -18,7 +20,7 @@ export interface Stored {
 
 type Part = Record<string, unknown>
 
-/** What the model reads in place of a history image whose file is gone. */
+/** What the model reads in place of an image whose file is gone. */
 const GONE = "[image unavailable: its file is gone]"
 
 /** `event`'s parts when it is a message with parts, else null. */
@@ -34,6 +36,16 @@ function heldFile(part: Part): boolean {
 
 /** The run's `FileRef` for `file`, a media part's `file` as JSON or as a `FileRef`. */
 const fileRef = (file: unknown) => new FileRef(file as ConstructorParameters<typeof FileRef>[0])
+
+/** `event` without its images whose files are gone from the run whose log is `from`, a note for each ahead of its other
+ *  parts, since a chat shows a message's last text as what its person wrote; `event` itself when none is gone. */
+export function noteGone(event: unknown, from: string): unknown {
+  const parts = partsOf(event)
+  const gone = (part: Part) => heldFile(part) && !fs.existsSync(path.join(path.dirname(from), fileRef(part.file).uri))
+  const notes = (parts ?? []).filter(gone).map(() => ({ type: "text", text: GONE }))
+  if (parts === null || notes.length === 0) return event
+  return { ...(event as object), parts: [...notes, ...parts.filter((part) => !gone(part))] }
+}
 
 /**
  * The media of the run at `log`. Each file of another run is copied in once, so a send whose files were copied ahead

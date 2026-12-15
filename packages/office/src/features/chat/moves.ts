@@ -1,9 +1,10 @@
 /** What a chat's folder keeps for the next office start: the moves of its unread messages between its inbox and its
  *  queue that may not have finished, the run whose cost cap's cut took people's messages back that may not have gone
- *  back yet, and whether Esc holds its background notes. */
+ *  back yet, what waits for a fresh run held at the cost cap, and whether Esc holds its background notes. */
 import fs from "node:fs"
 import path from "node:path"
 import { z } from "zod"
+import { DeliveryBy } from "../../runtime/worker/job.ts"
 import { replaceFile } from "../../util/private_files.ts"
 
 /**
@@ -79,6 +80,80 @@ export function writeTakenBack(folder: string, runId: string | null): void {
   }
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
   replaceFile(folder, TAKEN_BACK, JSON.stringify({ run_id: runId }))
+}
+
+/** A message answered `queued` before any run had it, since the fresh run that takes it is held at the cost cap: when
+ *  it was sent, and its `send`, whose `key` tells whether a run has it since, and whose images are files of the run
+ *  whose log is `from`. */
+const HeldSend = z.strictObject({
+  at: z.string().min(1),
+  inbox: z.string().min(1),
+  event: z.unknown(),
+  key: z.string().min(1),
+  by: DeliveryBy.optional(),
+  from: z.string().min(1),
+})
+
+/** What waits for a fresh run held at the chat's cost cap: the messages no run has (`sends`), in the order they were
+ *  sent, and `seed`, the fresh run `run_id` that is still to get what run `from` never read (`Seed.hold`), so one that
+ *  stops before is replaced from `from` again, null when none is. Once the chat `ended` over its cap with that fresh
+ *  run held, which no run's end may say, its transcript shows what waited as never sent. */
+const Held = z.strictObject({
+  sends: z.array(HeldSend),
+  seed: z.strictObject({ run_id: z.string().min(1), from: z.string().min(1) }).nullable(),
+  ended: z.boolean().default(false),
+})
+export type Held = z.output<typeof Held>
+export type HeldSend = z.output<typeof HeldSend>
+
+/** The file in a session's folder that holds its `Held`. */
+const HELD = "held.json"
+
+/** A record of nothing that waits. */
+export function nothingHeld(): Held {
+  return { sends: [], seed: null, ended: false }
+}
+
+/** A session's `Held` file holds something else. */
+export class HeldDamaged extends Error {
+  override name = "HeldDamaged"
+}
+
+/** What waits for a held fresh run, as session folder `folder` records it; nothing when there is no record. Throws
+ *  `HeldDamaged` when the file holds something else, and what reading it throws: the record may be whole. */
+export function readHeld(folder: string): Held {
+  let text: string
+  try {
+    text = fs.readFileSync(path.join(folder, HELD), "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return nothingHeld()
+    throw error
+  }
+  try {
+    return Held.parse(JSON.parse(text))
+  } catch {
+    throw new HeldDamaged()
+  }
+}
+
+/** Renames the damaged record of session folder `folder`, which may still hold people's messages, so no new one
+ *  replaces it; returns its new path. Only the actor does, as the record's only writer. */
+export function setHeldAside(folder: string): string {
+  const file = path.join(folder, HELD)
+  const aside = `${file}.${Date.now()}`
+  fs.renameSync(file, aside)
+  return aside
+}
+
+/** Records in session folder `folder` what waits for a held fresh run; with nothing, removes the record. The actor is
+ *  its only writer. */
+export function writeHeld(folder: string, held: Held): void {
+  if (held.sends.length === 0 && held.seed === null && !held.ended) {
+    fs.rmSync(path.join(folder, HELD), { force: true })
+    return
+  }
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
+  replaceFile(folder, HELD, JSON.stringify(held))
 }
 
 /** The file in a session's folder that says Esc holds its background notes. */

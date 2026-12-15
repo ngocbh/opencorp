@@ -39,7 +39,7 @@ import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import { CEO } from "../../server/helpers.ts"
 import { person, TASK_SOP } from "../../company/helpers.ts"
-import { readMoves, readTakenBack, writeMoves, writeTakenBack } from "../../../src/features/chat/moves.ts"
+import { readHeld, readMoves, readTakenBack, writeMoves, writeTakenBack } from "../../../src/features/chat/moves.ts"
 import { advanceJob, run as runJob } from "../../runtime/worker/helpers.ts"
 import { fold } from "../codex/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -645,10 +645,11 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     sentMessage: (sessionId, runId, seq) => o.transcript.sentMessage(sessionId, runId, seq),
     send: (runId, seq) => o.transcript.send(runId, seq),
     withdrawn: (runId, inbox, seq) => o.transcript.withdrawn(runId, inbox, seq),
+    sends: (runId) => o.transcript.sends(runId),
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
-    unsent: (sessionId, runId, messages, why, options) => o.transcript.unsent(sessionId, runId, messages, why, options),
+    unsent: (...args) => o.transcript.unsent(...args),
   }
 }
 
@@ -868,7 +869,7 @@ test("a message that loses the question to a card answer is the next message", a
   expect(o.office.store.getQuestionByCall(callId)!.status).toBe("stale")
 })
 
-test("a message the office signs for a run, refused because the run holds its key, is one the run has; a person's isn't", async () => {
+test("a message refused because the run holds its key, the office's for a run or a person's, is one the run has", async () => {
   const o = await chatOffice(await fakeLlm())
   const workers = scriptedWorker(o)
   const actor = makeActor(o, await newSession(o))
@@ -878,7 +879,7 @@ test("a message the office signs for a run, refused because the run holds its ke
   await waitFor(() => deliveries.length === 1, { what: "the thread's end" })
   handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, refused: "key_reused" })
   expect(await taken).toBe(true)
-  // Any other refusal, and the same one of a person's message, is a refusal.
+  // Any other refusal is one.
   const closed = actor.takeFromThread("Again.", { key: "ask:q1", by: { kind: "run", name: "review r1", run: "R1" } })
   await waitFor(() => deliveries.length === 2, { what: "the thread's question" })
   handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[1]!.id, refused: "inbox_closed" })
@@ -886,7 +887,7 @@ test("a message the office signs for a run, refused because the run holds its ke
   const typed = actor.prompt("hello")
   await waitFor(() => deliveries.length === 3, { what: "the person's message" })
   handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[2]!.id, refused: "key_reused" })
-  await expect(typed).rejects.toMatchObject({ status: 422, code: "refused" })
+  expect(await typed).toBe("queued")
 })
 
 /** A started actor on scripted workers whose first worker's run asked `ASKED` on call `c1`. */
@@ -1646,10 +1647,11 @@ async function movingChat(o: ChatOffice) {
     send: (runId, seq) => (seq === 7 ? { inbox: "messages", by: CEO, state: "unread" } : o.transcript.send(runId, seq)),
     withdrawn: (_runId, inbox, seq) =>
       logged.taken && inbox === "messages" && seq === 7 ? { message: ROME, by: CEO } : null,
+    sends: (runId) => o.transcript.sends(runId),
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
-    unsent: (sessionId, runId, messages, why, options) => o.transcript.unsent(sessionId, runId, messages, why, options),
+    unsent: (...args) => o.transcript.unsent(...args),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()
@@ -3603,7 +3605,7 @@ test("after a raise while a delivering worker runs esc reaches it after the send
   await cut
 })
 
-test("end over the cap in the start window stops the run and refuses the held message", async () => {
+test("end over the cap in the start window stops the run and keeps the held message as not sent", async () => {
   const o = await chatOffice(await fakeLlm())
   const { workers, actor, runId, sid } = await cappedStart(o)
   const first = workers[0]!
@@ -3616,7 +3618,11 @@ test("end over the cap in the start window stops the run and refuses the held me
   first.handlers.exited(first.worker, 1)
   await waitFor(() => status(o, sid) === "ended", { what: "the end" })
   expect(o.office.store.getRun(runId)?.endReason).toBe(ENDED_OVER_CAP)
-  expect(await sent).toBe("409 not_live")
+  expect(await sent).toBe("queued")
+  expect(readHeld(o.office.paths.sessionDir(sid))).toMatchObject({
+    sends: [{ event: { parts: [{ text: "hi" }] }, by: { name: CEO } }],
+    ended: true,
+  })
   await waitFor(() => workers.length === 2, { what: "the cancel job" })
   expect(o.jobs.slice(1)).toMatchObject([{ run_id: runId, advance: false, deliver: [{ op: "cancel" }] }])
 })
@@ -3793,7 +3799,7 @@ test("a reply that fails over the cost cap holds its fresh run until the cap is 
     .toEqual([false])
 })
 
-test("end while the fresh run of a failed reply is held closes it without a model call", async () => {
+test("end while the fresh run of a failed reply is held starts no fresh run and calls no model", async () => {
   const fake = await fakeLlm()
   fake.script({ error: 500, hold: true })
   const o = await chatOffice(fake)
@@ -3801,8 +3807,9 @@ test("end while the fresh run of a failed reply is held closes it without a mode
   const requests = fake.requests().length
   await actor.end()
   await waitFor(() => status(o, sid) === "ended", { what: "the end" })
-  expect(o.jobs.slice(before)).toMatchObject([{ kind: "chat", deliver: CLOSES }])
-  expect(o.office.store.getRun(actor.runId!)?.replacesRunId).toBe(old)
+  await actor.stopped
+  expect(o.jobs.slice(before)).toEqual([])
+  expect(actor.runId).toBe(old)
   expect(fake.requests()).toHaveLength(requests)
 })
 
