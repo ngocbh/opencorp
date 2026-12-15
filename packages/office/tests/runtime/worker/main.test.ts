@@ -12,6 +12,7 @@ import {
   type RunLogEntry,
 } from "@ngocbh/yian/run"
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { OFFICE } from "@opencorp/protocol"
 import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { type Channel, ChannelClosed, type Frame } from "../../../src/runtime/worker/channel.ts"
 import { groupSpecs, type Job, type JobInput, STOP_REASON } from "../../../src/runtime/worker/job.ts"
@@ -613,15 +614,20 @@ test("the stubs of an event drop its values and keep what the office reads", () 
   ])
 })
 
-test("an auth store refusal at run start reaches the office without its path", async () => {
+test("a store refusal at run start reaches the office without its path", async () => {
   const fake = await fakeLlm()
   const dir = tempDir()
-  const auth = path.join(dir, "chatgpt.auth.json")
+  const auth = path.join(dir, "auth.json")
   fs.writeFileSync(auth, "{}")
   // Readable by others: yian's store refuses it, naming the file and the chmod that fixes it.
   fs.chmodSync(auth, 0o644)
   const lines = captureStderr()
-  const rec = await run(makeJob(base()), new Recorder(), { env: { ...fake.env(), YIAN_AUTH_FILE: auth } })
+  const job = makeJob(base(), undefined, {
+    llm_config: { connection: OFFICE, ...LLM_CONFIG },
+    connections: auth,
+    allow_connections: [OFFICE],
+  })
+  const rec = await run(job, new Recorder(), { env: fake.env() })
   expect(rec.outcome).toMatchObject({ type: "error", message: `AuthError: ${SIGN_IN_UNUSABLE}` })
   expect(lines).toContain("opencorp __worker: the connection's sign-in can't be used (StorageError)")
   expect(JSON.stringify(rec.outcome) + lines.join("\n")).not.toContain(dir)

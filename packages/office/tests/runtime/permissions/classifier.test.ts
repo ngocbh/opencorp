@@ -26,15 +26,15 @@ import {
   timedOut,
 } from "../../../src/runtime/permissions/classifier.ts"
 import type { CheckInput, Verdict } from "../../../src/runtime/permissions/policy.ts"
-import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
+import { LLM_CONFIG, savedProvider, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { decode } from "../../../src/runtime/worker/codec.ts"
-import { parseJob } from "../../../src/runtime/worker/job.ts"
+import { connectionFields, parseJob } from "../../../src/runtime/worker/job.ts"
 import type { Worker } from "../../../src/runtime/worker/spawn.ts"
 import { tempDir } from "../../helpers.ts"
 import { fakeLlm } from "../../features/chat/helpers.ts"
 import { openStore } from "../store/helpers.ts"
-import { makeRegistry, recordFrames } from "../worker/helpers.ts"
+import { FAKE_ENV_CONNECTION, makeRegistry, recordFrames } from "../worker/helpers.ts"
 
 /** `verdict` without the run that made it, which each test names when it matters. */
 const plain = ({ run: _run, ...verdict }: Verdict): Omit<Verdict, "run"> => verdict
@@ -56,10 +56,13 @@ const live = () => new AbortController().signal
 
 type Fake = Awaited<ReturnType<typeof fakeLlm>>
 
-/** The office's connection on the fake, with `api_key` when given. */
+/** The office's connection on the fake, keyed `apiKey` when given, saved in a store of its own. */
 function connection(fake: Fake, apiKey?: string): () => Promise<CheckModel> {
-  const llm_config = apiKey ? { ...LLM_CONFIG, api_key: apiKey } : { ...LLM_CONFIG }
-  return async () => ({ llm_config, env: fake.env() })
+  const saved = fake.provider({ apiKey })
+  return async () => {
+    const { llm_config, store } = await saved
+    return { llm_config: llm_config!, env: {}, store }
+  }
 }
 
 /** A runner that runs the flow in this process as a `classify` worker does (`runClassify`), in the connection's env
@@ -77,6 +80,7 @@ function inProcess(model: () => Promise<CheckModel>, logDir: string): CheckRunne
       flow: "classify_command.yaml",
       log: path.join(logDir, `${runId}.jsonl`),
       llm_config: connection.llm_config,
+      ...connectionFields(connection.store),
       inputs: { ...input },
     })
     try {
@@ -413,9 +417,11 @@ test("the check's own retry limit wins over the connection's env", async () => {
     server.close()
   })
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
+  const saved = await savedProvider({ ...LLM_CONFIG, endpoint: url, credentials: null })
   const model = async () => ({
-    llm_config: { ...LLM_CONFIG },
-    env: { VLLM_BASE_URL: url, YIAN_MODEL_RETRIES: "6" },
+    llm_config: saved.llm_config!,
+    env: { YIAN_MODEL_RETRIES: "6" },
+    store: saved.store,
   })
   const logDir = path.join(tempDir(), "checks")
   const check = new Check({ run: inProcess(model, logDir), record: async () => {} })
@@ -450,6 +456,8 @@ test("the worker stops its own run at its deadline and reports a timeout", async
     flow: "classify_command.yaml",
     log: path.join(dir, "r1.jsonl"),
     llm_config: LLM_CONFIG,
+    connections: null,
+    allow_connections: [FAKE_ENV_CONNECTION],
     inputs: { ...MAKE },
   })
   const started = performance.now()
@@ -660,7 +668,7 @@ test("the run log of each check is kept in the log folder", async () => {
   expect(fs.readFileSync(path.join(logDir, `${records[1]!.runId}.jsonl`), "utf8")).toContain("ls -R /-9b1")
 })
 
-test("a classify job runs the flow in a worker, with the key only in the job", async () => {
+test("a classify job runs the flow in a worker, with the key only in its store", async () => {
   const fake = await fakeLlm()
   fake.script(answer("run", "builds the project"))
   const frames = recordFrames()
@@ -685,9 +693,7 @@ test("a classify job runs the flow in a worker, with the key only in the job", a
     `classify-${records[0]!.runId}`,
     path.join(logDir, `${records[0]!.runId}.jsonl`),
   ])
-  const holding = frames.filter((frame) => frame.includes(SENTINEL))
-  expect(holding).toHaveLength(1)
-  expect((decode(holding[0]!) as Frame).type).toBe("start")
+  expect(frames.filter((frame) => frame.includes(SENTINEL))).toEqual([])
   const result = frames.map((frame) => decode(frame) as Frame).find((frame) => frame.type === "result")
   expect(result).toEqual({
     type: "result",

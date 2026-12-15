@@ -13,10 +13,13 @@ import { SEED_FILE } from "../../../src/features/questions/side.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
 import { FORGED_HISTORY, git, NOTES_SOP, person, REVIEW_SOP, STEADY_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
+import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import {
   card,
   errors,
+  type FakeLogin,
   fakeLlm,
+  fakeLogin,
   fromThread,
   type HarnessOffice,
   interrupts,
@@ -646,11 +649,21 @@ function openaiOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   return makeHarness(fake, { files: FILES, llmConfig: openaiAt(fake), connections: { other: "gpt-5.5" } })
 }
 
-/** Writes the office connection as `llm_config` on the fake, and tells the office it changed. */
-async function connect(h: HarnessOffice, fake: { env(): Record<string, string> }, llm_config: unknown): Promise<void> {
-  const provider = { llm_config, env: fake.env(), prices: {} }
-  await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
+/** Saves the office connection as `login` on the fake, and tells the office it changed. */
+async function connect(h: HarnessOffice, fake: FakeLLM, login: FakeLogin): Promise<void> {
+  await h.office.connections.store.add(OFFICE, fakeLogin(fake, login))
   await h.harness.connectionsChanged()
+}
+
+/** The office's store of connections as it is now; the function it returns puts it back, as restoring a copy of its
+ *  file does, ids and all, and tells the office it changed. */
+function kept(h: HarnessOffice): () => Promise<void> {
+  const file = h.office.connections.store.path
+  const bytes = fs.readFileSync(file)
+  return async () => {
+    await writePrivate(file, bytes)
+    await h.harness.connectionsChanged()
+  }
 }
 
 test("a key rotation and a summary-setting change both advance the thread's run, which keeps the request it recorded", async () => {
@@ -680,8 +693,8 @@ test("an endpoint change pauses the thread on its person with a note, until the 
   const h = await openaiOffice(fake)
   const thread = await start(h, "review", { change: "PR 12" })
   await rested(h, thread.id)
-  const moved = openaiAt(fake, { base_url: "http://127.0.0.1:9/v1" })
-  await connect(h, fake, moved)
+  const back = kept(h)
+  await connect(h, fake, openaiAt(fake, { base_url: "http://127.0.0.1:9/v1" }))
   await until(h, thread.id, "waiting")
   const paused = h.store.getSession(thread.id)!
   expect(paused.waiting_on).toEqual(["ngocbh"])
@@ -690,7 +703,7 @@ test("an endpoint change pauses the thread on its person with a note, until the 
   // It takes no message while it is paused: its run can't go on.
   expect(await refusal(h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" }))).toEqual([409, "paused"])
   expect(await refusal(h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" }))).toEqual([409, "paused"])
-  await connect(h, fake, openaiAt(fake))
+  await back()
   await rested(h, thread.id)
   expect(h.store.getSession(thread.id)!.model_note).toBeNull()
   expect(await h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" })).toBe("turn")
@@ -727,7 +740,7 @@ test("a model that refuses a reasoning summary mid-run fails the thread, and new
   expect(notice).toContain("reasoning.summary")
   expect(notice).toEndWith(NO_SUMMARIES)
   expect(h.store.getSession(thread.id)!.run_ids).toHaveLength(1)
-  expect(h.office.connections.asksSummary(openaiAt(fake))).toBe(false)
+  expect(h.office.connections.asksSummary({ connection: OFFICE, provider: "openai", model: "gpt-5.5" })).toBe(false)
 })
 
 // The view: a thread has no transcript; its run is read by the run reader.
@@ -955,7 +968,7 @@ test("a per-turn thread's model goes on whatever the summary record says later a
   await rested(h, steady.id)
   await h.harness.setModel(steady.id, OFFICE, "gpt-5.4", { by: "ngocbh" })
   // The office now asks one of the two models for a summary and not the other: a chat would move to a fresh run.
-  await h.office.connections.refuseSummaries({ ...openaiAt(fake), model: "gpt-5.4" })
+  await h.office.connections.refuseSummaries({ connection: OFFICE, provider: "openai", model: "gpt-5.4" })
   await h.harness.connectionsChanged()
   expect(status(h, steady.id)).toBe("idle")
   expect(await h.harness.prompt(steady.id, "go", { by: "ngocbh" })).toBe("turn")
@@ -971,6 +984,7 @@ test("a thread paused when the office stops is paused again at restore, and goes
   const h = await openaiOffice(fake)
   const thread = await start(h, "review", { change: "PR 12" })
   await rested(h, thread.id)
+  const back = kept(h)
   await connect(h, fake, openaiAt(fake, { base_url: "http://127.0.0.1:9/v1" }))
   await until(h, thread.id, "waiting")
   const note = h.store.getSession(thread.id)!.model_note
@@ -978,7 +992,7 @@ test("a thread paused when the office stops is paused again at restore, and goes
   await h.harness.restore()
   expect(h.store.getSession(thread.id)!).toMatchObject({ status: "waiting", waiting_on: ["ngocbh"], model_note: note })
   expect(await refusal(h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" }))).toEqual([409, "paused"])
-  await connect(h, fake, openaiAt(fake))
+  await back()
   await rested(h, thread.id)
   expect(h.store.getSession(thread.id)!.model_note).toBeNull()
   expect(await h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" })).toBe("turn")

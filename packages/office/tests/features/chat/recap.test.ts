@@ -57,10 +57,20 @@ const long = (k: number) => [message(`u${k}`.padEnd(11_000, "u")), said(`a${k}`)
 const sent = (turn: Record<string, unknown>[]): Sent[] =>
   turn.map((m) => ({ role: String(m.role), content: (m.parts as { text: string }[])[0]!.text }))
 
-/** The messages of each request `fake` got: the summarizer's, or the replies'. */
+/** The messages of each request `fake` got: the summarizer's, or the replies', each user turn of a reply on its own.
+ *  Yian's vLLM client joins the user turns in a row into one message, a blank line between them, and no turn these
+ *  tests send holds a blank line. */
 function requests(fake: FakeLLM, of: "folds" | "replies"): Sent[][] {
   const all = fake.requests().map((request) => request.messages as Sent[])
-  return all.filter(([system]) => String(system!.content).startsWith(SUMMARIZER) === (of === "folds"))
+  const picked = all.filter(([system]) => String(system!.content).startsWith(SUMMARIZER) === (of === "folds"))
+  if (of === "folds") return picked
+  return picked.map((messages) =>
+    messages.flatMap((m) =>
+      m.role === "user" && typeof m.content === "string"
+        ? m.content.split("\n\n").map((content) => ({ ...m, content }))
+        : [m],
+    ),
+  )
 }
 
 /** How many of `messages` hold a summary's message. */

@@ -4,10 +4,13 @@
 import { onTestFinished } from "bun:test"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { loadFlow, tool } from "@ngocbh/yian"
 import { advance, type BeforeToolCall, interrupt, logJson, release, runFlow, runLogPath } from "@ngocbh/yian/run"
+import { ApiKeyCredentials, ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { pending } from "@ngocbh/yian/tools"
+import { OFFICE } from "@opencorp/protocol"
 import { SCHEMA } from "../../../src/runtime/runs/reader.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 
@@ -42,6 +45,8 @@ export function runStarted(
     tools: {},
     tool_groups: {},
     yian_version: yianVersion,
+    // An office run is given its own connections, never the user's saved ones.
+    own_connections: true,
   })
 }
 
@@ -262,7 +267,7 @@ export async function realRun(
   const log = runLogPath(path.join(dir, "runs"), runId)
   const env = (name: string) => fake?.env()[name]
   const model = fake ? { llmConfig: LLM_CONFIG } : {}
-  const result = await runFlow(loaded, inputs, { log, runId, numWorkers: 0, env, ...model })
+  const result = await runFlow(loaded, inputs, { log, runId, numWorkers: 0, env, ...model, connections: false })
   if (result.status !== "succeeded") throw new Error(`the run ended ${result.status}`)
   return { log, codeRoot: dir }
 }
@@ -350,6 +355,26 @@ const HEADER = "x-team-token"
 /** The organization the failed run names: a setting, which a view shows. */
 export const RUN_ORG = "org-acme-research"
 
+/** What `ConnectionStore.add` saves. */
+type ConnectionInput = Parameters<ConnectionStore["add"]>[1]
+
+/** Runs `run` with `connections`, the path of a fresh store holding only connection `name`, saved as `login`; the
+ *  store is removed once `run` settles. */
+async function onConnection<T>(
+  name: string,
+  login: ConnectionInput,
+  run: (connections: string) => Promise<T>,
+): Promise<T> {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "opencorp-run-store-"))
+  const file = path.join(folder, "auth.json")
+  try {
+    await new ConnectionStore(file).add(name, login)
+    return await run(file)
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true })
+  }
+}
+
 /** A host tool `name` taking `{topic}` and answering `<name>:<topic>`. */
 function topicTool(name: string) {
   return tool({
@@ -382,17 +407,20 @@ export async function gatedRun(fake: FakeLLM, runsDir: string, runId: string): P
     held.push(call.callId)
     return pending()
   }
-  const env = (name: string) => fake.env()[name]
+  const env = () => undefined
   const log = runLogPath(runsDir, runId)
-  const headers = { [HEADER]: RUN_HEADER }
-  const llmConfig = { ...LLM_CONFIG, api_key: RUN_KEY, headers }
-  const options = { log, runId, numWorkers: 0, env, tools, beforeToolCall, llmConfig }
-  const first = await runFlow(await loadFlow(TOOLS_FLOW), { topic: "owls" }, options)
-  if (first.status !== "waiting" || held.length !== 1) throw new Error(`the gated run is ${first.status}, not held`)
-  await release(log, held[0]!, { note: "approved by @ngocbh" })
-  const done = await advance({ log, tools, beforeToolCall, env, apiKey: RUN_KEY, headers })
-  if (done.status !== "succeeded") throw new Error(`the gated run ended ${done.status}: ${done.failure?.message}`)
-  return log
+  const credentials = new ApiKeyCredentials(RUN_KEY, { [HEADER]: RUN_HEADER })
+  const login = { ...fake.login(), credentials }
+  return onConnection(OFFICE, login, async (connections) => {
+    const llmConfig = { connection: OFFICE }
+    const options = { log, runId, numWorkers: 0, env, tools, beforeToolCall, llmConfig, connections }
+    const first = await runFlow(await loadFlow(TOOLS_FLOW), { topic: "owls" }, options)
+    if (first.status !== "waiting" || held.length !== 1) throw new Error(`the gated run is ${first.status}, not held`)
+    await release(log, held[0]!, { note: "approved by @ngocbh" })
+    const done = await advance({ log, tools, beforeToolCall, env, connections })
+    if (done.status !== "succeeded") throw new Error(`the gated run ended ${done.status}: ${done.failure?.message}`)
+    return log
+  })
 }
 
 /**
@@ -402,28 +430,35 @@ export async function gatedRun(fake: FakeLLM, runsDir: string, runId: string): P
  */
 export async function failedRun(fake: FakeLLM, runsDir: string, runId: string): Promise<string> {
   const log = runLogPath(runsDir, runId)
-  const llmConfig = {
+  const login = {
     provider: "openai",
     model: "gpt-5",
-    base_url: `${fake.baseUrl}/v1`,
+    endpoint: fake.endpoint,
     organization: RUN_ORG,
-    api_key: RUN_KEY,
-    headers: { [HEADER]: RUN_HEADER },
+    credentials: new ApiKeyCredentials(RUN_KEY, { [HEADER]: RUN_HEADER }),
   }
-  const result = await runFlow(await loadFlow(STEERED_FLOW), { message: "Hi." }, {
-    log,
-    runId,
-    numWorkers: 0,
-    env: () => undefined,
-    llmConfig,
+  return onConnection("openai", login, async (connections) => {
+    const result = await runFlow(await loadFlow(STEERED_FLOW), { message: "Hi." }, {
+      log,
+      runId,
+      numWorkers: 0,
+      env: () => undefined,
+      llmConfig: { connection: "openai" },
+      connections,
+    })
+    if (result.status !== "failed") throw new Error(`the run on OpenAI ended ${result.status}`)
+    return log
   })
-  if (result.status !== "failed") throw new Error(`the run on OpenAI ended ${result.status}`)
-  return log
 }
 
-/** Records run `runId` of STEERED_FLOW at `<runsDir>/<runId>/log.jsonl` on `llmConfig`, an OpenAI connection on
- *  `fake`'s Responses API, and returns the log. */
-export async function openaiRun(llmConfig: Record<string, unknown>, runsDir: string, runId: string): Promise<string> {
+/** Records run `runId` of STEERED_FLOW at `<runsDir>/<runId>/log.jsonl` on `llmConfig`, which names an OpenAI
+ *  connection on `fake`'s Responses API in store `connections`, and returns the log. */
+export async function openaiRun(
+  llmConfig: Record<string, unknown>,
+  connections: string,
+  runsDir: string,
+  runId: string,
+): Promise<string> {
   const log = runLogPath(runsDir, runId)
   const result = await runFlow(await loadFlow(STEERED_FLOW), { message: "Hi." }, {
     log,
@@ -431,6 +466,7 @@ export async function openaiRun(llmConfig: Record<string, unknown>, runsDir: str
     numWorkers: 0,
     env: () => undefined,
     llmConfig,
+    connections,
   })
   if (result.status !== "succeeded") throw new Error(`the run on OpenAI ended ${result.status}`)
   return log
@@ -449,6 +485,7 @@ export async function interruptedRun(fake: FakeLLM, runsDir: string, runId: stri
     numWorkers: 0,
     env,
     llmConfig: LLM_CONFIG,
+    connections: false,
   })
   await fake.waitForRequests(asked + 1)
   await interrupt(log, "notes")

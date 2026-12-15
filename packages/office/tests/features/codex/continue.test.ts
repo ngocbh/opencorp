@@ -1,6 +1,4 @@
 /** Continuing an ended Codex session: a new row on the same thread, resumed. */
-import fs from "node:fs"
-import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { realPath } from "../../../src/runtime/sandbox/policy.ts"
@@ -144,7 +142,8 @@ test("continuing an older stretch counts only its own tokens", async () => {
 test("a continued session keeps the connection its debrief runs on", async () => {
   const h = makeCodex()
   h.office.connections.ensureDir()
-  fs.writeFileSync(path.join(h.office.connections.dir, "second.json"), "{}", { mode: 0o600 })
+  const local = { provider: "vllm", model: "stub", endpoint: "http://127.0.0.1:9/v1", credentials: null }
+  await h.office.connections.store.add("second", local)
   const old = (await h.sessions.startSession("minh", h.workspace, { openedBy: "ngocbh", connection: "second" })).id
   await waitFor(() => status(h, old) === "idle", { what: "the load" })
   expect(h.store.getSession(old)!.connection).toBe("second")

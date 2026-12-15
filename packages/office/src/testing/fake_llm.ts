@@ -5,7 +5,7 @@ import http from "node:http"
 import type { AddressInfo } from "node:net"
 import os from "node:os"
 import path from "node:path"
-import { ConnectionStore } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { OFFICE } from "@opencorp/protocol"
 import type { Login } from "../models/connections.ts"
 import { Provider } from "../models/provider.ts"
@@ -16,6 +16,31 @@ export const LLM_CONFIG: Readonly<{ provider: "vllm"; model: "stub" }> = Object.
 })
 /** yian (like the OpenAI SDK) retries 5xx replies; this header turns that off. */
 export const NO_RETRY: Readonly<{ "x-should-retry": "false" }> = Object.freeze({ "x-should-retry": "false" })
+
+/** What `ConnectionStore.add` saves. */
+export type ConnectionInput = Parameters<ConnectionStore["add"]>[1]
+
+/**
+ * `login` saved as connection `name` (`office` by default) in the Yian store at `store` (made, in a private folder,
+ * when missing), or else in a store of its own in a fresh private temp folder; and what a run on it gets, as
+ * `Connections.resolve` gives it (with no reasoning summary). Runs given the store reach only its logins.
+ */
+export async function savedProvider(
+  login: ConnectionInput,
+  options: { store?: string; name?: string } = {},
+): Promise<Provider> {
+  const { name = OFFICE } = options
+  let file = options.store
+  if (file === undefined) file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "opencorp-fake-llm-")), "auth.json")
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const { connection } = await new ConnectionStore(file).add(name, login)
+  return Provider.parse({
+    llm_config: { connection: name, provider: connection.provider, model: connection.model },
+    store: file,
+    id: connection.id,
+    method: connection.method,
+  })
+}
 
 export interface ScriptedToolCall {
   name: string
@@ -149,9 +174,10 @@ export class FakeLLM {
     return `${this.baseUrl}/v1`
   }
 
-  /** This server as a login: provider `vllm` at `endpoint`, with no key, on `model`. */
-  login(model: string = LLM_CONFIG.model): Login {
-    return { provider: LLM_CONFIG.provider, credentials: null, model, endpoint: this.endpoint }
+  /** This server as a login: provider `vllm` at `endpoint`, on `model`, with `apiKey` as its key, or none. */
+  login(model: string = LLM_CONFIG.model, apiKey?: string): Login {
+    const credentials = apiKey === undefined ? null : new ApiKeyCredentials(apiKey)
+    return { provider: LLM_CONFIG.provider, credentials, model, endpoint: this.endpoint }
   }
 
   /** What `opencorp init --provider-stdin` reads to save this server as the office's connection. */
@@ -160,23 +186,14 @@ export class FakeLLM {
   }
 
   /**
-   * This server saved as connection `name` (`office` by default) on `model`, in the Yian store at `store` (made, in
-   * a private folder, when missing), or else in a store of its own in a fresh private temp folder; and what a run on
-   * it gets, as `Connections.resolve` gives it. Runs given the store reach this server, and no other login.
+   * This server saved as connection `name` (`office` by default) on `model`, with key `apiKey` or none, in the Yian
+   * store at `store` (made, in a private folder, when missing), or else in a store of its own in a fresh private temp
+   * folder; and what a run on it gets, as `Connections.resolve` gives it. Runs given the store reach this server, and
+   * no other login.
    */
-  async provider(options: { store?: string; name?: string; model?: string } = {}): Promise<Provider> {
-    const { name = OFFICE, model = LLM_CONFIG.model } = options
-    let file = options.store
-    if (file === undefined) file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "opencorp-fake-llm-")), "auth.json")
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-    const store = new ConnectionStore(file)
-    const { connection } = await store.add(name, this.login(model))
-    return Provider.parse({
-      llm_config: { connection: name, provider: connection.provider, model },
-      store: file,
-      id: connection.id,
-      method: connection.method,
-    })
+  async provider(options: { store?: string; name?: string; model?: string; apiKey?: string } = {}): Promise<Provider> {
+    const { store, name, model = LLM_CONFIG.model, apiKey } = options
+    return savedProvider(this.login(model, apiKey), { store, name })
   }
 
   /** Queues replies, in order. */

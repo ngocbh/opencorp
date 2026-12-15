@@ -8,16 +8,17 @@ import type { AddressInfo } from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { HttpResponse } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, HttpResponse, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { realScheduler, type Scheduler } from "@ngocbh/yian/platform"
 import { agentCall, agentCalls, type AgentToolResult, iterRunRecords, type RunLogEntry } from "@ngocbh/yian/run"
 import { pending } from "@ngocbh/yian/tools"
 import { type LiveEvent, type Message, now, OFFICE, Session, WorkItem } from "@opencorp/protocol"
-import { ConnectionFile } from "../../../src/models/connections.ts"
 import { ChatHarness } from "../../../src/features/chat/harness.ts"
 import type { SopStarter } from "../../../src/features/chat/sop_start.ts"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
-import { type Lister, ModelCache, ownModels } from "../../../src/models/models.ts"
+import { type Lister, ModelCache } from "../../../src/models/models.ts"
+import type { Connections } from "../../../src/models/connections.ts"
+import { type Price, Provider, ProviderError } from "../../../src/models/provider.ts"
 import { mainSpec, type RunSpec, sopFlow } from "../../../src/features/chat/run_spec.ts"
 import { EmployeeTerminal } from "../../../src/features/chat/terminal.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
@@ -34,8 +35,13 @@ import { Monitor } from "../../../src/runtime/permissions/monitor.ts"
 import { Answers } from "../../../src/runtime/questions/ask.ts"
 import { SecretStore } from "../../../src/runtime/secrets.ts"
 import { newId, type QuestionRecord, type SessionRecord, type Store, type WorkItemRecord } from "../../../src/runtime/store/store.ts"
-import { FakeLLM, LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
+import {
+  type ConnectionInput,
+  FakeLLM,
+  LLM_CONFIG,
+  type ScriptedReply,
+  savedProvider,
+} from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { type Delivery, Job, type JobInput } from "../../../src/runtime/worker/job.ts"
 import { MemoryHost, type MemoryRequest } from "../../../src/runtime/worker/memory_host.ts"
@@ -44,7 +50,7 @@ import type { Worker, WorkerRegistry } from "../../../src/runtime/worker/spawn.t
 import type { Result, RunOptions } from "../../../src/runtime/sandbox/run.ts"
 import { WorkspaceTools } from "../../../src/tools/workspace.ts"
 import { baseFiles, person } from "../../company/helpers.ts"
-import { CEO, makeOffice } from "../../server/helpers.ts"
+import { CEO, makeOffice, ownListing } from "../../server/helpers.ts"
 import { type Codex, makeCodex } from "../codex/helpers.ts"
 import { type Claude, makeClaude } from "../claude/helpers.ts"
 import { goldenPolicy } from "../../runtime/sandbox/helpers.ts"
@@ -140,6 +146,92 @@ function jwt(account = "account-test"): string {
 }
 
 export const ACCESS = jwt()
+
+/** A connection on the fake as a test names it: its provider (`vllm` by default), model (`stub`), `api_key` (none)
+ *  and `base_url` (the fake's endpoint). */
+export interface FakeLogin {
+  provider?: string
+  model?: string
+  api_key?: string
+  base_url?: string
+}
+
+/** `login` as a login Yian saves. */
+export function fakeLogin(fake: FakeLLM, login: FakeLogin = {}): ConnectionInput {
+  const { provider = LLM_CONFIG.provider, model = LLM_CONFIG.model, api_key: key, base_url = fake.endpoint } = login
+  return { provider, model, endpoint: base_url, credentials: key === undefined ? null : new ApiKeyCredentials(key) }
+}
+
+/** Where a worker's calls to chatgpt.com go in a test: nowhere. */
+const NO_NETWORK = { HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9" }
+
+/** Saves subscription `name` of `o`'s office on model `gpt-sub`, signed in with fake tokens good for a year, with its
+ *  own `prices`; returns its id. A subscription's runs go to chatgpt.com, so a worker on it is spawned with proxies
+ *  that lead nowhere. */
+export async function subscribe(
+  o: { office: { connections: Connections } },
+  name = "chatgpt",
+  prices: Record<string, Price> = {},
+): Promise<string> {
+  const connections = o.office.connections
+  const credentials = new OAuthCredentials({
+    accessToken: ACCESS,
+    refreshToken: REFRESH,
+    expiresAt: Date.now() / 1000 + 365 * 86400,
+    accountId: "account-test",
+  })
+  const { connection } = await connections.store.add(name, { provider: "openai", credentials, model: "gpt-sub" })
+  if (Object.keys(prices).length) await connections.setPrices(connection.id, prices)
+  const resolve = connections.resolve
+  connections.resolve = async (n, model) => {
+    const provider = await resolve.call(connections, n, model)
+    return provider.id === connection.id ? Provider.parse({ ...provider, env: NO_NETWORK }) : provider
+  }
+  return connection.id
+}
+
+/** Saves `o`'s connection `name` (`office` by default) on `fake` again, on `model`, as another login under a new id,
+ *  as removing it and adding it back does: no run started on it goes on, and the next run call starts a fresh one. */
+export async function resave(
+  o: { office: { connections: Connections } },
+  fake: FakeLLM,
+  name: string = OFFICE,
+  model?: string,
+): Promise<void> {
+  const store = o.office.connections.store
+  await store.remove(name)
+  await fake.provider({ store: store.path, name, model, apiKey: "sk-new-key-3f1a" })
+}
+
+/** Makes connection `name` of `o`'s office one that can't be read or used, as a store Yian can't read makes every
+ *  connection: reading or resolving it rejects with `ProviderError`, saying `why`. Returns the undo. */
+export function breakConnection(
+  o: { office: { connections: Connections } },
+  name: string,
+  why = `connection '${name}' can't be read`,
+): () => void {
+  const connections = o.office.connections
+  const { get, resolve } = connections
+  connections.get = async (n) => {
+    if (n === name) throw new ProviderError(why)
+    return get.call(connections, n)
+  }
+  connections.resolve = async (n, model) => {
+    if ((n ?? OFFICE) === name) throw new ProviderError(why)
+    return resolve.call(connections, n, model)
+  }
+  return () => {
+    connections.get = get
+    connections.resolve = resolve
+  }
+}
+
+/** Makes the office's default connection of `o` one that can't be read, as a store Yian can't read makes it. */
+export function unreadDefault(o: { office: { connections: Connections } }): void {
+  o.office.connections.default = async () => {
+    throw new ProviderError("the office's connections can't be read")
+  }
+}
 
 export const USERCODE = new HttpResponse(200, { device_auth_id: "device-1", user_code: "ABCD-EFGH", interval: 1n })
 export const PENDING = new HttpResponse(403, { error: "pending" })
@@ -720,7 +812,7 @@ export interface ChatOffice {
 
 /**
  * An office over the base company with the template's chat flow (and `files` on top), its `office` connection on
- * `fake` (`llmConfig`, the fake's env, `prices`), each of `connections` (name to model) added on `fake` too, the
+ * `fake` (`fakeLogin(fake, llmConfig)`, and `prices`), each of `connections` (name to model) added the same way, the
  * company `defaults` merged in, and a registry whose `spawn` is wrapped to record, hold, fail or follow each spawn.
  * Its actors share one `Hooks`, `Answers`, `Transcript` and `LiveRelay`, and a run spec from `mainSpec`, its flow's
  * shape attached, over a
@@ -742,8 +834,8 @@ export async function chatOffice(
     codexInstrument,
   }: {
     files?: Record<string, unknown>
-    prices?: Record<string, unknown>
-    llmConfig?: Record<string, unknown>
+    prices?: Record<string, Price>
+    llmConfig?: FakeLogin
     defaults?: Record<string, unknown>
     groups?: Record<string, Record<string, OfficeTool>>
     office?: (files: Record<string, unknown>) => Office
@@ -772,10 +864,11 @@ export async function chatOffice(
     lives.push(event)
     publishLive(event)
   }
-  const provider = { llm_config: { ...llmConfig }, env: fake.env(), prices }
-  await writePrivate(path.join(office.connections.dir, "office.json"), JSON.stringify(provider))
+  const file = office.connections.store.path
+  const saved = await savedProvider(fakeLogin(fake, llmConfig), { store: file })
+  if (Object.keys(prices).length) await office.connections.setPrices(saved.id!, prices)
   for (const [name, model] of Object.entries(connections)) {
-    await office.connections.put(name, ConnectionFile.parse({ llm_config: { ...llmConfig, model }, env: fake.env() }))
+    await savedProvider(fakeLogin(fake, { ...llmConfig, model }), { store: file, name })
   }
   const kinds: string[] = []
   const jobs: Job[] = []
@@ -1210,10 +1303,10 @@ export function scriptedWorker(o: ChatOffice): ScriptedWorker[] {
 /** A lister that gives each connection in `listings` (name to model ids) as listed, and any other connection only
  *  its configured model; it never reaches the network. */
 export function listed(listings: Record<string, string[]>): Lister {
-  return async (conn, name) =>
+  return async (store, name, options) =>
     Object.hasOwn(listings, name)
       ? { connection: name, models: listings[name]!.map((id) => ({ id, name: null })), listed: true, error: null }
-      : ownModels(conn, name)
+      : ownListing(store, name, options)
 }
 
 /**

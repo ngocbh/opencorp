@@ -423,20 +423,21 @@ test("a run's model calls are on the allowlist, behind sign-in, for this office'
     await fake.close()
   }
   const anonymous = await web(hq)
-  for (const target of [`/api/runs/${runId}/calls?node=writer`, `/api/runs/${runId}/calls/writer/1`]) {
+  for (const target of [`/api/runs/${runId}/calls?node=writer`, `/api/runs/${runId}/calls/writer/2`]) {
     const r = await anonymous.get(target)
     expect([r.status, (r.json() as Body).error]).toEqual([401, "sign_in_required"])
   }
   const client = await signedIn(hq)
   const list = await client.get(`/api/runs/${runId}/calls`, { query: { node: "writer" } })
   expect([list.status, (list.json() as { calls: unknown[] }).calls.length]).toEqual([200, 2])
-  const r = await client.get(`/api/runs/${runId}/calls/writer/1`)
+  // The writer's first call is its second step: the agent's start records its model config first.
+  const r = await client.get(`/api/runs/${runId}/calls/writer/2`)
   expect(r.status).toBe(200)
   expect(RunCall.parse(r.json()).tool_results.find((t) => t.name === "save")!.release_note).toBe("approved by @ngocbh")
   expect([r.text.includes(RUN_KEY), r.text.includes(RUN_HEADER)]).toEqual([false, false])
   // No HEAD: HQ's GET catch-all answers it, as any method HQ doesn't serve.
-  expect((await client.request("HEAD", `/api/runs/${runId}/calls/writer/1`)).status).toBe(404)
-  for (const target of [`/api/runs/${stray}/calls/writer/1`, `/api/runs/${stray}/calls?node=writer`]) {
+  expect((await client.request("HEAD", `/api/runs/${runId}/calls/writer/2`)).status).toBe(404)
+  for (const target of [`/api/runs/${stray}/calls/writer/2`, `/api/runs/${stray}/calls?node=writer`]) {
     const refused = await client.get(target)
     expect([refused.status, (refused.json() as Body).error]).toEqual([404, "not_found"])
   }

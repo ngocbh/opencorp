@@ -24,8 +24,8 @@ import type { Office } from "../../../src/server/office.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
 import { register } from "../../../src/features/questions/extension.ts"
 import * as fc from "../../../src/testing/fake_codex.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
 import {
+  breakConnection,
   fakeLlm,
   makeHarness,
   noWorkersLeft,
@@ -579,7 +579,8 @@ const headOf = (route: string, length: number) =>
 const BIG_HEAD = headOf("prompt", 2 * 1024 * 1024)
 
 test("anyone who may chat may switch its model", async () => {
-  const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" } })
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
   const company = h.office.paths.company
   addHuman(company, "ava")
   const ava = newToken()
@@ -599,8 +600,8 @@ test("anyone who may chat may switch its model", async () => {
   expect([r.status, errorOf(r)]).toEqual([422, "unknown_connection"])
   // Security: the refusal echoes nothing of the request.
   expect(r.text).not.toContain("gone")
-  const bad = { llm_config: { provider: "nope-provider", model: "stub-3" } }
-  await writePrivate(path.join(h.office.connections.dir, "third.json"), JSON.stringify(bad))
+  await fake.provider({ store: h.office.connections.store.path, name: "third", model: "stub-3" })
+  breakConnection(h, "third", "connection 'third': yian won't take provider nope-provider")
   r = await post(sock, `/sessions/${sid}/model`, { connection: "third", model: "stub-5" }, bearer(ava))
   expect([r.status, errorOf(r)]).toEqual([409, "connection_unusable"])
   // Security: it names the connection, never its file or what the file holds.

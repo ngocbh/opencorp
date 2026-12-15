@@ -17,8 +17,16 @@ import {
 import { GitProfileStore, ProfileConflict } from "../../../src/company/profile.ts"
 import { MANAGER_FLOW } from "../../../src/features/chat/run_spec.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
-import { fakeLlm, makeHarness, OFFICE_FLOWS, running, status, texts } from "../chat/helpers.ts"
+import {
+  breakConnection,
+  fakeLlm,
+  makeHarness,
+  OFFICE_FLOWS,
+  running,
+  status,
+  texts,
+  unreadDefault,
+} from "../chat/helpers.ts"
 import { company, git } from "../../company/helpers.ts"
 import { CEO, request, served } from "../../server/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -343,7 +351,7 @@ test("the profile manager stores the default", async () => {
 test("the profile manager says when the default cant be read", async () => {
   const fake = await fakeLlm()
   const h = await managerHarness(fake)
-  await writePrivate(path.join(h.office.connections.dir, "_default.json"), "[]")
+  unreadDefault(h)
   fake.script({ content: "Hello." })
   const s = await h.harness.startManager("minh", "Hi.")
   expect([s.connection, s.model, s.model_note]).toEqual([
@@ -359,8 +367,9 @@ test("the profile manager says when the default cant be read", async () => {
 test("the profile manager says when the default cant be used", async () => {
   const fake = await fakeLlm()
   const h = await managerHarness(fake)
-  await writePrivate(path.join(h.office.connections.dir, "third.json"), "{not json")
+  await fake.provider({ store: h.office.connections.store.path, name: "third", model: "stub-3" })
   await h.office.connections.setDefault("third")
+  breakConnection(h, "third")
   fake.script({ content: "Hello." })
   const s = await h.harness.startManager("minh", "Hi.")
   expect([s.connection, s.model, s.model_note]).toEqual([

@@ -16,7 +16,7 @@ import { Identity, identityPath, writeIdentity } from "../../../src/runtime/auth
 import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import { ChatHarness } from "../../../src/features/chat/harness.ts"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
-import { Provider } from "../../../src/models/provider.ts"
+import { storePath } from "../../../src/models/connections.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { HANDLER_WAIT_MS, trackRequests } from "../../../src/server/http.ts"
@@ -45,7 +45,6 @@ import { OFFICE_STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { SCHEMA } from "../../../src/runtime/runs/reader.ts"
 import { latestVersion } from "../../../src/runtime/store/migrate.ts"
 import { Store, newId } from "../../../src/runtime/store/store.ts"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { OfficePaths } from "../../../src/util/home.ts"
 import { InstrumentRecord, readRecord } from "../../../src/tools/terminal/record.ts"
 import { EXIT_GRACE_MS, RegistryClosed, WorkerRegistry } from "../../../src/runtime/worker/spawn.ts"
@@ -650,8 +649,8 @@ test("a bad provider file fails sessions resumed at start but the office starts"
   fs.mkdirSync(path.join(dir, "office", "connections"), { recursive: true, mode: 0o700 })
   fs.chmodSync(path.join(dir, "office"), 0o700)
   fs.writeFileSync(path.join(dir, "office", "hq.json"), '{"tcp": false}')
-  // Not private: loading the provider refuses it.
-  fs.writeFileSync(path.join(dir, "office", "connections", "office.json"), "{}", { mode: 0o644 })
+  // Not private: Yian refuses the store.
+  fs.writeFileSync(storePath(path.join(dir, "office")), "{}", { mode: 0o644 })
   const out = collect()
   const git = recordingGit(tempDir()).git
   office = buildOffice(new OfficePaths(dir), { environ: testEnviron(tempDir()), tools: { git }, guards: {}, write: out.write })
@@ -969,7 +968,7 @@ test("build office checks a model in a worker of its registry", async () => {
   const office = buildOffice(new OfficePaths(home()), { environ: testEnviron(tempDir()), tools: { git: rec.git }, guards: {}, write: collect().write })
   try {
     await office.start()
-    const provider = Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: key }, env: fake.env() })
+    const provider = await fake.provider({ apiKey: key })
     fake.script({ content: "OK" })
     expect(await office.checkModel(provider)).toBeNull()
     expect(fake.authorizations()).toEqual([`Bearer ${key}`])
@@ -1090,7 +1089,7 @@ test("build office updates the run index when a worker exits", async () => {
   await office.start()
   // After the start, so its own update isn't counted.
   const update = spyOn(office.runIndex, "update")
-  const provider = Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: "sk-test-index-0b7e" }, env: fake.env() })
+  const provider = await fake.provider({ apiKey: "sk-test-index-0b7e" })
   fake.script({ content: "OK" })
   expect(await office.checkModel(provider)).toBeNull()
   await waitFor(() => update.mock.calls.length > 0, { what: "a run index update on the worker's exit" })
@@ -1112,7 +1111,7 @@ test("build office prunes pins when a worker exits", async () => {
   await office.start()
   // After the start, so its own prune isn't counted.
   const prune = spyOn(office, "prunePins")
-  const provider = Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: "sk-test-prune-4c1d" }, env: fake.env() })
+  const provider = await fake.provider({ apiKey: "sk-test-prune-4c1d" })
   fake.script({ content: "OK" })
   expect(await office.checkModel(provider)).toBeNull()
   await waitFor(() => prune.mock.calls.length > 0, { what: "a pin prune on the worker's exit" })

@@ -23,6 +23,7 @@ import {
   listModels,
   ModelCache,
   ModelListError,
+  type Listing,
   type ModelListing,
   ownModels,
   providerModels,
@@ -55,7 +56,7 @@ async function stored(login: Login, name: string): Promise<ConnectionStore> {
 }
 
 /** `login` listed as connection `name`, saved alone in a store. */
-async function listOf(login: Login, name: string, options: ListOptions = {}): Promise<ModelListing> {
+async function listOf(login: Login, name: string, options: ListOptions = {}): Promise<Listing> {
   return listModels(await stored(login, name), name, options)
 }
 

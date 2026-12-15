@@ -1849,7 +1849,7 @@ export class ChatHarness implements SessionHarness {
     return new Live(runs)
   }
 
-  /** Closes each parked worker whose connection was removed, re-keyed or edited (`SessionActor.connectionsChanged`);
+  /** Closes each parked worker whose connection was removed, replaced or edited (`SessionActor.connectionsChanged`);
    *  resolves once those have exited. Never rejects. */
   async connectionsChanged(): Promise<void> {
     await Promise.all([...this.#actors.values()].map((actor) => actor.connectionsChanged()))
@@ -2114,11 +2114,11 @@ export class ChatHarness implements SessionHarness {
   }
 
   /**
-   * The default connection, and why it is `office` instead (null when it isn't): `_default.json` can't be read, or the
-   * connection it names can't be resolved (its file is unreadable, or a subscription has no sign-in). Checked on every
-   * new chat, as `_default.json` itself is read on every one; resolving reads local files only. The name logged and
-   * noted has passed the connection name check, as every name `default()` returns does; the error's own text, which
-   * can hold file paths, is never.
+   * The default connection, and why it is `office` instead (null when it isn't): the store can't be read, or the
+   * connection it names can't be resolved (a subscription has no sign-in, say). Checked on every new chat, as the
+   * store itself is read on every one; resolving reads local files only. The name logged and noted has passed the
+   * connection name check, as every name `default()` returns does; the error's own text, which can hold file paths,
+   * is never.
    */
   async #default(): Promise<[string, string | null]> {
     let name: string
@@ -2126,7 +2126,7 @@ export class ChatHarness implements SessionHarness {
       name = await this.office.connections.default()
     } catch (error) {
       if (!(error instanceof ProviderError)) throw error
-      // The spawn never reads _default.json, so nothing else would say why chats left the default.
+      // The spawn never reads the store's default, so nothing else would say why chats left it.
       this.log("the office's default connection can't be read; new chats take office as the default")
       return [OFFICE, UNREAD_DEFAULT]
     }

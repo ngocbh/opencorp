@@ -6,7 +6,7 @@ import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import type { Scheduler } from "@ngocbh/yian/platform"
 import { iterRunRecords, staticPathOf } from "@ngocbh/yian/run"
-import { type LiveEvent, type Message, type RunUpdated, WorkItem, now } from "@opencorp/protocol"
+import { type LiveEvent, type Message, OFFICE, type RunUpdated, WorkItem, now } from "@opencorp/protocol"
 import * as moves from "../../../src/features/chat/moves.ts"
 import type { Delivery } from "../../../src/runtime/worker/job.ts"
 import { INTERRUPTED_CALL, SessionActor } from "../../../src/features/chat/session_actor.ts"
@@ -18,7 +18,6 @@ import { PING } from "../../../src/runtime/bus.ts"
 import { CARD_CLOSED, COULDNT_START, ENDED_OVER_CAP, WORKER_STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { LIVE, type SessionRecord, type WorkItemRecord, newId } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { type OfficeTool, SIGN_IN_UNUSABLE } from "../../../src/runtime/worker/rpc.ts"
 import type { Worker } from "../../../src/runtime/worker/spawn.ts"
@@ -41,12 +40,14 @@ import {
   card,
   errors,
   fakeLlm,
+  fakeLogin,
   free,
   interrupts,
   livingWorkers,
   makeHarness,
   noWorkersLeft,
   replyRunning,
+  resave,
   runLog,
   running,
   scriptedWorker,
@@ -1163,14 +1164,14 @@ test("a chat starts on the picked connection and stores the connections own mode
 
 test("a provider error at start fails the session", async () => {
   const h = await makeHarness(await fakeLlm())
-  const file = path.join(h.office.connections.dir, "office.json")
-  fs.chmodSync(file, 0o644) // not private: the connection is refused
+  const file = h.office.connections.store.path
+  fs.chmodSync(file, 0o644) // not private: the store is refused
   const ended = endings(h)
   const error = await rejection(h.harness.startSession("minh", h.folder))
   const [s, ...rest] = h.store.listSessions()
   expect(rest).toEqual([])
   expect([error.status, error.code]).toEqual([500, "start_failed"])
-  // The provider error names the connection's file: it goes to the office log, not to the caller.
+  // The provider error names the store's file: it goes to the office log, not to the caller.
   expect(error.message).toBe(`session ${s!.id} failed to start: its connection can't be used; see the office log`)
   expect(h.logs.some((line) => line.includes(file) && line.includes("private"))).toBe(true)
   expect(s!.status).toBe("failed")
@@ -1796,7 +1797,7 @@ function keyed(fake: FakeLLM) {
   return makeHarness(fake, { llmConfig: { ...LLM_CONFIG, api_key: SENTINEL } })
 }
 
-test("the model key goes to the job llm config not its env", async () => {
+test("the model key stays in the store: the job names the store and its connection, and neither it nor the env holds the key", async () => {
   const h = await keyed(await fakeLlm())
   const envs: unknown[] = []
   const spawn = h.registry.spawn.bind(h.registry)
@@ -1806,7 +1807,13 @@ test("the model key goes to the job llm config not its env", async () => {
   }
   const s = await start(h)
   expect(h.jobs).toHaveLength(1)
-  expect(h.jobs[0]!.llm_config).toMatchObject({ api_key: SENTINEL })
+  const [job] = h.jobs
+  expect([job!.llm_config, job!.connections, job!.allow_connections]).toEqual([
+    { connection: OFFICE, ...LLM_CONFIG },
+    h.office.connections.store.path,
+    [OFFICE],
+  ])
+  expect(JSON.stringify(h.jobs)).not.toContain(SENTINEL)
   expect(envs).toHaveLength(1)
   expect(JSON.stringify(envs)).not.toContain(SENTINEL)
   expect(JSON.stringify(h.store.getSession(s.id))).not.toContain(SENTINEL)
@@ -1851,7 +1858,7 @@ test("the model key appears in no frame event or office file", async () => {
   for (const frame of frames) if (hasKey(frame)) leaks.push(`frame ${frame.type} ${frame.name ?? ""}`)
   for (const [event] of [...live.mock.calls, ...meta.mock.calls]) if (hasKey(event)) leaks.push(`live ${event.type}`)
   // Where the key is kept.
-  const keys = path.join(h.office.connections.dir, "office.json")
+  const keys = h.office.connections.store.path
   for (const root of [h.office.paths.home, h.folder]) {
     for (const rel of fs.readdirSync(root, { recursive: true }) as string[]) {
       const file = path.join(root, rel)
@@ -2167,14 +2174,7 @@ test("a chat that ended over its cost cap shows each message its run never read 
 
 // --- provider changes -----------------------------------------------------------------------
 
-/** Gives the office connection the model key `key`. */
-async function rekey(h: Harness, key: string): Promise<void> {
-  const file = path.join(h.office.connections.dir, "office.json")
-  const provider = JSON.parse(fs.readFileSync(file, "utf8"))
-  await writePrivate(file, JSON.stringify({ ...provider, llm_config: { ...provider.llm_config, api_key: key } }))
-}
-
-test("a turn after the provider changes runs on the new provider", async () => {
+test("a turn after another connection takes the office's name runs on it", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "One." }, { content: "Two." })
   const h = await makeHarness(fake)
@@ -2183,23 +2183,46 @@ test("a turn after the provider changes runs on the new provider", async () => {
   await waitFor(() => same(texts(h, id), ["One."]) && status(h, id) === "idle", { what: "the first reply" })
   await asleep(h, id)
   const before = h.jobs.length
-  await rekey(h, "sk-new")
+  await resave(h, fake)
   expect(await h.harness.prompt(id, "second", { by: "lan" })).toBe("turn")
   await waitFor(() => same(texts(h, id), ["One.", "Two."]) && status(h, id) === "idle", {
-    what: "the reply on the new provider",
+    what: "the reply on the new connection",
   })
   expect(await authors(h, id)).toEqual({ first: "ngocbh", second: "lan" })
-  expect(h.jobs.slice(before).map((job) => [job.kind, job.llm_config?.api_key])).toEqual([["chat", "sk-new"]])
+  const store = h.office.connections.store
+  expect(h.jobs.slice(before).map((job) => [job.kind, job.connections, job.allow_connections])).toEqual([
+    ["chat", store.path, [OFFICE]],
+  ])
+  expect(fake.authorizations().at(-1)).toBe(`Bearer ${store.secrets(store.require(OFFICE).id)[0]}`)
   expect(h.store.getSession(id)!.run_ids).toHaveLength(2)
   expect(texts(h, id, "user")).toEqual(["first", "second"])
 })
 
-test("ending while a new provider takes over ends the session", async () => {
+test("a key rotated on the office's connection keeps the run, and its next call sends the new key", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "One." }, { content: "Two." })
+  const h = await makeHarness(fake, { llmConfig: { api_key: "sk-old-key-0123456789" } })
+  const { id } = await start(h)
+  await h.harness.prompt(id, "first")
+  await waitFor(() => same(texts(h, id), ["One."]) && status(h, id) === "idle", { what: "the first reply" })
+  const store = h.office.connections.store
+  const before = store.require(OFFICE).id
+  await store.add(OFFICE, fakeLogin(fake, { api_key: "sk-new-key-0123456789" }))
+  expect(store.require(OFFICE).id).toBe(before)
+  await h.harness.connectionsChanged()
+  await h.harness.prompt(id, "second")
+  await waitFor(() => same(texts(h, id), ["One.", "Two."]) && status(h, id) === "idle", { what: "the second reply" })
+  expect(h.store.getSession(id)!.run_ids).toHaveLength(1)
+  expect(fake.authorizations().at(0)).toBe("Bearer sk-old-key-0123456789")
+  expect(fake.authorizations().at(-1)).toBe("Bearer sk-new-key-0123456789")
+})
+
+test("ending while another connection takes over ends the session", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "spare" })
   const h = await makeHarness(fake)
   const { id } = await start(h)
-  await rekey(h, "sk-new")
+  await resave(h, fake)
   expect(await h.harness.prompt(id, "hi")).toBe("turn")
   await h.harness.end(id)
   await waitFor(() => status(h, id) === "ended", { what: "the end" })
@@ -2425,7 +2448,7 @@ test("a session failed by yian's auth error names no file", async () => {
   const s = await h.harness.startSession("minh", h.folder)
   const { worker, handlers } = workers[0]!
   // yian's store errors name the auth file, and a recorded failure keeps only the error's name, AuthError.
-  const file = path.join(h.office.paths.office, "connections", "chatgpt.auth.json")
+  const file = h.office.connections.store.path
   const message = `Credential storage at ${file} must be private to its owner; fix it with: chmod 600 ${file}`
   handlers.result(worker, failedResult(s.run_ids[0]!, { node_id: "chat", cause_type: "AuthError", message }))
   handlers.exited(worker, 1)
@@ -2476,7 +2499,9 @@ test("a failed fold says so and starts a new run", async () => {
   await h.harness.prompt(id, "again")
   await waitFor(() => same(texts(h, id).slice(-1), ["Back."]), { what: "the reply" })
   const last = fake.requests().at(-1)!.messages as { role: string; content: unknown }[]
-  expect(last.map((m) => String(m.content).endsWith('"SUMMARY"')).slice(0, 3)).toEqual([false, true, false])
+  // The summary leads the first user message: Yian's vLLM client joins the user turns after it, a blank line between.
+  expect(last[0]!.role).toBe("system")
+  expect(String(last[1]!.content).split("\n\n")[0]).toEndWith('"SUMMARY"')
   expect(last.at(-1)!.role).toBe("user")
   expect(String(last.at(-1)!.content)).toContain("again")
 })
@@ -2522,7 +2547,9 @@ test("esc during a fold stops it at once: the summary and the history stay as th
   const fold = JSON.stringify(fake.requests()[6]!.messages)
   expect(fold).toContain("You keep a running summary")
   expect(fold).toContain("p0")
-  expect(String((fake.requests()[7]!.messages as { content: unknown }[])[1]!.content)).toEndWith('"SUMMARY"')
+  // The summary leads the first user message: Yian's vLLM client joins the user turns after it, a blank line between.
+  const summary = String((fake.requests()[7]!.messages as { content: unknown }[])[1]!.content).split("\n\n")[0]
+  expect(summary).toEndWith('"SUMMARY"')
 })
 
 test("end during a fold ends without a reply call", async () => {

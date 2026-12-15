@@ -11,7 +11,6 @@ import { inspectRun } from "@ngocbh/yian/run"
 import { expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { args, killGroup, sameProcess, startTime } from "../../../src/util/proc.ts"
 import { selfCommand } from "../../../src/platform.ts"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { INHERITED_ENV } from "../../../src/util/env.ts"
 import { type Channel, ChannelClosed, type Frame, FrameTooLarge, socketChannel } from "../../../src/runtime/worker/channel.ts"
 import { encode } from "../../../src/runtime/worker/codec.ts"
@@ -35,6 +34,7 @@ import {
   channelPair,
   makeJob,
   makeRegistry,
+  onSaved,
   officeEnd,
   Pending,
   profileMemory,
@@ -453,7 +453,7 @@ test("a malformed delivery rejects and sends nothing", async () => {
 
 test("a worker shows no job when inspected or serialized", async () => {
   const { office } = await channelPair()
-  const job = makeJob(base(), undefined, { llm_config: { ...LLM_CONFIG, api_key: "sk-sentinel-0123456789" } })
+  const job = makeJob(base(), undefined, { inputs: { message: "sk-sentinel-0123456789" } })
   const worker = workerOver(exitedChild(), office, new Recorder(), job)
   expect(inspect(worker)).not.toContain("sk-sentinel-0123456789")
   expect(JSON.stringify(worker)).not.toContain("sk-sentinel-0123456789")
@@ -1016,16 +1016,15 @@ test("a fifo planted as the worker log is refused at once", async () => {
   expect(store.listWorkers()).toEqual([])
 })
 
-test("a key goes to the base url beside it and stays out of the run log", async () => {
+test("a saved key goes to its connection's endpoint and stays out of the job and the run log", async () => {
   const where = base()
   const fake = await fakeLlm()
   const registry = makeRegistry(openStore())
   const sessionDir = path.join(where.root, "sessions", "s1")
   const key = "sk-test-base-url-0123456789"
   fake.script({ content: "hello" })
-  const job = makeJob(where, undefined, {
-    llm_config: { provider: "vllm", model: "stub", base_url: `${fake.baseUrl}/v1`, api_key: key },
-  })
+  const job = makeJob(where, undefined, await onSaved(fake, key))
+  expect(JSON.stringify(job)).not.toContain(key)
   const rec = await runWorker(registry, job, new Recorder(), sessionDir, { env: {} })
   expect(rec.outcome?.output).toBe("hello")
   expect(fake.authorizations()).toEqual([`Bearer ${key}`])

@@ -3632,11 +3632,12 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * Closes the parked worker if its connection no longer gives the provider it was spawned with: removed, re-keyed,
-   * edited or unreadable. An SOP thread's run at rest then checks its connection again (`#recheckThread`): a real
-   * change pauses the thread, and a paused one goes on once its connection is back as it was. The office calls it
-   * when a connection changes; resolves once that worker has exited and the thread's check is done, or at once when
-   * the worker is kept. A worker that parks after this call is left to its next check. Never rejects.
+   * Closes the parked worker if its connection no longer gives the provider it was spawned with: removed, replaced
+   * by another, edited or unreadable. A key rotated on the same connection keeps it: its next call reads the key from
+   * the store. An SOP thread's run at rest then checks its connection again (`#recheckThread`): a real change pauses
+   * the thread, and a paused one goes on once its connection is back as it was. The office calls it when a
+   * connection changes; resolves once that worker has exited and the thread's check is done, or at once when the
+   * worker is kept. A worker that parks after this call is left to its next check. Never rejects.
    */
   connectionsChanged(): Promise<void> {
     const parked = this.#parked

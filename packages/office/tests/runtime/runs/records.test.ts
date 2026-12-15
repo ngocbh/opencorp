@@ -78,6 +78,7 @@ function wait(node: string): WaitInfo {
 function inspection(over: Partial<RunInspection> = {}): RunInspection {
   return {
     status: "crashed",
+    stop: null,
     inFlight: [],
     crashedAttempts: new Map(),
     runId: null,

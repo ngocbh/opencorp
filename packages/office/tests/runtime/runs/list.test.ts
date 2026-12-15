@@ -73,6 +73,7 @@ function indexRow(runId: string, over: Partial<RunIndexRow> = {}): RunIndexRow {
 function inspection(over: Partial<RunInspection> = {}): RunInspection {
   return {
     status: "crashed",
+    stop: null,
     inFlight: [],
     crashedAttempts: new Map(),
     runId: null,

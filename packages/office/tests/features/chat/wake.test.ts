@@ -5,7 +5,6 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
 import { session as storedSession } from "../../runtime/store/helpers.ts"
 import { makeRegistry } from "../../runtime/worker/helpers.ts"
 import { waitFor } from "../../helpers.ts"
@@ -21,6 +20,7 @@ import {
   newSession,
   noWorkersLeft,
   reopen,
+  resave,
   say,
   scriptedWorker,
   session,
@@ -44,9 +44,9 @@ function outcome(promise: Promise<unknown>): Promise<string> {
   return promise.then(String, (error) => `${error.status} ${error.code}`)
 }
 
-/** The office connection's file of `o`. */
-function officeJson(o: ChatOffice): string {
-  return path.join(o.office.paths.office, "connections", "office.json")
+/** The file `o`'s office keeps its connections in. */
+function storeFile(o: ChatOffice): string {
+  return o.office.connections.store.path
 }
 
 test("a waking run that cant start is dropped and its session kept", async () => {
@@ -394,7 +394,7 @@ test("a wake whose provider cant resolve answers 503 and leaves the session idle
   const o = await chatOffice(fake)
   const { actor, sid } = await asleep(o)
   // Not private: the office's connection can't be read.
-  fs.chmodSync(officeJson(o), 0o644)
+  fs.chmodSync(storeFile(o), 0o644)
   const questions = () => o.office.store.listQuestions({ sessionId: sid }).map((q) => [q.id, q.status])
   const asked = questions()
   const before = o.kinds.length
@@ -402,7 +402,7 @@ test("a wake whose provider cant resolve answers 503 and leaves the session idle
   expect(error).toMatchObject({ status: 503, code: "cant_wake" })
   // The provider error names the connection's file: it goes to the office log, not to the caller.
   expect((error as Error).message).toBe(`session ${sid} can't wake: its connection can't be used; see the office log`)
-  expect(o.logs.some((line) => line.includes(officeJson(o)))).toBe(true)
+  expect(o.logs.some((line) => line.includes(storeFile(o)))).toBe(true)
   expect(status(o, sid)).toBe("idle")
   expect(actor.hasWorker).toBe(false)
   expect(o.kinds.length).toBe(before)
@@ -410,7 +410,7 @@ test("a wake whose provider cant resolve answers 503 and leaves the session idle
   expect(questions()).toEqual(asked)
   expect(session(o, sid).run_ids).toHaveLength(1)
   // Fixed: the next message wakes it.
-  fs.chmodSync(officeJson(o), 0o600)
+  fs.chmodSync(storeFile(o), 0o600)
   expect(await say(o, actor, sid, "hi")).toBe("back")
 })
 
@@ -418,7 +418,7 @@ test("an end whose wake cant resolve fails the session", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake)
   const { actor, sid } = await asleep(o)
-  fs.chmodSync(officeJson(o), 0o644)
+  fs.chmodSync(storeFile(o), 0o644)
   expect(await outcome(actor.end())).toBe("503 cant_wake")
   expect(status(o, sid)).toBe("failed")
 })
@@ -428,9 +428,8 @@ test("a wake whose fresh run cant spawn stays idle and the next wake starts fres
   fake.script({ content: "b's reply" })
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: "sk-wake-one" } })
   const { actor, sid } = await asleep(o)
-  // The key changed: the run's record no longer matches, so a fresh run replaces it.
-  const llm_config = { ...LLM_CONFIG, api_key: "sk-wake-two" }
-  await writePrivate(officeJson(o), JSON.stringify({ llm_config, env: fake.env(), prices: {} }))
+  // Another connection took its name: the run's record no longer matches, so a fresh run replaces it.
+  await resave(o, fake)
   o.failNextSpawn()
   expect(await outcome(actor.prompt("a"))).toBe("503 cant_wake")
   expect(status(o, sid)).toBe("idle")

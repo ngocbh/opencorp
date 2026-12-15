@@ -13,6 +13,8 @@ const BASE = {
   pin: "/pins/abc",
   flow: "people/minh/../../shared/flows/chat.yaml",
   log: "/runs/r1.jsonl",
+  connections: "/office/connections/auth.json",
+  allow_connections: ["office", "second"],
 }
 
 test("a job round trips through json", () => {
@@ -52,6 +54,12 @@ test("bad jobs are refused", () => {
     [{ kind: "backward" }, "kind"],
     [{ memory: { session: { kind: "session", storage: "/s.db" } } }, "memory"],
     [{ env: { VLLM_BASE_URL: "http://x/v1" } }, "an extra field"],
+    // A job names the store its run may use, or null for none, and which of its connections: never a secret, and
+    // never left out, so a run can't fall back to the user's own logins.
+    [{ connections: undefined }, "connections"],
+    [{ connections: "office/connections/auth.json" }, "connections"],
+    [{ allow_connections: undefined }, "allow_connections"],
+    [{ api_key: "sk-1" }, "an extra field"],
     [{ feedback: 1 }, "an extra field"],
     [{ learnable: true }, "an extra field"],
     // How runs connect is the office's record, not the run's: a job names no parent.

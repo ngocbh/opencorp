@@ -4,10 +4,10 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
-import { AuthStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { inspectRun, iterRunRecords, type Message as RunMessage, type RunLogEntry } from "@ngocbh/yian/run"
 import { type Scheduler, SLEEP_CHUNK_MS } from "@ngocbh/yian/platform"
-import { type LiveEvent, type Message, Question } from "@opencorp/protocol"
+import { type LiveEvent, type Message, OFFICE, Question } from "@opencorp/protocol"
 import {
   type ActorContext,
   CHECK_MS,
@@ -32,7 +32,6 @@ import {
 } from "../../../src/runtime/runs/outcomes.ts"
 import { newId, type QuestionRecord, StoreUnwritable } from "../../../src/runtime/store/store.ts"
 import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
 import { type Delivery, MESSAGE_MOVED, STOP_REASON } from "../../../src/runtime/worker/job.ts"
 import { type Worker, WorkerExists } from "../../../src/runtime/worker/spawn.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
@@ -74,6 +73,7 @@ import {
   PRICEY,
   reopen,
   replyRunning,
+  resave,
   running,
   runLog,
   say,
@@ -1989,11 +1989,6 @@ test("an ending update that outlasts the wait still sends the run's run.updated"
 test("an office connection's ChatGPT tokens, as they are when a run fails, never reach a reason a hook or the store", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake)
-  await writePrivate(
-    path.join(o.office.connections.dir, "office.json"),
-    JSON.stringify({ method: "subscription", llm_config: { provider: "openai", model: "gpt-5.5" } }),
-  )
-  const auth = o.office.connections.authFile("office")
   const tokens = (n: number) =>
     new OAuthCredentials({
       accessToken: `office-access-${n}-0123456789`,
@@ -2001,7 +1996,9 @@ test("an office connection's ChatGPT tokens, as they are when a run fails, never
       expiresAt: Date.now() / 1000 + 3600,
       accountId: "office-account-0123456789",
     })
-  await new AuthStore(auth).save("openai", tokens(1), "gpt-5.5")
+  const store = o.office.connections.store
+  await store.remove(OFFICE)
+  await store.add(OFFICE, { provider: "openai", credentials: tokens(1), model: "gpt-5.5" })
   const workers = scriptedWorker(o)
   const seen: unknown[] = []
   o.hooks.runFinished.push((...args) => void seen.push(args))
@@ -2011,9 +2008,14 @@ test("an office connection's ChatGPT tokens, as they are when a run fails, never
   await actor.start()
   const runId = actor.runId!
   const { worker, handlers } = workers[0]!
-  expect(worker.job.llm_config).toEqual({ provider: "openai", model: "gpt-5.5", openai: { reasoning: { summary: "auto" } } })
+  expect(worker.job.llm_config).toEqual({
+    connection: OFFICE,
+    provider: "openai",
+    model: "gpt-5.5",
+    openai: { reasoning: { summary: "auto" } },
+  })
   // yian refreshed the tokens during the run; the old access token may still be quoted.
-  await new AuthStore(auth).save("openai", tokens(2), "gpt-5.5")
+  await store.add(OFFICE, { provider: "openai", credentials: tokens(2), model: "gpt-5.5" })
   const fresh = tokens(2)
   const old = tokens(1)
   const failure = {
@@ -2039,17 +2041,14 @@ test("an office connection's ChatGPT tokens, as they are when a run fails, never
 test("a reply on an office connection whose ChatGPT sign-in was refused says to sign in again with opencorp onboard", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake)
-  await writePrivate(
-    path.join(o.office.connections.dir, "office.json"),
-    JSON.stringify({ method: "subscription", llm_config: { provider: "openai", model: "gpt-5.5" } }),
-  )
-  const creds = new OAuthCredentials({
+  const credentials = new OAuthCredentials({
     accessToken: "office-access-0123456789",
     refreshToken: "office-refresh-0123456789",
     expiresAt: Date.now() / 1000 + 3600,
     accountId: "office-account-0123456789",
   })
-  await new AuthStore(o.office.connections.authFile("office")).save("openai", creds, "gpt-5.5")
+  await o.office.connections.store.remove(OFFICE)
+  await o.office.connections.store.add(OFFICE, { provider: "openai", credentials, model: "gpt-5.5" })
   const workers = scriptedWorker(o)
   const sid = await newSession(o)
   const actor = makeActor(o, sid)
@@ -2098,8 +2097,9 @@ test("the provider key never reaches a reason a hook a log or the store", async 
   await actor.start()
   const runId = actor.runId!
   const { worker, handlers } = workers[0]!
-  // The worker's start frame is the one place the key travels.
-  expect(worker.job.llm_config).toMatchObject({ api_key: key })
+  // The key stays in the store: the worker's start frame names only the store.
+  expect(JSON.stringify(worker.job)).not.toContain(key)
+  expect(worker.job.connections).toBe(o.office.connections.store.path)
   // Not the reply: a failed reply starts a fresh run, and this run's failure fails the session.
   const failure = {
     node_id: "chat",
@@ -2792,8 +2792,7 @@ test("a changed endpoint before a message starts a fresh run", async () => {
   // The office connection now points at another endpoint.
   const moved = await fakeLlm()
   moved.script({ content: "two" })
-  const file = path.join(o.office.paths.office, "connections", "office.json")
-  await writePrivate(file, JSON.stringify({ llm_config: LLM_CONFIG, env: moved.env(), prices: {} }))
+  await resave(o, moved)
   const before = o.kinds.length
   expect(await say(o, actor, sid, "b")).toBe("two")
   expect(o.kinds.slice(before)).toEqual(["chat"])
@@ -3243,11 +3242,9 @@ function failNextScripted(o: ChatOffice): void {
   }
 }
 
-/** Points `o`'s office connection at another key, so a run started before no longer matches its record. */
+/** Saves `o`'s office connection again under a new id, so a run started before no longer matches its record. */
 async function changeKey(o: ChatOffice, fake: Awaited<ReturnType<typeof fakeLlm>>): Promise<void> {
-  const file = path.join(o.office.paths.office, "connections", "office.json")
-  const llm_config = { ...LLM_CONFIG, api_key: "sk-changed" }
-  await writePrivate(file, JSON.stringify({ llm_config, env: fake.env(), prices: {} }))
+  await resave(o, fake)
 }
 
 test("a fresh run that cant spawn at end stops the run it replaced", async () => {
@@ -3852,7 +3849,7 @@ test("a held fresh run that cant start after the raise fails the session", async
   o.hooks.runFinished.push((_s, _runId, frame) => void frames.push(frame))
   const { actor, sid, old, before } = await failedOverCap(o, fake)
   // The connection can't be resolved: the fresh run fails before anything is stored.
-  fs.chmodSync(path.join(o.office.connections.dir, "office.json"), 0o644)
+  fs.chmodSync(o.office.connections.store.path, 0o644)
   await actor.setCostCap(20)
   expect(status(o, sid)).toBe("failed")
   expect(o.kinds.slice(before)).toEqual([])
@@ -4603,7 +4600,7 @@ test("a failed session releases its parked worker then runs its hard stop", asyn
   expect(o.registry.get(sid)).toBeUndefined()
 })
 
-test("an edited connection releases its sessions parked worker and leaves the others", async () => {
+test("a connection saved again releases its sessions parked worker and leaves the others", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { connections: { second: "stub-2" } })
   const onOffice = await newSession(o)
@@ -4614,9 +4611,8 @@ test("an edited connection releases its sessions parked worker and leaves the ot
   }
   const rekeyed = await parkedWorker(o, onOffice)
   const kept = await parkedWorker(o, onSecond)
-  // As `opencorp onboard` re-keys the office's connection, from outside the daemon.
-  const provider = { llm_config: { ...LLM_CONFIG, api_key: "sk-rotated" }, env: fake.env() }
-  await writePrivate(path.join(o.office.connections.dir, "office.json"), JSON.stringify(provider))
+  // As `opencorp onboard` saves the office's connection again as another login, from outside the daemon.
+  await resave(o, fake)
   expect(await rekeyed.wait(10_000)).toBe(0)
   expect(o.registry.get(onOffice)).toBeUndefined()
   // Several checks later, the other connection's worker is still parked.

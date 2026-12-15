@@ -151,7 +151,7 @@ test("start returns the url and code then signs in", async () => {
     // the tokens are in the store, and only there
     expect(fs.readFileSync(conns.store.path, "utf8")).toContain(SIGNATURE)
     // no store checked on the way is left behind
-    expect(fs.readdirSync(conns.dir).sort()).toEqual(["auth.json"])
+    expect(fs.readdirSync(conns.dir).sort()).toEqual(["auth.json", "auth.json.lock"])
   } finally {
     gate.open()
     await logins.closeAll()

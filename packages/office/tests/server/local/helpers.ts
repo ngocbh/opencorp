@@ -10,7 +10,7 @@ import type { BuiltinSession, SessionBinding } from "../../../src/runtime/sessio
 import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
 import { spawnProcess } from "../../../src/runtime/worker/spawn.ts"
 import { LocalHost, type LocalHostOptions } from "../../../src/server/local/host.ts"
-import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
+import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import { InstrumentRecord } from "../../../src/tools/terminal/record.ts"
 import { Terminal } from "../../../src/tools/terminal/terminal.ts"
 import { newId } from "../../../src/util/ids.ts"
@@ -45,11 +45,11 @@ export interface Started {
   terminal: Terminal
 }
 
-/** Starts a host for the built-in agent on `fake`, its folder `<temp>/sessions/<id>`, its terminal's shells on plain
- *  PTYs in a fresh folder with their records in the session's `terminal/`. `o.sessions` gives the sessions folder,
- *  `o.flow` another flow, `o.groups` more tool groups, `o.first` the owner's first message and `o.llm` more of the
- *  model's config. The test's end stops
- *  the host, then removes the folders. */
+/** Starts a host for the built-in agent on `fake`, saved as a connection in a store of its own, its folder
+ *  `<temp>/sessions/<id>`, its terminal's shells on plain PTYs in a fresh folder with their records in the session's
+ *  `terminal/`. `o.sessions` gives the sessions folder, `o.flow` another flow, `o.groups` more tool groups, `o.first`
+ *  the owner's first message and `o.llm.api_key` the connection's key. The test's end stops the host, then removes
+ *  the folders. */
 export async function startHost(
   fake: FakeLLM,
   o: Partial<LocalHostOptions> & {
@@ -58,7 +58,7 @@ export async function startHost(
     groups?: (binding: SessionBinding) => Record<string, Record<string, OfficeTool>>
     first?: string
     /** More of the model's `llm_config`: a key, say. */
-    llm?: Record<string, unknown>
+    llm?: { api_key?: string }
   } = {},
 ): Promise<Started> {
   const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oc-local-")))
@@ -72,6 +72,7 @@ export async function startHost(
   const work = path.join(top, "work")
   fs.mkdirSync(work)
   const spawned: Started["spawned"] = []
+  const provider = await fake.provider({ apiKey: o.llm?.api_key })
   let bound: SessionBinding | undefined
   let made: Terminal | undefined
   const spec: BuiltinSession<Terminal> = {
@@ -79,7 +80,7 @@ export async function startHost(
     flow: { name: "local_chat", text: o.flow ?? FLOW },
     inputs: {},
     ...(o.first === undefined ? {} : { first: o.first }),
-    model: { llm_config: { ...LLM_CONFIG, ...o.llm }, env: fake.env() },
+    model: { llm_config: provider.llm_config!, env: {}, store: provider.store, id: provider.id },
     folder,
     tools: (binding) => {
       bound = binding

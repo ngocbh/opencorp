@@ -16,6 +16,9 @@ import { loadRepo } from "../../../src/company/loader.ts"
 import { writeCompany } from "../../../src/company/template.ts"
 import { Monitor } from "../../../src/runtime/permissions/monitor.ts"
 import { FileMemory, type MemoryBase } from "@ngocbh/yian"
+import { ApiKeyCredentials, ConnectionStore } from "@ngocbh/yian/llm_clients"
+import { OFFICE } from "@opencorp/protocol"
+import type { Provider } from "../../../src/models/provider.ts"
 import { SecretStore } from "../../../src/runtime/secrets.ts"
 import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { READ_TOOLS } from "../../../src/tools/workspace.ts"
@@ -145,14 +148,21 @@ async function sop(o: Office, name: string, inputs: Record<string, unknown> = {}
 }
 
 /** A chat job of `spec` for `o`'s session, pinned at the company dir, logging under `o.dir`. */
-function job(o: Office, spec: ReturnType<typeof main>, tools: Record<string, Record<string, OfficeTool>>) {
+/** A new chat's job for `o`'s session, its calls on `provider`'s connection, or on no store's when there is none. */
+function job(
+  o: Office,
+  spec: ReturnType<typeof main>,
+  tools: Record<string, Record<string, OfficeTool>>,
+  provider?: Provider,
+) {
   return chatJob(spec, tools, {
     kind: "chat",
     session: o.session,
     runId: "r1",
     pin: o.root,
     log: path.join(o.dir, "runs", "r1", "log.jsonl"),
-    llmConfig: { ...LLM_CONFIG },
+    llmConfig: provider?.llm_config ?? { ...LLM_CONFIG },
+    store: provider?.store ?? null,
     turns: 0,
   })
 }
@@ -266,6 +276,7 @@ test("the side specs parent is the cards run and node, as a side chat, and no jo
     pin: o.root,
     log: path.join(o.dir, "runs", "r1", "log.jsonl"),
     llmConfig: { ...LLM_CONFIG },
+    store: null,
     turns: 1,
   })
   expect(advance.kind).toBe("advance")
@@ -292,7 +303,11 @@ test("a new chats job starts with an empty history", async () => {
   const o = await office()
   const spec = main(o)
   const tools = spec.groups({ session: o.session, runId: "r1" })
-  const llmConfig = { ...LLM_CONFIG, api_key: SECRET }
+  // The key is saved in a store; the job names only the store and its connections.
+  const store = path.join(o.dir, "connections", "auth.json")
+  const login = { ...LLM_CONFIG, endpoint: "http://127.0.0.1:9/v1", credentials: new ApiKeyCredentials(SECRET) }
+  await new ConnectionStore(store).add(OFFICE, login)
+  const llmConfig = { connection: OFFICE, ...LLM_CONFIG }
   const args = {
     kind: "chat" as const,
     session: o.session,
@@ -300,6 +315,7 @@ test("a new chats job starts with an empty history", async () => {
     pin: o.root,
     log: path.join(o.dir, "runs", "r1", "log.jsonl"),
     llmConfig,
+    store,
     turns: 3,
   }
   const built = chatJob(spec, tools, args)
@@ -316,8 +332,8 @@ test("a new chats job starts with an empty history", async () => {
     args.log,
   ])
   expect([built.run_id, built.session_id, built.person]).toEqual(["r1", o.session.id, "minh"])
-  const { llm_config: _llm, ...rest } = built
-  expect(JSON.stringify(rest)).not.toContain(SECRET)
+  expect([built.connections, built.allow_connections]).toEqual([store, [OFFICE]])
+  expect(JSON.stringify(built)).not.toContain(SECRET)
   let thrown: unknown
   try {
     chatJob(spec, tools, { ...args, log: "runs/r1/log.jsonl" })
@@ -339,6 +355,7 @@ test("a job built with a seed carries it and an empty history", async () => {
     pin: o.root,
     log: path.join(o.dir, "runs", "r1", "log.jsonl"),
     llmConfig: { ...LLM_CONFIG },
+    store: null,
     turns: 2,
   }
   const seed = { log: path.join(o.dir, "runs", "r0", "log.jsonl"), env: { PATH: "/bin" }, cancel: true, hold: false }
@@ -360,6 +377,7 @@ test("chat job carries its deliveries and advance", async () => {
     pin: o.root,
     log: path.join(o.dir, "runs", "r1", "log.jsonl"),
     llmConfig: { ...LLM_CONFIG },
+    store: null,
     turns: 1,
   }
   const send = { id: "d1", op: "send" as const, inbox: "chat", event: { role: "user", parts: ["hi"] } }
@@ -375,15 +393,14 @@ test("a job built from a spec runs its flow in a worker", async () => {
   fake.script({ content: "Hi." })
   const spec = main(o)
   const tools = spec.groups({ session: o.session, runId: "r1" })
-  const chat = job(o, spec, tools)
-  const first = await run(chat, new Recorder({ tools, memories: spec.memories }), { env: fake.env() })
+  const chat = job(o, spec, tools, await fake.provider({ store: path.join(o.dir, "connections", "auth.json") }))
+  const first = await run(chat, new Recorder({ tools, memories: spec.memories }))
   expect(first.outcome?.status).toBe("waiting")
   expect(waitsOf(first).map((wait) => wait.node)).toEqual(["chat#0/heard"])
   const said = { role: "user", parts: [{ type: "text", text: "hello" }] }
   const next = await run(
     advanceJob(chat, { deliver: [{ id: "s1", op: "send", inbox: "messages", event: said }] }),
     new Recorder({ tools, memories: spec.memories }),
-    { env: fake.env() },
   )
   expect(fake.requests().length).toBe(1)
   // The profile reached the reply's system prompt through the profile memory, and the skill through the job's skills.
@@ -456,6 +473,7 @@ test("an SOP binds its person's profile read-only and its own notes, which its r
     pin: o.root,
     log: path.join(o.dir, "runs", "r7", "log.jsonl"),
     llmConfig: { ...LLM_CONFIG },
+    store: null,
     turns: 4,
     seed: { log: path.join(o.dir, "runs", "r0", "log.jsonl"), env: {}, cancel: true, hold: false },
   })

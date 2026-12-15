@@ -1,21 +1,20 @@
 /** Run records: each chat run's connection and model, what a wake or a death's respawn checks, and a removed
  *  connection (Python's `tests/chat/test_run_records.py`). */
-import fs from "node:fs"
-import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { now, OFFICE, Question } from "@opencorp/protocol"
-import { ConnectionFile, runRecord } from "../../../src/models/connections.ts"
+import { runRecord } from "../../../src/models/connections.ts"
+import { ProviderError } from "../../../src/models/provider.ts"
 import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { COULDNT_START, NEW_MODEL } from "../../../src/runtime/runs/outcomes.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
 import type { Job } from "../../../src/runtime/worker/job.ts"
 import type { Worker } from "../../../src/runtime/worker/spawn.ts"
 import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import {
   ASK_QUESTION,
+  breakConnection,
   type ChatOffice,
   card,
   chatOffice,
@@ -25,6 +24,7 @@ import {
   newSession,
   noWorkersLeft,
   reopen,
+  resave,
   say,
   session,
   startActor,
@@ -57,10 +57,9 @@ async function recordNow(o: ChatOffice, name: string, model: string | null) {
   return runRecord(name, model, await o.office.connections.resolve(name, model))
 }
 
-/** Rewrites the office connection on `fake` with `llm` over `LLM_CONFIG`, as `opencorp onboard` would. */
-async function rewriteOffice(o: ChatOffice, fake: FakeLLM, llm: Record<string, unknown>): Promise<void> {
-  const provider = { llm_config: { ...LLM_CONFIG, ...llm }, env: fake.env(), prices: {} }
-  await writePrivate(path.join(o.office.connections.dir, "office.json"), JSON.stringify(provider))
+/** Saves the office connection on `fake` again as another login, under a new id, as `opencorp onboard` would. */
+async function rewriteOffice(o: ChatOffice, fake: FakeLLM): Promise<void> {
+  await resave(o, fake)
 }
 
 /** Puts session `sid` on connection `name` and `model`, as a switch would. */
@@ -170,12 +169,12 @@ test("restore resumes a run whose record matches", async () => {
   expect([stored.run_ids.length, stored.model_note]).toEqual([1, null])
 })
 
-test("restore after the key changed starts a fresh run with a note", async () => {
+test("restore after the connection was saved again starts a fresh run with a note", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor: first, sid } = await startActor(o)
   const second = await reopen(o, first)
-  await rewriteOffice(o, fake, { api_key: "sk-another-key" })
+  await rewriteOffice(o, fake)
   const notes: unknown[] = []
   onTestFinished(
     o.office.store.addListener((event) => {
@@ -184,7 +183,7 @@ test("restore after the key changed starts a fresh run with a note", async () =>
   )
   const before = o.jobs.length
   await wake(o, fake, second, sid)
-  expect(seen(o.jobs.slice(before), "api_key")).toEqual([["chat", "sk-another-key"]])
+  expect(o.kinds.slice(before)).toEqual(["chat"])
   const stored = session(o, sid)
   expect([stored.run_ids.length, stored.model_note]).toEqual([2, WOKEN])
   // Clients hear of it.
@@ -197,8 +196,9 @@ test("restore after the endpoint changed starts a fresh run", async () => {
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor: first, sid } = await startActor(o)
   const second = await reopen(o, first)
-  // The same fake, named as a base_url, which yian sends the key to.
-  await rewriteOffice(o, fake, { base_url: `${fake.baseUrl}/v1`, api_key: KEY })
+  // The same fake, by another name for its host: another endpoint.
+  const endpoint = fake.endpoint.replace("127.0.0.1", "localhost")
+  await o.office.connections.store.add(OFFICE, { ...fake.login(LLM_CONFIG.model, KEY), endpoint })
   const before = o.kinds.length
   await wake(o, fake, second, sid)
   expect(o.kinds.slice(before)).toEqual(["chat"])
@@ -210,9 +210,9 @@ test("a crash resume checks the record too", async () => {
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor, sid } = await startActor(o)
   const worker = await holding(o, fake, actor, "a")
-  await rewriteOffice(o, fake, { api_key: "sk-another-key" })
+  await rewriteOffice(o, fake)
   const jobs = await kill(o, actor, sid, worker)
-  expect(seen(jobs, "api_key")).toEqual([["chat", "sk-another-key"]])
+  expect(jobs.map((job) => job.kind)).toEqual(["chat"])
   const stored = session(o, sid)
   expect([stored.run_ids.length, stored.model_note]).toEqual([2, FRESH])
 })
@@ -307,28 +307,24 @@ test("a wake after removal keeps the removal note", async () => {
   expect([stored.connection, stored.model_note]).toEqual([OFFICE, REMOVED])
 })
 
-test("the key change on the same name restarts on the next turn", async () => {
+test("a new key on the same connection goes on in the same run", async () => {
   const fake = await fakeLlm()
-  const o = await chatOffice(fake, { connections: { second: "stub-2" } })
+  const llmConfig = { ...LLM_CONFIG, api_key: "sk-old-key-0123456789" }
+  const o = await chatOffice(fake, { llmConfig, connections: { second: "stub-2" } })
   fake.script({ content: "one" }, { content: "two" })
   const { actor, sid } = await startActor(o)
   on(o, sid, "second")
   await say(o, actor, sid, "a")
   const before = recordOf(o, sid)
-  const { connections } = o.office
-  const conn = await connections.get("second")
-  await connections.put(
-    "second",
-    ConnectionFile.parse({ llm_config: { ...conn.llm_config, api_key: KEY }, env: { ...conn.env } }),
-  )
-  const n = o.jobs.length
+  const runs = session(o, sid).run_ids.length
+  // Yian keeps the connection's id, and the run reads the key from the store at each call.
+  await o.office.connections.store.add("second", fake.login("stub-2", KEY))
   expect(await say(o, actor, sid, "b")).toBe("two")
-  expect(seen(o.jobs.slice(n), "api_key")).toEqual([["chat", KEY]])
   const after = recordOf(o, sid)
-  expect(session(o, sid).run_ids).toHaveLength(3)
-  expect(after.connection).toBe("second")
-  expect(after.configSha256).not.toBe(before.configSha256)
+  expect(session(o, sid).run_ids).toHaveLength(runs)
+  expect(after).toEqual(before)
   expect(after.configSha256).toBe((await recordNow(o, "second", null)).configSha256)
+  expect(fake.authorizations().at(-1)).toBe(`Bearer ${KEY}`)
 })
 
 test("restore after a model change goes on in the same run, on the new model", async () => {
@@ -395,7 +391,9 @@ test("a crash resume that cant read where the chat goes fails without a new run"
   const runs = session(o, sid).run_ids
   await o.office.connections.remove("second")
   // So the chat can't be moved.
-  await writePrivate(path.join(o.office.connections.dir, "_default.json"), "{}")
+  o.office.connections.default = async () => {
+    throw new ProviderError("the office's connections can't be read")
+  }
   killed(worker)
   await waitFor(() => status(o, sid) === "failed", { what: "the failed session" })
   const stored = session(o, sid)
@@ -408,7 +406,7 @@ test("a wake whose fresh run cant be recorded answers 503 and leaves the session
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor: first, sid } = await startActor(o)
   const second = await reopen(o, first)
-  await rewriteOffice(o, fake, { api_key: "sk-another-key" })
+  await rewriteOffice(o, fake)
   const old = session(o, sid).run_ids
   unrecorded(o)
   expect(await refusal(second.prompt("a"))).toEqual([503, "cant_wake"])
@@ -424,7 +422,7 @@ test("a fresh run that cant be recorded fails the session after a crash", async 
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor, sid } = await startActor(o)
   const worker = await holding(o, fake, actor, "a")
-  await rewriteOffice(o, fake, { api_key: "sk-another-key" })
+  await rewriteOffice(o, fake)
   const old = session(o, sid).run_ids
   const finished = announced(o)
   unrecorded(o)
@@ -442,7 +440,7 @@ test("a restart that cant record its run announces the old run once", async () =
   const { actor, sid } = await startActor(o)
   await waitFor(() => !actor.hasWorker, { what: "the first worker to exit" })
   const old = session(o, sid).run_ids
-  await rewriteOffice(o, fake, { api_key: "sk-another-key" })
+  await rewriteOffice(o, fake)
   const finished = announced(o)
   unrecorded(o)
   // The key changed, so a fresh run would take it; a message to a sleeping session is a wake.
@@ -458,7 +456,7 @@ test("a wake whose fresh run note cant be written answers 503 and leaves the ses
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor: first, sid } = await startActor(o)
   const second = await reopen(o, first)
-  await rewriteOffice(o, fake, { api_key: "sk-another-key" })
+  await rewriteOffice(o, fake)
   const old = session(o, sid).run_ids
   const { store } = o.office
   const update = store.updateSession.bind(store)
@@ -483,8 +481,8 @@ test("a removed connection stops serving turns even when the default cant be use
   await waitFor(() => !actor.hasWorker, { what: "the worker to exit" })
   const n = fake.requests().length
   await o.office.connections.remove("second")
-  // The default, office, refuses it.
-  fs.chmodSync(path.join(o.office.connections.dir, "office.json"), 0o644)
+  // The default, office, can't be used.
+  breakConnection(o, OFFICE)
   expect(await refusal(actor.prompt("b"))).toEqual([503, "cant_wake"])
   // The removed key sent nothing more.
   expect(fake.requests()).toHaveLength(n)
@@ -515,7 +513,7 @@ test("a fresh run that cant be recorded leaves the old runs questions open", asy
   const { actor, sid } = await startActor(o)
   await waitFor(() => !actor.hasWorker, { what: "the first worker to exit" })
   const old = actor.runId!
-  await rewriteOffice(o, fake, { api_key: "sk-another-key" })
+  await rewriteOffice(o, fake)
   const t = now()
   const { store } = o.office
   const question = store.addQuestion(

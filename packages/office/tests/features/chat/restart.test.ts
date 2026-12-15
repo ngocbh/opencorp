@@ -20,8 +20,7 @@ import { formatAnswer } from "../../../src/runtime/questions/format.ts"
 import { COULDNT_RESUME, COULDNT_START, OFFICE_REPLACED } from "../../../src/runtime/runs/outcomes.ts"
 import { SCHEMA } from "../../../src/runtime/runs/reader.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
-import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
+import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import type { Worker } from "../../../src/runtime/worker/spawn.ts"
@@ -52,6 +51,7 @@ import {
   noWorkersLeft,
   reopen,
   replyRunning,
+  resave,
   running,
   say,
   scriptedWorker,
@@ -84,9 +84,9 @@ async function heldReply(fake: Awaited<ReturnType<typeof fakeLlm>>, actor: Sessi
 /** A 1x1 GIF, as base64. */
 const GIF = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 
-/** The office connection's file of `o`. */
-function officeJson(o: ChatOffice): string {
-  return path.join(o.office.paths.office, "connections", "office.json")
+/** The file `o`'s office keeps its connections in. */
+function storeFile(o: ChatOffice): string {
+  return o.office.connections.store.path
 }
 
 /** What a command settled with: its value, or the status and code of the error it was refused with. */
@@ -822,8 +822,8 @@ test("a session whose connection cant be resolved at restore still cancels its r
   await heldReply(fake, first, "a")
   const runId = first.runId!
   const actor = await stopMidReply(o, first)
-  // The connection file can't be used any more, as a removed sign-in.
-  fs.chmodSync(officeJson(o), 0o644)
+  // The store can't be used any more, as a removed sign-in.
+  fs.chmodSync(storeFile(o), 0o644)
   const before = o.kinds.length
   await actor.restore()
   expect(status(o, sid)).toBe("failed")
@@ -1060,9 +1060,8 @@ test("a restart on a changed connection carries history", async () => {
   await heldReply(fake, first, "b")
   const actor = await stopMidReply(o, first)
   fake.release()
-  // The office's key changed while it was down: the run's record no longer gives what it ran on.
-  const llm_config = { ...LLM_CONFIG, api_key: "sk-restart-two" }
-  await writePrivate(officeJson(o), JSON.stringify({ llm_config, env: fake.env(), prices: {} }))
+  // Another connection took the office's name while it was down: the run's record no longer gives what it ran on.
+  await resave(o, fake)
   const before = o.kinds.length
   await actor.restore()
   expect(o.kinds.slice(before)).toEqual(["chat"])

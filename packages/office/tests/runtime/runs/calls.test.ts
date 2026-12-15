@@ -7,9 +7,10 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import type { AgentCallView } from "@ngocbh/yian/run"
 import { RunCall, type RunCallToolCall } from "@opencorp/protocol"
 import { CALL_TEXT_CHARS, callAt, callWire, entryWire, nodeCalls, readCall } from "../../../src/runtime/runs/calls.ts"
-import { ConnectionFile, Connections } from "../../../src/models/connections.ts"
+import { ApiKeyCredentials } from "@ngocbh/yian/llm_clients"
+import { Connections } from "../../../src/models/connections.ts"
 import { FakeLLM } from "../../../src/testing/fake_llm.ts"
-import { failedRun, gatedRun, interruptedRun, openaiRun, RUN_HEADER, RUN_KEY, RUN_ORG } from "./helpers.ts"
+import { failedRun, gatedRun, interruptedRun, openaiRun, RUN_HEADER, RUN_KEY } from "./helpers.ts"
 
 const RECORDED = "01JA1H00000000000000000C01"
 const CUT_OFF = "01JA1H00000000000000000C02"
@@ -35,13 +36,15 @@ beforeAll(async () => {
     // An office's OpenAI connection on the fake, which streams its reasoning summary only when a request asks for it.
     const office = fs.mkdtempSync(path.join(dir, "office-"))
     const connections = new Connections(office)
-    const llm = { provider: "openai", base_url: `${fake.baseUrl}/v1`, api_key: RUN_KEY, model: "gpt-5.5" }
-    await connections.put("openai", ConnectionFile.parse({ llm_config: llm }))
+    connections.ensureDir()
+    const credentials = new ApiKeyCredentials(RUN_KEY)
+    await connections.store.add("openai", { provider: "openai", endpoint: fake.endpoint, credentials, model: "gpt-5.5" })
     const reply = { api: "responses" as const, content: "Hello.", reasoning: THOUGHT, usage: { reasoning_tokens: 12 } }
     fake.script(reply, reply)
-    summarized = await openaiRun((await connections.resolve("openai", null)).llm_config!, dir, SUMMARIZED)
+    const store = connections.store.path
+    summarized = await openaiRun((await connections.resolve("openai", null)).llm_config!, store, dir, SUMMARIZED)
     fs.writeFileSync(path.join(office, "models.json"), JSON.stringify({ reasoning_summaries: false }))
-    unsummarized = await openaiRun((await connections.resolve("openai", null)).llm_config!, dir, UNSUMMARIZED)
+    unsummarized = await openaiRun((await connections.resolve("openai", null)).llm_config!, store, dir, UNSUMMARIZED)
   } finally {
     await fake.close()
   }
@@ -62,18 +65,19 @@ test("a node's calls are listed oldest first, a retried call once with its attem
   // Each tool call its reply asked for, in call order: how it stands, and the step and time of its result.
   const tool = (name: string, call_id: string, outcome: string, closed: string | null): RunCallToolCall =>
     ({ name, call_id, outcome, closed, result_n: expect.any(Number), result_at: expect.stringMatching(/Z$/) })
+  // Each start of the agent records its model's settings (an `llm_config` step) before it calls the model.
   expect(nodeCalls(gated, "writer")).toEqual([
-    call(1, 1, "tool_calls", [
+    call(2, 1, "tool_calls", [
       tool("lookup", "c1", "ok", null),
       tool("save", "c2", "ok", null),
       tool("wipe", "c3", "error", "refused"),
     ]),
-    call(8, 2, "stop"),
+    call(10, 2, "stop"),
   ])
   expect(nodeCalls(gated, "reply")).toEqual([])
   // Either attempt names the retried call; a step between calls names none.
   const listed = nodeCalls(gated, "writer")
-  expect([7, 8, 1, 2, 6, 9].map((n) => callAt(listed, n)?.n ?? null)).toEqual([8, 8, 1, null, null, null])
+  expect([9, 10, 2, 3, 8, 11].map((n) => callAt(listed, n)?.n ?? null)).toEqual([10, 10, 2, null, null, null])
 })
 
 test("a listed tool call held or without a result has no result step, and an outcome yian adds later passes as it is", () => {
@@ -92,7 +96,7 @@ test("a listed tool call held or without a result has no result step, and an out
 })
 
 test("a rebuilt call holds the request, the reply and each tool call's result with the gate's notes", async () => {
-  const call = RunCall.parse(await readCall(gated, "writer", 1, FOLD))
+  const call = RunCall.parse(await readCall(gated, "writer", 2, FOLD))
   expect(call.request).toMatchObject({
     model: "stub",
     params: { provider: "vllm", model: "stub" },
@@ -115,10 +119,10 @@ test("a rebuilt call holds the request, the reply and each tool call's result wi
 })
 
 test("a retried call shows each attempt, the failed one's error and wait", async () => {
-  const call = await readCall(gated, "writer", 7, FOLD)
-  expect(call.n).toBe(8)
+  const call = await readCall(gated, "writer", 9, FOLD)
+  expect(call.n).toBe(10)
   expect(call.attempts.map(({ n, error, retry_in }) => ({ n, kind: error?.kind ?? null, waited: retry_in !== null })))
-    .toEqual([{ n: 7, kind: "incomplete", waited: true }, { n: 8, kind: null, waited: false }])
+    .toEqual([{ n: 9, kind: "incomplete", waited: true }, { n: 10, kind: null, waited: false }])
   expect(call.reply).toEqual({ role: "assistant", author: null, parts: [{ type: "text", text: "Done." }] })
   expect(call.usage).toMatchObject({ input_tokens: 10, output_tokens: 5 })
   // The request carries the three results the model read.
@@ -126,28 +130,29 @@ test("a retried call shows each attempt, the failed one's error and wait", async
 })
 
 test("an interrupted call says so, with what arrived before the cut", async () => {
-  const call = await readCall(interrupted, "reply", 1, FOLD)
+  const call = await readCall(interrupted, "reply", 2, FOLD)
   expect(call).toMatchObject({ finish: "interrupted", interrupted: true })
   expect(call.request!.system).toBe("Help.")
 })
 
 test("the reasoning summary an OpenAI connection asks for is the reply's thought; with summaries off, only its tokens", async () => {
-  const call = RunCall.parse(await readCall(summarized, "reply", 1, FOLD))
+  const call = RunCall.parse(await readCall(summarized, "reply", 2, FOLD))
   expect(call.reply!.parts).toEqual([{ type: "reasoning", text: THOUGHT }, { type: "text", text: "Hello." }])
   const params = { provider: "openai", model: "gpt-5.5", openai: { reasoning: { summary: "auto" } } }
   expect(call.request!.params).toMatchObject(params)
   expect(call.usage).toMatchObject({ reasoning_tokens: 12 })
-  const kept = RunCall.parse(await readCall(unsummarized, "reply", 1, FOLD))
+  const kept = RunCall.parse(await readCall(unsummarized, "reply", 2, FOLD))
   expect(kept.reply!.parts).toEqual([{ type: "reasoning", text: "" }, { type: "text", text: "Hello." }])
   expect(kept.request!.params).not.toHaveProperty("openai")
   expect(kept.usage).toMatchObject({ reasoning_tokens: 12 })
 })
 
-test("a failed call shows its endpoint and organization, never the key or the header sent with it", async () => {
-  const call = await readCall(failed, "reply", 1, FOLD)
+test("a failed call names its connection, never the key or the header sent with it", async () => {
+  const call = await readCall(failed, "reply", 2, FOLD)
   expect(call).toMatchObject({ finish: null, reply: null })
   expect(call.attempts.map((attempt) => attempt.error !== null)).toEqual([true])
-  expect(call.request!.params).toMatchObject({ provider: "openai", organization: RUN_ORG, base_url: expect.any(String) })
+  // Its endpoint and organization are the connection's, which Yian's view of the call leaves out.
+  expect(call.request!.params).toEqual({ provider: "openai", connection: "openai", model: "gpt-5" })
   const text = JSON.stringify(call)
   expect([text.includes(RUN_KEY), text.includes(RUN_HEADER), text.includes("x-team-token")]).toEqual([false, false, false])
 })
@@ -159,6 +164,7 @@ function view(over: Partial<AgentCallView> = {}): AgentCallView {
     n: 1,
     purpose: "chat",
     request: null,
+    unrebuilt: null,
     digestMismatch: false,
     attempts: [],
     reply: null,
@@ -208,6 +214,7 @@ test("a person's action the model read shows as the line it read, its ints as nu
   const call = callWire(view({
     request: {
       model: "stub", params: {}, system: null, tools: [], toolChoice: null, parallelToolCalls: null, outputFormat: null,
+      reasoningLeftOut: [],
       messages: [{ role: "user", author: "Ada", parts: [action, { type: "text", text: "and this" }] }],
     },
   }))

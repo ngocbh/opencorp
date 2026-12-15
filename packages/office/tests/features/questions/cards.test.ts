@@ -759,8 +759,8 @@ test("an answer to a sleeping sessions question node is stored then wakes it", a
 test("an answer whose wake fails still stands", async () => {
   const { h, q } = await atTheGate(GATE, { asleep: true })
   const sid = q.session_id
-  const file = path.join(h.office.connections.dir, "office.json")
-  fs.chmodSync(file, 0o644) // not private: the office's connection can't be read
+  const file = h.office.connections.store.path
+  fs.chmodSync(file, 0o644) // not private: the office's connections can't be read
   const got = await h.office.cards!.answer(q.id, GATE_ANSWER, "option")
   expect(got.status).toBe("answered")
   expect(h.store.getQuestion(q.id)!.status).toBe("answered")
@@ -2806,8 +2806,8 @@ test("a side session whose wake for its end fails stays failed", async () => {
   const { h, q } = await atTheGate(GATE, { fake })
   const side = await chat(h, q, "why Postgres?", 1)
   await h.reopen() // not restored: the side session sleeps
-  // Not private: its wake can't read the office's connection.
-  fs.chmodSync(path.join(h.office.connections.dir, "office.json"), 0o644)
+  // Not private: its wake can't read the office's connections.
+  fs.chmodSync(h.office.connections.store.path, 0o644)
   await h.office.cards!.answer(q.id, GATE_ANSWER, "option")
   await waitFor(() => status(h, side.id) === "failed", { what: "the failed end" })
   await Bun.sleep(300)

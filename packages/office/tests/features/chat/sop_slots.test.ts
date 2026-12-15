@@ -9,8 +9,6 @@ import { now, OFFICE, Session } from "@opencorp/protocol"
 import { type SlotAsk, SopSlots, takesSlot } from "../../../src/features/chat/sop_slots.ts"
 import { inspectRun } from "@ngocbh/yian/run"
 import { COULDNT_START, STOPPED } from "../../../src/runtime/runs/outcomes.ts"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
 import { git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
@@ -19,6 +17,7 @@ import { CEO } from "../../server/helpers.ts"
 import {
   capGate,
   fakeLlm,
+  fakeLogin,
   fromThread,
   makeActor,
   runLog,
@@ -615,8 +614,7 @@ test("a paused thread granted a slot passes it on to the next thread that waits"
   expect(await h.harness.sendValue(paused.id, "verdicts", VERDICT, { by: CEO })).toBe("queued")
   await rested(h, paused.id, "queued")
   // Its run's connection changes: it is paused, and still waits for a slot.
-  const provider = { llm_config: { ...LLM_CONFIG, model: "stub-2" }, env: fake.env(), prices: {} }
-  await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
+  await h.office.connections.store.add(OFFICE, fakeLogin(fake, { model: "stub-2" }))
   // Each actor checks it on its queue: the held start's waits for its spawn.
   const checked = h.harness.connectionsChanged()
   await rested(h, paused.id, "waiting")
