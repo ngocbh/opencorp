@@ -109,7 +109,7 @@ import { EmployeeClaude } from "./claude.ts"
 import type { ClaudeSessions } from "../claude/sessions.ts"
 import { speakers } from "../../runtime/sessions/speakers.ts"
 import { type Held, nothingHeld, readHeld } from "./moves.ts"
-import { HELD_SEQ, imageFile, pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
+import { heldId, imageFile, isHeldId, pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
 
 /** How long, in milliseconds, the stop waits for worker requests, office tool bodies and actor jobs still running. */
 const STOP_WAIT_MS = 10_000
@@ -1356,7 +1356,8 @@ export class ChatHarness implements SessionHarness {
     const [runId, digits] = [messageId.slice(0, at), messageId.slice(at + 1)]
     const seq = /^[0-9]{1,15}$/.test(digits) ? Number(digits) : 0
     const yian = session !== undefined && session.harness === "yian"
-    const held = yian && seq >= HELD_SEQ ? this.#held(session).sends[seq - HELD_SEQ] : undefined
+    const recorded = yian && isHeldId(messageId) ? this.#held(session).sends : []
+    const held = recorded.find((send) => heldId(send) === messageId)
     const image = () =>
       held === undefined
         ? this.transcript.image(runId, seq, k)
@@ -1712,9 +1713,10 @@ export class ChatHarness implements SessionHarness {
     // The client now holds them unread: the relay publishes each again once the run reads it, even when the run reads
     // it before the relay next renders the run. An ended session's runs are forgotten, and nothing reads them again.
     const last = runIds.at(-1)
-    if (last === undefined || !LIVE.includes(session.status)) return this.#unsent(session, messages)
-    for (const message of messages) if (message.unread) this.#ctx.live.unreadShown(last, message.id)
-    return messages
+    if (last !== undefined && LIVE.includes(session.status)) {
+      for (const message of messages) if (message.unread) this.#ctx.live.unreadShown(last, message.id)
+    }
+    return this.#withHeld(session, messages)
   }
 
   /** A page of the session's messages (`pageOf`'s): a yian chat's read from its runs' logs' ends (`Transcript.page`),
@@ -1738,21 +1740,22 @@ export class ChatHarness implements SessionHarness {
     const page = await this.transcript.page(sessionId, runIds, { limit, before }, this.#actors.get(sessionId))
     const last = runIds.at(-1)
     if (page === null || last === undefined) return page
-    if (!LIVE.includes(session.status)) {
-      return { ...page, messages: this.#unsent(session, page.messages, { newest: before === null }) }
+    if (LIVE.includes(session.status)) {
+      for (const message of page.messages) if (message.unread) this.#ctx.live.unreadShown(last, message.id)
     }
-    for (const message of page.messages) if (message.unread) this.#ctx.live.unreadShown(last, message.id)
-    return page
+    return { ...page, messages: this.#withHeld(session, page.messages, { newest: before === null }) }
   }
 
-  /** `messages` of the ended chat `session` (its newest, unless an older page), each person's message no run read shown
-   *  as never sent, and why, when its chat ended over its cost cap or with messages that waited (`notSentWhy`,
-   *  `Transcript.unsent`). */
-  #unsent(session: SessionRecord, messages: Message[], { newest = true }: { newest?: boolean } = {}): Message[] {
+  /** `messages` of the chat `session` (its newest, unless an older page), then those that wait for its held fresh run,
+   *  unread (`Transcript.waiting`). Once it ended over its cost cap, or with messages that waited (`notSentWhy`), each
+   *  person's message no run read is shown as never sent, and why (`Transcript.unsent`). */
+  #withHeld(session: SessionRecord, messages: Message[], { newest = true }: { newest?: boolean } = {}): Message[] {
     const held = this.#held(session)
     const why = notSentWhy(this.store, session, held)
-    if (why === null) return messages
     const runIds = this.#shownRuns(session, held)
+    if (why === null) {
+      return newest ? [...messages, ...this.transcript.waiting(session.id, runIds, held.sends)] : messages
+    }
     return this.transcript.unsent(session.id, runIds, messages, why, { newest, held: held.sends })
   }
 

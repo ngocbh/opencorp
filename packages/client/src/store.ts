@@ -283,7 +283,9 @@ export function applyLive(s: OfficeState, e: LiveEvent): string[] {
       if (!removed || removed.session_id !== e.session_id) return []
       const i = list.findIndex((m) => m.id === removed.id)
       if (i >= 0) list.splice(i, 1)
-      return []
+      // The one in its place, so no view shows both, or neither.
+      const next = removed.message ? asMessage(removed.message) : undefined
+      return next ? applyLive(s, { type: "message.updated", session_id: e.session_id, data: next }) : []
     }
     case "part.updated": {
       const d = asPartUpdated(e.data)

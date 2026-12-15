@@ -24,7 +24,9 @@ queued: Enter steers with one now, ctrl+d deletes it, and ctrl+u puts it back in
 steers with the first. Anyone who may write in the chat may queue; only whoever opened it moves, deletes or takes back
 a message, and only their own, so the line above the prompt lists only yours, and someone else's queued message has a
 grey border in the chat. If a move can't finish, a toast says why, and the message goes back where it was, or into
-your prompt. A message they read just before you take it back or delete it stays in the chat, and a toast says so.
+your prompt. A message they read just before you take it back or delete it stays in the chat, and a toast says so. So
+does one a reply that failed left unread, which can't be moved either: their next reply reads it, so send another
+message to correct it.
 
 | Key | What it does |
 |---|---|
@@ -72,7 +74,8 @@ A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the 
 `company.yaml`; a side chat's is `defaults.side_chat_cost_cap_usd`). A chat stops at its cap and waits on your
 employee's manager, who gets a work item to raise it. The reply at work is cut (it shows interrupted), and the messages
 it hadn't read yet wait with any sent since, as do your employee's background notes, through an office restart too; a
-side chat opened again at its cap holds them too. The commands and Codex or Claude Code turns already in the background
+side chat opened again at its cap holds them too. Messages that wait show unread, and you can still move, delete or
+take back yours. The commands and Codex or Claude Code turns already in the background
 finish, and the work item names them; no new one starts until the cap is raised.
 Only spend on a key counts toward the cap, never a subscription's. `/cost-cap` sets a new cap, above that spend so far:
 one turn then answers what waited, and a cut reply with nothing waiting stays cut. If that turn can't start, the chat

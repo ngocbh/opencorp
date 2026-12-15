@@ -474,7 +474,7 @@ export class Transcript {
    * `messages` of session `sessionId`, a chat that ended, `why`, with each person's message the last of its runs
    * `runIds` never read shown as never sent (`markUnsent`): those still unread, and, read from its log, those the cost
    * cap's cut took back that never went back (`neverSentBack`), then those of `held`, which waited for a held fresh run
-   * and none of `runIds` has (`Held.sends`). A `newest` read (the whole transcript, or its newest page) ends with them
+   * and none of `runIds` has (`waiting`). A `newest` read (the whole transcript, or its newest page) ends with them
    * all, in the order sent; an older page gets none of the log's or `held`. So what shows needs nothing but the logs
    * and the session's record, whatever became of the run's hard stop. A log that can't be read adds none, logged.
    */
@@ -488,23 +488,9 @@ export class Transcript {
     const runId = runIds.at(-1)!
     const shown = markUnsent(messages, runId, why)
     if (!newest) return shown
-    const has = (id: string, key: string) => {
-      try {
-        return this.keyed(id, key)
-      } catch (error) {
-        this.log(`run ${id} can't be read for whether it has a message that waited (${errorName(error)})`)
-        return false
-      }
-    }
-    const waited = held.flatMap(({ at, event, key, by, from }, n) => {
-      const run = path.basename(path.dirname(from))
-      const message = event as RunMessage
-      if (by?.kind !== "user" || actionOnly(message)) return []
-      // In a log, or a send of this one's that its cap took back, which `neverSentBack` gives.
-      if (key.startsWith(capHeldKey(runId, "")) || runIds.some((id) => has(id, key))) return []
-      const send: Send = { seq: HELD_SEQ + n, at, message, key, by: by.name }
-      return [{ ...userMessage(sessionId, run, send, false, this.runs), not_sent: why }]
-    })
+    // A send of this run's that its cap took back is among `neverSentBack`'s.
+    const others = held.filter(({ key }) => !key.startsWith(capHeldKey(runId, "")))
+    const waited = this.waiting(sessionId, runIds, others).map((message) => neverSent(message, why))
     const log = path.join(this.runs, runId, "log.jsonl")
     if (!safeRunId(runId) || !fs.existsSync(log)) return [...shown, ...waited]
     let taken: Message[] = []
@@ -525,6 +511,25 @@ export class Transcript {
     while (tail > 0 && shown[tail - 1]!.not_sent) tail--
     const never = [...shown.slice(tail), ...taken].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
     return [...shown.slice(0, tail), ...never, ...waited]
+  }
+
+  /** The people's messages of `held` (`Held.sends`), recorded for a fresh run of session `sessionId`'s chat, that none
+   *  of its runs `runIds` has, by their keys in the logs from the run each waited behind on, unread, in the order
+   *  sent. A log that can't be read has none, logged. */
+  waiting(sessionId: string, runIds: readonly string[], held: readonly HeldSend[]): Message[] {
+    const has = (id: string, key: string) => {
+      try {
+        return this.keyed(id, key)
+      } catch (error) {
+        this.log(`run ${id} can't be read for whether it has a message that waited (${errorName(error)})`)
+        return false
+      }
+    }
+    return held.flatMap((send) => {
+      const message = heldMessage(sessionId, send, this.runs)
+      const since = Math.max(0, runIds.indexOf(heldRun(send)))
+      return message === null || runIds.slice(since).some((id) => has(id, send.key)) ? [] : [message]
+    })
   }
 
   /** The user message of the send at `seq` of the run `runId` (session `sessionId`'s), unread or not as its log says;
@@ -1339,13 +1344,34 @@ export function userMessage(sessionId: string, runId: string, send: Send, unread
   }
 }
 
-/** The seq in the id of the first of the messages that waited for a held fresh run, as `unsent` shows them, the next
- *  ones' after it: past any a run's log gives, so their ids sort after those of its messages. */
-export const HELD_SEQ = 900_000_000_000
+/** Less than the seq in the id of any message that waits for a held fresh run (`heldId`), and past any a run's log
+ *  gives, so their ids sort after those of its messages. */
+const HELD_SEQ = 900_000_000_000
 
-/** The id `unsent` shows the `n`th of a session's recorded messages (`Held.sends`) under. */
-export function heldId(send: HeldSend, n: number): string {
-  return messageId(path.basename(path.dirname(send.from)), HELD_SEQ + n)
+/** The run whose folder has the images of recorded message `send`. */
+const heldRun = (send: HeldSend) => path.basename(path.dirname(send.from))
+
+/** The seq in the id of recorded message `send`: past `HELD_SEQ` by when it was sent, in milliseconds. */
+const heldSeq = (send: HeldSend) => HELD_SEQ + Date.parse(send.at)
+
+/** The id message `send` of a session's record (`Held.sends`) shows under, the same for as long as it is there. */
+export function heldId(send: HeldSend): string {
+  return messageId(heldRun(send), heldSeq(send))
+}
+
+/** Recorded message `send` of session `sessionId`, unread where it waits, with its images in its run's folder under
+ *  `runs`; null for one no person sent, or an action alone. */
+export function heldMessage(sessionId: string, send: HeldSend, runs: string): Message | null {
+  const { at, inbox, key, by } = send
+  const message = send.event as RunMessage
+  if (by?.kind !== "user" || actionOnly(message)) return null
+  const waits: Send = { seq: heldSeq(send), at, message, key, by: by.name, queued: inbox === MAIN_CHAT.queue }
+  return userMessage(sessionId, heldRun(send), waits, true, runs)
+}
+
+/** Whether message id `id` is of one a session's record held, there still or not (`heldId`). */
+export function isHeldId(id: string): boolean {
+  return Number(id.slice(id.lastIndexOf(":") + 1)) >= HELD_SEQ
 }
 
 /** The file of the `k`th image of the message `parts`, counted from 1, or null when it has none by that number. */
@@ -1505,9 +1531,14 @@ export function neverSentBack(
 export function markUnsent(messages: readonly Message[], runId: string, why: string): Message[] {
   return messages.map((message) =>
     message.role === "user" && message.unread && message.instrument == null && message.id.startsWith(`${runId}:`)
-      ? { ...message, unread: false, queued: false, not_sent: why }
+      ? neverSent(message, why)
       : message,
   )
+}
+
+/** Unread message `message` shown as never sent, `why`. */
+function neverSent(message: Message, why: string): Message {
+  return { ...message, unread: false, queued: false, not_sent: why }
 }
 
 /** True for an object that is a plain `{}` record. */

@@ -4,7 +4,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { type HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts"
-import { nothingHeld, writeHeld } from "../../../src/features/chat/moves.ts"
+import { nothingHeld, readHeld, writeHeld } from "../../../src/features/chat/moves.ts"
+import { heldId } from "../../../src/features/chat/transcript.ts"
 import { isLive } from "../../../src/features/questions/side.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
@@ -162,10 +163,12 @@ test("a message its run took as the office died is never sent again, one its per
   // As an office that died before it dropped the record leaves it.
   await h.reopen()
   recorded(h, id, [[keys[0]!, "rome", CEO], [keys[1]!, "oslo", CEO], [keys[2]!, "lima", CEO]])
+  const held = readHeld(h.office.paths.sessionDir(id)).sends.map(heldId)
   await h.harness.restore()
   await waitFor(() => !running(h.registry, id), { what: "the restore" })
   expect((await sent(h, id)).map(([text]) => text).sort()).toEqual(["lima", "oslo"])
   expect(fs.existsSync(record)).toBe(false)
+  expect(await refusal(h.harness.withdraw(id, held[0]!, { by: CEO }))).toStartWith("409 already_read")
 })
 
 test("a message that can't be recorded is refused, and never sent", async () => {
@@ -191,6 +194,178 @@ async function raised(h: HarnessOffice, fake: Fake, sid: string, asked: number):
 
 /** How often `text` holds each of `words`. */
 const times = (text: string, words: string[]) => words.map((word) => text.split(word).length - 1)
+
+/** The id, text and place of each of the person's messages the chat shows waiting: the same in a page. */
+async function waiting(h: HarnessOffice, sid: string): Promise<{ id: string; text: string; where: string }[]> {
+  const messages = await h.harness.messages(sid)
+  expect((await h.harness.messagesPage(sid, 50, null))!.messages).toEqual(messages)
+  return messages
+    .filter((m) => m.role === "user" && m.unread)
+    .map((m) => ({
+      id: m.id,
+      text: m.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join(),
+      where: m.queued ? "queue" : "inbox",
+    }))
+}
+
+/** The messages a client that never loads chat `sid` again shows waiting, by the live events since the `after`th. */
+function shownLive(h: HarnessOffice, sid: string, after = 0): string[] {
+  const shown = new Map<unknown, boolean>()
+  for (const { type, session_id, data } of h.lives.slice(after)) {
+    if (session_id !== sid) continue
+    if (type === "message.removed") shown.delete(data.id)
+    const message = (type === "message.removed" ? data.message : data) as typeof data | undefined
+    if (message?.role === "user" && type !== "part.updated") shown.set(message.id, message.unread === true)
+  }
+  return [...shown].filter(([, unread]) => unread).map(([id]) => String(id))
+}
+
+const refusal = (asked: Promise<unknown>) =>
+  asked.then(String, ({ status, code, message }: HarnessError) => `${status} ${code}: ${message}`)
+
+test.each(OVER)(
+  "what waits while a fresh run is held after %s shows unread, under one id each, until a run has it",
+  async (reason) => {
+    const { fake, h, id, record, asked } = await heldFor(reason)
+    const before = h.lives.length
+    await h.harness.prompt(id, "rome")
+    await h.harness.queue(id, "oslo", { by: "lan" })
+    await h.harness.prompt(id, "lima", { images: [IMAGE] })
+    const waits = await waiting(h, id)
+    expect(waits.map(({ text, where }) => `${text} ${where}`)).toEqual(["rome inbox", "oslo queue", "lima inbox"])
+    const ids = waits.map((m) => m.id)
+    expect(new Set(ids).size).toBe(3)
+    expect(shownLive(h, id, before)).toEqual(ids)
+    expect(await h.harness.file(id, ids[2]!, 1, { by: CEO })).toMatchObject({ data: PNG, name: "shot.png" })
+    expect(status(h, id)).toBe("waiting")
+    await h.reopen()
+    await h.harness.restore()
+    expect(await waiting(h, id)).toEqual(waits)
+    const since = h.lives.length
+    await raised(h, fake, id, asked)
+    expect(fs.existsSync(record)).toBe(false)
+    // A client still showing them hears that a run has them.
+    for (const held of [ids[0]!, ids[2]!]) {
+      expect(await refusal(h.harness.withdraw(id, held, { by: CEO }))).toStartWith("409 already_read")
+      expect(await refusal(h.harness.setDelivery(id, held, "queue", { by: CEO }))).toStartWith("409 already_read")
+    }
+    // Each gives way to the run's own in one event.
+    const swaps = h.lives.slice(since).filter(({ data }) => ids.includes(String(data.id)))
+    expect(swaps.map(({ type, data }) => [type, (data.message as { role?: string })?.role])).toEqual(
+      ids.map(() => ["message.removed", "user"]),
+    )
+    expect(await waiting(h, id)).toEqual([])
+    expect(shownLive(h, id)).toEqual([])
+    const shown = (await h.harness.messages(id)).filter((m) => m.role === "user")
+    expect(shown.filter((m) => ids.includes(m.id))).toEqual([])
+    expect((await sent(h, id)).map(([text]) => text).sort()).toEqual(["lima", "oslo", "rome"])
+    // Each was shown again as the run's own before it was read.
+    const live = new Set(h.lives.map(({ type, data }) => (type === "message.removed" ? data.message : data)))
+    const ran = new Set([...live].map((message) => (message as { id?: string } | undefined)?.id))
+    expect(shown.slice(-3).every((m) => ran.has(m.id))).toBe(true)
+  },
+)
+
+test.each([false, true])(
+  "a message that waits for a held fresh run is taken back or moved by its sender, and no other changes [restart %p]",
+  async (restart) => {
+    const { fake, h, id, asked } = await heldFor("a failed reply")
+    for (const text of ["rome", "oslo", "lima"]) await h.harness.prompt(id, text)
+    await h.harness.prompt(id, "kiev", { by: "lan" })
+    if (restart) {
+      await h.reopen()
+      await h.harness.restore()
+    }
+    const [rome, oslo, lima, kiev] = (await waiting(h, id)).map((m) => m.id)
+    await h.harness.withdraw(id, oslo!, { by: CEO })
+    expect(await h.harness.setDelivery(id, lima!, "queue", { by: CEO })).toEqual({ moved: true, why: null, text: null })
+    expect(await h.harness.setDelivery(id, rome!, "steer", { by: CEO })).toEqual({ moved: true, why: null, text: null })
+    for (const gone of [oslo!, kiev!]) {
+      expect(await refusal(h.harness.withdraw(id, gone, { by: CEO }))).toStartWith("404 not_found")
+      expect(await refusal(h.harness.setDelivery(id, gone, "queue", { by: CEO }))).toStartWith("404 not_found")
+    }
+    // An edit: taken back, then sent anew.
+    await h.harness.prompt(id, "bern")
+    const now = await waiting(h, id)
+    expect(now.slice(0, 3)).toEqual([
+      { id: rome!, text: "rome", where: "inbox" },
+      { id: lima!, text: "lima", where: "queue" },
+      { id: kiev!, text: "kiev", where: "inbox" },
+    ])
+    expect(now[3]!.text).toBe("bern")
+    expect(now[3]!.id).not.toBe(oslo!)
+    expect(shownLive(h, id).toSorted()).toEqual(now.map((m) => m.id).toSorted())
+    await h.reopen()
+    await h.harness.restore()
+    expect(await waiting(h, id)).toEqual(now)
+    expect(fake.requests()).toHaveLength(asked)
+    await raised(h, fake, id, asked)
+    const read = JSON.stringify(fake.requests().at(-1)!.messages)
+    expect(times(read, ["rome", "oslo", "lima", "kiev", "bern"])).toEqual([1, 0, 1, 1, 1])
+  },
+)
+
+test("a message its fresh run took as a worker died, before the office heard, shows once as the run's own", async () => {
+  const { fake, h, id, asked } = await heldFor("a failed reply")
+  await h.harness.prompt(id, "rome")
+  const killed = killApplied(h)
+  await raised(h, fake, id, asked)
+  expect([killed(), await waiting(h, id), shownLive(h, id)]).toEqual([true, [], []])
+  const shown = (await h.harness.messages(id)).findLast((m) => m.role === "user")!
+  // As updated, or put in place of the one that waited.
+  const live = h.lives.flatMap(({ type, data }) => (type === "message.removed" ? [data.message] : [data]))
+  expect(live.findLast((message) => (message as { id?: string })?.id === shown.id)).toMatchObject({
+    unread: false,
+    parts: [{ text: "rome" }],
+  })
+})
+
+test("messages an earlier office recorded at one time show under an id each, which taking one back leaves the rest", async () => {
+  const { fake, h, id, asked } = await heldFor("a failed reply")
+  await h.reopen()
+  recorded(h, id, [["sent:1", "rome", CEO], ["sent:2", "oslo", CEO], ["sent:3", "lima", CEO]])
+  await h.harness.restore()
+  const waits = await waiting(h, id)
+  expect(waits.map((m) => m.text)).toEqual(["rome", "oslo", "lima"])
+  expect(new Set(waits.map((m) => m.id)).size).toBe(3)
+  await h.harness.withdraw(id, waits[0]!.id, { by: CEO })
+  expect(await waiting(h, id)).toEqual(waits.slice(1))
+  expect(times(await raised(h, fake, id, asked), ["rome", "oslo", "lima"])).toEqual([0, 1, 1])
+})
+
+test("a message that can't be taken off the record stays, and still goes to the next run", async () => {
+  const { fake, h, id, record, asked } = await heldFor("a failed reply")
+  await h.harness.prompt(id, "rome")
+  const [rome] = await waiting(h, id)
+  fs.chmodSync(path.dirname(record), 0o500)
+  const refused = [
+    await refusal(h.harness.withdraw(id, rome!.id, { by: CEO })),
+    await refusal(h.harness.setDelivery(id, rome!.id, "queue", { by: CEO })),
+  ]
+  fs.chmodSync(path.dirname(record), 0o700)
+  expect(refused.map((why) => why.slice(0, 13))).toEqual(["503 cant_wake", "503 cant_wake"])
+  expect(await waiting(h, id)).toEqual([rome!])
+  expect(times(await raised(h, fake, id, asked), ["rome"])).toEqual([1])
+})
+
+const OVER_RUN = "422 refused: the run that has the message is over, so it can't be taken back or moved"
+
+test("a message a failed reply never read can't be taken back or moved, and says why", async () => {
+  const { fake, h, id, asked } = await heldFor("a failed reply", (h, id) => h.harness.prompt(id, "rome"))
+  const waits = await waiting(h, id)
+  expect(waits.map((m) => m.text)).toEqual(["rome"])
+  for (const office of ["this", "the next"]) {
+    if (office === "the next") {
+      await h.reopen()
+      await h.harness.restore()
+    }
+    expect(await refusal(h.harness.withdraw(id, waits[0]!.id, { by: CEO }))).toStartWith(OVER_RUN)
+    expect(await refusal(h.harness.setDelivery(id, waits[0]!.id, "queue", { by: CEO }))).toStartWith(OVER_RUN)
+    expect(await waiting(h, id)).toEqual(waits)
+  }
+  expect(fake.requests()).toHaveLength(asked)
+  expect(times(await raised(h, fake, id, asked), ["rome"])).toEqual([1])
+})
 
 test.each(["current", "older"])("a chat whose %s run's log can't be read still restores and sends", async (which) => {
   const { fake, h, id } = await heldFor("a failed reply")

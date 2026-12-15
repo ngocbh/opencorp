@@ -473,6 +473,25 @@ test.each((Object.keys(CANT_TAKE) as (keyof typeof CANT_TAKE)[]).flatMap((why) =
   },
 )
 
+test("a message its run took, though two workers died before the office heard so, is taken back from the run alone", async () => {
+  const { fake, h, id } = await switched()
+  killApplied(h)
+  killApplied(h)
+  expect(await h.harness.prompt(id, "rome")).toBe("queued")
+  await rested(h, id)
+  const live = h.lives.filter((event) => event.type === "message.updated" && event.data.unread)
+  const rome = await idOf(h, id, "rome")
+  expect(await shown(h, id)).toEqual([["rome", CEO, "unread"]])
+  expect(live.at(-1)?.data.id).not.toBe(rome)
+  expect(await refusal(h.harness.withdraw(id, live.at(-1)!.data.id as string, { by: CEO }))).toBe("409 already_read")
+  await h.harness.withdraw(id, rome, { by: CEO })
+  await rested(h, id)
+  expect(await shown(h, id)).toEqual([])
+  await h.harness.prompt(id, "oslo")
+  const read = await raised(h, fake, id)
+  expect(["rome", "oslo"].map((text) => read.split(text).length - 1)).toEqual([0, 1])
+})
+
 /** A chat under its cap whose run never read "rome", and whose fresh run, due after `why`, can't start. */
 async function neverStarted(why: "a switch" | "a failed reply") {
   const fake = await fakeLlm()
@@ -497,6 +516,11 @@ test("a message its run never read still shows as waiting when the fresh run a s
   const { fake, h, id, revive } = await neverStarted("a switch")
   expect(await shown(h, id)).toEqual([["rome", "lan", "queued"]])
   expect((await h.harness.messagesPage(id, 50, null))!.messages).toEqual(await h.harness.messages(id))
+  // The run that has it is over.
+  h.store.updateSession(id, { opened_by: "lan" })
+  const rome = await idOf(h, id, "rome")
+  expect(await refusal(h.harness.withdraw(id, rome, { by: "lan" }))).toBe("422 refused")
+  expect(await refusal(h.harness.setDelivery(id, rome, "steer", { by: "lan" }))).toBe("422 refused")
   revive()
   await h.harness.prompt(id, "oslo")
   await waitFor(() => texts(h, id).includes("Here.") && status(h, id) === "idle", { what: "the reply" })

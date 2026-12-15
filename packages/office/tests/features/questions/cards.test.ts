@@ -1931,6 +1931,9 @@ test("End before a side chat reopened at its cap has what it carries shows it as
     for (const event of h.lives.filter((e) => e.session_id === side.id)) {
       if (event.type === "message.updated") shown.set(event.data.id as string, event.data as Message)
       if (event.type === "message.removed") shown.delete(event.data.id as string)
+      // What shows in its place.
+      const next = event.type === "message.removed" ? (event.data.message as Message | undefined) : undefined
+      if (next !== undefined) shown.set(next.id, next)
     }
     return [...shown.values()].filter((m) => m.role === "user").map(text)
   }
@@ -1974,6 +1977,7 @@ test("an open after an End its record missed takes back what the clients show as
   const unsent = [...shown.values()].flatMap((m) => (m.not_sent ? [[JSON.stringify(m.parts), m.not_sent]] : []))
   const why = "the chat ended over its cost cap"
   expect(unsent).toEqual([[expect.stringContaining("and the cost?"), why], [expect.stringContaining("how often?"), why]])
+  const waited = [...shown.values()].find((m) => JSON.stringify(m.parts).includes("how often?"))!.id
   const since = h.lives.length
   await h.office.cards!.openSide(q.id, "any discount?")
   await waitFor(() => held(h, side.id), { what: "the hold at the cap again" })
@@ -1982,9 +1986,16 @@ test("an open after an End its record missed takes back what the clients show as
   for (const event of h.lives.slice(since).filter((e) => e.session_id === side.id)) {
     if (event.type === "message.updated") shown.set(event.data.id as string, event.data as Message)
     if (event.type === "message.removed") shown.delete(event.data.id as string)
+    const next = event.type === "message.removed" ? (event.data.message as Message | undefined) : undefined
+    if (next !== undefined) shown.set(next.id, next)
   }
   const people = (messages: Iterable<Message>) => [...messages].filter((m) => m.role === "user").map((m) => m.id).sort()
   expect(people(shown.values())).toEqual(people(await h.harness.messages(side.id)))
+  // What waited showed unread, under the id it was shown as not sent, until the new run had it.
+  const turns = h.lives.slice(since).filter((event) => event.data.id === waited)
+  expect(turns.map(({ type, data }) => [type, data.unread, data.not_sent])).toEqual([
+    ["message.updated", true, null], ["message.removed", undefined, undefined],
+  ])
 })
 
 test("End while a side chat reopens at its cap still shows what its old run never read as not sent", async () => {

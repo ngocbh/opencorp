@@ -650,6 +650,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     shown: (runId, id) => o.transcript.shown(runId, id),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
     unsent: (...args) => o.transcript.unsent(...args),
+    waiting: (...args) => o.transcript.waiting(...args),
   }
 }
 
@@ -1652,6 +1653,7 @@ async function movingChat(o: ChatOffice) {
     shown: (runId, id) => o.transcript.shown(runId, id),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
     unsent: (...args) => o.transcript.unsent(...args),
+    waiting: (...args) => o.transcript.waiting(...args),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()
@@ -3788,8 +3790,10 @@ test("a reply that fails over the cost cap holds its fresh run until the cap is 
   // its id.
   const shown = new Map<unknown, string>()
   for (const event of o.lives) {
-    if (event.type === "message.updated" && event.data.role === "user") {
-      shown.set(event.data.id, (event.data.parts as { text: string }[]).at(-1)!.text)
+    if (event.type === "message.removed") shown.delete(event.data.id)
+    const message = (event.type === "message.removed" ? event.data.message : event.data) as typeof event.data
+    if (event.type !== "part.updated" && message?.role === "user") {
+      shown.set(message.id, (message.parts as { text: string }[]).at(-1)!.text)
     }
   }
   expect([...shown.values()]).toEqual(["hi", "more"])
@@ -4194,7 +4198,8 @@ test("a message the cap's cut took back shows once, though its worker died befor
     const held = new Map<unknown, string>()
     for (const { type, data } of o.lives) {
       if (type === "message.removed") held.delete(data.id)
-      if (type === "message.updated" && data.role === "user") held.set(data.id, JSON.stringify(data.parts))
+      const message = (type === "message.removed" ? data.message : data) as typeof data | undefined
+      if (type !== "part.updated" && message?.role === "user") held.set(message.id, JSON.stringify(message.parts))
     }
     return [...held]
   }

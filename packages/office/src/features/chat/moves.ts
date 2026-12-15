@@ -3,6 +3,7 @@
  *  back yet, what waits for a fresh run held at the cost cap, and whether Esc holds its background notes. */
 import fs from "node:fs"
 import path from "node:path"
+import { stamp } from "@opencorp/protocol"
 import { z } from "zod"
 import { DeliveryBy } from "../../runtime/worker/job.ts"
 import { replaceFile } from "../../util/private_files.ts"
@@ -83,8 +84,9 @@ export function writeTakenBack(folder: string, runId: string | null): void {
 }
 
 /** A message answered `queued` before any run had it, since over the cost cap the chat's run was over, or couldn't be
- *  given it, and the fresh run that takes it waits for a raise: when it was sent, and its `send`, whose `key` tells
- *  whether a run has it since, and whose images are files of the run whose log is `from`. */
+ *  given it, and the fresh run that takes it waits for a raise: when it was sent, a time no other one has (`apart`), so
+ *  the id it shows under is told by it (`heldId`), and its `send`, whose `key` tells whether a run has it since, and
+ *  whose images are files of the run whose log is `from`. */
 const HeldSend = z.strictObject({
   at: z.string().min(1),
   inbox: z.string().min(1),
@@ -132,10 +134,20 @@ export function readHeld(folder: string): Held {
     throw error
   }
   try {
-    return Held.parse(JSON.parse(text))
+    const held = Held.parse(JSON.parse(text))
+    return { ...held, sends: apart(held.sends) }
   } catch {
     throw new HeldDamaged()
   }
+}
+
+/** `sends`, each at a time of its own: one no later than the one before it is put a millisecond after that. */
+export function apart(sends: readonly HeldSend[]): HeldSend[] {
+  let last = 0
+  return sends.map((send) => {
+    last = Math.max(Date.parse(send.at), last + 1)
+    return { ...send, at: stamp(new Date(last)) }
+  })
 }
 
 /** Renames the damaged record of session folder `folder`, which may still hold people's messages, so no new one
