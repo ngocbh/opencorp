@@ -1109,6 +1109,36 @@ test("a switch while the run hasn't answered the last one tells it the newest mo
   expect(o.office.store.getRun(actor.runId!)?.model).toBeNull()
 })
 
+test("a fault on a name added again that the run's list never takes is a fault, never advanced again", async () => {
+  const fake = await fakeLlm()
+  const files = { "shared/flows/chat.yaml": MODELLESS_CHAT_FLOW }
+  const o = await chatOffice(fake, { files, connections: { second: "stub-2" } })
+  const workers = scriptedWorker(o)
+  const sid = await newSession(o, { connection: "second" })
+  const actor = makeActor(o, sid)
+  await actor.start()
+  const runId = actor.runId!
+  // Its flow takes no connection choice: its run may use only the connection it is on.
+  expect(workers[0]!.job.allow_connections).toEqual(["second"])
+  workers[0]!.handlers.result(workers[0]!.worker, waitingResult(runId))
+  workers[0]!.handlers.exited(workers[0]!.worker, 0)
+  await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "the run at its turn" })
+  // Removed, the chat moves to the office's connection; then added again.
+  await o.office.connections.remove("second")
+  void actor.prompt("b").catch(() => {})
+  await waitFor(() => workers.length === 2, { what: "the next run call" })
+  expect(workers[1]!.job.allow_connections).toEqual([OFFICE])
+  await fake.provider({ store: o.office.connections.store.path, name: "second", model: "stub-2" })
+  const fault = { code: "provider.connection_missing", connection: "second" }
+  const frame = { type: "error", message: "ConnectionFault", traceback: "", connection_fault: fault }
+  workers[1]!.handlers.error(workers[1]!.worker, frame)
+  workers[1]!.handlers.exited(workers[1]!.worker, 1)
+  await waitFor(() => workers.length === 3, { what: "the fault's handling" })
+  // Its list can't take the name, so no advance again on the same list: a fresh run, as for a connection gone.
+  expect(workers[2]!.job).toMatchObject({ kind: "chat", allow_connections: [OFFICE] })
+  expect(session(o, sid).run_ids).toHaveLength(2)
+})
+
 test("a message after a switch to another connection goes to the live run, after the switch", async () => {
   const o = await chatOffice(await fakeLlm(), { connections: { second: "stub-2" } })
   const workers = scriptedWorker(o)

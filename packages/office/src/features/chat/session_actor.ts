@@ -718,6 +718,9 @@ export class SessionActor implements LiveCalls {
   #rebinds: Record<string, string> = {}
   /** Whether a run that stopped on a name `#rebinds` holds had taken a message its reply never answered. */
   #rebindTook = false
+  /** Whether a run call since the last `waiting` or `succeeded` result advanced again on a longer list of connections
+   *  (`#connectionFault`). */
+  #widened = false
   /** The connections this actor gave the chat's current run, at its start and by `/model` actions since: a fault on
    *  one is its own, though the office no longer has it (`#ownFault`). */
   #given = new Set<string>()
@@ -3817,13 +3820,13 @@ export class SessionActor implements LiveCalls {
     return { provider, given: model, chosen: provider }
   }
 
-  /** The connections a chat's run may use: every one of the office's, which its person may switch to; each call
-   *  counts at the prices of the connection it ran on. Rejects as `Connections.names` does. */
   /** Whose secrets text about this session's run on `provider` is scrubbed of (`SecretSource`): a thread's own alone. */
   #source(provider: Provider | null): SecretSource | null {
     return provider === null ? null : { store: provider.store, id: provider.id, own: this.#thread }
   }
 
+  /** The connections a chat's run may use: every one of the office's, which its person may switch to; each call
+   *  counts at the prices of the connection it ran on. Rejects as `Connections.names` does. */
   async #allowed(): Promise<string[]> {
     return await this.#ctx.connections.names()
   }
@@ -5313,6 +5316,7 @@ export class SessionActor implements LiveCalls {
       this.#faulted = false
       this.#rebinds = {}
       this.#rebindTook = false
+      this.#widened = false
       this.#storeTries = 0
     }
     if (!busy) {
@@ -5429,8 +5433,12 @@ export class SessionActor implements LiveCalls {
     // A message an earlier worker accepted late counts too: the faulted run call's take read it.
     const took = run.lateSend || run.given.some((p) => p.delivery.op === "send" && typeof p.reply?.seq === "number")
     const listed = run.worker?.job.allow_connections ?? []
-    if (!listed.includes(name) && (await this.#allowed()).includes(name)) {
-      // Added after its worker started, so not on the worker's list: the next one's has it.
+    // The list the next worker gets: the office's connections for a chat that takes a connection's choice.
+    const next = (await this.#choiceOf(this.#session())) === "connection" ? await this.#allowed() : listed
+    if (!this.#widened && !listed.includes(name) && next.includes(name)) {
+      // Added after its worker started, so not on the worker's list: the next one's has it. Once per rest, so a fault
+      // the longer list doesn't cure goes on to the handling below.
+      this.#widened = true
       this.#carry(run, { failed: true })
       await this.#spawnQuietly("advance")
       return
