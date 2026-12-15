@@ -9,6 +9,7 @@ import {
   type ComposedFlow,
   DeliveryRefused,
   interrupt,
+  RebindRefused,
   release,
   RunBusyError,
   runFlow,
@@ -32,7 +33,7 @@ import {
   type RunResult,
   runLogPath,
 } from "@ngocbh/yian/run"
-import { AuthError } from "@ngocbh/yian/llm_clients"
+import { AuthError, waitForRefreshes } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
 import { cancelReplaced, readSeed, START } from "./history.ts"
 import { loadConfined } from "../../company/flows.ts"
@@ -240,16 +241,9 @@ class Deliveries {
 
 /** Applies a delivery to the run at `log` through yian, confined to `codeRoot` as the run is; never rejects. A
  *  refusal is answered with its reason, any other error with its name only, since a yian message can quote a
- *  value. A delivery calls no model, but given the `credentials` the job's advance passes, the state yian keeps for
- *  that advance is reused rather than built again from the log. */
-function applier(
-  log: string,
-  media: RunMedia,
-  env: Env,
-  codeRoot: string,
-  credentials: HostCredentials,
-): (delivery: Delivery) => Promise<Outcome> {
-  const options = { env, codeRoot, ...credentials }
+ *  value. A delivery calls no model, so it takes no connections. */
+function applier(log: string, media: RunMedia, env: Env, codeRoot: string): (delivery: Delivery) => Promise<Outcome> {
+  const options = { env, codeRoot }
   return async (delivery) => {
     try {
       switch (delivery.op) {
@@ -356,11 +350,13 @@ function waitingFields(log: string): Frame {
   return { status: inspection.status, waits: wireWaits(inspection.waits), failure: inspection.failure }
 }
 
-/** Whether an `advance` that threw `error` was refused before it appended anything: a yian refusal (each is a
- *  `RangeError`: `LoadError`, `DefaultsMismatchError`, a resume refusal such as a memory whose settings differ from
- *  the recorded ones) and nothing of its own appended. */
+/** Whether an `advance` that threw `error` was refused before it appended anything, so the office may start a fresh
+ *  run in its place: a yian refusal (each is a `RangeError`: `LoadError`, `DefaultsMismatchError`, a resume refusal
+ *  such as a memory whose settings differ from the recorded ones) and nothing of its own appended. Not a refused
+ *  rebind (`RebindRefused`): the office asked to move the run to another connection, and a fresh run in its place
+ *  would lose it. A job that forgot the run's connections can't reach here: the `Job` requires them. */
 export function notResumed(error: unknown, appended: boolean): boolean {
-  return error instanceof RangeError && !appended
+  return error instanceof RangeError && !(error instanceof RebindRefused) && !appended
 }
 
 /** For an error reading a run log that a host can't fix by trying again, its errno code (`ENOENT`, `ENOTDIR`: the log
@@ -838,9 +834,8 @@ async function runJob(
   // advance job's log must exist.
   const log = job.kind === "advance" ? job.log : runLogPath(runs, job.run_id)
   // An off-engine delivery recompiles the recorded flow, so it is confined to the pin as the run is.
-  const credentials = hostCredentials(job.llm_config)
   const media = new RunMedia(log)
-  deliveries.bind(applier(log, media, read, job.pin, credentials))
+  deliveries.bind(applier(log, media, read, job.pin))
   for (const delivery of job.deliver) {
     if (delivery.op === "send" && delivery.from !== undefined) await media.copy([delivery.event], delivery.from)
   }
@@ -901,6 +896,7 @@ async function runJob(
     skills: pickSkills(job.pin, job.person, job.skills),
     signal,
     env: read,
+    ...jobConnections(job),
     ...background,
   }
   let result: RunResult
@@ -1012,7 +1008,6 @@ async function runJob(
         codeRoot: job.pin,
         // `null` keeps the recorded bound: a changed one would make a waiting run write RunResumed.
         numWorkers: null,
-        ...credentials,
       })
     } catch (error) {
       if (!notResumed(error, advanceAppended(log, before))) throw error
@@ -1039,21 +1034,13 @@ function reader(env: WorkerEnv): Env {
   return (name) => (Object.hasOwn(env, name) ? env[name] : undefined)
 }
 
-/** The key and headers a run's model calls send, as yian's `advance` and deliveries take them. */
-interface HostCredentials {
-  apiKey: string | null
-  headers: Record<string, string> | null
-}
-
-/** `config`'s key and headers: `api_key` when it is a string, `headers` when it is a record of strings. */
-function hostCredentials(config: Readonly<Record<string, unknown>> | null): HostCredentials {
-  return { apiKey: typeof config?.api_key === "string" ? config.api_key : null, headers: stringRecord(config?.headers) }
-}
-
-/** `value` when it is a record of strings, else `null`. */
-function stringRecord(value: unknown): Record<string, string> | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null
-  return Object.values(value).every((v) => typeof v === "string") ? (value as Record<string, string>) : null
+/** The connections `job`'s run calls get, as yian's `runFlow` and `advance` take them: its store, or `false` for a
+ *  run that calls no model, and the only names of it the run may use. Never the user's own store. */
+export function jobConnections(job: Pick<Job, "connections" | "allow_connections">): {
+  connections: string | false
+  allowConnections: readonly string[]
+} {
+  return { connections: job.connections ?? false, allowConnections: job.allow_connections }
 }
 
 /**
@@ -1186,9 +1173,12 @@ export async function main(_argv: string[], env: WorkerEnv, handlers: JobHandler
     process.stderr.write("opencorp __worker: no office channel on fd 3\n")
     process.exit(EXIT_ORPHANED)
   }
-  // `process.exit`, not a return: a read blocked on fd 3 would keep the event loop alive.
-  const code = await serve(fdChannel(3), { env, exit: (c) => process.exit(c), handlers })
+  // `process.exit`, not a return: a read blocked on fd 3 would keep the event loop alive. Each exit first lets a
+  // subscription's refresh under way save its token (at most a minute): the old one may already be revoked.
+  const exit = (c: number) => void waitForRefreshes().finally(() => process.exit(c))
+  const code = await serve(fdChannel(3), { env, exit, handlers })
   // Every exit detaches: a background call still open re-attaches at the run's next advance, as after a crash.
   await disposeBackground().catch(() => {})
+  await waitForRefreshes()
   process.exit(code)
 }

@@ -4,6 +4,7 @@ import fs from "node:fs"
 import type { Server } from "node:http"
 import os from "node:os"
 import path from "node:path"
+import { waitForRefreshes } from "@ngocbh/yian/llm_clients"
 import { type FileLock, FileLockError, waitForLock } from "@ngocbh/yian/platform"
 import { oneReplyProblem } from "../../models/check.ts"
 import { ChatHarness } from "../../features/chat/harness.ts"
@@ -633,5 +634,9 @@ export async function main(
     }
     write(crashReport(error))
     return 1
+  } finally {
+    // A subscription's token a model listing is refreshing is saved first (at most a minute): the old one may be
+    // revoked already.
+    await waitForRefreshes()
   }
 }

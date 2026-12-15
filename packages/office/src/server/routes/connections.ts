@@ -15,23 +15,23 @@ import {
   SetDefaultConnectionRequest,
   StartLoginRequest,
 } from "@opencorp/protocol"
+import { ApiKeyCredentials } from "@ngocbh/yian/llm_clients"
 import type { z } from "zod"
 import { identityPath, readIdentity } from "../../runtime/auth/identity.ts"
 import {
   azureBaseUrl,
   BadConnectionName,
   commercialAzure,
-  ConnectionFile,
   ConnectionGone,
-  providerLabel,
+  connectionLabel,
+  type Login,
+  PendingLogin,
 } from "../../models/connections.ts"
 import { withSummaries } from "../../models/check.ts"
 import { LoginNotFound, LoginsClosed } from "../../models/logins.ts"
 import { DEADLINE_MS, DEFAULT_MODELS, type Listing } from "../../models/models.ts"
-import { type LlmConfig, Provider, ProviderError } from "../../models/provider.ts"
+import { ProviderError } from "../../models/provider.ts"
 import { loadRepo } from "../../company/loader.ts"
-import { checkProvider } from "../../features/setup/onboard.ts"
-import { OnboardError } from "../../features/setup/prompts.ts"
 import { mayManageConnections } from "../../runtime/permissions/office.ts"
 import { RegistryClosed } from "../../runtime/worker/spawn.ts"
 import { actingPerson } from "../auth.ts"
@@ -95,40 +95,44 @@ async function connectionList(office: Office, canManage: boolean): Promise<Conne
   return { connections: found, default: defaultName, can_manage: canManage }
 }
 
-/** The `llm_config` of the connection `body` asks for, as `opencorp onboard` builds one. */
-function llmConfig(body: AddBody): LlmConfig {
+/** The model a login is checked in its own store on before one is chosen: a store saves none without one, and no
+ *  run ever calls it. */
+const UNCHOSEN = "unchosen"
+
+/** The login `body` asks for, as `opencorp onboard` builds one, on its model or, without one, `UNCHOSEN`. */
+function loginOf(body: AddBody): Login {
   const endpoint = (body.endpoint ?? "").trim()
-  let llm: LlmConfig
+  const credentials = new ApiKeyCredentials(body.api_key)
+  const model = body.model || UNCHOSEN
   if (body.provider === "azure") {
     if (!endpoint) {
       throw new HttpError(422, "invalid_connection", "an Azure connection needs its endpoint or resource name")
     }
-    // Yian's azure client reads its endpoint from variables the office doesn't have; a resource's v1 endpoint takes
-    // the openai client with the key and the deployment as the model.
-    llm = { provider: "openai", base_url: azureBaseUrl(endpoint), api_key: body.api_key }
-  } else if (endpoint) {
+    // Yian's azure client needs an API version the office doesn't have; a resource's v1 endpoint takes the openai
+    // client with the key and the deployment as the model.
+    return { provider: "openai", credentials, model, endpoint: azureBaseUrl(endpoint) }
+  }
+  if (endpoint) {
     if (body.provider !== "openai") {
       throw new HttpError(422, "invalid_connection", "only provider azure or openai takes an endpoint")
     }
     if (!body.model) throw new HttpError(422, "invalid_connection", "an OpenAI-compatible endpoint needs a model")
-    llm = { provider: "openai", base_url: endpoint, api_key: body.api_key }
-  } else {
-    llm = { provider: body.provider, api_key: body.api_key }
+    return { provider: "openai", credentials, model, endpoint }
   }
-  return body.model ? { ...llm, model: body.model } : llm
+  return { provider: body.provider, credentials, model, endpoint: null }
 }
 
 /**
  * `text` with the endpoint `body` named replaced by "the endpoint" and the model it named by "the model", matched
  * case-insensitively and as whole tokens only.
  */
-function scrubInput(text: string, body: AddBody, llm: LlmConfig): string {
+function scrubInput(text: string, body: AddBody, login: Login): string {
   // Yian refuses a base URL with credentials, so none reaches here. A host printed in its Unicode form isn't matched.
   const names = new Map<string, string>()
   // An id with no letter or digit names nothing, and replacing it would garble the provider's text.
   if (body.model && /[\p{L}\p{N}]/u.test(body.model)) names.set(body.model.toLowerCase(), "the model")
   const endpoint = (body.endpoint ?? "").trim()
-  const baseUrl = typeof llm.base_url === "string" ? llm.base_url : ""
+  const baseUrl = login.endpoint ?? ""
   const host = URL.parse(baseUrl)?.hostname ?? ""
   // The provider may print the URL normalized, e.g. without a default port.
   const normalized = URL.parse(baseUrl)?.href ?? ""
@@ -163,96 +167,103 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
-/** Adds the connection `body` asks for once its key works, and returns its name; nothing is saved otherwise. */
-async function buildAndCheck(office: Office, body: AddBody): Promise<string> {
-  const llm = llmConfig(body)
+/** A login checked in a store of its own, as `PendingLogin.create` makes it; a refusal is a 422 `invalid_connection`,
+ *  whose message never holds a value. */
+async function pendingOf(login: Login, name: string): Promise<PendingLogin> {
   try {
-    checkProvider({ llm_config: llm })
+    return await PendingLogin.create(login, name)
   } catch (error) {
-    // Its message never holds a value.
-    if (error instanceof OnboardError) throw new HttpError(422, "invalid_connection", error.message)
+    if (error instanceof ProviderError) throw new HttpError(422, "invalid_connection", error.message)
     throw error
   }
-  const hostLabel = providerLabel(llm)
+}
+
+/** Adds the connection `body` asks for once its key works, and returns its name; nothing is saved otherwise. The login
+ *  is listed and checked in a store of its own, then saved to the office's. */
+async function buildAndCheck(office: Office, body: AddBody): Promise<string> {
+  let login = loginOf(body)
+  const hostLabel = connectionLabel(login)
   // The request's provider names the connection: an Azure resource behind another host is still azure.
   const label = body.provider === "azure" ? "azure" : hostLabel
-  // Only a commercial Azure resource is known to serve chat wherever it lists deployments; any other endpoint's
-  // listing doesn't prove chat, so one reply decides.
-  const ownEndpoint = typeof llm.base_url === "string" && !commercialAzure(llm)
-  // Listed without the model asked for, which a listing would offer as the connection's own.
-  const { model: _, ...withoutModel } = llm
-  const listed = await office.models.lister(ConnectionFile.parse({ llm_config: withoutModel }), label, {
-    deadlineMs: DEADLINE_MS,
-    authFile: null,
-  })
-  // Read before anything copies the listing: `refused` isn't enumerable.
-  const refused = (listed as Partial<Listing>).refused === true
-  // Some gateways refuse their model list yet serve chat, so at an endpoint of the owner's own one reply decides.
-  if (refused && hostLabel !== "custom") {
-    throw new HttpError(422, "key_refused", `The key didn't work (${listed.error})`)
-  }
-  if (listed.error && label === "azure" && !body.model) {
-    // A deployment is named by its owner, so there is no default to check.
-    throw new HttpError(
-      422,
-      "models_unlisted",
-      `Couldn't list the deployments (${listed.error}); name a model to check it with one reply`,
-    )
-  }
-  let needsCheck = true
-  const provider = llm.provider as string
-  const fallback = label !== "azure" && Object.hasOwn(DEFAULT_MODELS, provider) ? DEFAULT_MODELS[provider]! : null
-  if (listed.listed) {
-    const ids = listed.models.map((m) => m.id)
-    const model = body.model || fallback || (ids[0] ?? null)
-    if (model === null) throw new HttpError(422, "invalid_connection", `${label} lists no model to use; give one`)
-    llm.model = model
-    // A host may not list a model it serves, such as an alias of a dated id, so one reply decides.
-    needsCheck = ownEndpoint || !ids.includes(model)
-  } else if (!body.model && fallback) {
-    // Yian has no default model, so the connection is checked, and saved, on this one.
-    llm.model = fallback
-  }
-  if (!needsCheck) {
-    // A listing doesn't say whether the model gives a reasoning summary: its check does, once, before any run asks.
-    await office.summaries.probe(Provider.parse({ llm_config: llm }))
-  } else {
-    let problem: string | null
-    // As its runs will call the model: a provider that refuses a reasoning summary has it recorded, and passes.
-    const check = withSummaries(office.checkModel, office.connections, () =>
-      office.log(
-        "a connection's model answers without a reasoning summary, which its provider refused; its runs ask for none",
-      ),
-    )
-    try {
-      // Not through checkProvider again: it passed this config, and only the model changed since.
-      problem = await check(Provider.parse({ llm_config: llm }))
-    } catch (error) {
-      if (error instanceof RegistryClosed) throw new HttpError(503, "stopping", error.message)
-      throw error
+  let pending = await pendingOf(login, label)
+  try {
+    // Only a commercial Azure resource is known to serve chat wherever it lists deployments; any other endpoint's
+    // listing doesn't prove chat, so one reply decides.
+    const ownEndpoint = login.endpoint !== null && !commercialAzure(login.endpoint)
+    // Listed without the model asked for, which a listing would offer as the connection's own.
+    const listed = await office.models.lister(pending.store, pending.name, { deadlineMs: DEADLINE_MS, model: null })
+    // Read before anything copies the listing: `refused` isn't enumerable.
+    const refused = (listed as Partial<Listing>).refused === true
+    // Some gateways refuse their model list yet serve chat, so at an endpoint of the owner's own one reply decides.
+    if (refused && hostLabel !== "custom") {
+      throw new HttpError(422, "key_refused", `The key didn't work (${listed.error})`)
     }
-    if (problem) {
-      // The provider's reason is worth showing, but a 422 never echoes what the request named.
-      const shown = scrubInput(problem, body, llm)
-      if (body.model) throw new HttpError(422, "model_refused", `The model didn't answer: ${shown}`)
-      // Not input: this model is a default or the listing's first.
+    if (listed.error && label === "azure" && !body.model) {
+      // A deployment is named by its owner, so there is no default to check.
       throw new HttpError(
         422,
-        "model_refused",
-        `The model '${llm.model}' didn't answer: ${shown}; name another model`,
+        "models_unlisted",
+        `Couldn't list the deployments (${listed.error}); name a model to check it with one reply`,
       )
     }
+    let needsCheck = true
+    const provider = login.provider
+    const fallback = label !== "azure" && Object.hasOwn(DEFAULT_MODELS, provider) ? DEFAULT_MODELS[provider]! : null
+    let model: string | null = body.model || null
+    if (listed.listed) {
+      const ids = listed.models.map((m) => m.id)
+      model = body.model || fallback || (ids[0] ?? null)
+      if (model === null) throw new HttpError(422, "invalid_connection", `${label} lists no model to use; give one`)
+      // A host may not list a model it serves, such as an alias of a dated id, so one reply decides.
+      needsCheck = ownEndpoint || !ids.includes(model)
+    } else if (!body.model && fallback) {
+      // Yian has no default model, so the connection is checked, and saved, on this one.
+      model = fallback
+    }
+    if (model === null) throw new HttpError(422, "invalid_connection", `${label} lists no model to use; give one`)
+    if (model !== login.model) {
+      login = { ...login, model }
+      pending.remove()
+      pending = await pendingOf(login, label)
+    }
+    if (!needsCheck) {
+      // A listing doesn't say whether the model gives a reasoning summary: its check does, once, before any run asks.
+      await office.summaries.probe(pending.provider())
+    } else {
+      let problem: string | null
+      // As its runs will call the model: a provider that refuses a reasoning summary has it recorded, and passes.
+      const check = withSummaries(office.checkModel, office.connections, () =>
+        office.log(
+          "a connection's model answers without a reasoning summary, which its provider refused; its runs ask for none",
+        ),
+      )
+      try {
+        problem = await check(pending.provider())
+      } catch (error) {
+        if (error instanceof RegistryClosed) throw new HttpError(503, "stopping", error.message)
+        throw error
+      }
+      if (problem) {
+        // The provider's reason is worth showing, but a 422 never echoes what the request named.
+        const shown = scrubInput(problem, body, login)
+        if (body.model) throw new HttpError(422, "model_refused", `The model didn't answer: ${shown}`)
+        // Not input: this model is a default or the listing's first.
+        throw new HttpError(422, "model_refused", `The model '${model}' didn't answer: ${shown}; name another model`)
+      }
+    }
+    let name: string
+    try {
+      name = await office.connections.addFrom(pending, { name: label })
+    } catch (error) {
+      if (error instanceof ProviderError) throw unusable(office, error)
+      throw error
+    }
+    // Not awaited: the reply doesn't wait for the listings; warm never rejects.
+    void office.models.warm()
+    return name
+  } finally {
+    pending.remove()
   }
-  let name: string
-  try {
-    name = await office.connections.add(label, ConnectionFile.parse({ llm_config: llm }))
-  } catch (error) {
-    if (error instanceof ProviderError) throw unusable(office, error)
-    throw error
-  }
-  // Not awaited: the reply doesn't wait for the listings; warm never rejects.
-  void office.models.warm()
-  return name
 }
 
 /** Every connection, without keys, and whether the asking person may manage them. */
@@ -274,7 +285,7 @@ export async function remove(ctx: RequestContext, params: Params): Promise<Ack> 
     throw new HttpError(
       422,
       "set_up_by_onboard",
-      "office is office/connections/office.json; `opencorp onboard` changes it",
+      "office is the office's own connection; `opencorp onboard` changes it",
     )
   }
   const { connections, models } = ctx.office

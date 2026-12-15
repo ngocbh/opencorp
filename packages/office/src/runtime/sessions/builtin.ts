@@ -12,10 +12,13 @@ export interface BuiltinAgent {
   readonly name: string
 }
 
-/** The model the session's flow and Auto's check run on, as `llm_config` and its env; the key stays in these. */
+/** The model the session's flow and Auto's check run on: `llm_config`, which names its connection, its env, and the
+ *  store the connection (`id`) is saved in, which alone holds its key. */
 export interface BuiltinModel {
   readonly llm_config: Readonly<Record<string, unknown>>
   readonly env: Readonly<Record<string, string>>
+  readonly store: string | null
+  readonly id: string | null
 }
 
 /** What every host uses of the terminal the session's tools drive: Esc, and the session's end. `Terminal` fits, and

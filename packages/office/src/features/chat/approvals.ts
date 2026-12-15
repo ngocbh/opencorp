@@ -168,7 +168,7 @@ export class ChatApprovals {
         if (!(error instanceof ProviderError)) throw error
         return { prices: provider.prices, subscription: runsOnSubscription(provider) }
       })
-      return { llm_config: provider.llm_config ?? {}, env: provider.env }
+      return { llm_config: provider.llm_config ?? {}, env: provider.env, store: provider.store }
     }
     const logDir = path.join(o.paths.sessionDir(o.session().id), "checks")
     this.#check = new Check({

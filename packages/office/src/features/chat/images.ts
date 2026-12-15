@@ -2,28 +2,36 @@
  *  message's images to the chat's model, so the employee can pass one on to Codex or Claude Code by its id. */
 import { createHash } from "node:crypto"
 import { chatModelTakesImages } from "@ngocbh/yian/llm_clients"
-import type { LlmConfig } from "../../models/provider.ts"
+import { storeNames } from "../../models/connections.ts"
+import type { Provider } from "../../models/provider.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 
-/** Whether a run given `llmConfig` and `env` sends images to its model. False when Yian can't tell: a config it
- *  refuses, a model it doesn't know, or a login it can't read. */
-export function modelTakesImages(llmConfig: LlmConfig | null, env: Readonly<Record<string, string>>): boolean {
+/** Whether a run on `provider` (its `llm_config`, on the connections of its store) in `env` sends images to its model.
+ *  False when Yian can't tell: a config it refuses, a model it doesn't know, or a store it can't read. */
+export function modelTakesImages(
+  provider: Pick<Provider, "llm_config" | "store">,
+  env: Readonly<Record<string, string>>,
+): boolean {
   try {
-    return chatModelTakesImages(llmConfig ?? {}, { env: (name) => (Object.hasOwn(env, name) ? env[name] : undefined) })
+    return chatModelTakesImages(provider.llm_config ?? {}, {
+      env: (name) => (Object.hasOwn(env, name) ? env[name] : undefined),
+      connections: provider.store ?? false,
+      allow: storeNames(provider.store),
+    })
   } catch {
     // A config Yian refuses here fails the run on its own; an image never goes to a model it can't vouch for.
     return false
   }
 }
 
-/** The refusal of a message with images to a chat on `model`, whose runs get `llmConfig` and `env`: 422
+/** The refusal of a message with images to a chat on `model`, whose runs go to `provider` in `env`: 422
  *  `not_supported` when the model can't read them, else null. */
 export function imageRefusal(
   model: string,
-  llmConfig: LlmConfig | null,
+  provider: Pick<Provider, "llm_config" | "store">,
   env: Readonly<Record<string, string>>,
 ): HarnessError | null {
-  if (!modelTakesImages(llmConfig, env)) return new HarnessError(422, "not_supported", `\`${model}\` can't read images`)
+  if (!modelTakesImages(provider, env)) return new HarnessError(422, "not_supported", `\`${model}\` can't read images`)
   return null
 }
 

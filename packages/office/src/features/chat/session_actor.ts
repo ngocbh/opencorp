@@ -86,7 +86,6 @@ import { RunMedia, type Stored } from "../../runtime/worker/media.ts"
 import { RegistryClosed, type Worker, workerEnv } from "../../runtime/worker/spawn.ts"
 import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import {
-  AUTH_FILE_ENV,
   BadConnectionName,
   ConnectionGone,
   type Connections,
@@ -99,7 +98,7 @@ import {
 import { type CallUsage, callUsd, costCap } from "../../models/cost.ts"
 import type { Hooks } from "../../runtime/sessions/hooks.ts"
 import { capPolicy, capPolicyAt, capRoot, capRootId } from "../../runtime/sessions/cap.ts"
-import { type Price, type Provider, ProviderError } from "../../models/provider.ts"
+import { type LlmConfig, type Price, type Provider, ProviderError } from "../../models/provider.ts"
 import { mentionsReasoning, summaryOf } from "../../models/summaries.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { chatJob, perTurnModel, type RunSpec, runCodeRoot } from "./run_spec.ts"
@@ -237,8 +236,7 @@ export const WOKEN_NOTE = "This chat continues on a fresh run because its model 
 /** Connection `name`'s configured model; null without one, or if it can't be read. */
 export async function ownModel(connections: Connections, name: string): Promise<string | null> {
   try {
-    const model = (await connections.get(name)).llm_config?.model
-    return typeof model === "string" ? model : null
+    return (await connections.get(name)).model
   } catch (error) {
     // Resolving it at the spawn reports the error.
     if (error instanceof ProviderError || error instanceof BadConnectionName) return null
@@ -1325,7 +1323,7 @@ export class SessionActor implements LiveCalls {
     }
     const { llm_config: llm, env } = next.provider
     const model = typeof llm?.model === "string" ? llm.model : next.name
-    return imageRefusal(model, llm, { ...workerEnv(environ), ...env })
+    return imageRefusal(model, next.provider, { ...workerEnv(environ), ...env })
   }
 
   /** Whether the next run call would be a fresh run: one is held or due, or the record check replaces the run on the
@@ -3107,7 +3105,9 @@ export class SessionActor implements LiveCalls {
     if (typeof named !== "string" || typeof chosen !== "string") return null
     const { connections } = this.#ctx
     if (this.#thread) return { provider: named, model: chosen }
-    if (chosen !== llm!.model && connections.asksSummary({ ...llm, model: chosen }) !== connections.asksSummary(llm)) {
+    const store = provider.store ?? undefined
+    const asks = (config: LlmConfig) => connections.asksSummary(config, store)
+    if (chosen !== llm!.model && asks({ ...llm, model: chosen }) !== asks(llm!)) {
       return null
     }
     return { provider: named, model: chosen }
@@ -3495,6 +3495,7 @@ export class SessionActor implements LiveCalls {
         pin: await runCodeRoot(this.#ctx, session),
         log: this.#logOf(runId),
         llmConfig: provider.llm_config,
+        store: provider.store,
         turns: session.turns,
         // The model it starts on; null for the one in its config.
         ...((await this.#takesModel(session))
@@ -5472,7 +5473,7 @@ export class SessionActor implements LiveCalls {
     const ranOn = this.#ranOn(run.runId)
     // Only a terminal can sign the office's own subscription in again.
     const fix =
-      ranOn === OFFICE && run.provider?.env[AUTH_FILE_ENV]
+      ranOn === OFFICE && run.provider?.method === "subscription"
         ? "Run `opencorp onboard` in a terminal to sign in again"
         : `Check connection '${ranOn}'`
     let hint = refusedKey(failure, reason) ? ` ${fix}, or pick another model with /model.` : ""
@@ -5837,6 +5838,8 @@ export class SessionActor implements LiveCalls {
         pin: await runCodeRoot(this.#ctx, session),
         log: this.#logOf(runId),
         llmConfig: provider?.llm_config ?? null,
+        // It calls no model.
+        store: null,
         turns: session.turns,
       })
       let read!: (outcome: { frame: Frame } | { why: string }) => void
@@ -5885,6 +5888,8 @@ export class SessionActor implements LiveCalls {
         pin: await runCodeRoot(this.#ctx, session),
         log,
         llmConfig: provider?.llm_config ?? null,
+        // It calls no model.
+        store: null,
         turns: session.turns,
         deliver: [{ id: newId(), op: "cancel" }],
         advance: false,
@@ -6384,7 +6389,7 @@ function failureOf(frame: Frame): Record<string, unknown> {
 
 /** Why a run failed, by its outcome (a `result` or `error` frame; null when its worker stopped or couldn't start),
  *  without `provider`'s model key or sign-in tokens, and in at most `WHY_CHARS` characters. */
-function whyFailed(outcome: Frame | null, provider: Pick<Provider, "llm_config" | "env"> | null): string {
+function whyFailed(outcome: Frame | null, provider: Pick<Provider, "store" | "id"> | null): string {
   if (outcome === null) return "its worker stopped or couldn't start; see the office log"
   const failure = failureOf(outcome)
   const cause = failure.cause_type
@@ -6413,7 +6418,7 @@ function endedFrame(runId: string, inspection: RunInspection, provider: Provider
 
 /** `value` with `provider`'s model key, or its subscription's tokens as they are now, replaced by `[redacted]`
  *  wherever they appear. */
-function redactKey(value: unknown, provider: Pick<Provider, "llm_config" | "env"> | null): unknown {
+function redactKey(value: unknown, provider: Pick<Provider, "store" | "id"> | null): unknown {
   const secrets = provider === null ? [] : runSecrets(provider)
   return secrets.length > 0 ? redact(value, [], secrets) : value
 }

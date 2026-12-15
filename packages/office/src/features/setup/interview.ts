@@ -169,7 +169,12 @@ export function interviewSession(
     flow: { name: "init", text: embedded(initYaml).toString("utf8") },
     inputs: { known: pyJson(options.facts, true) },
     first: INTERVIEW_FIRST,
-    model: { llm_config: { ...(provider.llm_config ?? {}) }, env: { ...provider.env } },
+    model: {
+      llm_config: { ...(provider.llm_config ?? {}) },
+      env: { ...provider.env },
+      store: provider.store,
+      id: provider.id,
+    },
     folder: path.join(options.sessions, newId()),
     tools: (binding) => ({
       groups: { propose_company: { propose_company: proposeCompanyTool({ proposal, binding }) } },

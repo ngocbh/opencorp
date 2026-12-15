@@ -626,7 +626,12 @@ function learningSession(
       failure: wellFormed(inputs.failure),
     },
     first: LEARN_FIRST,
-    model: { llm_config: { ...(provider.llm_config ?? {}) }, env: { ...provider.env } },
+    model: {
+      llm_config: { ...(provider.llm_config ?? {}) },
+      env: { ...provider.env },
+      store: provider.store,
+      id: provider.id,
+    },
     folder: state.folder,
     tools: async (binding) => {
       const terminal = await learningTerminal({
