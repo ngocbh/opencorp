@@ -32,7 +32,7 @@ import { LoginNotFound, LoginsClosed } from "../../models/logins.ts"
 import { DEADLINE_MS, DEFAULT_MODELS, type Listing } from "../../models/models.ts"
 import { ProviderError } from "../../models/provider.ts"
 import { loadRepo } from "../../company/loader.ts"
-import { checkKey } from "../../features/setup/onboard.ts"
+import { checkKey, checkModel, checkProvider } from "../../features/setup/onboard.ts"
 import { OnboardError } from "../../features/setup/prompts.ts"
 import { mayManageConnections } from "../../runtime/permissions/office.ts"
 import { RegistryClosed } from "../../runtime/worker/spawn.ts"
@@ -101,11 +101,14 @@ async function connectionList(office: Office, canManage: boolean): Promise<Conne
  *  run ever calls it. */
 const UNCHOSEN = "unchosen"
 
-/** The login `body` asks for, as `opencorp onboard` builds one, on its model or, without one, `UNCHOSEN`. A key Yian
- *  won't take is a 422 `invalid_connection` whose message never holds it. */
+/** The login `body` asks for, as `opencorp onboard` builds one, on its model or, without one, `UNCHOSEN`. A provider
+ *  `opencorp onboard` doesn't take, or a key or model Yian won't, is a 422 `invalid_connection` saying which; its
+ *  message never holds the key. */
 function loginOf(body: AddBody): Login {
   const endpoint = (body.endpoint ?? "").trim()
   try {
+    checkProvider(body.provider)
+    if (body.model) checkModel(body.model)
     checkKey(body.api_key)
   } catch (error) {
     if (error instanceof OnboardError) throw new HttpError(422, "invalid_connection", error.message)

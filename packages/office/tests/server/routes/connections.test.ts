@@ -530,6 +530,26 @@ test.each([UNREACHABLE, REFUSED])(
   },
 )
 
+test("a provider OpenCorp doesn't know, or a model Yian won't take, is refused saying which and why", async () => {
+  const { office, sock, checks } = await setup()
+  const owner = await asOwner(office)
+  const refused = async (body: Record<string, unknown>) => {
+    const r = await post(sock, "/connections", owner, { api_key: SENTINEL, ...body })
+    return [r.status, r.json()]
+  }
+  const providers = "provider must be one of: openai, xai, deepseek, qwen, qwen-cn, glm, glm-cn, minimax, minimax-cn, " +
+    "openrouter, vllm, ollama, anthropic, google, azure"
+  expect(await refused({ provider: "acme" })).toEqual([422, { error: "invalid_connection", message: providers }])
+  expect(await refused({ provider: "Anthropic" })).toEqual([422, { error: "invalid_connection", message: providers }])
+  const model = "model must be printable ASCII with no spaces"
+  expect(await refused({ provider: "anthropic", model: "claude\nx" })).toEqual([
+    422,
+    { error: "invalid_connection", message: model },
+  ])
+  expect(await refused({ provider: "openai", model: "gpt 5" })).toEqual([422, { error: "invalid_connection", message: model }])
+  expect(checks.calls).toEqual([])
+})
+
 test("an endpoint is only for azure or openai", async () => {
   const { office, sock } = await setup()
   const owner = await asOwner(office)

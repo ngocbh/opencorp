@@ -128,6 +128,19 @@ export function checkKey(key: string, field = "api_key"): void {
   if (!KEY_TEXT.test(key)) throw new OnboardError(`${field} must be printable ASCII with no spaces`)
 }
 
+/** Throws `OnboardError` unless Yian takes `model` as a model's name, as it takes a key: printable ASCII, no spaces. */
+export function checkModel(model: string): void {
+  if (!KEY_TEXT.test(model)) throw new OnboardError("model must be printable ASCII with no spaces")
+}
+
+/** Throws `OnboardError` unless `provider` is one OpenCorp signs in to (Yian's `SUPPORTED_LLM_PROVIDERS`), named as
+ *  Yian names it. */
+export function checkProvider(provider: string): void {
+  if (!(SUPPORTED_LLM_PROVIDERS as readonly string[]).includes(provider)) {
+    throw new OnboardError(`provider must be one of: ${SUPPORTED_LLM_PROVIDERS.join(", ")}`)
+  }
+}
+
 /**
  * `data`, the provider on stdin, as a login and its prices: a key for every provider but `ollama` and `vllm`, which
  * take none, and the provider's default model when it has one and `data` names none. Yian checks the rest when the
@@ -142,9 +155,8 @@ export function checkInput(data: unknown): ProviderInput {
     throw error
   }
   const { provider, api_key: key, prices } = input
-  if (!(SUPPORTED_LLM_PROVIDERS as readonly string[]).includes(provider)) {
-    throw new OnboardError(`provider must be one of: ${SUPPORTED_LLM_PROVIDERS.join(", ")}`)
-  }
+  checkProvider(provider)
+  if (input.model !== undefined) checkModel(input.model)
   if (key !== undefined) checkKey(key)
   else if (!models.KEYLESS.includes(provider)) throw new OnboardError(`api_key is missing; ${provider} needs a key`)
   let endpoint = input.endpoint ?? null

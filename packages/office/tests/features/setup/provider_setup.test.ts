@@ -670,6 +670,19 @@ test.each([
   expect(existsSync(file(office))).toBe(false)
 })
 
+test("a model Yian wouldnt take, or a provider named another way, is refused saying why", () => {
+  const refusal = (data: Record<string, unknown>) => {
+    try {
+      checkInput(data)
+    } catch (error) {
+      return error instanceof OnboardError ? error.message : error
+    }
+    return null
+  }
+  expect(refusal({ provider: "anthropic", model: "claude\nx", api_key: KEY })).toBe("model must be printable ASCII with no spaces")
+  expect(refusal({ provider: "Anthropic", model: "m", api_key: KEY })).toStartWith("provider must be one of: openai, ")
+})
+
 test("a key of the longest length passes", () => {
   for (const key of ["k".repeat(MAX_KEY_CHARS), "sk-abc"]) {
     const { login } = checkInput({ provider: "anthropic", model: "m", api_key: key })
