@@ -1177,7 +1177,7 @@ test("a card answer is completed and consumed", async () => {
   ])
 })
 
-test("a message whose answer is unanswered at close is refused as stopping", async () => {
+test("a message whose answer is unanswered at close is kept, and waits for the run's next call", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake)
   const workers = scriptedWorker(o)
@@ -1190,7 +1190,8 @@ test("a message whose answer is unanswered at close is refused as stopping", asy
   await waitFor(() => deliveries.length === 1, { what: "the answer" })
   expect(deliveries[0]).toMatchObject({ op: "complete" })
   actor.close()
-  await expect(sent).rejects.toMatchObject({ status: 503, code: "stopping" })
+  expect(await sent).toBe("queued")
+  expect(o.office.store.listQuestions({ sessionId: sid }).map((q) => [q.status, q.answer])).toEqual([["answered", "A"]])
 })
 
 test("an answer whose spawn failed goes with the next advance and is consumed", async () => {

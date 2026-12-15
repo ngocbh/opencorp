@@ -480,6 +480,81 @@ test("a send that fails leaves the next message the turn", async () => {
   expect(texts(h, id, "user")).toEqual(["are you there"])
 })
 
+/** What keeps a typed answer from a worker over the cap: each is in force until the function it returns is called. */
+const NO_TAKER = {
+  "can't start": (h: Harness) => {
+    const { registry } = h
+    const [spawn, next] = [registry.spawn, registry.next]
+    registry.next = () => Promise.resolve(false)
+    registry.spawn = () => Promise.reject(new Error("no worker"))
+    return () => Object.assign(registry, { spawn, next })
+  },
+  "dies twice": (h: Harness) => {
+    const { registry, store } = h
+    const [spawn, next, record] = [registry.spawn, registry.next, store.recordWorker]
+    // Each a new one, stopped before it reads its job and killed once it was sent.
+    registry.next = () => Promise.resolve(false)
+    store.recordWorker = (key, worker) => {
+      process.kill(-worker.pgid, "SIGSTOP")
+      return record.call(store, key, worker)
+    }
+    registry.spawn = async (...args) => {
+      const worker = await spawn.apply(registry, args)
+      process.kill(-worker.pgid, "SIGKILL")
+      return worker
+    }
+    return () => {
+      Object.assign(registry, { spawn, next })
+      store.recordWorker = record
+    }
+  },
+}
+
+/** A chat whose run asked its owner "Which?" and waits on it; its next reply is "Done.". */
+async function asking(fake: FakeLLM) {
+  const ask = { name: "company_ask_question", arguments: { question: "Which?" } }
+  fake.script({ tool_calls: [ask] }, { content: "Done." })
+  const h = await makeHarness(fake)
+  const { id } = await start(h)
+  await h.harness.prompt(id, "pick one")
+  const q = await card(h, id, "ask_question")
+  await waitFor(() => status(h, id) === "waiting" && !running(h.registry, id), { what: "the question" })
+  return { h, id, q }
+}
+
+test.each([["can't start", false], ["can't start", true], ["dies twice", false], ["dies twice", true]] as const)(
+  "an answer typed over the cap that no worker takes now is kept, waits, and reaches the run once [its worker %s, restart %p]",
+  async (how, restart) => {
+    const fake = await fakeLlm()
+    const { h, id, q } = await asking(fake)
+    h.store.updateSession(id, { cost: 6 })
+    const revive = NO_TAKER[how](h)
+    expect(await h.harness.prompt(id, "the blue one", { by: CEO })).toBe("queued")
+    revive()
+    expect(h.store.getQuestion(q.id)!.status).toBe("answered")
+    if (restart) {
+      await h.reopen()
+      await h.harness.restore()
+    }
+    await h.harness.setCostCap(id, 20, { by: CEO })
+    await waitFor(() => same(texts(h, id).slice(-1), ["Done."]) && status(h, id) === "idle", { what: "the reply" })
+    expect([fake.requests().length, await times(fake, 2, "the blue one")]).toEqual([2, 1])
+    expect(texts(h, id, "user")).toEqual(["pick one"])
+  },
+)
+
+test("an answer typed while its worker can't start is kept, and the next message's run call takes it once", async () => {
+  const fake = await fakeLlm()
+  const { h, id, q } = await asking(fake)
+  h.failNextSpawn()
+  expect(await h.harness.prompt(id, "the blue one", { by: CEO })).toBe("queued")
+  expect(h.store.getQuestion(q.id)!.status).toBe("answered")
+  await h.harness.prompt(id, "and quickly", { by: CEO })
+  await waitFor(() => same(texts(h, id).slice(-1), ["Done."]) && status(h, id) === "idle", { what: "the reply" })
+  expect(fake.requests()).toHaveLength(2)
+  expect([await times(fake, 2, "the blue one"), await times(fake, 2, "and quickly")]).toEqual([1, 1])
+})
+
 test("a message with no sender is authored by the ceo of the pinned company", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Hello." })
