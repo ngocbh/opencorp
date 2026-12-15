@@ -3590,7 +3590,7 @@ export class SessionActor implements LiveCalls {
           connectionId: provider.id,
         })
       }
-      const pricing = await this.#pricing(name, provider)
+      const pricing = this.#pricing(provider)
       const handlers = this.#handlers(run, ask, tools, spec.memories, spec.writes?.(runId) ?? {})
       // The office may have stopped during the awaits above.
       if (this.#closed) throw stopping()
@@ -3598,7 +3598,7 @@ export class SessionActor implements LiveCalls {
       // Read before the run starts, so a token its first call refreshes away is still scrubbed from its failure.
       runSecrets(provider)
       run.ranOn = { name, model: given }
-      if (provider.id !== null) run.prices.set(provider.id, pricing)
+      if (provider.id !== null && pricing !== null) run.prices.set(provider.id, pricing)
       run.seed = seed
       // Until it has what it carries (`#callEnded`), an office stop must not lose it.
       if (seed?.hold) {
@@ -3768,14 +3768,20 @@ export class SessionActor implements LiveCalls {
     return parked.worker.wait().then(() => {})
   }
 
-  /** What connection `name`'s model calls count at toward the cost cap (`Connections.capPrices`); `provider`'s own
-   *  list when the connection was removed or broke since it resolved to `provider`, a subscription still one. */
-  async #pricing(name: string, provider: Provider): Promise<CapPrices> {
+  /** What the model calls of a run spawned on `provider` count at toward the cost cap, read by its connection's id
+   *  (`Connections.callPrices`); `provider`'s own list over models.dev's when that connection was removed, added
+   *  again or broke since it resolved to `provider`, a subscription still one. Null for a provider with no id. */
+  #pricing(provider: Provider): CapPrices | null {
+    if (provider.id === null) return null
+    const own = () => ({
+      prices: { ...this.#ctx.connections.catalogPrices(provider.llm_config?.provider), ...provider.prices },
+      subscription: runsOnSubscription(provider),
+    })
     try {
-      return await this.#ctx.connections.capPrices(name)
+      return this.#ctx.connections.callPrices(provider.id) ?? own()
     } catch (error) {
       if (!(error instanceof ProviderError)) throw error
-      return { prices: provider.prices, subscription: runsOnSubscription(provider) }
+      return own()
     }
   }
 
@@ -4634,7 +4640,8 @@ export class SessionActor implements LiveCalls {
 
   /** Records the price of `run`'s model call (`data`, a `ModelCallFinished` with usage) at the prices of the connection
    *  it ran on (`#callPricing`), and the session's cost, then acts on the cap. A usage without token counts is logged
-   *  unpriced; a call that names no connection is recorded unpriced, and logged. */
+   *  unpriced; a call that names no connection counts at the connection its run started on, logged, and is unpriced
+   *  only when the run has none. */
   #charge(run: WorkerRun, data: Record<string, unknown>): void {
     const usage = data.usage as CallUsage
     if (!Number.isFinite(usage.input_tokens) || !Number.isFinite(usage.output_tokens)) {
@@ -4642,31 +4649,41 @@ export class SessionActor implements LiveCalls {
       return
     }
     const model = typeof data.model === "string" ? data.model : null
-    const connectionId = calledId(data.connection)
-    if (connectionId === null) this.#log(`session ${this.sessionId}: a model call is unpriced (it names no connection)`)
-    const pricing = connectionId === null ? null : this.#callPricing(run, connectionId, data.provider)
+    let connectionId = calledId(data.connection)
+    if (connectionId === null) {
+      this.#log(`session ${this.sessionId}: a model call names no connection; it counts at its run's own`)
+      connectionId = run.provider?.id ?? null
+    }
+    const provider = data.provider ?? run.provider?.llm_config?.provider
+    const pricing = connectionId === null ? null : this.#callPricing(run, connectionId, provider)
     const usd = pricing === null ? null : callUsd(pricing.prices, model, usage)
     this.#recordCall({ runId: run.runId, model, usd, subscription: pricing?.subscription ?? false, connectionId })
     this.#overCap({ charged: true })
   }
 
-  /** What `run`'s model calls on the connection whose id is `id` count at, read once per run. Once no connection has
-   *  that id, or the connections can't be read, models.dev's prices for `provider`, as a key's, logged. */
+  /** What `run`'s model calls on the connection whose id is `id` count at, read once per run while that connection is
+   *  here, and once more when it isn't: ids are never reused. Once no connection has that id, models.dev's prices for
+   *  `provider`, as a key's, logged; the same for a call whose pricing fails, logged and read again for the next. */
   #callPricing(run: WorkerRun, id: string, provider: unknown): CapPrices {
     const known = run.prices.get(id)
     if (known !== undefined) return known
-    let found: CapPrices | null = null
-    let why = "is no longer on this office"
-    try {
-      found = this.#ctx.connections.callPrices(id)
-    } catch (error) {
-      if (!(error instanceof ProviderError)) throw error
-      why = "can't be read"
-    }
-    if (found === null) {
+    const { connections } = this.#ctx
+    const catalog = (why: string): CapPrices => {
       this.#log(`session ${this.sessionId}: a model call's connection ${why}; it counts at models.dev's prices`)
+      try {
+        return { prices: connections.catalogPrices(provider), subscription: false }
+      } catch (error) {
+        this.#log(`session ${this.sessionId}: models.dev's prices can't be read (${errorName(error)})`)
+        return { prices: {}, subscription: false }
+      }
     }
-    const pricing = found ?? { prices: this.#ctx.connections.catalogPrices(provider), subscription: false }
+    let found: CapPrices | null
+    try {
+      found = connections.callPrices(id)
+    } catch (error) {
+      return catalog(error instanceof ProviderError ? "can't be read" : `can't be priced (${errorName(error)})`)
+    }
+    const pricing = found ?? catalog("is no longer on this office")
     run.prices.set(id, pricing)
     return pricing
   }

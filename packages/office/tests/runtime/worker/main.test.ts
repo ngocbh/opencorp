@@ -741,10 +741,13 @@ test("the minimal stub keeps every event field the office reads", () => {
   expect([...read].filter((field) => field !== "failure" && !READ_KEYS.includes(field))).toEqual([])
 })
 
-test("the stubs of a model call keep its usage and model", () => {
+test("the stubs of a model call keep what its charge reads: its usage, model, connection and provider", () => {
   const usage = { input_tokens: 10, output_tokens: 2, total_tokens: 12 }
-  const data = { node_id: "reply", n: 1, purpose: "reply", provider: "p", model: "m", usage, error: "e".repeat(1000) }
-  expect(eventStubs(data)).toEqual([{ node_id: "reply", usage, model: "m" }])
+  const connection = { name: "work", id: "c-1" }
+  const call = { node_id: "reply", n: 1, purpose: "reply", provider: "p", model: "m", connection, usage }
+  expect(eventStubs({ ...call, error: "e".repeat(1000) })).toEqual([
+    { node_id: "reply", usage, model: "m", connection, provider: "p" },
+  ])
 })
 
 test("an event frame over the frame limit goes without its values", async () => {

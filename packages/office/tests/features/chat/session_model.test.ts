@@ -1375,7 +1375,7 @@ test("a subscription whose model no list prices counts $0 and its session is unp
 test("a subscription whose connection breaks as its run starts is still counted as one", async () => {
   const h = await makeHarness(await fakeLlm())
   await subscribe(h)
-  h.office.connections.capPrices = async () => {
+  h.office.connections.callPrices = () => {
     throw new ProviderError("the connection can't be read")
   }
   const workers = scriptedWorker(h)
@@ -1462,6 +1462,30 @@ test("a connection removed as its chat starts is priced as a key", async () => {
   expect(h.store.listUsage(s.id).map((u) => [u.subscription, u.unpriced])).toEqual([[false, true]])
 })
 
+test("a connection added again as its chat starts: the run's calls count at the login it started on", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
+  const workers = scriptedWorker(h)
+  const connections = h.office.connections
+  const second = { name: "second", id: connections.store.get("second")!.id }
+  await connections.setPrices(second.id, { "stub-2": { input: 2, output: 0 } })
+  const resolve = connections.resolve.bind(connections)
+  let resolved = 0
+  connections.resolve = async (name, model) => {
+    const provider = await resolve(name, model)
+    // The spawn's resolve, after the start checked it can be used: added again, priced anew, before it is priced.
+    if (name === "second" && ++resolved === 2) {
+      await connections.remove("second")
+      const again = await fake.provider({ store: connections.store.path, name: "second", model: "stub-2" })
+      await connections.setPrices(again.id!, { "stub-2": { input: 7, output: 0 } })
+    }
+    return provider
+  }
+  const s = await h.harness.startSession("minh", h.folder, { connection: "second" })
+  modelCall(workers[0]!, "stub-2", 1_000_000, 0, second)
+  expect(await charged(h, s.id)).toEqual(["stub-2", 2])
+})
+
 test("each model call counts at the prices of the connection it ran on, and its usage row names it", async () => {
   const prices = { stub: { input: 1, output: 0 } }
   const h = await makeHarness(await fakeLlm(), { prices, connections: { second: "stub-2" } })
@@ -1499,14 +1523,68 @@ test("a model call on a connection no longer here counts at models.dev's prices 
   expect(h.store.getSession(s.id)!.cost).toBe(3)
 })
 
-test("a model call that names no connection is unpriced, and logged", async () => {
+test("a model call that names no connection counts at the prices of the connection its run started on, logged", async () => {
   const h = await makeHarness(await fakeLlm(), { prices: { stub: { input: 1, output: 0 } } })
   const workers = scriptedWorker(h)
   const s = await h.harness.startSession("minh", h.folder)
   modelCall(workers[0]!, "stub", 1_000_000, 0, null)
-  expect(await charged(h, s.id)).toEqual(["stub", 0])
-  expect(h.store.listUsage(s.id).map((u) => [u.unpriced, u.connectionId])).toEqual([[true, null]])
+  expect(await charged(h, s.id)).toEqual(["stub", 1])
+  const office = h.office.connections.store.get(OFFICE)!.id
+  expect(h.store.listUsage(s.id).map((u) => [u.unpriced, u.connectionId])).toEqual([[false, office]])
+  expect(h.store.getSession(s.id)!.cost).toBe(1)
   expect(h.logs.some((line) => line.includes("names no connection"))).toBe(true)
+})
+
+/** A model call of a million input tokens on `connection`, of provider openai, as the worker reports it. */
+function onOpenai(scripted: ScriptedWorker, connection: CalledConnection): void {
+  callFinished(scripted, "stub-2", { input_tokens: 1_000_000, output_tokens: 0 }, { connection, provider: "openai" })
+}
+
+test("a call whose connection can't be read counts at models.dev's prices, and the next read prices the next call", async () => {
+  const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" } })
+  const providers = { openai: { "stub-2": { input: 5, output: 0 } } }
+  fs.writeFileSync(path.join(h.office.connections.office, "prices.json"), JSON.stringify({ providers }))
+  const connections = h.office.connections
+  const second = { name: "second", id: connections.store.get("second")!.id }
+  await connections.setPrices(second.id, { "stub-2": { input: 2, output: 0 } })
+  const workers = scriptedWorker(h)
+  const s = await h.harness.startSession("minh", h.folder)
+  const callPrices = connections.callPrices.bind(connections)
+  connections.callPrices = () => {
+    throw new ProviderError("the connections can't be read")
+  }
+  onOpenai(workers[0]!, second)
+  await waitFor(() => h.store.listUsage(s.id).length === 1, { what: "the first charge" })
+  connections.callPrices = callPrices
+  onOpenai(workers[0]!, second)
+  onOpenai(workers[0]!, second)
+  await waitFor(() => h.store.listUsage(s.id).length === 3, { what: "every charge" })
+  expect(h.store.listUsage(s.id).map((u) => [u.usd, u.subscription, u.connectionId])).toEqual([
+    [5, false, second.id],
+    [2, false, second.id],
+    [2, false, second.id],
+  ])
+  expect(h.logs.filter((line) => line.includes("can't be read; it counts at models.dev's prices"))).toHaveLength(1)
+})
+
+test("a call whose pricing fails is still recorded, at models.dev's prices as a key's, and counts toward the cap", async () => {
+  const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" } })
+  const providers = { openai: { "stub-2": { input: 5, output: 0 } } }
+  fs.writeFileSync(path.join(h.office.connections.office, "prices.json"), JSON.stringify({ providers }))
+  const connections = h.office.connections
+  const second = { name: "second", id: connections.store.get("second")!.id }
+  const workers = scriptedWorker(h)
+  const s = await h.harness.startSession("minh", h.folder)
+  connections.callPrices = () => {
+    throw new TypeError("a bug")
+  }
+  onOpenai(workers[0]!, second)
+  expect(await charged(h, s.id)).toEqual(["stub-2", 5])
+  expect(h.store.listUsage(s.id).map((u) => [u.subscription, u.unpriced, u.connectionId])).toEqual([
+    [false, false, second.id],
+  ])
+  expect(h.store.getSession(s.id)!.cost).toBe(5)
+  expect(h.logs.some((line) => line.includes("can't be priced (TypeError)"))).toBe(true)
 })
 
 test("a refused key says which connection to check", async () => {

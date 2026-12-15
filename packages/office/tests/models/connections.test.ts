@@ -450,6 +450,21 @@ test("a subscription is priced from models.dev's openai prices, under the keys' 
   })
 })
 
+test("a subscription's prices read the connections once, so one removed meanwhile still counts as it was", async () => {
+  const office = officeDir()
+  writeCatalog(office, { openai: { "gpt-x": { input: 1, output: 1 } } })
+  const c = new Connections(office)
+  await save(c, OFFICE, openai(), { replace: true })
+  await save(c, "second", openai(), { prices: { "gpt-x": { input: 3, output: 3 } } })
+  await save(c, "chatgpt", chatgpt())
+  const { id } = await c.get("chatgpt")
+  // Every read after the first finds second removed, as another process may remove it between two reads.
+  const list = c.store.list.bind(c.store)
+  let reads = 0
+  c.store.list = () => (reads++ === 0 ? list() : list().filter((saved) => saved.name !== "second"))
+  expect(c.callPrices(id)).toEqual({ subscription: true, prices: { "gpt-x": { input: 3, output: 3 } } })
+})
+
 test("a call is priced by the id of the connection it ran on, until no connection has that id", async () => {
   const office = officeDir()
   writeCatalog(office, {

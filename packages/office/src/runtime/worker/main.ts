@@ -427,15 +427,16 @@ export function advanceAppended(log: string, before: number | null): boolean {
 const VALUE_KEYS = ["output", "arguments", "result"]
 
 /** The fields of an event's data the office reads (`SessionActor.#event`, `OpenNodes.apply`), besides `failure`'s
- *  `node_id`; `scope` and `scopes` name the flow call scopes a failure or an interrupt ends, and `nodes` the agents
- *  an interrupt stops. */
+ *  `node_id`; `scope` and `scopes` name the flow call scopes a failure or an interrupt ends, `nodes` the agents
+ *  an interrupt stops, and `connection` and `provider` what a model call ran on, which its charge prices. */
 export const READ_KEYS = [
-  "node_id", "call_id", "call_ids", "reason", "usage", "model", "error_type", "scope", "scopes", "nodes",
+  "node_id", "call_id", "call_ids", "reason", "usage", "model", "connection", "provider", "error_type", "scope",
+  "scopes", "nodes",
 ]
 
 /** The smaller forms of an event's `data` to send when its frame is over the limit, largest first: when it has a
  *  value field, `data` with each value set to null (a `NodeExpanded` keeps its `grow.prune`), then only the fields
- *  the office reads, so a stubbed event still names its node, call and model call usage. */
+ *  the office reads, so a stubbed event still names its node, call and model call usage and connection. */
 export function eventStubs(data: Record<string, unknown>): Frame[] {
   const stubs: Frame[] = []
   const grow = data.grow

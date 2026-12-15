@@ -54,10 +54,11 @@ turns reasoning summaries off until it's fixed, and the office log says why.
 ## Prices
 
 A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price on the
-connection the call ran on. The price is that connection's own, when it lists the model, else the one
-[models.dev](https://models.dev) lists for the connection's provider. A ChatGPT subscription shows its cost at OpenAI's
-API price, and no cost cap counts it. A call on a connection that has since been removed costs what models.dev lists
-for its provider, as on a key.
+connection the call ran on, which the engine names by its id as the call finishes. The price is that connection's own,
+when it lists the model, else the one [models.dev](https://models.dev) lists for the connection's provider. A ChatGPT
+subscription shows its cost at OpenAI's API price, and no cost cap counts it. A call on a connection that has since
+been removed, or that the office can't read at that moment, costs what models.dev lists for its provider, as on a key.
+A call the engine names no connection for counts at the prices of the connection its run started on.
 
 The office ships a copy of models.dev's prices and, while it runs, refreshes it about once a day into
 `~/.opencorp/office/prices.json`. The refresh is a plain download of models.dev's public catalog and sends nothing
@@ -78,7 +79,6 @@ model, in USD per million tokens. `opencorp doctor` shows each connection's id.
 Prices given to `opencorp init` or `opencorp onboard` with `--provider-stdin` are saved there. `/connect` takes none:
 add a connection's prices to the file by hand. Removing a connection removes its prices.
 
-A call to a model neither the file nor models.dev lists is unpriced, as is a call whose run log names no connection:
-it counts $0, toward the cost cap too. A chat whose calls are all unpriced shows a dash for its cost, and one switched
-to such a model partway shows what its priced calls cost as a floor, like `≥$0.40`. `opencorp doctor` warns about a
-key connection whose model has no price.
+A call to a model neither the file nor models.dev lists is unpriced: it counts $0, toward the cost cap too. A chat
+whose calls are all unpriced shows a dash for its cost, and one switched to such a model partway shows what its priced
+calls cost as a floor, like `≥$0.40`. `opencorp doctor` warns about a key connection whose model has no price.

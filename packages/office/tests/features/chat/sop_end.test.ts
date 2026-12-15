@@ -603,11 +603,11 @@ test("a parked worker that takes the next job gets the names stored after the jo
   await waitFor(() => status(h, chat.id) === "idle" && !running(h.registry, chat.id), { what: "the chat at rest" })
   // The next job has read the names (none); a thread is stored while the worker is still parked, which hears of it.
   const connections = h.office.connections
-  const prices = connections.capPrices.bind(connections)
+  const prices = connections.callPrices.bind(connections)
   let thread: SessionRecord | null = null
-  connections.capPrices = async (name) => {
+  connections.callPrices = (id) => {
     thread ??= threadFrom(h, chat.id, runId)
-    return prices(name)
+    return prices(id)
   }
   const asked = h.harness.prompt(chat.id, "anything new?")
   await waitFor(() => workers.length === 2, { what: "the prompt's job" })

@@ -381,15 +381,16 @@ export class Connections {
    * lists, `office` first, over models.dev's prices for openai. A model none lists is unpriced. Rejects as `get` does.
    */
   async capPrices(name: string): Promise<CapPrices> {
-    return this.#capPrices(this.#saved(name))
+    return this.#capPrices(this.#saved(name), reading(() => this.store.list()))
   }
 
   /** What a model call on the connection whose id is `id` counts at, as `capPrices` says for its name; null when no
    *  connection has that id now: it was removed, or added again as another. Throws `ProviderError` when the store
    *  can't be read. */
   callPrices(id: string): CapPrices | null {
-    const saved = reading(() => this.store.list()).find((each) => each.id === id)
-    return saved === undefined ? null : this.#capPrices(saved)
+    const all = reading(() => this.store.list())
+    const saved = all.find((each) => each.id === id)
+    return saved === undefined ? null : this.#capPrices(saved, all)
   }
 
   /** models.dev's prices for `provider`'s models: what a call on a connection no longer here counts at, as a key's. */
@@ -397,16 +398,17 @@ export class Connections {
     return this.#catalog.prices(provider)
   }
 
-  #capPrices(saved: SavedConnection): CapPrices {
-    const { name } = saved
+  /** `saved`'s prices, `all` being every connection as one read of the store gave them: a second read could miss one
+   *  removed in between. */
+  #capPrices(saved: SavedConnection, all: readonly SavedConnection[]): CapPrices {
     const own = this.#prices()
     const catalog = this.#catalog.prices(saved.provider)
     if (saved.method !== "subscription") return { prices: { ...catalog, ...own[saved.id] }, subscription: false }
     const keys: Record<string, Price> = {}
-    const all = reading(() => this.store.list())
-    for (const other of this.#names().reverse()) {
-      const each = all.find((s) => s.name === other)!
-      if (other !== name && each.method !== "subscription") Object.assign(keys, own[each.id])
+    // `office` last, so its prices win, as `#names` orders them first.
+    const others = all.filter((each) => each.name !== OFFICE).sort((a, b) => (a.name < b.name ? 1 : -1))
+    for (const each of [...others, ...all.filter((one) => one.name === OFFICE)]) {
+      if (each.name !== saved.name && each.method !== "subscription") Object.assign(keys, own[each.id])
     }
     return { prices: { ...catalog, ...keys, ...own[saved.id] }, subscription: true }
   }
