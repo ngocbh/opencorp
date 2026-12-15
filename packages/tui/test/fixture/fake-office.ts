@@ -633,19 +633,6 @@ export function createFakeOffice(
       throw fail(422, "not_supported", "a Codex or Claude Code session runs its own turns, with no background calls")
     return liveSession(id)
   }
-  /** As the office: a switch to `target` on another connection refused while `person`'s background calls `open` run. */
-  function backgroundOpen(person: string, target: string, open: readonly BackgroundCall[]) {
-    const labels = open.map((call) => call.label).join(", ")
-    const one = open.length === 1
-    const calls = one ? "background call" : `${open.length} background calls`
-    const [they, end] = one ? ["it", "ends"] : ["they", "end"]
-    return fail(
-      409,
-      "background_open",
-      `Switching to ${target} needs a fresh run, which would end @${person}'s ${calls} (${labels}). Switch once ${they} ` +
-        `${end}, or cancel ${one ? "it" : "them"} first (ctrl+x ctrl+k) and then switch.`,
-    )
-  }
   /** SOP thread `s`'s inboxes, as its flow declares them: a message inbox alone unless a test set others. */
   const inboxesOf = (s: Session): ThreadInboxes => inboxes.get(s.id) ?? MESSAGE_INBOX
   /**
@@ -1202,8 +1189,8 @@ export function createFakeOffice(
     }
     return login
   }
-  /** The office's switch: the next reply runs on `connection`; its own model is stored as null. Another connection
-   *  starts a fresh run, which the office refuses while the session has background calls open. */
+  /** The office's switch: the next reply runs on `connection`; its own model is stored as null. The run goes on, its
+   *  background calls with it. */
   function setModel(id: string, body: any) {
     check(str(body?.connection) && str(body?.model), "connection and model are required")
     const s = liveSession(id)
@@ -1211,8 +1198,6 @@ export function createFakeOffice(
     const c = state.connections.find((x) => x.name === body.connection)
     // As the office: a 422 echoes nothing of the request.
     if (!c) throw fail(422, "unknown_connection", "no such connection on this office")
-    const open = background.get(id) ?? []
-    if (open.length > 0 && c.name !== (s.connection ?? OFFICE)) throw backgroundOpen(s.person, body.model, open)
     const model = body.model === c.model ? null : body.model
     return upsertSession({ ...s, connection: c.name, model, model_note: null, updated_at: now() })
   }
