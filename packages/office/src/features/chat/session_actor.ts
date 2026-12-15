@@ -1002,7 +1002,9 @@ export class SessionActor implements LiveCalls {
    * kept as who ended it. The notes held since Esc go to the run with the message.
    *
    * While the model asks the thread's person on the run (`ask_question` with no `to`), the person's message answers
-   * it (`answer`); anyone else's is only a message, and the question stays open. Otherwise it goes
+   * it (`answer`); anyone else's is only a message, and the question stays open. An answer no run could take now is
+   * kept and waits for the run's next call (`queued`), as `#keptAnswer` says; one that can't be kept is refused, and
+   * the question is not answered by it. Otherwise it goes
    * to the run's inbox, and the reply is decided when it is queued: `steer` while a reply node runs, `turn` while the
    * run waits only at its turn, else `queued` (always over the cost cap, where the manager gets an item to raise it).
    * An SOP thread's message goes to its `inbox` (null: its message inbox), which must take messages, as `#sopSend`
@@ -1066,7 +1068,12 @@ export class SessionActor implements LiveCalls {
       return (await pending.answer) as MessageReply
     } catch (error) {
       const refused = pending.reply?.refused
-      if (fallback === null || (refused !== "call_settled" && refused !== "unknown_call")) throw error
+      if (fallback === null) throw error
+      if (refused !== "call_settled" && refused !== "unknown_call") {
+        const kept = this.#keptAnswer(pending.questionId!)
+        if (kept === null) throw error
+        return kept
+      }
     }
     // The call settled, or isn't pending, before the answer reached it (it timed out or closed, or the reply hasn't
     // asked yet): the text is the next message.
@@ -1211,6 +1218,16 @@ export class SessionActor implements LiveCalls {
     const p = this.#complete(answered, "answer", fallback)
     await this.#deliver(p)
     return p
+  }
+
+  /** The reply to a typed answer to question `questionId` whose delivery was refused, when the answer counts all the
+   *  same: `answer` once the run took it, and `queued` while the store keeps it for a session that goes on, since the
+   *  run's next call takes it (`#storedAnswers`), after an office stop too. Null when it doesn't count (it went stale,
+   *  or the session ends), so the refusal gives it back. */
+  #keptAnswer(questionId: string): MessageReply | null {
+    const status = this.#ctx.store.getQuestion(questionId)?.status
+    if (status === "consumed") return "answer"
+    return status === "answered" && !this.#finished && !this.#ending ? "queued" : null
   }
 
   /** The `send` of `text` and `images` from `by` to the run's inbox, or with `queued` to its queue, after the

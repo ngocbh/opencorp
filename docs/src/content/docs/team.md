@@ -90,9 +90,10 @@ A session's id in your employee's reply shows as a link named after that session
 
 Your employee asks people with `ask_question`. A question to you, the chat's person, takes the prompt's place as a
 card: pick an answer or type one, or talk it through first with "Chat about this" (ctrl+o). In a chat, a message you
-send while it is open answers it; an SOP thread's questions are answered only on their card. They may also ask their
-manager, who gets a work item for it, anyone in the company by handle, such as `@kai`, or, from an SOP thread, the
-chat it was started from (`starter`).
+send while it is open answers it; if the chat can't take it now, say over its cost cap, the answer is kept and your
+employee reads it when the chat goes on, so don't send it again. An SOP thread's questions are answered only on their
+card. They may also ask their manager, who gets a work item for it, anyone in the company by handle, such as `@kai`,
+or, from an SOP thread, the chat it was started from (`starter`).
 
 - **Another employee** answers in an ask thread of their own, on their own model. It reads the asking session's
   folder and the work items, and nothing else: whatever their `harness_policy` says, it can't change files, run
