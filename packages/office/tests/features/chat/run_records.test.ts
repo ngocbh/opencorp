@@ -5,7 +5,7 @@ import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:t
 import { now, OFFICE, Question } from "@opencorp/protocol"
 import { runRecord } from "../../../src/models/connections.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
-import { otherLoginNote, type SessionActor, UNREADABLE } from "../../../src/features/chat/session_actor.ts"
+import { otherLoginNote, type SessionActor, unreadableNote } from "../../../src/features/chat/session_actor.ts"
 import { COULDNT_START, NEW_MODEL } from "../../../src/runtime/runs/outcomes.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
@@ -15,6 +15,7 @@ import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import {
   ASK_QUESTION,
+  beforeNextJob,
   breakConnection,
   errors,
   fakeLogin,
@@ -294,28 +295,6 @@ test("a removed connection moves the chat to the default on its next turn", asyn
   expect(recordOf(o, sid).connection).toBe(OFFICE)
 })
 
-/** Runs `change` once, just before `o`'s next job goes to a worker, a new one or a parked one: after the office's
- *  checks, as another process's change to the store would come. */
-function beforeNextJob(o: ChatOffice, change: () => unknown): void {
-  const { registry } = o
-  const spawn = registry.spawn.bind(registry)
-  const next = registry.next.bind(registry)
-  let done = false
-  const once = async () => {
-    if (done) return
-    done = true
-    await change()
-  }
-  registry.spawn = async (...args) => {
-    await once()
-    return spawn(...args)
-  }
-  registry.next = async (...args) => {
-    await once()
-    return next(...args)
-  }
-}
-
 test("a connection removed as its run goes on moves the chat to the default with a note, and doesn't fail it", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { connections: { second: "stub-2" } })
@@ -346,7 +325,8 @@ test("a store the run can't read leaves the chat waiting with a note, and the tu
   const n = fake.requests().length
   await actor.prompt("first words")
   await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
-  expect(errors(o, sid)).toEqual([UNREADABLE])
+  // Its turn took the message before its agent read the store: the run goes on with it.
+  expect(errors(o, sid)).toEqual([unreadableNote(false)])
   expect(status(o, sid)).toBe("idle")
   expect(fake.requests()).toHaveLength(n)
   fs.chmodSync(auth, 0o600)

@@ -15,6 +15,7 @@ import { FORGED_HISTORY, git, NOTES_SOP, person, REVIEW_SOP, STEADY_SOP, TASK_SO
 import { tempDir, waitFor } from "../../helpers.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import {
+  beforeNextJob,
   card,
   errors,
   type FakeLogin,
@@ -733,6 +734,34 @@ test("a model change pauses the thread on its person with a note, until the conn
   const [runId] = h.store.getSession(second.id)!.run_ids
   await logged(h, runId!, "cancelled")
   expect(ended(h, runId!)).toEqual(["cancelled", STOPPED])
+})
+
+test("a thread whose run can't read the office's connections pauses on its person with a note, and goes on once they can be read", async () => {
+  const fake = await fakeLlm()
+  fake.script({ api: "responses", content: "Approved." })
+  const h = await openaiOffice(fake)
+  const thread = await start(h, "review", { change: "PR 16" })
+  await rested(h, thread.id)
+  expect(await h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" })).toBe("turn")
+  await rested(h, thread.id)
+  const auth = h.office.connections.store.path
+  // After the office's checks, as another process's change would come: readable by others, which yian refuses.
+  beforeNextJob(h, () => fs.chmodSync(auth, 0o644))
+  void h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" }).catch(() => {})
+  await until(h, thread.id, "waiting")
+  const paused = h.store.getSession(thread.id)!
+  expect([paused.waiting_on, paused.model_note]).toEqual([
+    ["ngocbh"],
+    "The office's model connections can't be read, so this thread waits until they can; `opencorp doctor` says why, " +
+      "and Stop ends it.",
+  ])
+  expect(errors(h, thread.id)).toEqual([paused.model_note!])
+  expect(fake.requests()).toHaveLength(0)
+  fs.chmodSync(auth, 0o600)
+  await h.harness.connectionsChanged()
+  await until(h, thread.id, "ended")
+  expect(h.store.getSession(thread.id)!.model_note).toBeNull()
+  expect(fake.requests()).toHaveLength(1)
 })
 
 /** The note of a thread paused because connection `name` is another login now. */

@@ -335,11 +335,20 @@ function wireWaits(waits: RunInspection["waits"]): Frame[] {
   }))
 }
 
-/** `error`'s message for the office to show. A `ConnectionFault`'s says which connection the run can't use and why,
- *  and Yian keeps paths and secrets out of it. yian's other credential store errors (an `AuthError` that isn't plain)
- *  may name the auth file, which the office never shows a person: fixed text in their place, and a line here naming
- *  the error's type. */
-function shownMessage(error: unknown): string {
+/** What the office says when an agent of a run's flow asks for another connection than the run's own, `own`: Yian's
+ *  words name the other by how it found it (a provider's default, or its key's variable) and the host's options. */
+export function otherConnection(own: string): string {
+  return `a run may use only its own connection, '${own}'; an agent of its flow asked for another`
+}
+
+/** `error`'s message for the office to show, for a job on `job`'s connection. An agent's ask for another connection
+ *  than the run's own gets the office's words (`otherConnection`). Any other `ConnectionFault`'s says which connection
+ *  the run can't use and why, and Yian keeps paths and secrets out of it. yian's other credential store errors (an
+ *  `AuthError` that isn't plain) may name the auth file, which the office never shows a person: fixed text in their
+ *  place, and a line here naming the error's type. */
+function shownMessage(error: unknown, job: Job | null): string {
+  const own = job?.llm_config?.connection
+  if (typeof own === "string" && error instanceof ConnectionFault && error.connection !== own) return otherConnection(own)
   if (error instanceof ConnectionFault || plainAuthError(error) || !(error instanceof AuthError)) return errorMessage(error)
   process.stderr.write(`opencorp __worker: ${SIGN_IN_UNUSABLE} (${error.constructor.name})\n`)
   return SIGN_IN_UNUSABLE
@@ -347,11 +356,11 @@ function shownMessage(error: unknown): string {
 
 /** What the office reads of a connection or store fault that ended a job, beside its message: a `ConnectionFault`'s
  *  code and the name its run asked for the connection by (`connection_fault`), so the office can tell its run's own
- *  connection gone or changed from an agent's ask for another; a store fault's (`StorageError`) `retryable`
- *  (`storage_fault`). Nothing for any other error. Neither holds a path or a secret. */
+ *  connection gone or changed from an agent's ask for another; a store fault's (`StorageError`) `retryable` and
+ *  `damaged` (`storage_fault`). Nothing for any other error. Neither holds a path or a secret. */
 export function faultFields(error: unknown): Frame {
   if (error instanceof ConnectionFault) return { connection_fault: { code: error.code, connection: error.connection } }
-  if (isStorageError(error)) return { storage_fault: { retryable: error.retryable } }
+  if (isStorageError(error)) return { storage_fault: { retryable: error.retryable, damaged: error.damaged } }
   return {}
 }
 
@@ -783,7 +792,7 @@ async function serveJob(
     deliveries.refuse()
     last = {
       type: "error",
-      message: `${errorName(error)}: ${shownMessage(error)}`,
+      message: `${errorName(error)}: ${shownMessage(error, job)}`,
       traceback: stackFrames(error),
       ...errnoFields(error),
       ...faultFields(error),

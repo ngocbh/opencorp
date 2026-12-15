@@ -412,9 +412,12 @@ function cantStart(error: unknown): string {
 /** What the session is told when a reply's run log went from under it. */
 const LOST_REPLY = "The reply failed (its run log is gone or can't be read). Send your message again."
 
-/** The note of a chat whose run couldn't read the office's connections (`#storeFault`). */
-export const UNREADABLE =
-  "This chat's model connections can't be read, so it waits; the office log says why. Send your message again."
+/** The note of a chat whose run couldn't read the office's connections (`#storeFault`); `resend` when a message it
+ *  carried was refused, not taken. */
+export function unreadableNote(resend: boolean): string {
+  const note = "This chat's model connections can't be read, so it waits; `opencorp doctor` says why."
+  return resend ? `${note} Send your message again.` : note
+}
 
 /** How long, in ms, a run whose worker found the office's connections busy waits before it is tried again. */
 const STORE_RETRY_MS = 1000
@@ -5286,7 +5289,7 @@ export class SessionActor implements LiveCalls {
     } else if (status === "error" && this.#ownFault(run, outcome!) && !this.#faulted) {
       await this.#connectionFault(run, outcome!)
     } else if (status === "error" && isFields(outcome!.storage_fault)) {
-      await this.#storeFault(run, outcome!.storage_fault.retryable === true)
+      await this.#storeFault(run, outcome!)
     } else if (status === "error" && this.#ranStarted(run.runId) && this.#logLost(run.runId, outcome!)) {
       this.#log(`session ${this.sessionId}: its run's log is gone or can't be read`)
       await this.#lost(run, { notice: LOST_REPLY })
@@ -5345,12 +5348,17 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * `run`'s worker couldn't read the office's connections (a `StorageError`). One that may pass (`retryable`: their
-   * lock was busy) is tried again after `STORE_RETRY_MS`, at most `STORE_RETRIES` times, with what it carried. Any
-   * other, or the last try, leaves the chat as it is, not failed: what it carried is refused, the chat is told
-   * (`UNREADABLE`), and the office log says why at the `ERROR` level, for the owner. The next message tries again.
+   * `run`'s worker couldn't read the office's connections (a `StorageError`, its `outcome`). One that may pass
+   * (`retryable`: their lock was busy) is tried again after `STORE_RETRY_MS`, at most `STORE_RETRIES` times, with what
+   * it carried. Any other, or the last try, is logged by the error's type, errno code and whether the store is
+   * damaged, and fails nothing. An SOP thread pauses on its person (`#pause`), with what it carried kept for the run
+   * call after the pause, which its connection's next check makes (`#recheckThread`). A chat stays as it is: what
+   * the run didn't take is refused, and the chat is told (`unreadableNote`), asked to send a message again only when
+   * the run didn't take it. The next message tries again.
    */
-  async #storeFault(run: WorkerRun, retryable: boolean): Promise<void> {
+  async #storeFault(run: WorkerRun, outcome: Frame): Promise<void> {
+    const fault = outcome.storage_fault as Frame
+    const retryable = fault.retryable === true
     if (retryable && this.#storeTries < STORE_RETRIES) {
       this.#storeTries += 1
       this.#log(`session ${this.sessionId}: the office's connections were busy; trying again (${this.#storeTries})`)
@@ -5363,9 +5371,18 @@ export class SessionActor implements LiveCalls {
       return
     }
     this.#storeTries = 0
-    this.#log(`session ${this.sessionId}: its run can't read the office's connections; it waits for the next message`)
-    this.#answerRest([...run.given, ...this.#next.splice(0)], cantRead(), cantRead())
-    if (!this.#thread) this.#notice(UNREADABLE)
+    const why = `${errorType(outcome)}${errnoOf(outcome)}${fault.damaged === true ? ", damaged" : ""}`
+    this.#log(`session ${this.sessionId}: its run can't read the office's connections (${why}); it waits`)
+    if (this.#thread) {
+      this.#carry(run, { failed: true })
+      this.#pause(pauseNote(this.#ranOn(run.runId), "unreadable"))
+      this.#holdPaused()
+      return
+    }
+    const pendings = [...run.given, ...this.#next.splice(0)]
+    const resend = pendings.some((p) => !p.done && p.delivery.op === "send" && !(p.reply !== null && runHas(p, p.reply)))
+    this.#answerRest(pendings, cantRead(), cantRead())
+    this.#notice(unreadableNote(resend))
     if (this.#rested) this.#arm(this.#waits ?? [])
   }
 
@@ -6667,7 +6684,7 @@ function notStarted(): HarnessError {
 }
 
 /** Why connection `name`, which an SOP thread's run started on, pauses the thread. */
-type PauseWhy = "changed" | "replaced" | "removed" | "unusable"
+type PauseWhy = "changed" | "replaced" | "removed" | "unusable" | "unreadable"
 
 /**
  * Whether run `row`, which started on connection `name`, started on another login than `provider` gives now: yian gives
@@ -6686,6 +6703,10 @@ function pauseNote(name: string, what: PauseWhy): string {
   const waits = "this thread waits until it is back as it was; Stop ends it."
   if (what === "removed") return `Connection '${name}' was removed, and a run can't move to another: Stop ends this thread.`
   if (what === "unusable") return `Connection '${name}' can't be used now: ${waits}`
+  if (what === "unreadable") {
+    return "The office's model connections can't be read, so this thread waits until they can; `opencorp doctor` says " +
+      "why, and Stop ends it."
+  }
   if (what === "replaced") {
     return (
       `Connection '${name}' was changed or replaced since this thread started: its endpoint or account changed, or a ` +
@@ -6701,7 +6722,7 @@ function pauseNote(name: string, what: PauseWhy): string {
 
 /** Whether `note` is a pause note (`pauseNote`) of connection `name`. */
 function isPauseNote(note: string | null | undefined, name: string): boolean {
-  return (["changed", "replaced", "removed", "unusable"] as const).some((what) => pauseNote(name, what) === note)
+  return (["changed", "replaced", "removed", "unusable", "unreadable"] as const).some((what) => pauseNote(name, what) === note)
 }
 
 /** A message to an SOP thread's inbox `inbox` (null: its message inbox) that its flow doesn't have. */

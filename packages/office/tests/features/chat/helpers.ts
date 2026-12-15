@@ -1427,6 +1427,28 @@ export function running(registry: WorkerRegistry, sid: string): boolean {
 /** A `makeHarness` office. */
 export type HarnessOffice = Awaited<ReturnType<typeof makeHarness>>
 
+/** Runs `change` once, just before `o`'s next job goes to a worker, a new one or a parked one: after the office's
+ *  checks, as another process's change to the store would come. */
+export function beforeNextJob(o: { registry: WorkerRegistry }, change: () => unknown): void {
+  const { registry } = o
+  const spawn = registry.spawn.bind(registry)
+  const next = registry.next.bind(registry)
+  let done = false
+  const once = async () => {
+    if (done) return
+    done = true
+    await change()
+  }
+  registry.spawn = async (...args) => {
+    await once()
+    return spawn(...args)
+  }
+  registry.next = async (...args) => {
+    await once()
+    return next(...args)
+  }
+}
+
 /** Kills `h`'s next worker whose run takes a message, before the office hears that it did; the returned function says
  *  whether it has. `now` runs just before the kill. */
 export function killApplied(h: { registry: WorkerRegistry }, now: () => void = () => {}): () => boolean {

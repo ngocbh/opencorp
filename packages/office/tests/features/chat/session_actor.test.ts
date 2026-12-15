@@ -14,7 +14,7 @@ import {
   INDEX_WAIT_MS,
   INTERRUPTED_CALL,
   type SessionActor,
-  UNREADABLE,
+  unreadableNote,
   type Wait,
 } from "../../../src/features/chat/session_actor.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
@@ -2900,12 +2900,12 @@ function loseLogThenFail(o: ChatOffice, scripted: ScriptedWorker, runId: string,
 }
 
 /** The `error` frame of a worker whose run couldn't read the office's connections: busy, when `retryable`. */
-function storeFault(retryable: boolean): Frame {
+function storeFault(retryable: boolean, damaged = false): Frame {
   return {
     type: "error",
     message: "AuthError: the connection's sign-in can't be used",
     traceback: "",
-    storage_fault: { retryable },
+    storage_fault: { retryable, damaged },
   }
 }
 
@@ -2923,7 +2923,8 @@ test("connections busy as the run goes on are tried again twice, a moment apart,
     handlers.exited(worker, 1)
   }
   await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
-  expect(errors(o, sid)).toEqual([UNREADABLE])
+  // The run never took the message: it is to be sent again.
+  expect(errors(o, sid)).toEqual([unreadableNote(true)])
   expect([status(o, sid), workers.length]).toEqual(["idle", 3])
   expect(await reply).toBe("503 connections_unreadable")
   expect(o.logs.filter((line) => line.includes("trying again"))).toHaveLength(2)
@@ -2934,10 +2935,29 @@ test("connections that can't be read as the run goes on leave the chat waiting w
   const { actor, sid, workers } = await startedScripted(o)
   void outcome(actor.prompt("b"))
   await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
-  workers[0]!.handlers.error(workers[0]!.worker, storeFault(false))
+  workers[0]!.handlers.error(workers[0]!.worker, storeFault(false, true))
   workers[0]!.handlers.exited(workers[0]!.worker, 1)
   await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
-  expect([errors(o, sid), status(o, sid), workers.length]).toEqual([[UNREADABLE], "idle", 1])
+  expect([errors(o, sid), status(o, sid), workers.length]).toEqual([[unreadableNote(true)], "idle", 1])
+  // The owner reads why in the office log, by the error's type and what the store says of itself.
+  expect(o.logs.filter((line) => line.includes("can't read the office's connections"))).toEqual([
+    expect.stringContaining("(AuthError, damaged)"),
+  ])
+})
+
+test("connections that can't be read after the run took the message ask for it again only when it wasn't taken", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const reply = outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
+  const { worker, handlers, deliveries } = workers[0]!
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
+  handlers.error(worker, storeFault(false))
+  handlers.exited(worker, 1)
+  await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
+  // The run has it: its next run call goes on with it, so sending it again would say it twice.
+  expect([errors(o, sid), status(o, sid)]).toEqual([[unreadableNote(false)], "idle"])
+  expect(await reply).not.toBe("503 connections_unreadable")
 })
 
 test("an error after a run started whose log is gone sleeps; the next message starts a fresh run", async () => {

@@ -26,6 +26,7 @@ export const ERROR_CODES = [
   "company_repo_busy",
   "company_rule",
   "connection_unusable",
+  "connections_unreadable",
   "cross_site",
   "device_exists",
   "ending",
