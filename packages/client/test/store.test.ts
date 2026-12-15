@@ -231,6 +231,21 @@ test("message.removed drops a session's message", () => {
   expect(s.messages[S].map((m) => m.id)).toEqual(["M2"])
 })
 
+test("message.removed with a message puts that one in its place in the same step", () => {
+  const s = synced()
+  const user = (id: string, text: string, unread: boolean) => {
+    const parts = [{ id: `${id}p`, type: "text", text }]
+    return { id, session_id: S, role: "user", author: null, unread, created_at: "t", parts }
+  }
+  applyLive(s, live("message.updated", user("M1", "hi", false)))
+  applyLive(s, live("message.updated", user("M7", "rome", true)))
+  applyLive(s, live("message.removed", { id: "M7", session_id: S, message: user("M3", "rome", true) }))
+  expect(s.messages[S].map((m) => [m.id, m.unread])).toEqual([["M1", false], ["M3", true]])
+  // One shown already is brought up to date, never twice.
+  applyLive(s, live("message.removed", { id: "M9", session_id: S, message: user("M3", "rome", false) }))
+  expect(s.messages[S].map((m) => [m.id, m.unread])).toEqual([["M1", false], ["M3", false]])
+})
+
 const ids = (s: ReturnType<typeof emptyState>) => s.messages[S]!.map((m) => m.id)
 
 test("the newest page is a session's messages, and its next the cursor of the older ones", () => {

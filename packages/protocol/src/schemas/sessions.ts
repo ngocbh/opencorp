@@ -280,8 +280,13 @@ export const MessagePage = z.strictObject({
 export type MessagePage = z.input<typeof MessagePage>
 
 /** `message.removed` data: a queued message the run took back before anything read it, such as one Esc held or sent
- *  again, which then shows under its new id. */
-export const MessageRemoved = z.strictObject({ id: ItemId, session_id: Ulid })
+ *  again, which then shows under its new id; or one that waited for a run, which has it now. `message`, when given,
+ *  is the message in its place, shown in the same step. */
+export const MessageRemoved = z.strictObject({
+  id: ItemId,
+  session_id: Ulid,
+  message: Message.nullable().default(null),
+})
 export type MessageRemoved = z.input<typeof MessageRemoved>
 
 export const Permission = z.strictObject({

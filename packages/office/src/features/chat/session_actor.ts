@@ -736,6 +736,9 @@ export class SessionActor implements LiveCalls {
   readonly #endsShown = new Map<string, string>()
   /** The keys of the people's sends the cap's cut took back that went back to the run (`#takenBack`). */
   readonly #rehomed = new Set<string>()
+  /** The messages recorded for a held fresh run that a run took off the record, by their held ids (`heldId`): asked
+   *  of by a client that still shows them, they are read. */
+  readonly #heldTaken = new Map<string, HeldSend>()
   /** The cap's cut's withdraws (`#takeBack`), and what settles once the last one's reply arrives, until End no longer
    *  needs them (`#takeBackSettled`). */
   #takingBack: { readonly withdraws: readonly Pending[]; readonly arrived: PromiseWithResolvers<void> } | null = null
@@ -1877,11 +1880,11 @@ export class SessionActor implements LiveCalls {
   }
 
   /** The message recorded for a held fresh run (`#hold`) that `messageId` names, `by`'s. Refused `404 not_found` when
-   *  the record has none of `by`'s by that id, or no more, and `409 already_read` when a run has it, though the office
-   *  never heard so, or is being given it. */
+   *  the record has none of `by`'s by that id, nor had one a run took off it (`#heldTaken`), and `409 already_read`
+   *  when a run has it, though the office never heard so, or is being given it. */
   #ownHeld(messageId: string, by: string): HeldSend {
     if (this.#heldUnread) this.#next.unshift(...this.#heldAgain())
-    const send = this.#held().sends.find((held) => heldId(held) === messageId)
+    const send = this.#held().sends.find((held) => heldId(held) === messageId) ?? this.#heldTaken.get(messageId)
     if (send === undefined || send.by?.name !== by) throw noSuchSend()
     const waits = this.#ctx.transcript.waiting(this.sessionId, this.#session().run_ids, [send]).length > 0
     if (!waits || !this.#next.some((p) => isSendOf(p, send))) throw alreadyRead()
@@ -4138,6 +4141,7 @@ export class SessionActor implements LiveCalls {
       return !session.run_ids.slice(at).some((id) => has(id, key))
     })
     if (waiting.length < sends.length) this.#recordHeld(() => ({ sends: waiting }))
+    for (const send of sends) if (!waiting.includes(send)) this.#heldTaken.set(heldId(send), send)
     // An ended chat that is open again showed each as not sent.
     for (const send of sends) {
       if (waiting.includes(send)) this.#publishHeld(send)
@@ -4870,6 +4874,8 @@ export class SessionActor implements LiveCalls {
   #replied(run: WorkerRun, p: Pending): void {
     const reply = p.reply!
     const op = p.delivery.op
+    // The id of the message recorded for a held fresh run that this one shows in place of.
+    let replaces: string | null = null
     // Before the return: the session may have finished with the answer on its way (`#loseAnswers`).
     if (p.questionId !== null && runHas(p, reply)) this.#consume(p.questionId)
     if (p.early && typeof reply.failed === "string") {
@@ -4878,8 +4884,14 @@ export class SessionActor implements LiveCalls {
       // A run has the message, or refused it for good: an office restart sends it no more.
       const held = this.#held().sends.find((send) => isSendOf(p, send))
       this.#recordHeld(({ sends }) => ({ sends: sends.filter((send) => !isSendOf(p, send)) }))
-      // The run's own shows in its place. A finished session showed it as not sent.
-      if (held !== undefined && !this.#finished) this.#publishRemoved(heldId(held))
+      const took = Object.hasOwn(reply, "seq")
+      if (held !== undefined && took) this.#heldTaken.set(heldId(held), held)
+      // The run's own shows in its place, in one event (below). A finished session showed it as not sent.
+      const shows = took && op === "send" && this.#chat !== null && p.told === null
+      if (held !== undefined && !this.#finished) {
+        if (shows) replaces = heldId(held)
+        else this.#publishRemoved(heldId(held))
+      }
     }
     // A message a held fresh run carried was answered `queued` at once; it is still shown once taken.
     if (p.done && !(p.early && Object.hasOwn(reply, "seq") && !this.#finished)) return
@@ -4906,7 +4918,7 @@ export class SessionActor implements LiveCalls {
       if (op === "send" && chat !== null && Object.hasOwn(reply, "seq")) {
         const { event, key, inbox } = p.delivery
         const sent = withFiles(event, Array.isArray(reply.files) ? reply.files : [])
-        this.#publishMessage(run.runId, reply.seq as number, sent, key, inbox === chat.queue)
+        this.#publishMessage(run.runId, reply.seq as number, sent, key, inbox === chat.queue, replaces)
       }
       // A person's withdraw of their own message: it shows no more.
       if (op === "withdraw" && Array.isArray(reply.withdrawn)) {
@@ -4988,18 +5000,35 @@ export class SessionActor implements LiveCalls {
 
   /** Publishes the user message of the `send` the run took at `seq`, to its queue when `queued`: unread unless the run
    *  has read it already (`sentUnread`), and then the live relay publishes it again once the run has. `sent` is the
-   *  message `prompt` or `queue` built, each image's file in the run in place of its bytes, as the log holds it. */
-  #publishMessage(runId: string, seq: number, sent: unknown, key: string | undefined, queued: boolean): void {
+   *  message `prompt` or `queue` built, each image's file in the run in place of its bytes, as the log holds it. In
+   *  place of the message `replaces` when given, in one event. */
+  #publishMessage(
+    runId: string,
+    seq: number,
+    sent: unknown,
+    key: string | undefined,
+    queued: boolean,
+    replaces: string | null = null,
+  ): void {
     // A person's action, as Esc's withdraw sends one again, is no message.
-    if (actionOnly(sent as RunMessage)) return
+    if (actionOnly(sent as RunMessage)) {
+      if (replaces !== null) this.#publishRemoved(replaces)
+      return
+    }
     const unread = sentUnread(this.#ctx.transcript, runId, seq, (line) => this.#log(`session ${this.sessionId}: ${line}`))
     try {
       const send = { seq, at: now(), message: sent as RunMessage, key, ...(queued ? { queued } : {}) }
       const message = userMessage(this.sessionId, runId, send, unread, this.#ctx.paths.runs)
       if (unread) this.#ctx.live.unreadShown(runId, message.id)
-      this.#ctx.bus.publishLive({ type: "message.updated", session_id: this.sessionId, data: message })
+      if (replaces === null) {
+        this.#ctx.bus.publishLive({ type: "message.updated", session_id: this.sessionId, data: message })
+      } else {
+        const data = { id: replaces, session_id: this.sessionId, message }
+        this.#ctx.bus.publishLive({ type: "message.removed", session_id: this.sessionId, data })
+      }
     } catch (error) {
       this.#log(`session ${this.sessionId}: a message can't be shown (${errorName(error)})`)
+      if (replaces !== null) this.#publishRemoved(replaces)
     }
   }
 

@@ -1931,6 +1931,9 @@ test("End before a side chat reopened at its cap has what it carries shows it as
     for (const event of h.lives.filter((e) => e.session_id === side.id)) {
       if (event.type === "message.updated") shown.set(event.data.id as string, event.data as Message)
       if (event.type === "message.removed") shown.delete(event.data.id as string)
+      // What shows in its place.
+      const next = event.type === "message.removed" ? (event.data.message as Message | undefined) : undefined
+      if (next !== undefined) shown.set(next.id, next)
     }
     return [...shown.values()].filter((m) => m.role === "user").map(text)
   }
@@ -1983,6 +1986,8 @@ test("an open after an End its record missed takes back what the clients show as
   for (const event of h.lives.slice(since).filter((e) => e.session_id === side.id)) {
     if (event.type === "message.updated") shown.set(event.data.id as string, event.data as Message)
     if (event.type === "message.removed") shown.delete(event.data.id as string)
+    const next = event.type === "message.removed" ? (event.data.message as Message | undefined) : undefined
+    if (next !== undefined) shown.set(next.id, next)
   }
   const people = (messages: Iterable<Message>) => [...messages].filter((m) => m.role === "user").map((m) => m.id).sort()
   expect(people(shown.values())).toEqual(people(await h.harness.messages(side.id)))

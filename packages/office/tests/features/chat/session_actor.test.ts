@@ -3791,8 +3791,9 @@ test("a reply that fails over the cost cap holds its fresh run until the cap is 
   const shown = new Map<unknown, string>()
   for (const event of o.lives) {
     if (event.type === "message.removed") shown.delete(event.data.id)
-    if (event.type === "message.updated" && event.data.role === "user") {
-      shown.set(event.data.id, (event.data.parts as { text: string }[]).at(-1)!.text)
+    const message = (event.type === "message.removed" ? event.data.message : event.data) as typeof event.data
+    if (event.type !== "part.updated" && message?.role === "user") {
+      shown.set(message.id, (message.parts as { text: string }[]).at(-1)!.text)
     }
   }
   expect([...shown.values()]).toEqual(["hi", "more"])
@@ -4197,7 +4198,8 @@ test("a message the cap's cut took back shows once, though its worker died befor
     const held = new Map<unknown, string>()
     for (const { type, data } of o.lives) {
       if (type === "message.removed") held.delete(data.id)
-      if (type === "message.updated" && data.role === "user") held.set(data.id, JSON.stringify(data.parts))
+      const message = (type === "message.removed" ? data.message : data) as typeof data | undefined
+      if (type !== "part.updated" && message?.role === "user") held.set(message.id, JSON.stringify(message.parts))
     }
     return [...held]
   }

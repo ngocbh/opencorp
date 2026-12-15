@@ -4,7 +4,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { type HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts"
-import { nothingHeld, writeHeld } from "../../../src/features/chat/moves.ts"
+import { nothingHeld, readHeld, writeHeld } from "../../../src/features/chat/moves.ts"
+import { heldId } from "../../../src/features/chat/transcript.ts"
 import { isLive } from "../../../src/features/questions/side.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
@@ -162,10 +163,12 @@ test("a message its run took as the office died is never sent again, one its per
   // As an office that died before it dropped the record leaves it.
   await h.reopen()
   recorded(h, id, [[keys[0]!, "rome", CEO], [keys[1]!, "oslo", CEO], [keys[2]!, "lima", CEO]])
+  const held = readHeld(h.office.paths.sessionDir(id)).sends.map(heldId)
   await h.harness.restore()
   await waitFor(() => !running(h.registry, id), { what: "the restore" })
   expect((await sent(h, id)).map(([text]) => text).sort()).toEqual(["lima", "oslo"])
   expect(fs.existsSync(record)).toBe(false)
+  expect(await refusal(h.harness.withdraw(id, held[0]!, { by: CEO }))).toStartWith("409 already_read")
 })
 
 test("a message that can't be recorded is refused, and never sent", async () => {
@@ -211,7 +214,8 @@ function shownLive(h: HarnessOffice, sid: string, after = 0): string[] {
   for (const { type, session_id, data } of h.lives.slice(after)) {
     if (session_id !== sid) continue
     if (type === "message.removed") shown.delete(data.id)
-    if (type === "message.updated" && data.role === "user") shown.set(data.id, data.unread === true)
+    const message = (type === "message.removed" ? data.message : data) as typeof data | undefined
+    if (message?.role === "user" && type !== "part.updated") shown.set(message.id, message.unread === true)
   }
   return [...shown].filter(([, unread]) => unread).map(([id]) => String(id))
 }
@@ -237,16 +241,28 @@ test.each(OVER)(
     await h.reopen()
     await h.harness.restore()
     expect(await waiting(h, id)).toEqual(waits)
+    const since = h.lives.length
     await raised(h, fake, id, asked)
     expect(fs.existsSync(record)).toBe(false)
+    // A client still showing them hears that a run has them.
+    for (const held of [ids[0]!, ids[2]!]) {
+      expect(await refusal(h.harness.withdraw(id, held, { by: CEO }))).toStartWith("409 already_read")
+      expect(await refusal(h.harness.setDelivery(id, held, "queue", { by: CEO }))).toStartWith("409 already_read")
+    }
+    // Each gives way to the run's own in one event.
+    const swaps = h.lives.slice(since).filter(({ data }) => ids.includes(String(data.id)))
+    expect(swaps.map(({ type, data }) => [type, (data.message as { role?: string })?.role])).toEqual(
+      ids.map(() => ["message.removed", "user"]),
+    )
     expect(await waiting(h, id)).toEqual([])
     expect(shownLive(h, id)).toEqual([])
     const shown = (await h.harness.messages(id)).filter((m) => m.role === "user")
     expect(shown.filter((m) => ids.includes(m.id))).toEqual([])
     expect((await sent(h, id)).map(([text]) => text).sort()).toEqual(["lima", "oslo", "rome"])
     // Each was shown again as the run's own before it was read.
-    const live = new Set(h.lives.filter((e) => e.type === "message.updated").map((e) => e.data.id))
-    expect(shown.slice(-3).every((m) => live.has(m.id))).toBe(true)
+    const live = new Set(h.lives.map(({ type, data }) => (type === "message.removed" ? data.message : data)))
+    const ran = new Set([...live].map((message) => (message as { id?: string } | undefined)?.id))
+    expect(shown.slice(-3).every((m) => ran.has(m.id))).toBe(true)
   },
 )
 
@@ -296,8 +312,12 @@ test("a message its fresh run took as a worker died, before the office heard, sh
   await raised(h, fake, id, asked)
   expect([killed(), await waiting(h, id), shownLive(h, id)]).toEqual([true, [], []])
   const shown = (await h.harness.messages(id)).findLast((m) => m.role === "user")!
-  const live = h.lives.filter((event) => event.type === "message.updated" && event.data.id === shown.id)
-  expect(live.at(-1)?.data).toMatchObject({ unread: false, parts: [{ text: "rome" }] })
+  // As updated, or put in place of the one that waited.
+  const live = h.lives.flatMap(({ type, data }) => (type === "message.removed" ? [data.message] : [data]))
+  expect(live.findLast((message) => (message as { id?: string })?.id === shown.id)).toMatchObject({
+    unread: false,
+    parts: [{ text: "rome" }],
+  })
 })
 
 test("messages an earlier office recorded at one time show under an id each, which taking one back leaves the rest", async () => {
