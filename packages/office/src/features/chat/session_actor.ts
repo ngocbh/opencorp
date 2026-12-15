@@ -60,6 +60,7 @@ import {
   LIVE,
   newId,
   type QuestionRecord,
+  type RunRow,
   type SessionRecord,
   type Store,
   StoreUnwritable,
@@ -232,6 +233,15 @@ export const FRESH_NOTE =
 
 /** A wake's fresh-run note: the message that woke the session is still delivered, so it needn't be sent again. */
 export const WOKEN_NOTE = "This chat continues on a fresh run because its model or connection changed."
+
+/** The fresh-run note of a chat whose connection `name` is another login now (`otherLogin`); `resend` after its worker
+ *  died, when the last message may have got no reply. */
+export function otherLoginNote(name: string, resend: boolean): string {
+  const note =
+    `This chat continues on a fresh run because connection '${name}' is another login now: its endpoint or account ` +
+    "changed, or a login was added again under its name."
+  return resend ? `${note} If your last message got no reply, send it again.` : note
+}
 
 /** Connection `name`'s configured model; null without one, or if it can't be read. */
 export async function ownModel(connections: Connections, name: string): Promise<string | null> {
@@ -3339,8 +3349,9 @@ export class SessionActor implements LiveCalls {
    * old run loses its answer; otherwise an `advance` job starts with a `complete` for each stored answer that never
    * reached the run. A `chat` job records what its run starts on, and starts from `seed` (a retry's) unless it is a
    * fresh run's. A fresh run the record check asks for on a changed connection or model, unless `#checkProvider` moved
-   * the chat, writes its note first: `FRESH_NOTE` after a worker death (`moved` is `WORKER_REPLACED`), else
-   * `WOKEN_NOTE` when this actor never started a worker (`#startedWorker`). On failure, the job's deliveries are
+   * the chat, writes its note first: `otherLoginNote` when the connection is another login now (`otherLogin`), else
+   * `FRESH_NOTE` after a worker death (`moved` is `WORKER_REPLACED`), else `WOKEN_NOTE` when this actor never started
+   * a worker (`#startedWorker`). On failure, the job's deliveries are
    * answered with the error (`#wakeError`) and dropped, and the error is thrown. `plain` marks a re-advance only for a
    * settled wait. Over the cost cap, unless ending, an `advance` only delivers (`advance: false`, no record check, so a
    * run a switch left takes it too), and none starts without deliveries; the advance waits for a raise
@@ -3453,7 +3464,9 @@ export class SessionActor implements LiveCalls {
       if (fresh !== null && this.#thread) {
         // Back where they waited, for the pause or the end to answer.
         this.#next = [...pendings, ...this.#next]
-        if (why === NEW_MODEL) this.#pause(pauseNote(name, "changed"))
+        if (why === NEW_MODEL) {
+          this.#pause(pauseNote(name, otherLogin(this.#ctx.store.getRun(run.runId), name, provider) ? "replaced" : "changed"))
+        }
         this.#threadFresh(why === NEW_MODEL ? { why: NEW_MODEL, finished: null } : fresh)
         return false
       }
@@ -3464,8 +3477,15 @@ export class SessionActor implements LiveCalls {
         return false
       }
       if (fresh !== null) {
-        // A moved chat has its removal note, which says more; a run that never started needs none.
-        const note = moved === WORKER_REPLACED ? FRESH_NOTE : this.#startedWorker ? null : WOKEN_NOTE
+        // A moved chat has its removal note, which says more; a run that never started needs none. Another login under
+        // the name is told whatever started the worker: nobody in the chat did it.
+        const note = otherLogin(store.getRun(run.runId), name, provider)
+          ? otherLoginNote(name, moved === WORKER_REPLACED)
+          : moved === WORKER_REPLACED
+            ? FRESH_NOTE
+            : this.#startedWorker
+              ? null
+              : WOKEN_NOTE
         if (replace === null && why === NEW_MODEL && !removed && note !== null) {
           store.updateSession(sid, { model_note: note })
         }
@@ -3745,7 +3765,7 @@ export class SessionActor implements LiveCalls {
     let session = this.#session()
     const [name, model, moved] = this.#thread
       ? [session.connection || OFFICE, session.model, false]
-      : await connections.choice(session.connection, session.model, this.#recordedId(session))
+      : await connections.choice(session.connection, session.model)
     const { provider, given } = await this.#hostOf(session, name, model)
     if (moved) {
       const uses = await named(connections, name, model)
@@ -3753,18 +3773,6 @@ export class SessionActor implements LiveCalls {
       session = store.updateSession(this.sessionId, { connection: name, model, model_note: note })
     }
     return { session, name, model, provider, given, moved }
-  }
-
-  /** The id of the connection `session`'s current run started on, when that is the connection the session names now and
-   *  is an added one: a connection added again under its name is another, so the chat moves as if it were removed. The
-   *  office's own connection, which `opencorp onboard` replaces but nothing removes, never moves. Null otherwise, and
-   *  for a run recorded before the office kept the id. */
-  #recordedId(session: SessionRecord): string | null {
-    const name = session.connection || OFFICE
-    const runId = session.run_ids.at(-1)
-    const row = runId === undefined ? undefined : this.#ctx.store.getRun(runId)
-    if (name === OFFICE || row === undefined || (row.connection ?? OFFICE) !== name) return null
-    return row.connectionId
   }
 
   /** What a run of `session` on connection `name` and `model` is given: the connection's own config (`given` null)
@@ -3816,8 +3824,8 @@ export class SessionActor implements LiveCalls {
    * Checks an SOP thread's current run, which a run call would advance, before anything resolves its connection: the
    * fresh run a chat would get when it never started (`COULDNT_START`: its row has no config, or it has no log and
    * never started) or its log is gone (`COULDNT_RESUME`); else whether its connection still gives what the run started
-   * on, as yian replays it (`pinHash`). The connection gone, unusable now, or giving another pin pauses the thread
-   * (`#pause`) and gives `NEW_MODEL`; one that gives the pin ends a pause (`#unpause`) and gives null. Throws what
+   * on, as yian replays it (`pinHash`). The connection gone, unusable now, another login (`otherLogin`) or giving
+   * another pin pauses the thread (`#pause`) and gives `NEW_MODEL`; one that gives the pin ends a pause (`#unpause`) and gives null. Throws what
    * building the session's spec throws.
    */
   async #threadCheck(): Promise<Fresh | null> {
@@ -3835,8 +3843,8 @@ export class SessionActor implements LiveCalls {
       const session = this.#session()
       // As its spawn chose it, but for the summary the model's check may add, which the pin leaves out.
       const { provider } = await this.#hostOf(session, name, session.model, { probe: false })
-      // The pin holds the connection's id: another added under the name since never gives it.
-      change = pinHash(provider) === row.pinSha256 ? null : "changed"
+      if (otherLogin(row, name, provider)) change = "replaced"
+      else change = pinHash(provider) === row.pinSha256 ? null : "changed"
     } catch (error) {
       if (error instanceof ConnectionGone || error instanceof BadConnectionName) change = "removed"
       else if (error instanceof ProviderError) change = "unusable"
@@ -6659,24 +6667,41 @@ function notStarted(): HarnessError {
 }
 
 /** Why connection `name`, which an SOP thread's run started on, pauses the thread. */
-type PauseWhy = "changed" | "removed" | "unusable"
+type PauseWhy = "changed" | "replaced" | "removed" | "unusable"
 
-/** The note of an SOP thread paused because connection `name`, which its run started on, `what`: changed (it no
- *  longer gives the run's pin, as another added under the name since never does), was removed, or can't be used
- *  now. */
+/**
+ * Whether run `row`, which started on connection `name`, started on another login than `provider` gives now: yian gives
+ * a connection a new id when its endpoint or account changes, and a login added again under a removed name has a new
+ * one too. False for a run on another name, and for one recorded before the office kept the id.
+ */
+function otherLogin(row: RunRow | undefined, name: string, provider: Provider): boolean {
+  if (row === undefined || (row.connection ?? OFFICE) !== name || row.connectionId === null) return false
+  return row.connectionId !== provider.id
+}
+
+/** The note of an SOP thread paused because connection `name`, which its run started on, `what`: changed (the same
+ *  login no longer gives the run's pin: its model or env), replaced (another login now, `otherLogin`, which never
+ *  gives the pin again), was removed, or can't be used now. Only a change or an unusable connection can be undone. */
 function pauseNote(name: string, what: PauseWhy): string {
   const waits = "this thread waits until it is back as it was; Stop ends it."
   if (what === "removed") return `Connection '${name}' was removed, and a run can't move to another: Stop ends this thread.`
   if (what === "unusable") return `Connection '${name}' can't be used now: ${waits}`
+  if (what === "replaced") {
+    return (
+      `Connection '${name}' was changed or replaced since this thread started: its endpoint or account changed, or a ` +
+      "login was added again under its name. A run can't move to another login, so this thread can't go on: Stop ends " +
+      "it, and you can start it again."
+    )
+  }
   return (
-    `Connection '${name}' changed since this thread's run started: its endpoint, model, settings, header names, env ` +
-    `or sign-in. A run can't move to another connection, so ${waits}`
+    `Connection '${name}' changed since this thread's run started: its model or env. A run can't move to another ` +
+    `connection, so ${waits}`
   )
 }
 
 /** Whether `note` is a pause note (`pauseNote`) of connection `name`. */
 function isPauseNote(note: string | null | undefined, name: string): boolean {
-  return (["changed", "removed", "unusable"] as const).some((what) => pauseNote(name, what) === note)
+  return (["changed", "replaced", "removed", "unusable"] as const).some((what) => pauseNote(name, what) === note)
 }
 
 /** A message to an SOP thread's inbox `inbox` (null: its message inbox) that its flow doesn't have. */

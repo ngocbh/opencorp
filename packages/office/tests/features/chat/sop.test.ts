@@ -687,18 +687,24 @@ test("a key rotation and a summary-setting change both advance the thread's run,
   expect(fake.requests().map((request) => request.reasoning ?? null)).toEqual([{ summary: "auto" }])
 })
 
-test("an endpoint change pauses the thread on its person with a note, until the connection is put back; Stop ends a paused one", async () => {
+test("a model change pauses the thread on its person with a note, until the connection is put back; Stop ends a paused one", async () => {
   const fake = await fakeLlm()
   fake.script({ api: "responses", content: "Approved." })
   const h = await openaiOffice(fake)
   const thread = await start(h, "review", { change: "PR 12" })
   await rested(h, thread.id)
   const back = kept(h)
-  await connect(h, fake, openaiAt(fake, { base_url: "http://127.0.0.1:9/v1" }))
+  const id = h.office.connections.store.get(OFFICE)!.id
+  await connect(h, fake, openaiAt(fake, { model: "gpt-5.4" }))
+  // The same login on another model.
+  expect(h.office.connections.store.get(OFFICE)!.id).toBe(id)
   await until(h, thread.id, "waiting")
   const paused = h.store.getSession(thread.id)!
   expect(paused.waiting_on).toEqual(["ngocbh"])
-  expect(paused.model_note).toStartWith("Connection 'office' changed since this thread's run started")
+  expect(paused.model_note).toBe(
+    "Connection 'office' changed since this thread's run started: its model or env. A run can't move to another " +
+      "connection, so this thread waits until it is back as it was; Stop ends it.",
+  )
   expect(errors(h, thread.id)).toEqual([paused.model_note!])
   // It takes no message while it is paused: its run can't go on.
   expect(await refusal(h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" }))).toEqual([409, "paused"])
@@ -729,25 +735,36 @@ test("an endpoint change pauses the thread on its person with a note, until the 
   expect(ended(h, runId!)).toEqual(["cancelled", STOPPED])
 })
 
-test("a thread's connection removed and added again under its name is another one: the thread stays paused, and calls no model", async () => {
+/** The note of a thread paused because connection `name` is another login now. */
+const replaced = (name: string) =>
+  `Connection '${name}' was changed or replaced since this thread started: its endpoint or account changed, or a ` +
+  "login was added again under its name. A run can't move to another login, so this thread can't go on: Stop ends " +
+  "it, and you can start it again."
+
+test("an endpoint change, or a login added again under the connection's name, is another login: the thread pauses for good, saying so", async () => {
   const fake = await fakeLlm()
   const h = await openaiOffice(fake)
+  const onOffice = await start(h, "review", { change: "PR 14" })
   const chat = await h.harness.startSession("minh", h.folder, { openedBy: "ngocbh", connection: "other" })
-  const thread = await h.harness.startSop("review", { change: "PR 14" }, fromThread(h, chat.id))
-  await rested(h, thread.id)
+  const onOther = await h.harness.startSop("review", { change: "PR 15" }, fromThread(h, chat.id))
+  await rested(h, onOffice.id)
+  await rested(h, onOther.id)
   const store = h.office.connections.store
-  const saved = store.get("other")!
+  const [office, other] = [store.get(OFFICE)!, store.get("other")!]
+  await connect(h, fake, openaiAt(fake, { base_url: "http://127.0.0.1:9/v1" }))
   await h.office.connections.remove("other")
-  await store.add("other", fakeLogin(fake, openaiAt(fake, { model: saved.model })))
-  expect(store.get("other")!.id).not.toBe(saved.id)
+  await store.add("other", fakeLogin(fake, openaiAt(fake, { model: other.model })))
+  expect([store.get(OFFICE)!.id === office.id, store.get("other")!.id === other.id]).toEqual([false, false])
   await h.harness.connectionsChanged()
-  await until(h, thread.id, "waiting")
-  const paused = h.store.getSession(thread.id)!
-  expect([paused.connection, paused.waiting_on]).toEqual(["other", ["ngocbh"]])
-  expect(paused.model_note).toStartWith("Connection 'other' changed since this thread's run started")
-  expect(await refusal(h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" }))).toEqual([409, "paused"])
+  for (const [thread, name] of [[onOffice, OFFICE], [onOther, "other"]] as const) {
+    await until(h, thread.id, "waiting")
+    const paused = h.store.getSession(thread.id)!
+    expect([paused.connection || OFFICE, paused.waiting_on, paused.model_note]).toEqual([name, ["ngocbh"], replaced(name)])
+    expect(await refusal(h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" }))).toEqual([409, "paused"])
+    await h.harness.end(thread.id)
+    expect(status(h, thread.id)).toBe("ended")
+  }
   expect(fake.requests()).toHaveLength(0)
-  await h.harness.end(thread.id)
 })
 
 test("a model that refuses a reasoning summary mid-run fails the thread, and new runs ask it for none", async () => {

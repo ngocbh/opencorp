@@ -390,17 +390,10 @@ export class Connections {
   }
 
   /** The connection and model a chat on `connection` and `model` runs on, and whether it moved. A chat whose
-   *  connection was removed moves to the default, on the default's own model, and so does one whose run started on
-   *  connection id `recordedId` when the name now gives another: a connection added again under the name. */
-  async choice(
-    connection: string | null,
-    model: string | null,
-    recordedId: string | null = null,
-  ): Promise<[string, string | null, boolean]> {
+   *  connection was removed moves to the default, on the default's own model. */
+  async choice(connection: string | null, model: string | null): Promise<[string, string | null, boolean]> {
     const name = connection || OFFICE
-    if (this.#names().includes(name) && (recordedId === null || reading(() => this.store.get(name))?.id === recordedId)) {
-      return [name, model, false]
-    }
+    if (this.#names().includes(name)) return [name, model, false]
     return [await this.default(), null, true]
   }
 
