@@ -280,6 +280,7 @@ export function createFakeOffice(
   const broken = new Set<string>()
   const missing = new Set(opts.missing ?? [])
   const staleOnAnswer = new Set<string>()
+  const answerRefusals = new Map<string, { status: number; error: string; message: string }>()
   const requests: { method: string; path: string; raw: string; body: unknown; at: number; authorization?: string }[] = []
   // Humans' passwords by handle, kept as given: the office keeps only a hash, and never serves it.
   const passwords = new Map<string, string>()
@@ -1946,6 +1947,11 @@ export function createFakeOffice(
           "answer_kind must be option or text",
         )
         const q = question(params.id)
+        const refusal = answerRefusals.get(q.id)
+        if (refusal) {
+          answerRefusals.delete(q.id)
+          throw fail(refusal.status, refusal.error, refusal.message)
+        }
         checkAnswer(q, body.answer, body.answer_kind)
         if (q.source === "harness") {
           // Like the office: the answer becomes Codex's reply and the card is consumed, or Codex no longer waits
@@ -2214,6 +2220,8 @@ export function createFakeOffice(
     notImplemented,
     /** Codex card ids whose answer comes back stale, as when Codex no longer waits for the card. */
     staleOnAnswer,
+    /** How the office refuses the next answer to a question, by its id: once, leaving the question as it is. */
+    answerRefusals,
     /** How the next moves of an unread message fail once it is taken back, in order: `back` where it was, under a new
      *  id, or `lost`, its text given back. */
     moveFailures,

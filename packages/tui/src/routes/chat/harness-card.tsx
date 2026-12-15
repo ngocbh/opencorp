@@ -4,7 +4,6 @@ import { useOffice } from "../../context/office"
 import { useTheme } from "../../context/theme"
 import { useTuiConfig } from "../../config"
 import { useCommandShortcut } from "../../keymap"
-import { OfficeError } from "@opencorp/client"
 import { useDialog } from "../../ui/dialog"
 import { useToast } from "../../ui/toast"
 import { errorMessage } from "../../util/error"
@@ -12,6 +11,7 @@ import { interruptible } from "../../util/status"
 import { buildAnswer, cardModel } from "./answer"
 import { leaveBindings } from "./leave"
 import { QuestionView } from "./question-view"
+import { showRefusal } from "./refusal"
 import { display } from "../../util/printable"
 import { addressedTo, sessionOwner } from "../session/speakers"
 
@@ -77,17 +77,9 @@ export function HarnessCard(props: {
         if (q.status === "stale") unused()
         return office.putQuestion(q)
       })
-      .catch((error) => {
-        if (error instanceof OfficeError && error.status === 409)
-          return office
-            .refreshQuestion(id)
-            .catch(() => {})
-            .then(() => {
-              if (office.state.questions[id]?.status === "stale") return unused()
-              toast.show({ message: "This card was already answered", variant: "warning" })
-            })
-        toast.show({ title: "Answering failed", message: errorMessage(error), variant: "error" })
-      })
+      .catch((error) =>
+        showRefusal(office, toast, id, error, { answered: "This card was already answered", stale: unused }),
+      )
       .finally(() => {
         sending = false
         // An answer that left the card open, as one that failed, is no longer the owner's doing.

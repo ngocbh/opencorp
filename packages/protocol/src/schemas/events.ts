@@ -24,7 +24,8 @@ export type Event = z.input<typeof Event>
 
 /**
  * Streamed content that is never stored as metadata. For part.delta, data is {message_id, part_id, text} and
- * the text is appended. For message.removed, data is a `MessageRemoved`: a message the run no longer holds. For
+ * the text is appended. For message.removed, data is a `MessageRemoved`: a message the run no longer holds, and the
+ * one in its place, if any. For
  * instrument.updated, data is the whole `Instrument`; for instrument.output, an `InstrumentOutput`; for
  * instrument.removed, an `InstrumentRemoved`.
  */

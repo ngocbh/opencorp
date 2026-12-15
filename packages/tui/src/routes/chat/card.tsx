@@ -2,7 +2,7 @@ import { createMemo, createResource, createSignal, For, onCleanup, Show } from "
 import { useTheme } from "../../context/theme"
 import type { AnswerRequest, DiscussionEntry, Question } from "@opencorp/protocol"
 import { useOffice } from "../../context/office"
-import { escFence, OfficeError, isMissingRoute, isNotImplemented } from "@opencorp/client"
+import { escFence, isMissingRoute, isNotImplemented } from "@opencorp/client"
 import { errorMessage } from "../../util/error"
 import { personLabel } from "../../util/transcript"
 import { useToast } from "../../ui/toast"
@@ -10,6 +10,7 @@ import { useTuiConfig } from "../../config"
 import { useBindings } from "../../keymap"
 import { useDialog } from "../../ui/dialog"
 import { buildAnswer, cardModel } from "./answer"
+import { showRefusal } from "./refusal"
 import { leaveBindings } from "./leave"
 import { QUESTION_MODE, QuestionView, type QuestionViewHandle } from "./question-view"
 import { display } from "../../util/printable"
@@ -127,13 +128,8 @@ export function QuestionCard(props: {
       office.client.questions
         .answer(id, req)
         .then((q) => office.putQuestion(q))
-        .catch((error) => {
-          if (error instanceof OfficeError && error.status === 409) {
-            toast.show({ message: "This question was already answered", variant: "warning" })
-            return office.refreshQuestion(id).catch(() => {})
-          }
-          toast.show({ title: "Answering failed", message: errorMessage(error), variant: "error" })
-        }),
+        // A stale question closes the card, which says it expired.
+        .catch((error) => showRefusal(office, toast, id, error, { answered: "This question was already answered" })),
     )
   }
 

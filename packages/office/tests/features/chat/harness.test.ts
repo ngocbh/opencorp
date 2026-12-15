@@ -15,7 +15,7 @@ import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
 import { PING } from "../../../src/runtime/bus.ts"
-import { CARD_CLOSED, COULDNT_START, ENDED_OVER_CAP } from "../../../src/runtime/runs/outcomes.ts"
+import { CARD_CLOSED, COULDNT_START, ENDED_OVER_CAP, WORKER_STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { LIVE, type SessionRecord, type WorkItemRecord, newId } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
@@ -1857,6 +1857,42 @@ test("a turn that opens held keeps the messages queued before it", async () => {
   expect(texts(h, id, "user")).toEqual(["hi", "more"])
 })
 
+test.each(["die", "can't start"])(
+  "a message the cap takes back waits though the workers that give it back %s: one reply after the raise",
+  async (how) => {
+    const fake = await fakeLlm()
+    fake.script({ ...PRICEY, hold: 30 }, free("after the raise"), free("spare"))
+    const { h, gate } = await cappedHarness(fake)
+    const { id } = await start(h)
+    gate.watch(h)
+    const { registry } = h
+    const spawn = registry.spawn.bind(registry)
+    // One that dies is tried once more.
+    let left = how === "die" ? 2 : 1
+    registry.next = () => Promise.resolve(false)
+    registry.spawn = async (...args) => {
+      if (fake.requests().length === 0 || left-- <= 0) return spawn(...args)
+      if (how === "can't start") throw new Error("no worker")
+      const worker = await spawn(...args)
+      process.kill(-worker.pgid, "SIGKILL")
+      return worker
+    }
+    await steeredBeforeCut(h, fake, id)
+    await waitFor(() => atTheHold(h, id, 6), { what: "the hold" })
+    await Bun.sleep(1000)
+    expect([status(h, id), fake.requests().length]).toEqual(["waiting", 1])
+    await h.harness.setCostCap(id, 20, { by: CEO })
+    await waitFor(() => same(texts(h, id).slice(-1), ["after the raise"]) && status(h, id) === "idle", {
+      what: "the held turn",
+    })
+    expect(await times(fake, 2, "more")).toBe(1)
+    await h.reopen()
+    await h.harness.restore()
+    await Bun.sleep(500)
+    expect(fake.requests()).toHaveLength(2)
+  },
+)
+
 test("messages the cap takes back go after a raise in the order they were sent, a queued one among them", async () => {
   const fake = await fakeLlm()
   fake.script({ ...PRICEY, hold: 30 }, free("after the raise"), free("spare"))
@@ -2050,7 +2086,7 @@ test("a chat that ended over its cost cap shows each message its run never read 
   expect(users(await h.harness.messages(id))).toEqual(ended)
   expect(users((await h.harness.messagesPage(id, 50, null))!.messages)).toEqual(ended)
   // A chat that ended another way leaves its unread messages as they are.
-  h.store.db.prepare("UPDATE runs SET end_reason = ? WHERE run_id = ?").run(COULDNT_START, runId)
+  h.store.db.prepare("UPDATE runs SET end_reason = ? WHERE run_id = ?").run(WORKER_STOPPED, runId)
   expect(users(await h.harness.messages(id))).toEqual({ hi: [false, false, null], held: [true, false, null] })
 })
 

@@ -24,7 +24,9 @@ queued: Enter steers with one now, ctrl+d deletes it, and ctrl+u puts it back in
 steers with the first. Anyone who may write in the chat may queue; only whoever opened it moves, deletes or takes back
 a message, and only their own, so the line above the prompt lists only yours, and someone else's queued message has a
 grey border in the chat. If a move can't finish, a toast says why, and the message goes back where it was, or into
-your prompt. A message they read just before you take it back or delete it stays in the chat, and a toast says so.
+your prompt. A message they read just before you take it back or delete it stays in the chat, and a toast says so. So
+does one a reply that failed left unread, which can't be moved either: their next reply reads it, so send another
+message to correct it.
 
 | Key | What it does |
 |---|---|
@@ -64,17 +66,20 @@ conversation and what your employee hasn't read yet, and so does one the office 
 [reasoning summaries](/models/#reasoning-summaries) when it doesn't ask the chat's model, or the other way round. The
 office refuses a switch to a fresh run while your employee has background calls running, since it would stop them: the
 TUI names them and offers "Cancel them and switch", or "Keep them", which leaves the chat as it is. At the chat's cost
-cap the fresh run waits until the cap is raised, and a switch back before then keeps the chat's run, so a question it
-asked can be answered again. The first pick of an OpenAI model waits a moment while the office checks it.
+cap the fresh run waits until the cap is raised: what you type until then is a message, which waits unread, not an
+answer to a question the chat asked. A switch back before then keeps the chat's run, so its question can be answered
+again. The first pick of an OpenAI model waits a moment while the office checks it.
 
 A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in
 `company.yaml`; a side chat's is `defaults.side_chat_cost_cap_usd`). A chat stops at its cap and waits on your
 employee's manager, who gets a work item to raise it. The reply at work is cut (it shows interrupted), and the messages
-it hadn't read yet wait with any sent since, as do your employee's background notes; a side chat opened again at its cap
-holds them too. The commands and Codex or Claude Code turns already in the background finish, and the work item names
-them; no new one starts until the cap is raised.
+it hadn't read yet wait with any sent since, as do your employee's background notes, through an office restart too; a
+side chat opened again at its cap holds them too. Messages that wait show unread, and you can still move, delete or
+take back yours. The commands and Codex or Claude Code turns already in the background
+finish, and the work item names them; no new one starts until the cap is raised.
 Only spend on a key counts toward the cap, never a subscription's. `/cost-cap` sets a new cap, above that spend so far:
-one turn then answers what waited, and a cut reply with nothing waiting stays cut. Only whoever opened the chat, or
+one turn then answers what waited, and a cut reply with nothing waiting stays cut. If that turn can't start, the chat
+says so; send a message to try again. Only whoever opened the chat, or
 your employee's manager, may set it. A chat that ends at its cap keeps each message your employee never read, marked
 "not sent: the chat ended over its cost cap".
 

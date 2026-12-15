@@ -1,5 +1,7 @@
 /** The media files of a worker's run: a message's images written or copied into the run's `media` folder before it is
  *  sent, since yian refuses a message holding media inline and its log keeps only the reference. */
+import fs from "node:fs"
+import path from "node:path"
 import { copyRunMedia, FileRef, writeRunMedia } from "@ngocbh/yian/run"
 import { errorName } from "./rpc.ts"
 
@@ -18,7 +20,7 @@ export interface Stored {
 
 type Part = Record<string, unknown>
 
-/** What the model reads in place of a history image whose file is gone. */
+/** What the model reads in place of an image whose file is gone. */
 const GONE = "[image unavailable: its file is gone]"
 
 /** `event`'s parts when it is a message with parts, else null. */
@@ -96,18 +98,26 @@ export class RunMedia {
 
   /**
    * `event` as the run can hold it, when it is a message: each media part's base64 `data` written into the run's
-   * `media` folder, and its `file`, of the run whose log is `from`, copied in when that is another run. Returns at once
-   * unless a file must still be copied. Throws (or rejects) as yian's writer or copy does.
+   * `media` folder, and its `file`, of the run whose log is `from`, copied in when that is another run. A note stands
+   * for each whose file is gone, ahead of the other parts, since a chat shows a message's last text as what its person
+   * wrote. Returns at once unless a file must still be copied. Throws (or rejects) as yian's writer or copy does.
    */
   store(event: unknown, from: string): Stored | Promise<Stored> {
-    const parts = partsOf(event)
-    if (parts === null) return { event, files: [] }
+    const given = partsOf(event)
+    if (given === null) return { event, files: [] }
+    const gone = given.filter((part) => heldFile(part) && this.#gone(part, from))
+    const parts = [...gone.map(() => ({ type: "text", text: GONE })), ...given.filter((part) => !gone.includes(part))]
     const missing = parts.filter((part) => heldFile(part) && !this.#has(part, from))
     if (missing.length === 0) return this.#stored(event as object, parts)
     return (async () => {
       for (const part of missing) await this.#copyIn(part, from)
       return this.#stored(event as object, parts)
     })()
+  }
+
+  #gone(part: Part, from: string): boolean {
+    if (from !== this.#log && this.#has(part, from)) return false
+    return !fs.existsSync(path.join(path.dirname(from), fileRef(part.file).uri))
   }
 
   #has(part: Part, from: string): boolean {

@@ -167,6 +167,9 @@ function sends(h: HarnessOffice, sid: string): [string, string | null, string | 
     })
 }
 
+/** The key of a person's send, its own. */
+const SENT_KEY = expect.stringMatching(/^sent:/)
+
 /** How run `runId` ended, as yian's log and the office's row say. */
 function ended(h: HarnessOffice, runId: string): [string, string | null] {
   return [inspectRun(path.join(h.office.paths.runs, runId, "log.jsonl")).status, h.store.getRun(runId)!.endReason]
@@ -217,8 +220,8 @@ test("a typed inbox takes a value only from the thread's person; anyone who may 
   expect(await h.harness.prompt(thread.id, "Ship it once CI is green.", { by: "lan" })).toBe("turn")
   await until(h, thread.id, "ended")
   expect(sends(h, thread.id)).toEqual([
-    ["verdicts", null, "ngocbh"],
-    ["messages", null, "lan"],
+    ["verdicts", SENT_KEY, "ngocbh"],
+    ["messages", SENT_KEY, "lan"],
   ])
   const said = JSON.stringify(fake.requests()[0])
   expect(said).toContain("looks right")
@@ -780,8 +783,8 @@ test("a value never reaches an inbox of messages, and only the thread's person s
   expect(await h.harness.prompt(thread.id, "Ship it.", { by: "lan" })).toBe("turn")
   await until(h, thread.id, "ended")
   expect(sends(h, thread.id)).toEqual([
-    ["verdicts", null, "lan"],
-    ["messages", null, "lan"],
+    ["verdicts", SENT_KEY, "lan"],
+    ["messages", SENT_KEY, "lan"],
   ])
 })
 
@@ -1013,7 +1016,7 @@ test("a thread's person's typed text goes to its message inbox as a message, and
   await waitFor(() => status(h, thread.id) === "waiting" && !running(h.registry, thread.id), { what: "the run at rest" })
   expect(await h.harness.prompt(thread.id, "yes", { by: "lan" })).toBe("turn")
   await waitFor(() => sends(h, thread.id).length === 1 && !running(h.registry, thread.id), { what: "the message" })
-  expect(sends(h, thread.id)).toEqual([["messages", null, "lan"]])
+  expect(sends(h, thread.id)).toEqual([["messages", SENT_KEY, "lan"]])
   expect(h.store.getQuestion(asked.id)!.status).toBe("open")
   expect(h.store.getSession(thread.id)!).toMatchObject({ status: "waiting", waiting_on: ["lan"] })
   await h.harness.answer(asked.id, { ship: "yes" }, "option", { by: "lan" })

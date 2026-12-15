@@ -767,3 +767,54 @@ test("an answer the office refuses as already answered closes the card and drops
     office.stop()
   }
 })
+
+test("an answer the office refuses for another reason shows the office's words, and the card stays open", async () => {
+  const office = createFakeOffice()
+  const s = office.state.sessions[0]
+  const q = office.addQuestion({ session_id: s.id, question: "Which channel?", options: ["beta", "stable"] })
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  // Each refusal, as the office words it, and a word of it that no other one has.
+  const refusals = [
+    [409, "not_open", `question ${q.id} can't be answered: the chat continues on a fresh run`, "continues"],
+    [409, "ending", "the session is ending", "ending"],
+    [422, "invalid_answer", "stable is frozen this week", "frozen"],
+    [503, "cant_wake", `session ${s.id} can't wake: no worker`, "worker"],
+  ] as const
+  try {
+    await app.until((f) => f.includes("Which channel?") && f.includes("stable"))
+    for (const [status, error, message, word] of refusals) {
+      expect(await app.until(() => true)).not.toContain(word)
+      office.answerRefusals.set(q.id, { status, error, message })
+      app.input.pressKey("2")
+      const f = await app.until((f) => f.includes("Answering failed") && f.includes(word))
+      expect(f).not.toContain("already answered")
+      expect(f).toContain("Which channel?")
+    }
+    expect(office.state.questions[q.id].status).toBe("open")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("an answer refused because the question expired says it expired, not that it was answered", async () => {
+  const office = createFakeOffice()
+  const s = office.state.sessions[0]
+  const q = office.addQuestion({ session_id: s.id, question: "Which channel?", options: ["beta", "stable"] })
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  try {
+    await app.until((f) => f.includes("Which channel?") && f.includes("stable"))
+    // A fresh run replaced the question's, with no event yet: the office refuses the answer.
+    office.state.questions[q.id] = { ...office.state.questions[q.id], status: "stale" }
+    app.input.pressKey("2")
+    await app.until((f) => f.includes("question expired") && !f.includes("Which channel?"))
+    await Bun.sleep(200)
+    const f = await app.until(() => true)
+    expect(f).toContain("question expired")
+    expect(f).not.toContain("already answered")
+    expect(f).not.toContain("Answering failed")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})

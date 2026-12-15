@@ -514,7 +514,7 @@ test("an image of another run's log is copied into the run; one of the run's own
   expect(fs.readFileSync(path.join(path.dirname(second.log), PNG_URI)).toString("base64")).toBe(PNG)
 })
 
-test("an image whose file its run doesn't hold fails the send, which appends nothing", async () => {
+test("an image whose file is gone from the run it came from reaches the run as a note in its place", async () => {
   const where = base()
   const first = await waitingMessages(where, "r1")
   const second = await waitingMessages(where, "r2")
@@ -524,8 +524,11 @@ test("an image whose file its run doesn't hold fails the send, which appends not
     advanceJob(second, { advance: false, deliver: [{ id: "c1", op: "send", inbox: "messages", event, from: first.log }] }),
     new Recorder(),
   )
-  expect(rec.replies).toEqual([{ type: "deliver_reply", id: "c1", failed: expect.any(String) }])
-  expect(sent(second, "messages")).toEqual([])
+  // A file the office named is one a run held: the message still goes, and says its image is gone.
+  expect(rec.replies).toMatchObject([{ type: "deliver_reply", id: "c1", seq: expect.any(Number) }])
+  expect(sent(second, "messages")).toMatchObject([
+    { role: "user", parts: [{ type: "text", text: "[image unavailable: its file is gone]" }] },
+  ])
 })
 
 /** A `Recorder` that also lists, in arrival order, the RunResumed event and each reply's id. */

@@ -1334,6 +1334,31 @@ export function running(registry: WorkerRegistry, sid: string): boolean {
 /** A `makeHarness` office. */
 export type HarnessOffice = Awaited<ReturnType<typeof makeHarness>>
 
+/** Kills `h`'s next worker whose run takes a message, before the office hears that it did; the returned function says
+ *  whether it has. `now` runs just before the kill. */
+export function killApplied(h: { registry: WorkerRegistry }, now: () => void = () => {}): () => boolean {
+  const { registry } = h
+  const [spawn, next] = [registry.spawn.bind(registry), registry.next.bind(registry)]
+  let killed = false
+  const deaf = (handlers: WorkerHandlers<Worker>): WorkerHandlers<Worker> => {
+    const { deliverReply, result } = handlers
+    let mine = false
+    handlers.deliverReply = (worker, frame) => {
+      if (!killed && Object.hasOwn(frame, "seq")) {
+        killed = mine = true
+        now()
+        process.kill(-worker.pgid, "SIGKILL")
+      }
+      if (!mine) deliverReply.call(handlers, worker, frame)
+    }
+    handlers.result = (worker, frame) => void (mine || result.call(handlers, worker, frame))
+    return handlers
+  }
+  registry.spawn = (job, dir, handlers, options) => spawn(job, dir, deaf(handlers), options)
+  registry.next = (worker, job, handlers) => next(worker, job, deaf(handlers))
+  return () => killed
+}
+
 /** The longest a command of `shellWith`'s may run: one that hangs fails the test fast instead. */
 const COMMAND_S = 30
 

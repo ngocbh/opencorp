@@ -278,7 +278,7 @@ test("an ended chat shows never sent what the cap's cut took back and never sent
       .map((m) => [m.parts.map((p) => (p.type === "text" ? p.text : p.type)), m.not_sent])
   expect(shown(transcript.messages(sid, ["r1"]))).toEqual([[["back"], null], [["unread"], null]])
   // Every one no turn read, once each, in the order sent; the deleted one is its person's.
-  const ended = transcript.unsent(sid, "r1", transcript.messages(sid, ["r1"]), why)
+  const ended = transcript.unsent(sid, ["r1"], transcript.messages(sid, ["r1"]), why)
   expect(shown(ended)).toEqual([[["taken", "file"], why], [["back"], why], [["unread"], why]])
   expect(ended.every((m) => !m.unread && !m.queued)).toBe(true)
   expect(neverSentBack(job.log, "r1", ["messages", "queued"]).map((send) => [send.seq, send.inbox])).toEqual([
@@ -288,7 +288,7 @@ test("an ended chat shows never sent what the cap's cut took back and never sent
   const read = transcript.image("r1", b!, 1)
   expect([read?.by, read?.file?.mime, read?.file?.uri.startsWith("media/")]).toEqual(["minh", "image/png", true])
   // An older page holds none of them.
-  expect(shown(transcript.unsent(sid, "r1", [], why, { newest: false }))).toEqual([])
+  expect(shown(transcript.unsent(sid, ["r1"], [], why, { newest: false }))).toEqual([])
 })
 
 test("an ended chat's messages its last run never read show as never sent, a person's only", () => {
