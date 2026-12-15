@@ -10,7 +10,7 @@ import { args } from "../util/proc.ts"
 import { selfCommand, selfSpawnEnv } from "../platform.ts"
 import { CHECKOUT } from "../util/checkout.ts"
 import { OfficePaths } from "../util/home.ts"
-import { FakeLLM, LLM_CONFIG } from "./fake_llm.ts"
+import { FakeLLM } from "./fake_llm.ts"
 
 const OPENCORP = path.join(CHECKOUT, "packages/cli/bin/opencorp")
 // What a test office and the CLI keep of this process's environment: the programs on PATH and the locale a terminal
@@ -225,7 +225,7 @@ export async function startOffice({
       "background",
       ...(device ? [] : ["--no-device"]),
     ]
-    const input = JSON.stringify({ llm_config: LLM_CONFIG, env: llm.env() })
+    const input = llm.providerInput()
     const init = await run(argv, { cwd: office.home, env: office.env, input, timeout: 120_000 })
     if (init.code !== 0 || !init.stdout.includes("with you as CEO and Minh (@minh)"))
       throw new Error(`opencorp init exited ${init.code}:\n${init.stdout}${init.stderr}`)

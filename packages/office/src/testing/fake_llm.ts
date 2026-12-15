@@ -1,7 +1,14 @@
 /** A scripted OpenAI-compatible server (Chat Completions, and the Responses API for scripted replies that ask for it)
  *  for tests that run yian flows in-process or in worker processes. */
+import fs from "node:fs"
 import http from "node:http"
 import type { AddressInfo } from "node:net"
+import os from "node:os"
+import path from "node:path"
+import { ConnectionStore } from "@ngocbh/yian/llm_clients"
+import { OFFICE } from "@opencorp/protocol"
+import type { Login } from "../models/connections.ts"
+import { Provider } from "../models/provider.ts"
 
 export const LLM_CONFIG: Readonly<{ provider: "vllm"; model: "stub" }> = Object.freeze({
   provider: "vllm",
@@ -135,6 +142,41 @@ export class FakeLLM {
   /** The environment that points yian's `vllm` provider at this server. */
   env(): Record<string, string> {
     return { VLLM_BASE_URL: `${this.baseUrl}/v1` }
+  }
+
+  /** This server's endpoint, as a `vllm` connection names it. */
+  get endpoint(): string {
+    return `${this.baseUrl}/v1`
+  }
+
+  /** This server as a login: provider `vllm` at `endpoint`, with no key, on `model`. */
+  login(model: string = LLM_CONFIG.model): Login {
+    return { provider: LLM_CONFIG.provider, credentials: null, model, endpoint: this.endpoint }
+  }
+
+  /** What `opencorp init --provider-stdin` reads to save this server as the office's connection. */
+  providerInput(): string {
+    return JSON.stringify({ provider: LLM_CONFIG.provider, model: LLM_CONFIG.model, endpoint: this.endpoint })
+  }
+
+  /**
+   * This server saved as connection `name` (`office` by default) on `model`, in the Yian store at `store` (made, in
+   * a private folder, when missing), or else in a store of its own in a fresh private temp folder; and what a run on
+   * it gets, as `Connections.resolve` gives it. Runs given the store reach this server, and no other login.
+   */
+  async provider(options: { store?: string; name?: string; model?: string } = {}): Promise<Provider> {
+    const { name = OFFICE, model = LLM_CONFIG.model } = options
+    let file = options.store
+    if (file === undefined) file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "opencorp-fake-llm-")), "auth.json")
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    const store = new ConnectionStore(file)
+    const { connection } = await store.add(name, this.login(model))
+    return Provider.parse({
+      llm_config: { connection: name, provider: connection.provider, model },
+      store: file,
+      id: connection.id,
+      method: connection.method,
+    })
   }
 
   /** Queues replies, in order. */
