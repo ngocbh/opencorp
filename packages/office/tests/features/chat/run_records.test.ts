@@ -1,10 +1,11 @@
 /** Run records: each chat run's connection and model, what a wake or a death's respawn checks, and a removed
  *  connection (Python's `tests/chat/test_run_records.py`). */
+import fs from "node:fs"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { now, OFFICE, Question } from "@opencorp/protocol"
 import { runRecord } from "../../../src/models/connections.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
-import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
+import { type SessionActor, UNREADABLE } from "../../../src/features/chat/session_actor.ts"
 import { COULDNT_START, NEW_MODEL } from "../../../src/runtime/runs/outcomes.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
@@ -15,6 +16,8 @@ import { CEO } from "../../server/helpers.ts"
 import {
   ASK_QUESTION,
   breakConnection,
+  errors,
+  fakeLogin,
   type ChatOffice,
   card,
   chatOffice,
@@ -39,7 +42,9 @@ const FRESH =
   "This chat continues on a fresh run because its model or connection changed. " +
   "If your last message got no reply, send it again."
 const REMOVED = "Connection 'second' was removed; this chat now uses office/stub."
+const GONE_AT_REPLY = "The reply failed (connection 'second' is gone or changed). Send your message again."
 const WOKEN = "This chat continues on a fresh run because its model or connection changed."
+
 
 /** Wakes a sleeping session with a message; resolves with its reply once the session is idle. */
 function wake(o: ChatOffice, fake: FakeLLM, actor: SessionActor, sid: string): Promise<string> {
@@ -271,6 +276,85 @@ test("a removed connection moves the chat to the default on its next turn", asyn
   const stored = session(o, sid)
   expect([stored.connection, stored.model]).toEqual([OFFICE, null])
   expect(stored.model_note).toBe(REMOVED)
+  expect(recordOf(o, sid).connection).toBe(OFFICE)
+})
+
+/** Runs `change` once, just before `o`'s next job goes to a worker, a new one or a parked one: after the office's
+ *  checks, as another process's change to the store would come. */
+function beforeNextJob(o: ChatOffice, change: () => unknown): void {
+  const { registry } = o
+  const spawn = registry.spawn.bind(registry)
+  const next = registry.next.bind(registry)
+  let done = false
+  const once = async () => {
+    if (done) return
+    done = true
+    await change()
+  }
+  registry.spawn = async (...args) => {
+    await once()
+    return spawn(...args)
+  }
+  registry.next = async (...args) => {
+    await once()
+    return next(...args)
+  }
+}
+
+test("a connection removed as its run goes on moves the chat to the default with a note, and doesn't fail it", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake, { connections: { second: "stub-2" } })
+  const { actor, sid } = await startActor(o)
+  on(o, sid, "second")
+  fake.script({ content: "from two" })
+  expect(await say(o, actor, sid, "a")).toBe("from two")
+  // Removed past the office's checks, as another process might: the run's worker finds it gone as it goes on, once
+  // its turn took the message, so the person is asked to send it again.
+  beforeNextJob(o, () => o.office.connections.store.remove("second"))
+  await actor.prompt("b")
+  await waitFor(() => errors(o, sid).length === 1 && status(o, sid) === "idle" && !actor.hasWorker, { what: "the note" })
+  expect(errors(o, sid)).toEqual([GONE_AT_REPLY])
+  const stored = session(o, sid)
+  expect([stored.status, stored.connection, stored.model, stored.model_note]).toEqual(["idle", OFFICE, null, REMOVED])
+  fake.script({ content: "from one" })
+  expect(await say(o, actor, sid, "b")).toBe("from one")
+  expect(fake.requests().at(-1)!.model).toBe("stub")
+})
+
+test("a store the run can't read leaves the chat waiting with a note, and the turn runs once it can", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { actor, sid } = await startActor(o)
+  const auth = o.office.connections.store.path
+  // Readable by others: yian's store refuses it.
+  beforeNextJob(o, () => fs.chmodSync(auth, 0o644))
+  const n = fake.requests().length
+  await actor.prompt("first words")
+  await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
+  expect(errors(o, sid)).toEqual([UNREADABLE])
+  expect(status(o, sid)).toBe("idle")
+  expect(fake.requests()).toHaveLength(n)
+  fs.chmodSync(auth, 0o600)
+  fake.script({ content: "read now" })
+  expect(await say(o, actor, sid, "b")).toBe("read now")
+  expect(status(o, sid)).toBe("idle")
+})
+
+test("a connection removed and added again under its name is another one: the chat moves to the default, as removed", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake, { connections: { second: "stub-2" } })
+  const { actor, sid } = await startActor(o)
+  on(o, sid, "second")
+  fake.script({ content: "from two" }, { content: "from one" })
+  expect(await say(o, actor, sid, "a")).toBe("from two")
+  const store = o.office.connections.store
+  const login = fakeLogin(fake, { ...LLM_CONFIG, model: "stub-2" })
+  await o.office.connections.remove("second")
+  await store.add("second", login)
+  expect(await say(o, actor, sid, "b")).toBe("from one")
+  expect(fake.requests().at(-1)!.model).toBe("stub")
+  const stored = session(o, sid)
+  expect([stored.connection, stored.model, stored.model_note]).toEqual([OFFICE, null, REMOVED])
   expect(recordOf(o, sid).connection).toBe(OFFICE)
 })
 

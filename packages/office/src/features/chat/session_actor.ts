@@ -402,6 +402,16 @@ function cantStart(error: unknown): string {
 /** What the session is told when a reply's run log went from under it. */
 const LOST_REPLY = "The reply failed (its run log is gone or can't be read). Send your message again."
 
+/** The note of a chat whose run couldn't read the office's connections (`#storeFault`). */
+export const UNREADABLE =
+  "This chat's model connections can't be read, so it waits; the office log says why. Send your message again."
+
+/** How long, in ms, a run whose worker found the office's connections busy waits before it is tried again. */
+const STORE_RETRY_MS = 1000
+
+/** How many times such a run is tried again before the chat waits. */
+const STORE_RETRIES = 2
+
 /** The run statuses that end a run, whose report waits for the run index. */
 const ENDING: readonly string[] = ["succeeded", "failed", "cancelled"]
 
@@ -649,6 +659,12 @@ export class SessionActor implements LiveCalls {
   #readvancedFrom: Wait[] | null = null
   /** Whether a worker found the run held by another process (`RunBusyError`) and its one retry is under way. */
   #busyRetried = false
+  /** Whether a worker found the run's own connection gone or changed (`#connectionFault`) since the last `waiting` or
+   *  `succeeded` result. */
+  #faulted = false
+  /** The tries again of a run whose worker found the office's connections busy (`#storeFault`) since the last
+   *  `waiting` or `succeeded` result. */
+  #storeTries = 0
   /** Whether the last worker's run, busy workers aside, came back `waiting`: the timer then waits on `#waits`. */
   #rested = false
   /** The wake-at timer's sleep, aborted at finish, close, a new result or a spawn. */
@@ -3180,7 +3196,13 @@ export class SessionActor implements LiveCalls {
     try {
       const row = store.getRun(runId)
       if (row !== undefined) {
-        store.setRunConfig(runId, { connection: row.connection, model, configSha256: row.configSha256, pinSha256: row.pinSha256 })
+        store.setRunConfig(runId, {
+          connection: row.connection,
+          model,
+          configSha256: row.configSha256,
+          pinSha256: row.pinSha256,
+          connectionId: row.connectionId,
+        })
       }
     } catch (error) {
       this.#log(`session ${this.sessionId}: its run's model can't be recorded (${errorName(error)})`)
@@ -3509,7 +3531,13 @@ export class SessionActor implements LiveCalls {
         signers,
       })
       this.#holding = this.#holdsNotes()
-      if (run.kind === "chat") store.setRunConfig(runId, { ...runRecord(name, model, provider), pinSha256: pinHash(provider) })
+      if (run.kind === "chat") {
+        store.setRunConfig(runId, {
+          ...runRecord(name, model, provider),
+          pinSha256: pinHash(provider),
+          connectionId: provider.id,
+        })
+      }
       const pricing = await this.#pricing(name, provider)
       const handlers = this.#handlers(run, ask, tools, spec.memories, spec.writes?.(runId) ?? {})
       // The office may have stopped during the awaits above.
@@ -3717,7 +3745,7 @@ export class SessionActor implements LiveCalls {
     let session = this.#session()
     const [name, model, moved] = this.#thread
       ? [session.connection || OFFICE, session.model, false]
-      : await connections.choice(session.connection, session.model)
+      : await connections.choice(session.connection, session.model, this.#recordedId(session))
     const { provider, given } = await this.#hostOf(session, name, model)
     if (moved) {
       const uses = await named(connections, name, model)
@@ -3725,6 +3753,18 @@ export class SessionActor implements LiveCalls {
       session = store.updateSession(this.sessionId, { connection: name, model, model_note: note })
     }
     return { session, name, model, provider, given, moved }
+  }
+
+  /** The id of the connection `session`'s current run started on, when that is the connection the session names now and
+   *  is an added one: a connection added again under its name is another, so the chat moves as if it were removed. The
+   *  office's own connection, which `opencorp onboard` replaces but nothing removes, never moves. Null otherwise, and
+   *  for a run recorded before the office kept the id. */
+  #recordedId(session: SessionRecord): string | null {
+    const name = session.connection || OFFICE
+    const runId = session.run_ids.at(-1)
+    const row = runId === undefined ? undefined : this.#ctx.store.getRun(runId)
+    if (name === OFFICE || row === undefined || (row.connection ?? OFFICE) !== name) return null
+    return row.connectionId
   }
 
   /** What a run of `session` on connection `name` and `model` is given: the connection's own config (`given` null)
@@ -3795,6 +3835,7 @@ export class SessionActor implements LiveCalls {
       const session = this.#session()
       // As its spawn chose it, but for the summary the model's check may add, which the pin leaves out.
       const { provider } = await this.#hostOf(session, name, session.model, { probe: false })
+      // The pin holds the connection's id: another added under the name since never gives it.
       change = pinHash(provider) === row.pinSha256 ? null : "changed"
     } catch (error) {
       if (error instanceof ConnectionGone || error instanceof BadConnectionName) change = "removed"
@@ -5195,6 +5236,8 @@ export class SessionActor implements LiveCalls {
     if (status === "waiting" || status === "succeeded") {
       this.#deaths = 0
       this.#lostLog = false
+      this.#faulted = false
+      this.#storeTries = 0
     }
     if (!busy) {
       this.#busyRetried = false
@@ -5232,6 +5275,10 @@ export class SessionActor implements LiveCalls {
     } else if (status === "cancelled" && this.#thread) {
       // Cancelled from outside the office: a thread ends as its run did, as Stop ends it.
       this.#finish("ended", outcome, STOPPED, run)
+    } else if (status === "error" && this.#ownFault(run, outcome!) && !this.#faulted) {
+      await this.#connectionFault(run, outcome!)
+    } else if (status === "error" && isFields(outcome!.storage_fault)) {
+      await this.#storeFault(run, outcome!.storage_fault.retryable === true)
     } else if (status === "error" && this.#ranStarted(run.runId) && this.#logLost(run.runId, outcome!)) {
       this.#log(`session ${this.sessionId}: its run's log is gone or can't be read`)
       await this.#lost(run, { notice: LOST_REPLY })
@@ -5254,6 +5301,64 @@ export class SessionActor implements LiveCalls {
     this.#restSlot()
     if (!this.hasWorker) this.#setRaised(false)
     this.#trySettle("after a worker exit")
+  }
+
+  /** Whether the worker's `error` frame `outcome` is a `ConnectionFault` of `run`'s own connection (`faultFields`):
+   *  gone or changed past the office's checks, as when another process removed it. Not one an agent of the flow asked
+   *  for, which only its own connection allows (`connectionFields`): that run fails, saying which. */
+  #ownFault(run: WorkerRun, outcome: Frame): boolean {
+    const fault = outcome.connection_fault
+    return isFields(fault) && fault.connection === this.#ranOn(run.runId)
+  }
+
+  /**
+   * `run`'s worker found its own connection gone or changed as it took the run (`#ownFault`): a connection change, as
+   * the office's own checks find one. What it carried goes to the next run call, which those checks then move: a chat
+   * to a fresh run, on the default with the note naming the connection when it is gone; an SOP thread, which keeps its
+   * run, to a pause. A message the chat's turn already took is lost with the run, so the chat is told to send it again,
+   * as after a reply that failed. A second in a
+   * row before a `waiting` or `succeeded` result fails the session, as any other error does.
+   */
+  async #connectionFault(run: WorkerRun, outcome: Frame): Promise<void> {
+    const fault = outcome.connection_fault as Frame
+    // A requested name (Yian checks it): no value of the connection's.
+    this.#log(`session ${this.sessionId}: its run's connection ${JSON.stringify(fault.connection)} is gone or changed`)
+    this.#faulted = true
+    // A chat's run can't go on without its connection: a fresh run takes what it carried. A thread keeps its run.
+    if (this.#thread) {
+      this.#carry(run, { failed: true })
+    } else {
+      // A message its turn took is in no history the fresh run gets, as after a reply that failed.
+      const took = run.given.some((p) => p.delivery.op === "send" && typeof p.reply?.seq === "number")
+      if (took) this.#notice(`The reply failed (connection '${fault.connection}' is gone or changed). Send your message again.`)
+      this.#carryFresh(run)
+    }
+    await this.#spawnQuietly("advance")
+  }
+
+  /**
+   * `run`'s worker couldn't read the office's connections (a `StorageError`). One that may pass (`retryable`: their
+   * lock was busy) is tried again after `STORE_RETRY_MS`, at most `STORE_RETRIES` times, with what it carried. Any
+   * other, or the last try, leaves the chat as it is, not failed: what it carried is refused, the chat is told
+   * (`UNREADABLE`), and the office log says why at the `ERROR` level, for the owner. The next message tries again.
+   */
+  async #storeFault(run: WorkerRun, retryable: boolean): Promise<void> {
+    if (retryable && this.#storeTries < STORE_RETRIES) {
+      this.#storeTries += 1
+      this.#log(`session ${this.sessionId}: the office's connections were busy; trying again (${this.#storeTries})`)
+      this.#carry(run, { failed: true })
+      void this.#ctx.scheduler.sleep(STORE_RETRY_MS).then(() =>
+        this.#post("a try again after busy connections", async () => {
+          if (this.#run === null && !this.#finished) await this.#spawnQuietly("advance")
+        }),
+      )
+      return
+    }
+    this.#storeTries = 0
+    this.#log(`session ${this.sessionId}: its run can't read the office's connections; it waits for the next message`)
+    this.#answerRest([...run.given, ...this.#next.splice(0)], cantRead(), cantRead())
+    if (!this.#thread) this.#notice(UNREADABLE)
+    if (this.#rested) this.#arm(this.#waits ?? [])
   }
 
   /** Whether the worker's `error` frame `outcome` is about run `runId`'s log, and the log is lost: an errno
@@ -6557,7 +6662,8 @@ function notStarted(): HarnessError {
 type PauseWhy = "changed" | "removed" | "unusable"
 
 /** The note of an SOP thread paused because connection `name`, which its run started on, `what`: changed (it no
- *  longer gives the run's pin), was removed (a removed name is never reused), or can't be used now. */
+ *  longer gives the run's pin, as another added under the name since never does), was removed, or can't be used
+ *  now. */
 function pauseNote(name: string, what: PauseWhy): string {
   const waits = "this thread waits until it is back as it was; Stop ends it."
   if (what === "removed") return `Connection '${name}' was removed, and a run can't move to another: Stop ends this thread.`
@@ -6605,6 +6711,16 @@ function alreadyWithdrawn(): HarnessError {
 
 function tooLarge(): HarnessError {
   return new HarnessError(422, "too_large", "the message is too large")
+}
+
+/** Whether `value` is a frame's object field. */
+function isFields(value: unknown): value is Frame {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** The refusal of what a run took when its worker couldn't read the office's connections (`#storeFault`). */
+function cantRead(): HarnessError {
+  return new HarnessError(503, "connections_unreadable", "the office's connections can't be read now; try again")
 }
 
 function runBusy(): HarnessError {

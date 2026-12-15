@@ -33,7 +33,7 @@ import {
   type RunResult,
   runLogPath,
 } from "@ngocbh/yian/run"
-import { AuthError, ConnectionFault, waitForRefreshes } from "@ngocbh/yian/llm_clients"
+import { AuthError, ConnectionFault, isStorageError, waitForRefreshes } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
 import { cancelReplaced, readSeed, START } from "./history.ts"
 import { loadConfined } from "../../company/flows.ts"
@@ -343,6 +343,16 @@ function shownMessage(error: unknown): string {
   if (error instanceof ConnectionFault || plainAuthError(error) || !(error instanceof AuthError)) return errorMessage(error)
   process.stderr.write(`opencorp __worker: ${SIGN_IN_UNUSABLE} (${error.constructor.name})\n`)
   return SIGN_IN_UNUSABLE
+}
+
+/** What the office reads of a connection or store fault that ended a job, beside its message: a `ConnectionFault`'s
+ *  code and the name its run asked for the connection by (`connection_fault`), so the office can tell its run's own
+ *  connection gone or changed from an agent's ask for another; a store fault's (`StorageError`) `retryable`
+ *  (`storage_fault`). Nothing for any other error. Neither holds a path or a secret. */
+export function faultFields(error: unknown): Frame {
+  if (error instanceof ConnectionFault) return { connection_fault: { code: error.code, connection: error.connection } }
+  if (isStorageError(error)) return { storage_fault: { retryable: error.retryable } }
+  return {}
 }
 
 /** A waiting run's `status`, `waits` and `failure` as its log says now. */
@@ -776,6 +786,7 @@ async function serveJob(
       message: `${errorName(error)}: ${shownMessage(error)}`,
       traceback: stackFrames(error),
       ...errnoFields(error),
+      ...faultFields(error),
       ...(job?.kind === "classify" ? spentFields(error) : {}),
     }
     code = EXIT_FAILED

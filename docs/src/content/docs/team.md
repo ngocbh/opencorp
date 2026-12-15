@@ -225,8 +225,8 @@ employee, such as `fix-bugs r1`.
 - Its run keeps the connection it started on, which yian replays at each step. A new key, new header values or a
   [reasoning summaries](/models/#reasoning-summaries) setting doesn't matter. Any other change to that connection
   (its endpoint, model, settings, header names, env or sign-in, or removing it) pauses the thread: it waits on you,
-  with a note naming the connection, and takes no message until the connection is back as it was (a removed one never
-  is). Stop ends a paused thread.
+  with a note naming the connection, and takes no message until the connection is back as it was. A removed one never
+  is, even when you add a connection under its name again: that is another connection. Stop ends a paused thread.
 - When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads whose runs a
   crash cut off get their slots back first; then the others whose runs go on, then those waiting to start, each
   oldest first.

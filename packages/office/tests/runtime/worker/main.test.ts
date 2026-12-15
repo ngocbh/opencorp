@@ -631,7 +631,12 @@ test("a store refusal at run start reaches the office without its path", async (
     allow_connections: [OFFICE],
   })
   const rec = await run(job, new Recorder(), { env: fake.env() })
-  expect(rec.outcome).toMatchObject({ type: "error", message: `AuthError: ${SIGN_IN_UNUSABLE}` })
+  // The office reads that it is the store, and whether it may pass.
+  expect(rec.outcome).toMatchObject({
+    type: "error",
+    message: `AuthError: ${SIGN_IN_UNUSABLE}`,
+    storage_fault: { retryable: false },
+  })
   expect(lines).toContain("opencorp __worker: the connection's sign-in can't be used (StorageError)")
   expect(JSON.stringify(rec.outcome) + lines.join("\n")).not.toContain(dir)
 })
@@ -652,13 +657,17 @@ test("a flow's agent gets only its run's connection: naming another, or another 
     "flows/other.yaml": agentFlow("other", { node: "    llm_config:\n      provider: openai\n      model: gpt-5\n" }),
   })
   const said: string[] = []
+  const faults: unknown[] = []
   for (const [flow, runId] of [["flows/named.yaml", "r1"], ["flows/other.yaml", "r2"]] as const) {
     const fields = connectionFields(saved.store, saved.llm_config)
     const job = makeJob(b, flow, { run_id: runId, llm_config: saved.llm_config, ...fields })
     const rec = await run(job, new Recorder())
     expect(rec.outcome).toMatchObject({ type: "error" })
     said.push((rec.outcome as { message: string }).message)
+    faults.push((rec.outcome as { connection_fault?: unknown }).connection_fault)
   }
+  // The fault names the connection the agent asked for, not the run's own, so the office fails the run saying why.
+  expect(faults).toEqual([undefined, { code: "provider.connection_missing", connection: "pricey" }])
   expect(said[0]).toContain("connection 'pricey' isn't one the host allows here")
   // The provider's default connection in the store, which is another.
   expect(said[1]).toContain("connection 'pricey' isn't one the host allows here")

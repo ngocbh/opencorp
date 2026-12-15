@@ -14,6 +14,7 @@ import {
   INDEX_WAIT_MS,
   INTERRUPTED_CALL,
   type SessionActor,
+  UNREADABLE,
   type Wait,
 } from "../../../src/features/chat/session_actor.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
@@ -2897,6 +2898,47 @@ function loseLogThenFail(o: ChatOffice, scripted: ScriptedWorker, runId: string,
   scripted.handlers.error(scripted.worker, frame)
   scripted.handlers.exited(scripted.worker, 1)
 }
+
+/** The `error` frame of a worker whose run couldn't read the office's connections: busy, when `retryable`. */
+function storeFault(retryable: boolean): Frame {
+  return {
+    type: "error",
+    message: "AuthError: the connection's sign-in can't be used",
+    traceback: "",
+    storage_fault: { retryable },
+  }
+}
+
+test("connections busy as the run goes on are tried again twice, a moment apart, then the chat waits with a note", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const reply = outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
+  for (const n of [0, 1, 2]) {
+    await waitFor(() => workers.length === n + 1, { what: `worker ${n + 1}` })
+    const { worker, handlers } = workers[n]!
+    // Each try again carries the message.
+    expect(workers[n]!.given().map((d) => d.op)).toEqual(["send"])
+    handlers.error(worker, storeFault(true))
+    handlers.exited(worker, 1)
+  }
+  await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
+  expect(errors(o, sid)).toEqual([UNREADABLE])
+  expect([status(o, sid), workers.length]).toEqual(["idle", 3])
+  expect(await reply).toBe("503 connections_unreadable")
+  expect(o.logs.filter((line) => line.includes("trying again"))).toHaveLength(2)
+})
+
+test("connections that can't be read as the run goes on leave the chat waiting with a note at once", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  void outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
+  workers[0]!.handlers.error(workers[0]!.worker, storeFault(false))
+  workers[0]!.handlers.exited(workers[0]!.worker, 1)
+  await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
+  expect([errors(o, sid), status(o, sid), workers.length]).toEqual([[UNREADABLE], "idle", 1])
+})
 
 test("an error after a run started whose log is gone sleeps; the next message starts a fresh run", async () => {
   const o = await chatOffice(await fakeLlm())

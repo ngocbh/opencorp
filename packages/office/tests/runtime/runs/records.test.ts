@@ -39,6 +39,7 @@ function row(s: SessionRecord, runId: string, over: Partial<RunRow> = {}): RunRo
     model: null,
     configSha256: null,
     pinSha256: null,
+    connectionId: null,
     endReason: null,
     endedAt: null,
     replacesRunId: null,

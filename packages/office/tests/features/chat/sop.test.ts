@@ -729,6 +729,27 @@ test("an endpoint change pauses the thread on its person with a note, until the 
   expect(ended(h, runId!)).toEqual(["cancelled", STOPPED])
 })
 
+test("a thread's connection removed and added again under its name is another one: the thread stays paused, and calls no model", async () => {
+  const fake = await fakeLlm()
+  const h = await openaiOffice(fake)
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: "ngocbh", connection: "other" })
+  const thread = await h.harness.startSop("review", { change: "PR 14" }, fromThread(h, chat.id))
+  await rested(h, thread.id)
+  const store = h.office.connections.store
+  const saved = store.get("other")!
+  await h.office.connections.remove("other")
+  await store.add("other", fakeLogin(fake, openaiAt(fake, { model: saved.model })))
+  expect(store.get("other")!.id).not.toBe(saved.id)
+  await h.harness.connectionsChanged()
+  await until(h, thread.id, "waiting")
+  const paused = h.store.getSession(thread.id)!
+  expect([paused.connection, paused.waiting_on]).toEqual(["other", ["ngocbh"]])
+  expect(paused.model_note).toStartWith("Connection 'other' changed since this thread's run started")
+  expect(await refusal(h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" }))).toEqual([409, "paused"])
+  expect(fake.requests()).toHaveLength(0)
+  await h.harness.end(thread.id)
+})
+
 test("a model that refuses a reasoning summary mid-run fails the thread, and new runs ask it for none", async () => {
   const fake = await fakeLlm()
   const refused = "Unsupported parameter: 'reasoning.summary' is not supported with this model."
