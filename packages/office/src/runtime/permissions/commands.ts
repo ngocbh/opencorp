@@ -136,6 +136,10 @@ export const CREDENTIALS: readonly {
   { path: "**/.opencorp/**/provider.json" },
   { path: "**/.opencorp/**/connections/**" },
   { path: "$OPENCORP_HOME" },
+  // Yian's own stores of the owner's model logins, which a harness or the yian command may have saved.
+  { path: "**/.config/yian/auth.json", at: "~/.config/yian/auth.json" },
+  { path: "**/.yian/**", at: "~/.yian" },
+  { path: "$YIAN_AUTH_FILE" },
 ]
 /** The folders that hold every home: a read of one reads them all. */
 const HOMES = ["/home/*", "/Users/*", "/root"]

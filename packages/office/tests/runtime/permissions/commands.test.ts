@@ -928,6 +928,9 @@ test("each credential pattern names its credentials", () => {
     "**/.opencorp/**/provider.json": "/home/u/.opencorp/hq/provider.json",
     "**/.opencorp/**/connections/**": "~/.opencorp/office/connections/x/token",
     $OPENCORP_HOME: "$OPENCORP_HOME/hq/x",
+    "**/.config/yian/auth.json": "~/.config/yian/auth.json",
+    "**/.yian/**": "/home/u/.yian/connections.json",
+    $YIAN_AUTH_FILE: "$YIAN_AUTH_FILE",
   }
   expect(CREDENTIALS.map((c) => c.path).sort()).toEqual(Object.keys(examples).sort())
   for (const [pattern, path] of Object.entries(examples))
@@ -1160,6 +1163,10 @@ test("an expansion in a path is a wildcard for credentials, and the exemptions h
     ["cat $HOME/.ssh/id_rsa", "$HOME/.ssh/id_rsa"],
     ["cat ${HOME}/.aws/credentials", "${HOME}/.aws/credentials"],
     ["cat \"$OPENCORP_HOME/office/x\"", "$OPENCORP_HOME/office/x"],
+    ["cat \"$YIAN_AUTH_FILE\"", "$YIAN_AUTH_FILE"],
+    ["cat $HOME/.config/yian/auth.json", "$HOME/.config/yian/auth.json"],
+    ["grep -r key ~/.yian", "~/.yian"],
+    ["cat ~/.config/*/auth.json", "~/.config/*/auth.json"],
     ["cat ~/.ssh/work_laptop", "~/.ssh/work_laptop"],
     ["cat ~/.ssh/known_hosts*", "~/.ssh/known_hosts*"],
     ["cat ~/.git-credentials", "~/.git-credentials"],
