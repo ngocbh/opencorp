@@ -756,6 +756,10 @@ test("a thread whose run can't read the office's connections pauses on its perso
       "and Stop ends it.",
   ])
   expect(errors(h, thread.id)).toEqual([paused.model_note!])
+  // The office's log says why it paused.
+  expect(h.logs.filter((line) => line.includes("paused:"))).toEqual([
+    `session ${thread.id}: paused: the office's connections can't be read`,
+  ])
   expect(fake.requests()).toHaveLength(0)
   fs.chmodSync(auth, 0o600)
   await h.harness.connectionsChanged()
@@ -793,6 +797,9 @@ test("an endpoint change, or a login added again under the connection's name, is
     await h.harness.end(thread.id)
     expect(status(h, thread.id)).toBe("ended")
   }
+  expect(h.logs.filter((line) => line.includes("paused:")).sort()).toEqual(
+    [onOffice.id, onOther.id].map((id) => `session ${id}: paused: its run's connection is another login now`).sort(),
+  )
   expect(fake.requests()).toHaveLength(0)
 })
 

@@ -841,11 +841,10 @@ export class SessionActor implements LiveCalls {
           args === null ? { decide: false } : (this.#spec?.terminal?.plan(tool, { ...args }) ?? { decide: false }),
         ran: (group, tool, callId) => {
           const spec = this.#spec
-          if (group === "terminal" && tool === "run") return spec?.terminal?.ran(callId) ?? null
-          if (tool !== "start" && tool !== "send") return null
+          if (group === "terminal" && tool === "run") return spec?.terminal?.ran(callId) === true
+          if (tool !== "start" && tool !== "send") return false
           const harness = group === "codex" ? spec?.codex : group === "claude" ? spec?.claude : undefined
-          // A harness goes on when it can't record a message it sent, so no record doesn't mean it never sent it.
-          return harness?.ran(callId) ? true : null
+          return harness?.ran(callId) === true
         },
         release: (callId, note, card) => {
           const delivery: Delivery = {
@@ -3489,7 +3488,8 @@ export class SessionActor implements LiveCalls {
         // Back where they waited, for the pause or the end to answer.
         this.#next = [...pendings, ...this.#next]
         if (why === NEW_MODEL) {
-          this.#pause(pauseNote(name, otherLogin(this.#ctx.store.getRun(run.runId), name, provider) ? "replaced" : "changed"))
+          const change = otherLogin(this.#ctx.store.getRun(run.runId), name, provider) ? "replaced" : "changed"
+          this.#pause(pauseNote(name, change), PAUSED[change])
         }
         this.#threadFresh(why === NEW_MODEL ? { why: NEW_MODEL, finished: null } : fresh)
         return false
@@ -3878,7 +3878,7 @@ export class SessionActor implements LiveCalls {
       this.#unpause(name)
       return null
     }
-    this.#pause(pauseNote(name, change))
+    this.#pause(pauseNote(name, change), PAUSED[change])
     return { why: NEW_MODEL, finished: null }
   }
 
@@ -3907,12 +3907,12 @@ export class SessionActor implements LiveCalls {
     return false
   }
 
-  /** Pauses the SOP thread with `note` (`pauseNote`), which its `model_note` and a notice in its pane show; nothing
-   *  more when it is paused with that note already. */
-  #pause(note: string): void {
+  /** Pauses the SOP thread with `note` (`pauseNote`), which its `model_note` and a notice in its pane show, and the
+   *  office's log `why`; nothing more when it is paused with that note already. */
+  #pause(note: string, why: string): void {
     if (this.#paused === note) return
     this.#paused = note
-    this.#log(`session ${this.sessionId}: paused: its run's connection changed`)
+    this.#log(`session ${this.sessionId}: paused: ${why}`)
     this.#ctx.store.updateSession(this.sessionId, { model_note: note })
     this.#notice(note)
   }
@@ -5396,7 +5396,12 @@ export class SessionActor implements LiveCalls {
     this.#storeTries = 0
     const why = `${errorType(outcome)}${errnoOf(outcome)}${fault.damaged === true ? ", damaged" : ""}`
     this.#log(`session ${this.sessionId}: its run can't read the office's connections (${why}); it waits`)
-    this.#waitWith(run, { chat: unreadableNote, thread: pauseNote(this.#ranOn(run.runId), "unreadable"), refusal: cantRead })
+    this.#waitWith(run, {
+      chat: unreadableNote,
+      thread: pauseNote(this.#ranOn(run.runId), "unreadable"),
+      why: PAUSED.unreadable,
+      refusal: cantRead,
+    })
   }
 
   /**
@@ -5412,23 +5417,25 @@ export class SessionActor implements LiveCalls {
     this.#waitWith(run, {
       chat: (resend) => memoryNote(memory, connection, resend),
       thread: memoryPauseNote(memory, connection),
+      why: `its memory ${JSON.stringify(memory)} has no login to embed with`,
       refusal: memoryUnusable,
     })
   }
 
   /**
    * Leaves the session as it is after `run` stopped on what only the office's owner can put right, not failed: an SOP
-   * thread pauses on its person with `thread` (`#pause`), what it carried kept for the run call after the pause; a
+   * thread pauses on its person with `thread`, logging `why` (`#pause`), what it carried kept for the run call after
+   * the pause; a
    * chat's deliveries the run didn't take are refused with `refusal()`, and the chat is told `chat(resend)`, `resend`
    * when a message it carried was refused, not taken. The next message, or the thread's next check, tries again.
    */
   #waitWith(
     run: WorkerRun,
-    says: { chat: (resend: boolean) => string; thread: string; refusal: () => HarnessError },
+    says: { chat: (resend: boolean) => string; thread: string; why: string; refusal: () => HarnessError },
   ): void {
     if (this.#thread) {
       this.#carry(run, { failed: true })
-      this.#pause(says.thread)
+      this.#pause(says.thread, says.why)
       this.#holdPaused()
       return
     }
@@ -6738,6 +6745,15 @@ function notStarted(): HarnessError {
 
 /** Why connection `name`, which an SOP thread's run started on, pauses the thread. */
 type PauseWhy = "changed" | "replaced" | "removed" | "unusable" | "unreadable"
+
+/** Why an SOP thread paused, by its pause note's kind, as the office's log says it. */
+const PAUSED: Readonly<Record<PauseWhy, string>> = {
+  changed: "its run's connection changed",
+  replaced: "its run's connection is another login now",
+  removed: "its run's connection is gone",
+  unusable: "its run's connection can't be used",
+  unreadable: "the office's connections can't be read",
+}
 
 /**
  * Whether run `row`, which started on connection `name`, started on another login than `provider` gives now: yian gives

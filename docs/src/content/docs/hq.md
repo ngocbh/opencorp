@@ -52,8 +52,9 @@ these for logs up to 16 MiB.
 Click an agent node: its detail lists the node's model calls, numbered from 1, each with its
 model and how it finished (replied, asked for tools, cut off at the token limit, refused by the provider,
 interrupted or failed; hover for the finish reason Yian recorded). Under each call are the tools its reply
-asked for, each with how it stands: `ok`, `error`, `held` (waiting for approval), `pending` (no result yet),
-or why Yian closed it (`refused`, `skipped`, `interrupted`, `timed out`, `crashed`, `failed`). Click a call to
+asked for, each with how it stands: `ok`, `error`, `held` (waiting for approval), `pending` (it started and has
+no result yet, so it may have run), `not_started` (being checked, or waiting for a call before it), or why Yian
+closed it (`refused`, `skipped`, `interrupted`, `timed out`, `crashed`, `failed`). Click a call to
 see it rebuilt from the run log, or a tool to see the call open at that tool's result:
 
 - **Request**: the system prompt, the messages the model read (the history, your messages and tool results,
