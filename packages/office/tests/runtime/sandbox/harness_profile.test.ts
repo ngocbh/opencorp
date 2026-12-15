@@ -824,7 +824,7 @@ test("under a host list Codex's commands reach its domains only, through Codex's
   expect([true, false].map((network) => codexFiltered(permission({ network })))).toEqual([false, false])
 })
 
-test("under a host list Claude Code's sandbox allows its entries as listed, refuses any other, and web tools stay denied", () => {
+test("Claude Code's sandbox allows a host list's entries as listed, every host with the network on, and web tools stay denied", () => {
   const { permission } = layout()
   const of = (network: EmployeePermission["network"]) => {
     const { sandbox, permissions } = claudeStart(permission({ network })).settings as {
@@ -843,12 +843,7 @@ test("under a host list Claude Code's sandbox allows its entries as listed, refu
   })
   expect(of(grantOf([], true))).toEqual({ allowedDomains: [], strictAllowlist: true, allowLocalBinding: true })
   expect(of(false)).toEqual({ allowedDomains: [], strictAllowlist: true })
-})
-
-test("Claude Code with the network on is refused: its sandbox has no checked way to allow every host", () => {
-  const { permission } = layout()
-  expect(() => claudeStart(permission({ network: true }))).toThrow(/network on isn't supported yet/)
-  expect(() => harnessPath(permission({ network: true }))).not.toThrow()
+  expect(of(true)).toEqual({ allowedDomains: ["*"], strictAllowlist: true, allowLocalBinding: true })
 })
 
 test("the override is nested objects with no dotted key, and its paths are resolved", () => {

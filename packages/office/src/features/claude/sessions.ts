@@ -440,12 +440,6 @@ export class ClaudeSessions {
       harnessHomes: harnessHomes(this.#environ),
       tempRoot: path.dirname(root),
     })
-    if (permission.network === true) {
-      throw new UnsafeProfile(
-        `@${live.person}'s permission turns the network on, and Claude Code can't open every host; the owner gives them ` +
-          "a list of hosts in their person's harness_policy, or turns the network off",
-      )
-    }
     if (!permission.writable && readOnlyFails(this.#platform)) {
       throw new UnsafeProfile(`@${live.person}'s folder is read-only to them, and ${READ_ONLY_FIX}`)
     }
