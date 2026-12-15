@@ -11,6 +11,7 @@
  */
 import fs from "node:fs"
 import path from "node:path"
+import { waitForRefreshes } from "@ngocbh/yian/llm_clients"
 import type { Readable, Writable } from "node:stream"
 import { parseArgs } from "node:util"
 import { identityPath, readIdentity } from "../../runtime/auth/identity.ts"
@@ -142,8 +143,8 @@ const SETUP: Record<string, Flag> = {
   "provider-stdin": {
     type: "boolean",
     help:
-      "read the office's setup connection from stdin as JSON, replacing it; ask nothing: " +
-      '{"llm_config":{"provider":...,"api_key":...,"model":...},"env":{"VLLM_BASE_URL":...}}',
+      "read the office's own connection from stdin as JSON, replacing it; ask nothing: " +
+      '{"provider":...,"api_key":...,"model":...,"endpoint":...}',
   },
 }
 
@@ -314,6 +315,9 @@ export async function run(argv: string[], setup: Partial<Setup> = {}): Promise<n
     // Bun reports a rejection the last step left only after a macrotask; this lets `crashed` see it first.
     await new Promise((resolve) => setImmediate(resolve))
     ending = true
+    // A subscription's token a check or listing is refreshing is saved first (at most a minute): the old one may be
+    // revoked already.
+    await waitForRefreshes()
     try {
       // A zero-length write's callback can come before earlier writes have arrived; end's comes after all of them.
       for (const stream of [process.stdout, process.stderr]) await new Promise<void>((resolve) => stream.end(resolve))

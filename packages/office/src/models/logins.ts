@@ -177,7 +177,8 @@ export class Logins {
       const auth = this.#auth({ signal })
       const creds = await auth.deviceLogin((url, code) => login.show(url, code))
       const models = await auth.subscriptionModels(creds)
-      const pending = await PendingLogin.create({ provider: "openai", credentials: creds, model: models[0]! }, "chatgpt")
+      const subscription = { provider: "openai", credentials: creds, model: models[0]! }
+      const pending = await PendingLogin.create(subscription, "chatgpt", this.connections.ensureDir())
       try {
         // A cancel that came while the models were listed, or while the save waited its turn, saves nothing.
         name = await this.connections.addFrom(pending, { name: "chatgpt", signal })

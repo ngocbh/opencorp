@@ -69,7 +69,7 @@ async function save(
   login: Login,
   options: { replace?: boolean; prices?: Record<string, Price> } = {},
 ): Promise<string> {
-  const pending = await PendingLogin.create(login, name)
+  const pending = await PendingLogin.create(login, name, c.ensureDir())
   try {
     return await c.addFrom(pending, { name, ...options })
   } finally {
@@ -108,8 +108,10 @@ const summarized = (reasoning: Record<string, unknown> = {}) => ({
 test("a login saved through a store of its own lands in office/connections/auth.json, 0600 in a 0700 folder", async () => {
   const office = officeDir()
   const c = new Connections(office)
-  const pending = await PendingLogin.create(anthropic(), OFFICE)
-  expect(pending.store.path).not.toContain(office)
+  const pending = await PendingLogin.create(anthropic(), OFFICE, c.ensureDir())
+  // It waits in a folder of its own inside the connections folder, which shells are kept out of.
+  expect(path.dirname(path.dirname(pending.store.path))).toBe(c.dir)
+  expect(mode(path.dirname(pending.store.path))).toBe(0o700)
   expect(await c.addFrom(pending, { name: OFFICE, replace: true })).toBe(OFFICE)
   pending.remove()
   expect(fs.existsSync(path.dirname(pending.store.path))).toBe(false)
@@ -130,9 +132,13 @@ test("a login saved through a store of its own lands in office/connections/auth.
 })
 
 test("a login Yian refuses is a ProviderError that names no value", async () => {
-  const error = await raised(() => PendingLogin.create(openai(SENTINEL, "m", "http://far.example/v1"), "custom"))
+  const c = new Connections(officeDir())
+  const login = openai(SENTINEL, "m", "http://far.example/v1")
+  const error = await raised(() => PendingLogin.create(login, "custom", c.ensureDir()))
   expect(error).toBeInstanceOf(ProviderError)
   expect(String(error)).not.toContain(SENTINEL)
+  // Its folder goes with it.
+  expect(fs.readdirSync(c.dir)).toEqual([])
 })
 
 test("names list office first, then the rest sorted; a new one takes the first free name", async () => {
@@ -268,7 +274,7 @@ test("models.json turns reasoning summaries off, read at each resolve, and one t
 
 test("the summary record knows a model by its login, the same in the store it was checked in and once saved", async () => {
   const c = new Connections(officeDir())
-  const pending = await PendingLogin.create(openai(SENTINEL, "gpt-4.1"), "check")
+  const pending = await PendingLogin.create(openai(SENTINEL, "gpt-4.1"), "check", c.ensureDir())
   const checked = pending.provider().llm_config!
   expect(c.asksSummary(checked, pending.store.path)).toBe(true)
   await c.refuseSummaries(checked, pending.store.path)

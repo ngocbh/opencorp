@@ -2,7 +2,6 @@
  *  connection (`office`) among them, and their prices by connection id in office/connections/prices.json. */
 import { createHash } from "node:crypto"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { AuthError, ConnectionStore, type Credentials, type SavedConnection } from "@ngocbh/yian/llm_clients"
 import { type Connection, OFFICE } from "@opencorp/protocol"
@@ -19,6 +18,9 @@ export const RESERVED: ReadonlySet<string> = new Set([OFFICE, "default", "login"
 
 /** Valid names of added connections: lower-case letters, digits and inner `-`, at most 32 characters. */
 export const NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
+
+/** The start of the name of a folder a login waits in while it is checked (`PendingLogin`). */
+export const PENDING_PREFIX = ".pending-"
 
 /** The store's file in office/connections. */
 export const STORE_FILE = "auth.json"
@@ -114,9 +116,10 @@ export function runConnections(provider: Pick<Provider, "store">): {
 }
 
 /**
- * A login saved alone in a store of its own, in a private temporary folder, so it can be checked before it is saved
- * to the office's store (`Connections.addFrom`). `remove` deletes the folder; a subscription's copy shares its refresh
- * token with the one saved from it, so it isn't used after.
+ * A login saved alone in a store of its own, in a private folder of its own, so it can be checked before it is saved
+ * to the office's store (`Connections.addFrom`). The folder is made inside the connections folder it is for, which
+ * sandboxes and the command reader keep shells out of as they keep them from the store. `remove` deletes the folder;
+ * a subscription's copy shares its refresh token with the one saved from it, so it isn't used after.
  */
 export class PendingLogin {
   readonly store: ConnectionStore
@@ -129,10 +132,11 @@ export class PendingLogin {
     this.store = new ConnectionStore(path.join(folder, STORE_FILE))
   }
 
-  /** `login` saved as connection `name` in a fresh store. Rejects with `ProviderError` when Yian refuses it, as for a
-   *  key or endpoint it can't use; the message names no value. */
-  static async create(login: Login, name: string): Promise<PendingLogin> {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "opencorp-login-"))
+  /** `login` saved as connection `name` in a fresh store in a new folder in `dir`, a private folder (a `Connections`'
+   *  `dir`, made by `ensureDir`). Rejects with `ProviderError` when Yian refuses it, as for a key or endpoint it can't
+   *  use; the message names no value. */
+  static async create(login: Login, name: string, dir: string): Promise<PendingLogin> {
+    const folder = fs.mkdtempSync(path.join(dir, PENDING_PREFIX))
     const pending = new PendingLogin(folder, name)
     try {
       await pending.store.add(name, {

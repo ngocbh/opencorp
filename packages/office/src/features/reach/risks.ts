@@ -36,7 +36,7 @@ export const beforeLearning = (root: string): string[] => text("beforeLearning",
 
 /** Shown on save_access's card with the two files, before the owner saves; the agent's risks for this setup follow. */
 export const beforeSaving = (paths: ReachPaths): string[] =>
-  text("beforeSaving", { persist_s: PERSIST_S, provider: paths.provider, auth: paths.auth })
+  text("beforeSaving", { persist_s: PERSIST_S, connections: paths.connections })
 
 /** Shown before learning's shells start with no sandbox; `why` says why there's none. */
 export const noSandbox = (paths: ReachPaths, why: string): string[] => text("noSandbox", { why, dir: paths.root })

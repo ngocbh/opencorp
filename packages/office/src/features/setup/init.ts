@@ -4,6 +4,7 @@
 import path from "node:path"
 import type { Readable } from "node:stream"
 import type { ModelCheck } from "../../models/check.ts"
+import { Connections } from "../../models/connections.ts"
 import { agentFiles } from "../../company/hire.ts"
 import type { Draft } from "../../company/draft.ts"
 import { CompanyGitError } from "../../company/git.ts"
@@ -37,7 +38,6 @@ import {
   modelAnswers,
   officeRunning,
   onboardLocked,
-  setupConnectionFile,
   setupLock,
   setupProvider,
   type SubscriptionAuth,
@@ -190,17 +190,17 @@ async function initLocked(one: Launch, prompter: Prompter, options: InitOptions)
     "Model",
     "Your agents think with this model; its key stays in this office, readable only by you.",
   )
-  const file = setupConnectionFile(one.office)
+  const connections = new Connections(one.office)
   const { listers, checkModel, auth } = options
   const chat = prompter.interactive ? options.chat : undefined
   let wrote = await ensureProvider(one.office, prompter, { listers, stdin: options.stdin, checkModel, auth })
   // Where the chat will run, one kept from an earlier run is checked as a new one is: a model that stopped answering
   // is set up again here, before the chat needs it. Without a chat, init asks the model nothing.
-  if (!wrote && chat !== undefined && !(await modelAnswers(prompter, await setupProvider(file), checkModel))) {
-    await askProvider(one.office, prompter, { listers, checkModel, auth })
+  if (!wrote && chat !== undefined && !(await modelAnswers(prompter, await setupProvider(connections), checkModel))) {
+    await askProvider(connections, prompter, { listers, checkModel, auth })
     wrote = true
   }
-  prompter.say(`Model provider: ${wrote ? "saved to" : "up to date at"} ${file}`)
+  prompter.say(`Model provider: ${wrote ? "saved to" : "up to date at"} ${connections.store.path}`)
 
   // Before the password, so flags that can't make a company, or a user id with no account, stop init first.
   const told = chat === undefined ? null : facts(known, defaults)
@@ -212,7 +212,8 @@ async function initLocked(one: Launch, prompter: Prompter, options: InitOptions)
   let draft: Draft
   if (told !== null) {
     prompter.step(4, STEPS, "Company", COMPANY_CHAT)
-    draft = await interview(chat!, { file, sessions: path.join(one.office, "setup"), facts: told, environ })
+    const sessions = path.join(one.office, "setup")
+    draft = await interview(chat!, { office: one.office, sessions, facts: told, environ })
   } else {
     prompter.step(4, STEPS, "Company", "Your company, you as its CEO, and your first AI teammate.")
     draft = fallback!

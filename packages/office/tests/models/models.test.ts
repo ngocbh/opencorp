@@ -566,7 +566,7 @@ class Lister {
 
 /** Saves `login` to `conns` as `name`, in place of one of that name. */
 async function save(conns: Connections, name: string, login: Login): Promise<void> {
-  const pending = await PendingLogin.create(login, name)
+  const pending = await PendingLogin.create(login, name, conns.ensureDir())
   try {
     await conns.addFrom(pending, { name, replace: true })
   } finally {

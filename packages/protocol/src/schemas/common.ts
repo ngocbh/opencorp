@@ -35,7 +35,7 @@ export type TokenHash = z.input<typeof TokenHash>
 export const PasswordHash = z.string().regex(/^\$[a-z0-9-]+\$/u)
 export type PasswordHash = z.input<typeof PasswordHash>
 
-/** A connection's name on its office; `office` is office/provider.json. A removed name is never reused. */
+/** A connection's name on its office; `office` is the office's own, which only `opencorp onboard` changes. */
 export const ConnectionName = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/u)
 export type ConnectionName = z.input<typeof ConnectionName>
 

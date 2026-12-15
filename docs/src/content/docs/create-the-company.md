@@ -17,14 +17,14 @@ one, quit, `cd` into a project folder and run `opencorp`.
 
 init takes five steps. It asks the first three on the terminal:
 
-1. Model: pick the provider (anthropic by default) and give its key, or leave it empty to use
-   yian's own login. For OpenAI you can sign in to your ChatGPT subscription instead: init shows a
-   link and a code to enter in a browser on any device, and keeps the sign-in in
-   `office/connections/office.auth.json`. A chat on the subscription costs you nothing, and no cost cap counts it. It
-   shows its tokens at the API's [price](/models/#prices), from a connection's `prices` or models.dev. The model is
-   checked before it's saved, and the key or
-   sign-in stays in the office, readable only by you. Before the chat, a model kept from an earlier
-   run is checked again; if it doesn't answer, choose "Try again" or "Set up the model again".
+1. Model: pick the provider (anthropic by default) and give its key; vllm and ollama need none. For
+   OpenAI you can sign in to your ChatGPT subscription instead: init shows a link and a code to enter
+   in a browser on any device. A chat on the subscription costs you nothing, and no cost cap counts
+   it. It shows its tokens at the API's [price](/models/#prices), from the connection's own prices or
+   models.dev. The model is checked before it's saved. Init saves the key or sign-in as the office's
+   connection, `office`, in `office/connections/auth.json`, readable only by you. Before the chat, a
+   model kept from an earlier run is checked again; if it doesn't answer, choose "Try again" or "Set
+   up the model again".
 2. Password: it logs in your new devices.
 3. Remote: the git remote for the company's repo, or "None for now".
 4. Company: a chat with OpenCorp in the TUI. Tell it about yourself, the company and your first AI
@@ -41,4 +41,11 @@ made from your flags and defaults and asks "Create this company?".
 
 The flags `--company`, `--name`, `--handle`, `--title`, `--agent`, `--agent-handle`, `--remote` and
 `--service` answer questions up front. A key is never a flag. With `--provider-stdin`, init reads
-the model from stdin and asks nothing.
+the model from stdin as JSON and asks nothing:
+
+```sh
+printf '%s' '{"provider":"anthropic","api_key":"'"$ANTHROPIC_API_KEY"'"}' | opencorp init --provider-stdin
+```
+
+It takes `provider`, `api_key` (not for vllm or ollama), `model` (the provider's default when left
+out), `endpoint` (needed for azure, with `model` as the deployment) and `prices`.

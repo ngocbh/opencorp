@@ -93,7 +93,7 @@ async function connections(): Promise<Connections> {
   fs.mkdirSync(office, { mode: 0o700 })
   const conns = new Connections(office, { log: collect })
   const login = { provider: "anthropic", credentials: new ApiKeyCredentials("sk-ant-0123456789"), model: "claude-x" }
-  const pending = await PendingLogin.create(login, OFFICE)
+  const pending = await PendingLogin.create(login, OFFICE, conns.ensureDir())
   try {
     await conns.addFrom(pending, { name: OFFICE, replace: true })
   } finally {

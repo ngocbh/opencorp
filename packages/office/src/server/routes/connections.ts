@@ -167,11 +167,18 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
-/** A login checked in a store of its own, as `PendingLogin.create` makes it; a refusal is a 422 `invalid_connection`,
- *  whose message never holds a value. */
-async function pendingOf(login: Login, name: string): Promise<PendingLogin> {
+/** A login checked in a store of its own in `office`'s connections folder, as `PendingLogin.create` makes it; a
+ *  refusal is a 422 `invalid_connection`, whose message never holds a value, and a folder that can't be used a 409. */
+async function pendingOf(office: Office, login: Login, name: string): Promise<PendingLogin> {
+  let dir: string
   try {
-    return await PendingLogin.create(login, name)
+    dir = office.connections.ensureDir()
+  } catch (error) {
+    if (error instanceof ProviderError) throw unusable(office, error)
+    throw error
+  }
+  try {
+    return await PendingLogin.create(login, name, dir)
   } catch (error) {
     if (error instanceof ProviderError) throw new HttpError(422, "invalid_connection", error.message)
     throw error
@@ -185,7 +192,7 @@ async function buildAndCheck(office: Office, body: AddBody): Promise<string> {
   const hostLabel = connectionLabel(login)
   // The request's provider names the connection: an Azure resource behind another host is still azure.
   const label = body.provider === "azure" ? "azure" : hostLabel
-  let pending = await pendingOf(login, label)
+  let pending = await pendingOf(office, login, label)
   try {
     // Only a commercial Azure resource is known to serve chat wherever it lists deployments; any other endpoint's
     // listing doesn't prove chat, so one reply decides.
@@ -224,7 +231,7 @@ async function buildAndCheck(office: Office, body: AddBody): Promise<string> {
     if (model !== login.model) {
       login = { ...login, model }
       pending.remove()
-      pending = await pendingOf(login, label)
+      pending = await pendingOf(office, login, label)
     }
     if (!needsCheck) {
       // A listing doesn't say whether the model gives a reasoning summary: its check does, once, before any run asks.

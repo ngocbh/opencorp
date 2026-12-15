@@ -15,7 +15,22 @@ const TEMP = /^\.new-[0-9a-f]{6}$/
 const CM_ID = /^[0-9a-f]{6}$/
 /** The words a name can't be: hq's own folders and files (the sessions' records, and what the old single-path layout
  *  left), and words that could read as a command. A control-socket folder's name is reserved too. */
-const RESERVED = ["check", "cm", "forget", "help", "here", "json", "list", "local", "lock", "relearn", "rename", "sessions", "ssh"]
+const RESERVED = [
+  "check",
+  "cm",
+  "connections",
+  "forget",
+  "help",
+  "here",
+  "json",
+  "list",
+  "local",
+  "lock",
+  "relearn",
+  "rename",
+  "sessions",
+  "ssh",
+]
 
 /** The name rule, as the usage says it. */
 export const NAME_RULE = "a name is 1 to 32 lowercase letters, digits and dashes, starting with a letter or a digit"
@@ -127,11 +142,17 @@ export class ReachPaths {
   get access(): string {
     return path.join(this.dir, "access.json")
   }
-  /** The learning model's connection, which every destination shares. */
+  /** The folder of hq's own store of connections, which holds the learning model's key or sign-in; every
+   *  destination shares it. */
+  get connections(): string {
+    return path.join(this.root, "connections")
+  }
+  /** The learning model's connection as an older OpenCorp kept it, key and all; denied as `connections` is while it
+   *  is left behind. */
   get provider(): string {
     return path.join(this.root, "provider.json")
   }
-  /** The ChatGPT subscription's sign-in when `provider` is one: yian's own auth store. Shared, as `provider` is. */
+  /** A ChatGPT subscription's sign-in as an older OpenCorp kept it beside `provider`. */
   get auth(): string {
     return path.join(this.root, "auth.json")
   }

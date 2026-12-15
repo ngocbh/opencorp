@@ -125,9 +125,9 @@ export class SshPolicy {
    * status file (0600), and `controlDir` (0700) when missing; on Linux writes `systemConfig`'s copies.
    *
    * Throws `UnsafeProfile`, before it creates anything:
-   * - for a bind that is or holds `hq` or the home, that is, holds or lies inside `hq/provider.json`, `hq/auth.json`
-   *   or the connections' folder, or that is a hard link to one of their files; a hard link to one anywhere in
-   *   `~/.ssh` or `hq/<name>/ssh`, which are mounted whole, counts too;
+   * - for a bind that is or holds `hq` or the home, that is, holds or lies inside hq's connections, `hq/provider.json`,
+   *   `hq/auth.json` or the office's connections, or that is a hard link to one of their files; a hard link to one
+   *   anywhere in `~/.ssh` or `hq/<name>/ssh`, which are mounted whole, counts too;
    * - for a temp folder inside `hq` or `~/.ssh`, a destination's ssh folder outside `hq`, and a status file outside
    *   that folder;
    * - for a known_hosts, status file or ticket file (bound read-write) that is a link, not a regular file, not the
@@ -381,8 +381,9 @@ export class SshPolicy {
 /** A shell's history file: bash's, zsh's, fish's, sh's, less's and the like. */
 const HISTORY = /(hist(ory)?|hst)$/i
 
-/** The paths an SSH-only call must never reach: hq and the home as wholes, and the model's key, its sign-in and
- *  the connections' tokens, the last three also by inode, so a hard link to one of their files is caught. */
+/** The paths an SSH-only call must never reach: hq and the home as wholes, and the stores of the model's key or
+ *  sign-in (hq's and the office's, and the files an older OpenCorp kept hq's in), these also by inode, so a hard link
+ *  to one of their files is caught. */
 class Denied {
   readonly #wholes: [string, string][]
   readonly #secrets: [string, string][]
@@ -394,6 +395,7 @@ class Denied {
       ["the home", home],
     ]
     this.#secrets = [
+      ["hq's connections", realPath(path.join(hq, "connections"))],
       ["hq/provider.json", realPath(path.join(hq, "provider.json"))],
       ["hq/auth.json", realPath(path.join(hq, "auth.json"))],
       ["the connections", realPath(path.join(office, "office", "connections"))],
