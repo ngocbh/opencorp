@@ -949,6 +949,21 @@ test("each connection is listed with its id, and one on yian's azure provider is
   expect(keyShown(got)).toBe(false)
 })
 
+test("a connection on yian's azure provider saved with its API version is listed without a warning", async () => {
+  const dir = tempDir()
+  const paths = await onboarded(dir, PROVIDER)
+  const office = new ConnectionStore(storeFile(paths)).require(OFFICE).id
+  const endpoint = "https://acme.openai.azure.com"
+  const login = { ...PROVIDER, provider: "azure", endpoint, model: "gpt-5.4", apiVersion: "2025-04-01-preview" }
+  const azure = await saveProvider(paths, login, "acme")
+  const got = byName(await runChecks(dir, paths))
+  expect(got.logins).toEqual({
+    name: "logins",
+    status: "ok",
+    detail: `acme (azure, key saved, ${azure}); office (anthropic, key saved, ${office})`,
+  })
+})
+
 test("files an older opencorp left are named, with how to start clean", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir, PROVIDER)

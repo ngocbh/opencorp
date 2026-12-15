@@ -384,8 +384,8 @@ async function providerCheck(paths: OfficePaths): Promise<Check> {
 /**
  * Every connection of the office, by name, provider, login and id (which its own prices are kept under), and whether
  * its login can be read; null when there is none or the store can't be read (the provider line says why). A
- * connection on Yian's own azure provider is named: it needs `OPENAI_API_VERSION`, which the office's runs aren't
- * given, where one the office adds goes to the resource's v1 endpoint.
+ * connection on Yian's own azure provider saved without its API version is named: it needs `OPENAI_API_VERSION`,
+ * which the office's runs aren't given, where one the office adds goes to the resource's v1 endpoint.
  */
 async function savedConnectionsCheck(paths: OfficePaths): Promise<Check | null> {
   const connections = new Connections(paths.office, { log: () => {} })
@@ -405,7 +405,7 @@ async function savedConnectionsCheck(paths: OfficePaths): Promise<Check | null> 
     if (problem !== null) {
       line += `: ${problem.why}`
       if (problem.status === "fail" || status === "ok") status = problem.status
-    } else if (saved.provider === "azure") {
+    } else if (saved.provider === "azure" && saved.apiVersion === null) {
       line += ": Yian's azure provider needs OPENAI_API_VERSION, which the office's runs aren't given; add it again"
       if (status === "ok") status = "warn"
     }
