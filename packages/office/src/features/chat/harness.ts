@@ -265,6 +265,7 @@ export class ChatHarness implements SessionHarness {
       throw new Error("the office has no transcript or live relay")
     }
     this.transcript = office.transcript
+    const stopping = () => this.#stopping
     this.#ctx = {
       store: office.store,
       git: office.git,
@@ -285,6 +286,9 @@ export class ChatHarness implements SessionHarness {
         park: (worker, release) => this.registry.park(worker as Worker, release),
         unpark: (worker) => this.registry.unpark(worker as Worker),
         close: (sessionId, ms) => this.registry.close(sessionId, ms),
+        get closed() {
+          return stopping()
+        },
       },
       keepMs,
       ...(checkTimeoutMs === undefined ? {} : { checkTimeoutMs }),
@@ -1476,7 +1480,9 @@ export class ChatHarness implements SessionHarness {
     // it (a thread still starting with none would be refused).
     const through = LIVE.includes(session.status) ? undefined : live.find((s) => this.#actors.has(s.id))
     const raiser = this.#actor(through?.id ?? sessionId)
-    await raiser.setCostCap(usd)
+    await raiser.setCostCap(usd, () => {
+      for (const s of live) this.#actors.get(s.id)?.capRaising()
+    })
     await Promise.all(
       live
         .filter((s) => s.id !== raiser.sessionId)

@@ -1857,6 +1857,42 @@ test("a turn that opens held keeps the messages queued before it", async () => {
   expect(texts(h, id, "user")).toEqual(["hi", "more"])
 })
 
+test.each(["die", "can't start"])(
+  "a message the cap takes back waits though the workers that give it back %s: one reply after the raise",
+  async (how) => {
+    const fake = await fakeLlm()
+    fake.script({ ...PRICEY, hold: 30 }, free("after the raise"), free("spare"))
+    const { h, gate } = await cappedHarness(fake)
+    const { id } = await start(h)
+    gate.watch(h)
+    const { registry } = h
+    const spawn = registry.spawn.bind(registry)
+    // One that dies is tried once more.
+    let left = how === "die" ? 2 : 1
+    registry.next = () => Promise.resolve(false)
+    registry.spawn = async (...args) => {
+      if (fake.requests().length === 0 || left-- <= 0) return spawn(...args)
+      if (how === "can't start") throw new Error("no worker")
+      const worker = await spawn(...args)
+      process.kill(-worker.pgid, "SIGKILL")
+      return worker
+    }
+    await steeredBeforeCut(h, fake, id)
+    await waitFor(() => atTheHold(h, id, 6), { what: "the hold" })
+    await Bun.sleep(1000)
+    expect([status(h, id), fake.requests().length]).toEqual(["waiting", 1])
+    await h.harness.setCostCap(id, 20, { by: CEO })
+    await waitFor(() => same(texts(h, id).slice(-1), ["after the raise"]) && status(h, id) === "idle", {
+      what: "the held turn",
+    })
+    expect(await times(fake, 2, "more")).toBe(1)
+    await h.reopen()
+    await h.harness.restore()
+    await Bun.sleep(500)
+    expect(fake.requests()).toHaveLength(2)
+  },
+)
+
 test("messages the cap takes back go after a raise in the order they were sent, a queued one among them", async () => {
   const fake = await fakeLlm()
   fake.script({ ...PRICEY, hold: 30 }, free("after the raise"), free("spare"))

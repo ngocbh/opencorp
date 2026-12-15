@@ -111,6 +111,7 @@ import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../r
 import type { Image } from "../../runtime/sessions/attachments.ts"
 import { imageRefusal, imagesLabel, writtenText } from "./images.ts"
 import {
+  CAP_HELD,
   capHeldKey,
   heldId,
   type LiveCalls,
@@ -167,6 +168,8 @@ export interface ActorContext {
     unpark(worker: ActorWorker): void
     /** Stops the worker of session `sessionId` (a check's job's, here), waiting up to `ms`. */
     close(sessionId: string, ms?: number): Promise<number | null>
+    /** Whether the office is stopping, so none starts. */
+    readonly closed: boolean
   }
   /** How long, in ms, Auto's check may take before it asks (default `CHECK_TIMEOUT_MS`). */
   readonly checkTimeoutMs?: number
@@ -631,6 +634,8 @@ export class SessionActor implements LiveCalls {
   #readvance = false
   /** Whether the run needs an `advance` that the cost cap held back (a job over the cap only delivers). */
   #needsAdvance = false
+  /** Whether the cap was raised and what that starts hasn't run yet, as the record says (`Held.raised`). */
+  #raised = false
   /** Whether the messages recorded for a held fresh run couldn't be read at the start (`#heldAgain`): the next run call
    *  reads them again. */
   #heldUnread = false
@@ -1537,6 +1542,8 @@ export class SessionActor implements LiveCalls {
   async interrupt(
     { question = null, seen = null, by = null }: { question?: string | null; seen?: string | null; by?: string | null } = {},
   ): Promise<boolean> {
+    // At once: behind a raise at work, the office could stop before its turn, and answer at its next start.
+    this.#setRaised(false)
     const pendings = await this.#command(async () => {
       const session = this.#session()
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
@@ -1561,6 +1568,8 @@ export class SessionActor implements LiveCalls {
         // go on.
         this.#hushed = true
         this.#recordHold()
+        // Nor does what a raise ahead of it in the queue was starting go on at the next office start.
+        this.#setRaised(false)
         this.#syncHold()
       }
       this.#interruptShells()
@@ -2350,7 +2359,16 @@ export class SessionActor implements LiveCalls {
         if (runId !== null && !this.#finished && (this.#capped() || this.#takenBackRun() === runId)) {
           await this.#takenBack(runId)
         }
-        if (held.length > 0 && !this.#finished && this.#run === null) await this.#spawnQuietly("advance")
+        // Under the cap they wait for the raise below, or, after Esc or a start that failed, for the next message.
+        if (held.length > 0 && (this.#ending || this.#capped()) && !this.#finished && this.#run === null) {
+          await this.#spawnQuietly("advance")
+        }
+        // The office stopped at a raise before what that starts had run: it starts now, as the raise would have it.
+        if (this.#held().raised && !this.#finished && !this.#ending) {
+          this.#raised = true
+          if (this.#capped()) this.#setRaised(false)
+          else await this.#wakeAfterRaise(this.#session())
+        }
       } catch (error) {
         this.#log(`session ${this.sessionId} can't be restored (${errorName(error)})`)
         // The office stops: the session stays as it was, for the next office.
@@ -2399,12 +2417,12 @@ export class SessionActor implements LiveCalls {
       return
     }
     if (this.#held().seed?.run_id === runId) {
-      // The fresh run never got all it was to carry: another takes its place (`#seed`), held over the cap.
+      // The fresh run, begun over the cap, never got all it was to carry: another takes its place (`#seed`) once the
+      // cap is raised (`restore`), or at the next message.
       this.#unresumable = { why: WORKER_REPLACED, finished: null }
       this.#needsAdvance = true
       this.#runsStarted.add(runId)
       if (ending) await this.#end(session, false)
-      else if (!this.#capped()) await this.#spawnQuietly("advance")
       return
     }
     let inspection: RunInspection | null = null
@@ -2591,11 +2609,11 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Sets the cost cap of the session's cap tree, its root's, to `usd`, closes the root's "raise the cost cap" item,
-   * wakes the session (`#wakeAfterRaise`) and returns the stored session; the chat harness wakes the tree's other
-   * threads (`capRaised`). Refused with `422 cap_too_low` (not above the tree's cost so far), `404 not_found` or `503
-   * stopping`.
+   * wakes the session (`#wakeAfterRaise`) and returns the stored session; `raising` runs right before the raise is
+   * stored, and the chat harness then wakes the tree's other threads (`capRaised`). Refused with `422 cap_too_low`
+   * (not above the tree's cost so far), `404 not_found` or `503 stopping`.
    */
-  setCostCap(usd: number): Promise<SessionRecord> {
+  setCostCap(usd: number, raising: () => void = () => {}): Promise<SessionRecord> {
     return this.#command(async () => {
       const { store } = this.#ctx
       const session = this.#session()
@@ -2605,11 +2623,20 @@ export class SessionActor implements LiveCalls {
         throw new HarnessError(422, "cap_too_low", why)
       }
       const item = this.#capItem(session)
+      this.capRaising()
+      raising()
       store.updateSession(capRoot(store, session).id, { cost_cap_usd: usd })
       if (item !== undefined) store.updateWorkItem(item.id, { status: "done" })
       await this.#wakeAfterRaise(session)
       return this.#session()
     })
+  }
+
+  /** Records that its cap tree's cap goes up now, which starts what the cap held (`Held.raised`): ahead of the raise,
+   *  so an office stopped right after it finds the record, and one stopped before it finds the chat still capped. An
+   *  SOP thread's restore goes on by itself. */
+  capRaising(): void {
+    if (!this.#thread && !this.#finished && this.#capped()) this.#setRaised(true)
   }
 
   /** Wakes the session after its cap tree's cap was raised on another session of the tree, as `setCostCap` wakes the
@@ -2623,7 +2650,8 @@ export class SessionActor implements LiveCalls {
   /** After a raise: with no worker, an `advance` the cap held back starts now, when one was needed, deliveries wait,
    *  a settled call waits, the run's waits are unknown, or it owes its agent an end no parked worker sends
    *  (`#owesEnd`) (with a worker, its exit decides); a queued SOP start is admitted (`#admit`); then the session
-   *  settles. A spawn or settle that fails is logged, and the raise stands. */
+   *  settles. A spawn that fails is logged and told the chat (`#raiseFailed`), a settle that fails is logged, and the
+   *  raise stands. */
   async #wakeAfterRaise(session: SessionRecord): Promise<void> {
     // The background notes the cap held go now, and wake the run.
     this.#syncHold()
@@ -2649,7 +2677,24 @@ export class SessionActor implements LiveCalls {
         this.#log(`session ${this.sessionId}: a worker can't start after its cap was raised (${errorKind(error)})`)
       }
     } else await this.#replaceAsked()
+    if (!this.hasWorker) this.#setRaised(false)
     this.#trySettle("after its cap was raised")
+  }
+
+  /** Records whether what a raise starts hasn't run yet (`Held.raised`): from the raise until the run call it starts
+   *  ends, can't start (`#raiseFailed`) or isn't needed, or the person presses Esc. The office's stop, which closes the
+   *  workers before this actor, leaves it. */
+  #setRaised(raised: boolean): void {
+    if (this.#raised === raised || this.#closed || this.#ctx.workers.closed) return
+    this.#raised = raised
+    this.#recordHeld(() => ({ raised }))
+  }
+
+  /** What a raise was to start can't start, for `error`: the chat is told so, and waits for its person. */
+  #raiseFailed(error: unknown): void {
+    if (!this.#raised) return
+    this.#setRaised(false)
+    this.#notice(`The reply couldn't start${spawnWhy(error)}. The next message tries again.`)
   }
 
   /**
@@ -2777,7 +2822,8 @@ export class SessionActor implements LiveCalls {
         this.#starting !== null ||
         this.#readvance ||
         this.#approvals.busy ||
-        this.#next.some(wakes)
+        // One answered already that no worker could be given waits for the next run call.
+        this.#next.some((p) => wakes(p) && (!p.early || this.#run !== null))
       const running = spawning || (run !== null && run.outcome === null && !this.#runAtTurn(run))
       // An SOP thread has no turn to show: it leaves starting once its run has started, and not before.
       const sopStarted = this.#runId !== null && this.#ranStarted(this.#runId)
@@ -3433,8 +3479,8 @@ export class SessionActor implements LiveCalls {
       const dropped = [...pendings, ...later, ...held]
       const stops = error instanceof RegistryClosed || this.#closed
       // A message answered `queued` already has no caller to hear of this: it waits for the next run call.
-      const early = dropped.filter((p) => p.early)
-      const kept = run.worker !== null ? [] : advance || stops ? early : await this.#undelivered(dropped)
+      const kept =
+        run.worker !== null ? [] : stops ? dropped.filter((p) => p.early) : await this.#undelivered(dropped, advance)
       const refusal = this.#wakeError(error)
       for (const p of dropped) p.reject(refusal)
       this.#next = [...kept, ...this.#next.filter((p) => !held.includes(p))]
@@ -3443,7 +3489,7 @@ export class SessionActor implements LiveCalls {
         // the session's run ended; after, the fresh run never started.
         const stored = this.#runId !== from
         this.#finish("failed", stored ? null : replace.finished, COULDNT_START, null)
-      }
+      } else if (!stops) this.#raiseFailed(error)
       throw error
     } finally {
       if (this.#starting === run) this.#starting = null
@@ -3921,12 +3967,15 @@ export class SessionActor implements LiveCalls {
     return carry
   }
 
-  /** What of `pendings`, which no run call over the cost cap could give the run, waits for the next one: the messages
-   *  answered already, and each other one only a fresh run will read (`#wouldReplace`), recorded for it (`#hold`). */
-  async #undelivered(pendings: readonly Pending[]): Promise<Pending[]> {
+  /** What of `pendings`, which no run call could give the run, waits for the next one: the messages answered already,
+   *  what the cap's cut took back, and, unless the call was to `advance` the run, each other one only a fresh run will
+   *  read (`#wouldReplace`), recorded for it (`#hold`). */
+  async #undelivered(pendings: readonly Pending[], advance = false): Promise<Pending[]> {
     // A check that fails leaves them refused.
-    const replaced = await this.#wouldReplace().catch(() => false)
-    return this.#hold(pendings.filter((p) => p.early || (replaced && p.delivery.op === "send" && !p.done)))
+    const replaced = !advance && (await this.#wouldReplace().catch(() => false))
+    const waits = ({ delivery, done }: Pending) =>
+      delivery.op === "send" && !done && (replaced || delivery.key?.startsWith(CAP_HELD) === true)
+    return this.#hold(pendings.filter((p) => p.early || waits(p)))
   }
 
   /** Answers each message of `pendings`, which wait for the held fresh run, `queued` once the session's folder records
@@ -5073,6 +5122,7 @@ export class SessionActor implements LiveCalls {
     }
     // A run call that goes on in another kept the slot; at a rest it goes to the next thread that waits.
     this.#restSlot()
+    if (!this.hasWorker) this.#setRaised(false)
     this.#trySettle("after a worker exit")
   }
 
@@ -5464,6 +5514,7 @@ export class SessionActor implements LiveCalls {
     // Only a restart reads the record, and none restores a finished session: its transcript shows what the cut took
     // back and never sent back as not sent, read from the run's log alone (`Transcript.unsent`).
     this.#recordTakenBack(null)
+    this.#setRaised(false)
     const kept = this.#keepUnsent(run, why === ENDED_OVER_CAP)
     const { store, hooks } = this.#ctx
     this.#disarm()

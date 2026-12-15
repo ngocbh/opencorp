@@ -11,6 +11,8 @@ import { person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import {
+  ASK_QUESTION,
+  card,
   fakeLlm,
   free,
   fromThread,
@@ -22,6 +24,7 @@ import {
   running,
   state,
   status,
+  texts,
 } from "./helpers.ts"
 
 setDefaultTimeout(60_000)
@@ -325,6 +328,30 @@ test("a start at the cap waits on the manager, queued with no run, and runs afte
   expect(h.store.getSession(child.id)!.run_ids).toHaveLength(1)
   expect(JSON.stringify(fake.requests()[1])).toContain("Sum up the week.")
   await h.harness.end(chat.id)
+})
+
+test("a chat whose cap was raised on its thread goes on at the next office start, stopped while the thread woke", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: FILES, connections: { second: "gpt-4o" } })
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  await until(h, chat.id, "idle")
+  fake.script(ASK_QUESTION, { match: "rome", content: "Here." }, { match: "PR 7", content: "Reviewed." })
+  await h.harness.prompt(chat.id, "hi")
+  await card(h, chat.id, "ask_question")
+  h.store.updateSession(chat.id, { cost: 6 })
+  await h.harness.setModel(chat.id, "second", "gpt-4o")
+  // A review waits for its verdicts: its end, which would wake the chat, never comes.
+  const child = await start(h, "review", { change: "PR 7" }, { starter: chat.id })
+  expect(await h.harness.prompt(chat.id, "rome")).toBe("queued")
+  await waitFor(() => held(h, chat.id), { what: "the hold at the cap" })
+  const hold = h.hold()
+  const raise = h.harness.setCostCap(child.id, 10_000, { by: "lan" }).catch(() => {})
+  await hold.entered
+  const stopped = h.reopen()
+  hold.release()
+  await Promise.all([stopped, raise])
+  await h.harness.restore()
+  await waitFor(() => texts(h, chat.id).includes("Here."), { what: "the chat's reply" })
 })
 
 test("a raise on a root that ended goes through the first live thread with an actor, past one starting that has none", async () => {

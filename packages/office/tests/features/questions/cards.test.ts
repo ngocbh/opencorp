@@ -1855,6 +1855,42 @@ test.each([false, true])(
   },
 )
 
+test.each([false, true])(
+  "an office stopped at a raise, before a reopened side chat's fresh run is stored, goes on unless Esc came [Esc %p]",
+  async (esc) => {
+    const fake = await fakeLlm()
+    const { h, q, side } = await endedAtCap(fake)
+    const killed = killAtStart(h)
+    await h.office.cards!.openSide(q.id, "how often?")
+    await waitFor(() => killed() && held(h, side.id), { what: "the hold at the cap" })
+    const { connections } = h.office
+    const choice = connections.choice
+    const [entered, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    connections.choice = async (...args) => {
+      entered.resolve()
+      await released.promise
+      return choice.apply(connections, args)
+    }
+    const raise = h.harness.setCostCap(side.id, 20, { by: CEO }).catch(() => {})
+    await entered.promise
+    const stop = esc ? h.harness.interrupt(side.id, { by: CEO }).catch(() => {}) : null
+    // The office stops once the chat has the Esc, still behind the raise.
+    const record = path.join(h.office.paths.sessionDir(side.id), "held.json")
+    if (esc) await waitFor(() => !JSON.parse(fs.readFileSync(record, "utf8")).raised, { what: "the Esc" })
+    const stopped = h.reopen()
+    released.resolve()
+    await Promise.all([raise, stop, stopped])
+    connections.choice = choice
+    await h.harness.restore()
+    if (esc) {
+      await Bun.sleep(500)
+      expect([fake.requests().length, running(h.registry, side.id)]).toEqual([3, false])
+      await h.harness.prompt(side.id, "and then?", { by: CEO })
+    }
+    await answeredInOrder(h, fake, side.id)
+  },
+)
+
 test("a message a side chat's run took unheard before End reaches the model once as it opens again", async () => {
   const fake = await fakeLlm()
   fake.script(ASK, { content: "Quota." }, { content: "Per hour." })

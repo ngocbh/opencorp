@@ -226,6 +226,116 @@ test("a fresh run that can't start after a raise leaves the chat waiting with wh
   inOrder(JSON.stringify(fake.requests()[1]!.messages), ["rome", "oslo", "lima"])
 })
 
+/** Stops the office at a raise of chat `sid`'s cap, `before` or `after` its fresh run is stored; starts it again. */
+async function stopAtRaise(h: HarnessOffice, sid: string, when: "before" | "after"): Promise<void> {
+  const [entered, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const { connections } = h.office
+  const choice = connections.choice.bind(connections)
+  const spawn = h.registry.spawn.bind(h.registry)
+  const held = <T>(go: () => Promise<T>) => {
+    entered.resolve()
+    return released.promise.then(go)
+  }
+  if (when === "before") connections.choice = (...args) => held(() => choice(...args))
+  else h.registry.spawn = (...args) => held(() => spawn(...args))
+  const raise = h.harness.setCostCap(sid, 10_000, { by: CEO }).catch(() => {})
+  await entered.promise
+  const stopped = h.reopen()
+  released.resolve()
+  await Promise.all([stopped, raise])
+  connections.choice = choice
+  await h.harness.restore()
+}
+
+test.each(["before", "after"] as const)(
+  "an office stopped %s a raise stored its fresh run goes on at its next start: one reply to what was sent",
+  async (when) => {
+    const { fake, h, id, record } = await switched()
+    await h.harness.prompt(id, "rome")
+    await h.harness.queue(id, "oslo", { by: "lan" })
+    await rested(h, id)
+    await stopAtRaise(h, id, when)
+    await waitFor(() => texts(h, id).includes("Here.") && status(h, id) === "idle", { what: "the reply" })
+    await rested(h, id)
+    inOrder(JSON.stringify(fake.requests()[1]!.messages), ["rome", "oslo"])
+    // Nothing is left of the raise to answer.
+    await restarted(h, id)
+    await Bun.sleep(300)
+    expect([fake.requests().length, fs.existsSync(record)]).toEqual([2, false])
+  },
+)
+
+test.each([false, true])(
+  "after Esc at a raise, before its fresh run started, an office start leaves what was sent waiting [recorded %p]",
+  async (recorded) => {
+    const { fake, h, id, record } = await switched()
+    const restore = recorded ? CANT_TAKE["has no worker that starts"](h) : () => {}
+    expect(await h.harness.prompt(id, "rome")).toBe("queued")
+    await rested(h, id)
+    expect(fs.existsSync(record)).toBe(recorded)
+    restore()
+    const spawn = h.registry.spawn.bind(h.registry)
+    // Its log is never made.
+    h.registry.spawn = async (...args) => {
+      const worker = await spawn(...args)
+      process.kill(-worker.pgid, "SIGSTOP")
+      return worker
+    }
+    await h.harness.setCostCap(id, 10_000, { by: CEO })
+    const esc = h.harness.interrupt(id, { by: CEO }).catch(() => {})
+    await Bun.sleep(200)
+    await restarted(h, id)
+    await esc
+    await Bun.sleep(500)
+    expect(fake.requests()).toHaveLength(1)
+    await h.harness.prompt(id, "oslo")
+    await waitFor(() => texts(h, id).includes("Here.") && status(h, id) === "idle", { what: "the reply" })
+    inOrder(JSON.stringify(fake.requests()[1]!.messages), ["rome", "oslo"])
+  },
+)
+
+test("a message queued while a question waits starts nothing at an office start, its run's key changed", async () => {
+  const { fake, h, id } = await switched()
+  await h.harness.setModel(id, "office", "gpt-4o")
+  await h.harness.setCostCap(id, 10_000, { by: CEO })
+  expect(await h.harness.queue(id, "rome")).toBe("queued")
+  await rested(h, id)
+  const file = path.join(h.office.connections.dir, "office.json")
+  const { llm_config, ...rest } = JSON.parse(fs.readFileSync(file, "utf8"))
+  fs.writeFileSync(file, JSON.stringify({ ...rest, llm_config: { ...llm_config, api_key: "another" } }))
+  await restarted(h, id)
+  await Bun.sleep(500)
+  expect(fake.requests()).toHaveLength(1)
+  expect(await shown(h, id)).toEqual([["rome", CEO, "queued"]])
+  expect(h.store.listQuestions({ sessionId: id, status: "open" })).toHaveLength(1)
+})
+
+test.each([false, true])(
+  "a fresh run that can't start after a raise says so in the chat, which rests until the next message [recorded %p]",
+  async (recorded) => {
+    const { fake, h, id, record } = await switched()
+    const restore = recorded ? CANT_TAKE["has no worker that starts"](h) : () => {}
+    expect(await h.harness.prompt(id, "rome")).toBe("queued")
+    await rested(h, id)
+    expect(fs.existsSync(record)).toBe(recorded)
+    const revive = CANT_TAKE["has no worker that starts"](h)
+    await h.harness.setCostCap(id, 10_000, { by: CEO })
+    expect(status(h, id)).toBe("idle")
+    const said = h.lives.filter(({ data }) => JSON.stringify(data.parts ?? "").includes('"type":"error"'))
+    expect(said.map(({ data }) => data.parts)).toMatchObject([
+      [{ message: "The reply couldn't start; see the office log. The next message tries again." }],
+    ])
+    revive()
+    restore()
+    await restarted(h, id)
+    await Bun.sleep(500)
+    expect(fake.requests()).toHaveLength(1)
+    await h.harness.prompt(id, "oslo")
+    await waitFor(() => texts(h, id).includes("Here.") && status(h, id) === "idle", { what: "the reply" })
+    inOrder(JSON.stringify(fake.requests()[1]!.messages), ["rome", "oslo"])
+  },
+)
+
 /** What keeps the run a chat was switched from from taking what is sent: each is in force until the function it
  *  returns is called. */
 const CANT_TAKE = {
