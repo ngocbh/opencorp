@@ -351,21 +351,18 @@ async function providerCheck(paths: OfficePaths): Promise<Check> {
     // Its message names the store's file, never a value.
     return fail(`${error.message}; run \`opencorp onboard\`, or ${REINIT}`)
   }
-  const what = `${connectionLabel(saved)}, ${loginKind(saved)}`
+  const what = `${connectionLabel(saved)}, ${loginKind(saved)}${saved.method === "subscription" ? " signed in" : ""}`
   const problem = await loginProblem(connections, saved)
-  if (problem === null) return { name: "provider", status: "ok", detail: `${what}${signedIn(saved)}` }
+  if (problem === null) return { name: "provider", status: "ok", detail: what }
   const fix = problem.status === "fail" ? "; run `opencorp onboard` to set it up again" : ""
   return { name: "provider", status: problem.status, detail: `${what}, but ${problem.why}${fix}` }
 }
 
-/** " signed in" for a subscription, as the provider line says it. */
-const signedIn = (saved: SavedConnection) => (saved.method === "subscription" ? " signed in" : "")
-
 /**
  * Every connection of the office, by name, provider, login and id (which its own prices are kept under), and whether
- * its login can be read; null when there is none or the store can't be read (the provider line says why). A connection on Yian's own azure provider is named:
- * it needs `OPENAI_API_VERSION`, which the office's runs aren't given, where one the office adds goes to the
- * resource's v1 endpoint.
+ * its login can be read; null when there is none or the store can't be read (the provider line says why). A
+ * connection on Yian's own azure provider is named: it needs `OPENAI_API_VERSION`, which the office's runs aren't
+ * given, where one the office adds goes to the resource's v1 endpoint.
  */
 async function savedConnectionsCheck(paths: OfficePaths): Promise<Check | null> {
   const connections = new Connections(paths.office, { log: () => {} })

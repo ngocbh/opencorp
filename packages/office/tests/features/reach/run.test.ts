@@ -8,10 +8,12 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
-import { AuthStore } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials } from "@ngocbh/yian/llm_clients"
+import { OFFICE } from "@opencorp/protocol"
 import { providerSecrets } from "../../../src/models/check.ts"
-import { AUTH_FILE_ENV, ConnectionFile } from "../../../src/models/connections.ts"
+import { STORE_FILE } from "../../../src/models/connections.ts"
 import { Provider } from "../../../src/models/provider.ts"
+import { hqConnections } from "../../../src/features/reach/provider.ts"
 import { Learning } from "../../../src/features/reach/learning.ts"
 import { claimCm, makeDirs, ReachPaths } from "../../../src/features/reach/paths.ts"
 import type { Spec } from "../../../src/features/reach/spec.ts"
@@ -56,7 +58,7 @@ import { type FakeSsh, type FakeSshBehavior, fakeControlName } from "../../../sr
 import { control, isSocket, LIMITS, type ReachContext } from "../../../src/features/reach/ssh.ts"
 import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { beforeLearning, LEARN, LEARN_QUESTION, RELEARN_QUESTION } from "../../../src/features/reach/risks.ts"
-import { signInLine, withSignIn } from "../../../src/features/setup/onboard.ts"
+import { signInLine } from "../../../src/features/setup/onboard.ts"
 import type {
   BuiltinChat,
   BuiltinSession,
@@ -524,22 +526,22 @@ test("the first visit signs in through a redirect file and records signed_in_at"
   expect(await v.done).toBe(0)
 })
 
-test("a replay reads neither hq/provider.json nor hq/auth.json", async () => {
+test("a replay reads no model connection", async () => {
   const { dir, fake, paths } = await approvedHome({}, { signed_in_at: new Date().toISOString() })
   // Unreadable, so any read would fail.
-  fs.writeFileSync(paths.provider, '{"method": "subscription", "llm_config": {"provider": "openai"}}', { mode: 0o000 })
-  fs.writeFileSync(paths.auth, "{nope", { mode: 0o000 })
+  fs.mkdirSync(paths.connections, { mode: 0o700 })
+  fs.writeFileSync(path.join(paths.connections, STORE_FILE), "{nope", { mode: 0o000 })
   const v = await connected(dir, fake, { signIn: false, open: false })
   expect(v.prompter.seen).toEqual([])
   v.sigint()
   expect(await v.done).toBe(0)
 })
 
-test("a replay makes no model call even with a provider file next to it", async () => {
+test("a replay makes no model call even with a model connection saved", async () => {
   const llm = await fakeLlm()
   const { dir, fake } = fakeHome()
   const ctx = await reachCtx(dir, fake)
-  await writePrivate(ctx.paths.provider, JSON.stringify({ llm_config: LLM_CONFIG, env: llm.env() }))
+  await saveModel(ctx.paths, llm.login(LLM_CONFIG.model))
   const spec = { ...SPEC, port: 2222, env: { OPENCORP_HOME: "/h/o" } }
   await approved(ctx.paths, `printf '%s\\n' '${JSON.stringify(spec)}'\n`)
   expect(await runReach(ctx)).toEqual({ outcome: "ok", spec, detail: "" })
@@ -1005,8 +1007,17 @@ test("a failure's own closing period isn't doubled", () => {
 
 const NOTES = "Log in to login1; HQ runs on node1.\n"
 
+/** Saves `login` as the connection learning runs on, in hq's own store. */
+async function saveModel(paths: ReachPaths, login: Parameters<ReturnType<typeof hqConnections>["store"]["add"]>[1]) {
+  const connections = hqConnections(paths)
+  fs.mkdirSync(paths.root, { recursive: true, mode: 0o700 })
+  connections.ensureDir()
+  await connections.store.add(OFFICE, login)
+}
+
 /** A home with no reach.sh, HQ's machine reachable as node1 through login1, the fake model, and (unless `provider` is
- *  false) hq/provider.json for it. The fake ssh lies outside the home, which the agent's sandbox never binds it from. */
+ *  false) a connection to it in hq's store. The fake ssh lies outside the home, which the agent's sandbox never binds
+ *  it from. */
 async function unlearnedHome({ provider = true, behavior = {} }: { provider?: boolean; behavior?: FakeSshBehavior } = {}) {
   const { dir: root, fake } = fakeHome(behavior)
   const dir = path.join(root, "h")
@@ -1016,10 +1027,7 @@ async function unlearnedHome({ provider = true, behavior = {} }: { provider?: bo
   const spec: Spec = { host: "node1", jump: ["login1"], opencorp: remote.opencorp }
   // Where a first path is saved: after the host it reaches first.
   const paths = new ReachPaths(dir, NAME)
-  if (provider) {
-    fs.mkdirSync(paths.root, { mode: 0o700 })
-    await writePrivate(paths.provider, JSON.stringify({ llm_config: LLM_CONFIG, env: llm.env() }))
-  }
+  if (provider) await saveModel(paths, llm.login(LLM_CONFIG.model))
   return { dir, fake, remote, llm, spec, paths, port: await freePort() }
 }
 
@@ -1109,14 +1117,21 @@ test("learning hands learnChat a spec whose terminal runs in the SSH-only shell,
   expect(v.errors).toEqual([NO_OFFICE_HERE])
   expect(v.prompter.seen.slice(0, beforeLearning(paths.root).length + 1)).toEqual([...beforeLearning(paths.root), LEARN_QUESTION])
   expect(v.prompter.offered[0]).toEqual([LEARN, STOP])
-  // The session: OpenCorp's agent on learn_hq, from the owner's choice, on hq/provider.json's model, in hq/sessions.
+  // The session: OpenCorp's agent on learn_hq, from the owner's choice, on hq's connection, in hq/sessions.
   const [session] = c.specs
   expect(session!.agent).toEqual({ handle: "opencorp", name: "OpenCorp" })
   expect(session!.flow.name).toBe("learn_hq")
   expect(session!.flow.text).toBe(fs.readFileSync(new URL("../../../src/features/reach/flows/learn_hq.yaml", import.meta.url), "utf8"))
   expect(session!.inputs).toEqual({ name: "", notes: "", script: "", failure: "" })
   expect(session!.first).toBe(LEARN_FIRST)
-  expect(session!.model).toEqual({ llm_config: LLM_CONFIG, env: llm.env() })
+  const store = hqConnections(paths).store
+  expect(session!.model).toEqual({
+    llm_config: { connection: OFFICE, ...LLM_CONFIG },
+    env: {},
+    store: store.path,
+    id: store.require(OFFICE).id,
+  })
+  expect(llm.requests()).toEqual([])
   expect(path.dirname(session!.folder)).toBe(paths.sessions)
   // Saved, and the visit holds the connection the chain test opened in OpenCorp's connection shell.
   // Named after the host it reaches first, on the first free port; nothing is left of the folder it was learned in.
@@ -1157,9 +1172,8 @@ test.skipIf(!sandboxAvailable())("learning that ends without a save lists the co
   ])
   expect(fs.existsSync(paths.script)).toBe(false)
   expect(leftover(fake, paths)).toEqual({ cm: [], masters: [], processes: [] })
-  // A first learn that saved nothing leaves no folder.
-  // (`.lock` is the folder's own, which writes to provider.json take.)
-  expect(fs.readdirSync(paths.root).filter((name) => name !== ".lock").sort()).toEqual(["ports.lock", "provider.json", "sessions"])
+  // A first learn that saved nothing leaves no folder. (`.lock` is the folder's own.)
+  expect(fs.readdirSync(paths.root).filter((name) => name !== ".lock").sort()).toEqual(["connections", "ports.lock", "sessions"])
 })
 
 test.skipIf(!sandboxAvailable())("leaving the chat before it ends lists the commands tried and exits 130", async () => {
@@ -1238,9 +1252,9 @@ test("the model picker of a first run asks on the plain terminal", async () => {
     learnChat: c.learnChat,
   })
   expect(await visit({ signIn: false, open: false }, v.deps)).toBe(1)
-  expect(v.prompter.seen).toContain(`Learning needs a model. Its connection is kept in ${paths.provider}, readable only by you.`)
+  expect(v.prompter.seen).toContain(`Learning needs a model. Its connection is kept in ${paths.connections}, readable only by you.`)
   expect(checked).toHaveLength(1)
-  expect(fs.statSync(paths.provider).mode & 0o777).toBe(0o600)
+  expect(fs.statSync(path.join(paths.connections, STORE_FILE)).mode & 0o777).toBe(0o600)
   expect(fs.statSync(paths.root).mode & 0o777).toBe(0o700)
   // The chat runs on the model just picked.
   expect(c.specs[0]!.model.llm_config).toEqual(checked[0] as Record<string, unknown>)
@@ -1248,14 +1262,15 @@ test("the model picker of a first run asks on the plain terminal", async () => {
   expect(fs.existsSync(paths.script)).toBe(false)
 })
 
-test("a ChatGPT subscription's chat runs on the sign-in in hq/auth.json", async () => {
+test("a ChatGPT subscription's chat runs on hq's store, which holds the sign-in", async () => {
   const { dir, fake, paths } = await unlearnedHome({ provider: false })
   const c = chat()
   // Learn it, openai, the subscription, its default model.
   const v = visitDeps(dir, fake, { answers: ["1", "openai", "", ""], auth: fakeSubscription().auth, learnChat: c.learnChat })
   expect(await visit({ signIn: false, open: false }, v.deps)).toBe(1)
-  expect(c.specs[0]!.model.env[AUTH_FILE_ENV]).toBe(paths.auth)
-  expect(c.specs[0]!.model.llm_config).toMatchObject({ provider: "openai" })
+  const { model } = c.specs[0]!
+  expect([model.env, model.store]).toEqual([{}, path.join(paths.connections, STORE_FILE)])
+  expect(model.llm_config).toMatchObject({ connection: OFFICE, provider: "openai" })
 })
 
 test("a session that fails says why, and a refused ChatGPT sign-in how to sign in again here", async () => {
@@ -1269,14 +1284,15 @@ test("a session that fails says why, and a refused ChatGPT sign-in how to sign i
   expect(v.errors).toEqual([
     NO_OFFICE_HERE,
     "opencorp hq: learning failed: OpenAI authentication request failed (HTTP 401, refresh_token_reused); sign in" +
-      ` again: delete ${paths.auth} and run \`opencorp hq\` again`,
+      ` again: delete ${paths.connections} and run \`opencorp hq\` again`,
   ])
 })
 
 test("a failure's model key is left out of what the visit says", async () => {
   const { dir, fake, paths } = await unlearnedHome()
   const key = "sk-test-0123456789abcdefghij"
-  await writePrivate(paths.provider, JSON.stringify({ llm_config: { ...LLM_CONFIG, api_key: key }, env: {} }))
+  const fakeModel = (await fakeLlm()).login(LLM_CONFIG.model)
+  await saveModel(paths, { ...fakeModel, credentials: new ApiKeyCredentials(key) })
   const c = chat(async () => {}, { end: { status: "failed", error: `the server refused key ${key}` } })
   const v = visitDeps(dir, fake, { answers: ["1"], learnChat: c.learnChat })
   expect(await visit({ signIn: false, open: false }, v.deps)).toBe(1)
@@ -1285,12 +1301,13 @@ test("a failure's model key is left out of what the visit says", async () => {
 
 test("a learning run's failure on a refused sign-in says how to sign in again here, not with yian auth", () => {
   const paths = new ReachPaths("/h/we$&ird$`", NAME)
-  const provider = withSignIn(ConnectionFile.parse({ method: "subscription", llm_config: SUBSCRIBED_LLM }), paths.auth)
+  const llm = { connection: OFFICE, ...SUBSCRIBED_LLM }
+  const provider = Provider.parse({ llm_config: llm, store: path.join(paths.connections, STORE_FILE), method: "subscription" })
   const hint = ". Run 'yian auth openai' and start a new run"
   const yian = `OpenAI authentication request failed (HTTP 401, refresh_token_reused); sign in again${hint}`
   expect(learnedMessage(yian, provider, paths)).toBe(
     "OpenAI authentication request failed (HTTP 401, refresh_token_reused); sign in again: delete" +
-      " /h/we$&ird$`/hq/auth.json and run `opencorp hq` again",
+      " /h/we$&ird$`/hq/connections and run `opencorp hq` again",
   )
   // A failure that may pass keeps the sign-in.
   for (const why of ["(could not connect)", "(HTTP 429)", "(HTTP 502)"]) {
@@ -1298,9 +1315,9 @@ test("a learning run's failure on a refused sign-in says how to sign in again he
       `OpenAI authentication request failed ${why}: run \`opencorp hq\` again later`,
     )
   }
-  // On a key, or yian's own login, yian's hint is the fix.
-  const keyless = Provider.parse({ llm_config: SUBSCRIBED_LLM })
-  expect(learnedMessage(yian, keyless, paths)).toBe(yian)
+  // On a key, yian's hint is left as it is.
+  const keyed = Provider.parse({ llm_config: llm, store: path.join(paths.connections, STORE_FILE), method: "api_key" })
+  expect(learnedMessage(yian, keyed, paths)).toBe(yian)
 })
 
 test("--relearn gives the agent the old notes and script, and keeps the old path until the new one passes", async () => {
@@ -1422,7 +1439,7 @@ test("Ctrl-C during the first run's model check stops the check and exits 130", 
   v.sigint()
   expect(await done).toBe(130)
   expect(stopped).toBe(true)
-  expect(fs.existsSync(paths.provider)).toBe(false)
+  expect(fs.existsSync(path.join(paths.connections, STORE_FILE))).toBe(false)
   expect(c.specs).toEqual([])
 })
 
@@ -1436,8 +1453,7 @@ test("Ctrl-C while the first run's ChatGPT sign-in waits exits 130 and saves not
   v.sigint()
   expect(await done).toBe(130)
   expect(subscription.signals.map((signal) => signal.aborted)).toEqual([true])
-  expect(fs.existsSync(paths.auth)).toBe(false)
-  expect(fs.existsSync(paths.provider)).toBe(false)
+  expect(fs.existsSync(path.join(paths.connections, STORE_FILE))).toBe(false)
 })
 
 test("--relearn with an access.json that isn't valid warns and relearns as if there were none", async () => {
@@ -1456,14 +1472,15 @@ test("tokens yian refreshes during the run are kept out of notes.md with the old
   const { dir, fake } = fakeHome()
   const ctx = await reachCtx(dir, fake)
   const old = tokens("old", -60)
-  const saved = await new AuthStore(ctx.paths.auth).save("openai", old, "gpt-5.5")
-  const provider = withSignIn(ConnectionFile.parse({ method: "subscription", llm_config: SUBSCRIBED_LLM }), ctx.paths.auth)
+  await saveModel(ctx.paths, { provider: "openai", credentials: old, model: "gpt-5.5" })
+  const connections = hqConnections(ctx.paths)
+  const provider = await connections.resolve(OFFICE, null)
   // As run.ts makes it.
   const state = new Learning(ctx, () => providerSecrets(provider, workerEnv(ctx.env)), 49381, ctx.paths.session("01JDLEARN00000000000000000"))
-  // The run's first model call refreshes the expired tokens through yian's own store, which writes the new ones.
+  // The run's first model call refreshes the expired tokens through yian's store, which writes the new ones.
   const fresh = tokens("new", 3600)
-  await new AuthStore(ctx.paths.auth).credentials("openai", saved.credentialId, { refresh: async () => fresh })
-  expect(new AuthStore(ctx.paths.auth).savedSecrets("openai")[0]).toBe(fresh.accessToken)
+  await connections.store.credentials(provider.id!, { name: OFFICE, refresh: async () => fresh })
+  expect(connections.store.secrets(provider.id!)).toContain(fresh.accessToken)
   const host = { state, binding: binding().bound, connection: () => null! }
   for (const token of [fresh.refreshToken, old.accessToken]) {
     expect(saveAccess({ script: "echo {}\n", notes: `${token}\n`, risks: [] }, "r/learn/1/0", host)).toBe(

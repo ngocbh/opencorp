@@ -3,7 +3,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "bun:test"
-import { ConnectionFile, Connections } from "../../src/models/connections.ts"
+import { Connections } from "../../src/models/connections.ts"
 import { LLM_CONFIG } from "../../src/testing/fake_llm.ts"
 import { waitFor } from "../helpers.ts"
 import { Browser, folder, openOffice, URL_RE, waitListening } from "./helpers.ts"
@@ -19,10 +19,7 @@ test(
     const workspace = folder(path.join(office.root, "project"))
     await waitListening(office)
     const [, port, code] = (await office.opencorp(["hq", "--no-open"], { cwd: office.root })).stdout.match(URL_RE)!
-    await new Connections(office.paths.office).put(
-      "e2e",
-      ConnectionFile.parse({ llm_config: { ...LLM_CONFIG, api_key: KEY }, env: office.llm.env() }),
-    )
+    await new Connections(office.paths.office).store.add("e2e", office.llm.login(LLM_CONFIG.model, KEY))
     office.llm.script({ content: `noted ${KEY}` })
     const sid = await office.startChat(await office.person("minh"), workspace)
     await office.prompt(sid, "remember this")

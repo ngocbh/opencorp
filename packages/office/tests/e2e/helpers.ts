@@ -11,7 +11,7 @@ import { readIdentity } from "@opencorp/client/node"
 import { onTestFinished } from "bun:test"
 import { args } from "../../src/util/proc.ts"
 import { installFakeClaude } from "../../src/testing/fake_claude.ts"
-import { FakeLLM, LLM_CONFIG } from "../../src/testing/fake_llm.ts"
+import { FakeLLM } from "../../src/testing/fake_llm.ts"
 import { ownerEnv } from "../../src/testing/office.ts"
 import { OfficePaths } from "../../src/util/home.ts"
 import { git } from "../company/helpers.ts"
@@ -269,7 +269,6 @@ export class RunningOffice {
    *  `opencorp init` through the wrapper. With `device`, init registers this device, and its token goes with every
    *  request. */
   async onboard({ device = false }: { device?: boolean } = {}): Promise<void> {
-    const provider = { llm_config: LLM_CONFIG, env: this.llm.env() }
     this.llm.script({ content: "OK", match: "Reply with the single word OK." }) // init's model check
     const done = await run(
       [
@@ -288,7 +287,7 @@ export class RunningOffice {
         "background",
         ...(device ? [] : ["--no-device"]),
       ],
-      { cwd: this.home, env: this.env, input: JSON.stringify(provider) },
+      { cwd: this.home, env: this.env, input: this.llm.providerInput() },
     )
     if (done.code !== 0 || !done.stdout.includes("with you as CEO and Minh (@minh)"))
       throw new Error(`opencorp init exited ${done.code}:\n${done.stdout}${done.stderr}`)

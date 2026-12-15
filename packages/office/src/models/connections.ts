@@ -152,9 +152,11 @@ export class PendingLogin {
     return pending
   }
 
-  /** The connection as saved. */
+  /** The connection as saved. Throws `ConnectionGone` when it is no longer there. */
   get saved(): SavedConnection {
-    return reading(() => this.store.require(this.name))
+    const saved = reading(() => this.store.get(this.name))
+    if (saved === null) throw new ConnectionGone(`the login being checked, '${this.name}', is gone`)
+    return saved
   }
 
   /** What a run on it gets, on `model` (null: its own), as `Connections.resolve` gives a saved one but without a

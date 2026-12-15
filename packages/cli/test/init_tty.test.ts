@@ -1,14 +1,14 @@
 // `opencorp init` on a real terminal, in tmux: the model, the password and the remote on the plain terminal, then the
 // interview, a chat with OpenCorp in the TUI on the no-office host, whose card the owner says Yes to; then the office
 // opens. `opencorp onboard` asks all of its questions on the plain terminal, then the office opens. Each test's home is
-// a temp folder whose office.json names a fake model of its own, which answers the model check; every scripted reply
+// a temp folder whose office connection is a fake model of its own, which answers the model check; every scripted reply
 // has a `match`, and each test uses all of them.
 import { describe, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { execFileSync, spawn } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
-import { FakeLLM, LLM_CONFIG, type ScriptedReply } from "@opencorp/office/testing/fake_llm"
+import { FakeLLM, type ScriptedReply } from "@opencorp/office/testing/fake_llm"
 import { pidsNaming, WRAPPER } from "./remote"
 import { type Terminal, TMUX, terminal } from "./tmux"
 
@@ -57,7 +57,7 @@ function readIfThere(file: string): Buffer | null {
   }
 }
 
-/** A temp home whose `office/connections/office.json` names a fake model of its own, queued with `script`; a project
+/** A temp home whose office connection is a fake model of its own, queued with `script`; a project
  *  folder to run init in; and the env init runs with, nothing else of this process's. */
 async function setUp(script: ScriptedReply[]) {
   const llm = await FakeLLM.start()
@@ -70,8 +70,7 @@ async function setUp(script: ScriptedReply[]) {
   const connections = path.join(home, "office", "connections")
   fs.mkdirSync(connections, { recursive: true, mode: 0o700 })
   for (const dir of [home, path.join(home, "office")]) fs.chmodSync(dir, 0o700)
-  const provider = { llm_config: LLM_CONFIG, env: llm.env() }
-  fs.writeFileSync(path.join(connections, "office.json"), JSON.stringify(provider), { mode: 0o600 })
+  await llm.provider({ store: path.join(connections, "auth.json") })
   llm.script(...script)
   const env = { HOME: root, PATH: "/usr/bin:/bin", OPENCORP_BUN: process.execPath }
   return { llm, root, home, project, env }
@@ -150,7 +149,7 @@ describe.skipIf(!TMUX)("init on a real terminal: the plain steps, then a chat wi
     ])
     const t = init(c)
     await t.see("Step 1 of 5: Model")
-    await t.see(`Model provider: up to date at ${path.join(c.home, "office", "connections", "office.json")}`)
+    await t.see(`Model provider: up to date at ${path.join(c.home, "office", "connections", "auth.json")}`)
     await t.see("Your password, to log in new devices with")
     t.type(PASSWORD)
     await t.see("Your password again")
@@ -298,7 +297,7 @@ function opencorp(c: Home, argv: string[], input: string, cwd: string): Promise<
 /** `opencorp onboard --home <c.home> --from <first> --service background` in a terminal of its own (`term`), in the
  *  project folder, where `first` is a company made first by `opencorp init --provider-stdin` in `<c.root>/first`, its
  *  office stopped, whose CEO @ngocbh has PASSWORD. The first home's init checks its model; the second home's onboard
- *  keeps the model its office.json names. When the test finishes, after the terminal is gone, both offices are
+ *  keeps the model its office connection names. When the test finishes, after the terminal is gone, both offices are
  *  stopped, the home goes, and every scripted reply must have been used. */
 async function onboarding(c: Home, term?: string): Promise<Terminal> {
   const first = path.join(c.root, "first")
@@ -312,7 +311,7 @@ async function onboarding(c: Home, term?: string): Promise<Terminal> {
     if (!t) fs.rmSync(c.root, { recursive: true, force: true })
   })
   const flags = ["--company", "Acme Robotics", "--name", "Hong Ngoc Bui", "--handle", "ngocbh", "--no-device"]
-  const provider = JSON.stringify({ llm_config: LLM_CONFIG, env: c.llm.env() })
+  const provider = c.llm.providerInput()
   const argv = ["init", "--home", first, "--provider-stdin", ...flags, "--service", "background"]
   const made = await opencorp(c, argv, provider, c.root)
   expect(made.code, made.out).toBe(0)
@@ -353,7 +352,7 @@ describe.skipIf(!TMUX)("onboard on a real terminal: every question on the plain 
     t.type("not-the-password-1")
     await t.see("That doesn't work: wrong password")
     t.type(PASSWORD)
-    await t.see(`Model provider: up to date at ${path.join(c.home, "office", "connections", "office.json")}`)
+    await t.see(`Model provider: up to date at ${path.join(c.home, "office", "connections", "auth.json")}`)
     expect(t.screen()).not.toContain(PASSWORD)
     expect(t.alternate()).toBe(false)
     // The office's TUI, in the project folder, as @ngocbh on this device.

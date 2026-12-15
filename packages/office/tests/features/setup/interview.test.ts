@@ -3,7 +3,9 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { ApiKeyCredentials, ConnectionStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { lockFile } from "@ngocbh/yian/platform"
+import { OFFICE } from "@opencorp/protocol"
 import type { Draft } from "../../../src/company/draft.ts"
 import type { BuiltinSession, CardAnswer, ChatEnd } from "../../../src/runtime/sessions/builtin.ts"
 import { OWNER } from "../../../src/server/local/host.ts"
@@ -16,12 +18,12 @@ import {
   type InterviewChat,
   type Known,
 } from "../../../src/features/setup/interview.ts"
-import { type LoginDefaults, setupConnectionFile } from "../../../src/features/setup/onboard.ts"
+import type { LoginDefaults } from "../../../src/features/setup/onboard.ts"
+import { storePath } from "../../../src/models/connections.ts"
 import { KeyboardInterrupt, OnboardError, clean } from "../../../src/features/setup/prompts.ts"
 import { ACCEPTED, CHANGE, CREATE } from "../../../src/features/setup/tools/propose_company.ts"
 import { embedded } from "../../../src/platform.ts"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
+import { type ConnectionInput, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { pyJson } from "../../../src/util/redact.ts"
 import { fakeLlm } from "../chat/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -60,15 +62,19 @@ function refusal(call: () => void): Error {
   throw new Error("expected a throw")
 }
 
-/** An office whose setup connection is `provider`: its folder, the connection's `file` and where init's sessions
- *  go. */
-async function office(provider: Record<string, unknown>): Promise<{ office: string; file: string; sessions: string }> {
+/** A keyless model at an address nothing listens on. */
+const LOCAL: ConnectionInput = { provider: "vllm", model: "stub", endpoint: "http://127.0.0.1:9/v1", credentials: null }
+
+/** `LOCAL`, keyed `KEY`. */
+const KEYED: ConnectionInput = { ...LOCAL, credentials: new ApiKeyCredentials(KEY) }
+
+/** An office whose own connection is `login`: its folder and where init's sessions go. */
+async function office(login: ConnectionInput): Promise<{ office: string; sessions: string }> {
   const office = path.join(tempDir(), "office")
   // 0700, as a connection's folder must be.
   fs.mkdirSync(path.join(office, "connections"), { recursive: true, mode: 0o700 })
-  const file = setupConnectionFile(office)
-  await writePrivate(file, JSON.stringify(provider))
-  return { office, file, sessions: path.join(office, "setup") }
+  await new ConnectionStore(storePath(office)).add(OFFICE, login)
+  return { office, sessions: path.join(office, "setup") }
 }
 
 /** A chat that binds the session's tools as the host does, the owner answering its cards with `answers`, calls
@@ -161,12 +167,10 @@ test("clean drops c1 control characters which some terminals read as escapes", (
 })
 
 test("the interview hands chat a session on the setup model in office/setup/<id>, its first message the owner's", async () => {
-  const llm_config = { ...LLM_CONFIG, api_key: KEY }
-  const env = { OPENAI_BASE_URL: "http://127.0.0.1:9/v1" }
-  const { file, sessions } = await office({ llm_config, env })
+  const { office: dir, sessions } = await office(KEYED)
   const told = facts({ company: "Acme", remote: "https://user:remote-sentinel@example.com/a.git" }, login)
   const c = chat([ACME], { answers: [YES] })
-  expect(await interview(c.run, { file, sessions, facts: told })).toEqual(DRAFT)
+  expect(await interview(c.run, { office: dir, sessions, facts: told })).toEqual(DRAFT)
   const [session] = c.sessions
   expect(session!.agent).toEqual({ handle: "opencorp", name: "OpenCorp" })
   expect(session!.flow).toEqual({ name: "init", text: embedded(initYaml).toString("utf8") })
@@ -174,7 +178,15 @@ test("the interview hands chat a session on the setup model in office/setup/<id>
   expect(JSON.stringify(session!.inputs)).not.toContain("remote-sentinel")
   expect(session!.first).toBe(INTERVIEW_FIRST)
   expect(INTERVIEW_FIRST).toBe("Set up my company")
-  expect(session!.model).toEqual({ llm_config, env })
+  // The store and the connection's id: never the key.
+  const { id } = new ConnectionStore(storePath(dir)).require(OFFICE)
+  expect(session!.model).toEqual({
+    llm_config: { connection: OFFICE, provider: "vllm", model: "stub" },
+    env: {},
+    store: storePath(dir),
+    id,
+  })
+  expect(JSON.stringify(session!.model)).not.toContain(KEY)
   // Its own folder under office/setup, apart from the daemon's sessions, so a host locks and recovers only setup's.
   expect(path.dirname(session!.folder)).toBe(sessions)
   expect(path.basename(session!.folder)).toMatch(ULID)
@@ -185,25 +197,29 @@ test("the interview hands chat a session on the setup model in office/setup/<id>
   expect(tools.terminal).toBeUndefined()
   // Each interview gets a folder of its own.
   const again = chat([ACME], { answers: [YES] })
-  await interview(again.run, { file, sessions, facts: told })
+  await interview(again.run, { office: dir, sessions, facts: told })
   expect(again.sessions[0]!.folder).not.toBe(session!.folder)
 })
 
-test("an interview on a subscription runs on the sign-in beside office.json", async () => {
-  const { office: dir, file, sessions } = await office({
-    method: "subscription",
-    llm_config: { provider: "openai", model: "gpt-5.5" },
+test("an interview on a subscription runs on the office's store, which holds its sign-in", async () => {
+  const credentials = new OAuthCredentials({
+    accessToken: "access-0123456789",
+    refreshToken: "refresh-0123456789",
+    expiresAt: Date.now() / 1000 + 3600,
+    accountId: "account",
   })
+  const { office: dir, sessions } = await office({ provider: "openai", credentials, model: "gpt-5.5" })
   const c = chat([ACME], { answers: [YES] })
-  await interview(c.run, { file, sessions, facts: facts({}, login) })
-  expect(c.sessions[0]!.model.env).toEqual({ YIAN_AUTH_FILE: path.join(dir, "connections", "office.auth.json") })
+  await interview(c.run, { office: dir, sessions, facts: facts({}, login) })
+  const { model } = c.sessions[0]!
+  expect([model.llm_config.connection, model.env, model.store]).toEqual([OFFICE, {}, storePath(dir)])
 })
 
 test("the accepted draft is the interview's result", async () => {
-  const { file, sessions } = await office({ llm_config: LLM_CONFIG })
+  const { office: dir, sessions } = await office(LOCAL)
   // A No first, then a Yes: the result is the company the owner said Yes to.
   const c = chat([{ ...ACME, company: "Acme Labs" }, ACME], { answers: [NO, YES] })
-  expect(await interview(c.run, { file, sessions, facts: facts({}, login) })).toEqual(DRAFT)
+  expect(await interview(c.run, { office: dir, sessions, facts: facts({}, login) })).toEqual(DRAFT)
   expect(c.told).toEqual(["The owner wants changes; ask what to change", ACCEPTED])
   // Accepted on its card, the company is made however the chat ends after.
   for (const end of [
@@ -211,7 +227,7 @@ test("the accepted draft is the interview's result", async () => {
     { status: "failed", error: "scripted error 400" },
   ] as ChatEnd[]) {
     const after = chat([ACME], { answers: [YES], end })
-    expect(await interview(after.run, { file, sessions, facts: facts({}, login) })).toEqual(DRAFT)
+    expect(await interview(after.run, { office: dir, sessions, facts: facts({}, login) })).toEqual(DRAFT)
   }
 })
 
@@ -222,7 +238,7 @@ test("on the no-office host, the init flow's chat ends once the owner says Yes o
     { match: "Acme Robotics", tool_calls: [{ id: "call_propose", name: "propose_company", arguments: ACME }] },
     { match: '"tool_call_id":"call_propose"', content: "Acme is ready." },
   )
-  const { file, sessions } = await office({ llm_config: LLM_CONFIG, env: fake.env() })
+  const { office: dir, sessions } = await office(fake.login(LLM_CONFIG.model))
   const run = hostChat(async (host) => {
     const said = async () => JSON.stringify(await host.messages())
     await waitFor(async () => (await said()).includes("What's the company called?"), { what: "the agent's question" })
@@ -233,14 +249,14 @@ test("on the no-office host, the init flow's chat ends once the owner says Yes o
     await host.ended
     expect(await said()).toContain("Acme is ready.")
   })
-  expect(await interview(run, { file, sessions, facts: facts({}, login) })).toEqual(DRAFT)
+  expect(await interview(run, { office: dir, sessions, facts: facts({}, login) })).toEqual(DRAFT)
   expect(fake.pending()).toEqual([])
 })
 
 test("a failed session stops init naming why, the key redacted, and says init checks the model next time", async () => {
-  const { file, sessions } = await office({ llm_config: { ...LLM_CONFIG, api_key: KEY } })
+  const { office: dir, sessions } = await office(KEYED)
   const c = chat([], { end: { status: "failed", error: `401 from the server: bad key ${KEY}` } })
-  const error = await rejection(interview(c.run, { file, sessions, facts: facts({}, login) }))
+  const error = await rejection(interview(c.run, { office: dir, sessions, facts: facts({}, login) }))
   expect(error).toBeInstanceOf(OnboardError)
   expect(error.message).toContain("the model couldn't run the interview: 401 from the server: bad key")
   expect(error.message).not.toContain(KEY)
@@ -248,10 +264,10 @@ test("a failed session stops init naming why, the key redacted, and says init ch
 })
 
 test("a refused sign-in says once to run init again", async () => {
-  const { file, sessions } = await office({ llm_config: LLM_CONFIG })
+  const { office: dir, sessions } = await office(LOCAL)
   const refused = "OpenAI refused the sign-in (HTTP 401). Run 'yian auth openai' and start a new run"
   const c = chat([], { end: { status: "failed", error: refused } })
-  const error = await rejection(interview(c.run, { file, sessions, facts: facts({}, login) }))
+  const error = await rejection(interview(c.run, { office: dir, sessions, facts: facts({}, login) }))
   expect(error.message).toContain("(HTTP 401): sign in to ChatGPT again;")
   expect(error.message).not.toContain("yian auth")
   expect(error.message.split("run `opencorp init` again")).toHaveLength(2)
@@ -262,11 +278,11 @@ const NO_CHAT_HINT =
   "; run `opencorp init` with TERM=dumb to make the company from your flags, or pass the provider with --provider-stdin"
 
 test("a chat that can't start stops init naming why and the ways without it, the key redacted", async () => {
-  const { file, sessions } = await office({ llm_config: { ...LLM_CONFIG, api_key: KEY } })
+  const { office: dir, sessions } = await office(KEYED)
   const broken: InterviewChat = async () => {
     throw new Error(`the TUI wouldn't load (${KEY})`)
   }
-  const error = await rejection(interview(broken, { file, sessions, facts: facts({}, login) }))
+  const error = await rejection(interview(broken, { office: dir, sessions, facts: facts({}, login) }))
   expect(error).toBeInstanceOf(OnboardError)
   expect(error.message).toStartWith("can't run the interview's chat: the TUI wouldn't load (")
   expect(error.message).not.toContain(KEY)
@@ -278,7 +294,7 @@ test("a chat that can't start stops init naming why and the ways without it, the
     const run = hostChat(async () => {
       throw new Error("the host started")
     })
-    const busy = await rejection(interview(run, { file, sessions, facts: facts({}, login) }))
+    const busy = await rejection(interview(run, { office: dir, sessions, facts: facts({}, login) }))
     expect(busy).toBeInstanceOf(OnboardError)
     expect(busy.message).toStartWith(`can't run the interview's chat: another host is running the sessions in ${sessions}`)
     expect(busy.message).toEndWith(NO_CHAT_HINT)
@@ -288,12 +304,12 @@ test("a chat that can't start stops init naming why and the ways without it, the
 })
 
 test("leaving the chat is a KeyboardInterrupt, and ending it with nothing accepted says so", async () => {
-  const { file, sessions } = await office({ llm_config: LLM_CONFIG })
+  const { office: dir, sessions } = await office(LOCAL)
   const left = chat([ACME], { answers: [NO], end: { status: "left", error: null } })
-  const interrupted = await rejection(interview(left.run, { file, sessions, facts: facts({}, login) }))
+  const interrupted = await rejection(interview(left.run, { office: dir, sessions, facts: facts({}, login) }))
   expect(interrupted).toBeInstanceOf(KeyboardInterrupt)
   const ended = chat([], { end: { status: "ended", error: null } })
-  const error = await rejection(interview(ended.run, { file, sessions, facts: facts({}, login) }))
+  const error = await rejection(interview(ended.run, { office: dir, sessions, facts: facts({}, login) }))
   expect(error).toBeInstanceOf(OnboardError)
   expect(error.message).toBe("the interview ended before a company was accepted; run `opencorp init` again")
 })

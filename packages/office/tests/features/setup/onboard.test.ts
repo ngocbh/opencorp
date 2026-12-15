@@ -16,6 +16,7 @@ import { newToken, tokenSha256 } from "../../../src/runtime/auth/tokens.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { writeCompany } from "../../../src/company/template.ts"
 import { makeOfficeDir } from "../../../src/util/sockets.ts"
+import { storePath } from "../../../src/models/connections.ts"
 import {
   makeHome,
   officeRunning,
@@ -24,7 +25,6 @@ import {
   ownerDefaults,
   REPO_URL,
   repoUrlProblem,
-  setupConnectionFile,
   stopToTopUp,
   WHO,
 } from "../../../src/features/setup/onboard.ts"
@@ -40,7 +40,7 @@ import { ownerEnv } from "../../../src/testing/office.ts"
 // Most tests publish a company and clone it with git; under a busy machine's load that has taken over 5 s.
 setDefaultTimeout(30_000)
 
-const PROVIDER_JSON = '{"llm_config": {"provider": "openai"}}'
+const PROVIDER_JSON = '{"provider": "vllm", "model": "stub", "endpoint": "http://127.0.0.1:9/v1"}'
 const PASSWORD = "pw-sentinel-77ab"
 
 const OFFICE = fileURLToPath(new URL("../../..", import.meta.url))
@@ -128,7 +128,7 @@ test("lint errors stop onboarding before anything runs", async () => {
   expect(error.message).toContain("company.unknown_ceo")
   expect(run.calls).toEqual([])
   expect(fs.existsSync(path.join(home, "office", "install.json"))).toBe(false)
-  expect(fs.existsSync(setupConnectionFile(path.join(home, "office")))).toBe(false)
+  expect(fs.existsSync(storePath(path.join(home, "office")))).toBe(false)
 })
 
 test("a company with a person whose handle is reserved stops onboarding", async () => {
@@ -179,7 +179,7 @@ test("onboard saves no provider whose model doesnt answer", async () => {
   )
   expect(error).toBeInstanceOf(OnboardError)
   expect(error.message).toBe("the model didn't answer: Connection error")
-  expect(fs.existsSync(setupConnectionFile(path.join(home, "office")))).toBe(false)
+  expect(fs.existsSync(storePath(path.join(home, "office")))).toBe(false)
 })
 
 test("an office started by hand is left alone", async () => {
@@ -891,7 +891,7 @@ test(
     fs.writeFileSync(path.join(dir, "office", "hq.json"), '{"tcp": false}')
     const environ = ownerEnv(tempDir())
     try {
-      await onboard(dir, new Script(["lan", "openai", "2", "", ""]), {
+      await onboard(dir, new Script(["lan", "openai", "2", "sk-test-onboard-0123456789", ""]), {
         source,
         mode: "background",
         host: daemonHost(dir, spawned),

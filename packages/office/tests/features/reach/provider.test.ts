@@ -1,45 +1,70 @@
-/** The model for learning: hq/provider.json, asked for with init's picker the first time, and a ChatGPT
- *  subscription's sign-in in hq/auth.json, refreshed or asked for again. */
+/** The model for learning: the connection in hq's own store, hq/connections/auth.json, asked for with init's picker
+ *  the first time, and a ChatGPT subscription's sign-in there, refreshed or asked for again. */
 import fs from "node:fs"
-import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { AuthError, AuthStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { AuthError, OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { OFFICE } from "@opencorp/protocol"
 import { providerSecrets } from "../../../src/models/check.ts"
-import { Provider } from "../../../src/models/provider.ts"
+import type { Provider } from "../../../src/models/provider.ts"
 import { HOW_SIGN_IN, SUBSCRIPTION } from "../../../src/features/setup/onboard.ts"
 import { OnboardError } from "../../../src/features/setup/prompts.ts"
-import { ReachPaths } from "../../../src/features/reach/paths.ts"
-import { learnProvider } from "../../../src/features/reach/provider.ts"
+import type { ReachPaths } from "../../../src/features/reach/paths.ts"
+import { hqConnections, learnProvider } from "../../../src/features/reach/provider.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
-import { ACCESS_TOKEN, ACCOUNT, fakeSubscription, NO_LISTING, REFRESH_TOKEN, Script } from "../setup/helpers.ts"
+import { ACCESS_TOKEN, fakeSubscription, NO_LISTING, REFRESH_TOKEN, Script } from "../setup/helpers.ts"
 import { fakeHome, KEY, reachCtx, rejection, subscribed, SUBSCRIBED_LLM, tokens } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
 
-test("learnProvider asks with the picker the first time and reuses the file after", async () => {
+/** A run's config on hq's connection, on `llm`'s provider and model. */
+const onHq = (llm: { provider: string; model: string }) => ({ connection: OFFICE, ...llm })
+
+/** `llm` as a check asks the model when its runs ask for a reasoning summary. */
+const summarized = (llm: object) => ({ ...llm, openai: { reasoning: { summary: "auto" } } })
+
+test("learnProvider asks with the picker the first time and reuses the saved connection after", async () => {
   const { dir, fake } = fakeHome()
   const { paths } = await reachCtx(dir, fake)
   const ask = new Script(["", KEY, "claude-opus-4-1"])
   const checked: unknown[] = []
-  const options = { listers: NO_LISTING, checkModel: async (p: Provider) => {
-    checked.push(p.llm_config)
-    return null
-  } }
+  const options = {
+    listers: NO_LISTING,
+    checkModel: async (p: Provider) => {
+      checked.push(p.llm_config)
+      return null
+    },
+  }
   const first = await learnProvider(paths, ask, options)
-  expect(ask.seen[0]).toBe(`Learning needs a model. Its connection is kept in ${paths.provider}, readable only by you.`)
-  expect(first.llm_config).toEqual({ provider: "anthropic", api_key: KEY, model: "claude-opus-4-1" })
-  expect(fs.statSync(paths.provider).mode & 0o777).toBe(0o600)
+  expect(ask.seen[0]).toBe(`Learning needs a model. Its connection is kept in ${paths.connections}, readable only by you.`)
+  expect(first.llm_config).toEqual(onHq({ provider: "anthropic", model: "claude-opus-4-1" }))
+  const store = hqConnections(paths).store
+  expect(first.store).toBe(store.path)
+  expect(store.secrets(store.require(OFFICE).id)).toEqual([KEY])
+  expect(fs.statSync(store.path).mode & 0o777).toBe(0o600)
+  expect(fs.statSync(paths.connections).mode & 0o777).toBe(0o700)
   const again = new Script([])
   expect((await learnProvider(paths, again, options)).llm_config).toEqual(first.llm_config)
   expect(again.seen).toEqual([])
   expect(checked).toHaveLength(1)
-  fs.writeFileSync(paths.provider, "{nope", { mode: 0o600 })
+  fs.writeFileSync(store.path, "{nope", { mode: 0o600 })
   const error = await rejection(learnProvider(paths, new Script([]), options))
   expect(error).toBeInstanceOf(OnboardError)
-  expect(error.message).toBe(`${paths.provider}: not valid JSON; fix it, or delete it to set up the model again`)
+  expect(error.message).toContain(store.path)
+  expect(error.message).toEndWith(`; fix it, or delete ${paths.connections} to set up the model again`)
 })
 
-test("learnProvider can sign in to a ChatGPT subscription, keeps it in hq/auth.json, and gives runs YIAN_AUTH_FILE", async () => {
+test("the files an older opencorp kept the model in are never read", async () => {
+  const { dir, fake } = fakeHome()
+  const { paths } = await reachCtx(dir, fake)
+  await writePrivate(paths.provider, JSON.stringify({ llm_config: { provider: "anthropic", api_key: KEY } }))
+  await writePrivate(paths.auth, "{nope")
+  const ask = new Script(["", "sk-ant-new-0123456789", ""])
+  const got = await learnProvider(paths, ask, { listers: NO_LISTING, checkModel: async () => null })
+  expect(ask.seen[0]).toBe(`Learning needs a model. Its connection is kept in ${paths.connections}, readable only by you.`)
+  expect(got.llm_config).toEqual(onHq({ provider: "anthropic", model: "claude-sonnet-4-5" }))
+})
+
+test("learnProvider can sign in to a ChatGPT subscription, checks it in a store of its own, and keeps it in hq's", async () => {
   const { dir, fake } = fakeHome()
   const { paths } = await reachCtx(dir, fake)
   const { checked, options } = subscribed()
@@ -47,100 +72,50 @@ test("learnProvider can sign in to a ChatGPT subscription, keeps it in hq/auth.j
   const ask = new Script(["openai", "", ""])
   const first = await learnProvider(paths, ask, options)
   expect(ask.seen.slice(0, 3)).toEqual([
-    `Learning needs a model. Its connection is kept in ${paths.provider}, readable only by you.`,
+    `Learning needs a model. Its connection is kept in ${paths.connections}, readable only by you.`,
     "Model provider",
     HOW_SIGN_IN,
   ])
-  // Only the variable is added: the rest of the run's env is the worker's, as for a key.
-  expect(first.env).toEqual({ YIAN_AUTH_FILE: paths.auth })
-  expect(first.llm_config).toEqual(SUBSCRIBED_LLM)
-  // Checked on the new sign-in while it waits beside hq/auth.json.
-  const pending = path.join(paths.root, "auth.new.json")
-  expect(checked.map((p) => [p.llm_config, p.env])).toEqual([[SUBSCRIBED_LLM, { YIAN_AUTH_FILE: pending }]])
-  expect(fs.existsSync(pending)).toBe(false)
-  expect(JSON.parse(fs.readFileSync(paths.provider, "utf8"))).toEqual({ method: "subscription", llm_config: SUBSCRIBED_LLM })
-  expect(fs.statSync(paths.auth).mode & 0o777).toBe(0o600)
+  // Nothing is added to the run's env: the store holds the sign-in. Its runs ask for the summary its check found.
+  const store = hqConnections(paths).store
+  expect([first.llm_config, first.env, first.store, first.method]).toEqual([
+    summarized(onHq(SUBSCRIBED_LLM)),
+    {},
+    store.path,
+    "subscription",
+  ])
+  // Checked on the new sign-in in a store of its own in hq/connections, gone once it is saved.
+  expect(checked.map((p) => p.llm_config)).toEqual([summarized(onHq(SUBSCRIBED_LLM))])
+  expect(checked[0]!.store).not.toBe(store.path)
+  expect(fs.existsSync(checked[0]!.store!)).toBe(false)
+  expect(fs.statSync(store.path).mode & 0o777).toBe(0o600)
   // What the learning run scrubs from what reaches the model and the terminal, and refuses to save.
-  expect(providerSecrets(first)).toEqual([ACCESS_TOKEN, REFRESH_TOKEN, ACCOUNT])
+  expect(providerSecrets(first)).toEqual(expect.arrayContaining([ACCESS_TOKEN, REFRESH_TOKEN]))
   const again = new Script([])
   const second = await learnProvider(paths, again, options)
   expect(again.seen).toEqual([])
-  expect([second.llm_config, second.env]).toEqual([SUBSCRIBED_LLM, { YIAN_AUTH_FILE: paths.auth }])
+  expect([second.llm_config, second.store]).toEqual([summarized(onHq(SUBSCRIBED_LLM)), store.path])
   expect(checked).toHaveLength(1)
 })
 
-test("a subscription's provider.json whose sign-in is missing or can't be read says so and asks again", async () => {
-  const cases: [string, (paths: ReachPaths) => void, (paths: ReachPaths) => string][] = [
-    ["missing", () => {}, (paths) => `its sign-in ${paths.auth} is missing`],
-    [
-      "open to others",
-      (paths) => fs.writeFileSync(paths.auth, "{}", { mode: 0o644 }),
-      (paths) => `its sign-in can't be read: Credential storage at ${paths.auth} must be private to its owner`,
-    ],
-    [
-      "not a sign-in",
-      (paths) => fs.writeFileSync(paths.auth, "{nope", { mode: 0o600 }),
-      (paths) => `its sign-in can't be read: Credential storage at ${paths.auth}`,
-    ],
-  ]
-  for (const [, damage, problem] of cases) {
-    const { dir, fake } = fakeHome()
-    const { paths } = await reachCtx(dir, fake)
-    await writePrivate(paths.provider, JSON.stringify({ method: "subscription", llm_config: SUBSCRIBED_LLM }))
-    damage(paths)
-    const { checked, options } = subscribed()
-    const ask = new Script(["openai", "", ""])
-    const got = await learnProvider(paths, ask, options)
-    expect(ask.seen[0]).toStartWith(`${paths.provider} signs in to a ChatGPT subscription, but ${problem(paths)}`)
-    expect(ask.seen[0]).toEndWith("; set up the model again.")
-    expect(ask.seen[1]).toBe("Model provider")
-    expect(checked).toHaveLength(1)
-    expect([got.llm_config, got.env]).toEqual([SUBSCRIBED_LLM, { YIAN_AUTH_FILE: paths.auth }])
-    expect(new AuthStore(paths.auth).selection("openai")).toMatchObject({ method: "subscription" })
-  }
-  // With no one to ask, it says how to start over.
-  const { dir, fake } = fakeHome()
-  const { paths } = await reachCtx(dir, fake)
-  await writePrivate(paths.provider, JSON.stringify({ method: "subscription", llm_config: SUBSCRIBED_LLM }))
-  const error = await rejection(learnProvider(paths, new Script([], { interactive: false }), subscribed().options))
-  expect(error).toBeInstanceOf(OnboardError)
-  expect(error.message).toBe(
-    `${paths.provider} signs in to a ChatGPT subscription, but its sign-in ${paths.auth} is missing;` +
-      " delete both and run `opencorp hq` again",
-  )
-})
-
-test("a provider.json that sets YIAN_AUTH_FILE itself is refused", async () => {
-  const { dir, fake } = fakeHome()
-  const { paths } = await reachCtx(dir, fake)
-  const other = path.join(dir, "other.json")
-  await writePrivate(paths.provider, JSON.stringify({ llm_config: SUBSCRIBED_LLM, env: { YIAN_AUTH_FILE: other } }))
-  const error = await rejection(learnProvider(paths, new Script([]), subscribed().options))
-  expect(error).toBeInstanceOf(OnboardError)
-  expect(error.message).toContain("YIAN_AUTH_FILE is set by the office")
-})
-
-/** A home whose hq/provider.json is a subscription on `model`, with a sign-in in hq/auth.json that expired. */
+/** A home whose hq store holds a subscription on `model`, its token expired. */
 async function expiredHome(model = "gpt-5.5") {
   const { dir, fake } = fakeHome()
   const ctx = await reachCtx(dir, fake)
-  await writePrivate(ctx.paths.provider, JSON.stringify({ method: "subscription", llm_config: { provider: "openai", model } }))
-  await new AuthStore(ctx.paths.auth).save("openai", tokens("old", -60), model)
+  const connections = hqConnections(ctx.paths)
+  connections.ensureDir()
+  await connections.store.add(OFFICE, { provider: "openai", credentials: tokens("old", -60), model })
   return { dir, fake, ctx, paths: ctx.paths }
+}
+
+/** The tokens hq's store holds for its connection. */
+function savedTokens(paths: ReachPaths): readonly string[] {
+  const store = hqConnections(paths).store
+  return store.secrets(store.require(OFFICE).id)
 }
 
 const REFUSED = new AuthError("OpenAI authentication request failed (HTTP 401, refresh_token_expired); sign in again", {
   status: 401,
-})
-
-test("learning removes a sign-in a stopped check left waiting beside hq/auth.json", async () => {
-  const { paths } = await expiredHome()
-  const pending = path.join(paths.root, "auth.new.json")
-  await new AuthStore(pending).save("openai", tokens("stray", 3600), "gpt-5.5")
-  const subscription = fakeSubscription({ refreshed: tokens("new", 3600) })
-  await learnProvider(paths, new Script([]), { listers: NO_LISTING, checkModel: async () => null, auth: subscription.auth })
-  expect(fs.existsSync(pending)).toBe(false)
-  expect(fs.existsSync(`${pending}.lock`)).toBe(false)
 })
 
 test("an expired sign-in that refreshes is used without asking, its new tokens saved", async () => {
@@ -151,8 +126,8 @@ test("an expired sign-in that refreshes is used without asking, its new tokens s
   const got = await learnProvider(paths, ask, { listers: NO_LISTING, checkModel: async () => "unused", auth: subscription.auth })
   expect(ask.seen).toEqual([])
   expect(subscription.refreshes.count).toBe(1)
-  expect(got.env).toEqual({ YIAN_AUTH_FILE: paths.auth })
-  expect(new AuthStore(paths.auth).savedSecrets("openai")[0]).toBe(fresh.accessToken)
+  expect([got.env, got.store]).toEqual([{}, hqConnections(paths).store.path])
+  expect(savedTokens(paths)).toContain(fresh.accessToken)
 })
 
 test("a sign-in OpenAI refuses to refresh says it expired and signs in again, the old answers the defaults", async () => {
@@ -170,16 +145,29 @@ test("a sign-in OpenAI refuses to refresh says it expired and signs in again, th
     auth: subscription.auth,
   })
   expect(ask.seen[0]).toBe(
-    `${paths.provider} signs in to a ChatGPT subscription, but its sign-in has expired or was revoked` +
+    `${paths.connections} signs in to a ChatGPT subscription, but its sign-in has expired or was revoked` +
       " (OpenAI authentication request failed (HTTP 401, refresh_token_expired)); sign in again.",
   )
   expect(ask.seen).toContain(HOW_SIGN_IN)
   expect(ask.offered.at(-1)).toContain("gpt-5.5")
-  expect(checked).toEqual([{ provider: "openai", model: "gpt-5.5" }])
-  expect([got.llm_config, got.env]).toEqual([{ provider: "openai", model: "gpt-5.5" }, { YIAN_AUTH_FILE: paths.auth }])
-  expect(new AuthStore(paths.auth).savedSecrets("openai")[0]).toBe(ACCESS_TOKEN)
+  const llm = onHq({ provider: "openai", model: "gpt-5.5" })
+  expect(checked).toEqual([summarized(llm)])
+  expect(got.llm_config).toEqual(summarized(llm))
+  expect(savedTokens(paths)).toContain(ACCESS_TOKEN)
   for (const line of ask.seen) expect(line).not.toContain("yian auth")
   expect(SUBSCRIPTION).toBe("ChatGPT subscription")
+  // With no one to ask, it says how to start over.
+  const unasked = await expiredHome()
+  const error = await rejection(
+    learnProvider(unasked.paths, new Script([], { interactive: false }), {
+      listers: NO_LISTING,
+      checkModel: async () => null,
+      auth: fakeSubscription({ refreshed: REFUSED }).auth,
+    }),
+  )
+  expect(error).toBeInstanceOf(OnboardError)
+  expect(error.message).toStartWith(`${unasked.paths.connections} signs in to a ChatGPT subscription, but its sign-in`)
+  expect(error.message).toEndWith("; delete it and run `opencorp hq` again")
 })
 
 test("a refresh that may work later stops learning, says to try again later, and keeps the sign-in", async () => {
@@ -194,18 +182,19 @@ test("a refresh that may work later stops learning, says to try again later, and
   ]
   for (const [refreshed, shown] of cases) {
     const { paths } = await expiredHome()
-    const before = fs.readFileSync(paths.auth, "utf8")
+    const file = hqConnections(paths).store.path
+    const before = fs.readFileSync(file, "utf8")
     const ask = new Script([])
     const error = await rejection(
       learnProvider(paths, ask, { listers: NO_LISTING, checkModel: async () => null, auth: fakeSubscription({ refreshed }).auth }),
     )
     expect(error).toBeInstanceOf(OnboardError)
     expect(error.message).toBe(
-      `OpenAI didn't refresh the ChatGPT sign-in in ${paths.auth}: OpenAI authentication request failed ${shown};` +
+      `OpenAI didn't refresh the ChatGPT sign-in of connection 'office': OpenAI authentication request failed ${shown};` +
         " try again later",
     )
     expect(ask.seen).toEqual([])
-    expect(fs.readFileSync(paths.auth, "utf8")).toBe(before)
+    expect(fs.readFileSync(file, "utf8")).toBe(before)
   }
 })
 
@@ -239,46 +228,10 @@ test("a refresh that comes back for another account says so and signs in again",
     auth: fakeSubscription({ refreshed: other }).auth,
   })
   expect(ask.seen[0]).toBe(
-    `${paths.provider} signs in to a ChatGPT subscription, but its sign-in refreshed to another ChatGPT account` +
+    `${paths.connections} signs in to a ChatGPT subscription, but its sign-in refreshed to another ChatGPT account` +
       " (Subscription refresh changed account identity); sign in again.",
   )
-  expect(got.env).toEqual({ YIAN_AUTH_FILE: paths.auth })
-  expect(new AuthStore(paths.auth).savedSecrets("openai")).toEqual([ACCESS_TOKEN, REFRESH_TOKEN, ACCOUNT])
-})
-
-test("a stop at any point of saving leaves provider.json beside its checked sign-in, or beside none, which asks again", async () => {
-  const old = { method: "subscription", llm_config: { provider: "openai", model: "gpt-4.1" } }
-  // Where a stop can leave things, in the order they're written: the old sign-in goes, then provider.json is written,
-  // then the new sign-in moves in.
-  const stops: [string, { provider: object; auth: boolean }, boolean][] = [
-    ["during the check", { provider: old, auth: true }, false],
-    ["once the old sign-in is gone", { provider: old, auth: false }, true],
-    ["once provider.json is written", { provider: { ...old, llm_config: SUBSCRIBED_LLM }, auth: false }, true],
-  ]
-  for (const [, state, asks] of stops) {
-    const { dir, fake } = fakeHome()
-    const { paths } = await reachCtx(dir, fake)
-    await writePrivate(paths.provider, JSON.stringify(state.provider))
-    if (state.auth) await new AuthStore(paths.auth).save("openai", tokens("old", 3600), "gpt-4.1")
-    await new AuthStore(path.join(paths.root, "auth.new.json")).save("openai", tokens("new", 3600), "gpt-5.5-codex")
-    const ask = new Script(["openai", "", ""])
-    const checked: unknown[] = []
-    await learnProvider(paths, ask, {
-      listers: NO_LISTING,
-      checkModel: async (p) => {
-        checked.push(p.llm_config)
-        return null
-      },
-      auth: fakeSubscription().auth,
-    })
-    expect(fs.existsSync(path.join(paths.root, "auth.new.json"))).toBe(false)
-    if (asks) {
-      expect(ask.seen[0]).toBe(`${paths.provider} signs in to a ChatGPT subscription, but its sign-in ${paths.auth} is missing; set up the model again.`)
-      expect(checked).toHaveLength(1)
-    } else {
-      // The old pair, checked when it was saved.
-      expect(ask.seen).toEqual([])
-      expect(new AuthStore(paths.auth).savedSecrets("openai")[0]).toBe("old-access-0123456789")
-    }
-  }
+  expect(got.store).toBe(hqConnections(paths).store.path)
+  expect(savedTokens(paths)).toEqual(expect.arrayContaining([ACCESS_TOKEN, REFRESH_TOKEN]))
+  expect(savedTokens(paths)).not.toContain("other-access-0123456789")
 })

@@ -53,9 +53,9 @@ test("the fixed risks are the design's, and the provider file is named", () => {
     ],
     ["new node", "host key", "the way your cluster documents"],
     ["cluster's layout", "backups copy them"],
-    ["/h/hq/provider.json", "/h/hq/auth.json", "the model's key or its ChatGPT sign-in"],
+    ["/h/hq/connections", "the model's key or its ChatGPT sign-in"],
   ])
-  expect(saving.at(-1)).toBe("/h/hq/provider.json or /h/hq/auth.json holds the model's key or its ChatGPT sign-in.")
+  expect(saving.at(-1)).toBe("/h/hq/connections holds the model's key or its ChatGPT sign-in.")
   expect(LEARN).toBe("Learn it")
   expect(LEARN_QUESTION).toContain("uses the model")
   expect(RELEARN_QUESTION).toContain("uses the model")
@@ -77,7 +77,7 @@ const HELD = {
     "Anything on this machine that can reach the port reaches HQ, though HQ still asks it to sign in (its cookie is SameSite=Strict, and the Host header is checked). So don't run `opencorp hq` on a machine others share, such as a cluster login node: they share 127.0.0.1.",
     "Each new node HQ runs on asks you to accept its host key; check it the way your cluster documents.",
     "The saved files record the cluster's layout, and backups copy them.",
-    `${paths.provider} or ${paths.auth} holds the model's key or its ChatGPT sign-in.`,
+    `${paths.connections} holds the model's key or its ChatGPT sign-in.`,
   ],
   LEARN: "Learn it",
   LEARN_QUESTION: "Learn how to reach HQ from here? This uses the model.",

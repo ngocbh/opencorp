@@ -16,7 +16,8 @@ import { EACCES, EPERM, MEMORY_PROBE, sandboxAvailable } from "./helpers.ts"
 setDefaultTimeout(30_000)
 
 /** A temp home as the profile meets it: `.ssh` with a config, a key and known_hosts; a secret and a `.bashrc`
- *  beside it; and `.opencorp` with hq's key and sign-in, destination misha's ssh files and a learned file, another
+ *  beside it; and `.opencorp` with hq's store of connections and the files an older OpenCorp kept its key and sign-in
+ *  in, destination misha's ssh files and a learned file, another
  *  destination's folder, misha's `cm-0a1b2c/`, a connection and the company. `make` builds a policy over it for
  *  misha, with `<root>/tmp` as the call's temp folder and `hq/misha/ssh/status.4242` as its status file. */
 function layout() {
@@ -38,6 +39,7 @@ function layout() {
   file(path.join(ssh, "known_hosts"), "h ssh-ed25519 AAAA\n")
   file(path.join(home, "secret.txt"), "decoy-secret\n")
   file(path.join(home, ".bashrc"), "# rc\n")
+  file(path.join(hq, "connections", "auth.json"), '{"key":"decoy-hq-store"}\n')
   file(path.join(hq, "provider.json"), '{"key":"decoy-provider"}\n')
   file(path.join(hq, "auth.json"), '{"token":"decoy-auth"}\n')
   file(path.join(hq, "misha", "learned.json"), "{}\n")
@@ -62,6 +64,7 @@ function layout() {
     statusFile,
     knownHosts: path.join(ssh, "known_hosts"),
     bashrc: path.join(home, ".bashrc"),
+    hqStore: path.join(hq, "connections", "auth.json"),
     provider: path.join(hq, "provider.json"),
     auth: path.join(hq, "auth.json"),
     connection: path.join(office, "office", "connections", "work.json"),
@@ -166,15 +169,18 @@ test("known_hosts is created 0600 when it's missing", () => {
   expect(mode(h.knownHosts)).toBe(0o600)
 })
 
-test("a policy that would bind hq, the home, provider.json, auth.json or a connection is refused", () => {
+test("a policy that would bind hq, the home, hq's store, provider.json, auth.json or a connection is refused", () => {
   const h = layout()
   fs.rmSync(h.knownHosts)
   fs.symlinkSync(h.provider, path.join(h.root, "provider-link"))
   fs.linkSync(h.provider, path.join(h.root, "provider-hardlink"))
   fs.linkSync(h.connection, path.join(h.root, "connection-hardlink"))
+  fs.linkSync(h.hqStore, path.join(h.root, "store-hardlink"))
   const exposed = [
     h.hq,
     h.home,
+    h.hqStore,
+    path.dirname(h.hqStore),
     h.provider,
     h.auth,
     h.connection,
@@ -185,6 +191,7 @@ test("a policy that would bind hq, the home, provider.json, auth.json or a conne
     path.join(h.root, "provider-link"),
     path.join(h.root, "provider-hardlink"),
     path.join(h.root, "connection-hardlink"),
+    path.join(h.root, "store-hardlink"),
   ]
   for (const p of exposed) {
     for (const more of [{ sshFiles: [identity(p)] }, { agentSocket: p }, { kerberos: p }, { readOnly: [p] }]) {
@@ -531,7 +538,7 @@ async function sh(policy: SshPolicy, script: string, ...args: string[]) {
 }
 
 test.skipIf(!sandboxAvailable())(
-  "in the SSH-only sandbox, provider.json, auth.json, another destination's folder and the rest of the home can't be read",
+  "in the SSH-only sandbox, hq's store, provider.json, auth.json, another destination's folder and the rest of the home can't be read",
   async () => {
     const h = layout()
     const script = [
@@ -544,10 +551,11 @@ test.skipIf(!sandboxAvailable())(
       'ls -1A "$0/.opencorp/hq/misha"',
     ].join("\n")
     const others = [path.join(h.other, "reach.sh"), path.join(h.other, "ssh", "config")]
-    const r = await sh(h.make(), script, h.home, h.provider, h.auth, h.connection, path.join(h.home, "secret.txt"), ...others)
+    const files = [h.hqStore, h.provider, h.auth, h.connection, path.join(h.home, "secret.txt"), ...others]
+    const r = await sh(h.make(), script, h.home, ...files)
     const [cats, home, hq, misha] = r.out.split("---\n")
     const exits = [...cats!.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]))
-    expect(exits, r.out + r.err).toHaveLength(6)
+    expect(exits, r.out + r.err).toHaveLength(7)
     for (const exit of exits) expect(exit, r.out + r.err).not.toBe(0)
     expect(r.out).not.toContain("decoy")
     expect(r.out).not.toContain("another destination's")

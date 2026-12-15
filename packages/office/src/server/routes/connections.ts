@@ -32,6 +32,8 @@ import { LoginNotFound, LoginsClosed } from "../../models/logins.ts"
 import { DEADLINE_MS, DEFAULT_MODELS, type Listing } from "../../models/models.ts"
 import { ProviderError } from "../../models/provider.ts"
 import { loadRepo } from "../../company/loader.ts"
+import { checkKey } from "../../features/setup/onboard.ts"
+import { OnboardError } from "../../features/setup/prompts.ts"
 import { mayManageConnections } from "../../runtime/permissions/office.ts"
 import { RegistryClosed } from "../../runtime/worker/spawn.ts"
 import { actingPerson } from "../auth.ts"
@@ -99,9 +101,16 @@ async function connectionList(office: Office, canManage: boolean): Promise<Conne
  *  run ever calls it. */
 const UNCHOSEN = "unchosen"
 
-/** The login `body` asks for, as `opencorp onboard` builds one, on its model or, without one, `UNCHOSEN`. */
+/** The login `body` asks for, as `opencorp onboard` builds one, on its model or, without one, `UNCHOSEN`. A key Yian
+ *  won't take is a 422 `invalid_connection` whose message never holds it. */
 function loginOf(body: AddBody): Login {
   const endpoint = (body.endpoint ?? "").trim()
+  try {
+    checkKey(body.api_key)
+  } catch (error) {
+    if (error instanceof OnboardError) throw new HttpError(422, "invalid_connection", error.message)
+    throw error
+  }
   const credentials = new ApiKeyCredentials(body.api_key)
   const model = body.model || UNCHOSEN
   if (body.provider === "azure") {

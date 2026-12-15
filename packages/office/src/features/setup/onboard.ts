@@ -98,13 +98,12 @@ function errnoCode(error: unknown): unknown {
   return (error as NodeJS.ErrnoException | null)?.code
 }
 
-/** The most characters `llm_config.api_key` may have. Servers cap a request's headers at 8-16 KiB in all, so a
- *  longer key can't be sent, and the scrubbers build a pattern from each form of the key that grows with it. */
+/** The most characters a key may have. Servers cap a request's headers at 8-16 KiB in all, so a longer key can't be
+ *  sent, and the scrubbers build a pattern from each form of the key that grows with it. */
 export const MAX_KEY_CHARS = 16384
 
-/** Valid HTTP header text: printable ASCII with inner spaces only, as yian's `checkHeaderValue`
- *  (`src/llm/auth.ts`) checks a key when it sends it. */
-const HEADER_TEXT = /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/
+/** A key Yian takes: printable ASCII with no spaces, as its `ApiKeyCredentials` checks one. */
+const KEY_TEXT = /^[\x21-\x7e]+$/
 
 /** What `opencorp init --provider-stdin` reads: the provider, its model, key and endpoint, and the connection's own
  *  prices. `azure` names an Azure OpenAI resource or its endpoint, called as openai at its v1 endpoint. */
@@ -122,11 +121,11 @@ export interface ProviderInput {
   prices: Record<string, Price>
 }
 
-/** Throws `OnboardError` unless `key` can be sent as a header; the message never holds it. */
-function checkKey(key: string, field = "api_key"): void {
+/** Throws `OnboardError` unless Yian takes `key` as a key; the message never holds it. */
+export function checkKey(key: string, field = "api_key"): void {
   // Length first: a huge key is refused without a regex test.
   if (key.length > MAX_KEY_CHARS) throw new OnboardError(`${field} is too long (at most ${MAX_KEY_CHARS} characters)`)
-  if (!HEADER_TEXT.test(key)) throw new OnboardError(`${field} must be printable ASCII with no leading or trailing spaces`)
+  if (!KEY_TEXT.test(key)) throw new OnboardError(`${field} must be printable ASCII with no spaces`)
 }
 
 /**
@@ -317,7 +316,7 @@ function keyProblem(url: string): string | null {
   // owner can type the URL again.
   if (!url || keyedBaseUrl(url)) return null
   if (url.startsWith("http:") && keyedBaseUrl(`https:${url.slice("http:".length)}`)) return KEY_OVER_HTTP
-  return "yian sends a key only to a lowercase ASCII URL whose host has no underscore"
+  return "yian won't send a key to that URL"
 }
 
 /** The key for provider `name`, read without echo; empty only when not `required`, and `last` for an empty answer
@@ -337,8 +336,8 @@ async function askKey(prompter: Prompter, name: string, required: boolean, last 
         "there is no terminal to read the key without echo; pass the provider with --provider-stdin instead",
       )
     }
-    if (key && (key.length > MAX_KEY_CHARS || !HEADER_TEXT.test(key))) {
-      prompter.say(`That doesn't work: a key is printable ASCII with no leading or trailing spaces, at most ${MAX_KEY_CHARS} characters`)
+    if (key && (key.length > MAX_KEY_CHARS || !KEY_TEXT.test(key))) {
+      prompter.say(`That doesn't work: a key is printable ASCII with no spaces, at most ${MAX_KEY_CHARS} characters`)
       continue
     }
     if (key || !required) return key

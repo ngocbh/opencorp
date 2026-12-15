@@ -5,7 +5,9 @@ import os from "node:os"
 import path from "node:path"
 import { Readable, Writable } from "node:stream"
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { ApiKeyCredentials, ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { lockFile } from "@ngocbh/yian/platform"
+import { OFFICE } from "@opencorp/protocol"
 import { parse } from "yaml"
 import { deviceName, readIdentity } from "../../../src/runtime/auth/identity.ts"
 import { checkPassword } from "../../../src/runtime/auth/passwords.ts"
@@ -32,7 +34,6 @@ import {
   makeHome,
   onboard,
   SET_UP_AGAIN,
-  setupConnectionFile,
   TRY_AGAIN,
 } from "../../../src/features/setup/onboard.ts"
 import { KeyboardInterrupt, NoTerminal, OnboardError, TtyPrompter } from "../../../src/features/setup/prompts.ts"
@@ -40,7 +41,8 @@ import { CHANGE, CONFIRM, CREATE, summary } from "../../../src/features/setup/to
 import type { BuiltinSession } from "../../../src/runtime/sessions/builtin.ts"
 import { OWNER } from "../../../src/server/local/host.ts"
 import { redactUrls } from "../../../src/util/redact.ts"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
+import { storePath } from "../../../src/models/connections.ts"
+import { type ConnectionInput, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { fakeLlm } from "../chat/helpers.ts"
 import { git } from "../../company/helpers.ts"
 import { shortDir, tempDir, waitFor } from "../../helpers.ts"
@@ -64,9 +66,26 @@ const KEY = "sk-ant-sentinel-1c9e04b7a2d6"
 const PASSWORD = "pw-sentinel-5d1f"
 const FLAGS: Known = { company: "Acme", name: "Me", handle: "me" }
 
-/** A provider on stdin, so the model step asks nothing. */
+/** An OpenAI key typed at the picker. */
+const OPENAI_KEY = "sk-openai-sentinel-0b3e7a91"
+
+/** A provider on stdin, so the model step asks nothing: a keyless model at an address nothing listens on. */
 function providerStdin(): Readable {
-  return Readable.from([JSON.stringify({ llm_config: LLM_CONFIG })])
+  return Readable.from([JSON.stringify({ ...LLM_CONFIG, endpoint: "http://127.0.0.1:9/v1" })])
+}
+
+/** Saves `login` as the connection of the office at `office`, as an earlier init did. */
+async function savedBefore(office: string, login: ConnectionInput): Promise<void> {
+  fs.mkdirSync(path.join(office, "connections"), { recursive: true, mode: 0o700 })
+  fs.chmodSync(office, 0o700)
+  await new ConnectionStore(storePath(office)).add(OFFICE, login)
+}
+
+/** The office connection saved at `office`: its provider, model, how it signs in and, for a key, the key. */
+function savedIn(office: string): { provider: string; model: string; method: string; key: string | null } {
+  const store = new ConnectionStore(storePath(office))
+  const { id, provider, model, method } = store.require(OFFICE)
+  return { provider, model, method, key: method === "api_key" ? store.secrets(id)[0] : null }
 }
 
 /** A prompter with no one at the terminal, so the company comes from the flags; it gives `PASSWORD` twice and then
@@ -211,16 +230,16 @@ test("init makes the company its ceo and seeded teammates in one commit", async 
 
 test("the model is asked first", async () => {
   const dir = tempDir()
-  const ask = new Script(["openai", "2", "", "", PASSWORD, PASSWORD, "1"])
+  const ask = new Script(["openai", "2", OPENAI_KEY, "", PASSWORD, PASSWORD, "1"])
   await expect(init(path.join(dir, "home"), ask, { ...base(dir), ...interviewed(ACME) })).rejects.toThrow(STOP)
   expect(ask.seen.slice(0, 3)).toEqual([
     "Step 1 of 5: Model",
     "Your agents think with this model; its key stays in this office, readable only by you.",
     "Model provider",
   ])
-  const file = setupConnectionFile(path.join(dir, "home", "office"))
-  expect(ask.seen).toContain(`Model provider: saved to ${file}`)
-  expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ llm_config: { provider: "openai" } })
+  const office = path.join(dir, "home", "office")
+  expect(ask.seen).toContain(`Model provider: saved to ${storePath(office)}`)
+  expect(savedIn(office)).toEqual({ provider: "openai", model: "gpt-5.5", method: "api_key", key: OPENAI_KEY })
 })
 
 test("init can start on a ChatGPT subscription, and the interview runs on its sign-in", async () => {
@@ -231,28 +250,24 @@ test("init can start on a ChatGPT subscription, and the interview runs on its si
   const ask = new Script(["openai", "", "", PASSWORD, PASSWORD, "1"])
   const options = { ...base(dir), ...interviewed(ACME, sessions), auth: fakeSubscription().auth }
   await expect(init(path.join(dir, "home"), ask, options)).rejects.toThrow(STOP)
-  const auth = path.join(office, "connections", "office.auth.json")
-  expect(sessions.map((session) => session.model.env)).toEqual([{ YIAN_AUTH_FILE: auth }])
-  expect(JSON.parse(fs.readFileSync(setupConnectionFile(office), "utf8"))).toEqual({
-    method: "subscription",
-    llm_config: { provider: "openai", model: "gpt-5.5-codex" },
-  })
-  expect(fs.statSync(auth).mode & 0o777).toBe(0o600)
+  expect(sessions.map((session) => [session.model.env, session.model.store])).toEqual([[{}, storePath(office)]])
+  expect(savedIn(office)).toEqual({ provider: "openai", model: "gpt-5.5-codex", method: "subscription", key: null })
+  expect(fs.statSync(storePath(office)).mode & 0o777).toBe(0o600)
 })
 
 test("the provider from the first step is kept by the last", async () => {
   const dir = tempDir()
-  const ask = new Script(["openai", "2", "", "", PASSWORD, PASSWORD, "1"])
+  const ask = new Script(["openai", "2", OPENAI_KEY, "", PASSWORD, PASSWORD, "1"])
   const host = makeHost(dir, new Runner())
   // The stand-in office never starts.
   const error = await rejection(init(path.join(dir, "home"), ask, { ...base(dir), ...interviewed(ACME), host }))
   expect(error).toBeInstanceOf(OnboardError)
   expect(error.message).toContain("did not answer")
-  const file = setupConnectionFile(path.join(dir, "home", "office"))
-  expect(ask.seen).toContain(`Model provider: saved to ${file}`)
-  expect(ask.seen).toContain(`Model provider: up to date at ${file}`)
+  const office = path.join(dir, "home", "office")
+  expect(ask.seen).toContain(`Model provider: saved to ${storePath(office)}`)
+  expect(ask.seen).toContain(`Model provider: up to date at ${storePath(office)}`)
   expect(ask.seen.filter((line) => line === "Model provider")).toHaveLength(1)
-  expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ llm_config: { provider: "openai" } })
+  expect(savedIn(office)).toEqual({ provider: "openai", model: "gpt-5.5", method: "api_key", key: OPENAI_KEY })
 })
 
 test("the interview's chat with a model makes the company and never sends a secret", async () => {
@@ -275,7 +290,7 @@ test("the interview's chat with a model makes the company and never sends a secr
     host.answer(card.id, CREATE, "option", OWNER)
   })
   const ask = new NothingAfter([PASSWORD, PASSWORD, remote])
-  const provider = { llm_config: { ...LLM_CONFIG, api_key: KEY }, env: fake.env() }
+  const provider = { ...LLM_CONFIG, api_key: KEY, endpoint: fake.endpoint }
   const stdin = Readable.from([JSON.stringify(provider)])
   await expect(init(home, ask, { ...base(dir), stdin, chat })).rejects.toThrow(STOP)
   const sent = JSON.stringify(fake.requests())
@@ -299,7 +314,7 @@ test("the interview's chat with a model makes the company and never sends a secr
 
 test("init asks the model, the password and the remote before the chat, and nothing after it", async () => {
   const dir = tempDir()
-  const ask = new NothingAfter(["openai", "2", "", "", PASSWORD, PASSWORD, "1"])
+  const ask = new NothingAfter(["openai", "2", OPENAI_KEY, "", PASSWORD, PASSWORD, "1"])
   const asked: string[] = []
   const chat: InterviewChat = async (session) => {
     asked.push(...ask.seen)
@@ -323,16 +338,16 @@ test("init asks the model, the password and the remote before the chat, and noth
 })
 
 test("a kept model that doesn't answer asks Try again or Set up the model again before the chat", async () => {
+  const earlier = { provider: "openai", model: "gpt-5.5", method: "api_key", key: OPENAI_KEY }
   for (const [pick, provider] of [
-    ["1", { provider: "openai" }],
-    ["2", { provider: "anthropic", api_key: KEY, model: "claude-sonnet-4-5" }],
+    ["1", earlier],
+    ["2", { provider: "anthropic", model: "claude-sonnet-4-5", method: "api_key", key: KEY }],
   ] as const) {
     const dir = tempDir()
     const office = path.join(dir, "home", "office")
     // From an earlier init, whose chat failed.
-    fs.mkdirSync(path.join(office, "connections"), { recursive: true, mode: 0o700 })
-    fs.chmodSync(office, 0o700)
-    fs.writeFileSync(setupConnectionFile(office), JSON.stringify({ llm_config: { provider: "openai" } }), { mode: 0o600 })
+    const credentials = new ApiKeyCredentials(OPENAI_KEY)
+    await savedBefore(office, { provider: "openai", credentials, model: "gpt-5.5" })
     const problems: (string | null)[] = ["Connection error", null]
     const checkModel = async () => problems.shift() ?? null
     const setUpAgain = pick === "2" ? ["anthropic", KEY, ""] : []
@@ -346,7 +361,7 @@ test("a kept model that doesn't answer asks Try again or Set up the model again 
     expect(ask.seen).toContain("The model didn't answer: Connection error")
     expect(ask.offered[0]).toEqual([TRY_AGAIN, SET_UP_AGAIN])
     expect(ask.seen.indexOf("The model didn't answer: Connection error")).toBeLessThan(ask.seen.indexOf("Step 2 of 5: Password"))
-    expect(JSON.parse(fs.readFileSync(setupConnectionFile(office), "utf8"))).toEqual({ llm_config: provider })
+    expect(savedIn(office)).toEqual(provider)
     expect(ask.seen.filter((line) => line.includes(KEY))).toEqual([])
   }
 })
@@ -354,9 +369,7 @@ test("a kept model that doesn't answer asks Try again or Set up the model again 
 test("a kept model is checked only where the chat runs", async () => {
   const dir = tempDir()
   const office = path.join(dir, "home", "office")
-  fs.mkdirSync(path.join(office, "connections"), { recursive: true, mode: 0o700 })
-  fs.chmodSync(office, 0o700)
-  fs.writeFileSync(setupConnectionFile(office), JSON.stringify({ llm_config: { provider: "openai" } }), { mode: 0o600 })
+  await savedBefore(office, { provider: "openai", credentials: new ApiKeyCredentials(OPENAI_KEY), model: "gpt-5.5" })
   let checks = 0
   const checkModel = async () => {
     checks++
@@ -366,7 +379,7 @@ test("a kept model is checked only where the chat runs", async () => {
   const ask = new Script([PASSWORD, PASSWORD, "1", ""])
   await expect(init(path.join(dir, "home"), ask, { ...base(dir), known: FLAGS, checkModel })).rejects.toThrow(STOP)
   expect(checks).toBe(0)
-  expect(ask.seen).toContain(`Model provider: up to date at ${setupConnectionFile(office)}`)
+  expect(ask.seen).toContain(`Model provider: up to date at ${storePath(office)}`)
   expect(loadRepo(path.join(dir, "home", "company")).company?.name).toBe("Acme")
 })
 
@@ -411,7 +424,7 @@ test("the model is checked before it is saved", async () => {
   const dir = tempDir()
   const problems: (string | null)[] = ["Connection error", null]
   const checkModel = async () => problems.shift() ?? null
-  const ask = new Script(["openai", "2", "", "", "1", PASSWORD, PASSWORD, "1"])
+  const ask = new Script(["openai", "2", OPENAI_KEY, "", "1", PASSWORD, PASSWORD, "1"])
   await expect(
     init(path.join(dir, "home"), ask, { ...base(dir), ...interviewed(ACME), checkModel }),
   ).rejects.toThrow(STOP)
@@ -447,7 +460,7 @@ test("init is refused while another setup holds the lock, and writes nothing", a
     expect(error.message).toContain(BUSY)
     expect(fs.existsSync(path.join(home, "company"))).toBe(false)
     expect(fs.existsSync(path.join(home, "identity.json"))).toBe(false)
-    expect(fs.existsSync(setupConnectionFile(path.join(home, "office")))).toBe(false)
+    expect(fs.existsSync(storePath(path.join(home, "office")))).toBe(false)
   } finally {
     lock.release()
   }
@@ -471,7 +484,7 @@ test("init checks for a company again once it has the lock", async () => {
   expect(error).toBeInstanceOf(OnboardError)
   expect(error.message).toContain("there's already a company")
   expect(fs.existsSync(path.join(home, "identity.json"))).toBe(false)
-  expect(fs.existsSync(setupConnectionFile(path.join(home, "office")))).toBe(false)
+  expect(fs.existsSync(storePath(path.join(home, "office")))).toBe(false)
 })
 
 test("two inits at once leave one consistent company", async () => {
@@ -900,10 +913,10 @@ test(
   async () => {
     const { dir, options, stop } = realOffice(killedAtEnd())
     const company = path.join(dir, "company")
-    const connection = setupConnectionFile(path.join(dir, "office"))
+    const connection = storePath(path.join(dir, "office"))
     const pidfile = path.join(dir, "office", "office.pid")
     const installFile = path.join(dir, "office", "install.json")
-    const first = new Script(["openai", "", "", "", PASSWORD, PASSWORD, "1"], { interactive: false })
+    const first = new Script(["openai", "", OPENAI_KEY, "", PASSWORD, PASSWORD, "1"], { interactive: false })
     try {
       await init(dir, first, { ...options, known: CEO })
       expect(await officeAnswers(path.join(dir, "office", "office.sock"))).toBe(true)
@@ -938,14 +951,14 @@ test(
 )
 
 test(
-  "the key lands only in the provider file",
+  "the key lands only in the office's store",
   async () => {
     const { dir, options, stop } = realOffice(killedAtEnd())
-    const file = setupConnectionFile(path.join(dir, "office"))
+    const file = storePath(path.join(dir, "office"))
     const ask = new Script(["anthropic", KEY, "", PASSWORD, PASSWORD, "1"], { interactive: false })
     try {
       await init(dir, ask, { ...options, known: CEO })
-      expect(JSON.parse(fs.readFileSync(file, "utf8")).llm_config.api_key).toBe(KEY)
+      expect(savedIn(path.join(dir, "office")).key).toBe(KEY)
       const token = (await readIdentity(path.join(dir, "identity.json")))!.token
       expect(ask.seen.filter((line) => line.includes(KEY) || line.includes(token))).toEqual([])
       expect(holding(dir, KEY)).toEqual([file])
