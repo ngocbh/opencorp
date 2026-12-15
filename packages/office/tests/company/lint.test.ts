@@ -444,6 +444,18 @@ async function chatShapeIssue(flow: string) {
   return issue!
 }
 
+test("a main flow whose model input takes no connection gets a warning: its chats can't switch", async () => {
+  const flow = MAIN.replace("  model: !Optional(Model) null\n", "")
+  expect(flow).not.toContain("model: !Optional(Model)")
+  const root = makeCompany({ "shared/flows/chat.yaml": flow })
+  expect(await codes(root)).toEqual(new Set())
+  const [issue, ...rest] = await withCode(root, "person.main_chat_model")
+  expect(rest).toEqual([])
+  expect([issue!.path, issue!.severity]).toEqual(["people/minh/person.yaml", "warning"])
+  expect(issue!.message).toStartWith("../../shared/flows/chat.yaml's model input takes no connection")
+  expect(issue!.message).toContain("`Model: {connection: str, model: str, reasoning: Optional(Reasoning)}`")
+})
+
 test("a main flow whose messages input is not an inbox of messages is a lint error", async () => {
   // The turn takes the same inbox, and a prompt can't splice strings as messages.
   const flow = MAIN.replaceAll("messages: !Inbox(Message)", "messages: !Inbox(str)")

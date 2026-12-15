@@ -14,8 +14,11 @@ export const MAIN_INPUTS = `typedefs:
     title: str
     company: str
     reports_to: str
+  Model: {connection: str, model: str, reasoning: Optional(Reasoning)}
+  Reasoning: {summary: str}
 input:
   messages: !Inbox(Message)
+  model: !Optional(Model) null
   person: !Person
   talking_to: !str
   summary: !str
