@@ -176,6 +176,21 @@ test("a flow that takes per-turn models keeps its queue as an inbox of messages,
   expect([shape.inputs.includes("model"), shape.inboxes.get("queued")?.message, shape.steer]).toEqual([true, true, []])
 })
 
+test("the choice a flow's model input takes: a connection's, a provider's, or none", async () => {
+  expect((await readShape(TEMPLATE, "shared/flows/chat.yaml")).choice).toBe("connection")
+  for (const flow of ["features/chat/flows/side_chat.yaml", "features/chat/flows/profile_manager.yaml"]) {
+    expect((await readShape(SRC, flow)).choice).toBe("connection")
+  }
+  expect((await shapeOf(STEADY_SOP)).choice).toBe("provider")
+  expect((await shapeOf(TASK_SOP)).choice).toBeNull()
+  const typed = (type: string) => STEADY_SOP.replace("  model: !Optional(Model) null", `  model: ${type}`)
+  const unread = STEADY_SOP.replace(/ {4}llm_config:\n.*\n.*\n/u, "").replace("  model: !Optional(Model) null", "  model: !Optional(str) null")
+  expect(unread).not.toContain("llm_config")
+  expect((await shapeOf(unread)).choice).toBeNull()
+  // Required, it still takes the office's choice.
+  expect((await shapeOf(typed("!Model"))).choice).toBe("provider")
+})
+
 test("a flow that doesn't load can't give its shape", async () => {
   const pin = tempDir()
   fs.writeFileSync(path.join(pin, "flow.yaml"), "id: x\nname: x\ninput:\n  a: !Nope\nnodes: {}\n")
