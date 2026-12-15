@@ -1,0 +1,11 @@
+handle: engineer
+name: Minh
+kind: agent
+title: Software Engineer
+manager: owner
+main: ../../shared/flows/chat.yaml
+tools:
+  - yian
+  - claude
+harness_policy:
+  sandbox: workspace-write

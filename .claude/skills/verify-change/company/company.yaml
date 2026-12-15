@@ -1,0 +1,5 @@
+# The test company. The office adds the shared flows it lacks from the code under test (`company/template/`).
+name: Acme
+ceo: owner
+defaults:
+  max_turns: 500
