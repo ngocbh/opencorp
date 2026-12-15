@@ -1,5 +1,5 @@
-/** Messages sent to a chat at its cost cap whose next turn is a fresh run's: kept by the run it goes on from, or, when
- *  that run is over, in the session's folder until a run has them, and shown as not sent when the chat ends first. */
+/** Messages sent to a chat at its cost cap whose next turn is a fresh run's, its run being over: kept in the session's
+ *  folder until a run has them, and shown as not sent when the chat ends first. */
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
@@ -35,15 +35,6 @@ const IMAGE = { bytes: Buffer.from(PNG, "base64"), mime: "image/png" as const, n
 /** What holds a fresh run at the cap, each from a chat that read "hi", which does `first` just before it is over the
  *  cap. */
 const REASONS = {
-  "a switch": async (h: HarnessOffice, fake: Fake, sid: string, first: First) => {
-    fake.script(ASK_QUESTION, { content: "Here." }, { content: "Again." }, { content: "Once more." })
-    await h.harness.prompt(sid, "hi")
-    await card(h, sid, "ask_question")
-    await waitFor(() => status(h, sid) === "waiting" && !running(h.registry, sid), { what: "the question" })
-    await first(h, sid)
-    h.store.updateSession(sid, { cost: 6 })
-    await h.harness.setModel(sid, "second", "gpt-4o")
-  },
   "a failed reply": async (h: HarnessOffice, fake: Fake, sid: string, first: First) => {
     fake.script({ error: 500, hold: true }, { content: "Here." }, { content: "Again." }, { content: "Once more." })
     await h.harness.prompt(sid, "hi")
@@ -65,9 +56,8 @@ const REASONS = {
   },
 }
 
+/** Each: its run is over, so it takes no message, and the session's folder records them. */
 const EACH = Object.keys(REASONS) as (keyof typeof REASONS)[]
-/** Those whose run is over, so it takes no message: the session's folder records them. */
-const OVER = EACH.filter((reason) => reason !== "a switch")
 
 /** A chat over its $5 cap whose fresh run is held for `reason`, which did `first` just before. */
 async function heldFor(reason: keyof typeof REASONS, first: First = () => {}) {
@@ -89,7 +79,7 @@ async function sent(h: HarnessOffice, sid: string): Promise<[string, string | nu
     .filter(([text]) => text !== "hi")
 }
 
-test.each(OVER)(
+test.each(EACH)(
   "messages sent while a fresh run is held after %s outlast an office restart: each once, in order, as its sender's",
   async (reason) => {
     const { fake, h, id, record, asked } = await heldFor(reason)
@@ -132,44 +122,6 @@ function recorded(h: HarnessOffice, sid: string, sends: [key: string, text: stri
     }),
   })
 }
-
-test("messages an earlier office recorded after a switch go to the run the chat was switched from, in order", async () => {
-  const { fake, h, id, record, asked } = await heldFor("a switch")
-  await h.reopen()
-  recorded(h, id, [["sent:1", "rome", CEO], ["sent:2", "oslo", "lan"]])
-  await h.harness.restore()
-  expect(await h.harness.prompt(id, "lima")).toBe("queued")
-  await waitFor(() => !running(h.registry, id), { what: "the run to have them" })
-  expect(fs.existsSync(record)).toBe(false)
-  expect((await h.harness.messages(id)).filter((m) => m.unread).map((m) => [m.parts.at(-1), m.author])).toMatchObject([
-    [{ text: "rome" }, CEO], [{ text: "oslo" }, "lan"], [{ text: "lima" }, CEO],
-  ])
-  const words = ["rome", "oslo", "lima"]
-  const read = await raised(h, fake, id, asked)
-  expect(times(read, words)).toEqual([1, 1, 1])
-  expect(words.toSorted((a, b) => read.indexOf(a) - read.indexOf(b))).toEqual(words)
-  expect(fake.requests()).toHaveLength(asked + 1)
-})
-
-test("a message its run took as the office died is never sent again, one its person took back or moved since among them", async () => {
-  const { h, id, record } = await heldFor("a switch")
-  for (const text of ["rome", "oslo", "lima"]) await h.harness.prompt(id, text)
-  await waitFor(() => !running(h.registry, id), { what: "the run to have them" })
-  const keys = [...fs.readFileSync(runLog(h, id), "utf8").matchAll(/"(sent:[^"]+)"/g)].map(([, key]) => key!).slice(-3)
-  const ids = (await h.harness.messages(id)).filter((m) => m.role === "user").map((m) => m.id)
-  await h.harness.withdraw(id, ids[1]!, { by: CEO })
-  expect(await h.harness.setDelivery(id, ids[2]!, "queue", { by: CEO })).toMatchObject({ moved: true })
-  await waitFor(() => !running(h.registry, id), { what: "the move" })
-  // As an office that died before it dropped the record leaves it.
-  await h.reopen()
-  recorded(h, id, [[keys[0]!, "rome", CEO], [keys[1]!, "oslo", CEO], [keys[2]!, "lima", CEO]])
-  const held = readHeld(h.office.paths.sessionDir(id)).sends.map(heldId)
-  await h.harness.restore()
-  await waitFor(() => !running(h.registry, id), { what: "the restore" })
-  expect((await sent(h, id)).map(([text]) => text).sort()).toEqual(["lima", "oslo"])
-  expect(fs.existsSync(record)).toBe(false)
-  expect(await refusal(h.harness.withdraw(id, held[0]!, { by: CEO }))).toStartWith("409 already_read")
-})
 
 test("a message that can't be recorded is refused, and never sent", async () => {
   const { h, id, record } = await heldFor("a failed reply")
@@ -223,7 +175,7 @@ function shownLive(h: HarnessOffice, sid: string, after = 0): string[] {
 const refusal = (asked: Promise<unknown>) =>
   asked.then(String, ({ status, code, message }: HarnessError) => `${status} ${code}: ${message}`)
 
-test.each(OVER)(
+test.each(EACH)(
   "what waits while a fresh run is held after %s shows unread, under one id each, until a run has it",
   async (reason) => {
     const { fake, h, id, record, asked } = await heldFor(reason)
@@ -440,7 +392,7 @@ test("a record that can't be read now is left as it is: a message is refused, an
   expect(files()).toEqual([])
 })
 
-const SEEDED = ["a switch", "a failed reply"] as const
+const SEEDED = ["a failed reply"] as const
 test.each(SEEDED)("a message sent after %s whose image is gone reaches the model with a word that it is", async (reason) => {
   const { fake, h, id, record, asked } = await heldFor(reason)
   await h.harness.prompt(id, "lima", { images: [IMAGE] })
@@ -502,24 +454,6 @@ test.each(EACH.flatMap((reason) => [[reason, false], [reason, true]] as const))(
 )
 
 test.each([false, true])(
-  "End while a switch's fresh run is held shows what the run it replaces never read as not sent, first [restart %p]",
-  async (restart) => {
-    const { fake, h, id, asked } = await heldFor("a switch", async (h, id) => {
-      // To the run whose question is open, which can't read it yet.
-      await h.harness.queue(id, "rome")
-      await waitFor(() => !running(h.registry, id), { what: "it in the run" })
-    })
-    if (restart) {
-      await h.reopen()
-      await h.harness.restore()
-    } else await h.harness.prompt(id, "oslo")
-    await endFree(h, fake, id, asked)
-    const waited = [["rome", CEO, NOT_SENT], ["oslo", CEO, NOT_SENT]]
-    expect(await unsent(h, id)).toEqual(restart ? waited.slice(0, 1) : waited)
-  },
-)
-
-test.each([false, true])(
   "End while a failed reply's fresh run is held shows what that reply never read as not sent [restart %p]",
   async (restart) => {
     const { fake, h, id, asked } = await heldFor("a failed reply", (h, id) => h.harness.prompt(id, "rome"))
@@ -533,10 +467,10 @@ test.each([false, true])(
   },
 )
 
-// With no switch, a worker that stops has read them: its run ended with them in its history.
-test.each([[true, "stops"], [true, "is killed"], [false, "is killed"]] as const)(
-  "End during a reply over the cap shows what waited as not sent [switched %p, its worker %s]",
-  async (switched, how) => {
+// A worker that stops has read them: its run ended with them in its history.
+test.each([false, true])(
+  "End during a reply over the cap, its worker killed, shows what waited as not sent [switched %p]",
+  async (switched) => {
     const fake = await fakeLlm()
     const llmConfig = { provider: "vllm", model: "gpt-4o" }
     const h = await makeHarness(fake, { llmConfig, connections: { second: "gpt-4o" } })
@@ -552,7 +486,7 @@ test.each([[true, "stops"], [true, "is killed"], [false, "is killed"]] as const)
     await Bun.sleep(200)
     const { pgid } = h.registry.get(id)!
     await h.harness.end(id)
-    if (how === "is killed") process.kill(-pgid, "SIGKILL")
+    process.kill(-pgid, "SIGKILL")
     fake.release()
     expect(await answers).toEqual(["queued", "queued"])
     await waitFor(() => status(h, id) === "ended" && !running(h.registry, id), { what: "the end" })
@@ -584,7 +518,7 @@ test("End with the record unreadable shows what waited as not sent once it can b
   expect(await unsent(h, id)).toEqual([["rome", CEO, "the chat ended first"]])
 })
 
-test.each(OVER)(
+test.each(EACH)(
   "a fresh run held after %s that can't start after a raise fails the chat, which shows what waited as not sent",
   async (reason) => {
     const { fake, h, id, asked } = await heldFor(reason)
@@ -644,7 +578,8 @@ test.each([false, true])(
     })
     await h.harness.prompt(id, "rome", { images: [IMAGE] })
     await waitFor(() => texts(h, id).includes("Two.") && !running(h.registry, id), { what: "the reply" })
-    expect([killed(), h.store.getSession(id)!.run_ids.length]).toEqual([true, switched ? 2 : 1])
+    // A switch as it died moves no run: the same one goes on.
+    expect([killed(), h.store.getSession(id)!.run_ids.length]).toEqual([true, 1])
     expect(times(JSON.stringify(fake.requests().at(-1)!.messages), ["rome", PNG])).toEqual([1, 1])
     expect(await sent(h, id)).toEqual([["rome", CEO]])
   },

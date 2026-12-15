@@ -88,22 +88,6 @@ export class BadConnectionName extends RangeError {
   override name = "BadConnectionName"
 }
 
-/** A run's connection is gone, or no longer gives the endpoint, key or config the run had. */
-export class RunMoved extends ProviderError {
-  override name = "RunMoved"
-}
-
-/** A run's connection, `connection`, is there but can't be read or used now, which may pass. */
-export class ConnectionUnusable extends RunMoved {
-  override name = "ConnectionUnusable"
-  readonly connection: string
-
-  constructor(message: string, connection: string) {
-    super(message)
-    this.connection = connection
-  }
-}
-
 /** A login to save as a connection, as Yian's `ConnectionStore.add` takes it. */
 export interface Login {
   provider: string
@@ -625,21 +609,6 @@ export class Connections {
     })
   }
 
-  /** The provider to resume run `runId` on, which was started with `record`. Rejects with `RunMoved` when the
-   *  run's connection is gone, can't be used (`ConnectionUnusable`), or no longer gives what the run had (another
-   *  connection id: a login removed and added again); the message says why. */
-  async forRun(record: RunRecord, runId: string): Promise<Provider> {
-    const name = record.connection
-    if (name !== OFFICE && (!NAME.test(name) || RESERVED.has(name))) {
-      throw new RunMoved(`run ${runId}'s record names no connection`)
-    }
-    const provider = await this.#forRun(name, record.model)
-    if (configHash(provider) !== record.configSha256) {
-      throw new RunMoved(`connection '${name}' changed since run ${runId}`)
-    }
-    return provider
-  }
-
   /**
    * Whether a run on `llm` asks its model for a reasoning summary: `llm` names provider openai (its key, a ChatGPT
    * subscription, Azure or another endpoint), models.json leaves reasoning summaries on, and the provider didn't
@@ -750,18 +719,6 @@ export class Connections {
     return run
   }
 
-  /** `resolve(name, model)`, with each reason it can't be used as a `RunMoved`, without a cause. */
-  async #forRun(name: string, model: string | null): Promise<Provider> {
-    try {
-      return await this.resolve(name, model)
-    } catch (error) {
-      if (error instanceof ConnectionGone) throw new RunMoved(`connection '${name}' was removed`)
-      // A ProviderError's message is value-free, so it is the only part of the error carried over.
-      if (error instanceof ProviderError) throw new ConnectionUnusable(error.message, name)
-      throw error
-    }
-  }
-
   /** `base`, or `base-2`, `base-3`, …: the first no saved connection has and that isn't reserved. */
   #freeName(base: string): string {
     const taken = new Set(this.#names())
@@ -836,29 +793,6 @@ function withoutName(llm: LlmConfig | null): LlmConfig | null {
  *  connection's id, which a login saved again under the same name doesn't keep. */
 export function configHash(provider: Provider): string {
   return sha256(sortedJson({ llm_config: withoutName(provider.llm_config), env: provider.env, id: provider.id }))
-}
-
-/**
- * The pin of what a run gets from `provider` that yian replays on each advance: its config but the connection's name
- * and the reasoning summary, its env, and the connection's id. A key rotated, or a summary setting changed, keeps the
- * pin: yian takes the connection's key again, and the summary request it recorded is replayed.
- */
-export function pinHash(provider: Provider): string {
-  const llm = provider.llm_config === null ? null : withoutName(withoutEmptyOpenai(withoutSummary(provider.llm_config)))
-  return sha256(sortedJson({ llm_config: llm, env: provider.env, id: provider.id }))
-}
-
-/** `llm` without an empty `openai.reasoning` block, and without an `openai` block left empty: the summary comes and
- *  goes inside them (`withSummary`, `withoutSummary`), so an empty one says nothing a run replays. */
-function withoutEmptyOpenai(llm: LlmConfig): LlmConfig {
-  const block = llm.openai
-  if (typeof block !== "object" || block === null || Array.isArray(block)) return llm
-  const { reasoning, ...rest } = block as Record<string, unknown>
-  const empty = (value: unknown) =>
-    typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0
-  const openai = reasoning === undefined || empty(reasoning) ? rest : { ...rest, reasoning }
-  const { openai: _, ...others } = llm
-  return Object.keys(openai).length > 0 ? { ...others, openai } : others
 }
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex")

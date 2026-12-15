@@ -1,12 +1,13 @@
-/** Run records: each chat run's connection and model, what a wake or a death's respawn checks, and a removed
- *  connection (Python's `tests/chat/test_run_records.py`). */
+/** Run records: each chat run's connection and model, what a wake or a death's respawn checks, a connection added
+ *  again under its name, and a removed connection (Python's `tests/chat/test_run_records.py`). */
 import fs from "node:fs"
+import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { now, OFFICE, Question } from "@opencorp/protocol"
 import { runRecord } from "../../../src/models/connections.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
-import { otherLoginNote, type SessionActor, unreadableNote } from "../../../src/features/chat/session_actor.ts"
-import { COULDNT_START, NEW_MODEL } from "../../../src/runtime/runs/outcomes.ts"
+import { type SessionActor, unreadableNote } from "../../../src/features/chat/session_actor.ts"
+import { COULDNT_START } from "../../../src/runtime/runs/outcomes.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import type { Job } from "../../../src/runtime/worker/job.ts"
@@ -33,15 +34,13 @@ import {
   session,
   startActor,
   status,
+  texts,
 } from "./helpers.ts"
 
 setDefaultTimeout(60_000)
 afterAll(noWorkersLeft)
 
 const KEY = "sk-record-test-0e7c"
-const FRESH =
-  "This chat continues on a fresh run because its model or connection changed. " +
-  "If your last message got no reply, send it again."
 const REMOVED = "Connection 'second' was removed; this chat now uses office/stub."
 const GONE_AT_REPLY = "The reply failed (connection 'second' is gone or changed). Send your message again."
 
@@ -62,7 +61,7 @@ async function recordNow(o: ChatOffice, name: string, model: string | null) {
   return runRecord(name, model, await o.office.connections.resolve(name, model))
 }
 
-/** Saves the office connection on `fake` again as another login, under a new id, as `opencorp onboard` would. */
+/** Saves the office connection on `fake` again with a new key, under a new id, as `opencorp onboard` would. */
 async function rewriteOffice(o: ChatOffice, fake: FakeLLM): Promise<void> {
   await resave(o, fake)
 }
@@ -174,56 +173,58 @@ test("restore resumes a run whose record matches", async () => {
   expect([stored.run_ids.length, stored.model_note]).toEqual([1, null])
 })
 
-test("restore after the connection was removed and saved again starts a fresh run, noting it is another login", async () => {
+test("restore after the connection was removed and saved again goes on in the same run, moved to the new login", async () => {
   const fake = await fakeLlm()
+  fake.script({ content: "one" })
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor: first, sid } = await startActor(o)
+  await say(o, first, sid, "a")
   const second = await reopen(o, first)
   await rewriteOffice(o, fake)
-  const notes: unknown[] = []
-  onTestFinished(
-    o.office.store.addListener((event) => {
-      if (event.type === "session.updated") notes.push((event.data as { model_note?: unknown }).model_note)
-    }),
-  )
   const before = o.jobs.length
-  await wake(o, fake, second, sid)
-  expect(o.kinds.slice(before)).toEqual(["chat"])
+  expect(await wake(o, fake, second, sid)).toBe("woken")
+  // Its first run call stops on the name, and the next moves the name to the new login.
+  expect(o.jobs.slice(before).map((job) => [job.kind, job.rebind])).toEqual([
+    ["advance", {}],
+    ["advance", { [OFFICE]: OFFICE }],
+  ])
   const stored = session(o, sid)
-  expect([stored.run_ids.length, stored.model_note]).toEqual([2, otherLoginNote(OFFICE, false)])
-  // Clients hear of it.
-  expect(notes).toContain(otherLoginNote(OFFICE, false))
-  expect(recordOf(o, sid).configSha256).toBe((await recordNow(o, OFFICE, null)).configSha256)
+  expect([stored.run_ids.length, stored.model_note]).toEqual([1, null])
+  expect(fake.authorizations().at(-1)).toBe("Bearer sk-new-key-3f1a")
+  expect(recordOf(o, sid).connectionId).toBe(o.office.connections.store.get(OFFICE)!.id)
 })
-
-test("restore after the endpoint changed starts a fresh run", async () => {
+test("restore after the endpoint changed goes on in the same run, moved to it", async () => {
   const fake = await fakeLlm()
+  fake.script({ content: "one" })
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor: first, sid } = await startActor(o)
+  await say(o, first, sid, "a")
   const second = await reopen(o, first)
   // The same fake, by another name for its host: another endpoint.
   const endpoint = fake.endpoint.replace("127.0.0.1", "localhost")
   await o.office.connections.store.add(OFFICE, { ...fake.login(LLM_CONFIG.model, KEY), endpoint })
-  const before = o.kinds.length
-  await wake(o, fake, second, sid)
-  expect(o.kinds.slice(before)).toEqual(["chat"])
-  expect(session(o, sid).run_ids).toHaveLength(2)
+  expect(await wake(o, fake, second, sid)).toBe("woken")
+  expect(session(o, sid).run_ids).toHaveLength(1)
 })
-
-test("a crash resume checks the record too", async () => {
+test("a crash resume after the connection was saved again goes on in the same run, moved to the new login", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor, sid } = await startActor(o)
   const worker = await holding(o, fake, actor, "a")
   await rewriteOffice(o, fake)
+  // The resumed reply calls the model again, on the new login.
+  fake.script({ content: "after" })
   const jobs = await kill(o, actor, sid, worker)
-  expect(jobs.map((job) => job.kind)).toEqual(["chat"])
+  expect(jobs.map((job) => [job.kind, job.rebind])).toEqual([
+    ["advance", {}],
+    ["advance", { [OFFICE]: OFFICE }],
+  ])
+  expect(texts(o, sid).at(-1)).toBe("after")
+  expect(fake.authorizations().at(-1)).toBe("Bearer sk-new-key-3f1a")
   const stored = session(o, sid)
-  // Removed and saved again: another login.
-  expect([stored.run_ids.length, stored.model_note]).toEqual([2, otherLoginNote(OFFICE, true)])
+  expect([stored.run_ids.length, stored.model_note]).toEqual([1, null])
 })
-
-test("a crash resume after the same login's model changed starts a fresh run with the fresh-run note", async () => {
+test("a crash resume after the same login's model changed resumes the reply on its model, and the next turn runs on the new one", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor, sid } = await startActor(o)
@@ -232,12 +233,17 @@ test("a crash resume after the same login's model changed starts a fresh run wit
   const id = store.get(OFFICE)!.id
   await store.add(OFFICE, fake.login("stub-2", KEY))
   expect(store.get(OFFICE)!.id).toBe(id)
+  fake.script({ content: "after" })
   const jobs = await kill(o, actor, sid, worker)
-  expect(seen(jobs, "model")).toEqual([["chat", "stub-2"]])
+  expect(jobs.map((job) => job.kind)).toEqual(["advance"])
+  expect(fake.requests().at(-1)!.model).toBe("stub")
+  // The run was told the connection's own model again, which its next turn takes.
+  fake.script({ content: "on two" })
+  expect(await say(o, actor, sid, "b")).toBe("on two")
+  expect(fake.requests().at(-1)!.model).toBe("stub-2")
   const stored = session(o, sid)
-  expect([stored.run_ids.length, stored.model_note]).toEqual([2, FRESH])
+  expect([stored.run_ids.length, stored.model_note]).toEqual([1, null])
 })
-
 test("a crash resume whose record matches resumes", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake)
@@ -259,7 +265,7 @@ test("a session on a second connection runs on it", async () => {
   expect(await say(o, actor, sid, "hi")).toBe("on two")
   expect(fake.requests().at(-1)!.model).toBe("stub-2")
   expect([recordOf(o, sid).connection, recordOf(o, sid).model]).toEqual(["second", null])
-  expect(session(o, sid).run_ids).toHaveLength(2)
+  expect(session(o, sid).run_ids).toHaveLength(1)
 })
 
 test("a session on a model of its connection runs on that model", async () => {
@@ -302,6 +308,7 @@ test("a connection removed as its run goes on moves the chat to the default with
   on(o, sid, "second")
   fake.script({ content: "from two" })
   expect(await say(o, actor, sid, "a")).toBe("from two")
+  await waitFor(() => !actor.hasWorker, { what: "the run call to end" })
   // Removed past the office's checks, as another process might: the run's worker finds it gone as it goes on, once
   // its turn took the message, so the person is asked to send it again.
   beforeNextJob(o, () => o.office.connections.store.remove("second"))
@@ -335,7 +342,7 @@ test("a store the run can't read leaves the chat waiting with a note, and the tu
   expect(status(o, sid)).toBe("idle")
 })
 
-test("a connection removed and added again under its name is another login: the chat stays on it, in a fresh run with a note", async () => {
+test("a connection removed and added again under its name: the chat stays on it, in the same run moved to the new login", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { connections: { second: "stub-2" } })
   const { actor, sid } = await startActor(o)
@@ -351,12 +358,9 @@ test("a connection removed and added again under its name is another login: the 
   expect(await say(o, actor, sid, "b")).toBe("from the new two")
   expect(fake.requests().at(-1)!.model).toBe("stub-2")
   const stored = session(o, sid)
-  // The first run is the office's, the second the old login's.
-  expect([stored.connection, stored.model, stored.run_ids.length]).toEqual(["second", null, 3])
-  expect(stored.model_note).toBe(otherLoginNote("second", false))
+  expect([stored.connection, stored.model, stored.run_ids.length, stored.model_note]).toEqual(["second", null, 1, null])
   expect([recordOf(o, sid).connection, recordOf(o, sid).connectionId]).toEqual(["second", store.get("second")!.id])
 })
-
 test("a crash resume after removal moves to the default", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { connections: { second: "stub-2" } })
@@ -365,14 +369,13 @@ test("a crash resume after removal moves to the default", async () => {
   const worker = await holding(o, fake, actor, "a")
   await o.office.connections.remove("second")
   const jobs = await kill(o, actor, sid, worker)
-  expect(seen(jobs, "model")).toEqual([["chat", "stub"]])
+  // The resumed reply finds its connection gone: a fresh run, on the default.
+  expect(jobs.map((job) => [job.kind, job.llm_config?.model])).toEqual([["advance", "stub"], ["chat", "stub"]])
   const stored = session(o, sid)
-  expect([stored.connection, stored.model, stored.run_ids.length]).toEqual([OFFICE, null, 3])
-  // Says more than the fresh-run note.
+  expect([stored.connection, stored.model, stored.run_ids.length]).toEqual([OFFICE, null, 2])
   expect(stored.model_note).toBe(REMOVED)
   expect(recordOf(o, sid).connection).toBe(OFFICE)
 })
-
 test("a wake after removal keeps the removal note", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { connections: { second: "stub-2" } })
@@ -385,9 +388,10 @@ test("a wake after removal keeps the removal note", async () => {
   const before = o.jobs.length
   // The wake moves it to the default.
   expect(await say(o, second, sid, "b")).toBe("on office")
-  expect(seen(o.jobs.slice(before), "model")).toEqual([["chat", "stub"]])
+  // In the same run, which the person's /model action moves there.
+  expect(seen(o.jobs.slice(before), "model")).toEqual([["advance", "stub"]])
   const stored = session(o, sid)
-  expect([stored.connection, stored.model_note]).toEqual([OFFICE, REMOVED])
+  expect([stored.connection, stored.model_note, stored.run_ids.length]).toEqual([OFFICE, REMOVED, 1])
 })
 
 test("a new key on the same connection goes on in the same run", async () => {
@@ -489,8 +493,9 @@ test("a wake whose fresh run cant be recorded answers 503 and leaves the session
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor: first, sid } = await startActor(o)
   const second = await reopen(o, first)
-  await rewriteOffice(o, fake)
   const old = session(o, sid).run_ids
+  // A run that never started: the wake starts a fresh run.
+  neverStarted(o.office, old.at(-1)!)
   unrecorded(o)
   expect(await refusal(second.prompt("a"))).toEqual([503, "cant_wake"])
   expect(status(o, sid)).toBe("idle")
@@ -499,14 +504,14 @@ test("a wake whose fresh run cant be recorded answers 503 and leaves the session
   // The old run isn't ended.
   expect(o.office.store.getRun(old.at(-1)!)?.endReason).toBeNull()
 })
-
 test("a fresh run that cant be recorded fails the session after a crash", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor, sid } = await startActor(o)
   const worker = await holding(o, fake, actor, "a")
-  await rewriteOffice(o, fake)
   const old = session(o, sid).run_ids
+  // Its log is gone too: the respawn finds it can't resume the run.
+  fs.rmSync(path.join(o.office.paths.runs, old.at(-1)!, "log.jsonl"))
   const finished = announced(o)
   unrecorded(o)
   killed(worker)
@@ -516,44 +521,22 @@ test("a fresh run that cant be recorded fails the session after a crash", async 
   await waitFor(() => finished.length > 0, { what: "the announced run" })
   expect(finished).toEqual(old)
 })
-
 test("a restart that cant record its run announces the old run once", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
   const { actor, sid } = await startActor(o)
   await waitFor(() => !actor.hasWorker, { what: "the first worker to exit" })
   const old = session(o, sid).run_ids
-  await rewriteOffice(o, fake)
+  neverStarted(o.office, old.at(-1)!)
   const finished = announced(o)
   unrecorded(o)
-  // The key changed, so a fresh run would take it; a message to a sleeping session is a wake.
+  // The run never started, so a fresh run would take it; a message to a sleeping session is a wake.
   expect(await refusal(actor.prompt("a"))).toEqual([503, "cant_wake"])
   expect(status(o, sid)).toBe("idle")
   expect(actor.hasWorker).toBe(false)
   expect(finished).toEqual([])
   expect(session(o, sid).run_ids).toEqual(old)
 })
-
-test("a wake whose fresh run note cant be written answers 503 and leaves the session idle", async () => {
-  const fake = await fakeLlm()
-  const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
-  const { actor: first, sid } = await startActor(o)
-  const second = await reopen(o, first)
-  await rewriteOffice(o, fake)
-  const old = session(o, sid).run_ids
-  const { store } = o.office
-  const update = store.updateSession.bind(store)
-  store.updateSession = (sessionId, changes) => {
-    if ("model_note" in changes) throw new Error("disk full")
-    return update(sessionId, changes)
-  }
-  expect(await refusal(second.prompt("a"))).toEqual([503, "cant_wake"])
-  expect(status(o, sid)).toBe("idle")
-  expect(second.hasWorker).toBe(false)
-  expect(session(o, sid).run_ids).toEqual(old)
-  expect(store.getRun(old.at(-1)!)?.endReason).toBeNull()
-})
-
 test("a removed connection stops serving turns even when the default cant be used", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { connections: { second: "stub-2" } })
@@ -596,7 +579,7 @@ test("a fresh run that cant be recorded leaves the old runs questions open", asy
   const { actor, sid } = await startActor(o)
   await waitFor(() => !actor.hasWorker, { what: "the first worker to exit" })
   const old = actor.runId!
-  await rewriteOffice(o, fake)
+  neverStarted(o.office, old)
   const t = now()
   const { store } = o.office
   const question = store.addQuestion(
@@ -615,13 +598,13 @@ test("a fresh run that cant be recorded leaves the old runs questions open", asy
     }),
   )
   unrecorded(o)
-  // The key changed, so a fresh run would take it.
+  // The run never started, so a fresh run would take it.
   expect(await refusal(actor.prompt("a"))).toEqual([503, "cant_wake"])
   // Nothing was staled before the recording failed.
   expect(store.getQuestion(question.id)?.status).toBe("open")
 })
 
-test("a switch with a question open ends the run on the new model at once", async () => {
+test("a switch with a question open keeps the run and its question", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { connections: { second: "stub-2" } })
   const { actor, sid } = await startActor(o)
@@ -631,9 +614,7 @@ test("a switch with a question open ends the run on the new model at once", asyn
   await waitFor(() => !actor.hasWorker, { what: "the run call that asked to end" })
   const old = actor.runId!
   await actor.setModel("second", null)
-  expect(o.office.store.getRun(old)?.endReason).toBe(NEW_MODEL)
-  expect(recordOf(o, sid).replacesRunId).toBe(old)
-  expect(o.office.store.getQuestion(q.id)?.status).toBe("stale")
-  await waitFor(() => status(o, sid) === "idle", { what: "the fresh run at its turn" })
-  expect([recordOf(o, sid).connection, recordOf(o, sid).model]).toEqual(["second", null])
+  expect(o.office.store.getRun(old)?.endReason).toBeNull()
+  expect(session(o, sid).run_ids).toEqual([old])
+  expect(o.office.store.getQuestion(q.id)?.status).toBe("open")
 })

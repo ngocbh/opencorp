@@ -10,7 +10,7 @@ import { loadConfined } from "../../../src/company/flows.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
-import { advanceJob, run, type TestWorker } from "../../runtime/worker/helpers.ts"
+import { advanceJob, FAKE_ENV_CONNECTION, run, type TestWorker } from "../../runtime/worker/helpers.ts"
 import {
   advance,
   CLOSE,
@@ -122,9 +122,14 @@ test("every chat template takes its turns from its messages and queued inboxes a
       "${sorted.output.model}",
     ])
     expect(reply.llm_config).toEqual({
-      provider: "${sorted.output.model?.provider}",
+      connection: "${sorted.output.model?.connection}",
       model: "${sorted.output.model?.model}",
+      openai: { reasoning: "${sorted.output.model?.reasoning}" },
     })
+    expect([flow.typedefs.Model, flow.typedefs.Reasoning]).toEqual([
+      { connection: "str", model: "str", reasoning: "Optional(Reasoning)" },
+      { summary: "str" },
+    ])
     expect(turn.nodes.context.input.model).toBe("${sorted.output.model}")
     expect(flow.nodes.chat.while).toBe("not closed and turns < max_turns")
     expect([flow.input.summary, flow.input.history, flow.input.turns, flow.input.max_turns]).toEqual([
@@ -174,6 +179,16 @@ test("the template compacts history with yian's compact history flow, its summar
     "${summarize.output :- input.summary}",
     "${input.recent if summarize.output != null else input.older + input.recent}",
   ])
+  // And a model that names its connection and reasoning settings, as the chat's /model choice does.
+  expect(fold.nodes.summarize.llm_config).toEqual({
+    connection: "${input.model?.connection}",
+    model: "${input.model?.model}",
+    openai: { reasoning: "${input.model?.reasoning}" },
+  })
+  expect(ours.typedefs.Model).toEqual(read(CHAT).typedefs.Model)
+  ours.typedefs.Model = yian.typedefs.Model
+  delete ours.typedefs.Reasoning
+  fold.nodes.summarize.llm_config = yian.defs.fold.nodes.summarize.llm_config
   delete ours.input.stop
   delete fold.input.stop
   delete fold.nodes.summarize.steer_inbox
@@ -349,9 +364,11 @@ test("a turn reads its messages and its queued ones together, in the order they 
   expect(waitingAt(rec)).toEqual(["chat#1/heard"])
 })
 
-/** A person's `/model` action as the office sends it, to the queue: `author` picked `model` of connection office. */
-function chose(id: string, model: string, author = "ngocbh") {
-  const parts = [{ type: "action", tool: "/model", arguments: { connection: "office", provider: "vllm", model } }]
+/** A person's `/model` action as the office sends it, to the queue: `author` picked `model` of `connection`, the
+ *  fake's own by default. */
+function chose(id: string, model: string, author = "ngocbh", connection = FAKE_ENV_CONNECTION) {
+  const args = { connection, provider: "vllm", model, reasoning: null }
+  const parts = [{ type: "action", tool: "/model", arguments: args }]
   return { id, op: "send", inbox: "queued", event: { role: "user", author, parts } } as const
 }
 
@@ -376,7 +393,7 @@ test.each([["chat"], ["side_chat"], ["profile_manager"]])(
     expect([end!.output.turns, end!.output.noted, end!.output.model]).toEqual([
       1n,
       [],
-      { provider: "vllm", model: "stub-2" },
+      { connection: FAKE_ENV_CONNECTION, model: "stub-2", reasoning: null },
     ])
     expect(said(end!.output.history.at(-1))).toEqual([
       ["user", ""],
@@ -390,22 +407,39 @@ test.each([["chat"], ["side_chat"], ["profile_manager"]])(
 test("a chat starts on its model input, and a /model action read with a message chooses that turn's model", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "On two." }, { content: "On three." })
-  const job = await waitingChat(fake, "chat", { model: { provider: "vllm", model: "stub-2" } })
+  const job = await waitingChat(fake, "chat", { model: { connection: FAKE_ENV_CONNECTION, model: "stub-2", reasoning: null } })
   await advance(job, fake, [send("s1", "one")])
   await advance(job, fake, [chose("m1", "stub-3"), send("s2", "two")])
   expect(fake.requests().map((request) => request.model)).toEqual(["stub-2", "stub-3"])
 })
 
-test("a /model action chooses only with its person's name, a provider and a model", async () => {
+test("a /model action chooses only with its person's name, a connection and a model", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Still one." })
   const job = await waitingChat(fake)
   const { parts } = chose("m1", "stub-2").event
   const unsigned = { ...chose("m1", "stub-2"), event: { role: "user", parts } }
   const bare = chose("m2", "stub-3")
-  const partial = { ...bare, event: { ...bare.event, parts: [{ type: "action", tool: "/model", arguments: { model: "stub-3" } }] } }
+  const args = { provider: "vllm", model: "stub-3" }
+  const partial = { ...bare, event: { ...bare.event, parts: [{ type: "action", tool: "/model", arguments: args }] } }
   await advance(job, fake, [unsigned, partial, send("s1", "hi")])
   expect(fake.requests().map((request) => request.model)).toEqual(["stub"])
+})
+
+test("a /model action moves the next fold and reply to another connection, in the same run", async () => {
+  const a = await fakeLlm()
+  const b = await fakeLlm()
+  b.script({ content: "SUMMARY-OF-TURN-0" }, { content: "From b." })
+  const store = path.join(tempDir(), "auth.json")
+  const onA = await a.provider({ store, name: "a" })
+  await b.provider({ store, name: "b", model: "stub-b" })
+  const job = await waitingChat(a, "chat", { history: LONG }, {
+    job: { llm_config: onA.llm_config, connections: store, allow_connections: ["a", "b"] },
+  })
+  await advance(job, a, [chose("m1", "stub-b", "ngocbh", "b"), send("s1", "next")])
+  expect(a.requests()).toEqual([])
+  expect(b.requests().map((request) => request.model)).toEqual(["stub-b", "stub-b"])
+  expect(summarizes(b, 0)).toBe(true)
 })
 
 test("a long history folds on the model a /model action chose", async () => {

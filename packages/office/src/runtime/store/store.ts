@@ -188,7 +188,7 @@ export interface RunRow {
   connection: string | null
   model: string | null
   configSha256: string | null
-  /** The pin of the connection it started on (`pinHash`): what an SOP thread's run checks before it goes on. */
+  /** Not read: a run call checks no pin of its connection. Null for runs started now. */
   pinSha256: string | null
   /** The id of the connection it started on: one added again under the name is another, and counts as removed. Null
    *  for a run recorded before the office kept it. */

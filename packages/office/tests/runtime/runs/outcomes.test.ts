@@ -6,8 +6,7 @@ import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import {
   COULDNT_RESUME,
   COULDNT_START,
-  NEW_MODEL,
-  OFFICE_REPLACED,
+  REBIND_REFUSED,
   WORKER_REPLACED,
   WORKER_STOPPED,
 } from "../../../src/runtime/runs/outcomes.ts"
@@ -24,6 +23,7 @@ import {
   makeHarness,
   running,
   noWorkersLeft,
+  relogin,
   resave,
   scriptedWorker,
   status,
@@ -65,6 +65,13 @@ async function rejection(promise: Promise<unknown>): Promise<HarnessError> {
 /** Waits until session `sid`'s worker runs no job: between turns it is parked, or gone. */
 async function asleep(h: HarnessOffice, sid: string): Promise<void> {
   await waitFor(() => !running(h.registry, sid), { what: "the run call to end" })
+}
+
+/** Sends `text` to session `sid` and waits for its reply and the session idle: its run has used its connection. */
+async function turned(h: HarnessOffice, sid: string, text: string): Promise<void> {
+  const n = texts(h, sid).length
+  await h.harness.prompt(sid, text)
+  await waitFor(() => texts(h, sid).length > n && status(h, sid) === "idle", { what: `the reply to ${text}` })
 }
 
 /** A harness whose office connection has the model key `KEY`. */
@@ -265,85 +272,91 @@ test("a failed reply whose fresh run cant resolve its connection fails the sessi
   expect(h.kinds).toEqual(["chat"])
 })
 
-test("a provider change interrupts the run it replaces", async () => {
+test("a login of another kind under the run's connection replaces the run, saying why", async () => {
   const fake = await fakeLlm()
-  fake.script({ content: "One." }, { content: "Two." })
+  fake.script({ content: "One." }, { api: "responses", content: "Two." })
   const h = await makeHarness(fake)
   const sid = await start(h)
-  await resave(h, fake)
+  await turned(h, sid, "a")
+  await relogin(h, fake)
   await h.harness.prompt(sid, "hi")
   await waitFor(() => h.store.getSession(sid)!.run_ids.length === 2, { what: "the fresh run" })
   const [old, fresh] = rows(h, sid)
-  expect(old!.endReason).toBe(NEW_MODEL)
+  expect(old!.endReason).toBe(REBIND_REFUSED)
   expect(fresh).toMatchObject({ replacesRunId: old!.runId, createdAt: old!.endedAt! })
 })
 
-test("a crash resume on another connection says the worker stopped", async () => {
+test("a crash resume on a connection saved again goes on in its run, moved to it", async () => {
   const fake = await fakeLlm()
-  fake.script({ content: "Working", hold: true })
+  fake.script({ content: "Working", hold: true }, { content: "Again." })
   const h = await keyed(fake)
   const sid = await start(h)
   await h.harness.prompt(sid, "hi")
   await fake.waitForRequests(1)
   await resave(h, fake)
   process.kill(-h.registry.get(sid)!.pgid, "SIGKILL")
-  await waitFor(() => h.store.getSession(sid)!.run_ids.length === 2, { what: "the fresh run" })
-  const [old, fresh] = rows(h, sid)
-  expect(old!.endReason).toBe(WORKER_REPLACED)
-  expect(fresh!.replacesRunId).toBe(old!.runId)
+  await waitFor(() => texts(h, sid).includes("Again.") && status(h, sid) === "idle", { what: "the resumed reply" })
+  expect(rows(h, sid)).toMatchObject([{ endReason: null }])
+  expect(fake.authorizations().at(-1)).toBe("Bearer sk-new-key-3f1a")
 })
 
-test("a wake on another connection interrupts the old run because the office stopped", async () => {
+test("a wake on a login of another kind replaces the old run, saying why", async () => {
   const fake = await fakeLlm()
-  fake.script({ content: "Hi." })
+  fake.script({ content: "Hi." }, { api: "responses", content: "Back." })
   const h = await keyed(fake)
   const sid = await start(h)
+  await turned(h, sid, "a")
   await asleep(h, sid)
   await h.reopen()
-  await resave(h, fake)
+  await relogin(h, fake)
   // The idle session sleeps.
   await h.harness.restore()
   expect(h.registry.get(sid)).toBeUndefined()
-  // Its wake finds another connection under the name: a fresh run.
+  // Its wake finds another kind of login under the name: a fresh run.
   await h.harness.prompt(sid, "hi")
   await waitFor(() => h.store.getSession(sid)!.run_ids.length === 2, { what: "the fresh run" })
   const [old, fresh] = rows(h, sid)
-  expect(old!.endReason).toBe(OFFICE_REPLACED)
+  expect(old!.endReason).toBe(REBIND_REFUSED)
   expect(fresh).toMatchObject({ replacesRunId: old!.runId, createdAt: old!.endedAt! })
 })
 
-test("a restore on another connection interrupts the old run because the office stopped", async () => {
+test("a restore on a login of another kind replaces the old run, saying why", async () => {
   const fake = await fakeLlm()
-  fake.script({ content: "read it" })
+  fake.script({ content: "One." }, { api: "responses", content: "read it" })
   const h = await keyed(fake)
   const sid = await start(h)
+  await turned(h, sid, "a")
   await unreadAtRestart(h, sid)
-  await resave(h, fake)
-  // Its run must advance, but the connection is another: a fresh run.
+  await relogin(h, fake)
+  // Its run must advance, but the name holds another kind of login: a fresh run.
   await h.harness.restore()
   await waitFor(() => h.store.getSession(sid)!.run_ids.length === 2, { what: "the fresh run" })
   const [old, fresh] = rows(h, sid)
-  expect(old!.endReason).toBe(OFFICE_REPLACED)
+  expect(old!.endReason).toBe(REBIND_REFUSED)
   expect(fresh!.replacesRunId).toBe(old!.runId)
 })
 
 test("a fresh run that never started couldnt start when the next wake replaces it", async () => {
   const fake = await fakeLlm()
-  fake.script({ content: "b's reply" })
+  fake.script({ content: "One." }, { api: "responses", content: "b's reply" })
   const h = await keyed(fake)
   const sid = await start(h)
+  await turned(h, sid, "a")
   await asleep(h, sid)
   await h.reopen()
-  // A fresh run.
-  await resave(h, fake)
+  await relogin(h, fake)
   await h.harness.restore()
-  h.failNextSpawn()
-  // Its fresh run is recorded, then can't spawn, so it has no log.
-  await rejection(h.harness.prompt(sid, "a"))
+  // The wake's run can't move to the new login, so a fresh run replaces it, which is recorded and can't spawn: it
+  // has no log.
+  h.afterSpawn(() => h.afterSpawn(() => h.failNextSpawn()))
+  await h.harness.prompt(sid, "lost")
+  await waitFor(() => h.store.getSession(sid)!.run_ids.length === 2 && !running(h.registry, sid), {
+    what: "the fresh run that never starts",
+  })
   await h.harness.prompt(sid, "b")
   await waitFor(() => texts(h, sid).includes("b's reply") && status(h, sid) === "idle", { what: "the reply to b" })
   const [a, b, c] = rows(h, sid)
-  expect([a!.endReason, b!.endReason, c!.endReason]).toEqual([OFFICE_REPLACED, COULDNT_START, null])
+  expect([a!.endReason, b!.endReason, c!.endReason]).toEqual([REBIND_REFUSED, COULDNT_START, null])
   expect([b!.createdAt, c!.createdAt]).toEqual([a!.endedAt!, b!.endedAt!])
 })
 

@@ -4,12 +4,13 @@ import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { OFFICE } from "@opencorp/protocol"
 import { modelProblem } from "../../../src/models/check.ts"
+import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
 import { type Lister, TIMED_OUT, ownModels } from "../../../src/models/models.ts"
-import { type SessionActor, WOKEN_NOTE, refusedKey } from "../../../src/features/chat/session_actor.ts"
+import { type SessionActor, reboundNote, refusedKey } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
-import { NEW_MODEL } from "../../../src/runtime/runs/outcomes.ts"
+import { CONNECTION_LOST, REBIND_REFUSED } from "../../../src/runtime/runs/outcomes.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
 import type { Delivery } from "../../../src/runtime/worker/job.ts"
 import { person } from "../../company/helpers.ts"
@@ -33,6 +34,7 @@ import {
   newSession,
   noWorkersLeft,
   REFRESH,
+  relogin,
   replyRunning,
   resave,
   running,
@@ -53,7 +55,7 @@ afterAll(noWorkersLeft)
 
 /** The template's chat flow as a company's copy of an older template has it: it takes no `model` input. */
 const MODELLESS_CHAT_FLOW = [
-  ["  model: !Optional(Model) null  # the replies' model; null for the connection's own. The office passes it\n", ""],
+  ["  model: !Optional(Model) null  # the replies' connection and model; the office passes it\n", ""],
   ["      model: ${input.model}\n    while", "      model: !Optional(Model) null\n    while"],
 ].reduce((flow, [from, to]) => {
   if (flow.split(from!).length !== 2) throw new Error(`the chat flow no longer holds ${JSON.stringify(from)} once`)
@@ -533,7 +535,7 @@ function reasoningAsked(fake: { requests(): Record<string, unknown>[] }): [unkno
   return fake.requests().map((request) => [request.model, request.reasoning ?? null])
 }
 
-test("a chat on OpenAI asks for reasoning summaries; a switch keeps them, and one to a model that refused them is a fresh run without", async () => {
+test("a chat on OpenAI asks for reasoning summaries; a switch keeps them, and one to a model that refused them asks for none, in the same run", async () => {
   const fake = await fakeLlm()
   const openai = openaiAt(fake)
   const h = await makeHarness(fake, { llmConfig: openai })
@@ -550,7 +552,7 @@ test("a chat on OpenAI asks for reasoning summaries; a switch keeps them, and on
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
   await h.harness.setModel(s.id, OFFICE, "gpt-4.1")
   expect(await tell(h, s.id, "c")).toBe("on three")
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
   expect(recordOf(h, s.id)).toEqual([OFFICE, "gpt-4.1"])
   const summary = { summary: "auto" }
   expect(reasoningAsked(fake)).toEqual([["gpt-5.5", summary], ["gpt-5.4", summary], ["gpt-4.1", null]])
@@ -565,7 +567,7 @@ function checking(h: Harness): void {
   spyOn(h.office, "checkModel").mockImplementation((provider) => modelProblem(provider))
 }
 
-test("/model to a model that refuses reasoning summaries checks it first: the switch is a fresh run without, no reply fails", async () => {
+test("/model to a model that refuses reasoning summaries checks it first: the run asks it for none, no reply fails", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { llmConfig: openaiAt(fake) })
   checking(h)
@@ -587,7 +589,7 @@ test("/model to a model that refuses reasoning summaries checks it first: the sw
   expect(h.office.connections.asksSummary(onOffice("gpt-4.1"))).toBe(false)
   expect(await tell(h, s.id, "third-turn-text")).toBe("on three")
   expect(errors(h, s.id)).toEqual([])
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
   const summary = { summary: "auto" }
   expect(reasoningAsked(fake)).toEqual([
     ["gpt-5.5", summary], ["gpt-5.5", summary], ["gpt-4.1", summary], ["gpt-4.1", null], ["gpt-4.1", null],
@@ -662,19 +664,19 @@ test("a reply whose provider refused its reasoning summary says so, and the fres
   expect(h.office.connections.asksSummary(onOffice("gpt-5.5"))).toBe(false)
 })
 
-test("a chat on a flow that takes no model moves to a fresh run when its model changes", async () => {
+test("a chat on a flow whose model input takes no connection keeps its model: a switch is refused", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { files: { "shared/flows/chat.yaml": MODELLESS_CHAT_FLOW } })
-  fake.script({ content: "on one" }, { content: "on two" })
+  fake.script({ content: "on one" }, { content: "still one" })
   const s = await start(h)
   await tell(h, s.id, "first-turn-text")
-  await h.harness.setModel(s.id, OFFICE, "stub-2")
-  expect(await tell(h, s.id, "b")).toBe("on two")
-  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "stub-2"])
+  const refused = await rejection(h.harness.setModel(s.id, OFFICE, "stub-2"))
+  expect(refused).toMatchObject({ status: 409, code: "model_fixed" })
+  expect(picked(h.store.getSession(s.id)!)).toEqual([OFFICE, null, null])
+  expect(await tell(h, s.id, "b")).toBe("still one")
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "stub"])
   const runs = h.store.getSession(s.id)!.run_ids
-  expect(runs).toHaveLength(2)
-  expect(recordOf(h, s.id)).toEqual([OFFICE, "stub-2"])
-  expect(JSON.stringify(fake.requests()[1]!.messages)).toContain("first-turn-text")
+  expect(runs).toHaveLength(1)
   expect(runs.flatMap((runId) => modelActions(h, runId))).toEqual([])
 })
 
@@ -729,7 +731,7 @@ test("a chat moved from a priced model to an unpriced one is partly unpriced, at
   expect(h.store.getSession(s.id)).toMatchObject({ cost: 0.1, unpriced: "some" })
 })
 
-test("a switch to another connection takes effect on the next turn with a fresh run", async () => {
+test("a switch to another connection takes effect on the next turn, in the same run", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
   fake.script({ content: "on one" }, { content: "on five" })
@@ -741,13 +743,33 @@ test("a switch to another connection takes effect on the next turn with a fresh 
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
   expect(await tell(h, s.id, "b")).toBe("on five")
   expect(fake.requests().at(-1)!.model).toBe("stub-5")
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
   expect(recordOf(h, s.id)).toEqual(["second", "stub-5"])
-  // The fresh run's seeded history carried it over.
+  // The run's history goes with it, and the switch is the person's action in it.
   expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("first-turn-text")
+  const actions = modelActions(h, h.store.getSession(s.id)!.run_ids[0]!).map(([, model]) => model)
+  expect(actions).toEqual(["stub-5"])
 })
 
-test("a side chat switched to another connection keeps its link to the card's run in its fresh run", async () => {
+test("a chat whose connection is removed while it rests, then switched to another, goes on in its run there", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2", third: "stub-3" } })
+  fake.script({ content: "on two" }, { content: "on three" })
+  const s = await start(h, { connection: "second" })
+  expect(await tell(h, s.id, "first-turn-text")).toBe("on two")
+  await h.office.connections.remove("second")
+  await h.harness.setModel(s.id, "third", "stub-3")
+  // The next turn binds only the connection it runs on, never the removed one the turns before it used: no fault.
+  expect(await tell(h, s.id, "b")).toBe("on three")
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub-2", "stub-3"])
+  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("first-turn-text")
+  const stored = h.store.getSession(s.id)!
+  expect([stored.run_ids.length, stored.model_note, errors(h, s.id)]).toEqual([1, null, []])
+  // On the connection's own model, which is stored as null.
+  expect(recordOf(h, s.id)).toEqual(["third", null])
+})
+
+test("a side chat switched to another connection stays in its run, linked to the card's run", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" }, questions: true })
   fake.script(ASK_QUESTION, { content: "Quota." }, { content: "Per hour." })
@@ -758,16 +780,12 @@ test("a side chat switched to another connection keeps its link to the card's ru
   expect(await tell(h, opened.id, "how often?")).toBe("Per hour.")
   expect(fake.requests().at(-1)!.model).toBe("stub-5")
   const runs = h.store.getSession(opened.id)!.run_ids
-  expect(runs).toHaveLength(2)
-  // The office's record links the fresh run to the card's run and node as it did the first.
+  expect(runs).toHaveLength(1)
   const linked = (runId: string) => {
     const link = h.store.runLink(runId)
     return link && [link.parentRunId, link.parentNodeId, link.kind]
   }
-  expect(runs.map(linked)).toEqual([
-    [q.run_id, q.node_id, "side_chat"],
-    [q.run_id, q.node_id, "side_chat"],
-  ])
+  expect(runs.map(linked)).toEqual([[q.run_id, q.node_id, "side_chat"]])
   expect(h.store.childRuns([q.run_id]).get(q.run_id)).toEqual([...runs].sort())
 })
 
@@ -818,14 +836,14 @@ test(
     expect(read!.model).toBe("stub")
     expect(userTexts(read!).at(-1)).toContain("steered-1")
     expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
-    // The next message, which no reply reads, moves to the fresh run and reaches the new model once.
+    // The next message, which no reply reads, reaches the new model once, in the same run.
     expect(await tell(h, s.id, "queued-1")).toBe("on two")
     const requests = fake.requests()
     expect(requests.at(-1)!.model).toBe("stub-2")
     expect(requests.filter((r) => JSON.stringify(r.messages).includes("queued-1"))).toEqual([requests.at(-1)!])
     expect(userTexts(requests.at(-1)!).at(-1)).toContain("queued-1")
     expect(statuses.filter((st) => st === "ending" || st === "ended")).toEqual([])
-    expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+    expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
   },
 )
 
@@ -918,21 +936,19 @@ test("set model to the connections own model stores null", async () => {
   expect(picked(await h.harness.setModel(s.id, "office", "stub-2"))).toEqual(["office", "stub-2", null])
 })
 
-test("a new actor after a switch starts a fresh run with the woken note", async () => {
+test("a new actor after a switch to another connection wakes the run there", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "on two" })
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
   const s = await start(h)
   const old = h.store.getSession(s.id)!.run_ids
   await h.harness.setModel(s.id, "second", "stub-2")
-  // The office stopped and started again: its next message wakes the chat on the new model.
+  // The office stopped and started again: its next message wakes the chat on the new connection.
   await h.reopen()
   expect(await tell(h, s.id, "b")).toBe("on two")
   const stored = h.store.getSession(s.id)!
-  expect(stored.run_ids).toHaveLength(2)
-  expect(old).not.toContain(stored.run_ids.at(-1))
-  expect(recordOf(h, s.id)[0]).toBe("second")
-  expect(stored.model_note).toBe(WOKEN_NOTE)
+  expect([stored.run_ids, stored.model_note]).toEqual([old, null])
+  expect(recordOf(h, s.id)).toEqual(["second", null])
   expect(fake.requests().at(-1)!.model).toBe("stub-2")
 })
 
@@ -959,13 +975,18 @@ function alive(pid: number): boolean {
   }
 }
 
-test("a switch closes the parked worker", async () => {
-  const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" } })
+test("a switch to another connection keeps the parked worker until the next turn, which runs there in the same run", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
+  fake.script({ content: "on five" })
   const s = await start(h)
+  const runs = h.store.getSession(s.id)!.run_ids
   const pid = await parkedPid(h, s.id)
   await h.harness.setModel(s.id, "second", "stub-5")
-  expect(h.registry.get(s.id)).toBeUndefined()
-  await waitFor(() => !alive(pid), { what: "the parked worker to exit" })
+  expect(h.registry.get(s.id)?.pid).toBe(pid)
+  expect(await tell(h, s.id, "b")).toBe("on five")
+  expect(fake.requests().map((r) => r.model)).toEqual(["stub-5"])
+  expect(h.store.getSession(s.id)!.run_ids).toEqual(runs)
 })
 
 test("a switch to the same pick keeps the parked worker", async () => {
@@ -977,17 +998,20 @@ test("a switch to the same pick keeps the parked worker", async () => {
   expect(alive(pid)).toBe(true)
 })
 
-test("a reply that finishes after a switch doesnt park its worker", async () => {
+test("a reply that finishes after a switch parks its worker, which runs the next turn on the new connection", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
-  fake.script({ content: "Done on one.", hold: 30 })
+  fake.script({ content: "Done on one.", hold: 30 }, { content: "on two" })
   const s = await start(h)
   await h.harness.prompt(s.id, "a")
   await fake.waitForRequests(1)
   await h.harness.setModel(s.id, "second", "stub-2")
   fake.release()
   await waitFor(() => texts(h, s.id).at(-1) === "Done on one." && status(h, s.id) === "idle", { what: "the reply" })
-  await waitFor(() => h.registry.get(s.id) === undefined, { what: "the worker to exit" })
+  await parkedPid(h, s.id)
+  expect(await tell(h, s.id, "b")).toBe("on two")
+  expect(fake.requests().map((r) => r.model)).toEqual(["stub", "stub-2"])
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
 })
 
 test("a switch while the run hasn't answered the last one tells it the newest model, the connection's own included", async () => {
@@ -1013,93 +1037,31 @@ test("a switch while the run hasn't answered the last one tells it the newest mo
   expect(o.office.store.getRun(actor.runId!)?.model).toBeNull()
 })
 
-test("a message after a switch waits for the fresh run", async () => {
+test("a message after a switch to another connection goes to the live run, after the switch", async () => {
   const o = await chatOffice(await fakeLlm(), { connections: { second: "stub-2" } })
   const workers = scriptedWorker(o)
   const sid = await newSession(o)
   const actor = makeActor(o, sid)
   await actor.start()
   const first = actor.runId!
-  const old = workers[0]!
+  const worker = workers[0]!
+  // The chat's run may use every connection of the office.
+  expect(worker.job.allow_connections).toEqual([OFFICE, "second"])
   await actor.setModel("second", "stub-5")
   const sent = actor.prompt("hi")
   await drained(actor)
-  // The live worker would take it at its turn, on the old model.
-  expect(old.deliveries).toEqual([])
-  old.handlers.result(old.worker, waitingResult(first))
-  old.handlers.exited(old.worker, 0)
-  await waitFor(() => workers.length === 2, { what: "the fresh run's worker" })
-  const fresh = workers[1]!
-  expect(fresh.job.kind).toBe("chat")
-  // On second's own config, starting on stub-5.
-  expect([fresh.job.llm_config?.model, fresh.job.inputs.model]).toEqual(["stub-2", { provider: "vllm", model: "stub-5" }])
-  expect(fresh.job.deliver.map((d) => d.op)).toEqual(["send"])
-  fresh.handlers.deliverReply(fresh.worker, { type: "deliver_reply", id: fresh.job.deliver[0]!.id, seq: 3 })
-  expect(await sent).toBe("queued")
-  expect(o.office.store.getRun(first)?.endReason).toBe(NEW_MODEL)
-  expect(session(o, sid).run_ids).toEqual([first, fresh.job.run_id])
-})
-
-test("messages held after a switch keep their order", async () => {
-  const o = await chatOffice(await fakeLlm(), { connections: { second: "stub-2" } })
-  const workers = scriptedWorker(o)
-  const sid = await newSession(o)
-  const actor = makeActor(o, sid)
-  await actor.start()
-  const first = actor.runId!
-  const old = workers[0]!
-  // Sent to the live worker before the switch: its reply runs on the old model.
-  const one = actor.prompt("one")
-  await waitFor(() => old.deliveries.length === 1, { what: "the first message" })
-  old.handlers.deliverReply(old.worker, { type: "deliver_reply", id: old.deliveries[0]!.id, seq: 2 })
-  await one
-  await actor.setModel("second", "stub-5")
-  const two = actor.prompt("two")
-  await drained(actor)
-  old.handlers.event(old.worker, { type: "event", name: "NodeStarted", data: { node_id: "chat#0/reply" } })
-  // While a message is held, a later one is held too, though a reply runs.
-  const three = actor.prompt("three")
-  await drained(actor)
-  expect(old.deliveries.map((d) => d.op)).toEqual(["send"])
-  old.handlers.result(old.worker, waitingResult(first))
-  old.handlers.exited(old.worker, 0)
-  await waitFor(() => workers.length === 2, { what: "the fresh run's worker" })
-  const fresh = workers[1]!
-  const said = fresh.job.deliver.map((d) => JSON.stringify(d.op === "send" ? d.event : d.op))
-  expect(said).toHaveLength(2)
-  expect(said[0]).toContain('"two"')
-  expect(said[1]).toContain('"three"')
-  fresh.job.deliver.forEach((d, i) => {
-    fresh.handlers.deliverReply(fresh.worker, { type: "deliver_reply", id: d.id, seq: 3 + i })
-  })
-  expect([await two, await three]).toEqual(["queued", "queued"])
-})
-
-test("end after a held message holds its close for the fresh run", async () => {
-  const o = await chatOffice(await fakeLlm(), { connections: { second: "stub-2" } })
-  const workers = scriptedWorker(o)
-  const sid = await newSession(o)
-  const actor = makeActor(o, sid)
-  await actor.start()
-  const first = actor.runId!
-  const old = workers[0]!
-  await actor.setModel("second", "stub-5")
-  const sent = actor.prompt("hi")
-  await actor.end()
-  expect(old.deliveries).toEqual([])
-  old.handlers.result(old.worker, waitingResult(first))
-  old.handlers.exited(old.worker, 0)
-  await waitFor(() => workers.length === 2, { what: "the fresh run's worker" })
-  const fresh = workers[1]!
-  expect(fresh.job.deliver.map((d) => d.op)).toEqual(["send", "close", "close"])
-  fresh.job.deliver.forEach((d, i) => {
-    fresh.handlers.deliverReply(fresh.worker, { type: "deliver_reply", id: d.id, seq: 3 + i })
+  const sends = worker.deliveries.map((d) => (d.op === "send" ? [d.inbox, JSON.stringify(d.event)] : [d.op]))
+  expect(sends.map(([inbox]) => inbox)).toEqual(["queued", "messages"])
+  expect(sends[0]![1]).toContain('"tool":"/model"')
+  expect(sends[0]![1]).toContain('{"connection":"second","model":"stub-5","reasoning":null}')
+  expect(sends[1]![1]).toContain('"hi"')
+  worker.deliveries.forEach((d, i) => {
+    worker.handlers.deliverReply(worker.worker, { type: "deliver_reply", id: d.id, seq: 2 + i })
   })
   expect(await sent).toBe("queued")
-  const done = { type: "result", status: "succeeded", run_id: fresh.job.run_id, output: null, failure: null }
-  fresh.handlers.result(fresh.worker, done)
-  fresh.handlers.exited(fresh.worker, 0)
-  await waitFor(() => status(o, sid) === "ended", { what: "the end" })
+  expect(workers).toHaveLength(1)
+  expect(session(o, sid).run_ids).toEqual([first])
+  expect(o.office.store.getRun(first)).toMatchObject({ connection: "second", model: "stub-5", endReason: null })
 })
 
 test("a switch right after start runs the first turn on the new model", async () => {
@@ -1110,7 +1072,7 @@ test("a switch right after start runs the first turn on the new model", async ()
   await h.harness.setModel(s.id, "second", "stub-5")
   expect(await tell(h, s.id, "hi")).toBe("on five")
   expect(fake.requests().map((r) => r.model)).toEqual(["stub-5"])
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
   expect(recordOf(h, s.id)).toEqual(["second", "stub-5"])
 })
 
@@ -1125,130 +1087,40 @@ async function asking(h: Harness) {
   return { s, q }
 }
 
-test("a switch while ask user waits starts the fresh run and the answer is refused", async () => {
+test("a switch to another connection while ask user waits keeps the question open, and the turn after the answer runs there", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
-  fake.script(ASK_QUESTION, { content: "on five" })
+  fake.script(ASK_QUESTION, { content: "answered on one" }, { content: "on five" })
   const { s, q } = await asking(h)
-  const first = h.store.getSession(s.id)!.run_ids[0]!
   await h.harness.setModel(s.id, "second", "stub-5")
-  // At once, or at the end of the run call that asked, if the actor hadn't handled it yet.
-  await waitFor(() => h.store.getQuestion(q.id)?.status === "stale", { what: "the question to go stale" })
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
-  expect(h.store.getRun(first)?.endReason).toBe(NEW_MODEL)
-  await waitFor(() => status(h, s.id) === "idle", { what: "the fresh run at its turn" })
-  const refused = await rejection(h.harness.answer(q.id, "A", "option"))
-  expect([refused.status, refused.code]).toEqual([409, "not_open"])
+  expect(h.store.getQuestion(q.id)?.status).toBe("open")
+  expect(status(h, s.id)).toBe("waiting")
+  await h.harness.answer(q.id, "A", "option")
+  await waitFor(() => texts(h, s.id).at(-1) === "answered on one" && status(h, s.id) === "idle", { what: "the answer" })
   expect(await tell(h, s.id, "b")).toBe("on five")
-  expect(fake.requests().at(-1)!.model).toBe("stub-5")
+  // The asking reply goes on on the model it started on.
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "stub", "stub-5"])
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
 })
 
-test("a reply switched while it runs that then asks has its question go stale and the answer refused", async () => {
+test("over the cap a switch with a question open takes the answer, and after a raise the run goes on there", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
-  fake.script({ ...ASK_QUESTION, hold: 30 }, { content: "on five" })
-  const s = await start(h)
-  await h.harness.prompt(s.id, "hi")
-  await fake.waitForRequests(1)
-  await replyRunning(h)
-  const first = h.store.getSession(s.id)!.run_ids[0]!
-  await h.harness.setModel(s.id, "second", "stub-5")
-  fake.release()
-  // The asking run call ends after the switch, so the run is replaced and its question goes stale at once.
-  const asked = () => h.store.listQuestions({ sessionId: s.id, source: "ask_question" })
-  await waitFor(() => asked()[0]?.status === "stale", { what: "the question to go stale" })
-  const q = asked()[0]!
-  expect(fake.requests().map((r) => r.model)).toEqual(["stub"])
-  expect(h.store.getRun(first)?.endReason).toBe(NEW_MODEL)
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
-  await waitFor(() => status(h, s.id) === "idle", { what: "the fresh run at its turn" })
-  const refused = await rejection(h.harness.answer(q.id, "A", "option"))
-  expect([refused.status, refused.code]).toEqual([409, "not_open"])
-  expect(await tell(h, s.id, "b")).toBe("on five")
-  expect(fake.requests().at(-1)!.model).toBe("stub-5")
-})
-
-test.each([false, true])(
-  "a switch back after a refused answer doesnt hang the chat [restart %p]",
-  async (restart) => {
-    const fake = await fakeLlm()
-    const h = await makeHarness(fake, { connections: { second: "stub-2" } })
-    fake.script(ASK_QUESTION, { content: "back on one" })
-    const { s, q } = await asking(h)
-    await h.harness.setModel(s.id, "second", "stub-5")
-    await waitFor(() => status(h, s.id) === "idle", { what: "the fresh run at its turn" })
-    expect((await rejection(h.harness.answer(q.id, "A", "option"))).code).toBe("not_open")
-    if (restart) await h.reopen()
-    await h.harness.setModel(s.id, "office", "stub")
-    expect(await tell(h, s.id, "b")).toBe("back on one")
-    expect(fake.requests().at(-1)!.model).toBe("stub")
-    expect(h.store.getSession(s.id)!.run_ids).toHaveLength(3)
-  },
-)
-
-test("over the cap a switch with a question open waits for a raise", async () => {
-  const fake = await fakeLlm()
-  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
-  fake.script(ASK_QUESTION, { content: "on five" })
+  fake.script(ASK_QUESTION, { content: "A it is." }, { content: "on five" })
   const { s, q } = await asking(h)
   // Over the company's $5 cap.
   h.store.updateSession(s.id, { cost: 6 })
   await h.harness.setModel(s.id, "second", "stub-5")
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
-  expect(h.store.getQuestion(q.id)?.status).toBe("open")
-  const refused = await rejection(h.harness.answer(q.id, "A", "option"))
-  expect([refused.status, refused.code]).toEqual([409, "not_open"])
-  expect(h.store.getQuestion(q.id)?.status).toBe("open")
-  await h.harness.setCostCap(s.id, 10, { by: CEO })
-  await waitFor(() => h.store.getQuestion(q.id)?.status === "stale" && status(h, s.id) === "idle", {
-    what: "the fresh run after the raise",
-  })
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
-  expect(await tell(h, s.id, "b")).toBe("on five")
-  expect(fake.requests().at(-1)!.model).toBe("stub-5")
-})
-
-test("over the cap a switch back lets the run take its answer and what was sent meanwhile", async () => {
-  const fake = await fakeLlm()
-  const h = await makeHarness(fake, { connections: { second: "stub-2", third: "stub-3" } })
-  fake.script(ASK_QUESTION, { content: "A it is." })
-  const { s, q } = await asking(h)
-  h.store.updateSession(s.id, { cost: 6 })
-  await h.harness.setModel(s.id, "second", "stub-5")
-  // To the run it was switched from, as it is through a switch to another connection.
-  expect(await h.harness.prompt(s.id, "and b?")).toBe("queued")
-  await h.harness.setModel(s.id, "third", "stub-3")
-  expect((await rejection(h.harness.answer(q.id, "A", "option"))).code).toBe("not_open")
-  // The run's own pick again: it goes on.
-  await h.harness.setModel(s.id, "office", "stub")
   expect((await h.harness.answer(q.id, "A", "option")).status).toBe("answered")
   await waitFor(() => h.store.getQuestion(q.id)?.status === "consumed" && !running(h.registry, s.id), {
     what: "the run to take the answer",
   })
   expect(fake.requests()).toHaveLength(1)
-  expect(texts(h, s.id, "user")).toEqual(["hi", "and b?"])
   await h.harness.setCostCap(s.id, 10, { by: CEO })
   await waitFor(() => texts(h, s.id).includes("A it is.") && status(h, s.id) === "idle", { what: "the reply" })
+  expect(await tell(h, s.id, "b")).toBe("on five")
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "stub", "stub-5"])
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
-  expect(fake.requests().at(-1)!.model).toBe("stub")
-})
-
-test("a message no worker could take after a switch over the cap goes with the next run call, after a switch back", async () => {
-  const fake = await fakeLlm()
-  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
-  fake.script(ASK_QUESTION, { content: "A it is." })
-  const { s, q } = await asking(h)
-  h.store.updateSession(s.id, { cost: 6 })
-  await h.harness.setModel(s.id, "second", "stub-5")
-  h.failNextSpawn()
-  expect(await h.harness.prompt(s.id, "and b?")).toBe("queued")
-  await h.harness.setModel(s.id, "office", "stub")
-  expect(texts(h, s.id, "user")).toEqual(["hi"])
-  await h.harness.answer(q.id, "A", "option")
-  await waitFor(() => h.store.getQuestion(q.id)?.status === "consumed" && !running(h.registry, s.id), {
-    what: "the run to take the answer",
-  })
-  expect(texts(h, s.id, "user")).toEqual(["hi", "and b?"])
 })
 
 test("a session that fails before its fresh run starts leaves no card of the run it replaced open", async () => {
@@ -1256,56 +1128,54 @@ test("a session that fails before its fresh run starts leaves no card of the run
   const h = await makeHarness(fake)
   fake.script(ASK_QUESTION)
   const { s, q } = await asking(h)
-  await resave(h, fake)
-  // The fresh run is stored, and its worker never starts; nor does End's.
-  h.failNextSpawn()
-  await rejection(h.harness.prompt(s.id, "b"))
+  await relogin(h, fake)
+  // End's run call finds its run can't move to the new login, so a fresh run replaces it, whose worker never starts.
+  h.afterSpawn(() => h.afterSpawn(() => h.failNextSpawn()))
+  await h.harness.end(s.id).catch(() => {})
+  await waitFor(() => status(h, s.id) === "failed", { what: "the session to fail" })
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
-  h.failNextSpawn()
-  await rejection(h.harness.end(s.id))
-  expect([status(h, s.id), h.store.getQuestion(q.id)!.status]).toEqual(["failed", "stale"])
+  // The old run took End's close, which closed its question, before it stopped on the name.
+  expect(h.store.getQuestion(q.id)!.status).toBe("consumed")
 })
 
-test("an answer after the connection was saved again starts the fresh run and is refused", async () => {
+test("an answer after the connection was saved again goes to its run, which moves to the new key", async () => {
   const fake = await fakeLlm()
-  const h = await makeHarness(fake)
-  fake.script(ASK_QUESTION, { content: "on the new key" })
+  const h = await makeHarness(fake, { llmConfig: { ...LLM_CONFIG, api_key: "sk-test-old-0000" } })
+  fake.script(ASK_QUESTION, { content: "answered" }, { content: "on the new key" })
   const { s, q } = await asking(h)
   await resave(h, fake)
-  const refused = await rejection(h.harness.answer(q.id, "A", "option"))
-  expect([refused.status, refused.code]).toEqual([409, "not_open"])
-  expect(h.store.getQuestion(q.id)?.status).toBe("stale")
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
-  await waitFor(() => status(h, s.id) === "idle", { what: "the fresh run at its turn" })
+  expect((await h.harness.answer(q.id, "A", "option")).status).toBe("answered")
+  await waitFor(() => texts(h, s.id).at(-1) === "answered" && status(h, s.id) === "idle", { what: "the answer" })
   expect(await tell(h, s.id, "b")).toBe("on the new key")
+  expect(h.store.getSession(s.id)!).toMatchObject({ run_ids: [expect.any(String)], model_note: null })
+  expect(fake.authorizations()).toEqual(["Bearer sk-test-old-0000", "Bearer sk-new-key-3f1a", "Bearer sk-new-key-3f1a"])
+  expect(errors(h, s.id)).toEqual([])
 })
 
-test("a typed reply after the connection was saved again goes to the fresh run as a message", async () => {
+test("a chat whose connection was added again as another kind of login goes on in a fresh run, its note saying why", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
-  fake.script(ASK_QUESTION, { content: "got it" })
-  const { s, q } = await asking(h)
-  await resave(h, fake)
-  const n = texts(h, s.id).length
-  expect(await h.harness.prompt(s.id, "A please")).toBe("queued")
-  await waitFor(() => texts(h, s.id).length > n && status(h, s.id) === "idle", { what: "the reply" })
-  expect(texts(h, s.id).at(-1)).toBe("got it")
-  expect(h.store.getQuestion(q.id)?.status).toBe("stale")
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
-  expect(userTexts(fake.requests().at(-1)!).at(-1)).toContain("A please")
-})
-
-test("a stored answer that never reached its run loses its answer when a fresh run replaces the run", async () => {
-  const fake = await fakeLlm()
-  const h = await makeHarness(fake)
-  fake.script(ASK_QUESTION, { content: "fresh" })
-  const { s, q } = await asking(h)
-  // Stored with no complete sent, as when the answer's spawn failed or the office died first.
-  h.store.answerQuestion(q.id, "A", "text", "office")
-  await resave(h, fake)
-  expect(await tell(h, s.id, "b")).toBe("fresh")
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
-  expect(h.store.getQuestion(q.id)?.status).toBe("stale")
+  fake.script({ content: "on one" }, { api: "responses", content: "on openai" })
+  const s = await start(h)
+  await tell(h, s.id, "first-turn-text")
+  await relogin(h, fake)
+  // The turn took the message, then stopped on the name: the fresh run's history ends before it.
+  await h.harness.prompt(s.id, "lost-turn-text")
+  await waitFor(() => h.store.getSession(s.id)!.run_ids.length === 2 && status(h, s.id) === "idle", {
+    what: "the fresh run",
+  })
+  const stored = h.store.getSession(s.id)!
+  const [old, fresh] = stored.run_ids.map((runId) => h.store.getRun(runId)!)
+  expect([old!.endReason, fresh!.replacesRunId]).toEqual([REBIND_REFUSED, old!.runId])
+  expect(stored.model_note).toBe(reboundNote(OFFICE, "rebind.provider", true))
+  expect(stored.model_note).toContain("connection 'office' holds another kind of login now")
+  expect(h.logs).toContain(`session ${s.id}: its run can't move to connection "office" (rebind.provider)`)
+  expect(await tell(h, s.id, "again-turn-text")).toBe("on openai")
+  // The fresh run's seeded history carried the conversation over.
+  const asked = JSON.stringify(fake.requests().at(-1)!.input)
+  expect(asked).toContain("first-turn-text")
+  expect(asked).toContain("again-turn-text")
+  expect(errors(h, s.id)).toEqual([])
 })
 
 // Subscriptions.
@@ -1321,16 +1191,12 @@ test("a subscription chat runs on its own sign in without a key", async () => {
   const [job] = h.jobs
   const [env] = envs
   expect(h.jobs).toHaveLength(1)
-  // The job names the office's store and its connections; the sign-in stays in the store.
-  // Only its own: an agent of its flow that names another connection fails.
-  expect([job!.connections, job!.allow_connections]).toEqual([h.office.connections.store.path, ["chatgpt"]])
-  // With the reasoning summary every run on OpenAI asks for.
-  expect(job!.llm_config).toEqual({
-    connection: "chatgpt",
-    provider: "openai",
-    model: "gpt-sub",
-    openai: { reasoning: { summary: "auto" } },
-  })
+  // The job names the office's store and its connections; the sign-in stays in the store. A chat may use every
+  // connection its person may switch to.
+  expect([job!.connections, job!.allow_connections]).toEqual([h.office.connections.store.path, [OFFICE, "chatgpt"]])
+  // Its choice carries the reasoning summary every run on OpenAI asks for, and the run's own config none.
+  expect(job!.llm_config).toEqual({ connection: "chatgpt", provider: "openai", model: "gpt-sub" })
+  expect(job!.inputs.model).toEqual({ connection: "chatgpt", model: "gpt-sub", reasoning: { summary: "auto" } })
   for (const text of [JSON.stringify(env), JSON.stringify(job!.llm_config), h.logs.join("\n")]) {
     expect(text).not.toContain(ACCESS)
     expect(text).not.toContain(REFRESH)

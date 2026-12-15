@@ -16,9 +16,11 @@ export const WORKER_STOPPED = "worker stopped"
 export const COULDNT_START = "couldn't start"
 export const COULDNT_RESUME = "couldn't resume"
 export const OFFICE_STOPPED = "the office stopped"
-export const OFFICE_REPLACED = "the office stopped; a fresh run replaced it"
 export const WORKER_REPLACED = "its worker stopped; a fresh run replaced it"
-export const NEW_MODEL = "replaced by a fresh run on the new model"
+/** A chat's run whose connection is gone: a fresh run on the chat's connection now replaced it. */
+export const CONNECTION_LOST = "its connection is gone; a fresh run replaced it"
+/** A chat's run that couldn't move to its connection as it is now (yian refused the rebind). */
+export const REBIND_REFUSED = "its connection is another login now, which it can't move to; a fresh run replaced it"
 export const CARD_CLOSED = "its card closed while it wasn't running"
 export const SIDE_OPEN_FAILED = "its side chat open failed before a message reached it"
 export const BAD_OUTPUT = "bad output"

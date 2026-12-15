@@ -17,7 +17,7 @@ import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { type LiveCalls, Transcript } from "../../../src/features/chat/transcript.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
 import { formatAnswer } from "../../../src/runtime/questions/format.ts"
-import { COULDNT_RESUME, COULDNT_START, OFFICE_REPLACED } from "../../../src/runtime/runs/outcomes.ts"
+import { COULDNT_RESUME, COULDNT_START, OFFICE_STOPPED, REBIND_REFUSED } from "../../../src/runtime/runs/outcomes.ts"
 import { SCHEMA } from "../../../src/runtime/runs/reader.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
@@ -51,7 +51,7 @@ import {
   noWorkersLeft,
   reopen,
   replyRunning,
-  resave,
+  relogin,
   running,
   say,
   scriptedWorker,
@@ -1027,7 +1027,7 @@ test("a restart settles the answers of a session that finished as the office sto
   await handlers.toolCall(worker, "company", "ask_question", ASKED, callId)
   const q = h.store.getQuestionByCall(callId)!
   await h.harness.answer(q.id, "A", "text")
-  await h.harness.abandon(sid, OFFICE_REPLACED)
+  await h.harness.abandon(sid, OFFICE_STOPPED)
   // Its worker had the answer, and never said whether the run took it.
   expect([status(h, sid), h.store.getQuestion(q.id)!.status]).toEqual(["ended", "answered"])
   await h.reopen()
@@ -1052,9 +1052,14 @@ test("restore fails a live session that never got a run", async () => {
   expect(status(o, sid)).toBe("idle")
 })
 
-test("a restart on a changed connection carries history", async () => {
+test("a restart on a login of another kind carries history", async () => {
   const fake = await fakeLlm()
-  fake.script({ content: "one" }, { content: "lost", hold: true }, { content: "two" }, { content: "three" })
+  fake.script(
+    { content: "one" },
+    { content: "lost", hold: true },
+    { api: "responses", content: "two" },
+    { api: "responses", content: "three" },
+  )
   const o = await chatOffice(fake)
   const { actor: first, sid } = await startActor(o)
   expect(await say(o, first, sid, "a")).toBe("one")
@@ -1062,16 +1067,18 @@ test("a restart on a changed connection carries history", async () => {
   await heldReply(fake, first, "b")
   const actor = await stopMidReply(o, first)
   fake.release()
-  // Another connection took the office's name while it was down: the run's record no longer gives what it ran on.
-  await resave(o, fake)
+  // Another kind of login took the office's name while it was down: the run can't move to it.
+  await relogin(o, fake)
   const before = o.kinds.length
   await actor.restore()
-  expect(o.kinds.slice(before)).toEqual(["chat"])
+  // The fresh run is recorded before its job is spawned.
+  await waitFor(() => session(o, sid).run_ids.length === 2 && o.kinds.length - before === 3, { what: "the fresh run" })
+  expect(o.kinds.slice(before)).toEqual(["advance", "advance", "chat"])
   expect(session(o, sid).run_ids).toEqual([old, actor.runId!])
-  expect(o.office.store.getRun(old)?.endReason).toBe(OFFICE_REPLACED)
+  expect(o.office.store.getRun(old)?.endReason).toBe(REBIND_REFUSED)
   await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "the fresh run at its turn" })
   await say(o, actor, sid, "c")
-  expect(lastAsked(fake, "one")).toBe(true)
+  expect(JSON.stringify(fake.requests().at(-1)?.input ?? [])).toContain("one")
 })
 
 test("a resume refused after a tool spec change carries history", async () => {

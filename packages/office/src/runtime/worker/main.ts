@@ -724,9 +724,9 @@ function spentFields(error: unknown): Partial<Spent> {
  * is answered. After it the worker keeps applying and answering deliveries until the office closes its side
  * (or `linger` ms pass). A run's result is `{type: "result", status, run_id, output, failure, waits}`, or, for an
  * advance yian refused before it appended anything, `{type: "result", status: "not_resumed", run_id, error_type}`
- * (and `rebind_refused`, the code of a refused rebind); an
- * advance or delivery job whose log is gone or can't be read sends that result with `unreadable: true`, and refuses its
- * deliveries, as does one whose log ends inside its run start (`error_type: "unstarted"`).
+ * (and `rebind_refused`, the code of a refused rebind); an advance or delivery job whose log is gone or can't be read
+ * sends that result with `unreadable: true`, and refuses its deliveries, as does one whose log ends inside its run
+ * start (`error_type: "unstarted"`).
  * If the office closes the channel before the job finished, `exit` is called with `EXIT_ORPHANED`: nobody can answer
  * a question or read the result.
  *
@@ -899,9 +899,10 @@ async function serveJob(
  *  hasn't finished. An advance job applies the deliveries the run can take now, then moves the run on from its log with
  *  yian's `advance` (or, with `advance: false`, only delivers); when yian refuses the advance before appending
  *  anything, the fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's `rebind_refused`
- *  code, and the deliveries still held are refused `not_started`; so are they when the run's log is gone or can't be read, with `unreadable: true`, and when it ends
- *  inside its run start, with `error_type: "unstarted"` and `unreadable: true`. Either way, the office's gate decides
- *  each tool call the run's agents make before it runs (`gateHook`). */
+ *  code, and the deliveries still held are refused `not_started`; so are they when the run's log is gone or can't be
+ *  read, with `unreadable: true`, and when it ends inside its run start, with `error_type: "unstarted"` and
+ *  `unreadable: true`. Either way, the office's gate decides each tool call the run's agents make before it runs
+ *  (`gateHook`). */
 async function runJob(
   job: Job,
   channel: Channel,

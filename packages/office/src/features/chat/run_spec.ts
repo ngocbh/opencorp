@@ -583,15 +583,15 @@ export function sopSpec({
  *
  * A new chat starts with an empty history at `turns`, the session's turns so far, and on `model`, the flow's `model`
  * input when it takes one (its `/model` choice; left out when undefined); with a `seed` (the run it replaces) the
- * worker replaces the empty `summary` and `history` with that run's. An SOP thread's run (`spec.chat` null) starts with `spec.inputs` and
- * `model` alone, and never from a seed. No job carries `spec.parent`, which the session actor records as the run's
- * link. Every job names `spec.memories`, which the worker binds on every run call, and as writable those
- * `spec.writes` binds for `runId`. With `keep`, the worker stays parked after a run call that leaves the run waiting,
- * for the run's next job. Its background calls' labels avoid `spec.labels` and `signers`, the labels others sign the
- * run's inboxes with as it starts. The run's model calls go through the connections in the store at `store` it may
- * use, `allow` when given, else only `llmConfig`'s (`connectionFields`); a job whose run calls no model gets a null
- * `store`, and so no connections. With `rebind`, an advance moves the names it lists to the connections they name now
- * (yian's `rebind`). Throws `JobError`, whose message holds no value, when a field is invalid.
+ * worker replaces the empty `summary` and `history` with that run's. An SOP thread's run (`spec.chat` null) starts
+ * with `spec.inputs` and `model` alone, and never from a seed. No job carries `spec.parent`, which the session actor
+ * records as the run's link. Every job names `spec.memories`, which the worker binds on every run call, and as
+ * writable those `spec.writes` binds for `runId`. With `keep`, the worker stays parked after a run call that leaves
+ * the run waiting, for the run's next job. Its background calls' labels avoid `spec.labels` and `signers`, the labels
+ * others sign the run's inboxes with as it starts. The run's model calls go through the connections in the store at
+ * `store` it may use, `allow` when given, else only `llmConfig`'s (`connectionFields`); a job whose run calls no model
+ * gets a null `store`, and so no connections. With `rebind`, an advance moves the names it lists to the connections
+ * they name now (yian's `rebind`). Throws `JobError`, whose message holds no value, when a field is invalid.
  */
 export function chatJob(
   spec: RunSpec,

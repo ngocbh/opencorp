@@ -90,8 +90,8 @@ export function flowShape(flow: ComposedFlow): FlowShape {
   return { inputs, memories, inboxes, message, steer: steerInboxes(flow.compiled as unknown as Compiled, top), choice }
 }
 
-/** The `/model` choice a `model` input of `type` takes: a record with a `connection` field takes a connection's, one
- *  with `provider` and `model` fields a provider's; anything else none. */
+/** The `/model` choice a `model` input of `type` takes: a record with `connection` and `model` fields takes a
+ *  connection's, one with `provider` and `model` fields a provider's; anything else none. */
 function choiceOf(type: Type | undefined): ModelChoice | null {
   const fields = type?.kind === "object" ? type.fields : undefined
   if (fields?.has("connection") === true && fields.has("model")) return "connection"
