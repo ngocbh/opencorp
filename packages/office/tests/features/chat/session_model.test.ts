@@ -1256,11 +1256,11 @@ test("over the cap a switch back lets the run take its answer and what was sent 
   const { s, q } = await asking(h)
   h.store.updateSession(s.id, { cost: 6 })
   await h.harness.setModel(s.id, "second", "stub-5")
-  // Held for the fresh run the switch needs, as it is through a switch to another connection.
+  // To the run it was switched from, as it is through a switch to another connection.
   expect(await h.harness.prompt(s.id, "and b?")).toBe("queued")
   await h.harness.setModel(s.id, "third", "stub-3")
   expect((await rejection(h.harness.answer(q.id, "A", "option"))).code).toBe("not_open")
-  // The run's own pick again: it goes on, and the message reaches it at once.
+  // The run's own pick again: it goes on.
   await h.harness.setModel(s.id, "office", "stub")
   expect((await h.harness.answer(q.id, "A", "option")).status).toBe("answered")
   await waitFor(() => h.store.getQuestion(q.id)?.status === "consumed" && !running(h.registry, s.id), {
@@ -1274,15 +1274,15 @@ test("over the cap a switch back lets the run take its answer and what was sent 
   expect(fake.requests().at(-1)!.model).toBe("stub")
 })
 
-test("a switch back whose worker can't start keeps what was sent meanwhile for the next run call", async () => {
+test("a message no worker could take after a switch over the cap goes with the next run call, after a switch back", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
   fake.script(ASK_QUESTION, { content: "A it is." })
   const { s, q } = await asking(h)
   h.store.updateSession(s.id, { cost: 6 })
   await h.harness.setModel(s.id, "second", "stub-5")
-  expect(await h.harness.prompt(s.id, "and b?")).toBe("queued")
   h.failNextSpawn()
+  expect(await h.harness.prompt(s.id, "and b?")).toBe("queued")
   await h.harness.setModel(s.id, "office", "stub")
   expect(texts(h, s.id, "user")).toEqual(["hi"])
   await h.harness.answer(q.id, "A", "option")

@@ -37,16 +37,6 @@ function heldFile(part: Part): boolean {
 /** The run's `FileRef` for `file`, a media part's `file` as JSON or as a `FileRef`. */
 const fileRef = (file: unknown) => new FileRef(file as ConstructorParameters<typeof FileRef>[0])
 
-/** `event` without its images whose files are gone from the run whose log is `from`, a note for each ahead of its other
- *  parts, since a chat shows a message's last text as what its person wrote; `event` itself when none is gone. */
-export function noteGone(event: unknown, from: string): unknown {
-  const parts = partsOf(event)
-  const gone = (part: Part) => heldFile(part) && !fs.existsSync(path.join(path.dirname(from), fileRef(part.file).uri))
-  const notes = (parts ?? []).filter(gone).map(() => ({ type: "text", text: GONE }))
-  if (parts === null || notes.length === 0) return event
-  return { ...(event as object), parts: [...notes, ...parts.filter((part) => !gone(part))] }
-}
-
 /**
  * The media of the run at `log`. Each file of another run is copied in once, so a send whose files were copied ahead
  * (`copy`) is stored at once: a delivery applied as the run goes live commits in that tick, before the run can rest.
@@ -108,18 +98,26 @@ export class RunMedia {
 
   /**
    * `event` as the run can hold it, when it is a message: each media part's base64 `data` written into the run's
-   * `media` folder, and its `file`, of the run whose log is `from`, copied in when that is another run. Returns at once
-   * unless a file must still be copied. Throws (or rejects) as yian's writer or copy does.
+   * `media` folder, and its `file`, of the run whose log is `from`, copied in when that is another run. A note stands
+   * for each whose file is gone, ahead of the other parts, since a chat shows a message's last text as what its person
+   * wrote. Returns at once unless a file must still be copied. Throws (or rejects) as yian's writer or copy does.
    */
   store(event: unknown, from: string): Stored | Promise<Stored> {
-    const parts = partsOf(event)
-    if (parts === null) return { event, files: [] }
+    const given = partsOf(event)
+    if (given === null) return { event, files: [] }
+    const gone = given.filter((part) => heldFile(part) && this.#gone(part, from))
+    const parts = [...gone.map(() => ({ type: "text", text: GONE })), ...given.filter((part) => !gone.includes(part))]
     const missing = parts.filter((part) => heldFile(part) && !this.#has(part, from))
     if (missing.length === 0) return this.#stored(event as object, parts)
     return (async () => {
       for (const part of missing) await this.#copyIn(part, from)
       return this.#stored(event as object, parts)
     })()
+  }
+
+  #gone(part: Part, from: string): boolean {
+    if (from !== this.#log && this.#has(part, from)) return false
+    return !fs.existsSync(path.join(path.dirname(from), fileRef(part.file).uri))
   }
 
   #has(part: Part, from: string): boolean {

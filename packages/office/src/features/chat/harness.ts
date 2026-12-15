@@ -265,6 +265,7 @@ export class ChatHarness implements SessionHarness {
       throw new Error("the office has no transcript or live relay")
     }
     this.transcript = office.transcript
+    const stopping = () => this.#stopping
     this.#ctx = {
       store: office.store,
       git: office.git,
@@ -285,6 +286,9 @@ export class ChatHarness implements SessionHarness {
         park: (worker, release) => this.registry.park(worker as Worker, release),
         unpark: (worker) => this.registry.unpark(worker as Worker),
         close: (sessionId, ms) => this.registry.close(sessionId, ms),
+        get closed() {
+          return stopping()
+        },
       },
       keepMs,
       ...(checkTimeoutMs === undefined ? {} : { checkTimeoutMs }),
@@ -1476,7 +1480,9 @@ export class ChatHarness implements SessionHarness {
     // it (a thread still starting with none would be refused).
     const through = LIVE.includes(session.status) ? undefined : live.find((s) => this.#actors.has(s.id))
     const raiser = this.#actor(through?.id ?? sessionId)
-    await raiser.setCostCap(usd)
+    await raiser.setCostCap(usd, (raised) => {
+      for (const s of live) this.#actors.get(s.id)?.capRaising(raised)
+    })
     await Promise.all(
       live
         .filter((s) => s.id !== raiser.sessionId)
@@ -1701,11 +1707,11 @@ export class ChatHarness implements SessionHarness {
     if (handed) return handed.messages(sessionId)
     const session = this.store.getSession(sessionId)
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
-    const runIds = shownRuns(session, this.#held(session))
+    const runIds = this.#shownRuns(session)
     const messages = this.transcript.messages(sessionId, runIds, this.#actors.get(sessionId))
     // The client now holds them unread: the relay publishes each again once the run reads it, even when the run reads
     // it before the relay next renders the run. An ended session's runs are forgotten, and nothing reads them again.
-    const last = session.run_ids.at(-1)
+    const last = runIds.at(-1)
     if (last === undefined || !LIVE.includes(session.status)) return this.#unsent(session, messages)
     for (const message of messages) if (message.unread) this.#ctx.live.unreadShown(last, message.id)
     return messages
@@ -1728,9 +1734,9 @@ export class ChatHarness implements SessionHarness {
     if (handed) return pageOf(handed.messages(sessionId), limit, before)
     const session = this.store.getSession(sessionId)
     if (session === undefined) throw new HarnessError(404, "not_found", `no session ${sessionId}`)
-    const runIds = shownRuns(session, this.#held(session))
+    const runIds = this.#shownRuns(session)
     const page = await this.transcript.page(sessionId, runIds, { limit, before }, this.#actors.get(sessionId))
-    const last = session.run_ids.at(-1)
+    const last = runIds.at(-1)
     if (page === null || last === undefined) return page
     if (!LIVE.includes(session.status)) {
       return { ...page, messages: this.#unsent(session, page.messages, { newest: before === null }) }
@@ -1746,7 +1752,13 @@ export class ChatHarness implements SessionHarness {
     const held = this.#held(session)
     const why = notSentWhy(this.store, session, held)
     if (why === null) return messages
-    return this.transcript.unsent(session.id, shownRuns(session, held), messages, why, { newest, held: held.sends })
+    const runIds = this.#shownRuns(session, held)
+    return this.transcript.unsent(session.id, runIds, messages, why, { newest, held: held.sends })
+  }
+
+  /** The runs whose logs `session`'s transcript shows (`shownRuns`). */
+  #shownRuns(session: SessionRecord, held = this.#held(session)): string[] {
+    return shownRuns(this.store, this.office.paths.runs, session, held)
   }
 
   /** What waits, or waited as it ended, for `session`'s held fresh run (`readHeld`); nothing, logged once, when its

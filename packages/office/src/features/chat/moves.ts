@@ -82,9 +82,9 @@ export function writeTakenBack(folder: string, runId: string | null): void {
   replaceFile(folder, TAKEN_BACK, JSON.stringify({ run_id: runId }))
 }
 
-/** A message answered `queued` before any run had it, since the fresh run that takes it is held at the cost cap: when
- *  it was sent, and its `send`, whose `key` tells whether a run has it since, and whose images are files of the run
- *  whose log is `from`. */
+/** A message answered `queued` before any run had it, since over the cost cap the chat's run was over, or couldn't be
+ *  given it, and the fresh run that takes it waits for a raise: when it was sent, and its `send`, whose `key` tells
+ *  whether a run has it since, and whose images are files of the run whose log is `from`. */
 const HeldSend = z.strictObject({
   at: z.string().min(1),
   inbox: z.string().min(1),
@@ -97,11 +97,13 @@ const HeldSend = z.strictObject({
 /** What waits for a fresh run held at the chat's cost cap: the messages no run has (`sends`), in the order they were
  *  sent, and `seed`, the fresh run `run_id` that is still to get what run `from` never read (`Seed.hold`), so one that
  *  stops before is replaced from `from` again, null when none is. Once the chat `ended` over its cap with that fresh
- *  run held, which no run's end may say, its transcript shows what waited as never sent. */
+ *  run held, which no run's end may say, its transcript shows what waited as never sent. `raised` says the cap was
+ *  raised and what the raise starts hasn't run yet, so an office start goes on with it. */
 const Held = z.strictObject({
   sends: z.array(HeldSend),
   seed: z.strictObject({ run_id: z.string().min(1), from: z.string().min(1) }).nullable(),
   ended: z.boolean().default(false),
+  raised: z.boolean().default(false),
 })
 export type Held = z.output<typeof Held>
 export type HeldSend = z.output<typeof HeldSend>
@@ -111,7 +113,7 @@ const HELD = "held.json"
 
 /** A record of nothing that waits. */
 export function nothingHeld(): Held {
-  return { sends: [], seed: null, ended: false }
+  return { sends: [], seed: null, ended: false, raised: false }
 }
 
 /** A session's `Held` file holds something else. */
@@ -148,7 +150,7 @@ export function setHeldAside(folder: string): string {
 /** Records in session folder `folder` what waits for a held fresh run; with nothing, removes the record. The actor is
  *  its only writer. */
 export function writeHeld(folder: string, held: Held): void {
-  if (held.sends.length === 0 && held.seed === null && !held.ended) {
+  if (held.sends.length === 0 && held.seed === null && !held.ended && !held.raised) {
     fs.rmSync(path.join(folder, HELD), { force: true })
     return
   }

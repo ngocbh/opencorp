@@ -64,8 +64,9 @@ conversation and what your employee hasn't read yet, and so does one the office 
 [reasoning summaries](/models/#reasoning-summaries) when it doesn't ask the chat's model, or the other way round. The
 office refuses a switch to a fresh run while your employee has background calls running, since it would stop them: the
 TUI names them and offers "Cancel them and switch", or "Keep them", which leaves the chat as it is. At the chat's cost
-cap the fresh run waits until the cap is raised, and a switch back before then keeps the chat's run, so a question it
-asked can be answered again. The first pick of an OpenAI model waits a moment while the office checks it.
+cap the fresh run waits until the cap is raised: what you type until then is a message, which waits unread, not an
+answer to a question the chat asked. A switch back before then keeps the chat's run, so its question can be answered
+again. The first pick of an OpenAI model waits a moment while the office checks it.
 
 A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in
 `company.yaml`; a side chat's is `defaults.side_chat_cost_cap_usd`). A chat stops at its cap and waits on your
@@ -74,7 +75,8 @@ it hadn't read yet wait with any sent since, as do your employee's background no
 side chat opened again at its cap holds them too. The commands and Codex or Claude Code turns already in the background
 finish, and the work item names them; no new one starts until the cap is raised.
 Only spend on a key counts toward the cap, never a subscription's. `/cost-cap` sets a new cap, above that spend so far:
-one turn then answers what waited, and a cut reply with nothing waiting stays cut. Only whoever opened the chat, or
+one turn then answers what waited, and a cut reply with nothing waiting stays cut. If that turn can't start, the chat
+says so; send a message to try again. Only whoever opened the chat, or
 your employee's manager, may set it. A chat that ends at its cap keeps each message your employee never read, marked
 "not sent: the chat ended over its cost cap".
 

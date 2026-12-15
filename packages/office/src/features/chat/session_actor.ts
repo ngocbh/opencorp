@@ -82,7 +82,7 @@ import {
   type WorkerHandlers,
   type OfficeGatedCall,
 } from "../../runtime/worker/rpc.ts"
-import { noteGone, RunMedia, type Stored } from "../../runtime/worker/media.ts"
+import { RunMedia, type Stored } from "../../runtime/worker/media.ts"
 import { RegistryClosed, type Worker, workerEnv } from "../../runtime/worker/spawn.ts"
 import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import {
@@ -111,6 +111,7 @@ import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../r
 import type { Image } from "../../runtime/sessions/attachments.ts"
 import { imageRefusal, imagesLabel, writtenText } from "./images.ts"
 import {
+  CAP_HELD,
   capHeldKey,
   heldId,
   type LiveCalls,
@@ -167,6 +168,8 @@ export interface ActorContext {
     unpark(worker: ActorWorker): void
     /** Stops the worker of session `sessionId` (a check's job's, here), waiting up to `ms`. */
     close(sessionId: string, ms?: number): Promise<number | null>
+    /** Whether the office is stopping, so none starts. */
+    readonly closed: boolean
   }
   /** How long, in ms, Auto's check may take before it asks (default `CHECK_TIMEOUT_MS`). */
   readonly checkTimeoutMs?: number
@@ -284,12 +287,14 @@ const REASON_CAP = 500
 const AUTH_CAUSES = ["AuthenticationError", "PermissionDeniedError", "AuthError"]
 
 /** A fresh run that replaces the current one: the office end reason written on the old run (none when yian ended
- *  it), the result frame `runFinished` gets for it (key redacted), if any, and whether the old run is lost (its log
- *  gone or refused by yian), so the fresh run takes no history and the session is told so. */
+ *  it), the result frame `runFinished` gets for it (key redacted), if any, whether the old run is lost (its log
+ *  gone or refused by yian), so the fresh run takes no history and the session is told so, and whether the cost cap
+ *  holds it back, so the session fails if it can't start after a raise. */
 interface Fresh {
   why: string | null
   finished: Frame | null
   lost?: boolean
+  held?: boolean
 }
 
 /** A finished session's end, as `#finish` stores it: the session's final status, the work item it marks done (if
@@ -350,7 +355,7 @@ export function unreadOutput(why: string): string {
 
 /** Why the people's messages `session`'s last run never read, and those that waited for a held fresh run (`held`), were
  *  never sent (`unsent`): its chat ended over its cost cap, or, when the end isn't recorded so, ended with messages
- *  still recorded; else null, a live chat's or one that ended another way. */
+ *  still recorded or before its fresh run could start; else null, a live chat's or one that ended another way. */
 export function notSentWhy(
   store: Pick<Store, "getRun">,
   session: SessionRecord | undefined,
@@ -358,9 +363,10 @@ export function notSentWhy(
 ): string | null {
   const runId = session?.run_ids.at(-1)
   if (session === undefined || runId === undefined || LIVE.includes(session.status)) return null
-  if (held.ended || store.getRun(runId)?.endReason === ENDED_OVER_CAP) return "the chat ended over its cost cap"
-  // The record couldn't be written at the end, or the fresh run couldn't start after a raise.
-  return held.sends.length > 0 ? "the chat ended first" : null
+  const end = store.getRun(runId)?.endReason
+  if (held.ended || end === ENDED_OVER_CAP) return "the chat ended over its cost cap"
+  // The record couldn't be written at the end, or the fresh run couldn't start.
+  return held.sends.length > 0 || end === COULDNT_START ? "the chat ended first" : null
 }
 
 /** `runIds`, a session's runs, without the fresh run that never got what it was to carry (`Held.seed`) and any before
@@ -371,9 +377,17 @@ function carried(runIds: string[], { seed }: Held): string[] {
   return runIds.filter((_, n) => n <= from || n > last)
 }
 
-/** The runs whose logs the transcript of `session` shows: all of them, but, once it ended, only those `carried`. */
-export function shownRuns(session: SessionRecord, held: Held): string[] {
-  return LIVE.includes(session.status) ? session.run_ids : carried(session.run_ids, held)
+/** The runs whose logs, in the folder `runs`, the transcript of `session` shows: all of them, or, once it ended, those
+ *  `carried`, but for the newest that never started, since what the run before them never read waits there. */
+export function shownRuns(
+  store: Pick<Store, "runStarted">,
+  runs: string,
+  session: SessionRecord,
+  held: Held,
+): string[] {
+  const shown = LIVE.includes(session.status) ? session.run_ids : carried(session.run_ids, held)
+  const last = shown.findLastIndex((id) => fs.existsSync(path.join(runs, id, "log.jsonl")) || store.runStarted(id))
+  return last < 0 ? shown : shown.slice(0, last + 1)
 }
 
 /** The result of an SOP thread whose start failed with `error`: why, as its refusal says it (the folder gone or
@@ -620,10 +634,8 @@ export class SessionActor implements LiveCalls {
   #readvance = false
   /** Whether the run needs an `advance` that the cost cap held back (a job over the cap only delivers). */
   #needsAdvance = false
-  /** The fresh run the cost cap holds back, which the next spawn after a raise (or at End) starts. */
-  // A `chat` job can't only deliver, and its reply would call the model: over the cap the fresh run waits for a
-  // raise, as Python held a capped session's turns.
-  #heldFresh: Fresh | null = null
+  /** Whether the cap was raised and what that starts hasn't run yet, as the record says (`Held.raised`). */
+  #raised = false
   /** Whether the messages recorded for a held fresh run couldn't be read at the start (`#heldAgain`): the next run call
    *  reads them again. */
   #heldUnread = false
@@ -697,8 +709,9 @@ export class SessionActor implements LiveCalls {
   /** Whether restore picked the session up and no worker of this actor has started since: a run that moved is
    *  then replaced because the office stopped (`OFFICE_REPLACED`), not for a new model. */
   #sinceRestore = false
-  /** The fresh run that replaces a run restore found ended in yian (no office end reason; `finished`, how yian ended
-   *  it), or a lost run (`#markLost`), which the next advance starts; null when none. */
+  /** The fresh run that replaces a run that is over, which the next advance starts: one restore found ended in yian (no
+   *  office end reason; `finished`, how yian ended it), a lost one (`#markLost`), or any whose fresh run the cost cap
+   *  holds back (`held`); null when none. */
   #unresumable: Fresh | null = null
   /** The office tool calls in flight, each answered `INTERRUPTED_CALL` when called. */
   readonly #calls = new Set<() => void>()
@@ -1253,14 +1266,15 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Whether an answer to `question` would reach no run: a fresh run replaced its run and hasn't started yet, or it
-   *  is the current run's, no worker runs it, and the next run call would be a fresh run (`#wouldReplace`), which
-   *  never makes its call. */
+   *  is the current run's, no worker that may advance it can take the answer now (over the cost cap none may), and the
+   *  next run call that would is a fresh run (`#wouldReplace`), which never makes its call. */
   async #answerDropped(question: QuestionRecord): Promise<boolean> {
     if (question.call_id === null) return false
     if (this.#replaced.includes(question.run_id)) return true
     if (question.run_id !== this.#runId || this.#finished || this.#ending) return false
     const run = this.#run
-    if (run !== null && run.worker !== null && run.outcome === null) return false
+    const works = run !== null && run.worker !== null && run.outcome === null
+    if (works && run.worker!.job.advance && !this.#capped()) return false
     return this.#wouldReplace()
   }
 
@@ -1294,11 +1308,13 @@ export class SessionActor implements LiveCalls {
    *  for an SOP thread, which never moves to a fresh run of its SOP: what its next run call finds pauses or ends it. */
   async #wouldReplace(): Promise<boolean> {
     if (this.#thread) return false
-    if (this.#heldFresh !== null || this.#unresumable !== null) return true
+    if (this.#unresumable !== null) return true
     const { connections } = this.#ctx
     const session = this.#session()
     try {
       const [name, model] = await connections.choice(session.connection, session.model)
+      // Off the run's connection, which `#recordCheck` finds too, whether or not the new one can be used now.
+      if ((this.#ctx.store.getRun(this.#runId!)?.connection ?? OFFICE) !== name) return true
       const { provider } = await this.#hostOf(session, name, model)
       return this.#recordCheck(this.#runId!, name, model, provider) !== null
     } catch (error) {
@@ -1310,15 +1326,15 @@ export class SessionActor implements LiveCalls {
   /**
    * For an answer to `question`, which no run would take (`#answerDropped`): the fresh run starts now, and the
    * questions of the run it replaced go stale; then the answer is refused `409 not_open`. Refused at once when a fresh
-   * run already replaced its run, or when the cost cap holds the fresh run back (the question stays open until a
-   * raise starts it). A spawn that fails before any fresh run is stored refuses it with the spawn's error. Resolves
-   * only when the spawn advanced the run after all, which then takes the answer.
+   * run already replaced its run, when a worker still runs (its exit starts the fresh run), or over the cost cap (the
+   * question stays open until a raise starts it). A spawn that fails before any fresh run is stored refuses it with the
+   * spawn's error. Resolves only when the spawn advanced the run after all, which then takes the answer.
    */
   async #replaceFor(question: QuestionRecord): Promise<void> {
     const old = this.#runId
     const refused = () =>
       new HarnessError(409, "not_open", `question ${question.id} can't be answered: the chat continues on a fresh run`)
-    if (question.run_id !== old) throw refused()
+    if (question.run_id !== old || this.#run !== null || this.#capped()) throw refused()
     let failure: unknown = null
     try {
       await this.#spawn("advance")
@@ -1332,20 +1348,20 @@ export class SessionActor implements LiveCalls {
       throw refused()
     }
     if (failure !== null) throw this.#wakeError(failure)
-    if (this.#heldFresh !== null || this.#needsAdvance) throw refused()
+    if (this.#needsAdvance) throw refused()
   }
 
   /**
-   * After a switch, or a run call that ended after one: while a question with a call waits on the current run and no
-   * worker runs it, the fresh run the next run call would be starts now (ending the run `NEW_MODEL`), and the
-   * questions of the run it replaced go stale, as a change of model or connection makes them. Over the cost cap the
-   * fresh run is held for a raise (`#heldFresh`), and the questions stay open. Nothing happens while the run stays on
-   * the session's pick, or once finished or ending. Whether a fresh run started.
+   * After a switch, a run call that ended after one, or a raise of the cost cap: while a question with a call waits on
+   * the current run and no worker runs it, the fresh run the next run call would be starts now (ending the run
+   * `NEW_MODEL`), and the questions of the run it replaced go stale, as a change of model or connection makes them.
+   * Nothing happens over the cap, whose raise asks again, while the run stays on the session's pick, or once finished
+   * or ending. Whether a fresh run started.
    */
   async #replaceAsked(): Promise<boolean> {
     const old = this.#runId
     if (old === null || this.#finished || this.#ending || this.#closed) return false
-    if (this.#run !== null || this.#starting !== null) return false
+    if (this.#run !== null || this.#starting !== null || this.#capped()) return false
     const asked = this.#ctx.store.listQuestions({ runId: old, status: "open" })
     if (!asked.some((q) => q.call_id !== null) || !(await this.#wouldReplace())) return false
     // Given as the replacement, so the old run ends `NEW_MODEL` even after a restore, with no woken note.
@@ -1526,6 +1542,8 @@ export class SessionActor implements LiveCalls {
   async interrupt(
     { question = null, seen = null, by = null }: { question?: string | null; seen?: string | null; by?: string | null } = {},
   ): Promise<boolean> {
+    // At once: behind a raise at work, the office could stop before its turn, and answer at its next start.
+    this.#setRaised(false)
     const pendings = await this.#command(async () => {
       const session = this.#session()
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
@@ -1550,6 +1568,8 @@ export class SessionActor implements LiveCalls {
         // go on.
         this.#hushed = true
         this.#recordHold()
+        // Nor does what a raise ahead of it in the queue was starting go on at the next office start.
+        this.#setRaised(false)
         this.#syncHold()
       }
       this.#interruptShells()
@@ -2150,7 +2170,7 @@ export class SessionActor implements LiveCalls {
    * runs, or the agent waits on a model question) and a `close` of its inbox, whose turn then reads it closed, so the
    * run succeeds and the session ends. Resolves once they are queued; a second End does nothing. A spawn for them that
    * fails fails the session, and End throws its error. Over the cost cap a waiting run is ended the same way; a reply
-   * that runs is stopped, and a run stopped, crashed or unknown, or one a held fresh run was to replace, is cancelled,
+   * that runs is stopped, and a run stopped, crashed or unknown, or one a fresh run was to replace, is cancelled,
    * ending the session `ENDED_OVER_CAP`; its transcript then shows what the run never read, what the cap's cut took
    * back and what waited for the fresh run as not sent.
    * An SOP thread has no inbox to close: End is its Stop (`#stopThread`). Refused with `404 not_found` (the session
@@ -2206,9 +2226,9 @@ export class SessionActor implements LiveCalls {
       this.#stopThread()
       return
     }
-    if (this.#unresumable?.why === null && this.#heldFresh === null) {
+    if (this.#unresumable?.why === null) {
       // Yian ended the run: nothing is left to close, so the session ends as the run did; but one that failed, over the
-      // cap, ends below, as while its fresh run is held, so what it never read shows as not sent.
+      // cap, ends below, so what it never read shows as not sent.
       const ended = this.#unresumable.finished
       if (ended?.status === "succeeded" || !this.#capped()) {
         this.#finish(ended?.status === "succeeded" ? "ended" : "failed", ended, null)
@@ -2234,13 +2254,12 @@ export class SessionActor implements LiveCalls {
     await this.#takeBackSettled()
     const capped = this.#capped()
     const rests = this.#rested && !this.#wakesAgent(this.#waits ?? [])
-    if (capped && this.#run === null && (!rests || this.#heldFresh !== null)) {
+    if (capped && this.#run === null && (!rests || (await this.#wouldReplace().catch(() => false)))) {
       // The reply was stopped at the cap, crashed or is unknown, or a settled call would wake the agent: an advance
       // would spend, so the run is cancelled and the session ends. A settled turn take doesn't: it reads its
-      // messages with the close, and the flow skips the reply once closed. A held fresh run never starts now: its
-      // first take may wake with what waited for it before it reads the close. What the cap's cut took back, and what
-      // waited, stays out of the run, and the transcript shows it as never sent.
-      this.#heldFresh ??= this.#unresumable
+      // messages with the close, and the flow skips the reply once closed. A fresh run that is due never starts now:
+      // its first take may wake with what waited for it before it reads the close. What the cap's cut took back, and
+      // what waited, stays out of the run, and the transcript shows it as never sent.
       this.#finish("ended", null, ENDED_OVER_CAP)
       return
     }
@@ -2326,6 +2345,8 @@ export class SessionActor implements LiveCalls {
       // which may never hear from one, has none.
       this.#hushed = !this.#thread && readNotesHeld(this.#ctx.paths.sessionDir(this.sessionId))
       try {
+        // So an end here clears it.
+        this.#raised = this.#held().raised
         // Ahead of any run call, which takes them along.
         const held = this.#heldAgain()
         this.#next.push(...held)
@@ -2340,11 +2361,14 @@ export class SessionActor implements LiveCalls {
         if (runId !== null && !this.#finished && (this.#capped() || this.#takenBackRun() === runId)) {
           await this.#takenBack(runId)
         }
-        if (held.length > 0 && !this.#finished && this.#run === null) {
-          // Held again when only a fresh run can take them, so a raise starts it; else they go to the run.
-          const fresh = this.#unresumable ?? { why: NEW_MODEL, finished: null }
-          const replace = this.#capped() && (await this.#wouldReplace()) ? fresh : null
-          await this.#spawnQuietly("advance", { replace })
+        // Under the cap they wait for the raise below, or, after Esc or a start that failed, for the next message.
+        if (held.length > 0 && (this.#ending || this.#capped()) && !this.#finished && this.#run === null) {
+          await this.#spawnQuietly("advance")
+        }
+        // The office stopped at a raise before what that starts had run: it starts now, as the raise would have it.
+        if (this.#raised && !this.#finished && !this.#ending) {
+          if (this.#capped()) this.#setRaised(false)
+          else await this.#wakeAfterRaise(this.#session())
         }
       } catch (error) {
         this.#log(`session ${this.sessionId} can't be restored (${errorName(error)})`)
@@ -2394,12 +2418,12 @@ export class SessionActor implements LiveCalls {
       return
     }
     if (this.#held().seed?.run_id === runId) {
-      // The fresh run never got all it was to carry: another takes its place (`#seed`), held over the cap.
+      // The fresh run, begun over the cap, never got all it was to carry: another takes its place (`#seed`) once the
+      // cap is raised (`restore`), or at the next message.
       this.#unresumable = { why: WORKER_REPLACED, finished: null }
       this.#needsAdvance = true
       this.#runsStarted.add(runId)
       if (ending) await this.#end(session, false)
-      else if (!this.#capped()) await this.#spawnQuietly("advance")
       return
     }
     let inspection: RunInspection | null = null
@@ -2586,11 +2610,12 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Sets the cost cap of the session's cap tree, its root's, to `usd`, closes the root's "raise the cost cap" item,
-   * wakes the session (`#wakeAfterRaise`) and returns the stored session; the chat harness wakes the tree's other
-   * threads (`capRaised`). Refused with `422 cap_too_low` (not above the tree's cost so far), `404 not_found` or `503
-   * stopping`.
+   * wakes the session (`#wakeAfterRaise`) and returns the stored session; `raising(true)` runs right before the raise
+   * is stored, `raising(false)` if it can't be, and the chat harness then wakes the tree's other threads
+   * (`capRaised`). Refused with `422 cap_too_low`
+   * (not above the tree's cost so far), `404 not_found` or `503 stopping`.
    */
-  setCostCap(usd: number): Promise<SessionRecord> {
+  setCostCap(usd: number, raising: (raised: boolean) => void = () => {}): Promise<SessionRecord> {
     return this.#command(async () => {
       const { store } = this.#ctx
       const session = this.#session()
@@ -2600,11 +2625,26 @@ export class SessionActor implements LiveCalls {
         throw new HarnessError(422, "cap_too_low", why)
       }
       const item = this.#capItem(session)
-      store.updateSession(capRoot(store, session).id, { cost_cap_usd: usd })
+      this.capRaising(true)
+      raising(true)
+      try {
+        store.updateSession(capRoot(store, session).id, { cost_cap_usd: usd })
+      } catch (error) {
+        this.capRaising(false)
+        raising(false)
+        throw error
+      }
       if (item !== undefined) store.updateWorkItem(item.id, { status: "done" })
       await this.#wakeAfterRaise(session)
       return this.#session()
     })
+  }
+
+  /** Records that its cap tree's cap goes up now (`raised`), which starts what the cap held (`Held.raised`): ahead of
+   *  the raise, so an office stopped right after it finds the record, and one stopped before it finds the chat still
+   *  capped; or that the raise failed. An SOP thread's restore goes on by itself. */
+  capRaising(raised: boolean): void {
+    if (!this.#thread && !this.#finished && this.#capped()) this.#setRaised(raised)
   }
 
   /** Wakes the session after its cap tree's cap was raised on another session of the tree, as `setCostCap` wakes the
@@ -2618,7 +2658,8 @@ export class SessionActor implements LiveCalls {
   /** After a raise: with no worker, an `advance` the cap held back starts now, when one was needed, deliveries wait,
    *  a settled call waits, the run's waits are unknown, or it owes its agent an end no parked worker sends
    *  (`#owesEnd`) (with a worker, its exit decides); a queued SOP start is admitted (`#admit`); then the session
-   *  settles. A spawn or settle that fails is logged, and the raise stands. */
+   *  settles. A spawn that fails is logged and told the chat (`#raiseFailed`), a settle that fails is logged, and the
+   *  raise stands. */
   async #wakeAfterRaise(session: SessionRecord): Promise<void> {
     // The background notes the cap held go now, and wake the run.
     this.#syncHold()
@@ -2642,9 +2683,28 @@ export class SessionActor implements LiveCalls {
       } catch (error) {
         // Its deliveries' callers have their answer; the session waits for the next message.
         this.#log(`session ${this.sessionId}: a worker can't start after its cap was raised (${errorKind(error)})`)
+        this.#raiseFailed(error)
       }
-    }
+    } else await this.#replaceAsked()
+    if (!this.hasWorker) this.#setRaised(false)
     this.#trySettle("after its cap was raised")
+  }
+
+  /** Records whether what a raise starts hasn't run yet (`Held.raised`): from the raise until the run call it starts
+   *  ends, can't start (`#raiseFailed`) or isn't needed, or the person presses Esc. The office's stop, which closes the
+   *  workers before this actor, leaves it. */
+  #setRaised(raised: boolean): void {
+    if (this.#raised === raised || this.#closed || this.#ctx.workers.closed) return
+    this.#raised = raised
+    this.#recordHeld(() => ({ raised }))
+  }
+
+  /** What a raise was to start can't start, for `error`: the chat is told so, and waits for its person. Nothing when
+   *  the office stops, or the chat finished (which said why). */
+  #raiseFailed(error: unknown): void {
+    if (!this.#raised || this.#finished || error instanceof RegistryClosed || this.#closed) return
+    this.#setRaised(false)
+    this.#notice(`The reply couldn't start${spawnWhy(error)}. Send a message to try again.`)
   }
 
   /**
@@ -2655,10 +2715,10 @@ export class SessionActor implements LiveCalls {
    * reply doesn't read. Another connection is a fresh run at the next run call (`#recordCheck`), and a message
    * meanwhile waits for it (`#holdsSend`); so is another model the run can't take as an action (`#modelChoice`).
    * The parked worker is closed unless it can go on with the new pick (`#onPick`). While a question waits on the run
-   * and no worker runs it, the fresh run starts now and the question goes stale (`#replaceAsked`); over the cost cap
-   * it is held for a raise, and a switch back before that lets the run go on and take the answer. An SOP thread
-   * never moves to a fresh run: it switches only what its run takes as an action (`#takesSwitch`). Refused with `409
-   * not_live`, `409 ending`, `409 model_fixed` (an SOP thread's run can't take the switch), `409 paused` (a paused
+   * and no worker runs it, the fresh run starts now and the question goes stale (`#replaceAsked`); over the cost cap a
+   * raise starts it, the run takes what is sent until then, and a switch back lets it go on and take the answer. An SOP
+   * thread never moves to a fresh run: it switches only what its run takes as an action (`#takesSwitch`). Refused with
+   * `409 not_live`, `409 ending`, `409 model_fixed` (an SOP thread's run can't take the switch), `409 paused` (a paused
    * thread's run takes nothing until its connection is back) or `503 stopping`.
    */
   setModel(connection: string, model: string | null, { by = null }: { by?: string | null } = {}): Promise<SessionRecord> {
@@ -2680,16 +2740,10 @@ export class SessionActor implements LiveCalls {
       // A fresh run never reuses it, and it holds the old connection's key.
       const parked = this.#parked
       if (parked !== null && !this.#onPick(parked.ranOn, parked.provider)) await this.#releaseParked()
-      // Back on the run's own pick: the run, which the fresh one hadn't replaced yet, goes on. `#replaceAsked` holds
-      // a fresh run again when its record says otherwise (its connection's key changed meanwhile).
-      const back = this.#heldFresh?.why === NEW_MODEL && (await this.#keepsRun(connection, model))
-      if (back) this.#heldFresh = null
       if (!(await this.#replaceAsked())) {
         const run = this.#run
         const live = run !== null && run.worker !== null && run.outcome === null && run.runId === this.#runId
         if (live && this.#onPick(run.ranOn, run.provider)) await this.#tellLive(run)
-        // What waited for the fresh run goes to the run instead.
-        if (back && this.#heldFresh === null) await this.#flushNext()
       }
       this.#trySettle("after a switch")
       return this.#session()
@@ -2778,7 +2832,8 @@ export class SessionActor implements LiveCalls {
         this.#starting !== null ||
         this.#readvance ||
         this.#approvals.busy ||
-        this.#next.some(wakes)
+        // One answered already that no worker could be given waits for the next run call.
+        this.#next.some((p) => wakes(p) && (!p.early || this.#run !== null))
       const running = spawning || (run !== null && run.outcome === null && !this.#runAtTurn(run))
       // An SOP thread has no turn to show: it leaves starting once its run has started, and not before.
       const sopStarted = this.#runId !== null && this.#ranStarted(this.#runId)
@@ -2922,7 +2977,7 @@ export class SessionActor implements LiveCalls {
       run.given.push(p)
       let sent: boolean
       try {
-        sent = await run.worker.deliver(this.#giveable(p))
+        sent = await run.worker.deliver(p.delivery)
       } catch (error) {
         run.given.splice(run.given.indexOf(p), 1)
         this.#log(`session ${this.sessionId}: a ${p.delivery.op} can't be sent (${errorName(error)})`)
@@ -3195,20 +3250,22 @@ export class SessionActor implements LiveCalls {
    * the chat, writes its note first: `FRESH_NOTE` after a worker death (`moved` is `WORKER_REPLACED`), else
    * `WOKEN_NOTE` when this actor never started a worker (`#startedWorker`). On failure, the job's deliveries are
    * answered with the error (`#wakeError`) and dropped, and the error is thrown. `plain` marks a re-advance only for a
-   * settled wait. Over the cost cap, unless ending, an `advance` only delivers (`advance: false`, no record check), and
-   * none starts without deliveries; the advance waits for a raise (`#needsAdvance`). A `chat` job always advances, so
-   * over the cap its `send` and `complete` deliveries stay in `#next` for the next job, which only delivers; a chat job
-   * that fails answers them too. A fresh run (`replace`) over the cap, unless ending, is held instead (`#heldFresh`):
-   * every spawn until a raise or End keeps `#next` for it, as the fresh run would carry it, and answers its messages
-   * `queued` once they are recorded (`#hold`); the first spawn after starts the held fresh run, and one that fails
-   * fails the session (`COULDNT_START`), as a failed reply's fresh run does. An `advance` after restore found the run
-   * ended or unreadable is that fresh run (`#unresumable`); a run that moved ends `OFFICE_REPLACED` until the first
-   * advancing worker since restore (`#sinceRestore`). An SOP thread never gets a fresh run of its SOP: its run that
-   * would advance is checked first (`#threadCheck`, which pauses it on a changed connection), and every fresh run,
-   * whatever path asks for it, is decided by `#threadFresh` (a run that never started is queued again; any other pauses
-   * or fails the thread). A run call that may advance an SOP thread's run takes a slot first (`#slot`): without one it
-   * only delivers, as over the cap, and none starts without deliveries; the thread is queued until the slot is its
-   * (`#slotGranted`). Once no run call is in flight, the slot is freed (`#restSlot`). Whether a worker started.
+   * settled wait. Over the cost cap, unless ending, an `advance` only delivers (`advance: false`, no record check, so a
+   * run a switch left takes it too), and none starts without deliveries; the advance waits for a raise
+   * (`#needsAdvance`), and a message only a fresh run will read waits with it when no worker starts (`#undelivered`). A
+   * `chat` job always advances, so over the cap its `send` and `complete` deliveries stay in `#next` for the next job,
+   * which only delivers; a chat job that fails answers them too. A fresh run over the cap whose old run is over
+   * (`replace`), unless ending, is held instead (`Fresh.held`): every spawn until a raise or End keeps `#next` for it,
+   * as the fresh run would carry it, and answers its messages `queued` once they are recorded (`#hold`); the first
+   * spawn after starts it, and one that fails fails the session (`COULDNT_START`), as a failed reply's fresh run does.
+   * An `advance` after restore found the run ended or unreadable (`#unresumable`), or of a run that never started, is
+   * that fresh run; a run that moved ends `OFFICE_REPLACED` until the first advancing worker since restore
+   * (`#sinceRestore`). An SOP thread never gets a fresh run of its SOP: its run that would advance is checked first
+   * (`#threadCheck`, which pauses it on a changed connection), and every fresh run, whatever path asks for it, is
+   * decided by `#threadFresh` (a run that never started is queued again; any other pauses or fails the thread). A run
+   * call that may advance an SOP thread's run takes a slot first (`#slot`): without one it only delivers, as over the
+   * cap, and none starts without deliveries; the thread is queued until the slot is its (`#slotGranted`). Once no run
+   * call is in flight, the slot is freed (`#restSlot`). Whether a worker started.
    */
   async #spawn(
     kind: "chat" | "advance",
@@ -3234,14 +3291,18 @@ export class SessionActor implements LiveCalls {
     moved ??= this.#sinceRestore ? OFFICE_REPLACED : NEW_MODEL
     // Sent before the office started, so ahead of what came since.
     if (this.#heldUnread) this.#next.unshift(...this.#heldAgain())
-    // A run restore found ended or unreadable is never advanced: its fresh run goes as a `replace`, held over the cap.
-    if (kind === "advance") replace ??= this.#unresumable
+    // A run restore found ended or unreadable, or a chat's that never started, takes nothing: its fresh run goes as a
+    // `replace`, held over the cap.
+    if (kind === "advance") {
+      const started = this.#thread || fs.existsSync(this.#logOf(this.#runId!)) || this.#ranStarted(this.#runId!)
+      replace ??= this.#unresumable ?? (started ? null : { why: COULDNT_START, finished: null })
+    }
     if (this.#thread) {
       // Decided before anything resolves its connection or is delivered: an SOP thread's run that would advance is
       // checked first (`#threadCheck`), and what would be a chat's fresh run is decided by `#threadFresh`.
       let fresh = replace
       try {
-        if (fresh === null && kind === "advance" && this.#heldFresh === null) fresh = await this.#threadCheck()
+        if (fresh === null && kind === "advance") fresh = await this.#threadCheck()
       } catch (error) {
         // The spawn below fails on it the way it fails any spawn.
         this.#log(`session ${this.sessionId}: its run's connection can't be checked (${errorName(error)})`)
@@ -3250,20 +3311,15 @@ export class SessionActor implements LiveCalls {
     }
     const { store } = this.#ctx
     const sid = this.sessionId
-    if ((replace !== null || this.#heldFresh !== null) && !this.#ending && this.#capped()) {
-      // Never delivered to the old run: its reply failed, or it can't be resumed.
-      this.#heldFresh ??= replace
+    if (replace !== null && !this.#ending && this.#capped()) {
+      // The run ended, or can't be resumed, so it takes no delivery; and its fresh run's job can't only deliver, so it
+      // waits for a raise.
+      this.#unresumable = { ...replace, held: true }
       this.#needsAdvance = true
       this.#next = this.#hold(this.#freshCarry(this.#next))
       return false
     }
-    const released = this.#heldFresh
     const from = this.#runId
-    if (released !== null) {
-      kind = "chat"
-      replace = released
-      this.#heldFresh = null
-    }
     // A job over the cap never calls the model, so no endpoint is replayed: no record check.
     const over = !this.#ending && this.#capped()
     let advance = kind === "chat" || !over
@@ -3310,9 +3366,8 @@ export class SessionActor implements LiveCalls {
         return false
       }
       if (fresh !== null && this.#ending && this.#capped()) {
-        // A run that would be replaced, found only now: the chat ends as while a fresh run is held (`#end`).
+        // A run that would be replaced, found only now: the chat ends as one whose run stopped at the cap (`#end`).
         this.#next = [...pendings, ...this.#next]
-        this.#heldFresh = fresh
         this.#finish("ended", null, ENDED_OVER_CAP)
         return false
       }
@@ -3376,7 +3431,7 @@ export class SessionActor implements LiveCalls {
           ? { model: given === null && model !== null ? this.#modelChoice(provider, model) : null }
           : {}),
         seed,
-        deliver: pendings.map((p) => this.#giveable(p)),
+        deliver: pendings.map((p) => p.delivery),
         advance,
         keep: this.#keepMs() > 0,
         holdNotes: this.#holdsNotes(),
@@ -3431,17 +3486,19 @@ export class SessionActor implements LiveCalls {
       if (error instanceof ProviderError) {
         this.#log(`session ${sid}: its connection can't be used (${error.message.slice(0, REASON_CAP)})`)
       }
-      const refusal = this.#wakeError(error)
       const dropped = [...pendings, ...later, ...held]
-      for (const p of dropped) p.reject(refusal)
+      const stops = error instanceof RegistryClosed || this.#closed
       // A message answered `queued` already has no caller to hear of this: it waits for the next run call.
-      const kept = run.worker === null ? dropped.filter((p) => p.early) : []
+      const kept =
+        run.worker !== null ? [] : stops ? dropped.filter((p) => p.early) : await this.#undelivered(dropped, advance)
+      const refusal = this.#wakeError(error)
+      for (const p of dropped) p.reject(refusal)
       this.#next = [...kept, ...this.#next.filter((p) => !held.includes(p))]
-      if (released !== null && !(error instanceof RegistryClosed) && !this.#closed) {
+      if (replace?.held && !stops) {
         // As a failed reply's fresh run that can't start: before the fresh run was stored, the failed result is how
         // the session's run ended; after, the fresh run never started.
         const stored = this.#runId !== from
-        this.#finish("failed", stored ? null : released.finished, COULDNT_START, null)
+        this.#finish("failed", stored ? null : replace.finished, COULDNT_START, null)
       }
       throw error
     } finally {
@@ -3920,6 +3977,17 @@ export class SessionActor implements LiveCalls {
     return carry
   }
 
+  /** What of `pendings`, which no run call could give the run, waits for the next one: the messages answered already,
+   *  what the cap's cut took back, and, unless the call was to `advance` the run, each other one only a fresh run will
+   *  read (`#wouldReplace`), recorded for it (`#hold`). */
+  async #undelivered(pendings: readonly Pending[], advance = false): Promise<Pending[]> {
+    // A check that fails leaves them refused.
+    const replaced = !advance && (await this.#wouldReplace().catch(() => false))
+    const waits = ({ delivery, done }: Pending) =>
+      delivery.op === "send" && !done && (replaced || delivery.key?.startsWith(CAP_HELD) === true)
+    return this.#hold(pendings.filter((p) => p.early || waits(p)))
+  }
+
   /** Answers each message of `pendings`, which wait for the held fresh run, `queued` once the session's folder records
    *  it, keyed and its images written into the current run, so an office stop loses none (`#heldAgain`); returns those
    *  that go on waiting. A message that can't be recorded is refused `503 cant_wake`. One the cap's cut took back needs
@@ -3977,18 +4045,6 @@ export class SessionActor implements LiveCalls {
       this.#log(`session ${this.sessionId}: what it never sent can't be kept (${errorKind(error)})`)
       return []
     }
-  }
-
-  /** `p`'s delivery as a run is given it: a message that waited for a held fresh run says so, logged, where an image of
-   *  it is gone since, rather than never reach the run. */
-  #giveable(p: Pending): Delivery {
-    const { delivery } = p
-    if (!p.early || delivery.op !== "send" || delivery.from === undefined) return delivery
-    const event = noteGone(delivery.event, delivery.from)
-    if (event === delivery.event) return delivery
-    this.#log(`session ${this.sessionId}: a message that waited goes without an image of it: the image is gone`)
-    p.delivery = { ...delivery, event }
-    return p.delivery
   }
 
   /** At restore, or as an ended session starts again, the messages recorded for a held fresh run (`#hold`) that no
@@ -4205,6 +4261,7 @@ export class SessionActor implements LiveCalls {
       if (this.#ending && !(error instanceof RegistryClosed) && !this.#closed) {
         this.#finish("failed", null, this.#cantStartWhy())
       }
+      this.#raiseFailed(error)
       return false
     }
   }
@@ -4629,6 +4686,8 @@ export class SessionActor implements LiveCalls {
         this.#retell = true
         continue
       }
+      // Its worker may have died before it said so: the message shows under its new id alone.
+      this.#publishRemoved(messageId(runId, seq))
       const again: Delivery = { id: newId(), op: "send", inbox, event: message, key, ...byPerson(by!.name) }
       back.push(new Pending(again))
     }
@@ -4746,9 +4805,9 @@ export class SessionActor implements LiveCalls {
 
   /** Answers `p`'s caller from its reply: acknowledged (after closing the questions of the calls it closed, and
    *  marking the question a `complete` answered consumed), or refused (after `#lostAnswer` for a question's
-   *  `complete`). A `not_started` refusal, and a failure before any node event (the run may not have resumed), are
-   *  held for the worker's exit. A delivery already answered is acted on only when it is a message the run took,
-   *  which is shown, and the session hasn't finished. */
+   *  `complete`). A refusal the next run call may take back (`heldRefusal`), and a failure before any node event (the
+   *  run may not have resumed), are held for the worker's exit. A delivery already answered is acted on only when it is
+   *  a message the run took, which is shown, and the session hasn't finished. */
   #replied(run: WorkerRun, p: Pending): void {
     const reply = p.reply!
     const op = p.delivery.op
@@ -4756,7 +4815,7 @@ export class SessionActor implements LiveCalls {
     if (p.questionId !== null && runHas(p, reply)) this.#consume(p.questionId)
     if (p.early && typeof reply.failed === "string") {
       this.#log(`session ${this.sessionId}: a message that waited wasn't given to its run (${reply.failed})`)
-    } else if (p.early && reply.refused !== "not_started") {
+    } else if (p.early && !heldRefusal(p)) {
       // A run has the message, or refused it for good: an office restart sends it no more.
       const { key } = p.delivery as Extract<Delivery, { op: "send" }>
       this.#recordHeld(({ sends }) => ({ sends: sends.filter((held) => held.key !== key) }))
@@ -4801,7 +4860,7 @@ export class SessionActor implements LiveCalls {
       const queue = this.#chat?.queue
       const queued = p.delivery.op === "send" && queue !== undefined && p.delivery.inbox === queue
       if (queued && reply.refused === "unknown_inbox") p.reject(noQueue())
-      else if (reply.refused !== "not_started") p.reject(refusalOf(reply.refused))
+      else if (!heldRefusal(p)) p.reject(refusalOf(reply.refused))
     } else {
       const failed = reply.failed as string
       this.#log(`session ${this.sessionId}: a ${op} failed (${failed})`)
@@ -5074,6 +5133,7 @@ export class SessionActor implements LiveCalls {
     }
     // A run call that goes on in another kept the slot; at a rest it goes to the next thread that waits.
     this.#restSlot()
+    if (!this.hasWorker) this.#setRaised(false)
     this.#trySettle("after a worker exit")
   }
 
@@ -5167,7 +5227,6 @@ export class SessionActor implements LiveCalls {
     if (!this.#ending && this.#capped()) {
       if (readvance || resend || waits.some((wait) => wait.settled)) this.#needsAdvance = true
       if (this.#next.length > 0) await this.#spawnQuietly("advance")
-      else await this.#replaceAsked()
       return
     }
     if (readvance || resend || this.#needsAdvance || this.#next.length > 0) {
@@ -5391,9 +5450,19 @@ export class SessionActor implements LiveCalls {
    *  what it carried, `Seed.hold`). After a worker gone with no outcome, one that can't start fails the session
    *  (`#cantStartWhy`); after a `stopped` or `crashed` run, a failed spawn is only logged and the session waits for the
    *  next message (an ending one fails, as `#spawnQuietly` says).
-   *  Again before a `waiting` or `succeeded` result, the session fails (`WORKER_STOPPED`). */
+   *  Again before a `waiting` or `succeeded` result, the session fails (`WORKER_STOPPED`). Over the cost cap a worker
+   *  that only delivers moves nothing on, so the session never fails for it: what it carried waits (`#undelivered`). */
   async #died(run: WorkerRun, status: string | null): Promise<void> {
     this.#log(`session ${this.sessionId}: ${status === null ? "its worker exited (no outcome)" : `its run ${status}`}`)
+    const delivers = run.worker?.job.advance === false && !this.#ending && this.#capped()
+    if (this.#deaths >= 1 && delivers) {
+      this.#deaths = 0
+      this.#carry(run)
+      const waiting = this.#next.splice(0)
+      this.#next = await this.#undelivered(waiting)
+      this.#answerRest(waiting, this.#cantWake())
+      return
+    }
     if (this.#deaths >= 1) {
       // A third try won't do better: a run that stops or crashes on every launch must not respawn forever.
       this.#finish("failed", null, WORKER_STOPPED, run)
@@ -5416,7 +5485,8 @@ export class SessionActor implements LiveCalls {
       else await this.#spawn("advance", { moved: WORKER_REPLACED })
     } catch (error) {
       this.#log(`session ${this.sessionId}: a worker can't start (${errorKind(error)})`)
-      if (!(error instanceof RegistryClosed) && !this.#closed) this.#finish("failed", null, this.#cantStartWhy(), run)
+      if (delivers || error instanceof RegistryClosed || this.#closed) return
+      this.#finish("failed", null, this.#cantStartWhy(), run)
     }
   }
 
@@ -5455,15 +5525,8 @@ export class SessionActor implements LiveCalls {
     // Only a restart reads the record, and none restores a finished session: its transcript shows what the cut took
     // back and never sent back as not sent, read from the run's log alone (`Transcript.unsent`).
     this.#recordTakenBack(null)
-    // The failed run is reported as its held fresh run would have reported it.
-    const held = this.#heldFresh
-    const over = why === ENDED_OVER_CAP
-    if (held !== null) {
-      outcome ??= held.finished
-      if (!over) why = held.why ?? why
-      this.#heldFresh = null
-    }
-    const kept = this.#keepUnsent(run, over)
+    this.#setRaised(false)
+    const kept = this.#keepUnsent(run, why === ENDED_OVER_CAP)
     const { store, hooks } = this.#ctx
     this.#disarm()
     const runId = this.#runId
@@ -5752,7 +5815,7 @@ export class SessionActor implements LiveCalls {
       const [session, held] = [store.getSession(this.sessionId), this.#held()]
       const why = notSentWhy(store, session, held)
       if (session === undefined || why === null) return
-      const runIds = shownRuns(session, held)
+      const runIds = shownRuns(store, this.#ctx.paths.runs, session, held)
       read = session.run_ids
       const messages = transcript.messages(this.sessionId, runIds.slice(-1))
       for (const message of transcript.unsent(this.sessionId, runIds, messages, why, { held: held.sends })) {
@@ -6154,8 +6217,14 @@ function checkedReply(frame: Frame): Frame {
 
 /** Whether no run has `p`, as far as its worker's reply tells, and its caller has no answer but `queued` (`early`). */
 function unapplied(p: Pending): boolean {
-  const answered = p.reply !== null && p.reply.refused !== "not_started" && typeof p.reply.failed !== "string"
+  const answered = p.reply !== null && !heldRefusal(p) && typeof p.reply.failed !== "string"
   return (!p.done || p.early) && !answered
+}
+
+/** Whether another run call may take `p`, which its run refused: the run hadn't started, or it has ended and a fresh
+ *  one takes its messages. */
+function heldRefusal({ delivery, reply }: Pending): boolean {
+  return reply?.refused === "not_started" || (reply?.refused === "ended" && delivery.op === "send")
 }
 
 /** Whether the run has the delivery that `reply` answers: it took it, or it refused a send `key_reused` whose key is
