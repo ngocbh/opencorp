@@ -3,6 +3,7 @@ import { expect, test } from "bun:test"
 import {
   type AtHead,
   actsFor,
+  checkAct,
   checkDismiss,
   checkPeople,
   dismissersAt,
@@ -76,6 +77,18 @@ test("anyone but a session's people is refused: not_your_chat on a chat, forbidd
   )
   expect(refusal(() => checkPeople({ kind: "main" }, [], "lan", "end"))).toBe("403 not_your_chat: nobody may end this chat")
   expect([isThread({ kind: "sop" }), isThread({ kind: "ask" }), isThread({ kind: "main" })]).toEqual([true, true, false])
+})
+
+test("an End or Esc on a thread is its Stop, and any other act on it is refused by its own name", async () => {
+  const store = openStore()
+  const thread = store.createSession(session({ kind: "sop", opened_by: "lan" }))
+  const act = (what: string) => checkAct(head(), store, thread, "minh", what).then(() => "ok", refused)
+  expect(await act("end")).toBe("403 forbidden: only @lan or @ngocbh may stop this thread")
+  expect(await act("press Esc on")).toBe("403 forbidden: only @lan or @ngocbh may stop this thread")
+  expect(await act("switch the model of")).toBe(
+    "403 forbidden: only @lan or @ngocbh may switch the model of this thread",
+  )
+  expect(await checkAct(head(), store, thread, "lan", "switch the model of").then(() => "ok")).toBe("ok")
 })
 
 test("a thread's result is dismissed by its people and those of the chat it was started from", async () => {

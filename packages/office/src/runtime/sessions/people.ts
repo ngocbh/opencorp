@@ -63,9 +63,10 @@ export function checkPeople(
 }
 
 /**
- * Refuses `by`'s act `what` (`end`, `press Esc on`) on `session` unless `by` is one of the people of the session it acts
- * for (`actsFor`: a Codex or Claude Code session's chat or thread), as `checkPeople` refuses; an act on a thread, or
- * on its instrument, is its Stop. The opener is always one of them, so the company is read only for anyone else.
+ * Refuses `by`'s act `what` (`end`, `press Esc on`, `switch the model of`, ...) on `session` unless `by` is one of the
+ * people of the session it acts for (`actsFor`: a Codex or Claude Code session's chat or thread), as `checkPeople`
+ * refuses; an End or Esc on a thread, or on its instrument, is its Stop. The opener is always one of them, so the
+ * company is read only for anyone else.
  */
 export async function checkAct(
   head: AtHead,
@@ -76,7 +77,8 @@ export async function checkAct(
 ): Promise<void> {
   const target = actsFor(store, session)
   if (by === target.opened_by) return
-  checkPeople(target, await peopleAt(head, target), by, isThread(target) ? "stop" : what)
+  const stops = isThread(target) && (what === "end" || what === "press Esc on")
+  checkPeople(target, await peopleAt(head, target), by, stops ? "stop" : what)
 }
 
 /**
