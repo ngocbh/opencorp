@@ -341,6 +341,21 @@ test("stop process signals only the daemon it is given", async () => {
   expect(isGone(named.pid, named.started)).toBe(false)
 })
 
+test("a stop says once that it still waits, and after how long it kills; a quick one says nothing", async () => {
+  const one = officeDir()
+  const said: string[] = []
+  const stop = (timeoutMs?: number) =>
+    fallback.stopProcess(one, { ps: ps(), timeoutMs, slowMs: 50, say: (line) => void said.push(line) })
+  const hung = startGroup(`trap '' TERM; echo ready; while :; do sleep 1; done; : daemon --home ${one.home}`)
+  expect(await hung.line()).toBe("ready")
+  fs.writeFileSync(path.join(one.office, "office.pid"), `${hung.pid}\n`)
+  expect(await stop(500)).toMatchObject({ pid: hung.pid, killed: true })
+  expect(said).toEqual(["The office is still stopping; after 0.5s it's killed."])
+  expect(await stop()).toBeNull()
+  await Bun.sleep(100)
+  expect(said).toHaveLength(1)
+})
+
 test("stop process stops the office daemon and nothing else", async () => {
   const one = officeDir()
   const pidfile = path.join(one.office, "office.pid")

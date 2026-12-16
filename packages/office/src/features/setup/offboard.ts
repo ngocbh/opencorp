@@ -314,7 +314,7 @@ export async function offboard(
   }
   let stopped: string[]
   try {
-    stopped = await service.uninstall(run, host, undefined, lookup)
+    stopped = await service.uninstall(run, host, undefined, lookup, (line) => prompter.say(line))
   } catch (error) {
     if (!(error instanceof ServiceError)) throw error
     throw new OffboardError(`${error.message}; nothing else was removed`)

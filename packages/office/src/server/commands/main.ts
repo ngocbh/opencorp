@@ -619,6 +619,9 @@ async function startCommand(args: Args, s: Setup): Promise<number> {
   return 0
 }
 
+/** Writes a line to `s`'s stdout. */
+const say = (s: Setup) => (line: string) => void s.stdout.write(`${line}\n`)
+
 async function restartCommand(args: Args, s: Setup): Promise<number> {
   const run = launch(home(args.home, s), { environ: s.environ, userHome: s.host.userHome })
   if (socketTooLong(run, s)) return 1
@@ -645,7 +648,7 @@ async function restartCommand(args: Args, s: Setup): Promise<number> {
       return 1
     }
   }
-  const up = await cameUp(run, s, (one, host) => service.restart(one, host, undefined, lookup), "restart")
+  const up = await cameUp(run, s, (one, host) => service.restart(one, host, undefined, lookup, say(s)), "restart")
   if (up === null) return 1
   const pid = service.pid(run)
   const was = up.installed.stopped
@@ -680,7 +683,7 @@ async function stopCommand(args: Args, s: Setup): Promise<number> {
   const run = launch(home(args.home, s), { environ: s.environ, userHome: s.host.userHome })
   let done: service.Stopped
   try {
-    done = await service.stop(run, s.host, undefined, await service.findDaemon(run, s.host, s.lookup))
+    done = await service.stop(run, s.host, undefined, await service.findDaemon(run, s.host, s.lookup), say(s))
   } catch (error) {
     if (!(error instanceof ServiceError)) throw error
     s.stderr.write(`opencorp: ${error.message}\n`)
