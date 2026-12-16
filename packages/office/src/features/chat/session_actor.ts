@@ -428,6 +428,28 @@ const FLOW_REFUSES: readonly string[] = ["rebind.provider", "rebind.block"]
 /** The most fresh runs in a row a chat goes to because its connection holds another kind of login (`#freshLogin`). */
 const MAX_FRESH_LOGINS = 3
 
+/** The SOP threads whose results a failed reply's fresh run leaves out, by name, and whether nothing else is left out:
+ *  `left_out_results` of the worker's result (`readSeed`). */
+interface LeftOutResults {
+  readonly threads: readonly string[]
+  readonly alone: boolean
+}
+
+/** What the chat says of the results of SOP `threads` left out: alone, or after what else was (`alone` false). */
+function saidOfResults({ threads, alone }: LeftOutResults): string {
+  const names = threads.map((name) => `'${name}'`).join(", ")
+  const [results, were, they] =
+    threads.length > 1
+      ? [`the results of SOP threads ${names}`, "were", "they ended, and you can read the results on the threads"]
+      : [`the result of SOP thread ${names}`, "was", "it ended, and you can read the result on the thread"]
+  return `${alone ? `${results} ${were} left out` : `so ${were} ${results}`}: your employee reads only that ${they}.`
+}
+
+/** `text` with its first letter a capital. */
+function sentence(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`
+}
+
 /** Why a run ended that only couldn't go on: nothing went wrong with the message its reply was answering. */
 const RETRIED: readonly string[] = [COULDNT_RESUME, REBIND_REFUSED]
 
@@ -6138,11 +6160,17 @@ export class SessionActor implements LiveCalls {
         ? `Your message is kept, and the next one tries again ${then}.`
         : `Your message is kept: send any message, such as "go on", to try again${capped ? ` ${then}` : ""}.`
     }
-    const after = outcome.left_out === "tries" ? "After three failed tries, w" : "W"
-    const left = `${after}hat you sent since the last reply was left out`
-    return waits
+    const after = outcome.left_out === "tries" ? "after three failed tries, " : ""
+    const results = (outcome.left_out_results ?? null) as LeftOutResults | null
+    if (results?.alone) {
+      const said = sentence(`${after}${saidOfResults(results)}`)
+      return waits ? `${said} What still waited is tried ${then}.` : said
+    }
+    const left = sentence(`${after}what you sent since the last reply was left out`)
+    const said = waits
       ? `${left}, except what still waited: that is tried ${then}.`
       : `${left}: change it, or send it again.`
+    return results === null ? said : `${said} ${sentence(saidOfResults(results))}`
   }
 
   /**

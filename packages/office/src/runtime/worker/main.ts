@@ -717,8 +717,9 @@ function spentFields(error: unknown): Partial<Spent> {
  * traceback}`, with the errno `code` and `syscall` of a failed system call), sent once every delivery received so far
  * is answered. After it the worker keeps applying and answering deliveries until the office closes its side
  * (or `linger` ms pass). A run's result is `{type: "result", status, run_id, output, failure, waits}`, with what the
- * fresh run after a chat's failed reply leaves out (`left_out`, `readSeed`'s `leftOut`), or, for an
- * advance yian refused before it appended anything, `{type: "result", status: "not_resumed", run_id, error_type}`
+ * fresh run after a chat's failed reply leaves out (`left_out` and, with an SOP thread's result among it,
+ * `left_out_results`: `readSeed`'s `leftOut` and `results`), or, for an advance yian refused before it appended
+ * anything, `{type: "result", status: "not_resumed", run_id, error_type}`
  * (and `rebind_refused`, the code of a refused rebind); an advance or delivery job whose log is gone or can't be read
  * sends that result with `unreadable: true`, and refuses its deliveries, as does one whose log ends inside its run
  * start (`error_type: "unstarted"`).
@@ -1159,13 +1160,15 @@ async function runJob(
   }
   // Told here, so the office says what the fresh run does: only a worker reads a history back.
   const failed = result.status === "failed" && MAIN_CHAT.turnWorks([result.failure?.nodeId ?? ""])
+  const seeded = failed ? await readSeed(log, { env: read, codeRoot: job.pin }) : null
   return {
     status: result.status,
     run_id: result.runId,
     output: result.output,
     failure: result.failure,
     waits: wireWaits(result.waits),
-    ...(failed ? { left_out: (await readSeed(log, { env: read, codeRoot: job.pin })).leftOut } : {}),
+    ...(seeded === null ? {} : { left_out: seeded.leftOut }),
+    ...(seeded?.results == null ? {} : { left_out_results: seeded.results }),
   }
 }
 

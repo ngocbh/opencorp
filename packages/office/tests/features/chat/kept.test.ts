@@ -4,6 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { reboundNote, type SessionActor } from "../../../src/features/chat/session_actor.ts"
+import { endText } from "../../../src/runtime/worker/sop_ends.ts"
 import { CEO } from "../../server/helpers.ts"
 import { OFFICE } from "@opencorp/protocol"
 import { waitFor } from "../../helpers.ts"
@@ -380,6 +381,48 @@ test.each(["fails", "is cut off with its run"])("an SOP thread's result whose re
   expect(fake.requests()).toHaveLength(2)
   const all = await shown(h, sid)
   expect(all.filter(([, text]) => text === "The report is done.")).toHaveLength(1)
+})
+
+test.each([
+  ["400", [["an end", 400]], "The result of SOP thread 'report-0' was left out: your employee reads only that it ended, and you can read the result on the thread."],
+  ["400 with a person's message", [["an end", 500], ["rome", 400]], `${LEFT_OUT} So was the result of SOP thread 'report-0': your employee reads only that it ended, and you can read the result on the thread.`],
+  ["500 three times", [["an end", 500], ["an end", 500], ["an end", 500]], "After three failed tries, the results of SOP threads 'report-0', 'report-1', 'report-2' were left out: your employee reads only that they ended, and you can read the results on the threads."],
+] as const)("an SOP thread's result is left out of a chat whose reply fails with %s, but not that the thread ended", async (_, turns, said) => {
+  const fake = await fakeLlm()
+  const { h, actor, sid } = await changing(fake)
+  const failed = async (from: string, error: number) => {
+    const runs = session(h, sid).run_ids.length
+    const n = session(h, sid).run_ids.length - 1
+    fake.script({ error })
+    if (from === "an end") {
+      const text = endText({ name: `report-${n}`, id: `t${n}`, started: "started from here", how: "ended", result: `Finding ${n}.` })
+      await actor.takeFromThread(text, { key: `sop-end:t${n}`, by: { kind: "run", name: `report-${n}` } })
+    } else await actor.prompt(from)
+    await waitFor(() => session(h, sid).run_ids.length > runs, { what: "the fresh run" })
+    await rests(h, actor, sid)
+  }
+  fake.script({ content: "Hi." })
+  await actor.prompt("hello")
+  await waitFor(() => fake.requests().length === 1, { what: "the first reply" })
+  await rests(h, actor, sid)
+  for (const [from, error] of turns) await failed(from, error)
+  expect(errors(h, sid)).toHaveLength(turns.length)
+  expect(errors(h, sid).at(-1)).toEndWith(`). ${said}`)
+  // What stays is no failed try of its own, and outlives another message that is left out.
+  await failed("oslo", 500)
+  await failed("lima", 500)
+  expect(errors(h, sid).slice(-2)).toEqual([KEPT, KEPT].map((kept) => expect.stringContaining(`). ${kept}`)))
+  await failed("cairo", 500)
+  expect(errors(h, sid).at(-1)).toEndWith(`). ${THREE_TRIES}`)
+  fake.script({ content: "Here." })
+  await actor.prompt("and now?")
+  await waitFor(() => fake.requests().length === turns.length + 5, { what: "the reply" })
+  await rests(h, actor, sid)
+  const ends = turns.filter(([from]) => from === "an end").map((_turn, n) => n)
+  expect(read(fake, ends.map((n) => `The SOP thread report-${n} (t${n}), started from here, has ended. Its result was left out`))).toEqual(ends.map(() => 1))
+  expect(read(fake, ["hello", "Hi.", "Finding", "rome", "oslo", "lima", "cairo", "and now?"])).toEqual([1, 1, 0, 0, 0, 0, 0, 1])
+  // The chat still shows each end where it was read.
+  expect((await shown(h, sid)).filter(([, text]) => text.includes("Finding"))).toHaveLength(ends.length)
 })
 
 test("a message answered again whose reply fails too waits for a person", async () => {
