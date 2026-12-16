@@ -96,6 +96,10 @@ work in the shell.
   command OpenCorp can't fully read (a `$(…)`, `eval "$CMD"`, `sh -c "$CMD"`, an unclosed quote) could hide one, so
   while any deny rule is in force it never goes to Auto's check: it asks you in every mode, and `dontAsk` refuses it.
   A literal string, as in `sh -c 'git status'`, is judged as the commands in it.
+- **Credentials.** A command that names a file holding keys or logins (one in `~/.ssh` or `~/.aws`, say), or that
+  reads a whole folder with some in it, such as your home, asks you in every mode, and `dontAsk` refuses it. Your home
+  counts wherever it is, by its own path and by a link to it. A command run over ssh is checked for the usual home
+  folders and for yours.
 - **Watching.** The line under the prompt counts your employee's shells that run a command, after ↓. Press ↓ at the
   end of the prompt, or click the count, to open the picker in the prompt's place: its Shell tab lists the chat's
   shells, Enter opens one in [the pane](#the-pane), and ctrl+d sends it Ctrl-C. There the shell takes your keys,
