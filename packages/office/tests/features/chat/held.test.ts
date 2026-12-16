@@ -5,6 +5,7 @@ import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { type HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts"
 import { nothingHeld, readHeld, writeHeld } from "../../../src/features/chat/moves.ts"
+import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { heldId } from "../../../src/features/chat/transcript.ts"
 import { isLive } from "../../../src/features/questions/side.ts"
 import { CEO } from "../../server/helpers.ts"
@@ -19,6 +20,8 @@ import {
   noWorkersLeft,
   running,
   runLog,
+  reopen,
+  startActor,
   status,
   texts,
 } from "./helpers.ts"
@@ -582,5 +585,128 @@ test.each([false, true])(
     expect([killed(), h.store.getSession(id)!.run_ids.length]).toEqual([true, 1])
     expect(times(JSON.stringify(fake.requests().at(-1)!.messages), ["rome", PNG])).toEqual([1, 1])
     expect(await sent(h, id)).toEqual([["rome", CEO]])
+  },
+)
+
+/** A chat whose reply to "hi" was sent "rome" and an image as a steer, which its cap's cut took back, and then failed:
+ *  its worker never said what it took back, nor cut the reply. With `raised`, the cap was raised before the reply
+ *  failed, so its fresh run started at once; else that waits for a raise. */
+async function cutSteer({ raised = false }: { raised?: boolean } = {}) {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor, sid } = await startActor(h)
+  fake.script({ error: 500, hold: true }, { content: "Here." }, { content: "Again." })
+  await actor.prompt("hi")
+  await fake.waitForRequests(1)
+  await actor.prompt("rome", { images: [IMAGE] })
+  const worker = h.registry.get(sid)!
+  const deliver = worker.deliver.bind(worker)
+  worker.deliver = (delivery) => (delivery.op === "interrupt" ? Promise.resolve(true) : deliver(delivery))
+  const { handlers } = worker
+  const { deliverReply } = handlers
+  let took = false
+  handlers.deliverReply = (from, frame) => {
+    if (Array.isArray(frame.withdrawn)) took ||= frame.withdrawn.length > 0
+    else deliverReply.call(handlers, from, frame)
+  }
+  h.store.updateSession(sid, { cost: 6 })
+  await actor.checkCap()
+  await waitFor(() => took, { what: "the cut's withdraw" })
+  if (raised) h.store.updateSession(sid, { cost_cap_usd: 10_000 })
+  fake.release()
+  if (!raised) await waitFor(() => status(h, sid) === "waiting" && !actor.hasWorker, { what: "the failed reply" })
+  return { fake, h, actor, sid }
+}
+
+/** Raises chat `sid`'s cap through its `actor`; the messages of the first request after it, once the chat rests. */
+async function raisedBy(h: HarnessOffice, fake: Fake, actor: SessionActor, sid: string): Promise<string> {
+  const asked = fake.requests().length
+  await actor.setCostCap(10_000)
+  await waitFor(() => fake.requests().length > asked && status(h, sid) === "idle" && !actor.hasWorker, {
+    what: "the reply after the raise",
+  })
+  return JSON.stringify(fake.requests()[asked]!.messages)
+}
+
+test.each([false, true])(
+  "a steer the cap's cut took back waits with the rest for the held fresh run, which reads it once [restart %p]",
+  async (restart) => {
+    const { fake, h, actor: first, sid } = await cutSteer()
+    let actor = first
+    await waitFor(async () => (await waiting(h, sid)).length === 1, { what: "the steer to show" })
+    await actor.prompt("oslo")
+    const waits = await waiting(h, sid)
+    // Where it was sent: ahead of what came since.
+    expect(waits.map(({ text, where }) => `${text} ${where}`)).toEqual(["rome inbox", "oslo inbox"])
+    expect(shownLive(h, sid).toSorted()).toEqual(waits.map((m) => m.id).toSorted())
+    expect(await h.harness.file(sid, waits[0]!.id, 1, { by: CEO })).toMatchObject({ data: PNG, name: "shot.png" })
+    if (restart) {
+      actor = await reopen(h, actor)
+      await actor.restore()
+      expect(await waiting(h, sid)).toEqual(waits)
+    }
+    expect(await actor.setDelivery(waits[0]!.id, "queue", { by: CEO })).toEqual({ moved: true, why: null, text: null })
+    expect((await waiting(h, sid)).map(({ text, where }) => `${text} ${where}`)).toEqual(["rome queue", "oslo inbox"])
+    if (restart) {
+      actor = await reopen(h, actor)
+      await actor.restore()
+    }
+    expect(fake.requests()).toHaveLength(1)
+    expect(times(await raisedBy(h, fake, actor, sid), ["rome", "oslo", PNG])).toEqual([1, 1, 1])
+    expect((await sent(h, sid)).map(([text]) => text)).toEqual(["rome", "oslo"])
+    expect([await waiting(h, sid), shownLive(h, sid)]).toEqual([[], []])
+    // Nothing goes to it again.
+    actor = await reopen(h, actor)
+    await actor.restore()
+    await Bun.sleep(300)
+    expect(fake.requests()).toHaveLength(2)
+    expect((await sent(h, sid)).map(([text]) => text)).toEqual(["rome", "oslo"])
+  },
+)
+
+test.each(["a raise", "End"])("a steer the cap's cut took back and its sender deleted stays gone through a restart and %s", async (then) => {
+  const { fake, h, actor: first, sid } = await cutSteer()
+  await waitFor(async () => (await waiting(h, sid)).length === 1, { what: "the steer to show" })
+  const [rome] = await waiting(h, sid)
+  await first.prompt("oslo")
+  await first.withdraw(rome!.id, { by: CEO })
+  const actor = await reopen(h, first)
+  await actor.restore()
+  await waitFor(() => !actor.hasWorker, { what: "the restore" })
+  expect((await waiting(h, sid)).map((m) => m.text)).toEqual(["oslo"])
+  if (then === "a raise") expect(times(await raisedBy(h, fake, actor, sid), ["rome", "oslo"])).toEqual([0, 1])
+  else {
+    await actor.end()
+    await actor.stopped
+    expect(await unsent(h, sid)).toEqual([["oslo", CEO, NOT_SENT]])
+  }
+  expect((await sent(h, sid)).map(([text]) => text)).toEqual(["oslo"])
+})
+
+test("End shows a steer the cap's cut took back as not sent, once, where it was sent", async () => {
+  const { h, actor, sid } = await cutSteer()
+  await waitFor(async () => (await waiting(h, sid)).length === 1, { what: "the steer to show" })
+  await actor.prompt("oslo")
+  await actor.end()
+  await actor.stopped
+  expect(await unsent(h, sid)).toEqual([["rome", CEO, NOT_SENT], ["oslo", CEO, NOT_SENT]])
+})
+
+test.each([false, true])(
+  "a steer the cap's cut took back reaches a fresh run that a raise started first, once [restart %p]",
+  async (restart) => {
+    const { fake, h, actor: first, sid } = await cutSteer({ raised: true })
+    const read = () => JSON.stringify(fake.requests().at(-1)!.messages)
+    const rests = (actor: SessionActor) =>
+      waitFor(() => read().includes("rome") && status(h, sid) === "idle" && !actor.hasWorker, { what: "the reply" })
+    await rests(first)
+    if (restart) {
+      const actor = await reopen(h, first)
+      await actor.restore()
+      await Bun.sleep(300)
+    }
+    expect(times(read(), ["rome", PNG])).toEqual([1, 1])
+    expect(await sent(h, sid)).toEqual([["rome", CEO]])
+    expect(fake.requests()).toHaveLength(2)
   },
 )

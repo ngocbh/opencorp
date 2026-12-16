@@ -1772,7 +1772,7 @@ export class ChatHarness implements SessionHarness {
     if (why === null) {
       return newest ? [...messages, ...this.transcript.waiting(session.id, runIds, held.sends)] : messages
     }
-    return this.transcript.unsent(session.id, runIds, messages, why, { newest, held: held.sends })
+    return this.transcript.unsent(session.id, runIds, messages, why, { newest, held })
   }
 
   /** The runs whose logs `session`'s transcript shows (`shownRuns`). */
