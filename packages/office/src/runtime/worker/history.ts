@@ -87,9 +87,10 @@ const INBOXES: ReadonlySet<string> = new Set(SEND_KEYS.values())
  * The messages of a turn cut off with the run are kept as the history's last turn, so nothing answers them until a
  * person speaks: a reply that always fails would else be tried again and again, each time at a cost. With `cut`
  * `answer` they go to the fresh run as sends instead, which answers them by itself, but only once each (`keptKey`), and
- * never after a reply that failed. With `drop`, after a failure not in `HARMLESS_FAILURES`, or at the `MAX_TRIES`th
- * failed reply in a row, any message no reply has answered may be why: they are left out, and so are the history's
- * turns since the last one a model replied in (`leftOut` says why).
+ * never after a reply that failed; with `again`, of a run whose reply never started, once more too. With `drop`,
+ * after a failure not in `HARMLESS_FAILURES`, or at the `MAX_TRIES`th failed reply in a row, any message no reply has
+ * answered may be why: they are left out, and so are the history's turns since the last one a model replied in
+ * (`leftOut` says why).
  *
  * Never rejects: a failed fold seeds `""` and `[]`, with the error's type in `error`, and still reads the sends from the
  * records; a log that can't be read gives none.
@@ -122,9 +123,11 @@ export async function readSeed(
       const tries = history.slice(answered).filter((turn) => !stopped(turn)).length + (kept.length > 0 ? 1 : 0)
       leftOut = tries >= MAX_TRIES ? "tries" : HARMLESS_FAILURES.has(run.failure?.code) ? null : "fault"
     } else if (cut === "drop") leftOut = "fault"
-    else if (cut === "answer") {
-      unread.push(...kept.filter(({ key }) => !isKept(key)).map((send) => ({ ...send, key: keptKey(send.key ?? send.at) })))
-      kept = kept.filter(({ key }) => isKept(key))
+    else if (cut === "answer" || cut === "again") {
+      const waits = ({ key }: UnreadSend) => cut === "answer" && isKept(key)
+      const key = ({ key, at }: UnreadSend) => (isKept(key) ? key : keptKey(key ?? at))
+      unread.push(...kept.filter((send) => !waits(send)).map((send) => ({ ...send, key: key(send) })))
+      kept = kept.filter(waits)
     }
     if (leftOut !== null) history = history.slice(0, answered)
     else if (kept.length > 0) history = [...history, kept.map(({ message }) => message)]

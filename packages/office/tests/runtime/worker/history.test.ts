@@ -676,6 +676,24 @@ test("the messages of a reply cut off with a run that can't go on are answered b
   expect(fake.requests()).toHaveLength(4)
 })
 
+test("a message cut off again before its reply started is answered by the next fresh run when asked to, once", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "never read" }, { content: "nor this" }, { content: "two's" })
+  const r1 = await waitingChat(fake)
+  await run(advanceJob(r1, { deliver: [send("s1", "two")] }), new TemplateOffice(), { env: fake.env() })
+  cutInReply(r1, 0)
+  const r2 = runAfter(r1, "r2", fake, "again")
+  await run(r2, new TemplateOffice(), { env: fake.env() })
+  cutInReply(r2, 0)
+  const r3 = runAfter(r2, "r3", fake, "again")
+  const rec = await run(r3, new TemplateOffice(), { env: fake.env() })
+  expect(waitingAt(rec)).toEqual(["chat#1/heard"])
+  expect([await startHistory(r3, fake), sentTo(r2), sentTo(r3)]).toEqual([[], ...[sentTo(r2), sentTo(r2)]])
+  expect(sentTo(r3)).toEqual([expect.stringMatching(/^kept:(?!kept:)/)])
+  expect(userTexts(fake, 2)).toEqual(["two"])
+  expect(rec.frames.filter((frame) => frame.name === MESSAGE_MOVED)).toEqual([])
+})
+
 /** The run after `from`, under the id `id`, seeded from it. */
 function runAfter(from: Job, id: string, fake: FakeLLM, cut: Seed["cut"] = "keep"): Job {
   const log = path.join(path.dirname(path.dirname(from.log)), id, "log.jsonl")

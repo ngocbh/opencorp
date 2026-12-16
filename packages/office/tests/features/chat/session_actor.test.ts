@@ -80,6 +80,7 @@ import {
   PRICEY,
   reopen,
   replyRunning,
+  relogin,
   resave,
   running,
   runLog,
@@ -3329,10 +3330,10 @@ function failNextScripted(o: ChatOffice): void {
 }
 
 /** The `error` frame of a worker whose run found its connection `name` gone or changed (`code`) as it went on;
- *  `bound` when a call of the run went out on it. */
-function connectionFault(name: string, code = "provider.connection_changed", bound = true): Frame {
+ *  `bound` when a call of the run went out on it, then `provider`'s. */
+function connectionFault(name: string, code = "provider.connection_changed", bound = true, provider: string | null = null): Frame {
   const message = `ConnectionFault: connection '${name}' changed since the run bound it`
-  return { type: "error", message, traceback: "", connection_fault: { code, connection: name, bound } }
+  return { type: "error", message, traceback: "", connection_fault: { code, connection: name, provider, bound } }
 }
 
 /** The `result` frame of a worker whose rebind of run `runId` yian refused with `code`. */
@@ -3408,7 +3409,7 @@ test("a rebind the run's flow refuses starts a fresh run, which answers the mess
   workers[1]!.handlers.result(workers[1]!.worker, rebindRefused(old, "rebind.provider"))
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => workers.length === 3, { what: "the fresh run" })
-  expect(workers[2]!.job).toMatchObject({ kind: "chat", rebind: {}, seed: { cut: "answer" } })
+  expect(workers[2]!.job).toMatchObject({ kind: "chat", rebind: {}, seed: { cut: "again" } })
   const stored = session(o, sid)
   expect(stored.run_ids).toEqual([old, workers[2]!.job.run_id])
   expect(o.office.store.getRun(old)?.endReason).toBe(REBIND_REFUSED)
@@ -3417,6 +3418,26 @@ test("a rebind the run's flow refuses starts a fresh run, which answers the mess
     "This chat continues on a fresh run because connection 'office' holds another kind of login now (another " +
       "provider, or another way to sign in).",
   )
+})
+
+test.each([
+  // Read between the old login's end and the new one's start, the connection is missing.
+  ["provider.connection_changed", "vllm", "chat"],
+  ["provider.connection_missing", "vllm", "chat"],
+  ["provider.connection_changed", "openai", "advance"],
+])("a run whose flow names no provider, its connection %s from %s's to OpenAI's, goes on by %s: only the same provider's is rebound", async (code, provider, kind) => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { actor, workers } = await startedScripted(o)
+  void outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
+  const { worker, handlers, deliveries } = workers[0]!
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
+  await relogin(o, fake)
+  handlers.error(worker, connectionFault(OFFICE, code, true, provider))
+  handlers.exited(worker, 1)
+  await waitFor(() => workers.length === 2, { what: "the next run call" })
+  expect(workers[1]!.job).toMatchObject({ kind, rebind: kind === "chat" ? {} : { [OFFICE]: OFFICE } })
 })
 
 test("a connection an agent asks for that the office doesn't have pauses the chat, which goes on once it is added", async () => {

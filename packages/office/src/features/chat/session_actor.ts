@@ -130,6 +130,7 @@ import {
   type LiveCalls,
   messageId,
   sendUnder,
+  startNamesProvider,
   sentUnread,
   type Transcript,
   userMessage,
@@ -419,11 +420,13 @@ function cantStart(error: unknown): string {
   return `Failed: it couldn't start (${error instanceof HarnessError ? error.message : errorKind(error)}).`
 }
 
-/** The codes of a refused rebind that a chat's run can't get past by itself when no agent is at work. An agent that
- *  starts now or may later asks for another provider than the new login's: the one its run started on, as a flow that
- *  takes no connection's choice does, or the one of the pick a queued message's reply starts on. Or it has settings
- *  for that provider which the login doesn't take. */
+/** The codes of a refused rebind that a chat's run can't get past by itself when no agent is at work: one that starts
+ *  now or may later asks for another provider than the new login's, as the reply to a queued message does by its
+ *  pick, or has settings for that provider which the login doesn't take. */
 const FLOW_REFUSES: readonly string[] = ["rebind.provider", "rebind.block"]
+
+/** The most fresh runs in a row a chat goes to because its connection holds another kind of login (`#freshLogin`). */
+const MAX_FRESH_LOGINS = 3
 
 /** Why a run ended that only couldn't go on: nothing went wrong with the message its reply was answering. */
 const RETRIED: readonly string[] = [COULDNT_RESUME, REBIND_REFUSED]
@@ -761,6 +764,8 @@ export class SessionActor implements LiveCalls {
   /** The connections the run was tried again on after a fault (`#connectionFault`) since it last rested or paused, each
    *  with whether the run had bound it: yian's `rebind` then moves the name to the login it holds now. */
   readonly #tried = new Map<string, boolean>()
+  /** The fresh runs the chat went to for another kind of login (`#freshLogin`) since it last rested or paused. */
+  #freshLogins = 0
   /** The tries again of a run whose worker found the office's connections busy (`#storeFault`) since the last
    *  `waiting` or `succeeded` result. */
   #storeTries = 0
@@ -1788,7 +1793,8 @@ export class SessionActor implements LiveCalls {
     const { transcript } = this.#ctx
     const seed = this.#run?.seed ?? null
     try {
-      const replaced = seed?.cut === "answer" ? path.basename(path.dirname(seed.log)) : null
+      const answers = seed?.cut === "answer" || seed?.cut === "again"
+      const replaced = answers ? path.basename(path.dirname(seed.log)) : null
       const old = replaced === null ? null : transcript.shown(replaced, seen)
       if (old !== null && old < (transcript.takes(replaced!).at(-1) ?? 0)) return { seen: 0 }
       const shown = old === null ? transcript.shown(runId, seen) : (transcript.takes(runId)[0] ?? null)
@@ -4082,6 +4088,7 @@ export class SessionActor implements LiveCalls {
   #pause(why: PauseWhy, note: string): void {
     this.#paused = note
     this.#tried.clear()
+    this.#freshLogins = 0
     this.#storeTries = 0
     this.#storeWait = null
     this.#deaths = 0
@@ -4200,7 +4207,9 @@ export class SessionActor implements LiveCalls {
     const hold = !this.#ending && this.#capped()
     const ended = runId === this.#runId ? why : (this.#ctx.store.getRun(runId)?.endReason ?? null)
     const answers = !this.#hushed && !this.#ending && ended !== null && RETRIED.includes(ended)
-    const cut = answers ? "answer" : ended === WORKER_STOPPED ? "drop" : "keep"
+    // No reply had started in a run left for another login, and such fresh runs are counted (`MAX_FRESH_LOGINS`).
+    const answer = ended === REBIND_REFUSED ? "again" : "answer"
+    const cut = answers ? answer : ended === WORKER_STOPPED ? "drop" : "keep"
     return { log: this.#logOf(runId), env: { ...workerEnv(this.#ctx.environ), ...env }, cancel: true, hold, cut }
   }
 
@@ -5590,6 +5599,7 @@ export class SessionActor implements LiveCalls {
       if (run.worker?.job.advance !== false) {
         this.#wentOn()
         this.#tried.clear()
+        this.#freshLogins = 0
       }
     }
     if (!busy) {
@@ -5675,7 +5685,8 @@ export class SessionActor implements LiveCalls {
    * `run`'s worker found a connection it needs gone or changed as it took the run, or in a reply (`#ownFault`). When
    * the office has one of that name, the run is tried again on it, once until it rests: its worker's list may have
    * been read before it was added, and a name the run had bound moves to the login it holds now (yian's `rebind`), if
-   * the session takes a new one (`#takesNewLogin`). Yian may refuse the move (`#notResumed`). Otherwise it pauses.
+   * the session takes a new one (`#takesNewLogin`). Yian may refuse the move (`#notResumed`). A chat's run that can't
+   * use that login (`#cantUse`) isn't tried: the chat goes on in a fresh run. Otherwise it pauses.
    */
   async #connectionFault(run: WorkerRun, outcome: Frame): Promise<void> {
     const fault = outcome.connection_fault as Frame
@@ -5685,26 +5696,59 @@ export class SessionActor implements LiveCalls {
     this.#log(`session ${this.sessionId}: its run's connection ${JSON.stringify(name)} is gone or changed`)
     let why: "replaced" | "removed" | "unusable" = "replaced"
     let note: string
+    let cant: "fresh" | "pause" | null = null
     try {
       // Read before the names, so the login back just as it was counts as a change.
       const seen = this.#connectionsNow()
       if (!(await this.#allowed()).includes(name)) {
         why = "removed"
         this.#seen = seen
-      }
+      } else cant = await this.#cantUse(run, fault)
       note = await this.#pauseNote(name, why)
     } catch (error) {
       if (!(error instanceof ProviderError)) throw error
       why = "unusable"
       note = unusableNote(this.#thread)
     }
-    if (why === "replaced" && !this.#tried.has(name) && (!bound || this.#takesNewLogin)) {
+    if (cant === "fresh") {
+      await this.#freshLogin(run, name)
+      return
+    }
+    const again = why === "replaced" && cant === null && !this.#tried.has(name)
+    if (again && (!bound || this.#takesNewLogin)) {
       this.#tried.set(name, bound)
       this.#carry(run, { failed: true, interrupts: true })
       await this.#spawnQuietly("advance")
       return
     }
     await this.#pauseRun(run, why, note)
+  }
+
+  /**
+   * What chat `run`, stopped on `fault`, does when trying it again on the login its connection holds now can't help:
+   * it goes on in a `fresh` run; with an agent at work, or after `MAX_FRESH_LOGINS` in a row, it `pause`s. That is so
+   * when the reply's pick names another provider, and when the login the run just moved to was replaced too. It is so
+   * as well when the connection is another provider's now and the run's flow takes no provider with a pick: Yian would
+   * move that run, and send what waits in it on a model picked for the provider before. Else null.
+   */
+  async #cantUse(run: WorkerRun, fault: Frame): Promise<"fresh" | "pause" | null> {
+    if (this.#thread) return null
+    const name = String(fault.connection)
+    if (fault.bound === true && !this.#tried.has(name)) {
+      if (typeof fault.provider !== "string" || startNamesProvider(this.#logOf(run.runId))) return null
+      if ((await this.#ctx.connections.get(name)).provider === fault.provider) return null
+    } else if (fault.code !== "provider.connection_changed") return null
+    return this.#freshLogins < MAX_FRESH_LOGINS && !(await this.#atWork(run.runId)) ? "fresh" : "pause"
+  }
+
+  /** Replaces chat `run`, which has no agent at work and can't go on with the login connection `name` holds now, with
+   *  a fresh run on it, which answers what waits (`REBIND_REFUSED`); its note says why. */
+  async #freshLogin(run: WorkerRun, name: string): Promise<void> {
+    this.#freshLogins += 1
+    this.#setNote(reboundNote(name))
+    this.#tried.clear()
+    this.#carryFresh(run)
+    await this.#spawnQuietly("chat", { replace: { why: REBIND_REFUSED, finished: null } })
   }
 
   /**
@@ -5957,7 +6001,7 @@ export class SessionActor implements LiveCalls {
    *  (`unreadable`), the run is lost (`#lost`). A refused rebind (`rebind_refused`, `#connectionFault`) pauses the
    *  session: a reply at work (`#atWork`) can't move to another kind of login, and once it ends the run can. But with
    *  none at work, the run can never move to a login its flow doesn't fit (`FLOW_REFUSES`): the chat goes on in a
-   *  fresh run (`REBIND_REFUSED`), its note saying why (`reboundNote`). */
+   *  fresh run (`#freshLogin`). */
   async #notResumed(run: WorkerRun): Promise<void> {
     const type = typeName(run.outcome!.error_type)
     const refused = run.outcome!.rebind_refused
@@ -5965,14 +6009,12 @@ export class SessionActor implements LiveCalls {
       const name = [...this.#tried.keys()].at(-1) ?? this.#ranOn(run.runId)
       const why = typeName(refused)
       this.#log(`session ${this.sessionId}: its run can't move to connection ${JSON.stringify(name)} (${why})`)
-      if (this.#thread || !FLOW_REFUSES.includes(refused) || (await this.#atWork(run.runId))) {
+      const moves = !this.#thread && FLOW_REFUSES.includes(refused) && this.#freshLogins < MAX_FRESH_LOGINS
+      if (!moves || (await this.#atWork(run.runId))) {
         await this.#pauseRun(run, "replaced", await this.#pauseNote(name, "replaced"))
         return
       }
-      this.#setNote(reboundNote(name))
-      this.#tried.clear()
-      this.#carryFresh(run)
-      await this.#spawnQuietly("chat", { replace: { why: REBIND_REFUSED, finished: null } })
+      await this.#freshLogin(run, name)
       return
     }
     if (run.outcome!.unreadable === true) {

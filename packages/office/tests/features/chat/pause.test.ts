@@ -476,7 +476,7 @@ test("a run that stops again on a connection it was tried again on pauses: one t
   }
   for (const n of [0, 1]) {
     await waitFor(() => workers.length === n + 1, { what: `worker ${n + 1}` })
-    fails(workers[n]!, connectionFault(OFFICE))
+    fails(workers[n]!, connectionFault(OFFICE, "provider.connection_missing"))
   }
   await paused(o, actor, sid, stuckNote(OFFICE))
   for (let n = 0; n < 3; n++) await check()
@@ -486,6 +486,19 @@ test("a run that stops again on a connection it was tried again on pauses: one t
   await check()
   await waitFor(() => workers.length === 3, { what: "the try after the change" })
   expect([workers[2]!.job.rebind, workers[2]!.given()]).toEqual([{}, []])
+})
+
+test("a chat whose every fresh run finds its connection another kind of login pauses after three, until its connections change", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await tookMessage(o)
+  for (const n of [0, 1, 2, 3]) {
+    await waitFor(() => workers.length === n + 1, { what: `worker ${n + 1}` })
+    // Not bound: the run's first reply found it.
+    fails(workers[n]!, connectionFault(OFFICE, "provider.connection_changed", false))
+  }
+  await paused(o, actor, sid, stuckNote(OFFICE))
+  expect(workers.map(({ job }) => job.kind)).toEqual(["chat", "chat", "chat", "chat"])
+  expect([session(o, sid).run_ids.length, errors(o, sid)]).toEqual([4, [stuckNote(OFFICE)]])
 })
 
 test("connections that stay busy pause the chat, which is tried again each minute, until it ends", async () => {

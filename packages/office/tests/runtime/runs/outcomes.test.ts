@@ -354,7 +354,7 @@ test("a fresh run that never started couldnt start when the next wake replaces i
   await h.harness.restore()
   // The wake's run can't move to the new login, so a fresh run replaces it, which is recorded and can't spawn: it
   // has no log.
-  h.afterSpawn(() => h.afterSpawn(() => h.failNextSpawn()))
+  h.afterSpawn(() => h.failNextSpawn())
   await h.harness.prompt(sid, "lost")
   await waitFor(() => h.store.getSession(sid)!.run_ids.length === 2 && !running(h.registry, sid), {
     what: "the fresh run that never starts",

@@ -110,15 +110,35 @@ export const CHAT_FILES = {
   "shared/flows/compact_history.yaml": COMPACT_HISTORY,
 }
 
+/** Flow file `file`, whose text is `flow`, as it was before a `/model` choice named its connection's provider. */
+function older(file: string, flow: string): string {
+  const old = flow.replace(" provider: Optional(str),", "").replace(/\n {10}provider: \$\{.*\}/u, "")
+    .replace("              provider: typeof provider === \"string\" ? provider : null,\n", "")
+    .replace("const { connection, provider, model,", "const { connection, model,")
+  if (old === flow || /provider(:|\?)/u.test(old.replace(/^ *#.*$/gmu, ""))) throw new Error(`${file} can't be made older`)
+  return old
+}
+
 /** Those two as a company's copies of older templates have them, whose `/model` choice names no provider. */
 export const OLDER_CHAT_FILES = Object.fromEntries(
-  Object.entries(CHAT_FILES).map(([file, flow]) => {
-    const older = flow.replace(" provider: Optional(str),", "").replace(/\n {10}provider: \$\{.*\}/u, "")
-      .replace("              provider: typeof provider === \"string\" ? provider : null,\n", "")
-    if (/provider(:|\?)/u.test(older.replace(/^ *#.*$/gmu, ""))) throw new Error(`${file} still names a provider`)
-    return [file, older]
-  }),
+  Object.entries(CHAT_FILES).map(([file, flow]) => [file, older(file, flow)]),
 )
+
+/** Has `h`'s office run its own flows (a side chat's) as an older one had them, whose choice names no provider, until
+ *  it opens again (`reopen`), as at an update. */
+export function olderOffice(h: { harness: ChatHarness }): void {
+  const { harness } = h
+  const spec = harness.spec.bind(harness)
+  harness.spec = async (session) => {
+    const built = await spec(session)
+    if (built.root === undefined) return built
+    for (const name of fs.readdirSync(built.root).filter((name) => name.endsWith(".yaml"))) {
+      const file = path.join(built.root, name)
+      fs.writeFileSync(file, older(name, fs.readFileSync(file, "utf8")))
+    }
+    return { ...built, shape: await readShape(built.root, built.flow) }
+  }
+}
 
 /** A started fake LLM, closed when the current test finishes. Call inside a test. */
 export async function fakeLlm(): Promise<FakeLLM> {

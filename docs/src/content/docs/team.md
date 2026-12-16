@@ -67,10 +67,11 @@ The first pick of an OpenAI model waits a moment while the office checks it. A c
 no connection keeps the model it started on: the office refuses `/model`, and lint warns about the flow.
 
 A chat whose connection is removed moves to the default connection at its next message, with a note; your employee reads
-the move as the office's. One whose connection was saved again under its name, with a new key, endpoint, sign-in or
-even another provider, goes on in the same run on the new login, with a note saying so. When a message was already
-queued on the old login, or the chat's flow holds its run to one provider, as a flow that takes no `/model` pick does,
-the chat goes on in a fresh run instead, which keeps the conversation, with a note saying why.
+the move as the office's. One whose connection was saved again under its name, with a new key, endpoint or sign-in, goes
+on in the same run on the new login, with a note saying so. So does one whose connection is another provider's now,
+unless a message was already waiting for its reply on the old provider, or the chat's flow doesn't name a pick's
+provider, as one that takes no `/model` pick or a copy of an older template doesn't. The chat then goes on in a fresh
+run, which keeps the conversation and answers what waits, with a note saying why.
 
 When a reply fails because of the connection (its login, a limit, or a provider that is down), the chat says why and
 keeps your message. Nothing tries it again by itself, since each try costs: your employee reads it with whatever you
