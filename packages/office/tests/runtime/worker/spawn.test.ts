@@ -404,6 +404,13 @@ test("a worker refreshing a sign-in's token is let live until the new one is sav
   for (const { saved } of [stopped, closed]) expect(saved()).toEqual(expect.arrayContaining(["new-access", "new-refresh"]))
 })
 
+test("a worker told to end by SIGTERM, as systemd does with the office's unit, saves the new token first", async () => {
+  const { worker, saved } = await refreshingWorker("s1", 1000)
+  process.kill(worker.pid, "SIGTERM")
+  expect(await worker.wait(15_000)).toBe(EXIT_ORPHANED)
+  expect(saved()).toEqual(expect.arrayContaining(["new-access", "new-refresh"]))
+})
+
 test("a worker that outlives its refresh is killed at the refresh's limit, or at once when the refresh is over", async () => {
   const hung = (...out: boolean[]) =>
     script(`
