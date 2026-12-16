@@ -19,22 +19,30 @@
  *  **Each command is its own call.** It starts in the workspace, with the sandbox's environment: no folder or
  *  variable carries over, so the folder the gate reads for a command is always the workspace, whatever the last one
  *  `cd`ed to; only a `cd` earlier in the same command moves it. It runs until it ends, is interrupted, or the shell
- *  closes; then its call's process group is killed, so nothing it left in the background outlives it (`run`). A call
+ *  closes; then its call's process group is killed, so nothing it left in the background outlives it (`run`). A host
+ *  the office proxy blocked while it ran is named in a note in brackets after its output (`blockedNotes`). A call
  *  that couldn't run ends its command with a note in brackets saying why, and the shell runs on; where the sandbox
  *  can't run at all, the shell fails.
  *
  *  **Two interrupts.** The agent's `interrupt` returns a page from where it last read; the owner's Ctrl-C
  *  (`ownerKeys`) only stops the command, and leaves the agent's place as it was. */
+import type { Blocked } from "../../runtime/sandbox/proxy.ts"
 import { type Result, type RunOptions, SandboxUnavailable } from "../../runtime/sandbox/run.ts"
 import { ModelView } from "./output.ts"
 import { peekView, type Reply, type ShellHost, type ShellState } from "./shell.ts"
+
+/** The outcome of one command's call, with the targets the office proxy refused its session while it ran, each once:
+ *  none, or left out, when it refused none. */
+export interface PipeResult extends Result {
+  readonly blocked?: readonly Blocked[]
+}
 
 /** What a pipes shell's host binds: how a command runs, and the record, driver and listeners a PTY shell's host binds
  *  too. */
 export interface PipeHost extends Pick<ShellHost, "record" | "driver" | "changed" | "output"> {
   /** Runs `argv` as one sandboxed call: `run` from runtime/sandbox, with the workspace's policy and the host's
    *  tracking. */
-  run(argv: readonly string[], options: RunOptions): Promise<Result>
+  run(argv: readonly string[], options: RunOptions): Promise<PipeResult>
 }
 
 const NO_INPUT = "this shell takes no input"
@@ -44,6 +52,8 @@ const COMMAND_MAX = 64 * 1024
 const NO_TIMEOUT_S = 2_147_483
 /** The longest a reply waits, whatever it is asked. */
 const WAIT_MAX_MS = 10 * 60_000
+/** The most blocked targets one note lists. */
+const BLOCKED_SHOWN = 5
 
 /** A control character a command can't hold: all but newline and tab, as in a PTY shell. */
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/
@@ -164,7 +174,7 @@ export class PipeShell {
     const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() }
     // The call's output so far ends inside a line: a note goes on a line of its own.
     let open = false
-    let result: Result | undefined
+    let result: PipeResult | undefined
     let failure: unknown
     try {
       result = await this.host.run(["/bin/sh", "-c", `exec 2>&1; ${command}`], {
@@ -200,6 +210,8 @@ export class PipeShell {
           : `this command couldn't run: ${message}`
       this.show(`${open ? "\n" : ""}[${why}]\n`)
       if (failure instanceof SandboxUnavailable) return this.fail(why)
+    } else if (result.blocked !== undefined && result.blocked.length > 0) {
+      this.show(`${open ? "\n" : ""}${blockedNotes(result.blocked, this.host.driver)}`)
     }
     this.set({ status: this.closing ? "ended" : "idle", command: null, exit })
   }
@@ -305,4 +317,30 @@ export class PipeShell {
       // As in `close`.
     }
   }
+}
+
+/** The notes on the targets refused while a command of `person`'s ran, a line for each reason. Commands that run at
+ *  once share their session's route, so a note says when a target was blocked, never which command asked. */
+function blockedNotes(blocked: readonly Blocked[], person: string): string {
+  const of = (reason: Blocked["reason"]) => blocked.filter((each) => each.reason === reason).map((each) => each.target)
+  const list = (targets: readonly string[]) => {
+    const more = targets.length - BLOCKED_SHOWN
+    return targets.slice(0, BLOCKED_SHOWN).join(", ") + (more > 0 ? ` and ${more} more` : "")
+  }
+  const notes: string[] = []
+  const unlisted = of("unlisted")
+  if (unlisted.length > 0) {
+    // A session keeps the policy of the commit it started at, so an edit reaches new chats only.
+    notes.push(
+      `${list(unlisted)} ${unlisted.length === 1 ? "is" : "are"} not in harness_policy.network.hosts for @${person}. ` +
+        `The owner can add hosts in people/${person}/person.yaml, for new chats.`,
+    )
+  }
+  const local = of("private")
+  if (local.length > 0) {
+    notes.push(
+      `${list(local)} resolved to a private or local address, which the office proxy refuses even for a listed host.`,
+    )
+  }
+  return notes.map((note) => `[blocked while this command ran: ${note}]\n`).join("")
 }

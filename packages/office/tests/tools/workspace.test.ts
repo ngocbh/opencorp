@@ -1,6 +1,8 @@
 /** The workspace tool group: the file tools, none gated; and the pipes the terminal runs an employee's commands
  *  through, under the workspace's shell policy, each call tracked for the reaper. */
 import fs from "node:fs"
+import http from "node:http"
+import net from "node:net"
 import path from "node:path"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { helperCommand } from "../../src/platform.ts"
@@ -116,6 +118,62 @@ test.skipIf(!sandboxAvailable() || !ROUTABLE)(
     expect(await proxied()).not.toBe(first)
   },
 )
+
+/** The pipes of `session` under `LISTED` through `proxy`, whose `get` runs curl on each URL in one command and gives
+ *  the command's result. */
+function curling(proxy: OfficeProxy, session: string) {
+  const pipes = listedTools(proxy.lease(session, LISTED)).pipes()
+  const run = (script: string) => pipes.run(["/bin/sh", "-c", script], { timeout: 30, maxOutput: 4096 })
+  return { run, get: (...urls: string[]) => run(urls.map((url) => `curl -sS -m 10 '${url}'`).join("; ")) }
+}
+
+test.skipIf(!sandboxAvailable() || !ROUTABLE)(
+  "a command's result names each host blocked while it ran, once, and no other command's or session's",
+  async () => {
+    const server = http.createServer((_, response) => response.end("hello"))
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    onTestFinished(() => void server.close())
+    const { port } = server.address() as net.AddressInfo
+    const proxy = new OfficeProxy({
+      dir: shortDir,
+      tools: PROGRAMS,
+      track: () => () => {},
+      lookup: async () => ["93.184.216.34"],
+      connect: (_address, to) => net.connect({ host: "127.0.0.1", port: to }),
+      log: () => {},
+    })
+    onTestFinished(() => proxy.stop())
+    const a = curling(proxy, "s1")
+    const b = curling(proxy, "s2")
+    const [ofA, ofB] = await Promise.all([
+      a.get("https://a.example.com/", "https://a.example.com/again", "http://a.example.com/"),
+      b.get("https://b.example.com/"),
+    ])
+    expect(ofA.blocked).toEqual([
+      { target: "a.example.com:443", reason: "unlisted" },
+      { target: "a.example.com:80", reason: "unlisted" },
+    ])
+    expect(ofB.blocked).toEqual([{ target: "b.example.com:443", reason: "unlisted" }])
+    // A listed host that connects, and a failure of another kind, name nothing.
+    const reached = await a.get(`http://registry.npmjs.org:${port}/`)
+    expect([reached.stdout.toString(), reached.blocked]).toEqual(["hello", []])
+    const failed = await a.run("exit 3")
+    expect([failed.exit, failed.blocked]).toEqual([3, []])
+  },
+)
+
+test.skipIf(!sandboxAvailable() || !ROUTABLE)("two commands of one session that run at once each name a host blocked meanwhile", async () => {
+  const proxy = new OfficeProxy({ dir: shortDir, tools: PROGRAMS, track: () => () => {}, log: () => {} })
+  onTestFinished(() => proxy.stop())
+  const { run } = curling(proxy, "s1")
+  // Each ends only once the other has had its refusal, through files in the workspace they share.
+  const meet = (own: string, other: string) =>
+    run(`curl -sS -m 10 https://${own}.example.com/; touch ${own}; until [ -e ${other} ]; do sleep 0.05; done`)
+  const [one, two] = await Promise.all([meet("one", "two"), meet("two", "one")])
+  const targets = (blocked: typeof one.blocked) => blocked?.map((each) => each.target).sort()
+  expect(targets(one.blocked)).toEqual(["one.example.com:443", "two.example.com:443"])
+  expect(targets(two.blocked)).toEqual(["one.example.com:443", "two.example.com:443"])
+})
 
 test.skipIf(!sandboxAvailable())("under a host list the file tools run without the office proxy", async () => {
   const tools = listedTools()
