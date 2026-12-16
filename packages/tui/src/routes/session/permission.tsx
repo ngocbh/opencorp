@@ -1,5 +1,5 @@
 import { createStore } from "solid-js/store"
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js"
 import { Portal, useTerminalDimensions } from "@opentui/solid"
 import { isDeepEqual } from "remeda"
 import type { BoxRenderable, TextareaRenderable } from "@opentui/core"
@@ -389,8 +389,9 @@ function RejectPrompt(props: { asker: string; onConfirm: (message: string) => vo
  * viewport is as tall as the rows or as what the screen leaves it, measured too, so the rows counted are the rows on
  * screen. The options, their keys, clicks and Enter wait until the body's last row has been on screen; until then the
  * footer says to read on. A new width or full screen re-wraps the body and starts it again at the top. The selection
- * starts on `start`; left/right and h/l move it, a digit only selects, and Enter confirms. While `hidden` it keeps its
- * scroll, its count and full screen, and its keys are off.
+ * starts on `start`; left/right and h/l move it, a digit only selects, and Enter confirms. A body or options that say
+ * the same in a newer copy change nothing; new ones are read from the top, with `start` selected again. While `hidden`
+ * it keeps its scroll, its count and full screen, and its keys are off.
  */
 function Prompt<const T extends Record<string, string>>(props: {
   header: Line[]
@@ -411,11 +412,16 @@ function Prompt<const T extends Record<string, string>>(props: {
   const tuiConfig = useTuiConfig()
   const dialog = useDialog()
   const dimensions = useTerminalDimensions()
-  const keys = createMemo(() => Object.keys(props.options) as (keyof T)[])
+  // Each newer copy of the question (a reconnect re-reads it) makes these anew, so only a difference counts: wrapping
+  // the same body again would turn the choices' keys off until the next frame measures it, and lose a key pressed then.
+  const keys = createMemo(() => Object.keys(props.options) as (keyof T)[], undefined, { equals: isDeepEqual })
+  const body = createMemo(() => props.body, undefined, { equals: isDeepEqual })
   const [store, setStore] = createStore({
     selected: props.start,
     expanded: false,
   })
+  // What was selected was for the card as it read then, so Enter never approves what it reads now.
+  createEffect(on([keys, body], () => setStore("selected", props.start), { defer: true }))
   const fullscreenHint = useCommandShortcut("permission.prompt.fullscreen")
 
   // The viewport's size on screen, measured for each wrapping of the body: rows count only against the viewport they
@@ -429,7 +435,7 @@ function Prompt<const T extends Record<string, string>>(props: {
   // Wrapped anew when the width changes or full screen toggles; either starts the count again.
   const rows = createMemo(() => {
     void store.expanded
-    return wrapLines(props.body, width())
+    return wrapLines(body(), width())
   })
   const measured = () => {
     const s = size()
