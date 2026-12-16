@@ -3,6 +3,7 @@ import {
   cancel,
   checkConversation,
   DeliveryRefused,
+  endedByInterrupt,
   type FoldedRun,
   foldRunLog,
   inspectRun,
@@ -81,10 +82,6 @@ const HARMLESS_FAILURES: ReadonlySet<unknown> = new Set([
  *  a fold leaves the last four alone (`keep` of `compact_history.yaml`): raise this past that, and it folds one away. */
 const MAX_TRIES = 3
 
-/** The text of yian's last message of a turn that Esc stopped (its `INTERRUPTED_MARKER`, which it doesn't export).
- *  `stopped` goes once yian exports `endedByInterrupt(messages)`, which says the same. */
-const INTERRUPTED = "[interrupted by the user]"
-
 /** yian's fixed START id: the commit under this key holds the run's inputs, and a send commits under
  *  `<START>.<inbox>`. */
 export const START = "__start__"
@@ -136,8 +133,9 @@ export async function readSeed(
     const open = history.slice(answered)
     let kept = sends.cut
     if (run.status === "failed") {
-      // Turns that say an end with its result left out were no try of their own.
-      const tries = open.filter((turn) => !stopped(turn) && !turn.every(toldEnd)).length + (kept.length > 0 ? 1 : 0)
+      // A reply that Esc stopped didn't fail, and a turn that says an end with its result left out was no try.
+      const tried = open.filter((turn) => !endedByInterrupt(turn) && !turn.every(toldEnd))
+      const tries = tried.length + (kept.length > 0 ? 1 : 0)
       leftOut = tries >= MAX_TRIES ? "tries" : HARMLESS_FAILURES.has(run.failure?.code) ? null : "fault"
     } else if (cut === "drop") leftOut = "fault"
     else if ((cut === "answer" || cut === "again") && !sends.esc) {
@@ -191,15 +189,6 @@ function toldEnd(message: Message): boolean {
 /** Whether a model replied in `turn`, so its messages don't fail every reply. */
 function replied(turn: Message[]): boolean {
   return turn.some((message) => message.role === "assistant")
-}
-
-/** Whether Esc stopped `turn`'s reply, as yian's last message of it says, so it didn't fail. A person who sends the
- *  same words is that message's author. */
-function stopped(turn: Message[]): boolean {
-  const last = turn.at(-1)
-  if (last?.role !== "user" || last.author || last.parts.length !== 1) return false
-  const part = last.parts[0]!
-  return part.type === "text" && part.text === INTERRUPTED
 }
 
 /** `readSeed`'s `summary` and `history`, from the folded `records`; throws what keeps them from being seeded. */
