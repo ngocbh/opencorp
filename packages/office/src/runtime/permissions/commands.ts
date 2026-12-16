@@ -162,8 +162,19 @@ const HOMES = ["/home/*", "/Users/*", "/root"]
 /** The folders that keep homes at any depth (`/export/home/u`, `/data/Users/u`), as they are spelled: a project's
  *  `src/Home` and `src/users` are other folders. */
 const HOME_FOLDERS = ["home", "homes", "Users"]
-/** What starts a path at a home. */
-const HOME_START = /^(\$HOME|\$\{HOME\}|~[A-Za-z0-9._-]*)(?=\/|$)/
+/** The most of those folders one path may have outside a project, as each is a home to read it from: no ordinary path
+ *  has more, and one that does asks. */
+const HOMES_MAX = 4
+/** What starts a path at a home: `~-`, the shell's last folder, and the others it numbers (`~1`, `~+1`) may be one. */
+const HOME_START = /^(\$HOME|\$\{HOME\}|~[A-Za-z0-9._-]*|~\+\d+)(?=\/|$)/
+/** What starts a path at the folder the shell is in. */
+const HERE = /^~\+(?=\/|$)/
+/** A brace with alternatives, none of them a brace. */
+const BRACE = /\{([^{}]*,[^{}]*)\}/
+/** The most words the braces of one that could climb may make, steps on the way counted, and the most of them that may
+ *  climb: past either, the word asks. */
+const BRACES_MAX = 200
+const CLIMBS_MAX = 8
 
 const set = (names: string) => new Set(names.split(" "))
 
@@ -659,7 +670,7 @@ function folderAfter(part: SimpleCommand, cwd: string | null | undefined): strin
   let k = start + 1
   while (k < part.words.length && /^-[LPe@]+$/.test(part.words[k]!)) k += 1
   if (part.words[k] === "--") k += 1
-  const target = part.words[k]
+  const target = part.words[k]?.replace(HERE, ".")
   if (target === undefined) return name === "pushd" ? null : "~"
   if (target === "-" || /^[-+]/.test(target) || part.expands[k] || part.substituted[k]) return null
   if (/^[/~]/.test(target)) return target
@@ -1912,7 +1923,8 @@ function throughExpansion(part: SimpleCommand): string | null {
  *  option, what `source` runs) or as a folder it reads recursively, or null. A path given by an expansion is
  *  `throughExpansion`'s. */
 function relativeRead(part: SimpleCommand): string | null {
-  const relative = (path: string) => path !== "" && path !== "-" && !/^[/~<]/.test(path) && !path.includes("$")
+  const relative = (path: string) =>
+    path !== "" && path !== "-" && !/^[/~<]/.test(path.replace(HERE, ".")) && !path.includes("$")
   const file = part.reads.find(relative)
   if (file !== undefined) return file
   const tree = recursivePaths(part).find(({ path, expanded }) => !expanded && relative(path))
@@ -1989,11 +2001,19 @@ function credentialPath(
   known: Known,
 ): boolean {
   const mine = marked.flatMap((m) => inHomes(segments(m), known.homes))
-  return readings(word, known, cwd).some((path) => namesCredential(word, path, mine))
+  const paths = readings(word, known, cwd)
+  return paths === null || paths.some((path, i) => namesCredential(word, path, mine, i === 0))
 }
 
-/** `credentialPath` for one reading of `word`, `path`; `mine` are the readings of the paths the host marks. */
-function namesCredential(word: string, path: readonly string[], mine: readonly (readonly string[])[]): boolean {
+/** `credentialPath` for one reading of `word`, `path`; `mine` are the readings of the paths the host marks. What may
+ *  lie in any folder (`**\/.ssh/**`) is looked for in the `first` alone, which ends as the others do: they are read for
+ *  the homes in them. */
+function namesCredential(
+  word: string,
+  path: readonly string[],
+  mine: readonly (readonly string[])[],
+  first: boolean,
+): boolean {
   const literal = !word.includes("$")
   const name = word.slice(word.lastIndexOf("/") + 1).toLowerCase()
   if (literal && name.endsWith(".pub")) return false
@@ -2013,6 +2033,7 @@ function namesCredential(word: string, path: readonly string[], mine: readonly (
     if (pattern.startsWith("$")) return word.includes(pattern) || word.includes(`\${${pattern.slice(1)}`)
     if (literal && !/[*?[{]/.test(name) && except?.some((e) => overlap(name, e.toLowerCase()))) return false
     const parts = pattern.toLowerCase().split("/")
+    if (!first && parts[0] === "**" && inside === undefined) return false
     if (literal && inside !== undefined && staysInside(path, inside, parts.find((part) => part !== "**")!)) return false
     return couldMatch(path, parts, true)
   })
@@ -2030,26 +2051,48 @@ function lower(segments: readonly string[]): string[] {
   return segments.map((s) => s.toLowerCase())
 }
 
-/** The ways to read a path, in lower case: as `segments` gives it, always and first, then with `~` in place of each
- *  home it is or lies in, or could by a glob or an expansion: one of `known`'s, or the folder right in one that keeps
- *  homes (`keepsHomes`) and isn't a project's own (`inProject`), which itself reads as `~`. One that starts at `~` is
- *  read from where homes are too, `/home` and `known`'s, so that a `..` out of it lands among them. A home only adds
- *  readings, so it never hides what the path names as written. */
-function readings(word: string, known: Known, cwd?: string, expand = true): string[][] {
+/** The ways to read a path, in lower case: as it is written, always and first, then with `~` in place of each home it
+ *  is or lies in, or could by a glob or an expansion: one of `known`'s, or the folder right in one that keeps homes
+ *  (`keepsHomes`) and isn't a project's own (`projectPart`), which itself reads as `~`. One that starts at `~` is read
+ *  from where homes are too, `/home` and `known`'s, so that a `..` out of it lands among them, and so is each word that
+ *  `word`'s braces make with a `..`. A home only adds readings, so it never hides what the path names as written. Null
+ *  when there are too many (`HOMES_MAX`, `CLIMBS_MAX`): then the path counts as a credential. */
+function readings(word: string, known: Known, cwd?: string, expand = true): string[][] | null {
   const { homes = [], workspace } = known
-  const from = (home: string) => {
-    const start = (path: string) => path.replace(HOME_START, () => home)
-    return segments(start(word), cwd === undefined ? undefined : start(cwd), expand)
+  const own = homes.filter((home) => home.startsWith("/"))
+  const folders = [workspace ?? "", ...own].map((folder) => segments(folder))
+  const start = (path: string, home: string) => path.replace(HERE, ".").replace(HOME_START, () => home)
+  const climbing = climbingWords(word)
+  if (climbing === null) return null
+  const paths = distinct([word, ...climbing].flatMap((w) => ["~", "/home/u", ...own].map((home) =>
+    segments(start(w, home), cwd === undefined ? undefined : start(cwd, home), expand))))
+  const found: string[][] = []
+  for (const path of paths) {
+    const [from, to] = projectPart(path, folders)
+    const kept = path.flatMap((name, i) => ((i < from || i > to) && keepsHomes(name) ? [i + 2] : []))
+    if (kept.length > HOMES_MAX) return null
+    found.push(...inHomes(path, own), ...kept.map((at) => ["~", ...lower(path.slice(at))]))
   }
-  const paths = [segments(word, cwd, expand), ...["/home/u", ...homes.filter((home) => home.startsWith("/"))].map(from)]
-  const folders = [workspace, ...homes].flatMap((folder) => (folder?.startsWith("/") ? [segments(folder)] : []))
-  const climbs = /\{[^}]*\.\.[,/}]/.test(word) // by a `..` in a brace, which `segments` reads as `*`
-  const found = paths.flatMap((path) => {
-    const kept = path.flatMap((name, i) =>
-      keepsHomes(name) && (climbs || !inProject(path.slice(0, i), folders)) ? [["~", ...lower(path.slice(i + 2))]] : [])
-    return [...inHomes(path, homes), ...kept]
-  })
-  return [...new Map(found.map((path) => [path.join("/"), path])).values()]
+  return distinct(found)
+}
+
+function distinct(paths: readonly string[][]): string[][] {
+  return [...new Map(paths.map((path) => [path.join("/"), path])).values()]
+}
+
+/** The words `word`'s braces make that hold a `..` one of them gives: `{.,x}./v` makes `../v`, `{a,../b}` makes
+ *  `../b`. Null past `BRACES_MAX`, unless the word has spaces, as a text with braces in it does, or `CLIMBS_MAX`. */
+function climbingWords(word: string): string[] | null {
+  if (!word.includes("{") || word.split(".").length < 3) return []
+  const ups = (w: string) => w.split("/").filter((name) => name === "..").length
+  const made = new Set([word])
+  for (const w of made) {
+    const brace = BRACE.exec(w)
+    for (const part of brace?.[1]!.split(",") ?? []) made.add(w.replace(brace![0], () => part))
+    if (made.size > BRACES_MAX) return /\s/.test(word) ? [] : null
+  }
+  const climbing = [...made].filter((w) => ups(w) > ups(word) && !BRACE.test(w))
+  return climbing.length > CLIMBS_MAX ? null : climbing
 }
 
 /** `path`, as `segments` gives it, in lower case, then with `~` in place of each of `homes` it is or lies in, or
@@ -2071,13 +2114,15 @@ function keepsHomes(name: string): boolean {
   return /[a-z]/i.test(plain) && HOME_FOLDERS.some((folder) => overlap(plain, folder))
 }
 
-/** Whether a folder in `parent`, as `segments` gives it, is a project's own, whatever its name: `parent` is or lies in
- *  one of `folders` (the workspace, the user's homes) or a home, by literal names in their own case, or it is relative
- *  to a folder no one knows. A `..` left in it, or a glob that could match one, may climb out. */
-function inProject(parent: readonly string[], folders: readonly (readonly string[])[]): boolean {
-  if (parent.some((name) => /^\.(\.$|.*[*?[])/.test(name))) return false
-  if (parent[0] !== "" || parent.slice(0, -1).some((name) => HOME_FOLDERS.includes(name))) return true
-  return folders.some((folder) => folder.length > 1 && folder.every((name, k) => name === parent[k]))
+/** The first and the last index in `path`, as `segments` gives it, of the folders that are a project's own, whatever
+ *  their names: those in one of `folders` (the workspace, the user's homes) or in a home, by literal names in their own
+ *  case, or from a folder no one knows, up to a `..` left in it, or a glob that could match one: it may climb out. */
+function projectPart(path: readonly string[], folders: readonly (readonly string[])[]): [from: number, to: number] {
+  const home = path.findIndex((name) => HOME_FOLDERS.includes(name))
+  const starts = folders.filter((folder) => folder.length > 1 && folder.every((name, k) => name === path[k]))
+  const from = path[0] !== "" ? 0 : Math.min(...starts.map((folder) => folder.length), home < 0 ? Infinity : home + 2)
+  const climb = path.findIndex((name) => /^\.(\.$|.*[*?[])/.test(name))
+  return [from, climb < 0 ? Infinity : climb]
 }
 
 /** Whether a folder a program reads recursively is a credential folder (`at`, or one the host marks), is under
@@ -2094,8 +2139,9 @@ function holdsCredentials(
   if (expanded) return true // its value can't be seen
   const { homes = [] } = known
   const paths = readings(word, known, cwd, false)
+  if (paths === null) return true
   const top = paths[0]![0]
-  if (top !== "" && top !== "~" && cwd === undefined) return top === ".."
+  if (top !== "" && top !== "~" && cwd === undefined) return paths.some((path) => path[0] === "..")
   const usual = [...CREDENTIALS.flatMap(({ at }) => (at ? [at] : [])), ...HOMES].map((f) => f.toLowerCase().split("/"))
   const folders = [...usual, ...marked.flatMap((m) => inHomes(segments(m), homes))].map((f) => [...f, "**"])
   // A home itself, with no `**`: a project folder in it holds none of its credentials.
@@ -2199,8 +2245,13 @@ function segments(word: string, cwd?: string, expand = true): string[] {
 /** Whether a path glob's expansions could include a match of `pattern`, and when `named`, one in which some literal
  *  part of the path names a folder or file of the pattern: a bare `*` matches any name, so alone it names none.
  *  `**` in either is any folders. Row `i` holds, for each `j`, whether `path` from `i` and `pattern` from `j` can
- *  match at all (`any`) and with such a part (`named`); rows are filled from the end. */
+ *  match at all (`any`) and with such a part (`named`); rows are filled from the end. The names before the pattern's
+ *  first `**`, up to one in the path, are compared first, as they alone decide most. */
 function couldMatch(path: readonly string[], pattern: readonly string[], named: boolean): boolean {
+  const fixed = pattern.includes("**") ? pattern.indexOf("**") : pattern.length
+  for (let k = 0; k < fixed && path[k] !== "**"; k++)
+    if (k >= path.length || !overlap(path[k]!.replace(/\[[^\]]*\]/g, "?"), pattern[k]!)) return false
+  if (!named && fixed === pattern.length - 1) return true
   let any: boolean[] = []
   let naming: boolean[] = []
   for (let i = path.length; i >= 0; i--) {
