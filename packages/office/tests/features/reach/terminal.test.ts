@@ -161,7 +161,7 @@ describe.skipIf(!sandboxAvailable())("in the SSH-only sandbox", () => {
     const t = await learning({ perms: permissions({ check: RUNS }).perms })
     expect(t.terminal.profile).toBe("ssh")
     const credentials = [`${t.paths.connections}/**`, t.paths.provider, t.paths.auth, ...officeSecrets(t.paths)]
-    expect(t.terminal.where()).toEqual({ profile: "ssh", cwd: t.tmpdir, writable: [], credentials })
+    expect(t.terminal.where()).toEqual({ profile: "ssh", cwd: t.tmpdir, writable: [], homes: [t.home], credentials })
     const command = 'echo "$HOME $TMPDIR $OPENCORP_SSH_CONFIG"; command -v ssh; pwd'
     const reply = json(await t.call("run", { command, why: "look around" }))
     expect(reply).toMatchObject({ shell: "shell 1", status: "idle", exit: 0 })
@@ -436,7 +436,7 @@ test("with no sandbox the owner is asked first, Stop by default, and Stop starts
   const yes = await learning({ perms: permissions({ check: RUNS }).perms, noSandbox: true, consent: async () => RUN_UNSANDBOXED })
   expect(yes.terminal.profile).toBe("none")
   const credentials = [`${yes.paths.connections}/**`, yes.paths.provider, yes.paths.auth, ...officeSecrets(yes.paths)]
-  expect(yes.terminal.where()).toEqual({ profile: "ssh", cwd: yes.tmpdir, writable: [], credentials })
+  expect(yes.terminal.where()).toEqual({ profile: "ssh", cwd: yes.tmpdir, writable: [], homes: [yes.home], credentials })
   const command = 'echo "$HOME $TMPDIR $OPENCORP_SSH_CONFIG"; command -v ssh; pwd'
   const reply = json(await yes.call("run", { command, why: "x" }))
   expect(reply.output).toBe(`$ ${command}\n${yes.home} ${yes.tmpdir} ${yes.paths.agentConfig}\n${yes.paths.wrapper}\n${yes.tmpdir}\n`)
@@ -492,6 +492,7 @@ test("hq's connections, the office's connections and secrets, and what the sessi
     profile: "ssh",
     cwd: t.tmpdir,
     writable: [],
+    homes: [t.home],
     credentials: [marked, `${hq}/**`, provider, auth, `${connections}/**`, `${secrets}/**`],
   })
   const files = [

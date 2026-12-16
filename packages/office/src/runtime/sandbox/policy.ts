@@ -311,6 +311,8 @@ export class SandboxPolicy {
   readonly helper: Helper | undefined
   /** The office's own paths and the home dir, every list set. */
   readonly office: Required<OfficePaths>
+  /** The user's home, not the call's: as given, and resolved. */
+  readonly homes: readonly string[]
 
   constructor(init: PolicyInit) {
     const cache = lookups()
@@ -322,12 +324,14 @@ export class SandboxPolicy {
     this.readOnly = (init.readOnly ?? []).map((p) => walk(p, undefined, cache))
     this.helper = resolveHelper(init.helper, cache)
     const office = init.office ?? {}
+    const home = office.home ?? os.homedir()
     this.office = {
-      home: walk(office.home ?? os.homedir(), undefined, cache),
+      home: walk(home, undefined, cache),
       install: realEntries(office.install, cache),
       tools: [...(office.tools ?? [])],
       path: [...(office.path ?? [])],
     }
+    this.homes = [...new Set([home, this.office.home])]
     check(this.workspace, this.office, cache)
   }
 
@@ -338,8 +342,8 @@ export class SandboxPolicy {
     // Fresh lists, as a rebuild makes, so no two policies share one.
     const { home, install, tools, path: entries } = this.office
     const office = { home, install: [...install], tools: [...tools], path: [...entries] }
-    const readOnly = [...this.readOnly]
-    return Object.assign(copy, { ...this, readOnly, office, helper: resolveHelper(helper, lookups()) })
+    const [readOnly, homes] = [[...this.readOnly], [...this.homes]]
+    return Object.assign(copy, { ...this, readOnly, homes, office, helper: resolveHelper(helper, lookups()) })
   }
 
   /** This policy with no host list: for a call that never goes through the office proxy, such as the file helper's.
