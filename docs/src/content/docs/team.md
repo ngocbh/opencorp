@@ -68,9 +68,9 @@ no connection keeps the model it started on: the office refuses `/model`, and li
 
 A chat whose connection is removed moves to the default connection at its next message, with a note; your employee reads
 the move as the office's. One whose connection was saved again under its name, with a new key, endpoint, sign-in or
-even another provider, goes on in the same run on the new login, with a note saying so. When the chat's flow holds its
-run to one provider, as a flow that takes no `/model` pick does, the chat goes on in a fresh run instead, which keeps the
-conversation, with a note saying why.
+even another provider, goes on in the same run on the new login, with a note saying so. When a message was already
+queued on the old login, or the chat's flow holds its run to one provider, as a flow that takes no `/model` pick does,
+the chat goes on in a fresh run instead, which keeps the conversation, with a note saying why.
 
 When a reply fails because of the connection (its login, a limit, or a provider that is down), the chat says why and
 keeps your message. Nothing tries it again by itself, since each try costs: your employee reads it with whatever you

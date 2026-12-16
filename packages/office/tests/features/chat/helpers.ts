@@ -110,6 +110,16 @@ export const CHAT_FILES = {
   "shared/flows/compact_history.yaml": COMPACT_HISTORY,
 }
 
+/** Those two as a company's copies of older templates have them, whose `/model` choice names no provider. */
+export const OLDER_CHAT_FILES = Object.fromEntries(
+  Object.entries(CHAT_FILES).map(([file, flow]) => {
+    const older = flow.replace(" provider: Optional(str),", "").replace(/\n {10}provider: \$\{.*\}/u, "")
+      .replace("              provider: typeof provider === \"string\" ? provider : null,\n", "")
+    if (/provider(:|\?)/u.test(older.replace(/^ *#.*$/gmu, ""))) throw new Error(`${file} still names a provider`)
+    return [file, older]
+  }),
+)
+
 /** A started fake LLM, closed when the current test finishes. Call inside a test. */
 export async function fakeLlm(): Promise<FakeLLM> {
   const fake = await FakeLLM.start()
@@ -200,18 +210,13 @@ export async function subscribe(
   return connection.id
 }
 
-/** Saves `o`'s connection `name` (`office` by default) on `fake` again, on `model`, with a key, under a new id, as
- *  removing it and adding it back does. A run moves to it at its next model call, but a reply at work can't when the
- *  login it had took no key, another kind (yian's `rebind.method`). */
-export async function resave(
-  o: { office: { connections: Connections } },
-  fake: FakeLLM,
-  name: string = OFFICE,
-  model?: string,
-): Promise<void> {
+/** Saves `o`'s office connection on `fake` again, with a key, under a new id, as removing it and adding it back does. A
+ *  run moves to it at its next model call, but a reply at work can't when the login it had took no key, another kind
+ *  (yian's `rebind.method`). */
+export async function resave(o: { office: { connections: Connections } }, fake: FakeLLM): Promise<void> {
   const store = o.office.connections.store
-  await store.remove(name)
-  await fake.provider({ store: store.path, name, model, apiKey: "sk-new-key-3f1a" })
+  await store.remove(OFFICE)
+  await fake.provider({ store: store.path, name: OFFICE, apiKey: "sk-new-key-3f1a" })
 }
 
 /** Removes connection `name` (`office` by default) of `o`'s office and adds it again as another kind of login:

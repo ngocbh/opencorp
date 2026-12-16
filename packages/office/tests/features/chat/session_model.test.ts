@@ -2,6 +2,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
+import { iterRunRecords, type PoolCommitRecord, TypedValue } from "@ngocbh/yian/run"
 import { OFFICE } from "@opencorp/protocol"
 import { modelProblem } from "../../../src/models/check.ts"
 import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
@@ -33,6 +34,7 @@ import {
   MODELLESS_CHAT_FLOW,
   newSession,
   noWorkersLeft,
+  OLDER_CHAT_FILES,
   REFRESH,
   relogin,
   replyRunning,
@@ -61,6 +63,16 @@ function modelActions(h: { office: { paths: { runs: string } } }, runId: string)
       const { send_key: key } = JSON.parse(line).payload as { send_key: string }
       return [key.split(":")[0]!, line.match(/"model":"([^"]+)"/)![1]!]
     })
+}
+
+/** The choices of the `/model` actions run `runId`'s log holds, in send order. */
+function modelChoices(h: { office: { paths: { runs: string } } }, runId: string): unknown[] {
+  return [...iterRunRecords(path.join(h.office.paths.runs, runId, "log.jsonl"), { kinds: ["pool_commit"] })].flatMap(({ envelope }) => {
+    const value = (envelope.record as PoolCommitRecord).value
+    const event = value === null ? null : TypedValue.fromWire(value).toObject()
+    const [part] = ((event as { parts?: { tool?: string; arguments?: unknown }[] } | null)?.parts ?? [])
+    return part?.tool === "/model" ? [part.arguments] : []
+  })
 }
 
 /** Records the env of each spawn through `o`'s registry; returns them, in order. */
@@ -1172,7 +1184,7 @@ test("a message after a switch to another connection goes to the live run, after
   const sends = worker.deliveries.map((d) => (d.op === "send" ? [d.inbox, JSON.stringify(d.event)] : [d.op]))
   expect(sends.map(([inbox]) => inbox)).toEqual(["queued", "messages"])
   expect(sends[0]![1]).toContain('"tool":"/model"')
-  expect(sends[0]![1]).toContain('{"connection":"second","model":"stub-5","reasoning":null}')
+  expect(sends[0]![1]).toContain('{"connection":"second","provider":"vllm","model":"stub-5","reasoning":null}')
   expect(sends[1]![1]).toContain('"hi"')
   worker.deliveries.forEach((d, i) => {
     worker.handlers.deliverReply(worker.worker, { type: "deliver_reply", id: d.id, seq: 2 + i })
@@ -1298,6 +1310,11 @@ test("a chat whose connection was added again as another kind of login goes on i
   expect(await tell(h, s.id, "second-turn-text")).toBe("on openai")
   const stored = h.store.getSession(s.id)!
   expect([stored.run_ids.length, stored.model_note]).toEqual([1, reloginNote(OFFICE)])
+  // The run started on the connection's provider then, and is told the one it is now.
+  expect(h.jobs[0]!.inputs.model).toEqual({ connection: OFFICE, provider: "vllm", model: "stub", reasoning: null })
+  expect(modelChoices(h, stored.run_ids[0]!)).toEqual([
+    { connection: OFFICE, provider: "openai", model: "gpt-5.5", reasoning: { summary: "auto" } },
+  ])
   expect(await tell(h, s.id, "third-turn-text")).toBe("still there")
   // It asks the new login for its own model, with the whole conversation.
   expect(fake.requests().map((request) => request.model)).toEqual(["stub", "gpt-5.5", "gpt-5.5"])
@@ -1306,6 +1323,61 @@ test("a chat whose connection was added again as another kind of login goes on i
   await h.harness.setModel(s.id, "second", "stub-2")
   expect(await tell(h, s.id, "fourth-turn-text")).toBe("on two")
   expect([h.store.getSession(s.id)!.run_ids.length, errors(h, s.id)]).toEqual([1, []])
+})
+
+test("a message queued before its chat's connection became another provider's isn't sent there on the old pick: a fresh run answers it on the new one", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake)
+  fake.script({ content: "on one", hold: true }, { api: "responses", content: "on openai" })
+  const s = await start(h)
+  await h.harness.prompt(s.id, "first-turn-text")
+  await fake.waitForRequests(1)
+  await h.harness.queue(s.id, "queued-turn-text")
+  await relogin(h, fake)
+  fake.release()
+  await waitFor(() => texts(h, s.id).length === 2 && status(h, s.id) === "idle", { what: "the answer" })
+  expect(texts(h, s.id)).toEqual(["on one", "on openai"])
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "gpt-5.5"])
+  const stored = h.store.getSession(s.id)!
+  expect([stored.run_ids.length, stored.model_note, errors(h, s.id)]).toEqual([2, reboundNote(OFFICE), []])
+})
+
+test("a pick whose connection became another provider's before its first reply pauses the chat, nothing sent; Esc frees it", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
+  fake.script({ content: "on one", hold: true }, { api: "responses", content: "there" })
+  const s = await start(h)
+  await h.harness.prompt(s.id, "a")
+  await fake.waitForRequests(1)
+  await h.harness.setModel(s.id, "second", "stub-5")
+  await h.harness.queue(s.id, "queued")
+  await relogin(h, fake, "second")
+  fake.release()
+  await waitFor(() => h.store.getSession(s.id)!.model_note === stuckNote("second") && !running(h.registry, s.id), { what: "the pause" })
+  expect(fake.requests()).toHaveLength(1)
+  await h.harness.interrupt(s.id, { by: CEO })
+  await waitFor(() => status(h, s.id) === "idle" && !running(h.registry, s.id), { what: "the reply's end" })
+  await h.harness.setModel(s.id, "second", "gpt-5.5")
+  expect(await tell(h, s.id, "b")).toBe("there")
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "gpt-5.5"])
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
+})
+
+test("a chat on an older company's flows, whose choice names no provider, switches and takes another kind of login as before", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: OLDER_CHAT_FILES, connections: { second: "stub-2" } })
+  fake.script({ content: "on one" }, { content: "on two" }, { api: "responses", content: "on openai" })
+  const s = await start(h)
+  expect(await tell(h, s.id, "a")).toBe("on one")
+  await h.harness.setModel(s.id, "second", "stub-2")
+  expect(await tell(h, s.id, "b")).toBe("on two")
+  await h.harness.setModel(s.id, OFFICE, "stub")
+  await relogin(h, fake)
+  expect(await tell(h, s.id, "c")).toBe("on openai")
+  const { run_ids: runs, model_note: note } = h.store.getSession(s.id)!
+  expect([runs.length, note, errors(h, s.id)]).toEqual([1, reloginNote(OFFICE), []])
+  for (const choice of [h.jobs[0]!.inputs.model, ...modelChoices(h, runs[0]!)]) expect(choice).not.toHaveProperty("provider")
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "stub-2", "gpt-5.5"])
 })
 
 test.each(["Esc", "/model"])("a reply at work when its connection becomes another kind of login pauses; %s ends it, and the chat goes on in the same run", async (how) => {
@@ -1369,7 +1441,7 @@ test("a subscription chat runs on its own sign in without a key", async () => {
   expect([job!.connections, job!.allow_connections]).toEqual([h.office.connections.store.path, [OFFICE, "chatgpt"]])
   // Its choice carries the reasoning summary every run on OpenAI asks for, and the run's own config none.
   expect(job!.llm_config).toEqual({ connection: "chatgpt", provider: "openai", model: "gpt-sub" })
-  expect(job!.inputs.model).toEqual({ connection: "chatgpt", model: "gpt-sub", reasoning: { summary: "auto" } })
+  expect(job!.inputs.model).toEqual({ connection: "chatgpt", provider: "openai", model: "gpt-sub", reasoning: { summary: "auto" } })
   for (const text of [JSON.stringify(env), JSON.stringify(job!.llm_config), h.logs.join("\n")]) {
     expect(text).not.toContain(ACCESS)
     expect(text).not.toContain(REFRESH)

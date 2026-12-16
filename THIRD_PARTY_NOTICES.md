@@ -600,10 +600,11 @@ Agreement.
 
 ## Yian
 
-- **What:** `shared/flows/compact_history.yaml` in the company template is Yian's
-  `examples/compact_history.yaml`, copied unchanged.
-- **Upstream:** https://github.com/ngocbh/yian at commit `266739db`.
-- **Ours:** `packages/office/src/company/template/shared/flows/compact_history.yaml`.
+- **What:** `compact_history.yaml`, in the company template and beside the office's own chat flows, is Yian's
+  `examples/compact_history.yaml` with a steer inbox that stops the summary and the model's reasoning settings.
+- **Upstream:** https://github.com/ngocbh/yian at commit `03faa1a1a`.
+- **Ours:** `packages/office/src/company/template/shared/flows/compact_history.yaml` and
+  `packages/office/src/features/chat/flows/compact_history.yaml`.
 - **License:** Apache-2.0; the full text is in `packages/yian/LICENSE`. Yian's NOTICE
   (`packages/yian/NOTICE`) says "yian, Copyright 2026 Ngoc Bui".
 - **What:** the session actor's wake-at timer: `sleepUntil` is Yian's `sleepUntil`

@@ -419,9 +419,10 @@ function cantStart(error: unknown): string {
   return `Failed: it couldn't start (${error instanceof HarnessError ? error.message : errorKind(error)}).`
 }
 
-/** The codes of a refused rebind that hold for the rest of the run when no agent is at work: an agent of its flow asks
- *  for the provider its run started on, which a flow that takes no connection's choice does, or has settings for the
- *  new login's provider that the login doesn't take. */
+/** The codes of a refused rebind that a chat's run can't get past by itself when no agent is at work. An agent that
+ *  starts now or may later asks for another provider than the new login's: the one its run started on, as a flow that
+ *  takes no connection's choice does, or the one of the pick a queued message's reply starts on. Or it has settings
+ *  for that provider which the login doesn't take. */
 const FLOW_REFUSES: readonly string[] = ["rebind.provider", "rebind.block"]
 
 /** Why a run ended that only couldn't go on: nothing went wrong with the message its reply was answering. */
@@ -862,6 +863,8 @@ export class SessionActor implements LiveCalls {
   readonly #moving = new Set<string>()
   /** The `/model` choice the session's flow takes (`#choiceOf`), once read: undefined until then. */
   #choice: ModelChoice | null | undefined = undefined
+  /** Whether that choice names its connection's provider too (`FlowShape.namesProvider`), once read. */
+  #namesProvider = false
   /** The last `/model` action given to a worker or a job (`#modelTell`), which the run may not have yet. */
   #telling: Pending | null = null
   /** Whether the run must hear the session's model again though its row says it has it: a `/model` action it was
@@ -2227,6 +2230,7 @@ export class SessionActor implements LiveCalls {
       const keeps = chat === null ? shape !== null && perTurnModel(shape) : await this.#keepsQueue(session)
       const choice = keeps ? (shape?.choice ?? null) : null
       this.#choice = chat !== null && choice !== "connection" ? null : choice
+      this.#namesProvider = shape?.namesProvider === true
     }
     return this.#choice
   }
@@ -3233,15 +3237,17 @@ export class SessionActor implements LiveCalls {
   }
 
   /** The `/model` choice the session's flow takes (`#choiceOf`, read at the spawn before) for connection `name`
-   *  resolved to `provider` on the session's model: a connection's choice names the connection, the model and the
-   *  reasoning summary the office asks it for (null for none); a provider's is `#modelChoice`'s, `provider` being the
-   *  connection's own config. Null when the flow takes none, or the model can't be named. */
+   *  resolved to `provider` on the session's model: a connection's choice names the connection, the provider it is now
+   *  when the flow takes that (`#namesProvider`), the model and the reasoning summary the office asks it for (null for
+   *  none); a provider's is `#modelChoice`'s, `provider` being the connection's own config. Null when the flow takes
+   *  none, or the model can't be named. */
   #choiceFor(name: string, provider: Provider): Record<string, unknown> | null {
     if (this.#choice === "provider") return this.#modelChoice(provider, this.#session().model)
     const model = provider.llm_config?.model
     if (this.#choice !== "connection" || typeof model !== "string") return null
     const summary = summaryOf(provider.llm_config)
-    return { connection: name, model, reasoning: summary === null ? null : { summary } }
+    const held = this.#namesProvider ? { provider: provider.llm_config!.provider } : {}
+    return { connection: name, ...held, model, reasoning: summary === null ? null : { summary } }
   }
 
   /**

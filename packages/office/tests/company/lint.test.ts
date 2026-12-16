@@ -453,7 +453,7 @@ test("a main flow whose model input takes no connection gets a warning: its chat
   expect(rest).toEqual([])
   expect([issue!.path, issue!.severity]).toEqual(["people/minh/person.yaml", "warning"])
   expect(issue!.message).toStartWith("../../shared/flows/chat.yaml's model input takes no connection")
-  expect(issue!.message).toContain("`Model: {connection: str, model: str, reasoning: Optional(Reasoning)}`")
+  expect(issue!.message).toContain("`Model: {connection: str, provider: Optional(str), model: str, reasoning: Optional(Reasoning)}`")
 })
 
 test("a main flow whose messages input is not an inbox of messages is a lint error", async () => {

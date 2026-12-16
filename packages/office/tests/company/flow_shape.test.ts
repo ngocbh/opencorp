@@ -191,6 +191,17 @@ test("the choice a flow's model input takes: a connection's, a provider's, or no
   expect((await shapeOf(typed("!Model"))).choice).toBe("provider")
 })
 
+test("whether a connection's choice names its provider: the shipped chats' does, an older company's and a provider's own doesn't", async () => {
+  const names = async (text: string) => (await shapeOf(text)).namesProvider
+  for (const [root, flow] of SHIPPED.filter(([, flow]) => /(^|\/)(chat|side_chat|profile_manager)\.yaml$/.test(flow))) {
+    expect([flow, (await readShape(root, flow)).namesProvider]).toEqual([flow, true])
+  }
+  const choosing = (fields: string) => STEADY_SOP.replace(/ {4}llm_config:\n.*\n.*\n/u, "").replace(/ {2}Model: .*\n/u, `  Model: {${fields}}\n`)
+  expect(await names(choosing("connection: str, provider: Optional(str), model: str"))).toBe(true)
+  expect(await names(choosing("connection: str, model: str"))).toBe(false)
+  expect([await names(STEADY_SOP), await names(TASK_SOP)]).toEqual([false, false])
+})
+
 test("a flow that doesn't load can't give its shape", async () => {
   const pin = tempDir()
   fs.writeFileSync(path.join(pin, "flow.yaml"), "id: x\nname: x\ninput:\n  a: !Nope\nnodes: {}\n")

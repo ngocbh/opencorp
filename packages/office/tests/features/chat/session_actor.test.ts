@@ -2019,7 +2019,7 @@ test("an office connection's ChatGPT tokens, as they are when a run fails, never
   const { worker, handlers } = workers[0]!
   // The run's own config asks for no reasoning summary: its /model choice does.
   expect(worker.job.llm_config).toEqual({ connection: OFFICE, provider: "openai", model: "gpt-5.5" })
-  expect(worker.job.inputs.model).toEqual({ connection: OFFICE, model: "gpt-5.5", reasoning: { summary: "auto" } })
+  expect(worker.job.inputs.model).toEqual({ connection: OFFICE, provider: "openai", model: "gpt-5.5", reasoning: { summary: "auto" } })
   // yian refreshed the tokens during the run; the old access token may still be quoted.
   await store.add(OFFICE, { provider: "openai", credentials: tokens(2), model: "gpt-5.5" })
   const fresh = tokens(2)

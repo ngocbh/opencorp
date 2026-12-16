@@ -558,8 +558,9 @@ async function* flowRefIssues(
   if (flowShape(flow).choice !== "connection") {
     yield repoIssue(file, "person.main_chat_model",
       `${ref}'s model input takes no connection, so its chats keep the model they start on and /model is refused;`
-      + " declare `model: !Optional(Model) null`, with `Model: {connection: str, model: str, reasoning:"
-      + " Optional(Reasoning)}`, and read it in the reply's llm_config as the template's shared/flows/chat.yaml does",
+      + " declare `model: !Optional(Model) null`, with `Model: {connection: str, provider: Optional(str), model: str,"
+      + " reasoning: Optional(Reasoning)}`, and read it in the reply's llm_config as the template's"
+      + " shared/flows/chat.yaml does",
       "warning")
   }
 }
