@@ -1225,18 +1225,33 @@ test("over the cap a switch with a question open takes the answer, and after a r
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
 })
 
+test("End while ask user waits ends a chat whose connection is another login now, in the same run", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake)
+  fake.script(ASK_QUESTION)
+  const { s, q } = await asking(h)
+  await relogin(h, fake)
+  await h.harness.end(s.id)
+  await waitFor(() => status(h, s.id) === "ended", { what: "the session's end" })
+  expect([h.store.getQuestion(q.id)!.status, h.store.getSession(s.id)!.run_ids.length]).toEqual(["consumed", 1])
+  expect([fake.requests().length, errors(h, s.id)]).toEqual([1, []])
+})
+
 test("a session that fails before its fresh run starts leaves no card of the run it replaced open", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
   fake.script(ASK_QUESTION)
   const { s, q } = await asking(h)
   await relogin(h, fake)
-  // End's run call finds its run can't move to the new login, so a fresh run replaces it, whose worker never starts.
+  // The answer's run call finds its run can't move to the new login, so a fresh run replaces it, whose worker never
+  // starts; nor does the worker of the one End starts in its place.
   h.afterSpawn(() => h.afterSpawn(() => h.failNextSpawn()))
-  await h.harness.end(s.id).catch(() => {})
-  await waitFor(() => status(h, s.id) === "failed", { what: "the session to fail" })
-  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
-  // The old run took End's close, which closed its question, before it stopped on the name.
+  await h.harness.answer(q.id, "A", "option")
+  await waitFor(() => h.logs.some((line) => line.includes("a worker can't start")), { what: "the fresh run to fail" })
+  h.failNextSpawn()
+  await rejection(h.harness.end(s.id))
+  expect([status(h, s.id), h.store.getSession(s.id)!.run_ids.length]).toEqual(["failed", 3])
+  // The old run took the answer, which closed its question, before it stopped on the name.
   expect(h.store.getQuestion(q.id)!.status).toBe("consumed")
 })
 
