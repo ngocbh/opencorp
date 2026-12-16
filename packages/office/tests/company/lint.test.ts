@@ -454,6 +454,8 @@ test("a main flow whose model input takes no connection gets a warning: its chat
   expect([issue!.path, issue!.severity]).toEqual(["people/minh/person.yaml", "warning"])
   expect(issue!.message).toStartWith("../../shared/flows/chat.yaml's model input takes no connection")
   expect(issue!.message).toContain("`Model: {connection: str, provider: Optional(str), model: str, reasoning: Optional(Reasoning)}`")
+  // The chat passes the pick to the fold: one file copied without the other doesn't load.
+  expect(issue!.message).toContain("shared/flows/chat.yaml does; copy shared/flows/compact_history.yaml with it")
 })
 
 test("a main flow whose messages input is not an inbox of messages is a lint error", async () => {

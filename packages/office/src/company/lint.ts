@@ -560,7 +560,8 @@ async function* flowRefIssues(
       `${ref}'s model input takes no connection, so its chats keep the model they start on and /model is refused;`
       + " declare `model: !Optional(Model) null`, with `Model: {connection: str, provider: Optional(str), model: str,"
       + " reasoning: Optional(Reasoning)}`, and read it in the reply's llm_config as the template's"
-      + " shared/flows/chat.yaml does",
+      + " shared/flows/chat.yaml does; copy shared/flows/compact_history.yaml with it, as a chat.yaml doesn't load with"
+      + " an older one",
       "warning")
   }
 }
