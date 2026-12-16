@@ -168,6 +168,97 @@ test("a dial that fails is a 502", async () => {
   expect(await connectAndGet(route, `127.0.0.1:${closed.port}`)).toStartWith("HTTP/1.1 502")
 })
 
+/** Public IPv6 addresses that `racing` gives an answer of its own, as it does `OTHER`. */
+const V6 = ["2001:db8::1", "2001:db8::2", "2001:db8::3"] as const
+const OTHER = "93.184.216.35"
+
+/** A dial the other end refuses. */
+function refused(): net.Socket {
+  const socket = new net.Socket()
+  setImmediate(() => socket.destroy(Object.assign(new Error("refused"), { code: "ECONNREFUSED" })))
+  return socket
+}
+
+/** A dial that never hears back. */
+const silent = () => new net.Socket()
+
+/** A CONNECT and a GET to a listed name that resolves to `addresses`, each dialed by `answers` (else refused), with
+ *  `PUBLIC` reaching a server: the reply, the addresses dialed in order with their sockets, and the lookups made. */
+async function racing(addresses: string[], answers: Record<string, (port: number) => net.Socket> = {}) {
+  const server = await origin()
+  const dialed: string[] = []
+  const sockets: Record<string, net.Socket> = {}
+  let lookups = 0
+  const p = new OfficeProxy({
+    dir: tempDir,
+    platform: "darwin",
+    tools: {},
+    track: () => () => {},
+    lookup: async () => {
+      lookups += 1
+      return addresses
+    },
+    connect: (address, port) => {
+      dialed.push(address)
+      const answer = address === PUBLIC ? () => net.connect({ host: "127.0.0.1", port }) : (answers[address] ?? refused)
+      return (sockets[address] = answer(port))
+    },
+    log: () => {},
+  })
+  stops.push(() => p.stop())
+  const route = await p.lease("s1", grant("a.example.com")).route()
+  const reply = await connectAndGet(route, `a.example.com:${server.port}`, "/pkg")
+  return { reply, dialed, sockets, lookups }
+}
+
+test("a name whose first address refuses is reached at its next of the other family, resolved once", async () => {
+  const { reply, dialed, lookups } = await racing([...V6, PUBLIC])
+  expect(reply).toEndWith("hello from /pkg")
+  expect(dialed).toEqual([V6[0], PUBLIC])
+  expect(lookups).toBe(1)
+})
+
+test("a name whose first addresses never answer is reached at a later one, and their dials are dropped", async () => {
+  const { reply, dialed, sockets } = await racing([V6[0], V6[1], OTHER, PUBLIC], {
+    [V6[0]]: silent,
+    [V6[1]]: silent,
+    [OTHER]: silent,
+  })
+  expect(reply).toEndWith("hello from /pkg")
+  expect(dialed).toEqual([V6[0], OTHER, V6[1], PUBLIC])
+  for (const address of [V6[0], OTHER, V6[1]]) expect(sockets[address]!.destroyed).toBe(true)
+})
+
+test("an address slow to answer still serves when it connects before the one dialed after it", async () => {
+  const slow = new net.Socket()
+  const { reply, dialed, sockets } = await racing([V6[0], OTHER], {
+    [V6[0]]: () => slow,
+    [OTHER]: (port) => {
+      slow.connect({ host: "127.0.0.1", port })
+      return silent()
+    },
+  })
+  expect(reply).toEndWith("hello from /pkg")
+  expect(dialed).toEqual([V6[0], OTHER])
+  expect(sockets[OTHER]!.destroyed).toBe(true)
+})
+
+test("a name with public and private addresses is dialed at each public one alone, and is a 502 when all fail", async () => {
+  const local = ["127.0.0.1", "::1", "10.0.0.5", "fd00::1", "169.254.169.254", "::ffff:10.0.0.1", "64:ff9b::a9fe:a9fe"]
+  const { reply, dialed } = await racing([...local, V6[0], "192.168.1.1", V6[1], OTHER, "::ffff:127.0.0.1"])
+  expect(reply).toStartWith("HTTP/1.1 502")
+  expect(reply).toContain("(ECONNREFUSED)")
+  expect(dialed).toEqual([V6[0], OTHER, V6[1]])
+})
+
+test("a name with hundreds of addresses has only a few of each family dialed", async () => {
+  const many = Array.from({ length: 300 }, (_, i) => [`2001:db8::${i + 1}`, `93.184.${i % 200}.1`]).flat()
+  const { reply, dialed } = await racing(many)
+  expect(reply).toStartWith("HTTP/1.1 502")
+  expect(dialed.length).toBeLessThanOrEqual(10)
+  for (const family of [4, 6]) expect(dialed.filter((address) => net.isIP(address) === family).length).toBeGreaterThan(1)
+})
+
 /** A SOCKS5 exchange with user and password auth, asking for `name:port`; the replies, then what the tunnel sent. */
 async function socks(route: Route, name: string, port: number, password = route.token): Promise<number[]> {
   const user = Buffer.from(route.session)
