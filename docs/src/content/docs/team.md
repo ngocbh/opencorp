@@ -93,8 +93,7 @@ itself, on the same connection, once that is put right; the reply also reads wha
 reply instead, and the next one runs on the default connection if the chat's own is gone; a pick with `/model` ends it
 too, and the next one runs on the pick. The message it was answering stays in the conversation. Some pauses only wait:
 
-- While the connections can't be read, the office refuses messages and `/model`, an Esc ends the reply only once they
-  can, and End closes the chat as failed.
+- While the connections can't be read, the office refuses messages, Esc and `/model`, and End closes the chat as failed.
 - A chat whose flow takes no `/model` pick runs only on its own connection, so it waits until that is added again.
 - When a memory is read before the reply starts, there is no reply to end: the office's owner must restore its login.
 

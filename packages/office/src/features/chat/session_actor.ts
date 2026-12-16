@@ -1718,7 +1718,7 @@ export class SessionActor implements LiveCalls {
     // At once: behind a raise at work, the office could stop before its turn, and answer at its next start.
     this.#setRaised(false)
     let esc: UntoldEsc | null = null
-    const pendings = await this.#command(async () => {
+    const given = this.#command(async () => {
       const session = this.#session()
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
         throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`)
@@ -1773,13 +1773,18 @@ export class SessionActor implements LiveCalls {
       if (!running && !this.#agentWaits() && !this.#cutShort) return []
       return await this.#stopTurn(session, by, seen)
     })
-    await Promise.all(pendings.map((p) => p.answer))
-    this.#escHeard(esc)
-    return pendings.length > 0
+    try {
+      const pendings = await given
+      await Promise.all(pendings.map((p) => p.answer))
+      return pendings.length > 0
+    } finally {
+      // Refused, it is the presser's to press again: the reply goes on.
+      this.#escHeard(esc)
+    }
   }
 
-  /** The run heard of Esc `esc`, or had no turn at work: it goes to the run no more. An office that stops answers its
-   *  interrupts too, and leaves it recorded for the next one. */
+  /** The run heard of Esc `esc`, it was refused, or no turn was at work: it goes to the run no more. An office that
+   *  stops answers its interrupts too, and leaves it recorded for the next one. */
   #escHeard(esc: UntoldEsc | null): void {
     if (esc === null || this.#untoldEsc !== esc || this.#closed) return
     this.#untoldEsc = null
@@ -1793,8 +1798,8 @@ export class SessionActor implements LiveCalls {
     return this.#waits === null || this.#midReply(session)
   }
 
-  /** Puts an Esc that waits (`#escWaits`), as the office was killed or no worker could start, ahead of `given`, what a
-   *  run call of `session` starts with, unless its interrupts are there. Yian leaves alone a turn already stopped, and
+  /** Puts an Esc that waits since the office before was killed (`#escWaits`) ahead of `given`, what a run call of
+   *  `session` starts with, unless its interrupts are there. Yian leaves alone a turn already stopped, and
    *  one begun after what the Esc's view showed. */
   async #takeEsc(session: SessionRecord, given: Pending[]): Promise<void> {
     const esc = this.#untoldEsc

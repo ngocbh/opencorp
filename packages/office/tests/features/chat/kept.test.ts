@@ -1066,10 +1066,10 @@ test("what a fresh run doesn't have yet shows as not sent once the chat ends wit
   ])
 })
 
-test("after an Esc of a paused chat neither its turn nor what waits is answered as it goes on, until the next message", async () => {
+test("after an Esc refused while a chat is paused, only the reply at work goes on: what waits goes with the next message", async () => {
   let killed = () => false
   const connections = (h: HarnessOffice, mode: number) => fs.chmodSync(h.office.connections.store.path, mode)
-  const { fake, h, sid, actor, all } = await partMoved([{ content: "All." }], (h) => {
+  const { fake, h, sid, actor, all } = await partMoved([{ content: "Part." }, { content: "All." }], (h) => {
     // Not private: the office reads none of it.
     killed = killReading(h, "city-1", () => connections(h, 0o644))
   })
@@ -1077,15 +1077,15 @@ test("after an Esc of a paused chat neither its turn nor what waits is answered 
   await waitFor(() => status(h, sid) === "waiting" && !actor.hasWorker, { what: "the pause" })
   expect(await actor.interrupt().catch((error) => error.code)).toBe("cant_wake")
   connections(h, 0o600)
-  await waitFor(() => status(h, sid) === "idle", { what: "the stop" })
+  await waitFor(() => fake.requests().length === 2 && status(h, sid) === "idle", { what: "the reply at work" })
   await Bun.sleep(300)
   await rests(h, actor, sid)
-  expect(fake.requests()).toHaveLength(1)
+  expect(fake.requests()).toHaveLength(2)
   const [has, lacks] = [all.slice(0, 3), all.slice(3)]
   const waits = [...has.map((text) => [text, "read"]), ...lacks.map((text) => [text, "unread"])]
   expect(await states(h, sid)).toEqual(waits as [string, string][])
   await actor.prompt("go on")
-  await waitFor(() => fake.requests().length === 2, { what: "the reply" })
+  await waitFor(() => fake.requests().length === 3, { what: "the reply" })
   await rests(h, actor, sid)
   expect(read(fake, [...all, "go on"])).toEqual([...all, "go on"].map(() => 1))
 })
