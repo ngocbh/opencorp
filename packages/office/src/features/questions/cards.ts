@@ -392,16 +392,17 @@ export class Cards {
   }
 
   /**
-   * `turnContext`: a side session's message gets the seed before it until a reply finishes (`first`), so a first
-   * reply that failed sends it again, and a reopened side chat, whose history has it, never does.
+   * `turnContext`: a side session's message gets the seed before it unless a turn of its conversation has it (`has`):
+   * so one after a first message that was left out brings it again, and one in a reopened side chat doesn't.
    */
-  firstTurn(session: SessionRecord, _text: string, { first }: { first: boolean }): string | null {
-    if (session.kind !== "side" || !first) return null
+  seedFirst(session: SessionRecord, _text: string, { has }: { has: (context: string) => boolean }): string | null {
+    if (session.kind !== "side") return null
     const seed = readSeed(this.office.paths.sessionDir(session.id))
     if (seed === null) return null
     // The context and the message go as two text parts (Ollama joins them with "\n"), so the heading ends one
     // newline short and the joined text is `firstMessage(seed, text)`.
-    return `${seed}\n\n${FIRST_MESSAGE.slice(0, -1)}`
+    const context = `${seed}\n\n${FIRST_MESSAGE.slice(0, -1)}`
+    return has(context) ? null : context
   }
 
   /** `callEnded`: after each run call of a side session, its open card copies the discussion. */

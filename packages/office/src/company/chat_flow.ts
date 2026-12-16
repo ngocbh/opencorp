@@ -70,6 +70,12 @@ export class ChatFlow {
     return m !== null && m[1] === this.turn.split("/")[0] ? Number(m[2]) : null
   }
 
+  /** True for the key of a turn's end in the chat's loop, or the id of the node that commits it; a nested end, such as
+   *  `chat#3/context/compacted/__end__`, is none. */
+  endsTurn(key: string): boolean {
+    return this.iterationOf(key) !== null && /^[^/]+\/__end__$/.test(key)
+  }
+
   /** True when one of the nodes is the reply or part of the turn's context: a person's turn is being worked. */
   turnWorks(nodeIds: Iterable<string>): boolean {
     for (const id of nodeIds) if (this.isReply(id) || this.inContext(id)) return true

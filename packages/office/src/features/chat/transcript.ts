@@ -19,8 +19,8 @@ import { type FilePart, Handle, type Message, type Part, type ToolPart } from "@
 import { INTERRUPTED_TEXT } from "../../tools/codex/translate.ts"
 import { CHUNK, HUGE_LINE } from "../../runtime/runs/reader.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
-import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
-import { noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
+import { MAIN_CHAT } from "../../company/chat_flow.ts"
+import { isKept, keptKey, noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
 import { writtenText } from "./images.ts"
 import { type Held, type HeldSend, nothingHeld } from "./moves.ts"
 
@@ -457,6 +457,14 @@ export class Transcript {
     return sendIn(read, seq) !== undefined && !readIn(read, seq)
   }
 
+  /** The seq of each take the turns of the run `runId` made, in order, read on from its log. */
+  takes(runId: string): number[] {
+    const read = safeRunId(runId) ? this.read(runId) : []
+    return read.flatMap(({ items, read: reader }) =>
+      items.flatMap((item) => (item.kind === "take" && item.events.length > 0 ? [reader.get(item.events[0]!)!] : [])),
+    )
+  }
+
   /**
    * The seq of the last record a view of the run `runId` showed when the message `id` was the newest it showed, read
    * on from its log: a person's message, or an instrument's note, that a turn's take or a reply's steer has read was
@@ -496,7 +504,7 @@ export class Transcript {
     let taken: Message[] = []
     try {
       taken = neverSentBack(log, runId, [MAIN_CHAT.inbox, MAIN_CHAT.queue])
-        .filter((send) => !actionOnly(send.message) && !recorded.has(capHeldKey(runId, send.seq)))
+        .filter((send) => shownMessage(send.message, send.key) !== null && !recorded.has(capHeldKey(runId, send.seq)))
         .map(({ seq, at, message, key, by, inbox }) => {
           const queued = inbox === MAIN_CHAT.queue
           const kept: Send = { seq, at, message, key, by: by!.name, ...(queued ? { queued } : {}) }
@@ -1079,6 +1087,7 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
   if (kind === "pool_commit" && record instanceof PoolCommitRecord) {
     const queued = record.key === `${record.nodeId}.${queue}`
     if (record.value !== null && (queued || record.key === `${record.nodeId}.${inbox}`)) {
+      if (record.sendKey !== null) state.keys.add(keep(state, record.sendKey))
       let message: RunMessage | null
       try {
         message = shownMessage(checkMessage(TypedValue.fromWire(record.value).toObject()), record.sendKey)
@@ -1110,7 +1119,6 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
         ...(by === null ? {} : { by }),
       }
       state.sends.set(seq, keep(state, send))
-      if (record.sendKey !== null) state.keys.add(keep(state, record.sendKey))
     } else if (record.take !== null && MAIN_CHAT.isTurn(record.nodeId)
       && takeInboxes(record.take.inbox).includes(inbox)) {
       // A take of several inboxes lists all their sends; only the chat inbox's and the queue's are in `sends`, to show.
@@ -1364,7 +1372,7 @@ export function heldId(send: HeldSend): string {
 export function heldMessage(sessionId: string, send: HeldSend, runs: string): Message | null {
   const { at, inbox, key, by } = send
   const message = send.event as RunMessage
-  if (by?.kind !== "user" || actionOnly(message)) return null
+  if (by?.kind !== "user" || shownMessage(message, key) === null) return null
   const waits: Send = { seq: heldSeq(send), at, message, key, by: by.name, queued: inbox === MAIN_CHAT.queue }
   return userMessage(sessionId, heldRun(send), waits, true, runs)
 }
@@ -1482,9 +1490,10 @@ export function withdrawnSends(log: string, inbox: string, { named = false }: { 
 /** What every key of `capHeldKey` begins with. */
 export const CAP_HELD = "cap_held:"
 
-/** The key the send at `seq` of run `runId` goes back under once the cost cap's cut took it back. */
-export function capHeldKey(runId: string, seq: number): string {
-  return `${CAP_HELD}${runId}:${seq}`
+/** The key the send at `seq` of run `runId`, sent under `key`, goes back under once the cost cap's cut took it back. */
+export function capHeldKey(runId: string, seq: number, key: string | null = null): string {
+  const back = `${CAP_HELD}${runId}:${seq}`
+  return isKept(key) ? keptKey(back) : back
 }
 
 /**
@@ -1521,8 +1530,68 @@ export function neverSentBack(
     .sort((a, b) => a - b)
     .flatMap((seq) => {
       const send = sends.get(seq)
-      return send === undefined || keys.has(capHeldKey(runId, seq)) ? [] : [{ seq, ...send, takenBy: null }]
+      return send === undefined || keys.has(capHeldKey(runId, seq, send.key)) ? [] : [{ seq, ...send, takenBy: null }]
     })
+}
+
+/** The send that the run log `log` holds under `key`: its seq, and its images' files; null when it holds none. */
+export function sendUnder(log: string, key: string): { seq: number; files: unknown[] } | null {
+  for (const { seq, envelope } of iterRunRecords(log, { kinds: ["pool_commit"] })) {
+    const { record } = envelope
+    if (!(record instanceof PoolCommitRecord) || record.sendKey !== key || record.value === null) continue
+    const { parts } = TypedValue.fromWire(record.value).toObject() as RunMessage
+    return { seq, files: parts.flatMap((part) => (part.type === "media" ? [part.file] : [])) }
+  }
+  return null
+}
+
+/** A turn of a chat's conversation: its messages (without the reply, for one the run itself answered), and whether a
+ *  model replied in it. */
+interface Turn {
+  messages: RunMessage[]
+  replied: boolean
+}
+
+/** The conversation of the chat run logged at `log`: the turns it started with, then each that ended since; and
+ *  whether a summary holds `older` ones. Null when its start isn't logged. The log holds no history but the start's,
+ *  so the turns after it are read from what each took. */
+export function conversationOf(log: string): { turns: Turn[]; older: boolean } | null {
+  let told: { turns: Turn[]; older: boolean } | null = null
+  const sends = new Map<number, RunMessage>()
+  const takes = new Map<number, readonly unknown[]>()
+  let turn: Turn = { messages: [], replied: false }
+  const read = (events: readonly unknown[]) => {
+    const messages = events.map((event) => sends.get(Number(event)))
+    turn.messages.push(...messages.filter((message) => message !== undefined))
+  }
+  for (const { seq, kind, nodeId, envelope } of iterRunRecords(log)) {
+    const { record } = envelope
+    if (record instanceof PoolCommitRecord) {
+      if (record.take !== null) takes.set(seq, record.take.events)
+      if (record.nodeId !== "__start__" || record.value === null) continue
+      const value = TypedValue.fromWire(record.value).toObject()
+      if (record.key === "__start__") {
+        const { summary, history } = value as { summary: string; history: RunMessage[][] }
+        const turns = history.map((messages) => ({ messages, replied: messages.some((m) => m.role === "assistant") }))
+        told = { turns, older: summary !== "" }
+      } else if ([MAIN_CHAT.inbox, MAIN_CHAT.queue].includes(record.key.slice("__start__.".length))) {
+        sends.set(seq, value as RunMessage)
+      }
+    } else if (kind === "node_succeeded") {
+      read(takes.get((record as { commit: number }).commit) ?? [])
+      if (!MAIN_CHAT.endsTurn(nodeId!)) continue
+      if (turn.messages.length > 0) told?.turns.push(turn)
+      turn = { messages: [], replied: false }
+    } else if (kind === "node_step" && MAIN_CHAT.isReply(nodeId)) {
+      const { step } = record as { step: Step }
+      if (step.kind === "steer") read(step.from as readonly unknown[])
+      else if (step.kind === "model_call" && step.error == null) {
+        const output = step.output as { parts?: unknown[] } | null
+        if ((output?.parts ?? []).length > 0) turn.replied = true
+      }
+    }
+  }
+  return told
 }
 
 /** `messages` with each person's message of the run `runId` still unread shown as never sent, `why`: its chat ended,

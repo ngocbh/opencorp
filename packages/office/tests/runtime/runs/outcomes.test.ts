@@ -106,7 +106,7 @@ test("a failed run says why and where without the providers key", async () => {
   const { worker, handlers } = workers[0]!
   const message = `bad key ${KEY}; sent Bearer abcdefgh12345`
   // The worker may put the key anywhere: the cause's type and the details too.
-  const failure = { node_id: "chat#0/reply", cause_type: `${KEY}AuthError`, message, details: [{ api_key: KEY }, KEY] }
+  const failure = { code: "provider.auth", node_id: "chat#0/reply", cause_type: `${KEY}AuthError`, message, details: [{ api_key: KEY }, KEY] }
   handlers.result(worker, failedResult(s.run_ids[0]!, failure))
   handlers.exited(worker, 1)
   await waitFor(() => workers.length === 2 && finished.length === 1, { what: "the fresh run" })
@@ -117,9 +117,10 @@ test("a failed run says why and where without the providers key", async () => {
   // Only the provider's key.
   const why = "[redacted]AuthError: bad key [redacted]; sent Bearer abcdefgh12345"
   expect(errors(h, s.id)).toEqual([
-    `The reply failed (${why}). Send your message again. Check connection 'office', or pick another model with /model.`,
+    `The reply failed (${why}). Your message is kept: send any message, such as "go on", to try again. Check connection 'office', or pick another model with /model.`,
   ])
   expect(finished[0]!.failure).toEqual({
+    code: "provider.auth",
     node_id: "chat#0/reply",
     cause_type: "[redacted]AuthError",
     message: "bad key [redacted]; sent Bearer abcdefgh12345",
@@ -239,14 +240,15 @@ test("a failed reply whose fresh run cant start fails the session and the fresh 
   const { worker, handlers } = workers[0]!
   // The fresh run's spawn, after it was stored.
   spyOn(h.registry, "spawn").mockRejectedValueOnce(new Error("the spawn failed"))
-  handlers.result(worker, failedResult(s.run_ids[0]!, { node_id: "chat#0/reply", message: "boom" }))
+  const failed = failedResult(s.run_ids[0]!, { node_id: "chat#0/reply", message: "boom" })
+  handlers.result(worker, { ...failed, left_out: "fault" })
   handlers.exited(worker, 1)
   await waitFor(() => status(h, s.id) === "failed", { what: "the failure" })
   const [old, fresh] = rows(h, s.id)
   expect(old).toMatchObject({ endReason: null })
   expect(fresh).toMatchObject({ replacesRunId: old!.runId, endReason: COULDNT_START })
   expect(errors(h, s.id)).toEqual([
-    "The reply failed (boom). Send your message again.",
+    "The reply failed (boom). What you sent since the last reply was left out: change it, or send it again.",
     "The session failed (its worker stopped or couldn't start; see the office log). Start a new chat.",
   ])
 })

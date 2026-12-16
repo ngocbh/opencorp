@@ -2233,7 +2233,7 @@ test("a failed run says so and starts a new run", async () => {
   const [error, ...rest] = errors(h, id)
   expect(rest).toEqual([])
   expect(error).toStartWith("The reply failed (")
-  expect(error).toEndWith("Send your message again.")
+  expect(error).toEndWith('Your message is kept: send any message, such as "go on", to try again.')
   expect(texts(h, id)).toEqual([])
   // The notice is never in the transcript.
   expect((await h.harness.messages(id)).flatMap((m) => m.parts.filter((p) => p.type === "error"))).toEqual([])
@@ -2465,9 +2465,12 @@ const OKS = Array.from({ length: 5 }, () => ({ content: "ok" }))
 const SUMMARIZER = "You keep a running summary"
 const SUMMARIZE = "chat#3/context/compacted/folded/summarize"
 
-test("a failed fold says so and starts a new run", async () => {
+test.each([
+  [500, 'Your message is kept: send any message, such as "go on", to try again.', true],
+  [400, "What you sent since the last reply was left out: change it, or send it again.", false],
+])("a fold that fails with a %d says so and starts a new run", async (error, ending, kept) => {
   const fake = await fakeLlm()
-  fake.script(...OKS, { match: SUMMARIZER, error: 500 }, { match: SUMMARIZER, content: "SUMMARY" }, { content: "Back." })
+  fake.script(...OKS, { match: SUMMARIZER, error }, { match: SUMMARIZER, content: "SUMMARY" }, { content: "Back." })
   const h = await makeHarness(fake)
   const { id } = await start(h)
   await longTurns(h, id, 5)
@@ -2475,15 +2478,16 @@ test("a failed fold says so and starts a new run", async () => {
   await waitFor(() => h.store.getSession(id)!.run_ids.length === 2 && status(h, id) === "idle", {
     what: "the new run",
   })
-  const [error, ...rest] = errors(h, id)
+  const [notice, ...rest] = errors(h, id)
   expect(rest).toEqual([])
-  expect(error).toStartWith("Summarizing the older messages failed (")
-  expect(error).toEndWith("Send your message again.")
+  expect(notice).toStartWith("Summarizing the older messages failed (")
+  expect(notice).toEndWith(ending)
   expect(h.logs.some((line) => line.includes("its context failed at chat/context/compacted/folded/summarize ("))).toBe(
     true,
   )
   await h.harness.prompt(id, "again")
   await waitFor(() => same(texts(h, id).slice(-1), ["Back."]), { what: "the reply" })
+  expect(JSON.stringify(fake.requests().at(-1)!.messages).includes("sixth")).toBe(kept)
   const last = fake.requests().at(-1)!.messages as { role: string; content: unknown }[]
   // The summary leads the first user message: Yian's vLLM client joins the user turns after it, a blank line between.
   expect(last[0]!.role).toBe("system")

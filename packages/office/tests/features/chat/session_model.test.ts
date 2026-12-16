@@ -657,7 +657,7 @@ test("a reply whose provider refused its reasoning summary says so, and the fres
   expect(error).toStartWith("The reply failed (")
   expect(error).toContain("reasoning.summary")
   expect(error).toEndWith(
-    "Send your message again. Its model doesn't give reasoning summaries, so the office no longer asks it for one.",
+    "What you sent since the last reply was left out: change it, or send it again. Its model doesn't give reasoning summaries, so the office no longer asks it for one.",
   )
   expect(await tell(h, s.id, "again")).toBe("Back.")
   expect(reasoningAsked(fake)).toEqual([["gpt-5.5", { summary: "auto" }], ["gpt-5.5", null]])
@@ -1300,26 +1300,24 @@ test("an answer after the connection was saved again goes to its run, which move
 test("a chat whose connection was added again as another kind of login goes on in a fresh run, its note saying why", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
-  fake.script({ content: "on one" }, { api: "responses", content: "on openai" })
+  fake.script({ content: "on one" }, { api: "responses", content: "answered there" }, { api: "responses", content: "on openai" })
   const s = await start(h)
   await tell(h, s.id, "first-turn-text")
   await relogin(h, fake)
-  // The turn took the message, then stopped on the name: the fresh run's history ends before it.
-  await h.harness.prompt(s.id, "lost-turn-text")
-  await waitFor(() => h.store.getSession(s.id)!.run_ids.length === 2 && status(h, s.id) === "idle", {
-    what: "the fresh run",
-  })
+  // The turn took the message, then stopped on the name: the fresh run answers it.
+  await h.harness.prompt(s.id, "cut-turn-text")
+  await waitFor(() => texts(h, s.id).length === 2 && status(h, s.id) === "idle", { what: "the fresh run's answer" })
   const stored = h.store.getSession(s.id)!
   const [old, fresh] = stored.run_ids.map((runId) => h.store.getRun(runId)!)
   expect([old!.endReason, fresh!.replacesRunId]).toEqual([REBIND_REFUSED, old!.runId])
+  expect(texts(h, s.id)).toEqual(["on one", "answered there"])
   expect(stored.model_note).toBe(reboundNote(OFFICE))
   expect(stored.model_note).toContain("connection 'office' holds another kind of login now")
   expect(h.logs).toContain(`session ${s.id}: its run can't move to connection "office" (rebind.provider)`)
   expect(await tell(h, s.id, "again-turn-text")).toBe("on openai")
   // The fresh run's seeded history carried the conversation over.
   const asked = JSON.stringify(fake.requests().at(-1)!.input)
-  expect(asked).toContain("first-turn-text")
-  expect(asked).toContain("again-turn-text")
+  for (const text of ["first-turn-text", "cut-turn-text", "again-turn-text"]) expect(asked.split(text)).toHaveLength(2)
   expect(errors(h, s.id)).toEqual([])
 })
 
@@ -1610,7 +1608,7 @@ test("a refused key says which connection to check", async () => {
   })
   const [error, ...rest] = errors(h, s.id)
   expect(rest).toEqual([])
-  expect(error).toEndWith("Send your message again. Check connection 'second', or pick another model with /model.")
+  expect(error).toEndWith("Your message is kept: send any message, such as \"go on\", to try again. Check connection 'second', or pick another model with /model.")
   await h.harness.prompt(s.id, "again")
   await waitFor(() => errors(h, s.id).length === 2, { what: "the second failure" })
   // A failure that isn't the key says nothing of it.

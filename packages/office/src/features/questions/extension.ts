@@ -19,7 +19,7 @@ export function register(office: QuestionsHost): void {
   office.cards = cards
   harness.hooks.answerCheck.push(cards.check.bind(cards))
   harness.hooks.promptCheck.push(cards.refuseExit.bind(cards))
-  harness.hooks.turnContext.push(cards.firstTurn.bind(cards))
+  harness.hooks.turnContext.push(cards.seedFirst.bind(cards))
   harness.hooks.questionStored.push(cards.stored.bind(cards))
   harness.hooks.callEnded.push(cards.sideCallEnded.bind(cards))
   harness.hooks.sessionEnded.push(cards.ended.bind(cards))

@@ -1066,11 +1066,12 @@ async function rekey(o: ChatOffice, fake: Awaited<ReturnType<typeof fakeLlm>>): 
 }
 
 /** Sends `actor`'s chat "go on", which the turn that finds its login another kind (`rekey`) takes and can't answer:
- *  resolves once the fresh run that replaces its run rests, its note asking for the message again. */
-async function lostTo(o: ChatOffice, actor: SessionActor, sid: string): Promise<void> {
+ *  resolves once the fresh run that replaces its run has answered it ("On a fresh run."). */
+async function movedOn(o: ChatOffice, actor: SessionActor, sid: string): Promise<void> {
   const old = actor.runId
   await actor.prompt("go on")
-  await waitFor(() => actor.runId !== old && status(o, sid) === "idle" && !actor.hasWorker, { what: "the fresh run" })
+  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+  expect(actor.runId).not.toBe(old)
 }
 
 /** The labels of the calls the model's request `n` (from 1) says won't report back, in order. */
@@ -1088,9 +1089,7 @@ test("a fresh run stops the command of a background call whose worker let it go,
   const [call] = actor.backgroundOpen()
   expect(call!.label).toBe("shell 1 cmd 1")
   await rekey(o, fake)
-  await lostTo(o, actor, sid)
-  await actor.prompt("go on")
-  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+  await movedOn(o, actor, sid)
   // No call of the old run is left to stop the command: the office stops it.
   await waitFor(() => running().length === 0, { what: "the command to stop" })
   await Bun.sleep(500)
@@ -1139,9 +1138,7 @@ test("a fresh run decided while the old run's worker is parked stops the command
   await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
   await waitFor(() => o.registry.get(sid) !== undefined && !actor.hasWorker, { what: "the worker parked" })
   await rekey(o, fake)
-  await lostTo(o, actor, sid)
-  await actor.prompt("go on")
-  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+  await movedOn(o, actor, sid)
   await waitFor(() => running().length === 0, { what: "the command to stop" })
   await Bun.sleep(500)
   expect(fake.requests()).toHaveLength(3)
@@ -1161,14 +1158,14 @@ test("a restart onto a login of another kind: the run takes its command's end, a
   await rekey(o, fake)
   await actor.restore()
   // The office's stop ended the command. The message's turn takes its end up again, then finds the login another
-  // kind: the message is lost, and the fresh run's agent answers the end, which it hadn't read.
+  // kind: the fresh run's agent answers the message and the end, which it hadn't read.
   await actor.prompt("go on")
   await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle" && !actor.hasWorker, {
     what: "the fresh run's reply",
   })
   expect(actor.runId).not.toBe(old)
   expect(notesRead(fake, 3)).toEqual(["shell 1 (gone): `make all` ended"])
-  expect([stopsRead(fake, 3), asked(fake, 3, "go on")]).toEqual([[], false])
+  expect([stopsRead(fake, 3), asked(fake, 3, "go on")]).toEqual([[], true])
   expect(fake.requests()).toHaveLength(3)
 })
 

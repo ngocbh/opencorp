@@ -98,14 +98,18 @@ const HeldSend = z.strictObject({
 })
 
 /** What waits for a fresh run held at the chat's cost cap: the messages no run has (`sends`), in the order they were
- *  sent, and `seed`, the fresh run `run_id` that is still to get what run `from` never read (`Seed.hold`), so one that
- *  stops before is replaced from `from` again, null when none is. Once the chat `ended` over its cap with that fresh
- *  run held, which no run's end may say, its transcript shows what waited as never sent. `raised` says the cap was
- *  raised and what the raise starts hasn't run yet, so an office start goes on with it. `deleted` names, by their keys,
- *  those the cap's cut took back that their senders then took off `sends`: the run's log still says the cut has them. */
+ *  sent, and `seed`, the fresh run `run_id`, held there or not (`hold`), that is still to get what it carries from run
+ *  `from`, so one that stops before is replaced from `from` again, null when none is. Once the chat `ended` over its
+ *  cap with that fresh run held, which no run's end may say, its transcript shows what waited as never sent. `raised`
+ *  says the cap was raised and what the raise starts hasn't run yet, so an office start goes on with it. `deleted`
+ *  names, by their keys, those the cap's cut took back that their senders then took off `sends`: the run's log still
+ *  says the cut has them. */
 const Held = z.strictObject({
   sends: z.array(HeldSend),
-  seed: z.strictObject({ run_id: z.string().min(1), from: z.string().min(1) }).nullable(),
+  // Only a held one was recorded at first, with no `hold`.
+  seed: z
+    .strictObject({ run_id: z.string().min(1), from: z.string().min(1), hold: z.boolean().default(true) })
+    .nullable(),
   ended: z.boolean().default(false),
   raised: z.boolean().default(false),
   deleted: z.array(z.string().min(1)).default([]),

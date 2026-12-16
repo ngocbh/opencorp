@@ -655,6 +655,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     sends: (runId) => o.transcript.sends(runId),
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
+    takes: (runId) => o.transcript.takes(runId),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
     unsent: (...args) => o.transcript.unsent(...args),
     waiting: (...args) => o.transcript.waiting(...args),
@@ -723,8 +724,8 @@ test("turn text changes what the turn gets but not the transcript", async () => 
   fake.script({ content: "one" }, { content: "two" })
   const o = await chatOffice(fake)
   const seen: [string, string, boolean][] = []
-  o.hooks.turnContext.push((s, text, { first }) => {
-    seen.push([s.id, text, first])
+  o.hooks.turnContext.push((s, text, { has }) => {
+    seen.push([s.id, text, has("[context]")])
     return seen.length === 1 ? "[context]" : null
   })
   const { actor, sid } = await startActor(o)
@@ -736,8 +737,8 @@ test("turn text changes what the turn gets but not the transcript", async () => 
   expect(JSON.stringify((secondAsk!.messages as unknown[]).at(-1))).not.toContain("[context]")
   expect(texts(o, sid, "user")).toEqual(["hi", "again"])
   expect(seen).toEqual([
-    [sid, "hi", true],
-    [sid, "again", false],
+    [sid, "hi", false],
+    [sid, "again", true],
   ])
 })
 
@@ -1659,6 +1660,7 @@ async function movingChat(o: ChatOffice) {
     sends: (runId) => o.transcript.sends(runId),
     keyed: (runId, key) => o.transcript.keyed(runId, key),
     shown: (runId, id) => o.transcript.shown(runId, id),
+    takes: (runId) => o.transcript.takes(runId),
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
     unsent: (...args) => o.transcript.unsent(...args),
     waiting: (...args) => o.transcript.waiting(...args),
@@ -2059,12 +2061,12 @@ test("a reply on an office connection whose ChatGPT sign-in was refused says to 
   await actor.start()
   const { worker, handlers } = workers[0]!
   handlers.event(worker, { type: "event", name: "NodeStarted", data: { node_id: "chat#0/reply" } })
-  const failure = { node_id: "chat#0/reply", cause_type: "AuthError", message: "OpenAI refused the sign-in" }
+  const failure = { node_id: "chat#0/reply", code: "provider.auth", cause_type: "AuthError", message: "OpenAI refused the sign-in" }
   handlers.result(worker, { type: "result", status: "failed", run_id: actor.runId!, output: null, failure, waits: [] })
   handlers.exited(worker, 1)
   await waitFor(() => errors(o, sid).length === 1, { what: "the failed reply" })
   expect(errors(o, sid)[0]).toEndWith(
-    "Send your message again. Run `opencorp onboard` in a terminal to sign in again, or pick another model with /model.",
+    "Your message is kept: send any message, such as \"go on\", to try again. Run `opencorp onboard` in a terminal to sign in again, or pick another model with /model.",
   )
 })
 
@@ -2910,7 +2912,8 @@ const GONE_FRAME = {
 const LOG_LOST = "The reply failed (its run log is gone or can't be read). Send your message again."
 
 const NO_HISTORY =
-  "The model can't see this chat's earlier messages (its run log is gone or damaged); a fresh run answers without them."
+  "The model can't see this chat's earlier messages (its run log is gone or damaged); a fresh run answers without " +
+  "them. If a message got no reply, send it again."
 
 /** Session `sid` on `o`'s scripted workers, its first worker started and its run's `RunStarted` told. */
 async function startedScripted(
@@ -3304,7 +3307,8 @@ test("an end whose advance is not resumed still closes the fresh run", async () 
   second.handlers.exited(second.worker, 1)
   await waitFor(() => workers.length === 3, { what: "the fresh run" })
   const fresh = workers[2]!
-  expect(fresh.job.kind).toBe("chat")
+  // An ending chat answers nothing more.
+  expect(fresh.job).toMatchObject({ kind: "chat", seed: { cut: "keep" } })
   expect(fresh.job.deliver.map((d) => d.op)).toEqual(["close", "close"])
   expect(status(o, sid)).toBe("ending")
   const ended = { type: "result", status: "succeeded", run_id: fresh.job.run_id, output: null, failure: null, waits: [] }
@@ -3390,7 +3394,7 @@ test("a fault on a connection added after its worker started, which the chat swi
   expect(o.kinds.filter((kind) => kind === "chat")).toHaveLength(1)
 })
 
-test("a rebind to another kind of login starts a fresh run whose note says why, asking for the message again", async () => {
+test("a rebind to another kind of login starts a fresh run, which answers the message, its note saying why", async () => {
   const o = await chatOffice(await fakeLlm())
   const { actor, sid, workers } = await startedScripted(o)
   const old = actor.runId!
@@ -3404,14 +3408,14 @@ test("a rebind to another kind of login starts a fresh run whose note says why, 
   workers[1]!.handlers.result(workers[1]!.worker, rebindRefused(old, "rebind.provider"))
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => workers.length === 3, { what: "the fresh run" })
-  expect(workers[2]!.job).toMatchObject({ kind: "chat", rebind: {} })
+  expect(workers[2]!.job).toMatchObject({ kind: "chat", rebind: {}, seed: { cut: "answer" } })
   const stored = session(o, sid)
   expect(stored.run_ids).toEqual([old, workers[2]!.job.run_id])
   expect(o.office.store.getRun(old)?.endReason).toBe(REBIND_REFUSED)
   expect(stored.model_note).toBe(reboundNote(OFFICE))
   expect(reboundNote(OFFICE)).toBe(
     "This chat continues on a fresh run because connection 'office' holds another kind of login now (another " +
-      "provider, or another way to sign in). If your last message got no reply, send it again.",
+      "provider, or another way to sign in).",
   )
 })
 
@@ -4040,10 +4044,13 @@ test("a message held for the fresh run of a failed reply reaches the next run wh
   expect(fresh.job.kind).toBe("chat")
   const [send] = fresh.job.deliver
   expect(send).toMatchObject({ op: "send" })
-  // Gone before it took the message: the message its caller heard was queued goes to the retry.
+  // Gone before it said it has what the failed run left: another fresh run gets that, and the message its caller heard
+  // was queued.
   fresh.handlers.exited(fresh.worker, 1)
   await waitFor(() => workers.length === 3, { what: "the retry" })
-  expect(workers[2]!.job).toMatchObject({ kind: "advance", run_id: actor.runId, deliver: [send] })
+  expect(actor.runId).not.toBe(fresh.job.run_id)
+  const { seed } = fresh.job as { seed?: object }
+  expect(workers[2]!.job).toMatchObject({ kind: "chat", run_id: actor.runId, seed, deliver: [send] })
 })
 
 test("a held fresh run that cant start after the raise fails the session", async () => {

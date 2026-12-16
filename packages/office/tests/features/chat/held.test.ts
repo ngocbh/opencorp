@@ -9,7 +9,7 @@ import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { heldId } from "../../../src/features/chat/transcript.ts"
 import { isLive } from "../../../src/features/questions/side.ts"
 import { CEO } from "../../server/helpers.ts"
-import { waitFor } from "../../helpers.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
 import {
   ASK_QUESTION,
   actorsOf,
@@ -126,6 +126,12 @@ function recorded(h: HarnessOffice, sid: string, sends: [key: string, text: stri
     }),
   })
 }
+
+test("a record from before others than held fresh runs were in it still loads, its run as a held one", () => {
+  const folder = tempDir()
+  fs.writeFileSync(path.join(folder, "held.json"), JSON.stringify({ sends: [], seed: { run_id: "b", from: "a" } }))
+  expect(readHeld(folder)).toEqual({ ...nothingHeld(), seed: { run_id: "b", from: "a", hold: true } })
+})
 
 test("a message that can't be recorded is refused, and never sent", async () => {
   const { h, id, record } = await heldFor("a failed reply")

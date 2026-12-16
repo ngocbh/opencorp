@@ -12,13 +12,14 @@ import {
   type RunLogEntry,
   TypedValue,
 } from "@ngocbh/yian/run"
-import { noteHandle, owedNotes, quieted, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
+import { isKept, keptKey, noteHandle, owedNotes, quieted, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
+import type { Seed } from "./job.ts"
 import { errorName } from "./rpc.ts"
 import { actionOnly, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 
 /** A send of the replaced run that its agent hasn't read, or a note it owed: its inbox (the main chat's or its queue),
  *  its message, the key it was sent under, if any, and who sent it (`by`), if its record says. `from` is the seq there
- *  whose message the fresh run's copy takes the place of in the chat; null when none is replaced, as for a note the
+ *  whose message the fresh run's copy takes the place of in the chat; null when none is replaced, as for what the
  *  agent read there, which stays shown. `at` is its place among that run's records, a seq. */
 export interface UnreadSend {
   readonly inbox: string
@@ -32,12 +33,17 @@ export interface UnreadSend {
 /** What a fresh run takes from the run it replaces. */
 export interface Seeded {
   readonly summary: string
-  /** The kept turns, one list of messages each; one trailing empty turn dropped. */
+  /** The kept turns, one list of messages each; one trailing empty turn dropped. The last one holds only what a turn
+   *  cut off with the run had read, when that is kept and isn't in `unread`: it waits for the next message. */
   readonly history: Message[][]
   /** The replaced run's sends its agent hasn't read (`unreadSends`), each with its key, so a shell's note stays the
-   *  shell's, and the notes it owed (`owedNotes`), in the order they came; then a note of each background call of the
-   *  main chat the replacement stops (`stopNote`). */
+   *  shell's, the notes it owed (`owedNotes`), and what a turn cut off with the run had read, when the fresh run is to
+   *  answer that by itself, in the order they came; then a note of each background call of the main chat the
+   *  replacement stops (`stopNote`). */
   readonly unread: UnreadSend[]
+  /** Why what was sent since a model last replied is left out, when it is: the reply's failure may be its `fault`, or
+   *  it was the `MAX_TRIES`th failed one in a row (`tries`). */
+  readonly leftOut: "fault" | "tries" | null
   /** The type of the error that kept the history from being seeded; `null` when it was seeded. */
   readonly error: string | null
 }
@@ -46,29 +52,56 @@ export interface Seeded {
  *  `codeRoot`. */
 type SeedOptions = { env: (name: string) => string | undefined; codeRoot: string }
 
+/** The codes of the failures that say no message caused them: the messages of a reply that failed with one stay in the
+ *  conversation. It lists what is safe, not what isn't, as a message kept that fails every reply would end the chat. */
+const HARMLESS_FAILURES: ReadonlySet<unknown> = new Set([
+  "provider.auth",
+  "provider.auth_storage",
+  "provider.rate_limit",
+  "provider.quota",
+  "provider.unavailable",
+])
+
+/** The failed reply in a row that leaves out what was sent since the last one that didn't fail, whatever its code: a
+ *  provider may give a code above for a message it refuses. So fewer turns than this are ever kept unanswered, and
+ *  a fold leaves the last four alone (`keep` of `compact_history.yaml`): raise this past that, and it folds one away. */
+const MAX_TRIES = 3
+
+/** The text of yian's last message of a turn that Esc stopped (its `INTERRUPTED_MARKER`, which it doesn't export).
+ *  `stopped` goes once yian exports `endedByInterrupt(messages)`, which says the same. */
+const INTERRUPTED = "[interrupted by the user]"
+
 /** yian's fixed START id: the commit under this key holds the run's inputs, and a send commits under
  *  `<START>.<inbox>`. */
 export const START = "__start__"
 /** The inboxes whose unread sends move, by the key a send to each commits under. */
 const SEND_KEYS = new Map([MAIN_CHAT.inbox, MAIN_CHAT.queue].map((inbox) => [`${START}.${inbox}`, inbox]))
 const INBOXES: ReadonlySet<string> = new Set(SEND_KEYS.values())
-// A turn's end in the main chat's LOOP; nested ends such as `chat#3/context/compacted/__end__` don't match.
-const TURN_END = new RegExp(`^${MAIN_CHAT.turn.split("/")[0]}#\\d+/__end__$`)
 
 /**
  * The `summary` and `history` the run logged at `log` carried last: its last accepted turn end's, or, when it
  * finished no turn, its START inputs'; and what its agent hasn't read (`Seeded.unread`), so it is read before the run is
  * cancelled. With `quiet`, while the chat's background notes are held (Esc's hold), each of those moves as a quiet one,
- * which starts no turn: nothing may until a person speaks. Never rejects: a failed fold seeds `""` and `[]`, with the
- * error's type in `error`, and still reads the unread sends from the records; a log that can't be read moves none.
+ * which starts no turn: nothing may until a person speaks.
+ *
+ * The messages of a turn cut off with the run are kept as the history's last turn, so nothing answers them until a
+ * person speaks: a reply that always fails would else be tried again and again, each time at a cost. With `cut`
+ * `answer` they go to the fresh run as sends instead, which answers them by itself, but only once each (`keptKey`), and
+ * never after a reply that failed. With `drop`, after a failure not in `HARMLESS_FAILURES`, or at the `MAX_TRIES`th
+ * failed reply in a row, any message no reply has answered may be why: they are left out, and so are the history's
+ * turns since the last one a model replied in (`leftOut` says why).
+ *
+ * Never rejects: a failed fold seeds `""` and `[]`, with the error's type in `error`, and still reads the sends from the
+ * records; a log that can't be read gives none.
  */
 export async function readSeed(
   log: string,
   options: SeedOptions,
-  { quiet = false }: { quiet?: boolean } = {},
+  { quiet = false, cut = "keep" }: { quiet?: boolean; cut?: Seed["cut"] } = {},
 ): Promise<Seeded> {
   let entries: RunLogEntry[] | null = null
-  let seeded: Omit<Seeded, "unread">
+  let seeded: Omit<Seeded, "unread" | "leftOut">
+  let leftOut: Seeded["leftOut"] = null
   try {
     const { records } = await foldRunLog(log, options)
     entries = records.map((record) => record.entry)
@@ -79,18 +112,47 @@ export async function readSeed(
   let unread: UnreadSend[] = []
   try {
     const records = entries ?? [...iterRunRecords(log)]
-    unread = unreadSends(records)
+    const sends = unreadSends(records)
+    unread = sends.unread
     const run = inspectRun(log)
+    let { history } = seeded
+    const answered = history.findLastIndex(replied) + 1
+    let kept = sends.cut
+    if (run.status === "failed") {
+      const tries = history.slice(answered).filter((turn) => !stopped(turn)).length + (kept.length > 0 ? 1 : 0)
+      leftOut = tries >= MAX_TRIES ? "tries" : HARMLESS_FAILURES.has(run.failure?.code) ? null : "fault"
+    } else if (cut === "drop") leftOut = "fault"
+    else if (cut === "answer") {
+      unread.push(...kept.filter(({ key }) => !isKept(key)).map((send) => ({ ...send, key: keptKey(send.key ?? send.at) })))
+      kept = kept.filter(({ key }) => isKept(key))
+    }
+    if (leftOut !== null) history = history.slice(0, answered)
+    else if (kept.length > 0) history = [...history, kept.map(({ message }) => message)]
+    seeded = { ...seeded, history }
     const calls = run.background.filter((call) => INBOXES.has(call.inbox))
     unread.push(...owedNotes(records, calls).map((note) => ({ ...note, from: note.at })))
     unread.sort((a, b) => a.at - b.at)
-    const stopped = stoppedCalls({ ...run, background: calls }, () => records)
-    unread.push(...stopped.map((call) => ({ ...stopNote(call, run.lastSeq ?? 0), from: null })))
+    const ended = stoppedCalls({ ...run, background: calls }, () => records)
+    unread.push(...ended.map((call) => ({ ...stopNote(call, run.lastSeq ?? 0), from: null })))
     if (quiet) unread = unread.map(quieted)
   } catch {
     // An unreadable log moves nothing; the fresh run starts all the same.
   }
-  return { ...seeded, unread }
+  return { ...seeded, unread, leftOut }
+}
+
+/** Whether a model replied in `turn`, so its messages don't fail every reply. */
+function replied(turn: Message[]): boolean {
+  return turn.some((message) => message.role === "assistant")
+}
+
+/** Whether Esc stopped `turn`'s reply, as yian's last message of it says, so it didn't fail. A person who sends the
+ *  same words is that message's author. */
+function stopped(turn: Message[]): boolean {
+  const last = turn.at(-1)
+  if (last?.role !== "user" || last.author || last.parts.length !== 1) return false
+  const part = last.parts[0]!
+  return part.type === "text" && part.text === INTERRUPTED
 }
 
 /** `readSeed`'s `summary` and `history`, from the folded `records`; throws what keeps them from being seeded. */
@@ -101,7 +163,7 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
     const record = entry.envelope.record
     // An orphan commit's value is null: no success accepted it.
     if (value === null || !(record instanceof PoolCommitRecord)) continue
-    if (TURN_END.test(record.key)) end = value.toObject()
+    if (MAIN_CHAT.endsTurn(record.key)) end = value.toObject()
     else if (record.key === START && start === null) start = value.toObject()
   }
   // A person's own main flow could type these fields otherwise; the chat lint checks only their names.
@@ -129,18 +191,24 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
  * note moves as a quiet one then (`readAgain`): its turn came, and one that started another would fail again and again on
  * a connection that fails. The other is a background call's note that a hold took back (Esc's, or the cost cap's) and
  * yian hasn't sent again. A note a hold kept from being sent at all is in `owedNotes`.
+ *
+ * `cut` is the rest of what was read since the last turn that ended, in log order: the messages of a turn that failed,
+ * or was cut off with its run.
  */
-function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
+function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; cut: UnreadSend[] } {
   const sends = new Map<number, Omit<UnreadSend, "from">>()
   const takes = new Map<number, readonly number[]>()
   const consumed = new Set<number>()
   const noted = new Set<number>()
+  const cut = new Set<number>()
   const withheld = new Set<number>()
   let answering = false
   const read = (seq: number) => {
     consumed.add(seq)
     const send = sends.get(seq)
-    if (actionOnly(send?.message) || noteHandle(send?.key) !== null) noted.add(seq)
+    if (send === undefined) return
+    if (actionOnly(send.message) || noteHandle(send.key) !== null) noted.add(seq)
+    else cut.add(seq)
   }
   for (const entry of entries) {
     const record = entry.envelope.record
@@ -162,9 +230,10 @@ function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
       // yian doesn't export the success and step record classes, so their fields are read by the record's kind.
       const commit = (record as { commit?: unknown }).commit
       for (const seq of typeof commit === "number" ? (takes.get(commit) ?? []) : []) read(seq)
-      if (entry.nodeId !== null && TURN_END.test(entry.nodeId)) {
+      if (entry.nodeId !== null && MAIN_CHAT.endsTurn(entry.nodeId)) {
         // An answered turn's end puts what it noted in the history.
         if (answering) noted.clear()
+        cut.clear()
         answering = false
       }
     } else if (entry.kind === "node_started") {
@@ -187,9 +256,10 @@ function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
       }
     }
   }
-  return [...sends]
+  const unread = [...sends]
     .filter(([seq]) => !consumed.has(seq) || noted.has(seq) || withheld.has(seq))
     .map(([seq, send]) => (noted.has(seq) ? { ...readAgain(send), from: null } : { ...send, from: seq }))
+  return { unread, cut: [...sends].flatMap(([seq, send]) => (cut.has(seq) ? [{ ...send, from: null }] : [])) }
 }
 
 /**

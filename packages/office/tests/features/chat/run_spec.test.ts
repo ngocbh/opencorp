@@ -358,7 +358,7 @@ test("a job built with a seed carries it and an empty history", async () => {
     store: null,
     turns: 2,
   }
-  const seed = { log: path.join(o.dir, "runs", "r0", "log.jsonl"), env: { PATH: "/bin" }, cancel: true, hold: false }
+  const seed = { log: path.join(o.dir, "runs", "r0", "log.jsonl"), env: { PATH: "/bin" }, cancel: true, hold: false, cut: "keep" as const }
   const built = chatJob(spec, tools, { ...args, seed })
   expect(built.seed).toEqual(seed)
   expect(built.inputs.history).toEqual([])
@@ -475,7 +475,7 @@ test("an SOP binds its person's profile read-only and its own notes, which its r
     llmConfig: { ...LLM_CONFIG },
     store: null,
     turns: 4,
-    seed: { log: path.join(o.dir, "runs", "r0", "log.jsonl"), env: {}, cancel: true, hold: false },
+    seed: { log: path.join(o.dir, "runs", "r0", "log.jsonl"), env: {}, cancel: true, hold: false, cut: "keep" },
   })
   // Only what it was started with and what the office binds: no history and no turns, and never a seed.
   expect(built.inputs).toEqual({ task: "Note it." })
