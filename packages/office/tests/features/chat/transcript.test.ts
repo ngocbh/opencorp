@@ -3,7 +3,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { iterRunRecords, type LiveViewCall, type PoolCommitRecord, type RunLogEntry } from "@ngocbh/yian/run"
-import { Message, type ToolPart } from "@opencorp/protocol"
+import { Message, OFFICE, type ToolPart } from "@opencorp/protocol"
 import {
   capHeldKey,
   type LiveCalls,
@@ -20,7 +20,7 @@ import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Delivery, Job } from "../../../src/runtime/worker/job.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import { failed, line, RUN, runStarted, started, succeeded as accepted } from "../../runtime/runs/helpers.ts"
-import { advanceJob, inProcessWorker, run, type TestWorker } from "../../runtime/worker/helpers.ts"
+import { advanceJob, inProcessWorker, onSaved, run, type TestWorker } from "../../runtime/worker/helpers.ts"
 import {
   advance,
   expectPages,
@@ -316,17 +316,22 @@ test("an ended chat's messages its last run never read show as never sent, a per
   ])
 })
 
-test("a person's action never shows: neither unread in the queue nor once a turn reads it", async () => {
+// The choice as the office writes it for this flow, and as it does for one that takes only a provider and model.
+test.each([
+  ["a connection's", { connection: OFFICE, model: "stub-2", reasoning: null }],
+  ["a provider's", { connection: OFFICE, provider: "vllm", model: "stub-2" }],
+])("a person's action never shows, unread in the queue or once a turn reads it: %s model choice", async (_, choice) => {
   const fake = await fakeLlm()
   fake.script({ content: "On two." })
   const runs = tempDir()
-  const job = await waitingChat(fake, "chat", {}, { runs })
-  const action = { type: "action", tool: "/model", arguments: { connection: "office", provider: "vllm", model: "stub-2" } }
+  const job = await waitingChat(fake, "chat", {}, { runs, job: await onSaved(fake) })
+  const action = { type: "action", tool: "/model", arguments: choice }
   const chose: Delivery = { id: "m1", op: "send", inbox: "queued", event: { role: "user", author: "minh", parts: [action] } }
   await apply(job, fake, [chose])
   expect(messages(runs, newId(), ["r1"])).toEqual([])
   await advance(job, fake, [send("s1", "hi")])
   expect(texts(messages(runs, newId(), ["r1"]))).toEqual([["user", ["hi"]], ["assistant", ["On two."]]])
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub-2"])
 })
 
 test("a background call's quiet note shows only when it is its end's, which shows as a loud one does", async () => {
