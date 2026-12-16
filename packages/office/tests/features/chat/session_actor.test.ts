@@ -14,10 +14,11 @@ import {
   INDEX_WAIT_MS,
   INTERRUPTED_CALL,
   type SessionActor,
+  goneNote,
   memoryNote,
   reboundNote,
   reloginNote,
-  unreadableNote,
+  UNREADABLE_NOTE,
   type Wait,
 } from "../../../src/features/chat/session_actor.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
@@ -2941,7 +2942,7 @@ function storeFault(retryable: boolean, damaged = false): Frame {
   }
 }
 
-test("connections busy as the run goes on are tried again twice, a moment apart, then the chat waits with a note", async () => {
+test("connections busy as the run goes on are tried again twice, a moment apart, then the chat pauses with a note", async () => {
   const o = await chatOffice(await fakeLlm())
   const { actor, sid, workers } = await startedScripted(o)
   const reply = outcome(actor.prompt("b"))
@@ -2955,64 +2956,28 @@ test("connections busy as the run goes on are tried again twice, a moment apart,
     handlers.exited(worker, 1)
   }
   await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
-  // The run never took the message: it is to be sent again.
-  expect(errors(o, sid)).toEqual([unreadableNote(true)])
-  expect([status(o, sid), workers.length]).toEqual(["idle", 3])
-  expect(await reply).toBe("503 connections_unreadable")
+  expect(errors(o, sid)).toEqual([UNREADABLE_NOTE])
+  expect([status(o, sid), workers.length]).toEqual(["waiting", 3])
+  // The run never took the message, so its sender is told, and the TUI keeps the text.
+  expect(await reply).toBe("503 cant_wake")
   expect(o.logs.filter((line) => line.includes("trying again"))).toHaveLength(2)
 })
 
-test("connections that can't be read as the run goes on leave the chat waiting with a note at once", async () => {
+test("connections that can't be read as the run goes on pause the chat with a note at once", async () => {
   const o = await chatOffice(await fakeLlm())
   const { actor, sid, workers } = await startedScripted(o)
   void outcome(actor.prompt("b"))
   await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
-  workers[0]!.handlers.error(workers[0]!.worker, storeFault(false, true))
-  workers[0]!.handlers.exited(workers[0]!.worker, 1)
+  const { worker, handlers, deliveries } = workers[0]!
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
+  handlers.error(worker, storeFault(false, true))
+  handlers.exited(worker, 1)
   await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
-  expect([errors(o, sid), status(o, sid), workers.length]).toEqual([[unreadableNote(true)], "idle", 1])
+  expect([errors(o, sid), status(o, sid), workers.length]).toEqual([[UNREADABLE_NOTE], "waiting", 1])
   // The owner reads why in the office log, by the error's type and what the store says of itself.
   expect(o.logs.filter((line) => line.includes("can't read the office's connections"))).toEqual([
     expect.stringContaining("(AuthError, damaged)"),
   ])
-})
-
-test("a memory with no login to embed with leaves the chat waiting with a note naming it, and doesn't fail it", async () => {
-  const o = await chatOffice(await fakeLlm())
-  const { actor, sid, workers } = await startedScripted(o)
-  void outcome(actor.prompt("b"))
-  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
-  const { worker, handlers, deliveries } = workers[0]!
-  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
-  handlers.error(worker, {
-    type: "error",
-    message: "ConnectionFault: the memory 'notes' has no login to embed with",
-    traceback: "",
-    connection_fault: { code: "provider.connection_missing", connection: "embedder", memory: "notes" },
-  })
-  handlers.exited(worker, 1)
-  await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
-  // The run took the message: it goes on with it once the login is back.
-  expect([errors(o, sid), status(o, sid), workers.length]).toEqual([[memoryNote("notes", "embedder", false)], "idle", 1])
-  expect(memoryNote("notes", "embedder", true)).toBe(
-    "This chat's memory 'notes' has no login to embed with (connection 'embedder'), so it waits; the office's owner " +
-      "must restore that login. Send your message again.",
-  )
-})
-
-test("connections that can't be read after the run took the message ask for it again only when it wasn't taken", async () => {
-  const o = await chatOffice(await fakeLlm())
-  const { actor, sid, workers } = await startedScripted(o)
-  const reply = outcome(actor.prompt("b"))
-  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
-  const { worker, handlers, deliveries } = workers[0]!
-  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
-  handlers.error(worker, storeFault(false))
-  handlers.exited(worker, 1)
-  await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
-  // The run has it: its next run call goes on with it, so sending it again would say it twice.
-  expect([errors(o, sid), status(o, sid)]).toEqual([[unreadableNote(false)], "idle"])
-  expect(await reply).not.toBe("503 connections_unreadable")
 })
 
 test("an error after a run started whose log is gone sleeps; the next message starts a fresh run", async () => {
@@ -3359,10 +3324,11 @@ function failNextScripted(o: ChatOffice): void {
   }
 }
 
-/** The `error` frame of a worker whose run found its connection `name` gone or changed (`code`) as it went on. */
-function connectionFault(name: string, code = "provider.connection_changed"): Frame {
+/** The `error` frame of a worker whose run found its connection `name` gone or changed (`code`) as it went on;
+ *  `bound` when a call of the run went out on it. */
+function connectionFault(name: string, code = "provider.connection_changed", bound = true): Frame {
   const message = `ConnectionFault: connection '${name}' changed since the run bound it`
-  return { type: "error", message, traceback: "", connection_fault: { code, connection: name } }
+  return { type: "error", message, traceback: "", connection_fault: { code, connection: name, bound } }
 }
 
 /** The `result` frame of a worker whose rebind of run `runId` yian refused with `code`. */
@@ -3410,7 +3376,7 @@ test("a fault on a connection added after its worker started, which the chat swi
   const { worker, handlers, deliveries } = workers[0]!
   deliveries.forEach((d, i) => handlers.deliverReply(worker, { type: "deliver_reply", id: d.id, seq: 7 + i }))
   // The run's next turn binds the connection, which the worker's list didn't have.
-  handlers.error(worker, connectionFault("late", "provider.connection_missing"))
+  handlers.error(worker, connectionFault("late", "provider.connection_missing", false))
   handlers.exited(worker, 1)
   await waitFor(() => workers.length === 2, { what: "the next run call" })
   // The same run, on a worker that may use it; the message it took isn't sent again.
@@ -3420,11 +3386,11 @@ test("a fault on a connection added after its worker started, which the chat swi
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the run at its turn" })
   await reply
-  expect([session(o, sid).run_ids, errors(o, sid)]).toEqual([[runId], []])
+  expect([session(o, sid).run_ids, session(o, sid).model_note, errors(o, sid)]).toEqual([[runId], null, []])
   expect(o.kinds.filter((kind) => kind === "chat")).toHaveLength(1)
 })
 
-test("a rebind yian refuses starts a fresh run whose note says why, asking for the message again", async () => {
+test("a rebind to another kind of login starts a fresh run whose note says why, asking for the message again", async () => {
   const o = await chatOffice(await fakeLlm())
   const { actor, sid, workers } = await startedScripted(o)
   const old = actor.runId!
@@ -3442,28 +3408,34 @@ test("a rebind yian refuses starts a fresh run whose note says why, asking for t
   const stored = session(o, sid)
   expect(stored.run_ids).toEqual([old, workers[2]!.job.run_id])
   expect(o.office.store.getRun(old)?.endReason).toBe(REBIND_REFUSED)
-  expect(stored.model_note).toBe(reboundNote(OFFICE, "rebind.provider", true))
-  expect(reboundNote(OFFICE, "rebind.provider", true)).toBe(
+  expect(stored.model_note).toBe(reboundNote(OFFICE))
+  expect(reboundNote(OFFICE)).toBe(
     "This chat continues on a fresh run because connection 'office' holds another kind of login now (another " +
       "provider, or another way to sign in). If your last message got no reply, send it again.",
   )
-  expect(reboundNote(OFFICE, "rebind.model", false)).toBe(
-    "This chat continues on a fresh run because its run can't move to connection 'office' as it is now.",
-  )
 })
 
-test("a connection fault on one the run may not use fails it, as an agent's ask for another does", async () => {
-  const o = await chatOffice(await fakeLlm())
-  const { actor, sid, workers } = await startedScripted(o)
+test("a connection an agent asks for that the office doesn't have pauses the chat, which goes on once it is added", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const workers = scriptedWorker(o)
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid, { checkMs: 20 })
+  await actor.start()
+  const { worker, handlers } = workers[0]!
+  const runId = actor.runId!
+  handlers.event(worker, { type: "event", name: "RunStarted", data: { run_id: runId } })
   void outcome(actor.prompt("b"))
   await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
-  const { worker, handlers } = workers[0]!
-  handlers.error(worker, connectionFault("pricey", "provider.connection_missing"))
+  handlers.deliverReply(worker, { type: "deliver_reply", id: workers[0]!.deliveries[0]!.id, seq: 7 })
+  handlers.error(worker, connectionFault("pricey", "provider.connection_missing", false))
   handlers.exited(worker, 1)
-  await waitFor(() => status(o, sid) === "failed", { what: "the failed session" })
-  // No rebind and no fresh run.
-  expect(o.jobs.map((job) => job.rebind)).toEqual(o.jobs.map(() => ({})))
-  expect(o.kinds.filter((kind) => kind === "chat")).toHaveLength(1)
+  await waitFor(() => status(o, sid) === "waiting" && !actor.hasWorker, { what: "the pause" })
+  expect([session(o, sid).model_note, workers.length]).toEqual([goneNote("pricey", "office/stub"), 1])
+  await fake.provider({ store: o.office.connections.store.path, name: "pricey", model: "stub-9" })
+  await waitFor(() => workers.length === 2, { what: "the try again" })
+  // The run never bound it, so there is nothing to move.
+  expect(workers[1]!.job).toMatchObject({ kind: "advance", run_id: runId, rebind: {}, allow_connections: [OFFICE, "pricey"] })
 })
 
 test("a fresh run that cant spawn at end stops the run it replaced", async () => {

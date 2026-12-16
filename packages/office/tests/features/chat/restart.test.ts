@@ -12,13 +12,12 @@ import {
   type RunLogEntry,
 } from "@ngocbh/yian/run"
 import { now, OFFICE, Question } from "@opencorp/protocol"
-import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
+import { goneNote, type SessionActor, UNREADABLE_NOTE } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { type LiveCalls, Transcript } from "../../../src/features/chat/transcript.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
 import { formatAnswer } from "../../../src/runtime/questions/format.ts"
 import {
-  CONNECTION_LOST,
   COULDNT_RESUME,
   COULDNT_START,
   OFFICE_STOPPED,
@@ -45,6 +44,7 @@ import {
   card,
   type ChatOffice,
   chatOffice,
+  errors,
   EMPTY,
   expectSessionPages,
   fakeLlm,
@@ -87,7 +87,7 @@ async function heldReply(fake: Awaited<ReturnType<typeof fakeLlm>>, actor: Sessi
   await fake.waitForRequests(before + 1, 30_000)
 }
 
-test("a reply stopped at its call on a connection switched from and removed since goes on in a fresh run", async () => {
+test("a reply stopped at its call on a connection switched from and removed since pauses at restore, in its run", async () => {
   const fake = await fakeLlm()
   const o = await chatOffice(fake, { connections: { second: "stub-2", third: "stub-3" } })
   const { actor: first, sid } = await startActor(o)
@@ -102,11 +102,15 @@ test("a reply stopped at its call on a connection switched from and removed sinc
   const second = await stopMidReply(o, first)
   fake.release()
   await o.office.connections.remove("second")
-  fake.script({ content: "on three" })
   await second.restore()
-  await waitFor(() => session(o, sid).run_ids.length === 2 && status(o, sid) === "idle", { what: "the fresh run" })
-  expect(o.office.store.getRun(runId)!.endReason).toBe(CONNECTION_LOST)
-  expect(session(o, sid).status).not.toBe("failed")
+  await waitFor(() => status(o, sid) === "waiting" && !second.hasWorker, { what: "the pause" })
+  expect([session(o, sid).run_ids, session(o, sid).model_note]).toEqual([[runId], goneNote("second", "third/stub-3")])
+  // Esc ends the reply, and the next runs on the connection switched to.
+  await second.interrupt()
+  await waitFor(() => status(o, sid) === "idle" && !second.hasWorker, { what: "the turn's end" })
+  fake.script({ content: "on three" })
+  expect(await say(o, second, sid, "b")).toBe("on three")
+  expect([fake.requests().at(-1)!.model, session(o, sid).run_ids]).toEqual(["stub-3", [runId]])
 })
 
 /** A 1x1 GIF, as base64. */
@@ -844,23 +848,26 @@ test("an ending session whose folder is gone at restore still fails", async () =
   expect(h.store.getRun(runId)?.endReason).toBe(COULDNT_RESUME)
 })
 
-test("a session whose connection cant be resolved at restore still cancels its run", async () => {
+test("a session whose connection cant be resolved at restore waits for it, and its reply goes on once it can", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "slow", hold: true })
   const o = await chatOffice(fake)
   const { actor: first, sid } = await startActor(o)
   await heldReply(fake, first, "a")
   const runId = first.runId!
-  const actor = await stopMidReply(o, first)
+  await stopMidReply(o, first)
+  const actor = makeActor(o, sid, { checkMs: 20 })
   // The store can't be used any more, as a removed sign-in.
   fs.chmodSync(storeFile(o), 0o644)
   const before = o.kinds.length
   await actor.restore()
-  expect(status(o, sid)).toBe("failed")
-  await waitFor(() => o.kinds.length === before + 1, { what: "the cancel job" })
-  expect(o.jobs.at(-1)).toMatchObject({ kind: "advance", run_id: runId, advance: false, deliver: [{ op: "cancel" }] })
-  const log = path.join(o.office.paths.runs, runId, "log.jsonl")
-  await waitFor(() => inspectRun(log).status === "cancelled", { what: "the run cancelled" })
+  expect([status(o, sid), session(o, sid).model_note, errors(o, sid)]).toEqual(["waiting", UNREADABLE_NOTE, [UNREADABLE_NOTE]])
+  expect(o.kinds.length).toBe(before)
+  fake.release()
+  fake.script({ content: "read now" })
+  fs.chmodSync(storeFile(o), 0o600)
+  await waitFor(() => texts(o, sid).at(-1) === "read now" && status(o, sid) === "idle", { what: "the reply" })
+  expect([session(o, sid).run_ids, session(o, sid).model_note]).toEqual([[runId], null])
 })
 
 test("an ending session whose run yian ended ends at restore", async () => {
