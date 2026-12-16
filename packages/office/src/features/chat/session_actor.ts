@@ -1754,6 +1754,10 @@ export class SessionActor implements LiveCalls {
             sends: stops ? sends.map((send) => ({ ...send, stopped: true })) : sends,
           }))
         }
+        if (stops) {
+          this.#heldUnread = true
+          this.#takeHeld()
+        }
         // Nor does what a raise ahead of it in the queue was starting go on at the next office start.
         this.#setRaised(false)
         this.#syncHold()
@@ -4578,9 +4582,12 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Puts the recorded messages that still have to go to a run (`#heldAgain`) in front of `#next`: they were sent
-   *  before what came since. */
+   *  before what came since. Those Esc holds back (`#heldBack`) leave it, and wait in the record alone. */
   #takeHeld(): void {
-    if (this.#heldUnread) this.#next.unshift(...this.#heldAgain())
+    if (!this.#heldUnread) return
+    const again = this.#heldAgain()
+    const back = this.#held().sends.filter((send) => this.#heldBack(send))
+    this.#next = [...again, ...this.#next.filter((p) => !back.some((send) => isSendOf(p, send)))]
   }
 
   /** The recorded messages (`Held.sends`) that no run of the session has, by their keys in its runs' logs from the one

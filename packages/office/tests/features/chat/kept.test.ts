@@ -978,7 +978,10 @@ test("what a fresh run lacks waits for the next message when an Esc came just be
 
 /** A chat whose run can't go on after an office start, five messages queued behind its reply to `rome`, and whose fresh
  *  run gets only some of them before its first reply ends, as `replies` say. */
-async function partMoved(replies: Parameters<Fake["script"]>) {
+async function partMoved(
+  replies: Parameters<Fake["script"]>,
+  move: (h: HarnessOffice) => unknown = (h) => movePart(h, "city-1"),
+) {
   const fake = await fakeLlm()
   const { h, actor: first, sid, change } = await changing(fake)
   fake.script({ content: "lost", hold: true }, ...replies)
@@ -989,11 +992,35 @@ async function partMoved(replies: Parameters<Fake["script"]>) {
   first.close()
   cut(h, sid, change)
   await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
-  movePart(h, "city-1")
-  const actor = makeActor(h, sid)
+  move(h)
+  const actor = makeActor(h, sid, { checkMs: 20 })
   await actor.restore()
   return { fake, h, sid, actor, all }
 }
+
+test("after an Esc of a paused chat neither its turn nor what waits is answered as it goes on, until the next message", async () => {
+  let killed = () => false
+  const connections = (h: HarnessOffice, mode: number) => fs.chmodSync(h.office.connections.store.path, mode)
+  const { fake, h, sid, actor, all } = await partMoved([{ content: "All." }], (h) => {
+    // Not private: the office reads none of it.
+    killed = killReading(h, "city-1", () => connections(h, 0o644))
+  })
+  await waitFor(killed, { what: "the kill" })
+  await waitFor(() => status(h, sid) === "waiting" && !actor.hasWorker, { what: "the pause" })
+  expect(await actor.interrupt().catch((error) => error.code)).toBe("cant_wake")
+  connections(h, 0o600)
+  await waitFor(() => status(h, sid) === "idle", { what: "the stop" })
+  await Bun.sleep(300)
+  await rests(h, actor, sid)
+  expect(fake.requests()).toHaveLength(1)
+  const [has, lacks] = [all.slice(0, 3), all.slice(3)]
+  const waits = [...has.map((text) => [text, "read"]), ...lacks.map((text) => [text, "unread"])]
+  expect(await states(h, sid)).toEqual(waits as [string, string][])
+  await actor.prompt("go on")
+  await waitFor(() => fake.requests().length === 2, { what: "the reply" })
+  await rests(h, actor, sid)
+  expect(read(fake, [...all, "go on"])).toEqual([...all, "go on"].map(() => 1))
+})
 
 test("what a fresh run doesn't have yet as its first reply fails is answered at once, each once, and the notice says so", async () => {
   const { fake, h, sid, actor, all } = await partMoved([{ error: 500 }, ...REPLIES])
