@@ -360,6 +360,32 @@ test("an ask thread cut off while the office's connections can't be read pauses 
   await h.harness.end(chat.id)
 })
 
+test("an ask thread whose connection holds another login says to stop it, and its question then comes to its person", async () => {
+  const [fake, other] = [await fakeLlm(), await fakeLlm()]
+  fake.script({ match: ASKS_YOU, content: "Lost.", hold: true }, asking("ask kai", "@kai"))
+  const h = await office(fake)
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "ask kai", { by: CEO })
+  const { q, thread } = await asked(h, chat.id)
+  await fake.waitForRequests(2)
+  // Edited by hand; then the thread's worker dies.
+  const store = h.office.connections.store.path
+  fs.writeFileSync(store, fs.readFileSync(store, "utf8").replace(fake.baseUrl, other.baseUrl), { mode: 0o600 })
+  process.kill(-h.registry.get(thread.id)!.pgid, "SIGKILL")
+  await until(h, thread.id, "waiting")
+  fake.release()
+  expect(h.store.getSession(thread.id)!).toMatchObject({
+    waiting_on: [CEO],
+    model_note:
+      "This thread can't go on: connection 'office' holds another login now, and a thread can't move to another " +
+      "login. Stop it, and its question comes to you.",
+  })
+  await h.harness.end(thread.id)
+  await until(h, thread.id, "ended")
+  expect(h.store.getQuestion(q.id)!).toMatchObject({ status: "open", addressee: CEO })
+  await h.harness.end(chat.id)
+})
+
 test("a failed thread's note scrubs its own connection's key, and leaves another connection's key and header alone", async () => {
   const own = "sk-test-own-key-4b7e19"
   const other = "sk-test-other-key-8d2c60"

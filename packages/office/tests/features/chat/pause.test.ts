@@ -16,6 +16,7 @@ import {
 } from "../../../src/features/chat/session_actor.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
+import { REVIEW_SOP, person } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import {
@@ -206,6 +207,17 @@ test("/model as a paused chat is tried again keeps its note until it ends the re
   fake.script({ content: "from three" })
   expect(await say(o, actor, sid, "next words")).toBe("from three")
   expect([session(o, sid).run_ids, session(o, sid).model_note, errors(o, sid)]).toEqual([[runId], null, [GONE]])
+})
+
+test("Esc, then /model at once, leaves the chat on the pick, with no note of the default", async () => {
+  const fake = await fakeLlm()
+  const { o, actor, sid, runId } = await stuck(fake, { connections: { third: "stub-3" } })
+  await Promise.all([actor.interrupt({ seen: shown(o, sid) }), actor.setModel("third", null)])
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the turn's end" })
+  expect(session(o, sid)).toMatchObject({ connection: "third", model_note: null })
+  fake.script({ content: "from three" })
+  expect(await say(o, actor, sid, "next words")).toBe("from three")
+  expect([fake.requests().at(-1)!.model, session(o, sid).run_ids, session(o, sid).model_note]).toEqual(["stub-3", [runId], null])
 })
 
 test("Esc as a paused chat is tried again ends the reply, and a message sent with it gets its own, on the default", async () => {
@@ -651,6 +663,116 @@ test("Esc as busy connections are tried again goes to the next try when its work
   live(1000)[0]!.wake()
   await actor.resettle()
   expect([workers.length, errors(o, sid)]).toEqual([3, []])
+})
+
+/** Has `scripted` report that its run called a model, and with `done` that the call gave a reply. */
+function calls(scripted: ScriptedWorker, done = false): void {
+  const call = { node_id: "chat#1/reply", n: 1, purpose: "chat", provider: "vllm", model: "stub", connection: null }
+  const name = done ? "ModelCallFinished" : "ModelCallStarted"
+  const data = done ? { ...call, usage: null, error: null } : call
+  scripted.handlers.event(scripted.worker, { type: "event", name, data })
+}
+
+test("once a paused chat's run calls a model again, /model leaves that reply to finish, and the chat's note with it", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake, { connections: { third: "stub-3" } })
+  const { scheduler, live } = steppedScheduler()
+  const { actor, sid, workers } = await tookMessage(o, { scheduler })
+  fails(workers[0]!, connectionFault("gone", "provider.connection_missing"))
+  await paused(o, actor, sid, goneNote("gone", "office/stub"))
+  await fake.provider({ store: storeFile(o), name: "gone", model: "stub-g" })
+  await waitFor(() => live(CHECK_MS).length === 1, { what: "the check" })
+  live(CHECK_MS)[0]!.wake()
+  await waitFor(() => workers.length === 2, { what: "the try" })
+  fails(workers[1]!, connectionFault("gone"))
+  await waitFor(() => workers.length === 3, { what: "the rebind" })
+  calls(workers[2]!)
+  await actor.setModel("third", null)
+  // Only the /model action, for the next turn.
+  expect(workers[2]!.deliveries.map((d) => d.op)).toEqual(["send"])
+  calls(workers[2]!, true)
+  restsWith(workers[2]!, actor.runId!)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the turn's end" })
+  // Not that the chat goes on with the login it just left.
+  expect(session(o, sid)).toMatchObject({ connection: "third", model_note: null })
+})
+
+test("a paused chat's reply that loses its login again after it called a model pauses again, its note said once", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { scheduler, live } = steppedScheduler()
+  const { actor, sid, workers } = await tookMessage(o, { scheduler })
+  fails(workers[0]!, NO_EMBEDDER)
+  const note = memoryNote("notes", "embedder")
+  for (const n of [1, 2]) {
+    await paused(o, actor, sid, note)
+    await fake.provider({ store: storeFile(o), name: `other-${n}`, model: "stub-o" })
+    await waitFor(() => live(CHECK_MS).length === 1, { what: "the one check" })
+    live(CHECK_MS)[0]!.wake()
+    await waitFor(() => workers.length === n + 1, { what: "the try" })
+    calls(workers[n]!)
+    fails(workers[n]!, NO_EMBEDDER)
+  }
+  await paused(o, actor, sid, note)
+  expect(errors(o, sid)).toEqual([note])
+})
+
+test("after Esc in a paused chat, /model leaves the reply to the message sent meanwhile", async () => {
+  const o = await chatOffice(await fakeLlm(), { connections: { third: "stub-3" } })
+  const { actor, sid, workers } = await tookMessage(o)
+  fails(workers[0]!, connectionFault("gone", "provider.connection_missing"))
+  await paused(o, actor, sid, goneNote("gone", "office/stub"))
+  void actor.interrupt()
+  await waitFor(() => workers.length === 2, { what: "the Esc's run call" })
+  calls(workers[1]!)
+  await actor.setModel("third", null)
+  expect(workers[1]!.deliveries.map((d) => d.op)).toEqual(["send"])
+  restsWith(workers[1]!, actor.runId!)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the turn's end" })
+})
+
+test.each(["can't start", "finds the run held by another process"])("a chat whose try after busy connections %s isn't left busy", async (how) => {
+  const o = await chatOffice(await fakeLlm())
+  const { scheduler, live } = steppedScheduler()
+  const { actor, sid, workers } = await tookMessage(o, { scheduler })
+  fails(workers[0]!, storeFault(true))
+  await waitFor(() => live(1000).length === 1, { what: "the moment before the next try" })
+  if (how === "can't start") {
+    o.registry.spawn = () => Promise.reject(new Error("EAGAIN: no process"))
+    live(1000)[0]!.wake()
+  } else {
+    live(1000)[0]!.wake()
+    for (const n of [1, 2]) {
+      await waitFor(() => workers.length === n + 1, { what: "the next try" })
+      fails(workers[n]!, { type: "error", message: "RunBusyError: held", traceback: "" })
+    }
+  }
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "its turn" })
+  expect(live(1000)).toEqual([])
+})
+
+test("Esc on an SOP thread as busy connections are tried again ends its turn", async () => {
+  const { scheduler, live } = steppedScheduler()
+  const files = {
+    ...LAN,
+    "people/minh/review.yaml": REVIEW_SOP,
+    "people/minh/person.yaml": person("minh", { manager: "lan", sops: [{ flow: "review.yaml" }] }),
+  }
+  const h = await makeHarness(await fakeLlm(), { files, scheduler })
+  const workers = scriptedWorker(h)
+  const thread = await h.harness.startSop("review", { change: "PR 12" }, { by: CEO, handle: "minh", cwd: h.folder })
+  await waitFor(() => workers.length === 1, { what: "its run" })
+  const [runId] = session(h, thread.id).run_ids
+  workers[0]!.handlers.event(workers[0]!.worker, { type: "event", name: "RunStarted", data: { run_id: runId } })
+  fails(workers[0]!, storeFault(true))
+  await waitFor(() => live(1000).length === 1 && status(h, thread.id) === "busy", {
+    what: "the moment before the next try",
+  })
+  void h.harness.interrupt(thread.id, { by: CEO })
+  await waitFor(() => workers.length === 2, { what: "the Esc's run call" })
+  expect(workers[1]!.given().map((d) => d.op)).toEqual(["interrupt"])
+  restsWith(workers[1]!, runId!)
+  await waitFor(() => status(h, thread.id) === "idle", { what: "its turn" })
 })
 
 test("a paused chat that goes on in a fresh run isn't paused any more: /model leaves the fresh run's reply", async () => {

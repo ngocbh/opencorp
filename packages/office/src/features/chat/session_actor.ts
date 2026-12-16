@@ -437,10 +437,12 @@ export function stuckNote(name: string): string {
   return `${PAUSE_NOTE.chat}${why}. Esc ends the reply, and your next message runs on that login.`
 }
 
-/** The note of an SOP thread whose connection `name` was `removed`, or holds another login than its run started on. */
-export function threadStuckNote(name: string, removed: boolean): string {
+/** The note of an SOP thread, or an ask thread (`ask`), whose connection `name` was `removed`, or holds another login
+ *  than its run started on. */
+export function threadStuckNote(name: string, removed: boolean, ask = false): string {
   const why = `connection '${name}' ${removed ? "was removed" : "holds another login now"}`
-  return `${PAUSE_NOTE.stuck}${why}, and a thread can't move to another login. Stop it, and start it again.`
+  const next = ask ? "its question comes to you" : "start it again"
+  return `${PAUSE_NOTE.stuck}${why}, and a thread can't move to another login. Stop it, and ${next}.`
 }
 
 /** The note of a chat, or an SOP thread (`thread`), whose connection, or every one of the office's, can't be used. */
@@ -694,8 +696,8 @@ export class SessionActor implements LiveCalls {
   /** Whether `restore` runs: a start it queues again asks for its slot before the restore ends. */
   #restoring = false
   /** Why the session is paused, as its `model_note` says (`#pause`): its run stopped on a login it lost, or on
-   *  connections that can't be used. A run call that tries again leaves it, until the run goes on (`#wentOn`). A paused
-   *  chat still takes messages; a paused SOP thread takes none. */
+   *  connections that can't be used. A run call that tries again leaves it, until it calls a model (`#event`) or rests
+   *  (`#wentOn`). A paused chat still takes messages; a paused SOP thread takes none. */
   #paused: string | null = null
   /** Ends the pause's check (`#watchPause`); null while the session isn't paused. */
   #pauseWatch: AbortController | null = null
@@ -734,6 +736,8 @@ export class SessionActor implements LiveCalls {
   /** The tries again of a run whose worker found the office's connections busy (`#storeFault`) since the last
    *  `waiting` or `succeeded` result. */
   #storeTries = 0
+  /** The wait before the next of those tries, by identity; null when none is coming. */
+  #storeWait: object | null = null
   /** Whether the last worker's run, busy workers aside, came back `waiting`: the timer then waits on `#waits`. */
   #rested = false
   /** The wake-at timer's sleep, aborted at finish, close, a new result or a spawn. */
@@ -1626,7 +1630,7 @@ export class SessionActor implements LiveCalls {
         // A thread at rest, or whose agents read no steer inbox, has nothing Esc stops: its shells and calls go on.
         const run = this.#run
         const atWork = run !== null && run.worker !== null && run.outcome === null
-        if (!atWork && !this.#agentWaits()) return []
+        if (!atWork && !this.#agentWaits() && this.#storeWait === null) return []
         if ((await this.#escInboxes(session)).length === 0) return []
       }
       if (!this.#thread) {
@@ -1728,9 +1732,9 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Whether a reply at work was cut short and waits for its connections: the session is paused, or a busy store is
-   *  tried again (`#storeFault`). */
+   *  tried again soon (`#storeFault`). */
   get #cutShort(): boolean {
-    return this.#paused !== null || this.#storeTries > 0
+    return this.#paused !== null || this.#storeWait !== null
   }
 
   /** Whether Esc's last `interrupt` has no answer yet: its reply, or the closing rule, settles it. */
@@ -2888,8 +2892,9 @@ export class SessionActor implements LiveCalls {
           "this chat keeps its model: its flow's model input takes no connection, unlike the template's chat.yaml",
         )
       }
-      // A pause's note stays until its run goes on.
-      const note = this.#paused === null ? null : session.model_note
+      // A pause's note stays until its run goes on, which then says nothing of a login the chat leaves.
+      const note = isPauseNote(session.model_note) ? session.model_note : null
+      this.#tried.clear()
       this.#ctx.store.updateSession(this.sessionId, { connection, model, model_note: note, model_by: by })
       await this.#tellLive()
       if (this.#paused !== null) await this.#stopTurn(session, by)
@@ -2966,7 +2971,7 @@ export class SessionActor implements LiveCalls {
       const spawning =
         this.#starting !== null ||
         this.#readvance ||
-        (this.#storeTries > 0 && !this.hasWorker) ||
+        (this.#storeWait !== null && !this.hasWorker) ||
         this.#approvals.busy ||
         // One answered already that no worker could be given waits for the next run call.
         this.#next.some((p) => wakes(p) && (!p.early || this.#run !== null))
@@ -3986,7 +3991,7 @@ export class SessionActor implements LiveCalls {
    *  `ProviderError` when the connections can't be read. */
   async #pauseNote(name: string, why: Exclude<PauseWhy, "memory">): Promise<string> {
     if (why === "unusable") return unusableNote(this.#thread)
-    if (this.#thread) return threadStuckNote(name, why === "removed")
+    if (this.#thread) return threadStuckNote(name, why === "removed", this.#ask)
     if (why === "replaced") return stuckNote(name)
     const session = this.#session()
     if ((await this.#choiceOf(session)) !== "connection") return goneNote(name, null)
@@ -4001,6 +4006,7 @@ export class SessionActor implements LiveCalls {
     this.#paused = note
     this.#tried.clear()
     this.#storeTries = 0
+    this.#storeWait = null
     this.#deaths = 0
     if (this.#setNote(note)) {
       this.#log(`session ${this.sessionId}: paused: ${PAUSED[why]}`)
@@ -4687,6 +4693,8 @@ export class SessionActor implements LiveCalls {
       return
     }
     if (this.#finished) return
+    // The reply is at work again, so /model leaves it. Its note stays until the call is done: the login may be gone.
+    if (frame.name === "ModelCallStarted") this.#endPause()
     // A waiting run's advance writes no RunResumed, so its node frames count too.
     if (STARTS.includes(String(frame.name))) this.#runsStarted.add(run.runId)
     if (this.#nodes.apply(String(frame.name), data)) this.#ctx.runChanged?.(run.runId)
@@ -5463,6 +5471,7 @@ export class SessionActor implements LiveCalls {
       this.#deaths = 0
       this.#lostLog = false
       this.#storeTries = 0
+      this.#storeWait = null
       // One that only delivered tried nothing.
       if (run.worker?.job.advance !== false) {
         this.#wentOn()
@@ -5597,10 +5606,14 @@ export class SessionActor implements LiveCalls {
       this.#storeTries += 1
       this.#log(`session ${this.sessionId}: the office's connections were busy; trying again (${this.#storeTries})`)
       this.#carry(run, { failed: true, interrupts: true })
+      const wait = (this.#storeWait = {})
       void this.#ctx.scheduler.sleep(STORE_RETRY_MS).then(() =>
         this.#post("a try again after busy connections", async () => {
-          // Not after an Esc whose run call got through meanwhile.
-          if (this.#storeTries > 0 && this.#run === null && !this.#finished) await this.#spawnQuietly("advance")
+          // An Esc's run call may have got through meanwhile, or found them busy again.
+          if (this.#storeWait !== wait) return
+          this.#storeWait = null
+          if (!this.hasWorker && !this.#finished) await this.#spawnQuietly("advance")
+          this.#trySettle("after a try again")
         }),
       )
       return

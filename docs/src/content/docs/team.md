@@ -72,12 +72,12 @@ on in the same run on the new login, with a note saying so. When the new login i
 another kind (another provider, or another way to sign in), the chat goes on in a fresh run that keeps the
 conversation, with a note saying why; send again a message that got no reply.
 
-A chat pauses when a reply can't go on without a login: its connection was removed meanwhile, the office's connections
-can't be read, or a memory has no login to embed with. It shows `waiting`, with a note saying why, and finishes the
-reply by itself, on the same connection, once that is put right; the reply also reads what you sent meanwhile. Esc ends
-the reply instead, and the next one runs on the default connection if the chat's own is gone; a pick with `/model` ends
-it too, and the next one runs on the pick. The message it was answering stays in the conversation. Some pauses only
-wait:
+A chat pauses when a reply can't go on without a login: its connection was removed meanwhile, or holds a new login the
+reply can't move to, the office's connections can't be read, or a memory has no login to embed with. It shows
+`waiting`, with a note saying why, and finishes the reply by itself, on the same connection, once that is put right; the
+reply also reads what you sent meanwhile. Esc ends the reply instead, and the next one runs on the default connection if
+the chat's own is gone; a pick with `/model` ends it too, and the next one runs on the pick. The message it was
+answering stays in the conversation. Some pauses only wait:
 
 - While the connections can't be read, the office refuses messages, Esc and `/model`, and End closes the chat as failed.
 - A chat whose flow takes no `/model` pick runs only on its own connection, so it waits until that is added again.
