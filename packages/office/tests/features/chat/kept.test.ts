@@ -1155,6 +1155,43 @@ test.each([
   expect(await states(h, sid)).toEqual([...all, "go on"].map((text) => [text, "read"]))
 })
 
+test.each([
+  ["before the next one starts", true],
+  ["once the next one is on its way", false],
+])("a client that loaded the copies of a fresh run that read none of them, %s, shows each message once", async (_, early) => {
+  let killed = () => false
+  const { fake, h, sid, all } = await partMoved([{ content: "All." }], (h) => {
+    killed = killReading(h, "city-1", () => h.actors.at(-1)!.close(), false)
+  })
+  await waitFor(killed, { what: "the kill" })
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+  type Shown = { id: string; role?: string; parts?: readonly { text?: string }[] }
+  let loaded: Shown[] = []
+  let since = 0
+  const loads = async () => {
+    since = h.lives.length
+    loaded = (await h.harness.messages(sid)) as Shown[]
+  }
+  const spawn = h.registry.spawn.bind(h.registry)
+  h.registry.spawn = async (...args) => {
+    if (!early) await loads()
+    return await spawn(...args)
+  }
+  if (early) await loads()
+  const actor = makeActor(h, sid)
+  await actor.restore()
+  await waitFor(() => fake.requests().length === 2, { what: "the reply" })
+  await rests(h, actor, sid)
+  const client = new Map(loaded.map((message) => [message.id, message]))
+  for (const { type, data } of h.lives.slice(since)) {
+    if (type === "message.updated") client.set((data as Shown).id, data as Shown)
+    if (type === "message.removed") client.delete((data as Shown).id)
+  }
+  const texts = [...client.values()].flatMap(({ role, parts }) => (role === "user" ? [parts![0]!.text] : []))
+  expect(texts.sort()).toEqual([...all].sort())
+  expect((await states(h, sid)).map(([text]) => text)).toEqual(all)
+})
+
 test("a message Esc held back from a fresh run can be taken back, also after an office restart", async () => {
   const { fake, h, sid, cities, chat, restart } = await escaped(REPLIES)
   const killed = killReading(h, cities[2]!, () => {})

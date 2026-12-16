@@ -660,6 +660,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
     unsent: (...args) => o.transcript.unsent(...args),
     waiting: (...args) => o.transcript.waiting(...args),
+    copies: (...args) => o.transcript.copies(...args),
   }
 }
 
@@ -1665,6 +1666,7 @@ async function movingChat(o: ChatOffice) {
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
     unsent: (...args) => o.transcript.unsent(...args),
     waiting: (...args) => o.transcript.waiting(...args),
+    copies: (...args) => o.transcript.copies(...args),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()

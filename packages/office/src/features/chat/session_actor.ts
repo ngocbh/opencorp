@@ -212,7 +212,7 @@ export interface ActorContext {
   readonly transcript: Pick<
     Transcript,
     | "forget" | "unread" | "sentMessage" | "send" | "sends" | "withdrawn" | "keyed" | "shown" | "takes" | "messages"
-    | "unsent" | "waiting"
+    | "unsent" | "waiting" | "copies"
   >
   /** The office's live relay, fed each worker's live frames; the actor's `calls` reads it. */
   readonly live: Pick<LiveRelay, "frame" | "detach" | "calls" | "forget" | "unreadShown">
@@ -5598,17 +5598,21 @@ export class SessionActor implements LiveCalls {
 
   /**
    * The fresh run `runId` took over send `from` of the run it replaced, `run_id`, as its send `seq` (null when it
-   * couldn't), as a `message_moved` event's `data` says: clients drop the old copy and get the fresh run's, as its log
-   * shows it, unread until the run reads it, when the live relay publishes it again. A `run_id` that isn't one of the
-   * session's runs is ignored, so a worker can't hide another run's message.
+   * couldn't), as a `message_moved` event's `data` says: clients drop the old copy, and that of any fresh run between
+   * them, which died before it read it, and get the fresh run's, as its log shows it, unread until the run reads it,
+   * when the live relay publishes it again. A `run_id` that isn't one of the session's runs is ignored, so a worker
+   * can't hide another run's message.
    */
   #moved(runId: string, data: Record<string, unknown>): void {
     const { run_id: replaced, from, seq } = data
     if (typeof replaced !== "string" || !Number.isSafeInteger(from)) return
-    if (!this.#session().run_ids.includes(replaced)) return
+    const { run_ids: runIds } = this.#session()
+    if (!runIds.includes(replaced)) return
     this.#publishRemoved(messageId(replaced, from as number))
-    if (!Number.isSafeInteger(seq)) return
     try {
+      const between = runIds.slice(runIds.indexOf(replaced) + 1, runIds.indexOf(runId))
+      for (const id of this.#ctx.transcript.copies(between, replaced, from as number)) this.#publishRemoved(id)
+      if (!Number.isSafeInteger(seq)) return
       const message = this.#ctx.transcript.sentMessage(this.sessionId, runId, seq as number)
       if (message === null) return
       if (message.unread) this.#ctx.live.unreadShown(runId, message.id)

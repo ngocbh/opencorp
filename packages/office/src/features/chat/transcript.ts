@@ -569,6 +569,16 @@ export class Transcript {
     })
   }
 
+  /** The ids of the messages of the runs `runIds` that are copies of the one sent to the run `runId` at `seq`, by its
+   *  key. */
+  copies(runIds: readonly string[], runId: string, seq: number): string[] {
+    const key = runIds.length === 0 ? null : sendIn(this.covering(runId, seq), seq)?.key
+    if (key == null) return []
+    const same = (send: Send) => send.key != null && endOnce(send.key) === endOnce(key)
+    const sent = (id: string) => this.read(id).flatMap(({ sends }) => [...sends.values()].filter(same))
+    return runIds.flatMap((id) => sent(id).map((send) => messageId(id, send.seq)))
+  }
+
   /** The user message of the send at `seq` of the run `runId` (session `sessionId`'s), unread or not as its log says;
    *  null when its log holds no such send. */
   sentMessage(sessionId: string, runId: string, seq: number): Message | null {
