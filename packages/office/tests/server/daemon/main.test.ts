@@ -19,6 +19,7 @@ import { ChatHarness } from "../../../src/features/chat/harness.ts"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
 import { Connections, PENDING_PREFIX, PendingLogin, STORE_FILE, storePath } from "../../../src/models/connections.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
+import { unusableNote } from "../../../src/features/chat/session_actor.ts"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { HANDLER_WAIT_MS, trackRequests } from "../../../src/server/http.ts"
 import { LiveRelay } from "../../../src/features/chat/live.ts"
@@ -636,7 +637,7 @@ test("build office runs the chat harness", async () => {
   expect([logins.mock.calls.length, closed.mock.calls.length]).toEqual([1, 1])
 })
 
-test("a bad provider file fails sessions resumed at start but the office starts", async () => {
+test("a bad provider file pauses the sessions resumed at start, and the office starts", async () => {
   let office: Office | undefined
   onTestFinished(async () => {
     try {
@@ -669,7 +670,7 @@ test("a bad provider file fails sessions resumed at start but the office starts"
   // Its run never started: it sleeps until its next message.
   office.store.addSessionRun(made.idle!, newId())
   await office.start()
-  expect(office.store.getSession(made.busy!)!.status).toBe("failed")
+  expect(office.store.getSession(made.busy!)!).toMatchObject({ status: "waiting", model_note: unusableNote() })
   expect(out.text()).toContain(`session ${made.busy}: a worker can't start at restore (ProviderError)`)
   expect(office.store.getSession(made.idle!)!.status).toBe("idle")
   expect((office.harness as ChatHarness).registry.get(made.idle!)).toBeUndefined()

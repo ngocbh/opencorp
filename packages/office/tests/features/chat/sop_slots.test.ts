@@ -11,10 +11,12 @@ import { inspectRun } from "@ngocbh/yian/run"
 import { COULDNT_START, STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
+import { writePrivate } from "../../../src/util/private_files.ts"
 import { git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import {
+  beforeNextJob,
   capGate,
   fakeLlm,
   fromThread,
@@ -602,6 +604,30 @@ test("a running thread the cap stops frees its slot, and a queued thread runs in
   expect(state(h, capped.id)).toEqual({ status: "waiting", waiting_on: ["ngocbh"], capped: true })
   expect(running(h.registry, capped.id)).toBe(false)
   await h.harness.end(capped.id)
+})
+
+test("a thread that pauses as it runs frees its slot, and takes one again once its login is back", async () => {
+  const fake = await fakeLlm()
+  fake.script(free("Summed up."), free("Approved."))
+  const h = await makeHarness(fake, { files: FILES, defaults: { max_sop_threads: 1 }, connections: { second: "stub-2" } })
+  const chat = await h.harness.startSession("minh", h.folder, { openedBy: CEO, connection: "second" })
+  await rested(h, chat.id)
+  const { path: file } = h.office.connections.store
+  const bytes = fs.readFileSync(file)
+  const paused = await start(h, "review", { change: "PR 12" }, { starter: chat.id })
+  await rested(h, paused.id)
+  await h.harness.sendValue(paused.id, "verdicts", VERDICT, { by: CEO })
+  await rested(h, paused.id)
+  // Past the office's checks: the thread's agent finds its connection gone.
+  beforeNextJob(h, () => h.office.connections.store.remove("second"))
+  await h.harness.prompt(paused.id, "Ship it.", { by: CEO })
+  await rested(h, paused.id, "waiting")
+  const other = await start(h, "summarize", { task: "Sum up." })
+  await until(h, other.id, "ended")
+  expect(state(h, paused.id)).toEqual({ status: "waiting", waiting_on: [CEO], capped: false })
+  await writePrivate(file, bytes)
+  await until(h, paused.id, "ended")
+  expect(h.store.getSession(paused.id)!).toMatchObject({ run_ids: [expect.any(String)], model_note: null })
 })
 
 test("a paused thread granted a slot passes it on to the next thread that waits", async () => {

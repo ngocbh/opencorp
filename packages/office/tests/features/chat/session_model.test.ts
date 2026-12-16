@@ -7,10 +7,10 @@ import { modelProblem } from "../../../src/models/check.ts"
 import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
 import { type Lister, TIMED_OUT, ownModels } from "../../../src/models/models.ts"
-import { type SessionActor, reboundNote, refusedKey, reloginNote } from "../../../src/features/chat/session_actor.ts"
+import { goneNote, type SessionActor, reboundNote, refusedKey, reloginNote } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
-import { CONNECTION_LOST, REBIND_REFUSED } from "../../../src/runtime/runs/outcomes.ts"
+import { REBIND_REFUSED } from "../../../src/runtime/runs/outcomes.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
 import type { Delivery } from "../../../src/runtime/worker/job.ts"
 import { person } from "../../company/helpers.ts"
@@ -788,23 +788,23 @@ test("the office signs the /model action that moves a chat off its removed conne
   expect(told.at(-1)).toContain('"by":{"kind":"host","name":"office"}')
 })
 
-test("after a restart, a fault on the connection its run started on moves the chat to a fresh run, never failing it", async () => {
+test("after a restart, a fault on the connection its run started on pauses the chat, and Esc frees it for the one switched to", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2", third: "stub-3" } })
   fake.script(ASK_QUESTION, { content: "on five" })
   const { s, q } = await asking(h, { connection: "second" })
-  const old = h.store.getSession(s.id)!.run_ids[0]!
   await h.harness.setModel(s.id, "third", "stub-5")
   // The office stopped and started again, and the connection the asking reply runs on went.
   await h.reopen()
   await h.office.connections.remove("second")
   await h.harness.answer(q.id, "A", "option")
-  await waitFor(() => h.store.getSession(s.id)!.run_ids.length === 2 && status(h, s.id) === "idle", {
-    what: "the fresh run",
-  })
-  expect(h.store.getRun(old)!.endReason).toBe(CONNECTION_LOST)
+  await waitFor(() => status(h, s.id) === "waiting" && !running(h.registry, s.id), { what: "the pause" })
+  expect(h.store.getSession(s.id)!.model_note).toBe(goneNote("second", "third/stub-5"))
+  await h.harness.interrupt(s.id)
+  await waitFor(() => status(h, s.id) === "idle", { what: "the turn's end" })
   expect(await tell(h, s.id, "b")).toBe("on five")
   expect(fake.requests().at(-1)!.model).toBe("stub-5")
+  expect([h.store.getSession(s.id)!.run_ids.length, h.store.getQuestion(q.id)!.status]).toEqual([1, "consumed"])
 })
 
 test("Esc ends a reply whose connection was removed after its model call, and the next turn runs on the one switched to, in the same run", async () => {
@@ -1130,13 +1130,13 @@ test("a switch while the run hasn't answered the last one tells it the newest mo
   expect(o.office.store.getRun(actor.runId!)?.model).toBeNull()
 })
 
-test("a fault on a name added again that the run's list never takes is a fault, never advanced again", async () => {
+test("a chat whose flow fixes its connection keeps its run on that one, and waits for it when it goes", async () => {
   const fake = await fakeLlm()
   const files = { "shared/flows/chat.yaml": MODELLESS_CHAT_FLOW }
   const o = await chatOffice(fake, { files, connections: { second: "stub-2" } })
   const workers = scriptedWorker(o)
   const sid = await newSession(o, { connection: "second" })
-  const actor = makeActor(o, sid)
+  const actor = makeActor(o, sid, { checkMs: 20 })
   await actor.start()
   const runId = actor.runId!
   // Its flow takes no connection choice: its run may use only the connection it is on.
@@ -1144,20 +1144,27 @@ test("a fault on a name added again that the run's list never takes is a fault, 
   workers[0]!.handlers.result(workers[0]!.worker, waitingResult(runId))
   workers[0]!.handlers.exited(workers[0]!.worker, 0)
   await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "the run at its turn" })
-  // Removed, the chat moves to the office's connection; then added again.
+  // Its run can't move to the office's default, so the removal leaves it where it is.
   await o.office.connections.remove("second")
   void actor.prompt("b").catch(() => {})
   await waitFor(() => workers.length === 2, { what: "the next run call" })
-  expect(workers[1]!.job.allow_connections).toEqual([OFFICE])
-  await fake.provider({ store: o.office.connections.store.path, name: "second", model: "stub-2" })
-  const fault = { code: "provider.connection_missing", connection: "second" }
+  expect([workers[1]!.job.allow_connections, session(o, sid).connection]).toEqual([["second"], "second"])
+  const take = (worker: ScriptedWorker) => {
+    const sent = worker.given().find((d) => d.op === "send" && d.inbox === "messages")!
+    worker.handlers.deliverReply(worker.worker, { type: "deliver_reply", id: sent.id, seq: 5 })
+  }
+  take(workers[1]!)
+  const fault = { code: "provider.connection_missing", connection: "second", bound: true }
   const frame = { type: "error", message: "ConnectionFault", traceback: "", connection_fault: fault }
   workers[1]!.handlers.error(workers[1]!.worker, frame)
   workers[1]!.handlers.exited(workers[1]!.worker, 1)
-  await waitFor(() => workers.length === 3, { what: "the fault's handling" })
-  // Its list can't take the name, so no advance again on the same list: a fresh run, as for a connection gone.
-  expect(workers[2]!.job).toMatchObject({ kind: "chat", allow_connections: [OFFICE] })
-  expect(session(o, sid).run_ids).toHaveLength(2)
+  await waitFor(() => status(o, sid) === "waiting" && !actor.hasWorker, { what: "the pause" })
+  expect(session(o, sid).model_note).toBe(goneNote("second", null))
+  // Added again, its run moves to the login the name holds now.
+  await fake.provider({ store: o.office.connections.store.path, name: "second", model: "stub-2" })
+  await waitFor(() => workers.length === 3, { what: "the try again" })
+  expect(workers[2]!.job).toMatchObject({ kind: "advance", run_id: runId, allow_connections: ["second"] })
+  expect(workers[2]!.given()).toEqual([])
 })
 
 test("a message after a switch to another connection goes to the live run, after the switch", async () => {
@@ -1305,7 +1312,7 @@ test("a chat whose connection was added again as another kind of login goes on i
   const stored = h.store.getSession(s.id)!
   const [old, fresh] = stored.run_ids.map((runId) => h.store.getRun(runId)!)
   expect([old!.endReason, fresh!.replacesRunId]).toEqual([REBIND_REFUSED, old!.runId])
-  expect(stored.model_note).toBe(reboundNote(OFFICE, "rebind.provider", true))
+  expect(stored.model_note).toBe(reboundNote(OFFICE))
   expect(stored.model_note).toContain("connection 'office' holds another kind of login now")
   expect(h.logs).toContain(`session ${s.id}: its run can't move to connection "office" (rebind.provider)`)
   expect(await tell(h, s.id, "again-turn-text")).toBe("on openai")

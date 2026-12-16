@@ -14,6 +14,7 @@ import { HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts
 import type { Office } from "../../../src/server/office.ts"
 import { register } from "../../../src/features/questions/extension.ts"
 import { type Cards, SIDE_END_WAIT_MS } from "../../../src/features/questions/cards.ts"
+import { unusableNote } from "../../../src/features/chat/session_actor.ts"
 import { CARRIED_NOTE, INTERRUPTED, SENT_BACK } from "../../../src/runtime/questions/format.ts"
 import { FRAMING, firstMessage } from "../../../src/features/questions/seed.ts"
 import { BACK_HINT, SEED_FILE } from "../../../src/features/questions/side.ts"
@@ -757,7 +758,7 @@ test("an answer to a sleeping sessions question node is stored then wakes it", a
   expect(ended[0]).toMatchObject({ status: "succeeded", output: GATE_ANSWER })
 })
 
-test("an answer whose wake fails still stands", async () => {
+test("an answer whose wake fails for connections that can't be read still stands, and wakes its run once they can be", async () => {
   const { h, q } = await atTheGate(GATE, { asleep: true })
   const sid = q.session_id
   const file = h.office.connections.store.path
@@ -765,16 +766,15 @@ test("an answer whose wake fails still stands", async () => {
   const got = await h.office.cards!.answer(q.id, GATE_ANSWER, "option")
   expect(got.status).toBe("answered")
   expect(h.store.getQuestion(q.id)!.status).toBe("answered")
-  expect(status(h, sid)).toBe("idle")
+  expect([status(h, sid), h.store.getSession(sid)!.model_note]).toEqual(["waiting", unusableNote()])
   expect(h.registry.get(sid)).toBeUndefined()
-  // The next wake carries the stored answer by complete; the gate reads no inbox, so the message is refused.
-  fs.chmodSync(file, 0o600)
   const before = h.kinds.length
-  expect((await refusal(() => h.harness.prompt(sid, "go on"))).code).toBe("refused")
+  fs.chmodSync(file, 0o600)
+  await waitFor(() => status(h, sid) === "ended", { what: "the gate flow's end" })
+  // The wake carried the stored answer by complete.
   expect(h.kinds.slice(before)).toEqual(["advance"])
   const complete = { op: "complete", call_id: q.call_id, result: { output: GATE_ANSWER } }
-  expect(h.jobs.at(-1)!.deliver).toMatchObject([complete, { op: "send" }])
-  await waitFor(() => status(h, sid) === "ended", { what: "the gate flow's end" })
+  expect(h.jobs.at(-1)!.deliver).toMatchObject([complete])
 })
 
 // --- side chats on the real chat harness --------------------------------------------------------

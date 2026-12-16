@@ -45,7 +45,7 @@ test("a person's threads: the live ones, and the SOP threads whose result waits 
 })
 
 test("a paused thread waits on its person with its note and no question open; a model note alone isn't a pause", () => {
-  const note = "Connection 'work' can't be used now: this thread waits until it is back as it was; Stop ends it."
+  const note = "This thread waits: its model connection can't be used now. It goes on by itself once it can."
   const paused = s("1", { status: "waiting", waiting_on: ["ann"], model_note: note })
   expect(pausedNote(paused, [])).toBe(note)
   // Waiting on a question, its model note is why it runs on the model it does.

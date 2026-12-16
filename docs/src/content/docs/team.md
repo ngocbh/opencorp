@@ -66,11 +66,22 @@ older messages runs on the new model too. Your employee reads the switch as some
 The first pick of an OpenAI model waits a moment while the office checks it. A chat whose flow's `model` input takes
 no connection keeps the model it started on: the office refuses `/model`, and lint warns about the flow.
 
-A chat whose connection is removed moves to the default connection, with a note; your employee reads the move as the
-office's. One whose connection was saved again under its name, with a new key, endpoint or sign-in, goes on in the same
-run on the new login, with a note saying so. When the new login is
+A chat whose connection is removed moves to the default connection at its next message, with a note; your employee reads
+the move as the office's. One whose connection was saved again under its name, with a new key, endpoint or sign-in, goes
+on in the same run on the new login, with a note saying so. When the new login is
 another kind (another provider, or another way to sign in), the chat goes on in a fresh run that keeps the
 conversation, with a note saying why; send again a message that got no reply.
+
+A chat pauses when a reply can't go on without a login: its connection was removed meanwhile, or holds a new login the
+reply can't move to, the office's connections can't be read, or a memory has no login to embed with. It shows
+`waiting`, with a note saying why, and finishes the reply by itself, on the same connection, once that is put right; the
+reply also reads what you sent meanwhile. Esc ends the reply instead, and the next one runs on the default connection if
+the chat's own is gone; a pick with `/model` ends it too, and the next one runs on the pick. The message it was
+answering stays in the conversation. Some pauses only wait:
+
+- While the connections can't be read, the office refuses messages, Esc and `/model`, and End closes the chat as failed.
+- A chat whose flow takes no `/model` pick runs only on its own connection, so it waits until that is added again.
+- When a memory is read before the reply starts, there is no reply to end: the office's owner must restore its login.
 
 A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in
 `company.yaml`; a side chat's is `defaults.side_chat_cost_cap_usd`). A chat stops at its cap and waits on your
@@ -227,12 +238,10 @@ employee, such as `fix-bugs r1`.
   that never started is queued again, to start as before.
 - Its run keeps the connection it started on, and `/model` picks only among that connection's models. A new key, new
   header values, another model of the connection or a [reasoning summaries](/models/#reasoning-summaries) setting
-  doesn't matter. A change to its endpoint, header names or sign-in makes it another login, as does a login added again
-  under its name; that, or removing the connection, pauses it for good, with a note saying so: start it again to go
-  on. Stop ends a paused thread. A memory with no login to embed with (its provider's default connection) pauses a
-  thread too, with a note naming that login: it takes no message, and goes on by itself once the login is restored. A
-  chat waits with such a note, and goes on at your next message; a message its run had taken isn't lost, and one it
-  hadn't is refused, the note asking you to send it again.
+  doesn't matter. When its connection can't be used, or a memory has no login to embed with (its provider's default
+  connection), a thread pauses with a note saying why, and goes on by itself once that is put right. When its
+  connection is removed or holds another login (its endpoint, header names or sign-in changed, or a login was added
+  again under its name), the thread can't go on: stop it, and start it again. A paused thread takes no message.
 - When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads whose runs a
   crash cut off get their slots back first; then the others whose runs go on, then those waiting to start, each
   oldest first.
