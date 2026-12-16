@@ -720,9 +720,9 @@ function spentFields(error: unknown): Partial<Spent> {
  * fresh run after a chat's failed reply leaves out (`left_out` and, with an SOP thread's result among it,
  * `left_out_results`: `readSeed`'s `leftOut` and `results`), or, for an advance yian refused before it appended
  * anything, `{type: "result", status: "not_resumed", run_id, error_type}`
- * (and `rebind_refused`, the code of a refused rebind); an advance or delivery job whose log is gone or can't be read
- * sends that result with `unreadable: true`, and refuses its deliveries, as does one whose log ends inside its run
- * start (`error_type: "unstarted"`).
+ * (and, for a refused rebind, `rebind_refused`, its code, and `at_work`, the node ids of the agents at work on the
+ * name); an advance or delivery job whose log is gone or can't be read sends that result with `unreadable: true`, and
+ * refuses its deliveries, as does one whose log ends inside its run start (`error_type: "unstarted"`).
  * If the office closes the channel before the job finished, `exit` is called with `EXIT_ORPHANED`: nobody can answer
  * a question or read the result.
  *
@@ -895,9 +895,10 @@ async function serveJob(
  *  turn, and a `seed_given` event once it has them all; with `seed.cancel` that run is cancelled when it hasn't
  *  finished. An advance job applies the deliveries the run can take now, then moves the run on from its log with yian's
  *  `advance` (or, with `advance: false`, only delivers); when yian refuses the advance before appending anything, the
- *  fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's `rebind_refused` code, and the
- *  deliveries still held are refused `not_started`; so are they when the run's log is gone or can't be read, with
- *  `unreadable: true`, and when it ends inside its run start, with `error_type: "unstarted"` and `unreadable: true`.
+ *  fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's `rebind_refused` code and the
+ *  agents `at_work` on the name, and the deliveries still held are refused `not_started`; so are they when the run's
+ *  log is gone or can't be read, with `unreadable: true`, and when it ends inside its run start, with
+ *  `error_type: "unstarted"` and `unreadable: true`.
  *  Either way, the office's gate decides each tool call the run's agents make before it runs (`gateHook`). */
 async function runJob(
   job: Job,
@@ -1149,8 +1150,9 @@ async function runJob(
     } catch (error) {
       if (!notResumed(error, advanceAppended(log, before))) throw error
       deliveries.refuse()
-      // The type only, and a refused rebind's code: a yian message can quote a value or a path.
-      const refused = error instanceof RebindRefused ? { rebind_refused: error.code } : {}
+      // The type only, and a refused rebind's code and agents: a yian message can quote a value or a path.
+      const refused =
+        error instanceof RebindRefused ? { rebind_refused: error.code, at_work: [...error.atWork] } : {}
       return { status: "not_resumed", run_id: job.run_id, error_type: errorName(error), ...refused }
     }
     // A crash resume keeps the recall the run started with; a memory that changed since is only worth a line.
