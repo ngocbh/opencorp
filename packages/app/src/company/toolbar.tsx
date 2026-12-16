@@ -48,7 +48,11 @@ export function Toolbar(props: {
           class="rounded border border-neutral-300 px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900"
         >
           <option value="">All groups</option>
-          <For each={props.groups}>{(g) => <option value={g.id}>{g.name}</option>}</For>
+          {/* Keyed by id, not by group: a newer copy of the company (a reconnect reads it again) keeps the options, and
+              with them the one picked. */}
+          <For each={props.groups.map((g) => g.id)}>
+            {(id) => <option value={id}>{props.groups.find((g) => g.id === id)?.name}</option>}
+          </For>
         </select>
         <Switch checked={props.byTeam} onChange={props.onByTeam} class="flex items-center gap-2">
           <Switch.Input class="peer" />

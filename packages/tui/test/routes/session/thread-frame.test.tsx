@@ -494,6 +494,40 @@ test("a question to the viewer shows as its card in the pane, with no chat about
   }
 })
 
+test("a thread's card keeps what was typed and selected on it as the office comes back, and the keys pressed then", async () => {
+  const { fake, chat } = office()
+  const t = thread(fake, chat, "ask r1", { status: "waiting", waiting_on: ["ngocbh"] })
+  const q = fake.addQuestion({ session_id: t.id, question: "Which database?" })
+  const answers = (id: string) => posts(fake, `/questions/${id}/answer`).map((r) => r.body)
+  const app = await boot(fake, chat.id)
+  try {
+    await click(app, "ask r1")
+    await app.until((f) => pane(f).includes("enter submit"))
+    await app.input.typeText("Post")
+    await app.until((f) => pane(f).includes("Post"))
+    await app.undrawn(async () => {
+      await fake.reconnect()
+      await app.input.typeText("gres")
+      app.input.pressEnter()
+      await until(() => answers(q.id).length > 0)
+    })
+    expect(answers(q.id)).toEqual([{ answer: "Postgres", answer_kind: "text" }])
+
+    const held = fake.addApproval(t.id, { kind: "command", tool: "shell", action: "make db", why: "", reason: "Ask mode", rules: [] })
+    await app.until((f) => pane(f).includes("$ make db") && pane(f).includes("enter confirm"))
+    app.input.pressKey("1")
+    await app.undrawn(async () => {
+      await fake.reconnect()
+      app.input.pressEnter()
+      await until(() => answers(held.id).length > 0)
+    })
+    expect(answers(held.id)).toEqual([{ answer: "Yes", answer_kind: "option" }])
+  } finally {
+    await app.stop()
+    fake.stop()
+  }
+})
+
 test("the box sends to the thread's inbox with no take-back; ctrl+s asks, then stops it; one whose flow has no inbox of messages has no box; an ask thread has none", async () => {
   const { fake, chat } = office()
   const t = thread(fake, chat, "run r1", { run_ids: ["R1"] })

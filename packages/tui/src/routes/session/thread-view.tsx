@@ -320,17 +320,23 @@ export function ThreadPane(props: {
       <For each={elsewhere()}>
         {(q) => <WaitingLine question={q} take={q.id === takeable()?.id ? takeKey() : undefined} onTake={take} />}
       </For>
-      <Show when={card()} keyed>
-        {(q) => (
-          // A card may shrink to what the pane leaves it: its body scrolls in what remains.
-          <box flexShrink={1} minHeight={0}>
-            {q.source === "approval" ? (
-              <PermissionPrompt question={office.state.questions[q.id] ?? q} stoppable={false} />
-            ) : (
-              <QuestionCard question={office.state.questions[q.id] ?? q} stoppable={false} />
-            )}
-          </box>
-        )}
+      {/* Keyed by id, as the chat's card is: a newer copy of its question (a reconnect re-reads it) keeps the card, and
+          what was selected or typed on it. */}
+      <Show when={card()?.id} keyed>
+        {(id) => {
+          // A card's source never changes, so the choice is made once.
+          const approval = card()?.source === "approval"
+          return (
+            // A card may shrink to what the pane leaves it: its body scrolls in what remains.
+            <box flexShrink={1} minHeight={0}>
+              {approval ? (
+                <PermissionPrompt question={office.state.questions[id]} stoppable={false} />
+              ) : (
+                <QuestionCard question={office.state.questions[id]} stoppable={false} />
+              )}
+            </box>
+          )
+        }}
       </Show>
       <Show when={box()}>
         <ThreadInput sessionID={props.sessionID} name={name()} focused={props.focused && interactive()} />

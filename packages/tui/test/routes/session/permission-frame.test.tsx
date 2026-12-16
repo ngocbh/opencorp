@@ -824,3 +824,76 @@ test("an answer refused because the card was answered elsewhere says so and clos
     office.stop()
   }
 })
+
+// The office's return replaces the card's question with a copy that says the same. Keys that came before the next frame
+// were lost without a word (#1145), so these press them before one is drawn.
+test("a Yes pressed as the office comes back, before another frame is drawn, reaches it once", async () => {
+  const { office, q, app } = await boot()
+  try {
+    await app.until((f) => f.includes(CHOICES))
+    await app.undrawn(async () => {
+      await office.reconnect()
+      app.input.pressKey("1")
+      app.input.pressEnter()
+      await until(() => answers(office, q).length > 0)
+    })
+    await app.until((f) => !f.includes("# Shell command"))
+    expect(answers(office, q)).toEqual([{ answer: "Yes", answer_kind: "option" }])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("a No, and a rules page's Confirm, pressed as the office comes back are taken too", async () => {
+  const { office, q, app } = await boot()
+  try {
+    await app.until((f) => f.includes(CHOICES))
+    await app.undrawn(async () => {
+      await office.reconnect()
+      app.input.pressEnter()
+    })
+    await app.until((f) => f.includes("Tell @minh what to do instead"))
+    app.input.pressEscape()
+    await app.until((f) => f.includes(CHOICES))
+    app.input.pressKey("2")
+    app.input.pressEnter()
+    await app.until((f) => f.includes(" Confirm "))
+    await app.undrawn(async () => {
+      await office.reconnect()
+      app.input.pressKey("1")
+      app.input.pressEnter()
+      await until(() => answers(office, q).length > 0)
+    })
+    expect(answers(office, q)).toEqual([{ answer: SESSION(["rm -rf build"]), answer_kind: "option" }])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("a card that comes back read to its end stays there; one whose call changed is read again, from No", async () => {
+  const lines = Array.from({ length: 60 }, (_, i) => `echo step ${i + 1}`)
+  const { office, q, app } = await boot({ action: lines.join("\n") })
+  try {
+    await app.until((f) => f.includes(READ_ON))
+    app.input.pressKey(END)
+    await app.until((f) => f.includes(CHOICES))
+    app.input.pressKey("1")
+    await office.reconnect()
+    let f = await app.until(() => true)
+    expect(f).toContain(CHOICES)
+    expect(f).toContain("60  echo step 60")
+    // Yes is selected, for the call as it was: Enter never approves another.
+    const held = office.state.questions[q.id]!
+    office.state.questions[q.id] = { ...held, question: "rm -rf /", approval: { ...held.approval!, action: "rm -rf /" } }
+    await office.reconnect()
+    await app.until((f) => f.includes("$ rm -rf /") && f.includes(CHOICES))
+    app.input.pressEnter()
+    f = await app.until((f) => f.includes("Tell @minh what to do instead"))
+    expect(answers(office, q)).toEqual([])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})

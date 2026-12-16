@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test"
 import type { SopForm } from "@opencorp/protocol"
 import { acme } from "./company"
+import { reconnect } from "./reconnect"
 
 /** @minh's SOPs: triage, whose form takes a task, an issue number and a size; release, which takes nothing. */
 const SOPS: SopForm[] = [
@@ -169,4 +170,15 @@ test("while the panel asks whether this person may start the employee's SOPs, it
   await expect(threads.getByRole("button", { name: "Start an SOP" })).toHaveCount(0)
   await expect(threads.getByRole("button", { name: "Start an SOP" })).toBeVisible()
   await expect(threads.getByText("Reading…")).toHaveCount(0)
+})
+
+test("a form being filled in keeps its text and the focus as HQ reads the company again", async ({ page, request }) => {
+  await openPanel(page, "Minh")
+  await panel(page, "Minh").getByRole("button", { name: "Start an SOP" }).click()
+  await form(page).getByLabel("Size").selectOption("large")
+  await form(page).getByLabel("Task").fill("Fix the")
+  await reconnect(page, request)
+  await page.keyboard.type(" flaky test.")
+  await expect(form(page).getByLabel("Task")).toHaveValue("Fix the flaky test.")
+  await expect(form(page).getByLabel("Size")).toHaveValue("large")
 })

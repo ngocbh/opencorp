@@ -111,8 +111,9 @@ export function Panel(props: {
   let root!: HTMLDivElement
   let heading!: HTMLHeadingElement
   // Focus moves into the panel when it opens and when it moves to someone else (the manager button it was on may be
-  // gone).
-  createEffect(on(() => props.person.handle, () => heading.focus()))
+  // gone), not when a newer copy of the same person comes in: that would take it from a form being filled in here.
+  const handle = createMemo(() => props.person.handle)
+  createEffect(on(handle, () => heading.focus()))
   // Escape closes the panel from anywhere but a text field or a select, which have their own use for it (a search box
   // clears); a checkbox or radio has none.
   const onKey = (e: KeyboardEvent) => {

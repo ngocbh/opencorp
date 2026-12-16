@@ -36,6 +36,25 @@ export async function bootFrame(input: Omit<TuiInput, "args">, args: Args = {}, 
         if (Date.now() > end) throw new Error("frame never matched:\n" + frame())
       }
     },
+    /** Runs `run` with no frame drawn meanwhile, as when keys come in before a busy machine draws the next; throws if
+     *  one was drawn. */
+    async undrawn(run: () => Promise<void>) {
+      const { renderer } = setup
+      const request = renderer.requestRender
+      let frames = 0
+      const count = () => void frames++
+      renderer.requestRender = () => {}
+      await renderer.idle()
+      renderer.on("frame", count)
+      try {
+        await run()
+        if (frames > 0) throw new Error(`${frames} frames were drawn`)
+      } finally {
+        renderer.off("frame", count)
+        renderer.requestRender = request
+        renderer.requestRender()
+      }
+    },
     async stop() {
       if (!setup.renderer.isDestroyed) setup.renderer.destroy()
       await task

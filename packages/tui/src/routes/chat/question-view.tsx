@@ -105,14 +105,18 @@ export function QuestionView(
   const [box, setBox] = createSignal<TextareaRenderable>()
 
   // The question's text as rows of the width it is drawn at, and as many as the screen leaves it; wrapped anew when
-  // the width changes, which starts the count again.
+  // the width or the page changes, which starts the count again. Not for a newer copy of the question with the same
+  // text (a reconnect re-reads it): the answers' keys and the box would be off until the next frame measures it, and
+  // lose the keys pressed then.
   const [size, setSize] = createSignal<{ rows: readonly string[]; width: number; height: number }>()
   const textWidth = createMemo(() => Math.max(1, size()?.width ?? dimensions().width))
-  const lines = createMemo(() =>
-    display(page()?.question ?? "")
+  const text = createMemo(() => display(page()?.question ?? ""))
+  const lines = createMemo(() => {
+    void store.page
+    return text()
       .split("\n")
-      .flatMap((line) => wrap(line.replace(/\t/g, "  "), textWidth())),
-  )
+      .flatMap((line) => wrap(line.replace(/\t/g, "  "), textWidth()))
+  })
   const measured = () => {
     const s = size()
     return s?.rows === lines() ? s : undefined

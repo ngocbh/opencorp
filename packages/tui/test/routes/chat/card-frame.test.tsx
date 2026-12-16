@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { createFakeOffice, createStub } from "../../fixture/fake-office"
 import { bootFrame } from "../../fixture/frame"
+import { until } from "../../fixture/until"
 
 const stops = (office: ReturnType<typeof createFakeOffice>, id: string) =>
   office.requests.filter((r) => r.method === "POST" && r.path === `/questions/${id}/stop`)
@@ -813,6 +814,40 @@ test("an answer refused because the question expired says it expired, not that i
     expect(f).toContain("question expired")
     expect(f).not.toContain("already answered")
     expect(f).not.toContain("Answering failed")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("a pick, and an answer being typed, go on as the office comes back, before another frame is drawn", async () => {
+  const office = createFakeOffice()
+  const s = office.state.sessions[0]
+  const typed = office.addQuestion({ session_id: s.id, question: "Which branch?", options: ["main", "dev"] })
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  const answers = (id: string) => office.requests.filter((r) => r.path === `/questions/${id}/answer`).map((r) => r.body)
+  try {
+    await app.until((f) => f.includes("3. Type your answer here"))
+    app.input.pressArrow("down")
+    app.input.pressArrow("down")
+    await app.input.typeText("rel")
+    await app.until((f) => f.includes("3. rel"))
+    await app.undrawn(async () => {
+      await office.reconnect()
+      await app.input.typeText("ease")
+      app.input.pressEnter()
+      await until(() => answers(typed.id).length > 0)
+    })
+    expect(answers(typed.id)).toEqual([{ answer: "release", answer_kind: "text" }])
+
+    const picked = office.addQuestion({ session_id: s.id, question: "Deploy now?", options: ["yes", "no"] })
+    await app.until((f) => f.includes("Deploy now?") && f.includes("2. no"))
+    await app.undrawn(async () => {
+      await office.reconnect()
+      app.input.pressKey("2")
+      await until(() => answers(picked.id).length > 0)
+    })
+    expect(answers(picked.id)).toEqual([{ answer: "no", answer_kind: "option" }])
   } finally {
     await app.stop()
     office.stop()

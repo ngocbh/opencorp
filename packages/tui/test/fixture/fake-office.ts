@@ -62,6 +62,7 @@ import path from "node:path"
 import type { TuiInput } from "../../src/app"
 import { HANDLE, harnessesOf } from "../../src/routes/picker/people"
 import { createTuiResolvedConfig } from "./tui-runtime"
+import { until } from "./until"
 
 /** Returns `run()` input (minus `args`) wired to `office`, or to a socket nothing listens on. */
 export function createStub(office?: FakeOffice): Omit<TuiInput, "args"> {
@@ -2262,6 +2263,14 @@ export function createFakeOffice(
     },
     /** Closes every stream without a frame. */
     dropStreams: closeAll,
+    /** Closes every stream, as a restart does; resolves once the TUI has reconnected and holds what it re-read, when it
+     *  reads the connections. */
+    async reconnect() {
+      const reads = () => requests.filter((r) => r.path === "/connections").length
+      const before = reads()
+      closeAll()
+      await until(() => reads() > before)
+    },
     /** The number of open event streams. */
     streams: () => streams.size,
     /**
