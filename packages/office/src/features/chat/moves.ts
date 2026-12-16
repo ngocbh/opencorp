@@ -83,11 +83,12 @@ export function writeTakenBack(folder: string, runId: string | null): void {
   replaceFile(folder, TAKEN_BACK, JSON.stringify({ run_id: runId }))
 }
 
-/** A message answered `queued` that no run has, since over the cost cap the chat's run was over, or couldn't be given
- *  it, and the fresh run that takes it waits for a raise, one the cap's cut took back from its run
- *  (`SessionActor`'s `#takenBack`) included: when it was sent, a time no other one has (`apart`), so
- *  the id it shows under is told by it (`heldId`), and its `send`, whose `key` tells whether a run has it since, and
- *  whose images are files of the run whose log is `from`. */
+/** A message that no run has: one answered `queued` over the cost cap, as the chat's run was over, or couldn't be given
+ *  it, and the fresh run that takes it waits for a raise, one the cap's cut took back from its run (`SessionActor`'s
+ *  `#takenBack`) included; or one, or a note, that a fresh run lacked of what it was to carry (`#restLeft`). It is when
+ *  it was sent, a time no other one has (`apart`), so the id it shows under is told by it (`heldId`), and its `send`,
+ *  whose `key` tells whether a run has it since, and whose images are files of the run whose log is `from`. One that
+ *  Esc `stopped` from being answered waits until a person speaks, whatever else the chat's run does. */
 const HeldSend = z.strictObject({
   at: z.string().min(1),
   inbox: z.string().min(1),
@@ -95,12 +96,14 @@ const HeldSend = z.strictObject({
   key: z.string().min(1),
   by: DeliveryBy.optional(),
   from: z.string().min(1),
+  stopped: z.boolean().optional(),
 })
 
-/** What waits for a fresh run held at the chat's cost cap: the messages no run has (`sends`), in the order they were
- *  sent, and `seed`, the fresh run `run_id`, held there or not (`hold`), that is still to get what it carries from run
- *  `from`, by its seed's `cut`, null when none is: one that stops before is replaced from `from` again, by the same
- *  `cut` unless Esc came since (`esc`), but one that has read some of it already is given the `rest` as it goes on.
+/** What waits for a chat's run: the messages no run has (`sends`), in the order they were sent, which a fresh run held
+ *  at the cost cap waits with, or which a fresh run still lacked as its worker died, and `seed`, the fresh run
+ *  `run_id`, held there or not (`hold`), that is still to get what it carries from run `from`, by its seed's `cut`,
+ *  null when none is: one that stops before it read any is replaced from `from` again, by the same `cut` unless Esc
+ *  came since (`esc`); what one that has read some lacks joins `sends`.
  *  Once the chat `ended` over its cap with that fresh run held, which no run's end may say, its transcript shows what
  *  waited as never sent. `raised` says the cap was raised and what the raise starts hasn't run yet, so an office start
  *  goes on with it. `deleted` names, by their keys, those the cap's cut took back that their senders then took off
@@ -108,13 +111,13 @@ const HeldSend = z.strictObject({
 const Held = z.strictObject({
   sends: z.array(HeldSend),
   seed: z
-    .strictObject({
+    // Not strict: an older office also wrote whether the fresh run had read some of it.
+    .object({
       run_id: z.string().min(1),
       from: z.string().min(1),
       // Only a held one was recorded at first, with no `hold`.
       hold: z.boolean().default(true),
       cut: Seed.shape.cut.default("keep"),
-      rest: z.boolean().default(false),
       esc: z.boolean().default(false),
     })
     .nullable(),

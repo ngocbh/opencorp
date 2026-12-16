@@ -499,7 +499,7 @@ export class Transcript {
     if (!newest) return shown
     const waited = [
       ...markUnsent(this.unmoved(sessionId, runIds, held.seed), held.seed?.from ?? "", why),
-      ...this.waiting(sessionId, runIds, held.sends).map((message) => neverSent(message, why)),
+      ...this.waiting(sessionId, runIds, held.sends).map((m) => (m.instrument == null ? neverSent(m, why) : m)),
     ]
     const recorded = new Set([...held.sends.map(({ key }) => key), ...held.deleted])
     const log = path.join(this.runs, runId, "log.jsonl")
@@ -543,9 +543,9 @@ export class Transcript {
     )
   }
 
-  /** The people's messages of `held` (`Held.sends`), recorded for a fresh run of session `sessionId`'s chat, that none
-   *  of its runs `runIds` has, by their keys in the logs from the run each waited behind on, unread, in the order
-   *  sent. A log that can't be read has none, logged. */
+  /** The messages of `held` (`Held.sends`), recorded for a run of session `sessionId`'s chat, that none of its runs
+   *  `runIds` has, by their keys in the logs from the run each waited behind on, unread, in the order sent. A log that
+   *  can't be read has none, logged. */
   waiting(sessionId: string, runIds: readonly string[], held: readonly HeldSend[]): Message[] {
     const has = (id: string, key: string) => {
       try {
@@ -1390,12 +1390,12 @@ export function heldId(send: HeldSend): string {
 }
 
 /** Recorded message `send` of session `sessionId`, unread where it waits, with its images in its run's folder under
- *  `runs`; null for one no person sent, or an action alone. */
+ *  `runs`; null for one the chat doesn't show (`shownMessage`). */
 export function heldMessage(sessionId: string, send: HeldSend, runs: string): Message | null {
-  const { at, inbox, key, by } = send
-  const message = send.event as RunMessage
-  if (by?.kind !== "user" || shownMessage(message, key) === null) return null
-  const waits: Send = { seq: heldSeq(send), at, message, key, by: by.name, queued: inbox === MAIN_CHAT.queue }
+  const { at, inbox, key } = send
+  const message = shownMessage(send.event as RunMessage, key)
+  if (message === null) return null
+  const waits: Send = { seq: heldSeq(send), at, message, key, queued: inbox === MAIN_CHAT.queue }
   return userMessage(sessionId, heldRun(send), waits, true, runs)
 }
 
