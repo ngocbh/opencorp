@@ -155,7 +155,8 @@ export interface Attempt {
   status: AttemptStatus
   handle: string | null
   error: string | null
-  /** The model of the latest `llm_config` step it recorded: what its model calls use. */
+  /** The model of the latest `llm_config` step it recorded: what its model calls use. Null while it has recorded none,
+   *  as one an interrupt ended while it only replayed never does. */
   model: string | null
 }
 
@@ -209,7 +210,7 @@ export function cost(index: Index): number {
  *  `readOn` is the default; tests pass their own to `refresh` to act around a read. */
 export type ReadOn = (path: string, index: Index, resumed: boolean, nodeCap: number) => Promise<void>
 
-/** The step an agent records at each start once it bound its connection: its config as its model calls use it
+/** The step an agent records at each start that binds its connection: its config as its model calls use it
  *  (`effective_llm_config`). */
 const LLM_CONFIG_STEP = "llm_config"
 

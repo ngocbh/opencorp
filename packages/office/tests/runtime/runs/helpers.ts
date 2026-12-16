@@ -504,3 +504,29 @@ export async function interruptedRun(fake: FakeLLM, runsDir: string, runId: stri
   if (result.status !== "succeeded") throw new Error(`the steered run ended ${result.status}`)
   return log
 }
+
+/** Records run `runId` of STEERED_FLOW at `<runsDir>/<runId>/log.jsonl` on connection `work` against `fake`, and returns
+ *  the log: its one model call's first attempt is cut short, the host stops during the next, `work` is removed, and an
+ *  interrupt ends the agent as the run goes on, in a start that only replays, so binds nothing. */
+export async function freedRun(fake: FakeLLM, runsDir: string, runId: string): Promise<string> {
+  fake.script({ content: "Let me", cut: true }, { content: "Let me think.", hold: true })
+  const log = runLogPath(runsDir, runId)
+  const asked = fake.requests().length
+  return onConnection("work", fake.login(), async (connections) => {
+    const options = { log, env: () => undefined, connections }
+    const host = new AbortController()
+    const stopped = runFlow(await loadFlow(STEERED_FLOW), { message: "Think." }, {
+      ...options, runId, numWorkers: 0, llmConfig: { connection: "work" }, signal: host.signal,
+    }).then((result) => result.status, () => "stopped")
+    await fake.waitForRequests(asked + 2)
+    host.abort()
+    const status = await stopped
+    fake.release()
+    if (status !== "stopped") throw new Error(`the stopped run ended ${status}`)
+    await new ConnectionStore(connections).remove("work")
+    await interrupt(log, "notes")
+    const done = await advance(options)
+    if (done.status !== "succeeded") throw new Error(`the freed run ended ${done.status}: ${done.failure?.message}`)
+    return log
+  })
+}
