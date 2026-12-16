@@ -3,14 +3,16 @@
 import fs from "node:fs"
 import path from "node:path"
 import { FileMemory, type MemorySession, RunBusyError } from "@ngocbh/yian"
+import { ApiKeyCredentials, ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { inspectRun } from "@ngocbh/yian/run"
+import { OFFICE } from "@opencorp/protocol"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { killGroup } from "../../../src/util/proc.ts"
 import { Answers } from "../../../src/runtime/questions/ask.ts"
 import { companyTools } from "../../../src/tools/work.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
-import type { Job, JobInput } from "../../../src/runtime/worker/job.ts"
+import { Job, type JobInput } from "../../../src/runtime/worker/job.ts"
 import { advanceAppended, EXIT_FAILED, notResumed } from "../../../src/runtime/worker/main.ts"
 import type { WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import type { Worker } from "../../../src/runtime/worker/spawn.ts"
@@ -117,18 +119,18 @@ test("a killed run whose provider has a key resumes with that key", async () => 
   expect(fake.authorizations().at(-1)).toBe(`Bearer ${key}`)
 })
 
-test("a not resumed advance refuses the deliveries it still holds", async () => {
+test("a not resumed advance has applied its deliveries offline first", async () => {
   const fake = await fakeLlm()
   const chat = makeJob(base(), "flows/steerable.yaml", { groups: shout("Shouts the text.") })
   await stoppedRun(fake, chat)
-  // Offline, the interrupt waits for RunResumed, which a refused advance never writes.
+  // Offline, the interrupt names the agent the stop left in flight, before the advance is refused.
   const job = advanceJob(chat, {
     groups: shout("Whispers the text."),
     deliver: [{ id: "i1", op: "interrupt", inbox: "steers", until: "turn" }],
   })
   const rec = await run(job, new Recorder(), { env: fake.env() })
   expect(rec.order).toEqual(["deliver_reply", "result"])
-  expect(rec.replies).toEqual([{ type: "deliver_reply", id: "i1", refused: "not_started" }])
+  expect(rec.replies).toEqual([{ type: "deliver_reply", id: "i1", seq: expect.any(Number), closed: [] }])
   expect(rec.outcome).toEqual({ type: "result", status: "not_resumed", run_id: "r1", error_type: "RangeError" })
 })
 
@@ -336,6 +338,58 @@ test("a refusal after the advance appended a record is an error", () => {
   expect(notResumed(new RangeError("x"), true)).toBe(false)
   expect(notResumed(new RangeError("x"), false)).toBe(true)
   expect(notResumed(new RunBusyError("/l"), false)).toBe(false)
+})
+
+/** A run on connection office, saved on `fake` in a store of its own, stopped while its model call was held. */
+async function stoppedOnSaved(fake: FakeLLM): Promise<Job> {
+  const job = makeJob(base(), undefined, await onSaved(fake, "sk-first-0123456789"))
+  await stoppedRun(fake, job)
+  return job
+}
+
+test("a run whose login was added again under its name stops on it, and a rebind to that name moves it there", async () => {
+  const fake = await fakeLlm()
+  const job = await stoppedOnSaved(fake)
+  const store = new ConnectionStore(job.connections!)
+  await store.remove(OFFICE)
+  await fake.provider({ store: store.path, apiKey: "sk-again-0123456789" })
+  const faulted = await run(advanceJob(job), new Recorder(), { env: {} })
+  expect(faulted.outcome).toMatchObject({
+    type: "error",
+    connection_fault: { code: "provider.connection_changed", connection: OFFICE },
+  })
+  fake.script({ content: "moved" })
+  const rec = await run(advanceJob(job, { rebind: { [OFFICE]: OFFICE } }), new Recorder(), { env: {} })
+  expect([rec.outcome?.status, rec.outcome?.output]).toEqual(["succeeded", "moved"])
+  expect(fake.authorizations().at(-1)).toBe("Bearer sk-again-0123456789")
+})
+
+test("a rebind to another kind of login is not resumed, saying why, after its deliveries apply offline", async () => {
+  const fake = await fakeLlm()
+  const job = await stoppedOnSaved(fake)
+  const store = new ConnectionStore(job.connections!)
+  await store.remove(OFFICE)
+  await store.add(OFFICE, { provider: "openai", credentials: new ApiKeyCredentials("sk-other-0123456789"), model: "gpt-x" })
+  const before = fs.readFileSync(job.log, "utf8")
+  const deliver = [{ id: "i1", op: "interrupt", inbox: "steers", until: "turn" } as const]
+  const rec = await run(advanceJob(job, { rebind: { [OFFICE]: OFFICE }, deliver }), new Recorder(), { env: {} })
+  expect(rec.outcome).toEqual({
+    type: "result",
+    status: "not_resumed",
+    run_id: "r1",
+    error_type: "RebindRefused",
+    rebind_refused: "rebind.provider",
+  })
+  // Applied offline first, as yian answers it: this flow has no such inbox.
+  expect(rec.replies).toEqual([{ type: "deliver_reply", id: "i1", refused: "unknown_inbox" }])
+  expect(fs.readFileSync(job.log, "utf8")).toBe(before)
+})
+
+test("only an advance takes a rebind", () => {
+  const job = makeJob(base())
+  expect(() => Job.parse({ ...job, rebind: { work: "work" } })).toThrow(/a rebind needs kind advance/)
+  expect(advanceJob(job, { rebind: { work: "work" } }).rebind).toEqual({ work: "work" })
+  expect(job.rebind).toEqual({})
 })
 
 test("only records an advance writes count as appended", async () => {

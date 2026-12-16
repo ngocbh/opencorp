@@ -15,7 +15,8 @@ export interface InboxShape {
  * A flow's shape. `inputs` are the names it declares, in order; `memories` those that are memories. `inboxes` are its
  * inbox inputs, by name. `message` is its message inbox: the input `messages` when it is an `Inbox(Message)`, else
  * null. `steer` are the inboxes its agents read as steer inboxes (`steer_inbox:`), each once, in node order, a
- * child's own inbox input counted as the input it is passed.
+ * child's own inbox input counted as the input it is passed. `choice` is the `/model` choice its `model` input takes
+ * (`ModelChoice`), null when it has none.
  */
 export interface FlowShape {
   readonly inputs: readonly string[]
@@ -23,7 +24,16 @@ export interface FlowShape {
   readonly inboxes: ReadonlyMap<string, InboxShape>
   readonly message: string | null
   readonly steer: readonly string[]
+  readonly choice: ModelChoice | null
 }
+
+/** The `/model` choice a flow's `model` input takes, by the fields of its record: `connection`, a connection and its
+ *  model, as the template's chats take it; `provider`, a provider and model of the run's own connection, as an SOP
+ *  written for that takes it. */
+export type ModelChoice = "connection" | "provider"
+
+/** The input a flow takes its `/model` choice in. */
+const MODEL_INPUT = "model"
 
 /** The input a flow's message inbox is, when it is an inbox of messages. */
 const MESSAGE_INBOX = "messages"
@@ -37,6 +47,7 @@ interface Type {
   kind?: string
   element?: Type
   required?: ReadonlySet<string>
+  fields?: ReadonlyMap<string, Type>
 }
 
 /** A compiled node as the shape reads it: its kind, whether it reads a steer inbox, a start node's params, and its
@@ -66,15 +77,26 @@ export function flowShape(flow: ComposedFlow): FlowShape {
   const inputs: string[] = []
   const memories: string[] = []
   const inboxes = new Map<string, InboxShape>()
+  let choice: ModelChoice | null = null
   for (const parameter of flow.input) {
     inputs.push(parameter.name)
     const type = parameter.contract?.type as Type | undefined
     if (type?.kind === "memory") memories.push(parameter.name)
     if (type?.kind === "inbox") inboxes.set(parameter.name, { message: isMessage(type.element), item: type.element })
+    if (parameter.name === MODEL_INPUT) choice = choiceOf(type)
   }
   const message = inboxes.get(MESSAGE_INBOX)?.message === true ? MESSAGE_INBOX : null
   const top = new Map([...inboxes.keys()].map((name) => [name, name]))
-  return { inputs, memories, inboxes, message, steer: steerInboxes(flow.compiled as unknown as Compiled, top) }
+  return { inputs, memories, inboxes, message, steer: steerInboxes(flow.compiled as unknown as Compiled, top), choice }
+}
+
+/** The `/model` choice a `model` input of `type` takes: a record with `connection` and `model` fields takes a
+ *  connection's, one with `provider` and `model` fields a provider's; anything else none. */
+function choiceOf(type: Type | undefined): ModelChoice | null {
+  const fields = type?.kind === "object" ? type.fields : undefined
+  if (fields?.has("connection") === true && fields.has("model")) return "connection"
+  if (fields?.has("provider") === true && fields.has("model")) return "provider"
+  return null
 }
 
 /** Whether `item` is a message: a record with a role and parts, as yian's `Message` is. */

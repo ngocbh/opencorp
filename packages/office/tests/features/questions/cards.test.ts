@@ -9,6 +9,7 @@ import { afterAll, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { stringify } from "yaml"
 import { type Message, type Question, stamp } from "@opencorp/protocol"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
+import { fallBack } from "../../../src/runtime/questions/addressee.ts"
 import { HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts"
 import type { Office } from "../../../src/server/office.ts"
 import { register } from "../../../src/features/questions/extension.ts"
@@ -1310,22 +1311,16 @@ test("a take while the addressee's answer is on its way wins: that answer is ref
   const cards = h.office.cards!
   const { sid, q } = await ask(h)
   await waitFor(() => status(h, sid) === "waiting" && !running(h.registry, sid), { what: "asleep on the question" })
-  // Lan's answer stops at the connection check, after the addressee checks and before it is stored.
-  const release = Promise.withResolvers<void>()
-  let held = false
-  const connections = h.office.connections
-  const choice = connections.choice.bind(connections)
-  const spy = spyOn(connections, "choice").mockImplementation(async (...args) => {
-    held = true
-    await release.promise
-    return choice(...args)
-  })
-  const lans = refusal(() => cards.answer(q.id, "Back off", "option", { by: "lan" }))
-  await waitFor(() => held, { what: "lan's answer to reach the connection check" })
-  expect((await cards.take(q.id, { by: CEO })).addressee).toBe(CEO)
-  release.resolve()
-  expect([(await lans).status, (await lans).code]).toEqual([403, "forbidden"])
-  spy.mockRestore()
+  // The take lands as lan's answer passes its checks, after the addressee checks and before it is stored: as the
+  // take's own move does.
+  const take = () => {
+    fallBack(h.store, q.id, CEO, `@${CEO} took the question`)
+    return null
+  }
+  h.hooks.answerCheck.push(take)
+  const lans = await refusal(() => cards.answer(q.id, "Back off", "option", { by: "lan" }))
+  h.hooks.answerCheck.splice(h.hooks.answerCheck.indexOf(take), 1)
+  expect([lans.status, lans.code]).toEqual([403, "forbidden"])
   expect(h.store.getQuestion(q.id)).toMatchObject({ status: "open", addressee: CEO, answered_by: null })
   await cards.answer(q.id, "Retry", "option", { by: CEO })
   await waitFor(() => texts(h, sid).at(-1) === "Waiting it is.", { what: "the asker to go on" })
@@ -1736,7 +1731,8 @@ test.each([false, true])(`${SWITCHED} [restart %p]`, async (restart) => {
   expect(fake.requests()).toHaveLength(3)
   const read = JSON.stringify(fake.requests()[2]!.messages)
   expect(["rome", "oslo", "lima"].map((text) => read.split(text).length - 1)).toEqual([1, 0, 1])
-  expect(h.store.getSession(side.id)!.run_ids).toHaveLength(2)
+  // The same run, its next turn on the connection it was switched to.
+  expect([fake.requests()[2]!.model, h.store.getSession(side.id)!.run_ids.length]).toEqual(["stub-5", 1])
 })
 
 /** A side chat that ended over its $5 cap, its run having never read "and the cost?"; the next reply is "Per hour.". */

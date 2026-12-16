@@ -190,8 +190,10 @@ export async function subscribe(
   return connection.id
 }
 
-/** Saves `o`'s connection `name` (`office` by default) on `fake` again, on `model`, as another login under a new id,
- *  as removing it and adding it back does: no run started on it goes on, and the next run call starts a fresh one. */
+/** Saves `o`'s connection `name` (`office` by default) on `fake` again, on `model`, with a key, under a new id, as
+ *  removing it and adding it back does. A run that called the model on it moves to it at its next model call when the
+ *  login it had took a key too; one that took none is another kind of login (yian's `rebind.method`), so the chat
+ *  goes on in a fresh run. */
 export async function resave(
   o: { office: { connections: Connections } },
   fake: FakeLLM,
@@ -201,6 +203,19 @@ export async function resave(
   const store = o.office.connections.store
   await store.remove(name)
   await fake.provider({ store: store.path, name, model, apiKey: "sk-new-key-3f1a" })
+}
+
+/** Removes connection `name` (`office` by default) of `o`'s office and adds it again as another kind of login:
+ *  OpenAI's Responses API on `fake`, on gpt-5.5. A run that ran on it can't move there (yian's `rebind.provider`). */
+export async function relogin(
+  o: { office: { connections: Connections } },
+  fake: FakeLLM,
+  name: string = OFFICE,
+): Promise<void> {
+  const store = o.office.connections.store
+  await store.remove(name)
+  const login = { provider: "openai", model: "gpt-5.5", api_key: "sk-test-relogin-0000", base_url: `${fake.baseUrl}/v1` }
+  await store.add(name, fakeLogin(fake, login))
 }
 
 /** Makes connection `name` of `o`'s office one that can't be read or used, as a store Yian can't read makes every
@@ -462,16 +477,16 @@ export function succeeded(rec: Recorder, node: string): Record<string, any>[] {
     .map((frame) => frame.data as Record<string, any>)
 }
 
-/** Starts a chat job of `name` with no deliveries and runs it to waiting at its first take; returns the job. `runs`
- *  and `runId` are `templateJob`'s. */
+/** Starts a chat job of `name` with no deliveries and runs it to waiting at its first take; returns the job. `runs`,
+ *  `runId` and the fields `job` replaces are `templateJob`'s. */
 export async function waitingChat(
   fake: FakeLLM,
   name = "chat",
   inputs: Record<string, unknown> = {},
-  { runs, runId }: { runs?: string; runId?: string } = {},
+  { runs, runId, job: over = {} }: { runs?: string; runId?: string; job?: Partial<JobInput> } = {},
 ): Promise<Job> {
   const rec = new TemplateOffice(name)
-  const job = templateJob(name, rec, inputs, { runs, runId })
+  const job = templateJob(name, rec, inputs, { runs, runId, ...over })
   await run(job, rec, { env: fake.env() })
   expect(waitingAt(rec)).toEqual(["chat#0/heard"])
   return job
@@ -1221,7 +1236,7 @@ export type CalledConnection = { name: string; id: string }
 
 /** The connection `job`'s run is allowed, as a model call on it names it: its name, and its id in the job's store. */
 export function jobConnection(job: Job): CalledConnection {
-  const name = job.allow_connections[0]!
+  const name = String(job.llm_config?.connection ?? job.allow_connections[0])
   return { name, id: new ConnectionStore(job.connections!).get(name)!.id }
 }
 

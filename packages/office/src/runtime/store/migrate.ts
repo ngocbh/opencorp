@@ -31,6 +31,7 @@ import sessionActedBy from "./migrations/0025_session_acted_by.sql" with { type:
 import usageUnpriced from "./migrations/0026_usage_unpriced.sql" with { type: "file" }
 import runConnectionId from "./migrations/0027_run_connection_id.sql" with { type: "file" }
 import usageConnectionId from "./migrations/0028_usage_connection_id.sql" with { type: "file" }
+import dropRunPin from "./migrations/0029_drop_run_pin.sql" with { type: "file" }
 
 const NAME = /^(\d{4})_[a-z0-9_]+\.sql$/
 
@@ -75,6 +76,7 @@ export const MIGRATIONS: MigrationFile[] = [
   { name: "0026_usage_unpriced.sql", sql: embedded(usageUnpriced).toString("utf8") },
   { name: "0027_run_connection_id.sql", sql: embedded(runConnectionId).toString("utf8") },
   { name: "0028_usage_connection_id.sql", sql: embedded(usageConnectionId).toString("utf8") },
+  { name: "0029_drop_run_pin.sql", sql: embedded(dropRunPin).toString("utf8") },
 ]
 
 /** The database's `PRAGMA user_version`: the last migration applied. */

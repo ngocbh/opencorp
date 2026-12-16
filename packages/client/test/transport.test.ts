@@ -6,7 +6,6 @@ import { createOfficeClient } from "../src/client"
 import {
   BadToken,
   failureKind,
-  isBackgroundOpen,
   OfficeDropped,
   OfficeError,
   OfficeTimeout,
@@ -65,12 +64,6 @@ test("Ctrl+X Ctrl+K reads a session's background calls, then cancels the ones it
     ["POST", "/api/sessions/S1/background/cancel", "{}"],
     ["POST", "/api/sessions/S1/background/cancel", "{}"],
   ])
-})
-
-test("a refused switch while background calls run is told from any other refusal", () => {
-  expect(isBackgroundOpen(new OfficeError(409, "background_open", "@minh has a background call running"))).toBe(true)
-  for (const other of [new OfficeError(409, "not_live", "x"), new OfficeError(422, "background_open", "x"), undefined])
-    expect(isBackgroundOpen(other)).toBe(false)
 })
 
 test("a browser read sends neither a body nor a content type", async () => {

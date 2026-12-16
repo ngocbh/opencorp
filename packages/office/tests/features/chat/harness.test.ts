@@ -788,7 +788,7 @@ test("a message's images show live as a fresh read of its run shows them, each a
     ])
 })
 
-test("a fresh run reads the images of the history and of a message the old run never read, after a failed reply or a switch", async () => {
+test("a fresh run after a failed reply reads the images of the history and of a message the old run never read; a switch keeps them", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Seen." }, { error: 500, hold: true }, { content: "Fresh." }, { content: "Switched." })
   const h = await makeHarness(fake, { llmConfig: SEES, connections: { second: "gpt-4o" } })
@@ -807,7 +807,7 @@ test("a fresh run reads the images of the history and of a message the old run n
   await h.harness.setModel(id, "second", "gpt-4o")
   await h.harness.prompt(id, "again")
   await waitFor(() => same(texts(h, id).slice(-1), ["Switched."]), { what: "the switched run's reply" })
-  expect(h.store.getSession(id)!.run_ids).toHaveLength(3)
+  expect(h.store.getSession(id)!.run_ids).toHaveLength(2)
   expect(both(fake.requests()[3]!)).toEqual([true, true])
 })
 
@@ -2172,10 +2172,10 @@ test("a chat that ended over its cost cap shows each message its run never read 
 
 // --- provider changes -----------------------------------------------------------------------
 
-test("a turn after another connection takes the office's name runs on it", async () => {
+test("a turn after the office's login was saved again, of the same kind, moves its run to it", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "One." }, { content: "Two." })
-  const h = await makeHarness(fake)
+  const h = await makeHarness(fake, { llmConfig: { api_key: "sk-old-key-0123456789" } })
   const { id } = await start(h)
   await h.harness.prompt(id, "first")
   await waitFor(() => same(texts(h, id), ["One."]) && status(h, id) === "idle", { what: "the first reply" })
@@ -2188,11 +2188,13 @@ test("a turn after another connection takes the office's name runs on it", async
   })
   expect(await authors(h, id)).toEqual({ first: "ngocbh", second: "lan" })
   const store = h.office.connections.store
-  expect(h.jobs.slice(before).map((job) => [job.kind, job.connections, job.allow_connections])).toEqual([
-    ["chat", store.path, [OFFICE]],
+  // Its first call finds the name holds another login, and the run is advanced again onto it.
+  expect(h.jobs.slice(before).map((job) => [job.kind, job.connections, job.rebind])).toEqual([
+    ["advance", store.path, {}],
+    ["advance", store.path, { [OFFICE]: OFFICE }],
   ])
   expect(fake.authorizations().at(-1)).toBe(`Bearer ${store.secrets(store.require(OFFICE).id)[0]}`)
-  expect(h.store.getSession(id)!.run_ids).toHaveLength(2)
+  expect(h.store.getSession(id)!.run_ids).toHaveLength(1)
   expect(texts(h, id, "user")).toEqual(["first", "second"])
 })
 

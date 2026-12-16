@@ -243,8 +243,9 @@ test("at the tree's cap a chat switched to another connection and its threads ea
   const rests = () => [chat, review, nested].every((s) => status(h, s.id) === "idle" && !running(h.registry, s.id))
   await waitFor(() => rests() && fake.requests().length === 3, { what: "every thread awake" })
   expect(JSON.stringify(fake.requests()[2]!.messages).split("rome")).toHaveLength(2)
-  // Only the chat moves to a fresh run; the review's takes its verdict.
-  expect([chat, review, nested].map((s) => h.store.getSession(s.id)!.run_ids.length)).toEqual([2, 1, 1])
+  // Each goes on in its run, the chat's next turn on the connection it was switched to; the review's takes its verdict.
+  expect([chat, review, nested].map((s) => h.store.getSession(s.id)!.run_ids.length)).toEqual([1, 1, 1])
+  expect(h.store.getRun(h.store.getSession(chat.id)!.run_ids[0]!)).toMatchObject({ connection: "second", model: "stub-5" })
   expect(h.jobs.slice(jobs).some((job) => job.session_id === review.id && job.advance)).toBe(true)
   for (const s of [chat, review, nested]) await h.harness.end(s.id)
 })
@@ -342,7 +343,8 @@ test("a chat whose cap was raised on its thread goes on at the next office start
   await h.harness.setModel(chat.id, "second", "gpt-4o")
   // A review waits for its verdicts: its end, which would wake the chat, never comes.
   const child = await start(h, "review", { change: "PR 7" }, { starter: chat.id })
-  expect(await h.harness.prompt(chat.id, "rome")).toBe("queued")
+  // The run takes the answer at the cap, with no model call.
+  expect(await h.harness.prompt(chat.id, "rome")).toBe("answer")
   await waitFor(() => held(h, chat.id), { what: "the hold at the cap" })
   const hold = h.hold()
   const raise = h.harness.setCostCap(child.id, 10_000, { by: "lan" }).catch(() => {})

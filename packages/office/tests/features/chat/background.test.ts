@@ -1,8 +1,8 @@
 /** The employee's background calls (yian's): a shell command or a Codex or Claude Code turn still running when its
  *  window ends moves to the background, and its end comes back as yian's end note, signed by its label (`shell 1 cmd
  *  1`). A running reply reads it as a steer, a run at rest takes it as a new turn, Esc holds the notes until the
- *  person speaks, the cost cap holds them until a raise, a model switch keeps the calls, a connection switch waits for
- *  them, Ctrl+X Ctrl+K cancels them with yian's quiet note of each, and an office restart lets them go and takes them
+ *  person speaks, the cost cap holds them until a raise, a switch of model or connection keeps the run and its calls,
+ *  Ctrl+X Ctrl+K cancels them with yian's quiet note of each, and an office restart lets them go and takes them
  *  up again, never running a command twice. */
 import fs from "node:fs"
 import path from "node:path"
@@ -487,44 +487,21 @@ test("a model switch on the same connection keeps the run and its background cal
   expect(notes(o, sid)).toHaveLength(1)
 })
 
-test("a switch to another connection waits for the background calls: refused while they run, or after a cancel it goes", async () => {
+test("a switch to another connection keeps the run and its background calls; their end wakes it on the new connection", async () => {
   const fake = await fakeLlm()
   fake.script(run("make all"), { content: "Started." }, { match: heading("shell 1", "make all", 0), content: "Built." })
-  const { o, end } = await backgroundOffice(fake, { other: "other-model" })
-  const { actor, sid } = await startActor(o)
-  await actor.prompt("build it")
-  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
-  const refusal = await actor.setModel("other", null, { by: "ngocbh" }).then(
-    () => null,
-    (error: unknown) => error as HarnessError,
-  )
-  expect(refusal).toMatchObject({ status: 409, code: "background_open" })
-  expect(refusal!.message).toBe(
-    "Switching to other needs a fresh run, which would end @minh's background call (shell 1 cmd 1). Switch once it " +
-      "ends, or cancel it first (ctrl+x ctrl+k) and then switch.",
-  )
-  expect(session(o, sid).connection).not.toBe("other")
-  // Once the call ends, the switch goes through.
-  end("make all", 0)
-  await waitFor(() => texts(o, sid).includes("Built.") && status(o, sid) === "idle", { what: "the woken reply" })
-  await waitFor(() => actor.backgroundOpen().length === 0, { what: "the call settled" })
-  expect((await actor.setModel("other", null, { by: "ngocbh" })).connection).toBe("other")
-})
-
-test("cancel, then a switch to another connection starts the fresh run", async () => {
-  const fake = await fakeLlm()
-  fake.script(run("make all"), { content: "Started." }, { content: "On the other model." })
-  const { o, running } = await backgroundOffice(fake, { other: "other-model" })
+  const { o, end, running } = await backgroundOffice(fake, { other: "other-model" })
   const { actor, sid } = await startActor(o)
   await actor.prompt("build it")
   await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
   const runId = actor.runId
-  expect(await actor.cancelBackground({ by: "ngocbh" })).toEqual({ cancelled: 1 })
-  await waitFor(() => running().length === 0, { what: "the command to stop" })
   expect((await actor.setModel("other", null, { by: "ngocbh" })).connection).toBe("other")
-  await actor.prompt("go on")
-  await waitFor(() => texts(o, sid).includes("On the other model.") && status(o, sid) === "idle", { what: "the reply" })
-  expect(actor.runId).not.toBe(runId)
+  expect(running()).toEqual(["make all"])
+  end("make all", 0)
+  await waitFor(() => texts(o, sid).includes("Built.") && status(o, sid) === "idle", { what: "the woken reply" })
+  expect(actor.runId).toBe(runId)
+  expect(fake.requests().at(-1)!.model).toBe("other-model")
+  expect(notes(o, sid)).toHaveLength(1)
 })
 
 /** The background calls' notes the model's request `n` (from 1) holds, in order: a cancelled one's label, and the
@@ -534,7 +511,7 @@ function notesRead(fake: Awaited<ReturnType<typeof fakeLlm>>, n: number): string
   return [...read.matchAll(/(shell \d+ cmd \d+) \(handle [^)]+\) was cancelled|(shell \d+(?: \(gone\))?: `[^`]+` ended)/g)].map((m) => m[1] ?? m[2]!)
 }
 
-test("after a cancel, the fresh run a switch starts tells the agent once that its command was cancelled", async () => {
+test("after a cancel and a switch to another connection, the agent reads once that its command was cancelled", async () => {
   const fake = await fakeLlm()
   fake.script(run("make all"), { content: "Started." }, { content: "On the other." }, { content: "Still." }, { content: "Back." })
   const { o, running } = await backgroundOffice(fake, { other: "other-model" })
@@ -549,7 +526,7 @@ test("after a cancel, the fresh run a switch starts tells the agent once that it
   await actor.setModel("other", null, { by: "ngocbh" })
   await actor.prompt("go on")
   await waitFor(() => texts(o, sid).includes("On the other.") && status(o, sid) === "idle", { what: "the reply" })
-  expect(actor.runId).not.toBe(old)
+  expect(actor.runId).toBe(old)
   expect(notesRead(fake, 3)).toEqual(["shell 1 cmd 1"])
   // It reads after the call it is about, which the history holds, and before the message.
   const read = JSON.stringify(fake.requests()[2]!.messages)
@@ -560,7 +537,7 @@ test("after a cancel, the fresh run a switch starts tells the agent once that it
   ].map((text) => read.indexOf(text))
   expect(at).not.toContain(-1)
   expect(at).toEqual(at.toSorted((a, b) => a - b))
-  // Read, it is the history's: neither the next turn nor the next fresh run gets it again.
+  // Read, it is the history's: neither the next turn nor the turn after a switch back gets it again.
   await actor.prompt("and now?")
   await waitFor(() => texts(o, sid).includes("Still.") && status(o, sid) === "idle", { what: "the next reply" })
   expect(notesRead(fake, 4)).toEqual(["shell 1 cmd 1"])
@@ -573,7 +550,7 @@ test("after a cancel, the fresh run a switch starts tells the agent once that it
 })
 
 for (const [when, parked] of [["noted by a turn", true], ["as it comes", false]] as const) {
-  test(`a cancel's note, ${when}, then Esc and a switch: the fresh run's agent reads it once`, async () => {
+  test(`a cancel's note, ${when}, then Esc and a switch: the agent reads it once`, async () => {
     const fake = await fakeLlm()
     fake.script(run("make all"), { content: "Started." }, { content: "On the other." })
     const { o } = await backgroundOffice(fake, { other: "other-model" })
@@ -592,7 +569,7 @@ for (const [when, parked] of [["noted by a turn", true], ["as it comes", false]]
   })
 }
 
-test("notes Esc held reach the fresh run a switch starts: each once, in the order they came, ahead of the message", async () => {
+test("notes Esc held, then a switch: the next turn reads each once, in the order they came, with the message", async () => {
   const fake = await fakeLlm()
   const both = { tool_calls: [run("make one").tool_calls![0]!, run("make two").tool_calls![0]!] }
   fake.script(both, { content: "Started." }, { content: "On the other." })
@@ -618,8 +595,8 @@ test("notes Esc held reach the fresh run a switch starts: each once, in the orde
   // The flow gives the reply what it only noted first.
   expect(notesRead(fake, 3)).toEqual(["shell 2 cmd 1", "shell 1: `make one` ended"])
   expect(asked(fake, 3, "error: no rule")).toBe(true)
-  const read = JSON.stringify(fake.requests()[2]!.messages)
-  expect(read.indexOf("go on")).toBeGreaterThan(read.indexOf("`make one` ended"))
+  // The worker on the new connection takes the message, then sends what the calls owe as it takes them up again.
+  expect(asked(fake, 3, "go on")).toBe(true)
   expect(fake.requests()).toHaveLength(3)
   // The chat shows the end, as the instrument's note it is, once; the quiet one it never shows.
   expect(notes(o, sid).map(([label]) => label)).toEqual(["shell 1 cmd 1"])
@@ -631,7 +608,7 @@ for (const [when, steps] of [
   ["Esc, a switch, then a restart", ["esc", "switch", "restart"]],
   ["Esc, a restart, then a switch", ["esc", "restart", "switch"]],
 ] as const) {
-  test(`a cancel, with ${when}: the fresh run's agent reads its note once`, async () => {
+  test(`a cancel, with ${when}: the agent reads its note once`, async () => {
     const fake = await fakeLlm()
     fake.script(run("make all"), { content: "Started." }, { content: "On the other." })
     const { o } = await backgroundOffice(fake, { other: "other-model" })
@@ -661,7 +638,7 @@ for (const [when, then] of [
   [", and a restart", "restart"],
   [", its worker gone", "evict"],
 ] as const) {
-  test(`an end the cost cap held, then a switch${when}: nothing is spent until the raise, which wakes the fresh run with it`, async () => {
+  test(`an end the cost cap held, then a switch${when}: nothing is spent until the raise, which wakes the run with it`, async () => {
     const fake = await fakeLlm()
     fake.script(run("make all"), { content: "Started." }, { match: heading("shell 1", "make all", 0), content: "It built." })
     const { o, end } = await backgroundOffice(fake, { other: "other-model" })
@@ -687,7 +664,7 @@ for (const [when, then] of [
     expect(fake.requests()).toHaveLength(2)
     await actor.setCostCap(20)
     await waitFor(() => texts(o, sid).includes("It built.") && status(o, sid) === "idle", { what: "the reply" })
-    expect(actor.runId).not.toBe(old)
+    expect(actor.runId).toBe(old)
     expect(notesRead(fake, 3)).toEqual(["shell 1: `make all` ended"])
     expect(fake.requests()).toHaveLength(3)
     // The chat shows it as the instrument's note.
@@ -760,7 +737,7 @@ for (const steps of [
   ["restart", "restart"],
 ] as const) {
   test(`notes held by Esc, then ${steps.join(", ")}: no turn starts until a person speaks, who has each read once, in order`, async () => {
-    const held = await heldNotes([{ content: "On a fresh run." }, { content: "Still." }])
+    const held = await heldNotes([{ content: "Going on." }, { content: "Still." }])
     const { fake, o, sid } = held
     let { actor } = held
     for (const step of steps) {
@@ -779,7 +756,7 @@ for (const steps of [
       expect(fake.requests()).toHaveLength(2)
     }
     await actor.prompt("go on")
-    await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+    await waitFor(() => texts(o, sid).includes("Going on.") && status(o, sid) === "idle", { what: "the reply" })
     expect(notesRead(fake, 3).toSorted()).toEqual(["shell 1: `make one` ended", "shell 2 cmd 1"])
     expect(loggedNotes(o, actor.runId!).map((line) => /shell \d/.exec(line)![0])).toEqual(["shell 1", "shell 2"])
     expect(asked(fake, 3, "error: no rule")).toBe(true)
@@ -819,7 +796,7 @@ for (const switched of [true, false]) {
   })
 }
 
-test("an end a reply read before Esc cut it, then a switch: the fresh run's agent reads it once, in the history", async () => {
+test("an end a reply read before Esc cut it, then a switch: the agent reads it once, in the history", async () => {
   const fake = await fakeLlm()
   fake.script(run("make one"), { ...run("make two"), hold: true }, { content: "never shown", hold: true }, { content: "Next." })
   const { o, end } = await backgroundOffice(fake, { other: "other-model" })
@@ -959,12 +936,12 @@ for (const then of ["the next message", "a closed shell"] as const) {
     await actor.interrupt({ by: "ngocbh" })
     fake.release()
     await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "the stopped turn" })
-    const old = actor.runId
     await actor.setModel("other", null, { by: "ngocbh" })
     if (then === "a closed shell") {
       await closeShell(o, sid)
-      await waitFor(() => actor.runId !== old && status(o, sid) === "idle" && !actor.hasWorker, { what: "the fresh run" })
-      await expectLines(o, sid, ["shell 1 cmd 1"])
+      await Bun.sleep(300)
+      await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the close noted" })
+      // Esc's hold took the end back: it waits for the next message, with no model call before it.
       expect(fake.requests()).toHaveLength(2)
     }
     await actor.prompt("go on")
@@ -1047,7 +1024,7 @@ for (const how of ["as a steer", "in a turn of its own"] as const) {
   })
 }
 
-test("a command that ended once its worker let it go isn't called stopped: its end wasn't received", async () => {
+test("a command that ends once its worker let it go, its end taken by a turn that can't go on: the fresh run's agent reads the end", async () => {
   const fake = await fakeLlm()
   fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." })
   const { o, end } = await backgroundOffice(fake)
@@ -1059,10 +1036,11 @@ test("a command that ended once its worker let it go isn't called stopped: its e
   expect(fake.requests()).toHaveLength(2)
   await actor.prompt("go on")
   await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
-  expect(stopsRead(fake, 3)).toEqual(["shell 1 cmd 1"])
-  expect(asked(fake, 3, "was stopped")).toBe(false)
-  expect(asked(fake, 3, "Its end wasn't received, so its outcome is unknown; check before retrying.")).toBe(true)
-  await expectLines(o, sid, [])
+  // Its end, which the old run's last turn read, moves with the message, and no stop is told of it.
+  expect(notesRead(fake, 3)).toEqual(["shell 1: `make all` ended"])
+  expect(stopsRead(fake, 3)).toEqual([])
+  expect(asked(fake, 3, "Its end wasn't received")).toBe(false)
+  await expectLines(o, sid, ["shell 1 cmd 1"])
 })
 
 /** A session of minh's on `o` whose worker never parks: it exits once its run rests, letting its background calls go
@@ -1080,11 +1058,19 @@ async function letGo(o: ChatOffice): Promise<{ actor: SessionActor; sid: string 
   return { actor, sid }
 }
 
-/** Saves `o`'s office connection again as another one, under another id: the next run call can't resume a run on
- *  it, and starts a fresh one. */
+/** Saves `o`'s office connection, which takes no key, again with one: another kind of login, which a run that called
+ *  the model on it can't move to (yian's `rebind.method`), so its next model call ends it in a fresh run. */
 async function rekey(o: ChatOffice, fake: Awaited<ReturnType<typeof fakeLlm>>): Promise<void> {
   await o.office.connections.store.remove(OFFICE)
   await fake.provider({ store: o.office.connections.store.path, apiKey: "sk-rekeyed" })
+}
+
+/** Sends `actor`'s chat "go on", which the turn that finds its login another kind (`rekey`) takes and can't answer:
+ *  resolves once the fresh run that replaces its run rests, its note asking for the message again. */
+async function lostTo(o: ChatOffice, actor: SessionActor, sid: string): Promise<void> {
+  const old = actor.runId
+  await actor.prompt("go on")
+  await waitFor(() => actor.runId !== old && status(o, sid) === "idle" && !actor.hasWorker, { what: "the fresh run" })
 }
 
 /** The labels of the calls the model's request `n` (from 1) says won't report back, in order. */
@@ -1101,11 +1087,10 @@ test("a fresh run stops the command of a background call whose worker let it go,
   expect(running()).toEqual(["make all"])
   const [call] = actor.backgroundOpen()
   expect(call!.label).toBe("shell 1 cmd 1")
-  const old = actor.runId
   await rekey(o, fake)
+  await lostTo(o, actor, sid)
   await actor.prompt("go on")
   await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
-  expect(actor.runId).not.toBe(old)
   // No call of the old run is left to stop the command: the office stops it.
   await waitFor(() => running().length === 0, { what: "the command to stop" })
   await Bun.sleep(500)
@@ -1153,11 +1138,10 @@ test("a fresh run decided while the old run's worker is parked stops the command
   await actor.prompt("build it")
   await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
   await waitFor(() => o.registry.get(sid) !== undefined && !actor.hasWorker, { what: "the worker parked" })
-  const old = actor.runId
   await rekey(o, fake)
+  await lostTo(o, actor, sid)
   await actor.prompt("go on")
   await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
-  expect(actor.runId).not.toBe(old)
   await waitFor(() => running().length === 0, { what: "the command to stop" })
   await Bun.sleep(500)
   expect(fake.requests()).toHaveLength(3)
@@ -1165,7 +1149,7 @@ test("a fresh run decided while the old run's worker is parked stops the command
   expect(stopsRead(fake, 3)).toEqual(["shell 1 cmd 1"])
 })
 
-test("a restart onto a changed connection tells the fresh run's agent which of its commands stopped", async () => {
+test("a restart onto a login of another kind: the run takes its command's end, and the fresh run that replaces it answers it", async () => {
   const fake = await fakeLlm()
   fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." })
   const { o } = await backgroundOffice(fake)
@@ -1176,10 +1160,15 @@ test("a restart onto a changed connection tells the fresh run's agent which of i
   const actor = await shutDown(o, before)
   await rekey(o, fake)
   await actor.restore()
+  // The office's stop ended the command. The message's turn takes its end up again, then finds the login another
+  // kind: the message is lost, and the fresh run's agent answers the end, which it hadn't read.
   await actor.prompt("go on")
-  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle", { what: "the reply" })
+  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle" && !actor.hasWorker, {
+    what: "the fresh run's reply",
+  })
   expect(actor.runId).not.toBe(old)
-  expect(stopsRead(fake, 3)).toEqual(["shell 1 cmd 1"])
+  expect(notesRead(fake, 3)).toEqual(["shell 1 (gone): `make all` ended"])
+  expect([stopsRead(fake, 3), asked(fake, 3, "go on")]).toEqual([[], false])
   expect(fake.requests()).toHaveLength(3)
 })
 

@@ -16,7 +16,10 @@ description: Keep a chat history's text under a budget by folding older turns in
 
 typedefs:
   Compacted: {summary: str, history: list(list(Message))}   # history: one list of messages per turn
-  Model: {provider: str, model: str}
+  # A model: the connection it's on, and OpenAI's reasoning settings, which a connection of another provider leaves
+  # out.
+  Model: {connection: str, model: str, reasoning: Optional(Reasoning)}
+  Reasoning: {summary: str}
 
 input:
   summary: !str
@@ -77,8 +80,9 @@ defs:
         steer_inbox: ${input.stop}
         input: {transcript: "${transcript.output}"}
         llm_config:
-          provider: ${input.model?.provider}
+          connection: ${input.model?.connection}
           model: ${input.model?.model}
+          openai: {reasoning: "${input.model?.reasoning}"}
         output: !Optional(str)   # null when an interrupt cut it
         system_prompt: |-
           You keep a running summary of a conversation between a user and an assistant, so the

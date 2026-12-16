@@ -5,7 +5,8 @@ import { staticPathOf } from "@ngocbh/yian/run"
  * A conversation flow's shape: its inbox, its queue (an inbox only the turn's take reads, for the next turn), its turn
  * node (the take on both), its context node (which folds older turns once the take has run), its summarizer inside
  * that context, its reply node (which reads the inbox as its steer inbox), its exit command, and the tool of a
- * person's model action (`model`), whose `{provider, model}` arguments choose the model of the turns after it.
+ * person's model action (`model`), whose `{connection, model, reasoning}` arguments choose the connection and model of
+ * the turns after it.
  */
 export class ChatFlow {
   readonly inbox: string

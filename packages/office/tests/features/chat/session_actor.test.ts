@@ -4,7 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
-import { OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, ConnectionStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { inspectRun, iterRunRecords, type Message as RunMessage, type RunLogEntry } from "@ngocbh/yian/run"
 import { type Scheduler, SLEEP_CHUNK_MS } from "@ngocbh/yian/platform"
 import { type LiveEvent, type Message, OFFICE, Question } from "@opencorp/protocol"
@@ -15,6 +15,8 @@ import {
   INTERRUPTED_CALL,
   type SessionActor,
   memoryNote,
+  reboundNote,
+  reloginNote,
   unreadableNote,
   type Wait,
 } from "../../../src/features/chat/session_actor.ts"
@@ -29,7 +31,7 @@ import {
   COULDNT_RESUME,
   COULDNT_START,
   ENDED_OVER_CAP,
-  NEW_MODEL,
+  REBIND_REFUSED,
   WORKER_STOPPED,
 } from "../../../src/runtime/runs/outcomes.ts"
 import { newId, type QuestionRecord, StoreUnwritable } from "../../../src/runtime/store/store.ts"
@@ -62,6 +64,7 @@ import {
   errors,
   expectSessionPages,
   fakeLlm,
+  fakeLogin,
   free,
   interrupts,
   LAN,
@@ -2011,12 +2014,9 @@ test("an office connection's ChatGPT tokens, as they are when a run fails, never
   await actor.start()
   const runId = actor.runId!
   const { worker, handlers } = workers[0]!
-  expect(worker.job.llm_config).toEqual({
-    connection: OFFICE,
-    provider: "openai",
-    model: "gpt-5.5",
-    openai: { reasoning: { summary: "auto" } },
-  })
+  // The run's own config asks for no reasoning summary: its /model choice does.
+  expect(worker.job.llm_config).toEqual({ connection: OFFICE, provider: "openai", model: "gpt-5.5" })
+  expect(worker.job.inputs.model).toEqual({ connection: OFFICE, model: "gpt-5.5", reasoning: { summary: "auto" } })
   // yian refreshed the tokens during the run; the old access token may still be quoted.
   await store.add(OFFICE, { provider: "openai", credentials: tokens(2), model: "gpt-5.5" })
   const fresh = tokens(2)
@@ -2121,6 +2121,34 @@ test("the provider key never reaches a reason a hook a log or the store", async 
   const stored = JSON.stringify([session(o, sid), o.office.store.getRun(runId)])
   for (const text of [JSON.stringify(seen), o.logs.join("\n"), JSON.stringify(live), stored]) {
     expect(text).not.toContain(key)
+  }
+})
+
+test("a chat switched to a connection that sends a credential header scrubs that header's value", async () => {
+  const header = "helicone-credential-7e30c2d9"
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const workers = scriptedWorker(o)
+  const seen: unknown[] = []
+  o.hooks.runFinished.push((...args) => void seen.push(args))
+  const store = new ConnectionStore(o.office.connections.store.path)
+  const login = fakeLogin(fake, { provider: "openai", model: "gpt-5.5" })
+  await store.add("second", { ...login, credentials: new ApiKeyCredentials("sk-test-second-0000", { "Helicone-Auth": header }) })
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid)
+  await actor.start()
+  const runId = actor.runId!
+  await actor.setModel("second", null)
+  const { worker, handlers } = workers[0]!
+  // The run sends the header on its next call; the provider quotes it back in its error.
+  const failure = { node_id: "chat", cause_type: "ProviderError", message: `bad auth ${header} ${"x".repeat(20)}` }
+  handlers.result(worker, { type: "result", status: "failed", run_id: runId, output: null, failure, waits: [] })
+  handlers.exited(worker, 1)
+  await waitFor(() => status(o, sid) === "failed" && seen.length === 1, { what: "the failure" })
+  const [[, , frame]] = seen as [[unknown, string, { failure: typeof failure }]]
+  expect(frame.failure.message).toStartWith("bad auth [redacted] xxx")
+  for (const text of [JSON.stringify(seen), o.logs.join("\n"), JSON.stringify(session(o, sid))]) {
+    expect(text).not.toContain(header)
   }
 })
 
@@ -2784,10 +2812,11 @@ test("the wake at timer is armed in chunks and never advances early", async () =
   expect(status(o, sid)).toBe("busy")
 })
 
-test("a changed endpoint before a message starts a fresh run", async () => {
+test("a changed endpoint before a message moves the run there, its conversation kept", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "one" })
-  const o = await chatOffice(fake)
+  // Keyed, as the login saved again is: the same way to sign in.
+  const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: "sk-test-old-0000" } })
   const { actor, sid } = await startActor(o)
   expect(await say(o, actor, sid, "a")).toBe("one")
   await waitFor(() => !actor.hasWorker, { what: "the worker to exit" })
@@ -2796,14 +2825,15 @@ test("a changed endpoint before a message starts a fresh run", async () => {
   const moved = await fakeLlm()
   moved.script({ content: "two" })
   await resave(o, moved)
-  const before = o.kinds.length
+  const before = o.jobs.length
   expect(await say(o, actor, sid, "b")).toBe("two")
-  expect(o.kinds.slice(before)).toEqual(["chat"])
-  const runIds = session(o, sid).run_ids
-  expect(runIds).toEqual([old, actor.runId!])
-  expect(o.office.store.getRun(old)?.endReason).toBe(NEW_MODEL)
-  expect(o.office.store.getRun(actor.runId!)?.replacesRunId).toBe(old)
-  // The fresh run carried the conversation to the new endpoint; the old one got nothing more.
+  // Its run call stops on the name, and the next moves the name to the new login.
+  expect(o.jobs.slice(before).map((job) => [job.kind, job.rebind])).toEqual([
+    ["advance", {}],
+    ["advance", { [OFFICE]: OFFICE }],
+  ])
+  expect(session(o, sid).run_ids).toEqual([old])
+  // The run took its conversation to the new endpoint; the old one got nothing more.
   expect(JSON.stringify(moved.requests().at(-1)!.messages)).toContain("one")
   expect(fake.requests()).toHaveLength(1)
 })
@@ -3329,10 +3359,112 @@ function failNextScripted(o: ChatOffice): void {
   }
 }
 
-/** Saves `o`'s office connection again under a new id, so a run started before no longer matches its record. */
-async function changeKey(o: ChatOffice, fake: Awaited<ReturnType<typeof fakeLlm>>): Promise<void> {
-  await resave(o, fake)
+/** The `error` frame of a worker whose run found its connection `name` gone or changed (`code`) as it went on. */
+function connectionFault(name: string, code = "provider.connection_changed"): Frame {
+  const message = `ConnectionFault: connection '${name}' changed since the run bound it`
+  return { type: "error", message, traceback: "", connection_fault: { code, connection: name } }
 }
+
+/** The `result` frame of a worker whose rebind of run `runId` yian refused with `code`. */
+function rebindRefused(runId: string, code: string): Frame {
+  return { type: "result", status: "not_resumed", run_id: runId, error_type: "RebindRefused", rebind_refused: code }
+}
+
+test("a run that stops on its connection added again under its name is moved there, its message kept", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const runId = actor.runId!
+  const reply = outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
+  const { worker, handlers, deliveries } = workers[0]!
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
+  handlers.error(worker, connectionFault(OFFICE))
+  handlers.exited(worker, 1)
+  await waitFor(() => workers.length === 2, { what: "the rebind" })
+  // The same run, the name moved to the login it holds now; the run took the message, so nothing is sent again.
+  expect(workers[1]!.job).toMatchObject({ kind: "advance", run_id: runId, rebind: { [OFFICE]: OFFICE } })
+  expect(workers[1]!.given().filter((d) => d.op === "send")).toEqual([])
+  workers[1]!.handlers.result(workers[1]!.worker, waitingResult(runId))
+  workers[1]!.handlers.exited(workers[1]!.worker, 0)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the run at its turn" })
+  await reply
+  // The chat says the login behind the name changed.
+  expect([session(o, sid).run_ids, session(o, sid).model_note, errors(o, sid)]).toEqual([[runId], reloginNote(OFFICE), []])
+  expect(reloginNote(OFFICE)).toBe("The login behind connection 'office' changed; this chat goes on with the new one.")
+  // The next run call binds each name as the run has it.
+  void outcome(actor.prompt("c"))
+  await waitFor(() => workers.length === 3, { what: "the next run call" })
+  expect(workers[2]!.job.rebind).toEqual({})
+})
+
+test("a fault on a connection added after its worker started, which the chat switched to, advances its run again", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { actor, sid, workers } = await startedScripted(o)
+  const runId = actor.runId!
+  expect(workers[0]!.job.allow_connections).toEqual([OFFICE])
+  await fake.provider({ store: o.office.connections.store.path, name: "late", model: "stub-late" })
+  await actor.setModel("late", null)
+  const reply = outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 2, { what: "the switch and the message" })
+  const { worker, handlers, deliveries } = workers[0]!
+  deliveries.forEach((d, i) => handlers.deliverReply(worker, { type: "deliver_reply", id: d.id, seq: 7 + i }))
+  // The run's next turn binds the connection, which the worker's list didn't have.
+  handlers.error(worker, connectionFault("late", "provider.connection_missing"))
+  handlers.exited(worker, 1)
+  await waitFor(() => workers.length === 2, { what: "the next run call" })
+  // The same run, on a worker that may use it; the message it took isn't sent again.
+  expect(workers[1]!.job).toMatchObject({ kind: "advance", run_id: runId, rebind: {}, allow_connections: [OFFICE, "late"] })
+  expect(workers[1]!.given().filter((d) => d.op === "send" && d.inbox === "messages")).toEqual([])
+  workers[1]!.handlers.result(workers[1]!.worker, waitingResult(runId))
+  workers[1]!.handlers.exited(workers[1]!.worker, 0)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the run at its turn" })
+  await reply
+  expect([session(o, sid).run_ids, errors(o, sid)]).toEqual([[runId], []])
+  expect(o.kinds.filter((kind) => kind === "chat")).toHaveLength(1)
+})
+
+test("a rebind yian refuses starts a fresh run whose note says why, asking for the message again", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const old = actor.runId!
+  void outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
+  const { worker, handlers, deliveries } = workers[0]!
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
+  handlers.error(worker, connectionFault(OFFICE))
+  handlers.exited(worker, 1)
+  await waitFor(() => workers.length === 2, { what: "the rebind" })
+  workers[1]!.handlers.result(workers[1]!.worker, rebindRefused(old, "rebind.provider"))
+  workers[1]!.handlers.exited(workers[1]!.worker, 0)
+  await waitFor(() => workers.length === 3, { what: "the fresh run" })
+  expect(workers[2]!.job).toMatchObject({ kind: "chat", rebind: {} })
+  const stored = session(o, sid)
+  expect(stored.run_ids).toEqual([old, workers[2]!.job.run_id])
+  expect(o.office.store.getRun(old)?.endReason).toBe(REBIND_REFUSED)
+  expect(stored.model_note).toBe(reboundNote(OFFICE, "rebind.provider", true))
+  expect(reboundNote(OFFICE, "rebind.provider", true)).toBe(
+    "This chat continues on a fresh run because connection 'office' holds another kind of login now (another " +
+      "provider, or another way to sign in). If your last message got no reply, send it again.",
+  )
+  expect(reboundNote(OFFICE, "rebind.model", false)).toBe(
+    "This chat continues on a fresh run because its run can't move to connection 'office' as it is now.",
+  )
+})
+
+test("a connection fault on one the run may not use fails it, as an agent's ask for another does", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  void outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
+  const { worker, handlers } = workers[0]!
+  handlers.error(worker, connectionFault("pricey", "provider.connection_missing"))
+  handlers.exited(worker, 1)
+  await waitFor(() => status(o, sid) === "failed", { what: "the failed session" })
+  // No rebind and no fresh run.
+  expect(o.jobs.map((job) => job.rebind)).toEqual(o.jobs.map(() => ({})))
+  expect(o.kinds.filter((kind) => kind === "chat")).toHaveLength(1)
+})
 
 test("a fresh run that cant spawn at end stops the run it replaced", async () => {
   const fake = await fakeLlm()
@@ -3342,22 +3474,30 @@ test("a fresh run that cant spawn at end stops the run it replaced", async () =>
   const actor = makeActor(o, sid)
   await actor.start()
   const old = actor.runId!
+  workers[0]!.handlers.event(workers[0]!.worker, { type: "event", name: "RunStarted", data: { run_id: old } })
   workers[0]!.handlers.result(workers[0]!.worker, waitingResult(old))
   workers[0]!.handlers.exited(workers[0]!.worker, 0)
   await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "asleep at the turn" })
-  // The key changed: End's advance is a fresh run, which can't spawn.
-  await changeKey(o, fake)
+  // End's run call stops on the run's connection, now another kind of login, which yian won't move it to: a fresh
+  // run, which can't spawn.
+  const ended = outcome(actor.end())
+  await waitFor(() => workers.length === 2, { what: "End's run call" })
+  workers[1]!.handlers.error(workers[1]!.worker, connectionFault(OFFICE))
+  workers[1]!.handlers.exited(workers[1]!.worker, 1)
+  await waitFor(() => workers.length === 3, { what: "the rebind" })
   failNextScripted(o)
-  expect(await outcome(actor.end())).toBe("503 cant_wake")
-  expect(status(o, sid)).toBe("failed")
+  workers[2]!.handlers.result(workers[2]!.worker, rebindRefused(old, "rebind.provider"))
+  workers[2]!.handlers.exited(workers[2]!.worker, 0)
+  await waitFor(() => status(o, sid) === "failed", { what: "the failed session" })
+  await ended
   const fresh = actor.runId!
   expect(session(o, sid).run_ids).toEqual([old, fresh])
-  expect(o.office.store.getRun(old)?.endReason).toBe(NEW_MODEL)
+  expect(o.office.store.getRun(old)?.endReason).toBe(REBIND_REFUSED)
   // The fresh run never started.
   expect(o.office.store.getRun(fresh)?.endReason).toBe(COULDNT_START)
-  // Nothing cancelled the old run, which has a log: one cancel job for it; the fresh run never started.
-  await waitFor(() => workers.length === 2, { what: "the cancel job" })
-  expect(o.jobs.slice(1)).toMatchObject([{ run_id: old, advance: false, deliver: [{ op: "cancel" }] }])
+  // Nothing cancelled the old run: one cancel job for it; the fresh run never started.
+  await waitFor(() => workers.length === 4, { what: "the cancel job" })
+  expect(o.jobs.slice(3)).toMatchObject([{ run_id: old, advance: false, deliver: [{ op: "cancel" }] }])
 })
 
 test("an ending session whose fresh run cant spawn fails", async () => {
@@ -3399,11 +3539,17 @@ test("a fresh run carries a message answer as its message", async () => {
   first.handlers.result(first.worker, waitingResult(old, waits))
   first.handlers.exited(first.worker, 0)
   await waitFor(() => !actor.hasWorker, { what: "the worker to exit" })
-  await changeKey(o, fake)
-  // The message answers the open question, but the fresh run never asked it: it gets the text as a message.
+  // The message answers the open question. Its run call stops on the run's connection, now another kind of login,
+  // which yian won't move the run to: a fresh run, which never asked it, gets the text as a message.
   const a = outcome(actor.prompt("A"))
-  await waitFor(() => workers.length === 2, { what: "the fresh run" })
-  const fresh = workers[1]!
+  await waitFor(() => workers.length === 2, { what: "the run call" })
+  workers[1]!.handlers.error(workers[1]!.worker, connectionFault(OFFICE))
+  workers[1]!.handlers.exited(workers[1]!.worker, 1)
+  await waitFor(() => workers.length === 3, { what: "the rebind" })
+  workers[2]!.handlers.result(workers[2]!.worker, rebindRefused(old, "rebind.provider"))
+  workers[2]!.handlers.exited(workers[2]!.worker, 0)
+  await waitFor(() => workers.length === 4, { what: "the fresh run" })
+  const fresh = workers[3]!
   expect(fresh.job.kind).toBe("chat")
   expect(fresh.job.deliver.map((d) => d.op)).toEqual(["send"])
   const sent = fresh.job.deliver[0] as Extract<Delivery, { op: "send" }>
@@ -4562,7 +4708,7 @@ test("a parked worker killed between turns is not a death", async () => {
   expect(o.reused()).toBe(0)
 })
 
-test("a model switch closes the parked worker before the fresh runs spawn", async () => {
+test("a switch to another connection closes the parked worker before the next run call spawns", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "on the second model" })
   const o = await chatOffice(fake, { connections: { second: "stub-2" } })
@@ -4570,10 +4716,11 @@ test("a model switch closes the parked worker before the fresh runs spawn", asyn
   const parked = await parkedWorker(o, sid)
   o.office.store.updateSession(sid, { connection: "second", model: "stub-2" })
   expect(await say(o, actor, sid, "a")).toBe("on the second model")
-  expect(o.kinds).toEqual(["chat", "chat"])
+  // The same run, in a worker of the new connection's config.
+  expect(o.kinds).toEqual(["chat", "advance"])
   expect(o.reused()).toBe(0)
   expect(parked.returncode).toBe(0)
-  expect(session(o, sid).run_ids).toHaveLength(2)
+  expect(session(o, sid).run_ids).toHaveLength(1)
   expect(o.logs.filter((line) => line.includes("WorkerExists"))).toEqual([])
 })
 

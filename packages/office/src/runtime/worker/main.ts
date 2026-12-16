@@ -188,19 +188,6 @@ class Deliveries {
     this.#pump()
   }
 
-  /** Only for a held queue: applies the first `n` queued deliveries one at a time, each answered as usual, while
-   *  the queue stays held; the rest wait for `open()`. */
-  async applyFirst(n: number): Promise<void> {
-    const first = this.#queue.splice(0, n)
-    this.#busy = true
-    try {
-      for (const queued of first) await this.#run(queued)
-    } finally {
-      this.#busy = false
-      this.#pump()
-    }
-  }
-
   /** Resolves once nothing is queued or being applied and every reply is written; on a held queue with deliveries
    *  queued, only after `open()` or `refuse()`. */
   async drained(): Promise<void> {
@@ -342,14 +329,22 @@ function wireWaits(waits: RunInspection["waits"]): Frame[] {
   }))
 }
 
-/** What the office says when an agent of a run's flow asks for another connection than the run's own, `own`: Yian's
- *  words name the other by how it found it (a provider's default, or its key's variable) and the host's options. */
-export function otherConnection(own: string): string {
-  return `a run may use only its own connection, '${own}'; an agent of its flow asked for another`
+/** The connections a run may use, `allowed` (its job's `allow_connections`), as the office says them. */
+function mayUse(allowed: readonly string[]): string {
+  if (allowed.length === 1) return `a run may use only its own connection, '${allowed[0]}'`
+  const names = allowed.map((name) => `'${name}'`)
+  return `a run may use only the connections ${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+}
+
+/** What the office says when an agent of a run's flow asks for a connection the run may not use, for a run that may
+ *  use `allowed`: Yian's words name the other by how it found it (a provider's default, or its key's variable) and the
+ *  host's options. */
+export function otherConnection(allowed: readonly string[]): string {
+  return `${mayUse(allowed)}; an agent of its flow asked for another`
 }
 
 /** Why a fresh run can't have a connection an agent of its flow asks for, after what it asked for: nothing for one the
- *  run may not use, which the run's own connection says. */
+ *  run may not use, which the connections it may use say. */
 const UNAVAILABLE: Readonly<Record<ConnectionUnavailableReason, string>> = {
   not_allowed: "",
   no_such_connection: ", which the office doesn't have",
@@ -358,10 +353,15 @@ const UNAVAILABLE: Readonly<Record<ConnectionUnavailableReason, string>> = {
 }
 
 /** What the office says when a fresh run's start refuses a connection an agent of its flow asks for (`error`), for a
- *  run on connection `own`: what the flow asked for and why it can't have it, by its `reason`, then the connection the
- *  run may use; when it is the run's own that is gone, only that. Yian's words name how its CLI adds or allows a
- *  connection, which the office doesn't, and a provider's default by its name in the store or its key's variable. */
-export function unavailableConnection(error: ConnectionUnavailable, own: string | null): string {
+ *  run that may use `allowed`, on its own connection `own`: what the flow asked for and why it can't have it, by its
+ *  `reason`, then the connections the run may use; when it is the run's own that is gone, only that. Yian's words name
+ *  how its CLI adds or allows a connection, which the office doesn't, and a provider's default by its name in the store
+ *  or its key's variable. */
+export function unavailableConnection(
+  error: ConnectionUnavailable,
+  allowed: readonly string[],
+  own: string | null = null,
+): string {
   if (error.reason === "no_such_connection" && error.connection !== null && error.connection === own) {
     return `the run's own connection, '${own}', is gone from the office`
   }
@@ -374,7 +374,7 @@ export function unavailableConnection(error: ConnectionUnavailable, own: string 
           ? `the ${error.provider} provider's default connection`
           : "the default connection"
   const why = UNAVAILABLE[error.reason] ?? ", which it can't have"
-  const may = own === null ? "" : `; a run may use only its own connection, '${own}'`
+  const may = allowed.length === 0 ? "" : `; ${mayUse(allowed)}`
   return `an agent of the run's flow asks for ${asked}${why}${may}`
 }
 
@@ -387,31 +387,37 @@ export function memoryLoginGone(memory: string, connection: string): string {
   )
 }
 
-/** `error`'s message for the office to show, for a job on `job`'s connection. A connection a fresh run can't have, a
- *  memory's lost login, and an agent's ask for another connection than the run's own get the office's words
- *  (`unavailableConnection`, `memoryLoginGone`, `otherConnection`). Any other `ConnectionFault`'s says which connection
- *  the run can't use and why, and Yian keeps paths and secrets out of it. yian's other credential store errors (an
- *  `AuthError` that isn't plain) may name the auth file, which the office never shows a person: fixed text in their
- *  place, and a line here naming the error's type. */
+/** `error`'s message for the office to show, for a job on `job`'s connections. A connection a fresh run can't have, a
+ *  memory's lost login, and an agent's ask for a connection the run may not use (not in `allow_connections`) get the
+ *  office's words (`unavailableConnection`, `memoryLoginGone`, `otherConnection`). Any other `ConnectionFault`'s says
+ *  which connection the run can't use and why, and Yian keeps paths and secrets out of it. yian's other credential
+ *  store errors (an `AuthError` that isn't plain) may name the auth file, which the office never shows a person: fixed
+ *  text in their place, and a line here naming the error's type. */
 export function shownMessage(error: unknown, job: Job | null): string {
+  const allowed = job?.allow_connections ?? []
   const own = job?.llm_config?.connection
-  if (error instanceof ConnectionUnavailable) return unavailableConnection(error, typeof own === "string" ? own : null)
+  if (error instanceof ConnectionUnavailable) {
+    return unavailableConnection(error, allowed, typeof own === "string" ? own : null)
+  }
   if (error instanceof ConnectionFault && error.memory !== null) return memoryLoginGone(error.memory, error.connection)
-  if (typeof own === "string" && error instanceof ConnectionFault && error.connection !== own) return otherConnection(own)
+  const asked = error instanceof ConnectionFault && error.recordedId === null && !allowed.includes(error.connection)
+  if (allowed.length > 0 && asked) return otherConnection(allowed)
   if (error instanceof ConnectionFault || plainAuthError(error) || !(error instanceof AuthError)) return errorMessage(error)
   process.stderr.write(`opencorp __worker: ${SIGN_IN_UNUSABLE} (${error.constructor.name})\n`)
   return SIGN_IN_UNUSABLE
 }
 
 /** What the office reads of a connection or store fault that ended a job, beside its message: a `ConnectionFault`'s
- *  code, the name its run asked for the connection by, and the memory input that needed it, if one did
- *  (`connection_fault`), so the office can tell its run's own connection gone or changed from an agent's ask for
- *  another or a memory's lost login; a store fault's (`StorageError`) `retryable` and
- *  `damaged` (`storage_fault`). Nothing for any other error. Neither holds a path or a secret. */
+ *  code, the name its run asked for the connection by, whether the run had bound it (`bound`: a call went out on it,
+ *  maybe one that never finished), and the memory input that needed it, if one did (`connection_fault`), so the
+ *  office can tell its run's own connection gone or changed from an agent's ask for another or a memory's lost login;
+ *  a store fault's (`StorageError`) `retryable` and `damaged` (`storage_fault`). Nothing for any other error. Neither
+ *  holds a path or a secret. */
 export function faultFields(error: unknown): Frame {
   if (error instanceof ConnectionFault) {
     const memory = error.memory === null ? {} : { memory: error.memory }
-    return { connection_fault: { code: error.code, connection: error.connection, ...memory } }
+    const bound = error.recordedId !== null
+    return { connection_fault: { code: error.code, connection: error.connection, bound, ...memory } }
   }
   if (isStorageError(error)) return { storage_fault: { retryable: error.retryable, damaged: error.damaged } }
   return {}
@@ -425,12 +431,10 @@ function waitingFields(log: string): Frame {
 
 /** Whether an `advance` that threw `error` was refused before it appended anything, so the office may start a fresh
  *  run in its place: a yian refusal (each is a `RangeError`: `LoadError`, `DefaultsMismatchError`, a resume refusal
- *  such as a memory whose settings differ from the recorded ones) and nothing of its own appended. Not a refused
- *  rebind (`RebindRefused`): the office asks for no rebind yet, so none comes now, but one would mean it asked to move
- *  the run to another connection, and a fresh run in its place would lose that. A job that forgot the run's
- *  connections can't reach here: the `Job` requires them. */
+ *  such as a memory whose settings differ from the recorded ones, a `RebindRefused`) and nothing of its own appended.
+ *  A job that forgot the run's connections can't reach here: the `Job` requires them. */
 export function notResumed(error: unknown, appended: boolean): boolean {
-  return error instanceof RangeError && !(error instanceof RebindRefused) && !appended
+  return error instanceof RangeError && !appended
 }
 
 /** For an error reading a run log that a host can't fix by trying again, its errno code (`ENOENT`, `ENOTDIR`: the log
@@ -707,9 +711,10 @@ function spentFields(error: unknown): Partial<Spent> {
  * traceback}`, with the errno `code` and `syscall` of a failed system call), sent once every delivery received so far
  * is answered. After it the worker keeps applying and answering deliveries until the office closes its side
  * (or `linger` ms pass). A run's result is `{type: "result", status, run_id, output, failure, waits}`, or, for an
- * advance yian refused before it appended anything, `{type: "result", status: "not_resumed", run_id, error_type}`; an
- * advance or delivery job whose log is gone or can't be read sends that result with `unreadable: true`, and refuses its
- * deliveries, as does one whose log ends inside its run start (`error_type: "unstarted"`).
+ * advance yian refused before it appended anything, `{type: "result", status: "not_resumed", run_id, error_type}`
+ * (and `rebind_refused`, the code of a refused rebind); an advance or delivery job whose log is gone or can't be read
+ * sends that result with `unreadable: true`, and refuses its deliveries, as does one whose log ends inside its run
+ * start (`error_type: "unstarted"`).
  * If the office closes the channel before the job finished, `exit` is called with `EXIT_ORPHANED`: nobody can answer
  * a question or read the result.
  *
@@ -881,10 +886,11 @@ async function serveJob(
  *  `seed.hold` only after the run call, which then rests at its turn; with `seed.cancel` that run is cancelled when it
  *  hasn't finished. An advance job applies the deliveries the run can take now, then moves the run on from its log with
  *  yian's `advance` (or, with `advance: false`, only delivers); when yian refuses the advance before appending
- *  anything, the fields are `{status: "not_resumed", run_id, error_type}` and the deliveries still held are refused
- *  `not_started`; so are they when the run's log is gone or can't be read, with `unreadable: true`, and when it ends
- *  inside its run start, with `error_type: "unstarted"` and `unreadable: true`. Either way, the office's gate decides
- *  each tool call the run's agents make before it runs (`gateHook`). */
+ *  anything, the fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's `rebind_refused`
+ *  code, and the deliveries still held are refused `not_started`; so are they when the run's log is gone or can't be
+ *  read, with `unreadable: true`, and when it ends inside its run start, with `error_type: "unstarted"` and
+ *  `unreadable: true`. Either way, the office's gate decides each tool call the run's agents make before it runs
+ *  (`gateHook`). */
 async function runJob(
   job: Job,
   channel: Channel,
@@ -1058,13 +1064,10 @@ async function runJob(
       await deliveries.drained()
       return { run_id: job.run_id, output: null, ...waitingFields(log) }
     }
-    if (status === "stopped" || status === "crashed") {
-      // Offline, an interrupt or close finds no agent to cut, so it and everything after waits for RunResumed;
-      // the ones before it reach the log before the resumed run replays it.
-      const cut = job.deliver.findIndex((delivery) => delivery.op === "interrupt" || delivery.op === "close")
-      await deliveries.applyFirst(cut === -1 ? job.deliver.length : cut)
-    } else if (status !== "running") {
-      // A waiting run reads its deliveries when it wakes, and an ended one refuses them; no RunResumed comes.
+    if (status !== "running") {
+      // A waiting run reads its deliveries when it wakes, and an ended one refuses them; no RunResumed comes. Offline,
+      // an interrupt names the agents a stopped run left in flight on its inbox, which stop when they run again, and
+      // one that never made its call asks for no connection: so an Esc frees a turn stuck on a login that is gone.
       deliveries.open()
       await deliveries.drained()
     }
@@ -1084,12 +1087,14 @@ async function runJob(
         codeRoot: job.pin,
         // `null` keeps the recorded bound: a changed one would make a waiting run write RunResumed.
         numWorkers: null,
+        ...(Object.keys(job.rebind).length > 0 ? { rebind: job.rebind } : {}),
       })
     } catch (error) {
       if (!notResumed(error, advanceAppended(log, before))) throw error
       deliveries.refuse()
-      // The type only: a yian message can quote a value or a path.
-      return { status: "not_resumed", run_id: job.run_id, error_type: errorName(error) }
+      // The type only, and a refused rebind's code: a yian message can quote a value or a path.
+      const refused = error instanceof RebindRefused ? { rebind_refused: error.code } : {}
+      return { status: "not_resumed", run_id: job.run_id, error_type: errorName(error), ...refused }
     }
     // A crash resume keeps the recall the run started with; a memory that changed since is only worth a line.
     for (const drift of result.memoryDrift) {

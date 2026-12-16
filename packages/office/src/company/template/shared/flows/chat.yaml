@@ -13,9 +13,11 @@
 # turn notes it in its state without answering it, and the next answered turn reads it before what
 # was said, in that turn. The reply's shell commands and Codex and Claude Code turns may move to the
 # background (`background_tools`): each one's end comes back to `messages` as a note signed by its
-# label, a steer while the reply works, else the next turn; a quiet note is an action, noted. A `/model` action signed by a person chooses, by its `{provider, model}`
-# arguments, the model of the replies and folds after it, so the choice is in the run log and a
-# resume replays it. `model` is the choice the chat starts with (null for the connection's own).
+# label, a steer while the reply works, else the next turn; a quiet note is an action, noted. A
+# `/model` action signed by a person chooses, by its `{connection, model, reasoning}` arguments, the
+# connection and model of the replies and folds after it, between providers too, so the choice is in
+# the run log and a resume replays it. `model` is the choice the chat starts with; the office passes
+# it (null runs on the run's own config).
 id: chat
 name: chat
 description: Chat with a person in the office.
@@ -30,7 +32,9 @@ typedefs:
     title: str
     company: str
     reports_to: str  # "You report to <Name> (@<handle>)." or ""
-  Model: {provider: str, model: str}  # a /model choice: the connection's provider, and the model
+  # A /model choice: the connection, the model, and OpenAI's reasoning settings, which another provider leaves out.
+  Model: {connection: str, model: str, reasoning: Optional(Reasoning)}
+  Reasoning: {summary: str}
   Note: {role: str, text: str}  # a message of one text
   # What a turn heard: what it answers, the actions noted since the last answered turn, and the model.
   Heard: {said: list(Message), noted: list(Message), model: Optional(Model)}
@@ -45,7 +49,7 @@ input:
   turns: !int  # the session's turns so far
   max_turns: !int  # the run ends once turns reaches it
   profile: !FileMemory  # the person's memory folder, profile.md its index; the office binds it
-  model: !Optional(Model) null  # the replies' model; null for the connection's own. The office passes it
+  model: !Optional(Model) null  # the replies' connection and model; the office passes it
 
 defs:
   # The history so far, compacted, plus its kept turns as one list: a prompt splice must be a lone
@@ -110,8 +114,10 @@ defs:
           const choice = (message) => {
             const signed = typeof message.author === "string" && message.author !== "";
             const part = signed && message.parts.length === 1 ? message.parts[0] : null;
-            const { provider, model } = part?.tool === "/model" ? (part.arguments ?? {}) : {};
-            return typeof provider === "string" && typeof model === "string" ? { provider, model } : null;
+            const { connection, model, reasoning } = part?.tool === "/model" ? (part.arguments ?? {}) : {};
+            if (typeof connection !== "string" || typeof model !== "string") return null;
+            const summary = reasoning?.summary;
+            return { connection, model, reasoning: typeof summary === "string" ? { summary } : null };
           };
           let model = inputs.model;
           const noted = [...inputs.noted];
@@ -142,8 +148,9 @@ defs:
       reply:
         kind: agent
         llm_config:
-          provider: ${sorted.output.model?.provider}
+          connection: ${sorted.output.model?.connection}
           model: ${sorted.output.model?.model}
+          openai: {reasoning: "${sorted.output.model?.reasoning}"}
         steer_inbox: ${input.messages}
         background_tools: true
         env:

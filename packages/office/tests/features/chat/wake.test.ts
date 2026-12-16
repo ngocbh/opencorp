@@ -1,9 +1,7 @@
 /** Waking a sleeping session: one worker at a time, nothing lost (Python's `tests/chat/test_wake.py`). */
 import fs from "node:fs"
-import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { SessionActor } from "../../../src/features/chat/session_actor.ts"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import { session as storedSession } from "../../runtime/store/helpers.ts"
 import { makeRegistry } from "../../runtime/worker/helpers.ts"
@@ -20,7 +18,6 @@ import {
   newSession,
   noWorkersLeft,
   reopen,
-  resave,
   say,
   scriptedWorker,
   session,
@@ -423,25 +420,19 @@ test("an end whose wake cant resolve fails the session", async () => {
   expect(status(o, sid)).toBe("failed")
 })
 
-test("a wake whose fresh run cant spawn stays idle and the next wake starts fresh", async () => {
+test("a wake whose worker cant spawn stays idle and the next wake goes on in its run", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "b's reply" })
-  const o = await chatOffice(fake, { llmConfig: { ...LLM_CONFIG, api_key: "sk-wake-one" } })
+  const o = await chatOffice(fake)
   const { actor, sid } = await asleep(o)
-  // Another connection took its name: the run's record no longer matches, so a fresh run replaces it.
-  await resave(o, fake)
   o.failNextSpawn()
   expect(await outcome(actor.prompt("a"))).toBe("503 cant_wake")
   expect(status(o, sid)).toBe("idle")
   expect(actor.hasWorker).toBe(false)
   const before = o.kinds.length
   expect(await say(o, actor, sid, "b")).toBe("b's reply")
-  // The run that never started isn't resumed.
-  expect(o.kinds.slice(before)).toEqual(["chat"])
-  const runIds = session(o, sid).run_ids
-  expect(runIds).toHaveLength(3)
-  // Seeded from the first run, the newest that has a log.
-  expect(o.jobs.at(-1)!.seed).toMatchObject({ log: path.join(o.office.paths.runs, runIds[0]!, "log.jsonl") })
+  expect(o.kinds.slice(before)).toEqual(["advance"])
+  expect(session(o, sid).run_ids).toHaveLength(1)
 })
 
 test("an answered unread turn resumes at start", async () => {

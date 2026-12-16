@@ -425,7 +425,8 @@ export function threadInboxes(ctx: RequestContext, params: Params) {
   return harnessCall(() => actor.inboxes!(params.id!))
 }
 
-/** Switch the session's connection and model; its next turn runs on them. Anyone who may chat may switch. */
+/** Switch the session's connection and model, as the request's person, who must be one of its people (a side chat's,
+ *  its question's addressee): its next turn runs on them. */
 export function setModel(ctx: RequestContext, params: Params, body: unknown) {
   const { connection, model } = body as z.output<typeof SetModelRequest>
   const actor = harness(ctx, "POST /sessions/:id/model")

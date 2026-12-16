@@ -624,7 +624,7 @@ test("a stop before the advance reports the run as its log says", async () => {
   expect(sent(chat, "messages")).toEqual(["hi"])
 })
 
-test("an interrupt for a crashed run takes effect after RunResumed", async () => {
+test("an interrupt for a crashed run applies before the advance, and its agent stops when it runs again", async () => {
   const fake = await fakeLlm()
   onTestFinished(() => fake.release())
   const chat = await crashedRun(fake)
@@ -633,31 +633,32 @@ test("an interrupt for a crashed run takes effect after RunResumed", async () =>
   const job = advanceJob(chat, { deliver: [{ id: "i1", op: "interrupt", inbox: "steers", until: "turn" }] })
   const worker = await inProcessWorker(job, rec, { env: fake.env() })
   expect(await worker.wait()).toBe(EXIT_OK)
-  expect(rec.seen).toEqual(["RunResumed", "i1"])
+  expect(rec.seen).toEqual(["i1", "RunResumed"])
   expect([rec.outcome?.status, rec.outcome?.output]).toEqual(["succeeded", null])
   expect(replyEnded(rec).map((data) => data.interrupted)).toEqual([true])
 })
 
-test("an interrupt frame for a crashed run waits for RunResumed", async () => {
+test("an interrupt frame for a crashed run applies offline, and its agent stops when it runs again", async () => {
   const fake = await fakeLlm()
   onTestFinished(() => fake.release())
   const chat = await crashedRun(fake)
   fake.script({ content: "late", hold: true })
   const rec = new ResumeOrder()
-  // The worker reads the frame while the job's send applies offline; it stays held until RunResumed instead of
-  // following the send straight away.
+  // The worker reads the frame while the job's send applies offline, and applies it after the send: yian names the
+  // agent the crash left in flight on the inbox.
   const job = advanceJob(chat, { deliver: [{ id: "s1", op: "send", inbox: "steers", event: "x" }] })
   const worker = await inProcessWorker(job, rec, {
     env: fake.env(),
     early: [{ id: "i1", op: "interrupt", inbox: "steers", until: "turn" }],
   })
   expect(await worker.wait()).toBe(EXIT_OK)
-  expect(rec.seen).toEqual(["s1", "RunResumed", "i1"])
+  // Each applies as it comes, so the frame may reach the resumed run instead.
+  expect(rec.seen.filter((seen) => seen !== "RunResumed")).toEqual(["s1", "i1"])
   expect([rec.outcome?.status, rec.outcome?.output]).toEqual(["succeeded", null])
   expect(replyEnded(rec).map((data) => data.interrupted)).toEqual([true])
 })
 
-test("a stopped run takes its sends before the advance and its close after RunResumed", async () => {
+test("a stopped run takes its sends and its close before the advance", async () => {
   const fake = await fakeLlm()
   onTestFinished(() => fake.release())
   fake.script({ content: "lost", hold: true })
@@ -677,7 +678,7 @@ test("a stopped run takes its sends before the advance and its close after RunRe
   })
   const worker = await inProcessWorker(job, rec, { env: fake.env() })
   expect(await worker.wait()).toBe(EXIT_OK)
-  expect(rec.seen).toEqual(["s1", "RunResumed", "c1"])
+  expect(rec.seen).toEqual(["s1", "c1", "RunResumed"])
   expect(rec.replies).toEqual([
     { type: "deliver_reply", id: "s1", seq: expect.any(Number) },
     { type: "deliver_reply", id: "c1", seq: expect.any(Number) },

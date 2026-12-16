@@ -688,38 +688,23 @@ test("a key rotation and a summary-setting change both advance the thread's run,
   expect(fake.requests().map((request) => request.reasoning ?? null)).toEqual([{ summary: "auto" }])
 })
 
-test("a model change pauses the thread on its person with a note, until the connection is put back; Stop ends a paused one", async () => {
+test("a model change on the thread's connection doesn't pause it: its run goes on; a removed one pauses it, and Stop ends it", async () => {
   const fake = await fakeLlm()
   fake.script({ api: "responses", content: "Approved." })
   const h = await openaiOffice(fake)
   const thread = await start(h, "review", { change: "PR 12" })
   await rested(h, thread.id)
-  const back = kept(h)
   const id = h.office.connections.store.get(OFFICE)!.id
   await connect(h, fake, openaiAt(fake, { model: "gpt-5.4" }))
   // The same login on another model.
   expect(h.office.connections.store.get(OFFICE)!.id).toBe(id)
-  await until(h, thread.id, "waiting")
-  const paused = h.store.getSession(thread.id)!
-  expect(paused.waiting_on).toEqual(["ngocbh"])
-  expect(paused.model_note).toBe(
-    "Connection 'office' changed since this thread's run started: its model or env. A run can't move to another " +
-      "connection, so this thread waits until it is back as it was; Stop ends it.",
-  )
-  expect(errors(h, thread.id)).toEqual([paused.model_note!])
-  // It takes no message while it is paused: its run can't go on.
-  expect(await refusal(h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" }))).toEqual([409, "paused"])
-  expect(await refusal(h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" }))).toEqual([409, "paused"])
-  await back()
-  await rested(h, thread.id)
-  expect(h.store.getSession(thread.id)!.model_note).toBeNull()
   expect(await h.harness.sendValue(thread.id, "verdicts", VERDICT, { by: "ngocbh" })).toBe("turn")
   await rested(h, thread.id)
   expect(await h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" })).toBe("turn")
   await until(h, thread.id, "ended")
-  expect(h.store.getSession(thread.id)!.run_ids).toHaveLength(1)
-  expect(fake.requests()).toHaveLength(1)
-  // A removed connection pauses a thread too, and Stop ends a paused thread. Started from a chat on it, it runs on it.
+  expect([h.store.getSession(thread.id)!.run_ids.length, h.store.getSession(thread.id)!.model_note]).toEqual([1, null])
+  expect(fake.requests().map((request) => request.model)).toEqual(["gpt-5.5"])
+  // A removed connection pauses a thread, and Stop ends a paused thread. Started from a chat on it, it runs on it.
   const chat = await h.harness.startSession("minh", h.folder, { openedBy: "ngocbh", connection: "other" })
   const second = await h.harness.startSop("review", { change: "PR 13" }, fromThread(h, chat.id))
   await rested(h, second.id)

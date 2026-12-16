@@ -6,9 +6,10 @@ description: "The reasoning summaries the office asks OpenAI models for, the key
 Your employees' chats run on the office's connections: the one `opencorp init` saves, and any you add. This page
 covers what the office asks of a model beyond the connection itself, and how to turn it off.
 
-A run uses only its own connection: the chat's or SOP's, the office's for Auto's check, and HQ's for learning. An
-agent in a flow whose `llm_config` names another connection, or another provider, fails the run, which says what the
-agent asked for and the connection the run may use, so every call is priced and capped as the run's.
+A chat's run may use any of the office's connections, which `/model` switches between. An SOP's run, Auto's check and
+HQ's learning each use only their own connection. An agent in a flow whose `llm_config` names a connection its run may
+not use, or another provider, fails the run, which says what the agent asked for and the connections the run may use,
+so every call is priced and capped on a connection the office knows.
 
 ## Reasoning summaries
 
@@ -27,8 +28,8 @@ providers are as the connection gives them.
   `/model` picks the model (the switch waits for the check), and before a chat's or Auto's check's first run on it.
   When the provider refuses the summary and the model answers without, runs on that model ask for none, and the
   setup commands tell you.
-- `/model` keeps the chat's run when the office asks both models for a summary, or neither. When it asks only one of
-  them, the chat moves to a fresh run, which keeps the conversation.
+- `/model` keeps the chat's run either way: its next reply asks for a summary when the office asks the new model for
+  one.
 - A refusal can still reach a reply, when a check couldn't tell or the provider changes its answer. That reply fails
   once: the chat says so, and the fresh run that replaces it asks for none. An [SOP thread](/team/#how-an-sop-runs)
   gets no fresh run, so it fails, saying so; new runs on that model ask for none.
@@ -48,8 +49,8 @@ optional; create it if it doesn't exist. It's a JSON object with this key:
 ```
 
 The office reads the file for each run, so there's nothing to restart: each chat takes a change at its next reply,
-in a fresh run that keeps the conversation. A file the office can't read, or one with an unknown key or a bad value,
-turns reasoning summaries off until it's fixed, and the office log says why.
+in the same run; an SOP thread keeps what its run started with. A file the office can't read, or one with an unknown
+key or a bad value, turns reasoning summaries off until it's fixed, and the office log says why.
 
 ## Prices
 

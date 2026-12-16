@@ -174,7 +174,8 @@ export const MESSAGE_MOVED = "message_moved"
  * notes (yian's `holdNotes`) before its run call, until a `release_notes` frame. A `Job` holds no secret: `llm_config`
  * names a saved connection, whose login stays in the Yian store at `connections` (null for a run that calls no model,
  * which then gets none), and `allow_connections` names the only connections of it the run may use. Every run call
- * passes both, so no run falls back to the logins of the user's own Yian store.
+ * passes both, so no run falls back to the logins of the user's own Yian store. `rebind` (an `advance` only) is
+ * yian's: by a name the run asks for whose login was removed and added again, the connection that takes its place.
  */
 export const Job = z
   .strictObject({
@@ -206,12 +207,17 @@ export const Job = z
     keep: z.boolean().default(false),
     background: BackgroundLabels.nullable().default(null),
     hold_notes: z.boolean().default(false),
+    rebind: z.record(z.string(), z.string()).default(() => ({})),
   })
   .refine((job) => job.advance || job.kind === "advance", {
     message: "advance false needs kind advance",
     path: ["advance"],
   })
   .refine((job) => job.seed === null || job.kind === "chat", { message: "a seed needs kind chat", path: ["seed"] })
+  .refine((job) => Object.keys(job.rebind).length === 0 || job.kind === "advance", {
+    message: "a rebind needs kind advance",
+    path: ["rebind"],
+  })
   .refine((job) => job.writable.every((name) => job.memory.includes(name)), {
     message: "a writable memory must be one of memory",
     path: ["writable"],
@@ -235,14 +241,17 @@ export class JobError extends Error {
 }
 
 /** A job's `connections` and `allow_connections` for a run on `llmConfig` in the store at `store`, or on none for
- *  null: the store, and only the connection `llmConfig` names, the run's own, which its costs are priced and capped
- *  by. An agent of the flow that names another, or another provider, fails rather than spend on a key no cap counts;
- *  a config that names none gets none. */
+ *  null: the store, and the connections of it the run may use, `allow` when given (a chat's: every one its person may
+ *  switch to), else only the one `llmConfig` names, the run's own. An agent of the flow that names another, or another
+ *  provider, fails rather than spend on a key its person may not use; a config that names none gets none. Each call
+ *  counts at the prices of the connection it ran on. */
 export function connectionFields(
   store: string | null,
   llmConfig: Readonly<Record<string, unknown>> | null,
+  allow?: readonly string[],
 ): { connections: string | null; allow_connections: string[] } {
   if (store === null) return { connections: null, allow_connections: [] }
+  if (allow !== undefined) return { connections: store, allow_connections: [...allow] }
   const own = llmConfig?.connection
   return { connections: store, allow_connections: typeof own === "string" ? [own] : [] }
 }

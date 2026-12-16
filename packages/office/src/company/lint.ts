@@ -12,6 +12,7 @@ import {
   errno, fillingIdOf, FlowOutsideRepo, loadConfined, MAX_MODULE_FILE, outsideRoot,
   readModuleBytes, resolvePath, templateHoles, type UnreadUse, type UsedModule,
 } from "./flows.ts"
+import { flowShape } from "./flow_shape.ts"
 import { type RepoIssue, repoIssue } from "./issues.ts"
 import { type CompanyRepo, profilePath } from "./loader.ts"
 import { labelProblems, MCP_SERVER_NAME, shownAssetToolName, TOOL_NAME } from "./naming.ts"
@@ -554,6 +555,13 @@ async function* flowRefIssues(
     return
   }
   for (const problem of chatShapeProblems(ref, flow)) yield repoIssue(file, "person.main_chat_shape", problem)
+  if (flowShape(flow).choice !== "connection") {
+    yield repoIssue(file, "person.main_chat_model",
+      `${ref}'s model input takes no connection, so its chats keep the model they start on and /model is refused;`
+      + " declare `model: !Optional(Model) null`, with `Model: {connection: str, model: str, reasoning:"
+      + " Optional(Reasoning)}`, and read it in the reply's llm_config as the template's shared/flows/chat.yaml does",
+      "warning")
+  }
 }
 
 /** Why flow `ref`, a flow template whose `holes` are open, can't run as a person's main flow (`isMain`) or SOP. */

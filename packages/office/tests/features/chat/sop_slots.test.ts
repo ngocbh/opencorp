@@ -17,7 +17,6 @@ import { CEO } from "../../server/helpers.ts"
 import {
   capGate,
   fakeLlm,
-  fakeLogin,
   fromThread,
   makeActor,
   runLog,
@@ -27,6 +26,7 @@ import {
   noWorkersLeft,
   PRICES,
   PRICEY,
+  resave,
   running,
   state,
   status,
@@ -613,8 +613,8 @@ test("a paused thread granted a slot passes it on to the next thread that waits"
   const held = await heldStart(h, "held")
   expect(await h.harness.sendValue(paused.id, "verdicts", VERDICT, { by: CEO })).toBe("queued")
   await rested(h, paused.id, "queued")
-  // Its run's connection changes: it is paused, and still waits for a slot.
-  await h.office.connections.store.add(OFFICE, fakeLogin(fake, { model: "stub-2" }))
+  // Its run's connection is another login now: it is paused, and still waits for a slot.
+  await resave(h, fake)
   // Each actor checks it on its queue: the held start's waits for its spawn.
   const checked = h.harness.connectionsChanged()
   await rested(h, paused.id, "waiting")

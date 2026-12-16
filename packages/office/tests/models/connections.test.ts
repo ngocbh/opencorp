@@ -14,18 +14,16 @@ import {
   ConnectionGone,
   connectionLabel,
   Connections,
-  ConnectionUnusable,
   configHash,
   type Login,
   leftSignIns,
   PENDING_LOCK,
   PENDING_PREFIX,
   PendingLogin,
-  pinHash,
-  RunMoved,
   runConnections,
   runRecord,
   runSecrets,
+  storeSecrets,
   SIGN_IN_UNHELD,
   SignInUnheld,
   STORE_FILE,
@@ -358,9 +356,8 @@ test("models.json turns reasoning summaries off, read at each resolve, and one t
   fs.writeFileSync(path.join(office, "models.json"), JSON.stringify({ reasoning_summaries: false }))
   const plain = await c.resolve("second", null)
   expect(plain.llm_config).toEqual({ connection: "second", provider: "openai", model: "gpt-5.5" })
-  // A run started with summaries resumes only on them: the setting is part of its config, not of its pin.
+  // The setting is part of the config a run is told.
   expect(configHash(plain)).not.toBe(configHash(asked))
-  expect(pinHash(plain)).toBe(pinHash(asked))
   fs.writeFileSync(path.join(office, "models.json"), "{reasoning_summaries: false")
   await c.resolve("second", null)
   await c.resolve("second", null)
@@ -502,7 +499,7 @@ test("a prices file that can't be read gives no own prices, logged once", async 
   expect(lines).toEqual([`${path.join(c.dir, "prices.json")} can't be read; the connections have no own prices`])
 })
 
-test("a run's hashes key on the connection's id: a new key keeps them, the login added again under its name doesn't", async () => {
+test("a run's config hash keys on the connection's id: a new key keeps it, the login added again under its name doesn't", async () => {
   const c = new Connections(officeDir())
   await save(c, "second", openai())
   const before = await c.resolve("second", null)
@@ -510,27 +507,18 @@ test("a run's hashes key on the connection's id: a new key keeps them, the login
   expect(JSON.stringify(record)).not.toContain(SENTINEL)
   await save(c, "second", openai(OTHER_KEY), { replace: true })
   const rotated = await c.resolve("second", null)
-  expect([configHash(rotated), pinHash(rotated)]).toEqual([configHash(before), pinHash(before)])
-  expect(await c.forRun(record, "r1")).toBeInstanceOf(Provider)
+  expect(configHash(rotated)).toBe(configHash(before))
   await c.remove("second")
-  expect(await raised(() => c.forRun(record, "r1"))).toBeInstanceOf(RunMoved)
   await save(c, "second", openai())
   const again = await c.resolve("second", null)
   expect(configHash(again)).not.toBe(configHash(before))
-  expect(pinHash(again)).not.toBe(pinHash(before))
-  const moved = await raised(() => c.forRun(record, "r1"))
-  expect(moved).toBeInstanceOf(RunMoved)
-  expect(moved).not.toBeInstanceOf(ConnectionUnusable)
-  expect(await raised(() => c.forRun({ ...record, connection: "Bad" }, "r1"))).toBeInstanceOf(RunMoved)
 })
 
-test("a store that can't be read is a ProviderError, and a run on it a ConnectionUnusable", async () => {
+test("a store that can't be read is a ProviderError", async () => {
   const c = new Connections(officeDir())
   await save(c, "second", openai())
-  const record = runRecord("second", null, await c.resolve("second", null))
   fs.chmodSync(c.store.path, 0o644)
   expect(await raised(() => c.names())).toBeInstanceOf(ProviderError)
-  expect(await raised(() => c.forRun(record, "r1"))).toBeInstanceOf(ConnectionUnusable)
 })
 
 test("a subscription's secrets are its tokens, read now, and the old ones are kept", async () => {
@@ -545,6 +533,52 @@ test("a subscription's secrets are its tokens, read now, and the old ones are ke
   expect(secrets).toContain("access-2-0123456789")
   // A provider with no store has none.
   expect(runSecrets(Provider.parse({ llm_config: { provider: "vllm", model: "m" } }))).toEqual([])
+})
+
+test("a chat run's secrets are those of every connection in its store, since it may call any of them", async () => {
+  const c = new Connections(officeDir())
+  await save(c, "second", openai())
+  await save(c, "third", openai(OTHER_KEY))
+  const secrets = storeSecrets(await c.resolve("second", null))
+  expect(secrets).toContain(SENTINEL)
+  expect(secrets).toContain(OTHER_KEY)
+  // One that names no store has none; one whose store can't be read has its own, as `runSecrets` reads them.
+  expect(storeSecrets(Provider.parse({ llm_config: { provider: "vllm", model: "m" } }))).toEqual([])
+  const provider = await c.resolve("third", null)
+  fs.chmodSync(c.store.path, 0o644)
+  expect(storeSecrets(provider)).toContain(OTHER_KEY)
+})
+
+test("a chat run's secrets are every value of every connection it may use, a credential header's too", async () => {
+  const c = new Connections(officeDir())
+  // A header the store allows that carries a credential, which the store can't tell from any other header.
+  const header = "helicone-credential-0123"
+  await save(c, "second", { ...openai(OTHER_KEY), credentials: new ApiKeyCredentials(OTHER_KEY, { "Helicone-Auth": header }) })
+  await save(c, "chatgpt", chatgpt(1))
+  await save(c, "third", openai())
+  const secrets = storeSecrets(await c.resolve("third", null))
+  expect(secrets).toEqual(
+    expect.arrayContaining([SENTINEL, OTHER_KEY, header, "access-1-0123456789", "refresh-1-0123456789", "account-0123456789"]),
+  )
+  // A thread's run uses its own connection alone: another's header is none of its secrets.
+  expect(runSecrets(await c.resolve("third", null))).not.toContain(header)
+  expect(runSecrets(await c.resolve("second", null))).toContain(header)
+})
+
+test("a chat run's secrets keep those of connections removed or added again since, and all of them when the store can't be read", async () => {
+  const c = new Connections(officeDir())
+  await save(c, "second", openai())
+  await save(c, "third", openai(OTHER_KEY))
+  await save(c, "fourth", anthropic("sk-ant-fourth-0a1b2c3d4e5f"))
+  const provider = await c.resolve("second", null)
+  expect(storeSecrets(provider)).toContain(OTHER_KEY)
+  await c.remove("third")
+  await c.remove("fourth")
+  await save(c, "fourth", anthropic("sk-ant-fourth-again-9f8e7d6c"))
+  const after = storeSecrets(provider)
+  expect(after).toEqual(expect.arrayContaining([SENTINEL, OTHER_KEY, "sk-ant-fourth-0a1b2c3d4e5f", "sk-ant-fourth-again-9f8e7d6c"]))
+  fs.chmodSync(c.store.path, 0o644)
+  expect(storeSecrets(provider)).toEqual(expect.arrayContaining(after))
 })
 
 test("a run gets the store and only its own connection, and one that calls no model gets none", async () => {
