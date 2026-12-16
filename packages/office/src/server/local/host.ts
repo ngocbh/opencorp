@@ -150,17 +150,13 @@ class HostWorkers implements CheckWorkers {
     return worker
   }
 
-  /** Stops the worker of `sessionId`: asks its run to stop, and after `ms` closes its channel and kills its group.
-   *  Its return code, or null when it has none. */
+  /** Stops the worker of `sessionId`: asks its run to stop, then ends it (`Worker.end`). Its return code, or null when
+   *  it has none. */
   async close(sessionId: string, ms = STOP_MS): Promise<number | null> {
     const worker = this.#workers.get(sessionId)
     if (worker === undefined) return null
     void worker.stop().catch(() => {})
-    if ((await worker.wait(ms)) === null) {
-      worker.closeChannel()
-      worker.kill()
-      await worker.wait(ms)
-    }
+    await worker.end(ms)
     return worker.returncode
   }
 
