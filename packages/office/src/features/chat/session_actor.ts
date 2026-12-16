@@ -307,8 +307,8 @@ const WHY_CHARS = 500
  *  found, with no bound of their own. */
 const REASON_CAP = 500
 
-/** The error types of a model refusing the connection's key. */
-const AUTH_CAUSES = ["AuthenticationError", "PermissionDeniedError", "AuthError"]
+/** yian's failure codes for a connection whose key or sign-in the provider refuses, or yian can't read. */
+const AUTH_FAILURES: ReadonlySet<unknown> = new Set(["provider.auth", "provider.auth_storage"])
 
 /** A fresh run that replaces the current one: the office end reason written on the old run (none when yian ended
  *  it), the result frame `runFinished` gets for it (key redacted), if any, whether the old run is lost (its log
@@ -6062,7 +6062,7 @@ export class SessionActor implements LiveCalls {
       ranOn === OFFICE && run.provider?.method === "subscription"
         ? "Run `opencorp onboard` in a terminal to sign in again"
         : `Check connection '${ranOn}'`
-    let hint = refusedKey(failure, reason) ? ` ${fix}, or pick another model with /model.` : ""
+    let hint = refusedKey(failure) ? ` ${fix}, or pick another model with /model.` : ""
     if (await this.#refusedSummary(run, reason)) hint = ` ${NO_SUMMARIES}`
     const what = staticPathOf(id) === chat.summarizer ? "Summarizing the older messages" : "The reply"
     this.#keptOf = outcome.left_out ? null : run.runId
@@ -7024,11 +7024,10 @@ function whyFailed(outcome: Frame | null, provider: SecretSource | null): string
   return chars.length <= WHY_CHARS ? why : `${chars.slice(0, WHY_CHARS - 1).join("")}…`
 }
 
-/** Whether a run failed (its `failure`, and `why` as `whyFailed` says it) because the model refused the connection's
- *  key: an auth error type, a standalone 401, or yian's `auth` or `permission` provider-error kind. */
-export function refusedKey(failure: Record<string, unknown>, why: string): boolean {
-  const cause = typeof failure.cause_type === "string" ? failure.cause_type : ""
-  return AUTH_CAUSES.some((type) => cause.endsWith(type)) || /\b401\b|\((?:auth|permission)\)/.test(why)
+/** Whether a run failed (its `failure`) because the model refused the connection's key or sign-in. yian's code says it,
+ *  not the message, which may quote anything; a spent budget or a refused message has another code. */
+export function refusedKey(failure: Record<string, unknown>): boolean {
+  return AUTH_FAILURES.has(failure.code)
 }
 
 /** The result frame of run `runId`, which yian ended as `inspection` says, in a worker's result frame's form, the key

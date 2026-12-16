@@ -602,7 +602,7 @@ Agreement.
 
 - **What:** `compact_history.yaml`, in the company template and beside the office's own chat flows, is Yian's
   `examples/compact_history.yaml` with a steer inbox that stops the summary and the model's reasoning settings.
-- **Upstream:** https://github.com/ngocbh/yian at commit `03faa1a1a`.
+- **Upstream:** https://github.com/ngocbh/yian at commit `8d280aa4d`.
 - **Ours:** `packages/office/src/company/template/shared/flows/compact_history.yaml` and
   `packages/office/src/features/chat/flows/compact_history.yaml`.
 - **License:** Apache-2.0; the full text is in `packages/yian/LICENSE`. Yian's NOTICE

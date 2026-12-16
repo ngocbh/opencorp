@@ -5,7 +5,7 @@ import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from
 import { iterRunRecords, type PoolCommitRecord, TypedValue } from "@ngocbh/yian/run"
 import { OFFICE } from "@opencorp/protocol"
 import { modelProblem } from "../../../src/models/check.ts"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
+import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
 import { type Lister, TIMED_OUT, ownModels } from "../../../src/models/models.ts"
 import { goneNote, type SessionActor, reboundNote, refusedKey, reloginNote, stuckNote } from "../../../src/features/chat/session_actor.ts"
@@ -1903,18 +1903,62 @@ test("a refused key says which connection to check", async () => {
   expect(errors(h, s.id)[1]).not.toContain("/model")
 })
 
-test("a refused key is told by its cause or status not any 401", () => {
-  expect(refusedKey({ cause_type: "OpenAIAuthenticationError" }, "")).toBe(true)
-  expect(refusedKey({ cause_type: "PermissionDeniedError" }, "")).toBe(true)
-  expect(refusedKey({ cause_type: "APIStatusError" }, "APIStatusError: Error code: 401 - unauthorized")).toBe(true)
-  const tokens = "BadRequestError: your messages resulted in 140100 tokens"
-  expect(refusedKey({ cause_type: "BadRequestError" }, tokens)).toBe(false)
-  expect(refusedKey({}, "no reason given")).toBe(false)
+/** The end of a failure's line in the chat: its message stays for the next try, or was left out. */
+const KEPT = 'Your message is kept: send any message, such as "go on", to try again.'
+const LEFT_OUT = "What you sent since the last reply was left out: change it, or send it again."
+
+test.each<[string, ScriptedReply, string, string]>([
+  [
+    "a key with no access",
+    { error: 403, error_message: "no access" },
+    "permission",
+    `${KEPT} Check connection 'second', or pick another model with /model.`,
+  ],
+  [
+    "a spent budget",
+    {
+      error: 403,
+      error_message: "Key limit exceeded: 401 (auth) of 400.",
+      error_metadata: { limit_source: "openrouter_key_limit" },
+    },
+    "quota",
+    KEPT,
+  ],
+  [
+    "a flagged message",
+    {
+      error: 403,
+      error_message: "Flagged: what is a 401 (auth)?",
+      error_metadata: { reasons: ["violence"], flagged_input: "what is a 401 (auth)?" },
+    },
+    "refused",
+    LEFT_OUT,
+  ],
+  [
+    "a request over the rate limit's size",
+    { error: 429, error_message: "Request too large: Limit 400, Requested 401. The tokens must be reduced." },
+    "context_length",
+    LEFT_OUT,
+  ],
+])("%s says to check the connection only when it refused the key, and keeps the message only when that isn't at fault", async (_what, reply, kind, end) => {
+  const fake = await fakeLlm()
+  fake.script(reply)
+  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
+  const s = await h.harness.startSession("minh", h.folder, { connection: "second" })
+  await waitFor(() => status(h, s.id) === "idle", { what: "the first turn" })
+  await h.harness.prompt(s.id, "hi")
+  await waitFor(() => h.store.getSession(s.id)!.run_ids.length === 2 && status(h, s.id) === "idle", {
+    what: "the new run",
+  })
+  const why = `ProviderError: vllm returned HTTP ${reply.error} (${kind}): ${reply.error_message}`
+  expect(errors(h, s.id)).toEqual([`The reply failed (${why}). ${end}`])
+  // None is tried again.
+  expect(fake.requests()).toHaveLength(1)
 })
 
-test("a refused key is told by the provider error kind", () => {
-  const why = (kind: string) => `ProviderError: azure returned HTTP 418 (${kind}): no`
-  expect(refusedKey({ cause_type: "ProviderError" }, why("auth"))).toBe(true)
-  expect(refusedKey({ cause_type: "ProviderError" }, why("permission"))).toBe(true)
-  expect(refusedKey({ cause_type: "ProviderError" }, why("rate_limit"))).toBe(false)
+test("a refused key is told by the failure's code", () => {
+  expect(refusedKey({ code: "provider.auth" })).toBe(true)
+  expect(refusedKey({ code: "provider.auth_storage" })).toBe(true)
+  expect(refusedKey({ code: "provider.quota", message: "openrouter returned HTTP 403 (quota): 401 (auth)" })).toBe(false)
+  expect(refusedKey({})).toBe(false)
 })
