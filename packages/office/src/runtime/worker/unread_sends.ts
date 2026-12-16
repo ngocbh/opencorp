@@ -97,11 +97,11 @@ export function dueSends(log: string, cut: Seed["cut"], to: string, options: { m
  * is moved. Nor is a person's `/model` action: the fresh run starts on the session's model.
  *
  * One kind of consumed send moves too, since no history holds it: an action (a cancelled call's note, a shell its
- * person closed) or a background call's note read since the last turn that answered something. The flow only notes an
- * action for the next answer, and a reply that failed, or was cut off with its run, leaves nothing in the history. A
- * note moves as a quiet one then (`readAgain`): its turn came, and one that started another would fail again and again on
- * a connection that fails. A background call's note that a hold took back, or kept from being sent, is one the run owes
- * (`owed`).
+ * person closed) or a background call's note read since the last turn that ended having read a message, answered or, as
+ * the chat closed, not. The flow only notes an action for the next such turn, and a reply that failed, or was cut off
+ * with its run, leaves nothing in the history. A note moves as a quiet one then (`readAgain`): its turn came, and one
+ * that started another would fail again and again on a connection that fails. A background call's note that a hold took
+ * back, or kept from being sent, is one the run owes (`owed`).
  *
  * `cut` is the rest of what was read since the last turn that ended, in log order: the messages of a turn that failed,
  * or was cut off with its run. `esc` says whether an Esc stopped that turn: one logged since its first take picked a
@@ -116,13 +116,15 @@ function unreadSends(entries: Iterable<RunLogEntry>): { unread: UnreadSend[]; cu
   const consumed = new Set<number>()
   const noted = new Set<number>()
   const cut = new Set<number>()
-  let answering = false
+  /** Whether the turn now read has read more than actions. */
+  let said = false
   /** Where the turn now read began, and where the last Esc landed. */
   let [began, escaped] = [0, 0]
   const read = (seq: number) => {
     consumed.add(seq)
     const send = sends.get(seq)
     if (send === undefined) return
+    said ||= !actionOnly(send.message)
     if (actionOnly(send.message) || noteHandle(send.key) !== null) noted.add(seq)
     else cut.add(seq)
   }
@@ -152,13 +154,11 @@ function unreadSends(entries: Iterable<RunLogEntry>): { unread: UnreadSend[]; cu
       if (taken.length > 0 && cut.size === 0) began = picks.get(entry.nodeId!)!
       for (const seq of taken) read(seq)
       if (entry.nodeId !== null && MAIN_CHAT.endsTurn(entry.nodeId)) {
-        // An answered turn's end puts what it noted in the history.
-        if (answering) noted.clear()
+        // Its end puts what it read, and what was noted before, in the history.
+        if (said) noted.clear()
         cut.clear()
-        answering = false
+        said = false
       }
-    } else if (entry.kind === "node_started") {
-      if (MAIN_CHAT.turnWorks([entry.nodeId!])) answering = true
     } else if (entry.kind === "node_waiting") {
       waited.add(entry.nodeId!)
     } else if (entry.kind === "interrupted") {

@@ -527,6 +527,30 @@ test("a loud note moves loud, and quiet while the chat's notes are held or once 
   }
 })
 
+test.each([
+  ["a message, whose turn keeps both", true],
+  ["nothing else, which no turn keeps", false],
+])("an action the last take of an ended chat read with %s: the reopened chat reads it once", async (_, loud) => {
+  const fake = await fakeLlm()
+  fake.script({ content: "ok" })
+  const r1 = await waitingChat(fake)
+  const closed = {
+    ...ended("two", ""),
+    key: "background:two:closed",
+    event: { role: "user", author: "shell 2 cmd 1", parts: [{ type: "action", tool: "background", summary: "two stopped", arguments: {} }] },
+  } as Delivery
+  const closes = ["messages", "queued"].map((inbox) => ({ id: `close-${inbox}`, op: "close", inbox }) as const)
+  const last = advanceJob(r1, { deliver: [...(loud ? [ended("one", "one ended")] : []), closed, ...closes] })
+  expect((await run(last, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("succeeded")
+  const r2 = nextRun(r1, { seed: seedOf(r1, fake, false) })
+  expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
+  expect(sentTo(r2)).toEqual(loud ? [] : ["background:two:closed"])
+  await run(advanceJob(r2, { seed: null, deliver: [send("m1", "go on")] }), new TemplateOffice(), { env: fake.env() })
+  expect(fake.requests()).toHaveLength(1)
+  const asked = JSON.stringify(fake.requests()[0]!.messages)
+  expect([asked.split("one ended").length - 1, asked.split("two stopped").length - 1]).toEqual([loud ? 1 : 0, 1])
+})
+
 test("the records tell what a fresh run was to get, in order, and which of it it has, a note loud or quiet", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "cut" }, { content: "first reply" })
