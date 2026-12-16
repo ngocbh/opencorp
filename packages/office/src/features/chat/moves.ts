@@ -99,28 +99,32 @@ const HeldSend = z.strictObject({
   stopped: z.boolean().optional(),
 })
 
+/** Fresh run `run_id`, still to get some of what it carries from run `from`, by its seed's `cut`. */
+// Not strict: an older office also wrote whether the fresh run had read some of it.
+const HeldSeed = z.object({
+  run_id: z.string().min(1),
+  from: z.string().min(1),
+  // Only a held one was recorded at first, with no `hold`.
+  hold: z.boolean().default(true),
+  cut: Seed.shape.cut.default("keep"),
+  esc: z.boolean().default(false),
+})
+export type HeldSeed = z.output<typeof HeldSeed>
+
 /** What waits for a chat's run: the messages no run has (`sends`), in the order they were sent, which a fresh run held
  *  at the cost cap waits with, or which a fresh run still lacked as its worker died, and `seed`, the fresh run
  *  `run_id`, held there or not (`hold`), that is still to get what it carries from run `from`, by its seed's `cut`,
  *  null when none is: one that stops before it read any is replaced from `from` again, by the same `cut` unless Esc
- *  came since (`esc`); what one that has read some lacks joins `sends`.
+ *  came since (`esc`); what one that has read some lacks joins `sends`, or, while a log keeps that from being read, it
+ *  is one of `left`, whatever run took its place since.
  *  Once the chat `ended` over its cap with that fresh run held, which no run's end may say, its transcript shows what
  *  waited as never sent. `raised` says the cap was raised and what the raise starts hasn't run yet, so an office start
  *  goes on with it. `deleted` names, by their keys, those the cap's cut took back that their senders then took off
  *  `sends`: the run's log still says the cut has them. */
 const Held = z.strictObject({
   sends: z.array(HeldSend),
-  seed: z
-    // Not strict: an older office also wrote whether the fresh run had read some of it.
-    .object({
-      run_id: z.string().min(1),
-      from: z.string().min(1),
-      // Only a held one was recorded at first, with no `hold`.
-      hold: z.boolean().default(true),
-      cut: Seed.shape.cut.default("keep"),
-      esc: z.boolean().default(false),
-    })
-    .nullable(),
+  seed: HeldSeed.nullable(),
+  left: z.array(HeldSeed).default([]),
   ended: z.boolean().default(false),
   raised: z.boolean().default(false),
   deleted: z.array(z.string().min(1)).default([]),
@@ -133,7 +137,7 @@ const HELD = "held.json"
 
 /** A record of nothing that waits. */
 export function nothingHeld(): Held {
-  return { sends: [], seed: null, ended: false, raised: false, deleted: [] }
+  return { sends: [], seed: null, left: [], ended: false, raised: false, deleted: [] }
 }
 
 /** A session's `Held` file holds something else. */
@@ -190,7 +194,8 @@ export function setHeldAside(folder: string): string {
 /** Records in session folder `folder` what waits for a held fresh run; with nothing, removes the record. The actor is
  *  its only writer. */
 export function writeHeld(folder: string, held: Held): void {
-  if (held.sends.length + held.deleted.length === 0 && held.seed === null && !held.ended && !held.raised) {
+  const { sends, seed, left, deleted, ended, raised } = held
+  if (sends.length + left.length + deleted.length === 0 && seed === null && !ended && !raised) {
     fs.rmSync(path.join(folder, HELD), { force: true })
     return
   }

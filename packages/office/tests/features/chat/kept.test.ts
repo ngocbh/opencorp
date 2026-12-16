@@ -998,6 +998,74 @@ async function partMoved(
   return { fake, h, sid, actor, all }
 }
 
+test.each([
+  ["the next message", "message"],
+  ["the next message, its first reply failing too", "fails"],
+  ["the next office start", "office"],
+])("what a fresh run doesn't have yet isn't lost while the log it waits in can't be read: it goes with %s", async (_, goes) => {
+  let killed = () => false
+  const fails = goes === "fails"
+  const { fake, h, sid, actor: first, all } = await partMoved(
+    [fails ? { error: 500 } : { content: "Part." }, { content: "All." }],
+    (h) => (killed = killReading(h, "city-1", () => h.actors.at(-1)!.close())),
+  )
+  const old = path.join(h.office.paths.runs, session(h, sid).run_ids[0]!, "log.jsonl")
+  await waitFor(killed, { what: "the kill" })
+  const start = async () => {
+    await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+    const actor = makeActor(h, sid)
+    await actor.restore()
+    return actor
+  }
+  fs.chmodSync(old, 0)
+  let actor = await start()
+  await waitFor(() => fake.requests().length === 2, { what: "the reply to what it has" })
+  await rests(h, actor, sid)
+  expect(errors(h, sid).filter((text) => text.includes("can't be read"))).toEqual([
+    "Messages that waited may not have reached the model yet: the run log they are in can't be read now. Your next " +
+      "message tries again; if one never shows, send it again.",
+  ])
+  fs.chmodSync(old, 0o600)
+  const [has, lacks] = [all.slice(0, 3), all.slice(3)]
+  const waits = [...has.map((text) => [text, "read"]), ...lacks.map((text) => [text, "unread"])]
+  expect(await states(h, sid)).toEqual(waits as [string, string][])
+  const sent = goes === "office" ? all : [...all, "go on"]
+  if (goes === "office") {
+    actor.close()
+    actor = await start()
+  } else await actor.prompt("go on")
+  await waitFor(() => fake.requests().length === 3, { what: "the reply to the rest" })
+  await rests(h, actor, sid)
+  expect(read(fake, sent)).toEqual(sent.map(() => 1))
+  expect(await states(h, sid)).toEqual(sent.map((text) => [text, "read"]))
+  expect(readHeld(h.office.paths.sessionDir(sid))).toEqual(nothingHeld())
+  expect(first).not.toBe(actor)
+})
+
+test("what a fresh run doesn't have yet shows as not sent once the chat ends with the log it waits in unread", async () => {
+  let killed = () => false
+  const { fake, h, sid, all } = await partMoved([{ content: "Part." }], (h) => {
+    killed = killReading(h, "city-1", () => h.actors.at(-1)!.close())
+  })
+  const old = path.join(h.office.paths.runs, session(h, sid).run_ids[0]!, "log.jsonl")
+  await waitFor(killed, { what: "the kill" })
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+  fs.chmodSync(old, 0)
+  const actor = makeActor(h, sid)
+  await actor.restore()
+  await waitFor(() => fake.requests().length === 2, { what: "the reply to what it has" })
+  await rests(h, actor, sid)
+  await actor.end()
+  await waitFor(() => status(h, sid) === "ended", { what: "the end" })
+  await actor.stopped
+  fs.chmodSync(old, 0o600)
+  const [has, lacks] = [all.slice(0, 3), all.slice(3)]
+  expect(await states(h, sid)).toEqual([
+    ...has.map((text): [string, string] => [text, "read"]),
+    ...lacks.map((text): [string, string] => [text, "not sent"]),
+  ])
+})
+
 test("after an Esc of a paused chat neither its turn nor what waits is answered as it goes on, until the next message", async () => {
   let killed = () => false
   const connections = (h: HarnessOffice, mode: number) => fs.chmodSync(h.office.connections.store.path, mode)

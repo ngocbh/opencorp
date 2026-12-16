@@ -142,6 +142,7 @@ import {
   apart,
   type Held,
   HeldDamaged,
+  type HeldSeed,
   type HeldSend,
   type Move,
   nothingHeld,
@@ -394,7 +395,7 @@ export function notSentWhy(
   const end = store.getRun(runId)?.endReason
   if (held.ended || end === ENDED_OVER_CAP) return "the chat ended over its cost cap"
   // The record couldn't be written at the end, or the fresh run couldn't start.
-  return held.sends.length > 0 || end === COULDNT_START ? "the chat ended first" : null
+  return held.sends.length + held.left.length > 0 || end === COULDNT_START ? "the chat ended first" : null
 }
 
 /** `runIds`, a session's runs, without the fresh run that never got what it was to carry (`Held.seed`) and any before
@@ -783,7 +784,7 @@ export class SessionActor implements LiveCalls {
   /** Whether the cap was raised and what that starts hasn't run yet, as the record says (`Held.raised`). */
   #raised = false
   /** Whether recorded messages (`Held.sends`) may still have to join `#next` (`#takeHeld`): the record wasn't or
-   *  couldn't be read since the start, a fresh run left some (`#restLeft`), or Esc holds them back. */
+   *  couldn't be read since the start, a fresh run left some (`#restLeft`), read or not, or Esc holds them back. */
   #heldUnread = false
   /** Whether a worker accepted a message after its `result`, or in a job that only delivers: the next worker's take
    *  will read it. */
@@ -2128,9 +2129,9 @@ export class SessionActor implements LiveCalls {
     const at = messageId.lastIndexOf(":")
     const [runId, digits] = [messageId.slice(0, at), messageId.slice(at + 1)]
     const seq = /^[0-9]{1,15}$/.test(digits) ? Number(digits) : 0
-    const { seed } = this.#held()
+    const { seed, left } = this.#held()
     const shown = [shownRuns(this.#ctx.store, this.#ctx.paths.runs, session, nothingHeld()).at(-1)]
-    if (seed !== null) shown.push(seed.from)
+    for (const run of [...left, ...(seed === null ? [] : [seed])]) shown.push(run.from)
     const send = at > 0 && shown.includes(runId) && seq > 0 ? this.#ctx.transcript.send(runId, seq) : null
     if (send === null || send.by !== by) throw noSuchSend()
     if (send.state === "read") throw alreadyRead()
@@ -2687,6 +2688,7 @@ export class SessionActor implements LiveCalls {
         this.#raised = this.#held().raised
         // Ahead of any run call, which takes them along.
         this.#heldUnread = true
+        await this.#retryLeft()
         this.#takeHeld()
         await this.#restore()
         // A start queued, or queued again here, asks for its slot within the restore, so the starts keep their order.
@@ -3653,6 +3655,7 @@ export class SessionActor implements LiveCalls {
       seed = null,
     }: { plain?: boolean; replace?: Fresh | null; seed?: Seed | null } = {},
   ): Promise<boolean> {
+    if (this.#heldUnread) await this.#retryLeft()
     this.#takeHeld()
     // A run restore found ended or unreadable, or a chat's that never started, takes nothing: its fresh run goes as a
     // `replace`, held over the cap.
@@ -4606,7 +4609,7 @@ export class SessionActor implements LiveCalls {
       this.#log(`session ${this.sessionId}: the messages that wait can't be read now (${errorKind(error)})`)
       return []
     }
-    const { sends, ended } = held
+    const { sends, left, ended } = held
     if (ended) this.#recordHeld(() => ({ ended: false }))
     const has = this.#taker(session)
     const waiting = sends.filter(({ key, from }) => !has(path.basename(path.dirname(from)), key))
@@ -4617,7 +4620,7 @@ export class SessionActor implements LiveCalls {
       if (waiting.includes(send)) this.#publishHeld(send)
       else this.#publishRemoved(heldId(send))
     }
-    this.#heldUnread = waiting.some((send) => this.#heldBack(send))
+    this.#heldUnread = left.length > 0 || waiting.some((send) => this.#heldBack(send))
     const going = [...this.#next, ...(this.#run?.given ?? [])]
     const due = waiting.filter((send) => !this.#heldBack(send) && !going.some((p) => isSendOf(p, send)))
     return due.map(({ at: _at, stopped: _stopped, ...send }) => {
@@ -6301,10 +6304,26 @@ export class SessionActor implements LiveCalls {
    *  takes its place: what it lacks (`dueSends`) is recorded with the messages no run has, ahead of those sent since,
    *  for a run call to take along (`#takeHeld`), or, since an Esc, for the next message, and shows as one of them. One
    *  write does both, so an office stop neither loses one nor has it sent twice; each waits behind that run, its images
-   *  copied there, as the run it came from has its key. A log that can't be read gives none, logged. */
+   *  copied there, as the run it came from has its key. While a log keeps it from being read, it is tried again at each
+   *  run call and office start (`Held.left`), and the chat says so once. */
   async #restLeft(): Promise<void> {
     const { seed } = this.#held()
-    if (seed === null) return
+    if (seed === null || (await this.#takeRest(seed))) return
+    this.#recordHeld(({ left }) => ({ seed: null, left: [...left, seed] }))
+    this.#heldUnread = true
+    this.#notice(
+      "Messages that waited may not have reached the model yet: the run log they are in can't be read now. Your next " +
+        "message tries again; if one never shows, send it again.",
+    )
+  }
+
+  /** Tries what couldn't be read before again (`#restLeft`). */
+  async #retryLeft(): Promise<void> {
+    for (const seed of this.#held().left) await this.#takeRest(seed)
+  }
+
+  /** Records what fresh run `seed` lacks, as `#restLeft` says. False, logged, when a log can't be read. */
+  async #takeRest(seed: HeldSeed): Promise<boolean> {
     const [from, log] = [this.#logOf(seed.from), this.#logOf(seed.run_id)]
     const media = new RunMedia(log)
     const [rest, gone]: [HeldSend[], Record<string, unknown>[]] = [[], []]
@@ -6326,12 +6345,18 @@ export class SessionActor implements LiveCalls {
       }
     } catch (error) {
       this.#log(`session ${this.sessionId}: what its fresh run lacks can't be read (${errorName(error)})`)
+      return false
     }
     const keys = new Set(rest.map(({ key }) => key))
-    this.#recordHeld(({ sends }) => ({ sends: apart(withCut(sends, rest)), seed: null }))
+    this.#recordHeld(({ sends, left, seed: now }) => ({
+      sends: apart(withCut(sends, rest)),
+      seed: now?.run_id === seed.run_id ? null : now,
+      left: left.filter((run) => run.run_id !== seed.run_id),
+    }))
     if (rest.length > 0) this.#heldUnread = true
     for (const data of gone) this.#moved(seed.run_id, data)
     for (const send of this.#held().sends) if (keys.has(send.key)) this.#publishHeld(send)
+    return true
   }
 
   /** `run` has all it was to carry: no other run takes its place for it. */

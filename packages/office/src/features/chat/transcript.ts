@@ -492,15 +492,15 @@ export class Transcript {
     runIds: readonly string[],
     messages: readonly Message[],
     why: string,
-    { newest = true, held = nothingHeld() }: { newest?: boolean; held?: Pick<Held, "sends" | "deleted" | "seed"> } = {},
+    { newest = true, held = nothingHeld() }: { newest?: boolean; held?: Omit<Held, "ended" | "raised"> } = {},
   ): Message[] {
     const runId = runIds.at(-1)!
     const shown = markUnsent(messages, runId, why)
     if (!newest) return shown
     const waited = [
-      ...markUnsent(this.unmoved(sessionId, runIds, held.seed), held.seed?.from ?? "", why),
-      ...this.waiting(sessionId, runIds, held.sends).map((m) => (m.instrument == null ? neverSent(m, why) : m)),
-    ]
+      ...this.unmoved(sessionId, runIds, held),
+      ...this.waiting(sessionId, runIds, held.sends),
+    ].map((m) => (m.instrument == null ? neverSent(m, why) : m))
     const recorded = new Set([...held.sends.map(({ key }) => key), ...held.deleted])
     const log = path.join(this.runs, runId, "log.jsonl")
     if (!safeRunId(runId) || !fs.existsSync(log)) return [...shown, ...waited]
@@ -528,8 +528,15 @@ export class Transcript {
    *  run it takes over from, in the order sent: those that the last of `runIds`, the runs its transcript shows, doesn't
    *  have, by their keys. That is the fresh run, or, before that one has a log, one before it that died before it read
    *  any. None when `runIds` ends with the run they are in, which then shows them itself, or the fresh run has all (no
-   *  `seed`). */
-  unmoved(sessionId: string, runIds: readonly string[], seed: Held["seed"]): Message[] {
+   *  `seed`). Ahead of them come those each run of `left` lacks, the same way. */
+  unmoved(sessionId: string, runIds: readonly string[], { seed, left }: Pick<Held, "seed" | "left">): Message[] {
+    const until = (run: string) => runIds.slice(0, runIds.indexOf(run) + 1)
+    const rest = left.flatMap((run) => this.lacking(sessionId, until(run.run_id), run))
+    return [...rest, ...this.lacking(sessionId, runIds, seed)]
+  }
+
+  /** What `unmoved` shows for one fresh run. */
+  private lacking(sessionId: string, runIds: readonly string[], seed: Held["seed"]): Message[] {
     const last = runIds.at(-1)
     if (seed === null || last === undefined || last === seed.from || !runIds.includes(seed.from)) return []
     if (!safeRunId(seed.from) || !safeRunId(last)) return []
