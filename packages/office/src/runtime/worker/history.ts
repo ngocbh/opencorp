@@ -25,7 +25,7 @@ import {
 } from "./background_notes.ts"
 import type { Seed } from "./job.ts"
 import { errorName } from "./rpc.ts"
-import { withoutResult } from "./sop_ends.ts"
+import { shortEnd, shortSent } from "./sop_ends.ts"
 import { actionOnly, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 
 /** A send of the replaced run that its agent hasn't read, or a note it owed: its inbox (the main chat's or its queue),
@@ -147,11 +147,14 @@ export async function readSeed(
       kept = kept.filter(waits)
     }
     if (leftOut !== null) {
-      const left = [...open.flat(), ...kept.map(({ message }) => message)]
-      const ends = left.flatMap((message) => withoutResult(message) ?? [])
+      const left = [
+        ...open.flat().map((message) => ({ message, end: shortEnd(message) })),
+        ...kept.map((send) => ({ message: send.message, end: shortSent(send) })),
+      ]
+      const ends = left.flatMap(({ end }) => end ?? [])
       const threads = ends.filter((end) => end.cut).map((end) => end.name)
       // Yian's own message, such as an Esc's, has no author.
-      const said = left.some((m) => m.author && !actionOnly(m) && withoutResult(m) === null)
+      const said = left.some(({ message, end }) => end === null && message.author && !actionOnly(message))
       if (threads.length > 0) results = { threads, alone: !said }
       history = [...history.slice(0, answered), ...(ends.length > 0 ? [ends.map(({ message }) => message)] : [])]
     }
@@ -182,7 +185,7 @@ export function sentSeqs(log: string): Map<string, number> {
 
 /** Whether `message` is an SOP thread's end whose result was left out before. */
 function toldEnd(message: Message): boolean {
-  return withoutResult(message)?.cut === false
+  return shortEnd(message)?.cut === false
 }
 
 /** Whether a model replied in `turn`, so its messages don't fail every reply. */

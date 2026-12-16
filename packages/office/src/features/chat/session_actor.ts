@@ -25,6 +25,7 @@ import type { Rule } from "../../company/rules.ts"
 import { loadRepo } from "../../company/loader.ts"
 import type { Bus } from "../../runtime/bus.ts"
 import type { LiveRelay } from "./live.ts"
+import { oneLine } from "../../util/lines.ts"
 import { redact } from "../../util/redact.ts"
 import { fallBack, mayAnswer, STARTER_TURN } from "../../runtime/questions/addressee.ts"
 import {
@@ -437,7 +438,7 @@ interface LeftOutResults {
 
 /** What the chat says of the results of SOP `threads` left out: alone, or after what else was (`alone` false). */
 function saidOfResults({ threads, alone }: LeftOutResults): string {
-  const names = threads.map((name) => `'${name}'`).join(", ")
+  const names = threads.map((name) => `'${oneLine(name, 80)}'`).join(", ")
   const [results, were, they] =
     threads.length > 1
       ? [`the results of SOP threads ${names}`, "were", "they ended, and you can read the results on the threads"]

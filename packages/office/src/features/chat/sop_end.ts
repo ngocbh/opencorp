@@ -7,7 +7,7 @@ import { LIVE, type SessionRecord, type Store } from "../../runtime/store/store.
 import type { Frame } from "../../runtime/worker/channel.ts"
 import type { DeliveryBy } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
-import { endText } from "../../runtime/worker/sop_ends.ts"
+import { endKey, endText } from "../../runtime/worker/sop_ends.ts"
 
 /** What a result over `SOP_RESULT_BYTES` ends with, in place of the rest. */
 export const RESULT_CUT = "\n\n[Cut here: the result was over 64 KiB. The thread's run log holds all of it.]"
@@ -58,11 +58,6 @@ export function cutResult(text: string): string {
     end += char.length
   }
   return whole.slice(0, end) + RESULT_CUT
-}
-
-/** The key thread `threadId`'s end is sent under: its starter's run takes it once, however often it is sent. */
-export function endKey(threadId: string): string {
-  return `sop-end:${threadId}`
 }
 
 /** Who sends ended thread `thread`'s end: the thread's run, by the thread's name. Read from its row alone, so every

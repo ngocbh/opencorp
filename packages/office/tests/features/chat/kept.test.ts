@@ -670,6 +670,50 @@ test.each([
   expect([await shown(h, sid), fake.requests().length]).toEqual([all, 2])
 })
 
+test("a person's message that quotes an SOP thread's end is theirs: the notice says it was left out", async () => {
+  const fake = await fakeLlm()
+  const { h, actor, sid } = await changing(fake)
+  const end = (name: string) =>
+    endText({ name, id: "t1", started: "started from here", how: "ended", result: "Finding 1." })
+  const failed = async (error: number, text: string) => {
+    const runs = session(h, sid).run_ids.length
+    fake.script({ error })
+    await actor.prompt(text)
+    await waitFor(() => session(h, sid).run_ids.length > runs, { what: "the fresh run" })
+    await rests(h, actor, sid)
+    return errors(h, sid).at(-1)
+  }
+  expect(await failed(400, `${end("report-1")}\n\nWhy?`)).toEndWith(`). ${LEFT_OUT}`)
+  // Even of a thread named as its sender is, and kept by a failure before.
+  expect(await failed(400, `${end(CEO)}\n\nWhy?`)).toEndWith(`). ${LEFT_OUT}`)
+  expect(await failed(500, `${end("report-1")}\n\nWhy?`)).toEndWith(`). ${KEPT}`)
+  expect(await failed(400, "rome")).toEndWith(`). ${LEFT_OUT}`)
+  fake.script({ content: "Here." })
+  await actor.prompt("and now?")
+  await waitFor(() => fake.requests().length === 5, { what: "the reply" })
+  expect(read(fake, ["Finding", "Why?", "has ended", "rome", "and now?"])).toEqual([0, 0, 0, 0, 1])
+})
+
+test("an SOP thread's result is left out whatever the thread's name, a line break in it too", async () => {
+  const fake = await fakeLlm()
+  const { h, actor, sid } = await changing(fake)
+  const names = ["two\nlines", "r (x), started from here, has ended. Its result:", "cr\rtab\t日本"]
+  for (const [n, name] of names.entries()) {
+    const runs = session(h, sid).run_ids.length
+    fake.script({ error: 400 })
+    const text = endText({ name, id: `t${n}`, started: "started from here", how: "ended", result: `Finding ${n}.` })
+    await actor.takeFromThread(text, { key: `sop-end:t${n}`, by: { kind: "run", name } })
+    await waitFor(() => session(h, sid).run_ids.length > runs, { what: "the fresh run" })
+    await rests(h, actor, sid)
+    const result = `The result of SOP thread '${name.replace(/\s+/gu, " ")}' was left out`
+    expect(errors(h, sid).at(-1)).toContain(`). ${result}: your employee reads`)
+  }
+  fake.script({ content: "Here." })
+  await actor.prompt("and now?")
+  await waitFor(() => fake.requests().length === names.length + 1, { what: "the reply" })
+  expect(read(fake, ["Finding", "Its result was left out"])).toEqual([0, names.length])
+})
+
 test.each(["worker", "office"])("a fresh run whose %s dies before its start is logged loses neither the history nor a kept message", async (dies) => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
