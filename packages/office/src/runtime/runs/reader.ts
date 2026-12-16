@@ -147,7 +147,7 @@ function openLog(path: string): number {
 /** Where a node attempt stands: `restarted` when a resume retried it before it had an outcome. */
 export type AttemptStatus = "open" | "waiting" | "succeeded" | "routed" | "expanded" | "failed" | "restarted"
 
-/** One node attempt: its start record's seq, and its outcome once there is one. */
+/** One node attempt: its start record's seq, its outcome once there is one, and an agent's model once it bound one. */
 export interface Attempt {
   seq: number
   nodeId: string
@@ -155,6 +155,8 @@ export interface Attempt {
   status: AttemptStatus
   handle: string | null
   error: string | null
+  /** The model of the latest `llm_config` step it recorded: what its model calls use. */
+  model: string | null
 }
 
 /** What the office keeps of one log: where it read up to, what the first record says, the open nodes, resume
@@ -186,8 +188,8 @@ export interface Index {
   nodes: Attempt[]
   /** Whether older attempts were trimmed from `nodes`. */
   dropped: boolean
-  /** The characters of the run id, models, node ids, handles, errors and retried ids it keeps, and an estimate of its
-   *  node kinds' size. */
+  /** The characters of the run id, models, node ids, handles, errors, attempts' models and retried ids it keeps, and an
+   *  estimate of its node kinds' size. */
   held: number
   /** The node kinds of the flow the log recorded, once asked for (see `RunLogReader.kinds`). */
   kinds?: Promise<Map<string, string> | null>
@@ -206,6 +208,10 @@ export function cost(index: Index): number {
 /** Reads the log at `path` on from `index.offset` into `index`; `resumed` is whether `index` holds an earlier read.
  *  `readOn` is the default; tests pass their own to `refresh` to act around a read. */
 export type ReadOn = (path: string, index: Index, resumed: boolean, nodeCap: number) => Promise<void>
+
+/** The step an agent records at each start once it bound its connection: its config as its model calls use it
+ *  (`effective_llm_config`). */
+const LLM_CONFIG_STEP = "llm_config"
 
 /** Records that end a node attempt, and the status each gives it. */
 const OUTCOMES: ReadonlyMap<string, AttemptStatus> = new Map([
@@ -420,6 +426,9 @@ function apply(index: Index, entry: RunLogEntry, nodeCap: number): void {
     index.held += modelChars(index.models)
   } else if (kind === "node_started") {
     started(index, seq, nodeId!, nodeCap)
+  } else if (kind === "node_step") {
+    const step = (record as { step: Record<string, unknown> }).step
+    if (step.kind === LLM_CONFIG_STEP) bound(index, nodeId!, step.effective_llm_config)
   } else if (kind === "node_expanded" && (record as { callId: string | null }).callId !== null) {
     // An agent's flow call grows the called flow beside the agent, which stays in flight.
   } else if (kind === "node_failed" && (record as { scope: string | null }).scope !== null) {
@@ -468,7 +477,7 @@ function own(s: string): string {
 /** A new open attempt of `nodeId`, replacing its earlier open one. */
 function started(index: Index, seq: number, id: string, nodeCap: number): void {
   const nodeId = own(id)
-  const attempt: Attempt = { seq, nodeId, endSeq: null, status: "open", handle: null, error: null }
+  const attempt: Attempt = { seq, nodeId, endSeq: null, status: "open", handle: null, error: null, model: null }
   index.open.delete(nodeId)
   index.open.set(nodeId, attempt)
   if (index.open.size > OPEN_CAP) index.open.delete(index.open.keys().next().value!)
@@ -477,9 +486,21 @@ function started(index: Index, seq: number, id: string, nodeCap: number): void {
   // Trimmed in batches: one removal per append would be quadratic.
   if (index.nodes.length > Math.floor(nodeCap * 11 / 10)) {
     const gone = index.nodes.splice(0, index.nodes.length - nodeCap)
-    for (const old of gone) index.held -= old.nodeId.length + (old.handle?.length ?? 0) + (old.error?.length ?? 0)
+    for (const old of gone) {
+      index.held -= old.nodeId.length + (old.handle?.length ?? 0) + (old.error?.length ?? 0) + (old.model?.length ?? 0)
+    }
     index.dropped = true
   }
+}
+
+/** Gives `nodeId`'s open attempt the model of `config`, the config its latest start bound. */
+function bound(index: Index, nodeId: string, config: unknown): void {
+  const attempt = index.open.get(nodeId)
+  if (attempt === undefined) return
+  const model = (config as { model?: unknown } | null)?.model
+  index.held -= attempt.model?.length ?? 0
+  attempt.model = typeof model === "string" && model !== "" ? own(model) : null
+  index.held += attempt.model?.length ?? 0
 }
 
 /** Ends, at seq `seq`, each open attempt of a node under `scope` (`<scope>/…`): a flow call's scope that ended. */

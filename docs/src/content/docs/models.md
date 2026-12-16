@@ -7,8 +7,8 @@ Your employees' chats run on the office's connections: the one `opencorp init` s
 covers what the office asks of a model beyond the connection itself, and how to turn it off.
 
 A run uses only its own connection: the chat's or SOP's, the office's for Auto's check, and HQ's for learning. An
-agent in a flow whose `llm_config` names another connection, or another provider, fails with a reason, so every call
-is priced and capped as the run's.
+agent in a flow whose `llm_config` names another connection, or another provider, fails the run, which says what the
+agent asked for and the connection the run may use, so every call is priced and capped as the run's.
 
 ## Reasoning summaries
 
@@ -53,9 +53,12 @@ turns reasoning summaries off until it's fixed, and the office log says why.
 
 ## Prices
 
-A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price. The price
-is the connection's own, when it lists the model, else the one [models.dev](https://models.dev) lists for the
-connection's provider. A ChatGPT subscription shows its cost at OpenAI's API price, and no cost cap counts it.
+A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price on the
+connection the call ran on, which the engine names by its id as the call finishes. The price is that connection's own,
+when it lists the model, else the one [models.dev](https://models.dev) lists for the connection's provider. A ChatGPT
+subscription shows its cost at OpenAI's API price, and no cost cap counts it. A call on a connection that has since
+been removed, or that the office can't read at that moment, costs what models.dev lists for its provider, as on a key.
+A call the engine names no connection for counts at the prices of the connection its run started on.
 
 The office ships a copy of models.dev's prices and, while it runs, refreshes it about once a day into
 `~/.opencorp/office/prices.json`. The refresh is a plain download of models.dev's public catalog and sends nothing
@@ -77,5 +80,5 @@ Prices given to `opencorp init` or `opencorp onboard` with `--provider-stdin` ar
 add a connection's prices to the file by hand. Removing a connection removes its prices.
 
 A call to a model neither the file nor models.dev lists is unpriced: it counts $0, toward the cost cap too. A chat
-whose calls are all unpriced shows a dash for its cost, and one switched to such a model partway shows what its
-priced calls cost as a floor, like `≥$0.40`. `opencorp doctor` warns about a key connection whose model has no price.
+whose calls are all unpriced shows a dash for its cost, and one switched to such a model partway shows what its priced
+calls cost as a floor, like `≥$0.40`. `opencorp doctor` warns about a key connection whose model has no price.

@@ -88,6 +88,7 @@ import { RegistryClosed, type Worker, workerEnv } from "../../runtime/worker/spa
 import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import {
   BadConnectionName,
+  type CapPrices,
   ConnectionGone,
   type Connections,
   configHash,
@@ -96,10 +97,10 @@ import {
   runsOnSubscription,
   runSecrets,
 } from "../../models/connections.ts"
-import { type CallUsage, callUsd, costCap } from "../../models/cost.ts"
+import { type CallUsage, type ChargedCall, callUsd, costCap } from "../../models/cost.ts"
 import type { Hooks } from "../../runtime/sessions/hooks.ts"
 import { capPolicy, capPolicyAt, capRoot, capRootId } from "../../runtime/sessions/cap.ts"
-import { type LlmConfig, type Price, type Provider, ProviderError } from "../../models/provider.ts"
+import { type LlmConfig, type Provider, ProviderError } from "../../models/provider.ts"
 import { mentionsReasoning, summaryOf } from "../../models/summaries.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { chatJob, perTurnModel, type RunSpec, runCodeRoot } from "./run_spec.ts"
@@ -554,6 +555,13 @@ class Pending {
   }
 }
 
+/** The id of the connection a `ModelCallFinished` names (`{name, id}`); null when it names none. */
+function calledId(connection: unknown): string | null {
+  if (typeof connection !== "object" || connection === null) return null
+  const { id } = connection as { id?: unknown }
+  return typeof id === "string" && id !== "" ? id : null
+}
+
 /** One worker: the deliveries it was given, and what its run call has shown so far. */
 class WorkerRun {
   /** The run it runs. */
@@ -566,9 +574,9 @@ class WorkerRun {
   /** The connection and model that resolved to `provider`; null for the connection's own config, on which the run
    *  takes another model of the connection as a person's `/model` action (`#modelChoice`). */
   ranOn: { name: string; model: string | null } | null = null
-  /** The prices its model calls count at toward the cost cap, by model (a model none lists counts $0, unpriced),
-   *  and whether its connection is a subscription, which pays nothing for them (`Connections.capPrices`). */
-  pricing: { prices: Readonly<Record<string, Price>>; subscription: boolean } = { prices: {}, subscription: false }
+  /** What its model calls count at toward the cost cap, by the id of the connection each ran on, read once per
+   *  connection (`#callPricing`): its start connection's as it was spawned (`#pricing`). */
+  readonly prices = new Map<string, CapPrices>()
   /** Whether the cost cap stopped it (a thread's run, or any run while its session ends). */
   capStopped = false
   /** Its job's deliveries, then each one sent to it. */
@@ -827,7 +835,7 @@ export class SessionActor implements LiveCalls {
       paths: ctx.paths,
       session: () => this.#session(),
       where: () => this.#where(),
-      charge: (runId, model, usd, subscription) => this.#chargeCheck(runId, model, usd, subscription),
+      charge: (call) => this.#chargeCheck(call),
       git: ctx.git,
       handle: session.person,
       log: (line) => this.#log(line),
@@ -3582,7 +3590,7 @@ export class SessionActor implements LiveCalls {
           connectionId: provider.id,
         })
       }
-      const pricing = await this.#pricing(name, provider)
+      const pricing = this.#pricing(provider)
       const handlers = this.#handlers(run, ask, tools, spec.memories, spec.writes?.(runId) ?? {})
       // The office may have stopped during the awaits above.
       if (this.#closed) throw stopping()
@@ -3590,7 +3598,7 @@ export class SessionActor implements LiveCalls {
       // Read before the run starts, so a token its first call refreshes away is still scrubbed from its failure.
       runSecrets(provider)
       run.ranOn = { name, model: given }
-      run.pricing = pricing
+      if (provider.id !== null && pricing !== null) run.prices.set(provider.id, pricing)
       run.seed = seed
       // Until it has what it carries (`#callEnded`), an office stop must not lose it.
       if (seed?.hold) {
@@ -3760,14 +3768,20 @@ export class SessionActor implements LiveCalls {
     return parked.worker.wait().then(() => {})
   }
 
-  /** What connection `name`'s model calls count at toward the cost cap (`Connections.capPrices`); `provider`'s own
-   *  list when the connection was removed or broke since it resolved to `provider`, a subscription still one. */
-  async #pricing(name: string, provider: Provider): Promise<WorkerRun["pricing"]> {
+  /** What the model calls of a run spawned on `provider` count at toward the cost cap, read by its connection's id
+   *  (`Connections.callPrices`); `provider`'s own list over models.dev's when that connection was removed, added
+   *  again or broke since it resolved to `provider`, a subscription still one. Null for a provider with no id. */
+  #pricing(provider: Provider): CapPrices | null {
+    if (provider.id === null) return null
+    const own = () => ({
+      prices: { ...this.#ctx.connections.catalogPrices(provider.llm_config?.provider), ...provider.prices },
+      subscription: runsOnSubscription(provider),
+    })
     try {
-      return await this.#ctx.connections.capPrices(name)
+      return this.#ctx.connections.callPrices(provider.id) ?? own()
     } catch (error) {
       if (!(error instanceof ProviderError)) throw error
-      return { prices: provider.prices, subscription: runsOnSubscription(provider) }
+      return own()
     }
   }
 
@@ -4624,8 +4638,10 @@ export class SessionActor implements LiveCalls {
     this.#trySettle("after a node event")
   }
 
-  /** Records the price of `run`'s model call (`data`, a `ModelCallFinished` with usage) and the session's cost, then
-   *  acts on the cap; a usage without token counts is logged unpriced. */
+  /** Records the price of `run`'s model call (`data`, a `ModelCallFinished` with usage) at the prices of the connection
+   *  it ran on (`#callPricing`), and the session's cost, then acts on the cap. A usage without token counts is logged
+   *  unpriced; a call that names no connection counts at the connection its run started on, logged, and is unpriced
+   *  only when the run has none. */
   #charge(run: WorkerRun, data: Record<string, unknown>): void {
     const usage = data.usage as CallUsage
     if (!Number.isFinite(usage.input_tokens) || !Number.isFinite(usage.output_tokens)) {
@@ -4633,23 +4649,65 @@ export class SessionActor implements LiveCalls {
       return
     }
     const model = typeof data.model === "string" ? data.model : null
-    const { prices, subscription } = run.pricing
-    this.#recordCall(run.runId, model, callUsd(prices, model, usage), subscription)
+    let connectionId = calledId(data.connection)
+    if (connectionId === null) {
+      this.#log(`session ${this.sessionId}: a model call names no connection; it counts at its run's own`)
+      connectionId = run.provider?.id ?? null
+    }
+    const provider = data.provider ?? run.provider?.llm_config?.provider
+    const pricing = connectionId === null ? null : this.#callPricing(run, connectionId, provider)
+    const usd = pricing === null ? null : callUsd(pricing.prices, model, usage)
+    this.#recordCall({ runId: run.runId, model, usd, subscription: pricing?.subscription ?? false, connectionId })
     this.#overCap({ charged: true })
   }
 
-  /** Records `usd`, what Auto's check's run `runId` spent on `model` (null when unpriced), as the session's, then acts
-   *  on the cap as a model call's charge does. */
-  #chargeCheck(runId: string, model: string | null, usd: number | null, subscription: boolean): void {
-    this.#recordCall(runId, model, usd, subscription)
+  /** What `run`'s model calls on the connection whose id is `id` count at, read once per run while that connection is
+   *  here, and once more when it isn't: ids are never reused. Once no connection has that id, models.dev's prices for
+   *  `provider`, as a key's, logged; the same for a call whose pricing fails, logged and read again for the next. */
+  #callPricing(run: WorkerRun, id: string, provider: unknown): CapPrices {
+    const known = run.prices.get(id)
+    if (known !== undefined) return known
+    const { connections } = this.#ctx
+    const catalog = (why: string): CapPrices => {
+      this.#log(`session ${this.sessionId}: a model call's connection ${why}; it counts at models.dev's prices`)
+      try {
+        return { prices: connections.catalogPrices(provider), subscription: false }
+      } catch (error) {
+        this.#log(`session ${this.sessionId}: models.dev's prices can't be read (${errorName(error)})`)
+        return { prices: {}, subscription: false }
+      }
+    }
+    let found: CapPrices | null
+    try {
+      found = connections.callPrices(id)
+    } catch (error) {
+      return catalog(error instanceof ProviderError ? "can't be read" : `can't be priced (${errorName(error)})`)
+    }
+    const pricing = found ?? catalog("is no longer on this office")
+    run.prices.set(id, pricing)
+    return pricing
+  }
+
+  /** Records `call`, what one of Auto's checks spent (`usd` null when unpriced), as the session's, then acts on the cap
+   *  as a model call's charge does. */
+  #chargeCheck(call: ChargedCall): void {
+    this.#recordCall(call)
     this.#post("a check's cost", () => this.#overCap({ charged: true }))
   }
 
-  /** Records one model call of run `runId` at `usd`, or at $0 as unpriced when null, and the session's cost. */
-  #recordCall(runId: string, model: string | null, usd: number | null, subscription: boolean): void {
+  /** Records one model call at `usd`, or at $0 as unpriced when null, and the session's cost. */
+  #recordCall({ runId, model, usd, subscription, connectionId }: ChargedCall): void {
     const { store } = this.#ctx
     const unpriced = usd === null
-    store.recordUsage({ sessionId: this.sessionId, runId, model: model ?? "", usd: usd ?? 0, subscription, unpriced })
+    store.recordUsage({
+      sessionId: this.sessionId,
+      runId,
+      model: model ?? "",
+      usd: usd ?? 0,
+      subscription,
+      unpriced,
+      connectionId,
+    })
     store.updateSession(this.sessionId, {
       cost: store.sessionUsageUsd(this.sessionId),
       subscription_cost: store.sessionSubscriptionUsd(this.sessionId),

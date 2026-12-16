@@ -48,6 +48,7 @@ import {
   CODED_LOOP_FLOW,
   CODED_LOOP_HELPERS,
   committed,
+  configured,
   expanded,
   failed,
   fifoAt,
@@ -469,6 +470,22 @@ test("the cost counts the ids errors and retried ids it holds", async () => {
     return started(n, String(n).padStart(4, "0") + "n".repeat(996))
   }))
   expect(cost(await refresh(many, null, { nodeCap: 5 }))).toBeLessThan(100 * 1000) // trimmed attempts no longer count
+})
+
+test("an attempt keeps the model its latest start bound, which the cost counts until the attempt is trimmed", async () => {
+  const model = "m".repeat(5000)
+  const bound = logOf(
+    runStarted(0), started(1, "a"), configured(2, "a", "x"), configured(3, "a", model), started(4, "b"),
+  )
+  const index = await refresh(bound, null)
+  expect(index.nodes.map((a) => [a.nodeId, a.model])).toEqual([["a", model], ["b", null]])
+  const plain = await refresh(logOf(runStarted(0), started(1, "a"), started(2, "b")), null)
+  expect(cost(index) - cost(plain)).toBe(5000)
+  // Trimmed, the attempt no longer counts, nor its model.
+  const log = logOf(runStarted(0), started(1, "a"), configured(2, "a", model), started(3, "b"))
+  const trimmed = await refresh(log, null, { nodeCap: 1 })
+  expect(trimmed.nodes.map((a) => a.nodeId)).toEqual(["b"])
+  expect(trimmed.held).toBe((await refresh(logOf(runStarted(0), started(1, "b")), null, { nodeCap: 1 })).held)
 })
 
 test("the lru keeps at most 128 logs", async () => {

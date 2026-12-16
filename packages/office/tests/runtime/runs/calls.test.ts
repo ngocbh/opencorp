@@ -5,12 +5,12 @@ import os from "node:os"
 import path from "node:path"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import type { AgentCallView } from "@ngocbh/yian/run"
-import { RunCall, type RunCallToolCall } from "@opencorp/protocol"
+import { OFFICE, RunCall, type RunCallToolCall } from "@opencorp/protocol"
 import { CALL_TEXT_CHARS, callAt, callWire, entryWire, nodeCalls, readCall } from "../../../src/runtime/runs/calls.ts"
 import { ApiKeyCredentials } from "@ngocbh/yian/llm_clients"
 import { Connections } from "../../../src/models/connections.ts"
-import { FakeLLM } from "../../../src/testing/fake_llm.ts"
-import { failedRun, gatedRun, interruptedRun, openaiRun, RUN_HEADER, RUN_KEY } from "./helpers.ts"
+import { FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
+import { failedRun, gatedRun, interruptedRun, openaiRun, RUN_HEADER, RUN_KEY, RUN_ORG } from "./helpers.ts"
 
 const RECORDED = "01JA1H00000000000000000C01"
 const CUT_OFF = "01JA1H00000000000000000C02"
@@ -26,9 +26,12 @@ let interrupted: string
 let failed: string
 let summarized: string
 let unsummarized: string
+/** Where the fake model the runs called listens. */
+let endpoint: string
 beforeAll(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencorp-calls-"))
   const fake = await FakeLLM.start()
+  endpoint = fake.endpoint
   try {
     gated = await gatedRun(fake, dir, RECORDED)
     interrupted = await interruptedRun(fake, dir, CUT_OFF)
@@ -52,6 +55,11 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))
 
 test("a node's calls are listed oldest first, a retried call once with its attempts", () => {
+  // The connection each call's attempt bound, as the log recorded it: its headers' names, never their values.
+  const connection = {
+    name: OFFICE, id: expect.any(String), provider: LLM_CONFIG.provider, method: "api_key", endpoint,
+    organization: null, project: null, header_names: ["x-team-token"],
+  }
   const call = (n: number, attempts: number, finish: string, tool_calls: RunCallToolCall[] = []) => ({
     node_id: "writer",
     n,
@@ -60,6 +68,7 @@ test("a node's calls are listed oldest first, a retried call once with its attem
     started_at: expect.any(String),
     attempts,
     finish,
+    connection,
     tool_calls,
   })
   // Each tool call its reply asked for, in call order: how it stands, and the step and time of its result.
@@ -86,7 +95,7 @@ test("a listed tool call held, started or not started has no result step, and an
     ({ name, callId, outcome: outcome as "ok", closed: null, startedAt: null, resultN: null, resultAt: null })
   const entry = {
     nodeId: "writer", n: 3, purpose: "chat", model: "stub", startedAt: "2026-10-20T10:00:00.000Z", attempts: 1,
-    finish: "tool_calls", toolCalls: [listed("save", "c1", "held"), listed("lookup", "c2", "pending"),
+    finish: "tool_calls", connection: null, toolCalls: [listed("save", "c1", "held"), listed("lookup", "c2", "pending"),
                                       listed("send", "c3", "not_started"), listed("wipe", "c4", "deferred")],
   }
   expect(entryWire(entry).tool_calls).toEqual([
@@ -125,6 +134,8 @@ test("a retried call shows each attempt, the failed one's error and wait", async
   expect(call.n).toBe(12)
   expect(call.attempts.map(({ n, error, retry_in }) => ({ n, kind: error?.kind ?? null, waited: retry_in !== null })))
     .toEqual([{ n: 11, kind: "incomplete", waited: true }, { n: 12, kind: null, waited: false }])
+  // Each attempt's connection, and the call's, its last attempt's.
+  expect([...call.attempts.map((attempt) => attempt.connection?.name), call.connection?.name]).toEqual([OFFICE, OFFICE, OFFICE])
   expect(call.reply).toEqual({ role: "assistant", author: null, parts: [{ type: "text", text: "Done." }] })
   expect(call.usage).toMatchObject({ input_tokens: 10, output_tokens: 5 })
   // The request carries the three results the model read.
@@ -153,10 +164,17 @@ test("a failed call names its connection, never the key or the header sent with 
   const call = await readCall(failed, "reply", 2, FOLD)
   expect(call).toMatchObject({ finish: null, reply: null })
   expect(call.attempts.map((attempt) => attempt.error !== null)).toEqual([true])
-  // Its endpoint and organization are the connection's, which Yian's view of the call leaves out.
+  // Its endpoint and organization are the connection's, which the request's settings leave out and the call names.
   expect(call.request!.params).toEqual({ provider: "openai", connection: "openai", model: "gpt-5" })
+  const connection = {
+    name: "openai", id: expect.any(String), provider: "openai", method: "api_key", endpoint, organization: RUN_ORG,
+    project: null, header_names: ["x-team-token"],
+  }
+  expect(call.connection).toEqual(connection)
+  expect(call.attempts.map((attempt) => attempt.connection)).toEqual([connection])
+  // The header's name only, in the connection's `header_names`.
   const text = JSON.stringify(call)
-  expect([text.includes(RUN_KEY), text.includes(RUN_HEADER), text.includes("x-team-token")]).toEqual([false, false, false])
+  expect([text.includes(RUN_KEY), text.includes(RUN_HEADER)]).toEqual([false, false])
 })
 
 /** A view with `over`, as yian's `agentCall` returns one. */
@@ -173,6 +191,7 @@ function view(over: Partial<AgentCallView> = {}): AgentCallView {
     toolResults: [],
     usage: null,
     finish: "stop",
+    connection: null,
     interrupted: false,
     ...over,
   }

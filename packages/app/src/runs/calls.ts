@@ -1,7 +1,14 @@
 // What the model call view says of a call: its line in a node's list and the rows of its tool calls under it, a long
 // text's fold, the office's cuts, usage, a thought the provider didn't share, and a tool call's state and the gate's
 // notes on it.
-import type { RunCall, RunCallEntry, RunCallToolCall, RunCallToolResult, RunCallUsage } from "@opencorp/protocol"
+import type {
+  RunCall,
+  RunCallConnection,
+  RunCallEntry,
+  RunCallToolCall,
+  RunCallToolResult,
+  RunCallUsage,
+} from "@opencorp/protocol"
 
 /** A long text shows its first FOLD_LINES lines, at most FOLD_CHARS characters, until "Show all". */
 export const FOLD_LINES = 12
@@ -22,19 +29,38 @@ export function finishText(finish: string | null | undefined): string {
   return Object.hasOwn(FINISHES, finish) ? FINISHES[finish]! : finish
 }
 
+/** How a connection signs in, in words; any other method as it is. */
+const METHODS: Record<string, string> = {
+  api_key: "API key",
+  subscription: "subscription",
+  ad_token: "Azure AD token",
+  none: "no sign-in",
+}
+
+/** A connection a call ran on, as the run log recorded it: "openai · API key · https://… · org-acme", its provider, how
+ *  it signs in, where its calls went, then its OpenAI organization and project when it sent them. */
+export function connectionText(connection: RunCallConnection): string {
+  const { provider, method, endpoint, organization, project } = connection
+  const how = Object.hasOwn(METHODS, method) ? METHODS[method]! : method
+  return [provider, how, endpoint, organization, project].filter((part) => part != null && part !== "").join(" · ")
+}
+
 /** A part of a listed call's line, and its tooltip. */
 export type CallPart = { text: string; title?: string }
 
 /**
- * A listed call's line in parts: "Call 2", its model, how it finished in words (its raw value the tooltip), then its
- * purpose when it isn't chat and its attempts past one. `ordinal` is its place among the node's calls, from 1: the
- * call's `n` is its step in the node, which tool results and retried attempts take too, so it only opens the call.
+ * A listed call's line in parts: "Call 2", its model and the connection it ran on (the connection's details its
+ * tooltip), how it finished in words (its raw value the tooltip), then its purpose when it isn't chat and its attempts
+ * past one. `ordinal` is its place among the node's calls, from 1: the call's `n` is its step in the node, which tool
+ * results and retried attempts take too, so it only opens the call.
  */
 export function callParts(call: RunCallEntry, ordinal: number): CallPart[] {
   const finish = call.finish ?? null
   const parts: CallPart[] = [
     { text: `Call ${ordinal}` },
-    { text: call.model },
+    call.connection == null
+      ? { text: call.model }
+      : { text: `${call.model} on ${call.connection.name}`, title: connectionText(call.connection) },
     finish === null ? { text: finishText(finish) } : { text: finishText(finish), title: finish },
   ]
   if (call.purpose !== "chat") parts.push({ text: call.purpose })
@@ -42,7 +68,7 @@ export function callParts(call: RunCallEntry, ordinal: number): CallPart[] {
   return parts
 }
 
-/** A listed call's line as text: "Call 2 · gpt-5 · replied". */
+/** A listed call's line as text: "Call 2 · gpt-5 on work · replied". */
 export const callLine = (call: RunCallEntry, ordinal: number) =>
   callParts(call, ordinal)
     .map((part) => part.text)

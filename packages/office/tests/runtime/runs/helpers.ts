@@ -59,6 +59,16 @@ export function started(seq: number, nodeId: string): Buffer {
   return line(seq, "node_started", { node_id: nodeId })
 }
 
+/** The `llm_config` step agent `nodeId` records as its start binds, its step `n`: its calls on `model`. */
+export function configured(seq: number, nodeId: string, model: string, n = 1): Buffer {
+  const config = { connection: "office", model, provider: "vllm" }
+  return line(seq, "node_step", {
+    node_id: nodeId,
+    n: BigInt(n),
+    step: { kind: "llm_config", effective_llm_config: config, layered_llm_config: null },
+  })
+}
+
 /** A value commit by `nodeId` under its own id as the key. */
 export function committed(seq: number, nodeId: string, value: unknown, kind = "object"): Buffer {
   return line(seq, "pool_commit", { node_id: nodeId, key: nodeId, kind, value })

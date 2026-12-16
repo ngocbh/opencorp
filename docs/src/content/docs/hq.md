@@ -28,8 +28,9 @@ Click a node in Overview or the Timeline to see what happened in it. The page's 
 (`?node=<seq>`), so a link opens it; a link to a node Overview hides opens in the Timeline. The node view has
 these sections:
 
-- **Metadata**: its kind (agent, code, case, loop, call, start, end, …), its status, an agent's model, and when it
-  started and how long it took. A flow call or a loop shows what it came to, as its row in Overview does.
+- **Metadata**: its kind (agent, code, case, loop, call, start, end, …), its status, the model an agent's attempt
+  ran on, and when it started and how long it took. A flow call or a loop shows what it came to, as its row in
+  Overview does.
 - **Inputs**: each input the node declares, as it was bound when the node started: a memory as the run recorded
   it, and an optional input the run wasn't given as `not given`.
 - **Model calls** for an agent, or **Route** for a case: the case it took.
@@ -49,24 +50,26 @@ these for logs up to 16 MiB.
 
 ### Model calls
 
-Click an agent node: its detail lists the node's model calls, numbered from 1, each with its
-model and how it finished (replied, asked for tools, cut off at the token limit, refused by the provider,
-interrupted or failed; hover for the finish reason Yian recorded). Under each call are the tools its reply
-asked for, each with how it stands: `ok`, `error`, `held` (waiting for approval), `pending` (it started and has
-no result yet, so it may have run), `not_started` (being checked, or waiting for a call before it), or why Yian
-closed it (`refused`, `skipped`, `interrupted`, `timed out`, `crashed`, `failed`). Click a call to
-see it rebuilt from the run log, or a tool to see the call open at that tool's result:
+Click an agent node: its detail lists the node's model calls, numbered from 1, each with its model, the connection
+it ran on (hover for its provider, sign-in and endpoint; a call the log names no connection for shows only its model)
+and how it finished (replied, asked for tools, cut off at
+the token limit, refused by the provider, interrupted or failed; hover for the finish reason Yian recorded). Under
+each call are the tools its reply asked for, each with how it stands: `ok`, `error`, `held` (waiting for approval),
+`pending` (it started and has no result yet, so it may have run), `not_started` (being checked, or waiting for a
+call before it), or why Yian closed it (`refused`, `skipped`, `interrupted`, `timed out`, `crashed`, `failed`).
+Click a call to see it rebuilt from the run log, or a tool to see the call open at that tool's result:
 
 - **Request**: the system prompt, the messages the model read (the history, your messages and tool results,
-  each with who said it), the tools it could call, and the model and its settings. The settings show the
-  provider, model, endpoint and organization the call used, never the model's key or the headers sent with it.
+  each with who said it), the tools it could call, and the model and its settings. Above it is the connection the
+  call ran on, as the run log recorded it, whatever the office's connections hold now: its name, provider, sign-in,
+  endpoint and organization, never the model's key or the values of the headers sent with it.
 - **Reply**: the model's thought, folded, and its text. OpenAI's thought is the reasoning summary the office asks
   for (see [Models](/models/#reasoning-summaries)). A thought the provider didn't share says so, with the reasoning
   tokens it cost when the provider reported them.
 - **Tool calls**: each call's arguments and result, and what the office decided for it: why it let the call
   run, a call it held for approval and who approved it, or a call it refused.
-- **Attempts**: each try, with its error and the wait before a retry, and its token usage. A reply an
-  interrupt cut says so.
+- **Attempts**: each try, with the connection it ran on, its error and the wait before a retry, and its token usage.
+  A reply an interrupt cut says so.
 
 Rebuilding a call replays the log, as a node's inputs do: late in a long chat the call view says
 `rebuilding the call from the log…` for up to half a minute, and a call opened again shows at once. A long text

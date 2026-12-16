@@ -1,7 +1,7 @@
 // An agent node's model calls in its detail, each with its tool calls nested under it, and one call rebuilt by the
-// office from the run log: the request it sent (system prompt, messages, tools, model and settings), the reply
-// (thought, text), each tool call with its arguments, the gate's notes and its result, and its attempts, usage and
-// finish. A tool call's row opens the call at that tool's result. Tool rows and thought blocks follow upstream's
+// office from the run log: the request it sent (system prompt, messages, tools, model and settings), the connection it
+// ran on, the reply (thought, text), each tool call with its arguments, the gate's notes and its result, and its
+// attempts (each with its connection), usage and finish. A tool call's row opens the call at that tool's result. Tool rows and thought blocks follow upstream's
 // session UI (its BasicTool and ThoughtRow), and a long text folds to its head until "Show all", as its tall diffs do.
 import type {
   RunCall,
@@ -30,8 +30,8 @@ import {
 } from "solid-js"
 import { useOffice } from "../data/office"
 import {
-  argsLine, callParts, cutAt, finishText, foldedHead, gateLines, outcomeText, pointer, reasoningShown, seconds,
-  toolLine, toolState, usageText, wentWrong,
+  argsLine, callParts, connectionText, cutAt, finishText, foldedHead, gateLines, outcomeText, pointer, reasoningShown,
+  seconds, toolLine, toolState, usageText, wentWrong,
 } from "./calls"
 import { untilLoaded } from "./loaded"
 import { pretty, ReadError } from "./node"
@@ -216,6 +216,16 @@ function CallBody(props: { call: RunCall; model: string; tool?: string }) {
       <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
         <dt class={MUTED}>Model</dt>
         <dd class="font-mono">{request()?.model ?? props.model}</dd>
+        <Show when={props.call.connection}>
+          {(c) => (
+            <>
+              <dt class={MUTED}>Connection</dt>
+              <dd class="wrap-anywhere">
+                <span class="font-mono">{c().name}</span> <span class={MUTED}>{connectionText(c())}</span>
+              </dd>
+            </>
+          )}
+        </Show>
         <dt class={MUTED}>Finish</dt>
         <dd>
           <span title={props.call.finish ?? undefined}>{finishText(props.call.finish)}</span>
@@ -290,6 +300,14 @@ function CallBody(props: { call: RunCall; model: string; tool?: string }) {
                   <span class={MUTED}>
                     {clock(attempt.started_at)} → {clock(attempt.finished_at)}
                   </span>
+                  <Show when={attempt.connection}>
+                    {(c) => (
+                      <span class={MUTED} title={connectionText(c())}>
+                        {" "}
+                        on <span class="font-mono">{c().name}</span>
+                      </span>
+                    )}
+                  </Show>
                 </div>
                 <Show when={attempt.error}>
                   {(e) => (

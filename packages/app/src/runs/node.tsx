@@ -4,7 +4,7 @@
 // up to the node (seconds on a long run), comes after with Inputs and typed Outputs, a loading row meanwhile. A model
 // call or a whole value opens in its place. Beside the Timeline on a desktop (or over its whole width, expanded); a
 // modal sheet over everything on a phone.
-import type { RunDetail, RunNode, RunNodeDetail, RunNodeValue, RunNodeView } from "@opencorp/protocol"
+import type { RunNode, RunNodeDetail, RunNodeValue, RunNodeView } from "@opencorp/protocol"
 import ArrowLeft from "lucide-solid/icons/arrow-left"
 import Maximize2 from "lucide-solid/icons/maximize-2"
 import Minimize2 from "lucide-solid/icons/minimize-2"
@@ -25,7 +25,7 @@ import { useOffice } from "../data/office"
 import { CallList, CallView, type OpenedCall } from "./call"
 import type { LiveCall } from "./live"
 import { untilLoaded } from "./loaded"
-import { handleText, staticPath } from "./timeline"
+import { handleText } from "./timeline"
 import { duration, nodeOutputs, preview, READING, shownWhole, workOf, type WorkKind } from "./values"
 
 const MUTED = "text-neutral-500 dark:text-neutral-400"
@@ -192,7 +192,6 @@ export function NodeDetail(props: {
   id?: string
   runId: string
   node: RunNode
-  detail: RunDetail
   /** Whether it's a sheet over everything (a phone), so a modal dialog. */
   modal: boolean
   onClose: () => void
@@ -313,7 +312,8 @@ export function NodeDetail(props: {
   }
   const outputs = () => nodeOutputs(detail()?.outputs, view()?.outputs, viewLoading())
   const kind = () => props.node.kind ?? view()?.kind ?? null
-  const model = () => detail()?.model ?? props.detail.models?.[staticPath(props.node.node_id)]
+  // The model its attempt bound: none until it binds one, never the run start's, which a /model may have changed.
+  const model = () => detail()?.model ?? undefined
   const handle = () => detail()?.node.handle ?? props.node.handle ?? null
   const took = () => duration(detail()?.started_at, detail()?.ended_at)
   const work = () => {

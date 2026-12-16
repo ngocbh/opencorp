@@ -1,12 +1,13 @@
 /**
  * A run's AGENT model calls for Run Logs, read with yian's reader: `agentCalls` lists them, each with how its reply's
- * tool calls stand, and `agentCall` rebuilds one (its request, attempts, reply and tool results). Yian's view becomes the protocol's shape here: ints as JSON numbers,
- * the provider data beside a message left out, a media part named by its type, and each string longer than
- * CALL_TEXT_CHARS cut with "…" and named in `cut`. Nothing is scrubbed: the view holds what the run log records, and
- * yian leaves the key, headers and connection out of the model config.
- */
+ * tool calls stand, and `agentCall` rebuilds one (its request, attempts, reply and tool results). Yian's view becomes
+ * the protocol's shape here: ints as JSON numbers, the provider data beside a message left out, a media part named by
+ * its type, and each string longer than CALL_TEXT_CHARS cut with "…" and named in `cut`. Nothing is scrubbed: the view
+ * holds what the run log records, and yian leaves the key and the headers' values out of the model config and of the
+ * connection each attempt used, which it reads from the log, never from the office's connections now. */
 import {
   agentCall,
+  type AgentCallConnection,
   type AgentCallEntry,
   type AgentCallUsage,
   type AgentCallView,
@@ -14,7 +15,14 @@ import {
   type Message,
   type MessagePart,
 } from "@ngocbh/yian/run"
-import type { RunCall, RunCallEntry, RunCallMessage, RunCallPart, RunCallUsage } from "@opencorp/protocol"
+import type {
+  RunCall,
+  RunCallConnection,
+  RunCallEntry,
+  RunCallMessage,
+  RunCallPart,
+  RunCallUsage,
+} from "@opencorp/protocol"
 import { DEPTH_CAP, type FoldOptions } from "./reader.ts"
 
 /** The most UTF-16 code units of one string a call shows; a longer one is cut with "…" and named in `cut`. */
@@ -57,6 +65,7 @@ export function entryWire(call: AgentCallEntry): RunCallEntry {
     started_at: call.startedAt,
     attempts: call.attempts,
     finish: call.finish,
+    connection: connectionWire(call.connection),
     tool_calls: call.toolCalls.map((tool) => ({
       name: tool.name,
       call_id: tool.callId,
@@ -96,6 +105,7 @@ export function callWire(view: AgentCallView): RunCall {
     digest_mismatch: view.digestMismatch,
     attempts: view.attempts.map((attempt) => ({
       n: attempt.n,
+      connection: connectionWire(attempt.connection),
       started_at: attempt.startedAt,
       first_token_at: attempt.firstTokenAt,
       finished_at: attempt.finishedAt,
@@ -118,10 +128,18 @@ export function callWire(view: AgentCallView): RunCall {
     })),
     usage: usageWire(view.usage),
     finish: view.finish,
+    connection: connectionWire(view.connection),
     interrupted: view.interrupted,
   }
   const cut: string[] = []
   return { ...(plain(call, "", cut, 0) as Omit<RunCall, "cut">), cut }
+}
+
+/** The connection a call's attempt used, as the log recorded it, in the protocol's words. */
+function connectionWire(connection: AgentCallConnection | null): RunCallConnection | null {
+  if (connection === null) return null
+  const { name, id, provider, method, endpoint, organization, project, headerNames } = connection
+  return { name, id, provider, method, endpoint, organization, project, header_names: [...headerNames] }
 }
 
 /** Token counts in the protocol's words. */

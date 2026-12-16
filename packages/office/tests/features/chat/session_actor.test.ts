@@ -51,6 +51,7 @@ import {
   PICK,
   TIMED_CHAT,
   asleep,
+  callFinished,
   capGate,
   capItem,
   card,
@@ -3981,8 +3982,7 @@ function countStops(scripted: ScriptedWorker): () => number {
 
 /** `scripted`'s run finishes a model call of `tokens` input tokens: $`tokens` at `PRICES`. */
 function modelCall(scripted: ScriptedWorker, tokens: number): void {
-  const usage = { input_tokens: tokens, output_tokens: 0 }
-  scripted.handlers.event(scripted.worker, { type: "event", name: "ModelCallFinished", data: { model: "stub", usage } })
+  callFinished(scripted, "stub", { input_tokens: tokens, output_tokens: 0 })
 }
 
 /** The `error` frame of a run the office's stop cut short. */
@@ -4324,8 +4324,7 @@ test("a model call's cache reads are charged at the cache read rate", async () =
   const actor = makeActor(o, sid)
   await actor.start()
   const first = workers[0]!
-  const usage = { input_tokens: 10, output_tokens: 0, cache_read_tokens: 8, cache_creation_tokens: null }
-  first.handlers.event(first.worker, { type: "event", name: "ModelCallFinished", data: { model: "stub", usage } })
+  callFinished(first, "stub", { input_tokens: 10, output_tokens: 0, cache_read_tokens: 8, cache_creation_tokens: null })
   await waitFor(() => session(o, sid).cost > 0, { what: "the charge" })
   expect(session(o, sid).cost).toBeCloseTo(2.8, 9)
 })
@@ -4338,8 +4337,7 @@ test("a model call with no token counts is logged unpriced", async () => {
   const actor = makeActor(o, sid)
   await actor.start()
   const first = workers[0]!
-  const usage = { input_tokens: "6", output_tokens: null }
-  first.handlers.event(first.worker, { type: "event", name: "ModelCallFinished", data: { model: "stub", usage } })
+  callFinished(first, "stub", { input_tokens: "6", output_tokens: null })
   await waitFor(() => o.logs.some((line) => line.includes("unpriced")), { what: "the log line" })
   expect(session(o, sid).cost).toBe(0)
 })

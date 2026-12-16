@@ -20,6 +20,7 @@ import {
   CODED_LOOP_HELPERS,
   chatLog,
   committed,
+  configured,
   expanded,
   failed,
   MEMORY_FLOW,
@@ -362,6 +363,18 @@ test("a failed node has its error and traceback whole, and no outputs", async ()
   expect([d.node.status, d.node.end_seq, d.outputs]).toEqual(["failed", 3, []])
   expect(d.failure).toEqual({ message: "AuthError: 401", traceback: "Traceback", cut: [], size: null })
   expect(d.ended_at).toBe("2026-10-20T10:00:00.000Z")
+})
+
+test("an agent's model is the one its attempt bound, not the run start's; none until it binds one", async () => {
+  const { office, sock } = await servedNodes()
+  // The run started with chat/reply on stub; its first turn's reply bound stub-2, and its next hasn't bound yet.
+  const log = Buffer.concat([
+    runStarted(0), startCommitted(1), started(2, "chat#0/reply"), configured(3, "chat#0/reply", "stub-2"),
+    started(4, "chat#1/reply"),
+  ])
+  const runId = place(office, log)
+  expect((await detail(sock, runId, "chat#0/reply")).model).toBe("stub-2")
+  expect((await detail(sock, runId, "chat#1/reply")).model).toBeNull()
 })
 
 test("an open and a restarted attempt have no end, outputs or failure; a synthetic value shows as committed", async () => {
