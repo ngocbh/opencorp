@@ -177,7 +177,7 @@ export type RunNodeFailure = z.input<typeof RunNodeFailure>
 export const RunNodeDetail = z.strictObject({
   node: RunNode,
   /** The model an agent's attempt bound as it started (its latest start's, once woken), which its calls use; null
-   *  for any other node, and for an agent until it binds one. */
+   *  for any other node, for an agent until it binds one, and for a start an interrupt ended as it only replayed. */
   model: z.string().nullable().default(null),
   /** When its start record was written. */
   started_at: Timestamp.nullable().default(null),

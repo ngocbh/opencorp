@@ -804,7 +804,8 @@ test("run logs of an older schema warn, saying how many and how to start clean; 
       `3 run logs in ${paths.runs} use run-log schema ${SCHEMA - 3} or ${SCHEMA - 1}, older than the ${SCHEMA} this` +
       " office reads, so Run Logs can't show them and their sessions start over without that history. There's no" +
       " migration while OpenCorp isn't deployed: to start clean, re-initialise the office (`opencorp offboard`, then" +
-      " `opencorp init`, or `opencorp onboard --from URL` for a company you pushed)",
+      " `opencorp onboard` for a company it kept, `opencorp onboard --from URL` for one you pushed, or" +
+      " `opencorp init` for a new one)",
   })
   const names = found.map((c) => c.name)
   expect(names.slice(names.indexOf("runs"), names.indexOf("runs") + 4)).toEqual(["runs", "sessions", "run logs", "service"])
@@ -823,7 +824,7 @@ test("a schema 39 log, whose run start names a parent, is older and says to star
   const check = byName(await runChecks(dir, paths))["run logs"]!
   expect(check.status).toBe("warn")
   expect(check.detail).toStartWith(`1 run log in ${paths.runs} uses run-log schema 39, older than the ${SCHEMA} this`)
-  expect(check.detail).toContain("to start clean, re-initialise the office (`opencorp offboard`, then `opencorp init`")
+  expect(check.detail).toContain("to start clean, re-initialise the office (`opencorp offboard`, then `opencorp onboard`")
 })
 
 test("run logs of a later schema than this office reads warn, saying how many and to update OpenCorp", async () => {
@@ -855,7 +856,7 @@ test("run logs of a later schema than this office reads warn, saying how many an
   expect(both.status).toBe("warn")
   expect(both.detail).toStartWith(`1 run log in ${paths.runs} uses run-log schema ${SCHEMA - 1}, older than`)
   expect(both.detail).toContain(
-    `opencorp onboard --from URL\` for a company you pushed). 2 run logs in ${paths.runs} use run-log schema`,
+    `opencorp init\` for a new one). 2 run logs in ${paths.runs} use run-log schema`,
   )
   expect(both.detail).toEndWith("update OpenCorp: run install.sh again, then `opencorp restart`")
 })
@@ -979,8 +980,9 @@ test("files an older opencorp left are named, with how to start clean", async ()
     status: "warn",
     detail:
       `an older OpenCorp left ${[...old, path.join(paths.home, "hq", "auth.json")].join(", ")}, which this one ` +
-      "doesn't read and which may hold keys; re-initialise the office (`opencorp offboard`, then `opencorp init`, " +
-      "or `opencorp onboard --from URL` for a company you pushed), then add your keys again and sign in to ChatGPT again",
+      "doesn't read and which may hold keys; re-initialise the office (`opencorp offboard`, then `opencorp onboard` " +
+      "for a company it kept, `opencorp onboard --from URL` for one you pushed, or `opencorp init` for a new one), " +
+      "then add your keys again and sign in to ChatGPT again",
   })
   // What it reads is fine.
   expect(got.provider!.status).toBe("ok")

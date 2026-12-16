@@ -28,6 +28,7 @@ import {
   stopToTopUp,
   WHO,
 } from "../../../src/features/setup/onboard.ts"
+import { offboard } from "../../../src/features/setup/offboard.ts"
 import * as fallback from "../../../src/runtime/service/fallback.ts"
 import { launch } from "../../../src/runtime/service/launch.ts"
 import { OnboardError, TRIES, TtyPrompter } from "../../../src/features/setup/prompts.ts"
@@ -163,6 +164,20 @@ test("an existing company without an identity suggests login", async () => {
     "Step 3 of 4: Model",
     "Step 4 of 4: Office",
   ])
+})
+
+test("onboard alone sets an office up again on a company offboard kept", async () => {
+  const dir = tempDir()
+  const home = path.join(dir, "home")
+  const root = await company(home)
+  await onboardRunning(dir, home)
+  // Nothing in it is pushed, so offboard removes the office only.
+  await offboard(home, new Script(), { yes: true, host: makeHost(dir, new Runner()), environ: ownerEnv(tempDir()) })
+  expect(fs.readdirSync(home)).toEqual(["company"])
+  const said = await onboardRunning(dir, home)
+  expect(said).toContain(`Company repo: up to date at ${fs.realpathSync(root)}`)
+  expect(fs.existsSync(storePath(path.join(home, "office")))).toBe(true)
+  expect(said.at(-1)).toBe("Done. Run `opencorp` in a project folder to talk to your team.")
 })
 
 test("onboard saves no provider whose model doesnt answer", async () => {

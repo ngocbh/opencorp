@@ -7,7 +7,7 @@ import path from "node:path"
 import { Worker } from "node:worker_threads"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { FileMemory } from "@ngocbh/yian"
-import { type RunEvent, RunNodeDetail, type RunNodeValue, RunNodeView } from "@opencorp/protocol"
+import { RunCallList, type RunEvent, RunNodeDetail, type RunNodeValue, RunNodeView } from "@opencorp/protocol"
 import type { Office } from "../../../src/server/office.ts"
 import { Replays } from "../../../src/runtime/runs/replays.ts"
 import { RunLogs } from "../../../src/runtime/runs/service.ts"
@@ -23,6 +23,7 @@ import {
   configured,
   expanded,
   failed,
+  freedRun,
   MEMORY_FLOW,
   realRun,
   REPLY_FLOW,
@@ -31,6 +32,8 @@ import {
   startCommitted,
   started,
   succeeded,
+  waiting,
+  woken,
 } from "../../runtime/runs/helpers.ts"
 import { session } from "../../runtime/store/helpers.ts"
 import { CEO, makeOffice, type Reply, replayed, request, served } from "../helpers.ts"
@@ -375,6 +378,32 @@ test("an agent's model is the one its attempt bound, not the run start's; none u
   const runId = place(office, log)
   expect((await detail(sock, runId, "chat#0/reply")).model).toBe("stub-2")
   expect((await detail(sock, runId, "chat#1/reply")).model).toBeNull()
+})
+
+test("a start that only replays, ended by an interrupt, names no model, never another attempt's; its calls name theirs", async () => {
+  const { office, sock } = await servedNodes()
+  const runId = place(office, await freedRun(fake, tempDir(), "01JA1H00000000000000000C06"))
+  const page = (await get(sock, `/runs/${runId}/nodes`)).json() as { nodes: { seq: number; node_id: string }[] }
+  const seqs = page.nodes.filter((n) => n.node_id === "reply").map((n) => n.seq)
+  const details = await Promise.all(
+    seqs.map(async (seq) => RunNodeDetail.parse((await get(sock, `/runs/${runId}/nodes/${seq}`)).json())),
+  )
+  // Newest first: the start the interrupt ended, then the one the host stopped, which called the model.
+  expect(details.map((d) => [d.node.status, d.model])).toEqual([["succeeded", null], ["restarted", "stub"]])
+  const { calls } = RunCallList.parse((await get(sock, `/runs/${runId}/calls?node=reply`)).json())
+  expect(calls.map((call) => [call.model, call.connection?.name, call.attempts])).toEqual([["stub", "work", 1]])
+})
+
+test("an agent woken by an interrupt keeps the model its attempt bound before it waited", async () => {
+  const { office, sock } = await servedNodes()
+  // The start that ends it only replays, so it records no `llm_config` step of its own.
+  const log = Buffer.concat([
+    runStarted(0), startCommitted(1), started(2, "chat#0/reply"), configured(3, "chat#0/reply", "stub-2"),
+    waiting(4, "chat#0/reply"), woken(5, "chat#0/reply"), committed(6, "chat#0/reply", {}),
+    succeeded(7, "chat#0/reply", 6),
+  ])
+  const d = await detail(sock, place(office, log), "chat#0/reply")
+  expect([d.node.status, d.model]).toEqual(["succeeded", "stub-2"])
 })
 
 test("an open and a restarted attempt have no end, outputs or failure; a synthetic value shows as committed", async () => {

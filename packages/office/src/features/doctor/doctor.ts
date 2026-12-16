@@ -274,11 +274,13 @@ async function companyCheck(paths: OfficePaths, running: boolean): Promise<Check
   }
 }
 
-/** How to start clean when the office holds what an older OpenCorp left: there's no migration while OpenCorp isn't
- *  deployed. */
-const REINIT =
-  "re-initialise the office (`opencorp offboard`, then `opencorp init`, or `opencorp onboard --from URL` for a " +
-  "company you pushed), then add your keys again and sign in to ChatGPT again"
+/** How to start clean: plain onboard sets the office up again on a company offboard kept, which init refuses. */
+const START_CLEAN =
+  "`opencorp offboard`, then `opencorp onboard` for a company it kept, `opencorp onboard --from URL` for one you " +
+  "pushed, or `opencorp init` for a new one"
+
+/** What to do when the office holds what an older OpenCorp left: there's no migration while OpenCorp isn't deployed. */
+const REINIT = `re-initialise the office (${START_CLEAN}), then add your keys again and sign in to ChatGPT again`
 
 /** The files an older OpenCorp kept logins in, which this one never reads and which may still hold a key or a
  *  sign-in: in office/connections each connection's file and sign-in and the default's pointer, and in hq the learning
@@ -578,7 +580,7 @@ export function runLogsCheck(runs: string): Check | null {
     parts.push(
       `${logs}, older than the ${SCHEMA} this office reads, so Run Logs can't show ${it} and ${its} over without` +
         " that history. There's no migration while OpenCorp isn't deployed: to start clean, re-initialise the office" +
-        " (`opencorp offboard`, then `opencorp init`, or `opencorp onboard --from URL` for a company you pushed)",
+        ` (${START_CLEAN})`,
     )
   }
   if (newer.size) {

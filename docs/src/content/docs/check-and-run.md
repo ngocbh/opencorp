@@ -20,16 +20,21 @@ when any check fails. On a terminal the marks are coloured, unless `NO_COLOR` is
 Yian reads only the run-log schema it writes, 48 in this OpenCorp, so an update can leave run logs the
 office can't read, and doctor warns how many there are. The office still starts: Run Logs names such a
 log's schema but can't show it, and its session starts over at its next message, without that history.
-There's no migration, so a company whose logs are of schema 47 or earlier starts clean: run
-`opencorp offboard`, then `opencorp init`, or `opencorp onboard --from URL` for a company you pushed. Going back to an older OpenCorp leaves logs
-of a later schema, which doctor counts too: update OpenCorp (run the installer again), then
-`opencorp restart`, and the office reads them again.
+There's no migration, so a company whose logs are of schema 47 or earlier starts clean. Run
+`opencorp offboard`, then:
+
+- `opencorp onboard` for a company offboard kept, because some of its work isn't pushed;
+- `opencorp onboard --from URL` for a company you pushed;
+- `opencorp init` for a new company.
+
+Going back to an older OpenCorp leaves logs of a later schema, which doctor counts too: update OpenCorp
+(run the installer again), then `opencorp restart`, and the office reads them again.
 
 The office keeps every model connection, with its key or ChatGPT sign-in, in one file,
 `office/connections/auth.json`, and `opencorp hq` keeps the learning model's in
 `hq/connections/auth.json`. An older OpenCorp kept them in other files, which this one doesn't
 read; doctor names any left behind. To move on, start clean as above, then add your keys again
-(`opencorp init` asks for the office's, `/connect` adds the others) and sign in to ChatGPT again.
+(`opencorp init` and `opencorp onboard` ask for the office's, `/connect` adds the others) and sign in to ChatGPT again.
 Delete the old files: they may still hold a key.
 
 A sign-in is checked in a `.pending-` folder beside the store before it's saved. One that a crash
@@ -37,7 +42,7 @@ cut off leaves its folder, with the key or tokens in it. The office removes thes
 and `opencorp hq` removes hq's; doctor names any it finds, and they're safe to delete.
 
 Your company repo keeps its own copy of the flows your employees' chats run, in `shared/flows/`, as `opencorp init`
-wrote them; an update doesn't change them. To take an update's flows, start clean as above, or copy
+wrote them; an update doesn't change them. To take an update's flows, start a new company as above, or copy
 `packages/office/src/company/template/shared/flows/` from OpenCorp's repo into your company repo and commit them. A
 chat on flows whose `model` input takes no connection keeps the model it started on, and `/model` is refused. "Chat
 about this", the profile manager and an employee's answer to another employee run OpenCorp's own flows, which an update
