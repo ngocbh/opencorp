@@ -329,17 +329,14 @@ test("with no cost cap set, a chat that spends past $5 holds no note: its comman
   expect(notes(o, sid)).toHaveLength(1)
 })
 
-/** The office goes away while `actor`'s worker runs, as its stop does: the worker is let go without stopping its run
- *  (`detach`), then the actor closes, its shells with it. Returns a new actor over the session, not yet restored. */
+/** The office goes away while `actor`'s worker runs, as its stop does: its registry starts no more workers and lets the
+ *  worker go without stopping its run (`detach`), then the actor closes, its shells with it. Returns a new actor over
+ *  the session on a new registry, as the next office has, not yet restored. */
 async function shutDown(o: ChatOffice, actor: SessionActor): Promise<SessionActor> {
-  const worker = o.registry.get(actor.sessionId)
-  if (worker !== undefined) {
-    await worker.detach()
-    await worker.wait(10_000)
-  }
-  actor.close()
-  await waitFor(() => o.registry.get(actor.sessionId) === undefined, { what: "the worker to exit" })
-  return makeActor(o, actor.sessionId)
+  // Closed whole: a job the actor still runs, such as a switch's, could start a worker after this one's exit.
+  await o.registry.closeAll(undefined, { detach: true })
+  await actor.close()
+  return makeActor(o, actor.sessionId, { workers: o.newRegistry() })
 }
 
 test("an office restart mid-reply lets the run go unstopped: it resumes once, its call re-attaches, and never runs twice", async () => {
