@@ -2066,15 +2066,18 @@ export class SessionActor implements LiveCalls {
    * `404 not_found` for an id that names no send of `by`'s to the run (another run's, another person's, an
    * instrument's note, or none), then `409 already_read`, and `409 already_withdrawn` for one taken back or being taken
    * back now. `422 refused` when the run is over, which takes no withdraw: a failed one, or the one before a fresh run
-   * that never started, whose messages still show. Refused as a message is for a session that isn't live.
+   * that never started, or that doesn't have them all yet, whose messages still show. Refused as a message is for a
+   * session that isn't live.
    */
   #ownUnread(messageId: string, by: string): Own {
     const session = this.#live()
     const at = messageId.lastIndexOf(":")
     const [runId, digits] = [messageId.slice(0, at), messageId.slice(at + 1)]
     const seq = /^[0-9]{1,15}$/.test(digits) ? Number(digits) : 0
-    const shown = shownRuns(this.#ctx.store, this.#ctx.paths.runs, session, nothingHeld()).at(-1)
-    const send = at > 0 && runId === shown && seq > 0 ? this.#ctx.transcript.send(runId, seq) : null
+    const { seed } = this.#held()
+    const shown = [shownRuns(this.#ctx.store, this.#ctx.paths.runs, session, nothingHeld()).at(-1)]
+    if (seed?.rest) shown.push(seed.from)
+    const send = at > 0 && shown.includes(runId) && seq > 0 ? this.#ctx.transcript.send(runId, seq) : null
     if (send === null || send.by !== by) throw noSuchSend()
     if (send.state === "read") throw alreadyRead()
     const found = { messageId, runId, seq, inbox: send.inbox }

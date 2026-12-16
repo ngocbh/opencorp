@@ -510,6 +510,78 @@ test.each([
   expect([fake.requests().length, await said()]).toEqual([asked, ["rome", ...cities]])
 })
 
+/** A chat whose run can't go on after an office start, five messages queued behind its reply to `rome`, and whose fresh
+ *  run's worker then dies with only some of them moved; `now` runs at that death. */
+async function halfMoved(now: (h: HarnessOffice, sid: string) => void) {
+  const fake = await fakeLlm()
+  const { h, actor: first, sid, change } = await changing(fake)
+  fake.script({ content: "lost", hold: true }, ...Array.from({ length: 4 }, (_, n) => ({ content: `Reply ${n}.` })))
+  const all = ["rome", ...Array.from({ length: 5 }, (_, n) => `city-${n}`)]
+  await first.prompt("rome")
+  await fake.waitForRequests(1)
+  for (const city of all.slice(1)) await first.queue(city)
+  first.close()
+  cut(h, sid, change)
+  const had = killReading(h, all, () => now(h, sid))
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+  const actor = makeActor(h, sid)
+  await actor.restore()
+  await waitFor(() => had() !== null, { what: "the fresh run to read its first message" })
+  await waitFor(() => !actor.hasWorker, { what: "its worker to exit" })
+  expect(had()).toBeLessThan(all.length)
+  return { fake, h, sid, actor, all }
+}
+
+/** What chat `sid` shows of its people's messages, whole and in its newest page: each one's text, and its state. */
+async function states(h: HarnessOffice, sid: string): Promise<[string, string][]> {
+  const of = (messages: Awaited<ReturnType<typeof h.harness.messages>>) =>
+    messages.flatMap((m): [string, string][] => {
+      const [part] = m.parts
+      if (m.role !== "user" || part?.type !== "text") return []
+      return [[part.text, m.not_sent ? "not sent" : m.unread ? "unread" : "read"]]
+    })
+  const whole = of(await h.harness.messages(sid))
+  expect(of((await h.harness.messagesPage(sid, 50, null))!.messages)).toEqual(whole)
+  return whole
+}
+
+test("a chat that fails as its messages move still shows those its run doesn't have, unread", async () => {
+  const { h, sid, actor, all } = await halfMoved((h) => {
+    const spawn = h.registry.spawn.bind(h.registry)
+    h.registry.spawn = async (...args) => {
+      const worker = await spawn(...args)
+      process.kill(-worker.pgid, "SIGKILL")
+      return worker
+    }
+  })
+  await waitFor(() => status(h, sid) === "failed" && !actor.hasWorker, { what: "the failure" })
+  const seen = await states(h, sid)
+  expect(seen.map(([text]) => text)).toEqual(all)
+  expect([seen[1]![1], seen.at(-1)![1]]).toEqual(["read", "unread"])
+})
+
+test.each(["raised", "ended"])("over the cost cap, a chat shows the messages its run doesn't have yet, until the cap is raised or the chat ends [%s]", async (then) => {
+  const { fake, h, sid, actor, all } = await halfMoved((h, sid) => void h.store.updateSession(sid, { cost: 6 }))
+  await waitFor(() => status(h, sid) === "waiting", { what: "the cap" })
+  const before = await states(h, sid)
+  expect(before.map(([text]) => text)).toEqual(all)
+  expect([before[1]![1], before.at(-1)![1]]).toEqual(["read", "unread"])
+  const last = (await h.harness.messages(sid)).at(-1)!
+  await expect(actor.withdraw(last.id, { by: CEO })).rejects.toMatchObject({ status: 422, code: "refused" })
+  if (then === "ended") {
+    await actor.end()
+    await waitFor(() => status(h, sid) === "ended", { what: "the end" })
+    expect(await states(h, sid)).toEqual(before.map(([text, state]) => [text, state === "unread" ? "not sent" : state]))
+    return
+  }
+  await actor.setCostCap(10_000)
+  const asked = () => JSON.stringify(fake.requests().at(-1)!.messages)
+  await waitFor(() => asked().includes(all.at(-1)!), { what: "the last reply" })
+  await rests(h, actor, sid)
+  expect(read(fake, all)).toEqual(all.map(() => 1))
+  expect(await states(h, sid)).toEqual(all.map((text) => [text, "read"]))
+})
+
 test.each([
   ["no worker took", false],
   ["its worker took", true],
