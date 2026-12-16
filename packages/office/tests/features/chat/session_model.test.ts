@@ -7,7 +7,7 @@ import { modelProblem } from "../../../src/models/check.ts"
 import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
 import { type Lister, TIMED_OUT, ownModels } from "../../../src/models/models.ts"
-import { goneNote, type SessionActor, reboundNote, refusedKey, reloginNote } from "../../../src/features/chat/session_actor.ts"
+import { goneNote, type SessionActor, reboundNote, refusedKey, reloginNote, stuckNote } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { REBIND_REFUSED } from "../../../src/runtime/runs/outcomes.ts"
@@ -22,7 +22,6 @@ import {
   breakConnection,
   type CalledConnection,
   callFinished,
-  CHAT_FLOW,
   type ChatOffice,
   card,
   chatOffice,
@@ -31,6 +30,7 @@ import {
   LAN,
   makeActor,
   makeHarness,
+  MODELLESS_CHAT_FLOW,
   newSession,
   noWorkersLeft,
   REFRESH,
@@ -50,17 +50,6 @@ import {
 
 setDefaultTimeout(60_000)
 afterAll(noWorkersLeft)
-
-/** The template's side chat flow, by repo path. */
-
-/** The template's chat flow as a company's copy of an older template has it: it takes no `model` input. */
-const MODELLESS_CHAT_FLOW = [
-  ["  model: !Optional(Model) null  # the replies' connection and model; the office passes it\n", ""],
-  ["      model: ${input.model}\n    while", "      model: !Optional(Model) null\n    while"],
-].reduce((flow, [from, to]) => {
-  if (flow.split(from!).length !== 2) throw new Error(`the chat flow no longer holds ${JSON.stringify(from)} once`)
-  return flow.replace(from!, to!)
-}, CHAT_FLOW)
 
 /** The `/model` actions run `runId`'s log holds, in send order: each one's key and the model it chose. */
 function modelActions(h: { office: { paths: { runs: string } } }, runId: string): [string, string][] {
@@ -1270,17 +1259,14 @@ test("a session that fails before its fresh run starts leaves no card of the run
   const h = await makeHarness(fake)
   fake.script(ASK_QUESTION)
   const { s, q } = await asking(h)
-  await relogin(h, fake)
-  // The answer's run call finds its run can't move to the new login, so a fresh run replaces it, whose worker never
-  // starts; nor does the worker of the one End starts in its place.
-  h.afterSpawn(() => h.afterSpawn(() => h.failNextSpawn()))
-  await h.harness.answer(q.id, "A", "option")
-  await waitFor(() => h.logs.some((line) => line.includes("a worker can't start")), { what: "the fresh run to fail" })
+  // A fresh run replaces a run whose log is gone. Its worker never starts; nor does that of the one End starts.
+  fs.rmSync(path.join(h.office.paths.runs, s.run_ids[0]!, "log.jsonl"))
+  h.failNextSpawn()
+  expect(await rejection(h.harness.answer(q.id, "A", "option"))).toMatchObject({ status: 409, code: "not_open" })
   h.failNextSpawn()
   await rejection(h.harness.end(s.id))
   expect([status(h, s.id), h.store.getSession(s.id)!.run_ids.length]).toEqual(["failed", 3])
-  // The old run took the answer, which closed its question, before it stopped on the name.
-  expect(h.store.getQuestion(q.id)!.status).toBe("consumed")
+  expect(h.store.getQuestion(q.id)!.status).toBe("stale")
 })
 
 test("an answer after the connection was saved again goes to its run, which moves to the new key", async () => {
@@ -1297,9 +1283,53 @@ test("an answer after the connection was saved again goes to its run, which move
   expect(errors(h, s.id)).toEqual([])
 })
 
-test("a chat whose connection was added again as another kind of login goes on in a fresh run, its note saying why", async () => {
+test("a chat whose connection was added again as another kind of login goes on in the same run, its note saying so", async () => {
   const fake = await fakeLlm()
-  const h = await makeHarness(fake)
+  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
+  fake.script(
+    { content: "on one" },
+    { api: "responses", content: "on openai" },
+    { api: "responses", content: "still there" },
+    { content: "on two" },
+  )
+  const s = await start(h)
+  await tell(h, s.id, "first-turn-text")
+  await relogin(h, fake)
+  expect(await tell(h, s.id, "second-turn-text")).toBe("on openai")
+  const stored = h.store.getSession(s.id)!
+  expect([stored.run_ids.length, stored.model_note]).toEqual([1, reloginNote(OFFICE)])
+  expect(await tell(h, s.id, "third-turn-text")).toBe("still there")
+  // It asks the new login for its own model, with the whole conversation.
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "gpt-5.5", "gpt-5.5"])
+  const asked = JSON.stringify(fake.requests().at(-1)!.input)
+  for (const text of ["first-turn-text", "second-turn-text", "third-turn-text"]) expect(asked.split(text)).toHaveLength(2)
+  await h.harness.setModel(s.id, "second", "stub-2")
+  expect(await tell(h, s.id, "fourth-turn-text")).toBe("on two")
+  expect([h.store.getSession(s.id)!.run_ids.length, errors(h, s.id)]).toEqual([1, []])
+})
+
+test.each(["Esc", "/model"])("a reply at work when its connection becomes another kind of login pauses; %s ends it, and the chat goes on in the same run", async (how) => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2" } })
+  fake.script(ASK_QUESTION, how === "Esc" ? { api: "responses", content: "there" } : { content: "there" })
+  const { s, q } = await asking(h)
+  await relogin(h, fake)
+  await h.harness.answer(q.id, "A", "option")
+  await waitFor(() => h.store.getSession(s.id)!.model_note === stuckNote(OFFICE) && !running(h.registry, s.id), { what: "the pause" })
+  expect(status(h, s.id)).toBe("waiting")
+  if (how === "Esc") await h.harness.interrupt(s.id, { by: CEO })
+  else await h.harness.setModel(s.id, "second", "stub-2")
+  await waitFor(() => status(h, s.id) === "idle" && !running(h.registry, s.id), { what: "the reply's end" })
+  expect(await tell(h, s.id, "go on")).toBe("there")
+  // Nothing of the stuck reply was asked of the new login.
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", how === "Esc" ? "gpt-5.5" : "stub-2"])
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
+  expect(errors(h, s.id)).toEqual([stuckNote(OFFICE)])
+})
+
+test("a chat whose flow fixes its connection goes on in a fresh run once that is another kind of login, its note saying why", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: { "shared/flows/chat.yaml": MODELLESS_CHAT_FLOW } })
   fake.script({ content: "on one" }, { api: "responses", content: "answered there" }, { api: "responses", content: "on openai" })
   const s = await start(h)
   await tell(h, s.id, "first-turn-text")

@@ -8,7 +8,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
-import { isInstrumentNote, type Message, OFFICE } from "@opencorp/protocol"
+import { isInstrumentNote, type Message } from "@opencorp/protocol"
 import { type SessionActor, settlesKeptWork } from "../../../src/features/chat/session_actor.ts"
 import type { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
@@ -21,9 +21,11 @@ import {
   expectSessionPages,
   fakeLlm,
   makeActor,
+  MODELLESS_CHAT_FLOW,
   newSession,
   noWorkersLeft,
   PRICES,
+  relogin,
   session,
   startActor,
   status,
@@ -44,15 +46,16 @@ function run(command: string, { wait = 0, shell }: { wait?: number; shell?: stri
 const heading = (shell: string, command: string, exit: number) => `${shell}: \`${command}\` ended, exit ${exit}`
 
 /** An office whose minh may run `make *`, each command running until `end` ends it or it is stopped, its model priced
- *  at `prices`, the company's defaults changed by `defaults`. */
+ *  at `prices`, the company's defaults changed by `defaults`, its company holding `files` too. */
 async function backgroundOffice(
   fake: Awaited<ReturnType<typeof fakeLlm>>,
   connections: Record<string, string> = {},
   prices: Record<string, Price> = {},
   defaults: Record<string, unknown> = {},
+  files: Record<string, unknown> = {},
 ) {
   const rules = stringify({ rules: [{ effect: "allow", kind: "command", pattern: "make *" }] })
-  const o = await chatOffice(fake, { files: { "people/minh/rules.yaml": rules }, connections, prices, defaults })
+  const o = await chatOffice(fake, { files: { "people/minh/rules.yaml": rules, ...files }, connections, prices, defaults })
   const ends = new Map<string, (result: { output?: string; exit: number | null }) => void>()
   o.pipes.run = (command, signal) =>
     new Promise((resolve) => {
@@ -103,9 +106,15 @@ function standingNotes(o: ChatOffice, runId: string): string[] {
   return loggedNotes(o, runId).filter((line) => !takenBack.includes((JSON.parse(line) as { seq: number }).seq))
 }
 
+/** The conversation of the model's request `n` (from 1), as JSON, whichever API it was made by. */
+function said(fake: Awaited<ReturnType<typeof fakeLlm>>, n: number): string {
+  const request = fake.requests()[n - 1]
+  return JSON.stringify(request?.messages ?? request?.input ?? [])
+}
+
 /** Whether the model's request `n` (from 1) holds `text`. */
 function asked(fake: Awaited<ReturnType<typeof fakeLlm>>, n: number, text: string): boolean {
-  return JSON.stringify(fake.requests()[n - 1]?.messages ?? []).includes(JSON.stringify(text).slice(1, -1))
+  return said(fake, n).includes(JSON.stringify(text).slice(1, -1))
 }
 
 test("a long command moves to the background; its end note wakes the resting agent once, signed by its label", async () => {
@@ -415,7 +424,7 @@ test("Ctrl+X Ctrl+K cancels the employee's background calls: their commands stop
     what: "the next reply",
   })
   expect(fake.requests()).toHaveLength(3)
-  const read = JSON.stringify(fake.requests()[2]!.messages)
+  const read = said(fake, 3)
   expect(read.split("shell 1 cmd 1 (handle")).toHaveLength(2)
   expect(read).toContain("was cancelled after")
   expect(read).toContain("the host cancelled it.")
@@ -507,7 +516,7 @@ test("a switch to another connection keeps the run and its background calls; the
 /** The background calls' notes the model's request `n` (from 1) holds, in order: a cancelled one's label, and the
  *  start of an end's first line. */
 function notesRead(fake: Awaited<ReturnType<typeof fakeLlm>>, n: number): string[] {
-  const read = JSON.stringify(fake.requests()[n - 1]!.messages)
+  const read = said(fake, n)
   return [...read.matchAll(/(shell \d+ cmd \d+) \(handle [^)]+\) was cancelled|(shell \d+(?: \(gone\))?: `[^`]+` ended)/g)].map((m) => m[1] ?? m[2]!)
 }
 
@@ -529,7 +538,7 @@ test("after a cancel and a switch to another connection, the agent reads once th
   expect(actor.runId).toBe(old)
   expect(notesRead(fake, 3)).toEqual(["shell 1 cmd 1"])
   // It reads after the call it is about, which the history holds, and before the message.
-  const read = JSON.stringify(fake.requests()[2]!.messages)
+  const read = said(fake, 3)
   const at = [
     `Still running in the background as \`shell 1 cmd 1\` (handle \`${call!.handle}\``,
     `shell 1 cmd 1 (handle \`${call!.handle}\`) was cancelled`,
@@ -1026,11 +1035,11 @@ for (const how of ["as a steer", "in a turn of its own"] as const) {
 
 test("a command that ends once its worker let it go, its end taken by a turn that can't go on: the fresh run's agent reads the end", async () => {
   const fake = await fakeLlm()
-  fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." })
-  const { o, end } = await backgroundOffice(fake)
+  fake.script(run("make all"), { content: "Started." }, { api: "responses", content: "On a fresh run." })
+  const { o, end } = await fixedOffice(fake)
   const { actor, sid } = await letGo(o)
   const old = actor.runId
-  await rekey(o, fake)
+  await relogin(o, fake)
   end("make all", 0)
   await waitFor(() => actor.runId !== old && status(o, sid) === "idle" && !actor.hasWorker, { what: "the fresh run" })
   expect(fake.requests()).toHaveLength(2)
@@ -1058,14 +1067,13 @@ async function letGo(o: ChatOffice): Promise<{ actor: SessionActor; sid: string 
   return { actor, sid }
 }
 
-/** Saves `o`'s office connection, which takes no key, again with one: another kind of login, which a run that called
- *  the model on it can't move to (yian's `rebind.method`), so its next model call ends it in a fresh run. */
-async function rekey(o: ChatOffice, fake: Awaited<ReturnType<typeof fakeLlm>>): Promise<void> {
-  await o.office.connections.store.remove(OFFICE)
-  await fake.provider({ store: o.office.connections.store.path, apiKey: "sk-rekeyed" })
+/** `backgroundOffice` on `fake` whose chats' flow fixes their provider, so a login of another provider (`relogin`) ends
+ *  a chat's run in a fresh run at its next model call. */
+function fixedOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
+  return backgroundOffice(fake, {}, {}, {}, { "shared/flows/chat.yaml": MODELLESS_CHAT_FLOW })
 }
 
-/** Sends `actor`'s chat "go on", which the turn that finds its login another kind (`rekey`) takes and can't answer:
+/** Sends `actor`'s chat "go on", which the turn that finds its login another kind (`relogin`) takes and can't answer:
  *  resolves once the fresh run that replaces its run has answered it ("On a fresh run."). */
 async function movedOn(o: ChatOffice, actor: SessionActor, sid: string): Promise<void> {
   const old = actor.runId
@@ -1076,19 +1084,19 @@ async function movedOn(o: ChatOffice, actor: SessionActor, sid: string): Promise
 
 /** The labels of the calls the model's request `n` (from 1) says won't report back, in order. */
 function stopsRead(fake: Awaited<ReturnType<typeof fakeLlm>>, n: number): string[] {
-  const read = JSON.stringify(fake.requests()[n - 1]!.messages)
+  const read = said(fake, n)
   return [...read.matchAll(/(shell \d+ cmd \d+) \(handle `[^`]+`\) won't report back/g)].map((m) => m[1]!)
 }
 
 test("a fresh run stops the command of a background call whose worker let it go, and tells its agent once", async () => {
   const fake = await fakeLlm()
-  fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." }, { content: "Still." })
-  const { o, running } = await backgroundOffice(fake)
+  fake.script(run("make all"), { content: "Started." }, { api: "responses", content: "On a fresh run." }, { api: "responses", content: "Still." })
+  const { o, running } = await fixedOffice(fake)
   const { actor, sid } = await letGo(o)
   expect(running()).toEqual(["make all"])
   const [call] = actor.backgroundOpen()
   expect(call!.label).toBe("shell 1 cmd 1")
-  await rekey(o, fake)
+  await relogin(o, fake)
   await movedOn(o, actor, sid)
   // No call of the old run is left to stop the command: the office stops it.
   await waitFor(() => running().length === 0, { what: "the command to stop" })
@@ -1097,7 +1105,7 @@ test("a fresh run stops the command of a background call whose worker let it go,
   expect(notes(o, sid)).toEqual([])
   expect(actor.backgroundOpen()).toEqual([])
   // The agent reads it after the call, which its history holds as running, and before the message.
-  const read = JSON.stringify(fake.requests()[2]!.messages)
+  const read = said(fake, 3)
   const at = [
     `Still running in the background as \`shell 1 cmd 1\` (handle \`${call!.handle}\``,
     `shell 1 cmd 1 (handle \`${call!.handle}\`) won't report back`,
@@ -1127,8 +1135,8 @@ test("Ctrl+X Ctrl+K stops the command of a background call whose worker let it g
 
 test("a fresh run decided while the old run's worker is parked stops the command once that worker lets its call go", async () => {
   const fake = await fakeLlm()
-  fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." })
-  const { o, running } = await backgroundOffice(fake)
+  fake.script(run("make all"), { content: "Started." }, { api: "responses", content: "On a fresh run." })
+  const { o, running } = await fixedOffice(fake)
   const sid = await newSession(o)
   // Its worker stays parked: no idle timer, and no connection check of its own before the next message.
   const actor = makeActor(o, sid, { checkMs: 3_600_000 })
@@ -1137,7 +1145,7 @@ test("a fresh run decided while the old run's worker is parked stops the command
   await actor.prompt("build it")
   await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
   await waitFor(() => o.registry.get(sid) !== undefined && !actor.hasWorker, { what: "the worker parked" })
-  await rekey(o, fake)
+  await relogin(o, fake)
   await movedOn(o, actor, sid)
   await waitFor(() => running().length === 0, { what: "the command to stop" })
   await Bun.sleep(500)
@@ -1146,24 +1154,23 @@ test("a fresh run decided while the old run's worker is parked stops the command
   expect(stopsRead(fake, 3)).toEqual(["shell 1 cmd 1"])
 })
 
-test("a restart onto a login of another kind: the run takes its command's end, and the fresh run that replaces it answers it", async () => {
+test("a restart onto a login of another kind: the run takes its command's end and answers it there", async () => {
   const fake = await fakeLlm()
-  fake.script(run("make all"), { content: "Started." }, { content: "On a fresh run." })
+  fake.script(run("make all"), { content: "Started." }, { api: "responses", content: "On the new login." })
   const { o } = await backgroundOffice(fake)
   const { actor: before, sid } = await startActor(o)
   await before.prompt("build it")
   await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
-  const old = before.runId
+  const runId = before.runId
   const actor = await shutDown(o, before)
-  await rekey(o, fake)
+  await relogin(o, fake)
   await actor.restore()
-  // The office's stop ended the command. The message's turn takes its end up again, then finds the login another
-  // kind: the fresh run's agent answers the message and the end, which it hadn't read.
+  // The office's stop ended the command. The message's turn takes its end up, which the run hadn't read.
   await actor.prompt("go on")
-  await waitFor(() => texts(o, sid).includes("On a fresh run.") && status(o, sid) === "idle" && !actor.hasWorker, {
-    what: "the fresh run's reply",
+  await waitFor(() => texts(o, sid).includes("On the new login.") && status(o, sid) === "idle" && !actor.hasWorker, {
+    what: "the reply on the new login",
   })
-  expect(actor.runId).not.toBe(old)
+  expect(actor.runId).toBe(runId)
   expect(notesRead(fake, 3)).toEqual(["shell 1 (gone): `make all` ended"])
   expect([stopsRead(fake, 3), asked(fake, 3, "go on")]).toEqual([[], true])
   expect(fake.requests()).toHaveLength(3)

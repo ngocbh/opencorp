@@ -88,6 +88,16 @@ export const UNQUEUED_CHAT_FLOW = [
   return flow.replace(from!, to!)
 }, CHAT_FLOW)
 
+/** The template's chat flow as a company's copy of an older template has it: it takes no `model` input, so its run
+ *  fixes the provider its replies ask for. */
+export const MODELLESS_CHAT_FLOW = [
+  ["  model: !Optional(Model) null  # the replies' connection and model; the office passes it\n", ""],
+  ["      model: ${input.model}\n    while", "      model: !Optional(Model) null\n    while"],
+].reduce((flow, [from, to]) => {
+  if (flow.split(from!).length !== 2) throw new Error(`the chat flow no longer holds ${JSON.stringify(from)} once`)
+  return flow.replace(from!, to!)
+}, CHAT_FLOW)
+
 /** The template's `compact_history.yaml`, which the chat flow uses. */
 export const COMPACT_HISTORY = fs.readFileSync(
   new URL("../../../src/company/template/shared/flows/compact_history.yaml", import.meta.url),
@@ -191,9 +201,8 @@ export async function subscribe(
 }
 
 /** Saves `o`'s connection `name` (`office` by default) on `fake` again, on `model`, with a key, under a new id, as
- *  removing it and adding it back does. A run that called the model on it moves to it at its next model call when the
- *  login it had took a key too; one that took none is another kind of login (yian's `rebind.method`), so the chat
- *  goes on in a fresh run. */
+ *  removing it and adding it back does. A run moves to it at its next model call, but a reply at work can't when the
+ *  login it had took no key, another kind (yian's `rebind.method`). */
 export async function resave(
   o: { office: { connections: Connections } },
   fake: FakeLLM,
@@ -206,7 +215,8 @@ export async function resave(
 }
 
 /** Removes connection `name` (`office` by default) of `o`'s office and adds it again as another kind of login:
- *  OpenAI's Responses API on `fake`, on gpt-5.5. A run that ran on it can't move there (yian's `rebind.provider`). */
+ *  OpenAI's Responses API on `fake`, on gpt-5.5. A reply at work can't move there, nor can a run whose flow takes no
+ *  connection's choice (`MODELLESS_CHAT_FLOW`), so its chat goes on in a fresh run (yian's `rebind.provider`). */
 export async function relogin(
   o: { office: { connections: Connections } },
   fake: FakeLLM,

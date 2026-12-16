@@ -38,7 +38,7 @@ import type { CheckRunner } from "../../runtime/permissions/classifier.ts"
 import { formatAnswer, MAX_ANSWER_BYTES } from "../../runtime/questions/format.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { endedScopes, growsFlowCall, inScopes, OpenNodes } from "../../runtime/runs/nodes.ts"
-import { LINE_CAP } from "../../runtime/runs/reader.ts"
+import { LINE_CAP, refresh } from "../../runtime/runs/reader.ts"
 import {
   COULDNT_RESUME,
   COULDNT_START,
@@ -239,7 +239,7 @@ export interface ActorContext {
  *  harnesses' (`codex`, `claude`) hear Esc through their call's interrupt and reply with what the harness did. */
 const SELF_STOPPING: ReadonlySet<string> = new Set(["workspace", "terminal", "codex", "claude"])
 
-/** The fresh-run note of a chat whose run couldn't move to connection `name`, which holds another kind of login now:
+/** The fresh-run note of a chat whose run can't move to connection `name`, which holds another kind of login now:
  *  another provider, or another way to sign in. */
 export function reboundNote(name: string): string {
   return (
@@ -418,6 +418,11 @@ export function shownRuns(
 function cantStart(error: unknown): string {
   return `Failed: it couldn't start (${error instanceof HarnessError ? error.message : errorKind(error)}).`
 }
+
+/** The codes of a refused rebind that hold for the rest of the run when no agent is at work: an agent of its flow asks
+ *  for the provider its run started on, which a flow that takes no connection's choice does, or has settings for the
+ *  new login's provider that the login doesn't take. */
+const FLOW_REFUSES: readonly string[] = ["rebind.provider", "rebind.block"]
 
 /** Why a run ended that only couldn't go on: nothing went wrong with the message its reply was answering. */
 const RETRIED: readonly string[] = [COULDNT_RESUME, REBIND_REFUSED]
@@ -3984,8 +3989,8 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Whether the session's run may go on with another login than the one it ran on, saved under the same connection's
-   *  name (yian's `rebind`, only ever to the same kind of login). A chat's may. An SOP thread's may not, since another
-   *  account may then pay for it: this is the one place that says so. */
+   *  name (yian's `rebind`). A chat's may. An SOP thread's may not, since another account may then pay for it: this is
+   *  the one place that says so. */
   get #takesNewLogin(): boolean {
     return !this.#thread
   }
@@ -5944,7 +5949,8 @@ export class SessionActor implements LiveCalls {
   /** `run`'s advance was refused before it appended anything (`not_resumed`): a fresh run replaces the run
    *  (`COULDNT_RESUME`) at once, carrying what `#carryFresh` keeps; when its log is gone or can't be read
    *  (`unreadable`), the run is lost (`#lost`). A refused rebind (`rebind_refused`, `#connectionFault`) pauses the
-   *  session; but a chat whose connection holds another kind of login now, which the run can never use, goes on in a
+   *  session: a reply at work (`#atWork`) can't move to another kind of login, and once it ends the run can. But with
+   *  none at work, the run can never move to a login its flow doesn't fit (`FLOW_REFUSES`): the chat goes on in a
    *  fresh run (`REBIND_REFUSED`), its note saying why (`reboundNote`). */
   async #notResumed(run: WorkerRun): Promise<void> {
     const type = typeName(run.outcome!.error_type)
@@ -5953,7 +5959,7 @@ export class SessionActor implements LiveCalls {
       const name = [...this.#tried.keys()].at(-1) ?? this.#ranOn(run.runId)
       const why = typeName(refused)
       this.#log(`session ${this.sessionId}: its run can't move to connection ${JSON.stringify(name)} (${why})`)
-      if (this.#thread || (refused !== "rebind.provider" && refused !== "rebind.method")) {
+      if (this.#thread || !FLOW_REFUSES.includes(refused) || (await this.#atWork(run.runId))) {
         await this.#pauseRun(run, "replaced", await this.#pauseNote(name, "replaced"))
         return
       }
@@ -5971,6 +5977,17 @@ export class SessionActor implements LiveCalls {
     this.#log(`session ${this.sessionId}: its run can't be resumed (${type})`)
     this.#carryFresh(run)
     await this.#spawnQuietly("chat", { replace: { why: COULDNT_RESUME, finished: null } })
+  }
+
+  /** Whether an agent of run `runId`, which no worker runs, is in the middle of its work: its log says that it started
+   *  on its model and hasn't ended. No agent of a log that can't be read is. */
+  async #atWork(runId: string): Promise<boolean> {
+    try {
+      const { open } = await refresh(this.#logOf(runId), null)
+      return [...open.values()].some(({ model }) => model !== null)
+    } catch {
+      return false
+    }
   }
 
   /**

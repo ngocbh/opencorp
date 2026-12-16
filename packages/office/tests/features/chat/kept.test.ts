@@ -16,6 +16,7 @@ import {
   killApplied,
   makeActor,
   makeHarness,
+  MODELLESS_CHAT_FLOW,
   newSession,
   noWorkersLeft,
   relogin,
@@ -486,17 +487,19 @@ test.each(["worker", "office"])("a fresh run whose %s dies before its start is l
 
 test("a message whose connection is another kind of login now is answered by the fresh run, and the note asks for nothing", async () => {
   const fake = await fakeLlm()
-  const h = await makeHarness(fake)
+  // Its flow fixes its provider, so its run can't move to the new login.
+  const h = await makeHarness(fake, { files: { "shared/flows/chat.yaml": MODELLESS_CHAT_FLOW } })
   const { actor, sid } = await startActor(h)
-  fake.script({ content: "lost", hold: true }, { api: "responses", content: "Here." })
-  await actor.prompt("rome")
-  await fake.waitForRequests(1)
+  fake.script({ content: "Hi." }, { api: "responses", content: "Here." })
+  await actor.prompt("hello")
+  await waitFor(() => fake.requests().length === 1, { what: "the first reply" })
+  await rests(h, actor, sid)
   await relogin(h, fake)
-  process.kill(-h.registry.get(sid)!.pgid, "SIGKILL")
+  await actor.prompt("rome")
   await waitFor(() => fake.requests().length === 2, { what: "the fresh run's reply" })
   await rests(h, actor, sid)
   expect(read(fake, ["rome"])).toEqual([1])
-  expect(await shown(h, sid)).toEqual([[CEO, "rome"], [null, "Here."]])
+  expect(await shown(h, sid)).toEqual([[CEO, "hello"], [null, "Hi."], [CEO, "rome"], [null, "Here."]])
   expect(session(h, sid).model_note).toBe(reboundNote(OFFICE))
   expect(reboundNote(OFFICE)).toBe(
     "This chat continues on a fresh run because connection 'office' holds another kind of login now (another " +

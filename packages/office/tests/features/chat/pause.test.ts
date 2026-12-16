@@ -789,7 +789,7 @@ test("a paused chat that goes on in a fresh run isn't paused any more: /model le
   await waitFor(() => workers.length === 2, { what: "the try" })
   fails(workers[1]!, connectionFault("late"))
   await waitFor(() => workers.length === 3, { what: "the rebind" })
-  const refused = { type: "result", status: "not_resumed", run_id: runId, error_type: "RebindRefused", rebind_refused: "rebind.method" }
+  const refused = { type: "result", status: "not_resumed", run_id: runId, error_type: "RebindRefused", rebind_refused: "rebind.provider" }
   workers[2]!.handlers.result(workers[2]!.worker, refused)
   workers[2]!.handlers.exited(workers[2]!.worker, 0)
   await waitFor(() => workers.length === 4, { what: "the fresh run" })

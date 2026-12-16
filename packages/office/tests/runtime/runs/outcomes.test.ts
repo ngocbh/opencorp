@@ -21,6 +21,7 @@ import {
   type HarnessOffice,
   LAN,
   makeHarness,
+  MODELLESS_CHAT_FLOW,
   running,
   noWorkersLeft,
   relogin,
@@ -74,10 +75,13 @@ async function turned(h: HarnessOffice, sid: string, text: string): Promise<void
   await waitFor(() => texts(h, sid).length > n && status(h, sid) === "idle", { what: `the reply to ${text}` })
 }
 
-/** A harness whose office connection has the model key `KEY`. */
-function keyed(fake: FakeLLM) {
-  return makeHarness(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY } })
+/** A harness whose office connection has the model key `KEY`, its company holding `files` too. */
+function keyed(fake: FakeLLM, files: Record<string, unknown> = {}) {
+  return makeHarness(fake, { llmConfig: { ...LLM_CONFIG, api_key: KEY }, files })
 }
+
+/** The company files of chats whose flow fixes their provider, so a login of another provider replaces their run. */
+const FIXED = { "shared/flows/chat.yaml": MODELLESS_CHAT_FLOW }
 
 /** A `failed` result frame of run `runId`, failed with `failure`. */
 function failedResult(runId: string, failure: Record<string, unknown>): Frame {
@@ -277,7 +281,7 @@ test("a failed reply whose fresh run cant resolve its connection fails the sessi
 test("a login of another kind under the run's connection replaces the run, saying why", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "One." }, { api: "responses", content: "Two." })
-  const h = await makeHarness(fake)
+  const h = await makeHarness(fake, { files: FIXED })
   const sid = await start(h)
   await turned(h, sid, "a")
   await relogin(h, fake)
@@ -305,7 +309,7 @@ test("a crash resume on a connection saved again goes on in its run, moved to it
 test("a wake on a login of another kind replaces the old run, saying why", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Hi." }, { api: "responses", content: "Back." })
-  const h = await keyed(fake)
+  const h = await keyed(fake, FIXED)
   const sid = await start(h)
   await turned(h, sid, "a")
   await asleep(h, sid)
@@ -325,7 +329,7 @@ test("a wake on a login of another kind replaces the old run, saying why", async
 test("a restore on a login of another kind replaces the old run, saying why", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "One." }, { api: "responses", content: "read it" })
-  const h = await keyed(fake)
+  const h = await keyed(fake, FIXED)
   const sid = await start(h)
   await turned(h, sid, "a")
   await unreadAtRestart(h, sid)
@@ -341,7 +345,7 @@ test("a restore on a login of another kind replaces the old run, saying why", as
 test("a fresh run that never started couldnt start when the next wake replaces it", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "One." }, { api: "responses", content: "b's reply" })
-  const h = await keyed(fake)
+  const h = await keyed(fake, FIXED)
   const sid = await start(h)
   await turned(h, sid, "a")
   await asleep(h, sid)
