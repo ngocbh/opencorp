@@ -144,6 +144,16 @@ export function readHeld(folder: string): Held {
   }
 }
 
+/** `sends` with those of `cut`, which the cap's cut took back, each ahead of the ones sent since. */
+export function withCut(sends: readonly HeldSend[], cut: readonly HeldSend[]): HeldSend[] {
+  const all = [...sends]
+  for (const send of cut) {
+    const since = all.findIndex((held) => Date.parse(held.at) > Date.parse(send.at))
+    all.splice(since < 0 ? all.length : since, 0, send)
+  }
+  return all
+}
+
 /** `sends`, each at a time of its own: one no later than the one before it is put a millisecond after that. */
 export function apart(sends: readonly HeldSend[]): HeldSend[] {
   let last = 0
