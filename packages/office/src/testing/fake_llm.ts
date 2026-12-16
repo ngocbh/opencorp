@@ -50,10 +50,10 @@ export interface ScriptedToolCall {
 
 /** One scripted answer: any of `content`, `tool_calls`, `usage`; `match`, a substring the request's messages must
  *  contain; `error`, an HTTP status to return instead, with `error_message` as its message (`scripted error <status>`
- *  by default); `hold`, `true` to wait until `release()`, or at most that many seconds; `hold_after`, for a streamed
- *  request, how many pieces of `content` go out before the hold (none by default); `cut`, for a streamed request, to
- *  end the response after the content and tool calls with no `finish_reason` chunk, usage or `[DONE]` (a stream cut
- *  short).
+ *  by default) and `error_metadata` beside the status as its `code`, as OpenRouter sends them; `hold`, `true` to wait
+ *  until `release()`, or at most that many seconds; `hold_after`, for a streamed request, how many pieces of `content`
+ *  go out before the hold (none by default); `cut`, for a streamed request, to end the response after the content and
+ *  tool calls with no `finish_reason` chunk, usage or `[DONE]` (a stream cut short).
  *
  *  `api: "responses"` makes it a reply of the Responses API (`POST /v1/responses`), which only requests there take,
  *  and its `match` a substring of the whole request body as JSON. It streams `content` and, when the request sets
@@ -68,6 +68,7 @@ export interface ScriptedReply {
   match?: string
   error?: number
   error_message?: string
+  error_metadata?: Record<string, unknown>
   hold?: boolean | number
   hold_after?: number
   cut?: true
@@ -90,8 +91,10 @@ const PIECES = /\S+\s*|\s+/g
 
 /** Answers with `reply`'s scripted error status and message. */
 function sendError(res: http.ServerResponse, reply: ScriptedReply): void {
-  const error = { message: reply.error_message ?? `scripted error ${reply.error}`, type: "server_error" }
-  send(res, Number(reply.error), { error }, NO_RETRY)
+  const status = Number(reply.error)
+  const metadata = reply.error_metadata && { code: status, metadata: reply.error_metadata }
+  const error = { message: reply.error_message ?? `scripted error ${status}`, type: "server_error", ...metadata }
+  send(res, status, { error }, NO_RETRY)
 }
 
 /** Answers `status` with `body` as JSON, unless the client has gone. */

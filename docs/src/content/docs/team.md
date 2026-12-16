@@ -68,24 +68,25 @@ no connection keeps the model it started on: the office refuses `/model`, and li
 
 A chat whose connection is removed moves to the default connection at its next message, with a note; your employee reads
 the move as the office's. One whose connection was saved again under its name, with a new key, endpoint or sign-in, goes
-on in the same run on the new login, with a note saying so. When the new login is
-another kind (another provider, or another way to sign in), the chat goes on in a fresh run that keeps the
-conversation, with a note saying why.
+on in the same run on the new login, with a note saying so. So does one whose connection is another provider's now,
+unless a message was already waiting for its reply on the old provider, or the chat's flow doesn't name a pick's
+provider, as one that takes no `/model` pick or a copy of an older template doesn't. The chat then goes on in a fresh
+run, which keeps the conversation and answers what waits, with a note saying why.
 
 When a reply fails because of the connection (its login, a limit, or a provider that is down), the chat says why and
 keeps your message. Nothing tries it again by itself, since each try costs: your employee reads it with whatever you
 send next, such as `go on`. After any other failure, such as a message too long for the model, what you sent since the
 last reply still shows but is left out of the conversation: change it, or send it again. The third failed reply in a row
 leaves it out too, whatever failed. When nothing failed and only the chat's run can't go on, as after some updates of the
-office or on another kind of login, a fresh run answers your message by itself, once. Only when the run's log can't be
-read is the message lost; the chat then asks you to send it again.
+office, a fresh run answers your message by itself, once. Only when the run's log can't be read is the message lost; the
+chat then asks you to send it again.
 
 A chat pauses when a reply can't go on without a login: its connection was removed meanwhile, or holds a new login the
-reply can't move to, the office's connections can't be read, or a memory has no login to embed with. It shows
-`waiting`, with a note saying why, and finishes the reply by itself, on the same connection, once that is put right; the
-reply also reads what you sent meanwhile. Esc ends the reply instead, and the next one runs on the default connection if
-the chat's own is gone; a pick with `/model` ends it too, and the next one runs on the pick. The message it was
-answering stays in the conversation. Some pauses only wait:
+reply can't move to once it is at work (another provider's, or another way to sign in), the office's connections can't
+be read, or a memory has no login to embed with. It shows `waiting`, with a note saying why, and finishes the reply by
+itself, on the same connection, once that is put right; the reply also reads what you sent meanwhile. Esc ends the
+reply instead, and the next one runs on the default connection if the chat's own is gone; a pick with `/model` ends it
+too, and the next one runs on the pick. The message it was answering stays in the conversation. Some pauses only wait:
 
 - While the connections can't be read, the office refuses messages, Esc and `/model`, and End closes the chat as failed.
 - A chat whose flow takes no `/model` pick runs only on its own connection, so it waits until that is added again.

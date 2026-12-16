@@ -1,11 +1,12 @@
 /** A run's background calls as the worker hosts them: whom their labels may not read as, on a start and an advance;
- *  a call's end told to the office tool with why; the hold on a parked worker's notes; and `detach`, which lets a
- *  worker go without stopping its run. */
+ *  a call's end told to the office tool with why; the hold on a parked worker's notes, and those a run still owes once
+ *  its worker is gone; and `detach`, which lets a worker go without stopping its run. */
 import fs from "node:fs"
 import path from "node:path"
 import { backgroundCalls, disposeBackground, inspectRun } from "@ngocbh/yian/run"
 import { afterEach, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { type AbortWhy, abortWhy } from "../../../src/util/aborts.ts"
+import { noteHandle, owed } from "../../../src/runtime/worker/background_notes.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { BackgroundLabels, Delivery, Job } from "../../../src/runtime/worker/job.ts"
 import { EXIT_FAILED, EXIT_OK, EXIT_ORPHANED } from "../../../src/runtime/worker/main.ts"
@@ -441,4 +442,54 @@ test("a parked worker holds its run's notes at hold_notes, and each held note go
   const read = JSON.stringify(requests[2])
   expect([read.split("one done").length - 1, read.split("two done").length - 1]).toEqual([1, 1])
   expect(notes).toHaveLength(held + 2)
+})
+
+test("a run whose worker went while its notes were held owes each once, in log order: an end loud, a cancel quiet", async () => {
+  const fake = await fakeLlm()
+  const where = bgBase()
+  const registry = makeRegistry(openStore())
+  const slow = slowTool()
+  const notes: Frame[] = []
+  const first = new Noted(slow.tool, notes)
+  const job = makeJob(where, "flows/bg.yaml", { inputs: {}, background: LABELS, keep: true }, first)
+  const worker = await registry.spawn(job, path.join(where.root, "sessions", "s1"), first, { env: fake.env() })
+  await waitFor(() => first.parks === 1, { what: "the worker to park" })
+  const calls = ["c1", "c2", "c3", "c4"].map((id) => ({ name: "slow", arguments: {}, id }))
+  fake.script({ content: "", tool_calls: calls }, { content: "Started all." })
+  const second = new Noted(slow.tool, notes)
+  expect(await worker.next(advanceJob(job, { deliver: [said("go", "go")] }), second)).toBe(true)
+  await waitFor(() => second.parks === 1, { what: "the worker to park again" })
+  const [one, two, three] = slow.calls.map((call) => call.callId)
+  const ended = (handle: string, kind: string) =>
+    waitFor(() => notes.some((note) => note.handle === handle && note.kind === kind), { what: `${handle}'s ${kind}` })
+  // One's note is sent, then taken back unread; two ends and three is cancelled while held; four still runs.
+  slow.end(1, "one done")
+  await ended(one!, "end")
+  expect(await worker.holdNotes(true)).toBe(true)
+  await waitFor(() => kinds(job.log).includes("inbox_withdrawn"), { what: "the hold to take the note back" })
+  slow.end(2, "two done")
+  await ended(two!, "held")
+  const cancel = { id: "k", op: "cancel_background", inbox: "m", handles: [three!], by: { kind: "user", name: "minh" } } as const
+  const third = new Noted(slow.tool, notes)
+  expect(await worker.next(advanceJob(job, { hold_notes: true, deliver: [cancel] }), third)).toBe(true)
+  await waitFor(() => third.parks === 1, { what: "the worker to park a third time" })
+  expect(await worker.detach()).toBe(true)
+  expect(await worker.wait(10_000)).not.toBeNull()
+  const { background } = inspectRun(job.log)
+  const owing = owed(job.log, background)
+  expect(owing.map(({ inbox, key, message }) => [inbox, noteHandle(key), message.author, message.parts[0]!.type])).toEqual([
+    ["m", one, "slow 1", "text"],
+    ["m", two, "slow 2", "text"],
+    ["m", three, "slow 3", "action"],
+  ])
+  expect(owing.map(({ at }) => at)).toEqual(owing.map(({ at }) => at).toSorted((a, b) => a - b))
+  for (const [n, text] of [[0, "one done"], [1, "two done"], [2, "was cancelled"]] as const) {
+    expect(JSON.stringify(owing[n]!.message)).toContain(text)
+    expect(owing[n]!.by).toEqual({ kind: "tool", name: "slow", node: expect.stringContaining("reply") })
+  }
+  // Still once the run has ended, which cancels the open one; and only of the calls asked for.
+  await run(advanceJob(job, { advance: false, deliver: [{ id: "end", op: "cancel" }] }), new Noted(slow.tool))
+  expect(inspectRun(job.log).status).toBe("cancelled")
+  expect(owed(job.log, inspectRun(job.log).background)).toEqual(owing)
+  expect(owed(job.log, background.filter((call) => call.handle === two)).map(({ key }) => noteHandle(key))).toEqual([two])
 })

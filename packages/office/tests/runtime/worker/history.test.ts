@@ -492,26 +492,6 @@ test("what a failed reply's turn took is kept for the next reply, and starts non
   expect(history.map((turn) => turn.map((m) => m.role))).toEqual([["user"], ["user", "user", "assistant"]])
 })
 
-test("a note a hold took back is moved, and one a person's withdraw took isn't", async () => {
-  const fake = await fakeLlm()
-  const r1 = await waitingChat(fake)
-  const sends = advanceJob(r1, { advance: false, deliver: [quiet("one", "one was cancelled"), quiet("two", "two was cancelled")] })
-  const [one, two] = (await run(sends, new TemplateOffice(), { env: fake.env() })).replies.map((reply) => reply.seq as number)
-  const taken = advanceJob(r1, {
-    advance: false,
-    deliver: [
-      // A hold withdraws as the call's own tool.
-      { id: "w1", op: "withdraw", inbox: "messages", events: [one!], by: { kind: "tool", name: "terminal_run" } },
-      { id: "w2", op: "withdraw", inbox: "messages" },
-    ],
-  })
-  const rec = await run(taken, new TemplateOffice(), { env: fake.env() })
-  expect(rec.replies.map((reply) => (reply.withdrawn as { seq: number }[]).map(({ seq }) => seq))).toEqual([[one], [two]])
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
-  await run(r2, new TemplateOffice(), { env: fake.env() })
-  expect(sentTo(r2)).toEqual(["background:one:cancelled"])
-})
-
 /** A send to the messages inbox of shell 1's end note `text`, signed and keyed as yian sends one. */
 function ended(id: string, text: string): Delivery {
   const event = { role: "user", author: "shell 1 cmd 1", parts: [{ type: "text", text }] }
@@ -694,6 +674,24 @@ test("the messages of a reply cut off with a run that can't go on are answered b
   expect(await history(r3)).toEqual([["one", "one's"], ["two", "three"]])
   expect(sentTo(r3)).toEqual([expect.stringMatching(/^kept:\d+$/)])
   expect(fake.requests()).toHaveLength(4)
+})
+
+test("a message cut off again before its reply started is answered by the next fresh run when asked to, once", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "never read" }, { content: "nor this" }, { content: "two's" })
+  const r1 = await waitingChat(fake)
+  await run(advanceJob(r1, { deliver: [send("s1", "two")] }), new TemplateOffice(), { env: fake.env() })
+  cutInReply(r1, 0)
+  const r2 = runAfter(r1, "r2", fake, "again")
+  await run(r2, new TemplateOffice(), { env: fake.env() })
+  cutInReply(r2, 0)
+  const r3 = runAfter(r2, "r3", fake, "again")
+  const rec = await run(r3, new TemplateOffice(), { env: fake.env() })
+  expect(waitingAt(rec)).toEqual(["chat#1/heard"])
+  expect([await startHistory(r3, fake), sentTo(r2), sentTo(r3)]).toEqual([[], ...[sentTo(r2), sentTo(r2)]])
+  expect(sentTo(r3)).toEqual([expect.stringMatching(/^kept:(?!kept:)/)])
+  expect(userTexts(fake, 2)).toEqual(["two"])
+  expect(rec.frames.filter((frame) => frame.name === MESSAGE_MOVED)).toEqual([])
 })
 
 /** The run after `from`, under the id `id`, seeded from it. */

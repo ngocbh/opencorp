@@ -12,7 +12,7 @@ import {
   type RunLogEntry,
 } from "@ngocbh/yian/run"
 import { now, OFFICE, Question } from "@opencorp/protocol"
-import { goneNote, type SessionActor, unusableNote } from "../../../src/features/chat/session_actor.ts"
+import { goneNote, reloginNote, type SessionActor, stuckNote, unusableNote } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { type LiveCalls, Transcript } from "../../../src/features/chat/transcript.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
@@ -21,7 +21,6 @@ import {
   COULDNT_RESUME,
   COULDNT_START,
   OFFICE_STOPPED,
-  REBIND_REFUSED,
 } from "../../../src/runtime/runs/outcomes.ts"
 import { SCHEMA } from "../../../src/runtime/runs/reader.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
@@ -1087,33 +1086,28 @@ test("restore fails a live session that never got a run", async () => {
   expect(status(o, sid)).toBe("idle")
 })
 
-test("a restart on a login of another kind carries history", async () => {
+test("a restart in a reply whose login is of another kind now pauses the chat; Esc ends the reply, and the chat goes on there", async () => {
   const fake = await fakeLlm()
-  fake.script(
-    { content: "one" },
-    { content: "lost", hold: true },
-    { api: "responses", content: "two" },
-    { api: "responses", content: "three" },
-  )
+  fake.script({ content: "one" }, { content: "lost", hold: true }, { api: "responses", content: "three" })
   const o = await chatOffice(fake)
   const { actor: first, sid } = await startActor(o)
   expect(await say(o, first, sid, "a")).toBe("one")
-  const old = first.runId!
+  const run = first.runId!
   await heldReply(fake, first, "b")
   const actor = await stopMidReply(o, first)
   fake.release()
-  // Another kind of login took the office's name while it was down: the run can't move to it.
+  // Another kind of login took the office's name while it was down: the reply can't move to it.
   await relogin(o, fake)
-  const before = o.kinds.length
   await actor.restore()
-  // The fresh run is recorded before its job is spawned.
-  await waitFor(() => session(o, sid).run_ids.length === 2 && o.kinds.length - before === 3, { what: "the fresh run" })
-  expect(o.kinds.slice(before)).toEqual(["advance", "advance", "chat"])
-  expect(session(o, sid).run_ids).toEqual([old, actor.runId!])
-  expect(o.office.store.getRun(old)?.endReason).toBe(REBIND_REFUSED)
-  await waitFor(() => !actor.hasWorker && status(o, sid) === "idle", { what: "the fresh run at its turn" })
-  await say(o, actor, sid, "c")
-  expect(JSON.stringify(fake.requests().at(-1)?.input ?? [])).toContain("one")
+  await waitFor(() => status(o, sid) === "waiting" && !actor.hasWorker, { what: "the pause" })
+  expect(session(o, sid).model_note).toBe(stuckNote(OFFICE))
+  await actor.interrupt()
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the reply's end" })
+  expect(await say(o, actor, sid, "c")).toBe("three")
+  expect([session(o, sid).run_ids, session(o, sid).model_note]).toEqual([[run], reloginNote(OFFICE)])
+  const asked = JSON.stringify(fake.requests().at(-1)?.input ?? [])
+  expect(["one", "\"b\"", "\"c\""].map((text) => asked.includes(text))).toEqual([true, true, true])
+  expect(fake.requests()).toHaveLength(3)
 })
 
 test("a resume refused after a tool spec change carries history", async () => {
