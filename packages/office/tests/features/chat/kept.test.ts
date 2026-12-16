@@ -612,6 +612,83 @@ test.each([
   }
 })
 
+/** A chat whose reply to `rome` Esc stopped, with six cities queued behind it, as its office stopped; its run can't go
+ *  on after. `restart` starts the chat as the next office does. */
+async function escaped(replies: readonly { content: string; hold?: boolean }[]) {
+  const fake = await fakeLlm()
+  const { h, actor: first, sid, change } = await changing(fake)
+  fake.script({ content: "lost", hold: true }, ...replies)
+  const cities = Array.from({ length: 6 }, (_, n) => `city-${n}`)
+  await first.prompt("rome")
+  await fake.waitForRequests(1)
+  for (const city of cities) await first.queue(city)
+  void first.interrupt().catch(() => {})
+  await waitFor(() => fs.readFileSync(runLog(h, sid), "utf8").includes('"interrupted"'), { what: "the Esc" })
+  const chat = { actor: first }
+  const restart = async () => {
+    chat.actor.close()
+    await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+    chat.actor = makeActor(h, sid)
+    await chat.actor.restore()
+  }
+  first.close()
+  cut(h, sid, change)
+  /** Sees that each message was read once, the queued ones in order; the next message may be read ahead of them. */
+  const allRead = async () => {
+    await waitFor(() => read(fake, [...cities, "go on"]).every((n) => n === 1), { what: "the reply" })
+    await rests(h, chat.actor, sid)
+    expect(read(fake, [...cities, "go on"])).toEqual([...cities, "go on"].map(() => 1))
+    const seen = (await states(h, sid)).filter(([text]) => text !== "go on")
+    expect(seen).toEqual(["rome", ...cities].map((text) => [text, "read"]))
+    expect(errors(h, sid)).toEqual([])
+  }
+  return { fake, h, sid, cities, chat, restart, allRead }
+}
+
+const REPLIES = Array.from({ length: 4 }, (_, n) => ({ content: `Reply ${n}.` }))
+
+test.each([
+  ["office", "as it starts"],
+  ["office", "once it read some of them"],
+  ["worker", "once it read some of them"],
+] as const)("after an Esc, what a fresh run lacks as its %s dies %s waits, unread, for the next message", async (dies, when) => {
+  const { fake, h, sid, cities, chat, restart, allRead } = await escaped(REPLIES)
+  const now = () => void (dies === "office" && chat.actor.close())
+  const none = when === "as it starts"
+  const killed = none ? killStarted(h, now) : killReading(h, cities, now)
+  await restart()
+  await waitFor(() => killed() !== null && killed() !== false, { what: "the fresh run to stop" })
+  if (dies === "office") {
+    const jobs = h.jobs.length
+    await restart()
+    // With nothing for its run to go on with, the office's start starts none.
+    if (none) expect(h.jobs).toHaveLength(jobs)
+  }
+  await waitFor(() => !chat.actor.hasWorker, { what: "the fresh run to rest" })
+  if (none) expect(fake.requests()).toHaveLength(1)
+  else {
+    const asked = JSON.stringify(fake.requests().map(({ messages }) => messages))
+    const waits = (await states(h, sid)).filter(([, state]) => state === "unread").map(([text]) => text)
+    expect(waits.length).toBeGreaterThan(0)
+    expect(waits).toEqual(cities.slice(-waits.length))
+    expect(waits.filter((text) => asked.includes(text))).toEqual([])
+  }
+  await chat.actor.prompt("go on")
+  await allRead()
+})
+
+test("what Esc held back from a fresh run goes to it though the next message came as it replied", async () => {
+  const [first, ...more] = REPLIES
+  const { fake, h, chat, cities, restart, allRead } = await escaped([{ ...first!, hold: true }, ...more])
+  const killed = killReading(h, cities, () => {})
+  await restart()
+  await waitFor(() => killed() !== null, { what: "the fresh run to stop" })
+  await fake.waitForRequests(2)
+  await chat.actor.prompt("go on")
+  fake.release()
+  await allRead()
+})
+
 test("a message its run took as its worker died, unsaid, reaches the fresh run once", async () => {
   const fake = await fakeLlm()
   const { h, actor, sid, change } = await changing(fake)

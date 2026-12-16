@@ -1548,7 +1548,7 @@ test("Esc in a chat paused on an older company's flows: a fresh run answers what
   await answeredOnce(h, fake, s.id)
 })
 
-test.each([false, true])("an office that stops after it replaced a run, before the fresh one's worker starts, starts it again: it answers what waits, once [Esc before: %p]", async (esc) => {
+test.each([false, true])("an office that stops after it replaced a run, before the fresh one's worker starts, starts it again, after an Esc only with the next message: it answers what waits, once [Esc before: %p]", async (esc) => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { files: OLDER_CHAT_FILES })
   fake.script({ content: "first", hold: true }, { api: "responses", content: "there" }, { api: "responses", content: "more" })
@@ -1569,11 +1569,18 @@ test.each([false, true])("an office that stops after it replaced a run, before t
   await waitFor(() => stopped !== null, { what: "the office's stop" })
   await stopped
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+  const spawned = spyOn(h.registry, "spawn")
   await h.harness.restore()
+  expect(spawned).toHaveBeenCalledTimes(esc ? 0 : 1)
+  if (esc) {
+    expect(texts(h, s.id, "user")).toEqual(["first-turn-text", "queued-turn-text"])
+    await h.harness.prompt(s.id, "go on")
+  }
   await settled(h, s.id, "there")
   expect(texts(h, s.id)).toEqual([esc ? "[interrupted]" : "first", "there"])
   expect(fake.requests().map((request) => request.model)).toEqual(["stub", "gpt-5.5"])
-  expect(JSON.stringify(fake.requests()[1]!.input).split("queued-turn-text")).toHaveLength(2)
+  const asked = JSON.stringify(fake.requests()[1]!.input)
+  expect(["queued-turn-text", "go on"].map((text) => asked.split(text).length - 1)).toEqual([1, esc ? 1 : 0])
   expect([h.store.getSession(s.id)!.run_ids.length, errors(h, s.id)]).toEqual([3, []])
 })
 

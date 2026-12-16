@@ -3455,7 +3455,7 @@ test.each([
   ["after no Esc", null, false, "again", "again"],
   ["after no Esc, with one since", null, true, "again", "keep"],
   ["after an Esc its run took, with one since", "taken", true, "again", "keep"],
-] as const)("a fresh run replaced before it had what it carries, %s, passes on what to do with the turn cut off, over an office restart too", async (_what, before, since, cut, next) => {
+] as const)("a fresh run replaced before it had what it carries, %s, passes on what to do with the turn cut off, over an office restart too, after an Esc with the next message", async (_what, before, since, cut, next) => {
   for (const restarts of [true, false]) {
     const { o, sid, actor, workers, old } = await replying()
     if (before !== null) await esc(actor, workers[0]!, before === "taken" ? { seq: null } : null)
@@ -3469,7 +3469,13 @@ test.each([
     if (since) await esc(actor, workers[2]!, null)
     if (restarts) actor.close()
     workers[2]!.handlers.exited(workers[2]!.worker, 1)
-    if (restarts) await makeActor(o, sid).restore()
+    if (restarts) {
+      const again = makeActor(o, sid)
+      await again.restore()
+      const waits = before !== null || since
+      expect(workers).toHaveLength(waits ? 3 : 4)
+      if (waits) void outcome(again.prompt("go on"))
+    }
     await waitFor(() => workers.length === 4, { what: "the next fresh run" })
     expect([restarts, workers[3]!.job.kind, workers[3]!.job.seed?.cut]).toEqual([restarts, "chat", next])
   }

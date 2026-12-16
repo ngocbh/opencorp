@@ -682,6 +682,8 @@ class WorkerRun {
   seed: Seed | null = null
   /** Whether it is still to get some of what it carries from the run it replaces (`seed`). */
   unseeded = false
+  /** Whether Esc held back some of what its run carries, which it goes on without (`#restOf`). */
+  lacks = false
   /** Whether its worker exited (its handler ran), maybe before the actor's exit job did. */
   exited = false
   /** Whether its worker parked after its run call (its handler ran), maybe before the actor's park job did. */
@@ -2602,17 +2604,17 @@ export class SessionActor implements LiveCalls {
    * ending session with a missing log is ended again; a fresh run that never started is replaced at once from the run
    * it took over from; any other sleeps until a fresh run, one that never started recorded `COULDNT_START` at once. A
    * fresh run still to get some of what it carries (`Held.seed`) is replaced the same way, or, once it has read some,
-   * advanced to get the rest. A waiting run's questions are reconciled and it sleeps, its timer armed, unless it can
-   * wake now. Over the cost cap any run sleeps. Any other run is advanced, and an ending session ended again. A spec
-   * refused for its folder (missing or unsafe) leaves a session that isn't ending asleep, a waiting run's timer armed
-   * and its questions reconciled by the first spec built; the next message checks the folder again. Any other failure
-   * is logged by its type and fails the session, unless the office stops. Does nothing a second time, or once a worker
-   * runs or the session finished; `503 stopping` after `close`. An SOP thread's run is the thread: a run yian ended
-   * ends it the same way (succeeded ends it, failed fails it, cancelled stops it); a run that never started (no log and
-   * no start, or a log cut inside its run start) is queued again, as is a start never admitted, and admitted in turn
-   * (`#admit`); a lost or unreadable log fails it (`COULDNT_RESUME`); a run at rest has its connection checked
-   * (`#threadCheck`), so a changed one shows it paused. Every thread whose run must advance asks for a slot first
-   * (`#slot`).
+   * advanced to get the rest; but when Esc came since the last person's message, all that waits for the next one. A
+   * waiting run's questions are reconciled and it sleeps, its timer armed, unless it can wake now. Over the cost cap
+   * any run sleeps. Any other run is advanced, and an ending session ended again. A spec refused for its folder
+   * (missing or unsafe) leaves a session that isn't ending asleep, a waiting run's timer armed and its questions
+   * reconciled by the first spec built; the next message checks the folder again. Any other failure is logged by its
+   * type and fails the session, unless the office stops. Does nothing a second time, or once a worker runs or the
+   * session finished; `503 stopping` after `close`. An SOP thread's run is the thread: a run yian ended ends it the
+   * same way (succeeded ends it, failed fails it, cancelled stops it); a run that never started (no log and no start,
+   * or a log cut inside its run start) is queued again, as is a start never admitted, and admitted in turn (`#admit`);
+   * a lost or unreadable log fails it (`COULDNT_RESUME`); a run at rest has its connection checked (`#threadCheck`), so
+   * a changed one shows it paused. Every thread whose run must advance asks for a slot first (`#slot`).
    */
   restore(): Promise<void> {
     return this.#command(async () => {
@@ -2690,7 +2692,7 @@ export class SessionActor implements LiveCalls {
       const replaces = session.run_ids.slice(0, -1).some((id) => fs.existsSync(this.#logOf(id)))
       if (ending) await this.#end(session, false)
       // The office stopped as it replaced the run before: another fresh run takes over what that one left.
-      else if (!lost && replaces) await this.#spawnQuietly("advance")
+      else if (!lost && replaces && !this.#hushed) await this.#spawnQuietly("advance")
       // Its worker never started it. Recorded now, so the run lists as failed from the start on, not only once the
       // next message's fresh run replaces it (that end then writes nothing).
       else if (!lost) this.#ctx.store.endRun(runId, COULDNT_START)
@@ -2702,12 +2704,12 @@ export class SessionActor implements LiveCalls {
     if (rest) this.#restLeft()
     else if (seed?.run_id === runId) {
       // The fresh run never got all it was to carry: another takes its place (`#seed`) now, or for one begun over the
-      // cap once that is raised (`restore`), or at the next message.
+      // cap once that is raised (`restore`), or, after an Esc too, at the next message.
       this.#unresumable = { why: WORKER_REPLACED, finished: null }
       this.#needsAdvance = true
       this.#runsStarted.add(runId)
       if (ending) await this.#end(session, false)
-      else if (!seed.hold) await this.#spawnQuietly("advance")
+      else if (!seed.hold && !this.#hushed) await this.#spawnQuietly("advance")
       return
     }
     let inspection: RunInspection | null = null
@@ -2783,7 +2785,7 @@ export class SessionActor implements LiveCalls {
       const unread = this.#unreadAnswers([]).length > 0
       // A background call the office's stop let go: the advance re-attaches it, or takes its end.
       const loose = inspection.background.some((call) => call.state === "open" && !call.live)
-      if (!ending && (capped || (!inspection.ready && !unread && !loose && !rest))) {
+      if (!ending && (capped || (!inspection.ready && !unread && !loose && (!rest || this.#hushed)))) {
         // Over the cap, the answer, or what the run still lacks, goes with the advance a raise starts.
         if (unread || rest) this.#needsAdvance = true
         this.#arm(this.#waits ?? [])
@@ -3711,7 +3713,7 @@ export class SessionActor implements LiveCalls {
         // A run that stays on a connection that is gone isn't told of the default its worker starts on.
         const tell = name === own ? this.#modelTell(run.runId, this.#choiceFor(name, chosen), provider.id, hash) : null
         if (tell !== null) pendings.unshift(tell)
-        seed ??= await this.#restOf(run.runId)
+        seed ??= await this.#restOf(run)
       }
       const runId = run.runId
       later = pendings.splice(withinBytes(pendings, this.#ctx.startBytes ?? START_BYTES))
@@ -4270,11 +4272,15 @@ export class SessionActor implements LiveCalls {
     return { log: this.#logOf(runId), env, cancel: true, hold, cut }
   }
 
-  /** The seed an advance of run `runId` takes when its worker died before the run had all it was to carry, but after it
-   *  read some of it (`Held.seed`'s `rest`): its worker then gives it what its log doesn't have. Else null. */
-  async #restOf(runId: string): Promise<Seed | null> {
+  /** The seed the advance `run` takes when its run's worker died before the run had all it was to carry, but after it
+   *  read some of it (`Held.seed`'s `rest`): its worker then gives it what its log doesn't have. Else null, also when
+   *  Esc came since the last person's message, unless the chat ends: the run lacks it until the next one
+   *  (`WorkerRun.lacks`). */
+  async #restOf(run: WorkerRun): Promise<Seed | null> {
     const { seed } = this.#thread ? nothingHeld() : this.#held()
-    if (seed?.run_id !== runId || !seed.rest) return null
+    if (seed?.run_id !== run.runId || !seed.rest) return null
+    run.lacks = this.#hushed && !this.#ending
+    if (run.lacks) return null
     const { from, cut } = seed
     return { log: this.#logOf(from), env: await this.#seedEnv(from), cancel: false, hold: false, cut }
   }
@@ -5955,12 +5961,13 @@ export class SessionActor implements LiveCalls {
    * `run`'s worker ended with a `waiting` result, whose waits are `#waits`. What it never answered (but an
    * `interrupt`) and what it refused `not_started` go to the next worker, which is spawned when there is any, when
    * `#next` holds some, when a stored answer no spawn sent again waits (`#unreadAnswers`, `#resent`), or when a
-   * delivery came after the result (`readvance`). A settled wait alone is advanced
-   * too, but not again when the last spawn was such a plain re-advance and the run still waits on the same calls,
-   * each as settled as before: it made no progress, so it waits for the next command. With no worker started, the
-   * timer waits for the earliest deadline. Over the cost cap, unless ending, only deliveries are taken to the run,
-   * and the advance waits for a raise; an advance the cap held back is spawned once it is raised. An ending session
-   * over the cap with a settled wait other than its turn's ends `ENDED_OVER_CAP`.
+   * delivery came after the result (`readvance`), or when a person has spoken since Esc held back what the run still
+   * lacks (`WorkerRun.lacks`). A settled wait alone is advanced too, but not again when the last spawn was such a plain
+   * re-advance and the run still waits on the same calls, each as settled as before: it made no progress, so it waits
+   * for the next command. With no worker started, the timer waits for the earliest deadline. Over the cost cap, unless
+   * ending, only deliveries are taken to the run, and the advance waits for a raise; an advance the cap held back is
+   * spawned once it is raised. An ending session over the cap with a settled wait other than its turn's ends
+   * `ENDED_OVER_CAP`.
    */
   async #waited(run: WorkerRun, readvance: boolean): Promise<void> {
     const waits = this.#waits ?? []
@@ -5977,6 +5984,7 @@ export class SessionActor implements LiveCalls {
     if (this.#ending) this.#closeTurnInboxes(run.runId, waits)
     // An answer no reply settled yet, sent again once: a reply that failed leaves it for the next spawn.
     const resend = this.#unreadAnswers(this.#next).some((q) => !this.#resent.has(q.id))
+    if (run.lacks && !this.#hushed) this.#needsAdvance = true
     if (!this.#ending && this.#capped()) {
       if (readvance || resend || waits.some((wait) => wait.settled)) this.#needsAdvance = true
       if (this.#next.length > 0) await this.#spawnQuietly("advance")
