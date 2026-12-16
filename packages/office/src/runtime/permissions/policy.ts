@@ -196,7 +196,9 @@ export function decide(action: Action, mode: Mode, rules: readonly Rule[], where
   // asks.
   const remote = into !== null && logsIn(into)
   const strict = where.profile === "ssh" || remote || (where.credentials ?? []).length > 0
-  const credential = lineCredential(parts, cwd, where.credentials, strict, where.homes)
+  // The workspace is a folder of the shell's sandbox, not of what a typed line goes to.
+  const workspace = where.profile === "workspace" && action.kind === "command" ? where.workspace : undefined
+  const credential = lineCredential(parts, cwd, where.credentials, strict, { homes: where.homes, workspace })
   if (credential) return held(credential)
   const owner = parts.map((p) => ownerOnly(p, read.unreadable === null)).find((found) => found !== null)
   if (owner) return held(owner)

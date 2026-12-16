@@ -740,7 +740,8 @@ test("a shell's start reads only the host's base where, never the host's caller"
   const counted = { ...perms, where: () => (reads++, base) }
   const t = openTerminal({ perms: counted, shells: (dir) => fakePipes(dir).shells })
   expect(t.terminal.where()).toEqual({
-    profile: "workspace", cwd: t.dir, writable: [t.dir, "/tmp"], homes: ["/Users/me"], credentials: ["/creds/key"],
+    profile: "workspace", cwd: t.dir, writable: [t.dir, "/tmp"], workspace: t.dir, homes: ["/Users/me"],
+    credentials: ["/creds/key"],
   })
   expect(reads).toBe(1)
   expect(json(await t.call("run", { command: "echo read-only", why: "x" }))).toMatchObject({ exit: 0 })
@@ -827,7 +828,7 @@ test("the gate reads the profile from the shells' sandbox: workspace only for a 
     })
     expect(t.terminal.profile).toBe("workspace")
     expect(t.terminal.where()).toEqual({
-      profile: "workspace", cwd: t.dir, writable: [t.dir, "/tmp"], homes: ["/Users/me"],
+      profile: "workspace", cwd: t.dir, writable: [t.dir, "/tmp"], workspace: t.dir, homes: ["/Users/me"],
     })
     expect(json(await t.call("run", { command: "touch x", why: "x" }))).toMatchObject({ status: "idle", exit: 0 })
     expect(json(await t.call("run", { command: "cat $F /dev/null", why: "x", shell: "shell 1" }))).toMatchObject({ exit: 0 })

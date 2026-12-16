@@ -1315,8 +1315,10 @@ test("a path the host marks as a credential counts like one under ~/.ssh", () =>
 /** The user's own home, outside the usual folders, as a host gives it: the path that names it and the one it links to. */
 const HOMES = ["/cluster/u", "/gpfs/lab/home/u"]
 /** `lineCredential`'s answer for `line` run in `cwd`, the user's homes being `homes`. */
-const homed = (line: string, cwd?: string, homes: readonly string[] = HOMES, marked: readonly string[] = [], strict = true) =>
-  lineCredential(readCommand(line).parts, cwd, marked, strict, homes)
+const homed = (
+  line: string, cwd?: string, homes: readonly string[] = HOMES, marked: readonly string[] = [], strict = true,
+  workspace?: string,
+) => lineCredential(readCommand(line).parts, cwd, marked, strict, { homes, workspace })
 
 test("the user's own home reads as one under /home does, wherever it is, by its name and by what it links to", () => {
   // Each line and its folder, with H for the home: what the reader says is the same for every home.
@@ -1335,7 +1337,7 @@ test("the user's own home reads as one under /home does, wherever it is, by its 
   ]
   // Given by the host, or, with none given, by the folder it is in.
   const given = HOMES.map((home) => [home, HOMES] as const)
-  const usual = ["/home/u", "/Users/u", "/gpfs/radev/home/u", "/export/home/u", "/nfs/homes/u", "/data/Users/u", "~/mnt/home/u"]
+  const usual = ["/home/u", "/Users/u", "/gpfs/radev/home/u", "/export/home/u", "/nfs/homes/u", "/data/Users/u"]
   for (const [home, homes] of [...given, ...usual.map((home) => [home, []] as const)]) {
     const at = (text: string) => text.replaceAll("H", home)
     const said = ([line, cwd]: [string, string?]) => [at(line), homed(at(line), cwd && at(cwd), homes, [], false) !== null]
@@ -1368,26 +1370,61 @@ test("a path that could reach the user's own home from a folder above it counts"
 })
 
 test("a folder that keeps homes counts at any depth: every home in it, and itself when read whole", () => {
-  const asks = (line: string, cwd = "/w") => homed(line, cwd, []) !== null
   for (const line of [
     "grep -r x /gpfs/radev/home", "tar czf b.tgz /nfs/homes/", "cp -r /data/Users /tmp/b", "grep -r x /gpfs/home/u/..",
     "grep -r x /gpfs/home/$USER", "cat /gpfs/home/*/*", "cat /gpfs/home/*/.n*", "cat /gpfs/*/home/v/*", "cat /gpfs/ho*/v/*",
     "cat /gpfs/[h]ome/v/*", "cat /ho*/v/*", "grep -r x /gpfs/h*/v", "cat /gpfs/home/v/../w/*", "cd /gpfs && cat home/u/*",
-    "cd /gpfs/home && tar czf /tmp/b.tgz v", "ssh h cat /far/home/v/*", "ssh h grep -r x /far/homes", "grep -r x /gpfs/home/j.doe",
-    "cat /home/u/x/home/v/*",
+    "cd /gpfs/home && tar czf /tmp/b.tgz v", "ssh h cat /far/home/v/*", "ssh h grep -r x /far/homes",
+    "grep -r x /gpfs/home/j.rs",
+    "ssh h 'cd /srv/app && grep -r x src/home'",
   ])
-    expect([line, asks(line)]).toEqual([line, true])
-  // A project's own folders: a plain read of a file in one named home doesn't ask, and other names are other folders.
+    for (const workspace of [undefined, "/w"])
+      expect([line, homed(line, "/w", [], [], true, workspace) !== null]).toEqual([line, true])
+  // A plain read of a file doesn't ask, and other names are other folders.
   for (const line of [
-    "cat src/home/page.tsx", "sed -n 1,9p src/home/page.tsx", "head home/u/x.txt", "grep x src/home/*.tsx", "grep -r x src",
-    "rg x src/home/page.tsx", "rg x src/home/*.ts", "cat src/home/ui/*.tsx", "rg x src/home/ui/a.ts", "grep -r x src/home/ui/a",
-    "rg x src/Home", "cat src/Home/ui/*", "rg x src/users", "cat src/users/dto/*", "rg x src/homepage", "cat src/homepage/ui/*",
-    "grep -r x packages/*/src", "cat packages/*/src/*", "cat */ui/*", "rg x docs/home.md", "ls -R src/home", "cat /gpfs/home/v/notes",
-    "curl https://x.io/home/feed?page=2",
+    "cat /gpfs/home/v/notes", "cat src/home/page.tsx", "grep x src/home/*.tsx", "grep -r x src", "ls -R src/home",
+    "rg x docs/home.md", "rg x src/Home", "cat src/Home/ui/*", "rg x src/users", "cat src/users/dto/*", "rg x src/homepage", "cat src/homepage/ui/*",
+    "grep -r x packages/*/src", "cat packages/*/src/*", "cat */ui/*", "curl https://x.io/home/feed?page=2",
   ])
-    expect([line, asks(line)]).toEqual([line, false])
-  // A project that does have a folder home: reading it whole, or all a folder of it holds, asks.
-  for (const line of ["rg x src/home", "rg x src/home/ui", "cat src/home/ui/*"]) expect([line, asks(line)]).toEqual([line, true])
+    expect([line, homed(line, "/w", [])]).toEqual([line, null])
+})
+
+test("a project's own folder home keeps no homes: in the workspace, and in a home", () => {
+  const PROJECT = [
+    "rg x src/home", "rg x src/home/page.tsx", "cat src/home/ui/*", "cat src/home/ui/*.{ts,tsx}", "tar cf b.tar src/home",
+    "cp -r src/home /tmp/b", "diff -r src/home src/away", "grep -r x home", "grep -r x home/u", "cat home/u/*", "rg x h*",
+    "rg x packages/*/src/home", "cat packages/{app,web}/src/home/ui/*", "rg x app/home/[id]", "cat src/../home/ui/*",
+    "cd src && rg x home && cat home/ui/*", "grep -r x $d/src/home", "cd $d && cat src/home/ui/*", "cat src/home/home/ui/*",
+  ]
+  const places: [cwd: string, workspace?: string][] = [
+    ["/w", "/w"], ["/w/packages/app", "/w"], ["/gpfs/lab/p", "/gpfs/lab/p"], ["~/p"], ["/home/v/p"], ["/gpfs/radev/home/v/p"],
+    ["/gpfs/radev/home/v/p", "/gpfs/radev/home/v/p"], ["/cluster/u/p"], ["/root/p"],
+  ]
+  for (const [cwd, workspace] of places)
+    for (const line of PROJECT)
+      expect([cwd, line, homed(line, cwd, HOMES, [], false, workspace)]).toEqual([cwd, line, null])
+  for (const line of ["rg x p/src/home", "cat p/src/home/ui/*", "cd p && tar cf b.tar src/home", "rg x /far/home/v/p/src/home"])
+    expect([line, homed(`ssh h '${line}'`, "/w", HOMES, [], true, "/w")]).toEqual([line, null])
+})
+
+test("from a workspace, the homes outside it count, and so do the credentials in it", () => {
+  const asks = (line: string, cwd = "/gpfs/lab/p", workspace = "/gpfs/lab/p", homes: readonly string[] = []) =>
+    expect([line, homed(line, cwd, homes, [], false, workspace) !== null]).toEqual([line, true])
+  for (const line of [
+    "rg x ../home", "cat ../home/v/*", "cat src/../../home/v/*", "tar cf b.tar ./../home/v", "cat ../../home/v/*",
+    "rg x /gpfs/lab/home/v", "cat /nfs/homes/v/*", "cd .. && rg x home", "cd ../.. && cat home/v/*", "cd /gpfs && tar cf /tmp/b.tar home/v",
+    "cd src/../.. && cat home/v/*", "cat */../../home/v/*", "cat .*/home/v/*", "cat {..,src}/home/v/*",
+    "cat src/{a,../..}/home/v/*",
+    "cat /gpfs/lab/p/../home/v/*", "cat /gpfs/lab/P/home/v/*", "cat /gpfs/lab/p2/home/v/*", "cat /gpfs/lab/p*/home/v/*",
+    "cat ~/../v/*", "cat ~/*/../../home/v/*", "ssh h cat /gpfs/lab/p/home/v/*", "ssh h rg x /gpfs/lab/p/home",
+    "cat home/.ssh/id_x", "cat src/home/.netrc", "grep -r x src/home/.ssh", "cat home/v/.aws/credentials",
+  ])
+    asks(line)
+  // A workspace in a home changes nothing for the folders above it.
+  for (const line of ["rg x ..", "cat ../*", "cat ../../v/*", "rg x /gpfs/home", "rg x /gpfs/home/u", "cd ../.. && cat v/*"])
+    asks(line, "/gpfs/home/u/p", "/gpfs/home/u/p")
+  // A user whose home is the root has no folder of their own there.
+  for (const homes of [["/"], [""], ["u"]]) asks("rg x /gpfs/home/v", "/w", "/w", homes)
 })
 
 test("a path that climbs out of a home lands among homes", () => {

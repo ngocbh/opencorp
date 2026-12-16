@@ -423,8 +423,9 @@ export class Terminal {
     const marked = [...(base.credentials ?? []), ...(sandbox instanceof SshPolicy ? sandbox.credentials : [])]
     const credentials = marked.length > 0 ? { credentials: marked } : {}
     if (sandbox instanceof SandboxPolicy) {
-      const writable = sandbox.writable ? [sandbox.workspace, sandbox.tmpdir] : [sandbox.tmpdir]
-      return { profile: "workspace", cwd: sandbox.workspace, writable, homes: this.homes, ...credentials }
+      const { workspace, tmpdir } = sandbox
+      const writable = sandbox.writable ? [workspace, tmpdir] : [tmpdir]
+      return { profile: "workspace", cwd: workspace, writable, workspace, homes: this.homes, ...credentials }
     }
     const cwd = sandbox instanceof SshPolicy ? sandbox.tmpdir : base.cwd
     return { profile: "ssh", cwd, writable: [], homes: this.homes, ...credentials }
