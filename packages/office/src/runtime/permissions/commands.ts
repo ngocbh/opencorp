@@ -61,8 +61,8 @@ export interface SimpleCommand {
   /** For each word, whether the shell may turn it into something else: a glob or brace character, or `$`,
    *  outside single quotes. */
   readonly expands: readonly boolean[]
-  /** For each word, whether a parameter, command or arithmetic expansion outside single quotes gives part of it,
-   *  so the reader can't know its value. */
+  /** For each word, whether a parameter, command or arithmetic expansion outside single quotes gives part of it, or it
+   *  starts at `~+` (`$PWD`), so the reader can't know its value. */
   readonly substituted: readonly boolean[]
   readonly writes: readonly string[]
   readonly reads: readonly string[]
@@ -167,7 +167,7 @@ const HOME_FOLDERS = ["home", "homes", "Users"]
 const HOMES_MAX = 4
 /** What starts a path at a home: `~-`, the shell's last folder, and the others it numbers (`~1`, `~+1`) may be one. */
 const HOME_START = /^(\$HOME|\$\{HOME\}|~[A-Za-z0-9._-]*|~\+\d+)(?=\/|$)/
-/** What starts a path at the folder the shell is in. */
+/** What starts a path at `$PWD`, which a line can set, so it is read as `$PWD` is. */
 const HERE = /^~\+(?=\/|$)/
 /** A brace with alternatives, none of them a brace. */
 const BRACE = /\{([^{}]*,[^{}]*)\}/
@@ -636,7 +636,7 @@ export function pushOf(part: SimpleCommand): { readonly asks: string | null } | 
 const FOLDERS_MAX = 8
 
 /** Why a line's `parts` name a credential path, as `credentialOf` says of each, or null. A `cd`, `pushd` or `popd`
- *  moves the folder the later parts' relative paths start from (`folderAfter`); since a cd can fail and the line go
+ *  moves the folder the later parts' relative paths start from (`foldersAfter`); since a cd can fail and the line go
  *  on, each later part is judged from every folder it may run in, `cwd` among them. Past `FOLDERS_MAX` folders the
  *  folder is unknown (null), as after a cd the reader can't follow. */
 export function lineCredential(
@@ -652,29 +652,31 @@ export function lineCredential(
       const found = credentialOf(part, folder, marked, strict, known)
       if (found !== null) return found
     }
-    const moved = folders.map((folder) => folderAfter(part, folder)).filter((folder) => folder !== false)
+    const moved = folders.flatMap((folder) => foldersAfter(part, folder))
     if (moved.length > 0) folders = [...new Set([...folders, ...moved])]
     if (folders.length > FOLDERS_MAX) folders = [null]
   }
   return null
 }
 
-/** The folder `part` moves the shell to from `cwd`: a `cd` (`chdir`) or `pushd` to a literal path, `~` for a bare
- *  `cd`; null when the reader can't know it (an expansion, `cd -`, `popd`, a `pushd` that rotates the stack, or a
- *  relative path from an unknown folder); false when `part` doesn't move. `CDPATH` isn't followed. */
-function folderAfter(part: SimpleCommand, cwd: string | null | undefined): string | null | undefined | false {
+/** The folders `part` may move the shell to from `cwd`, none when it doesn't: where a `cd` (`chdir`) or `pushd` to a
+ *  literal path goes, `~` for a bare `cd`; null when the reader can't know it (an expansion, `cd -`, `popd`, a `pushd`
+ *  that rotates the stack, or a relative path from an unknown folder), beside a path in `~+` as it is written, since a
+ *  `..` may climb out of it. `CDPATH` isn't followed. */
+function foldersAfter(part: SimpleCommand, cwd: string | null | undefined): (string | null)[] {
   const { start } = unwrap(part)
   const name = part.words[start]
-  if (name === "popd") return null
-  if (name !== "cd" && name !== "chdir" && name !== "pushd") return false
+  if (name === "popd") return [null]
+  if (name !== "cd" && name !== "chdir" && name !== "pushd") return []
   let k = start + 1
   while (k < part.words.length && /^-[LPe@]+$/.test(part.words[k]!)) k += 1
   if (part.words[k] === "--") k += 1
-  const target = part.words[k]?.replace(HERE, ".")
-  if (target === undefined) return name === "pushd" ? null : "~"
-  if (target === "-" || /^[-+]/.test(target) || part.expands[k] || part.substituted[k]) return null
-  if (/^[/~]/.test(target)) return target
-  return cwd === null ? null : cwd === undefined ? target : `${cwd}/${target}`
+  const target = part.words[k]
+  if (target === undefined) return [name === "pushd" ? null : "~"]
+  if (HERE.test(target)) return [null, target]
+  if (target === "-" || /^[-+]/.test(target) || part.expands[k] || part.substituted[k]) return [null]
+  if (/^[/~]/.test(target)) return [target]
+  return [cwd === null ? null : cwd === undefined ? target : `${cwd}/${target}`]
 }
 
 /** Why `part` names a credential path (`CREDENTIALS`, or one of `marked`, the host's), or null: a literal anywhere
@@ -704,7 +706,7 @@ export function credentialOf(
   const values = assignmentsOf(part).map((a) => a.slice(a.indexOf("=") + 1))
   const literals = [...own, ...values, ...part.reads, ...part.writes, ...part.data.map((d) => d.text)]
   const from = cwd ?? undefined
-  const named = literals.find((word) => isCredential(word, from, marked, known))
+  const named = [...new Set(literals)].find((word) => isCredential(word, from, marked, known))
   if (named !== undefined) return `it names a credential path: ${named}`
   const hidden = strict ? throughExpansion(part) : null
   if (hidden !== null) return `it reads a path named by an expansion: ${hidden}`
@@ -985,6 +987,7 @@ class Reader {
    *  word is a group's `{` or `}`, which ends the command. */
   private addWord(cmd: Building, w: Word): boolean {
     const text = w.text
+    if (HERE.test(text.replace(/^[A-Za-z_][A-Za-z0-9_]*=/, ""))) w.expands = w.substituted = true
     const redirect = cmd.redirect
     if (redirect !== null) {
       cmd.redirect = null
@@ -1913,7 +1916,7 @@ function withoutIdentity(words: readonly string[]): string[] {
  *  path option (`READER_OPTIONS`) given by a parameter, command or arithmetic expansion; a `<` file so named or a
  *  process substitution; an expanded here-string or here-document; or what `source` or `.` runs. */
 function throughExpansion(part: SimpleCommand): string | null {
-  const fed = part.reads.find((file) => file.includes("$") || file.startsWith("<(")) ??
+  const fed = part.reads.find((file) => file.includes("$") || file.startsWith("<(") || HERE.test(file)) ??
     part.data.find((d) => d.substituted)?.text
   if (fed !== undefined) return fed
   return readOperand(part, (_, at) => part.substituted[at] === true)
@@ -1923,8 +1926,7 @@ function throughExpansion(part: SimpleCommand): string | null {
  *  option, what `source` runs) or as a folder it reads recursively, or null. A path given by an expansion is
  *  `throughExpansion`'s. */
 function relativeRead(part: SimpleCommand): string | null {
-  const relative = (path: string) =>
-    path !== "" && path !== "-" && !/^[/~<]/.test(path.replace(HERE, ".")) && !path.includes("$")
+  const relative = (path: string) => path !== "" && path !== "-" && !/^[/~<]/.test(path) && !path.includes("$")
   const file = part.reads.find(relative)
   if (file !== undefined) return file
   const tree = recursivePaths(part).find(({ path, expanded }) => !expanded && relative(path))
@@ -2001,8 +2003,10 @@ function credentialPath(
   known: Known,
 ): boolean {
   const mine = marked.flatMap((m) => inHomes(segments(m), known.homes))
-  const paths = readings(word, known, cwd)
-  return paths === null || paths.some((path, i) => namesCredential(word, path, mine, i === 0))
+  const read = word.replace(HERE, "$$PWD")
+  const paths = readings(read, known, cwd)
+  if (paths === null || paths.some((path, i) => namesCredential(read, path, mine, i === 0))) return true
+  return read !== word && namesCredential(word, lower(segments(word)), mine, true) // as written too: it may climb
 }
 
 /** `credentialPath` for one reading of `word`, `path`; `mine` are the readings of the paths the host marks. What may
@@ -2061,7 +2065,7 @@ function readings(word: string, known: Known, cwd?: string, expand = true): stri
   const { homes = [], workspace } = known
   const own = homes.filter((home) => home.startsWith("/"))
   const folders = [workspace ?? "", ...own].map((folder) => segments(folder))
-  const start = (path: string, home: string) => path.replace(HERE, ".").replace(HOME_START, () => home)
+  const start = (path: string, home: string) => path.replace(HOME_START, () => home)
   const climbing = climbingWords(word)
   if (climbing === null) return null
   const paths = distinct([word, ...climbing].flatMap((w) => ["~", "/home/u", ...own].map((home) =>
@@ -2091,7 +2095,9 @@ function climbingWords(word: string): string[] | null {
     for (const part of brace?.[1]!.split(",") ?? []) made.add(w.replace(brace![0], () => part))
     if (made.size > BRACES_MAX) return /\s/.test(word) ? [] : null
   }
-  const climbing = [...made].filter((w) => ups(w) > ups(word) && !BRACE.test(w))
+  let outside = word
+  while (BRACE.test(outside)) outside = outside.replace(BRACE, "x")
+  const climbing = [...made].filter((w) => ups(w) > ups(outside) && !BRACE.test(w))
   return climbing.length > CLIMBS_MAX ? null : climbing
 }
 
@@ -2138,7 +2144,7 @@ function holdsCredentials(
 ): boolean {
   if (expanded) return true // its value can't be seen
   const { homes = [] } = known
-  const paths = readings(word, known, cwd, false)
+  const paths = readings(word.replace(HERE, "$$PWD"), known, cwd, false)
   if (paths === null) return true
   const top = paths[0]![0]
   if (top !== "" && top !== "~" && cwd === undefined) return paths.some((path) => path[0] === "..")
@@ -2146,6 +2152,7 @@ function holdsCredentials(
   const folders = [...usual, ...marked.flatMap((m) => inHomes(segments(m), homes))].map((f) => [...f, "**"])
   // A home itself, with no `**`: a project folder in it holds none of its credentials.
   const ends = [...folders, ...homes.map((home) => lower(segments(home)))]
+  if (HERE.test(word)) paths.push(lower(segments(word))) // as written too: `~+/..` may hold homes
   return paths.some((path) => ends.some((f) => couldMatch([...path, "**"], f, false)))
 }
 /** The paths a part reads recursively, file contents and all, with whether an expansion gives each, or none: `grep -r`, `rg`, `diff -r`,

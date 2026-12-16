@@ -541,6 +541,8 @@ test("in the workspace sandbox a content read through an expansion follows the u
     [cmd('cat "$(git rev-parse --show-toplevel)/x"'), [], W, { verdict: "check", rules: [] }],
     [cmd("grep foo $(git ls-files)"), [], W, { verdict: "check", rules: [] }],
     [cmd("cat $PWD/x"), [], S, through("$PWD/x")],
+    [cmd("cat ~+/x && grep -r x ~+"), [], W, READ_ONLY],
+    [cmd("cat ~+/x"), [], S, through("~+/x")],
     [cmd('for f in *.md; do head -3 "$f"; done'), [], S, through("$f")],
     [cmd("ssh h cat $F"), [allow("ssh *")], W,
       { verdict: "ask", reason: "on h: it reads a path named by an expansion: $F", rules: [] }],

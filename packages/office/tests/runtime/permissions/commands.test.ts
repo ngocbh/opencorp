@@ -1460,25 +1460,35 @@ test("a long line takes the reader no longer for the homes in it", () => {
   expect(performance.now() - started).toBeLessThan(20_000)
 }, 120_000)
 
-test("`~+` is the folder the shell is in, and `~-` the one it was in, which may be a home", () => {
-  const same = [
-    ["~+", "."], ["~+/", "./"], ["~+/*", "./*"], ["~+/..", ".."], ["~+/../v/*", "../v/*"], ["~+/p/x.ts", "p/x.ts"], ["~+/p", "p"],
+test("`~+` reads as `$PWD`, which a line can set, and `~-`, the folder the shell was in, as a home", () => {
+  const PATHS = [
+    "P", "P/", "P/*", "P/.*/x", "P/../v/*", "P/p/x.ts", "P/id_x", "P/.ssh/id_x", "P/../home/v/*", "P/x/../../home/v",
   ]
-  for (const cwd of ["~", "~/p", "/cluster/u", "/gpfs/home/v", "/w", undefined])
-    for (const [here, plain] of same)
-      for (const line of ["grep -r x P", "cat P", "tar cf /tmp/b.tar P", "f=P", "cd P && grep -r x .", "cd P && cat *"])
-        expect([line, here, cwd, homed(line.replace("P", here!), cwd) !== null]).toEqual([
-          line, here, cwd, homed(line.replace("P", plain!), cwd) !== null,
-        ])
-  expect(homed("grep -r x ~+", "~")).not.toBeNull()
-  expect(homed("ssh h grep -r x ~+")).not.toBeNull()
+  const LINES = [
+    "grep -r x W", "cat W", "cat < W", "tar cf /tmp/b.tar W", "cp W /tmp/b", "f=W", "dd if=W", "cat <<< W",
+    "cd W && grep -r x .", "cd W && cat *", "sh -c 'cat W'", "ssh h grep -r x W", "for d in W; do ls $d; done",
+  ]
+  for (const strict of [true, false])
+    for (const cwd of ["~", "~/.ssh", "/cluster/u", "/gpfs/home/v", "/w", undefined])
+      for (const line of LINES.flatMap((line) => PATHS.map((path) => line.replace("W", path)))) {
+        const said = (here: string) => homed(line.replace("P", () => here), cwd, HOMES, [], strict, "/w")
+        const plain = said("$PWD")?.replace("$PWD", "~+") ?? null
+        expect([line, cwd, strict, said("~+")]).toEqual([line, cwd, strict, plain])
+      }
+  // Where credentials can be reached, the reader can't know what it reads.
+  for (const line of [
+    "PWD=/home/v/x; grep -r x ~+/..", "PWD=/home/v; grep -r x ~+", "cat ~+/x", "cat < ~+/x", "ssh h cat ~+/x",
+  ])
+    expect([line, homed(line)]).toEqual([line, expect.stringContaining("it reads a path named by an expansion: ~+")])
+  // The folder above it, read whole, asks in a workspace too.
+  for (const line of [
+    "grep -r x ~+/..", "rg x ~+/../*", "cd ~+/.. && tar cf /tmp/b.tar .", "cd ~+ && cd .. && grep -r x .",
+  ])
+    expect([line, homed(line, "/w", [], [], false, "/w") !== null]).toEqual([line, true])
   for (const line of [
     "grep -r x ~-", "cat ~-/*", "tar cf b.tar ~-/..", "ssh h grep -r x ~-", "grep -r x ~+1", "cd ~- && cat *",
   ])
     expect([line, homed(line, "/w") !== null]).toEqual([line, true])
-  // Where the folder isn't known, a path from it isn't either.
-  const lost = "it reads a relative path where the folder isn't known: ~+/x"
-  expect(credentialOf(readCommand("cat ~+/x").parts[0]!, null)).toBe(lost)
 })
 
 test("a brace that gives a `..` climbs as one does", () => {
@@ -1487,6 +1497,10 @@ test("a brace that gives a `..` climbs as one does", () => {
     ["cat {.,}{.,}/home/v/*", "/gpfs/p"], ["grep -r x {..,src}/home/v", "/gpfs/p"],
     ["cat src{/../..,x}/home/v/*", "/gpfs/p"], ["cat {a,{b,../..}}/gpfs/home/v/*", "/w/p"],
     ["cat {.,..}./home/v/*", "/gpfs/p"], ["cat {a,../../gpfs/home/v}/*", "/w/p"], ["grep -r x .{,.}{,.}", "~/p"],
+    ["grep -r x {./../b,x}/home/v", "/gpfs/p"], ["cat {./../home/v,x}/*", "/gpfs/p"],
+    ["cat {a/../../home/v,x}/*", "/gpfs/p"], ["grep -r x ./{./..,x}/home/v", "/gpfs/p"],
+    ["cat {{a/..,b}/../..,x}/home/v/*", "/gpfs/p"],
+    ["cat ../{./..,x}/home/v/*", "/gpfs/a/p"],
     // More than the reader goes through.
     [`cat {../,}{${Array.from({ length: 120 }, (_, k) => `${k}.`)}}/x`, "/w"],
     ["cat {../1,../2,../3,../4,../5,../6,../7,../8,../9}/x"],
@@ -1495,7 +1509,8 @@ test("a brace that gives a `..` climbs as one does", () => {
   for (const line of [
     "cat {.,..}/package.json", "rg x {src,../lib}", "cat {src,../lib}/*.{ts,tsx}", "cat f{1..9}.txt",
     "cat src/{a.ts,b.ts,c.test.ts}", "cat > a.ts <<'E'\n" + 'import { a, b, c } from "../x.ts"\n'.repeat(9) + "E",
-    "cp a.ts{,.bak}", "cat {src,test}/home/ui/*.{ts,tsx}", "rg x *.{ts,tsx}",
+    "cat ../{a,b,c,d,e,f,g,h,i}/x.ts", "cat {./src,./src/../test}/home/ui/*", "cp a.ts{,.bak}",
+    "cat {src,test}/home/ui/*.{ts,tsx}", "rg x *.{ts,tsx}",
   ])
     expect([line, homed(line, "/gpfs/lab/ws/p", HOMES, [], false, "/gpfs/lab/ws/p")]).toEqual([line, null])
 })
