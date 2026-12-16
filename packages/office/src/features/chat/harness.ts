@@ -486,10 +486,10 @@ export class ChatHarness implements SessionHarness {
    * takes from a start, each message in them carrying no author or action part and none one only a run makes, and
    * each the employee's start gives one it can sign (`startInputs`), each fitting its type and its flow's asserts as
    * its run will check them (`checkStartInputs`), all 422 `invalid_inputs`, not run up the chain it would start from
-   * (422 `sop_cycle`), and pass
-   * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
-   * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
-   * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 422 `invalid_body` for
+   * (422 `sop_cycle`), and pass its judging (`judgeStart`, 422 `refused`): a deny rule on what its steps call,
+   * `dontAsk` without allow rules on each tool module's and MCP server's tool of it, and for the employee's start its
+   * host call `host sop start <sop>`, which the gate held on a card for the thread's person if it asks. Refused too as
+   * a chat's start is (`#atHead`, `checkFolder`), 422 `invalid_body` for
    * a mode the office doesn't have or a start from a session that is neither the employee's call nor a person's typing,
    * 403 `not_allowed` unless the new thread's person (`Inherited.person`: who starts it outside a chat or types it in a
    * chat or thread, or the starter's approver, whom the employee's start acts for) is the CEO or a human up the

@@ -13,12 +13,19 @@ const MCP: ToolSource = { kind: "mcp", server: "github", tool: "create_issue" }
 const MODULE: ToolSource = { kind: "module", alias: "crm", ref: "./crm.ts", export: "quote" }
 const MEMORY: ToolSource = { kind: "memory", input: "profile", tool: "append" }
 const FLOW: ToolSource = { kind: "flow", flow: "drive_harness", library: null }
-/** The module tools a granted flow's own steps call, as the worker reads them from the flow. */
-const CRM_QUOTE = { alias: "crm", export: "quote" }
-const BILLING_SEND = { alias: "billing", export: "send" }
+/** What a granted flow's own steps call, as the worker reads it from the flow. */
+const CRM_QUOTE = ["module", "crm", "quote"]
+const BILLING_SEND = ["module", "billing", "send"]
+const CODEX_START = ["host", "codex", "start"]
+const GITHUB_MERGE = ["mcp", "github", "merge"]
+/** A step's bare `call: merge`, which may be any group's or server's tool; a flow a step calls, which the flow doesn't
+ *  name; and a memory's tool one does. */
+const BARE_MERGE = [["host", null, "merge"], ["mcp", null, "merge"], ["host", "merge"]]
+const A_FLOW = [["flow", null], ["flow", null, null]]
+const A_MEMORY_TOOL = [["memory", null, null]]
 
-/** A first call of `source`, by the name the model sees, with `args`; a flow's names the module tools it calls
- *  (`wraps`), none by default. */
+/** A first call of `source`, by the name the model sees, with `args`; a flow's names what its own steps call
+ *  (`wraps`), nothing by default. */
 const call = (
   source: ToolSource,
   args: Record<string, unknown> = { title: "Fix" },
@@ -111,24 +118,92 @@ test("in dontAsk a granted flow runs only when an allow rule covers each module 
   )
 })
 
-test("a granted flow that calls no module tool runs in every mode, as before", () => {
-  for (const mode of MODES) expect(flowCall([], mode, [rule("deny", "module *")])).toEqual(run())
+test("a granted flow whose steps call nothing runs in every mode, whatever the deny rules", () => {
+  const rules = ["module *", "host *", "mcp *", "memory *", "flow other"].map((pattern) => rule("deny", pattern))
+  for (const mode of MODES) expect(flowCall([], mode, rules)).toEqual(run())
 })
 
-test("a flow whose module tools can't be read is taken as calling every module tool: a module deny rule or dontAsk refuses it", () => {
+test("a deny rule on a host tool or an MCP server's tool a granted flow's steps call refuses the flow in every mode", () => {
+  const steps = [CRM_QUOTE, CODEX_START, GITHUB_MERGE]
+  const cases = [
+    ["host codex start", "host codex start"], ["host codex *", "host codex start"], ["host *", "host codex start"],
+    ["mcp github merge", "mcp github merge"], ["mcp *", "mcp github merge"],
+  ]
+  for (const mode of MODES) {
+    for (const [pattern, on] of cases) {
+      expect(flowCall(steps, mode, [rule("allow", "*"), rule("deny", pattern!)])).toEqual({
+        verdict: "refuse", reason: `Not run: a deny rule: ${pattern}, on ${on}, which this flow calls.`,
+      })
+    }
+    // Rules on other tools leave it to run, its tools covered in dontAsk.
+    const others = ["host codex stop", "host claude *", "mcp gitlab *", "flow other", "memory *"].map((p) => rule("deny", p))
+    expect(flowCall(steps, mode, [rule("allow", "module *"), rule("allow", "mcp *"), ...others]).verdict).toBe("run")
+  }
+})
+
+test("an ask rule on what a granted flow's steps call doesn't ask: granting the flow approved it", () => {
+  for (const mode of ["auto", "default", "ask"] as const) {
+    for (const pattern of ["host codex start", "mcp github *", "module crm quote"]) {
+      expect(flowCall([CRM_QUOTE, CODEX_START, GITHUB_MERGE], mode, [rule("ask", pattern)])).toEqual(
+        run("a granted flow; it calls module crm quote, host codex start, mcp github merge"),
+      )
+    }
+  }
+})
+
+test("in dontAsk an allow rule must cover an MCP server's tool a flow's steps call, and a host tool needs none", () => {
+  expect(flowCall([CODEX_START], "dontAsk")).toEqual(run("a granted flow; it calls host codex start"))
+  expect(flowCall([CODEX_START, GITHUB_MERGE], "dontAsk")).toEqual(DONT("no allow rule covers mcp github merge, which this flow calls"))
+  expect(flowCall([CODEX_START, GITHUB_MERGE], "dontAsk", [rule("allow", "mcp github *")]).verdict).toBe("run")
+  // What the flow doesn't name in full is the office's own, a flow or a memory's tool, none of which needs one.
+  for (const steps of [BARE_MERGE, A_FLOW, A_MEMORY_TOOL]) expect(flowCall(steps, "dontAsk").verdict).toBe("run")
+})
+
+test("a deny rule that could name what a step calls refuses the flow where the flow doesn't say which it is", () => {
+  const bare = "merge, which this flow calls without its group"
+  const cases: [(string | null)[][], string[], string, string[]][] = [
+    [BARE_MERGE, ["host github merge", "mcp github merge", "mcp github *", "host *"], bare,
+      ["host github close", "mcp github close", "module github merge", "flow merge", "memory *", "host github merge pr"]],
+    [A_FLOW, ["flow deploy", "flow billing price", "flow billing *"], "a flow this flow calls",
+      ["host *", "module *", "flow a b c"]],
+    [A_MEMORY_TOOL, ["memory profile append", "memory profile *", "memory *"], "a memory's tool this flow calls",
+      ["host *", "flow other", "memory profile"]],
+  ]
+  for (const mode of MODES) {
+    for (const [steps, naming, what, others] of cases) {
+      for (const pattern of naming) {
+        expect(flowCall(steps, mode, [rule("allow", "*"), rule("deny", pattern)])).toEqual({
+          verdict: "refuse", reason: `Not run: a deny rule: ${pattern}, which may name ${what}.`,
+        })
+      }
+      for (const pattern of others) expect([pattern, flowCall(steps, mode, [rule("deny", pattern)]).verdict]).toEqual([pattern, "run"])
+    }
+    // A tool with no group is named by its name alone.
+    expect(flowCall(BARE_MERGE, mode, [rule("deny", "host merge")])).toEqual({
+      verdict: "refuse", reason: "Not run: a deny rule: host merge, on host merge, which this flow calls.",
+    })
+  }
+})
+
+test("a flow whose steps can't be read is taken as calling everything: any deny rule or dontAsk refuses it", () => {
   for (const wraps of [null, undefined]) {
     const unread = (mode: Mode, rules: Rule[] = []) =>
       decideCall({ tool: "the_tool", source: FLOW, arguments: {}, attempt: 1, ...(wraps === null ? { wraps } : {}) },
         { mode, rules, blocked: null })
-    const why = "the module tools this flow calls can't be read"
+    const why = "what this flow calls can't be read"
     for (const mode of ["auto", "default", "ask"] as const) {
       expect(unread(mode)).toEqual(run(`a granted flow; ${why}`))
-      expect(unread(mode, [rule("deny", "module crm quote")])).toEqual({
-        verdict: "refuse", reason: `Not run: a deny rule: module crm quote, and ${why}.`,
-      })
+      for (const pattern of ["module crm quote", "host codex start", "mcp github *", "memory notes append", "flow deploy"]) {
+        expect(unread(mode, [rule("deny", pattern)])).toEqual({
+          verdict: "refuse", reason: `Not run: a deny rule: ${pattern}, and ${why}.`,
+        })
+      }
+      // A pattern no call's words match names nothing it could call.
+      expect(unread(mode, [rule("deny", "modul crm quote")]).verdict).toBe("run")
     }
     expect(unread("dontAsk")).toEqual(DONT(why))
-    expect(unread("dontAsk", [rule("allow", "module *")])).toEqual(run(`a granted flow; ${why}`))
+    expect(unread("dontAsk", [rule("allow", "module *")])).toEqual(DONT(why))
+    expect(unread("dontAsk", [rule("allow", "module *"), rule("allow", "mcp *")])).toEqual(run(`a granted flow; ${why}`))
   }
 })
 
@@ -247,7 +322,7 @@ test("a call sent again that would ask runs only when its first try was released
 
 test("a refusal of a call sent again stands, saying why it wasn't sent again and never that it didn't run", () => {
   const flow: ToolSource = { kind: "flow", flow: "quote", library: null }
-  const wraps = [{ alias: "crm", export: "quote" }]
+  const wraps = [CRM_QUOTE]
   const asking = "this session doesn't ask (dontAsk mode): "
   const cases: [CallDecision, string][] = [
     [decide(MCP, "auto", [rule("deny", "mcp github *")]), "a deny rule: mcp github *."],
@@ -258,7 +333,7 @@ test("a refusal of a call sent again stands, saying why it wasn't sent again and
     ],
     [
       decideCall({ ...call(flow), wraps: null }, { mode: "dontAsk", rules: [], blocked: null }),
-      `${asking}the module tools this flow calls can't be read.`,
+      `${asking}what this flow calls can't be read.`,
     ],
     [decide(host("terminal", "run"), "auto"), "the command reader couldn't read what this terminal call would act on."],
   ]
@@ -389,15 +464,28 @@ test("an employee's SOP start is a host call named by its SOP: it runs, but asks
 const judged = (mode: Mode, rules: Rule[] = [], { wraps = [] as ToolCall["wraps"], employee = true, blocked = null as string | null } = {}) =>
   decideSopStart({ sop: "review", wraps: wraps ?? null, employee }, { mode, rules, blocked })
 
-test("a start is judged as granting its flow: a deny rule on a module tool its steps call refuses it in every mode, by anyone", () => {
+test("a start is judged as granting its flow: a deny rule on what its steps call refuses it in every mode, by anyone", () => {
   for (const mode of MODES) {
     for (const employee of [true, false]) {
       expect(judged(mode, [rule("deny", "module crm *"), rule("allow", "*")], { wraps: [CRM_QUOTE], employee })).toEqual({
         verdict: "refuse",
         reason: "Not run: a deny rule: module crm *, on module crm quote, which this flow calls.",
       })
-      // Modules it can't read are taken as every module.
-      expect(judged(mode, [rule("deny", "module *")], { wraps: null, employee }).verdict).toBe("refuse")
+      for (const [pattern, steps, why] of [
+        ["host codex start", [CODEX_START], "on host codex start, which this flow calls"],
+        ["mcp github *", [GITHUB_MERGE], "on mcp github merge, which this flow calls"],
+        ["mcp github merge", BARE_MERGE, "which may name merge, which this flow calls without its group"],
+        ["flow deploy", A_FLOW, "which may name a flow this flow calls"],
+        ["*", A_FLOW, "which may name a flow this flow calls"],
+      ] as const) {
+        expect(judged(mode, [rule("deny", pattern)], { wraps: steps, employee })).toEqual({
+          verdict: "refuse", reason: `Not run: a deny rule: ${pattern}, ${why}.`,
+        })
+      }
+      // Steps it can't read are taken as calling everything.
+      for (const pattern of ["module *", "host codex start"]) {
+        expect(judged(mode, [rule("deny", pattern)], { wraps: null, employee }).verdict).toBe("refuse")
+      }
     }
   }
 })

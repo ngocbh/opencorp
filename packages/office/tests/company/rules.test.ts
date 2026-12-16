@@ -8,7 +8,8 @@ import { CompanyGit, type LockedGit } from "../../src/company/git.ts"
 import { lint } from "../../src/company/lint.ts"
 import { loadRepo } from "../../src/company/loader.ts"
 import {
-  addRules, COMPANY_RULES, MAX_RULES_BYTES, readRules, removeRule, RulesRefused, rulesPath, toolRuleMatches, toolWords,
+  addRules, COMPANY_RULES, MAX_RULES_BYTES, readRules, removeRule, RulesRefused, rulesPath, toolRuleCouldMatch,
+  toolRuleMatches, toolWords,
 } from "../../src/company/rules.ts"
 import { tempDir } from "../helpers.ts"
 import { git, makeCompany, person } from "./helpers.ts"
@@ -143,6 +144,30 @@ test("a tool rule matches a call's words exactly, or with a last * for one or mo
   expect(toolRuleMatches("host * start", start)).toBe(false)
   expect(toolRuleMatches("host  codex start", start)).toBe(false)
   expect(toolRuleMatches("*", toolWords({ kind: "mcp", server: "github", tool: "create issue" }))).toBe(false)
+})
+
+test("a word that isn't known is matched by a tool rule's * alone, and could be any word the rule names there", () => {
+  const merge = ["mcp", null, "merge"]
+  const cases: [string, readonly (string | null)[], boolean, boolean][] = [
+    // pattern, words, whether it matches them, whether it could
+    ["mcp github merge", merge, false, true],
+    ["mcp github *", merge, false, true],
+    ["mcp *", merge, true, true],
+    ["*", merge, true, true],
+    ["mcp github close", merge, false, false],
+    ["host github merge", merge, false, false],
+    ["mcp github", merge, false, false],
+    ["mcp github merge *", merge, false, false],
+    ["mcp  github merge", merge, false, false],
+    ["flow deploy", ["flow", null], false, true],
+    ["flow billing price", ["flow", null], false, false],
+    ["flow billing price", ["flow", null, null], false, true],
+    ["host codex start", ["host", "codex", "start"], true, true],
+    ["host codex stop", ["host", "codex", "start"], false, false],
+  ]
+  for (const [pattern, words, matches, could] of cases) {
+    expect([pattern, words, toolRuleMatches(pattern, words), toolRuleCouldMatch(pattern, words)]).toEqual([pattern, words, matches, could])
+  }
 })
 
 test("an SOP's start is a host call that names the SOP, so a rule can name one SOP's starts or all of them", () => {

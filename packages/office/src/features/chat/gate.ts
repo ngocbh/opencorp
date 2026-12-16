@@ -202,7 +202,7 @@ export class CallGate {
     }
     if (no !== null && decision.verdict !== "refuse") decision = { verdict: "refuse", reason: no }
     if (decision.verdict === "refuse") return { refuse: decision.reason }
-    // A flow's call keeps the module tools it calls, so it is decided again by them.
+    // A flow's call keeps what its own steps call, so it is decided again by it.
     const wraps = call.wraps === undefined ? {} : { wraps: call.wraps }
     const held = { tool, source, arguments: args, attempt, target: call.target, ...wraps }
     const terminal = command !== null

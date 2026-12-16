@@ -163,19 +163,30 @@ export function toolWords(source: ToolSource, args: Readonly<Record<string, unkn
 /** The words of an SOP's start before the SOP it starts. */
 const SOP_START = ["host", "sop", "start"] as const
 
+/** A call's words (`toolWords`) as far as they are known, null for each that isn't: what a flow says of a tool or flow
+ *  one of its own steps calls. */
+export type KnownWords = readonly (string | null)[]
+
 /** Whether tool rule `pattern` matches a call's `words` (`toolWords`): word for word, where a last `*` stands for one
  *  or more further words, so `host codex *` names the `codex` group's tools and not a lone tool `codex`. A rule on
- *  `host sop start` names every SOP's start, as its words without the SOP. A pattern no rules file could hold, or a
- *  call with no words, matches nothing. */
-export function toolRuleMatches(pattern: string, words: readonly string[] | null): boolean {
+ *  `host sop start` names every SOP's start, as its words without the SOP. Only the `*` matches a word that isn't known.
+ *  A pattern no rules file could hold, or a call with no words, matches nothing. */
+export function toolRuleMatches(pattern: string, words: KnownWords | null): boolean {
   const want = ruleWords(pattern)
   if (want === null || words === null) return false
   const sopStart = words.length === SOP_START.length + 1 && SOP_START.every((word, i) => words[i] === word)
   return wordsMatch(want, words) || (sopStart && wordsMatch(want, words.slice(0, SOP_START.length)))
 }
 
+/** Whether tool rule `pattern` could match a call of which only `words` are known: whether it matches them once each
+ *  word that isn't known is the pattern's own. */
+export function toolRuleCouldMatch(pattern: string, words: KnownWords): boolean {
+  const want = ruleWords(pattern) ?? []
+  return toolRuleMatches(pattern, words.map((word, i) => word ?? want[i] ?? null))
+}
+
 /** Whether pattern words `want` match `words`, word for word, a last `*` standing for one or more further words. */
-function wordsMatch(want: readonly string[], words: readonly string[]): boolean {
+function wordsMatch(want: readonly string[], words: KnownWords): boolean {
   const wild = want.at(-1) === "*"
   const fixed = wild ? want.slice(0, -1) : want
   if (wild ? words.length <= fixed.length : words.length !== fixed.length) return false
@@ -193,7 +204,7 @@ const TOOL_NAMES: Readonly<Record<ToolSource["kind"], readonly [number, number]>
 
 /** Whether a tool rule's pattern `words` can match some call's words: `*` alone, or a source kind followed by as many
  *  names as that kind has, where a last `*` stands for one or more further ones. */
-function fitsSomeCall(words: readonly string[]): boolean {
+export function fitsSomeCall(words: KnownWords): boolean {
   const wild = words.at(-1) === "*"
   const fixed = wild ? words.slice(0, -1) : words
   if (fixed.length === 0) return true
