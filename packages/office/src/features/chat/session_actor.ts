@@ -5650,8 +5650,8 @@ export class SessionActor implements LiveCalls {
   /** `run`'s run call ended, its worker gone or parked: as `#exited` says. */
   async #callEnded(run: WorkerRun): Promise<void> {
     this.#run = null
-    // The worker of a run that started gave it all it was to carry before its outcome.
-    if (run.outcome !== null && this.#ranStarted(run.runId)) this.#seedGiven(run)
+    // Its first reply may fail before it has all it was to carry. Of a finished session the transcript shows the rest.
+    if (run.outcome !== null && run.unseeded && !this.#finished && this.#ranStarted(run.runId)) await this.#restLeft()
     const session = this.#ctx.store.getSession(this.sessionId)
     if (session !== undefined) void this.#ctx.hooks.notify("callEnded", session)
     // Nobody is left to read what these calls return, finished or not: a Codex or Claude Code turn the employee
@@ -6161,6 +6161,7 @@ export class SessionActor implements LiveCalls {
     const what = staticPathOf(id) === chat.summarizer ? "Summarizing the older messages" : "The reply"
     this.#keptOf = outcome.left_out ? null : run.runId
     this.#carryFresh(run)
+    this.#takeHeld()
     this.#notice(`${what} failed (${reason}). ${this.#afterFailure(run, outcome)}${hint}`)
     this.#deaths = 0
     try {
@@ -6176,9 +6177,11 @@ export class SessionActor implements LiveCalls {
   }
 
   /** What becomes of the messages of `run`'s failed reply (its result `outcome`), as its worker read it from the log
-   *  the fresh run is seeded from (`left_out`); a message that still waits there, or in `#next`, goes to that run. */
+   *  the fresh run is seeded from (`left_out`); a message that still waits there, or in `#next`, goes to that run, and
+   *  one that Esc holds back (`#heldBack`) goes with the next message. */
   #afterFailure(run: WorkerRun, outcome: Frame): string {
     let waits = this.#next.some(({ delivery }) => delivery.op === "send" && !actionOnly(delivery.event as RunMessage))
+    const back = this.#held().sends.some((send) => this.#heldBack(send) && !actionOnly(send.event as RunMessage))
     try {
       waits ||= this.#ctx.transcript.sends(run.runId) === "unread"
     } catch (error) {
@@ -6191,16 +6194,17 @@ export class SessionActor implements LiveCalls {
         ? `Your message is kept, and the next one tries again ${then}.`
         : `Your message is kept: send any message, such as "go on", to try again${capped ? ` ${then}` : ""}.`
     }
+    const tried = waits ? then : back ? "with your next message" : null
     const after = outcome.left_out === "tries" ? "after three failed tries, " : ""
     const results = (outcome.left_out_results ?? null) as LeftOutResults | null
     if (results?.alone) {
       const said = sentence(`${after}${saidOfResults(results)}`)
-      return waits ? `${said} What still waited is tried ${then}.` : said
+      return tried === null ? said : `${said} What still waited is tried ${tried}.`
     }
     const left = sentence(`${after}what you sent since the last reply was left out`)
-    const said = waits
-      ? `${left}, except what still waited: that is tried ${then}.`
-      : `${left}: change it, or send it again.`
+    const said = tried === null
+      ? `${left}: change it, or send it again.`
+      : `${left}, except what still waited: that is tried ${tried}.`
     return results === null ? said : `${said} ${sentence(saidOfResults(results))}`
   }
 

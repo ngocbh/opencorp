@@ -3,11 +3,12 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
-import { readNotesHeld, writeNotesHeld } from "../../../src/features/chat/moves.ts"
+import { nothingHeld, readHeld, readNotesHeld, writeNotesHeld } from "../../../src/features/chat/moves.ts"
 import { reboundNote, type SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { cancelReplaced } from "../../../src/runtime/worker/history.ts"
 import { MESSAGE_MOVED, SEED_GIVEN } from "../../../src/runtime/worker/job.ts"
 import { endText } from "../../../src/runtime/worker/sop_ends.ts"
+import type { Worker } from "../../../src/runtime/worker/spawn.ts"
 import { CEO } from "../../server/helpers.ts"
 import { OFFICE } from "@opencorp/protocol"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -447,44 +448,57 @@ test("a message answered again whose reply fails too waits for a person", async 
   expect(read(fake, ["rome", "go on"])).toEqual([1, 1])
 })
 
-/** Gives the next fresh run only part of what it carries, up to the message `given`, and kills its worker once the run
- *  has read that, or with `read` false before it read any, the worker having said nothing of what it gave; runs `now`
- *  then. The returned function says whether it has. */
-function killReading(h: HarnessOffice, given: string, now: () => void, read = true): () => boolean {
-  let [begun, killed] = [false, false]
+/** Where the first whole line of `log` that `has` is, -1 for none, and the log's text up to it. */
+function cutAfter(log: string, has: (line: string) => boolean): { at: number; text: string } {
+  const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n") : []
+  const at = lines.slice(0, -1).findIndex(has)
+  return { at, text: `${lines.slice(0, at + 1).join("\n")}\n` }
+}
+
+/** Whether a log's line is the send of the message `given`. */
+const sends = (given: string) => (line: string) => line.includes('"__start__.') && line.includes(given)
+
+/** Gives the next fresh run only part of what it carries, up to the message `given`, its worker having said nothing of
+ *  what it gave; runs `then` on its log and worker. */
+function movePart(h: HarnessOffice, given: string, then: (log: string, worker: Worker) => void = () => {}): void {
+  let begun = false
   const spawn = h.registry.spawn.bind(h.registry)
-  const cutAfter = (log: string, has: (line: string) => boolean) => {
-    const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n") : []
-    const at = lines.slice(0, -1).findIndex(has)
-    return { at, text: `${lines.slice(0, at + 1).join("\n")}\n` }
-  }
-  const sent = (line: string) => line.includes('"__start__.') && line.includes(given)
   h.registry.spawn = async (job, dir, handlers, options) => {
     if (job.kind !== "chat" || begun) return await spawn(job, dir, handlers, options)
     begun = true
     const { log: from, env } = job.seed!
     const log = path.join(tempDir(), path.basename(path.dirname(from)), "log.jsonl")
     fs.cpSync(path.dirname(from), path.dirname(log), { recursive: true })
-    fs.writeFileSync(log, cutAfter(from, sent).text)
+    fs.writeFileSync(log, cutAfter(from, sends(given)).text)
     await cancelReplaced(from, { env: (name) => env[name], codeRoot: job.pin })
     const { event } = handlers
     handlers.event = (worker, frame) => {
       if (frame.name !== SEED_GIVEN && frame.name !== MESSAGE_MOVED) event.call(handlers, worker, frame)
     }
     const worker = await spawn({ ...job, seed: { ...job.seed!, log } }, dir, handlers, options)
+    then(job.log, worker)
+    return worker
+  }
+}
+
+/** As `movePart`, and kills that run's worker once the run has read that, or with `read` false before it read any; runs
+ *  `now` then. The returned function says whether it has. */
+function killReading(h: HarnessOffice, given: string, now: () => void, read = true): () => boolean {
+  let killed = false
+  const took = (line: string) => line.includes('"node_succeeded"') && line.includes("/heard")
+  const last = read ? took : sends(given)
+  movePart(h, given, (log, worker) => {
     const look = () => {
-      const took = (line: string) => line.includes('"node_succeeded"') && line.includes("/heard")
-      if (cutAfter(job.log, read ? took : sent).at < 0) return void setImmediate(look)
+      if (cutAfter(log, last).at < 0) return void setImmediate(look)
       process.kill(-worker.pgid, "SIGKILL")
       // Until it writes no more.
       Bun.sleepSync(100)
-      fs.writeFileSync(job.log, cutAfter(job.log, read ? took : sent).text)
+      fs.writeFileSync(log, cutAfter(log, last).text)
       killed = true
       now()
     }
     look()
-    return worker
-  }
+  })
   return () => killed
 }
 
@@ -680,7 +694,7 @@ test.each([
 /** A chat whose reply to `rome` Esc stopped, with six cities queued behind it, as its office stopped; its run can't go
  *  on after; `more` sends what waits behind those. `restart` starts the chat as the next office does. */
 async function escaped(
-  replies: readonly { content: string; hold?: boolean }[],
+  replies: Parameters<Fake["script"]>,
   more: (h: HarnessOffice, sid: string, actor: SessionActor) => Promise<unknown> = async () => {},
 ) {
   const fake = await fakeLlm()
@@ -837,6 +851,90 @@ test("what a fresh run lacks waits for the next message when an Esc came just be
   await actor.prompt("go on")
   await waitFor(() => read(fake, [...all, "go on"]).every((n) => n === 1), { what: "the reply" })
   await rests(h, actor, sid)
+  expect(await states(h, sid)).toEqual([...all, "go on"].map((text) => [text, "read"]))
+})
+
+/** A chat whose run can't go on after an office start, five messages queued behind its reply to `rome`, and whose fresh
+ *  run gets only some of them before its first reply ends, as `replies` say. */
+async function partMoved(replies: Parameters<Fake["script"]>) {
+  const fake = await fakeLlm()
+  const { h, actor: first, sid, change } = await changing(fake)
+  fake.script({ content: "lost", hold: true }, ...replies)
+  const all = ["rome", ...Array.from({ length: 5 }, (_, n) => `city-${n}`)]
+  await first.prompt("rome")
+  await fake.waitForRequests(1)
+  for (const city of all.slice(1)) await first.queue(city)
+  first.close()
+  cut(h, sid, change)
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+  movePart(h, "city-1")
+  const actor = makeActor(h, sid)
+  await actor.restore()
+  return { fake, h, sid, actor, all }
+}
+
+test("what a fresh run doesn't have yet as its first reply fails is answered at once, each once, and the notice says so", async () => {
+  const { fake, h, sid, actor, all } = await partMoved([{ error: 500 }, ...REPLIES])
+  await waitFor(() => read(fake, all).every((n) => n === 1), { what: "the last reply" })
+  await rests(h, actor, sid)
+  expect(errors(h, sid)).toEqual([expect.stringContaining("). Your message is kept, and the next one tries again now.")])
+  expect(await states(h, sid)).toEqual(all.map((text) => [text, "read"]))
+  expect(readHeld(h.office.paths.sessionDir(sid))).toEqual(nothingHeld())
+})
+
+test.each([500, 400])("when every reply fails with a %d, what a fresh run didn't have yet starts one try each at most, and then the chat rests", async (error) => {
+  const { fake, h, sid, actor, all } = await partMoved(Array.from({ length: 9 }, () => ({ error })))
+  const tries = () => fake.requests().slice(1).map((_, n) => all.filter((text) => read(fake, [text], n + 2)[0]! > 0))
+  await waitFor(() => errors(h, sid).at(-1)?.endsWith(" now.") === false, { what: "the last try" })
+  await rests(h, actor, sid)
+  await Bun.sleep(500)
+  // Each try has a message none before it had, so they end; a message left out is in no later one.
+  const started = tries().map((texts, n) => texts.filter((text) => !tries().slice(0, n).flat().includes(text)))
+  expect(started.every((texts) => texts.length > 0)).toBe(true)
+  expect(started.flat()).toEqual(all)
+  if (error === 400) expect(tries()).toEqual(started)
+  expect(errors(h, sid)).toHaveLength(tries().length)
+  expect(errors(h, sid).at(-1)).toEndWith(`). ${error === 400 ? LEFT_OUT : KEPT}`)
+  expect(await states(h, sid)).toEqual(all.map((text) => [text, "read"]))
+  // The third failed reply in a row leaves them all out, those that moved late too.
+  for (let n = tries().length; error === 500 && n < 3; n++) {
+    await actor.prompt("go on")
+    await waitFor(() => errors(h, sid).length === n + 1, { what: "the next try" })
+    await rests(h, actor, sid)
+    expect(errors(h, sid).at(-1)).toEndWith(`). ${n === 2 ? THREE_TRIES : KEPT}`)
+  }
+  await actor.prompt("hello?")
+  await waitFor(() => read(fake, ["hello?"])[0] === 1, { what: "the next message's try" })
+  expect(read(fake, all)).toEqual(all.map(() => 0))
+})
+
+test.each([
+  ["before", 500, KEPT],
+  [
+    "before",
+    400,
+    "What you sent since the last reply was left out, except what still waited: that is tried with your next message.",
+  ],
+  ["during", null, null],
+] as const)("what a fresh run doesn't have yet as its first reply ends waits for the next message after an Esc %s it [%p]", async (when, error, said) => {
+  const ends = error === null ? { content: "Held.", hold: true } : { error }
+  const { fake, h, sid, cities, chat, restart } = await escaped([ends])
+  movePart(h, cities[2]!)
+  await restart()
+  await fake.waitForRequests(2)
+  if (when === "during") await chat.actor.interrupt({ by: CEO })
+  fake.release()
+  await rests(h, chat.actor, sid)
+  await Bun.sleep(500)
+  expect(fake.requests()).toHaveLength(2)
+  expect(errors(h, sid)).toEqual(said === null ? [] : [expect.stringContaining(`). ${said}`)])
+  const all = ["rome", ...cities]
+  expect(await states(h, sid)).toEqual(all.map((text, n) => [text, n < 4 ? "read" : "unread"]))
+  fake.script(...REPLIES)
+  await chat.actor.prompt("go on")
+  await waitFor(() => read(fake, [cities.at(-1)!, "go on"]).every((n) => n === 1), { what: "the reply" })
+  await rests(h, chat.actor, sid)
+  expect(read(fake, [...cities, "go on"])).toEqual([...cities.map((_, n) => (n < 3 && error === 400 ? 0 : 1)), 1])
   expect(await states(h, sid)).toEqual([...all, "go on"].map((text) => [text, "read"]))
 })
 
