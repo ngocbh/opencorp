@@ -49,6 +49,13 @@ export function noteHandle(key: string | null | undefined): string | null {
   return NOTE_KEY.exec(key ?? "")?.[1] ?? null
 }
 
+/** `key`, or for a call's end the one key its loud and its quiet note share. */
+export function endOnce(key: string): string {
+  const handle = noteHandle(key)
+  const quiet = [QUIET_END, SHOWN_END].some((end) => key === noteKey(handle, end))
+  return quiet || END_KEY.test(key) ? noteKey(handle, "end") : key
+}
+
 /** The key a message goes under to the fresh run that answers it again: `key`, the one it was sent under there. */
 export function keptKey(key: string | number): string {
   return `${KEPT}${key}`

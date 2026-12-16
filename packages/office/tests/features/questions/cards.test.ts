@@ -1877,12 +1877,11 @@ test.each([false, true])(
     released.resolve()
     await Promise.all([raise, stop, stopped])
     connections.choice = choice
+    const spawned = spyOn(h.registry, "spawn")
+    // Resolves once the office has finished its start, the workers it starts among it.
     await h.harness.restore()
-    if (esc) {
-      await Bun.sleep(500)
-      expect([fake.requests().length, running(h.registry, side.id)]).toEqual([3, false])
-      await h.harness.prompt(side.id, "and then?", { by: CEO })
-    }
+    expect(spawned).toHaveBeenCalledTimes(esc ? 0 : 1)
+    if (esc) await h.harness.prompt(side.id, "and then?", { by: CEO })
     await answeredInOrder(h, fake, side.id)
   },
 )

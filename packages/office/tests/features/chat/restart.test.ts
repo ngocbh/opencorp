@@ -1104,7 +1104,9 @@ test("a restart in a reply whose login is of another kind now pauses the chat; E
   await actor.interrupt()
   await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the reply's end" })
   expect(await say(o, actor, sid, "c")).toBe("three")
-  expect([session(o, sid).run_ids, session(o, sid).model_note]).toEqual([[run], reloginNote(OFFICE)])
+  // The reply is read from the run's log, which may come before its worker says that the call went well.
+  await waitFor(() => session(o, sid).model_note === reloginNote(OFFICE), { what: "the note" })
+  expect(session(o, sid).run_ids).toEqual([run])
   const asked = JSON.stringify(fake.requests().at(-1)?.input ?? [])
   expect(["one", "\"b\"", "\"c\""].map((text) => asked.includes(text))).toEqual([true, true, true])
   expect(fake.requests()).toHaveLength(3)

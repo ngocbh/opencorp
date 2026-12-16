@@ -205,18 +205,18 @@ test("group specs builds a spec for each tool under its key", () => {
   expect(groups.company).toEqual([{ name: "list_people", description: "", parameters: empty }])
 })
 
-test("a chat job carries a seed", () => {
+test.each(["chat", "advance"])("a job of kind %s carries a seed", (kind) => {
   const seed = { log: "/abs/runs/r0/log.jsonl", env: { PATH: "/bin" }, cancel: true, hold: true, cut: "answer" as const }
-  const job = parseJob({ ...BASE, seed })
+  const job = parseJob({ ...BASE, kind, seed })
   expect(job.seed).toEqual(seed)
   expect(parseJob(JSON.parse(JSON.stringify(job)))).toEqual(job)
   expect(parseJob(BASE).seed).toBeNull()
 })
 
-test("a seed needs a chat job with an absolute log", () => {
+test("a seed needs a chat or advance job, and an absolute log", () => {
   const seed = { log: "/abs/runs/r0/log.jsonl", env: { PATH: "/bin" }, cancel: false, hold: false, cut: "keep" }
   const cases: Record<string, unknown>[] = [
-    { kind: "advance", seed },
+    { kind: "classify", seed },
     { seed: { ...seed, log: "runs/r0/log.jsonl" } },
     { seed: { ...seed, env: { PATH: 1 } } },
     { seed: { ...seed, extra: 1 } },

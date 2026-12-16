@@ -66,6 +66,10 @@ older messages runs on the new model too. Your employee reads the switch as some
 The first pick of an OpenAI model waits a moment while the office checks it. A chat whose flow's `model` input takes
 no connection keeps the model it started on: the office refuses `/model`, and lint warns about the flow.
 
+When you copy a flow from a newer template, copy the files it uses with it, such as `compact_history.yaml` with
+`chat.yaml`: a flow may not load with an older one. A chat whose flow doesn't load fails and names the flow;
+`opencorp doctor` says why.
+
 A chat whose connection is removed moves to the default connection at its next message, with a note; your employee reads
 the move as the office's. One whose connection was saved again under its name, with a new key, endpoint or sign-in, goes
 on in the same run on the new login, with a note saying so. So does one whose connection is another provider's now,
@@ -317,6 +321,8 @@ thread answers to them.
   reads as a turn. No other session gets it. One that can't take it yet (queued, or paused) gets it once it can, and
   a restart sends it again only if it never arrived. One that has ended, or whose flow has no inbox of messages, never
   gets it.
+- When a chat leaves the result out because the reply to it failed, its employee still reads that the thread ended, and
+  that you can read the result on the thread. The chat says which thread's result it was.
 - When someone other than that chat's or thread's approver started the thread there, its result, and any question it
   asks the chat, says who did: `started here by @lan`.
 - The result stays with the thread until its person, or one of the people of the chat it was started from,

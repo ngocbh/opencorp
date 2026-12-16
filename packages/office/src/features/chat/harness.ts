@@ -1762,15 +1762,18 @@ export class ChatHarness implements SessionHarness {
     return { ...page, messages: this.#withHeld(session, page.messages, { newest: before === null }) }
   }
 
-  /** `messages` of the chat `session` (its newest, unless an older page), then those that wait for its held fresh run,
-   *  unread (`Transcript.waiting`). Once it ended over its cost cap, or with messages that waited (`notSentWhy`), each
+  /** `messages` of the chat `session` (its newest, unless an older page), then those its fresh run doesn't have yet,
+   *  unread: the ones still to move to it (`Transcript.unmoved`), and the ones that wait for a held one
+   *  (`Transcript.waiting`). Once it ended over its cost cap, or with messages that waited (`notSentWhy`), each
    *  person's message no run read is shown as never sent, and why (`Transcript.unsent`). */
   #withHeld(session: SessionRecord, messages: Message[], { newest = true }: { newest?: boolean } = {}): Message[] {
     const held = this.#held(session)
     const why = notSentWhy(this.store, session, held)
     const runIds = this.#shownRuns(session, held)
     if (why === null) {
-      return newest ? [...messages, ...this.transcript.waiting(session.id, runIds, held.sends)] : messages
+      if (!newest) return messages
+      const unmoved = this.transcript.unmoved(session.id, held.seed)
+      return [...messages, ...unmoved, ...this.transcript.waiting(session.id, runIds, held.sends)]
     }
     return this.transcript.unsent(session.id, runIds, messages, why, { newest, held })
   }

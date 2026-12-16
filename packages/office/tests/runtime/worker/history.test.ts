@@ -2,7 +2,7 @@
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
-import { foldRunLog, inspectRun, PoolCommitRecord } from "@ngocbh/yian/run"
+import { foldRunLog, inspectRun, interrupt, PoolCommitRecord, send as sendTo } from "@ngocbh/yian/run"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { type Delivery, type Job, MESSAGE_MOVED, SEED_GIVEN, type Seed } from "../../../src/runtime/worker/job.ts"
@@ -526,6 +526,40 @@ test("a loud note moves loud, and quiet while the chat's notes are held or once 
   }
 })
 
+test.each([[true, false], [false, true], [true, true]])("a run cut off with only some of what it carries gets the rest with its next run call, each once (advances: %p, notes held: %p)", async (advance, hold_notes) => {
+  const fake = await fakeLlm()
+  fake.script(...["cut", "first reply", "second", "third", "fourth"].map((content) => ({ content })))
+  const sent = (id: string, inbox = "messages"): Delivery =>
+    ({ id, op: "send", inbox, event: message(id), key: `sent:${id}`, by: { kind: "user", name: "minh" } })
+  const r1 = await waitingChat(fake)
+  await run(advanceJob(r1, { deliver: [sent("uno")] }), new TemplateOffice(), { env: fake.env() })
+  cutInReply(r1, 0)
+  const unread = [sent("dos"), ended("one", "one ended"), ended("two", "two ended"), sent("tres", "queued")]
+  await run(advanceJob(r1, { advance: false, deliver: unread }), new TemplateOffice(), { env: fake.env() })
+  // It had answered the first and had one note, while the chat held none, as its worker died.
+  const first = { ...sent("uno"), key: "kept:sent:uno" } as Delivery
+  const r2 = nextRun(r1, { seed: null, deliver: [first] })
+  await run(r2, new TemplateOffice(), { env: fake.env() })
+  await run(advanceJob(r2, { advance: false, deliver: [ended("one", "one ended")] }), new TemplateOffice(), { env: fake.env() })
+  const seed = seedOf(r1, fake, false, false, "answer")
+  const told = async (over: Partial<Job>) => {
+    const { frames } = await run(advanceJob(r2, { seed, hold_notes, ...over }), new TemplateOffice(), { env: fake.env() })
+    return [MESSAGE_MOVED, SEED_GIVEN].map((name) => frames.filter((frame) => frame.name === name).length)
+  }
+  // Every message it carries is told of again, also one whose word its worker's death may have lost.
+  expect(await told({ advance, deliver: [sent("cuatro")] })).toEqual([4, 1])
+  const two = `background:two:${hold_notes ? "ended" : "end"}`
+  const all = ["kept:sent:uno", "background:one:end", "sent:dos", two, "sent:tres", "sent:cuatro"]
+  expect(sentTo(r2)).toEqual(all)
+  expect(inspectRun(r1.log).status).not.toBe("cancelled")
+  // With nothing missing it is sent nothing again.
+  expect(await told({ deliver: [sent("cinco")] })).toEqual([4, 1])
+  expect(sentTo(r2)).toEqual([...all, "sent:cinco"])
+  const asked = JSON.stringify(fake.requests().at(-1)!.messages)
+  const texts = ["uno", "one ended", "dos", "two ended", "tres", "cuatro", "cinco"]
+  expect(texts.map((text) => asked.split(text).length - 1)).toEqual(texts.map(() => 1))
+})
+
 test("an unread queued send is moved into the fresh run's queue, keeping who sent it", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "ok" })
@@ -692,6 +726,67 @@ test("a message cut off again before its reply started is answered by the next f
   expect(sentTo(r3)).toEqual([expect.stringMatching(/^kept:(?!kept:)/)])
   expect(userTexts(fake, 2)).toEqual(["two"])
   expect(rec.frames.filter((frame) => frame.name === MESSAGE_MOVED)).toEqual([])
+})
+
+test.each(["answer", "again"] as const)("a turn that Esc stopped is kept in the history when its run is cut off, whatever `%s` asks, and one after it is answered", async (cut) => {
+  const fake = await fakeLlm()
+  fake.script({ content: "never read" }, { content: "nor this" }, { content: "nor that" }, { content: "tres's" })
+  const r1 = await waitingChat(fake)
+  await run(advanceJob(r1, { deliver: [send("s1", "uno")] }), new TemplateOffice(), { env: fake.env() })
+  cutInReply(r1, 0)
+  await interrupt(r1.log, "messages")
+  const r2 = runAfter(r1, "r2", fake, cut)
+  expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
+  expect([await startHistory(r2, fake), sentTo(r2)]).toEqual([[["uno"]], []])
+  // Cut off in the turn after the one that Esc stopped.
+  const say = (id: string, text: string) =>
+    run(advanceJob(r2, { seed: null, deliver: [send(id, text)] }), new TemplateOffice(), { env: fake.env() })
+  await say("s2", "dos")
+  cutInReply(r2, 0)
+  await interrupt(r2.log, "messages")
+  await say("s3", "tres")
+  cutInReply(r2, 1)
+  const r3 = runAfter(r2, "r3", fake, cut)
+  expect(waitingAt(await run(r3, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
+  expect(sentTo(r3)).toEqual([expect.stringMatching(/^kept:/)])
+  const asked = JSON.stringify(fake.requests()[3]!.messages)
+  expect(["uno", "dos", "tres"].map((text) => asked.split(text).length)).toEqual([2, 2, 2])
+})
+
+test.each([
+  ["just after a waiting turn got its message", "waiting", true],
+  ["just after a turn took its message at once", "taken", true],
+  ["just before a turn takes its message", "before", false],
+] as const)("an Esc that lands %s stops that turn or not, as yian does, though the run is cut off before its reply starts", async (_, when, stops) => {
+  const fake = await fakeLlm()
+  fake.script(...["uno's", "dos's", "dos's", "dos's"].map((content) => ({ content })))
+  const r1 = await waitingChat(fake)
+  const go = (over: Partial<Job> = {}) => run(advanceJob(r1, over), new TemplateOffice(), { env: fake.env() })
+  const options = { env: (name: string) => fake.env()[name], codeRoot: r1.pin }
+  const says = (text: string) => ({ role: "user", author: "lan", parts: [{ type: "text", text }] })
+  const n = when === "waiting" ? 0 : 1
+  if (when === "waiting") await go({ advance: false, deliver: [send("s1", "dos")] })
+  else {
+    await go({ deliver: [send("s1", "uno")] })
+    cutAfter(r1.log, (line) => line.includes('"node_succeeded"') && line.includes('"chat#0/reply"'))
+    await sendTo(r1.log, "messages", says("dos"), { ...options, key: "s2" })
+  }
+  if (when === "taken") {
+    await go()
+    cutAfter(r1.log, (line) => line.includes('"pool_commit"') && line.includes('"chat#1/heard"'))
+  }
+  const { seq } = await interrupt(r1.log, "messages", options)
+  expect(seq).not.toBeNull()
+  let asked = fake.requests().length
+  const asks = () => fake.requests().length - asked
+  await go()
+  expect(asks()).toBe(stops ? 0 : 1)
+  cutAfter(r1.log, (line) => line.includes('"node_succeeded"') && line.includes(`"chat#${n}/heard"`))
+  asked = fake.requests().length
+  const r2 = runAfter(r1, "r2", fake, "answer")
+  await run(r2, new TemplateOffice(), { env: fake.env() })
+  expect([(await startHistory(r2, fake)).flat().includes("dos"), sentTo(r2).length]).toEqual([stops, stops ? 0 : 1])
+  expect(asks()).toBe(stops ? 0 : 1)
 })
 
 /** The run after `from`, under the id `id`, seeded from it. */
