@@ -198,7 +198,7 @@ export function writeHeld(folder: string, held: Held): void {
   replaceFile(folder, HELD, JSON.stringify(held))
 }
 
-/** The file in a session's folder that says Esc holds its background notes. */
+/** The file in a session's folder that says Esc holds its background notes, and names an Esc its run may not know. */
 const NOTES_HELD = "notes_held.json"
 
 /** Whether Esc holds the chat's background notes until a person speaks, as session folder `folder` records it: unless
@@ -213,13 +213,27 @@ export function readNotesHeld(folder: string): boolean {
   }
 }
 
-/** Records in session folder `folder` whether Esc holds the chat's background notes, so an office stop ends no hold.
- *  The actor is its only writer. */
-export function writeNotesHeld(folder: string, held: boolean): void {
+/** An Esc that run `run_id` may not have heard of yet: who pressed it, the owner when null, and the id of the newest
+ *  message their view showed, if it said. */
+const UntoldEsc = z.object({ run_id: z.string().min(1), by: z.string().nullable(), seen: z.string().nullable() })
+export type UntoldEsc = z.infer<typeof UntoldEsc>
+
+/** The Esc recorded with the hold in session folder `folder` that its run may not have heard of; null when none is. */
+export function readUntoldEsc(folder: string): UntoldEsc | null {
+  try {
+    return UntoldEsc.parse(JSON.parse(fs.readFileSync(path.join(folder, NOTES_HELD), "utf8")).esc)
+  } catch {
+    return null
+  }
+}
+
+/** Records in session folder `folder` whether Esc holds the chat's background notes, so an office stop ends no hold,
+ *  with that Esc while its run may not have heard of it (`esc`). The actor is its only writer. */
+export function writeNotesHeld(folder: string, held: boolean, esc: UntoldEsc | null = null): void {
   if (!held) {
     fs.rmSync(path.join(folder, NOTES_HELD), { force: true })
     return
   }
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
-  replaceFile(folder, NOTES_HELD, JSON.stringify({ held }))
+  replaceFile(folder, NOTES_HELD, JSON.stringify({ held, esc }))
 }

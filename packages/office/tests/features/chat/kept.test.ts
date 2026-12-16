@@ -3,7 +3,13 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
-import { nothingHeld, readHeld, readNotesHeld, writeNotesHeld } from "../../../src/features/chat/moves.ts"
+import {
+  nothingHeld,
+  readHeld,
+  readNotesHeld,
+  readUntoldEsc,
+  writeNotesHeld,
+} from "../../../src/features/chat/moves.ts"
 import { reboundNote, type SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { cancelReplaced } from "../../../src/runtime/worker/history.ts"
 import { MESSAGE_MOVED, SEED_GIVEN } from "../../../src/runtime/worker/job.ts"
@@ -13,6 +19,8 @@ import { CEO } from "../../server/helpers.ts"
 import { OFFICE } from "@opencorp/protocol"
 import { tempDir, waitFor } from "../../helpers.ts"
 import {
+  ASK_QUESTION,
+  card,
   type ChatOffice,
   EMPTY,
   errors,
@@ -689,6 +697,120 @@ test.each([
     expect([queued, fake.requests().length]).toEqual([queued, queued ? 2 : 1])
     if (queued) expect(read(fake, ["rome", "oslo"])).toEqual([1, 1])
   }
+})
+
+/** A chat whose reply to `rome` is at work, with `oslo` queued behind it if `queued`, whose office is killed after an
+ *  Esc: before its run heard of it, or with `heard` once the turn after the one that stopped is at work. `restart`
+ *  starts the chat as the next office does. */
+async function killedAtEsc({ queued, heard = false }: { queued: boolean; heard?: boolean }) {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor: first, sid } = await startActor(h)
+  fake.script({ content: "lost", hold: true }, { content: "Here.", hold: heard }, { content: "More." })
+  await first.prompt("rome")
+  await fake.waitForRequests(1)
+  if (queued) await first.queue("oslo")
+  const { pgid } = h.registry.get(sid)!
+  if (!heard) process.kill(-pgid, "SIGSTOP")
+  void first.interrupt().catch(() => {})
+  await waitFor(() => readNotesHeld(h.office.paths.sessionDir(sid)), { what: "the Esc" })
+  if (heard) await fake.waitForRequests(2)
+  process.kill(-pgid, "SIGKILL")
+  first.close()
+  const restart = async () => {
+    await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+    const actor = makeActor(h, sid)
+    await actor.restore()
+    return actor
+  }
+  return { fake, h, sid, restart }
+}
+
+test.each([false, true])("a reply stays stopped though the office was killed before its run heard of the Esc [a message queued behind it: %p]", async (queued) => {
+  const { fake, h, sid, restart } = await killedAtEsc({ queued })
+  const actor = await restart()
+  if (queued) await waitFor(() => fake.requests().length === 2, { what: "the next turn's reply" })
+  await rests(h, actor, sid)
+  await Bun.sleep(300)
+  expect(fs.readFileSync(runLog(h, sid), "utf8")).toContain('"interrupted"')
+  expect(fake.requests()).toHaveLength(queued ? 2 : 1)
+  await actor.prompt("go on")
+  await waitFor(() => read(fake, ["rome", "go on"]).every((n) => n === 1), { what: "the reply" })
+  await rests(h, actor, sid)
+  expect(fake.requests()).toHaveLength(queued ? 3 : 2)
+  expect(errors(h, sid)).toEqual([])
+})
+
+test("a reply stays stopped after a raise too, the chat over its cost cap as the office starts again", async () => {
+  const { fake, h, sid, restart } = await killedAtEsc({ queued: false })
+  h.store.updateSession(sid, { cost: 6 })
+  const actor = await restart()
+  await actor.setCostCap(10_000)
+  const stopped = () => fs.readFileSync(runLog(h, sid), "utf8").includes('"interrupted"')
+  await waitFor(() => stopped() && !actor.hasWorker, { what: "the stop" })
+  await Bun.sleep(300)
+  await rests(h, actor, sid)
+  expect(fake.requests()).toHaveLength(1)
+  await actor.prompt("go on")
+  await waitFor(() => read(fake, ["rome", "go on"]).every((n) => n === 1), { what: "the reply" })
+})
+
+test("a question stays stopped though the office was killed before its run heard of the Esc", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor: first, sid } = await startActor(h)
+  fake.script(ASK_QUESTION, { content: "Here." })
+  await first.prompt("rome")
+  const asked = await card(h, sid, "ask_question")
+  await waitFor(() => !first.hasWorker, { what: "the run to wait" })
+  // Its worker, parked by now, stands still.
+  const { pgid } = h.registry.get(sid)!
+  process.kill(-pgid, "SIGSTOP")
+  void first.interrupt().catch(() => {})
+  await waitFor(() => readNotesHeld(h.office.paths.sessionDir(sid)), { what: "the Esc" })
+  first.close()
+  process.kill(-pgid, "SIGKILL")
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+  expect(h.store.getQuestion(asked.id)!.status).toBe("open")
+  const actor = makeActor(h, sid)
+  await actor.restore()
+  await waitFor(() => h.store.getQuestion(asked.id)!.status !== "open", { what: "the question to close" })
+  await rests(h, actor, sid)
+  await Bun.sleep(300)
+  expect(fake.requests()).toHaveLength(1)
+})
+
+test.each([
+  ["nothing was at work", false],
+  ["nothing was at work, the office killed before it knew", true],
+])("an Esc pressed as %s doesn't stop the next message's reply after an office restart", async (_, untold) => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor: first, sid } = await startActor(h)
+  fake.script({ content: "Hi." }, { content: "Here." })
+  await first.prompt("rome")
+  await waitFor(() => fake.requests().length === 1, { what: "the first reply" })
+  await rests(h, first, sid)
+  const folder = h.office.paths.sessionDir(sid)
+  await first.interrupt()
+  expect([readNotesHeld(folder), readUntoldEsc(folder)]).toEqual([true, null])
+  if (untold) writeNotesHeld(folder, true, { run_id: session(h, sid).run_ids.at(-1)!, by: null, seen: null })
+  const actor = await reopen(h, first)
+  await actor.restore()
+  await rests(h, actor, sid)
+  await actor.prompt("go on")
+  await waitFor(() => fake.requests().length === 2, { what: "the reply" })
+  await rests(h, actor, sid)
+  expect((await shown(h, sid)).at(-1)).toEqual([null, "Here."])
+})
+
+test("the turn after one Esc stopped goes on when the office is killed as it is at work", async () => {
+  const { fake, h, sid, restart } = await killedAtEsc({ queued: true, heard: true })
+  const actor = await restart()
+  await waitFor(() => fake.requests().length === 3, { what: "that turn's reply" })
+  await rests(h, actor, sid)
+  expect(read(fake, ["rome", "oslo"])).toEqual([1, 1])
+  expect((await shown(h, sid)).at(-1)![0]).toBe(null)
 })
 
 /** A chat whose reply to `rome` Esc stopped, with six cities queued behind it, as its office stopped; its run can't go
