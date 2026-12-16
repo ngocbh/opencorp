@@ -237,16 +237,21 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
  * (`owed`).
  *
  * `cut` is the rest of what was read since the last turn that ended, in log order: the messages of a turn that failed,
- * or was cut off with its run. `esc` says whether an Esc stopped that turn.
+ * or was cut off with its run. `esc` says whether an Esc stopped that turn: one logged since its first take picked a
+ * message up, as yian's Stop lasts until a take does.
  */
 function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; cut: UnreadSend[]; esc: boolean } {
   const sends = new Map<number, Omit<UnreadSend, "from">>()
   const takes = new Map<number, readonly number[]>()
+  /** Where each turn's take picked its messages up: at its first commit, or as it waited, at its first message. */
+  const picks = new Map<string, number>()
+  const waited = new Set<string>()
   const consumed = new Set<number>()
   const noted = new Set<number>()
   const cut = new Set<number>()
   let answering = false
-  let esc = false
+  /** Where the turn now read began, and where the last Esc landed. */
+  let [began, escaped] = [0, 0]
   const read = (seq: number) => {
     consumed.add(seq)
     const send = sends.get(seq)
@@ -268,13 +273,16 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
         sends.set(entry.seq, { inbox, at, message, key: record.sendKey, by: record.by })
       } else if (record.take !== null) {
         takes.set(entry.seq, record.take.events)
+        // A resume makes the commit a crash dropped again, which picks nothing more up.
+        if (!picks.has(record.nodeId)) {
+          picks.set(record.nodeId, waited.has(record.nodeId) ? Math.min(...record.take.events) : entry.seq)
+        }
       }
     } else if (entry.kind === "node_succeeded") {
       // yian doesn't export the success and step record classes, so their fields are read by the record's kind.
       const commit = (record as { commit?: unknown }).commit
       const taken = typeof commit === "number" ? (takes.get(commit) ?? []) : []
-      // A turn's first take ends a Stop that came before it.
-      if (taken.length > 0 && cut.size === 0) esc = false
+      if (taken.length > 0 && cut.size === 0) began = picks.get(entry.nodeId!)!
       for (const seq of taken) read(seq)
       if (entry.nodeId !== null && MAIN_CHAT.endsTurn(entry.nodeId)) {
         // An answered turn's end puts what it noted in the history.
@@ -284,8 +292,10 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
       }
     } else if (entry.kind === "node_started") {
       if (MAIN_CHAT.turnWorks([entry.nodeId!])) answering = true
+    } else if (entry.kind === "node_waiting") {
+      waited.add(entry.nodeId!)
     } else if (entry.kind === "interrupted") {
-      esc = true
+      escaped = entry.seq
     } else if (entry.kind === "inbox_withdrawn") {
       const { inbox, events } = record as { inbox?: unknown; events?: unknown }
       if (!INBOXES.has(inbox as string) || !Array.isArray(events)) continue
@@ -303,7 +313,7 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
     .filter(([seq]) => !consumed.has(seq) || noted.has(seq))
     .map(([seq, send]) => (noted.has(seq) ? { ...readAgain(send), from: null } : { ...send, from: seq }))
   const turn = [...sends].flatMap(([seq, send]) => (cut.has(seq) ? [{ ...send, from: null }] : []))
-  return { unread, cut: turn, esc }
+  return { unread, cut: turn, esc: escaped > began }
 }
 
 /**

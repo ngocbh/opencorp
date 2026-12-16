@@ -874,10 +874,8 @@ export class SessionActor implements LiveCalls {
   /** Whether Esc came since the last person's message: the run's background notes are held until the next one, over
    *  an office restart too (`#recordHold`). */
   #hushed = false
-  /** The last Esc's interrupts (`#escTold`); none before the first. */
-  #escs: readonly Pending[] = []
-  /** Whether the last Esc came just as its run had stopped on an error, so no interrupt went. */
-  #escLate = false
+  /** The last Esc's interrupts (`#escTold`); null when it sent none, or came before this office started. */
+  #escs: readonly Pending[] | null = null
   /** The message that shows each background call's end, by the call's handle (`#showNote`). */
   readonly #endsShown = new Map<string, string>()
   /** The keys of the people's sends the cap's cut took back that went back to the run (`#takenBack`). */
@@ -1736,6 +1734,9 @@ export class SessionActor implements LiveCalls {
         // go on.
         this.#hushed = true
         this.#recordHold()
+        this.#escs = null
+        // Nor may the run that takes the place of one still to get what it carries answer that by itself.
+        if (this.#held().seed !== null) this.#recordHeld(({ seed }) => ({ seed: seed && { ...seed, esc: true } }))
         // Nor does what a raise ahead of it in the queue was starting go on at the next office start.
         this.#setRaised(false)
         this.#syncHold()
@@ -1747,11 +1748,7 @@ export class SessionActor implements LiveCalls {
       const live = run !== null && run.worker !== null && run.outcome === null
       // Over the cap no reply is about to start: only a reply node still in flight is stopped.
       const running = live && (this.#ending || !this.#capped() || this.#replying())
-      if (!running && !this.#agentWaits() && !this.#cutShort) {
-        this.#escs = []
-        this.#escLate = run?.outcome?.type === "error"
-        return []
-      }
+      if (!running && !this.#agentWaits() && !this.#cutShort) return []
       return await this.#stopTurn(session, by, seen)
     })
     await Promise.all(pendings.map((p) => p.answer))
@@ -1773,7 +1770,6 @@ export class SessionActor implements LiveCalls {
     )
     this.#interrupt = escs.at(-1)!
     this.#escs = escs
-    this.#escLate = false
     await this.#deliverAll(escs)
     return escs
   }
@@ -1848,10 +1844,10 @@ export class SessionActor implements LiveCalls {
     return this.#paused !== null || this.#storeWait !== null
   }
 
-  /** Whether the run's log tells which turn the last Esc stopped, if any: its run took each interrupt, or it had
-   *  nothing at work to stop. */
+  /** Whether the run's log is sure to tell a turn the last Esc stopped from one that began after it: its run took each
+   *  interrupt, none finding that a turn had begun meanwhile (`turn_over`), which it left alone and unlogged. */
   #escTold(): boolean {
-    return !this.#escLate && this.#escs.every(({ reply }) => reply !== null && "seq" in reply)
+    return this.#escs?.every(({ reply }) => reply !== null && "seq" in reply && reply.turn_over !== true) ?? false
   }
 
   /** Whether Esc's last `interrupt` has no answer yet: its reply, or the closing rule, settles it. */
@@ -3775,7 +3771,8 @@ export class SessionActor implements LiveCalls {
         run.unseeded = true
         const { log, hold, cut } = seed
         const from = path.basename(path.dirname(log))
-        this.#recordHeld(() => ({ seed: { run_id: runId, from, hold, cut, rest: run.kind === "advance" } }))
+        const rest = run.kind === "advance"
+        this.#recordHeld(() => ({ seed: { run_id: runId, from, hold, cut, rest, esc: false } }))
       }
       run.worker = await this.#launch(job, handlers, provider.env)
       // Only now: a spawn that fails leaves it for the next worker's take.
@@ -4247,20 +4244,25 @@ export class SessionActor implements LiveCalls {
    *  messages of a turn cut off with that run by itself when the run only couldn't go on (`RETRIED`; `why` is the end
    *  reason of the current one, not stored yet), unless the chat ends or Esc stopped that turn, as the run's log says,
    *  or may have (`#escTold`); those of one whose worker kept stopping, which they may be why of, are dropped; else
-   *  they wait in its history, as a failed run's log says.
+   *  they wait in its history, as a failed run's log says. A run that takes the place of one still to get what it
+   *  carries does with them as that one was to (`Held.seed`'s `cut`), but keeps them when Esc came since.
    *  Null when no run has a log, and for an SOP thread, which has no history. */
   async #seed(session: SessionRecord, why: string | null = null): Promise<Seed | null> {
     if (this.#thread) return null
-    const runId = carried(session.run_ids, this.#held()).findLast((id) => fs.existsSync(this.#logOf(id)))
+    const held = this.#held()
+    const runId = carried(session.run_ids, held).findLast((id) => fs.existsSync(this.#logOf(id)))
     if (runId === undefined) return null
     const env = await this.#seedEnv(runId)
     await this.#pinsOf(session)
     const hold = !this.#ending && this.#capped()
     const ended = runId === this.#runId ? why : (this.#ctx.store.getRun(runId)?.endReason ?? null)
-    const answers = (!this.#hushed || this.#escTold()) && !this.#ending && ended !== null && RETRIED.includes(ended)
+    const passed = held.seed?.from === runId ? held.seed : null
+    let cut: Seed["cut"] = ended === WORKER_STOPPED ? "drop" : "keep"
+    if (passed !== null) cut = passed.cut
     // No reply had started in a run left for another login, and such fresh runs are counted (`MAX_FRESH_LOGINS`).
-    const answer = ended === REBIND_REFUSED ? "again" : "answer"
-    const cut = answers ? answer : ended === WORKER_STOPPED ? "drop" : "keep"
+    else if (ended !== null && RETRIED.includes(ended)) cut = ended === REBIND_REFUSED ? "again" : "answer"
+    const stopped = passed === null ? this.#hushed && !this.#escTold() : passed.esc
+    if (cut !== "drop" && (this.#ending || stopped)) cut = "keep"
     return { log: this.#logOf(runId), env, cancel: true, hold, cut }
   }
 
@@ -4632,7 +4634,7 @@ export class SessionActor implements LiveCalls {
       if (from === undefined || newest === undefined || from === newest) return told
       const lost = store.getRun(from)?.endReason === COULDNT_RESUME
       if (!lost && transcript.sends(from) === "unread") {
-        told.seed = { run_id: newest, from, hold: true, cut: "keep", rest: false }
+        told.seed = { run_id: newest, from, hold: true, cut: "keep", rest: false, esc: false }
       }
     } catch (error) {
       this.#log(`session ${this.sessionId}: its runs can't tell what waits (${errorKind(error)})`)

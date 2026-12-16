@@ -510,6 +510,36 @@ test.each([
   expect([fake.requests().length, await said()]).toEqual([asked, ["rome", ...cities]])
 })
 
+test.each([
+  ["no worker took", false],
+  ["its worker took", true],
+])("a reply Esc stopped as the office was killed, its run unable to go on, isn't answered by itself, but what waited behind it is [an Esc %s]", async (_, taken) => {
+  for (const queued of [false, true]) {
+    const fake = await fakeLlm()
+    const { h, actor: first, sid, change } = await changing(fake)
+    fake.script({ content: "lost", hold: true }, { content: "Here." }, { content: "More." })
+    await first.prompt("rome")
+    await fake.waitForRequests(1)
+    if (queued) await first.queue("oslo")
+    const { pgid } = h.registry.get(sid)!
+    if (!taken) process.kill(-pgid, "SIGSTOP")
+    void first.interrupt().catch(() => {})
+    const stopped = () => fs.readFileSync(runLog(h, sid), "utf8").includes('"interrupted"')
+    const hold = path.join(h.office.paths.sessionDir(sid), "notes_held.json")
+    await waitFor(() => (taken ? stopped() : fs.existsSync(hold)), { what: "the Esc" })
+    first.close()
+    cut(h, sid, change)
+    await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+    const actor = makeActor(h, sid)
+    await actor.restore()
+    if (queued) await waitFor(() => fake.requests().length === 2, { what: "the reply" })
+    await Bun.sleep(1000)
+    await rests(h, actor, sid)
+    expect([queued, fake.requests().length]).toEqual([queued, queued ? 2 : 1])
+    if (queued) expect(read(fake, ["rome", "oslo"])).toEqual([1, 1])
+  }
+})
+
 test("a message its run took as its worker died, unsaid, reaches the fresh run once", async () => {
   const fake = await fakeLlm()
   const { h, actor, sid, change } = await changing(fake)

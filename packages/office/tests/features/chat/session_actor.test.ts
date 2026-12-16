@@ -3395,33 +3395,84 @@ test("a fault on a connection added after its worker started, which the chat swi
   expect(o.kinds.filter((kind) => kind === "chat")).toHaveLength(1)
 })
 
-test.each([
-  ["that its run took before the message it stopped on", "taken", "again"],
-  ["that no worker took", "unanswered", "keep"],
-  ["that came as its run stopped", "late", "keep"],
-])("after an Esc %s, the fresh run's seed says whether to answer the turn cut off", async (_what, esc, cut) => {
+/** A started chat with scripted workers, whose message `b` its run `old` has taken. */
+async function replying() {
   const o = await chatOffice(await fakeLlm())
-  const { actor, workers } = await startedScripted(o)
-  const old = actor.runId!
+  const { actor, sid, workers } = await startedScripted(o)
   void outcome(actor.prompt("b"))
   await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
   const { worker, handlers, deliveries } = workers[0]!
   handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
-  if (esc !== "late") {
-    void outcome(actor.interrupt())
-    await waitFor(() => deliveries.some((d) => d.op === "interrupt"), { what: "the interrupt" })
+  return { o, actor, sid, workers, old: actor.runId! }
+}
+
+/** Esc, its interrupts given to `scripted` and answered with `reply`, or not at all when null. */
+async function esc(actor: SessionActor, { worker, handlers, deliveries }: ScriptedWorker, reply: Frame | null) {
+  void outcome(actor.interrupt())
+  const interrupts = () => deliveries.filter((d) => d.op === "interrupt")
+  await waitFor(() => interrupts().length > 0, { what: "the interrupt" })
+  for (const { id } of reply === null ? [] : interrupts()) {
+    handlers.deliverReply(worker, { ...reply, type: "deliver_reply", id })
   }
-  for (const { id } of esc === "taken" ? deliveries.filter((d) => d.op === "interrupt") : []) {
-    handlers.deliverReply(worker, { type: "deliver_reply", id, seq: null })
-  }
-  handlers.error(worker, connectionFault(OFFICE))
-  if (esc === "late") await outcome(actor.interrupt())
-  handlers.exited(worker, 1)
+}
+
+test.each([
+  ["that its run took before the message it stopped on", "taken", { seq: null }, "again"],
+  ["that came as its run took that message", "taken", { seq: null, turn_over: true }, "keep"],
+  ["that no worker took", "taken", null, "keep"],
+  ["that came as its run stopped", "at the fault", null, "keep"],
+  ["that came as its run refused the new login", "at the refusal", null, "keep"],
+] as const)("after an Esc %s, the fresh run's seed says whether to answer the turn cut off", async (_what, when, reply, cut) => {
+  const { actor, workers, old } = await replying()
+  const [first] = workers
+  if (when === "taken") await esc(actor, first!, reply)
+  first!.handlers.error(first!.worker, connectionFault(OFFICE))
+  if (when === "at the fault") await outcome(actor.interrupt())
+  first!.handlers.exited(first!.worker, 1)
   await waitFor(() => workers.length === 2, { what: "the rebind" })
   workers[1]!.handlers.result(workers[1]!.worker, rebindRefused(old, "rebind.provider"))
+  if (when === "at the refusal") await outcome(actor.interrupt())
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => workers.length === 3, { what: "the fresh run" })
   expect(workers[2]!.job).toMatchObject({ kind: "chat", seed: { cut } })
+})
+
+test("an Esc between a run's word that it can't go on and its worker's exit keeps the turn cut off", async () => {
+  const { actor, workers, old } = await replying()
+  workers[0]!.handlers.exited(workers[0]!.worker, 1)
+  await waitFor(() => workers.length === 2, { what: "the advance" })
+  const refused = { type: "result", status: "not_resumed", run_id: old, error_type: "ResumeError" }
+  workers[1]!.handlers.result(workers[1]!.worker, refused)
+  await outcome(actor.interrupt())
+  workers[1]!.handlers.exited(workers[1]!.worker, 0)
+  await waitFor(() => workers.length === 3, { what: "the fresh run" })
+  expect(workers[2]!.job).toMatchObject({ kind: "chat", seed: { cut: "keep" } })
+})
+
+test.each([
+  ["after an Esc its run took", "taken", false, "again", "again"],
+  ["after an Esc no worker took", "unanswered", false, "keep", "keep"],
+  ["after no Esc", null, false, "again", "again"],
+  ["after no Esc, with one since", null, true, "again", "keep"],
+  ["after an Esc its run took, with one since", "taken", true, "again", "keep"],
+] as const)("a fresh run replaced before it had what it carries, %s, passes on what to do with the turn cut off, over an office restart too", async (_what, before, since, cut, next) => {
+  for (const restarts of [true, false]) {
+    const { o, sid, actor, workers, old } = await replying()
+    if (before !== null) await esc(actor, workers[0]!, before === "taken" ? { seq: null } : null)
+    workers[0]!.handlers.error(workers[0]!.worker, connectionFault(OFFICE))
+    workers[0]!.handlers.exited(workers[0]!.worker, 1)
+    await waitFor(() => workers.length === 2, { what: "the rebind" })
+    workers[1]!.handlers.result(workers[1]!.worker, rebindRefused(old, "rebind.provider"))
+    workers[1]!.handlers.exited(workers[1]!.worker, 0)
+    await waitFor(() => workers.length === 3, { what: "the fresh run" })
+    expect(workers[2]!.job.seed?.cut).toBe(cut)
+    if (since) await esc(actor, workers[2]!, null)
+    if (restarts) actor.close()
+    workers[2]!.handlers.exited(workers[2]!.worker, 1)
+    if (restarts) await makeActor(o, sid).restore()
+    await waitFor(() => workers.length === 4, { what: "the next fresh run" })
+    expect([restarts, workers[3]!.job.kind, workers[3]!.job.seed?.cut]).toEqual([restarts, "chat", next])
+  }
 })
 
 test("a rebind the run's flow refuses starts a fresh run, which answers the message, its note saying why", async () => {
