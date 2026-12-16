@@ -458,6 +458,46 @@ test("a main flow whose model input takes no connection gets a warning: its chat
   expect(issue!.message).toContain("shared/flows/chat.yaml does; copy shared/flows/compact_history.yaml with it")
 })
 
+/** The template's flow `name`. */
+function shipped(name: string): string {
+  return fs.readFileSync(new URL(`../../src/company/template/shared/flows/${name}`, import.meta.url), "utf8")
+}
+
+/** The template's `compact_history.yaml` as it was before its model named a provider. */
+const OLDER_FOLD = shipped("compact_history.yaml").replace("provider: Optional(str), ", "").replace(/ +provider: .*\n/u, "")
+const TOGETHER = "; files copied from the template have to be copied together: copy shared/flows/compact_history.yaml with "
+
+test("a flow copied from the template beside an older file it uses, or without it, says to copy them together", async () => {
+  expect(OLDER_FOLD).not.toContain("provider:")
+  const own = shipped("chat.yaml").replace("compact_history: compact_history", "compact_history: ../../shared/flows/compact_history")
+  const minh = { "people/minh/person.yaml": person("minh", { main: "my_chat.yaml" }), "people/minh/my_chat.yaml": own }
+  for (const [files, copy] of [
+    [{ "shared/flows/chat.yaml": shipped("chat.yaml"), "shared/flows/compact_history.yaml": OLDER_FOLD }, "shared/flows/chat.yaml"],
+    [{ "shared/flows/chat.yaml": shipped("chat.yaml") }, "shared/flows/chat.yaml"],
+    [{ ...minh, "shared/flows/compact_history.yaml": OLDER_FOLD }, "people/minh/my_chat.yaml"],
+  ] as const) {
+    const [issue, ...rest] = await withCode(makeCompany(files), "person.flow_invalid")
+    expect(rest).toEqual([])
+    expect(issue!.message).toEndWith(`${TOGETHER}${copy}`)
+  }
+  // Also of a flow in shared/flows/ that no one lists.
+  const unlisted = { "shared/flows/other.yaml": shipped("chat.yaml"), "shared/flows/compact_history.yaml": OLDER_FOLD }
+  const [issue] = await withCode(makeCompany(unlisted), "flow.aliases_unknown")
+  expect(issue!.message).toEndWith(`${TOGETHER}shared/flows/other.yaml`)
+})
+
+test("a flow that doesn't load for another reason says nothing of the template's files", async () => {
+  const broken = shipped("chat.yaml").replace("kind: agent", "kind: agnt")
+  for (const files of [
+    { "shared/flows/chat.yaml": broken, "shared/flows/compact_history.yaml": shipped("compact_history.yaml") },
+    { "shared/flows/chat.yaml": parentFlow("echo"), "shared/flows/echo.yaml": "id: echo\nname: echo\noutputs: 1\n" },
+  ]) {
+    const [issue, ...rest] = await withCode(makeCompany(files), "person.flow_invalid")
+    expect(rest).toEqual([])
+    expect(issue!.message).not.toContain("template")
+  }
+})
+
 test("a main flow whose messages input is not an inbox of messages is a lint error", async () => {
   // The turn takes the same inbox, and a prompt can't splice strings as messages.
   const flow = MAIN.replaceAll("messages: !Inbox(Message)", "messages: !Inbox(str)")

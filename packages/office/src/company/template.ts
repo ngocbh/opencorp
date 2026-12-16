@@ -109,6 +109,12 @@ export function templateFiles(company: string, owner: Owner): Map<string, Buffer
   return out
 }
 
+/** The template's shared flow named `name`, such as `chat.yaml`; null when it has none. */
+export function sharedFlow(name: string): Buffer | null {
+  const file = TEMPLATE.get(`shared/flows/${name}`)
+  return file === undefined ? null : embedded(file)
+}
+
 /** Whether anything, even a dangling symlink, is at `file` (as Python's `os.path.lexists`). */
 function lexists(file: string): boolean {
   try {

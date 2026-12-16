@@ -10,7 +10,7 @@ import { codexDomains, isLocalRule, loopbackTargets, parseGrant, showRule } from
 import { MAIN_CHAT } from "./chat_flow.ts"
 import {
   errno, fillingIdOf, FlowOutsideRepo, loadConfined, MAX_MODULE_FILE, outsideRoot,
-  readModuleBytes, resolvePath, templateHoles, type UnreadUse, type UsedModule,
+  readFlowBytes, readModuleBytes, resolvePath, templateHoles, type UnreadUse, type UsedModule,
 } from "./flows.ts"
 import { flowShape } from "./flow_shape.ts"
 import { type RepoIssue, repoIssue } from "./issues.ts"
@@ -19,6 +19,7 @@ import { labelProblems, MCP_SERVER_NAME, shownAssetToolName, TOOL_NAME } from ".
 import { ProfileFolder } from "./profile.ts"
 import { COMPANY_RULES, inTree, loadRules, rulesPath } from "./rules.ts"
 import { NotesFolder } from "./sop_notes.ts"
+import { sharedFlow } from "./template.ts"
 
 /** One lint check: the issues it finds in a repo. */
 type Check = (repo: CompanyRepo) => Iterable<RepoIssue> | AsyncIterable<RepoIssue>
@@ -504,8 +505,9 @@ async function* flowRefIssues(
   let flow: ComposedFlow
   const modules: UsedModule[] = []
   const unreadHere: UnreadUse[] = []
+  const files: string[] = []
   try {
-    flow = await loadConfined(repo.root, resolved, { modules, unread: unreadHere })
+    flow = await loadConfined(repo.root, resolved, { modules, unread: unreadHere, files })
   } catch (error) {
     const holes = await templateHoles(error, repo.root, resolved)
     if (holes.length > 0) {
@@ -513,7 +515,7 @@ async function* flowRefIssues(
       return
     }
     const code = error instanceof FlowOutsideRepo ? "person.flow_outside_repo" : "person.flow_invalid"
-    yield repoIssue(file, code, `${ref}: ${loadProblem(error)}`)
+    yield repoIssue(file, code, `${ref}: ${loadProblem(error)}${copiedApart(repo.root, files)}`)
     return
   }
   used.push(...modules)
@@ -580,6 +582,24 @@ function loadProblem(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error)
 }
 
+/** What lint adds of a flow that doesn't load when a flow file it uses is named as one of the template's but isn't this
+ *  version's, or is missing: yian says only how the two don't fit. `files` are those its load came to, its own
+ *  first. */
+function copiedApart(root: string, files: readonly string[]): string {
+  const [flow, ...used] = files
+  const other = used.filter((file) => {
+    const shipped = sharedFlow(path.basename(file))
+    if (shipped === null) return false
+    try {
+      return !readFlowBytes(path.join(root, file), file).equals(shipped)
+    } catch {
+      return true
+    }
+  })
+  if (other.length === 0) return ""
+  return `; files copied from the template have to be copied together: copy ${other.join(" and ")} with ${flow}`
+}
+
 /** The repo paths of the flows in `shared/flows/`, sorted: those no one lists, such as the chat's child flows, among
  *  them. */
 function sharedFlowRefs(root: string): string[] {
@@ -599,14 +619,15 @@ async function* sharedFlows(root: string, listed: ReadonlySet<string>): AsyncIte
     if (seen.has(resolved) || outsideRoot(root, resolved) || !isFile(resolved)) continue
     seen.add(resolved)
     let flow: ComposedFlow
+    const files: string[] = []
     try {
-      flow = await loadConfined(root, resolved)
+      flow = await loadConfined(root, resolved, { files })
     } catch (error) {
       // A flow template runs only as its fillings, whose loads count its modules.
       if ((await templateHoles(error, root, resolved)).length > 0) continue
       const [unknown] = aliasesUnknown([{ handle: null, ref }])
       // A refused start tells its message as it is, never a load error; here lint says why.
-      yield { ...unknown!, message: `${unknown!.message}: ${loadProblem(error)}` }
+      yield { ...unknown!, message: `${unknown!.message}: ${loadProblem(error)}${copiedApart(root, files)}` }
       continue
     }
     const nodes = askUserAgents(flow)

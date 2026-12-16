@@ -483,6 +483,11 @@ export function stuckNote(name: string): string {
   return `${PAUSE_NOTE.chat}${why}. Esc ends the reply, and your next message runs on that login.`
 }
 
+/** What a chat that failed says once its flow `flow` doesn't load, after yian's words for why: a new chat fails too. */
+function unloadedHint(flow: string): string {
+  return `Its flow ${path.normalize(flow)} doesn't load: \`opencorp doctor\` says why. Start a new chat once it does.`
+}
+
 /** The note of an SOP thread, or an ask thread (`ask`), whose connection `name` was `removed`, or holds another login
  *  than its run started on. */
 export function threadStuckNote(name: string, removed: boolean, ask = false): string {
@@ -5725,7 +5730,8 @@ export class SessionActor implements LiveCalls {
       this.#log(`session ${this.sessionId}: its run ended (${ended})${neverMade}`)
       // An error frame isn't how yian ended the run, so the office records why.
       const why = status === "error" ? (started ? WORKER_STOPPED : this.#cantStartWhy()) : null
-      this.#finish("failed", outcome, why, run)
+      const unloaded = status === "error" && !started && !this.#thread && this.#spec?.shape === null
+      this.#finish("failed", outcome, why, run, { hint: unloaded ? unloadedHint(this.#spec!.flow) : null })
     }
     // A run call that goes on in another kept the slot; at a rest it goes to the next thread that waits.
     this.#restSlot()

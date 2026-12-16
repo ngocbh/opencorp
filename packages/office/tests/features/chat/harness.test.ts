@@ -31,6 +31,7 @@ import {
   ASK_QUESTION,
   ASKED,
   CHAT_FLOW,
+  COMPACT_HISTORY,
   EMPTY,
   LAN,
   PRICES,
@@ -2440,6 +2441,21 @@ test("a session failed by yian's auth error names no file", async () => {
   handlers.exited(worker, 1)
   await waitFor(() => status(h, s.id) === "failed", { what: "the failure" })
   expect(errors(h, s.id)).toEqual([`The session failed (AuthError: ${SIGN_IN_UNUSABLE}). Start a new chat.`])
+})
+
+test("a chat whose flow doesn't load says so, names the flow and says where to see why", async () => {
+  const fake = await fakeLlm()
+  // As it was before its model named a provider.
+  const older = COMPACT_HISTORY.replace("provider: Optional(str), ", "").replace(/ +provider: .*\n/u, "")
+  expect(older).not.toContain("provider:")
+  const h = await makeHarness(fake, { files: { "shared/flows/compact_history.yaml": older } })
+  const s = await h.harness.startSession("minh", h.folder)
+  await waitFor(() => status(h, s.id) === "failed", { what: "the failure" })
+  const [error, ...rest] = errors(h, s.id)
+  expect(rest).toEqual([])
+  expect(error).toStartWith("The session failed (LoadError: ")
+  expect(error).toEndWith("). Its flow shared/flows/chat.yaml doesn't load: `opencorp doctor` says why. Start a new chat once it does.")
+  expect(fake.requests()).toEqual([])
 })
 
 /** Prompts session `id` `n` times with a 7,000-character message, waiting for each reply: five such turns are over
