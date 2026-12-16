@@ -4,7 +4,7 @@
 import { dismissedBy, isMissingRoute, isThread, lastEsc, OfficeError, threadLabel, threadState } from "@opencorp/client"
 import type { Question, Session } from "@opencorp/protocol"
 import { A } from "@solidjs/router"
-import { createEffect, createSignal, createUniqueId, For, on, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, createUniqueId, For, Index, on, onCleanup, onMount, Show } from "solid-js"
 import { recipient } from "../company/status"
 import { useOffice } from "../data/office"
 import { shortId } from "../runs/format"
@@ -94,10 +94,11 @@ function Thread(props: { thread: Session; onRead: (session: Session) => void }) 
   const state = () => threadState(t(), runEnd())
   const label = () => threadLabel(t(), me(), runEnd())
   const paused = () => pausedNote(t(), Object.values(office.state.questions))
-  const questions = () =>
+  const questions = createMemo(() =>
     Object.values(office.state.questions)
       .filter((q) => q.session_id === t().id && q.status === "open")
-      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .sort((a, b) => a.created_at.localeCompare(b.created_at)),
+  )
   /** The question an ask thread answers, while it is open. */
   const answers = () => (t().question_id ? office.state.questions[t().question_id!] : undefined)
   const person = () => personOf(t(), ceo())
@@ -188,7 +189,15 @@ function Thread(props: { thread: Session; onRead: (session: Session) => void }) 
         </Show>
         <Show when={questions().length}>
           <Part title="Questions">
-            <For each={questions()}>{(q) => <QuestionCard question={q} person={person()} />}</For>
+            {/* Keyed by id, not by question: a newer copy of one (a reconnect reads them all again) keeps its card, with
+                what was typed on it, the focus and a refusal. */}
+            <For each={questions().map((q) => q.id)}>
+              {(id) => (
+                <Show when={questions().find((q) => q.id === id)}>
+                  {(q) => <QuestionCard question={q()} person={person()} />}
+                </Show>
+              )}
+            </For>
           </Part>
         </Show>
         <Show when={t().kind === "sop" && isLive(t())}>
@@ -350,19 +359,20 @@ function Answer(props: { question: Question; card: Card }) {
     <div class="space-y-2">
       <Show when={props.card.options.length}>
         <div role="group" aria-label="Options" class="flex flex-wrap gap-2">
-          <For each={props.card.options}>
+          {/* By place: a newer copy of the question has the same options, and one that has the focus keeps it. */}
+          <Index each={props.card.options}>
             {(option, i) => (
               <button
                 type="button"
                 class={BUTTON}
                 disabled={busy()}
-                title={option.description || undefined}
-                onClick={() => void send({ option: i() })}
+                title={option().description || undefined}
+                onClick={() => void send({ option: i })}
               >
-                {option.label}
+                {option().label}
               </button>
             )}
-          </For>
+          </Index>
         </div>
       </Show>
       <Show when={props.card.typed}>

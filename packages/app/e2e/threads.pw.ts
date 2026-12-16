@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test"
 import type { Question, Session } from "@opencorp/protocol"
 import { acme, card, session, T } from "./company"
+import { reconnect } from "./reconnect"
 import { node, rid, run } from "./runs"
 
 const NOTE =
@@ -128,6 +129,67 @@ test("its addressee answers a thread's question on its page; the card goes once 
     ["/api/questions/Q-pick/answer", { answer: "SQLite", answer_kind: "option" }],
     ["/api/questions/Q-why/answer", { answer: "The fix is in.", answer_kind: "text" }],
   ])
+})
+
+test("a half-typed answer, its focus and a refusal stay as HQ re-reads its questions or one changes", async ({ page, request }) => {
+  const why = card("Q-why", "T-paused", "minh", { title: "Why", question: "Why deploy now?" })
+  const where = card("Q-where", "T-paused", "minh", { title: "Where", question: "Deploy where?", created_at: "2026-10-20T10:00:00.000Z" })
+  await request.post("/__fixture/set", { data: { questions: [why, where], fail: { "/api/questions/Q-why/answer": {
+    status: 409, error: "not_open", message: "the chat continues on a fresh run" } } } })
+  await page.goto("/threads/T-paused")
+  const questions = thread(page).getByRole("region", { name: "Questions" }).getByRole("group", { name: /^Wh/ })
+  const answer = thread(page).getByRole("group", { name: "Why" })
+  const box = answer.getByLabel("Your answer")
+  await box.fill("The fix")
+  await box.press("Enter")
+  const refusal = answer.getByRole("alert")
+  await expect(refusal).toHaveText("Couldn't answer: the chat continues on a fresh run.")
+  await reconnect(page, request)
+  await expect(box).toHaveValue("The fix")
+  await expect(box).toBeFocused()
+  await expect(refusal).toBeVisible()
+  // Its own change shows on the card, which keeps the rest.
+  const changed = { ...why, fallback_note: "@kai is away.", updated_at: "2026-10-20T10:00:00.000Z" }
+  await request.post("/__fixture/emit", { data: { event: { type: "question.updated", data: changed } } })
+  await expect(answer).toContainText("@kai is away.")
+  await expect(box).toHaveValue("The fix")
+  await expect(box).toBeFocused()
+  await expect(questions.getByRole("heading")).toHaveText(["Why", "Where"])
+  await request.post("/__fixture/set", { data: { fail: {} } })
+  await page.keyboard.type(" is in.")
+  await page.keyboard.press("Enter")
+  await expect(answer).toHaveCount(0)
+  await expect(questions.getByRole("heading")).toHaveText(["Where"])
+  expect((await writes(request)).at(-1).body).toEqual({ answer: "The fix is in.", answer_kind: "text" })
+})
+
+test("an option that has the focus keeps it as HQ re-reads its questions, so Enter still answers", async ({ page, request }) => {
+  await page.goto("/threads/T-triage")
+  const question = thread(page).getByRole("group", { name: "Question" })
+  await question.getByRole("button", { name: "SQLite" }).focus()
+  await reconnect(page, request)
+  await page.keyboard.press("Enter")
+  await expect(question).toHaveCount(0)
+  expect((await writes(request)).map((w: { body: unknown }) => w.body)).toEqual([{ answer: "SQLite", answer_kind: "option" }])
+})
+
+test("a typed secret goes with its question: one that takes its place starts empty", async ({ page, request }) => {
+  const token = (id: string) =>
+    card(id, "T-paused", "minh", { questions: [{ question: "Paste the token", header: "Token", options: [], secret: true }] })
+  await request.post("/__fixture/set", { data: { questions: [token("Q-one")] } })
+  await page.goto("/threads/T-paused")
+  const box = thread(page).getByRole("group", { name: "Token" }).getByLabel("Your answer")
+  await expect(box).toHaveAttribute("type", "password")
+  await box.fill("hunter2")
+  await reconnect(page, request)
+  await expect(box).toHaveValue("hunter2")
+  // Closed while HQ was away, with another like it asked since: both are in the one re-read.
+  await request.post("/__fixture/set", { data: { questions: [token("Q-two")] } })
+  await reconnect(page, request)
+  await expect(box).toHaveValue("")
+  await request.post("/__fixture/emit", { data: { event: { type: "question.updated",
+    data: { ...token("Q-two"), status: "stale", updated_at: "2026-10-20T10:00:00.000Z" } } } })
+  await expect(box).toHaveCount(0)
 })
 
 test("anyone else sees who a question waits on, and neither Stop nor Dismiss", async ({ page, request }) => {

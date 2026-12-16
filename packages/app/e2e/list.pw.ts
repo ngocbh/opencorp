@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test"
 import { acme, card, person, session, SHA } from "./company"
+import { reconnect } from "./reconnect"
 
 test.beforeEach(async ({ request, page }) => {
   await request.post("/__fixture/reset")
@@ -172,6 +173,14 @@ test("the group filter dims everyone outside the group", async ({ page }) => {
   await expect(row(page, /Minh/)).toHaveAttribute("data-dimmed", "false")
   await page.getByRole("combobox", { name: "Group" }).selectOption("")
   await expect(row(page, /Kai/)).toHaveAttribute("data-dimmed", "false")
+})
+
+test("the group filter still names its group after HQ reads the company again", async ({ page, request }) => {
+  const group = page.getByRole("combobox", { name: "Group" })
+  await group.selectOption("ops")
+  await reconnect(page, request)
+  await expect(group).toHaveValue("ops")
+  await expect(row(page, /Kai/)).toHaveAttribute("data-dimmed", "true")
 })
 
 test("By team groups people under their teams, muted after their first, with No team last", async ({ page }) => {
