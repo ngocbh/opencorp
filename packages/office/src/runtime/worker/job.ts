@@ -138,7 +138,7 @@ export const SignersFrame = z.strictObject({ type: z.literal("signers"), labels:
  *  whether to `hold` what it never read (the chat is over its cost cap): the fresh run gets it only once it rests at
  *  its turn, so the next advance answers it; and what becomes of the messages of a turn `cut` off with it: the fresh
  *  run answers them by itself (it couldn't go on, though nothing failed), keeps them in its history, or drops them. Of
- *  a run that failed, `HARMLESS_FAILURES` decides in its place. */
+ *  a run that failed, its log decides in its place (`readSeed`). */
 export const Seed = z.strictObject({
   log: absolute,
   env: z.record(z.string(), z.string()),
@@ -147,16 +147,6 @@ export const Seed = z.strictObject({
   cut: z.enum(["answer", "keep", "drop"]),
 })
 export type Seed = z.output<typeof Seed>
-
-/** The codes of the failures no message can have caused: the messages of a reply that failed with one stay in the
- *  conversation. It lists what is safe, not what isn't, as a message kept that fails every reply would end the chat. */
-export const HARMLESS_FAILURES: ReadonlySet<unknown> = new Set([
-  "provider.auth",
-  "provider.auth_storage",
-  "provider.rate_limit",
-  "provider.quota",
-  "provider.unavailable",
-])
 
 /** The event a worker sends once it moved one of the replaced run's unread messages into the fresh run: its data is
  *  `{run_id, from, seq}`, the replaced run, the message's seq there, and its seq in the fresh run (null when it

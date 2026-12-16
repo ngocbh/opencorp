@@ -35,7 +35,8 @@ type Fake = Awaited<ReturnType<typeof fakeLlm>>
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const IMAGE = { bytes: Buffer.from(PNG, "base64"), mime: "image/png" as const, name: "shot.png" }
 const KEPT = 'Your message is kept: send any message, such as "go on", to try again.'
-const LEFT_OUT = "What you sent since the last reply was left out so the chat can go on: change it, or send it again."
+const LEFT_OUT = "What you sent since the last reply was left out: change it, or send it again."
+const THREE_TRIES = "After three failed tries, what you sent since the last reply was left out: change it, or send it again."
 
 /** What chat `sid` shows, in order: each message's author (`null` for the employee's) and texts, its tool calls by name. */
 async function shown(h: HarnessOffice, sid: string): Promise<[string | null, string][]> {
@@ -147,6 +148,118 @@ test("the message of a reply that fails for what may be its own fault is left ou
   expect(await shown(h, sid)).toEqual([...all, [CEO, "and now?"], [null, "Here."]])
 })
 
+// Each code says the message can't be why, and each of these replies failed because of it.
+test.each([
+  [429, "Request too large for gpt-4o on tokens per min (TPM): Limit 30000, Requested 52113."],
+  [500, "An internal error has occurred. Your input context is too long."],
+  [403, "Your chosen model requires moderation and your input was flagged"],
+])("at the third failed reply in a row (%d) all that was sent since the last one is left out, and the chat goes on", async (error, error_message) => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor: first, sid } = await startActor(h)
+  const bad = { match: "rome", error, error_message }
+  fake.script({ content: "Hi." }, bad, bad, bad, bad, { content: "Here." })
+  await first.prompt("hello")
+  await waitFor(() => fake.requests().length === 1, { what: "the first reply" })
+  await rests(h, first, sid)
+  let actor = first
+  for (const [n, text] of ["rome", "go on", "just say hi"].entries()) {
+    // The count outlives the office.
+    if (n === 2) {
+      actor = await reopen(h, actor)
+      await actor.restore()
+    }
+    await actor.prompt(text)
+    await waitFor(() => session(h, sid).run_ids.length === n + 2, { what: "the fresh run" })
+    await rests(h, actor, sid)
+  }
+  expect(errors(h, sid)).toEqual([KEPT, KEPT, THREE_TRIES].map((said) => expect.stringContaining(`). ${said}`)))
+  await actor.prompt("hello?")
+  await waitFor(() => fake.requests().length === 5, { what: "the reply" })
+  await rests(h, actor, sid)
+  expect(read(fake, ["Hi.", "rome", "go on", "just say hi", "hello?"])).toEqual([1, 0, 0, 0, 1])
+  expect((await shown(h, sid)).map(([, text]) => text)).toEqual(["hello", "Hi.", "rome", "go on", "just say hi", "hello?", "Here."])
+})
+
+test("a reply Esc stopped is no failed try, and one that answered starts the count again", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor, sid } = await startActor(h)
+  const failed = async (text: string) => {
+    const runs = session(h, sid).run_ids.length
+    fake.script({ error: 500 })
+    await actor.prompt(text)
+    await waitFor(() => session(h, sid).run_ids.length > runs, { what: "the fresh run" })
+    await rests(h, actor, sid)
+  }
+  await failed("rome")
+  for (const text of ["oslo", "lima"]) {
+    const asked = fake.requests().length
+    fake.script({ content: "never", hold: true })
+    await actor.prompt(text)
+    await fake.waitForRequests(asked + 1)
+    await actor.interrupt()
+    await rests(h, actor, sid)
+  }
+  await failed("go on")
+  fake.script({ content: "Here." })
+  await actor.prompt("and now?")
+  await waitFor(() => fake.requests().length === 5, { what: "the reply" })
+  await rests(h, actor, sid)
+  expect(read(fake, ["rome", "oslo", "lima", "go on", "and now?"])).toEqual([1, 1, 1, 1, 1])
+  await failed("nice")
+  await failed("paris")
+  expect(errors(h, sid)).toEqual([KEPT, KEPT, KEPT, KEPT].map((said) => expect.stringContaining(`). ${said}`)))
+})
+
+test("a kept message is never folded into the summary before a reply has read it", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor, sid } = await startActor(h)
+  const long = (text: string) => `${text} ${"Please fix this file. ".repeat(700)}`
+  for (const [n, text] of ["one", "two", "three"].entries()) {
+    fake.script({ content: `Reply ${text}.` })
+    await actor.prompt(long(text))
+    await waitFor(() => fake.requests().length === n + 1, { what: "its reply" })
+    await rests(h, actor, sid)
+  }
+  for (const [n, text] of [long("rome"), "go on"].entries()) {
+    fake.script({ error: 503 })
+    await actor.prompt(text)
+    await waitFor(() => session(h, sid).run_ids.length === n + 2, { what: "the fresh run" })
+    await rests(h, actor, sid)
+  }
+  const asked = fake.requests().length
+  fake.script({ match: "You keep a running summary", content: "SUMMARY" }, { content: "Here." })
+  await actor.prompt("and now?")
+  await waitFor(async () => (await shown(h, sid)).at(-1)![1] === "Here.", { what: "the reply" })
+  await rests(h, actor, sid)
+  // The older turns were folded, and neither kept message.
+  expect(fake.requests()).toHaveLength(asked + 2)
+  expect(read(fake, ["one Please", "rome Please"], asked + 1)).toEqual([1, 0])
+  expect(read(fake, ["one Please", "SUMMARY", "rome Please", "go on", "and now?"])).toEqual([0, 1, 1, 1, 1])
+})
+
+test.each([
+  [500, "Your message is kept, and the next one tries again now.", 1],
+  [400, "What you sent since the last reply was left out, except what still waited: that is tried now.", 0],
+])("a message queued behind one whose reply fails with a %d is answered at once, and the notice says so", async (error, said, kept) => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor, sid } = await startActor(h)
+  fake.script({ error, hold: true }, { content: "Here." })
+  await actor.prompt("rome")
+  await fake.waitForRequests(1)
+  await actor.queue("oslo")
+  fake.release()
+  await waitFor(() => fake.requests().length === 2, { what: "the next reply" })
+  await rests(h, actor, sid)
+  expect(errors(h, sid)).toEqual([expect.stringMatching(/^The reply failed \(.+\)\. /)])
+  expect(errors(h, sid)[0]).toEndWith(`). ${said}`)
+  expect(read(fake, ["rome", "oslo"])).toEqual([kept, 1])
+  expect(await shown(h, sid)).toEqual([[CEO, "rome"], [CEO, "oslo"], [null, "Here."]])
+})
+
 test("a reply cut off with a run that can't go on is answered by the fresh run itself, and shows once where it was", async () => {
   const fake = await fakeLlm()
   const { h, actor, sid, change } = await changing(fake)
@@ -182,6 +295,44 @@ test("a reply cut off with a run that can't go on is answered by the fresh run i
   await waitFor(() => fake.requests().length === 5, { what: "the next reply" })
   await rests(h, again, sid)
   expect(read(fake, ["rome", "Two."])).toEqual([1, 1])
+})
+
+test.each([
+  ["as the fresh run starts", "its message", true],
+  ["once its reply is at work", "its message", true],
+  ["as the fresh run starts", "only what came before it", false],
+  ["once its reply is at work", "only what came before it", false],
+])("Esc %s, from a view that showed %s: the reply the fresh run gives by itself stops, %p", async (when, _, stops) => {
+  const fake = await fakeLlm()
+  const { h, actor, sid, change } = await changing(fake)
+  fake.script({ content: "One." }, { content: "lost", hold: true }, { content: "Here.", hold: true }, { content: "More." })
+  await actor.prompt("a")
+  await waitFor(() => fake.requests().length === 1, { what: "the first reply" })
+  await rests(h, actor, sid)
+  const before = (await h.harness.messages(sid)).at(-1)!.id
+  await actor.prompt("rome")
+  await fake.waitForRequests(2)
+  const jobs = h.jobs.length
+  cut(h, sid, change)
+  await waitFor(() => h.jobs.slice(jobs).some((job) => job.kind === "chat") && actor.hasWorker, { what: "the fresh run" })
+  if (when !== "as the fresh run starts") await fake.waitForRequests(3)
+  const shownNow = (await h.harness.messages(sid)).filter((m) => m.role === "user").at(-1)!.id
+  await actor.interrupt({ by: CEO, seen: stops ? shownNow : before })
+  if (!stops) await fake.waitForRequests(3)
+  fake.release()
+  await rests(h, actor, sid)
+  await Bun.sleep(300)
+  // Before the reply's first request, the Esc saves that too.
+  expect(fake.requests()).toHaveLength(stops && when === "as the fresh run starts" ? 2 : 3)
+  expect((await shown(h, sid)).at(-1)).toEqual([null, stops ? "[interrupted]" : "Here."])
+  expect(errors(h, sid)).toEqual([])
+  // Stopped, the message is only kept: the next reply reads it, and nothing answers it before.
+  const asked = fake.requests().length
+  await actor.prompt("and now?")
+  await waitFor(() => fake.requests().length === asked + 1, { what: "the next reply" })
+  fake.release()
+  await rests(h, actor, sid)
+  expect(read(fake, ["rome", "Here.", "and now?"])).toEqual([1, stops ? 0 : 1, 1])
 })
 
 test("a message answered again whose reply fails too waits for a person", async () => {

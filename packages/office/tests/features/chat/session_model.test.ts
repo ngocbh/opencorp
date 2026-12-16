@@ -657,7 +657,7 @@ test("a reply whose provider refused its reasoning summary says so, and the fres
   expect(error).toStartWith("The reply failed (")
   expect(error).toContain("reasoning.summary")
   expect(error).toEndWith(
-    "What you sent since the last reply was left out so the chat can go on: change it, or send it again. Its model doesn't give reasoning summaries, so the office no longer asks it for one.",
+    "What you sent since the last reply was left out: change it, or send it again. Its model doesn't give reasoning summaries, so the office no longer asks it for one.",
   )
   expect(await tell(h, s.id, "again")).toBe("Back.")
   expect(reasoningAsked(fake)).toEqual([["gpt-5.5", { summary: "auto" }], ["gpt-5.5", null]])

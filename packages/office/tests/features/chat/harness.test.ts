@@ -2467,7 +2467,7 @@ const SUMMARIZE = "chat#3/context/compacted/folded/summarize"
 
 test.each([
   [500, 'Your message is kept: send any message, such as "go on", to try again.', true],
-  [400, "What you sent since the last reply was left out so the chat can go on: change it, or send it again.", false],
+  [400, "What you sent since the last reply was left out: change it, or send it again.", false],
 ])("a fold that fails with a %d says so and starts a new run", async (error, ending, kept) => {
   const fake = await fakeLlm()
   fake.script(...OKS, { match: SUMMARIZER, error }, { match: SUMMARIZER, content: "SUMMARY" }, { content: "Back." })

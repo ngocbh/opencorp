@@ -73,7 +73,6 @@ import {
   byPerson,
   type Delivery,
   type DeliveryBy,
-  HARMLESS_FAILURES,
   type Job,
   MESSAGE_MOVED,
   type Seed,
@@ -153,7 +152,7 @@ import {
   writeNotesHeld,
   writeTakenBack,
 } from "./moves.ts"
-import { type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
+import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
 import { cutResult, outputText, threadResult } from "./sop_end.ts"
 import { sentValue } from "./sop_inputs.ts"
@@ -204,7 +203,7 @@ export interface ActorContext {
   readonly answers: Answers
   readonly transcript: Pick<
     Transcript,
-    | "forget" | "unread" | "sentMessage" | "send" | "sends" | "withdrawn" | "keyed" | "shown" | "messages" | "unsent"
+    | "forget" | "unread" | "sentMessage" | "send" | "sends" | "withdrawn" | "keyed" | "shown" | "takes" | "messages" | "unsent"
     | "waiting"
   >
   /** The office's live relay, fed each worker's live frames; the actor's `calls` reads it. */
@@ -1740,12 +1739,19 @@ export class SessionActor implements LiveCalls {
 
   /** The fence of an Esc from a view whose newest message is `seen`: the seq of the last record that view showed of
    *  the current run (`Transcript.shown`), which the worker raises to the pressing person's own send since. A message
-   *  of another run, or none, is no fence: the interrupt stops the turn current when it lands. */
+   *  of another run, or none, is no fence: the interrupt stops the turn current when it lands. But what a fresh run
+   *  answers by itself (`Seed.cut`) shows where the run it replaced read it: a view that showed that turn is fenced at
+   *  the fresh run's first take, and one that didn't at its start, so its Esc stops nothing. */
   #fence(seen: string | null): { seen?: number } {
     const runId = this.#runId
     if (seen === null || runId === null) return {}
+    const { transcript } = this.#ctx
+    const seed = this.#run?.seed ?? null
     try {
-      const shown = this.#ctx.transcript.shown(runId, seen)
+      const replaced = seed?.cut === "answer" ? path.basename(path.dirname(seed.log)) : null
+      const old = replaced === null ? null : transcript.shown(replaced, seen)
+      if (old !== null && old < (transcript.takes(replaced!).at(-1) ?? 0)) return { seen: 0 }
+      const shown = old === null ? transcript.shown(runId, seen) : (transcript.takes(runId)[0] ?? null)
       return shown === null ? {} : { seen: shown }
     } catch (error) {
       this.#log(`session ${this.sessionId}: an Esc's fence can't be read (${errorName(error)})`)
@@ -5929,8 +5935,8 @@ export class SessionActor implements LiveCalls {
 
   /**
    * `run`'s reply, or its turn's context after the take, failed (its `failed` result `outcome`): the session is told
-   * why ("The reply failed (…).", or "Summarizing the older messages failed (…)." when the summarizer failed), whether
-   * its message is kept (`HARMLESS_FAILURES`), and which connection to check when the model refused its key, the death
+   * why ("The reply failed (…).", or "Summarizing the older messages failed (…)." when the summarizer failed), what
+   * becomes of its message (`#afterFailure`), and which connection to check when the model refused its key, the death
    * count starts over, and a fresh run replaces it, carrying what `#carryFresh` keeps, with a kept message in its
    * history (`readSeed`), so nothing is tried again until a person speaks; yian recorded the failure, so the old run
    * gets no office end reason, and `runFinished` gets `outcome`, key redacted. A fresh run that can't start fails the
@@ -5954,12 +5960,9 @@ export class SessionActor implements LiveCalls {
     let hint = refusedKey(failure, reason) ? ` ${fix}, or pick another model with /model.` : ""
     if (await this.#refusedSummary(run, reason)) hint = ` ${NO_SUMMARIES}`
     const what = staticPathOf(id) === chat.summarizer ? "Summarizing the older messages" : "The reply"
-    const next = HARMLESS_FAILURES.has(failure.code)
-      ? 'Your message is kept: send any message, such as "go on", to try again.'
-      : "What you sent since the last reply was left out so the chat can go on: change it, or send it again."
-    this.#notice(`${what} failed (${reason}). ${next}${hint}`)
-    this.#deaths = 0
     this.#carryFresh(run)
+    this.#notice(`${what} failed (${reason}). ${this.#afterFailure(run, outcome)}${hint}`)
+    this.#deaths = 0
     try {
       await this.#spawn("chat", { replace: { why: null, finished: redactKey(outcome, this.#source(run.provider)) as Frame } })
     } catch (error) {
@@ -5970,6 +5973,27 @@ export class SessionActor implements LiveCalls {
       const stored = this.#runId !== run.runId
       this.#finish("failed", stored ? null : outcome, COULDNT_START, stored ? null : run)
     }
+  }
+
+  /** What becomes of the messages of `run`'s failed reply (its result `outcome`), as its worker read it from the log
+   *  the fresh run is seeded from (`left_out`); a message that still waits there, or in `#next`, goes to that run. */
+  #afterFailure(run: WorkerRun, outcome: Frame): string {
+    let waits = this.#next.some(({ delivery }) => delivery.op === "send" && !actionOnly(delivery.event as RunMessage))
+    try {
+      waits ||= this.#ctx.transcript.sends(run.runId) === "unread"
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: its failed run can't tell what waits (${errorKind(error)})`)
+    }
+    const then = this.#capped() ? "once the cost cap is raised" : "now"
+    if (!outcome.left_out) {
+      return waits
+        ? `Your message is kept, and the next one tries again ${then}.`
+        : 'Your message is kept: send any message, such as "go on", to try again.'
+    }
+    const left = `${outcome.left_out === "tries" ? "After three failed tries, w" : "W"}hat you sent since the last reply was left out`
+    return waits
+      ? `${left}, except what still waited: that is tried ${then}.`
+      : `${left}: change it, or send it again.`
   }
 
   /**

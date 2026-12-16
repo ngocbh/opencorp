@@ -457,6 +457,14 @@ export class Transcript {
     return sendIn(read, seq) !== undefined && !readIn(read, seq)
   }
 
+  /** The seq of each take the turns of the run `runId` made, in order, read on from its log. */
+  takes(runId: string): number[] {
+    const read = safeRunId(runId) ? this.read(runId) : []
+    return read.flatMap((fold) =>
+      fold.items.flatMap((item) => (item.kind === "take" && item.events.length > 0 ? [fold.read.get(item.events[0]!)!] : [])),
+    )
+  }
+
   /**
    * The seq of the last record a view of the run `runId` showed when the message `id` was the newest it showed, read
    * on from its log: a person's message, or an instrument's note, that a turn's take or a reply's steer has read was

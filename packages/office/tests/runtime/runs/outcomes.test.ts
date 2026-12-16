@@ -240,14 +240,15 @@ test("a failed reply whose fresh run cant start fails the session and the fresh 
   const { worker, handlers } = workers[0]!
   // The fresh run's spawn, after it was stored.
   spyOn(h.registry, "spawn").mockRejectedValueOnce(new Error("the spawn failed"))
-  handlers.result(worker, failedResult(s.run_ids[0]!, { node_id: "chat#0/reply", message: "boom" }))
+  const failed = failedResult(s.run_ids[0]!, { node_id: "chat#0/reply", message: "boom" })
+  handlers.result(worker, { ...failed, left_out: "fault" })
   handlers.exited(worker, 1)
   await waitFor(() => status(h, s.id) === "failed", { what: "the failure" })
   const [old, fresh] = rows(h, s.id)
   expect(old).toMatchObject({ endReason: null })
   expect(fresh).toMatchObject({ replacesRunId: old!.runId, endReason: COULDNT_START })
   expect(errors(h, s.id)).toEqual([
-    "The reply failed (boom). What you sent since the last reply was left out so the chat can go on: change it, or send it again.",
+    "The reply failed (boom). What you sent since the last reply was left out: change it, or send it again.",
     "The session failed (its worker stopped or couldn't start; see the office log). Start a new chat.",
   ])
 })

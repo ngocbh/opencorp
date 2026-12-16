@@ -13,7 +13,7 @@ import {
   TypedValue,
 } from "@ngocbh/yian/run"
 import { isKept, keptKey, noteHandle, owedNotes, quieted, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
-import { HARMLESS_FAILURES, type Seed } from "./job.ts"
+import type { Seed } from "./job.ts"
 import { errorName } from "./rpc.ts"
 import { actionOnly, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 
@@ -41,6 +41,9 @@ export interface Seeded {
    *  answer that by itself, in the order they came; then a note of each background call of the main chat the
    *  replacement stops (`stopNote`). */
   readonly unread: UnreadSend[]
+  /** Why what was sent since a model last replied is left out, when it is: the reply's failure may be its `fault`, or
+   *  it was the `MAX_TRIES`th failed one in a row (`tries`). */
+  readonly leftOut: "fault" | "tries" | null
   /** The type of the error that kept the history from being seeded; `null` when it was seeded. */
   readonly error: string | null
 }
@@ -48,6 +51,24 @@ export interface Seeded {
 /** How the replaced run's log is read: under `env`, that run's environment, with CODE references confined to
  *  `codeRoot`. */
 type SeedOptions = { env: (name: string) => string | undefined; codeRoot: string }
+
+/** The codes of the failures that say no message caused them: the messages of a reply that failed with one stay in the
+ *  conversation. It lists what is safe, not what isn't, as a message kept that fails every reply would end the chat. */
+const HARMLESS_FAILURES: ReadonlySet<unknown> = new Set([
+  "provider.auth",
+  "provider.auth_storage",
+  "provider.rate_limit",
+  "provider.quota",
+  "provider.unavailable",
+])
+
+/** The failed reply in a row that leaves out what was sent since the last one that didn't fail, whatever its code: a
+ *  provider may give a code above for a message it refuses. So fewer turns than this are ever kept unanswered, which
+ *  must stay within the turns a fold leaves alone (`keep` of `compact_history.yaml`, 4), or one could be folded away. */
+const MAX_TRIES = 3
+
+/** The text of the message yian ends a turn that Esc stopped with (its `INTERRUPTED_MARKER`, which it doesn't export). */
+const INTERRUPTED = "[interrupted by the user]"
 
 /** yian's fixed START id: the commit under this key holds the run's inputs, and a send commits under
  *  `<START>.<inbox>`. */
@@ -67,8 +88,9 @@ const TURN_END = new RegExp(`^${MAIN_CHAT.turn.split("/")[0]}#\\d+/__end__$`)
  * The messages of a turn cut off with the run are kept as the history's last turn, so nothing answers them until a
  * person speaks: a reply that always fails would else be tried again and again, each time at a cost. With `cut`
  * `answer` they go to the fresh run as sends instead, which answers them by itself, but only once each (`keptKey`), and
- * never after a reply that failed. With `drop`, or after a failure not in `HARMLESS_FAILURES`, any message no reply has
- * answered may be why: they are left out, and so are the history's turns since the last one a model replied in.
+ * never after a reply that failed. With `drop`, after a failure not in `HARMLESS_FAILURES`, or at the `MAX_TRIES`th
+ * failed reply in a row, any message no reply has answered may be why: they are left out, and so are the history's
+ * turns since the last one a model replied in (`leftOut` says why).
  *
  * Never rejects: a failed fold seeds `""` and `[]`, with the error's type in `error`, and still reads the sends from the
  * records; a log that can't be read gives none.
@@ -79,7 +101,8 @@ export async function readSeed(
   { quiet = false, cut = "keep" }: { quiet?: boolean; cut?: Seed["cut"] } = {},
 ): Promise<Seeded> {
   let entries: RunLogEntry[] | null = null
-  let seeded: Omit<Seeded, "unread">
+  let seeded: Omit<Seeded, "unread" | "leftOut">
+  let leftOut: Seeded["leftOut"] = null
   try {
     const { records } = await foldRunLog(log, options)
     entries = records.map((record) => record.entry)
@@ -93,31 +116,40 @@ export async function readSeed(
     const sends = unreadSends(records)
     unread = sends.unread
     const run = inspectRun(log)
-    const fate = run.status !== "failed" ? cut : HARMLESS_FAILURES.has(run.failure?.code) ? "keep" : "drop"
+    let { history } = seeded
+    const answered = history.findLastIndex(replied) + 1
     let kept = sends.cut
-    if (fate === "answer") {
+    if (run.status === "failed") {
+      const tries = history.slice(answered).filter((turn) => !stopped(turn)).length + (kept.length > 0 ? 1 : 0)
+      leftOut = tries >= MAX_TRIES ? "tries" : HARMLESS_FAILURES.has(run.failure?.code) ? null : "fault"
+    } else if (cut === "drop") leftOut = "fault"
+    else if (cut === "answer") {
       unread.push(...kept.filter(({ key }) => !isKept(key)).map((send) => ({ ...send, key: keptKey(send.key ?? send.at) })))
       kept = kept.filter(({ key }) => isKept(key))
     }
-    let { history } = seeded
-    if (fate === "drop") history = history.slice(0, history.findLastIndex(replied) + 1)
+    if (leftOut !== null) history = history.slice(0, answered)
     else if (kept.length > 0) history = [...history, kept.map(({ message }) => message)]
     seeded = { ...seeded, history }
     const calls = run.background.filter((call) => INBOXES.has(call.inbox))
     unread.push(...owedNotes(records, calls).map((note) => ({ ...note, from: note.at })))
     unread.sort((a, b) => a.at - b.at)
-    const stopped = stoppedCalls({ ...run, background: calls }, () => records)
-    unread.push(...stopped.map((call) => ({ ...stopNote(call, run.lastSeq ?? 0), from: null })))
+    const ended = stoppedCalls({ ...run, background: calls }, () => records)
+    unread.push(...ended.map((call) => ({ ...stopNote(call, run.lastSeq ?? 0), from: null })))
     if (quiet) unread = unread.map(quieted)
   } catch {
     // An unreadable log moves nothing; the fresh run starts all the same.
   }
-  return { ...seeded, unread }
+  return { ...seeded, unread, leftOut }
 }
 
 /** Whether a model replied in `turn`, so its messages don't fail every reply. */
 function replied(turn: Message[]): boolean {
   return turn.some((message) => message.role === "assistant")
+}
+
+/** Whether Esc stopped `turn`'s reply, as yian's last message of it says, so it didn't fail. */
+function stopped(turn: Message[]): boolean {
+  return turn.at(-1)?.parts.some((part) => part.type === "text" && part.text === INTERRUPTED) === true
 }
 
 /** `readSeed`'s `summary` and `history`, from the folded `records`; throws what keeps them from being seeded. */

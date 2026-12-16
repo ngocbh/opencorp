@@ -43,7 +43,9 @@ import {
   waitForRefreshes,
 } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
+import { isKept } from "./background_notes.ts"
 import { cancelReplaced, readSeed, START } from "./history.ts"
+import { MAIN_CHAT } from "../../company/chat_flow.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { type Channel, ChannelClosed, type Frame, FrameTooLarge, fdChannel } from "./channel.ts"
 import { flowModuleTools } from "./wraps.ts"
@@ -713,7 +715,8 @@ function spentFields(error: unknown): Partial<Spent> {
  * never started are refused `not_started`. The last frame is `result` (or `error`: `{type: "error", message,
  * traceback}`, with the errno `code` and `syscall` of a failed system call), sent once every delivery received so far
  * is answered. After it the worker keeps applying and answering deliveries until the office closes its side
- * (or `linger` ms pass). A run's result is `{type: "result", status, run_id, output, failure, waits}`, or, for an
+ * (or `linger` ms pass). A run's result is `{type: "result", status, run_id, output, failure, waits}`, with what the
+ * fresh run after a chat's failed reply leaves out (`left_out`, `readSeed`'s `leftOut`), or, for an
  * advance yian refused before it appended anything, `{type: "result", status: "not_resumed", run_id, error_type}`
  * (and `rebind_refused`, the code of a refused rebind); an advance or delivery job whose log is gone or can't be read
  * sends that result with `unreadable: true`, and refuses its deliveries, as does one whose log ends inside its run
@@ -920,13 +923,17 @@ async function runJob(
   const log = job.kind === "advance" ? job.log : runLogPath(runs, job.run_id)
   // An off-engine delivery recompiles the recorded flow, so it is confined to the pin as the run is.
   const media = new RunMedia(log)
-  deliveries.bind(applier(log, media, read, job.pin))
+  const apply = applier(log, media, read, job.pin)
+  deliveries.bind(apply)
+  /** Ends the wait of an Esc for what the fresh run answers by itself to be taken. */
+  let taken = () => {}
   for (const delivery of job.deliver) {
     if (delivery.op === "send" && delivery.from !== undefined) await media.copy([delivery.event], delivery.from)
   }
   const onEvent: EventHook = (event) => {
     // Not awaited: a delivery waits for the run to go live, which happens after this observer returns.
     if (event.type === "RunStarted" || event.type === "RunResumed") deliveries.open()
+    if (event.type === "NodeSucceeded" && MAIN_CHAT.isTurn(event.nodeId)) taken()
     // A fresh run's log exists from its start: its notes can be held from then on.
     if (event.type === "RunStarted") void notes.bind(log).then(() => (job.hold_notes ? notes.hold() : notes.release()))
     // A send that fails rejects the run. An event over the frame limit goes without its values: the office reads none
@@ -989,6 +996,8 @@ async function runJob(
     let inputs = job.inputs
     /** Gives the fresh run what the replaced one never read. */
     let move = () => {}
+    /** Whether that has a message the fresh run answers by itself. */
+    let answers = false
     if (job.seed !== null) {
       const seedOptions = { env: reader(job.seed.env), codeRoot: job.pin }
       const seeded = await readSeed(job.seed.log, seedOptions, { quiet: job.hold_notes, cut: job.seed.cut })
@@ -1001,6 +1010,7 @@ async function runJob(
         process.stderr.write(`opencorp __worker: a history image was not copied (${error})\n`)
       }
       await media.copy(seeded.unread.map((send) => send.message), job.seed.log)
+      answers = seeded.unread.some(({ key }) => isKept(key))
       inputs = { ...job.inputs, summary: seeded.summary, history }
       // After a stop the fresh run won't start, so the replaced run stays as it is for the next fresh run.
       if (job.seed.cancel && !signal.aborted) await cancelReplaced(job.seed.log, seedOptions)
@@ -1030,6 +1040,15 @@ async function runJob(
         )
     }
     const held = job.seed?.hold === true
+    if (answers && !held) {
+      // Yian's Stop lasts until the run's next take, which here is still to come: an Esc waits for it, so it stops the
+      // reply to that message, as it would in a run that waits for one.
+      const take = new Promise<void>((resolve) => (taken = resolve))
+      deliveries.bind(async (delivery) => {
+        if (delivery.op === "interrupt") await take
+        return apply(delivery)
+      })
+    }
     if (!held) move()
     try {
       // A memory is a flow input.
@@ -1040,6 +1059,7 @@ async function runJob(
         llmConfig: job.llm_config,
       })
     } finally {
+      taken()
       // After a run call that was stopped too, so nothing the replaced run never read is lost.
       if (held) move()
     }
@@ -1105,12 +1125,15 @@ async function runJob(
       process.stderr.write(`opencorp __worker: memory ${drift.input} changed since the run started\n`)
     }
   }
+  // Told here, so the office says what the fresh run does: only a worker reads a history back.
+  const failed = result.status === "failed" && MAIN_CHAT.turnWorks([result.failure?.nodeId ?? ""])
   return {
     status: result.status,
     run_id: result.runId,
     output: result.output,
     failure: result.failure,
     waits: wireWaits(result.waits),
+    ...(failed ? { left_out: (await readSeed(log, { env: read, codeRoot: job.pin })).leftOut } : {}),
   }
 }
 
