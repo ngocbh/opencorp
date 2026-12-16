@@ -882,18 +882,18 @@ async function serveJob(
 /** Runs `job`, sending its event frames and, through `follow`, its live frames, and lets `deliveries` apply to the run
  *  once it can take them; returns the result frame's fields. A chat job runs its flow afresh; with a seed, its
  *  `summary` and `history` inputs are the replaced run's, read from that run's log (confined to the pin), or `""` and
- *  `[]` with a `history_not_seeded` event when they can't be read; the replaced run's unread messages, the background
- *  notes it owed, quiet ones with `hold_notes`, and a note of each background call the replacement stops go to the fresh
- *  run first, as moved deliveries, each that replaces a message of the replaced run followed by a `message_moved` event
- *  naming that run, its seq there and its seq in the fresh run (null when it couldn't be delivered), or with
- *  `seed.hold` only after the run call, which then rests at its turn; with `seed.cancel` that run is cancelled when it
- *  hasn't finished. An advance job applies the deliveries the run can take now, then moves the run on from its log with
- *  yian's `advance` (or, with `advance: false`, only delivers); when yian refuses the advance before appending
- *  anything, the fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's `rebind_refused`
- *  code, and the deliveries still held are refused `not_started`; so are they when the run's log is gone or can't be
- *  read, with `unreadable: true`, and when it ends inside its run start, with `error_type: "unstarted"` and
- *  `unreadable: true`. Either way, the office's gate decides each tool call the run's agents make before it runs
- *  (`gateHook`). */
+ *  `[]` with a `history_not_seeded` event when they can't be read; the replaced run's unread messages, with `seed.cut`
+ *  `answer` those of the turn cut off with it, the background notes it owed, quiet ones with `hold_notes`, and a note
+ *  of each background call the replacement stops go to the fresh run first, as moved deliveries, each that replaces a
+ *  message of the replaced run followed by a `message_moved` event naming that run, its seq there and its seq in the
+ *  fresh run (null when it couldn't be delivered), or with `seed.hold` only after the run call, which then rests at its
+ *  turn; with `seed.cancel` that run is cancelled when it hasn't finished. An advance job applies the deliveries the
+ *  run can take now, then moves the run on from its log with yian's `advance` (or, with `advance: false`, only
+ *  delivers); when yian refuses the advance before appending anything, the fields are `{status: "not_resumed", run_id,
+ *  error_type}`, with a refused rebind's `rebind_refused` code, and the deliveries still held are refused
+ *  `not_started`; so are they when the run's log is gone or can't be read, with `unreadable: true`, and when it ends
+ *  inside its run start, with `error_type: "unstarted"` and `unreadable: true`. Either way, the office's gate decides
+ *  each tool call the run's agents make before it runs (`gateHook`). */
 async function runJob(
   job: Job,
   channel: Channel,
@@ -991,7 +991,7 @@ async function runJob(
     let move = () => {}
     if (job.seed !== null) {
       const seedOptions = { env: reader(job.seed.env), codeRoot: job.pin }
-      const seeded = await readSeed(job.seed.log, seedOptions, { quiet: job.hold_notes })
+      const seeded = await readSeed(job.seed.log, seedOptions, { quiet: job.hold_notes, cut: job.seed.cut })
       if (seeded.error !== null) {
         process.stderr.write(`opencorp __worker: history not seeded (${seeded.error})\n`)
         await channel.send({ type: "event", name: "history_not_seeded", data: { error_type: seeded.error } })

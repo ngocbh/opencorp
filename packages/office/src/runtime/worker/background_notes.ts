@@ -23,6 +23,9 @@ const END_KEY = /^background:[^:]+:end(:|$)/
 const QUIET_END = "ended"
 const SHOWN_END = "shown"
 
+/** What the key of a message a fresh run answers again begins with: the chat shows it where the replaced run read it. */
+const KEPT = "kept:"
+
 /** How the office's own words for the end of a command or a turn start: the shell or session it ran in, `(gone)` for a
  *  shell of an earlier office. They start the text its tool gives yian, so no output comes before them. */
 const HEADING = /^(?:shell|codex|claude) \d+(?: \(gone\))?: /
@@ -54,10 +57,22 @@ export function noteHandle(key: string | null | undefined): string | null {
   return NOTE_KEY.exec(key ?? "")?.[1] ?? null
 }
 
+/** The key a message goes under to the fresh run that answers it again: `key`, the one it was sent under there. */
+export function keptKey(key: string | number): string {
+  return `${KEPT}${key}`
+}
+
+/** Whether `key` is a message's that a fresh run answers again (`keptKey`). */
+export function isKept(key: string | null | undefined): boolean {
+  return key?.startsWith(KEPT) === true
+}
+
 /** `message`, sent under `key`, as the chat shows it: itself, but a background call's note without the head that tells
  *  its agent which call it is (`shownText`), a quiet note of an end as the loud one it was (`quieted`). Null for any
- *  other action, which is something a person or a call did, and no message. */
+ *  other action, which is something a person or a call did, and no message, and for a message the replaced run shows
+ *  already (`keptKey`). */
 export function shownMessage(message: Message, key: string | null): Message | null {
+  if (isKept(key)) return null
   const handle = noteHandle(key)
   const quiet = actionOnly(message)
   if (quiet && key !== noteKey(handle, QUIET_END)) return null

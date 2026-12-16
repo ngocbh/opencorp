@@ -67,9 +67,18 @@ import {
 } from "../../runtime/store/store.ts"
 import type { Env } from "../../util/env.ts"
 import type { OfficePaths } from "../../util/home.ts"
-import { stoppedCalls } from "../../runtime/worker/background_notes.ts"
+import { shownMessage, stoppedCalls } from "../../runtime/worker/background_notes.ts"
 import { type Frame, FrameTooLarge, MAX_FRAME } from "../../runtime/worker/channel.ts"
-import { byPerson, type Delivery, type DeliveryBy, type Job, MESSAGE_MOVED, type Seed, STOP_REASON } from "../../runtime/worker/job.ts"
+import {
+  byPerson,
+  type Delivery,
+  type DeliveryBy,
+  HARMLESS_FAILURES,
+  type Job,
+  MESSAGE_MOVED,
+  type Seed,
+  STOP_REASON,
+} from "../../runtime/worker/job.ts"
 import {
   type AskRequest,
   BaseHandlers,
@@ -119,6 +128,7 @@ import {
   isHeldId,
   type LiveCalls,
   messageId,
+  sendUnder,
   sentUnread,
   type Transcript,
   userMessage,
@@ -143,7 +153,7 @@ import {
   writeNotesHeld,
   writeTakenBack,
 } from "./moves.ts"
-import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
+import { type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
 import { cutResult, outputText, threadResult } from "./sop_end.ts"
 import { sentValue } from "./sop_inputs.ts"
@@ -233,7 +243,7 @@ const SELF_STOPPING: ReadonlySet<string> = new Set(["workspace", "terminal", "co
 export function reboundNote(name: string): string {
   return (
     `This chat continues on a fresh run because connection '${name}' holds another kind of login now (another ` +
-    "provider, or another way to sign in). If your last message got no reply, send it again."
+    "provider, or another way to sign in)."
   )
 }
 
@@ -407,6 +417,9 @@ export function shownRuns(
 function cantStart(error: unknown): string {
   return `Failed: it couldn't start (${error instanceof HarnessError ? error.message : errorKind(error)}).`
 }
+
+/** Why a run ended that only couldn't go on: nothing went wrong with the message its reply was answering. */
+const RETRIED: readonly string[] = [COULDNT_RESUME, REBIND_REFUSED]
 
 /** What the session is told when a reply's run log went from under it. */
 const LOST_REPLY = "The reply failed (its run log is gone or can't be read). Send your message again."
@@ -3556,7 +3569,7 @@ export class SessionActor implements LiveCalls {
       }
       if (fresh !== null) {
         // A lost run's own turns are gone, so an older run's history would be stale context.
-        seed = fresh.lost ? null : await this.#seed(session)
+        seed = fresh.lost ? null : await this.#seed(session, fresh.why)
         await this.#replace(session, spec, fresh.why, fresh.finished)
         // It starts on the session's model, and needs nothing the old run waited for.
         this.#retell = false
@@ -3564,7 +3577,7 @@ export class SessionActor implements LiveCalls {
         if (fresh.lost) {
           this.#notice(
             "The model can't see this chat's earlier messages (its run log is gone or damaged); a fresh run answers " +
-              "without them.",
+              "without them. If a message got no reply, send it again.",
           )
         }
         pendings = this.#freshCarry(pendings)
@@ -4118,16 +4131,22 @@ export class SessionActor implements LiveCalls {
   /** What a fresh run of `session` takes its history from: the newest of its runs that has a log, but none that
    *  stopped before it had what it was to carry (`carried`); read with the office's allowed environment and that run's
    *  connection's (none when it can't be resolved now), and cancelled if it hasn't finished. Over the cost cap (a
-   *  reopened side chat's) what that run never read is held for the advance after a raise. Null when no run has a log,
-   *  and for an SOP thread, which has no history. */
-  async #seed(session: SessionRecord): Promise<Seed | null> {
+   *  reopened side chat's) what that run never read is held for the advance after a raise. The fresh run answers the
+   *  messages of a turn cut off with that run by itself when the run only couldn't go on (`RETRIED`; `why` is the end
+   *  reason of the current one, not stored yet), unless the chat ends or Esc came since; those of one whose worker kept
+   *  stopping, which they may be why of, are dropped; else they wait in its history, as a failed run's log says.
+   *  Null when no run has a log, and for an SOP thread, which has no history. */
+  async #seed(session: SessionRecord, why: string | null = null): Promise<Seed | null> {
     if (this.#thread) return null
     const runId = carried(session.run_ids, this.#held()).findLast((id) => fs.existsSync(this.#logOf(id)))
     if (runId === undefined) return null
     const env = (await this.#ranProvider(runId))?.env ?? {}
     await this.#pinsOf(session)
     const hold = !this.#ending && this.#capped()
-    return { log: this.#logOf(runId), env: { ...workerEnv(this.#ctx.environ), ...env }, cancel: true, hold }
+    const ended = runId === this.#runId ? why : (this.#ctx.store.getRun(runId)?.endReason ?? null)
+    const answers = !this.#hushed && !this.#ending && ended !== null && RETRIED.includes(ended)
+    const cut = answers ? "answer" : ended === WORKER_STOPPED ? "drop" : "keep"
+    return { log: this.#logOf(runId), env: { ...workerEnv(this.#ctx.environ), ...env }, cancel: true, hold, cut }
   }
 
   /** The provider run `runId` was given for the connection and model its row records, as its spawn chose it
@@ -4294,8 +4313,8 @@ export class SessionActor implements LiveCalls {
   async #undelivered(pendings: readonly Pending[], advance = false): Promise<Pending[]> {
     // A check that fails leaves them refused.
     const replaced = !advance && (await this.#wouldReplace().catch(() => false))
-    const waits = ({ delivery, done }: Pending) =>
-      delivery.op === "send" && !done && (replaced || delivery.key?.startsWith(CAP_HELD) === true)
+    const waits = ({ delivery, done, sentAt }: Pending) =>
+      delivery.op === "send" && !done && (replaced || sentAt !== null)
     return this.#hold(pendings.filter((p) => p.early || waits(p)))
   }
 
@@ -5070,8 +5089,8 @@ export class SessionActor implements LiveCalls {
     const recorded = new Set([...sends.map((send) => send.key), ...deleted])
     for (const send of this.#unrecorded) recorded.delete(send.key)
     const has = this.#taker(session)
-    for (const { seq, at, message, by, inbox } of taken) {
-      const key = capHeldKey(runId, seq)
+    for (const { seq, at, message, by, inbox, key: was } of taken) {
+      const key = capHeldKey(runId, seq, was)
       if (recorded.has(key) || has(runId, key)) continue
       if (this.#rehomed.has(key)) {
         going ||= !modelAction(message, chat)
@@ -5344,8 +5363,8 @@ export class SessionActor implements LiveCalls {
     queued: boolean,
     replaces: string | null = null,
   ): void {
-    // A person's action, as Esc's withdraw sends one again, is no message.
-    if (actionOnly(sent as RunMessage)) {
+    // A person's action is no message, and one a fresh run answers again shows where the replaced run read it.
+    if (shownMessage(sent as RunMessage, key ?? null) === null) {
       if (replaces !== null) this.#publishRemoved(replaces)
       return
     }
@@ -5727,7 +5746,7 @@ export class SessionActor implements LiveCalls {
     this.#lostLog = true
     if (notice !== undefined && !this.#thread) this.#notice(notice)
     this.#markLost(run.runId)
-    this.#carryFresh(run)
+    this.#carryFresh(run, { seeded: false })
     if (now || this.#next.length > 0 || this.#ending || this.#thread) await this.#spawnQuietly("advance")
   }
 
@@ -5910,11 +5929,12 @@ export class SessionActor implements LiveCalls {
 
   /**
    * `run`'s reply, or its turn's context after the take, failed (its `failed` result `outcome`): the session is told
-   * why ("The reply failed (…). Send your message again.", or "Summarizing the older messages failed (…)" when the
-   * summarizer failed, with which connection to check when the model refused its key), the death count starts over,
-   * and a fresh run replaces it, carrying what `#carryFresh` keeps; yian recorded the failure, so the old run gets no
-   * office end reason, and `runFinished` gets `outcome`, key redacted. A fresh run that can't start fails the session
-   * (`COULDNT_START`).
+   * why ("The reply failed (…).", or "Summarizing the older messages failed (…)." when the summarizer failed), whether
+   * its message is kept (`HARMLESS_FAILURES`), and which connection to check when the model refused its key, the death
+   * count starts over, and a fresh run replaces it, carrying what `#carryFresh` keeps, with a kept message in its
+   * history (`readSeed`), so nothing is tried again until a person speaks; yian recorded the failure, so the old run
+   * gets no office end reason, and `runFinished` gets `outcome`, key redacted. A fresh run that can't start fails the
+   * session (`COULDNT_START`).
    */
   async #replyFailed(run: WorkerRun, outcome: Frame): Promise<void> {
     const failure = failureOf(outcome)
@@ -5934,7 +5954,10 @@ export class SessionActor implements LiveCalls {
     let hint = refusedKey(failure, reason) ? ` ${fix}, or pick another model with /model.` : ""
     if (await this.#refusedSummary(run, reason)) hint = ` ${NO_SUMMARIES}`
     const what = staticPathOf(id) === chat.summarizer ? "Summarizing the older messages" : "The reply"
-    this.#notice(`${what} failed (${reason}). Send your message again.${hint}`)
+    const next = HARMLESS_FAILURES.has(failure.code)
+      ? 'Your message is kept: send any message, such as "go on", to try again.'
+      : "What you sent since the last reply was left out so the chat can go on: change it, or send it again."
+    this.#notice(`${what} failed (${reason}). ${next}${hint}`)
     this.#deaths = 0
     this.#carryFresh(run)
     try {
@@ -5989,10 +6012,12 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Puts what a fresh run carries (`#freshCarry`) of the deliveries `run` never applied (no reply, refused
-   *  `not_started`, or failed; a message answered early included) in front of `#next`; the sends it applied move
-   *  with the seed. Every other delivery it was given is answered by the closing rule. The run is over, so an
-   *  answer it never read is lost now (`#loseAnswers`): the fresh run may wait for a raise of the cost cap. */
-  #carryFresh(run: WorkerRun): void {
+   *  `not_started`, or failed; a message answered early included) in front of `#next`; the sends it applied, though no
+   *  worker said so (`#tookUnsaid`), go with the seed, unless the fresh run isn't `seeded` from `run`. Every other
+   *  delivery it was given is answered by the closing rule. The run is over, so an answer it never read is lost now
+   *  (`#loseAnswers`): the fresh run may wait for a raise of the cost cap. */
+  #carryFresh(run: WorkerRun, { seeded = true }: { seeded?: boolean } = {}): void {
+    if (seeded) this.#tookUnsaid(run)
     const carry = run.given.filter(unapplied)
     this.#answerRest(
       run.given.filter((p) => !carry.includes(p)),
@@ -6001,6 +6026,24 @@ export class SessionActor implements LiveCalls {
     // Filtered now, while the replies the closing rule reads are still there.
     this.#requeue(this.#freshCarry(carry))
     this.#loseAnswers(run.runId)
+  }
+
+  /** Answers each send of `run`'s that its log holds though no worker said it took it, as a worker that died first
+   *  leaves one: the seed gives the fresh run what that log holds, so carried too it would be read twice. */
+  #tookUnsaid(run: WorkerRun): void {
+    for (const p of run.given.filter(unapplied)) {
+      if (p.delivery.op !== "send" || p.delivery.key === undefined) continue
+      try {
+        const took = sendUnder(this.#logOf(run.runId), p.delivery.key)
+        if (took === null) continue
+        p.reply = { ...took }
+        p.late = false
+        this.#replied(run, p)
+      } catch (error) {
+        this.#log(`session ${this.sessionId}: its run can't tell what it took (${errorName(error)})`)
+        return
+      }
+    }
   }
 
   /** Puts `carry` in front of `#next`, each one's reply from the worker that dropped it forgotten, so the next
@@ -6047,7 +6090,7 @@ export class SessionActor implements LiveCalls {
     const unseeded = status === null && run.seed?.hold === true
     // The advance resumes the reply the interrupt was meant to cut; yian keeps a Stop that already took, so the
     // interrupt sent again does nothing more.
-    if (unseeded) this.#carryFresh(run)
+    if (unseeded) this.#carryFresh(run, { seeded: false })
     else this.#carry(run, { interrupts: true })
     if (status !== null) {
       await this.#spawnQuietly("advance")

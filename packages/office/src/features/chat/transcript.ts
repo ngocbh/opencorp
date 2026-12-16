@@ -19,8 +19,8 @@ import { type FilePart, Handle, type Message, type Part, type ToolPart } from "@
 import { INTERRUPTED_TEXT } from "../../tools/codex/translate.ts"
 import { CHUNK, HUGE_LINE } from "../../runtime/runs/reader.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
-import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
-import { noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
+import { MAIN_CHAT } from "../../company/chat_flow.ts"
+import { isKept, keptKey, noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
 import { writtenText } from "./images.ts"
 import { type Held, type HeldSend, nothingHeld } from "./moves.ts"
 
@@ -496,7 +496,7 @@ export class Transcript {
     let taken: Message[] = []
     try {
       taken = neverSentBack(log, runId, [MAIN_CHAT.inbox, MAIN_CHAT.queue])
-        .filter((send) => !actionOnly(send.message) && !recorded.has(capHeldKey(runId, send.seq)))
+        .filter((send) => shownMessage(send.message, send.key) !== null && !recorded.has(capHeldKey(runId, send.seq)))
         .map(({ seq, at, message, key, by, inbox }) => {
           const queued = inbox === MAIN_CHAT.queue
           const kept: Send = { seq, at, message, key, by: by!.name, ...(queued ? { queued } : {}) }
@@ -1079,6 +1079,7 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
   if (kind === "pool_commit" && record instanceof PoolCommitRecord) {
     const queued = record.key === `${record.nodeId}.${queue}`
     if (record.value !== null && (queued || record.key === `${record.nodeId}.${inbox}`)) {
+      if (record.sendKey !== null) state.keys.add(keep(state, record.sendKey))
       let message: RunMessage | null
       try {
         message = shownMessage(checkMessage(TypedValue.fromWire(record.value).toObject()), record.sendKey)
@@ -1110,7 +1111,6 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
         ...(by === null ? {} : { by }),
       }
       state.sends.set(seq, keep(state, send))
-      if (record.sendKey !== null) state.keys.add(keep(state, record.sendKey))
     } else if (record.take !== null && MAIN_CHAT.isTurn(record.nodeId)
       && takeInboxes(record.take.inbox).includes(inbox)) {
       // A take of several inboxes lists all their sends; only the chat inbox's and the queue's are in `sends`, to show.
@@ -1364,7 +1364,7 @@ export function heldId(send: HeldSend): string {
 export function heldMessage(sessionId: string, send: HeldSend, runs: string): Message | null {
   const { at, inbox, key, by } = send
   const message = send.event as RunMessage
-  if (by?.kind !== "user" || actionOnly(message)) return null
+  if (by?.kind !== "user" || shownMessage(message, key) === null) return null
   const waits: Send = { seq: heldSeq(send), at, message, key, by: by.name, queued: inbox === MAIN_CHAT.queue }
   return userMessage(sessionId, heldRun(send), waits, true, runs)
 }
@@ -1482,9 +1482,10 @@ export function withdrawnSends(log: string, inbox: string, { named = false }: { 
 /** What every key of `capHeldKey` begins with. */
 export const CAP_HELD = "cap_held:"
 
-/** The key the send at `seq` of run `runId` goes back under once the cost cap's cut took it back. */
-export function capHeldKey(runId: string, seq: number): string {
-  return `${CAP_HELD}${runId}:${seq}`
+/** The key the send at `seq` of run `runId`, sent under `key`, goes back under once the cost cap's cut took it back. */
+export function capHeldKey(runId: string, seq: number, key: string | null = null): string {
+  const back = `${CAP_HELD}${runId}:${seq}`
+  return isKept(key) ? keptKey(back) : back
 }
 
 /**
@@ -1521,8 +1522,19 @@ export function neverSentBack(
     .sort((a, b) => a - b)
     .flatMap((seq) => {
       const send = sends.get(seq)
-      return send === undefined || keys.has(capHeldKey(runId, seq)) ? [] : [{ seq, ...send, takenBy: null }]
+      return send === undefined || keys.has(capHeldKey(runId, seq, send.key)) ? [] : [{ seq, ...send, takenBy: null }]
     })
+}
+
+/** The send that the run log `log` holds under `key`: its seq, and its images' files; null when it holds none. */
+export function sendUnder(log: string, key: string): { seq: number; files: unknown[] } | null {
+  for (const { seq, envelope } of iterRunRecords(log, { kinds: ["pool_commit"] })) {
+    const { record } = envelope
+    if (!(record instanceof PoolCommitRecord) || record.sendKey !== key || record.value === null) continue
+    const { parts } = TypedValue.fromWire(record.value).toObject() as RunMessage
+    return { seq, files: parts.flatMap((part) => (part.type === "media" ? [part.file] : [])) }
+  }
+  return null
 }
 
 /** `messages` with each person's message of the run `runId` still unread shown as never sent, `why`: its chat ended,

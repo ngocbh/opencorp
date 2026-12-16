@@ -15,6 +15,7 @@ import {
   withdrawnSends,
 } from "../../../src/features/chat/transcript.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
+import { keptKey } from "../../../src/runtime/worker/background_notes.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Delivery, Job } from "../../../src/runtime/worker/job.ts"
@@ -289,6 +290,30 @@ test("an ended chat shows never sent what the cap's cut took back and never sent
   expect([read?.by, read?.file?.mime, read?.file?.uri.startsWith("media/")]).toEqual(["minh", "image/png", true])
   // An older page holds none of them.
   expect(shown(transcript.unsent(sid, ["r1"], [], why, { newest: false }))).toEqual([])
+})
+
+test("a message a fresh run answers again shows only where the replaced run read it, whatever the cap's cut does", async () => {
+  const fake = await fakeLlm()
+  const runs = tempDir()
+  const job = await waitingChat(fake, "chat", {}, { runs })
+  const by = { kind: "user", name: "minh" } as const
+  const again = (id: string, key: string) => ({ id, op: "send", inbox: "messages", event: message("again"), key, by }) as const
+  const key = keptKey("sent:a")
+  const sent = await run(advanceJob(job, { advance: false, deliver: [again("a", key)] }), new TemplateOffice(), {
+    env: fake.env(),
+  })
+  const transcript = new Transcript(runs)
+  const sid = newId()
+  const shows = () => [transcript.messages(sid, ["r1"]), transcript.unsent(sid, ["r1"], [], "over")]
+  expect(shows()).toEqual([[], []])
+  expect([transcript.keyed("r1", key), transcript.sentMessage(sid, "r1", sent.replies[0]!.seq as number)]).toEqual([true, null])
+  await apply(job, fake, [{ id: "w", op: "withdraw", inbox: "messages", by }])
+  expect(shows()).toEqual([[], []])
+  const back = capHeldKey("r1", sent.replies[0]!.seq as number, key)
+  await apply(job, fake, [again("b", back)])
+  expect(shows()).toEqual([[], []])
+  const held = { at: "2026-12-16T00:00:00Z", inbox: "messages", event: message("again"), key: back, by, from: job.log }
+  expect(transcript.waiting(sid, [], [held])).toEqual([])
 })
 
 test("an ended chat's messages its last run never read show as never sent, a person's only", () => {

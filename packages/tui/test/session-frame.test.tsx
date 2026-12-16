@@ -381,12 +381,12 @@ test("a failed turn shows why", async () => {
       session_id: s.id,
       role: "assistant",
       created_at: "2026-01-01T00:00:00Z",
-      parts: [{ id: "e", type: "error", message: "The reply failed (AuthError: bad key). Send your message again." }],
+      parts: [{ id: "e", type: "error", message: "The reply failed (AuthError: bad key). Your message is kept." }],
     },
   ] satisfies Message[]
   const app = await bootFrame(createStub(office), { sessionID: s.id })
   try {
-    await app.until((f) => f.includes("The reply failed (AuthError: bad key). Send your message again."))
+    await app.until((f) => f.includes("The reply failed (AuthError: bad key). Your message is kept."))
   } finally {
     await app.stop()
     office.stop()

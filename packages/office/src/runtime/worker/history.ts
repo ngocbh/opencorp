@@ -12,13 +12,14 @@ import {
   type RunLogEntry,
   TypedValue,
 } from "@ngocbh/yian/run"
-import { noteHandle, owedNotes, quieted, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
+import { isKept, keptKey, noteHandle, owedNotes, quieted, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
+import { HARMLESS_FAILURES, type Seed } from "./job.ts"
 import { errorName } from "./rpc.ts"
 import { actionOnly, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 
 /** A send of the replaced run that its agent hasn't read, or a note it owed: its inbox (the main chat's or its queue),
  *  its message, the key it was sent under, if any, and who sent it (`by`), if its record says. `from` is the seq there
- *  whose message the fresh run's copy takes the place of in the chat; null when none is replaced, as for a note the
+ *  whose message the fresh run's copy takes the place of in the chat; null when none is replaced, as for what the
  *  agent read there, which stays shown. `at` is its place among that run's records, a seq. */
 export interface UnreadSend {
   readonly inbox: string
@@ -32,11 +33,13 @@ export interface UnreadSend {
 /** What a fresh run takes from the run it replaces. */
 export interface Seeded {
   readonly summary: string
-  /** The kept turns, one list of messages each; one trailing empty turn dropped. */
+  /** The kept turns, one list of messages each; one trailing empty turn dropped. The last one holds only what a turn
+   *  cut off with the run had read, when that is kept and isn't in `unread`: it waits for the next message. */
   readonly history: Message[][]
   /** The replaced run's sends its agent hasn't read (`unreadSends`), each with its key, so a shell's note stays the
-   *  shell's, and the notes it owed (`owedNotes`), in the order they came; then a note of each background call of the
-   *  main chat the replacement stops (`stopNote`). */
+   *  shell's, the notes it owed (`owedNotes`), and what a turn cut off with the run had read, when the fresh run is to
+   *  answer that by itself, in the order they came; then a note of each background call of the main chat the
+   *  replacement stops (`stopNote`). */
   readonly unread: UnreadSend[]
   /** The type of the error that kept the history from being seeded; `null` when it was seeded. */
   readonly error: string | null
@@ -59,13 +62,21 @@ const TURN_END = new RegExp(`^${MAIN_CHAT.turn.split("/")[0]}#\\d+/__end__$`)
  * The `summary` and `history` the run logged at `log` carried last: its last accepted turn end's, or, when it
  * finished no turn, its START inputs'; and what its agent hasn't read (`Seeded.unread`), so it is read before the run is
  * cancelled. With `quiet`, while the chat's background notes are held (Esc's hold), each of those moves as a quiet one,
- * which starts no turn: nothing may until a person speaks. Never rejects: a failed fold seeds `""` and `[]`, with the
- * error's type in `error`, and still reads the unread sends from the records; a log that can't be read moves none.
+ * which starts no turn: nothing may until a person speaks.
+ *
+ * The messages of a turn cut off with the run are kept as the history's last turn, so nothing answers them until a
+ * person speaks: a reply that always fails would else be tried again and again, each time at a cost. With `cut`
+ * `answer` they go to the fresh run as sends instead, which answers them by itself, but only once each (`keptKey`), and
+ * never after a reply that failed. With `drop`, or after a failure not in `HARMLESS_FAILURES`, any message no reply has
+ * answered may be why: they are left out, and so are the history's turns since the last one a model replied in.
+ *
+ * Never rejects: a failed fold seeds `""` and `[]`, with the error's type in `error`, and still reads the sends from the
+ * records; a log that can't be read gives none.
  */
 export async function readSeed(
   log: string,
   options: SeedOptions,
-  { quiet = false }: { quiet?: boolean } = {},
+  { quiet = false, cut = "keep" }: { quiet?: boolean; cut?: Seed["cut"] } = {},
 ): Promise<Seeded> {
   let entries: RunLogEntry[] | null = null
   let seeded: Omit<Seeded, "unread">
@@ -79,8 +90,19 @@ export async function readSeed(
   let unread: UnreadSend[] = []
   try {
     const records = entries ?? [...iterRunRecords(log)]
-    unread = unreadSends(records)
+    const sends = unreadSends(records)
+    unread = sends.unread
     const run = inspectRun(log)
+    const fate = run.status !== "failed" ? cut : HARMLESS_FAILURES.has(run.failure?.code) ? "keep" : "drop"
+    let kept = sends.cut
+    if (fate === "answer") {
+      unread.push(...kept.filter(({ key }) => !isKept(key)).map((send) => ({ ...send, key: keptKey(send.key ?? send.at) })))
+      kept = kept.filter(({ key }) => isKept(key))
+    }
+    let { history } = seeded
+    if (fate === "drop") history = history.slice(0, history.findLastIndex(replied) + 1)
+    else if (kept.length > 0) history = [...history, kept.map(({ message }) => message)]
+    seeded = { ...seeded, history }
     const calls = run.background.filter((call) => INBOXES.has(call.inbox))
     unread.push(...owedNotes(records, calls).map((note) => ({ ...note, from: note.at })))
     unread.sort((a, b) => a.at - b.at)
@@ -91,6 +113,11 @@ export async function readSeed(
     // An unreadable log moves nothing; the fresh run starts all the same.
   }
   return { ...seeded, unread }
+}
+
+/** Whether a model replied in `turn`, so its messages don't fail every reply. */
+function replied(turn: Message[]): boolean {
+  return turn.some((message) => message.role === "assistant")
 }
 
 /** `readSeed`'s `summary` and `history`, from the folded `records`; throws what keeps them from being seeded. */
@@ -129,18 +156,24 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
  * note moves as a quiet one then (`readAgain`): its turn came, and one that started another would fail again and again on
  * a connection that fails. The other is a background call's note that a hold took back (Esc's, or the cost cap's) and
  * yian hasn't sent again. A note a hold kept from being sent at all is in `owedNotes`.
+ *
+ * `cut` is the rest of what was read since the last turn that ended, in log order: the messages of a turn that failed,
+ * or was cut off with its run.
  */
-function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
+function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; cut: UnreadSend[] } {
   const sends = new Map<number, Omit<UnreadSend, "from">>()
   const takes = new Map<number, readonly number[]>()
   const consumed = new Set<number>()
   const noted = new Set<number>()
+  const cut = new Set<number>()
   const withheld = new Set<number>()
   let answering = false
   const read = (seq: number) => {
     consumed.add(seq)
     const send = sends.get(seq)
-    if (actionOnly(send?.message) || noteHandle(send?.key) !== null) noted.add(seq)
+    if (send === undefined) return
+    if (actionOnly(send.message) || noteHandle(send.key) !== null) noted.add(seq)
+    else cut.add(seq)
   }
   for (const entry of entries) {
     const record = entry.envelope.record
@@ -165,6 +198,7 @@ function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
       if (entry.nodeId !== null && TURN_END.test(entry.nodeId)) {
         // An answered turn's end puts what it noted in the history.
         if (answering) noted.clear()
+        cut.clear()
         answering = false
       }
     } else if (entry.kind === "node_started") {
@@ -187,9 +221,10 @@ function unreadSends(entries: readonly RunLogEntry[]): UnreadSend[] {
       }
     }
   }
-  return [...sends]
+  const unread = [...sends]
     .filter(([seq]) => !consumed.has(seq) || noted.has(seq) || withheld.has(seq))
     .map(([seq, send]) => (noted.has(seq) ? { ...readAgain(send), from: null } : { ...send, from: seq }))
+  return { unread, cut: [...sends].flatMap(([seq, send]) => (cut.has(seq) ? [{ ...send, from: null }] : [])) }
 }
 
 /**
