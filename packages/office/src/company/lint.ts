@@ -582,19 +582,23 @@ function loadProblem(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error)
 }
 
-/** What lint adds of a flow that doesn't load when a flow file it uses is named as one of the template's but isn't this
- *  version's, or is missing: yian says only how the two don't fit. `files` are those its load came to, its own
- *  first. */
+/** What lint adds of a flow that is this version's template file and doesn't load, as a flow file it uses, named as one
+ *  of the template's, isn't this version's or is missing: yian says only how the two don't fit. Nothing of any other
+ *  flow, which may be wrong in itself. `files` are those its load came to, its own first. */
 function copiedApart(root: string, files: readonly string[]): string {
-  const [flow, ...used] = files
+  const holds = (file: string, shipped: Buffer): boolean => {
+    try {
+      return readFlowBytes(path.join(root, file), file).equals(shipped)
+    } catch {
+      return false
+    }
+  }
+  const [flow = "", ...used] = files
+  const own = sharedFlow(path.basename(flow))
+  if (own === null || !holds(flow, own)) return ""
   const other = used.filter((file) => {
     const shipped = sharedFlow(path.basename(file))
-    if (shipped === null) return false
-    try {
-      return !readFlowBytes(path.join(root, file), file).equals(shipped)
-    } catch {
-      return true
-    }
+    return shipped !== null && !holds(file, shipped)
   })
   if (other.length === 0) return ""
   return `; files copied from the template have to be copied together: copy ${other.join(" and ")} with ${flow}`
