@@ -6082,18 +6082,18 @@ export class SessionActor implements LiveCalls {
   /** `run`'s advance was refused before it appended anything (`not_resumed`): a fresh run replaces the run
    *  (`COULDNT_RESUME`) at once, carrying what `#carryFresh` keeps; when its log is gone or can't be read
    *  (`unreadable`), the run is lost (`#lost`). A refused rebind (`rebind_refused`, `#connectionFault`) pauses the
-   *  session: a reply at work (`#atWork`) can't move to another kind of login, and once it ends the run can. But with
-   *  none at work, the run can never move to a login its flow doesn't fit (`FLOW_REFUSES`): the chat goes on in a
+   *  session: a reply at work (`at_work`) can't move to another kind of login, and once it ends the run can. But with
+   *  none at work, the run may never move to a login its flow doesn't fit (`FLOW_REFUSES`): the chat goes on in a
    *  fresh run (`#freshLogin`). */
   async #notResumed(run: WorkerRun): Promise<void> {
     const type = typeName(run.outcome!.error_type)
-    const refused = run.outcome!.rebind_refused
+    const { rebind_refused: refused, at_work: atWork } = run.outcome!
     if (typeof refused === "string") {
       const name = [...this.#tried.keys()].at(-1) ?? this.#ranOn(run.runId)
       const why = typeName(refused)
       this.#log(`session ${this.sessionId}: its run can't move to connection ${JSON.stringify(name)} (${why})`)
       const moves = !this.#thread && FLOW_REFUSES.includes(refused) && this.#freshLogins < MAX_FRESH_LOGINS
-      if (!moves || (await this.#atWork(run.runId))) {
+      if (!moves || (Array.isArray(atWork) && atWork.length > 0)) {
         await this.#pauseRun(run, "replaced", await this.#pauseNote(name, "replaced"))
         return
       }

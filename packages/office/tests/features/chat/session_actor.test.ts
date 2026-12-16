@@ -3336,9 +3336,9 @@ function connectionFault(name: string, code = "provider.connection_changed", bou
   return { type: "error", message, traceback: "", connection_fault: { code, connection: name, provider, bound } }
 }
 
-/** The `result` frame of a worker whose rebind of run `runId` yian refused with `code`. */
-function rebindRefused(runId: string, code: string): Frame {
-  return { type: "result", status: "not_resumed", run_id: runId, error_type: "RebindRefused", rebind_refused: code }
+/** The `result` frame of a worker whose rebind of run `runId` yian refused with `code`, the agents `atWork` on it. */
+function rebindRefused(runId: string, code: string, atWork: string[] = []): Frame {
+  return { type: "result", status: "not_resumed", run_id: runId, error_type: "RebindRefused", rebind_refused: code, at_work: atWork }
 }
 
 test("a run that stops on its connection added again under its name is moved there, its message kept", async () => {
@@ -3504,6 +3504,23 @@ test("a rebind the run's flow refuses starts a fresh run, which answers the mess
     "This chat continues on a fresh run because connection 'office' holds another kind of login now (another " +
       "provider, or another way to sign in).",
   )
+})
+
+test("a rebind refused for a reply at work pauses the chat, whatever this office saw of it", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const old = actor.runId!
+  void outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
+  const { worker, handlers, deliveries } = workers[0]!
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
+  handlers.error(worker, connectionFault(OFFICE))
+  handlers.exited(worker, 1)
+  await waitFor(() => workers.length === 2, { what: "the rebind" })
+  workers[1]!.handlers.result(workers[1]!.worker, rebindRefused(old, "rebind.provider", ["chat#0/reply"]))
+  workers[1]!.handlers.exited(workers[1]!.worker, 0)
+  await waitFor(() => !actor.hasWorker && session(o, sid).model_note !== null, { what: "the pause" })
+  expect([session(o, sid).run_ids, workers.length]).toEqual([[old], 2])
 })
 
 test.each([
