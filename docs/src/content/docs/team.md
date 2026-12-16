@@ -72,6 +72,11 @@ run on the new login, with a note saying so. When the new login is
 another kind (another provider, or another way to sign in), the chat goes on in a fresh run that keeps the
 conversation, with a note saying why; send again a message that got no reply.
 
+A chat pauses when a reply can't go on without a login: its connection was removed meanwhile, the office's connections
+can't be read, or a memory has no login to embed with. It shows `waiting`, with a note saying why, and finishes the
+reply by itself once the login is back. Esc, or a pick with `/model`, ends the reply instead; your message stays in the
+conversation, and the next one runs on the chat's connection. What you send meanwhile waits for the next reply.
+
 A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in
 `company.yaml`; a side chat's is `defaults.side_chat_cost_cap_usd`). A chat stops at its cap and waits on your
 employee's manager, who gets a work item to raise it. The reply at work is cut (it shows interrupted), and the messages
@@ -227,12 +232,10 @@ employee, such as `fix-bugs r1`.
   that never started is queued again, to start as before.
 - Its run keeps the connection it started on, and `/model` picks only among that connection's models. A new key, new
   header values, another model of the connection or a [reasoning summaries](/models/#reasoning-summaries) setting
-  doesn't matter. A change to its endpoint, header names or sign-in makes it another login, as does a login added again
-  under its name; that, or removing the connection, pauses it for good, with a note saying so: start it again to go
-  on. Stop ends a paused thread. A memory with no login to embed with (its provider's default connection) pauses a
-  thread too, with a note naming that login: it takes no message, and goes on by itself once the login is restored. A
-  chat waits with such a note, and goes on at your next message; a message its run had taken isn't lost, and one it
-  hadn't is refused, the note asking you to send it again.
+  doesn't matter. A thread pauses, with a note saying why, when its connection is removed or can't be read, when a
+  memory has no login to embed with (its provider's default connection), or when the name holds another login: its
+  endpoint, header names or sign-in changed, or a login was added again under its name. A paused thread takes no
+  message, and goes on by itself once the login it started on is back. Stop ends it.
 - When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads whose runs a
   crash cut off get their slots back first; then the others whose runs go on, then those waiting to start, each
   oldest first.
