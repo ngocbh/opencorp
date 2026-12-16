@@ -96,6 +96,12 @@ work in the shell.
   command OpenCorp can't fully read (a `$(…)`, `eval "$CMD"`, `sh -c "$CMD"`, an unclosed quote) could hide one, so
   while any deny rule is in force it never goes to Auto's check: it asks you in every mode, and `dontAsk` refuses it.
   A literal string, as in `sh -c 'git status'`, is judged as the commands in it.
+- **Credentials.** A command that names a file holding keys or logins (one in `~/.ssh` or `~/.aws`, say), or that
+  reads a whole folder with some in it, such as a home, asks you in every mode, and `dontAsk` refuses it. Your home
+  counts wherever it is, by its own path and by a link to it. So does each folder right in one named `home`, `homes` or
+  `Users`, at any depth (`/export/home/you`). A project's own `src/home` doesn't: in the workspace or in a home, a
+  folder of that name is an ordinary one. A command run over ssh is checked the same way, except that the workspace is
+  only on this machine.
 - **Watching.** The line under the prompt counts your employee's shells that run a command, after ↓. Press ↓ at the
   end of the prompt, or click the count, to open the picker in the prompt's place: its Shell tab lists the chat's
   shells, Enter opens one in [the pane](#the-pane), and ctrl+d sends it Ctrl-C. There the shell takes your keys,

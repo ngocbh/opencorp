@@ -79,6 +79,8 @@ export class SshPolicy {
   readonly kind = "ssh"
   /** The owner's home: the call's HOME. Only the paths below are mounted in it. */
   readonly home: string
+  /** The owner's home as given, and resolved. */
+  readonly homes: readonly string[]
   /** The call's TMPDIR and working folder, read-write. */
   readonly tmpdir: string
   /** `<tmpdir>/cm` (0700): a folder where the call's ssh could bind control sockets of its own. */
@@ -361,6 +363,7 @@ export class SshPolicy {
     ]
 
     this.home = home
+    this.homes = [...new Set([init.home, home])]
     this.tmpdir = tmpdir
     this.controlDir = controlDir
     this.readOnly = [ssh, ...bound, hqSsh, ...extras]

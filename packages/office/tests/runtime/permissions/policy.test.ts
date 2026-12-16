@@ -541,6 +541,8 @@ test("in the workspace sandbox a content read through an expansion follows the u
     [cmd('cat "$(git rev-parse --show-toplevel)/x"'), [], W, { verdict: "check", rules: [] }],
     [cmd("grep foo $(git ls-files)"), [], W, { verdict: "check", rules: [] }],
     [cmd("cat $PWD/x"), [], S, through("$PWD/x")],
+    [cmd("cat ~+/x && grep -r x ~+"), [], W, READ_ONLY],
+    [cmd("cat ~+/x"), [], S, through("~+/x")],
     [cmd('for f in *.md; do head -3 "$f"; done'), [], S, through("$f")],
     [cmd("ssh h cat $F"), [allow("ssh *")], W,
       { verdict: "ask", reason: "on h: it reads a path named by an expansion: $F", rules: [] }],
@@ -563,6 +565,54 @@ test("a path the host marks as a credential asks in every mode, like one under ~
       mode === "dontAsk" ? { verdict: "deny", reason: DONT + reason } : { verdict: "ask", reason, rules: [] }]])
   }
   table("auto", [[cmd("cat ~/keys/id"), [], S, READ_ONLY], [cmd("cat ~/keys/id.pub"), [], marked, READ_ONLY]])
+})
+
+test("a read of the user's home asks in every mode, wherever the home is, here, over ssh and typed into ssh", () => {
+  const homes = ["/cluster/u", "/gpfs/lab/home/u"]
+  for (const mode of MODES) {
+    const asks = (reason: string): Decision =>
+      mode === "dontAsk" ? { verdict: "deny", reason: DONT + reason } : { verdict: "ask", reason, rules: [] }
+    for (const home of homes)
+      for (const where of [{ ...W, homes }, { ...S, cwd: "/tmp/t", homes }])
+        table(mode, [
+          [cmd(`cat ${home}/*`), [allow("cat *")], where, asks(`it names a credential path: ${home}/*`)],
+          [cmd(`grep -r x ${home}`), [], where, asks(`it reads a folder that holds credentials: ${home}`)],
+          [cmd(`cd ${home} && tar czf /tmp/b.tgz .`), [], where, asks("it reads a folder that holds credentials: .")],
+          [cmd(`ssh h cat ${home}/*`), [allow("ssh *")], where, asks(`on h: it names a credential path: ${home}/*`)],
+          [{ kind: "input", text: `cat ${home}/*`, into: "ssh h" }, [], where, asks(`it names a credential path: ${home}/*`)],
+        ])
+  }
+  // A home the host gives no word of, in a folder named for homes.
+  table("auto", [
+    [cmd("cat /export/home/v/*"), [], W, { verdict: "ask", reason: "it names a credential path: /export/home/v/*", rules: [] }],
+    [{ kind: "input", text: "tar czf - /export/home/v", into: "ssh h" }, [], W,
+      { verdict: "ask", reason: "it reads a folder that holds credentials: /export/home/v", rules: [] }],
+  ])
+  table("auto", [
+    [cmd("cat /gpfs/lab/home/u/p/*.ts && grep -r x /gpfs/lab/home/u/p"), [], { ...W, homes }, READ_ONLY],
+    [cmd("cat *.ts && grep -r x ."), [], { ...W, cwd: "/gpfs/lab/home/u/p", homes }, READ_ONLY],
+  ])
+})
+
+test("a project's own folder home runs without a card, in the workspace and in a home over ssh", () => {
+  const inside: Where = { ...W, workspace: "/w" }
+  const lines = ["cat src/home/ui/*", "grep -r x src/home", "cat src/../home/v/*"]
+  for (const mode of ["auto", "default", "dontAsk"] as const) {
+    table(mode, lines.map((line) => [cmd(line), [], inside, READ_ONLY]))
+    const rules = [allow("rg *"), allow("tar *"), allow("ssh *")]
+    const ruled = ["rg x src/home", "tar cf b.tar src/home", "ssh h 'cat p/src/home/ui/*'", "ssh h 'rg x p/src/home'"]
+    table(mode, ruled.map((line) => [cmd(line), rules, inside, BY_RULE]))
+    // The workspace is this machine's: a line typed into ssh runs on another, and no other profile has one.
+    const asks = (reason: string): Decision =>
+      mode === "dontAsk" ? { verdict: "deny", reason: DONT + reason } : { verdict: "ask", reason, rules: [] }
+    const reads = (path: string) => asks(`it reads a folder that holds credentials: ${path}`)
+    table(mode, [
+      [{ kind: "input", text: "grep -r x /w/home/v", into: "ssh h" }, [], inside, reads("/w/home/v")],
+      [cmd("grep -r x /w/home/v"), [], { ...S, workspace: "/w" }, reads("/w/home/v")],
+      [cmd("grep -r x ../home/v"), [], { ...W, cwd: "/gpfs/p", workspace: "/gpfs/p" }, reads("../home/v")],
+      [cmd("cd .. && grep -r x home/v"), [], { ...W, cwd: "/gpfs/p", workspace: "/gpfs/p" }, reads("home/v")],
+    ])
+  }
 })
 
 test("a content read through an expansion asks wherever the host marks credentials, and in a line typed into ssh or mosh", () => {

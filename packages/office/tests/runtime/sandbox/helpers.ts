@@ -60,6 +60,7 @@ export function goldenPolicy(fields: {
     readOnly: fields.readOnly ?? [],
     helper: fields.helper,
     office: { home: "/Users/me", install: fields.install ?? [], tools: [], path: [] },
+    homes: ["/Users/me"],
   })
 }
 
@@ -85,6 +86,7 @@ export function goldenSshPolicy(fields: {
   return Object.assign(Object.create(SshPolicy.prototype), {
     kind: "ssh",
     home: fields.home,
+    homes: [fields.home],
     tmpdir: fields.tmpdir,
     controlDir: path.join(fields.tmpdir, "cm"),
     readOnly: [ssh, ...(fields.bound ?? []), path.join(fields.hq, "ssh"), ...(fields.readOnly ?? [])],

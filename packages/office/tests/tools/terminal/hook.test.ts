@@ -41,7 +41,7 @@ test("a plan reads what a command would be from the terminal's live state: its a
     decide: true,
     tool: "terminal_run",
     action: { kind: "command", text: "make" },
-    where: { profile: "workspace", cwd: t.dir, writable: [t.dir, "/tmp"] },
+    where: { profile: "workspace", cwd: t.dir, writable: [t.dir, "/tmp"], workspace: t.dir, homes: ["/Users/me"] },
     why: "build it",
     args: { command: "make", why: "build it", wait: 30, cwd: t.dir },
     basis: { cwd: t.dir },

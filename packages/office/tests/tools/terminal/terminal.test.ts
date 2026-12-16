@@ -4,13 +4,14 @@
  *  fake pipes runner, except the pipes test, which runs in the sandbox where one runs. */
 import fs from "node:fs"
 import path from "node:path"
-import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { describe, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { isBackgroundEnd } from "@ngocbh/yian"
 import { isPending } from "@ngocbh/yian/tools"
 import { ToolAborted } from "../../../src/util/aborts.ts"
+import { SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
 import { type Result, run, SandboxUnavailable } from "../../../src/runtime/sandbox/run.ts"
 import type { Where } from "../../../src/runtime/permissions/policy.ts"
-import { goneNote, Terminal } from "../../../src/tools/terminal/terminal.ts"
+import { goneNote, Terminal, type TerminalShells } from "../../../src/tools/terminal/terminal.ts"
 import { waitFor } from "../../helpers.ts"
 import {
   ended, goldenPolicy, goldenSshPolicy, makePolicy, ownSleepers, sandboxAvailable,
@@ -738,7 +739,10 @@ test("a shell's start reads only the host's base where, never the host's caller"
   const { perms, held } = permissions({ mode: "auto", where: base })
   const counted = { ...perms, where: () => (reads++, base) }
   const t = openTerminal({ perms: counted, shells: (dir) => fakePipes(dir).shells })
-  expect(t.terminal.where()).toEqual({ profile: "workspace", cwd: t.dir, writable: [t.dir, "/tmp"], credentials: ["/creds/key"] })
+  expect(t.terminal.where()).toEqual({
+    profile: "workspace", cwd: t.dir, writable: [t.dir, "/tmp"], workspace: t.dir, homes: ["/Users/me"],
+    credentials: ["/creds/key"],
+  })
   expect(reads).toBe(1)
   expect(json(await t.call("run", { command: "echo read-only", why: "x" }))).toMatchObject({ exit: 0 })
   expect(isPending(await t.call("run", { command: "cat /creds/key", why: "x", shell: "shell 1" }))).toBe(true)
@@ -783,7 +787,7 @@ test("the gate reads the profile from the shells' sandbox: workspace only for a 
   const none = permissions({ check: ask })
   const bare = openTerminal({ perms: none.perms })
   expect(bare.terminal.profile).toBe("none")
-  expect(bare.terminal.where()).toEqual({ profile: "ssh", cwd: HOST_WHERE.cwd, writable: [] })
+  expect(bare.terminal.where()).toEqual({ profile: "ssh", cwd: HOST_WHERE.cwd, writable: [], homes: [bare.dir] })
   await bare.call("run", { command: "touch x", why: "x" })
   await bare.call("run", { command: "cat $F", why: "x" })
   expect(none.held.map((h) => h.card.reason)).toEqual(["Auto's check: asked", "it reads a path named by an expansion: $F"])
@@ -798,7 +802,9 @@ test("the gate reads the profile from the shells' sandbox: workspace only for a 
     shells: (dir) => ({ ...plainShells(dir), env: { HOME: "/home/u", TMPDIR: tmp }, sandbox: sshPolicy }),
   })
   expect(remote.terminal.profile).toBe("ssh")
-  expect(remote.terminal.where()).toEqual({ profile: "ssh", cwd: tmp, writable: [], credentials: [ticket] })
+  expect(remote.terminal.where()).toEqual({
+    profile: "ssh", cwd: tmp, writable: [], homes: ["/home/u"], credentials: [ticket],
+  })
   await remote.call("run", { command: `cat ${ticket}`, why: "x" })
   expect(ssh.held[0]!.card.reason).toBe(`it names a credential path: ${ticket}`)
   fs.rmSync(tmp, { recursive: true, force: true })
@@ -821,13 +827,39 @@ test("the gate reads the profile from the shells' sandbox: workspace only for a 
       },
     })
     expect(t.terminal.profile).toBe("workspace")
-    expect(t.terminal.where()).toEqual({ profile: "workspace", cwd: t.dir, writable: [t.dir, "/tmp"] })
+    expect(t.terminal.where()).toEqual({
+      profile: "workspace", cwd: t.dir, writable: [t.dir, "/tmp"], workspace: t.dir, homes: ["/Users/me"],
+    })
     expect(json(await t.call("run", { command: "touch x", why: "x" }))).toMatchObject({ status: "idle", exit: 0 })
     expect(json(await t.call("run", { command: "cat $F /dev/null", why: "x", shell: "shell 1" }))).toMatchObject({ exit: 0 })
     // A cd in the line still runs on the workspace profile.
     expect(json(await t.call("run", { command: "cd src && cat x.ts", why: "x", shell: "shell 1" }))).toMatchObject({ exit: 0 })
     expect(ws.held).toEqual([])
     expect(t.record("sh_1").profile).toBe("workspace")
+  }
+})
+
+test("the gate knows the owner's home by its name and by what it links to, from the shells' sandbox or their HOME", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync("/tmp/oc-"))
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }))
+  const [home, link, ws, tmp] = ["home", "link", "ws", "tmp"].map((name) => path.join(root, name)) as [string, string, string, string]
+  for (const dir of [home, ws, tmp]) fs.mkdirSync(dir)
+  fs.symlinkSync(home, link)
+  const workspace = new SandboxPolicy({ workspace: ws, writable: true, network: false, tmpdir: tmp, office: { home: link } })
+  const shells: ((dir: string) => TerminalShells)[] = [
+    () => ({ kind: "pipes", sandbox: workspace, run: async () => result(0), release: async () => {} }),
+    (dir) => ({ ...plainShells(dir), env: { ...plainShells(dir).env, HOME: link } }),
+  ]
+  for (const make of shells) {
+    const { perms, held } = permissions({ mode: "auto", check: async () => ({ verdict: "run", reason: "fine" }) })
+    const t = openTerminal({ perms, shells: make })
+    expect(t.terminal.where().homes).toEqual([link, home])
+    const commands = [`cat ${home}/*`, `cat ${link}/*`, `ssh h cat ${home}/*`]
+    for (const command of commands) expect(isPending(await t.call("run", { command, why: "x" }))).toBe(true)
+    expect(held.map((h) => h.card.reason)).toEqual([
+      `it names a credential path: ${home}/*`, `it names a credential path: ${link}/*`,
+      `on h: it names a credential path: ${home}/*`,
+    ])
   }
 })
 

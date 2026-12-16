@@ -107,6 +107,15 @@ test("an SSH-only policy binds ~/.ssh read-only, known_hosts and the status file
   expect(mode(h.statusFile)).toBe(0o600)
 })
 
+test("the owner's home is kept as given and as it resolves", () => {
+  const h = layout()
+  expect(h.make().homes).toEqual([h.home])
+  const link = path.join(h.root, "home-link")
+  fs.symlinkSync(h.home, link)
+  const policy = h.make({ home: link })
+  expect([policy.home, policy.homes]).toEqual([h.home, [link, h.home]])
+})
+
 test("the agent's socket and a ticket are bound where they resolve, and a ticket counts as a credential", async () => {
   const h = layout()
   const agent = await listening(path.join(h.root, "agent.sock"))

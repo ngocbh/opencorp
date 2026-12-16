@@ -4,7 +4,8 @@
  *  **The host binds the trust**: the shells' sandbox, the session's permissions and who drives. The gate reads the
  *  profile the shells run in from their sandbox, never from the model or the host's `where()`: `workspace` only for
  *  shells in a workspace's sandbox, with its folder and what it may write; `ssh` for the SSH-only profile, with the
- *  credentials it binds marked, and for shells with no sandbox, so that nothing about them is taken on trust. A PTY
+ *  credentials it binds marked, and for shells with no sandbox, so that nothing about them is taken on trust. The
+ *  owner's home, as its path is given and resolved, is the sandbox's word too, or such shells' `HOME`. A PTY
  *  shell's folder is where its last command left it, as the shell reports it (`PtyShell.cwd`), a home as `~`, or
  *  unknown; a pipes shell's is always the workspace, since each command starts there.
  *
@@ -297,6 +298,8 @@ export class Terminal {
   /** The owner's home as the kernel names it, which a PTY shell's folder is told the gate under as `~`; null for
    *  shells in a workspace's sandbox, whose home is their temp folder. */
   private readonly home: string | null
+  /** The owner's home by each path the host knows, for the gate (`Where.homes`). */
+  private readonly homes: readonly string[]
   private readonly entries: Entry[] = []
   /** The calls running now, each stopped by its controller: `interruptWaits` ends them. A background call is never
    *  among them. */
@@ -326,11 +329,11 @@ export class Terminal {
         throw new RangeError(`the shells' environment isn't their sandbox's: HOME ${env.HOME}, TMPDIR ${env.TMPDIR}`)
       }
     }
-    this.home = shells.sandbox instanceof SshPolicy
-      ? shells.sandbox.home
-      : shells.kind === "pty" && shells.sandbox === null && shells.env.HOME
-        ? realOrSame(shells.env.HOME)
-        : null
+    // Shells with no sandbox have their own HOME.
+    const given = (shells.kind === "pty" && shells.sandbox === null && shells.env.HOME) || null
+    const bare = given === null ? [] : [...new Set([given, realOrSame(given)])]
+    this.home = shells.sandbox instanceof SshPolicy ? shells.sandbox.home : (bare.at(-1) ?? null)
+    this.homes = shells.sandbox?.homes ?? bare
   }
 
   /** The model-facing tools: description, parameters, `call(args, { callId, signal, interrupted, steered, attempt,
@@ -420,11 +423,12 @@ export class Terminal {
     const marked = [...(base.credentials ?? []), ...(sandbox instanceof SshPolicy ? sandbox.credentials : [])]
     const credentials = marked.length > 0 ? { credentials: marked } : {}
     if (sandbox instanceof SandboxPolicy) {
-      const writable = sandbox.writable ? [sandbox.workspace, sandbox.tmpdir] : [sandbox.tmpdir]
-      return { profile: "workspace", cwd: sandbox.workspace, writable, ...credentials }
+      const { workspace, tmpdir } = sandbox
+      const writable = sandbox.writable ? [workspace, tmpdir] : [tmpdir]
+      return { profile: "workspace", cwd: workspace, writable, workspace, homes: this.homes, ...credentials }
     }
     const cwd = sandbox instanceof SshPolicy ? sandbox.tmpdir : base.cwd
-    return { profile: "ssh", cwd, writable: [], ...credentials }
+    return { profile: "ssh", cwd, writable: [], homes: this.homes, ...credentials }
   }
 
   /** The terminal's shells, in the order they were made, each with its state: an ended or failed one stays listed;

@@ -63,6 +63,16 @@ test("paths are resolved", () => {
   expect(named.workspace).toBe(path.join(fs.realpathSync(root), "a\\b"))
 })
 
+test("the user's home is kept as given and as it resolves, in a copy too", () => {
+  const { root, make } = makePolicy()
+  const [home] = mkdirs(path.join(fs.realpathSync(root), "real-home"))
+  const link = path.join(root, "home-link")
+  fs.symlinkSync(home!, link)
+  expect(make({ office: { home: link } }).homes).toEqual([link, home!])
+  expect(make({ office: { home: link } }).withHelper(undefined).homes).toEqual([link, home!])
+  expect(make({ office: { home } }).withoutHosts().homes).toEqual([home!])
+})
+
 test("read only paths are resolved tuples", () => {
   const { root, make } = makePolicy()
   expect(make({ readOnly: [root] }).readOnly).toEqual([fs.realpathSync(root)])
