@@ -526,6 +526,40 @@ test("a loud note moves loud, and quiet while the chat's notes are held or once 
   }
 })
 
+test.each([[true, false], [false, true], [true, true]])("a run cut off with only some of what it carries gets the rest with its next run call, each once (advances: %p, notes held: %p)", async (advance, hold_notes) => {
+  const fake = await fakeLlm()
+  fake.script(...["cut", "first reply", "second", "third", "fourth"].map((content) => ({ content })))
+  const sent = (id: string, inbox = "messages"): Delivery =>
+    ({ id, op: "send", inbox, event: message(id), key: `sent:${id}`, by: { kind: "user", name: "minh" } })
+  const r1 = await waitingChat(fake)
+  await run(advanceJob(r1, { deliver: [sent("uno")] }), new TemplateOffice(), { env: fake.env() })
+  cutInReply(r1, 0)
+  const unread = [sent("dos"), ended("one", "one ended"), ended("two", "two ended"), sent("tres", "queued")]
+  await run(advanceJob(r1, { advance: false, deliver: unread }), new TemplateOffice(), { env: fake.env() })
+  // It had answered the first and had one note, while the chat held none, as its worker died.
+  const first = { ...sent("uno"), key: "kept:sent:uno" } as Delivery
+  const r2 = nextRun(r1, { seed: null, deliver: [first] })
+  await run(r2, new TemplateOffice(), { env: fake.env() })
+  await run(advanceJob(r2, { advance: false, deliver: [ended("one", "one ended")] }), new TemplateOffice(), { env: fake.env() })
+  const seed = seedOf(r1, fake, false, false, "answer")
+  const told = async (over: Partial<Job>) => {
+    const { frames } = await run(advanceJob(r2, { seed, hold_notes, ...over }), new TemplateOffice(), { env: fake.env() })
+    return [MESSAGE_MOVED, SEED_GIVEN].map((name) => frames.filter((frame) => frame.name === name).length)
+  }
+  // Every message it carries is told of again, also one whose word its worker's death may have lost.
+  expect(await told({ advance, deliver: [sent("cuatro")] })).toEqual([4, 1])
+  const two = `background:two:${hold_notes ? "ended" : "end"}`
+  const all = ["kept:sent:uno", "background:one:end", "sent:dos", two, "sent:tres", "sent:cuatro"]
+  expect(sentTo(r2)).toEqual(all)
+  expect(inspectRun(r1.log).status).not.toBe("cancelled")
+  // With nothing missing it is sent nothing again.
+  expect(await told({ deliver: [sent("cinco")] })).toEqual([4, 1])
+  expect(sentTo(r2)).toEqual([...all, "sent:cinco"])
+  const asked = JSON.stringify(fake.requests().at(-1)!.messages)
+  const texts = ["uno", "one ended", "dos", "two ended", "tres", "cuatro", "cinco"]
+  expect(texts.map((text) => asked.split(text).length - 1)).toEqual(texts.map(() => 1))
+})
+
 test("an unread queued send is moved into the fresh run's queue, keeping who sent it", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "ok" })

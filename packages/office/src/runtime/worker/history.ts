@@ -12,7 +12,17 @@ import {
   type RunLogEntry,
   TypedValue,
 } from "@ngocbh/yian/run"
-import { isKept, keptKey, noteHandle, owed, quieted, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
+import {
+  endOnce,
+  isKept,
+  keptKey,
+  noteHandle,
+  owed,
+  quieted,
+  readAgain,
+  stopNote,
+  stoppedCalls,
+} from "./background_notes.ts"
 import type { Seed } from "./job.ts"
 import { errorName } from "./rpc.ts"
 import { actionOnly, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
@@ -142,6 +152,17 @@ export async function readSeed(
     // An unreadable log moves nothing; the fresh run starts all the same.
   }
   return { ...seeded, unread, leftOut }
+}
+
+/** The seq of each keyed send the run at `log` has, by its key: `endOnce`'s, since an end's note is loud or quiet by
+ *  whether the chat's notes were held then. */
+export function sentSeqs(log: string): Map<string, number> {
+  const seqs = new Map<string, number>()
+  for (const { seq, envelope } of iterRunRecords(log)) {
+    const { record } = envelope
+    if (record instanceof PoolCommitRecord && record.sendKey !== null) seqs.set(endOnce(record.sendKey), seq)
+  }
+  return seqs
 }
 
 /** Whether a model replied in `turn`, so its messages don't fail every reply. */

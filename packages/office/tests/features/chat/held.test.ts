@@ -130,7 +130,7 @@ function recorded(h: HarnessOffice, sid: string, sends: [key: string, text: stri
 test("a record from before others than held fresh runs were in it still loads, its run as a held one", () => {
   const folder = tempDir()
   fs.writeFileSync(path.join(folder, "held.json"), JSON.stringify({ sends: [], seed: { run_id: "b", from: "a" } }))
-  expect(readHeld(folder)).toEqual({ ...nothingHeld(), seed: { run_id: "b", from: "a", hold: true } })
+  expect(readHeld(folder)).toEqual({ ...nothingHeld(), seed: { run_id: "b", from: "a", hold: true, cut: "keep", rest: false } })
 })
 
 test("a message that can't be recorded is refused, and never sent", async () => {
