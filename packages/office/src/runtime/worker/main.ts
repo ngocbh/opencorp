@@ -480,7 +480,8 @@ export const READ_KEYS = [
 
 /** The smaller forms of an event's `data` to send when its frame is over the limit, largest first: when it has a
  *  value field, `data` with each value set to null (a `NodeExpanded` keeps its `grow.prune`), then only the fields
- *  the office reads, so a stubbed event still names its node, call and model call usage and connection. */
+ *  the office reads, so a stubbed event still names its node, call and model call usage and connection, and says when
+ *  it had no error. */
 export function eventStubs(data: Record<string, unknown>): Frame[] {
   const stubs: Frame[] = []
   const grow = data.grow
@@ -493,6 +494,7 @@ export function eventStubs(data: Record<string, unknown>): Frame[] {
   }
   const minimal: Frame = {}
   for (const key of READ_KEYS) if (Object.hasOwn(data, key)) minimal[key] = data[key]
+  if (data.error === null) minimal.error = null
   const failure = data.failure
   if (typeof failure === "object" && failure !== null && !Array.isArray(failure)) {
     minimal.failure = Object.hasOwn(failure, "node_id") ? { node_id: (failure as Frame).node_id } : {}

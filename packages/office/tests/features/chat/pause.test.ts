@@ -12,7 +12,7 @@ import {
   REREAD_MS,
   type SessionActor,
   stuckNote,
-  UNREADABLE_NOTE,
+  unusableNote,
 } from "../../../src/features/chat/session_actor.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
@@ -48,6 +48,9 @@ afterAll(noWorkersLeft)
 
 /** What a chat whose connection `second` is gone says, on an office whose default is `office`. */
 const GONE = goneNote("second", "office/stub")
+
+/** What it says once it moved to the default. */
+const MOVED = "Connection 'second' was removed; this chat now uses office/stub."
 
 /** The state of a session that waits on the CEO, who opened it or answers for it, and over no cap. */
 const WAITS: ReturnType<typeof state> = { status: "waiting", waiting_on: [CEO], capped: false }
@@ -104,13 +107,13 @@ async function stuck(fake: FakeLLM, options: { connections?: Record<string, stri
 test("a chat whose connection goes as a reply needs it pauses in its run, and Esc ends that reply: the next message runs on the default", async () => {
   const fake = await fakeLlm()
   const { o, actor, sid, runId } = await stuck(fake)
-  expect(state(o, sid)).toEqual(WAITS)
+  expect([state(o, sid), session(o, sid).connection]).toEqual([WAITS, "second"])
   expect(errors(o, sid)).toEqual([GONE])
   expect(o.logs.filter((line) => line.includes("paused:"))).toEqual([`session ${sid}: paused: its run's connection is gone`])
   expect(fake.requests()).toHaveLength(1)
   expect(await actor.interrupt({ seen: shown(o, sid) })).toBe(true)
   await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the turn's end" })
-  expect([session(o, sid).connection, session(o, sid).model_note]).toEqual([OFFICE, null])
+  expect([session(o, sid).connection, session(o, sid).model_note]).toEqual([OFFICE, MOVED])
   fake.script({ content: "from one" })
   expect(await say(o, actor, sid, "next words")).toBe("from one")
   // The same run, with the message the stuck reply never answered in its history.
@@ -120,19 +123,26 @@ test("a chat whose connection goes as a reply needs it pauses in its run, and Es
   expect(errors(o, sid)).toEqual([GONE])
 })
 
-test("a paused chat whose connection is added again finishes the reply by itself, and reads what came meanwhile once", async () => {
+test("a paused chat keeps its connection through a message, another's change and an office restart, and finishes the reply on it by itself", async () => {
   const fake = await fakeLlm()
-  const { o, actor, sid, runId } = await stuck(fake)
+  const { o, actor: first, sid, runId } = await stuck(fake, { connections: { third: "stub-3" } })
   // The run takes it, and says nothing more.
-  expect(await actor.prompt("meanwhile words")).toBe("queued")
+  expect(await first.prompt("meanwhile words")).toBe("queued")
+  await paused(o, first, sid, GONE)
+  const jobs = o.jobs.length
+  await o.office.connections.store.remove("third")
+  await waitFor(() => o.jobs.length > jobs, { what: "the try" })
+  await paused(o, first, sid, GONE)
+  const actor = await reopen(o, first)
+  await actor.restore()
   await paused(o, actor, sid, GONE)
-  expect(errors(o, sid)).toEqual([GONE])
+  expect([state(o, sid), session(o, sid).connection, errors(o, sid)]).toEqual([WAITS, "second", [GONE]])
   fake.script({ content: "from the new two" }, { content: "the last" })
   await addSecond(o, fake)
   await waitFor(() => texts(o, sid).length > 1 && status(o, sid) === "idle" && !actor.hasWorker, { what: "the reply" })
-  expect(session(o, sid)).toMatchObject({ run_ids: [runId], connection: OFFICE, model_note: reloginNote("second") })
-  expect(fake.requests().at(1)!.model).toBe("stub-2")
+  expect(session(o, sid)).toMatchObject({ run_ids: [runId], connection: "second", model_note: reloginNote("second") })
   expect(await say(o, actor, sid, "last words")).toBe("the last")
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub-2", "stub-2", "stub-2"])
   for (const text of ["first words", "stuck words", "meanwhile words", "last words"]) expect(timesAsked(fake, text)).toBe(1)
   expect(errors(o, sid)).toEqual([GONE])
 })
@@ -145,7 +155,7 @@ test("Esc in a paused chat ends only the reply at work: a message sent meanwhile
   fake.script({ content: "from one" })
   expect(await actor.interrupt({ seen: shown(o, sid) })).toBe(true)
   await waitFor(() => texts(o, sid).at(-1) === "from one" && status(o, sid) === "idle", { what: "the reply" })
-  expect([session(o, sid).run_ids, session(o, sid).model_note, fake.requests().length]).toEqual([[runId], null, 2])
+  expect([session(o, sid).run_ids, session(o, sid).model_note, fake.requests().length]).toEqual([[runId], MOVED, 2])
   expect(fake.requests().at(-1)!.model).toBe("stub")
   for (const text of ["stuck words", "meanwhile words"]) expect(timesAsked(fake, text)).toBe(1)
 })
@@ -171,17 +181,44 @@ test("End in a paused chat ends it in its run", async () => {
   expect([session(o, sid).run_ids, o.office.store.getRun(runId)!.endReason, fake.requests().length]).toEqual([[runId], null, 1])
 })
 
-test("an office restart keeps a chat paused, says so once, and goes on when the login is back", async () => {
+/** Has paused chat `actor` tried again with `second` still gone, by adding connection `third`, until the try is at
+ *  work. */
+async function tried(o: ChatOffice, actor: SessionActor, sid: string, fake: FakeLLM): Promise<void> {
+  await fake.provider({ store: storeFile(o), name: "third", model: "stub-3" })
+  await waitFor(() => actor.hasWorker && status(o, sid) === "busy", { what: "the try" })
+}
+
+test("End as a paused chat is tried again ends it in its run", async () => {
   const fake = await fakeLlm()
-  const { o, actor: first, sid, runId } = await stuck(fake)
-  const second = await reopen(o, first)
-  await second.restore()
-  await paused(o, second, sid, GONE)
-  expect([state(o, sid), errors(o, sid), session(o, sid).run_ids]).toEqual([WAITS, [GONE], [runId]])
-  fake.script({ content: "from the new two" })
-  await addSecond(o, fake)
-  await waitFor(() => texts(o, sid).at(-1) === "from the new two" && status(o, sid) === "idle", { what: "the reply" })
-  expect([session(o, sid).run_ids, timesAsked(fake, "stuck words")]).toEqual([[runId], 1])
+  const { o, actor, sid, runId } = await stuck(fake)
+  await tried(o, actor, sid, fake)
+  await actor.end()
+  await waitFor(() => ["ended", "failed"].includes(status(o, sid)), { what: "the end" })
+  expect([status(o, sid), errors(o, sid), session(o, sid).run_ids]).toEqual(["ended", [GONE], [runId]])
+})
+
+test("/model as a paused chat is tried again keeps its note until it ends the reply, as while it waits", async () => {
+  const fake = await fakeLlm()
+  const { o, actor, sid, runId } = await stuck(fake)
+  await tried(o, actor, sid, fake)
+  expect((await actor.setModel("third", null)).model_note).toBe(GONE)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the turn's end" })
+  fake.script({ content: "from three" })
+  expect(await say(o, actor, sid, "next words")).toBe("from three")
+  expect([session(o, sid).run_ids, session(o, sid).model_note, errors(o, sid)]).toEqual([[runId], null, [GONE]])
+})
+
+test("Esc as a paused chat is tried again ends the reply, and a message sent with it gets its own, on the default", async () => {
+  const fake = await fakeLlm()
+  const { o, actor, sid, runId } = await stuck(fake)
+  fake.script({ content: "from one" })
+  await tried(o, actor, sid, fake)
+  const sent = actor.prompt("try words")
+  expect(await actor.interrupt({ seen: shown(o, sid) })).toBe(true)
+  expect(await sent).toBe("queued")
+  await waitFor(() => texts(o, sid).at(-1) === "from one" && status(o, sid) === "idle", { what: "the reply" })
+  expect(session(o, sid)).toMatchObject({ run_ids: [runId], connection: OFFICE, model_note: MOVED })
+  expect([fake.requests().at(-1)!.model, timesAsked(fake, "try words")]).toEqual(["stub", 1])
 })
 
 test("an answer given after the connection went is kept in the run, which reads it once the login is back", async () => {
@@ -293,15 +330,15 @@ test("a store the run can't read pauses the chat, and the reply finishes by itse
   // Readable by others: yian's store refuses it.
   beforeNextJob(o, () => fs.chmodSync(storeFile(o), 0o644))
   await actor.prompt("first words")
-  await paused(o, actor, sid, UNREADABLE_NOTE)
-  expect([state(o, sid), errors(o, sid), fake.requests().length]).toEqual([WAITS, [UNREADABLE_NOTE], 0])
+  await paused(o, actor, sid, unusableNote())
+  expect([state(o, sid), errors(o, sid), fake.requests().length]).toEqual([WAITS, [unusableNote()], 0])
   // No worker can start to take an Esc.
   expect(await refusal(actor.interrupt())).toEqual([503, "cant_wake"])
   expect(state(o, sid)).toEqual(WAITS)
   fake.script({ content: "read now" })
   fs.chmodSync(storeFile(o), 0o600)
   await waitFor(() => texts(o, sid).at(-1) === "read now" && status(o, sid) === "idle", { what: "the reply" })
-  expect([session(o, sid).run_ids.length, session(o, sid).model_note, errors(o, sid)]).toEqual([1, null, [UNREADABLE_NOTE]])
+  expect([session(o, sid).run_ids.length, session(o, sid).model_note, errors(o, sid)]).toEqual([1, null, [unusableNote()]])
   expect(timesAsked(fake, "first words")).toBe(1)
 })
 
@@ -321,7 +358,7 @@ test("a worker that dies while the connections can't be read leaves the chat pau
   await fake.waitForRequests(1, 30_000)
   fs.chmodSync(storeFile(o), 0o644)
   process.kill(-pgids[0]!, "SIGKILL")
-  await paused(o, actor, sid, UNREADABLE_NOTE)
+  await paused(o, actor, sid, unusableNote())
   fake.release()
   fs.chmodSync(storeFile(o), 0o600)
   await waitFor(() => texts(o, sid).at(-1) === "read now" && status(o, sid) === "idle", { what: "the reply" })
@@ -350,10 +387,25 @@ function fails(scripted: ScriptedWorker, frame: Frame): void {
   scripted.handlers.exited(scripted.worker, 1)
 }
 
+/** Answers each delivery `scripted` was given as its run's, then ends its run call at rest. */
+function restsWith(scripted: ScriptedWorker, runId: string): void {
+  for (const [i, d] of scripted.given().entries()) {
+    scripted.handlers.deliverReply(scripted.worker, { type: "deliver_reply", id: d.id, seq: 20 + i, closed: [] })
+  }
+  scripted.handlers.result(scripted.worker, waitingResult(runId))
+  scripted.handlers.exited(scripted.worker, 0)
+}
+
 /** The `error` frame of a run that found its connection `name` gone or changed (`code`), `bound` when a call went out
  *  on it. */
 function connectionFault(name: string, code = "provider.connection_changed", bound = true): Frame {
   return { type: "error", message: "ConnectionFault", traceback: "", connection_fault: { code, connection: name, bound } }
+}
+
+/** The `error` frame of a run whose memory `notes` has no login to embed with, its provider's default `embedder`. */
+const NO_EMBEDDER: Frame = {
+  ...connectionFault("embedder", "provider.connection_missing", false),
+  connection_fault: { code: "provider.connection_missing", connection: "embedder", bound: false, memory: "notes" },
 }
 
 /** The `error` frame of a run that couldn't read the office's connections: busy, when `retryable`. */
@@ -395,11 +447,7 @@ test("a rebind yian refuses for the thinking a reply is in pauses the chat, and 
   expect(workers[2]!.job).toMatchObject({ kind: "advance", run_id: runId, rebind: {} })
   const given = workers[2]!.given()
   expect(new Set(given.map((d) => d.op))).toEqual(new Set(["interrupt"]))
-  for (const [i, d] of given.entries()) {
-    workers[2]!.handlers.deliverReply(workers[2]!.worker, { type: "deliver_reply", id: d.id, seq: 20 + i, closed: [] })
-  }
-  workers[2]!.handlers.result(workers[2]!.worker, waitingResult(runId))
-  workers[2]!.handlers.exited(workers[2]!.worker, 0)
+  restsWith(workers[2]!, runId)
   expect(await esc).toBe(true)
   await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the turn's end" })
   expect([session(o, sid).run_ids, session(o, sid).model_note]).toEqual([[runId], null])
@@ -444,7 +492,7 @@ test("connections that stay busy pause the chat, which is tried again each minut
       await waitFor(() => live(1000).length === 1, { what: "the moment before the next try" })
       live(1000)[0]!.wake()
     }
-    await paused(o, actor, sid, UNREADABLE_NOTE)
+    await paused(o, actor, sid, unusableNote())
   }
   await busy(0)
   // Nothing in the store changes when it is free again, so a minute says when to try.
@@ -454,7 +502,7 @@ test("connections that stay busy pause the chat, which is tried again each minut
     live(CHECK_MS)[0]!.wake()
   }
   await busy(3)
-  expect([errors(o, sid), workers.length]).toEqual([[UNREADABLE_NOTE], 6])
+  expect([errors(o, sid), workers.length]).toEqual([[unusableNote()], 6])
   // An office stop ends the checks.
   await waitFor(() => live(CHECK_MS).length === 1, { what: "the check of the next pause" })
   await actor.close()
@@ -515,13 +563,12 @@ test("a memory with no login pauses the chat with a note naming it, and any chan
   const o = await chatOffice(fake)
   const { scheduler, live } = steppedScheduler()
   const { actor, sid, workers } = await tookMessage(o, { scheduler })
-  const fault = { code: "provider.connection_missing", connection: "embedder", bound: false, memory: "notes" }
-  fails(workers[0]!, { type: "error", message: "ConnectionFault", traceback: "", connection_fault: fault })
+  fails(workers[0]!, NO_EMBEDDER)
   const note = memoryNote("notes", "embedder")
   await paused(o, actor, sid, note)
   expect(note).toBe(
-    "This chat's memory 'notes' has no login to embed with (connection 'embedder'), so it waits; the office's owner " +
-      "must restore that login.",
+    "This chat waits: its memory 'notes' has no login to embed with (connection 'embedder'). It goes on by itself " +
+      "once the office's owner restores it.",
   )
   await fake.provider({ store: storeFile(o), name: "embedder", model: "stub-e" })
   await waitFor(() => live(CHECK_MS).length === 1, { what: "the check" })
@@ -532,4 +579,98 @@ test("a memory with no login pauses the chat with a note naming it, and any chan
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => status(o, sid) === "idle", { what: "the run at its turn" })
   expect([session(o, sid).model_note, errors(o, sid)]).toEqual([null, [note]])
+})
+
+test("while a paused chat is tried again it shows busy, and its one check tries a change made meanwhile after it", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { scheduler, live } = steppedScheduler()
+  const { actor, sid, workers } = await tookMessage(o, { scheduler })
+  const note = memoryNote("notes", "embedder")
+  /** Ends the one sleep of the check, and waits for its next. */
+  const check = async () => {
+    await waitFor(() => live(CHECK_MS).length === 1, { what: "the check" })
+    live(CHECK_MS)[0]!.wake()
+    await waitFor(() => live(CHECK_MS).length === 1, { what: "the check after" })
+  }
+  fails(workers[0]!, NO_EMBEDDER)
+  await paused(o, actor, sid, note)
+  await fake.provider({ store: storeFile(o), name: "third", model: "stub-3" })
+  await check()
+  expect([workers.length, status(o, sid)]).toEqual([2, "busy"])
+  await fake.provider({ store: storeFile(o), name: "embedder", model: "stub-e" })
+  await check()
+  expect([workers.length, status(o, sid)]).toEqual([2, "busy"])
+  fails(workers[1]!, NO_EMBEDDER)
+  await paused(o, actor, sid, note)
+  await check()
+  expect([workers.length, errors(o, sid)]).toEqual([3, [note]])
+})
+
+test("workers that die in separate tries of a paused chat don't fail it", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { scheduler, live } = steppedScheduler()
+  const { actor, sid, workers } = await tookMessage(o, { scheduler })
+  const gone = connectionFault("gone", "provider.connection_missing")
+  fails(workers[0]!, gone)
+  for (const n of [1, 3]) {
+    await paused(o, actor, sid, goneNote("gone", "office/stub"))
+    await fake.provider({ store: storeFile(o), name: `new-${n}`, model: "stub-n" })
+    await waitFor(() => live(CHECK_MS).length === 1, { what: "the check" })
+    live(CHECK_MS)[0]!.wake()
+    await waitFor(() => workers.length === n + 1, { what: "the try" })
+    // Dead with no outcome: the next worker takes over, and finds the login still gone.
+    workers[n]!.handlers.exited(workers[n]!.worker, 137)
+    await waitFor(() => workers.length === n + 2, { what: "the worker after" })
+    fails(workers[n + 1]!, gone)
+  }
+  await paused(o, actor, sid, goneNote("gone", "office/stub"))
+})
+
+test("Esc as busy connections are tried again goes to the next try when its worker didn't take it, and works in the moment between", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { scheduler, live } = steppedScheduler()
+  const { actor, sid, workers } = await tookMessage(o, { scheduler })
+  const given = (n: number) => new Set(workers[n]!.given().map((d) => d.op))
+  fails(workers[0]!, storeFault(true))
+  await waitFor(() => live(1000).length === 1, { what: "the moment before the next try" })
+  expect(status(o, sid)).toBe("busy")
+  const esc = actor.interrupt()
+  await waitFor(() => workers.length === 2, { what: "the Esc's run call" })
+  expect(given(1)).toEqual(new Set(["interrupt"]))
+  fails(workers[1]!, storeFault(true))
+  await waitFor(() => live(1000).length === 2, { what: "the moment after" })
+  live(1000)[1]!.wake()
+  await waitFor(() => workers.length === 3, { what: "the next try" })
+  expect(given(2)).toEqual(new Set(["interrupt"]))
+  restsWith(workers[2]!, actor.runId!)
+  expect(await esc).toBe(true)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the turn's end" })
+  // The first moment ends, with nothing left to try.
+  live(1000)[0]!.wake()
+  await actor.resettle()
+  expect([workers.length, errors(o, sid)]).toEqual([3, []])
+})
+
+test("a paused chat that goes on in a fresh run isn't paused any more: /model leaves the fresh run's reply", async () => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { scheduler, live } = steppedScheduler()
+  const { actor, sid, workers } = await tookMessage(o, { scheduler })
+  const runId = actor.runId!
+  fails(workers[0]!, connectionFault("late", "provider.connection_missing"))
+  await paused(o, actor, sid, goneNote("late", "office/stub"))
+  await fake.provider({ store: storeFile(o), name: "late", model: "stub-late" })
+  await waitFor(() => live(CHECK_MS).length === 1, { what: "the check" })
+  live(CHECK_MS)[0]!.wake()
+  await waitFor(() => workers.length === 2, { what: "the try" })
+  fails(workers[1]!, connectionFault("late"))
+  await waitFor(() => workers.length === 3, { what: "the rebind" })
+  const refused = { type: "result", status: "not_resumed", run_id: runId, error_type: "RebindRefused", rebind_refused: "rebind.method" }
+  workers[2]!.handlers.result(workers[2]!.worker, refused)
+  workers[2]!.handlers.exited(workers[2]!.worker, 0)
+  await waitFor(() => workers.length === 4, { what: "the fresh run" })
+  await actor.setModel("late", null)
+  expect([workers[3]!.job.kind, workers[3]!.deliveries.map((d) => d.op)]).toEqual(["chat", ["send"]])
 })

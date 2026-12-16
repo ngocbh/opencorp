@@ -185,8 +185,7 @@ export interface ActorContext {
   /** How long, in ms, a worker stays parked after a run call that left its run waiting; 0 keeps none (default
    *  `KEEP_MS`). */
   readonly keepMs?: number
-  /** How often, in ms, a parked worker's connection, and what a paused session waits for, are read again (default
-   *  `CHECK_MS`). */
+  /** How often, in ms, a parked worker's connection, or a paused session's, is read again (default `CHECK_MS`). */
   readonly checkMs?: number
   /** How many bytes of deliveries, as JSON, a worker's start frame carries (default `START_BYTES`). */
   readonly startBytes?: number
@@ -411,39 +410,50 @@ function cantStart(error: unknown): string {
 /** What the session is told when a reply's run log went from under it. */
 const LOST_REPLY = "The reply failed (its run log is gone or can't be read). Send your message again."
 
-/** The note of a chat that waits because a reply needs connection `name`, which the office doesn't have: its next
- *  message runs on `next`, or on nothing but `name` when that is null (its flow takes no other). */
+/** What a pause's note begins with, which tells it from any other (`isPauseNote`): its chat or SOP thread goes on once
+ *  what it waits for is back, or its thread can't. */
+const PAUSE_NOTE = {
+  chat: "This chat waits: ",
+  thread: "This thread waits: ",
+  stuck: "This thread can't go on: ",
+} as const
+
+function isPauseNote(note: string | null | undefined): boolean {
+  return Object.values(PAUSE_NOTE).some((start) => note?.startsWith(start))
+}
+
+/** The note of a chat whose reply needs connection `name`, which the office doesn't have. Its next message runs on
+ *  `next`: null when its flow takes no other connection. */
 export function goneNote(name: string, next: string | null): string {
-  if (next === null) {
-    return (
-      `Connection '${name}' isn't on this office, and this chat's flow runs only on it, so this chat waits until it ` +
-      "is added again."
-    )
-  }
-  return (
-    `Connection '${name}' isn't on this office, and a reply needs it, so this chat waits. Esc ends the reply, and ` +
-    `your next message runs on ${next}; adding the connection again finishes the reply.`
-  )
+  const why = `connection '${name}', which isn't on this office. Adding it again`
+  return next === null
+    ? `${PAUSE_NOTE.chat}its flow runs only on ${why} lets the chat go on.`
+    : `${PAUSE_NOTE.chat}its reply needs ${why} finishes the reply; Esc ends it, and your next message runs on ${next}.`
 }
 
-/** The note of a chat that waits because its run can't move to the login connection `name` holds now. */
+/** The note of a chat whose reply can't move to the login connection `name` holds now. */
 export function stuckNote(name: string): string {
-  return (
-    `The reply at work can't move to the login connection '${name}' holds now, so this chat waits. Esc ends the ` +
-    "reply, and your next message runs on the new login."
-  )
+  const why = `its reply can't move to the login connection '${name}' holds now`
+  return `${PAUSE_NOTE.chat}${why}. Esc ends the reply, and your next message runs on that login.`
 }
 
-/** The note of a chat that waits because the office's connections can't be read. */
-export const UNREADABLE_NOTE = "This chat's model connections can't be read, so it waits; `opencorp doctor` says why."
+/** The note of an SOP thread whose connection `name` was `removed`, or holds another login than its run started on. */
+export function threadStuckNote(name: string, removed: boolean): string {
+  const why = `connection '${name}' ${removed ? "was removed" : "holds another login now"}`
+  return `${PAUSE_NOTE.stuck}${why}, and a thread can't move to another login. Stop it, and start it again.`
+}
 
-/** The note of a chat, or of an SOP thread (`thread`), that waits because its memory input `memory` has no login to
- *  embed with, its provider's default connection `connection` (`#memoryStop`). */
+/** The note of a chat, or an SOP thread (`thread`), whose connection, or every one of the office's, can't be used. */
+export function unusableNote(thread = false): string {
+  const why = "its model connection can't be used now (`opencorp doctor` says why)"
+  return `${PAUSE_NOTE[thread ? "thread" : "chat"]}${why}. It goes on by itself once it can.`
+}
+
+/** The note of a chat, or an SOP thread (`thread`), whose memory input `memory` has no login to embed with, its
+ *  provider's default connection `connection`. */
 export function memoryNote(memory: string, connection: string, thread = false): string {
-  const why = `memory '${memory}' has no login to embed with (connection '${connection}')`
-  return thread
-    ? `This thread's ${why}: this thread waits until the office's owner restores it; Stop ends it.`
-    : `This chat's ${why}, so it waits; the office's owner must restore that login.`
+  const why = `its memory '${memory}' has no login to embed with (connection '${connection}')`
+  return `${PAUSE_NOTE[thread ? "thread" : "chat"]}${why}. It goes on by itself once the office's owner restores it.`
 }
 
 /** How long, in ms, a run whose worker found the office's connections busy waits before it is tried again. */
@@ -683,13 +693,11 @@ export class SessionActor implements LiveCalls {
   #resuming = false
   /** Whether `restore` runs: a start it queues again asks for its slot before the restore ends. */
   #restoring = false
-  /** Why the session is paused, as its `model_note` says: its run stopped on a login it lost, or on connections that
-   *  can't be read, and it waits for them (`#pause`). Null while it isn't, or while a run call tries again. A paused
-   *  chat still takes messages; a paused thread takes none. */
+  /** Why the session is paused, as its `model_note` says (`#pause`): its run stopped on a login it lost, or on
+   *  connections that can't be used. A run call that tries again leaves it, until the run goes on (`#wentOn`). A paused
+   *  chat still takes messages; a paused SOP thread takes none. */
   #paused: string | null = null
-  /** Whether the pause is for connections that couldn't be read, so it is tried again each `REREAD_MS` too. */
-  #rereads = false
-  /** The check for what the pause waits for (`#watchPause`); null while the session isn't paused. */
+  /** Ends the pause's check (`#watchPause`); null while the session isn't paused. */
   #pauseWatch: AbortController | null = null
   /** The office's connections as the run's last call, or an SOP thread's last check, found them (`#connectionsNow`). */
   #seen = ""
@@ -724,7 +732,7 @@ export class SessionActor implements LiveCalls {
    *  with whether the run had bound it: yian's `rebind` then moves the name to the login it holds now. */
   readonly #tried = new Map<string, boolean>()
   /** The tries again of a run whose worker found the office's connections busy (`#storeFault`) since the last
-   *  `waiting` or `succeeded` result, or pause. */
+   *  `waiting` or `succeeded` result. */
   #storeTries = 0
   /** Whether the last worker's run, busy workers aside, came back `waiting`: the timer then waits on `#waits`. */
   #rested = false
@@ -1587,9 +1595,8 @@ export class SessionActor implements LiveCalls {
    * Esc: interrupts the workspace and the terminal (a command the agent waits on stops), answers the office tool
    * calls in flight `INTERRUPTED_CALL`, and interrupts the turn at work on each inbox the flow's agents steer from
    * (`#escInboxes`: a chat's inbox, then its fold's): through its worker while one runs the run (over the cost cap,
-   * unless ending, only while a reply node runs), else, while the agent waits on a model question or the chat is paused
-   * on a login it lost, through a worker spawned for it; else nothing runs to stop. A chat's notes that come after it
-   * wait for the next person's message.
+   * unless ending, only while a reply node runs), else, while the agent waits or was cut short, through a worker
+   * spawned for it; else nothing runs to stop. A chat's notes that come after it wait for the next person's message.
    * An SOP thread withdraws and holds nothing, and one whose agents read no steer inbox has nothing Esc stops.
    * Each interrupt lasts the turn and is fenced by `seen`, the id of the newest message the view of `by` (who pressed
    * it, the owner when null) shows that isn't unread (`#fence`): a turn that ended before it lands is left alone, and
@@ -1639,7 +1646,7 @@ export class SessionActor implements LiveCalls {
       const live = run !== null && run.worker !== null && run.outcome === null
       // Over the cap no reply is about to start: only a reply node still in flight is stopped.
       const running = live && (this.#ending || !this.#capped() || this.#replying())
-      if (!running && !this.#agentWaits() && this.#paused === null) return []
+      if (!running && !this.#agentWaits() && !this.#cutShort) return []
       return await this.#stopTurn(session, by, seen)
     })
     await Promise.all(pendings.map((p) => p.answer))
@@ -1647,8 +1654,10 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Sends Esc's interrupts of the turn at work, on each of `#escInboxes`, as `by` (the owner when null), fenced by
-   *  `seen` (`#fence`); returns them. */
+   *  `seen` (`#fence`); returns them. The next turn may start in the run call that takes them, so a chat whose
+   *  connection was removed moves to the default first. */
   async #stopTurn(session: SessionRecord, by: string | null, seen: string | null = null): Promise<Pending[]> {
+    if (!this.#thread) await this.#leaveRemoved()
     const inboxes = await this.#escInboxes(session)
     // Who pressed it, the owner when no one is named, as a message is theirs: the turn their own send started counts
     // as seen.
@@ -1660,6 +1669,20 @@ export class SessionActor implements LiveCalls {
     this.#interrupt = escs.at(-1)!
     await this.#deliverAll(escs)
     return escs
+  }
+
+  /** Moves the chat to the default connection when its own was removed (`#moveTo`), and tells a running worker. */
+  async #leaveRemoved(): Promise<void> {
+    const session = this.#session()
+    try {
+      const [name, model, moved] = await this.#ctx.connections.choice(session.connection, session.model)
+      if (!moved || (await this.#choiceOf(session)) !== "connection") return
+      await this.#moveTo(session, name, model)
+      await this.#tellLive()
+    } catch (error) {
+      // The connections can't be read: the next turn's run call finds out.
+      if (!(error instanceof ProviderError)) throw error
+    }
   }
 
   /** The inboxes Esc and End interrupt, each a steer inbox: an SOP thread's, as its flow's agents name them (none when
@@ -1702,6 +1725,12 @@ export class SessionActor implements LiveCalls {
       this.#log(`session ${this.sessionId}: an Esc's fence can't be read (${errorName(error)})`)
       return {}
     }
+  }
+
+  /** Whether a reply at work was cut short and waits for its connections: the session is paused, or a busy store is
+   *  tried again (`#storeFault`). */
+  get #cutShort(): boolean {
+    return this.#paused !== null || this.#storeTries > 0
   }
 
   /** Whether Esc's last `interrupt` has no answer yet: its reply, or the closing rule, settles it. */
@@ -2342,9 +2371,8 @@ export class SessionActor implements LiveCalls {
 
   /** Marks the session ending, interrupts the workspace, closes the terminal and answers the office tool calls in
    *  flight (as Esc does), and queues its run's `interrupt` (while a reply or its fold runs, `replying`, a run call
-   *  works that was given a message since its turn last waited, the agent waits, or the chat is paused) and `close`,
-   *  spawning for them when no worker runs. A run restore found ended in yian ends the session at once, as that run
-   *  did. */
+   *  works given a message since its turn last waited, or the agent waits or was cut short) and `close`, spawning when
+   *  no worker runs. A run restore found ended in yian ends the session at once, as that run did. */
   async #end(session: SessionRecord, replying = this.#turnWorks()): Promise<void> {
     if (this.#thread) {
       // An SOP thread has no inbox to close: End is its Stop.
@@ -2404,7 +2432,7 @@ export class SessionActor implements LiveCalls {
     const working = run !== null && run.worker !== null && run.outcome === null && run.turnPending
     // For the turn, with no fence, on each inbox Esc interrupts: the session ends, so a fold at work stops now, and a
     // reply that starts before the close lands is stopped before its model call.
-    if (replying || working || this.#agentWaits() || this.#paused !== null) {
+    if (replying || working || this.#agentWaits() || this.#cutShort) {
       const steer = await this.#escInboxes(session)
       ops.unshift(...steer.map((name): Delivery => ({ id: newId(), op: "interrupt", inbox: name, until: "turn" })))
     }
@@ -2453,13 +2481,12 @@ export class SessionActor implements LiveCalls {
    * refused for its folder
    * (missing or unsafe) leaves a session that isn't ending asleep, a waiting run's timer armed and its questions
    * reconciled by the first spec built; the next message checks the folder again. Any other failure is logged by its
-   * type and fails the session, unless the office stops or its connections paused it. Does nothing a second time, or
-   * once a worker runs or the session finished; `503 stopping` after `close`. An SOP thread's run is the thread: a run
-   * yian ended ends it the same way (succeeded ends it, failed fails it, cancelled stops it); a run that never started
-   * (no log and no start, or a log cut inside its run start) is queued again, as is a start never admitted, and
-   * admitted in turn (`#admit`); a lost or unreadable log fails it (`COULDNT_RESUME`); a run at rest has its connection
-   * checked (`#threadCheck`), so a changed one shows it paused. Every thread whose run must advance asks for a slot
-   * first (`#slot`).
+   * type and fails the session, unless the office stops. Does nothing a second time, or once a worker runs or the
+   * session finished; `503 stopping` after `close`. An SOP thread's run is the thread: a run yian ended ends it the
+   * same way (succeeded ends it, failed fails it, cancelled stops it); a run that never started (no log and no start,
+   * or a log cut inside its run start) is queued again, as is a start never admitted, and admitted in turn (`#admit`);
+   * a lost or unreadable log fails it (`COULDNT_RESUME`); a run at rest has its connection checked (`#threadCheck`),
+   * so a changed one shows it paused. Every thread whose run must advance asks for a slot first (`#slot`).
    */
   restore(): Promise<void> {
     return this.#command(async () => {
@@ -2648,7 +2675,7 @@ export class SessionActor implements LiveCalls {
       await this.#spawn("advance")
     } catch (error) {
       this.#log(`session ${this.sessionId}: a worker can't start at restore (${errorKind(error)})`)
-      // The office stops: the session stays as it was, for the next office. One paused on its connections waits.
+      // The office stops: the session stays as it was, for the next office.
       if (error instanceof RegistryClosed || this.#closed || this.#paused !== null) return
       this.#finish("failed", null, this.#cantStartWhy())
     } finally {
@@ -2675,7 +2702,7 @@ export class SessionActor implements LiveCalls {
   async #threadAtRest(): Promise<void> {
     if (!this.#thread) return
     try {
-      if ((await this.#threadCheck()) === null) this.#clearPauseNote()
+      if ((await this.#threadCheck()) === null) this.#wentOn()
     } catch (error) {
       this.#log(`session ${this.sessionId}: its run's connection can't be checked (${errorName(error)})`)
     }
@@ -2830,8 +2857,7 @@ export class SessionActor implements LiveCalls {
   #raiseFailed(error: unknown): void {
     if (!this.#raised || this.#finished || error instanceof RegistryClosed || this.#closed) return
     this.#setRaised(false)
-    // Its note says why, and what it waits for.
-    if (this.#paused !== null) return
+    if (this.#paused !== null) return // its note says why
     this.#notice(`The reply couldn't start${spawnWhy(error)}. Send a message to try again.`)
   }
 
@@ -2839,12 +2865,12 @@ export class SessionActor implements LiveCalls {
    * Switches the session to connection `connection` and `model` (null: the connection's own) as `by` (the owner when
    * null), clears its note and returns the stored session. The run goes on: a reply already running finishes where it
    * is, and `by`'s `/model` action tells the run the new choice ahead of the next message that may start a turn
-   * (`#modelTell`); a running worker gets it now, in the queue, which the reply doesn't read. In a paused chat the
-   * reply at work can't go on, on any connection, so it ends as Esc ends it. A chat's run may use any
+   * (`#modelTell`); a running worker gets it now, in the queue, which the reply doesn't read. A chat's run may use any
    * connection of the office (`#allowed`), each call counted at its own connection's prices. An SOP thread keeps its
    * connection: it switches only what its run takes as an action (`#takesSwitch`). Refused with `409 not_live`, `409
    * ending`, `409 model_fixed` (a chat's flow takes no connection's `/model` choice, or an SOP thread's run can't take
    * the switch), `409 paused` (a paused thread's run takes nothing until its connection is back) or `503 stopping`.
+   * In a paused chat it also ends the reply at work, as Esc does: no connection but the lost one finishes it.
    */
   setModel(connection: string, model: string | null, { by = null }: { by?: string | null } = {}): Promise<SessionRecord> {
     return this.#command(async () => {
@@ -2865,10 +2891,7 @@ export class SessionActor implements LiveCalls {
       // A pause's note stays until its run goes on.
       const note = this.#paused === null ? null : session.model_note
       this.#ctx.store.updateSession(this.sessionId, { connection, model, model_note: note, model_by: by })
-      const run = this.#run
-      if (run !== null && run.worker !== null && run.outcome === null && run.runId === this.#runId) {
-        await this.#tellLive(run)
-      }
+      await this.#tellLive()
       if (this.#paused !== null) await this.#stopTurn(session, by)
       this.#trySettle("after a switch")
       return this.#session()
@@ -2912,16 +2935,16 @@ export class SessionActor implements LiveCalls {
   /**
    * Writes the session's run state from what its run waits in: waiting while a question is open on its current run
    * (on each question's addressee), while its cap tree's cost is at or over its cap (`#atCap`, on the open cap item's
-   * assignee, else the pinned manager), or while it is paused (on its approver, who puts its connection back, or ends
-   * the reply or the session); else busy while a worker is being spawned or is sure to be (a re-advance, an approved
-   * call the office runs, or a message or an answer held for the next job), or while a worker runs the run and it isn't
-   * at its turn; else idle. A starting session moves to busy only once its reply runs: before, a run that starts is
-   * busy whether or not a turn comes; an SOP thread, once its run has started. An SOP thread that isn't waiting is
-   * queued while it waits for a slot (`#queued`): its start, or what woke it, delivered but not advanced. `writeState`
-   * leaves ending and finished sessions alone. The current run is marked started in the same transaction once this
-   * actor saw it start. Whether it wrote a state (false for an ending or finished session). Called inside queue jobs.
-   * Every command reads the pinned company first, so it throws for missing pins only before any command; tests may call
-   * it directly when nothing else runs.
+   * assignee, else the pinned manager), or while it is paused and no run call works (on its approver, who puts the
+   * login back or ends it); else busy while a worker is spawned or is sure to be (a re-advance, an approved call the
+   * office runs, or a message or an answer held for the next job), or while a worker runs the run and it isn't at its
+   * turn; else idle. A starting session moves to busy only once its reply runs: before, a run that starts is busy
+   * whether or not a turn comes; an SOP thread, once its run has started. An SOP thread that isn't waiting is queued
+   * while it waits for a slot (`#queued`): its start, or what woke it, delivered but not advanced. `writeState` leaves
+   * ending and finished sessions alone. The current run is marked started in the same transaction once this actor saw it start. Whether
+   * it wrote a state (false for an ending or finished session). Called inside queue jobs. Every command reads the
+   * pinned company first, so it throws for missing pins only before any command; tests may call it directly when
+   * nothing else runs.
    */
   settle(): boolean {
     const { store } = this.#ctx
@@ -2935,13 +2958,15 @@ export class SessionActor implements LiveCalls {
       const who: (string | null)[] = asks.map((q) => q.addressee)
       const held = this.#atCap(session)
       if (held) who.push(this.#capItem(session)?.assignee ?? this.#pins.manager)
-      const paused = this.#paused !== null
+      // While a run call tries again, the session shows what that does.
+      const paused = this.#paused !== null && !this.hasWorker
       if (paused) who.push(approverOf(session, this.#pins.ceo))
       const run = this.#run
       // An approved call the office runs completes its call when it ends.
       const spawning =
         this.#starting !== null ||
         this.#readvance ||
+        (this.#storeTries > 0 && !this.hasWorker) ||
         this.#approvals.busy ||
         // One answered already that no worker could be given waits for the next run call.
         this.#next.some((p) => wakes(p) && (!p.early || this.#run !== null))
@@ -3082,7 +3107,7 @@ export class SessionActor implements LiveCalls {
         return false
       }
       // A turn it may start runs on the session's model.
-      if (p.delivery.op === "send") await this.#tellLive(run)
+      if (p.delivery.op === "send") await this.#tellLive()
       run.given.push(p)
       let sent: boolean
       try {
@@ -3196,10 +3221,12 @@ export class SessionActor implements LiveCalls {
     this.#retell = true
   }
 
-  /** Gives `run`'s running worker the `/model` action due (`#modelTell`) for the session's connection and model as they
+  /** Gives the running worker the `/model` action due (`#modelTell`) for the session's connection and model as they
    *  resolve now, if any, ahead of what comes after it. One that can't be resolved now waits for the next spawn, which
    *  reports why; one the worker can no longer take is dropped: the next spawn's job tells the run instead. */
-  async #tellLive(run: WorkerRun): Promise<void> {
+  async #tellLive(): Promise<void> {
+    const run = this.#run
+    if (run === null || run.worker === null || run.outcome !== null || run.runId !== this.#runId) return
     const session = this.#session()
     const name = session.connection || OFFICE
     let choice: Record<string, unknown> | null = null
@@ -3386,28 +3413,27 @@ export class SessionActor implements LiveCalls {
    * never started or lost its log is a fresh run instead (`#recordCheck`), as is any spawn given `replace`, carrying
    * what `#freshCarry` keeps, and each stored answer that never reached the old run loses its answer; otherwise an
    * `advance` job starts with the person's `/model` action that tells the run the session's connection and model, when
-   * due (`#modelTell`), and a `complete` for each stored answer that never reached the run, and moves the names the run
-   * had bound of those it is tried again on (`#tried`). A chat's job may use every connection of the office
-   * (`#allowed`); its run's own config asks for no reasoning summary, which its `/model` choice carries (`#choiceFor`).
-   * A `chat` job records what its run starts on, and starts from `seed` (a retry's) unless it is a fresh run's. On
-   * failure, the job's deliveries are answered with the error (`#wakeError`) and dropped, and the error is thrown.
-   * `plain` marks a re-advance only for a settled wait. Over the cost cap, unless ending, an `advance` only delivers
-   * (`advance: false`, no record check), and none starts without deliveries; the advance waits for a raise
-   * (`#needsAdvance`), and a message only a fresh run will read waits with it when no worker starts (`#undelivered`). A
-   * `chat` job always advances, so over the cap its `send` and `complete` deliveries stay in `#next` for the next job,
-   * which only delivers; a chat job that fails answers them too. A fresh run over the cap whose old run is over
-   * (`replace`), unless ending, is held instead (`Fresh.held`): every spawn until a raise or End keeps `#next` for it,
-   * as the fresh run would carry it, and answers its messages `queued` once they are recorded (`#hold`); the first
-   * spawn after starts it, and one that fails fails the session (`COULDNT_START`), as a failed reply's fresh run does.
+   * due (`#modelTell`), and a `complete` for each stored answer that never reached the run, and moves the names
+   * `#tried` marks. A chat's job may use every connection of the office (`#allowed`); its run's own config asks for
+   * no reasoning summary, which its `/model` choice carries (`#choiceFor`). A `chat` job records what its run starts
+   * on, and starts from `seed` (a retry's) unless it is a fresh run's. On failure, the job's deliveries are answered
+   * with the error (`#wakeError`) and dropped, and the error is thrown. `plain` marks a re-advance only for a settled
+   * wait. Over the cost cap, unless ending, an `advance` only delivers (`advance: false`, no record check), and none
+   * starts without deliveries; the advance waits for a raise (`#needsAdvance`), and a message only a fresh run will
+   * read waits with it when no worker starts (`#undelivered`). A `chat` job always advances, so over the cap its `send`
+   * and `complete` deliveries stay in `#next` for the next job, which only delivers; a chat job that fails answers them
+   * too. A fresh run over the cap whose old run is over (`replace`), unless ending, is held instead (`Fresh.held`):
+   * every spawn until a raise or End keeps `#next` for it, as the fresh run would carry it, and answers its messages
+   * `queued` once they are recorded (`#hold`); the first spawn after starts it, and one that fails fails the session
+   * (`COULDNT_START`), as a failed reply's fresh run does.
    * An `advance` after restore found the run ended or unreadable (`#unresumable`), or of a run that never started, is
    * that fresh run. An SOP thread never gets a fresh run of its SOP: its run that would advance is checked first
    * (`#threadCheck`, which pauses it on a connection gone or another login), and every fresh run, whatever path asks
    * for it, is decided by `#threadFresh` (a run that never started is queued again; any other pauses or fails the
    * thread). A run call that may advance an SOP thread's run takes a slot first (`#slot`): without one it only
    * delivers, as over the cap, and none starts without deliveries; the thread is queued until the slot is its
-   * (`#slotGranted`). Once no run call is in flight, the slot is freed (`#restSlot`). A run call that advances ends a
-   * pause, and one that can't start because of the connections pauses a session whose run has more to do
-   * (`#unfinished`). Whether a worker started.
+   * (`#slotGranted`). Once no run call is in flight, the slot is freed (`#restSlot`). Whether a worker started.
+   * One that can't for the office's connections pauses a session whose run has more to do.
    */
   async #spawn(
     kind: "chat" | "advance",
@@ -3490,10 +3516,11 @@ export class SessionActor implements LiveCalls {
     // No worker runs now: a resumed worker re-emits the starts of the nodes it re-runs, and a fresh run (`#replace`,
     // only ever called below) has run nothing yet.
     this.#nodes.clear()
+    const goesOn = kind === "advance" && replace === null
     try {
       if (this.#closed) throw stopping()
-      const goesOn = kind === "advance" && replace === null
       const { session, name, model, provider, given, chosen } = await this.#checkProvider(goesOn)
+      const own = session.connection || OFFICE
       const spec = await this.#specOf(session)
       // A fresh run already decided needs no record check.
       const checked = kind === "advance" && advance && replace === null
@@ -3517,8 +3544,9 @@ export class SessionActor implements LiveCalls {
         // A lost run's own turns are gone, so an older run's history would be stale context.
         seed = fresh.lost ? null : await this.#seed(session)
         await this.#replace(session, spec, fresh.why, fresh.finished)
-        // It starts on the session's model.
+        // It starts on the session's model, and needs nothing the old run waited for.
         this.#retell = false
+        this.#endPause()
         if (fresh.lost) {
           this.#notice(
             "The model can't see this chat's earlier messages (its run log is gone or damaged); a fresh run answers " +
@@ -3545,7 +3573,8 @@ export class SessionActor implements LiveCalls {
         pendings.unshift(...this.#storedAnswers(pendings))
         // First, so a turn the job's deliveries start runs on the session's connection and model.
         const hash = (await this.#choiceOf(session)) === "connection" ? configHash(chosen) : null
-        const tell = this.#modelTell(run.runId, this.#choiceFor(name, chosen), provider.id, hash)
+        // A run that stays on a connection that is gone isn't told of the default its worker starts on.
+        const tell = name === own ? this.#modelTell(run.runId, this.#choiceFor(name, chosen), provider.id, hash) : null
         if (tell !== null) pendings.unshift(tell)
       }
       const runId = run.runId
@@ -3557,7 +3586,6 @@ export class SessionActor implements LiveCalls {
       const ask = this.#askUser(session, runId)
       const signers = this.#threadSigners()
       const choice = await this.#choiceOf(session)
-      const own = session.connection || OFFICE
       // A rebind moves a run that goes on: a fresh run binds each name anew.
       const bound = run.kind === "advance" ? [...this.#tried].filter(([, had]) => had) : []
       const rebind = Object.fromEntries(bound.map(([tried]) => [tried, tried]))
@@ -3614,10 +3642,7 @@ export class SessionActor implements LiveCalls {
       run.worker = await this.#launch(job, handlers, provider.env)
       // Only now: a spawn that fails leaves it for the next worker's take.
       this.#lateSend = false
-      if (advance) {
-        this.#needsAdvance = false
-        this.#endPause()
-      }
+      if (advance) this.#needsAdvance = false
       this.#run = run
       this.#starting = null
       // The worker holds the job's names, read before it launched: a thread stored since, or a frame the parked worker
@@ -3655,10 +3680,9 @@ export class SessionActor implements LiveCalls {
         const stored = this.#runId !== from
         this.#finish("failed", stored ? null : replace.finished, COULDNT_START, null)
       }
-      const goesOn = kind === "advance" && replace === null && this.#runId === from
-      if (error instanceof ProviderError && goesOn && !this.#ending && this.#unfinished()) {
-        const why = this.#thread ? "unusable" : "unreadable"
-        this.#pause(await this.#pauseNote(this.#ranOn(from!), why), PAUSED[why], { rereads: true })
+      if (error instanceof ProviderError && goesOn && this.#runId === from && !this.#ending) {
+        // A run at rest pauses for nothing: what it was given is refused.
+        if (this.#needsAdvance || this.#midReply(this.#session())) this.#pause("unusable", unusableNote(this.#thread))
       }
       throw error
     } finally {
@@ -3796,9 +3820,9 @@ export class SessionActor implements LiveCalls {
 
   /** The session, the connection, model and provider its next run uses, and the model that provider was resolved on
    *  (`given`): a chat whose connection was removed is moved to the default's own model once that resolves, with a
-   *  note, and its run told so (`#modelTell`). An SOP thread keeps its own, since its run can't move (`#threadCheck`);
-   *  so does a chat whose run `goesOn` and takes no connection's choice: its worker starts on the default, and the run
-   *  stops on its own. The provider is as `#hostOf` gives it. Throws when they can't be resolved, having written
+   *  note, and its run told so (`#modelTell`). An SOP thread keeps its own, since its run can't move (`#threadCheck`).
+   *  So does a chat whose run `goesOn` in a reply at work (`#midReply`) or takes no connection's choice: its worker
+   *  starts on the default. The provider is as `#hostOf` gives it. Throws when they can't be resolved, having written
    *  nothing. */
   async #checkProvider(goesOn: boolean): Promise<{
     session: SessionRecord
@@ -3808,22 +3832,30 @@ export class SessionActor implements LiveCalls {
     given: string | null
     chosen: Provider
   }> {
-    const { store, connections } = this.#ctx
     let session = this.#session()
     const [name, model, moved] = this.#thread
       ? [session.connection || OFFICE, session.model, false]
-      : await connections.choice(session.connection, session.model)
+      : await this.#ctx.connections.choice(session.connection, session.model)
     const { provider, given, chosen } = await this.#hostOf(session, name, model)
-    if (moved && (!goesOn || (await this.#choiceOf(session)) === "connection")) {
-      const uses = await named(connections, name, model)
-      // A pause's note says so already, and stays until its run goes on.
-      const note = isPauseNote(session.model_note)
-        ? session.model_note
-        : `Connection '${session.connection}' was removed; this chat now uses ${uses}.`
-      // The office moved it, so the office signs the run's /model action.
-      session = store.updateSession(this.sessionId, { connection: name, model, model_note: note, model_by: OFFICE })
-    }
+    const stays = goesOn && ((await this.#choiceOf(session)) !== "connection" || this.#midReply(session))
+    if (moved && !stays) session = await this.#moveTo(session, name, model)
     return { session, name, model, provider, given, chosen }
+  }
+
+  /** Moves chat `session`, whose connection was removed, to `connection` and `model`, with a note. */
+  async #moveTo(session: SessionRecord, connection: string, model: string | null): Promise<SessionRecord> {
+    const uses = await named(this.#ctx.connections, connection, model)
+    const note = `Connection '${session.connection}' was removed; this chat now uses ${uses}.`
+    // The office moved it, so the office signs the run's /model action.
+    return this.#ctx.store.updateSession(this.sessionId, { connection, model, model_note: note, model_by: OFFICE })
+  }
+
+  /** Whether a reply is at work in the run, which no worker runs now: it was cut off, or a call of its agent's is open
+   *  or just answered. While that is unknown, unless `session` is idle. */
+  #midReply(session: SessionRecord): boolean {
+    if (this.#paused !== null) return true
+    if (this.#waits === null) return session.status !== "idle"
+    return !this.#rested || this.#waits.some((wait) => !this.#chat?.isTurn(wait.node))
   }
 
   /** What a run of `session` on connection `name` and `model` is given: the connection's own config (`given` null)
@@ -3880,6 +3912,13 @@ export class SessionActor implements LiveCalls {
     return null
   }
 
+  /** Whether the session's run may go on with another login than the one it ran on, saved under the same connection's
+   *  name (yian's `rebind`, only ever to the same kind of login). A chat's may. An SOP thread's may not, since another
+   *  account may then pay for it: this is the one place that says so. */
+  get #takesNewLogin(): boolean {
+    return !this.#thread
+  }
+
   /**
    * Checks an SOP thread's current run, which a run call would advance, before anything resolves its connection: the
    * fresh run a chat would get when it never started (`COULDNT_START`: its row has no config, or it has no log and
@@ -3904,8 +3943,7 @@ export class SessionActor implements LiveCalls {
     try {
       const session = this.#session()
       const { provider } = await this.#hostOf(session, name, session.model, { probe: false })
-      // The one login a chat goes on with and a thread doesn't: another account may pay for it.
-      change = otherLogin(row, name, provider) ? "replaced" : null
+      change = !this.#takesNewLogin && otherLogin(row, name, provider) ? "replaced" : null
     } catch (error) {
       if (error instanceof ConnectionGone || error instanceof BadConnectionName) change = "removed"
       else if (error instanceof ProviderError) change = "unusable"
@@ -3915,7 +3953,7 @@ export class SessionActor implements LiveCalls {
       this.#endPause()
       return null
     }
-    this.#pause(threadPauseNote(name, change), PAUSED[change], { rereads: change === "unusable" })
+    this.#pause(change, await this.#pauseNote(name, change))
     return { why: RUN_PAUSED, finished: null }
   }
 
@@ -3944,58 +3982,49 @@ export class SessionActor implements LiveCalls {
     return false
   }
 
-  /** The note of a pause on connection `name`, for `why`: an SOP thread's (`threadPauseNote`), or a chat's, which
-   *  says what its next message runs on. */
-  async #pauseNote(name: string, why: PauseWhy): Promise<string> {
-    if (this.#thread) return threadPauseNote(name, why)
-    if (why === "refused") return stuckNote(name)
-    if (why !== "removed") return UNREADABLE_NOTE
+  /** The note of a pause on connection `name`, for `why`; a chat's says what its next message runs on. Throws a
+   *  `ProviderError` when the connections can't be read. */
+  async #pauseNote(name: string, why: Exclude<PauseWhy, "memory">): Promise<string> {
+    if (why === "unusable") return unusableNote(this.#thread)
+    if (this.#thread) return threadStuckNote(name, why === "removed")
+    if (why === "replaced") return stuckNote(name)
     const session = this.#session()
     if ((await this.#choiceOf(session)) !== "connection") return goneNote(name, null)
     const { connections } = this.#ctx
-    try {
-      const [next, model] = await connections.choice(session.connection, session.model)
-      return goneNote(name, await named(connections, next, model))
-    } catch (error) {
-      if (error instanceof ProviderError) return UNREADABLE_NOTE
-      throw error
-    }
+    const [next, model] = await connections.choice(session.connection, session.model)
+    return goneNote(name, await named(connections, next, model))
   }
 
-  /** Pauses the session with `note`, which its `model_note` and a notice in it say once, however often its run is tried
-   *  again or the office restarts, and the office's log `why`. It is tried again once the office's connections change
-   *  and, when they couldn't be read (`rereads`), each `REREAD_MS` (`#watchPause`). */
-  #pause(note: string, why: string, { rereads = false }: { rereads?: boolean } = {}): void {
-    if (this.#paused === null) this.#log(`session ${this.sessionId}: paused: ${why}`)
+  /** Pauses the session for `why` with `note`, which its `model_note` and a notice say once, however often its run is
+   *  tried again (`#watchPause`) or the office restarts. Every count of tries starts over. */
+  #pause(why: PauseWhy, note: string): void {
     this.#paused = note
-    this.#rereads = rereads
     this.#tried.clear()
-    if (this.#setNote(note)) this.#notice(note)
+    this.#storeTries = 0
+    this.#deaths = 0
+    if (this.#setNote(note)) {
+      this.#log(`session ${this.sessionId}: paused: ${PAUSED[why]}`)
+      this.#notice(note)
+    }
     if (this.#pauseWatch !== null || this.#closed) return
     this.#pauseWatch = new AbortController()
     void this.#watchPause(this.#pauseWatch.signal)
   }
 
-  /** Ends the pause, if any: a run call tries again, or the session ends. Its note stays until the run goes on
-   *  (`#wentOn`), so one that stops again for the same reason says it once. */
+  /** Ends the pause, if any; its note stays until the run goes on. */
   #endPause(): void {
     this.#paused = null
     this.#pauseWatch?.abort()
     this.#pauseWatch = null
   }
 
-  /** The run went on past what stopped it: a model replied, or its run call ended at rest. The note of the pause before
-   *  goes, one an office before a restart wrote included, and a chat whose run moved to the login its connection holds
-   *  now says so. */
+  /** The run went on past what stopped it, or rests with nothing to stop it: the pause ends and its note goes, one an
+   *  office before a restart wrote included. A chat whose run moved to the login its connection holds now says so. */
   #wentOn(): void {
+    this.#endPause()
     const moved = [...this.#tried].filter(([, bound]) => bound).at(-1)
     if (moved !== undefined) this.#setNote(reloginNote(moved[0]))
-    else this.#clearPauseNote()
-  }
-
-  /** Clears the session's note when it is a pause's. */
-  #clearPauseNote(): void {
-    if (isPauseNote(this.#ctx.store.getSession(this.sessionId)?.model_note)) this.#setNote(null)
+    else if (isPauseNote(this.#ctx.store.getSession(this.sessionId)?.model_note)) this.#setNote(null)
   }
 
   /** Stores the session's note, and whether it is a new one; a failed write is logged by its type. */
@@ -4010,9 +4039,8 @@ export class SessionActor implements LiveCalls {
     return true
   }
 
-  /** Until the pause ends (`signal`), tries the session again each time the office's connections change, which a login
-   *  added, removed or repaired outside the office does too, and, when they couldn't be read, each `REREAD_MS`. Never
-   *  rejects. */
+  /** Until the pause ends (`signal`), tries the session again each time the office's connections change, by whatever
+   *  process, and, while they can't be used, each `REREAD_MS`. A change during a run call waits for its end. */
   async #watchPause(signal: AbortSignal): Promise<void> {
     const every = this.#ctx.checkMs ?? CHECK_MS
     let waited = 0
@@ -4021,24 +4049,22 @@ export class SessionActor implements LiveCalls {
         await this.#ctx.scheduler.sleep(every, signal)
         waited += every
         const now = this.#connectionsNow()
-        if (now === this.#seen && !(this.#rereads && waited >= REREAD_MS)) continue
+        const due = waited >= REREAD_MS && this.#paused === unusableNote(this.#thread)
+        if (this.hasWorker || (now === this.#seen && !due)) continue
         waited = 0
         this.#seen = now
-        this.#post("a try again of its paused run", () => (signal.aborted ? undefined : this.#tryAgain()))
+        this.#post("a try again of its paused run", async () => {
+          if (signal.aborted || this.hasWorker || this.#ending) return
+          if (this.#thread) return await this.#recheckThread()
+          await this.#spawnQuietly("advance")
+          this.#trySettle("after a try again")
+        })
         // The job just posted: it never rejects, and is skipped once the actor is closed.
         await this.#tail
       }
     } catch {
       // Aborted: the pause ended.
     }
-  }
-
-  /** Tries the paused session's run again: an SOP thread's after its connection's check (`#recheckThread`). */
-  async #tryAgain(): Promise<void> {
-    if (this.hasWorker || this.#ending) return
-    if (this.#thread) return await this.#recheckThread()
-    await this.#spawnQuietly("advance")
-    this.#trySettle("after a try again")
   }
 
   /** The office's connections now, to tell a change by: each one's id and settings, and the defaults, or the type of
@@ -4049,13 +4075,6 @@ export class SessionActor implements LiveCalls {
     } catch (error) {
       return errorKind(error)
     }
-  }
-
-  /** Whether the run has more to do without a new message: it was cut off, an advance is due, or a call it waits on is
-   *  answered. */
-  #unfinished(): boolean {
-    const settled = (this.#waits ?? []).some((wait) => wait.settled)
-    return !this.#rested || this.#needsAdvance || settled || this.#unreadAnswers([]).length > 0
   }
 
   /** While the SOP thread is paused, nothing goes to its run: each message waiting for its next run call is refused
@@ -5487,7 +5506,9 @@ export class SessionActor implements LiveCalls {
       // Cancelled from outside the office: a thread ends as its run did, as Stop ends it.
       this.#finish("ended", outcome, STOPPED, run)
     } else if (status === "error" && memoryFault(outcome!) !== null) {
-      await this.#memoryStop(run, memoryFault(outcome!)!)
+      // No rebind helps: only the office's owner can restore that login.
+      const { memory, connection } = memoryFault(outcome!)!
+      await this.#pauseRun(run, "memory", memoryNote(String(memory), String(connection), this.#thread))
     } else if (status === "error" && this.#ownFault(run, outcome!)) {
       await this.#connectionFault(run, outcome!)
     } else if (status === "error" && isFields(outcome!.storage_fault)) {
@@ -5530,33 +5551,37 @@ export class SessionActor implements LiveCalls {
   /**
    * `run`'s worker found a connection it needs gone or changed as it took the run, or in a reply (`#ownFault`). When
    * the office has one of that name, the run is tried again on it, once until it rests: its worker's list may have
-   * been read before it was added, and a name the run had bound moves to the login it holds now (yian's `rebind`), with
-   * a note (`#wentOn`). Yian may refuse the move (`#notResumed`). Otherwise the session pauses.
+   * been read before it was added, and a name the run had bound moves to the login it holds now (yian's `rebind`), if
+   * the session takes a new one (`#takesNewLogin`). Yian may refuse the move (`#notResumed`). Otherwise it pauses.
    */
   async #connectionFault(run: WorkerRun, outcome: Frame): Promise<void> {
     const fault = outcome.connection_fault as Frame
     const name = String(fault.connection)
+    const bound = fault.bound === true
     // A requested name (Yian checks it): no value of the connection's.
     this.#log(`session ${this.sessionId}: its run's connection ${JSON.stringify(name)} is gone or changed`)
-    let why: PauseWhy = "refused"
+    let why: "replaced" | "removed" | "unusable" = "replaced"
+    let note: string
     try {
+      // Read before the names, so the login back just as it was counts as a change.
       const seen = this.#connectionsNow()
       if (!(await this.#allowed()).includes(name)) {
         why = "removed"
-        // As read before the list, so one added since is a change.
         this.#seen = seen
       }
+      note = await this.#pauseNote(name, why)
     } catch (error) {
       if (!(error instanceof ProviderError)) throw error
-      why = "unreadable"
+      why = "unusable"
+      note = unusableNote(this.#thread)
     }
-    if (why === "refused" && !this.#tried.has(name)) {
-      this.#tried.set(name, fault.bound === true)
+    if (why === "replaced" && !this.#tried.has(name) && (!bound || this.#takesNewLogin)) {
+      this.#tried.set(name, bound)
       this.#carry(run, { failed: true, interrupts: true })
       await this.#spawnQuietly("advance")
       return
     }
-    await this.#pauseRun(run, await this.#pauseNote(name, why), PAUSED[why])
+    await this.#pauseRun(run, why, note)
   }
 
   /**
@@ -5571,51 +5596,45 @@ export class SessionActor implements LiveCalls {
     if (retryable && this.#storeTries < STORE_RETRIES) {
       this.#storeTries += 1
       this.#log(`session ${this.sessionId}: the office's connections were busy; trying again (${this.#storeTries})`)
-      this.#carry(run, { failed: true })
+      this.#carry(run, { failed: true, interrupts: true })
       void this.#ctx.scheduler.sleep(STORE_RETRY_MS).then(() =>
         this.#post("a try again after busy connections", async () => {
-          if (this.#run === null && !this.#finished) await this.#spawnQuietly("advance")
+          // Not after an Esc whose run call got through meanwhile.
+          if (this.#storeTries > 0 && this.#run === null && !this.#finished) await this.#spawnQuietly("advance")
         }),
       )
       return
     }
     const why = `${errorType(outcome)}${errnoOf(outcome)}${fault.damaged === true ? ", damaged" : ""}`
     this.#log(`session ${this.sessionId}: its run can't read the office's connections (${why})`)
-    // As the run found them, not as they were when its call started: a repair is a change.
+    // As the run found them, so a repair counts as a change though it brings back what the call started with.
     this.#seen = this.#connectionsNow()
-    const note = await this.#pauseNote(this.#ranOn(run.runId), "unreadable")
-    await this.#pauseRun(run, note, PAUSED.unreadable, { rereads: true })
-  }
-
-  /** `run` stopped because its flow's memory input has no login to embed with (`fault`, a `ConnectionFault` with its
-   *  `memory`): its provider's default connection is gone, or isn't one the run may use. No rebind helps: the session
-   *  pauses with a note naming the memory and its login, which the office's owner must restore. */
-  async #memoryStop(run: WorkerRun, fault: Frame): Promise<void> {
-    const memory = String(fault.memory)
-    const why = `its memory ${JSON.stringify(memory)} has no login to embed with`
-    await this.#pauseRun(run, memoryNote(memory, String(fault.connection), this.#thread), why)
+    await this.#pauseRun(run, "unusable", unusableNote(this.#thread))
   }
 
   /**
-   * Pauses the session with `note` and `why` (`#pause`) after `run` stopped on a login it lost, keeping the run. What
-   * came for the run after the stop, such as an Esc, goes to it first, in one more run call. What it couldn't be given
+   * Pauses the session for `why` with `note` (`#pause`) after `run` stopped on a login it lost, keeping the run. What
+   * came for the run as it stopped, such as an Esc, goes to it first, in one more run call. What it couldn't be given
    * is refused, and an SOP thread's messages `409 paused`. An ending session has nobody to wait for, so it fails.
    */
-  async #pauseRun(run: WorkerRun, note: string, why: string, how: { rereads?: boolean } = {}): Promise<void> {
-    // One the run call started with had its chance, so this ends once nothing new comes.
-    const came = this.#next.length > 0 || run.given.some((p) => p.live && !p.done && p.reply === null)
+  async #pauseRun(run: WorkerRun, why: PauseWhy, note: string): Promise<void> {
+    // An Esc or End the run took as it stopped ends its reply in the next call. What the call started with had its
+    // chance, so this ends once nothing new comes.
+    const stops = (p: Pending) => p.delivery.op === "interrupt" || p.delivery.op === "close"
+    const came = this.#next.length > 0 || run.given.some((p) => p.live && (!p.done || stops(p)))
     if (this.#ending && !came) {
       this.#finish("failed", null, WORKER_STOPPED, run)
       return
     }
     this.#carry(run, { failed: true, interrupts: true })
-    this.#storeTries = 0
-    this.#tried.clear()
     // Where it waited before the reply that stopped says nothing of where it stopped.
     this.#waits = null
     this.#needsAdvance = true
+    this.#tried.clear()
+    // For an End or a `/model` during the call for what came; the session says so once that stops too.
+    this.#paused ??= note
     if (came && ((await this.#spawnQuietly("advance")) || this.#finished)) return
-    if (this.#paused === null) this.#pause(note, why, how)
+    this.#pause(why, note)
     if (this.#thread) {
       this.#holdPaused()
       return
@@ -5819,7 +5838,7 @@ export class SessionActor implements LiveCalls {
       const why = typeName(refused)
       this.#log(`session ${this.sessionId}: its run can't move to connection ${JSON.stringify(name)} (${why})`)
       if (this.#thread || (refused !== "rebind.provider" && refused !== "rebind.method")) {
-        await this.#pauseRun(run, await this.#pauseNote(name, "refused"), PAUSED.refused)
+        await this.#pauseRun(run, "replaced", await this.#pauseNote(name, "replaced"))
         return
       }
       this.#setNote(reboundNote(name))
@@ -5951,10 +5970,10 @@ export class SessionActor implements LiveCalls {
    *  plain `advance` takes over with what it carried, an `interrupt` it never answered included (a fresh run, the old
    *  one ending `WORKER_REPLACED`, when the run's record no longer gives what it ran on, or when it was still to get
    *  what it carried, `Seed.hold`). After a worker gone with no outcome, one that can't start fails the session
-   *  (`#cantStartWhy`), unless the connections paused it; after a `stopped` or `crashed` run, a failed spawn is only
-   *  logged and the session waits for the next message (an ending one fails, as `#spawnQuietly` says). Again before a
-   *  `waiting` or `succeeded` result, the session fails (`WORKER_STOPPED`). Over the cost cap a worker that only
-   *  delivers moves nothing on, so the session never fails for it: what it carried waits (`#undelivered`). */
+   *  (`#cantStartWhy`); after a `stopped` or `crashed` run, a failed spawn is only logged and the session waits for the
+   *  next message (an ending one fails, as `#spawnQuietly` says).
+   *  Again before a `waiting` or `succeeded` result, the session fails (`WORKER_STOPPED`). Over the cost cap a worker
+   *  that only delivers moves nothing on, so the session never fails for it: what it carried waits (`#undelivered`). */
   async #died(run: WorkerRun, status: string | null): Promise<void> {
     this.#log(`session ${this.sessionId}: ${status === null ? "its worker exited (no outcome)" : `its run ${status}`}`)
     const delivers = run.worker?.job.advance === false && !this.#ending && this.#capped()
@@ -5988,7 +6007,8 @@ export class SessionActor implements LiveCalls {
       else await this.#spawn("advance")
     } catch (error) {
       this.#log(`session ${this.sessionId}: a worker can't start (${errorKind(error)})`)
-      if (delivers || error instanceof RegistryClosed || this.#closed || this.#paused !== null) return
+      const waits = delivers || (this.#paused !== null && !this.#ending)
+      if (waits || error instanceof RegistryClosed || this.#closed) return
       this.#finish("failed", null, this.#cantStartWhy(), run)
     }
   }
@@ -6932,21 +6952,17 @@ function notStarted(): HarnessError {
   return new HarnessError(409, "queued", "this thread hasn't started yet: its start is queued; try again once it runs")
 }
 
-/** Why connection `name`, which a session's run needs, pauses the session: another login than an SOP thread started on,
- *  gone, can't be used now, in a store that can't be read, or a login yian won't move the run to. */
-type PauseWhy = "replaced" | "removed" | "unusable" | "unreadable" | "refused"
+/** Why a session pauses, as the office's log says it. */
+const PAUSED = {
+  removed: "its run's connection is gone",
+  replaced: "its run can't move to the login its connection holds now",
+  unusable: "its run's connection can't be used",
+  memory: "a memory of its run has no login to embed with",
+} as const
+type PauseWhy = keyof typeof PAUSED
 
 /** What `#threadCheck` gives for an SOP thread it paused, in place of a fresh run's reason: none is recorded. */
 const RUN_PAUSED = "paused"
-
-/** Why a session paused, as the office's log says it. */
-const PAUSED: Readonly<Record<PauseWhy, string>> = {
-  replaced: "its run's connection is another login now",
-  removed: "its run's connection is gone",
-  unusable: "its run's connection can't be used",
-  unreadable: "the office's connections can't be read",
-  refused: "its run can't move to the login its connection holds now",
-}
 
 /**
  * Whether run `row`, which started on connection `name`, started on another login than `provider` gives now: yian gives
@@ -6956,29 +6972,6 @@ const PAUSED: Readonly<Record<PauseWhy, string>> = {
 function otherLogin(row: RunRow | undefined, name: string, provider: Provider): boolean {
   if (row === undefined || (row.connection ?? OFFICE) !== name || row.connectionId === null) return false
   return row.connectionId !== provider.id
-}
-
-/** The note of an SOP thread paused on connection `name`, which its run started on, for `why`. */
-function threadPauseNote(name: string, why: PauseWhy): string {
-  if (why === "removed") {
-    return `Connection '${name}' was removed: this thread waits until the same login is back; Stop ends it.`
-  }
-  if (why === "unusable") {
-    return `Connection '${name}' can't be used now: this thread waits until it is back as it was; Stop ends it.`
-  }
-  if (why === "unreadable") {
-    return "The office's model connections can't be read, so this thread waits until they can; `opencorp doctor` says " +
-      "why, and Stop ends it."
-  }
-  return (
-    `Connection '${name}' holds a different login now than the one this thread started on, so this thread waits; ` +
-    "Stop ends it."
-  )
-}
-
-/** Whether `note` is a pause's: each one says that its chat or thread waits. */
-function isPauseNote(note: string | null | undefined): boolean {
-  return note != null && /\b(chat|thread|it) waits\b/.test(note)
 }
 
 /** A message to an SOP thread's inbox `inbox` (null: its message inbox) that its flow doesn't have. */

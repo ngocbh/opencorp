@@ -8,13 +8,14 @@ import { now, OFFICE, Session } from "@opencorp/protocol"
 import { COULDNT_RESUME, COULDNT_START, STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
-import { NO_SUMMARIES } from "../../../src/features/chat/session_actor.ts"
+import { NO_SUMMARIES, threadStuckNote, unusableNote } from "../../../src/features/chat/session_actor.ts"
 import { SEED_FILE } from "../../../src/features/questions/side.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
 import { FORGED_HISTORY, git, NOTES_SOP, person, REVIEW_SOP, STEADY_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import {
+  ASK_QUESTION,
   beforeNextJob,
   card,
   errors,
@@ -711,7 +712,8 @@ test("a model change on the thread's connection doesn't pause it: its run goes o
   const removed = h.store.getSession(second.id)!
   expect([removed.connection, removed.waiting_on]).toEqual(["other", ["ngocbh"]])
   expect(removed.model_note).toBe(
-    "Connection 'other' was removed: this thread waits until the same login is back; Stop ends it.",
+    "This thread can't go on: connection 'other' was removed, and a thread can't move to another login. Stop it, and " +
+      "start it again.",
   )
   await h.harness.end(second.id)
   expect(status(h, second.id)).toBe("ended")
@@ -734,15 +736,15 @@ test("a thread whose run can't read the office's connections pauses on its perso
   void h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" }).catch(() => {})
   await until(h, thread.id, "waiting")
   const paused = h.store.getSession(thread.id)!
-  expect([paused.waiting_on, paused.model_note]).toEqual([
-    ["ngocbh"],
-    "The office's model connections can't be read, so this thread waits until they can; `opencorp doctor` says why, " +
-      "and Stop ends it.",
-  ])
+  expect([paused.waiting_on, paused.model_note]).toEqual([["ngocbh"], unusableNote(true)])
+  expect(unusableNote(true)).toBe(
+    "This thread waits: its model connection can't be used now (`opencorp doctor` says why). It goes on by itself " +
+      "once it can.",
+  )
   expect(errors(h, thread.id)).toEqual([paused.model_note!])
   // The office's log says why it paused.
   expect(h.logs.filter((line) => line.includes("paused:"))).toEqual([
-    `session ${thread.id}: paused: the office's connections can't be read`,
+    `session ${thread.id}: paused: its run's connection can't be used`,
   ])
   expect(fake.requests()).toHaveLength(0)
   // The thread's own check finds it repaired.
@@ -751,10 +753,6 @@ test("a thread whose run can't read the office's connections pauses on its perso
   expect(h.store.getSession(thread.id)!.model_note).toBeNull()
   expect(fake.requests()).toHaveLength(1)
 })
-
-/** The note of a thread paused because connection `name` is another login now. */
-const replaced = (name: string) =>
-  `Connection '${name}' holds a different login now than the one this thread started on, so this thread waits; Stop ends it.`
 
 test("an endpoint change, or a login added again under the connection's name, is another login: the thread stays paused, saying so", async () => {
   const fake = await fakeLlm()
@@ -774,15 +772,36 @@ test("an endpoint change, or a login added again under the connection's name, is
   for (const [thread, name] of [[onOffice, OFFICE], [onOther, "other"]] as const) {
     await until(h, thread.id, "waiting")
     const paused = h.store.getSession(thread.id)!
-    expect([paused.connection || OFFICE, paused.waiting_on, paused.model_note]).toEqual([name, ["ngocbh"], replaced(name)])
+    expect([paused.connection || OFFICE, paused.waiting_on, paused.model_note]).toEqual([
+      name,
+      ["ngocbh"],
+      threadStuckNote(name, false),
+    ])
     expect(await refusal(h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" }))).toEqual([409, "paused"])
     await h.harness.end(thread.id)
     expect(status(h, thread.id)).toBe("ended")
   }
   expect(h.logs.filter((line) => line.includes("paused:")).sort()).toEqual(
-    [onOffice.id, onOther.id].map((id) => `session ${id}: paused: its run's connection is another login now`).sort(),
+    [onOffice.id, onOther.id].map((id) => `session ${id}: paused: its run can't move to the login its connection holds now`).sort(),
   )
   expect(fake.requests()).toHaveLength(0)
+})
+
+test("a thread whose connection's endpoint was edited by hand, its id kept, stays paused: its run never moves to another login", async () => {
+  const [one, two] = [await fakeLlm(), await fakeLlm()]
+  one.script(ASK_QUESTION)
+  const h = await office(one)
+  const thread = await start(h, "consult", { task: "Pick one." })
+  const asked = await card(h, thread.id, "ask_question")
+  await waitFor(() => !running(h.registry, thread.id), { what: "the run at rest" })
+  const file = h.office.connections.store.path
+  const id = h.office.connections.store.get(OFFICE)!.id
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(one.baseUrl, two.baseUrl), { mode: 0o600 })
+  expect(h.office.connections.store.get(OFFICE)!).toMatchObject({ id, endpoint: expect.stringContaining(two.baseUrl) })
+  await h.harness.answer(asked.id, "A", "option", { by: "ngocbh" })
+  await waitFor(() => h.store.getSession(thread.id)!.model_note !== null && !running(h.registry, thread.id), { what: "the pause" })
+  expect(h.store.getSession(thread.id)!).toMatchObject({ status: "waiting", model_note: threadStuckNote(OFFICE, false) })
+  expect([two.requests().length, h.jobs.map((job) => job.rebind)]).toEqual([0, h.jobs.map(() => ({}))])
 })
 
 test("a model that refuses a reasoning summary mid-run fails the thread, and new runs ask it for none", async () => {
@@ -1016,7 +1035,7 @@ test("a paused thread refuses a switch of model, and keeps its note", async () =
   expect(h.store.getSession(steady.id)!).toMatchObject({ model: null, model_note: note, status: "waiting" })
 })
 
-test("a thread whose connection was removed goes on by itself once that login is back", async () => {
+test("a thread whose connection was removed goes on by itself only once the very login it started on is back", async () => {
   const fake = await fakeLlm()
   fake.script({ api: "responses", content: "Approved." })
   const h = await openaiOffice(fake)
@@ -1031,7 +1050,7 @@ test("a thread whose connection was removed goes on by itself once that login is
   expect(await h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" })).toBe("turn")
   await until(h, thread.id, "waiting")
   const paused = h.store.getSession(thread.id)!
-  expect(paused).toMatchObject({ waiting_on: ["ngocbh"], model_note: expect.stringContaining("Connection 'other' was removed") })
+  expect(paused).toMatchObject({ waiting_on: ["ngocbh"], model_note: threadStuckNote("other", true) })
   expect(errors(h, thread.id)).toEqual([paused.model_note!])
   await back()
   await until(h, thread.id, "ended")

@@ -6,7 +6,7 @@ import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:t
 import { now, OFFICE, Question } from "@opencorp/protocol"
 import { runRecord } from "../../../src/models/connections.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
-import { goneNote, type SessionActor, reloginNote, UNREADABLE_NOTE } from "../../../src/features/chat/session_actor.ts"
+import { goneNote, type SessionActor, reloginNote, unusableNote } from "../../../src/features/chat/session_actor.ts"
 import { COULDNT_START } from "../../../src/runtime/runs/outcomes.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
@@ -334,7 +334,7 @@ test("a store the run can't read pauses the chat with a note, and a message once
   await actor.prompt("first words")
   await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
   // Its turn took the message before its agent read the store: the run goes on with it.
-  expect([errors(o, sid), session(o, sid).model_note]).toEqual([[UNREADABLE_NOTE], UNREADABLE_NOTE])
+  expect([errors(o, sid), session(o, sid).model_note]).toEqual([[unusableNote()], unusableNote()])
   expect(status(o, sid)).toBe("waiting")
   expect(fake.requests()).toHaveLength(n)
   fs.chmodSync(auth, 0o600)
@@ -496,7 +496,7 @@ test("a crash resume that cant read where the chat goes pauses without a new run
   killed(worker)
   await waitFor(() => status(o, sid) === "waiting" && !actor.hasWorker, { what: "the pause" })
   const stored = session(o, sid)
-  expect([stored.run_ids, stored.model_note, stored.connection]).toEqual([runs, UNREADABLE_NOTE, "second"])
+  expect([stored.run_ids, stored.model_note, stored.connection]).toEqual([runs, unusableNote(), "second"])
 })
 
 test("a wake whose fresh run cant be recorded answers 503 and leaves the session idle", async () => {

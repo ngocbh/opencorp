@@ -2571,7 +2571,9 @@ test("esc on a fold whose connection was removed after it called its model ends 
   const delivered = spyOn(worker, "deliver")
   process.kill(-worker.pgid, "SIGSTOP")
   const esc = h.harness.interrupt(id)
-  await waitFor(() => delivered.mock.calls.length === 2, { what: "Esc's interrupts" })
+  // Esc also moves the chat off the removed connection, which the worker is told first.
+  const interrupts = () => delivered.mock.calls.filter(([delivery]) => delivery.op === "interrupt")
+  await waitFor(() => interrupts().length === 2, { what: "Esc's interrupts" })
   process.kill(-worker.pgid, "SIGKILL")
   await esc
   await waitFor(() => same(texts(h, id).slice(-1), ["[interrupted]"]) && status(h, id) === "idle", {

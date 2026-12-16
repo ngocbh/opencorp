@@ -12,7 +12,7 @@ import {
   type RunLogEntry,
 } from "@ngocbh/yian/run"
 import { now, OFFICE, Question } from "@opencorp/protocol"
-import { goneNote, type SessionActor, UNREADABLE_NOTE } from "../../../src/features/chat/session_actor.ts"
+import { goneNote, type SessionActor, unusableNote } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { type LiveCalls, Transcript } from "../../../src/features/chat/transcript.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
@@ -861,7 +861,7 @@ test("a session whose connection cant be resolved at restore waits for it, and i
   fs.chmodSync(storeFile(o), 0o644)
   const before = o.kinds.length
   await actor.restore()
-  expect([status(o, sid), session(o, sid).model_note, errors(o, sid)]).toEqual(["waiting", UNREADABLE_NOTE, [UNREADABLE_NOTE]])
+  expect([status(o, sid), session(o, sid).model_note, errors(o, sid)]).toEqual(["waiting", unusableNote(), [unusableNote()]])
   expect(o.kinds.length).toBe(before)
   fake.release()
   fake.script({ content: "read now" })

@@ -14,7 +14,7 @@ import { HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts
 import type { Office } from "../../../src/server/office.ts"
 import { register } from "../../../src/features/questions/extension.ts"
 import { type Cards, SIDE_END_WAIT_MS } from "../../../src/features/questions/cards.ts"
-import { UNREADABLE_NOTE } from "../../../src/features/chat/session_actor.ts"
+import { unusableNote } from "../../../src/features/chat/session_actor.ts"
 import { CARRIED_NOTE, INTERRUPTED, SENT_BACK } from "../../../src/runtime/questions/format.ts"
 import { FRAMING, firstMessage } from "../../../src/features/questions/seed.ts"
 import { BACK_HINT, SEED_FILE } from "../../../src/features/questions/side.ts"
@@ -766,7 +766,7 @@ test("an answer whose wake fails for connections that can't be read still stands
   const got = await h.office.cards!.answer(q.id, GATE_ANSWER, "option")
   expect(got.status).toBe("answered")
   expect(h.store.getQuestion(q.id)!.status).toBe("answered")
-  expect([status(h, sid), h.store.getSession(sid)!.model_note]).toEqual(["waiting", UNREADABLE_NOTE])
+  expect([status(h, sid), h.store.getSession(sid)!.model_note]).toEqual(["waiting", unusableNote()])
   expect(h.registry.get(sid)).toBeUndefined()
   const before = h.kinds.length
   fs.chmodSync(file, 0o600)

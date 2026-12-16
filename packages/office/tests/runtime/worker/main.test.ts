@@ -622,7 +622,7 @@ test("the stubs of an event drop its values and keep what the office reads", () 
   ])
   expect(eventStubs({ ...call, result: big, error: null })).toEqual([
     { ...call, result: null, error: null },
-    { node_id: "reply" },
+    { node_id: "reply", error: null },
   ])
 })
 
@@ -793,17 +793,18 @@ test("the minimal stub keeps every event field the office reads", () => {
     for (const [, field] of text.matchAll(/\bdata\.([a-z_]+)/g)) read.add(field!)
   }
   expect(read).toContain("node_id")
-  // `failure` keeps its `node_id`, the only part read.
-  expect([...read].filter((field) => field !== "failure" && !READ_KEYS.includes(field))).toEqual([])
+  // `failure` keeps its `node_id`, and `error` that it is null: the only parts read.
+  const inPart = ["failure", "error"]
+  expect([...read].filter((field) => !inPart.includes(field) && !READ_KEYS.includes(field))).toEqual([])
 })
 
-test("the stubs of a model call keep what its charge reads: its usage, model, connection and provider", () => {
+test("the stubs of a model call keep what its charge reads, its usage, model, connection and provider, and that it had no error", () => {
   const usage = { input_tokens: 10, output_tokens: 2, total_tokens: 12 }
   const connection = { name: "work", id: "c-1" }
   const call = { node_id: "reply", n: 1, purpose: "reply", provider: "p", model: "m", connection, usage }
-  expect(eventStubs({ ...call, error: "e".repeat(1000) })).toEqual([
-    { node_id: "reply", usage, model: "m", connection, provider: "p" },
-  ])
+  const kept = { node_id: "reply", usage, model: "m", connection, provider: "p" }
+  expect(eventStubs({ ...call, error: "e".repeat(1000) })).toEqual([kept])
+  expect(eventStubs({ ...call, error: null })).toEqual([{ ...kept, error: null }])
 })
 
 test("an event frame over the frame limit goes without its values", async () => {

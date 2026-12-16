@@ -18,7 +18,7 @@ import {
   memoryNote,
   reboundNote,
   reloginNote,
-  UNREADABLE_NOTE,
+  unusableNote,
   type Wait,
 } from "../../../src/features/chat/session_actor.ts"
 import { MAIN_CHAT } from "../../../src/company/chat_flow.ts"
@@ -2956,7 +2956,7 @@ test("connections busy as the run goes on are tried again twice, a moment apart,
     handlers.exited(worker, 1)
   }
   await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
-  expect(errors(o, sid)).toEqual([UNREADABLE_NOTE])
+  expect(errors(o, sid)).toEqual([unusableNote()])
   expect([status(o, sid), workers.length]).toEqual(["waiting", 3])
   // The run never took the message, so its sender is told, and the TUI keeps the text.
   expect(await reply).toBe("503 cant_wake")
@@ -2973,7 +2973,7 @@ test("connections that can't be read as the run goes on pause the chat with a no
   handlers.error(worker, storeFault(false, true))
   handlers.exited(worker, 1)
   await waitFor(() => errors(o, sid).length === 1 && !actor.hasWorker, { what: "the note" })
-  expect([errors(o, sid), status(o, sid), workers.length]).toEqual([[UNREADABLE_NOTE], "waiting", 1])
+  expect([errors(o, sid), status(o, sid), workers.length]).toEqual([[unusableNote()], "waiting", 1])
   // The owner reads why in the office log, by the error's type and what the store says of itself.
   expect(o.logs.filter((line) => line.includes("can't read the office's connections"))).toEqual([
     expect.stringContaining("(AuthError, damaged)"),
