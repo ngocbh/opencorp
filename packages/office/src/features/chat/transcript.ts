@@ -524,14 +524,17 @@ export class Transcript {
     return [...shown.slice(0, tail), ...never, ...waited]
   }
 
-  /** The messages of session `sessionId`'s chat that its fresh run (`seed`), one of the runs `runIds` its transcript
-   *  shows, doesn't have yet, by their keys: unread where they are, in the run it took over from, in the order sent.
-   *  None when `runIds` ends with that run, which then shows them itself, or the fresh run has all (no `seed`). */
+  /** The messages of session `sessionId`'s chat still to move to its fresh run (`seed`), unread where they are, in the
+   *  run it takes over from, in the order sent: those that the last of `runIds`, the runs its transcript shows, doesn't
+   *  have, by their keys. That is the fresh run, or, before that one has a log, one before it that died before it read
+   *  any. None when `runIds` ends with the run they are in, which then shows them itself, or the fresh run has all (no
+   *  `seed`). */
   unmoved(sessionId: string, runIds: readonly string[], seed: Held["seed"]): Message[] {
-    if (seed === null || !runIds.includes(seed.run_id)) return []
-    if (!safeRunId(seed.from) || !safeRunId(seed.run_id)) return []
+    const last = runIds.at(-1)
+    if (seed === null || last === undefined || last === seed.from || !runIds.includes(seed.from)) return []
+    if (!safeRunId(seed.from) || !safeRunId(last)) return []
     // A background call's note may have moved as its quiet one, under another key.
-    const has = new Set(this.read(seed.run_id).flatMap(({ keys }) => [...keys].map(endOnce)))
+    const has = new Set(this.read(last).flatMap(({ keys }) => [...keys].map(endOnce)))
     const read = this.read(seed.from)
     return read.flatMap(({ sends }) =>
       [...sends.values()]

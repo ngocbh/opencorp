@@ -3,6 +3,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { writeNotesHeld } from "../../../src/features/chat/moves.ts"
 import { reboundNote, type SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { cancelReplaced } from "../../../src/runtime/worker/history.ts"
 import { MESSAGE_MOVED, SEED_GIVEN } from "../../../src/runtime/worker/job.ts"
@@ -740,6 +741,34 @@ test("what Esc held back from a fresh run goes to it though the next message cam
   await fake.waitForRequests(2)
   await chat.actor.prompt("go on")
   fake.release()
+  await allRead()
+})
+
+test.each([
+  "none of them",
+  "the first of them",
+])("messages show once, unread, after an Esc though two fresh runs died before they read one, the first with %s", async (got) => {
+  const { h, sid, cities, chat, restart, allRead } = await escaped(REPLIES)
+  const close = () => chat.actor.close()
+  const killed = got === "none of them" ? killStarted(h, close) : killReading(h, cities[0]!, close, false)
+  await restart()
+  await waitFor(killed, { what: "the fresh run to stop" })
+  await restart()
+  // The next one's worker dies before it makes its log, as the office stops with an Esc.
+  const spawn = h.registry.spawn.bind(h.registry)
+  h.registry.spawn = async (...args) => {
+    const worker = await spawn(...args)
+    process.kill(-worker.pgid, "SIGKILL")
+    close()
+    return worker
+  }
+  await chat.actor.prompt("early").catch(() => {})
+  h.registry.spawn = spawn
+  writeNotesHeld(h.office.paths.sessionDir(sid), true)
+  await restart()
+  expect(fs.existsSync(runLog(h, sid))).toBe(false)
+  expect(await states(h, sid)).toEqual(["rome", ...cities].map((text, n) => [text, n === 0 ? "read" : "unread"]))
+  await chat.actor.prompt("go on")
   await allRead()
 })
 
