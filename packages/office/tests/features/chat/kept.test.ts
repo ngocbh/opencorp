@@ -702,6 +702,13 @@ async function escaped(
   }
   first.close()
   cut(h, sid, change)
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "its worker to exit" })
+  // Its next turn may have read the cities before that: the log then loses it, as `killReading` gives the fresh run
+  // one without it.
+  const lines = fs.readFileSync(runLog(h, sid), "utf8").split("\n")
+  const esc = lines.findIndex((line) => line.includes('"interrupted"'))
+  const took = lines.findIndex((line, n) => n > esc && line.includes('"node_succeeded"') && line.includes("/heard"))
+  if (took > 0) fs.writeFileSync(runLog(h, sid), `${lines.slice(0, took).join("\n")}\n`)
   /** Sees that each message was read once, the queued ones in order; the next message may be read ahead of them. */
   const allRead = async () => {
     await waitFor(() => read(fake, [...cities, "go on"]).every((n) => n === 1), { what: "the reply" })
