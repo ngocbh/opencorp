@@ -153,6 +153,9 @@ export type Seed = z.output<typeof Seed>
  *  couldn't be delivered). */
 export const MESSAGE_MOVED = "message_moved"
 
+/** The event a worker sends once the fresh run has all it was to carry from the replaced one, with no data. */
+export const SEED_GIVEN = "seed_given"
+
 /**
  * What one worker runs: a flow from a pinned company worktree, and how to run it.
  *

@@ -63,11 +63,11 @@ const HARMLESS_FAILURES: ReadonlySet<unknown> = new Set([
 ])
 
 /** The failed reply in a row that leaves out what was sent since the last one that didn't fail, whatever its code: a
- *  provider may give a code above for a message it refuses. So fewer turns than this are ever kept unanswered, which
- *  must stay within the turns a fold leaves alone (`keep` of `compact_history.yaml`, 4), or one could be folded away. */
+ *  provider may give a code above for a message it refuses. So fewer turns than this are ever kept unanswered, and
+ *  a fold leaves the last four alone (`keep` of `compact_history.yaml`): raise this past that, and it folds one away. */
 const MAX_TRIES = 3
 
-/** The text of the message yian ends a turn that Esc stopped with (its `INTERRUPTED_MARKER`, which it doesn't export). */
+/** The text of yian's last message of a turn that Esc stopped (its `INTERRUPTED_MARKER`, which it doesn't export). */
 const INTERRUPTED = "[interrupted by the user]"
 
 /** yian's fixed START id: the commit under this key holds the run's inputs, and a send commits under

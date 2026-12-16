@@ -4044,10 +4044,13 @@ test("a message held for the fresh run of a failed reply reaches the next run wh
   expect(fresh.job.kind).toBe("chat")
   const [send] = fresh.job.deliver
   expect(send).toMatchObject({ op: "send" })
-  // Gone before it took the message: the message its caller heard was queued goes to the retry.
+  // Gone before it said it has what the failed run left: another fresh run gets that, and the message its caller heard
+  // was queued.
   fresh.handlers.exited(fresh.worker, 1)
   await waitFor(() => workers.length === 3, { what: "the retry" })
-  expect(workers[2]!.job).toMatchObject({ kind: "advance", run_id: actor.runId, deliver: [send] })
+  expect(actor.runId).not.toBe(fresh.job.run_id)
+  const { seed } = fresh.job as { seed?: object }
+  expect(workers[2]!.job).toMatchObject({ kind: "chat", run_id: actor.runId, seed, deliver: [send] })
 })
 
 test("a held fresh run that cant start after the raise fails the session", async () => {

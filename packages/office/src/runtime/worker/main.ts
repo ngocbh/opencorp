@@ -55,6 +55,7 @@ import {
   type Job,
   MESSAGE_MOVED,
   parseJob,
+  SEED_GIVEN,
   SignersFrame,
   STOP_REASON,
   type WorkerEnv,
@@ -890,13 +891,13 @@ async function serveJob(
  *  of each background call the replacement stops go to the fresh run first, as moved deliveries, each that replaces a
  *  message of the replaced run followed by a `message_moved` event naming that run, its seq there and its seq in the
  *  fresh run (null when it couldn't be delivered), or with `seed.hold` only after the run call, which then rests at its
- *  turn; with `seed.cancel` that run is cancelled when it hasn't finished. An advance job applies the deliveries the
- *  run can take now, then moves the run on from its log with yian's `advance` (or, with `advance: false`, only
- *  delivers); when yian refuses the advance before appending anything, the fields are `{status: "not_resumed", run_id,
- *  error_type}`, with a refused rebind's `rebind_refused` code, and the deliveries still held are refused
- *  `not_started`; so are they when the run's log is gone or can't be read, with `unreadable: true`, and when it ends
- *  inside its run start, with `error_type: "unstarted"` and `unreadable: true`. Either way, the office's gate decides
- *  each tool call the run's agents make before it runs (`gateHook`). */
+ *  turn, and a `seed_given` event once it has them all; with `seed.cancel` that run is cancelled when it hasn't
+ *  finished. An advance job applies the deliveries the run can take now, then moves the run on from its log with yian's
+ *  `advance` (or, with `advance: false`, only delivers); when yian refuses the advance before appending anything, the
+ *  fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's `rebind_refused` code, and the
+ *  deliveries still held are refused `not_started`; so are they when the run's log is gone or can't be read, with
+ *  `unreadable: true`, and when it ends inside its run start, with `error_type: "unstarted"` and `unreadable: true`.
+ *  Either way, the office's gate decides each tool call the run's agents make before it runs (`gateHook`). */
 async function runJob(
   job: Job,
   channel: Channel,
@@ -1019,7 +1020,10 @@ async function runJob(
       // nothing.
       const replaced = path.basename(path.dirname(job.seed.log))
       const copies = new Map(seeded.unread.map(({ from }, n) => [`moved-${n}`, from]))
-      move = () =>
+      let left = copies.size
+      const given = () => void channel.send({ type: "event", name: SEED_GIVEN, data: {} }).catch(() => {})
+      move = () => {
+        if (left === 0) given()
         deliveries.pushFront(
           seeded.unread.map(({ inbox, message, key, by }, n) => ({
             id: `moved-${n}`,
@@ -1032,12 +1036,14 @@ async function runJob(
           })),
           // The office shows each moved message under its new seq in place of its copy in the replaced run.
           (delivery, seq) => {
+            if (seq !== null && --left === 0) given()
             const from = copies.get(delivery.id)!
             if (from === null) return
             const data = { run_id: replaced, from, seq }
             channel.send({ type: "event", name: MESSAGE_MOVED, data }).catch(() => {})
           },
         )
+      }
     }
     const held = job.seed?.hold === true
     if (answers && !held) {

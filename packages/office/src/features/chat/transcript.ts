@@ -460,8 +460,8 @@ export class Transcript {
   /** The seq of each take the turns of the run `runId` made, in order, read on from its log. */
   takes(runId: string): number[] {
     const read = safeRunId(runId) ? this.read(runId) : []
-    return read.flatMap((fold) =>
-      fold.items.flatMap((item) => (item.kind === "take" && item.events.length > 0 ? [fold.read.get(item.events[0]!)!] : [])),
+    return read.flatMap(({ items, read: reader }) =>
+      items.flatMap((item) => (item.kind === "take" && item.events.length > 0 ? [reader.get(item.events[0]!)!] : [])),
     )
   }
 
