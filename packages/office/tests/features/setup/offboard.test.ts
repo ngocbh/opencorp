@@ -20,7 +20,7 @@ import { CHECKOUT } from "../../../src/util/checkout.ts"
 import { type Env, which } from "../../../src/util/env.ts"
 import { git } from "../../company/helpers.ts"
 import { shortDir, tempDir } from "../../helpers.ts"
-import { daemonHost, killedAtEnd, makeHost, Runner, Script } from "./helpers.ts"
+import { daemonHost, killedAtEnd, makeHost, Runner, Script, slowDaemon } from "./helpers.ts"
 import { ownerEnv } from "../../../src/testing/office.ts"
 
 /** An office's folders. */
@@ -117,6 +117,17 @@ test("offboard removes the device and the office but keeps a company with no rem
   expect(fs.readdirSync(paths.home).sort()).toEqual(["company"])
   expect(git(paths.company, "worktree", "list").split("\n")).toHaveLength(1)
   expect(ask.seen).toContain(`Kept the company repo at ${paths.company}: it has no remote, so this is its only copy.`)
+}, 30_000)
+
+test("a slow offboard says that the office is still stopping", async () => {
+  const dir = tempDir()
+  const paths = await office(path.join(dir, "home"))
+  await slowDaemon(paths.home)
+  const ask = new Script()
+  await offboard(paths.home, ask, { yes: true, host: makeHost(dir, new Runner()), environ: gitOnly(dir) })
+  expect(ask.seen.filter((line) => line.includes("still stopping"))).toEqual([
+    "The office is still stopping; after 85s it's killed.",
+  ])
 }, 30_000)
 
 test("offboard deletes a pushed company and then the empty home", async () => {

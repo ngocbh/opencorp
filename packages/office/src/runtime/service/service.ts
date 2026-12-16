@@ -596,6 +596,7 @@ export async function uninstall(
   host: Host,
   timeoutMs = fallback.STOP_TIMEOUT_MS,
   lookup?: Lookup,
+  say?: fallback.Say,
 ): Promise<string[]> {
   lookup ??= await findDaemon(launch, host)
   const recorded = recordedMode(launch)
@@ -606,8 +607,8 @@ export async function uninstall(
   if (recorded === "tmux" || host.which("tmux")) done.push(await fallback.stopTmux(launch, host))
   // The lookup can be from before a manager restarted the daemon; the pidfile then names the new one.
   const stopped =
-    (await fallback.stopProcess(launch, { timeoutMs, found: lookup.daemon })) ??
-    (await fallback.stopProcess(launch, { timeoutMs }))
+    (await fallback.stopProcess(launch, { timeoutMs, found: lookup.daemon, say })) ??
+    (await fallback.stopProcess(launch, { timeoutMs, say }))
   if (stopped) done.push(`${recorded ?? "started by hand"}: ${stopped.line}`)
   fs.rmSync(path.join(launch.office, "install.json"), { force: true })
   await waitStopped(launch, host, lookup, stopped !== null)
@@ -690,10 +691,11 @@ export async function stop(
   host: Host,
   timeoutMs = fallback.STOP_TIMEOUT_MS,
   lookup?: Lookup,
+  say?: fallback.Say,
 ): Promise<Stopped> {
   lookup ??= await findDaemon(launch, host)
   const answered = await host.answers(launch.socket)
-  const done = await fallback.stopProcess(launch, { timeoutMs, found: lookup.daemon })
+  const done = await fallback.stopProcess(launch, { timeoutMs, found: lookup.daemon, say })
   const mode = recordedMode(launch)
   const session = mode === "tmux" ? await fallback.stopTmux(launch, host) : null
   // Best effort: the daemon is usually stopped by now, and a unit systemd doesn't know has nothing to restart.
@@ -720,9 +722,10 @@ export async function restart(
   host: Host,
   timeoutMs = fallback.STOP_TIMEOUT_MS,
   lookup?: Lookup,
+  say?: fallback.Say,
 ): Promise<Installed & { stopped: number | null }> {
   lookup ??= await findDaemon(launch, host)
-  const stopped = await fallback.stopProcess(launch, { timeoutMs, found: lookup.daemon })
+  const stopped = await fallback.stopProcess(launch, { timeoutMs, found: lookup.daemon, say })
   if (recordedMode(launch) === "tmux") await fallback.stopTmux(launch, host)
   await waitStopped(launch, host, lookup, stopped !== null)
   return { ...(await start(launch, host)), stopped: stopped?.pid ?? null }

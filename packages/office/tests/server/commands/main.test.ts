@@ -25,10 +25,10 @@ import { OfficePaths } from "../../../src/util/home.ts"
 import { fakeLlm } from "../../features/chat/helpers.ts"
 import { git } from "../../company/helpers.ts"
 import { shortDir, tempDir } from "../../helpers.ts"
-import { daemonHost, killedAtEnd, makeHost, NO_LISTING, Runner, SRC, standIn } from "../../features/setup/helpers.ts"
+import { daemonHost, killedAtEnd, makeHost, NO_LISTING, Runner, slowDaemon, SRC, standIn } from "../../features/setup/helpers.ts"
 import { ownerEnv } from "../../../src/testing/office.ts"
 
-// onTestFinished hooks inherit it, and a daemon's stop can take 25 s plus a SIGKILL.
+// onTestFinished hooks inherit it, and a daemon's stop can take 20 s.
 setDefaultTimeout(30_000)
 
 /** A Writable that keeps what is written. */
@@ -394,6 +394,17 @@ test("stopping an office that isnt running says so and is exit 0", async () => {
   expect(s.out()).toBe("The office isn't running.\n")
 })
 
+test.each(["stop", "restart"])("a slow %s says that the office is still stopping", async (command) => {
+  const dir = tempDir()
+  const { s, home, real } = await heldHome(dir, 0)
+  const pid = await slowDaemon(real)
+  await main([command, "--home", home], s)
+  expect(s.out().split("\n").filter((line) => line.includes("still stopping"))).toEqual([
+    "The office is still stopping; after 85s it's killed.",
+  ])
+  if (command === "stop") expect(s.out()).toContain(`it's killed.\nStopped the office (pid ${pid}).\n`)
+})
+
 test("restart of a running office without a company points at stop", async () => {
   const dir = tempDir()
   const home = path.join(dir, "home")
@@ -420,12 +431,12 @@ test("after a stop the next steps follow the service and whether it was killed",
   ])
   expect(afterStop("background", false)).toEqual(["`opencorp start` starts it again."])
   expect(afterStop("launchd", true)[1]).toBe(
-    "It didn't stop within 25s and was killed; launchd may start it again in about 10s; run `opencorp stop` again" +
+    "It didn't stop within 85s and was killed; launchd may start it again in about 10s; run `opencorp stop` again" +
       " if it does.",
   )
   expect(afterStop("systemd", true)).toEqual([
     "systemd starts it again at your next login (or boot, with lingering on); `opencorp start` starts it now.",
-    "It didn't stop within 25s and was killed.",
+    "It didn't stop within 85s and was killed.",
   ])
 })
 

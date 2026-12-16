@@ -5,6 +5,7 @@ import type net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { inspect } from "node:util"
+import { REFRESH_LIMIT_MS } from "@ngocbh/yian/llm_clients"
 import { killGroup, startTime } from "../../util/proc.ts"
 import { selfCommand, selfSpawnEnv } from "../../platform.ts"
 import type { Store } from "../store/store.ts"
@@ -41,7 +42,7 @@ export class RegistryClosed extends Error {
   }
 }
 
-/** How long, in ms, a worker has to exit after its channel closes, before its group is killed. */
+/** How long, in ms, a worker that refreshes no token has to exit after its channel closes, before its group is killed. */
 export const EXIT_GRACE_MS = 5000
 
 /** How many workers an office keeps parked at most: each is an idle Bun process holding its run, about 280 MiB of
@@ -120,6 +121,8 @@ export class Worker implements JobWorker {
   #between = false
   /** Whether it sent `parked`, and no `next` has started a job since. */
   #parked = false
+  /** When the refresh of a subscription's token under way must be over, on `performance.now()`'s clock; 0 when none is. */
+  #refreshOver = 0
 
   /** A worker over `child`, a process `spawnProcess` started, and the office's `channel` to it. Build it in the
    *  spawn's tick, before the child's `exit` can be emitted: an `exit` listener added after the event never fires.
@@ -187,6 +190,24 @@ export class Worker implements JobWorker {
     if (this.#killed || this.#child.exitCode !== null || this.#child.signalCode !== null) return
     this.#killed = true
     killGroup(this.pgid)
+  }
+
+  /**
+   * Ends a worker asked to stop: waits up to `ms` for it to go, then closes its channel, kills its group and waits up
+   * to `ms` again. One refreshing a subscription's token isn't killed then, as the old token may no longer work: its
+   * channel closed, it exits once the new one is saved, and is killed if the refresh outlasts `REFRESH_LIMIT_MS`.
+   */
+  async end(ms: number): Promise<void> {
+    if ((await this.wait(ms)) !== null) return
+    const refreshing = this.#refreshOver > performance.now()
+    this.closeChannel()
+    if (!refreshing) this.kill()
+    await this.wait(refreshing ? this.#exitGrace + ms : ms)
+  }
+
+  /** How long, in ms, it has to exit once its channel closes: `EXIT_GRACE_MS`, or until its refresh must be over. */
+  get #exitGrace(): number {
+    return Math.max(EXIT_GRACE_MS, this.#refreshOver - performance.now())
   }
 
   /** Whether the worker is parked: it kept its last job's process and runs nothing until `next`. */
@@ -276,8 +297,8 @@ export class Worker implements JobWorker {
   }
 
   /** The return code once the worker is gone and `handlers.exited` has run (or `abandon` has); null if that takes
-   *  longer than `ms`. */
-  async wait(ms = 30_000): Promise<number | null> {
+   *  longer than `ms` (by default longer than one whose channel closed lives, refreshing a token or not). */
+  async wait(ms = REFRESH_LIMIT_MS + 30_000): Promise<number | null> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const timedOut = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), ms)))
     try {
@@ -339,6 +360,8 @@ export class Worker implements JobWorker {
         // the end of stream and exits.
         this.channel.closeSend()
       }
+    } else if (kind === "refreshing") {
+      this.#refreshOver = frame.out === true ? performance.now() + REFRESH_LIMIT_MS : 0
     } else if (kind === "parked") {
       this.#parked = true
       this.#notify(kind, () => this.handlers.parked(this))
@@ -356,7 +379,7 @@ export class Worker implements JobWorker {
       let timer: ReturnType<typeof setTimeout> | undefined
       const exited = await Promise.race([
         this.#exit.then(() => true),
-        new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), EXIT_GRACE_MS))),
+        new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), this.#exitGrace))),
       ])
       clearTimeout(timer)
       if (!exited) this.kill()
@@ -531,8 +554,8 @@ export class WorkerRegistry implements WorkerPool {
     return this.#workers.get(sessionId)
   }
 
-  /** Stops the session's worker: asks its run to stop, and after `ms` closes its channel and kills its group, then
-   *  waits up to `ms` again. Returns its return code (null if it outlived both waits, or the session has none). */
+  /** Stops the session's worker: asks its run to stop, then ends it (`Worker.end`). Returns its return code (null if
+   *  it outlived that, or the session has none). */
   async close(sessionId: string, ms = 5000): Promise<number | null> {
     const worker = this.#workers.get(sessionId)
     if (worker === undefined) return null
@@ -551,13 +574,7 @@ export class WorkerRegistry implements WorkerPool {
   async #stop(workers: Worker[], ms: number, detach = false): Promise<void> {
     // Not awaited: a worker that stopped reading never takes the frame, and must not hold up the others.
     for (const worker of workers) void (detach ? worker.detach() : worker.stop()).catch(() => {})
-    const codes = await Promise.all(workers.map((worker) => worker.wait(ms)))
-    const running = workers.filter((_, i) => codes[i] === null)
-    for (const worker of running) {
-      worker.closeChannel()
-      worker.kill()
-    }
-    await Promise.all(running.map((worker) => worker.wait(ms)))
+    await Promise.all(workers.map((worker) => worker.end(ms)))
   }
 
   #exited(worker: Worker): void {

@@ -7,6 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { inspect } from "node:util"
 import type { MemoryBase } from "@ngocbh/yian"
+import { ConnectionStore, OAuthCredentials, REFRESH_LIMIT_MS } from "@ngocbh/yian/llm_clients"
 import { inspectRun } from "@ngocbh/yian/run"
 import { expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { args, killGroup, sameProcess, startTime } from "../../../src/util/proc.ts"
@@ -23,6 +24,7 @@ import {
   spawnProcess,
   Worker,
   WorkerExists,
+  type WorkerRegistry,
   workerEnv,
 } from "../../../src/runtime/worker/spawn.ts"
 import { fakeLlm } from "../../features/chat/helpers.ts"
@@ -38,6 +40,7 @@ import {
   officeEnd,
   Pending,
   profileMemory,
+  recordFrames,
   Recorder,
   runWorker,
   waitsOf,
@@ -47,6 +50,7 @@ import {
 setDefaultTimeout(60_000)
 
 const CHANNEL_URL = new URL("../../../src/runtime/worker/channel.ts", import.meta.url).href
+const MAIN_URL = new URL("../../../src/runtime/worker/main.ts", import.meta.url).href
 const BUN_FLAGS = ["--no-install", "--no-env-file", "--config=/dev/null"]
 // A frame whose body is `[]`: JSON, but not an object.
 const BAD_FRAME = "Buffer.from([0, 0, 0, 2, 0x5b, 0x5d])"
@@ -360,6 +364,75 @@ test("a worker that keeps running after its channel closes is killed after the g
   expect(await worker.wait(15_000)).toBe(-9)
   expect(performance.now() - began).toBeGreaterThanOrEqual(4500)
   expect(lines).toEqual([["WARNING", BAD_FRAME_LINE]])
+})
+
+/** A worker of `registry` for session `id` whose `check` job refreshes a saved subscription's token, the sign-in server
+ *  answering after `ms`; resolves once it asked. `saved()` is the token in the store. */
+async function refreshingWorker(id: string, ms: number): Promise<{ registry: WorkerRegistry; worker: Worker; saved: () => readonly string[] }> {
+  const file = path.join(tempDir(), "auth.json")
+  const store = new ConnectionStore(file)
+  const credentials = new OAuthCredentials({ accessToken: "old-access", refreshToken: "old-refresh", expiresAt: 1, accountId: "a" })
+  const { connection } = await store.add("work", { provider: "openai", credentials, model: "gpt-5" })
+  const asked = `${file}.asked`
+  const registry = makeRegistry(openStore(), {
+    spawn: () =>
+      script(`
+        import { ConnectionStore, OAuthCredentials } from "${import.meta.resolve("@ngocbh/yian/llm_clients")}"
+        import { main } from "${MAIN_URL}"
+        const refresh = async () => {
+          fs.writeFileSync(${JSON.stringify(asked)}, "")
+          await Bun.sleep(${ms})
+          return new OAuthCredentials({ accessToken: "new-access", refreshToken: "new-refresh", expiresAt: 4e9, accountId: "a" })
+        }
+        const check = async () => {
+          await new ConnectionStore(${JSON.stringify(file)}).credentials("${connection.id}", { name: "work", refresh })
+          return null
+        }
+        await main([], {}, { check, classify: check })
+      `),
+  })
+  const worker = await registry.spawn(makeJob(base(), undefined, { kind: "check", session_id: id }), tempDir(), new Recorder())
+  await waitFor(() => fs.existsSync(asked), { what: "the refresh" })
+  return { registry, worker, saved: () => store.secrets(connection.id) }
+}
+
+test("a worker refreshing a sign-in's token is let live until the new one is saved, longer than any other is", async () => {
+  const [stopped, closed] = await Promise.all([refreshingWorker("s1", 6500), refreshingWorker("s2", 6500)])
+  const closing = stopped.registry.close("s1", 200)
+  closed.worker.closeChannel()
+  expect([await closing, await closed.worker.wait(15_000)]).toEqual([EXIT_ORPHANED, EXIT_ORPHANED])
+  for (const { saved } of [stopped, closed]) expect(saved()).toEqual(expect.arrayContaining(["new-access", "new-refresh"]))
+})
+
+test("a worker told to end by SIGTERM, as systemd does with the office's unit, saves the new token first", async () => {
+  const { worker, saved } = await refreshingWorker("s1", 1000)
+  process.kill(worker.pid, "SIGTERM")
+  expect(await worker.wait(15_000)).toBe(EXIT_ORPHANED)
+  expect(saved()).toEqual(expect.arrayContaining(["new-access", "new-refresh"]))
+})
+
+test("a worker that outlives its refresh is killed at the refresh's limit, or at once when the refresh is over", async () => {
+  const hung = (...out: boolean[]) =>
+    script(`
+      const channel = fdChannel(3)
+      for (const out of ${JSON.stringify(out)}) await channel.send({ type: "refreshing", out })
+      setTimeout(() => {}, 60_000)
+    `)
+  const frames = recordFrames()
+  const registry = makeRegistry(openStore(), { spawn: (dir) => (path.basename(dir) === "s1" ? hung(true) : hung(true, false)) })
+  for (const id of ["s1", "s2"]) await registry.spawn(makeJob(base(), undefined, { session_id: id }), path.join(tempDir(), id), new Recorder())
+  await waitFor(() => frames.filter((frame) => frame.includes('"refreshing"')).length === 3, { what: "the frames" })
+  // All but the refresh's last 6 s have passed.
+  const now = performance.now.bind(performance)
+  const clock = spyOn(performance, "now").mockImplementation(() => now() + REFRESH_LIMIT_MS - 6000)
+  onTestFinished(() => clock.mockRestore())
+  const began = Date.now()
+  const took = (id: string) => registry.close(id, 200).then((code) => [code, Date.now() - began] as const)
+  const [[out, outMs], [over, overMs]] = await Promise.all([took("s1"), took("s2")])
+  expect([out, over]).toEqual([-9, -9])
+  expect(overMs).toBeLessThan(2000)
+  expect(outMs).toBeGreaterThan(5000)
+  expect(outMs).toBeLessThan(8000)
 })
 
 test("a workers group is killed as soon as its leader exits", async () => {

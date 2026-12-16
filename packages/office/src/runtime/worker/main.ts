@@ -39,6 +39,7 @@ import {
   ConnectionUnavailable,
   type ConnectionUnavailableReason,
   isStorageError,
+  onRefreshes,
   waitForRefreshes,
 } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
@@ -1258,7 +1259,12 @@ export async function main(_argv: string[], env: WorkerEnv, handlers: JobHandler
   // `process.exit`, not a return: a read blocked on fd 3 would keep the event loop alive. Each exit first lets a
   // subscription's refresh under way save its token (at most a minute): the old one may already be revoked.
   const exit = (c: number) => void waitForRefreshes().finally(() => process.exit(c))
-  const code = await serve(fdChannel(3), { env, exit, handlers })
+  // systemd sends it to every process of the office's unit at once.
+  process.on("SIGTERM", () => exit(EXIT_ORPHANED))
+  const channel = fdChannel(3)
+  // The office kills no worker while a refresh is out (`Worker.end`).
+  onRefreshes((out) => void channel.send({ type: "refreshing", out }).catch(() => {}))
+  const code = await serve(channel, { env, exit, handlers })
   // Every exit detaches: a background call still open re-attaches at the run's next advance, as after a crash.
   await disposeBackground().catch(() => {})
   await waitForRefreshes()

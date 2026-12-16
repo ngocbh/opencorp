@@ -2,13 +2,15 @@
  *  chats for init's interview.
  *  Tests never run a real service tool: every install test passes a `makeHost` host, whose `run` is a `Runner`. */
 import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process"
+import fs from "node:fs"
 import path from "node:path"
-import { expect, onTestFinished } from "bun:test"
+import { expect, onTestFinished, spyOn } from "bun:test"
 import { OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import type { Draft } from "../../../src/company/draft.ts"
 import { dontAskRefusal } from "../../../src/runtime/permissions/policy.ts"
 import type { BuiltinSession, CardAnswer, SessionBinding } from "../../../src/runtime/sessions/builtin.ts"
 import { LocalHost } from "../../../src/server/local/host.ts"
+import * as fallback from "../../../src/runtime/service/fallback.ts"
 import { type Completed, type Host, type Launch, launch, officeAnswers } from "../../../src/runtime/service/launch.ts"
 import type { InterviewChat } from "../../../src/features/setup/interview.ts"
 import type { Listers, SubscriptionAuth } from "../../../src/features/setup/onboard.ts"
@@ -39,6 +41,18 @@ export class Runner {
     }
     return { code: 0, stdout: "", stderr: "" }
   }
+}
+
+/** A daemon of the office at `home` (a real path) that takes 0.3 s to stop, as its pidfile names it, every stop in this
+ *  test saying at once that it still waits. */
+export async function slowDaemon(home: string): Promise<number> {
+  const stop = fallback.stopProcess
+  const spy = spyOn(fallback, "stopProcess").mockImplementation((launch, options) => stop(launch, { ...options, slowMs: 0 }))
+  onTestFinished(() => spy.mockRestore())
+  const group = startGroup(`trap 'sleep 0.3; exit 0' TERM; echo ready; while :; do sleep 0.05; done; : daemon --home ${home}`)
+  await group.line()
+  fs.writeFileSync(path.join(home, "office", "office.pid"), `${group.pid}\n`)
+  return group.pid
 }
 
 /** A host whose home is `dir` and whose commands go to `runner` (a `Runner`, or any stand-in with its `run`);
