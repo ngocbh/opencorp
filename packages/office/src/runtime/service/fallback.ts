@@ -3,6 +3,7 @@ import type { ChildProcess } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import { REFRESH_LIMIT_MS } from "@ngocbh/yian/llm_clients"
 import { makeOfficeDir } from "../../util/sockets.ts"
 import { which } from "../../util/env.ts"
 import { strerror } from "../../util/errors.ts"
@@ -208,9 +209,10 @@ export function verify(pid: number, launch: Launch, ps: string): { pid: number; 
   return isDaemonLine(args(pid, ps), launch.home) ? { pid, started } : null
 }
 
-/** How long a stop waits after SIGTERM before SIGKILL: the daemon's worst-case stop is about 20 s, and its store
- *  must close cleanly. */
-export const STOP_TIMEOUT_MS = 25_000
+/** How long a stop waits after SIGTERM before SIGKILL: the daemon's worst-case stop is about 20 s, or a minute more
+ *  when a subscription's token is being refreshed, there or in a worker (`Worker.end`), and its store must close
+ *  cleanly. */
+export const STOP_TIMEOUT_MS = 25_000 + REFRESH_LIMIT_MS
 
 /** Stops the office's daemon with SIGTERM, then SIGKILL after `timeoutMs`; says which pid it stopped, how, and
  *  whether it took SIGKILL, or null if none runs. The daemon is `found` when given (a pid already verified, or null

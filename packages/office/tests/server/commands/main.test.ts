@@ -28,7 +28,7 @@ import { shortDir, tempDir } from "../../helpers.ts"
 import { daemonHost, killedAtEnd, makeHost, NO_LISTING, Runner, SRC, standIn } from "../../features/setup/helpers.ts"
 import { ownerEnv } from "../../../src/testing/office.ts"
 
-// onTestFinished hooks inherit it, and a daemon's stop can take 25 s plus a SIGKILL.
+// onTestFinished hooks inherit it, and a daemon's stop can take 20 s.
 setDefaultTimeout(30_000)
 
 /** A Writable that keeps what is written. */
@@ -420,12 +420,12 @@ test("after a stop the next steps follow the service and whether it was killed",
   ])
   expect(afterStop("background", false)).toEqual(["`opencorp start` starts it again."])
   expect(afterStop("launchd", true)[1]).toBe(
-    "It didn't stop within 25s and was killed; launchd may start it again in about 10s; run `opencorp stop` again" +
+    "It didn't stop within 85s and was killed; launchd may start it again in about 10s; run `opencorp stop` again" +
       " if it does.",
   )
   expect(afterStop("systemd", true)).toEqual([
     "systemd starts it again at your next login (or boot, with lingering on); `opencorp start` starts it now.",
-    "It didn't stop within 25s and was killed.",
+    "It didn't stop within 85s and was killed.",
   ])
 })
 
