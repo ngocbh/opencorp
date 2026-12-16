@@ -1066,8 +1066,9 @@ async function runJob(
     }
     if (status !== "running") {
       // A waiting run reads its deliveries when it wakes, and an ended one refuses them; no RunResumed comes. Offline,
-      // an interrupt names the agents a stopped run left in flight on its inbox, which stop when they run again, and
-      // one that never made its call asks for no connection: so an Esc frees a turn stuck on a login that is gone.
+      // an interrupt names the agents a stopped run left in flight on its inbox, which stop when they run again and
+      // ask for no connection, whether or not they called their model: so an Esc frees a turn stuck on a login that
+      // is gone.
       deliveries.open()
       await deliveries.drained()
     }

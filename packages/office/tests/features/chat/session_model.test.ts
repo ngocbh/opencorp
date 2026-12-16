@@ -807,6 +807,27 @@ test("after a restart, a fault on the connection its run started on moves the ch
   expect(fake.requests().at(-1)!.model).toBe("stub-5")
 })
 
+test("Esc ends a reply whose connection was removed after its model call, and the next turn runs on the one switched to, in the same run", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { connections: { second: "stub-2", third: "stub-3" } })
+  fake.script({ content: "on two" }, ASK_QUESTION, { content: "on three" })
+  const s = await start(h, { connection: "second" })
+  expect(await tell(h, s.id, "first-turn-text")).toBe("on two")
+  await h.harness.prompt(s.id, "stuck-turn-text")
+  const q = await card(h, s.id, "ask_question")
+  await h.office.connections.remove("second")
+  await h.harness.interrupt(s.id)
+  await waitFor(() => texts(h, s.id).at(-1) === "[interrupted]" && status(h, s.id) === "idle", { what: "the turn's end" })
+  expect([h.store.getQuestion(q.id)!.status, h.store.getSession(s.id)!.run_ids.length]).toEqual(["consumed", 1])
+  await h.harness.setModel(s.id, "third", "stub-3")
+  expect(await tell(h, s.id, "b")).toBe("on three")
+  // The ended reply called no model again, on any connection.
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub-2", "stub-2", "stub-3"])
+  const asked = JSON.stringify(fake.requests().at(-1)!.messages)
+  for (const text of ["first-turn-text", "stuck-turn-text"]) expect(asked).toContain(text)
+  expect([h.store.getSession(s.id)!.run_ids.length, errors(h, s.id)]).toEqual([1, []])
+})
+
 test("only a chat's people switch its model: anyone else is refused, and nothing of the chat changes", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" }, files: LAN })

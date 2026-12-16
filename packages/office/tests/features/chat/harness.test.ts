@@ -2552,6 +2552,50 @@ test("esc during a fold stops it at once: the summary and the history stay as th
   expect(summary).toEndWith('"SUMMARY"')
 })
 
+test("esc on a fold whose connection was removed after it called its model ends the turn, though its worker died; the next turn and its fold run on the connection switched to, in the same run", async () => {
+  const fake = await fakeLlm()
+  // The fold's first call is cut short, which Yian records and tries again.
+  const cut = { match: SUMMARIZER, content: "S", cut: true } as const
+  fake.script(...OKS, cut, { match: SUMMARIZER, content: "S", hold: true }, { match: SUMMARIZER, content: "SUMMARY" }, {
+    content: "Back.",
+  })
+  const h = await makeHarness(fake, { connections: { second: "stub-2", third: "stub-3" } })
+  const { id } = await start(h, { connection: "second" })
+  await longTurns(h, id, 5)
+  await h.harness.prompt(id, "sixth")
+  await fake.waitForRequests(7, 30_000)
+  await folding(h, id)
+  await h.office.connections.remove("second")
+  // The worker dies with Esc's interrupts unread, so the next one, which can't have the connection, gets them.
+  const worker = h.registry.get(id)!
+  const delivered = spyOn(worker, "deliver")
+  process.kill(-worker.pgid, "SIGSTOP")
+  const esc = h.harness.interrupt(id)
+  await waitFor(() => delivered.mock.calls.length === 2, { what: "Esc's interrupts" })
+  process.kill(-worker.pgid, "SIGKILL")
+  await esc
+  await waitFor(() => same(texts(h, id).slice(-1), ["[interrupted]"]) && status(h, id) === "idle", {
+    what: "the turn's end",
+  })
+  const ended = (kind: string) =>
+    [...iterRunRecords(runLog(h, id), { kinds: ["node_step"] })].flatMap(({ nodeId, envelope }) => {
+      const { step } = envelope.record as unknown as { step: { kind: string } }
+      return step.kind === kind ? [nodeId] : []
+    })
+  // The fold had called its model, and ended on the interrupt; the reply never started its own.
+  const fold = "chat#5/context/compacted/folded/summarize"
+  expect(ended("model_call").filter((node) => node === fold)).toHaveLength(1)
+  expect(ended("interrupted")).toContain(fold)
+  expect(fake.requests()).toHaveLength(7)
+  await h.harness.setModel(id, "third", "stub-3")
+  await h.harness.prompt(id, "again")
+  await waitFor(() => same(texts(h, id).slice(-1), ["Back."]) && status(h, id) === "idle", { what: "the next reply" })
+  expect(fake.requests().slice(7).map((request) => request.model)).toEqual(["stub-3", "stub-3"])
+  // Nothing was folded: the next turn's fold reads the first turn again.
+  expect(JSON.stringify(fake.requests()[7]!.messages)).toContain("p0")
+  expect([h.store.getSession(id)!.run_ids.length, errors(h, id)]).toEqual([1, []])
+})
+
 test("end during a fold ends without a reply call", async () => {
   const fake = await fakeLlm()
   fake.script(...OKS, { match: SUMMARIZER, content: "S", hold: true }, { content: "spare" })
