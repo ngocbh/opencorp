@@ -87,10 +87,10 @@ const INBOXES: ReadonlySet<string> = new Set(SEND_KEYS.values())
  * The messages of a turn cut off with the run are kept as the history's last turn, so nothing answers them until a
  * person speaks: a reply that always fails would else be tried again and again, each time at a cost. With `cut`
  * `answer` they go to the fresh run as sends instead, which answers them by itself, but only once each (`keptKey`), and
- * never after a reply that failed; with `again`, of a run whose reply never started, once more too. With `drop`,
- * after a failure not in `HARMLESS_FAILURES`, or at the `MAX_TRIES`th failed reply in a row, any message no reply has
- * answered may be why: they are left out, and so are the history's turns since the last one a model replied in
- * (`leftOut` says why).
+ * never after a reply that failed, nor in a turn that Esc stopped; with `again`, of a run whose reply never started,
+ * once more too. With `drop`, after a failure not in `HARMLESS_FAILURES`, or at the `MAX_TRIES`th failed reply in a
+ * row, any message no reply has answered may be why: they are left out, and so are the history's turns since the last
+ * one a model replied in (`leftOut` says why).
  *
  * Never rejects: a failed fold seeds `""` and `[]`, with the error's type in `error`, and still reads the sends from the
  * records; a log that can't be read gives none.
@@ -123,7 +123,7 @@ export async function readSeed(
       const tries = history.slice(answered).filter((turn) => !stopped(turn)).length + (kept.length > 0 ? 1 : 0)
       leftOut = tries >= MAX_TRIES ? "tries" : HARMLESS_FAILURES.has(run.failure?.code) ? null : "fault"
     } else if (cut === "drop") leftOut = "fault"
-    else if (cut === "answer" || cut === "again") {
+    else if ((cut === "answer" || cut === "again") && !sends.esc) {
       const waits = ({ key }: UnreadSend) => cut === "answer" && isKept(key)
       const key = ({ key, at }: UnreadSend) => (isKept(key) ? key : keptKey(key ?? at))
       unread.push(...kept.filter((send) => !waits(send)).map((send) => ({ ...send, key: key(send) })))
@@ -196,15 +196,16 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
  * (`owed`).
  *
  * `cut` is the rest of what was read since the last turn that ended, in log order: the messages of a turn that failed,
- * or was cut off with its run.
+ * or was cut off with its run. `esc` says whether an Esc stopped that turn.
  */
-function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; cut: UnreadSend[] } {
+function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; cut: UnreadSend[]; esc: boolean } {
   const sends = new Map<number, Omit<UnreadSend, "from">>()
   const takes = new Map<number, readonly number[]>()
   const consumed = new Set<number>()
   const noted = new Set<number>()
   const cut = new Set<number>()
   let answering = false
+  let esc = false
   const read = (seq: number) => {
     consumed.add(seq)
     const send = sends.get(seq)
@@ -230,7 +231,10 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
     } else if (entry.kind === "node_succeeded") {
       // yian doesn't export the success and step record classes, so their fields are read by the record's kind.
       const commit = (record as { commit?: unknown }).commit
-      for (const seq of typeof commit === "number" ? (takes.get(commit) ?? []) : []) read(seq)
+      const taken = typeof commit === "number" ? (takes.get(commit) ?? []) : []
+      // A turn's first take ends a Stop that came before it.
+      if (taken.length > 0 && cut.size === 0) esc = false
+      for (const seq of taken) read(seq)
       if (entry.nodeId !== null && MAIN_CHAT.endsTurn(entry.nodeId)) {
         // An answered turn's end puts what it noted in the history.
         if (answering) noted.clear()
@@ -239,6 +243,8 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
       }
     } else if (entry.kind === "node_started") {
       if (MAIN_CHAT.turnWorks([entry.nodeId!])) answering = true
+    } else if (entry.kind === "interrupted") {
+      esc = true
     } else if (entry.kind === "inbox_withdrawn") {
       const { inbox, events } = record as { inbox?: unknown; events?: unknown }
       if (!INBOXES.has(inbox as string) || !Array.isArray(events)) continue
@@ -255,7 +261,8 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
   const unread = [...sends]
     .filter(([seq]) => !consumed.has(seq) || noted.has(seq))
     .map(([seq, send]) => (noted.has(seq) ? { ...readAgain(send), from: null } : { ...send, from: seq }))
-  return { unread, cut: [...sends].flatMap(([seq, send]) => (cut.has(seq) ? [{ ...send, from: null }] : [])) }
+  const turn = [...sends].flatMap(([seq, send]) => (cut.has(seq) ? [{ ...send, from: null }] : []))
+  return { unread, cut: turn, esc }
 }
 
 /**

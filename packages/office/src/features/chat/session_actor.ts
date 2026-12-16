@@ -847,6 +847,10 @@ export class SessionActor implements LiveCalls {
   /** Whether Esc came since the last person's message: the run's background notes are held until the next one, over
    *  an office restart too (`#recordHold`). */
   #hushed = false
+  /** The last Esc's interrupts (`#escTold`); none before the first. */
+  #escs: readonly Pending[] = []
+  /** Whether the last Esc came just as its run had stopped on an error, so no interrupt went. */
+  #escLate = false
   /** The message that shows each background call's end, by the call's handle (`#showNote`). */
   readonly #endsShown = new Map<string, string>()
   /** The keys of the people's sends the cap's cut took back that went back to the run (`#takenBack`). */
@@ -1716,7 +1720,11 @@ export class SessionActor implements LiveCalls {
       const live = run !== null && run.worker !== null && run.outcome === null
       // Over the cap no reply is about to start: only a reply node still in flight is stopped.
       const running = live && (this.#ending || !this.#capped() || this.#replying())
-      if (!running && !this.#agentWaits() && !this.#cutShort) return []
+      if (!running && !this.#agentWaits() && !this.#cutShort) {
+        this.#escs = []
+        this.#escLate = run?.outcome?.type === "error"
+        return []
+      }
       return await this.#stopTurn(session, by, seen)
     })
     await Promise.all(pendings.map((p) => p.answer))
@@ -1737,6 +1745,8 @@ export class SessionActor implements LiveCalls {
       (inbox) => new Pending({ id: newId(), op: "interrupt", inbox, until: "turn", ...fence, ...presser }),
     )
     this.#interrupt = escs.at(-1)!
+    this.#escs = escs
+    this.#escLate = false
     await this.#deliverAll(escs)
     return escs
   }
@@ -1809,6 +1819,12 @@ export class SessionActor implements LiveCalls {
    *  tried again soon (`#storeFault`). */
   get #cutShort(): boolean {
     return this.#paused !== null || this.#storeWait !== null
+  }
+
+  /** Whether the run's log tells which turn the last Esc stopped, if any: its run took each interrupt, or it had
+   *  nothing at work to stop. */
+  #escTold(): boolean {
+    return !this.#escLate && this.#escs.every(({ reply }) => reply !== null && "seq" in reply)
   }
 
   /** Whether Esc's last `interrupt` has no answer yet: its reply, or the closing rule, settles it. */
@@ -2556,11 +2572,11 @@ export class SessionActor implements LiveCalls {
    * inputs were never recorded, so nothing can resume it), fails an ending session (`COULDNT_RESUME`); a run that
    * never started has an ending session ended again; a run that started and whose log is gone, unreadable or
    * `unstarted` is lost (`#markLost`), so it ends `COULDNT_RESUME` and the next message starts a fresh run without
-   * its history, and an ending session with a missing log is ended again; any other sleeps until a fresh run, one
-   * that never started recorded `COULDNT_START` at once. A waiting run's questions are reconciled and it sleeps, its timer armed, unless it can
+   * its history, and an ending session with a missing log is ended again; a fresh run that never started is replaced
+   * at once from the run it took over from; any other sleeps until a fresh run, one that never started recorded
+   * `COULDNT_START` at once. A waiting run's questions are reconciled and it sleeps, its timer armed, unless it can
    * wake now. Over the cost cap any run sleeps. Any other run is advanced, and an ending session ended again. A spec
-   * refused for its folder
-   * (missing or unsafe) leaves a session that isn't ending asleep, a waiting run's timer armed and its questions
+   * refused for its folder (missing or unsafe) leaves a session that isn't ending asleep, a waiting run's timer armed and its questions
    * reconciled by the first spec built; the next message checks the folder again. Any other failure is logged by its
    * type and fails the session, unless the office stops. Does nothing a second time, or once a worker runs or the
    * session finished; `503 stopping` after `close`. An SOP thread's run is the thread: a run yian ended ends it the
@@ -2642,9 +2658,12 @@ export class SessionActor implements LiveCalls {
         this.#log(`session ${this.sessionId}: its run's log is gone`)
         this.#markLost(runId)
       }
-      // Else its worker never started it. Recorded now, so the run lists as failed from the start on, not only once
-      // the next message's fresh run replaces it (that end then writes nothing).
+      const replaces = session.run_ids.slice(0, -1).some((id) => fs.existsSync(this.#logOf(id)))
       if (ending) await this.#end(session, false)
+      // The office stopped as it replaced the run before: another fresh run takes over what that one left.
+      else if (!lost && replaces) await this.#spawnQuietly("advance")
+      // Its worker never started it. Recorded now, so the run lists as failed from the start on, not only once the
+      // next message's fresh run replaces it (that end then writes nothing).
       else if (!lost) this.#ctx.store.endRun(runId, COULDNT_START)
       return
     }
@@ -4195,8 +4214,9 @@ export class SessionActor implements LiveCalls {
    *  connection's (none when it can't be resolved now), and cancelled if it hasn't finished. Over the cost cap (a
    *  reopened side chat's) what that run never read is held for the advance after a raise. The fresh run answers the
    *  messages of a turn cut off with that run by itself when the run only couldn't go on (`RETRIED`; `why` is the end
-   *  reason of the current one, not stored yet), unless the chat ends or Esc came since; those of one whose worker kept
-   *  stopping, which they may be why of, are dropped; else they wait in its history, as a failed run's log says.
+   *  reason of the current one, not stored yet), unless the chat ends or Esc stopped that turn, as the run's log says,
+   *  or may have (`#escTold`); those of one whose worker kept stopping, which they may be why of, are dropped; else
+   *  they wait in its history, as a failed run's log says.
    *  Null when no run has a log, and for an SOP thread, which has no history. */
   async #seed(session: SessionRecord, why: string | null = null): Promise<Seed | null> {
     if (this.#thread) return null
@@ -4206,7 +4226,7 @@ export class SessionActor implements LiveCalls {
     await this.#pinsOf(session)
     const hold = !this.#ending && this.#capped()
     const ended = runId === this.#runId ? why : (this.#ctx.store.getRun(runId)?.endReason ?? null)
-    const answers = !this.#hushed && !this.#ending && ended !== null && RETRIED.includes(ended)
+    const answers = (!this.#hushed || this.#escTold()) && !this.#ending && ended !== null && RETRIED.includes(ended)
     // No reply had started in a run left for another login, and such fresh runs are counted (`MAX_FRESH_LOGINS`).
     const answer = ended === REBIND_REFUSED ? "again" : "answer"
     const cut = answers ? answer : ended === WORKER_STOPPED ? "drop" : "keep"

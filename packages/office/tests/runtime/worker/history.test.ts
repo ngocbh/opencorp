@@ -2,7 +2,7 @@
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
-import { foldRunLog, inspectRun, PoolCommitRecord } from "@ngocbh/yian/run"
+import { foldRunLog, inspectRun, interrupt, PoolCommitRecord } from "@ngocbh/yian/run"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { type Delivery, type Job, MESSAGE_MOVED, SEED_GIVEN, type Seed } from "../../../src/runtime/worker/job.ts"
@@ -692,6 +692,31 @@ test("a message cut off again before its reply started is answered by the next f
   expect(sentTo(r3)).toEqual([expect.stringMatching(/^kept:(?!kept:)/)])
   expect(userTexts(fake, 2)).toEqual(["two"])
   expect(rec.frames.filter((frame) => frame.name === MESSAGE_MOVED)).toEqual([])
+})
+
+test.each(["answer", "again"] as const)("a turn that Esc stopped is kept in the history when its run is cut off, whatever `%s` asks, and one after it is answered", async (cut) => {
+  const fake = await fakeLlm()
+  fake.script({ content: "never read" }, { content: "nor this" }, { content: "nor that" }, { content: "tres's" })
+  const r1 = await waitingChat(fake)
+  await run(advanceJob(r1, { deliver: [send("s1", "uno")] }), new TemplateOffice(), { env: fake.env() })
+  cutInReply(r1, 0)
+  await interrupt(r1.log, "messages")
+  const r2 = runAfter(r1, "r2", fake, cut)
+  expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
+  expect([await startHistory(r2, fake), sentTo(r2)]).toEqual([[["uno"]], []])
+  // Cut off in the turn after the one that Esc stopped.
+  const say = (id: string, text: string) =>
+    run(advanceJob(r2, { seed: null, deliver: [send(id, text)] }), new TemplateOffice(), { env: fake.env() })
+  await say("s2", "dos")
+  cutInReply(r2, 0)
+  await interrupt(r2.log, "messages")
+  await say("s3", "tres")
+  cutInReply(r2, 1)
+  const r3 = runAfter(r2, "r3", fake, cut)
+  expect(waitingAt(await run(r3, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
+  expect(sentTo(r3)).toEqual([expect.stringMatching(/^kept:/)])
+  const asked = JSON.stringify(fake.requests()[3]!.messages)
+  expect(["uno", "dos", "tres"].map((text) => asked.split(text).length)).toEqual([2, 2, 2])
 })
 
 /** The run after `from`, under the id `id`, seeded from it. */
