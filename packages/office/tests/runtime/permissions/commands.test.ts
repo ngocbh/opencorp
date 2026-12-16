@@ -3,8 +3,8 @@
 import path from "node:path"
 import { expect, test } from "bun:test"
 import {
-  classify, CREDENTIALS, credentialOf, fileOp, ownerOnly, passesThrough, programOf, pushOf, readCommand, sshHosts,
-  type Where,
+  classify, CREDENTIALS, credentialOf, fileOp, lineCredential, ownerOnly, passesThrough, programOf, pushOf,
+  readCommand, sshHosts, type Where,
 } from "../../../src/runtime/permissions/commands.ts"
 import { decide, type Mode } from "../../../src/runtime/permissions/policy.ts"
 import { REAL_SSH } from "../../../src/runtime/sandbox/ssh_policy.ts"
@@ -1314,9 +1314,9 @@ test("a path the host marks as a credential counts like one under ~/.ssh", () =>
 
 /** The user's own home, outside the usual folders, as a host gives it: the path that names it and the one it links to. */
 const HOMES = ["/cluster/u", "/gpfs/lab/home/u"]
-/** `credentialOf`'s first answer for `line` run in `cwd`, the user's homes being `homes`. */
-const homed = (line: string, cwd?: string | null, homes: readonly string[] = HOMES, marked: readonly string[] = [], strict = true) =>
-  readCommand(line).parts.map((p) => credentialOf(p, cwd, marked, strict, homes)).find((r) => r !== null) ?? null
+/** `lineCredential`'s answer for `line` run in `cwd`, the user's homes being `homes`. */
+const homed = (line: string, cwd?: string, homes: readonly string[] = HOMES, marked: readonly string[] = [], strict = true) =>
+  lineCredential(readCommand(line).parts, cwd, marked, strict, homes)
 
 test("the user's own home reads as one under /home does, wherever it is, by its name and by what it links to", () => {
   // Each line and its folder, with H for the home: what the reader says is the same for every home.
@@ -1333,9 +1333,12 @@ test("the user's own home reads as one under /home does, wherever it is, by its 
     ["tar czf b.tgz H/p/src"], ["grep -r x ../q", "H/p"], ["cat H/.ssh/id_x.pub"], ["cat H/.ssh/config"], ["ssh h cat H/notes"],
     ["cat H/p/memory/.yian/journal.jsonl"], ["grep -r x $d", "H/p"],
   ]
-  for (const home of ["/home/u", "/Users/u", ...HOMES]) {
+  // Given by the host, or, with none given, by the folder it is in.
+  const given = HOMES.map((home) => [home, HOMES] as const)
+  const usual = ["/home/u", "/Users/u", "/gpfs/radev/home/u", "/export/home/u", "/nfs/homes/u", "/data/Users/u", "~/mnt/home/u"]
+  for (const [home, homes] of [...given, ...usual.map((home) => [home, []] as const)]) {
     const at = (text: string) => text.replaceAll("H", home)
-    const said = ([line, cwd]: [string, string?]) => [at(line), homed(at(line), cwd && at(cwd), HOMES, [], false) !== null]
+    const said = ([line, cwd]: [string, string?]) => [at(line), homed(at(line), cwd && at(cwd), homes, [], false) !== null]
     expect(asks.map(said)).toEqual(asks.map(([line]) => [at(line), true]))
     expect(runs.map(said)).toEqual(runs.map(([line]) => [at(line), false]))
   }
@@ -1364,6 +1367,45 @@ test("a path that could reach the user's own home from a folder above it counts"
   )
 })
 
+test("a folder that keeps homes counts at any depth: every home in it, and itself when read whole", () => {
+  const asks = (line: string, cwd = "/w") => homed(line, cwd, []) !== null
+  for (const line of [
+    "grep -r x /gpfs/radev/home", "tar czf b.tgz /nfs/homes/", "cp -r /data/Users /tmp/b", "grep -r x /gpfs/home/u/..",
+    "grep -r x /gpfs/home/$USER", "cat /gpfs/home/*/*", "cat /gpfs/home/*/.n*", "cat /gpfs/*/home/v/*", "cat /gpfs/ho*/v/*",
+    "cat /gpfs/[h]ome/v/*", "cat /ho*/v/*", "grep -r x /gpfs/h*/v", "cat /gpfs/home/v/../w/*", "cd /gpfs && cat home/u/*",
+    "cd /gpfs/home && tar czf /tmp/b.tgz v", "ssh h cat /far/home/v/*", "ssh h grep -r x /far/homes", "grep -r x /gpfs/home/j.doe",
+    "cat /home/u/x/home/v/*",
+  ])
+    expect([line, asks(line)]).toEqual([line, true])
+  // A project's own folders: a plain read of a file in one named home doesn't ask, and other names are other folders.
+  for (const line of [
+    "cat src/home/page.tsx", "sed -n 1,9p src/home/page.tsx", "head home/u/x.txt", "grep x src/home/*.tsx", "grep -r x src",
+    "rg x src/home/page.tsx", "rg x src/home/*.ts", "cat src/home/ui/*.tsx", "rg x src/home/ui/a.ts", "grep -r x src/home/ui/a",
+    "rg x src/Home", "cat src/Home/ui/*", "rg x src/users", "cat src/users/dto/*", "rg x src/homepage", "cat src/homepage/ui/*",
+    "grep -r x packages/*/src", "cat packages/*/src/*", "cat */ui/*", "rg x docs/home.md", "ls -R src/home", "cat /gpfs/home/v/notes",
+    "curl https://x.io/home/feed?page=2",
+  ])
+    expect([line, asks(line)]).toEqual([line, false])
+  // A project that does have a folder home: reading it whole, or all a folder of it holds, asks.
+  for (const line of ["rg x src/home", "rg x src/home/ui", "cat src/home/ui/*"]) expect([line, asks(line)]).toEqual([line, true])
+})
+
+test("a path that climbs out of a home lands among homes", () => {
+  for (const [line, cwd] of [
+    ["cat ~/../v/*"], ["cat $HOME/../v/.n*"], ["cat ~v/../w/*"], ["grep -r x ~/../v"], ["grep -r x ~/.."], ["cat ../v/*", "~"],
+    ["grep -r x ../../v", "~/p"], ["cd ~/.. && cat v/*", "/w"], ["cd ~v && cat *", "/w"], ["ssh h cat ../v/*"], ["cat ~/../*/.n*"],
+    ["ssh h 'cd .. && tar czf b.tgz v'"],
+  ])
+    for (const homes of [[], HOMES]) expect([line, homed(line!, cwd, homes) !== null]).toEqual([line, true])
+  // From the user's own home, where the host says it is, as far as it climbs.
+  for (const line of ["cat ~/../../../lab/home/u/*", "grep -r x ~/../../home", "cat ~/../../cluster/u/*"])
+    expect([line, homed(line, "/w") !== null]).toEqual([line, true])
+  // What it names above them still counts, and a plain read of a file doesn't ask.
+  expect(homed("cat ~/../etc/ssh/ssh_host_rsa_key", "/w", [])).not.toBeNull()
+  expect(homed("cat ~/../../etc/ssh/ssh_host_rsa_key", "/w", [])).not.toBeNull()
+  each(["cat ~/../v/notes", "cat ~/../../var/log/*.log", "ls ~/..", "cat ~/p/../notes"], (line) => homed(line, "/w", []), null)
+})
+
 test("a path the host marks counts by every name of the user's home", () => {
   const names = ["~/keys/k1", "/cluster/u/keys/k1", "/gpfs/lab/home/u/keys/k1"]
   for (const marked of names)
@@ -1372,6 +1414,9 @@ test("a path the host marks counts by every name of the user's home", () => {
         marked, path, `it names a credential path: ${path}`,
       ])
   each(["cat ~/keys/k2", "cat /cluster/u/keys/k1.pub"], (line) => homed(line, "/w", HOMES, names), null)
+  // One right in a folder that keeps homes marks itself, not every home.
+  expect(homed("cat /srv/home/k1", "/w", HOMES, ["/srv/home/k1"])).not.toBeNull()
+  expect(homed("cat ~/p/notes", "/w", HOMES, ["/srv/home/k1"])).toBeNull()
 })
 
 test("a home the host gives only adds to what asks, whatever it is", () => {

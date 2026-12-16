@@ -35,8 +35,8 @@
  * `builtin`, `exec`, `env` and the other wrappers is ssh to every check. On the SSH-only profile, where an ssh wrapper
  * comes first on PATH, neither does Auto's check judge a line that changes PATH or runs `hash -p` (`pathChange`).
  *
- * A home is `/root`, a folder in `/home` or `/Users`, and the user's own wherever it is (`Where.homes`), here and over
- * ssh.
+ * A home is a folder right in one named `home`, `homes` or `Users` at any depth, `/root`, and the user's own wherever
+ * it is (`Where.homes`), here and over ssh.
  *
  * It can't know what a program does with its files, its config or its input: `git` runs hooks and programs its
  * config names (`core.fsmonitor`, `core.pager`, `diff.external`); a script does what it contains; a remote host has
@@ -95,8 +95,8 @@ export interface Where {
    *  files a profile binds outside `~/.ssh`. A read of one asks as a read under `~/.ssh` does. */
   readonly credentials?: readonly string[]
   /** The home folder of the user whose machine this is, absolute, by each path the host knows: as given and with
-   *  links resolved. It counts as a home beside the usual ones (`HOMES`), here and over ssh, where a cluster often has
-   *  the same home. */
+   *  links resolved. It counts as a home beside those the reader knows by their folder (`HOMES`, `HOME_FOLDERS`), here
+   *  and over ssh, where a cluster often has the same home. */
   readonly homes?: readonly string[]
 }
 
@@ -154,6 +154,13 @@ export const CREDENTIALS: readonly {
 /** Where homes usually are, here and over ssh: `segments` reads each as `~`, and a read of a folder that holds them
  *  reads them all. The host names the user's own wherever it is (`Where.homes`). */
 const HOMES = ["/home/*", "/Users/*", "/root"]
+/** The folders that keep homes at any depth (`/export/home/u`, `/data/Users/u`), as they are spelled: a project's
+ *  `src/Home` and `src/users` are other folders. */
+const HOME_FOLDERS = ["home", "homes", "Users"]
+/** A name no home has, for a file right in a project's folder `home`: `src/home/page.tsx`. */
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|json|css|html|vue|svelte|mdx?|ya?ml|toml|txt|py|rs|java|sh)$/i
+/** What starts a path at a home. */
+const HOME_START = /^(\$HOME|\$\{HOME\}|~[A-Za-z0-9._-]*)(?=\/|$)/
 
 const set = (names: string) => new Set(names.split(" "))
 
@@ -1978,7 +1985,7 @@ function credentialPath(
   marked: readonly string[],
   homes: readonly string[],
 ): boolean {
-  const mine = marked.flatMap((m) => readings(m, homes))
+  const mine = marked.flatMap((m) => inHomes(segments(m), homes))
   return readings(word, homes, cwd).some((path) => namesCredential(word, path, mine))
 }
 
@@ -2020,22 +2027,50 @@ function lower(segments: readonly string[]): string[] {
   return segments.map((s) => s.toLowerCase())
 }
 
-/** The ways to read a path, in lower case: as `segments` gives it, always, then with `~` in place of each of `homes`
- *  it is or lies in, or could by a glob or an expansion. A home only adds a reading, so it never hides what the path
- *  names as written. One that isn't absolute counts for nothing. */
+/** The ways to read a path, in lower case: as `segments` gives it, always and first, then with `~` in place of each
+ *  home it is or lies in, or could by a glob or an expansion: one of `homes`, or the folder right in one that keeps
+ *  homes (`keepsHomes`), which itself reads as `~`. One that starts at `~` is read from where homes are too, `/home`
+ *  and `homes`, so that a `..` out of it lands among them. A home only adds readings, so it never hides what the path
+ *  names as written. */
 function readings(word: string, homes: readonly string[], cwd?: string, expand = true): string[][] {
-  const path = lower(segments(word, cwd, expand))
-  if (path[0] !== "") return [path]
+  const from = (home: string) => {
+    const start = (path: string) => path.replace(HOME_START, () => home)
+    return segments(start(word), cwd === undefined ? undefined : start(cwd), expand)
+  }
+  const paths = [segments(word, cwd, expand), ...["/home/u", ...homes.filter((home) => home.startsWith("/"))].map(from)]
+  const found = paths.flatMap((path) => {
+    const kept = path.flatMap((name, i) => {
+      const file = i + 2 === path.length && SOURCE_FILE.test(path[i + 1]!)
+      return keepsHomes(name) && !file ? [["~", ...lower(path.slice(i + 2))]] : []
+    })
+    return [...inHomes(path, homes), ...kept]
+  })
+  return [...new Map(found.map((path) => [path.join("/"), path])).values()]
+}
+
+/** `path`, as `segments` gives it, in lower case, then with `~` in place of each of `homes` it is or lies in, or
+ *  could. One that isn't absolute counts for nothing. */
+function inHomes(path: readonly string[], homes: readonly string[]): string[][] {
+  const names = lower(path)
+  if (names[0] !== "") return [names]
   const inside = homes.map((home) => lower(segments(home))).filter((home) => {
-    const start = path.slice(0, home.length).map((name) => (/[$`]/.test(name) ? "*" : name))
+    const start = names.slice(0, home.length).map((name) => (/[$`]/.test(name) ? "*" : name))
     return home[0] === "" && couldMatch(start, home, false)
   })
-  return [path, ...inside.map((home) => ["~", ...path.slice(home.length)])]
+  return [names, ...inside.map((home) => ["~", ...names.slice(home.length)])]
+}
+
+/** Whether `name` is a folder that keeps homes (`HOME_FOLDERS`), or a glob with a letter of its own that could be: a
+ *  bare `*` could be any folder. */
+function keepsHomes(name: string): boolean {
+  const plain = name.replace(/\[[^\]]*\]/g, "?")
+  return /[a-z]/i.test(plain) && HOME_FOLDERS.some((folder) => overlap(plain, folder))
 }
 
 /** Whether a folder a program reads recursively is a credential folder (`at`, or one the host marks), is under
- *  one, or holds one: `~`, `/`, `/home`, a folder above one of `homes` or a `..` path that climbs to them; or, when
- *  `expanded` (strict and given by an expansion), any. A relative path with no `cwd` counts only when it climbs. */
+ *  one, or holds one: `~`, `/`, `/home`, a folder that keeps homes or is above one of `homes`, or a `..` path that
+ *  climbs to them; or, when `expanded` (strict and given by an expansion), any. A relative path with no `cwd` counts
+ *  only when it climbs. */
 function holdsCredentials(
   word: string,
   cwd: string | undefined,
@@ -2048,7 +2083,7 @@ function holdsCredentials(
   const top = paths[0]![0]
   if (top !== "" && top !== "~" && cwd === undefined) return top === ".."
   const usual = [...CREDENTIALS.flatMap(({ at }) => (at ? [at] : [])), ...HOMES].map((f) => f.toLowerCase().split("/"))
-  const folders = [...usual, ...marked.flatMap((m) => readings(m, homes))].map((f) => [...f, "**"])
+  const folders = [...usual, ...marked.flatMap((m) => inHomes(segments(m), homes))].map((f) => [...f, "**"])
   // A home itself, with no `**`: a project folder in it holds none of its credentials.
   const ends = [...folders, ...homes.map((home) => lower(segments(home)))]
   return paths.some((path) => ends.some((f) => couldMatch([...path, "**"], f, false)))
@@ -2124,7 +2159,7 @@ function recursiveWords(part: SimpleCommand): readonly string[] {
  *  `..` collapsed where it can be, a brace and (when `expand`) an expansion read as `*`, and a home (`~`, `$HOME`,
  *  `/home/u`) as `~`; a leading "" marks an absolute path. */
 function segments(word: string, cwd?: string, expand = true): string[] {
-  const homed = word.replace(/^(\$HOME|\$\{HOME\}|~[A-Za-z0-9._-]*)(?=\/|$)/, "~")
+  const homed = word.replace(HOME_START, "~")
   const full = cwd !== undefined && !/^[/~]/.test(homed) ? `${cwd}/${homed}` : homed
   const out: string[] = full.startsWith("/") ? [""] : []
   const unexpanded = expand

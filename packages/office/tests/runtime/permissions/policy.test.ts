@@ -580,6 +580,13 @@ test("a read of the user's home asks in every mode, wherever the home is, here, 
           [{ kind: "input", text: `cat ${home}/*`, into: "ssh h" }, [], where, asks(`it names a credential path: ${home}/*`)],
         ])
   }
+  // A home the host gives no word of, in a folder named for homes.
+  table("auto", [
+    [cmd("cat /export/home/v/*"), [], W, { verdict: "ask", reason: "it names a credential path: /export/home/v/*", rules: [] }],
+    [{ kind: "input", text: "tar czf - /export/home/v", into: "ssh h" }, [], W,
+      { verdict: "ask", reason: "it reads a folder that holds credentials: /export/home/v", rules: [] }],
+    [cmd("cat src/home/page.tsx && rg x src/home/page.tsx && grep -r x src"), [], W, { verdict: "check", rules: ["rg *"] }],
+  ])
   table("auto", [
     [cmd("cat /gpfs/lab/home/u/p/*.ts && grep -r x /gpfs/lab/home/u/p"), [], { ...W, homes }, READ_ONLY],
     [cmd("cat *.ts && grep -r x ."), [], { ...W, cwd: "/gpfs/lab/home/u/p", homes }, READ_ONLY],
