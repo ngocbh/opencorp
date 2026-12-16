@@ -14,10 +14,11 @@
 # was said, in that turn. The reply's shell commands and Codex and Claude Code turns may move to the
 # background (`background_tools`): each one's end comes back to `messages` as a note signed by its
 # label, a steer while the reply works, else the next turn; a quiet note is an action, noted. A
-# `/model` action signed by a person chooses, by its `{connection, model, reasoning}` arguments, the
-# connection and model of the replies and folds after it, between providers too, so the choice is in
-# the run log and a resume replays it. `model` is the choice the chat starts with; the office passes
-# it (null runs on the run's own config).
+# `/model` action signed by a person chooses, by its `{connection, provider, model, reasoning}`
+# arguments, the connection and model of the replies and folds after it, between providers too, so the
+# choice is in the run log and a resume replays it. `provider` is the one the connection had then: if its
+# name is another provider's by a call, the run stops and nothing is sent. `model` is the choice the chat
+# starts with; the office passes it (null runs on the run's own config).
 id: chat
 name: chat
 description: Chat with a person in the office.
@@ -32,8 +33,9 @@ typedefs:
     title: str
     company: str
     reports_to: str  # "You report to <Name> (@<handle>)." or ""
-  # A /model choice: the connection, the model, and OpenAI's reasoning settings, which another provider leaves out.
-  Model: {connection: str, model: str, reasoning: Optional(Reasoning)}
+  # A /model choice: the connection, the provider it had then (null when it isn't known), the model, and OpenAI's
+  # reasoning settings, which another provider leaves out.
+  Model: {connection: str, provider: Optional(str), model: str, reasoning: Optional(Reasoning)}
   Reasoning: {summary: str}
   Note: {role: str, text: str}  # a message of one text
   # What a turn heard: what it answers, the actions noted since the last answered turn, and the model.
@@ -114,10 +116,15 @@ defs:
           const choice = (message) => {
             const signed = typeof message.author === "string" && message.author !== "";
             const part = signed && message.parts.length === 1 ? message.parts[0] : null;
-            const { connection, model, reasoning } = part?.tool === "/model" ? (part.arguments ?? {}) : {};
+            const { connection, provider, model, reasoning } = part?.tool === "/model" ? (part.arguments ?? {}) : {};
             if (typeof connection !== "string" || typeof model !== "string") return null;
             const summary = reasoning?.summary;
-            return { connection, model, reasoning: typeof summary === "string" ? { summary } : null };
+            return {
+              connection,
+              provider: typeof provider === "string" ? provider : null,
+              model,
+              reasoning: typeof summary === "string" ? { summary } : null,
+            };
           };
           let model = inputs.model;
           const noted = [...inputs.noted];
@@ -149,6 +156,7 @@ defs:
         kind: agent
         llm_config:
           connection: ${sorted.output.model?.connection}
+          provider: ${sorted.output.model?.provider}
           model: ${sorted.output.model?.model}
           openai: {reasoning: "${sorted.output.model?.reasoning}"}
         steer_inbox: ${input.messages}

@@ -16,7 +16,8 @@ export interface InboxShape {
  * inbox inputs, by name. `message` is its message inbox: the input `messages` when it is an `Inbox(Message)`, else
  * null. `steer` are the inboxes its agents read as steer inboxes (`steer_inbox:`), each once, in node order, a
  * child's own inbox input counted as the input it is passed. `choice` is the `/model` choice its `model` input takes
- * (`ModelChoice`), null when it has none.
+ * (`ModelChoice`), null when it has none; `namesProvider` whether a connection's choice takes the connection's provider
+ * too, so yian stops the run, sending nothing, once that name is another provider's. An older company's takes none.
  */
 export interface FlowShape {
   readonly inputs: readonly string[]
@@ -25,6 +26,7 @@ export interface FlowShape {
   readonly message: string | null
   readonly steer: readonly string[]
   readonly choice: ModelChoice | null
+  readonly namesProvider: boolean
 }
 
 /** The `/model` choice a flow's `model` input takes, by the fields of its record: `connection`, a connection and its
@@ -78,16 +80,21 @@ export function flowShape(flow: ComposedFlow): FlowShape {
   const memories: string[] = []
   const inboxes = new Map<string, InboxShape>()
   let choice: ModelChoice | null = null
+  let namesProvider = false
   for (const parameter of flow.input) {
     inputs.push(parameter.name)
     const type = parameter.contract?.type as Type | undefined
     if (type?.kind === "memory") memories.push(parameter.name)
     if (type?.kind === "inbox") inboxes.set(parameter.name, { message: isMessage(type.element), item: type.element })
-    if (parameter.name === MODEL_INPUT) choice = choiceOf(type)
+    if (parameter.name === MODEL_INPUT) {
+      choice = choiceOf(type)
+      namesProvider = choice === "connection" && type!.fields!.has("provider")
+    }
   }
   const message = inboxes.get(MESSAGE_INBOX)?.message === true ? MESSAGE_INBOX : null
   const top = new Map([...inboxes.keys()].map((name) => [name, name]))
-  return { inputs, memories, inboxes, message, steer: steerInboxes(flow.compiled as unknown as Compiled, top), choice }
+  const steer = steerInboxes(flow.compiled as unknown as Compiled, top)
+  return { inputs, memories, inboxes, message, steer, choice, namesProvider }
 }
 
 /** The `/model` choice a `model` input of `type` takes: a record with `connection` and `model` fields takes a

@@ -5,13 +5,14 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { inspectRun } from "@ngocbh/yian/run"
+import { OFFICE } from "@opencorp/protocol"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { readFlow } from "../../../src/company/flow_yaml.ts"
 import { loadConfined } from "../../../src/company/flows.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
-import { advanceJob, FAKE_ENV_CONNECTION, run, type TestWorker } from "../../runtime/worker/helpers.ts"
+import { advanceJob, FAKE_ENV_CONNECTION, onSaved, run, type TestWorker } from "../../runtime/worker/helpers.ts"
 import {
   advance,
   CLOSE,
@@ -23,6 +24,7 @@ import {
   queue,
   TemplateOffice as Office,
   OFFICE_FLOWS,
+  OLDER_CHAT_FILES,
   ROOT,
   send,
   succeeded,
@@ -53,6 +55,14 @@ test.each(fs.readdirSync(path.join(ROOT, "shared", "flows")).filter((name) => na
     expect((await loadConfined(ROOT, file)).name).toBe(read(file).id)
   },
 )
+
+test("an older company's chat.yaml, whose model names no provider, loads beside the new compact_history.yaml", async () => {
+  const pin = tempDir()
+  templatePin(pin)
+  const file = path.join(pin, "shared", "flows", "chat.yaml")
+  fs.writeFileSync(file, OLDER_CHAT_FILES["shared/flows/chat.yaml"]!)
+  expect((await loadConfined(pin, file)).name).toBe("chat")
+})
 
 test("chat template takes the person into the replys system prompt", () => {
   const flow = read(CHAT)
@@ -124,11 +134,12 @@ test("every chat template takes its turns from its messages and queued inboxes a
     ])
     expect(reply.llm_config).toEqual({
       connection: "${sorted.output.model?.connection}",
+      provider: "${sorted.output.model?.provider}",
       model: "${sorted.output.model?.model}",
       openai: { reasoning: "${sorted.output.model?.reasoning}" },
     })
     expect([flow.typedefs.Model, flow.typedefs.Reasoning]).toEqual([
-      { connection: "str", model: "str", reasoning: "Optional(Reasoning)" },
+      { connection: "str", provider: "Optional(str)", model: "str", reasoning: "Optional(Reasoning)" },
       { summary: "str" },
     ])
     expect(turn.nodes.context.input.model).toBe("${sorted.output.model}")
@@ -180,10 +191,9 @@ test("the template compacts history with yian's compact history flow, its summar
     "${summarize.output :- input.summary}",
     "${input.recent if summarize.output != null else input.older + input.recent}",
   ])
-  // And a model that names its connection and reasoning settings, as the chat's /model choice does.
+  // And a model with reasoning settings too, as the chat's /model choice has.
   expect(fold.nodes.summarize.llm_config).toEqual({
-    connection: "${input.model?.connection}",
-    model: "${input.model?.model}",
+    ...yian.defs.fold.nodes.summarize.llm_config,
     openai: { reasoning: "${input.model?.reasoning}" },
   })
   expect(ours.typedefs.Model).toEqual(read(CHAT).typedefs.Model)
@@ -366,9 +376,9 @@ test("a turn reads its messages and its queued ones together, in the order they 
 })
 
 /** A person's `/model` action as the office sends it, to the queue: `author` picked `model` of `connection`, the
- *  fake's own by default. */
-function chose(id: string, model: string, author = "ngocbh", connection = FAKE_ENV_CONNECTION) {
-  const args = { connection, provider: "vllm", model, reasoning: null }
+ *  fake's own by default, which was `provider`'s then. */
+function chose(id: string, model: string, author = "ngocbh", connection = FAKE_ENV_CONNECTION, provider = "vllm") {
+  const args = { connection, provider, model, reasoning: null }
   const parts = [{ type: "action", tool: "/model", arguments: args }]
   return { id, op: "send", inbox: "queued", event: { role: "user", author, parts } } as const
 }
@@ -394,7 +404,7 @@ test.each([["chat"], ["side_chat"], ["profile_manager"]])(
     expect([end!.output.turns, end!.output.noted, end!.output.model]).toEqual([
       1n,
       [],
-      { connection: FAKE_ENV_CONNECTION, model: "stub-2", reasoning: null },
+      { connection: FAKE_ENV_CONNECTION, provider: "vllm", model: "stub-2", reasoning: null },
     ])
     expect(said(end!.output.history.at(-1))).toEqual([
       ["user", ""],
@@ -482,6 +492,35 @@ test("a long history folds on the model a /model action chose", async () => {
   await advance(job, fake, [chose("m1", "stub-2"), send("s1", "next")])
   expect(fake.requests().map((request) => request.model)).toEqual(["stub-2", "stub-2"])
   expect(summarizes(fake, 0)).toBe(true)
+})
+
+test.each([["chat"], ["side_chat"], ["profile_manager"]])(
+  "a choice whose connection is another provider's by the call stops the run: neither the fold nor the reply is sent [%s]",
+  async (name) => {
+    const history = { fold: LONG, reply: [] }
+    for (const at of ["fold", "reply"] as const) {
+      const fake = await fakeLlm()
+      const job = await waitingChat(fake, name, { history: history[at], ...(name === "side_chat" ? { history_budget: 32_000 } : {}) }, {
+        job: await onSaved(fake),
+      })
+      // It was OpenAI's as the person chose it; the name holds the fake's login now.
+      const stopped = await advance(job, fake, [chose("m1", "gpt-5.5", "ngocbh", OFFICE, "openai"), send("s1", "next")], name)
+      const fault = { code: "provider.connection_changed", connection: OFFICE, bound: false }
+      expect(stopped.outcome).toMatchObject({ type: "error", connection_fault: fault })
+      expect([at, fake.requests()]).toEqual([at, []])
+    }
+  },
+)
+
+test("a choice an older office recorded names no provider, and its fold and reply run on its connection", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "SUMMARY-OF-TURN-0" }, { content: "Hello." })
+  const job = await waitingChat(fake, "chat", { history: LONG }, { job: await onSaved(fake) })
+  const args = { connection: OFFICE, model: "stub-2", reasoning: null }
+  const event = { role: "user", author: "ngocbh", parts: [{ type: "action", tool: "/model", arguments: args }] } as const
+  const rec = await advance(job, fake, [{ id: "m1", op: "send", inbox: "queued", event }, send("s1", "next")])
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub-2", "stub-2"])
+  expect(succeeded(rec, "chat#0/__end__")[0]!.output.model).toEqual({ ...args, provider: null })
 })
 
 test("a message sent after the replys last model call is the next turn at once", async () => {

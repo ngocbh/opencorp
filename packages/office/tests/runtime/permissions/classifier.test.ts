@@ -379,9 +379,11 @@ test("a model that fails asks, saying the check couldn't run, with no text from 
   expect(plain(verdict)).toEqual({ verdict: "ask", reason: COULD_NOT_RUN, failed: true })
   expect(COULD_NOT_RUN).toBe("it couldn't run")
   expect(fake.requests()).toHaveLength(1)
-  // Each record's run id is a random UUID, which holds "500" about once in 200 checks.
+  // The run's id, which the verdict and the record name, is a random UUID and may hold "500": checked apart. The rest of
+  // the verdict is checked whole above.
   expect(records.map((r) => r.runId)).toEqual([expect.stringMatching(/^[0-9a-f-]{36}$/)])
-  const said = JSON.stringify([verdict, records.map((r) => ({ ...r, runId: "<uuid>" }))])
+  expect(records[0]!.runId).toBe(verdict.run!)
+  const said = JSON.stringify(records.map(({ runId: _runId, ...record }) => record))
   expect(said).not.toContain(SENTINEL)
   expect(said).not.toContain("scripted error")
   expect(said).not.toContain("500")

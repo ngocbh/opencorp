@@ -1545,6 +1545,20 @@ export function sendUnder(log: string, key: string): { seq: number; files: unkno
   return null
 }
 
+/** Whether the chat run logged at `log` started on a `/model` choice that names its connection's provider, as it does
+ *  when its flow takes one. False when the log can't be read. */
+export function startNamesProvider(log: string): boolean {
+  try {
+    for (const { envelope } of iterRunRecords(log, { kinds: ["pool_commit"] })) {
+      const { record } = envelope
+      if (!(record instanceof PoolCommitRecord) || record.key !== "__start__" || record.value === null) continue
+      const { model } = TypedValue.fromWire(record.value).toObject() as { model?: { provider?: unknown } | null }
+      return typeof model?.provider === "string"
+    }
+  } catch {}
+  return false
+}
+
 /** A turn of a chat's conversation: its messages (without the reply, for one the run itself answered), and whether a
  *  model replied in it. */
 interface Turn {

@@ -88,6 +88,16 @@ export const UNQUEUED_CHAT_FLOW = [
   return flow.replace(from!, to!)
 }, CHAT_FLOW)
 
+/** The template's chat flow as a company's copy of an older template has it: it takes no `model` input, so its run
+ *  fixes the provider its replies ask for. */
+export const MODELLESS_CHAT_FLOW = [
+  ["  model: !Optional(Model) null  # the replies' connection and model; the office passes it\n", ""],
+  ["      model: ${input.model}\n    while", "      model: !Optional(Model) null\n    while"],
+].reduce((flow, [from, to]) => {
+  if (flow.split(from!).length !== 2) throw new Error(`the chat flow no longer holds ${JSON.stringify(from)} once`)
+  return flow.replace(from!, to!)
+}, CHAT_FLOW)
+
 /** The template's `compact_history.yaml`, which the chat flow uses. */
 export const COMPACT_HISTORY = fs.readFileSync(
   new URL("../../../src/company/template/shared/flows/compact_history.yaml", import.meta.url),
@@ -98,6 +108,36 @@ export const COMPACT_HISTORY = fs.readFileSync(
 export const CHAT_FILES = {
   "shared/flows/chat.yaml": CHAT_FLOW,
   "shared/flows/compact_history.yaml": COMPACT_HISTORY,
+}
+
+/** Flow file `file`, whose text is `flow`, as it was before a `/model` choice named its connection's provider. */
+function older(file: string, flow: string): string {
+  const old = flow.replace(" provider: Optional(str),", "").replace(/\n {10}provider: \$\{.*\}/u, "")
+    .replace("              provider: typeof provider === \"string\" ? provider : null,\n", "")
+    .replace("const { connection, provider, model,", "const { connection, model,")
+  if (old === flow || /provider(:|\?)/u.test(old.replace(/^ *#.*$/gmu, ""))) throw new Error(`${file} can't be made older`)
+  return old
+}
+
+/** Those two as a company's copies of older templates have them, whose `/model` choice names no provider. */
+export const OLDER_CHAT_FILES = Object.fromEntries(
+  Object.entries(CHAT_FILES).map(([file, flow]) => [file, older(file, flow)]),
+)
+
+/** Has `h`'s office run its own flows (a side chat's) as an older one had them, whose choice names no provider, until
+ *  it opens again (`reopen`), as at an update. */
+export function olderOffice(h: { harness: ChatHarness }): void {
+  const { harness } = h
+  const spec = harness.spec.bind(harness)
+  harness.spec = async (session) => {
+    const built = await spec(session)
+    if (built.root === undefined) return built
+    for (const name of fs.readdirSync(built.root).filter((name) => name.endsWith(".yaml"))) {
+      const file = path.join(built.root, name)
+      fs.writeFileSync(file, older(name, fs.readFileSync(file, "utf8")))
+    }
+    return { ...built, shape: await readShape(built.root, built.flow) }
+  }
 }
 
 /** A started fake LLM, closed when the current test finishes. Call inside a test. */
@@ -190,23 +230,18 @@ export async function subscribe(
   return connection.id
 }
 
-/** Saves `o`'s connection `name` (`office` by default) on `fake` again, on `model`, with a key, under a new id, as
- *  removing it and adding it back does. A run that called the model on it moves to it at its next model call when the
- *  login it had took a key too; one that took none is another kind of login (yian's `rebind.method`), so the chat
- *  goes on in a fresh run. */
-export async function resave(
-  o: { office: { connections: Connections } },
-  fake: FakeLLM,
-  name: string = OFFICE,
-  model?: string,
-): Promise<void> {
+/** Saves `o`'s office connection on `fake` again, with a key, under a new id, as removing it and adding it back does. A
+ *  run moves to it at its next model call, but a reply at work can't when the login it had took no key, another kind
+ *  (yian's `rebind.method`). */
+export async function resave(o: { office: { connections: Connections } }, fake: FakeLLM): Promise<void> {
   const store = o.office.connections.store
-  await store.remove(name)
-  await fake.provider({ store: store.path, name, model, apiKey: "sk-new-key-3f1a" })
+  await store.remove(OFFICE)
+  await fake.provider({ store: store.path, name: OFFICE, apiKey: "sk-new-key-3f1a" })
 }
 
 /** Removes connection `name` (`office` by default) of `o`'s office and adds it again as another kind of login:
- *  OpenAI's Responses API on `fake`, on gpt-5.5. A run that ran on it can't move there (yian's `rebind.provider`). */
+ *  OpenAI's Responses API on `fake`, on gpt-5.5. A reply at work can't move there, nor can a run whose flow takes no
+ *  connection's choice (`MODELLESS_CHAT_FLOW`), so its chat goes on in a fresh run (yian's `rebind.provider`). */
 export async function relogin(
   o: { office: { connections: Connections } },
   fake: FakeLLM,

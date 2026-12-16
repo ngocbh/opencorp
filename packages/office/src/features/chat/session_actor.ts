@@ -38,7 +38,7 @@ import type { CheckRunner } from "../../runtime/permissions/classifier.ts"
 import { formatAnswer, MAX_ANSWER_BYTES } from "../../runtime/questions/format.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { endedScopes, growsFlowCall, inScopes, OpenNodes } from "../../runtime/runs/nodes.ts"
-import { LINE_CAP } from "../../runtime/runs/reader.ts"
+import { LINE_CAP, refresh } from "../../runtime/runs/reader.ts"
 import {
   COULDNT_RESUME,
   COULDNT_START,
@@ -130,6 +130,7 @@ import {
   type LiveCalls,
   messageId,
   sendUnder,
+  startNamesProvider,
   sentUnread,
   type Transcript,
   userMessage,
@@ -239,7 +240,7 @@ export interface ActorContext {
  *  harnesses' (`codex`, `claude`) hear Esc through their call's interrupt and reply with what the harness did. */
 const SELF_STOPPING: ReadonlySet<string> = new Set(["workspace", "terminal", "codex", "claude"])
 
-/** The fresh-run note of a chat whose run couldn't move to connection `name`, which holds another kind of login now:
+/** The fresh-run note of a chat whose run can't move to connection `name`, which holds another kind of login now:
  *  another provider, or another way to sign in. */
 export function reboundNote(name: string): string {
   return (
@@ -306,8 +307,8 @@ const WHY_CHARS = 500
  *  found, with no bound of their own. */
 const REASON_CAP = 500
 
-/** The error types of a model refusing the connection's key. */
-const AUTH_CAUSES = ["AuthenticationError", "PermissionDeniedError", "AuthError"]
+/** yian's failure codes for a connection whose key or sign-in the provider refuses, or yian can't read. */
+const AUTH_FAILURES: ReadonlySet<unknown> = new Set(["provider.auth", "provider.auth_storage"])
 
 /** A fresh run that replaces the current one: the office end reason written on the old run (none when yian ended
  *  it), the result frame `runFinished` gets for it (key redacted), if any, whether the old run is lost (its log
@@ -418,6 +419,14 @@ export function shownRuns(
 function cantStart(error: unknown): string {
   return `Failed: it couldn't start (${error instanceof HarnessError ? error.message : errorKind(error)}).`
 }
+
+/** The codes of a refused rebind that a chat's run can't get past by itself when no agent is at work: one that starts
+ *  now or may later asks for another provider than the new login's, as the reply to a queued message does by its
+ *  pick, or has settings for that provider which the login doesn't take. */
+const FLOW_REFUSES: readonly string[] = ["rebind.provider", "rebind.block"]
+
+/** The most fresh runs in a row a chat goes to because its connection holds another kind of login (`#freshLogin`). */
+const MAX_FRESH_LOGINS = 3
 
 /** Why a run ended that only couldn't go on: nothing went wrong with the message its reply was answering. */
 const RETRIED: readonly string[] = [COULDNT_RESUME, REBIND_REFUSED]
@@ -755,6 +764,8 @@ export class SessionActor implements LiveCalls {
   /** The connections the run was tried again on after a fault (`#connectionFault`) since it last rested or paused, each
    *  with whether the run had bound it: yian's `rebind` then moves the name to the login it holds now. */
   readonly #tried = new Map<string, boolean>()
+  /** The fresh runs the chat went to for another kind of login (`#freshLogin`) since it last rested or paused. */
+  #freshLogins = 0
   /** The tries again of a run whose worker found the office's connections busy (`#storeFault`) since the last
    *  `waiting` or `succeeded` result. */
   #storeTries = 0
@@ -857,6 +868,8 @@ export class SessionActor implements LiveCalls {
   readonly #moving = new Set<string>()
   /** The `/model` choice the session's flow takes (`#choiceOf`), once read: undefined until then. */
   #choice: ModelChoice | null | undefined = undefined
+  /** Whether that choice names its connection's provider too (`FlowShape.namesProvider`), once read. */
+  #namesProvider = false
   /** The last `/model` action given to a worker or a job (`#modelTell`), which the run may not have yet. */
   #telling: Pending | null = null
   /** Whether the run must hear the session's model again though its row says it has it: a `/model` action it was
@@ -1780,7 +1793,8 @@ export class SessionActor implements LiveCalls {
     const { transcript } = this.#ctx
     const seed = this.#run?.seed ?? null
     try {
-      const replaced = seed?.cut === "answer" ? path.basename(path.dirname(seed.log)) : null
+      const answers = seed?.cut === "answer" || seed?.cut === "again"
+      const replaced = answers ? path.basename(path.dirname(seed.log)) : null
       const old = replaced === null ? null : transcript.shown(replaced, seen)
       if (old !== null && old < (transcript.takes(replaced!).at(-1) ?? 0)) return { seen: 0 }
       const shown = old === null ? transcript.shown(runId, seen) : (transcript.takes(runId)[0] ?? null)
@@ -2222,6 +2236,7 @@ export class SessionActor implements LiveCalls {
       const keeps = chat === null ? shape !== null && perTurnModel(shape) : await this.#keepsQueue(session)
       const choice = keeps ? (shape?.choice ?? null) : null
       this.#choice = chat !== null && choice !== "connection" ? null : choice
+      this.#namesProvider = shape?.namesProvider === true
     }
     return this.#choice
   }
@@ -3228,15 +3243,17 @@ export class SessionActor implements LiveCalls {
   }
 
   /** The `/model` choice the session's flow takes (`#choiceOf`, read at the spawn before) for connection `name`
-   *  resolved to `provider` on the session's model: a connection's choice names the connection, the model and the
-   *  reasoning summary the office asks it for (null for none); a provider's is `#modelChoice`'s, `provider` being the
-   *  connection's own config. Null when the flow takes none, or the model can't be named. */
+   *  resolved to `provider` on the session's model: a connection's choice names the connection, the provider it is now
+   *  when the flow takes that (`#namesProvider`), the model and the reasoning summary the office asks it for (null for
+   *  none); a provider's is `#modelChoice`'s, `provider` being the connection's own config. Null when the flow takes
+   *  none, or the model can't be named. */
   #choiceFor(name: string, provider: Provider): Record<string, unknown> | null {
     if (this.#choice === "provider") return this.#modelChoice(provider, this.#session().model)
     const model = provider.llm_config?.model
     if (this.#choice !== "connection" || typeof model !== "string") return null
     const summary = summaryOf(provider.llm_config)
-    return { connection: name, model, reasoning: summary === null ? null : { summary } }
+    const held = this.#namesProvider ? { provider: provider.llm_config!.provider } : {}
+    return { connection: name, ...held, model, reasoning: summary === null ? null : { summary } }
   }
 
   /**
@@ -3984,8 +4001,8 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Whether the session's run may go on with another login than the one it ran on, saved under the same connection's
-   *  name (yian's `rebind`, only ever to the same kind of login). A chat's may. An SOP thread's may not, since another
-   *  account may then pay for it: this is the one place that says so. */
+   *  name (yian's `rebind`). A chat's may. An SOP thread's may not, since another account may then pay for it: this is
+   *  the one place that says so. */
   get #takesNewLogin(): boolean {
     return !this.#thread
   }
@@ -4071,6 +4088,7 @@ export class SessionActor implements LiveCalls {
   #pause(why: PauseWhy, note: string): void {
     this.#paused = note
     this.#tried.clear()
+    this.#freshLogins = 0
     this.#storeTries = 0
     this.#storeWait = null
     this.#deaths = 0
@@ -4189,7 +4207,9 @@ export class SessionActor implements LiveCalls {
     const hold = !this.#ending && this.#capped()
     const ended = runId === this.#runId ? why : (this.#ctx.store.getRun(runId)?.endReason ?? null)
     const answers = !this.#hushed && !this.#ending && ended !== null && RETRIED.includes(ended)
-    const cut = answers ? "answer" : ended === WORKER_STOPPED ? "drop" : "keep"
+    // No reply had started in a run left for another login, and such fresh runs are counted (`MAX_FRESH_LOGINS`).
+    const answer = ended === REBIND_REFUSED ? "again" : "answer"
+    const cut = answers ? answer : ended === WORKER_STOPPED ? "drop" : "keep"
     return { log: this.#logOf(runId), env: { ...workerEnv(this.#ctx.environ), ...env }, cancel: true, hold, cut }
   }
 
@@ -5579,6 +5599,7 @@ export class SessionActor implements LiveCalls {
       if (run.worker?.job.advance !== false) {
         this.#wentOn()
         this.#tried.clear()
+        this.#freshLogins = 0
       }
     }
     if (!busy) {
@@ -5664,7 +5685,8 @@ export class SessionActor implements LiveCalls {
    * `run`'s worker found a connection it needs gone or changed as it took the run, or in a reply (`#ownFault`). When
    * the office has one of that name, the run is tried again on it, once until it rests: its worker's list may have
    * been read before it was added, and a name the run had bound moves to the login it holds now (yian's `rebind`), if
-   * the session takes a new one (`#takesNewLogin`). Yian may refuse the move (`#notResumed`). Otherwise it pauses.
+   * the session takes a new one (`#takesNewLogin`). Yian may refuse the move (`#notResumed`). A chat's run that can't
+   * use that login (`#cantUse`) isn't tried: the chat goes on in a fresh run. Otherwise it pauses.
    */
   async #connectionFault(run: WorkerRun, outcome: Frame): Promise<void> {
     const fault = outcome.connection_fault as Frame
@@ -5674,26 +5696,59 @@ export class SessionActor implements LiveCalls {
     this.#log(`session ${this.sessionId}: its run's connection ${JSON.stringify(name)} is gone or changed`)
     let why: "replaced" | "removed" | "unusable" = "replaced"
     let note: string
+    let cant: "fresh" | "pause" | null = null
     try {
       // Read before the names, so the login back just as it was counts as a change.
       const seen = this.#connectionsNow()
       if (!(await this.#allowed()).includes(name)) {
         why = "removed"
         this.#seen = seen
-      }
+      } else cant = await this.#cantUse(run, fault)
       note = await this.#pauseNote(name, why)
     } catch (error) {
       if (!(error instanceof ProviderError)) throw error
       why = "unusable"
       note = unusableNote(this.#thread)
     }
-    if (why === "replaced" && !this.#tried.has(name) && (!bound || this.#takesNewLogin)) {
+    if (cant === "fresh") {
+      await this.#freshLogin(run, name)
+      return
+    }
+    const again = why === "replaced" && cant === null && !this.#tried.has(name)
+    if (again && (!bound || this.#takesNewLogin)) {
       this.#tried.set(name, bound)
       this.#carry(run, { failed: true, interrupts: true })
       await this.#spawnQuietly("advance")
       return
     }
     await this.#pauseRun(run, why, note)
+  }
+
+  /**
+   * What chat `run`, stopped on `fault`, does when trying it again on the login its connection holds now can't help:
+   * it goes on in a `fresh` run; with an agent at work, or after `MAX_FRESH_LOGINS` in a row, it `pause`s. That is so
+   * when the reply's pick names another provider, and when the login the run just moved to was replaced too. It is so
+   * as well when the connection is another provider's now and the run's flow takes no provider with a pick: Yian would
+   * move that run, and send what waits in it on a model picked for the provider before. Else null.
+   */
+  async #cantUse(run: WorkerRun, fault: Frame): Promise<"fresh" | "pause" | null> {
+    if (this.#thread) return null
+    const name = String(fault.connection)
+    if (fault.bound === true && !this.#tried.has(name)) {
+      if (typeof fault.provider !== "string" || startNamesProvider(this.#logOf(run.runId))) return null
+      if ((await this.#ctx.connections.get(name)).provider === fault.provider) return null
+    } else if (fault.code !== "provider.connection_changed") return null
+    return this.#freshLogins < MAX_FRESH_LOGINS && !(await this.#atWork(run.runId)) ? "fresh" : "pause"
+  }
+
+  /** Replaces chat `run`, which has no agent at work and can't go on with the login connection `name` holds now, with
+   *  a fresh run on it, which answers what waits (`REBIND_REFUSED`); its note says why. */
+  async #freshLogin(run: WorkerRun, name: string): Promise<void> {
+    this.#freshLogins += 1
+    this.#setNote(reboundNote(name))
+    this.#tried.clear()
+    this.#carryFresh(run)
+    await this.#spawnQuietly("chat", { replace: { why: REBIND_REFUSED, finished: null } })
   }
 
   /**
@@ -5944,8 +5999,9 @@ export class SessionActor implements LiveCalls {
   /** `run`'s advance was refused before it appended anything (`not_resumed`): a fresh run replaces the run
    *  (`COULDNT_RESUME`) at once, carrying what `#carryFresh` keeps; when its log is gone or can't be read
    *  (`unreadable`), the run is lost (`#lost`). A refused rebind (`rebind_refused`, `#connectionFault`) pauses the
-   *  session; but a chat whose connection holds another kind of login now, which the run can never use, goes on in a
-   *  fresh run (`REBIND_REFUSED`), its note saying why (`reboundNote`). */
+   *  session: a reply at work (`#atWork`) can't move to another kind of login, and once it ends the run can. But with
+   *  none at work, the run can never move to a login its flow doesn't fit (`FLOW_REFUSES`): the chat goes on in a
+   *  fresh run (`#freshLogin`). */
   async #notResumed(run: WorkerRun): Promise<void> {
     const type = typeName(run.outcome!.error_type)
     const refused = run.outcome!.rebind_refused
@@ -5953,14 +6009,12 @@ export class SessionActor implements LiveCalls {
       const name = [...this.#tried.keys()].at(-1) ?? this.#ranOn(run.runId)
       const why = typeName(refused)
       this.#log(`session ${this.sessionId}: its run can't move to connection ${JSON.stringify(name)} (${why})`)
-      if (this.#thread || (refused !== "rebind.provider" && refused !== "rebind.method")) {
+      const moves = !this.#thread && FLOW_REFUSES.includes(refused) && this.#freshLogins < MAX_FRESH_LOGINS
+      if (!moves || (await this.#atWork(run.runId))) {
         await this.#pauseRun(run, "replaced", await this.#pauseNote(name, "replaced"))
         return
       }
-      this.#setNote(reboundNote(name))
-      this.#tried.clear()
-      this.#carryFresh(run)
-      await this.#spawnQuietly("chat", { replace: { why: REBIND_REFUSED, finished: null } })
+      await this.#freshLogin(run, name)
       return
     }
     if (run.outcome!.unreadable === true) {
@@ -5971,6 +6025,17 @@ export class SessionActor implements LiveCalls {
     this.#log(`session ${this.sessionId}: its run can't be resumed (${type})`)
     this.#carryFresh(run)
     await this.#spawnQuietly("chat", { replace: { why: COULDNT_RESUME, finished: null } })
+  }
+
+  /** Whether an agent of run `runId`, which no worker runs, is in the middle of its work: its log says that it started
+   *  on its model and hasn't ended. No agent of a log that can't be read is. */
+  async #atWork(runId: string): Promise<boolean> {
+    try {
+      const { open } = await refresh(this.#logOf(runId), null)
+      return [...open.values()].some(({ model }) => model !== null)
+    } catch {
+      return false
+    }
   }
 
   /**
@@ -5997,7 +6062,7 @@ export class SessionActor implements LiveCalls {
       ranOn === OFFICE && run.provider?.method === "subscription"
         ? "Run `opencorp onboard` in a terminal to sign in again"
         : `Check connection '${ranOn}'`
-    let hint = refusedKey(failure, reason) ? ` ${fix}, or pick another model with /model.` : ""
+    let hint = refusedKey(failure) ? ` ${fix}, or pick another model with /model.` : ""
     if (await this.#refusedSummary(run, reason)) hint = ` ${NO_SUMMARIES}`
     const what = staticPathOf(id) === chat.summarizer ? "Summarizing the older messages" : "The reply"
     this.#keptOf = outcome.left_out ? null : run.runId
@@ -6959,11 +7024,10 @@ function whyFailed(outcome: Frame | null, provider: SecretSource | null): string
   return chars.length <= WHY_CHARS ? why : `${chars.slice(0, WHY_CHARS - 1).join("")}…`
 }
 
-/** Whether a run failed (its `failure`, and `why` as `whyFailed` says it) because the model refused the connection's
- *  key: an auth error type, a standalone 401, or yian's `auth` or `permission` provider-error kind. */
-export function refusedKey(failure: Record<string, unknown>, why: string): boolean {
-  const cause = typeof failure.cause_type === "string" ? failure.cause_type : ""
-  return AUTH_CAUSES.some((type) => cause.endsWith(type)) || /\b401\b|\((?:auth|permission)\)/.test(why)
+/** Whether a run failed (its `failure`) because the model refused the connection's key or sign-in. yian's code says it,
+ *  not the message, which may quote anything; a spent budget or a refused message has another code. */
+export function refusedKey(failure: Record<string, unknown>): boolean {
+  return AUTH_FAILURES.has(failure.code)
 }
 
 /** The result frame of run `runId`, which yian ended as `inspection` says, in a worker's result frame's form, the key

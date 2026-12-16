@@ -80,6 +80,7 @@ import {
   PRICEY,
   reopen,
   replyRunning,
+  relogin,
   resave,
   running,
   runLog,
@@ -2019,7 +2020,7 @@ test("an office connection's ChatGPT tokens, as they are when a run fails, never
   const { worker, handlers } = workers[0]!
   // The run's own config asks for no reasoning summary: its /model choice does.
   expect(worker.job.llm_config).toEqual({ connection: OFFICE, provider: "openai", model: "gpt-5.5" })
-  expect(worker.job.inputs.model).toEqual({ connection: OFFICE, model: "gpt-5.5", reasoning: { summary: "auto" } })
+  expect(worker.job.inputs.model).toEqual({ connection: OFFICE, provider: "openai", model: "gpt-5.5", reasoning: { summary: "auto" } })
   // yian refreshed the tokens during the run; the old access token may still be quoted.
   await store.add(OFFICE, { provider: "openai", credentials: tokens(2), model: "gpt-5.5" })
   const fresh = tokens(2)
@@ -3329,10 +3330,10 @@ function failNextScripted(o: ChatOffice): void {
 }
 
 /** The `error` frame of a worker whose run found its connection `name` gone or changed (`code`) as it went on;
- *  `bound` when a call of the run went out on it. */
-function connectionFault(name: string, code = "provider.connection_changed", bound = true): Frame {
+ *  `bound` when a call of the run went out on it, then `provider`'s. */
+function connectionFault(name: string, code = "provider.connection_changed", bound = true, provider: string | null = null): Frame {
   const message = `ConnectionFault: connection '${name}' changed since the run bound it`
-  return { type: "error", message, traceback: "", connection_fault: { code, connection: name, bound } }
+  return { type: "error", message, traceback: "", connection_fault: { code, connection: name, provider, bound } }
 }
 
 /** The `result` frame of a worker whose rebind of run `runId` yian refused with `code`. */
@@ -3394,7 +3395,7 @@ test("a fault on a connection added after its worker started, which the chat swi
   expect(o.kinds.filter((kind) => kind === "chat")).toHaveLength(1)
 })
 
-test("a rebind to another kind of login starts a fresh run, which answers the message, its note saying why", async () => {
+test("a rebind the run's flow refuses starts a fresh run, which answers the message, its note saying why", async () => {
   const o = await chatOffice(await fakeLlm())
   const { actor, sid, workers } = await startedScripted(o)
   const old = actor.runId!
@@ -3408,7 +3409,7 @@ test("a rebind to another kind of login starts a fresh run, which answers the me
   workers[1]!.handlers.result(workers[1]!.worker, rebindRefused(old, "rebind.provider"))
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => workers.length === 3, { what: "the fresh run" })
-  expect(workers[2]!.job).toMatchObject({ kind: "chat", rebind: {}, seed: { cut: "answer" } })
+  expect(workers[2]!.job).toMatchObject({ kind: "chat", rebind: {}, seed: { cut: "again" } })
   const stored = session(o, sid)
   expect(stored.run_ids).toEqual([old, workers[2]!.job.run_id])
   expect(o.office.store.getRun(old)?.endReason).toBe(REBIND_REFUSED)
@@ -3417,6 +3418,26 @@ test("a rebind to another kind of login starts a fresh run, which answers the me
     "This chat continues on a fresh run because connection 'office' holds another kind of login now (another " +
       "provider, or another way to sign in).",
   )
+})
+
+test.each([
+  // Read between the old login's end and the new one's start, the connection is missing.
+  ["provider.connection_changed", "vllm", "chat"],
+  ["provider.connection_missing", "vllm", "chat"],
+  ["provider.connection_changed", "openai", "advance"],
+])("a run whose flow names no provider, its connection %s from %s's to OpenAI's, goes on by %s: only the same provider's is rebound", async (code, provider, kind) => {
+  const fake = await fakeLlm()
+  const o = await chatOffice(fake)
+  const { actor, workers } = await startedScripted(o)
+  void outcome(actor.prompt("b"))
+  await waitFor(() => workers[0]!.deliveries.length === 1, { what: "the message" })
+  const { worker, handlers, deliveries } = workers[0]!
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 7 })
+  await relogin(o, fake)
+  handlers.error(worker, connectionFault(OFFICE, code, true, provider))
+  handlers.exited(worker, 1)
+  await waitFor(() => workers.length === 2, { what: "the next run call" })
+  expect(workers[1]!.job).toMatchObject({ kind, rebind: kind === "chat" ? {} : { [OFFICE]: OFFICE } })
 })
 
 test("a connection an agent asks for that the office doesn't have pauses the chat, which goes on once it is added", async () => {
@@ -3515,17 +3536,14 @@ test("a fresh run carries a message answer as its message", async () => {
   first.handlers.result(first.worker, waitingResult(old, waits))
   first.handlers.exited(first.worker, 0)
   await waitFor(() => !actor.hasWorker, { what: "the worker to exit" })
-  // The message answers the open question. Its run call stops on the run's connection, now another kind of login,
-  // which yian won't move the run to: a fresh run, which never asked it, gets the text as a message.
+  // The message answers the open question, but its run can't be resumed: a fresh run, which never asked it, gets the
+  // text as a message.
   const a = outcome(actor.prompt("A"))
   await waitFor(() => workers.length === 2, { what: "the run call" })
-  workers[1]!.handlers.error(workers[1]!.worker, connectionFault(OFFICE))
+  workers[1]!.handlers.result(workers[1]!.worker, notResumed(old))
   workers[1]!.handlers.exited(workers[1]!.worker, 1)
-  await waitFor(() => workers.length === 3, { what: "the rebind" })
-  workers[2]!.handlers.result(workers[2]!.worker, rebindRefused(old, "rebind.provider"))
-  workers[2]!.handlers.exited(workers[2]!.worker, 0)
-  await waitFor(() => workers.length === 4, { what: "the fresh run" })
-  const fresh = workers[3]!
+  await waitFor(() => workers.length === 3, { what: "the fresh run" })
+  const fresh = workers[2]!
   expect(fresh.job.kind).toBe("chat")
   expect(fresh.job.deliver.map((d) => d.op)).toEqual(["send"])
   const sent = fresh.job.deliver[0] as Extract<Delivery, { op: "send" }>

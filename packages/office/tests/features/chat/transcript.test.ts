@@ -343,7 +343,7 @@ test("an ended chat's messages its last run never read show as never sent, a per
 
 // The choice as the office writes it for this flow, and as it does for one that takes only a provider and model.
 test.each([
-  ["a connection's", { connection: OFFICE, model: "stub-2", reasoning: null }],
+  ["a connection's", { connection: OFFICE, provider: "vllm", model: "stub-2", reasoning: null }],
   ["a provider's", { connection: OFFICE, provider: "vllm", model: "stub-2" }],
 ])("a person's action never shows, unread in the queue or once a turn reads it: %s model choice", async (_, choice) => {
   const fake = await fakeLlm()
