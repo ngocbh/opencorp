@@ -12,7 +12,7 @@ import {
   type RunLogEntry,
   TypedValue,
 } from "@ngocbh/yian/run"
-import { isKept, keptKey, noteHandle, owedNotes, quieted, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
+import { isKept, keptKey, noteHandle, owed, quieted, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
 import type { Seed } from "./job.ts"
 import { errorName } from "./rpc.ts"
 import { actionOnly, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
@@ -37,7 +37,7 @@ export interface Seeded {
    *  cut off with the run had read, when that is kept and isn't in `unread`: it waits for the next message. */
   readonly history: Message[][]
   /** The replaced run's sends its agent hasn't read (`unreadSends`), each with its key, so a shell's note stays the
-   *  shell's, the notes it owed (`owedNotes`), and what a turn cut off with the run had read, when the fresh run is to
+   *  shell's, the notes it owed (`owed`), and what a turn cut off with the run had read, when the fresh run is to
    *  answer that by itself, in the order they came; then a note of each background call of the main chat the
    *  replacement stops (`stopNote`). */
   readonly unread: UnreadSend[]
@@ -130,7 +130,7 @@ export async function readSeed(
     else if (kept.length > 0) history = [...history, kept.map(({ message }) => message)]
     seeded = { ...seeded, history }
     const calls = run.background.filter((call) => INBOXES.has(call.inbox))
-    unread.push(...owedNotes(records, calls).map((note) => ({ ...note, from: note.at })))
+    unread.push(...owed(log, calls).map((note) => ({ ...note, from: note.at })))
     unread.sort((a, b) => a.at - b.at)
     const ended = stoppedCalls({ ...run, background: calls }, () => records)
     unread.push(...ended.map((call) => ({ ...stopNote(call, run.lastSeq ?? 0), from: null })))
@@ -185,12 +185,12 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
  * (Esc sends them anew, a move to the queue or back sends them to the other inbox, and a delete drops them), so none
  * is moved. Nor is a person's `/model` action: the fresh run starts on the session's model.
  *
- * Two kinds of consumed sends move too, since no history holds them. One is an action (a cancelled call's note, a shell
- * its person closed) or a background call's note read since the last turn that answered something: the flow only notes
- * an action for the next answer, and a reply that failed, or was cut off with its run, leaves nothing in the history. A
+ * One kind of consumed send moves too, since no history holds it: an action (a cancelled call's note, a shell its
+ * person closed) or a background call's note read since the last turn that answered something. The flow only notes an
+ * action for the next answer, and a reply that failed, or was cut off with its run, leaves nothing in the history. A
  * note moves as a quiet one then (`readAgain`): its turn came, and one that started another would fail again and again on
- * a connection that fails. The other is a background call's note that a hold took back (Esc's, or the cost cap's) and
- * yian hasn't sent again. A note a hold kept from being sent at all is in `owedNotes`.
+ * a connection that fails. A background call's note that a hold took back, or kept from being sent, is one the run owes
+ * (`owed`).
  *
  * `cut` is the rest of what was read since the last turn that ended, in log order: the messages of a turn that failed,
  * or was cut off with its run.
@@ -201,7 +201,6 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
   const consumed = new Set<number>()
   const noted = new Set<number>()
   const cut = new Set<number>()
-  const withheld = new Set<number>()
   let answering = false
   const read = (seq: number) => {
     consumed.add(seq)
@@ -215,7 +214,6 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
     if (record instanceof PoolCommitRecord) {
       // A note sent again, or sent once its hold ended, keeps the place of the record it was owed under.
       const again = record.background !== null && "again" in record.background ? record.background.again : null
-      if (again !== null) withheld.delete(again)
       const inbox = record.nodeId === START ? SEND_KEYS.get(record.key) : undefined
       if (inbox !== undefined && record.value !== null) {
         const message = TypedValue.fromWire(record.value).toObject() as Message
@@ -239,15 +237,10 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
     } else if (entry.kind === "node_started") {
       if (MAIN_CHAT.turnWorks([entry.nodeId!])) answering = true
     } else if (entry.kind === "inbox_withdrawn") {
-      const { inbox, events, by } = record as { inbox?: unknown; events?: unknown; by?: PoolCommitRecord["by"] }
+      const { inbox, events } = record as { inbox?: unknown; events?: unknown }
       if (!INBOXES.has(inbox as string) || !Array.isArray(events)) continue
-      for (const event of events) {
-        // Event seqs are bigints.
-        const seq = Number(event)
-        consumed.add(seq)
-        // Only a hold withdraws as the call's own tool.
-        if (by?.kind === "tool") withheld.add(seq)
-      }
+      // Event seqs are bigints.
+      for (const event of events) consumed.add(Number(event))
     } else if (entry.kind === "node_step") {
       const step = (record as { step?: Record<string, unknown> }).step
       if (step?.kind === "steer" && INBOXES.has(step.inbox as string) && Array.isArray(step.from)) {
@@ -257,7 +250,7 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
     }
   }
   const unread = [...sends]
-    .filter(([seq]) => !consumed.has(seq) || noted.has(seq) || withheld.has(seq))
+    .filter(([seq]) => !consumed.has(seq) || noted.has(seq))
     .map(([seq, send]) => (noted.has(seq) ? { ...readAgain(send), from: null } : { ...send, from: seq }))
   return { unread, cut: [...sends].flatMap(([seq, send]) => (cut.has(seq) ? [{ ...send, from: null }] : [])) }
 }
