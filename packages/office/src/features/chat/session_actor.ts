@@ -2079,7 +2079,7 @@ export class SessionActor implements LiveCalls {
     const seq = /^[0-9]{1,15}$/.test(digits) ? Number(digits) : 0
     const { seed } = this.#held()
     const shown = [shownRuns(this.#ctx.store, this.#ctx.paths.runs, session, nothingHeld()).at(-1)]
-    if (seed?.rest) shown.push(seed.from)
+    if (seed !== null) shown.push(seed.from)
     const send = at > 0 && shown.includes(runId) && seq > 0 ? this.#ctx.transcript.send(runId, seq) : null
     if (send === null || send.by !== by) throw noSuchSend()
     if (send.state === "read") throw alreadyRead()

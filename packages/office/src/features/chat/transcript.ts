@@ -498,7 +498,7 @@ export class Transcript {
     const shown = markUnsent(messages, runId, why)
     if (!newest) return shown
     const waited = [
-      ...markUnsent(this.unmoved(sessionId, held.seed), held.seed?.from ?? "", why),
+      ...markUnsent(this.unmoved(sessionId, runIds, held.seed), held.seed?.from ?? "", why),
       ...this.waiting(sessionId, runIds, held.sends).map((message) => neverSent(message, why)),
     ]
     const recorded = new Set([...held.sends.map(({ key }) => key), ...held.deleted])
@@ -524,11 +524,12 @@ export class Transcript {
     return [...shown.slice(0, tail), ...never, ...waited]
   }
 
-  /** The messages of session `sessionId`'s chat that its fresh run, which has read some of what it carries but got only
-   *  part of it (`seed`'s `rest`), doesn't have yet, by their keys: unread where they are, in the run it took over
-   *  from, in the order sent. None for any other `seed`. */
-  unmoved(sessionId: string, seed: Held["seed"]): Message[] {
-    if (!seed?.rest || !safeRunId(seed.from) || !safeRunId(seed.run_id)) return []
+  /** The messages of session `sessionId`'s chat that its fresh run (`seed`), one of the runs `runIds` its transcript
+   *  shows, doesn't have yet, by their keys: unread where they are, in the run it took over from, in the order sent.
+   *  None when `runIds` ends with that run, which then shows them itself, or the fresh run has all (no `seed`). */
+  unmoved(sessionId: string, runIds: readonly string[], seed: Held["seed"]): Message[] {
+    if (seed === null || !runIds.includes(seed.run_id)) return []
+    if (!safeRunId(seed.from) || !safeRunId(seed.run_id)) return []
     // A background call's note may have moved as its quiet one, under another key.
     const has = new Set(this.read(seed.run_id).flatMap(({ keys }) => [...keys].map(endOnce)))
     const read = this.read(seed.from)
