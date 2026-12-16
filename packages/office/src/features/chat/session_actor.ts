@@ -130,6 +130,7 @@ import {
   messageId,
   sendUnder,
   sentUnread,
+  startedWithTurns,
   type Transcript,
   userMessage,
   withdrawnSends,
@@ -782,6 +783,9 @@ export class SessionActor implements LiveCalls {
   /** The turn take that succeeded most recently, by run and loop iteration: a failed fold recovers only once its
    *  turn has taken its messages. */
   #took: { runId: string; iteration: number } | null = null
+  /** The run that has the message kept from the last reply that failed, or over the cap will: its log may not say so
+   *  yet (`#keptTurns`). */
+  #keptIn: string | null = null
   /** The runs this actor saw start (a start or wake frame of their worker, or restore reading the log); `settle`
    *  marks the current one started in the store, which keeps the fact over a restart (`#ranStarted`). */
   #runsStarted = new Set<string>()
@@ -1355,7 +1359,8 @@ export class SessionActor implements LiveCalls {
     }
     // A queued message starts a turn of its own, though a reply runs now.
     if (text !== null && (queued || !this.#replying())) {
-      const results = this.#ctx.hooks.fire("turnContext", session, text, { first: session.turns === 0 })
+      const first = session.turns === 0 && !this.#keptTurns()
+      const results = this.#ctx.hooks.fire("turnContext", session, text, { first })
       const context = results.find((result) => typeof result === "string")
       if (typeof context === "string") parts.unshift({ type: "text", text: context })
     }
@@ -1363,6 +1368,16 @@ export class SessionActor implements LiveCalls {
     // Only a chat's message comes here: an SOP thread's goes by `#sopSend`.
     const inbox = queued ? chat!.queue : chat!.inbox
     return { delivery: personSend(inbox, event, author), reply }
+  }
+
+  /** Whether the chat's run started with a message kept from a reply that failed, which has the first one's context. */
+  #keptTurns(): boolean {
+    try {
+      return this.#runId !== null && (this.#keptIn === this.#runId || startedWithTurns(this.#logOf(this.#runId)))
+    } catch {
+      // No log yet, or none that can be read.
+      return false
+    }
   }
 
   /** Delivers the `send` `delivery`, answering its caller with `reply` once the run has it. */
@@ -5976,6 +5991,7 @@ export class SessionActor implements LiveCalls {
     this.#deaths = 0
     try {
       await this.#spawn("chat", { replace: { why: null, finished: redactKey(outcome, this.#source(run.provider)) as Frame } })
+      if (!outcome.left_out) this.#keptIn = this.#runId
     } catch (error) {
       this.#log(`session ${this.sessionId}: a worker can't start (${errorKind(error)})`)
       if (error instanceof RegistryClosed || this.#closed) return

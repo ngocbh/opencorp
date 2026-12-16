@@ -106,6 +106,9 @@ test("the message of a reply that fails is kept, once, and read by the next one,
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
   const { actor: first, sid } = await startActor(h)
+  // Whether each message is told it needs the chat's context: a kept one has it.
+  const firsts: boolean[] = []
+  h.ctx.hooks.turnContext.push((_session, _text, { first }) => void firsts.push(first))
   fake.script({ error: 500 }, { error: 500 }, { content: "Here." })
   const failed = async (actor: SessionActor, runs: number) => {
     await waitFor(() => session(h, sid).run_ids.length === runs, { what: "the fresh run" })
@@ -128,6 +131,7 @@ test("the message of a reply that fails is kept, once, and read by the next one,
   await waitFor(() => fake.requests().length === 3, { what: "the reply" })
   await rests(h, actor, sid)
   expect(read(fake, ["rome", PNG, "go on", "and now?"])).toEqual([1, 1, 1, 1])
+  expect(firsts).toEqual([true, false, false])
   const all = [["lan", "rome"], [CEO, "go on"], [CEO, "and now?"], [null, "Here."]]
   expect(await shown(h, sid)).toEqual(all as [string | null, string][])
   const again = await reopen(h, actor)

@@ -1545,6 +1545,17 @@ export function sendUnder(log: string, key: string): { seq: number; files: unkno
   return null
 }
 
+/** Whether the run log `log` says its chat started with earlier turns, as a fresh run that kept a message does. */
+export function startedWithTurns(log: string): boolean {
+  for (const { envelope } of iterRunRecords(log, { kinds: ["pool_commit"] })) {
+    const { record } = envelope
+    if (!(record instanceof PoolCommitRecord) || record.key !== record.nodeId || record.value === null) continue
+    const { history } = TypedValue.fromWire(record.value).toObject() as { history?: unknown }
+    return Array.isArray(history) && history.length > 0
+  }
+  return false
+}
+
 /** `messages` with each person's message of the run `runId` still unread shown as never sent, `why`: its chat ended,
  *  and nothing will read it. */
 export function markUnsent(messages: readonly Message[], runId: string, why: string): Message[] {

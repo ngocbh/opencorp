@@ -2062,9 +2062,12 @@ test("an ended side chat restarts on its memory without the seed again", async (
   expect(await framings(fake, 3)).toBe(1) // from the first run's history
 })
 
-test("a first reply that dies leaves the seed for the next turn", async () => {
+test.each([
+  ["keeps its message, so the next one brings no seed", 500],
+  ["leaves its message out, so the next one brings the seed", 400],
+])("a side chat's first reply that fails %s", async (_, error) => {
   const fake = await fakeLlm()
-  fake.script(ASK, { error: 500 }, { content: "Quota." })
+  fake.script(ASK, { error }, { content: "Quota." })
   const h = await sideHarness(fake)
   const { q } = await ask(h)
   const side = await h.office.cards!.openSide(q.id, "why?")
@@ -2074,9 +2077,10 @@ test("a first reply that dies leaves the seed for the next turn", async () => {
     what: "the side session's next run",
   })
   await chat(h, q, "why, again?", 1)
-  const first = await lastUser(fake, 3)
-  expect(first).toStartWith(FRAMING)
-  expect(first).toEndWith("why, again?")
+  expect(await lastUser(fake, 3)).toEndWith("why, again?")
+  // The seed, up to 200,000 characters, is in the conversation once, with the first message in it.
+  expect(await framings(fake, 3)).toBe(1)
+  expect(contentOf(await messagesOf(fake, 3)).includes("why?")).toBe(error === 500)
 })
 
 test("a failed side chat restarts on the next message", async () => {

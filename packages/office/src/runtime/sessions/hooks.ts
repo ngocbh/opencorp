@@ -19,7 +19,8 @@ export interface HookFns {
    *  `session` is undefined for a session being opened. */
   promptCheck: (session: SessionRecord | undefined, text: string) => string | null | undefined
   /** The context part put before a message not sent while the reply runs; the transcript shows only the message.
-   *  `first` is `session.turns === 0`. The first string wins; other results are ignored. The exit command skips it. */
+   *  `first` says no reply finished, and none that failed left its message in the conversation. The first string wins;
+   *  other results are ignored. The exit command skips it. */
   turnContext: (session: SessionRecord, text: string, options: { first: boolean }) => string | null | undefined
   /** A worker started a run or a resume of one. */
   runStarted: (session: SessionRecord, runId: string) => unknown

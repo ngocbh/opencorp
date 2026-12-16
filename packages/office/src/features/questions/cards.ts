@@ -392,8 +392,9 @@ export class Cards {
   }
 
   /**
-   * `turnContext`: a side session's message gets the seed before it until a reply finishes (`first`), so a first
-   * reply that failed sends it again, and a reopened side chat, whose history has it, never does.
+   * `turnContext`: a side session's message gets the seed before it until a reply finishes or the first message is
+   * kept though its reply failed (`first`), so a first message left out sends it again, and a reopened side chat, whose
+   * history has it, never does.
    */
   firstTurn(session: SessionRecord, _text: string, { first }: { first: boolean }): string | null {
     if (session.kind !== "side" || !first) return null
