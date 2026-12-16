@@ -1545,15 +1545,53 @@ export function sendUnder(log: string, key: string): { seq: number; files: unkno
   return null
 }
 
-/** Whether the run log `log` says its chat started with earlier turns, as a fresh run that kept a message does. */
-export function startedWithTurns(log: string): boolean {
-  for (const { envelope } of iterRunRecords(log, { kinds: ["pool_commit"] })) {
-    const { record } = envelope
-    if (!(record instanceof PoolCommitRecord) || record.key !== record.nodeId || record.value === null) continue
-    const { history } = TypedValue.fromWire(record.value).toObject() as { history?: unknown }
-    return Array.isArray(history) && history.length > 0
+/** A turn of a chat's conversation: its messages (without the reply, for one the run itself answered), and whether a
+ *  model replied in it. */
+interface Turn {
+  messages: RunMessage[]
+  replied: boolean
+}
+
+/** The conversation of the chat run logged at `log`: the turns it started with, then each that ended since; and
+ *  whether a summary holds `older` ones. Null when its start isn't logged. The log holds no history but the start's,
+ *  so the turns after it are read from what each took. */
+export function conversationOf(log: string): { turns: Turn[]; older: boolean } | null {
+  let told: { turns: Turn[]; older: boolean } | null = null
+  const sends = new Map<number, RunMessage>()
+  const takes = new Map<number, readonly unknown[]>()
+  let turn: Turn = { messages: [], replied: false }
+  const read = (events: readonly unknown[]) => {
+    const messages = events.map((event) => sends.get(Number(event)))
+    turn.messages.push(...messages.filter((message) => message !== undefined))
   }
-  return false
+  for (const { seq, kind, nodeId, envelope } of iterRunRecords(log)) {
+    const { record } = envelope
+    if (record instanceof PoolCommitRecord) {
+      if (record.take !== null) takes.set(seq, record.take.events)
+      if (record.nodeId !== "__start__" || record.value === null) continue
+      const value = TypedValue.fromWire(record.value).toObject()
+      if (record.key === "__start__") {
+        const { summary, history } = value as { summary: string; history: RunMessage[][] }
+        const turns = history.map((messages) => ({ messages, replied: messages.some((m) => m.role === "assistant") }))
+        told = { turns, older: summary !== "" }
+      } else if ([MAIN_CHAT.inbox, MAIN_CHAT.queue].includes(record.key.slice("__start__.".length))) {
+        sends.set(seq, value as RunMessage)
+      }
+    } else if (kind === "node_succeeded") {
+      read(takes.get((record as { commit: number }).commit) ?? [])
+      if (!MAIN_CHAT.endsTurn(nodeId!)) continue
+      if (turn.messages.length > 0) told?.turns.push(turn)
+      turn = { messages: [], replied: false }
+    } else if (kind === "node_step" && MAIN_CHAT.isReply(nodeId)) {
+      const { step } = record as { step: Step }
+      if (step.kind === "steer") read(step.from as readonly unknown[])
+      else if (step.kind === "model_call" && step.error == null) {
+        const output = step.output as { parts?: unknown[] } | null
+        if ((output?.parts ?? []).length > 0) turn.replied = true
+      }
+    }
+  }
+  return told
 }
 
 /** `messages` with each person's message of the run `runId` still unread shown as never sent, `why`: its chat ended,

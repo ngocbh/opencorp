@@ -153,7 +153,8 @@ export type Seed = z.output<typeof Seed>
  *  couldn't be delivered). */
 export const MESSAGE_MOVED = "message_moved"
 
-/** The event a worker sends once the fresh run has all it was to carry from the replaced one, with no data. */
+/** The event a worker sends once the fresh run's log has all it was to carry from the replaced one, its start (the
+ *  history) and each moved message, with no data. */
 export const SEED_GIVEN = "seed_given"
 
 /**

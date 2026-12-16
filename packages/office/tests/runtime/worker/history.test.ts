@@ -5,7 +5,7 @@ import path from "node:path"
 import { foldRunLog, inspectRun, PoolCommitRecord } from "@ngocbh/yian/run"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
-import { type Delivery, type Job, MESSAGE_MOVED, type Seed } from "../../../src/runtime/worker/job.ts"
+import { type Delivery, type Job, MESSAGE_MOVED, SEED_GIVEN, type Seed } from "../../../src/runtime/worker/job.ts"
 import { captureStderr, tempDir, waitFor } from "../../helpers.ts"
 import {
   advanceJob,
@@ -272,6 +272,35 @@ test("a held seed gives the fresh run what the old one never read only at rest, 
   expect(fake.requests()).toHaveLength(1)
   const asked = JSON.stringify(fake.requests()[0]!.messages)
   for (const text of ["m1", "m2"]) expect(asked.split(text)).toHaveLength(2)
+})
+
+test.each([
+  ["nothing to move", false, false],
+  ["a message to move", true, false],
+  ["nothing to move, and is held", false, true],
+  ["a message to move, and is held", true, true],
+])("a fresh run with %s says it has what it carries once its start, and each message, is in its log", async (_, moves, hold) => {
+  const fake = await fakeLlm()
+  fake.script({ content: "ok" })
+  const r1 = await waitingChat(fake)
+  if (moves) await run(advanceJob(r1, { advance: false, deliver: [send("m1", "m1")] }), new TemplateOffice(), { env: fake.env() })
+  const rec = await run(nextRun(r1, { seed: seedOf(r1, fake, true, hold) }), new TemplateOffice(), { env: fake.env() })
+  const said = rec.frames.map((frame) => frame.name).filter((name) => ["RunStarted", MESSAGE_MOVED, SEED_GIVEN].includes(name as string))
+  // The moved one's own frame follows the one that says it all is in.
+  expect(said.toSorted()).toEqual(["RunStarted", ...(moves ? [MESSAGE_MOVED] : []), SEED_GIVEN].toSorted())
+  expect(said[0]).toBe("RunStarted")
+})
+
+test.each([
+  ["yian's own mark of an Esc", null, null],
+  ["the same words from a person", "minh", "tries"],
+])("a turn that ends with %s counts as a failed try: %p", async (_, author, left_out) => {
+  const fake = await fakeLlm()
+  fake.script({ error: 500 })
+  const history = [[message("rome", "minh"), message("[interrupted by the user]", author ?? undefined)], [message("go on", "minh")]]
+  const office = new TemplateOffice()
+  const rec = await run(templateJob("chat", office, { history }, { deliver: [send("m1", "and now?")] }), office, { env: fake.env() })
+  expect(rec.outcome).toMatchObject({ status: "failed", left_out })
 })
 
 test("unread sends of a failed run reach the fresh run once in order", async () => {

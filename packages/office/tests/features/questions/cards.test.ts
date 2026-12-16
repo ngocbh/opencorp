@@ -2072,7 +2072,7 @@ test.each([
   const { q } = await ask(h)
   const side = await h.office.cards!.openSide(q.id, "why?")
   expect(await lastUser(fake, 2)).toStartWith(FRAMING)
-  // The failed reply finished no turn, so the session's turns stay 0: a fresh run waits on the next message.
+  // A fresh run waits on the next message.
   await waitFor(() => h.store.getSession(side.id)!.run_ids.length === 2 && status(h, side.id) === "idle", {
     what: "the side session's next run",
   })
@@ -2081,6 +2081,82 @@ test.each([
   // The seed, up to 200,000 characters, is in the conversation once, with the first message in it.
   expect(await framings(fake, 3)).toBe(1)
   expect(contentOf(await messagesOf(fake, 3)).includes("why?")).toBe(error === 500)
+})
+
+/** A side chat about minh's question whose first message, "why?", is at its held reply, the first of `script`; and how
+ *  often the seed, and each message, is in each request it made. */
+async function sideAtWork(script: ScriptedReply[]) {
+  const fake = await fakeLlm()
+  fake.script(ASK, { ...script[0]!, hold: true }, ...script.slice(1))
+  const h = await sideHarness(fake, { defaults: { side_chat_cost_cap_usd: 5 } })
+  const { q } = await ask(h)
+  const side = await h.office.cards!.openSide(q.id, "why?")
+  await fake.waitForRequests(2)
+  await waitFor(() => status(h, side.id) === "busy", { what: "the office to read the reply's start" })
+  const idle = () => status(h, side.id) === "idle" && !running(h.registry, side.id)
+  /** Waits for the chat's `n`th request and for the chat to rest. */
+  const asked = async (n: number) => {
+    await fake.waitForRequests(n + 1)
+    await waitFor(idle, { what: "the side chat to rest" })
+  }
+  const read = async (...said: string[]) => {
+    const all: number[][] = []
+    for (let n = 2; n <= fake.requests().length; n++) {
+      const text = contentOf(await messagesOf(fake, n))
+      all.push([await framings(fake, n), ...said.map((words) => text.split(words).length - 1)])
+    }
+    return all
+  }
+  return { fake, h, side, asked, read }
+}
+
+test.each([
+  ["leaves both out, so the next one brings the seed", 400, [1, 0, 0, 1]],
+  ["keeps both, so the next one brings none", 500, [1, 1, 1, 1]],
+])("after an Esc on a side chat's first reply, a reply that fails %s", async (_, error, last) => {
+  const { fake, h, side, asked, read } = await sideAtWork([{ content: "never" }, { error }, { content: "Quota." }])
+  await h.harness.interrupt(side.id, { by: CEO })
+  fake.release()
+  await asked(1)
+  await h.harness.prompt(side.id, "second?")
+  await waitFor(() => h.store.getSession(side.id)!.run_ids.length === 2, { what: "the fresh run" })
+  await asked(2)
+  await h.harness.prompt(side.id, "third?")
+  await asked(3)
+  expect(await read("why?", "second?", "third?")).toEqual([[1, 1, 0, 0], [1, 1, 1, 0], last])
+})
+
+test("a message that steered a side chat's first reply, left out, has no seed, so the next one brings it", async () => {
+  const { fake, h, side, asked, read } = await sideAtWork([{ error: 400 }, { content: "Quota." }, { content: "More." }])
+  await h.harness.prompt(side.id, "second?")
+  fake.release()
+  await asked(2)
+  await h.harness.prompt(side.id, "third?")
+  await asked(3)
+  await h.harness.prompt(side.id, "fourth?")
+  await fake.waitForRequests(5)
+  expect(await read("why?", "second?", "third?", "fourth?")).toEqual([
+    [1, 1, 0, 0, 0], [0, 0, 1, 0, 0], [1, 0, 1, 1, 0], [1, 0, 1, 1, 1],
+  ])
+})
+
+test.each([
+  ["left out, so one sent before the raise brings the seed", 400, [1, 0, 0, 1]],
+  ["kept again, so one sent before the raise brings none", 500, [1, 1, 1, 1]],
+])("over its cap a side chat's kept first message is %s", async (_, error, last) => {
+  const { fake, h, side, asked, read } = await sideAtWork([{ error: 500 }, { error, hold: true }, { content: "Quota." }])
+  fake.release()
+  await waitFor(() => h.store.getSession(side.id)!.run_ids.length === 2, { what: "the fresh run" })
+  await asked(1)
+  await h.harness.prompt(side.id, "second?")
+  await fake.waitForRequests(3)
+  h.store.updateSession(side.id, { cost: 6 })
+  fake.release()
+  await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
+  await h.harness.prompt(side.id, "third?")
+  await h.harness.setCostCap(side.id, 10_000, { by: CEO })
+  await asked(3)
+  expect(await read("why?", "second?", "third?")).toEqual([[1, 1, 0, 0], [1, 1, 1, 0], last])
 })
 
 test("a failed side chat restarts on the next message", async () => {

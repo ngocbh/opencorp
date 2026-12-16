@@ -724,8 +724,8 @@ test("turn text changes what the turn gets but not the transcript", async () => 
   fake.script({ content: "one" }, { content: "two" })
   const o = await chatOffice(fake)
   const seen: [string, string, boolean][] = []
-  o.hooks.turnContext.push((s, text, { first }) => {
-    seen.push([s.id, text, first])
+  o.hooks.turnContext.push((s, text, { has }) => {
+    seen.push([s.id, text, has("[context]")])
     return seen.length === 1 ? "[context]" : null
   })
   const { actor, sid } = await startActor(o)
@@ -737,8 +737,8 @@ test("turn text changes what the turn gets but not the transcript", async () => 
   expect(JSON.stringify((secondAsk!.messages as unknown[]).at(-1))).not.toContain("[context]")
   expect(texts(o, sid, "user")).toEqual(["hi", "again"])
   expect(seen).toEqual([
-    [sid, "hi", true],
-    [sid, "again", false],
+    [sid, "hi", false],
+    [sid, "again", true],
   ])
 })
 

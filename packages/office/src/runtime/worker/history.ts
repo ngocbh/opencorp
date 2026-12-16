@@ -67,7 +67,8 @@ const HARMLESS_FAILURES: ReadonlySet<unknown> = new Set([
  *  a fold leaves the last four alone (`keep` of `compact_history.yaml`): raise this past that, and it folds one away. */
 const MAX_TRIES = 3
 
-/** The text of yian's last message of a turn that Esc stopped (its `INTERRUPTED_MARKER`, which it doesn't export). */
+/** The text of yian's last message of a turn that Esc stopped (its `INTERRUPTED_MARKER`, which it doesn't export).
+ *  `stopped` goes once yian exports `endedByInterrupt(messages)`, which says the same. */
 const INTERRUPTED = "[interrupted by the user]"
 
 /** yian's fixed START id: the commit under this key holds the run's inputs, and a send commits under
@@ -76,8 +77,6 @@ export const START = "__start__"
 /** The inboxes whose unread sends move, by the key a send to each commits under. */
 const SEND_KEYS = new Map([MAIN_CHAT.inbox, MAIN_CHAT.queue].map((inbox) => [`${START}.${inbox}`, inbox]))
 const INBOXES: ReadonlySet<string> = new Set(SEND_KEYS.values())
-// A turn's end in the main chat's LOOP; nested ends such as `chat#3/context/compacted/__end__` don't match.
-const TURN_END = new RegExp(`^${MAIN_CHAT.turn.split("/")[0]}#\\d+/__end__$`)
 
 /**
  * The `summary` and `history` the run logged at `log` carried last: its last accepted turn end's, or, when it
@@ -147,9 +146,13 @@ function replied(turn: Message[]): boolean {
   return turn.some((message) => message.role === "assistant")
 }
 
-/** Whether Esc stopped `turn`'s reply, as yian's last message of it says, so it didn't fail. */
+/** Whether Esc stopped `turn`'s reply, as yian's last message of it says, so it didn't fail. A person who sends the
+ *  same words is that message's author. */
 function stopped(turn: Message[]): boolean {
-  return turn.at(-1)?.parts.some((part) => part.type === "text" && part.text === INTERRUPTED) === true
+  const last = turn.at(-1)
+  if (last?.role !== "user" || last.author || last.parts.length !== 1) return false
+  const part = last.parts[0]!
+  return part.type === "text" && part.text === INTERRUPTED
 }
 
 /** `readSeed`'s `summary` and `history`, from the folded `records`; throws what keeps them from being seeded. */
@@ -160,7 +163,7 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
     const record = entry.envelope.record
     // An orphan commit's value is null: no success accepted it.
     if (value === null || !(record instanceof PoolCommitRecord)) continue
-    if (TURN_END.test(record.key)) end = value.toObject()
+    if (MAIN_CHAT.endsTurn(record.key)) end = value.toObject()
     else if (record.key === START && start === null) start = value.toObject()
   }
   // A person's own main flow could type these fields otherwise; the chat lint checks only their names.
@@ -227,7 +230,7 @@ function unreadSends(entries: readonly RunLogEntry[]): { unread: UnreadSend[]; c
       // yian doesn't export the success and step record classes, so their fields are read by the record's kind.
       const commit = (record as { commit?: unknown }).commit
       for (const seq of typeof commit === "number" ? (takes.get(commit) ?? []) : []) read(seq)
-      if (entry.nodeId !== null && TURN_END.test(entry.nodeId)) {
+      if (entry.nodeId !== null && MAIN_CHAT.endsTurn(entry.nodeId)) {
         // An answered turn's end puts what it noted in the history.
         if (answering) noted.clear()
         cut.clear()

@@ -926,6 +926,8 @@ async function runJob(
   const media = new RunMedia(log)
   const apply = applier(log, media, read, job.pin)
   deliveries.bind(apply)
+  /** Counts one thing more of what the fresh run carries as in its log (`SEED_GIVEN`). */
+  let given = () => {}
   /** Ends the wait of an Esc for what the fresh run answers by itself to be taken. */
   let taken = () => {}
   for (const delivery of job.deliver) {
@@ -945,6 +947,7 @@ async function runJob(
       stubbed = true
       return eventStubs(data).map((stub) => ({ type: "event", name: event.type, data: stub }))
     })
+    if (event.type === "RunStarted") given()
     return sent.then(() => {
       // The type only: the values are the run's.
       if (stubbed) process.stderr.write(`opencorp __worker: a ${event.type} event frame went without its values\n`)
@@ -1020,10 +1023,12 @@ async function runJob(
       // nothing.
       const replaced = path.basename(path.dirname(job.seed.log))
       const copies = new Map(seeded.unread.map(({ from }, n) => [`moved-${n}`, from]))
-      let left = copies.size
-      const given = () => void channel.send({ type: "event", name: SEED_GIVEN, data: {} }).catch(() => {})
-      move = () => {
-        if (left === 0) given()
+      // Its start, which holds the history, and each moved message.
+      let left = 1 + copies.size
+      given = () => {
+        if (--left === 0) channel.send({ type: "event", name: SEED_GIVEN, data: {} }).catch(() => {})
+      }
+      move = () =>
         deliveries.pushFront(
           seeded.unread.map(({ inbox, message, key, by }, n) => ({
             id: `moved-${n}`,
@@ -1036,14 +1041,13 @@ async function runJob(
           })),
           // The office shows each moved message under its new seq in place of its copy in the replaced run.
           (delivery, seq) => {
-            if (seq !== null && --left === 0) given()
+            if (seq !== null) given()
             const from = copies.get(delivery.id)!
             if (from === null) return
             const data = { run_id: replaced, from, seq }
             channel.send({ type: "event", name: MESSAGE_MOVED, data }).catch(() => {})
           },
         )
-      }
     }
     const held = job.seed?.hold === true
     if (answers && !held) {

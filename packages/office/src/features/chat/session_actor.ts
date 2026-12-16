@@ -123,6 +123,7 @@ import { imageRefusal, imagesLabel, writtenText } from "./images.ts"
 import {
   CAP_HELD,
   capHeldKey,
+  conversationOf,
   heldId,
   heldMessage,
   isHeldId,
@@ -130,7 +131,6 @@ import {
   messageId,
   sendUnder,
   sentUnread,
-  startedWithTurns,
   type Transcript,
   userMessage,
   withdrawnSends,
@@ -783,9 +783,8 @@ export class SessionActor implements LiveCalls {
   /** The turn take that succeeded most recently, by run and loop iteration: a failed fold recovers only once its
    *  turn has taken its messages. */
   #took: { runId: string; iteration: number } | null = null
-  /** The run that has the message kept from the last reply that failed, or over the cap will: its log may not say so
-   *  yet (`#keptTurns`). */
-  #keptIn: string | null = null
+  /** The run of the last reply that failed, when its messages are kept: until the fresh run starts, no log says so. */
+  #keptOf: string | null = null
   /** The runs this actor saw start (a start or wake frame of their worker, or restore reading the log); `settle`
    *  marks the current one started in the store, which keeps the fact over a restart (`#ranStarted`). */
   #runsStarted = new Set<string>()
@@ -1359,8 +1358,8 @@ export class SessionActor implements LiveCalls {
     }
     // A queued message starts a turn of its own, though a reply runs now.
     if (text !== null && (queued || !this.#replying())) {
-      const first = session.turns === 0 && !this.#keptTurns()
-      const results = this.#ctx.hooks.fire("turnContext", session, text, { first })
+      const has = (context: string) => this.#conversationHas(context)
+      const results = this.#ctx.hooks.fire("turnContext", session, text, { has })
       const context = results.find((result) => typeof result === "string")
       if (typeof context === "string") parts.unshift({ type: "text", text: context })
     }
@@ -1370,14 +1369,29 @@ export class SessionActor implements LiveCalls {
     return { delivery: personSend(inbox, event, author), reply }
   }
 
-  /** Whether the chat's run started with a message kept from a reply that failed, which has the first one's context. */
-  #keptTurns(): boolean {
-    try {
-      return this.#runId !== null && (this.#keptIn === this.#runId || startedWithTurns(this.#logOf(this.#runId)))
-    } catch {
-      // No log yet, or none that can be read.
-      return false
+  /** Whether a turn of the conversation the chat's next message joins has the text part `context`, or may have, its
+   *  oldest turns being a summary. The newest run with a start tells, so until a fresh run has one, the run it
+   *  replaces: of one that failed, or whose worker kept stopping, the fresh run may leave out the turns since a model
+   *  last replied (`readSeed`), so they count only when its result said they are kept (`#keptOf`). */
+  #conversationHas(context: string): boolean {
+    for (const runId of this.#session().run_ids.toReversed()) {
+      const log = this.#logOf(runId)
+      if (!fs.existsSync(log)) continue
+      try {
+        const told = conversationOf(log)
+        if (told === null) continue
+        if (told.older || runId === this.#keptOf) return true
+        const leaves =
+          inspectRun(log).status === "failed" || this.#ctx.store.getRun(runId)?.endReason === WORKER_STOPPED
+        const turns = leaves ? told.turns.slice(0, told.turns.findLastIndex((turn) => turn.replied) + 1) : told.turns
+        const messages = turns.flatMap((turn) => turn.messages)
+        return messages.some(({ parts }) => parts.some((part) => part.type === "text" && part.text === context))
+      } catch {
+        // A run whose log can't be read passes nothing on.
+        return false
+      }
     }
+    return false
   }
 
   /** Delivers the `send` `delivery`, answering its caller with `reply` once the run has it. */
@@ -5986,12 +6000,12 @@ export class SessionActor implements LiveCalls {
     let hint = refusedKey(failure, reason) ? ` ${fix}, or pick another model with /model.` : ""
     if (await this.#refusedSummary(run, reason)) hint = ` ${NO_SUMMARIES}`
     const what = staticPathOf(id) === chat.summarizer ? "Summarizing the older messages" : "The reply"
+    this.#keptOf = outcome.left_out ? null : run.runId
     this.#carryFresh(run)
     this.#notice(`${what} failed (${reason}). ${this.#afterFailure(run, outcome)}${hint}`)
     this.#deaths = 0
     try {
       await this.#spawn("chat", { replace: { why: null, finished: redactKey(outcome, this.#source(run.provider)) as Frame } })
-      if (!outcome.left_out) this.#keptIn = this.#runId
     } catch (error) {
       this.#log(`session ${this.sessionId}: a worker can't start (${errorKind(error)})`)
       if (error instanceof RegistryClosed || this.#closed) return
@@ -6011,11 +6025,12 @@ export class SessionActor implements LiveCalls {
     } catch (error) {
       this.#log(`session ${this.sessionId}: its failed run can't tell what waits (${errorKind(error)})`)
     }
-    const then = this.#capped() ? "once the cost cap is raised" : "now"
+    const capped = this.#capped()
+    const then = capped ? "once the cost cap is raised" : "now"
     if (!outcome.left_out) {
       return waits
         ? `Your message is kept, and the next one tries again ${then}.`
-        : 'Your message is kept: send any message, such as "go on", to try again.'
+        : `Your message is kept: send any message, such as "go on", to try again${capped ? ` ${then}` : ""}.`
     }
     const after = outcome.left_out === "tries" ? "After three failed tries, w" : "W"
     const left = `${after}hat you sent since the last reply was left out`

@@ -76,16 +76,17 @@ async function changing(fake: Fake) {
   return { h, actor, sid, change: () => void (changed = true) }
 }
 
-/** Kills the next fresh run's worker as soon as that run's start is in its log, before it is sent anything, and runs
- *  `now` then; the returned function says whether it has. */
-function killStarted(h: HarnessOffice, now: () => void): () => boolean {
+/** Kills the next fresh run's worker as soon as that run's log exists, or with `started` holds its start, before it is
+ *  sent anything, and runs `now` then; the returned function says whether it has. */
+function killStarted(h: HarnessOffice, now: () => void, started = true): () => boolean {
   let killed = false
   const spawn = h.registry.spawn.bind(h.registry)
   h.registry.spawn = async (job, ...rest) => {
     const worker = await spawn(job, ...rest)
     const look = () => {
       if (killed) return
-      if (!fs.existsSync(job.log) || !fs.readFileSync(job.log, "utf8").includes('"node_started"')) return void setImmediate(look)
+      const log = fs.existsSync(job.log) ? fs.readFileSync(job.log, "utf8") : null
+      if (log === null || (started && !log.includes('"node_started"'))) return void setImmediate(look)
       killed = true
       process.kill(-worker.pgid, "SIGKILL")
       now()
@@ -106,9 +107,7 @@ test("the message of a reply that fails is kept, once, and read by the next one,
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
   const { actor: first, sid } = await startActor(h)
-  // Whether each message is told it needs the chat's context: a kept one has it.
-  const firsts: boolean[] = []
-  h.ctx.hooks.turnContext.push((_session, _text, { first }) => void firsts.push(first))
+  h.ctx.hooks.turnContext.push((_session, _text, { has }) => (has("[context]") ? null : "[context]"))
   fake.script({ error: 500 }, { error: 500 }, { content: "Here." })
   const failed = async (actor: SessionActor, runs: number) => {
     await waitFor(() => session(h, sid).run_ids.length === runs, { what: "the fresh run" })
@@ -130,8 +129,8 @@ test("the message of a reply that fails is kept, once, and read by the next one,
   await actor.prompt("and now?")
   await waitFor(() => fake.requests().length === 3, { what: "the reply" })
   await rests(h, actor, sid)
-  expect(read(fake, ["rome", PNG, "go on", "and now?"])).toEqual([1, 1, 1, 1])
-  expect(firsts).toEqual([true, false, false])
+  // A kept message has the chat's context, so no other brings it.
+  expect(read(fake, ["rome", PNG, "go on", "and now?", "[context]"])).toEqual([1, 1, 1, 1, 1])
   const all = [["lan", "rome"], [CEO, "go on"], [CEO, "and now?"], [null, "Here."]]
   expect(await shown(h, sid)).toEqual(all as [string | null, string][])
   const again = await reopen(h, actor)
@@ -459,6 +458,32 @@ test.each([
   expect([await shown(h, sid), fake.requests().length]).toEqual([all, 2])
 })
 
+test.each(["worker", "office"])("a fresh run whose %s dies before its start is logged loses neither the history nor a kept message", async (dies) => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor: first, sid } = await startActor(h)
+  fake.script({ content: "Hi." }, { error: 500 }, { content: "Here." })
+  await first.prompt("hello")
+  await waitFor(() => fake.requests().length === 1, { what: "the first reply" })
+  await rests(h, first, sid)
+  let actor = first
+  const killed = killStarted(h, () => void (dies === "office" && actor.close()), false)
+  await first.prompt("rome")
+  await waitFor(killed, { what: "the fresh run's log" })
+  if (dies === "office") {
+    await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+    actor = makeActor(h, sid)
+    await actor.restore()
+  }
+  await waitFor(() => session(h, sid).run_ids.length === 3, { what: "the run after it" })
+  await rests(h, actor, sid)
+  await actor.prompt("go on")
+  await waitFor(() => fake.requests().length === 3, { what: "the reply" })
+  await rests(h, actor, sid)
+  expect(read(fake, ["hello", "Hi.", "rome", "go on"])).toEqual([1, 1, 1, 1])
+  expect(errors(h, sid)).toEqual([expect.stringContaining(KEPT)])
+})
+
 test("a message whose connection is another kind of login now is answered by the fresh run, and the note asks for nothing", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
@@ -508,6 +533,28 @@ test.each([
   third.handlers.exited(third.worker, 1)
   await waitFor(() => workers.length === 4, { what: "the fresh run" })
   expect(workers[3]!.job).toMatchObject({ kind: "chat", deliver: [], seed: { cut } })
+})
+
+test("over the cost cap the notice of a kept message says the next one waits for the raise", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake)
+  const { actor, sid } = await startActor(h)
+  fake.script({ error: 500, hold: true }, { content: "Here." })
+  await actor.prompt("rome")
+  await fake.waitForRequests(1)
+  h.store.updateSession(sid, { cost: 6 })
+  fake.release()
+  await waitFor(() => errors(h, sid).length === 1 && !actor.hasWorker, { what: "the notice" })
+  expect(errors(h, sid)[0]).toEndWith(
+    '). Your message is kept: send any message, such as "go on", to try again once the cost cap is raised.',
+  )
+  await actor.prompt("go on")
+  await Bun.sleep(300)
+  expect(fake.requests()).toHaveLength(1)
+  await actor.setCostCap(10_000)
+  await waitFor(() => fake.requests().length === 2, { what: "the reply after the raise" })
+  await rests(h, actor, sid)
+  expect(read(fake, ["rome", "go on"])).toEqual([1, 1])
 })
 
 test("over the cost cap a message its run can't go on with waits for the raise, then is answered once", async () => {

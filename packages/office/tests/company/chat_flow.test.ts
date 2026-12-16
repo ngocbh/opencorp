@@ -41,6 +41,10 @@ test("the main chat names its context and summarizer", () => {
   expect(MAIN_CHAT.iterationOf("chat#0/heard")).toBe(0)
   expect(MAIN_CHAT.iterationOf("talk#2/heard")).toBeNull()
   expect(MAIN_CHAT.iterationOf("heard")).toBeNull()
+  expect(MAIN_CHAT.endsTurn("chat#12/__end__")).toBe(true)
+  for (const id of ["chat#3/context/compacted/__end__", "talk#2/__end__", "__end__", "chat#1/__start__"]) {
+    expect(MAIN_CHAT.endsTurn(id)).toBe(false)
+  }
   expect(MAIN_CHAT.turnWorks(["chat#2/context/compacted/folded/summarize"])).toBe(true)
   expect(MAIN_CHAT.turnWorks(["chat#2/reply"])).toBe(true)
   expect(MAIN_CHAT.turnWorks(["chat#2/heard"])).toBe(false)

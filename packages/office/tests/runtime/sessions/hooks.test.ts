@@ -88,17 +88,17 @@ test("notifications are awaited in order", async () => {
   expect(lines).toEqual(["runFinished callback reject failed: Error"])
 })
 
-test("turn context gets the session the text and whether it is the first turn", () => {
+test("turn context gets the session the text and whether the conversation has a context", () => {
   const hooks = new Hooks()
-  const calls: [string, string, boolean][] = []
-  hooks.turnContext.push((s, text, { first }) => {
-    calls.push([s.id, text, first])
-    return first ? "first" : null
+  const calls: [string, string][] = []
+  hooks.turnContext.push((s, text, { has }) => {
+    calls.push([s.id, text])
+    return has("context") ? null : "context"
   })
-  expect(hooks.fire("turnContext", S, "hi", { first: true })).toEqual(["first"])
-  expect(hooks.fire("turnContext", S, "again", { first: false })).toEqual([null])
+  expect(hooks.fire("turnContext", S, "hi", { has: () => false })).toEqual(["context"])
+  expect(hooks.fire("turnContext", S, "again", { has: (context) => context === "context" })).toEqual([null])
   expect(calls).toEqual([
-    ["S", "hi", true],
-    ["S", "again", false],
+    ["S", "hi"],
+    ["S", "again"],
   ])
 })
