@@ -1126,6 +1126,21 @@ export async function startActor(
   return { actor, sid }
 }
 
+/** The actor each session command runs on, by session id: `SessionActor.prototype.prompt`, spied. */
+export function actorsOf(): Map<string, SessionActor> {
+  const seen = new Map<string, SessionActor>()
+  const prompt = SessionActor.prototype.prompt
+  const spy = spyOn(SessionActor.prototype, "prompt").mockImplementation(function (
+    this: SessionActor,
+    ...args: Parameters<SessionActor["prompt"]>
+  ) {
+    seen.set(this.sessionId, this)
+    return prompt.apply(this, args)
+  })
+  onTestFinished(() => spy.mockRestore())
+  return seen
+}
+
 /** Waits until `actor` has no running worker, closes it and waits for its parked worker to exit, and returns a new
  *  actor over its session: the session asleep, as an office that stopped and started again would find it. */
 export async function reopen(o: ChatOffice, actor: SessionActor): Promise<SessionActor> {

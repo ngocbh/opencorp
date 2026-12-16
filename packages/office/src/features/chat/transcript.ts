@@ -22,7 +22,7 @@ import { errorName } from "../../runtime/worker/rpc.ts"
 import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
 import { noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
 import { writtenText } from "./images.ts"
-import type { HeldSend } from "./moves.ts"
+import { type Held, type HeldSend, nothingHeld } from "./moves.ts"
 
 export { INTERRUPTED_TEXT }
 
@@ -473,30 +473,30 @@ export class Transcript {
   /**
    * `messages` of session `sessionId`, a chat that ended, `why`, with each person's message the last of its runs
    * `runIds` never read shown as never sent (`markUnsent`): those still unread, and, read from its log, those the cost
-   * cap's cut took back that never went back (`neverSentBack`), then those of `held`, which waited for a held fresh run
-   * and none of `runIds` has (`waiting`). A `newest` read (the whole transcript, or its newest page) ends with them
-   * all, in the order sent; an older page gets none of the log's or `held`. So what shows needs nothing but the logs
-   * and the session's record, whatever became of the run's hard stop. A log that can't be read adds none, logged.
+   * cap's cut took back that never went back (`neverSentBack`), but none that `held` records or says was deleted, then
+   * those of `held`, which waited for a held fresh run and none of `runIds` has (`waiting`). A `newest` read (the whole
+   * transcript, or its newest page) ends with them all, in the order sent; an older page gets none of the log's or
+   * `held`. So what shows needs nothing but the logs and the session's record, whatever became of the run's hard stop.
+   * A log that can't be read adds none, logged.
    */
   unsent(
     sessionId: string,
     runIds: readonly string[],
     messages: readonly Message[],
     why: string,
-    { newest = true, held = [] }: { newest?: boolean; held?: readonly HeldSend[] } = {},
+    { newest = true, held = nothingHeld() }: { newest?: boolean; held?: Pick<Held, "sends" | "deleted"> } = {},
   ): Message[] {
     const runId = runIds.at(-1)!
     const shown = markUnsent(messages, runId, why)
     if (!newest) return shown
-    // A send of this run's that its cap took back is among `neverSentBack`'s.
-    const others = held.filter(({ key }) => !key.startsWith(capHeldKey(runId, "")))
-    const waited = this.waiting(sessionId, runIds, others).map((message) => neverSent(message, why))
+    const waited = this.waiting(sessionId, runIds, held.sends).map((message) => neverSent(message, why))
+    const recorded = new Set([...held.sends.map(({ key }) => key), ...held.deleted])
     const log = path.join(this.runs, runId, "log.jsonl")
     if (!safeRunId(runId) || !fs.existsSync(log)) return [...shown, ...waited]
     let taken: Message[] = []
     try {
       taken = neverSentBack(log, runId, [MAIN_CHAT.inbox, MAIN_CHAT.queue])
-        .filter((send) => !actionOnly(send.message))
+        .filter((send) => !actionOnly(send.message) && !recorded.has(capHeldKey(runId, send.seq)))
         .map(({ seq, at, message, key, by, inbox }) => {
           const queued = inbox === MAIN_CHAT.queue
           const kept: Send = { seq, at, message, key, by: by!.name, ...(queued ? { queued } : {}) }
@@ -1482,9 +1482,8 @@ export function withdrawnSends(log: string, inbox: string, { named = false }: { 
 /** What every key of `capHeldKey` begins with. */
 export const CAP_HELD = "cap_held:"
 
-/** The key the send at `seq` of run `runId` goes back to it under once the cost cap's cut took it back; with no `seq`,
- *  what all of the run's begin with. */
-export function capHeldKey(runId: string, seq: number | ""): string {
+/** The key the send at `seq` of run `runId` goes back under once the cost cap's cut took it back. */
+export function capHeldKey(runId: string, seq: number): string {
   return `${CAP_HELD}${runId}:${seq}`
 }
 

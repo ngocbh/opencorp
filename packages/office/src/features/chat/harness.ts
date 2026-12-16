@@ -1772,7 +1772,7 @@ export class ChatHarness implements SessionHarness {
     if (why === null) {
       return newest ? [...messages, ...this.transcript.waiting(session.id, runIds, held.sends)] : messages
     }
-    return this.transcript.unsent(session.id, runIds, messages, why, { newest, held: held.sends })
+    return this.transcript.unsent(session.id, runIds, messages, why, { newest, held })
   }
 
   /** The runs whose logs `session`'s transcript shows (`shownRuns`). */
@@ -1784,7 +1784,8 @@ export class ChatHarness implements SessionHarness {
    *  record can't be read. */
   #held(session: SessionRecord): Held {
     try {
-      return readHeld(this.office.paths.sessionDir(session.id))
+      const held = readHeld(this.office.paths.sessionDir(session.id))
+      return this.#actors.get(session.id)?.withUnrecorded(held) ?? held
     } catch (error) {
       if (!this.#heldUnread.has(session.id)) {
         this.log(`session ${session.id}: its record of the messages that wait can't be shown (${errorKind(error)})`)

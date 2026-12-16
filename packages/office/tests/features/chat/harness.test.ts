@@ -36,6 +36,7 @@ import {
   PRICES,
   PRICEY,
   TAKE,
+  actorsOf,
   callFinished,
   capGate,
   card,
@@ -1575,21 +1576,6 @@ function capItems(h: Harness): WorkItemRecord[] {
 function atTheHold(h: Harness, sid: string, cost: number): boolean {
   const s = h.store.getSession(sid)!
   return s.cost === cost && s.status === "waiting" && s.capped && !running(h.registry, sid)
-}
-
-/** The actor each session command runs on, by session id: `SessionActor.prototype.prompt`, spied. */
-function actorsOf(): Map<string, SessionActor> {
-  const seen = new Map<string, SessionActor>()
-  const prompt = SessionActor.prototype.prompt
-  const spy = spyOn(SessionActor.prototype, "prompt").mockImplementation(function (
-    this: SessionActor,
-    ...args: Parameters<SessionActor["prompt"]>
-  ) {
-    seen.set(this.sessionId, this)
-    return prompt.apply(this, args)
-  })
-  onTestFinished(() => spy.mockRestore())
-  return seen
 }
 
 /** A harness whose model costs $1 an input token, its `noop` tool answering once the cap stopped its worker. */
