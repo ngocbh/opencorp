@@ -12,16 +12,22 @@ import {
   type RunLogEntry,
 } from "@ngocbh/yian/run"
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
+import { OFFICE } from "@opencorp/protocol"
+import { ApiKeyCredentials, ConnectionFault } from "@ngocbh/yian/llm_clients"
+import { LLM_CONFIG, savedProvider } from "../../../src/testing/fake_llm.ts"
 import { type Channel, ChannelClosed, type Frame } from "../../../src/runtime/worker/channel.ts"
-import { groupSpecs, type Job, type JobInput, STOP_REASON } from "../../../src/runtime/worker/job.ts"
+import { connectionFields, groupSpecs, type Job, type JobInput, STOP_REASON } from "../../../src/runtime/worker/job.ts"
 import {
   EXIT_FAILED,
   EXIT_OK,
   EXIT_ORPHANED,
   eventStubs,
   isOfficeChannel,
+  faultFields,
   jobMemory,
+  memoryLoginGone,
+  otherConnection,
+  shownMessage,
   READ_KEYS,
   report,
   serve,
@@ -31,6 +37,7 @@ import { fakeLlm, logPrefix, send, TemplateOffice, waitingChat } from "../../fea
 import { captureStderr, shortDir, tempDir, waitFor } from "../../helpers.ts"
 import {
   advanceJob,
+  agentFlow,
   base,
   channelPair,
   inProcessWorker,
@@ -44,6 +51,7 @@ import {
   startWorker,
   type TestWorker,
   type WorkerOut,
+  writeFiles,
 } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
@@ -613,18 +621,89 @@ test("the stubs of an event drop its values and keep what the office reads", () 
   ])
 })
 
-test("an auth store refusal at run start reaches the office without its path", async () => {
+test("a store refusal at run start reaches the office without its path", async () => {
   const fake = await fakeLlm()
   const dir = tempDir()
-  const auth = path.join(dir, "chatgpt.auth.json")
+  const auth = path.join(dir, "auth.json")
   fs.writeFileSync(auth, "{}")
   // Readable by others: yian's store refuses it, naming the file and the chmod that fixes it.
   fs.chmodSync(auth, 0o644)
   const lines = captureStderr()
-  const rec = await run(makeJob(base()), new Recorder(), { env: { ...fake.env(), YIAN_AUTH_FILE: auth } })
-  expect(rec.outcome).toMatchObject({ type: "error", message: `AuthError: ${SIGN_IN_UNUSABLE}` })
+  const job = makeJob(base(), undefined, {
+    llm_config: { connection: OFFICE, ...LLM_CONFIG },
+    connections: auth,
+    allow_connections: [OFFICE],
+  })
+  const rec = await run(job, new Recorder(), { env: fake.env() })
+  // The office reads that it is the store, and whether it may pass.
+  expect(rec.outcome).toMatchObject({
+    type: "error",
+    message: `AuthError: ${SIGN_IN_UNUSABLE}`,
+    storage_fault: { retryable: false, damaged: false },
+  })
   expect(lines).toContain("opencorp __worker: the connection's sign-in can't be used (StorageError)")
   expect(JSON.stringify(rec.outcome) + lines.join("\n")).not.toContain(dir)
+})
+
+test("a flow's agent gets only its run's connection: naming another, or another provider, fails and calls neither", async () => {
+  const own = await fakeLlm()
+  const pricey = await fakeLlm()
+  const saved = await own.provider()
+  // In the same store: before, every connection there was the run's to use.
+  await savedProvider(
+    { provider: "openai", credentials: new ApiKeyCredentials("sk-pricey-0123456789"), model: "gpt-5", endpoint: pricey.endpoint },
+    { store: saved.store!, name: "pricey" },
+  )
+  pricey.script({ content: "spent" }, { content: "spent" })
+  const b = base()
+  writeFiles(b.pin, {
+    "flows/named.yaml": agentFlow("named", { node: "    llm_config:\n      connection: pricey\n" }),
+    "flows/other.yaml": agentFlow("other", { node: "    llm_config:\n      provider: openai\n      model: gpt-5\n" }),
+    "flows/keyed.yaml": agentFlow("keyed", { node: "    llm_config:\n      provider: anthropic\n      model: claude-x\n" }),
+  })
+  const said: string[] = []
+  const faults: unknown[] = []
+  const runs = [["flows/named.yaml", "r1"], ["flows/other.yaml", "r2"], ["flows/keyed.yaml", "r3"]] as const
+  for (const [flow, runId] of runs) {
+    const fields = connectionFields(saved.store, saved.llm_config)
+    const job = makeJob(b, flow, { run_id: runId, llm_config: saved.llm_config, ...fields })
+    const rec = await run(job, new Recorder())
+    expect(rec.outcome).toMatchObject({ type: "error" })
+    said.push((rec.outcome as { message: string }).message)
+    faults.push((rec.outcome as { connection_fault?: unknown }).connection_fault)
+  }
+  // The fault names the connection the agent asked for, not the run's own, so the office fails the run saying why.
+  expect(faults).toEqual([
+    undefined,
+    { code: "provider.connection_missing", connection: "pricey" },
+    { code: "provider.connection_missing", connection: "env:ANTHROPIC_API_KEY" },
+  ])
+  // A connection the flow names itself is refused at its site, in yian's words, as any other config the run can't take.
+  expect(said[0]).toContain("connection 'pricey' isn't one the host allows here")
+  // One yian found for a provider, in the office's words: the connection the run may use, and nothing of how yian
+  // names the other (a provider's default in the store, or its key's variable) or its options.
+  const name = saved.llm_config!.connection as string
+  expect(said.slice(1).map((message) => message.slice(message.indexOf(": ") + 2))).toEqual([
+    otherConnection(name),
+    otherConnection(name),
+  ])
+  expect(said.slice(1).join("\n")).not.toMatch(/pricey|env:|allowConnections/)
+  expect(pricey.requests()).toEqual([])
+  expect(own.requests()).toEqual([])
+})
+
+test("a memory with no login to embed with is told in the office's words, naming the memory and its login", () => {
+  const fault = new ConnectionFault({ code: "provider.connection_missing", connection: "embedder", memory: "notes" })
+  const job = makeJob(base(), undefined, { llm_config: { connection: OFFICE, provider: "openai", model: "gpt-5" } })
+  // Not an agent's ask for another connection: the memory's own login, which only the owner can put back.
+  expect(shownMessage(fault, job)).toBe(memoryLoginGone("notes", "embedder"))
+  expect(memoryLoginGone("notes", "embedder")).toBe(
+    "the memory 'notes' has no login to embed with: its provider's default connection, 'embedder', is gone or isn't " +
+      "one this run may use; the office's owner must restore it",
+  )
+  expect(faultFields(fault)).toEqual({
+    connection_fault: { code: "provider.connection_missing", connection: "embedder", memory: "notes" },
+  })
 })
 
 test("an event with no value field gets only the minimal stub", () => {

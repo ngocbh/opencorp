@@ -3,7 +3,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { type ComposedFlow, runFlow, tool } from "@ngocbh/yian"
-import { ConnectionFile } from "../../../src/models/connections.ts"
+import { ConnectionStore } from "@ngocbh/yian/llm_clients"
+import { OFFICE } from "@opencorp/protocol"
 import { listModels } from "../../../src/models/models.ts"
 import { loadConfined } from "../../../src/company/flows.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
@@ -42,7 +43,7 @@ function run(
   inputs: Record<string, unknown>,
   options: Parameters<typeof runFlow>[2] = {},
 ) {
-  return runFlow(flow, inputs, { llmConfig: LLM_CONFIG, env: (name) => fake.env()[name], ...options })
+  return runFlow(flow, inputs, { llmConfig: LLM_CONFIG, env: (name) => fake.env()[name], connections: false, ...options })
 }
 
 /** Starts `call` and tracks whether it has settled. */
@@ -205,7 +206,8 @@ test("it lists its model without recording a chat request", async () => {
 
 test("a connection to it is listed cleanly", async () => {
   const fake = await fakeLlm()
-  const listed = await listModels(ConnectionFile.parse({ llm_config: { ...LLM_CONFIG }, env: fake.env() }), "office")
+  const { store } = await fake.provider()
+  const listed = await listModels(new ConnectionStore(store!), OFFICE)
   expect([listed.listed, listed.error, listed.models.map((m) => m.id)]).toEqual([true, null, ["stub"]])
 })
 

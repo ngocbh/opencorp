@@ -970,6 +970,9 @@ describe("the built binary", () => {
       flow: "flows/flow.yaml",
       log: path.join(runs, "r1/log.jsonl"),
       inputs: { n: 2 },
+      // The flow calls no model: no store, and no connection it may use.
+      connections: null,
+      allow_connections: [],
     }
     office.write(frame({ type: "start", job }))
     const result = await last

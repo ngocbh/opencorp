@@ -63,7 +63,13 @@ function seedOf(job: Job, fake: FakeLLM, cancel = true, hold = false) {
 function userTexts(fake: FakeLLM, index: number): unknown[] {
   return (fake.requests()[index]!.messages as Record<string, unknown>[])
     .filter((m) => m.role === "user")
-    .map((m) => m.content)
+    .flatMap((m) => apart(m.content))
+}
+
+/** A user message's `content` as the texts it was sent from: Yian sends vLLM user messages in a row as one, a blank
+ *  line between two texts. */
+function apart(content: unknown): unknown[] {
+  return typeof content === "string" ? content.split("\n\n") : [content]
 }
 
 /** The data of each `history_not_seeded` event `rec` recorded. */
@@ -108,10 +114,12 @@ test("the seeded summary reaches the fresh runs reply, once, before the turns se
     deliver: [send("n1", "next")],
   })
   expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
-  const [system, summary, ...rest] = fake.requests()[1]!.messages as Record<string, unknown>[]
+  const [system, ...rest] = fake.requests()[1]!.messages as Record<string, unknown>[]
   expect([system!.role, system]).toEqual(["system", (fake.requests()[0]!.messages as unknown[])[0]])
-  expect([summary!.role, String(summary!.content)]).toEqual(["user", expect.stringMatching(/: "SUMMARY-7"$/)])
-  expect(rest.map((m) => m.content)).toEqual(["hi", "ok", "next"])
+  expect(rest.map((m) => m.role)).toEqual(["user", "assistant", "user"])
+  const [summary, ...texts] = rest.flatMap((m) => apart(m.content))
+  expect(summary).toEqual(expect.stringMatching(/: "SUMMARY-7"$/))
+  expect(texts).toEqual(["hi", "ok", "next"])
 })
 
 test("an orphan turn end is skipped", async () => {

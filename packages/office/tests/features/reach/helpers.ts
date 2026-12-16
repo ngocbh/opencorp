@@ -388,7 +388,7 @@ export function subscribed() {
   return { checked, options }
 }
 
-/** The model a ChatGPT subscription's provider.json names. */
+/** The model a ChatGPT subscription signs in to in these tests. */
 export const SUBSCRIBED_LLM = { provider: "openai", model: "gpt-5.5-codex" }
 
 /** Subscription tokens for `name`, expiring `inSeconds` from now. */

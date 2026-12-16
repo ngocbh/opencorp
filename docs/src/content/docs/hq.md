@@ -52,8 +52,9 @@ these for logs up to 16 MiB.
 Click an agent node: its detail lists the node's model calls, numbered from 1, each with its
 model and how it finished (replied, asked for tools, cut off at the token limit, refused by the provider,
 interrupted or failed; hover for the finish reason Yian recorded). Under each call are the tools its reply
-asked for, each with how it stands: `ok`, `error`, `held` (waiting for approval), `pending` (no result yet),
-or why Yian closed it (`refused`, `skipped`, `interrupted`, `timed out`, `crashed`, `failed`). Click a call to
+asked for, each with how it stands: `ok`, `error`, `held` (waiting for approval), `pending` (it started and has
+no result yet, so it may have run), `not_started` (being checked, or waiting for a call before it), or why Yian
+closed it (`refused`, `skipped`, `interrupted`, `timed out`, `crashed`, `failed`). Click a call to
 see it rebuilt from the run log, or a tool to see the call open at that tool's result:
 
 - **Request**: the system prompt, the messages the model read (the history, your messages and tool results,
@@ -162,11 +163,12 @@ agent's shell shows (hostnames, your username, paths, job lists).
   you there for any password or Duo. Only when it all works are the files saved; the chat then closes, and the
   visit holds that connection. Type what should change instead, and the agent tries again.
 
-The first learning run asks for a model with `opencorp init`'s picker, before the chat, and keeps it in
-`~/.opencorp/hq/provider.json`, which every destination's learning uses. For OpenAI you can sign in to your
-ChatGPT subscription instead of giving an API key: it shows a link and a code to enter in a browser on any
-device, and keeps the sign-in in `~/.opencorp/hq/auth.json`. To forget the model, delete `provider.json` and
-`auth.json`. Later visits replay `reach.sh` and use no model. `opencorp hq NAME --relearn` learns NAME again,
+The first learning run asks for a model with `opencorp init`'s picker, before the chat, and keeps it, key
+and all, in `~/.opencorp/hq/connections/auth.json`, readable only by you, which every destination's learning
+uses. For OpenAI you can sign in to your ChatGPT subscription instead of giving an API key: it shows a link
+and a code to enter in a browser on any device. To forget the model, delete `~/.opencorp/hq/connections`.
+An older OpenCorp kept the model in `hq/provider.json` and `hq/auth.json`, which this one doesn't read:
+delete them, and the next learning run asks again. Later visits replay `reach.sh` and use no model. `opencorp hq NAME --relearn` learns NAME again,
 starting from its old notes and script, and a saved path that breaks offers to; the old path stays until a new
 one works. Press Ctrl-C twice in the chat to stop learning: the visit lists the commands the agent ran.
 

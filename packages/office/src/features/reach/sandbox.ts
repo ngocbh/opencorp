@@ -1,7 +1,7 @@
 /** The agent's SSH-only sandbox while learning: the owner's ssh config and `~/.ssh` read-only, the destination's
- *  `hq/<name>/ssh` read-only for the wrapper and the agent's config, and nothing else of hq: not the model's sign-in
- *  in `hq/provider.json` and `hq/auth.json`, not another destination's folder, not a control-socket folder. On Linux
- *  the agent's wrapper is mounted over the system's ssh too, so every way of running ssh reaches it. */
+ *  `hq/<name>/ssh` read-only for the wrapper and the agent's config, and nothing else of hq: not the model's key or
+ *  sign-in in hq's connections, not another destination's folder, not a control-socket folder. On Linux the agent's
+ *  wrapper is mounted over the system's ssh too, so every way of running ssh reaches it. */
 import fs from "node:fs"
 import os from "node:os"
 import { realPath, UnsafeProfile, within } from "../../runtime/sandbox/policy.ts"

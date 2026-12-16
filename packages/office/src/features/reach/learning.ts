@@ -84,7 +84,7 @@ export function namesCredentials(text: string, paths: ReachPaths): boolean {
 /** Said above the question when reach.sh `namesCredentials`. */
 export function credentialWarning(paths: ReachPaths): string {
   return (
-    `Careful: this names ${paths.root}, provider.json or auth.json, which hold the model's key or its ChatGPT sign-in;` +
+    `Careful: this names ${paths.root} or auth.json, which hold the model's key or its ChatGPT sign-in;` +
     " what reads them reaches the model."
   )
 }

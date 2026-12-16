@@ -11,7 +11,6 @@ import { createTwoFilesPatch } from "diff"
 import { loadFlow, runFlow } from "@ngocbh/yian"
 import { type ModelCheck, modelProblem, providerSecrets } from "../../models/check.ts"
 import type { Provider } from "../../models/provider.ts"
-import { AUTH_FILE_ENV } from "../../models/connections.ts"
 import { LISTERS, type Listers, signInRemedy, type SubscriptionAuth } from "../setup/onboard.ts"
 import { clean, isTTY, KeyboardInterrupt, type Prompter, readLine, TtyPrompter } from "../setup/prompts.ts"
 import { embedded } from "../../platform.ts"
@@ -46,7 +45,7 @@ import {
 } from "./destinations.ts"
 import { Learning } from "./learning.ts"
 import { isTemp, makeDirs, nameProblem, pathProblem, ReachPaths, tempName } from "./paths.ts"
-import { learnProvider } from "./provider.ts"
+import { hqConnections, learnProvider } from "./provider.ts"
 import {
   cleanOutput,
   defaultIncludes,
@@ -126,7 +125,7 @@ export interface VisitDeps {
   sshHome: string
   /** List deployments and models for the model picker of a first learning run. */
   listers: Listers
-  /** Why a provider's model doesn't answer, or null; checked before `hq/provider.json` is saved, and stopped once
+  /** Why a provider's model doesn't answer, or null; checked before hq's connection is saved, and stopped once
    *  `signal` aborts (the owner's Ctrl-C). */
   checkModel(provider: Provider, signal: AbortSignal): Promise<string | null>
   /** Makes yian's `OpenAIAuth` for the picker's ChatGPT sign-in (the real one by default). */
@@ -205,7 +204,8 @@ async function replayed(ctx: ReachContext): Promise<Spec> {
   throw await withProblems(ctx, failure, readHosts(ctx))
 }
 
-/** Runs reach_hq with no `llmConfig` and no provider: one TOOL node, so yian resolves no model. */
+/** Runs reach_hq with no `llmConfig` and no connections: one TOOL node, so yian resolves no model, and none of the
+ *  user's own logins is opened. */
 export async function runReach(ctx: ReachContext): Promise<Reached> {
   const flow = await loadFlow(embedded(reachYaml).toString("utf8"), { sourceLabel: "features/reach/flows/reach_hq.yaml" })
   const vars = workerEnv(ctx.env)
@@ -214,6 +214,7 @@ export async function runReach(ctx: ReachContext): Promise<Reached> {
     {},
     {
       tools: { replay_access: replayTool },
+      connections: false,
       numWorkers: 0,
       context: new Replaying(ctx),
       signal: ctx.signal,
@@ -316,6 +317,17 @@ export async function visit(options: VisitOptions, deps: VisitDeps): Promise<num
   const lock = takeLock(paths)
   if (lock === null) return alreadyRunning(options, deps, paths, ssh)
   using _lock = lock
+  // What a crash left of a sign-in, with a key or tokens in it; one another visit has in progress holds its lock.
+  try {
+    const removed = hqConnections(paths).sweepPending((line) => deps.error(`opencorp hq: ${line} in ${paths.connections}`))
+    if (removed > 0) {
+      deps.prompter.say(`Removed ${removed} sign-in${removed === 1 ? "" : "s"} left unfinished in ${paths.connections}.`)
+    }
+  } catch (error) {
+    // Named by its type, as the office logs it: a lock's error names the folder. The visit goes on.
+    const type = error instanceof Error ? error.name : typeof error
+    deps.error(`opencorp hq: can't remove the sign-ins left unfinished in ${paths.connections} (${type})`)
+  }
   let access: Access | null = null
   if (!learnFirst) {
     try {
@@ -532,7 +544,7 @@ async function askBeforeAnything<T>(deps: VisitDeps, ask: () => Promise<T>): Pro
   }
 }
 
-/** A learning run with the owner's consent already given: the model from `hq/provider.json` (asked for on the
+/** A learning run with the owner's consent already given: the model from hq's connection (asked for on the
  *  plain terminal the first time), then learn_hq as a chat with OpenCorp, through `deps.learnChat`. Resolves to the
  *  saved path's record, the connection that tested it and OpenCorp's connection shell it runs in, or to the exit code
  *  once it says why nothing was saved: 1, or 130 when the owner left the chat (or stopped the visit) first. */
@@ -582,12 +594,12 @@ async function learnPath(
   return end.status === "left" || signal.aborted ? 130 : 1
 }
 
-/** Why a learning run on `provider` failed, `message`, with yian's hint to run `yian auth openai` replaced, on the
- *  sign-in in `paths.auth`, by how to sign in again here: that command writes another file. */
+/** Why a learning run on `provider` failed, `message`, with yian's hint to run `yian auth openai` replaced, on a
+ *  ChatGPT subscription, by how to sign in again here: that command saves to another store. */
 export function learnedMessage(message: string, provider: Provider, paths: ReachPaths): string {
-  if (provider.env[AUTH_FILE_ENV] !== paths.auth) return message
+  if (provider.method !== "subscription") return message
   return signInRemedy(message, {
-    refused: `delete ${paths.auth} and run \`opencorp hq\` again`,
+    refused: `delete ${paths.connections} and run \`opencorp hq\` again`,
     retry: "run `opencorp hq` again later",
   })
 }
@@ -626,7 +638,12 @@ function learningSession(
       failure: wellFormed(inputs.failure),
     },
     first: LEARN_FIRST,
-    model: { llm_config: { ...(provider.llm_config ?? {}) }, env: { ...provider.env } },
+    model: {
+      llm_config: { ...(provider.llm_config ?? {}) },
+      env: { ...provider.env },
+      store: provider.store,
+      id: provider.id,
+    },
     folder: state.folder,
     tools: async (binding) => {
       const terminal = await learningTerminal({

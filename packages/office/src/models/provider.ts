@@ -1,4 +1,5 @@
-/** The model provider a run uses: a connection file's llm_config, env and prices, read at each spawn. */
+/** What a run on a model gets: its host `llm_config` layer, which names a saved connection and holds no credential, the
+ *  store that connection is saved in, its env and its prices, resolved at each spawn. */
 import { inspect } from "node:util"
 import {
   type Issue,
@@ -9,7 +10,6 @@ import {
 } from "@ngocbh/yian/llm_clients"
 import { z } from "zod"
 import { unsafeEnvName } from "../platform.ts"
-import { PrivateFileError, readPrivate } from "../util/private_files.ts"
 
 const CREDENTIAL_NAME = /(_KEY|_APIKEY|_TOKEN|_SECRET|_PASS|_CREDENTIALS)$|PASSWORD/
 const VARIABLE = /^[A-Z_][A-Z0-9_]{0,63}$/
@@ -36,7 +36,11 @@ export type Price = z.output<typeof priceSchema>
 /** Yian's `llm_config`. */
 export type LlmConfig = Record<string, unknown>
 
-/** The fields of a provider file, with their defaults. */
+/** How a saved connection signs in, as Yian's store names it. */
+export const METHODS = ["api_key", "subscription", "none"] as const
+export type Method = (typeof METHODS)[number]
+
+/** The fields of a provider, with their defaults. */
 export const providerSchema = z.strictObject({
   llm_config: z.record(z.string(), z.unknown()).nullable().default(null),
   env: z
@@ -47,6 +51,9 @@ export const providerSchema = z.strictObject({
     })
     .default(() => ({})),
   prices: z.record(z.string(), priceSchema).default(() => ({})),
+  store: z.string().nullable().default(null),
+  id: z.string().nullable().default(null),
+  method: z.enum(METHODS).nullable().default(null),
 })
 
 /** Why `env` can't be a worker's env, or undefined: the first name a spawn can't pass as given, credential-like
@@ -56,7 +63,7 @@ function envProblem(env: Record<string, string>): string | undefined {
     // A spawn joins name and value as `name=value`, so a name holding `=` would set another variable.
     if (name === "" || name.includes("=") || name.includes("\0")) return "an env name isn't a variable name"
     if (CREDENTIAL_NAME.test(name.toUpperCase()))
-      return `${shown(name)} looks like a credential; put the model key in llm_config.api_key`
+      return `${shown(name)} looks like a credential; a model's key is saved with its connection`
     if (unsafeEnvName(name))
       return `${shown(name)} changes how the worker's runtime or loader starts; it can't be set in env`
   }
@@ -66,31 +73,38 @@ function envProblem(env: Record<string, string>): string | undefined {
     if (USERINFO.test(value.replace(LEADING_SPACE, "")))
       return (
         `${shown(name)} is a URL with credentials in it; keep credentials out of env ` +
-        "(the model key goes in llm_config.api_key)"
+        "(a model's key is saved with its connection)"
       )
   }
   return undefined
 }
 
 /**
- * What every run gets: yian's `llm_config`, the worker's `Job.env`, and model prices.
+ * What every run gets: yian's `llm_config`, the store its connections are saved in, the worker's `Job.env`, and model
+ * prices.
  *
- * The model key goes in `llm_config.api_key`: it travels only in a worker's start frame and lives only in the
- * worker's memory (yian keeps credential keys out of the run log and manifest). `env` is for settings that
- * aren't secret (`VLLM_BASE_URL`, proxy and CA settings); it becomes the worker's env, which other processes of
- * the same user can read, so a credential-like name, a URL with credentials, a name that changes how the
- * runtime or loader starts, and a name or value a spawn can't pass as given are refused. `llm_config` null means
- * yian's defaults (and its own auth store). `toJSON` and `inspect` leave `llm_config` out.
+ * `llm_config` names the saved connection (`connection`), its provider and the model, and holds no credential: Yian
+ * refuses one there. The connection's key or sign-in stays in `store`, Yian's `ConnectionStore` file, which the run
+ * reads by `id`; `store` null means a run that calls no model (`connections: false`). `method` is how that connection
+ * signs in. `env` is for settings that aren't secret; it becomes the worker's env, which other processes of the same
+ * user can read, so a credential-like name, a URL with credentials, a name that changes how the runtime or loader
+ * starts, and a name or value a spawn can't pass as given are refused.
  */
 export class Provider {
   readonly llm_config: LlmConfig | null
   readonly env: Readonly<Record<string, string>>
   readonly prices: Readonly<Record<string, Price>>
+  readonly store: string | null
+  readonly id: string | null
+  readonly method: Method | null
 
   protected constructor(fields: z.output<typeof providerSchema>) {
     this.llm_config = fields.llm_config
     this.env = fields.env
     this.prices = fields.prices
+    this.store = fields.store
+    this.id = fields.id
+    this.method = fields.method
   }
 
   /** `data` checked as a provider; throws `ProviderError` with value-free text. Never uses `this`, so it can be
@@ -99,20 +113,19 @@ export class Provider {
     return new Provider(checked(providerSchema, data))
   }
 
-  /** Every own field but `llm_config`, which holds the model key. */
+  /** Every own field. */
   toJSON(): object {
-    const { llm_config: _, ...fields } = this
-    return fields
+    return { ...this }
   }
 
-  /** The class name and `toJSON()`, never `llm_config`. */
+  /** The class name and `toJSON()`. */
   [inspect.custom](): string {
     return `${this.constructor.name} ${inspect(this.toJSON())}`
   }
 }
 
-/** Throws `ProviderError` unless yian takes `llm` as an `llm_config` (`LLMConfig.fromHost`) and a key in it names
- *  its provider; the message never holds a value from `llm`. */
+/** Throws `ProviderError` unless yian takes `llm` as an `llm_config` (`LLMConfig.fromHost`), which holds no credential;
+ *  the message never holds a value from `llm`. */
 export function checkLlmConfig(llm: LlmConfig): void {
   try {
     LLMConfig.fromHost(llm)
@@ -125,10 +138,6 @@ export function checkLlmConfig(llm: LlmConfig): void {
       throw new ProviderError("yian won't take this provider: llm_config holds a value that isn't JSON text or a number")
     }
     throw error
-  }
-  if (Object.hasOwn(llm, "api_key") && !llm.provider) {
-    // Yian refuses a key without a provider at run time; say so now.
-    throw new ProviderError("llm_config.api_key needs llm_config.provider, so the key goes only to that provider")
   }
 }
 
@@ -185,42 +194,4 @@ export function validationErrors(error: z.ZodError): string {
     for (const l of locs) lines.push(`${l.join(".") || "provider"}: ${phrase}`)
   }
   return lines.join("; ")
-}
-
-/**
- * The provider in `file`, checked by `parse` (passed unbound); `parse({})` when there is no file and `missingOk`
- * (default true). The file holds the model key, so it must be a regular file private to its owner, read through
- * `readPrivate`.
- *
- * Rejects with the `ENOENT` error when there is no file and not `missingOk`, `ProviderError` when the file is a
- * symlink, readable by others, not JSON, or not a valid provider, and yian's `FileLockError` when the folder's
- * lock can't be taken.
- */
-export async function loadProvider<P extends Provider>(
-  file: string,
-  parse: (data: unknown) => P,
-  { missingOk = true }: { missingOk?: boolean } = {},
-): Promise<P> {
-  let bytes: Buffer
-  try {
-    bytes = await readPrivate(file)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT" && missingOk) return parse({})
-    if (error instanceof PrivateFileError) throw new ProviderError(error.message)
-    throw error
-  }
-  let data: unknown
-  try {
-    // Invalid UTF-8 or a leading BOM is "not valid JSON", never silently repaired (stricter than Python).
-    data = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes))
-  } catch {
-    // JSON.parse's message quotes the bad input, which may be a key.
-    throw new ProviderError(`${file}: not valid JSON`)
-  }
-  try {
-    return parse(data)
-  } catch (error) {
-    if (error instanceof ProviderError) throw new ProviderError(`${file}: ${error.message}`)
-    throw error
-  }
 }

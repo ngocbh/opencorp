@@ -8,12 +8,21 @@ import os from "node:os"
 import path from "node:path"
 import type { HqStatus, OfficeInfo } from "@opencorp/protocol"
 import { VERSION } from "@opencorp/protocol/version"
-import { FileLockError, isLocked, openSqlite, type Sqlite, sqliteErrorCode } from "@ngocbh/yian/platform"
+import { isLocked, openSqlite, type Sqlite, sqliteErrorCode } from "@ngocbh/yian/platform"
 import { iterRunRecords, RunLogSchemaError } from "@ngocbh/yian/run"
 import { type Identity, IdentityUnreadable, identityPath, loadIdentity } from "../../runtime/auth/identity.ts"
-import { AuthError, AuthStore } from "@ngocbh/yian/llm_clients"
-import { ConnectionFile, Connections, isSubscription } from "../../models/connections.ts"
-import { loadProvider, type Provider, ProviderError } from "../../models/provider.ts"
+import { AuthError, type SavedConnection } from "@ngocbh/yian/llm_clients"
+import { OFFICE } from "@opencorp/protocol"
+import {
+  connectionLabel,
+  Connections,
+  leftSignIns,
+  PENDING_PREFIX,
+  PRICES_FILE,
+  STORE_FILE,
+  SUMMARIES_FILE,
+} from "../../models/connections.ts"
+import { ProviderError } from "../../models/provider.ts"
 import { CompanyGit, CompanyGitError } from "../../company/git.ts"
 import type { RepoIssue } from "../../company/issues.ts"
 import { lint } from "../../company/lint.ts"
@@ -69,17 +78,7 @@ import * as fallback from "../../runtime/service/fallback.ts"
 import { readRegular } from "../../util/files.ts"
 import { defaultHost, type Host, type Launch, launch, runCommand } from "../../runtime/service/launch.ts"
 import * as launchd from "../../runtime/service/launchd.ts"
-import {
-  checkProvider,
-  checkSocket,
-  damageMessage,
-  lexists,
-  SET_UP,
-  setupConnectionFile,
-  setupSignInFile,
-  stopToTopUp,
-  withDefaultModel,
-} from "../setup/onboard.ts"
+import { checkSocket, damageMessage, lexists, SET_UP, stopToTopUp } from "../setup/onboard.ts"
 import { OnboardError, clean } from "../setup/prompts.ts"
 import * as service from "../../runtime/service/service.ts"
 import * as systemd from "../../runtime/service/systemd.ts"
@@ -275,90 +274,144 @@ async function companyCheck(paths: OfficePaths, running: boolean): Promise<Check
   }
 }
 
-async function providerCheck(paths: OfficePaths): Promise<Check> {
-  const file = setupConnectionFile(paths.office)
-  if (!lexists(file)) {
-    return {
-      name: "provider",
-      status: "warn",
-      detail: `no ${file}; runs use the login \`yian auth\` saved. \`opencorp onboard\` asks for one`,
-    }
-  }
-  let saved: Provider
+/** How to start clean when the office holds what an older OpenCorp left: there's no migration while OpenCorp isn't
+ *  deployed. */
+const REINIT =
+  "re-initialise the office (`opencorp offboard`, then `opencorp init`, or `opencorp onboard --from URL` for a " +
+  "company you pushed), then add your keys again and sign in to ChatGPT again"
+
+/** The files an older OpenCorp kept logins in, which this one never reads and which may still hold a key or a
+ *  sign-in: in office/connections each connection's file and sign-in and the default's pointer, and in hq the learning
+ *  model's. Null when there are none. */
+function oldFilesCheck(paths: OfficePaths): Check | null {
+  const folder = path.join(paths.office, "connections")
+  const own = new Set([STORE_FILE, `${STORE_FILE}.lock`, PRICES_FILE, SUMMARIES_FILE])
+  let names: string[] = []
   try {
-    // Schema errors come back as ProviderError naming the file; yian's refusals as OnboardError.
-    saved = await loadProvider(
-      file,
-      (data) => {
-        ConnectionFile.parseOffice(data)
-        return checkProvider(data, ConnectionFile.parseOffice)
-      },
-      { missingOk: false },
-    )
-  } catch (error) {
-    // None of these messages holds a value from the file.
-    if (error instanceof ProviderError) return { name: "provider", status: "fail", detail: error.message }
-    if (error instanceof OnboardError) return { name: "provider", status: "fail", detail: `${file}: ${error.message}` }
-    if (error instanceof FileLockError) {
-      return { name: "provider", status: "fail", detail: `can't read ${file}: ${error.message}` }
-    }
-    const code = errnoCode(error)
-    if (code === undefined) throw error
-    return { name: "provider", status: "fail", detail: `can't read ${file}: ${strerror(error) ?? code}` }
+    names = fs.readdirSync(folder).filter((name) => name.endsWith(".json") && !own.has(name))
+  } catch {
+    // No folder, or one that can't be read: the connections line says why.
   }
-  if (isSubscription(saved)) return signInCheck(paths)
-  const llm = saved.llm_config ?? {}
-  const name = (typeof llm.provider === "string" && llm.provider) || "default provider"
-  const login = Object.hasOwn(llm, "api_key") ? "key saved" : "yian's own login"
-  // Yian has no default model, so a key that names none fails every run; onboard saves the provider's default.
-  let fixed: Provider
-  try {
-    fixed = withDefaultModel(saved)
-  } catch (error) {
-    if (!(error instanceof OnboardError)) throw error
-    return { name: "provider", status: "fail", detail: `${file}: ${error.message}; run \`opencorp onboard\`` }
+  const old = names.sort().map((name) => path.join(folder, name))
+  for (const name of ["provider.json", "auth.json"]) {
+    const file = path.join(paths.home, "hq", name)
+    if (lexists(file)) old.push(file)
   }
-  if (fixed !== saved) {
-    return {
-      name: "provider",
-      status: "warn",
-      detail: `${name}, ${login}, but no model, so runs fail; \`opencorp onboard\` saves ${fixed.llm_config?.model}`,
-    }
+  if (old.length === 0) return null
+  return {
+    name: "old files",
+    status: "warn",
+    detail: `an older OpenCorp left ${old.join(", ")}, which this one doesn't read and which may hold keys; ${REINIT}`,
   }
-  return { name: "provider", status: "ok", detail: `${name}, ${login}` }
 }
 
-/** The provider check of an office connection on a ChatGPT subscription: its sign-in is there, readable, private and
- *  unexpired. Offline: an expired token is refreshed by the office's next run, not here. */
-async function signInCheck(paths: OfficePaths): Promise<Check> {
-  const file = setupConnectionFile(paths.office)
-  const auth = setupSignInFile(paths.office)
-  const fail = (problem: string): Check => ({
-    name: "provider",
-    status: "fail",
-    detail: `${file} signs in to a ChatGPT subscription, but ${problem}; run \`opencorp onboard\` to sign in again`,
+/** The sign-ins a crash or a kill left unfinished in office/connections and hq/connections (`leftSignIns`), each with
+ *  its key or tokens, named; null when there are none. A folder that can't be listed is skipped: the office's
+ *  connections line says why. */
+function leftSignInsCheck(paths: OfficePaths): Check | null {
+  const left = [path.join(paths.office, "connections"), path.join(paths.home, "hq", "connections")].flatMap((dir) => {
+    try {
+      return leftSignIns(dir)
+    } catch (error) {
+      if (errnoCode(error) === undefined && sqliteErrorCode(error) === undefined) throw error
+      return []
+    }
   })
-  if (!lexists(auth)) return fail(`its sign-in ${auth} is missing`)
-  const store = new AuthStore(auth)
+  if (left.length === 0) return null
+  return {
+    name: "unfinished sign-ins",
+    status: "warn",
+    detail:
+      `${left.join(", ")} hold sign-ins that never finished, each with its key or tokens; they're safe to delete, and ` +
+      "the office, or `opencorp hq` for hq's, removes them when it starts",
+  }
+}
+
+/** How a connection signs in, as the doctor says it. */
+function loginKind(saved: SavedConnection): string {
+  if (saved.method === "subscription") return "ChatGPT subscription"
+  return saved.method === "api_key" ? "key saved" : "no key"
+}
+
+/**
+ * Whether the login of `saved`, in `connections`' store, can be read: null when it can, else why not. Offline: a
+ * subscription's expired token is refreshed by the office's next run, not here, and is only said.
+ */
+async function loginProblem(
+  connections: Connections,
+  saved: SavedConnection,
+): Promise<{ status: "warn" | "fail"; why: string } | null> {
   try {
-    const selection = store.selection("openai")
-    if (selection?.method !== "subscription") return fail(`its sign-in ${auth} holds no ChatGPT sign-in`)
     // No refresh: a token that expires soon throws instead.
-    await store.credentials("openai", selection.credentialId)
+    await connections.store.credentials(saved.id, { name: saved.name })
+    return null
   } catch (error) {
     if (!(error instanceof AuthError)) throw error
     // yian's store says which file and how to fix it; its plain errors hold no value either.
     const why = error.message.replace(/\.$/, "")
-    if (!plainAuthError(error) || !why.includes("expired")) return fail(`its sign-in can't be read: ${why}`)
-    return {
-      name: "provider",
-      status: "warn",
-      detail:
-        "openai, ChatGPT subscription signed in, but its token has expired; the office's next run refreshes it, and" +
-        " `opencorp onboard` signs in again if OpenAI refuses",
+    if (plainAuthError(error) && why.includes("expired")) {
+      return {
+        status: "warn",
+        why: "its token has expired; the office's next run refreshes it, and `opencorp onboard` signs in again if OpenAI refuses",
+      }
     }
+    return { status: "fail", why: `its login can't be read: ${why}` }
   }
-  return { name: "provider", status: "ok", detail: "openai, ChatGPT subscription signed in" }
+}
+
+/** The office's own connection (`office`): saved, and its login readable. */
+async function providerCheck(paths: OfficePaths): Promise<Check> {
+  const connections = new Connections(paths.office, { log: () => {} })
+  const fail = (detail: string): Check => ({ name: "provider", status: "fail", detail })
+  let saved: SavedConnection
+  try {
+    saved = await connections.get(OFFICE)
+  } catch (error) {
+    if (!(error instanceof ProviderError)) throw error
+    if (error.name === "ConnectionGone") {
+      return { name: "provider", status: "warn", detail: "no model connection; `opencorp onboard` asks for one" }
+    }
+    // Its message names the store's file, never a value.
+    return fail(`${error.message}; run \`opencorp onboard\`, or ${REINIT}`)
+  }
+  const what = `${connectionLabel(saved)}, ${loginKind(saved)}${saved.method === "subscription" ? " signed in" : ""}`
+  const problem = await loginProblem(connections, saved)
+  if (problem === null) return { name: "provider", status: "ok", detail: what }
+  const fix = problem.status === "fail" ? "; run `opencorp onboard` to set it up again" : ""
+  return { name: "provider", status: problem.status, detail: `${what}, but ${problem.why}${fix}` }
+}
+
+/**
+ * Every connection of the office, by name, provider, login and id (which its own prices are kept under), and whether
+ * its login can be read; null when there is none or the store can't be read (the provider line says why). A
+ * connection on Yian's own azure provider is named: it needs `OPENAI_API_VERSION`, which the office's runs aren't
+ * given, where one the office adds goes to the resource's v1 endpoint.
+ */
+async function savedConnectionsCheck(paths: OfficePaths): Promise<Check | null> {
+  const connections = new Connections(paths.office, { log: () => {} })
+  let all: readonly SavedConnection[]
+  try {
+    all = connections.store.list()
+  } catch (error) {
+    if (error instanceof AuthError) return null
+    throw error
+  }
+  if (all.length === 0) return null
+  let status: Check["status"] = "ok"
+  const lines: string[] = []
+  for (const saved of [...all].sort((a, b) => a.name.localeCompare(b.name))) {
+    const problem = await loginProblem(connections, saved)
+    let line = `${saved.name} (${connectionLabel(saved)}, ${loginKind(saved)}, ${saved.id})`
+    if (problem !== null) {
+      line += `: ${problem.why}`
+      if (problem.status === "fail" || status === "ok") status = problem.status
+    } else if (saved.provider === "azure") {
+      line += ": Yian's azure provider needs OPENAI_API_VERSION, which the office's runs aren't given; add it again"
+      if (status === "ok") status = "warn"
+    }
+    lines.push(line)
+  }
+  return { name: "logins", status, detail: lines.join("; ") }
 }
 
 /** A warning naming each key connection whose model no price list prices: a chat on it counts $0 toward its cost cap.
@@ -369,19 +422,14 @@ async function pricesCheck(paths: OfficePaths): Promise<Check | null> {
   const unpriced: string[] = []
   try {
     for (const name of await connections.names()) {
-      let conn: ConnectionFile
-      try {
-        conn = await connections.get(name)
-      } catch (error) {
-        if (error instanceof ProviderError) continue
-        throw error
+      const saved = await connections.get(name)
+      if (saved.method === "subscription") continue
+      if (!Object.hasOwn((await connections.capPrices(name)).prices, saved.model)) {
+        unpriced.push(`${name}'s ${saved.model}`)
       }
-      const model = conn.llm_config?.model
-      if (conn.method === "subscription" || typeof model !== "string") continue
-      if (!Object.hasOwn((await connections.capPrices(name)).prices, model)) unpriced.push(`${name}'s ${model}`)
     }
   } catch (error) {
-    if (error instanceof ProviderError || error instanceof FileLockError || errnoCode(error) !== undefined) return null
+    if (error instanceof ProviderError || errnoCode(error) !== undefined) return null
     throw error
   }
   if (unpriced.length === 0) return null
@@ -389,8 +437,8 @@ async function pricesCheck(paths: OfficePaths): Promise<Check | null> {
     name: "prices",
     status: "warn",
     detail:
-      `no price for ${unpriced.join(", ")} in its connection or models.dev, so its chats count nothing toward a ` +
-      "cost cap and show no cost; add its price to the connection's prices",
+      `no price for ${unpriced.join(", ")} in office/connections/${PRICES_FILE} or models.dev, so its chats count ` +
+      "nothing toward a cost cap and show no cost; add its price there, by the connection's id",
   }
 }
 
@@ -425,6 +473,8 @@ function connectionsCheck(paths: OfficePaths, lstat: (p: string) => fs.Stats): C
   const odd: string[] = []
   const loose: string[] = []
   for (const entry of entries) {
+    // Yian's lock beside the store holds nothing.
+    if (entry === `${STORE_FILE}.lock`) continue
     let m: fs.Stats
     try {
       m = lstat(path.join(folder, entry))
@@ -432,8 +482,12 @@ function connectionsCheck(paths: OfficePaths, lstat: (p: string) => fs.Stats): C
       if (errnoCode(error) === "ENOENT") continue // removed while this ran
       throw error
     }
+    // A login waiting to be checked has a private folder of its own.
+    const pending = entry.startsWith(PENDING_PREFIX) && m.isDirectory()
     if (m.isSymbolicLink()) links.push(entry)
-    else if (!m.isFile()) odd.push(entry)
+    else if (pending) {
+      if (m.mode & 0o077) loose.push(entry)
+    } else if (!m.isFile()) odd.push(entry)
     else if (m.mode & 0o077) loose.push(entry)
   }
   const problems = [
@@ -1684,6 +1738,12 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
   // checks below ask the office, so they need it to answer.
   found.push(await companyCheck(paths, running || lockHeld(paths, host)))
   found.push(await providerCheck(paths))
+  const logins = await savedConnectionsCheck(paths)
+  if (logins !== null) found.push(logins)
+  const old = oldFilesCheck(paths)
+  if (old !== null) found.push(old)
+  const unfinished = leftSignInsCheck(paths)
+  if (unfinished !== null) found.push(unfinished)
   const added = connectionsCheck(paths, lstat)
   if (added !== null) found.push(added)
   const prices = await pricesCheck(paths)

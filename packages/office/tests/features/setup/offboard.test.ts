@@ -46,7 +46,7 @@ async function office(home: string, { device = true }: { device?: boolean } = {}
   if (device) owner = await makeDevice(real, owner)
   await writeCompany(paths.company, paths.worktrees, { company: "Acme", owner })
   fs.mkdirSync(path.join(paths.office, "connections"), { recursive: true })
-  fs.writeFileSync(path.join(paths.office, "connections", "office.json"), '{"provider": "anthropic"}')
+  fs.writeFileSync(path.join(paths.office, "connections", "auth.json"), '{"provider": "anthropic"}')
   fs.writeFileSync(path.join(paths.office, "office.log"), "started\n")
   fs.mkdirSync(path.join(real, "tui"))
   return paths
@@ -102,7 +102,7 @@ test("offboard says what it will remove and no keeps everything", async () => {
   expect(ask.seen.at(-1)).toBe(CONFIRM)
   expect(ask.offered).toEqual([[KEEP, REMOVE]])
   expect(devices(paths)).toEqual([deviceName()])
-  expect(fs.existsSync(path.join(paths.office, "connections", "office.json"))).toBe(true)
+  expect(fs.existsSync(path.join(paths.office, "connections", "auth.json"))).toBe(true)
   expect(fs.existsSync(path.join(paths.home, "identity.json"))).toBe(true)
   expect(fs.existsSync(path.join(paths.home, "tui"))).toBe(true)
 }, 30_000)
@@ -267,7 +267,7 @@ test("an office that wont stop keeps its state", async () => {
   await expect(done).rejects.toThrow("still answers")
   // The online removal finds no server on the temp socket, so the device stays.
   expect(devices(paths)).toEqual([deviceName()])
-  expect(fs.existsSync(path.join(paths.office, "connections", "office.json"))).toBe(true)
+  expect(fs.existsSync(path.join(paths.office, "connections", "auth.json"))).toBe(true)
   expect(fs.existsSync(path.join(paths.home, "identity.json"))).toBe(true)
 }, 30_000)
 
@@ -377,11 +377,10 @@ test("offboard never prints the token or the provider", async () => {
   expect(said).not.toContain("anthropic")
 }, 30_000)
 
-test("offboard removes the office connection's ChatGPT sign-in with the connections", async () => {
+test("offboard removes the connections' store, with the ChatGPT sign-ins in it", async () => {
   const dir = tempDir()
   const paths = await office(path.join(dir, "home"))
-  const auth = path.join(paths.office, "connections", "office.auth.json")
-  fs.writeFileSync(auth, "{}", { mode: 0o600 })
+  const auth = path.join(paths.office, "connections", "auth.json")
   const ask = new Script()
   await offboard(paths.home, ask, { yes: true, host: makeHost(dir, new Runner()), environ: gitOnly(dir) })
   expect(ask.seen.some((line) => line.includes(paths.office) && line.includes("sign-ins"))).toBe(true)

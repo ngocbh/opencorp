@@ -241,9 +241,10 @@ function host(o: LearningTerminalOptions, shells: TerminalShells, tmpdir: string
   }
 }
 
-/** `base`, but a new shell starts in `tmpdir`, as the terminal's own `where` says, and hq's model key and sign-in,
- *  and everything in the office's connections and secrets folders, are credentials beside those `base` marks: the
- *  reader's own patterns know them only under `~/.opencorp`. */
+/** `base`, but a new shell starts in `tmpdir`, as the terminal's own `where` says, and hq's connections (the model's
+ *  key or sign-in, and the files an older OpenCorp kept them in), and everything in the office's connections and
+ *  secrets folders, are credentials beside those `base` marks: the reader's own patterns know them only under
+ *  `~/.opencorp`. */
 function startingIn(base: Permissions, paths: ReachPaths, tmpdir: string): Permissions {
   const office = ["connections", "secrets"].map((name) => `${path.join(paths.home, "office", name)}/**`)
   return {
@@ -251,7 +252,8 @@ function startingIn(base: Permissions, paths: ReachPaths, tmpdir: string): Permi
     rules: () => base.rules(),
     where: () => {
       const where = base.where()
-      const credentials = [...(where.credentials ?? []), paths.provider, paths.auth, ...office]
+      const hq = [`${paths.connections}/**`, paths.provider, paths.auth]
+      const credentials = [...(where.credentials ?? []), ...hq, ...office]
       return { ...where, profile: "ssh", cwd: tmpdir, writable: [], credentials }
     },
     decided: (callId) => base.decided(callId),

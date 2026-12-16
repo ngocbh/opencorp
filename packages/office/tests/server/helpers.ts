@@ -11,7 +11,7 @@ import { tokenSha256 } from "../../src/runtime/auth/tokens.ts"
 import type { ModelCheck } from "../../src/models/check.ts"
 import { Hooks } from "../../src/runtime/sessions/hooks.ts"
 import type { LoginsOptions } from "../../src/models/logins.ts"
-import { type ModelCacheOptions, ownModels } from "../../src/models/models.ts"
+import { type Lister, type ModelCacheOptions, ownModels } from "../../src/models/models.ts"
 import { CompanyGit } from "../../src/company/git.ts"
 import { Bus } from "../../src/runtime/bus.ts"
 import { type Limits, type RequestInfo, type Route, createServer, requestListener } from "../../src/server/http.ts"
@@ -29,6 +29,10 @@ import { git, makeCompany } from "../company/helpers.ts"
 import { shortDir, tempDir, waitFor } from "../helpers.ts"
 import { chatLog } from "../runtime/runs/helpers.ts"
 import { session } from "../runtime/store/helpers.ts"
+
+/** A lister that never reaches the network: each connection lists only its saved model, or the one asked about. */
+export const ownListing: Lister = async (store, name, { model }) =>
+  ownModels(model === undefined ? (store.get(name)?.model ?? null) : model, name)
 
 /** The base company's CEO. */
 export const CEO = "ngocbh"
@@ -88,7 +92,7 @@ export function makeOffice({
     git: new CompanyGit(paths.company, paths.worktrees),
     bus: new Bus(),
     log,
-    models: { lister: (conn, name) => Promise.resolve(ownModels(conn, name)), ...models },
+    models: { lister: ownListing, ...models },
     logins: {
       auth: () => {
         throw new Error("no network in tests: pass logins.auth")

@@ -61,9 +61,10 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   tells your employee what you wrote. While a card is open, the reply's later calls wait, and a No refuses those that
   would ask too. Esc closes the card and stops your employee, the call not run. Switching to `dontAsk` refuses the
   open cards. An open card survives an office restart, and is decided again by the rules then. A call a restart or
-  crash cut off before you approved it isn't run when the work resumes; one cut off after your Yes doesn't run again,
+  crash cut off before it started is decided again when the work resumes; one cut off after your Yes doesn't run again,
   and your employee reads that its outcome is unknown. A call cut off while it ran, which the mode or your rules no
-  longer let run, isn't sent again: your employee reads why, that it may have run, and to check what it did first.
+  longer let run, isn't sent again: your employee reads that its outcome is unknown, to check what it did first, and
+  why it wasn't sent again.
 - **Granted flows.** A flow you grant your employee runs with no card or check: granting it approves what its own
   steps do. Your rules still cover the tool modules those steps call (`call:`, `map`, `loop` or a `call(...)` in a
   binding, in the flow and the flows it calls): a deny rule on one refuses the flow in every mode, while an ask rule

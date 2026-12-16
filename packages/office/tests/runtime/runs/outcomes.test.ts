@@ -1,7 +1,6 @@
 /** Every end path leaves the run's office row with only office facts: the office end reason it decided (none when
  *  yian ended the run), its end time, and the run a fresh run replaced (Python's `tests/runs/test_outcomes.py`). */
 import fs from "node:fs"
-import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import {
@@ -14,7 +13,6 @@ import {
 } from "../../../src/runtime/runs/outcomes.ts"
 import { newId, type RunRow } from "../../../src/runtime/store/store.ts"
 import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { waitFor } from "../../helpers.ts"
 import { session as storedSession } from "../store/helpers.ts"
@@ -26,6 +24,7 @@ import {
   makeHarness,
   running,
   noWorkersLeft,
+  resave,
   scriptedWorker,
   status,
   texts,
@@ -66,13 +65,6 @@ async function rejection(promise: Promise<unknown>): Promise<HarnessError> {
 /** Waits until session `sid`'s worker runs no job: between turns it is parked, or gone. */
 async function asleep(h: HarnessOffice, sid: string): Promise<void> {
   await waitFor(() => !running(h.registry, sid), { what: "the run call to end" })
-}
-
-/** Gives the office connection the model key `key`. */
-async function rekey(h: HarnessOffice, key: string): Promise<void> {
-  const file = path.join(h.office.connections.dir, "office.json")
-  const provider = JSON.parse(fs.readFileSync(file, "utf8"))
-  await writePrivate(file, JSON.stringify({ ...provider, llm_config: { ...provider.llm_config, api_key: key } }))
 }
 
 /** A harness whose office connection has the model key `KEY`. */
@@ -260,7 +252,7 @@ test("a failed reply whose fresh run cant resolve its connection fails the sessi
   const s = await h.harness.startSession("minh", h.folder)
   const { worker, handlers } = workers[0]!
   // Not private: the connection is refused before anything of the fresh run is written.
-  fs.chmodSync(path.join(h.office.connections.dir, "office.json"), 0o644)
+  fs.chmodSync(h.office.connections.store.path, 0o644)
   const result = failedResult(s.run_ids[0]!, { node_id: "chat#0/reply", message: `bad key ${KEY}` })
   handlers.result(worker, result)
   handlers.exited(worker, 1)
@@ -278,7 +270,7 @@ test("a provider change interrupts the run it replaces", async () => {
   fake.script({ content: "One." }, { content: "Two." })
   const h = await makeHarness(fake)
   const sid = await start(h)
-  await rekey(h, "sk-a-new-key-0123456789")
+  await resave(h, fake)
   await h.harness.prompt(sid, "hi")
   await waitFor(() => h.store.getSession(sid)!.run_ids.length === 2, { what: "the fresh run" })
   const [old, fresh] = rows(h, sid)
@@ -286,14 +278,14 @@ test("a provider change interrupts the run it replaces", async () => {
   expect(fresh).toMatchObject({ replacesRunId: old!.runId, createdAt: old!.endedAt! })
 })
 
-test("a crash resume on a new key says the worker stopped", async () => {
+test("a crash resume on another connection says the worker stopped", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Working", hold: true })
   const h = await keyed(fake)
   const sid = await start(h)
   await h.harness.prompt(sid, "hi")
   await fake.waitForRequests(1)
-  await rekey(h, "sk-another-key-0123456789")
+  await resave(h, fake)
   process.kill(-h.registry.get(sid)!.pgid, "SIGKILL")
   await waitFor(() => h.store.getSession(sid)!.run_ids.length === 2, { what: "the fresh run" })
   const [old, fresh] = rows(h, sid)
@@ -301,18 +293,18 @@ test("a crash resume on a new key says the worker stopped", async () => {
   expect(fresh!.replacesRunId).toBe(old!.runId)
 })
 
-test("a wake on a new key interrupts the old run because the office stopped", async () => {
+test("a wake on another connection interrupts the old run because the office stopped", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Hi." })
   const h = await keyed(fake)
   const sid = await start(h)
   await asleep(h, sid)
   await h.reopen()
-  await rekey(h, "sk-another-key-0123456789")
+  await resave(h, fake)
   // The idle session sleeps.
   await h.harness.restore()
   expect(h.registry.get(sid)).toBeUndefined()
-  // Its wake finds the key changed: a fresh run.
+  // Its wake finds another connection under the name: a fresh run.
   await h.harness.prompt(sid, "hi")
   await waitFor(() => h.store.getSession(sid)!.run_ids.length === 2, { what: "the fresh run" })
   const [old, fresh] = rows(h, sid)
@@ -320,14 +312,14 @@ test("a wake on a new key interrupts the old run because the office stopped", as
   expect(fresh).toMatchObject({ replacesRunId: old!.runId, createdAt: old!.endedAt! })
 })
 
-test("a restore on a new key interrupts the old run because the office stopped", async () => {
+test("a restore on another connection interrupts the old run because the office stopped", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "read it" })
   const h = await keyed(fake)
   const sid = await start(h)
   await unreadAtRestart(h, sid)
-  await rekey(h, "sk-another-key-0123456789")
-  // Its run must advance, but the key changed: a fresh run.
+  await resave(h, fake)
+  // Its run must advance, but the connection is another: a fresh run.
   await h.harness.restore()
   await waitFor(() => h.store.getSession(sid)!.run_ids.length === 2, { what: "the fresh run" })
   const [old, fresh] = rows(h, sid)
@@ -343,7 +335,7 @@ test("a fresh run that never started couldnt start when the next wake replaces i
   await asleep(h, sid)
   await h.reopen()
   // A fresh run.
-  await rekey(h, "sk-another-key-0123456789")
+  await resave(h, fake)
   await h.harness.restore()
   h.failNextSpawn()
   // Its fresh run is recorded, then can't spawn, so it has no log.

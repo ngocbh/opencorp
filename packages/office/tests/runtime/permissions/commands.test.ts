@@ -928,6 +928,9 @@ test("each credential pattern names its credentials", () => {
     "**/.opencorp/**/provider.json": "/home/u/.opencorp/hq/provider.json",
     "**/.opencorp/**/connections/**": "~/.opencorp/office/connections/x/token",
     $OPENCORP_HOME: "$OPENCORP_HOME/hq/x",
+    "**/.config/yian/auth.json": "~/.config/yian/auth.json",
+    "**/.yian/**": "/gpfs/radev/home/u/.yian/connections.json",
+    $YIAN_AUTH_FILE: "$YIAN_AUTH_FILE",
   }
   expect(CREDENTIALS.map((c) => c.path).sort()).toEqual(Object.keys(examples).sort())
   for (const [pattern, path] of Object.entries(examples))
@@ -1160,6 +1163,10 @@ test("an expansion in a path is a wildcard for credentials, and the exemptions h
     ["cat $HOME/.ssh/id_rsa", "$HOME/.ssh/id_rsa"],
     ["cat ${HOME}/.aws/credentials", "${HOME}/.aws/credentials"],
     ["cat \"$OPENCORP_HOME/office/x\"", "$OPENCORP_HOME/office/x"],
+    ["cat \"$YIAN_AUTH_FILE\"", "$YIAN_AUTH_FILE"],
+    ["cat $HOME/.config/yian/auth.json", "$HOME/.config/yian/auth.json"],
+    ["grep -r key ~/.yian", "~/.yian"],
+    ["cat ~/.config/*/auth.json", "~/.config/*/auth.json"],
     ["cat ~/.ssh/work_laptop", "~/.ssh/work_laptop"],
     ["cat ~/.ssh/known_hosts*", "~/.ssh/known_hosts*"],
     ["cat ~/.git-credentials", "~/.git-credentials"],
@@ -1235,8 +1242,25 @@ test("a program that reads folders recursively names credentials when a path is 
     ["ls -R ~"], ["du -sh ~"], ["find ~ -name x"], ["grep -r x src", "/w"], ["grep -r x ..", "/w/s"],
     ["diff ~/a ~/b"], ["grep x ~/notes"], ["grep -r x src"], ["cp ~/a /tmp/b"], ["wc -l *.ts", "/w"],
     ["cat /var/log/*.log"], ["grep -r x /w/s", "/w"], ["find . -type f"],
+    // Yian's memory journal, a `.yian` folder inside a memory folder, is no store of logins.
+    ["cat people/minh/memory/notes/.yian/journal.jsonl", "/home/u/company"],
+    ["cat people/minh/memory/notes/.yian/journal.jsonl", "/gpfs/radev/home/u/company"],
+    ["cat /w/people/minh/memory/.yian/journal.jsonl"],
   ])
     expect([line, cred(line!, cwd)]).toEqual([line, null])
+  // Any other `.yian` folder may be a home's, wherever the home is: a home outside /home, as over ssh, included.
+  for (const [line, cwd] of [
+    ["cat .yian/auth.json", "/home/u"], ["cat .yian/auth.json", "/gpfs/radev/home/u"],
+    ["cat /gpfs/radev/home/u/.yian/auth.json"], ["cat /root/.yian/auth.json"], ["cat $HOME/.yian/x"],
+    ["cat /*/u/.yian/auth.json"], ["cat ~/company/notes/.yian/journal.jsonl"],
+    // Only a literal path that stays in its memory folder is exempt.
+    ["cat memory/../.yian/auth.json"], ["cat memory/*/../../.yian/auth.json"], ["cat ~/.yian/memory/x"],
+    ["cat ~/.yia[n]/memory/x"], ["cat */memory/.yian/auth.json"], ["cat $D/memory/.yian/auth.json"],
+  ])
+    expect([line, cred(line!, cwd)]).toEqual([line, `it names a credential path: ${line!.slice(4)}`])
+  expect(cred("ssh h cat /gpfs/radev/home/u/.yian/auth.json")).toBe(
+    "on h: it names a credential path: /gpfs/radev/home/u/.yian/auth.json",
+  )
 })
 
 test("a content reader given a path through an expansion may read a credential; a names-only program may not", () => {

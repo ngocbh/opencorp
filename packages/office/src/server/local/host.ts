@@ -46,7 +46,7 @@ import { Instruments, type LiveInstrument } from "../../runtime/sessions/instrum
 import { HarnessError } from "../../runtime/sessions/state.ts"
 import type { QuestionRecord, SessionRecord } from "../../runtime/store/store.ts"
 import type { Frame } from "../../runtime/worker/channel.ts"
-import { byPerson, type Delivery, groupSpecs, type Job, parseJob } from "../../runtime/worker/job.ts"
+import { byPerson, connectionFields, type Delivery, groupSpecs, type Job, parseJob } from "../../runtime/worker/job.ts"
 import {
   type AskRequest,
   BaseHandlers,
@@ -447,6 +447,7 @@ export class LocalHost {
       log: path.join(spec.folder, "runs", this.#runId, "log.jsonl"),
       inputs: { ...spec.inputs },
       llm_config: { ...spec.model.llm_config },
+      ...connectionFields(spec.model.store, spec.model.llm_config),
       groups: groupSpecs(tools),
       deliver,
       keep: true,

@@ -1158,12 +1158,17 @@ test("an input nested too deep to read for forged turns refuses the start, so it
   await h.harness.end(chat.id)
 })
 
-/** The user turns of the first request the model got that holds `text`, each as it read it. */
+/** The user turns of the first request the model got that holds `text`, each as it read it. vLLM's client joins the
+ *  user turns in a row with a blank line between them; none of these turns holds one, so they are split there. */
 function heard(fake: Awaited<ReturnType<typeof fakeLlm>>, text: string): string[] {
   const asked = fake.requests().find((request) => JSON.stringify(request.messages).includes(text))
   const messages = (asked?.messages ?? []) as { role: string; content: unknown }[]
-  return messages.filter(({ role }) => role === "user").map(({ content }) =>
-    typeof content === "string" ? content : (content as { text: string }[]).map((part) => part.text).join(""))
+  return messages
+    .filter(({ role }) => role === "user")
+    .map(({ content }) =>
+      typeof content === "string" ? content : (content as { text: string }[]).map((part) => part.text).join(""),
+    )
+    .flatMap((content) => content.split("\n\n"))
 }
 
 /** The chat's reply to the end of a thread its employee started. */

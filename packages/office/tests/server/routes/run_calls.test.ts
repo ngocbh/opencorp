@@ -14,7 +14,7 @@ import { type ReplayJob, Replays } from "../../../src/runtime/runs/replays.ts"
 import { RunLogs } from "../../../src/runtime/runs/service.ts"
 import { newId } from "../../../src/runtime/store/store.ts"
 import { FakeLLM } from "../../../src/testing/fake_llm.ts"
-import { failedRun, gatedRun, interruptedRun, RUN_HEADER, RUN_KEY, RUN_ORG } from "../../runtime/runs/helpers.ts"
+import { failedRun, gatedRun, interruptedRun, RUN_HEADER, RUN_KEY } from "../../runtime/runs/helpers.ts"
 import { session } from "../../runtime/store/helpers.ts"
 import { CEO, makeOffice, type Reply, replayed, request, served } from "../helpers.ts"
 
@@ -88,14 +88,16 @@ test("a node's calls, and one call rebuilt with its request, reply, results and 
   const list = await get(sock, `/runs/${runId}/calls?node=writer`)
   expect(list.status).toBe(200)
   const listed = RunCallList.parse(list.json()).calls
-  expect(listed.map(({ n, attempts }) => [n, attempts])).toEqual([[1, 1], [8, 2]])
+  // Each start of the agent records its model's settings (an `llm_config` step) before it calls the model, and each
+  // group of tool calls that starts is named first (a `calls_started` step).
+  expect(listed.map(({ n, attempts }) => [n, attempts])).toEqual([[2, 1], [12, 2]])
   // Each call's tool calls, by how they stand: the refused one is an error that yian closed.
   expect(listed.map((c) => c.tool_calls.map(({ name, outcome, closed }) => [name, outcome, closed]))).toEqual([
     [["lookup", "ok", null], ["save", "ok", null], ["wipe", "error", "refused"]],
     [],
   ])
   expect(listed[0]!.tool_calls.every((t) => t.result_n !== null && t.result_at !== null)).toBe(true)
-  const r = await get(sock, `/runs/${runId}/calls/writer/1`)
+  const r = await get(sock, `/runs/${runId}/calls/writer/2`)
   expect(r.status).toBe(200)
   const call = RunCall.parse(r.json())
   expect(call.request).toMatchObject({ system: "Be exact.", params: { provider: "vllm", model: "stub" } })
@@ -106,11 +108,11 @@ test("a node's calls, and one call rebuilt with its request, reply, results and 
       ["wipe", null, false, null, "refused"],
     ])
   // A retried call by its first attempt.
-  const retried = RunCall.parse((await get(sock, `/runs/${runId}/calls/writer/7`)).json())
-  expect([retried.n, retried.attempts.map((a) => a.error?.kind ?? null)]).toEqual([8, ["incomplete", null]])
+  const retried = RunCall.parse((await get(sock, `/runs/${runId}/calls/writer/11`)).json())
+  expect([retried.n, retried.attempts.map((a) => a.error?.kind ?? null)]).toEqual([12, ["incomplete", null]])
   // The run's key and the header value sent with it reach neither reply.
   for (const secret of [RUN_KEY, RUN_HEADER])
-    expect([list.text.includes(secret), r.text.includes(secret), retried.n]).toEqual([false, false, 8])
+    expect([list.text.includes(secret), r.text.includes(secret), retried.n]).toEqual([false, false, 12])
 })
 
 test("an interrupted call says it was interrupted", async () => {
@@ -119,15 +121,16 @@ test("an interrupted call says it was interrupted", async () => {
   const runId = place(office, interrupted)
   expect((body(await get(sock, `/runs/${runId}/calls?node=reply`)).calls as { finish: string }[])[0]!.finish)
     .toBe("interrupted")
-  expect(body(await get(sock, `/runs/${runId}/calls/reply/1`))).toMatchObject({ finish: "interrupted", interrupted: true })
+  expect(body(await get(sock, `/runs/${runId}/calls/reply/2`))).toMatchObject({ finish: "interrupted", interrupted: true })
 })
 
-test("a call's settings show its endpoint and organization, never its key or the header sent with it", async () => {
+test("a call's settings name its connection, never its key or the header sent with it", async () => {
   const office = makeOffice({ log: () => {} })
   const { sock } = await served(office)
-  const r = await get(sock, `/runs/${place(office, failed)}/calls/reply/1`)
+  const r = await get(sock, `/runs/${place(office, failed)}/calls/reply/2`)
   expect(r.status).toBe(200)
-  expect(RunCall.parse(r.json()).request!.params).toMatchObject({ organization: RUN_ORG, base_url: expect.any(String) })
+  // Its endpoint and organization are the connection's, which Yian's view of the call leaves out.
+  expect(RunCall.parse(r.json()).request!.params).toEqual({ provider: "openai", connection: "openai", model: "gpt-5" })
   expect([r.text.includes(RUN_KEY), r.text.includes(RUN_HEADER)]).toEqual([false, false])
 })
 
@@ -139,15 +142,15 @@ test("a bad id, node or n is a 404 or a 422 that doesn't echo it", async () => {
     const r = await get(sock, target)
     return [r.status, body(r).error]
   }
-  expect(await status(`/runs/${newId()}/calls/writer/1`)).toEqual([404, "not_found"])
+  expect(await status(`/runs/${newId()}/calls/writer/2`)).toEqual([404, "not_found"])
   expect(await status(`/runs/${newId()}/calls?node=writer`)).toEqual([404, "not_found"])
-  expect(await status(`/runs/NOPE/calls/writer/1`)).toEqual([404, "not_found"])
+  expect(await status(`/runs/NOPE/calls/writer/2`)).toEqual([404, "not_found"])
   // A node the run doesn't have, of one segment or several, and a step of the node that is no call.
   for (const node of ["nope", "writer%2Fx", "a/b/writer", "writer%23"]) {
     const r = await get(sock, `/runs/${runId}/calls/${node}/1`)
     expect([r.status, body(r).error, r.text.includes("nope")]).toEqual([404, "not_found", false])
   }
-  expect(await status(`/runs/${runId}/calls/writer/2`)).toEqual([404, "not_found"])
+  expect(await status(`/runs/${runId}/calls/writer/3`)).toEqual([404, "not_found"])
   expect(await status(`/runs/${runId}/calls/writer/..`)).toEqual([404, "no_route"])
   expect(await status(`/runs/${runId}/calls/../1`)).toEqual([404, "no_route"])
   for (const n of ["0", "-1", "1.5", "x", "9007199254740992"]) {
@@ -158,14 +161,14 @@ test("a bad id, node or n is a 404 or a 422 that doesn't echo it", async () => {
   expect(await status(`/runs/${runId}/calls`)).toEqual([422, "invalid_body"])
   expect(await status(`/runs/${runId}/calls?node=`)).toEqual([422, "invalid_body"])
   // A run with no log.
-  expect(await status(`/runs/${place(office, null)}/calls/writer/1`)).toEqual([404, "no_log"])
+  expect(await status(`/runs/${place(office, null)}/calls/writer/2`)).toEqual([404, "no_log"])
 })
 
 test("a call isn't read on HEAD, since rebuilding one replays the log", async () => {
   const office = makeOffice({ log: () => {} })
   const { sock } = await served(office)
   const runId = place(office, gated)
-  expect((await request(sock, "HEAD", `/runs/${runId}/calls/writer/1`)).status).toBe(405)
+  expect((await request(sock, "HEAD", `/runs/${runId}/calls/writer/2`)).status).toBe(405)
 })
 
 test("a log over the limit is too large to read its calls", async () => {
@@ -173,7 +176,7 @@ test("a log over the limit is too large to read its calls", async () => {
   office.runs = new RunLogs({ store: office.store, runsDir: office.paths.runs, callBytes: 100 })
   const { sock } = await served(office)
   const runId = place(office, gated)
-  for (const target of [`/runs/${runId}/calls?node=writer`, `/runs/${runId}/calls/writer/1`]) {
+  for (const target of [`/runs/${runId}/calls?node=writer`, `/runs/${runId}/calls/writer/2`]) {
     const r = await get(sock, target)
     expect([r.status, body(r).error]).toEqual([409, "too_large"])
   }
@@ -183,7 +186,7 @@ test("while a call is rebuilt, its reads answer 202 at once and the office's oth
   // Each replay holds its thread for 1.5 s, as a late call in a long chat does for much longer.
   const { office, sock } = await servedSlowly(1500)
   const runId = place(office, gated)
-  const target = `/runs/${runId}/calls/writer/1`
+  const target = `/runs/${runId}/calls/writer/2`
   const started = performance.now()
   const first = await request(sock, "GET", target)
   expect([first.status, first.json()]).toEqual([202, { loading: true, retry_ms: 500 }])
@@ -199,7 +202,7 @@ test("while a call is rebuilt, its reads answer 202 at once and the office's oth
   const done = await replayed(sock, target)
   expect(done.status).toBe(200)
   const fold = { env: () => undefined, codeRoot: null }
-  expect(RunCall.parse(done.json())).toEqual(RunCall.parse(await readCall(office.runs.logPath(runId), "writer", 1, fold)))
+  expect(RunCall.parse(done.json())).toEqual(RunCall.parse(await readCall(office.runs.logPath(runId), "writer", 2, fold)))
   const again = performance.now()
   expect((await request(sock, "GET", target)).status).toBe(200)
   expect(performance.now() - again).toBeLessThan(500)
@@ -209,7 +212,7 @@ test("a live log that grows past the limit while its call waits for its turn is 
   const { office, sock } = await servedSlowly(1000, { callBytes: fs.statSync(gated).size + 10 })
   const runId = place(office, gated)
   const file = office.runs.logPath(runId)
-  const target = `/runs/${runId}/calls/writer/1`
+  const target = `/runs/${runId}/calls/writer/2`
   expect((await request(sock, "GET", target)).status).toBe(202)
   // The run writes on, past the limit, while its thread holds the call.
   fs.appendFileSync(file, "x".repeat(100))
@@ -237,11 +240,11 @@ test("a call is kept only once its node has ended, when no later result or inter
   office.runs = new RunLogs({ store: office.store, runsDir: office.paths.runs, replays })
   const { sock } = await served(office)
   const runId = place(office, gated, () => `${lines.slice(0, ended).join("\n")}\n`)
-  expect((await get(sock, `/runs/${runId}/calls/writer/1`)).status).toBe(200)
+  expect((await get(sock, `/runs/${runId}/calls/writer/2`)).status).toBe(200)
   expect(replays.kept).toEqual([false])
   // The node ends: now the call is kept.
   fs.writeFileSync(office.runs.logPath(runId), fs.readFileSync(gated))
-  expect((await get(sock, `/runs/${runId}/calls/writer/1`)).status).toBe(200)
+  expect((await get(sock, `/runs/${runId}/calls/writer/2`)).status).toBe(200)
   expect(replays.kept.at(-1)).toBe(true)
 })
 
@@ -250,7 +253,7 @@ test("past the queue's cap a call is refused as busy, a 503 with Retry-After", a
   office.runs = new RunLogs({ store: office.store, runsDir: office.paths.runs, replays: new Replays({ queueCap: 0 }) })
   const { sock } = await served(office)
   const runId = place(office, gated)
-  const r = await request(sock, "GET", `/runs/${runId}/calls/writer/1`)
+  const r = await request(sock, "GET", `/runs/${runId}/calls/writer/2`)
   expect([r.status, body(r).error, r.headers["retry-after"]]).toEqual([503, "busy", "5"])
   expect(body(r).message).toBe("the office is reading too many run logs at once; try again in a moment")
 })
@@ -262,7 +265,7 @@ test("a call yian can't rebuild is a 409 naming only the error's type", async ()
   // A recorded flow whose fingerprint no longer matches it: the list still reads, the rebuild refuses.
   const runId = place(office, gated, (text) => text.replace(/"flow_fingerprint":"[0-9a-f]{64}"/, `"flow_fingerprint":"${"0".repeat(64)}"`))
   expect((await get(sock, `/runs/${runId}/calls?node=writer`)).status).toBe(200)
-  const r = await get(sock, `/runs/${runId}/calls/writer/1`)
+  const r = await get(sock, `/runs/${runId}/calls/writer/2`)
   expect([r.status, body(r).error]).toEqual([409, "not_supported"])
   expect(body(r).message).toMatch(/^this office can't rebuild this model call \([A-Za-z]+\)$/)
   expect(logged.some((line) => line.includes(runId) && line.includes("couldn't rebuild this model call"))).toBe(true)

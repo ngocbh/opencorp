@@ -1,24 +1,18 @@
-/** This office's model connections: office/connections/office.json (`office`) and office/connections/<name>.json. */
+/** This office's model connections: one Yian `ConnectionStore` at office/connections/auth.json, the office's own
+ *  connection (`office`) among them, and their prices by connection id in office/connections/prices.json. */
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
-import { AuthError, AuthStore } from "@ngocbh/yian/llm_clients"
+import { AuthError, ConnectionStore, type Credentials, isStorageError, type SavedConnection } from "@ngocbh/yian/llm_clients"
+import { type FileLock, FileLockError, isLocked, lockFile } from "@ngocbh/yian/platform"
 import { type Connection, OFFICE } from "@opencorp/protocol"
-import type { z } from "zod"
+import { z } from "zod"
+import { connectionFields } from "../runtime/worker/job.ts"
+import { errorKind } from "../runtime/worker/rpc.ts"
 import { readRegular } from "../util/files.ts"
-import { PrivateFileError, readPrivate, writePrivate } from "../util/private_files.ts"
-import { plainAuthError } from "../runtime/worker/rpc.ts"
+import { writePrivate } from "../util/private_files.ts"
 import { PriceCatalog } from "./catalog.ts"
-import {
-  checked,
-  checkLlmConfig,
-  type LlmConfig,
-  loadProvider,
-  type Price,
-  Provider,
-  ProviderError,
-  providerSchema,
-} from "./provider.ts"
+import { checkLlmConfig, type LlmConfig, type Method, type Price, priceSchema, Provider, ProviderError } from "./provider.ts"
 import { readModelSettings, withoutSummary, withSummary } from "./summaries.ts"
 
 /** Names no added connection may take: `default` and `login` are routes under /connections. */
@@ -27,12 +21,34 @@ export const RESERVED: ReadonlySet<string> = new Set([OFFICE, "default", "login"
 /** Valid names of added connections: lower-case letters, digits and inner `-`, at most 32 characters. */
 export const NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 
-/** The variable that points yian at a subscription's own auth store. */
-export const AUTH_FILE_ENV = "YIAN_AUTH_FILE"
+/** The start of the name of a folder a login waits in while it is checked (`PendingLogin`). */
+export const PENDING_PREFIX = ".pending-"
 
-/** How long `remove` (and a failed `add`'s rollback) waits for yian's lock on a sign-in, in ms; yian's own store
- *  waits as long. */
-export const SIGN_IN_LOCK_TIMEOUT_MS = 30_000
+/** The lock a waiting login's process holds in its folder until it removes the folder: free, the login was left. */
+export const PENDING_LOCK = "pending.lock"
+
+/** How long, in ms, a sign-in's folder may be without its lock: `PendingLogin.create` makes the folder, then takes the
+ *  lock, so the sweep (`Connections.sweepPending`) leaves a folder changed more recently. */
+export const PENDING_GRACE_MS = 5000
+
+/** What the office says of a login it can't hold in a store of its own to be checked (`SignInUnheld`). */
+export const SIGN_IN_UNHELD = "the login can't be held in the connections folder to be checked; run `opencorp doctor`"
+
+/** A login that can't be saved in a store of its own to be checked: the store in its folder can't be written, a
+ *  Yian `StorageError`, whose text names the file. The office's problem, not the login's: its message is fixed. */
+export class SignInUnheld extends ProviderError {
+  override name = "SignInUnheld"
+
+  constructor() {
+    super(SIGN_IN_UNHELD)
+  }
+}
+
+/** The store's file in office/connections. */
+export const STORE_FILE = "auth.json"
+
+/** The connections' own prices, by connection id, in office/connections. */
+export const PRICES_FILE = "prices.json"
 
 /** The record of what each model's provider said to a reasoning summary, in office/connections. */
 export const SUMMARIES_FILE = "_summaries.json"
@@ -40,9 +56,20 @@ export const SUMMARIES_FILE = "_summaries.json"
 /** The most models the record keeps of each kind, the newest. */
 const MAX_RECORDED = 1024
 
+/** The largest prices file read, in bytes. */
+const MAX_PRICES_BYTES = 4 * 1024 * 1024
+
 /** The record's models, by `summaryId`, oldest first: those whose provider gives a reasoning summary, and those whose
  *  provider refused one. */
 type SummaryRecord = { accepted: string[]; refused: string[] }
+
+/** The prices file: each connection's own prices, by model, under its id. */
+const pricesSchema = z.record(z.string(), z.record(z.string(), priceSchema))
+
+/** The office's store of connections: office/connections/auth.json in office folder `office`. */
+export function storePath(office: string): string {
+  return path.join(office, "connections", STORE_FILE)
+}
 
 /** A connection is no longer on this office. */
 export class ConnectionGone extends ProviderError {
@@ -70,95 +97,169 @@ export class ConnectionUnusable extends RunMoved {
   }
 }
 
-type Method = "api_key" | "subscription"
+/** A login to save as a connection, as Yian's `ConnectionStore.add` takes it. */
+export interface Login {
+  provider: string
+  /** An API key with its headers, a subscription's tokens, or null for a server that takes none. */
+  credentials: Credentials | null
+  model: string
+  /** Where calls go; null for the provider's own. */
+  endpoint?: string | null
+}
 
-/** A connection file: a `Provider` plus how it signs in. */
-export class ConnectionFile extends Provider {
-  readonly method: Method
+/** `error`, a Yian store's, as a `ProviderError`: its message may name the store's file, which the office logs, never
+ *  shows a person. Any other error as it is. */
+function storeError(error: unknown): unknown {
+  return error instanceof AuthError ? new ProviderError(error.message) : error
+}
 
-  protected constructor(fields: z.output<typeof providerSchema>, method: Method) {
-    super(fields)
-    this.method = method
-  }
-
-  /** `data` checked as a connection file (`method` defaults to `api_key`); throws `ProviderError` with
-   *  value-free text. Never uses `this`, so it can be passed unbound. */
-  static override parse(data: unknown = {}): ConnectionFile {
-    let method: unknown = "api_key"
-    let rest = data
-    if (typeof data === "object" && data !== null && Object.hasOwn(data, "method")) {
-      ;({ method, ...rest } = data as Record<string, unknown>)
-    }
-    if (method !== "api_key" && method !== "subscription") {
-      throw new ProviderError("method: expected api_key or subscription")
-    }
-    const fields = checked(providerSchema, rest)
-    // The office sets it to the connection's own sign-in; one in the file could point at another account's.
-    if (Object.hasOwn(fields.env, AUTH_FILE_ENV)) {
-      throw new ProviderError(`env: ${AUTH_FILE_ENV} is set by the office, not the connection`)
-    }
-    // A key would make yian bill it instead of the subscription.
-    const llm = fields.llm_config ?? {}
-    if (method === "subscription" && (llm.provider !== "openai" || "api_key" in llm)) {
-      throw new ProviderError("provider: a subscription connection is provider openai with no api_key")
-    }
-    return new ConnectionFile(fields, method)
-  }
-
-  /** The office connection: `provider`'s fields as `Provider.parse` checked them, with method `api_key` (the
-   *  checks only an added connection needs, such as no `YIAN_AUTH_FILE`, don't apply to it). */
-  static office(provider: Provider): ConnectionFile {
-    const { llm_config, env, prices } = provider
-    return new ConnectionFile({ llm_config, env, prices }, "api_key")
-  }
-
-  /** `data` checked as office.json: on a subscription, as `parse` checks any connection; else as `Provider.parse`
-   *  checks it, `method` `api_key` or left out (`office`). Throws `ProviderError` with value-free text. Never uses
-   *  `this`, so it can be passed unbound. */
-  static parseOffice(data: unknown = {}): ConnectionFile {
-    if (typeof data === "object" && data !== null && Object.hasOwn(data, "method")) {
-      const { method, ...rest } = data as Record<string, unknown>
-      if (method === "subscription") return ConnectionFile.parse(data)
-      if (method !== "api_key") throw new ProviderError("method: expected api_key or subscription")
-      return ConnectionFile.office(Provider.parse(rest))
-    }
-    return ConnectionFile.office(Provider.parse(data))
+/** `fn()`, with a Yian store's error as a `ProviderError` (`storeError`). */
+function reading<T>(fn: () => T): T {
+  try {
+    return fn()
+  } catch (error) {
+    throw storeError(error)
   }
 }
 
-/** Whether `provider` signs in to a ChatGPT subscription. */
-export function isSubscription(provider: Provider): provider is ConnectionFile {
-  return provider instanceof ConnectionFile && provider.method === "subscription"
+/** The connections a run on `provider` may use (`allowConnections`): only its own, the one its `llm_config` names, in
+ *  its store; none on no store (`connectionFields`). */
+export function ownConnections(provider: Pick<Provider, "store" | "llm_config">): string[] {
+  return connectionFields(provider.store, provider.llm_config).allow_connections
 }
 
-/** Whether `provider`, as `Connections.resolve` gave it for a run, runs on a subscription: it carries its sign-in. */
-export function runsOnSubscription(provider: Provider): boolean {
-  return isSubscription(provider) || typeof provider.env[AUTH_FILE_ENV] === "string"
+/** The options of Yian's `runFlow` and `advance` that give a run on `provider` its connections: the store, or `false`
+ *  for none, and only its own connection (`ownConnections`). Never the user's own store. */
+export function runConnections(provider: Pick<Provider, "store" | "llm_config">): {
+  connections: string | false
+  allowConnections: string[]
+} {
+  return { connections: provider.store ?? false, allowConnections: ownConnections(provider) }
 }
 
-/** What a run was started on: its connection and model, and a hash of what they gave it; the values
- *  `Store.setRunConfig` keeps in the run's row. */
-export type RunRecord = {
-  connection: string
-  model: string | null
-  /** For resume: the `configHash` of the provider the run was started with (its whole config without the key,
-   *  plus the key's sha256). */
-  configSha256: string
+/**
+ * The folders of the logins left waiting in the connections folder `dir`: a crash or a kill ended the process that
+ * held their lock (`PENDING_LOCK`), and each may hold a key or tokens. None when `dir` is missing. Throws as `fs` and
+ * Yian's `isLocked` do.
+ */
+export function leftSignIns(dir: string): string[] {
+  return pendingFolders(dir).filter((folder) => !isLocked(path.join(folder, PENDING_LOCK)))
 }
 
-export interface ConnectionsOptions {
-  /** Where log lines go (default `console.error`). */
-  log?: (line: string) => void
-  /** How long `remove` (and a failed `add`'s rollback) waits for yian's lock on a sign-in, in ms (default
-   *  `SIGN_IN_LOCK_TIMEOUT_MS`). */
-  signInLockTimeoutMs?: number
-  /** models.dev's prices, under each connection's own (default: office/prices.json, else the shipped snapshot; never
-   *  fetched). */
-  catalog?: PriceCatalog
+/** The folders in `dir` a login waits in (`PENDING_PREFIX`), sorted; not a file or a link of that name. */
+function pendingFolders(dir: string): string[] {
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return []
+    throw error
+  }
+  return names
+    .filter((name) => name.startsWith(PENDING_PREFIX))
+    .map((name) => path.join(dir, name))
+    .filter((folder) => fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() === true)
+    .sort()
 }
 
-function errnoCode(error: unknown): unknown {
-  return (error as NodeJS.ErrnoException | null)?.code
+/** Removes sign-in folder `folder` unless its process holds its lock, or it changed less than `PENDING_GRACE_MS` before
+ *  `now`; whether it did. Throws as `fs` and Yian's `lockFile` do; a folder gone meanwhile is left. */
+function sweptSignIn(folder: string, now: number): boolean {
+  const changed = fs.lstatSync(folder, { throwIfNoEntry: false })?.mtimeMs
+  if (changed === undefined || now - changed < PENDING_GRACE_MS) return false
+  let lock: FileLock
+  try {
+    lock = lockFile(path.join(folder, PENDING_LOCK), { private: true })
+  } catch (error) {
+    // In progress, or gone since it was listed.
+    if (error instanceof FileLockError && error.reason === "busy") return false
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return false
+    throw error
+  }
+  try {
+    fs.rmSync(folder, { recursive: true, force: true })
+    return true
+  } finally {
+    lock.release()
+  }
+}
+
+/**
+ * A login saved alone in a store of its own, in a private folder of its own, so it can be checked before it is saved
+ * to the office's store (`Connections.addFrom`). The folder is made inside the connections folder it is for, which
+ * sandboxes and the command reader keep shells out of as they keep them from the store. Its process holds the
+ * folder's lock (`PENDING_LOCK`) until `remove` deletes the folder, so a folder whose lock is free was left by a crash
+ * (`Connections.sweepPending`). A subscription's copy shares its refresh token with the one saved from it, so it
+ * isn't used after.
+ */
+export class PendingLogin {
+  readonly store: ConnectionStore
+  readonly name: string
+  readonly #folder: string
+  readonly #lock: FileLock
+
+  private constructor(folder: string, name: string, lock: FileLock) {
+    this.#folder = folder
+    this.name = name
+    this.#lock = lock
+    this.store = new ConnectionStore(path.join(folder, STORE_FILE))
+  }
+
+  /** `login` saved as connection `name` in a fresh store in a new folder in `dir`, a private folder (a `Connections`'
+   *  `dir`, made by `ensureDir`). Rejects with `SignInUnheld` when that store can't be written, and with
+   *  `ProviderError` when Yian refuses the login, as for a key or endpoint it can't use; neither message names a
+   *  value or a file. */
+  static async create(login: Login, name: string, dir: string): Promise<PendingLogin> {
+    const folder = fs.mkdtempSync(path.join(dir, PENDING_PREFIX))
+    let lock: FileLock
+    try {
+      lock = lockFile(path.join(folder, PENDING_LOCK), { private: true })
+    } catch (error) {
+      fs.rmSync(folder, { recursive: true, force: true })
+      throw error
+    }
+    const pending = new PendingLogin(folder, name, lock)
+    try {
+      await pending.store.add(name, {
+        provider: login.provider,
+        credentials: login.credentials,
+        model: login.model,
+        endpoint: login.endpoint ?? null,
+      })
+    } catch (error) {
+      pending.remove()
+      throw isStorageError(error) ? new SignInUnheld() : storeError(error)
+    }
+    return pending
+  }
+
+  /** The connection as saved. Throws `ConnectionGone` when it is no longer there. */
+  get saved(): SavedConnection {
+    const saved = reading(() => this.store.get(this.name))
+    if (saved === null) throw new ConnectionGone(`the login being checked, '${this.name}', is gone`)
+    return saved
+  }
+
+  /** What a run on it gets, on `model` (null: its own), as `Connections.resolve` gives a saved one but without a
+   *  reasoning summary asked. */
+  provider(model: string | null = null): Provider {
+    const saved = this.saved
+    return Provider.parse({
+      llm_config: { connection: this.name, provider: saved.provider, model: model ?? saved.model },
+      store: this.store.path,
+      id: saved.id,
+      method: saved.method,
+    })
+  }
+
+  /** Deletes the store and its folder, then frees the folder's lock. */
+  remove(): void {
+    try {
+      fs.rmSync(this.#folder, { recursive: true, force: true })
+    } finally {
+      this.#lock.release()
+    }
+  }
 }
 
 /** Throws `BadConnectionName` unless `name` may name an added connection. */
@@ -167,14 +268,8 @@ function checkName(name: string): void {
     throw new BadConnectionName(`a connection name must match ${NAME.source}`)
   }
   if (RESERVED.has(name)) {
-    throw new BadConnectionName(`'${name}' is reserved${name === OFFICE ? " for office/connections/office.json" : ""}`)
+    throw new BadConnectionName(`'${name}' is reserved${name === OFFICE ? " for the office's own connection" : ""}`)
   }
-}
-
-/** The text of a connection file, in the Python office's layout (key order, two-space indent). */
-function connectionText(conn: ConnectionFile): string {
-  const { llm_config, env, prices, method } = conn
-  return JSON.stringify({ llm_config, env, prices, method }, null, 2)
 }
 
 /** The own field `key` of the JSON object in `bytes`; undefined if `bytes` isn't UTF-8 JSON of an object
@@ -190,150 +285,201 @@ function jsonField(bytes: Buffer, key: string): unknown {
   return (data as Record<string, unknown>)[key]
 }
 
-/** `readPrivate(file)`, or undefined when there is no file; a `PrivateFileError` as a `ProviderError`. */
-async function readOptional(file: string): Promise<Buffer | undefined> {
-  try {
-    return await readPrivate(file)
-  } catch (error) {
-    if (errnoCode(error) === "ENOENT") return undefined
-    if (error instanceof PrivateFileError) throw new ProviderError(error.message)
-    throw error
-  }
+export interface ConnectionsOptions {
+  /** Where log lines go (default `console.error`). */
+  log?: (line: string) => void
+  /** models.dev's prices, under each connection's own (default: office/prices.json, else the shipped snapshot; never
+   *  fetched). */
+  catalog?: PriceCatalog
 }
 
 /**
- * Reads, writes and resolves the office's connections; every file 0600, the directory 0700.
+ * Reads, writes and resolves the office's connections, which Yian's store keeps: the store's default is the one new
+ * chats start on, and `office`, which `opencorp onboard` saves, can't be removed here.
  *
- * Writes through one `Connections` are serialised, so two adds never take the same name and two writes of one
- * file never share `writePrivate`'s temporary file. Only within one instance: two instances could both take the
- * same free name, so the office keeps one `Connections` per office folder, as the Python daemon kept one.
+ * Adds through one `Connections` are serialised, so two adds never take the same free name.
  */
 export class Connections {
   readonly office: string
   readonly dir: string
+  readonly store: ConnectionStore
   readonly #log: (line: string) => void
-  readonly #signInLockTimeoutMs: number
   readonly #catalog: PriceCatalog
   #tail: Promise<unknown> = Promise.resolve()
   /** The problem with models.json last logged, so each is logged once. */
   #settingsProblem: string | null = null
   /** Whether the summary record couldn't be read when last read, so a garbled record is logged once. */
   #recordProblem = false
+  /** Whether the prices file couldn't be read when last read, so it is logged once. */
+  #pricesProblem = false
 
   constructor(office: string, options?: ConnectionsOptions) {
     this.office = office
     this.dir = path.join(office, "connections")
+    this.store = new ConnectionStore(storePath(office))
     this.#log = options?.log ?? console.error
-    this.#signInLockTimeoutMs = options?.signInLockTimeoutMs ?? SIGN_IN_LOCK_TIMEOUT_MS
     this.#catalog = options?.catalog ?? new PriceCatalog(office, { log: this.#log, fetching: false })
   }
 
-  /** `office` first, then the added connections, sorted. */
+  /** The saved connections: `office` first, then the others, sorted. Rejects with `ProviderError` when the store
+   *  can't be read. */
   async names(): Promise<string[]> {
-    let entries: string[]
-    try {
-      entries = fs.readdirSync(this.dir)
-    } catch (error) {
-      if (errnoCode(error) === "ENOENT") return [OFFICE]
-      throw error
-    }
-    const removed = await this.#removed()
-    const stems = entries.filter((e) => e.endsWith(".json")).map((e) => e.slice(0, -".json".length))
-    return [OFFICE, ...stems.filter((s) => NAME.test(s) && !RESERVED.has(s) && !removed.has(s)).sort()]
+    return this.#names()
   }
 
-  /** Connection `name`, key included. Rejects with `BadConnectionName` when `name` isn't a connection name,
-   *  `ConnectionGone` when there is no such connection or it was removed, and `ProviderError` when its file
-   *  can't be used. */
-  async get(name: string): Promise<ConnectionFile> {
-    if (name === OFFICE) return loadProvider(path.join(this.dir, "office.json"), ConnectionFile.parseOffice)
-    checkName(name)
-    if ((await this.#removed()).has(name)) throw new ConnectionGone(`connection '${name}' was removed`)
-    return this.#load(name)
+  #names(): string[] {
+    const names = reading(() => this.store.list().map((saved) => saved.name))
+    const others = names.filter((name) => name !== OFFICE).sort()
+    return names.includes(OFFICE) ? [OFFICE, ...others] : others
   }
 
-  /** Connection `name` as clients see it, without its key. */
+  /** Connection `name` as saved. Rejects with `BadConnectionName` when `name` isn't a connection name,
+   *  `ConnectionGone` when there is no such connection, and `ProviderError` when the store can't be read. */
+  async get(name: string): Promise<SavedConnection> {
+    return this.#saved(name)
+  }
+
+  #saved(name: string): SavedConnection {
+    if (name !== OFFICE) checkName(name)
+    // Looked up first: the store's own error for a missing name names its file.
+    const saved = reading(() => this.store.get(name))
+    if (saved === null) throw new ConnectionGone(`there is no connection '${name}' on this office`)
+    return saved
+  }
+
+  /** Connection `name` as clients see it. */
   async info(name: string): Promise<Connection> {
-    return this.#info(name, await this.get(name), await this.default())
+    return this.#info(this.#saved(name), await this.default())
   }
 
-  /** Every connection as clients see it, and the default; one that can't be read is left out. */
+  /** Every connection as clients see it, and the default. */
   async infos(): Promise<[Connection[], string]> {
-    const names = await this.names()
-    const defaultName = await this.#default(names)
-    const found: Connection[] = []
-    for (const name of names) {
-      // names() has left out the removed ones
-      try {
-        found.push(this.#info(name, name === OFFICE ? await this.get(OFFICE) : await this.#load(name), defaultName))
-      } catch (error) {
-        if (!(error instanceof ProviderError)) throw error
-        this.#log(`connection ${name} can't be read; leaving it out of the list`)
-      }
-    }
+    const defaultName = await this.default()
+    const saved = reading(() => this.store.list())
+    const order = this.#names()
+    const found = order.map((name) => this.#info(saved.find((each) => each.name === name)!, defaultName))
     return [found, defaultName]
   }
 
-  /** The connection new chats start on: the one `_default.json` names, or `office` if it is gone. Rejects
-   *  with `ProviderError` when `_default.json` isn't a private regular file, or isn't a default. */
+  /** The connection new chats start on: the store's default, else `office`. Rejects with `ProviderError` when the store
+   *  can't be read. */
   async default(): Promise<string> {
-    return this.#default(await this.names())
+    return reading(() => this.store.read().default) ?? OFFICE
   }
 
   /**
    * The prices connection `name`'s model calls are counted at, by model, and whether it is a subscription. A key's are
    * its own list over models.dev's prices for its provider, which the cost cap counts. A subscription pays nothing and
    * no cap counts it, but its chats show what the same tokens would cost on the API: its own list over the keys'
-   * lists, `office` first, over models.dev's prices for openai. A model none lists is unpriced. Rejects as `get` does
-   * for `name`; a key that can't be read lends no prices.
+   * lists, `office` first, over models.dev's prices for openai. A model none lists is unpriced. Rejects as `get` does.
    */
   async capPrices(name: string): Promise<{ prices: Record<string, Price>; subscription: boolean }> {
-    const conn = await this.get(name)
-    const catalog = this.#catalog.prices(conn.llm_config?.provider)
-    if (conn.method !== "subscription") return { prices: { ...catalog, ...conn.prices }, subscription: false }
+    const saved = this.#saved(name)
+    const own = this.#prices()
+    const catalog = this.#catalog.prices(saved.provider)
+    if (saved.method !== "subscription") return { prices: { ...catalog, ...own[saved.id] }, subscription: false }
     const keys: Record<string, Price> = {}
-    for (const other of (await this.names()).reverse()) {
-      if (other === name) continue
-      let file: ConnectionFile
-      try {
-        file = await this.get(other)
-      } catch (error) {
-        if (error instanceof ProviderError) continue
-        throw error
-      }
-      if (file.method !== "subscription") Object.assign(keys, file.prices)
+    const all = reading(() => this.store.list())
+    for (const other of this.#names().reverse()) {
+      const each = all.find((s) => s.name === other)!
+      if (other !== name && each.method !== "subscription") Object.assign(keys, own[each.id])
     }
-    return { prices: { ...catalog, ...keys, ...conn.prices }, subscription: true }
+    return { prices: { ...catalog, ...keys, ...own[saved.id] }, subscription: true }
+  }
+
+  /** Saves `prices` as connection `id`'s own, in place of those it had; none removes them. Rejects as `writePrivate`
+   *  does, and with `ProviderError` when office/connections isn't a private directory of this user. */
+  setPrices(id: string, prices: Readonly<Record<string, Price>>): Promise<void> {
+    return this.#queued(() => this.#setPrices(id, prices))
+  }
+
+  async #setPrices(id: string, prices: Readonly<Record<string, Price>> | null): Promise<void> {
+    const all = this.#prices()
+    if (prices === null || Object.keys(prices).length === 0) {
+      if (!Object.hasOwn(all, id)) return
+      delete all[id]
+    } else {
+      all[id] = { ...prices }
+    }
+    this.ensureDir()
+    await writePrivate(path.join(this.dir, PRICES_FILE), JSON.stringify(all, null, 2) + "\n")
+  }
+
+  /** Each connection's own prices by id; none when the file is missing, or (logged once) can't be read. */
+  #prices(): Record<string, Record<string, Price>> {
+    const file = path.join(this.dir, PRICES_FILE)
+    let bytes: Buffer | null = null
+    try {
+      bytes = readRegular(file, MAX_PRICES_BYTES)
+    } catch {
+      // Unreadable: as garbled, below.
+    }
+    if (bytes === null && !fs.existsSync(file)) return {}
+    let parsed: z.output<typeof pricesSchema> | null = null
+    try {
+      if (bytes !== null) {
+        const data: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes))
+        const result = pricesSchema.safeParse(data)
+        if (result.success) parsed = result.data
+      }
+    } catch {
+      // Not JSON: as garbled.
+    }
+    if (parsed === null && !this.#pricesProblem) this.#log(`${file} can't be read; the connections have no own prices`)
+    this.#pricesProblem = parsed === null
+    return parsed ?? {}
   }
 
   /** The connection and model a chat on `connection` and `model` runs on, and whether it moved. A chat whose
    *  connection was removed moves to the default, on the default's own model. */
   async choice(connection: string | null, model: string | null): Promise<[string, string | null, boolean]> {
     const name = connection || OFFICE
-    if ((await this.names()).includes(name)) return [name, model, false]
+    if (this.#names().includes(name)) return [name, model, false]
     return [await this.default(), null, true]
   }
 
   /** Makes `name` the default; rejects with `ConnectionGone` if there is no such connection, and `ProviderError` when
-   *  office/connections isn't a private directory of this user. */
+   *  the store can't be written. */
   async setDefault(name: string): Promise<void> {
     if (name !== OFFICE) checkName(name)
     return this.#queued(async () => {
-      if (!(await this.names()).includes(name)) {
-        throw new ConnectionGone(`there is no connection '${name}' on this office`)
+      if (!this.#names().includes(name)) throw new ConnectionGone(`there is no connection '${name}' on this office`)
+      try {
+        await this.store.setDefault(name)
+      } catch (error) {
+        throw storeError(error)
       }
-      this.ensureDir()
-      await writePrivate(path.join(this.dir, "_default.json"), JSON.stringify({ name }))
     })
   }
 
-  /** office/connections, made 0700 (yian's auth store refuses a directory others can open). Throws `ProviderError`
-   *  when it is a symlink, not a directory, another user's or unreadable, before any mode change. */
+  /**
+   * Removes the logins a crash or a kill left waiting in the connections folder (`leftSignIns`), each with a key or
+   * tokens, as of `now`; one whose process still holds its lock is in progress and stays, as does one changed less
+   * than `PENDING_GRACE_MS` before, which may not have taken its lock yet. One that can't be removed, as when its lock
+   * isn't safe to take (a link, or readable by others), stays too, logged by its error's type to `log`, and the sweep
+   * goes on. Returns how many it removed. Throws as `fs` does when the folder can't be listed; a missing one holds none.
+   */
+  sweepPending(log: (line: string) => void = () => {}, now: number = Date.now()): number {
+    let removed = 0
+    for (const folder of pendingFolders(this.dir)) {
+      try {
+        if (sweptSignIn(folder, now)) removed++
+      } catch (error) {
+        // By its type: a lock's error names its file.
+        const reason = error instanceof FileLockError ? ` ${error.reason}` : ""
+        log(`a sign-in left unfinished can't be removed (${errorKind(error)}${reason})`)
+      }
+    }
+    return removed
+  }
+
+  /** office/connections, made 0700 (yian's store refuses a directory others can open). Throws `ProviderError` when it
+   *  is a symlink, not a directory, another user's or unreadable, before any mode change. */
   ensureDir(): string {
     try {
       fs.mkdirSync(this.dir, { mode: 0o700 })
     } catch (error) {
-      if (errnoCode(error) !== "EEXIST") throw error
+      if ((error as NodeJS.ErrnoException | null)?.code !== "EEXIST") throw error
     }
     const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW } = fs.constants
     let fd: number
@@ -341,7 +487,7 @@ export class Connections {
       // Through the fd: a chmod by path would follow a symlink planted there and change its target's mode.
       fd = fs.openSync(this.dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
     } catch (error) {
-      const code = errnoCode(error)
+      const code = (error as NodeJS.ErrnoException | null)?.code
       // A symlink or a file gives ENOTDIR (O_DIRECTORY is checked first), else ELOOP; FreeBSD says EMLINK.
       if (code === "ENOTDIR" || code === "ELOOP" || code === "EMLINK") {
         throw new ProviderError(`${this.dir} must be a directory of its own, not a file or a symlink`)
@@ -359,133 +505,103 @@ export class Connections {
     return this.dir
   }
 
-  /** Writes connection `name`; a removed name is refused. */
-  async put(name: string, conn: ConnectionFile): Promise<void> {
-    checkName(name)
-    return this.#queued(() => this.#put(name, conn))
-  }
-
   /**
-   * Adds `conn` under the first free name of `base`, `base-2`, …, and returns that name.
+   * Saves `pending`'s login to the office's store, with `prices` as its own (none by default), and returns its name.
    *
-   * `signIn`, when given, saves the connection's sign-in to the path it is passed before the connection file is
-   * written; if either fails, the sign-in is removed again. It runs in the queue of writes, so it must be quick:
-   * a save of a sign-in already made, not a device login. `signIn` must not call `put`, `add`, `remove` or
-   * `setDefault` on this `Connections`: the queue isn't re-entrant, so the call would wait forever.
+   * It is added under the first free name of `name`, `name-2`, …. With `replace`, it takes `name` itself, `office`
+   * included, in place of the connection of that name: one of another provider is removed first, and stays the
+   * default if it was. Yian's `addFrom` copies the login, waiting for a refresh of it in progress.
    *
-   * Rejects with `RangeError` when `base` can't make a free connection name, `ProviderError` when `_removed.json`
-   * can't be read or office/connections isn't a private directory of this user, and otherwise with the error that
-   * stopped `signIn` or the write.
+   * Rejects with `RangeError` when `name` can't make a free connection name, `BadConnectionName` when `replace` names
+   * none, `ProviderError` when the store can't be read or written, or refuses the login, and `signal`'s reason when it
+   * aborted before the save began.
    */
-  async add(
-    base: string,
-    conn: ConnectionFile,
-    options?: { signIn?: (auth: string) => void | Promise<void> },
+  async addFrom(
+    pending: PendingLogin,
+    options: { name: string; replace?: boolean; prices?: Readonly<Record<string, Price>>; signal?: AbortSignal },
   ): Promise<string> {
-    const signIn = options?.signIn
     return this.#queued(async () => {
-      const name = await this.#freeName(base)
-      this.ensureDir()
-      const auth = this.authFile(name)
-      try {
-        if (signIn) await signIn(auth)
-        await this.#put(name, conn)
-      } catch (error) {
-        if (signIn) {
-          try {
-            await this.#removeSignIn(name)
-          } catch {
-            // the error that stopped the add is the one to throw
-            this.#log(`couldn't remove the sign-in of connection ${name} after its add failed`)
-          }
+      // Checked here, after the saves queued before it: a cancel that came while it waited saves nothing.
+      options.signal?.throwIfAborted()
+      let name = options.name
+      let makeDefault = false
+      if (options.replace) {
+        if (name !== OFFICE) checkName(name)
+        const before = reading(() => this.store.get(name))
+        if (before !== null && before.provider !== pending.saved.provider) {
+          makeDefault = reading(() => this.store.read().default) === name
+          await this.#remove(name)
         }
-        throw error
+      } else {
+        name = this.#freeName(name)
       }
+      this.ensureDir()
+      let added: SavedConnection
+      try {
+        added = (await this.store.addFrom(pending.store, pending.name, { as: name, makeDefault })).connection
+      } catch (error) {
+        throw storeError(error)
+      }
+      await this.#setPrices(added.id, options.prices ?? null)
       return name
     })
   }
 
   /**
-   * Removes connection `name` and its sign-in. Rejects with `RangeError` for `office`, `ConnectionGone` when
-   * neither exists, and `ProviderError` when office/connections isn't a private directory of this user or the
-   * sign-in can't be removed, such as when yian holds its lock for longer than `signInLockTimeoutMs`.
+   * Removes connection `name` and its login. Rejects with `RangeError` for `office`, `ConnectionGone` when there is
+   * none, and `ProviderError` when the store can't be written.
    *
    * A running reply keeps the key it has, but one on a subscription may fail once it next reads or refreshes the
    * sign-in, which is gone.
    */
   async remove(name: string): Promise<void> {
     if (name === OFFICE) {
-      throw new RangeError(
-        "office is office/connections/office.json; `opencorp onboard` changes it, and it can't be removed",
-      )
+      throw new RangeError("office is the office's own connection; `opencorp onboard` changes it, and it can't be removed")
     }
-    const file = this.#path(name)
-    const auth = this.authFile(name)
-    return this.#queued(async () => {
-      // By its files, not names(): a retry after a remove cut short must still clean up a retired name.
-      if (!lexists(file) && !lexists(auth)) throw new ConnectionGone(`there is no connection '${name}' on this office`)
-      // The name is retired before its files go: a connection re-added under it would move that name's chats and
-      // runs to a new account without a word, and a remove cut short still reads as removed.
-      const removed = await this.#removed()
-      if (!removed.has(name)) {
-        this.ensureDir()
-        await writePrivate(path.join(this.dir, "_removed.json"), JSON.stringify({ names: [...removed, name].sort() }))
-      }
-      try {
-        fs.unlinkSync(file)
-      } catch (error) {
-        if (errnoCode(error) !== "ENOENT") throw error
-      }
-      await this.#removeSignIn(name)
-    })
+    checkName(name)
+    return this.#queued(() => this.#remove(name))
   }
 
-  /** Where subscription `name`, `office` included, keeps its sign-in (yian's own auth store). */
-  authFile(name: string): string {
-    if (name !== OFFICE) checkName(name)
-    return path.join(this.dir, `${name}.auth.json`)
+  async #remove(name: string): Promise<void> {
+    const saved = this.#saved(name)
+    try {
+      await this.store.remove(name)
+    } catch (error) {
+      throw storeError(error)
+    }
+    await this.#setPrices(saved.id, null)
   }
 
   /** What a run on connection `name` (null: `office`) and `model` (null: the connection's own) gets. Rejects
    *  with `BadConnectionName` when `name` isn't a connection name, `ConnectionGone` when there is no such
-   *  connection or it was removed, and `ProviderError` when its file can't be used, its `llm_config` isn't one yian
-   *  takes (`checkLlmConfig`), or a subscription has no sign-in. */
+   *  connection, and `ProviderError` when the store can't be read or the `llm_config` isn't one yian takes
+   *  (`checkLlmConfig`). */
   async resolve(name: string | null, model: string | null): Promise<Provider> {
     name = name ?? OFFICE
-    const conn = await this.get(name)
-    let llm = conn.llm_config
-    if (model) llm = { ...(llm ?? {}), model } // for Azure, the deployment name
-    const env: Record<string, string> = { ...conn.env }
-    if (conn.method === "subscription") {
-      const auth = this.authFile(name)
-      const fix = name === OFFICE ? "run `opencorp onboard` to sign in again" : "remove it and connect again"
-      // Not followed: yian would refuse a symlink only once the run starts, in words that hide this fix.
-      const st = fs.lstatSync(auth, { throwIfNoEntry: false })
-      // Without its store, yian would fall back to no credentials at all.
-      if (st === undefined) throw new ProviderError(`connection '${name}' has no sign-in; ${fix}`)
-      if (!st.isFile() || st.uid !== process.geteuid!()) {
-        throw new ProviderError(
-          `connection '${name}' has a sign-in that isn't a regular file of this user, such as a symlink; ${fix}`,
-        )
-      }
-      env[AUTH_FILE_ENV] = auth
-    }
+    const saved = this.#saved(name)
+    // For Azure, the model is the deployment name.
+    let llm: LlmConfig = { connection: name, provider: saved.provider, model: model || saved.model }
     // So the run log holds what the model was thinking: OpenAI shares it only as a summary, and only when asked.
-    if (this.asksSummary(llm)) llm = withSummary(llm!)
+    if (this.asksSummary(llm)) llm = withSummary(llm)
     try {
       // A run on a config yian won't take fails only once its worker starts it.
-      checkLlmConfig(llm ?? {})
+      checkLlmConfig(llm)
     } catch (error) {
       if (error instanceof ProviderError) throw new ProviderError(`connection '${name}': ${error.message}`)
       throw error
     }
-    return Provider.parse({ llm_config: llm, env, prices: conn.prices })
+    return Provider.parse({
+      llm_config: llm,
+      prices: this.#prices()[saved.id] ?? {},
+      store: this.store.path,
+      id: saved.id,
+      method: saved.method,
+    })
   }
 
   /** The provider to resume run `runId` on, which was started with `record`. Rejects with `RunMoved` when the
-   *  run's connection is gone, can't be used (`ConnectionUnusable`), or no longer gives what the run had; the
-   *  message says why. I/O errors and yian's `FileLockError` from reading the files propagate, as Python's
-   *  `OSError` did. */
+   *  run's connection is gone, can't be used (`ConnectionUnusable`), or no longer gives what the run had (another
+   *  connection id: a login removed and added again); the message says why. */
   async forRun(record: RunRecord, runId: string): Promise<Provider> {
     const name = record.connection
     if (name !== OFFICE && (!NAME.test(name) || RESERVED.has(name))) {
@@ -501,45 +617,70 @@ export class Connections {
   /**
    * Whether a run on `llm` asks its model for a reasoning summary: `llm` names provider openai (its key, a ChatGPT
    * subscription, Azure or another endpoint), models.json leaves reasoning summaries on, and the provider didn't
-   * refuse one for this model on this key and endpoint (`refuseSummaries`). Whatever summary `llm` itself carries.
-   * Reads models.json and the record now; a problem with either is logged once.
+   * refuse one for this model on this login (`refuseSummaries`). Whatever summary `llm` itself carries. `llm` names
+   * its connection in the store at `store` (the office's by default). Reads models.json and the record now; a problem
+   * with either is logged once.
    */
-  asksSummary(llm: LlmConfig | null): boolean {
+  asksSummary(llm: LlmConfig | null, store: string = this.store.path): boolean {
     if (llm?.provider !== "openai") return false
     const { reasoningSummaries, problem } = readModelSettings(this.office)
     if (problem !== this.#settingsProblem) {
       this.#settingsProblem = problem
       if (problem !== null) this.#log(`reasoning summaries are off until it's fixed: ${problem}`)
     }
-    return reasoningSummaries && !this.#summaries().refused.includes(summaryId(llm))
+    return reasoningSummaries && !this.#summaries().refused.includes(this.summaryId(llm, store))
   }
 
-  /** Whether the record says what the provider of `llm` (its key, endpoint and model) does with a reasoning summary,
-   *  or no run on `llm` would ask for one (not provider openai). Reads the record now. */
-  knowsSummary(llm: LlmConfig | null): boolean {
+  /** Whether the record says what the provider of `llm` (its login and model) does with a reasoning summary, or no run
+   *  on `llm` would ask for one (not provider openai). Reads the record now. */
+  knowsSummary(llm: LlmConfig | null, store: string = this.store.path): boolean {
     if (llm?.provider !== "openai") return true
-    const id = summaryId(llm)
+    const id = this.summaryId(llm, store)
     const { accepted, refused } = this.#summaries()
     return accepted.includes(id) || refused.includes(id)
   }
 
-  /** Records that the provider of `llm` (its key, endpoint and model) gives a reasoning summary. Rejects as
-   *  `refuseSummaries` does. */
-  acceptSummaries(llm: LlmConfig): Promise<void> {
-    return this.#recordSummaries(llm, true)
+  /** Records that the provider of `llm` (its login and model) gives a reasoning summary. Rejects as `refuseSummaries`
+   *  does. */
+  acceptSummaries(llm: LlmConfig, store: string = this.store.path): Promise<void> {
+    return this.#recordSummaries(this.summaryId(llm, store), true)
   }
 
-  /** Records that the provider of `llm` (its key, endpoint and model) refused a reasoning summary, so runs on it ask
-   *  for none (`asksSummary`). Rejects as `writePrivate` does, and with `ProviderError` when office/connections isn't
-   *  a private directory of this user. */
-  refuseSummaries(llm: LlmConfig): Promise<void> {
-    return this.#recordSummaries(llm, false)
+  /** Records that the provider of `llm` (its login and model) refused a reasoning summary, so runs on it ask for none
+   *  (`asksSummary`). Rejects as `writePrivate` does, and with `ProviderError` when office/connections isn't a private
+   *  directory of this user. */
+  refuseSummaries(llm: LlmConfig, store: string = this.store.path): Promise<void> {
+    return this.#recordSummaries(this.summaryId(llm, store), false)
   }
 
-  /** Records `llm`'s model as one whose provider gives a reasoning summary, or refused one, in place of what the
-   *  record said of it. */
-  #recordSummaries(llm: LlmConfig, gives: boolean): Promise<void> {
-    const id = summaryId(llm)
+  /**
+   * What the summary record knows a model by: a hash of `llm` without its connection's name or summary, and of how the
+   * connection it names in the store at `store` sends (its provider, method, endpoint, OpenAI ids and header names),
+   * with a hash of its key: the same login saved again in another store, as a checked one is, is known by the same id.
+   * A connection that can't be read counts as none.
+   */
+  summaryId(llm: LlmConfig, store: string = this.store.path): string {
+    const { connection: name, ...rest } = withoutSummary(llm)
+    let login: Record<string, unknown> | null = null
+    if (typeof name === "string") {
+      try {
+        const opened = store === this.store.path ? this.store : new ConnectionStore(store)
+        const saved = opened.get(name)
+        if (saved !== null) {
+          const { provider, method, endpoint, organization, project, headerNames } = saved
+          const key = method === "api_key" ? sha256(opened.secrets(saved.id).join("\0")) : null
+          login = { provider, method, endpoint, organization, project, header_names: headerNames, key }
+        }
+      } catch (error) {
+        if (!(error instanceof AuthError)) throw error
+      }
+    }
+    return sha256(sortedJson({ llm_config: rest, login }))
+  }
+
+  /** Records `id`'s model as one whose provider gives a reasoning summary, or refused one, in place of what the record
+   *  said of it. */
+  #recordSummaries(id: string, gives: boolean): Promise<void> {
     return this.#queued(async () => {
       const { accepted, refused } = this.#summaries()
       const other = (ids: string[]) => ids.filter((each) => each !== id)
@@ -595,155 +736,55 @@ export class Connections {
     }
   }
 
-  async #put(name: string, conn: ConnectionFile): Promise<void> {
-    if ((await this.#removed()).has(name)) {
-      throw new RangeError(`connection name '${name}' was removed and is never used again`)
-    }
-    this.ensureDir()
-    await writePrivate(this.#path(name), connectionText(conn))
-  }
-
-  /** `base`, or `base-2`, `base-3`, …: the first that no file, reservation or removal holds. */
-  async #freeName(base: string): Promise<string> {
-    const removed = await this.#removed()
+  /** `base`, or `base-2`, `base-3`, …: the first no saved connection has and that isn't reserved. */
+  #freeName(base: string): string {
+    const taken = new Set(this.#names())
     for (let n = 1; ; n++) {
       const name = n === 1 ? base : `${base}-${n}`
       // also ends the loop once the suffix makes the name too long
       if (!NAME.test(name)) throw new RangeError(`a connection name must match ${NAME.source}`)
-      if (RESERVED.has(name) || removed.has(name)) continue
-      if (!lexists(this.#path(name)) && !lexists(this.authFile(name))) return name
+      if (!RESERVED.has(name) && !taken.has(name)) return name
     }
   }
 
-  /** Deletes the sign-in of connection `name` through yian's own store, under the lock yian refreshes it under;
-   *  the lock file stays. */
-  async #removeSignIn(name: string): Promise<void> {
-    try {
-      await new AuthStore(this.authFile(name), { lockTimeoutMs: this.#signInLockTimeoutMs }).delete()
-    } catch (error) {
-      if (plainAuthError(error)) {
-        throw new ProviderError(`can't remove the sign-in of connection '${name}': ${error.message}`)
-      }
-      if (!(error instanceof AuthError)) throw error
-      // The store's own error names the auth file: the log says which connection, the person gets no path.
-      this.#log(`couldn't remove the sign-in of connection ${name} (${error.constructor.name})`)
-      throw new ProviderError(`can't remove the sign-in of connection '${name}': its sign-in file can't be used`)
-    }
-  }
-
-  /** The file of added connection `name`, removed or not; `ConnectionGone` if there is none. */
-  async #load(name: string): Promise<ConnectionFile> {
-    try {
-      // Not an exists-then-read: a remove between the two would read as an empty connection.
-      return await loadProvider(this.#path(name), ConnectionFile.parse, { missingOk: false })
-    } catch (error) {
-      if (errnoCode(error) === "ENOENT") throw new ConnectionGone(`there is no connection '${name}' on this office`)
-      throw error
-    }
-  }
-
-  #info(name: string, conn: ConnectionFile, defaultName: string): Connection {
-    const llm = conn.llm_config ?? {}
-    const model = llm.model ?? null
-    if (model !== null && typeof model !== "string") {
-      throw new ProviderError(`connection '${name}' names a model that isn't text`)
-    }
-    if (llm.provider != null && typeof llm.provider !== "string") {
-      throw new ProviderError(`connection '${name}' names a provider that isn't text`)
-    }
-    // Without a key, office runs on yian's own login, unless it signs in to a subscription of its own.
-    const method =
-      name === OFFICE && conn.method !== "subscription" ? ("api_key" in llm ? "api_key" : "none") : conn.method
-    const provider = conn.method === "subscription" ? "chatgpt" : providerLabel(llm)
-    return { name, provider, method, model, default: name === defaultName }
-  }
-
-  async #default(names: string[]): Promise<string> {
-    const file = path.join(this.dir, "_default.json")
-    const bytes = await readOptional(file)
-    if (bytes === undefined) return OFFICE
-    const name = jsonField(bytes, "name")
-    if (typeof name !== "string") throw new ProviderError(`${file} isn't a default connection`)
-    return names.includes(name) ? name : OFFICE
-  }
-
-  #path(name: string): string {
-    checkName(name)
-    return path.join(this.dir, `${name}.json`)
-  }
-
-  /** The names of removed connections, which are never used again. */
-  async #removed(): Promise<Set<string>> {
-    const file = path.join(this.dir, "_removed.json")
-    const bytes = await readOptional(file)
-    if (bytes === undefined) return new Set()
-    const names = jsonField(bytes, "names")
-    if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
-      // Reading a garbled list as empty would let a removed name come back.
-      throw new ProviderError(`${file} can't be read`)
-    }
-    return new Set(names)
+  #info(saved: SavedConnection, defaultName: string): Connection {
+    const { name, method, model } = saved
+    return { name, provider: connectionLabel(saved), method, model, default: name === defaultName }
   }
 }
 
-/** Whether anything, even a dangling symlink, is at `file`. */
-function lexists(file: string): boolean {
+/** Whether `provider` signs in to a ChatGPT subscription. */
+export function runsOnSubscription(provider: Pick<Provider, "method">): boolean {
+  return provider.method === "subscription"
+}
+
+/** What a run on `provider` sends that text must never show: its connection's key and header values, or its
+ *  subscription's tokens, read now from its store, since yian refreshes them during runs; none when it can't be read. */
+export function runSecrets(provider: Pick<Provider, "store" | "id">): string[] {
+  const { store, id } = provider
+  if (store === null || id === null) return []
+  const where = `${store}\0${id}`
+  let seen = SEEN.get(where)
+  if (seen === undefined) SEEN.set(where, (seen = new Set()))
   try {
-    fs.lstatSync(file)
-    return true
+    for (const secret of new ConnectionStore(store).secrets(id)) {
+      // Moved to the end, so the oldest go first.
+      seen.delete(secret)
+      seen.add(secret)
+    }
   } catch (error) {
-    if (errnoCode(error) === "ENOENT") return false
-    throw error
+    if (!(error instanceof AuthError)) throw error
   }
+  while (seen.size > MAX_SEEN) seen.delete(seen.values().next().value!)
+  return [...seen]
 }
 
-/** Whether `file` is a regular file, following symlinks. */
-export function isFile(file: string): boolean {
-  try {
-    return fs.statSync(file).isFile()
-  } catch {
-    return false
-  }
-}
-
-/** What a run on `provider` sends that text must never show: its key, and the tokens of the subscription's sign-in
- *  its env names (`YIAN_AUTH_FILE`), read now, since yian refreshes them during runs; none of a sign-in that can't be
- *  read. */
-export function runSecrets(provider: Pick<Provider, "llm_config" | "env">): string[] {
-  const found: string[] = []
-  const key = provider.llm_config?.api_key
-  if (typeof key === "string" && key !== "") found.push(key)
-  const auth = provider.env[AUTH_FILE_ENV]
-  if (auth) {
-    let seen = SEEN.get(auth)
-    if (seen === undefined) SEEN.set(auth, (seen = new Set()))
-    try {
-      for (const secret of new AuthStore(auth).savedSecrets("openai")) {
-        // Moved to the end, so the oldest go first.
-        seen.delete(secret)
-        seen.add(secret)
-      }
-    } catch (error) {
-      if (!(error instanceof AuthError)) throw error
-    }
-    while (seen.size > MAX_SEEN) seen.delete(seen.values().next().value!)
-    found.push(...seen)
-  }
-  return found
-}
-
-/** Every token `runSecrets` read from each sign-in file in this process: an old access token stays valid, and may be
+/** Every secret `runSecrets` read of each connection in this process: an old access token stays valid, and may be
  *  quoted, after a refresh replaced it. */
 const SEEN = new Map<string, Set<string>>()
 
-/** The most tokens kept per sign-in file: about ten refreshes' worth, each older one long expired. */
+/** The most secrets kept per connection: about ten refreshes' worth, each older one long expired. */
 const MAX_SEEN = 32
-
-/** The sha256 hex of `provider`'s key, as yian identifies keys; null without one. */
-export function keyId(provider: Provider): string | null {
-  const key = provider.llm_config?.api_key
-  return typeof key === "string" ? createHash("sha256").update(key, "utf8").digest("hex") : null
-}
 
 /** `value` as compact JSON with every object's keys sorted, so equal values always give the same text. */
 function sortedJson(value: unknown): string {
@@ -758,37 +799,27 @@ function sortedJson(value: unknown): string {
   return JSON.stringify(value)
 }
 
-/** A hash of everything a run gets from `provider`: its config without the key, env, and the key's hash. */
+/** `llm` without the name of the connection it names: a run is pinned to the connection's id. */
+function withoutName(llm: LlmConfig | null): LlmConfig | null {
+  if (llm === null) return null
+  const { connection: _, ...rest } = llm
+  return rest
+}
+
+/** A hash of everything a run gets from `provider`: its config but the connection's name, its env, and the
+ *  connection's id, which a login saved again under the same name doesn't keep. */
 export function configHash(provider: Provider): string {
-  let llm = provider.llm_config
-  if (llm !== null) {
-    const { api_key: _, ...rest } = llm
-    llm = rest
-  }
-  const text = sortedJson({ llm_config: llm, env: provider.env, key: keyId(provider) })
-  return createHash("sha256").update(text, "utf8").digest("hex")
+  return sha256(sortedJson({ llm_config: withoutName(provider.llm_config), env: provider.env, id: provider.id }))
 }
 
 /**
- * The pin of what a run gets from `provider` that yian replays on each advance: its config without the key, the
- * reasoning summary or the header values (their names stay, compared without case, as HTTP compares them), its env,
- * and the saved sign-in its env names (`YIAN_AUTH_FILE`), by that sign-in's credential id, which a refresh keeps and
- * a sign-in saved again replaces. A key rotation, a new header value or another summary setting keeps the pin: yian
- * takes the key and header values again, and the summary request it recorded is replayed. A sign-in that can't be
- * read counts as none.
+ * The pin of what a run gets from `provider` that yian replays on each advance: its config but the connection's name
+ * and the reasoning summary, its env, and the connection's id. A key rotated, or a summary setting changed, keeps the
+ * pin: yian takes the connection's key again, and the summary request it recorded is replayed.
  */
 export function pinHash(provider: Provider): string {
-  let llm: Record<string, unknown> | null = null
-  let headerNames: string[] = []
-  if (provider.llm_config !== null) {
-    const { api_key: _, headers, ...rest } = withoutEmptyOpenai(withoutSummary(provider.llm_config))
-    llm = rest
-    if (typeof headers === "object" && headers !== null) {
-      headerNames = [...new Set(Object.keys(headers).map((name) => name.toLowerCase()))].sort()
-    }
-  }
-  const text = sortedJson({ llm_config: llm, header_names: headerNames, env: provider.env, sign_in: signIn(provider) })
-  return sha256(text)
+  const llm = provider.llm_config === null ? null : withoutName(withoutEmptyOpenai(withoutSummary(provider.llm_config)))
+  return sha256(sortedJson({ llm_config: llm, env: provider.env, id: provider.id }))
 }
 
 /** `llm` without an empty `openai.reasoning` block, and without an `openai` block left empty: the summary comes and
@@ -804,40 +835,29 @@ function withoutEmptyOpenai(llm: LlmConfig): LlmConfig {
   return Object.keys(openai).length > 0 ? { ...others, openai } : others
 }
 
-/** The credential id of the saved sign-in `provider`'s env names (`YIAN_AUTH_FILE`); null without one, or when it
- *  can't be read. */
-function signIn(provider: Provider): string | null {
-  const auth = provider.env[AUTH_FILE_ENV]
-  if (!auth) return null
-  try {
-    return new AuthStore(auth).selection("openai")?.credentialId ?? null
-  } catch (error) {
-    if (!(error instanceof AuthError)) throw error
-    return null
-  }
-}
-
-/** What the summary record knows a model by: a hash of `llm` (the provider, endpoint, model and settings) without its
- *  key or summary, and the key's hash. */
-export function summaryId(llm: LlmConfig): string {
-  const { api_key: key, ...rest } = withoutSummary(llm)
-  const text = sortedJson({ llm_config: rest, key: typeof key === "string" ? sha256(key) : null })
-  return sha256(text)
-}
-
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex")
 
-/** The values a run started on `connection` and `model`, which give it `provider`, keeps: no key, only its hash
- *  inside `configSha256`. */
+/** What a run was started on: its connection and model, and a hash of what they gave it; the values
+ *  `Store.setRunConfig` keeps in the run's row. */
+export type RunRecord = {
+  connection: string
+  model: string | null
+  /** For resume: the `configHash` of the provider the run was started with. */
+  configSha256: string
+}
+
+/** The values a run started on `connection` and `model`, which give it `provider`, keeps. */
 export function runRecord(connection: string, model: string | null, provider: Provider): RunRecord {
   return { connection, model, configSha256: configHash(provider) }
 }
 
-/** The host name of `llm`'s `base_url`, or "" when it has none or it isn't a URL. */
-function baseUrlHost(llm: LlmConfig | null): string {
-  if (!llm?.base_url) return ""
-  return URL.parse(String(llm.base_url))?.hostname ?? ""
+/** The host name of `endpoint`, or "" when it isn't a URL. */
+function endpointHost(endpoint: string | null | undefined): string {
+  return URL.parse(String(endpoint ?? ""))?.hostname ?? ""
 }
+
+/** The host of OpenAI's own API. */
+const OPENAI_HOST = "api.openai.com"
 
 /** The host name ending of Azure OpenAI resources in the commercial cloud. */
 const COMMERCIAL_AZURE = ".azure.com"
@@ -845,22 +865,25 @@ const COMMERCIAL_AZURE = ".azure.com"
 /** The host name endings of Azure OpenAI resources: the commercial, Government and China clouds. */
 const AZURE_HOSTS = [COMMERCIAL_AZURE, ".azure.us", ".azure.cn"]
 
-/** Whether `llm`'s `base_url` is an Azure OpenAI resource in the commercial cloud. */
-export function commercialAzure(llm: LlmConfig | null): boolean {
-  return baseUrlHost(llm).endsWith(COMMERCIAL_AZURE)
+/** Whether `endpoint` is an Azure OpenAI resource in the commercial cloud. */
+export function commercialAzure(endpoint: string | null | undefined): boolean {
+  return endpointHost(endpoint).endsWith(COMMERCIAL_AZURE)
 }
 
-/** A short name for the provider of `llm`: `azure` (an Azure OpenAI resource in the commercial, Government or
- *  China cloud), `custom` (another OpenAI-compatible endpoint), the provider's own name, or `yian`, the label
- *  for yian's default provider. */
-export function providerLabel(llm: LlmConfig | null): string {
-  const provider = llm?.provider
-  if (!provider) return "yian"
-  if (provider === "openai" && llm.base_url) {
-    const host = baseUrlHost(llm)
-    return AZURE_HOSTS.some((ending) => host.endsWith(ending)) ? "azure" : "custom"
+/** Whether `endpoint` is an Azure OpenAI resource, in the commercial, Government or China cloud. */
+export function azureEndpoint(endpoint: string | null | undefined): boolean {
+  const host = endpointHost(endpoint)
+  return AZURE_HOSTS.some((ending) => host.endsWith(ending))
+}
+
+/** A short name for the provider of a connection: `chatgpt` (a subscription), `azure` (openai at an Azure OpenAI
+ *  resource), `custom` (openai at another endpoint), or the provider's own name. */
+export function connectionLabel(saved: { provider: string; endpoint?: string | null; method?: Method | null }): string {
+  if (saved.method === "subscription") return "chatgpt"
+  if (saved.provider === "openai" && saved.endpoint && endpointHost(saved.endpoint) !== OPENAI_HOST) {
+    return azureEndpoint(saved.endpoint) ? "azure" : "custom"
   }
-  return String(provider)
+  return saved.provider
 }
 
 /** The v1 endpoint of an Azure OpenAI resource given by its name or its endpoint URL. */
@@ -869,4 +892,13 @@ export function azureBaseUrl(answer: string): string {
   if (url.endsWith("/openai/v1")) url = url.slice(0, -"/openai/v1".length)
   if (!url.includes("://")) url = url.includes(".") ? `https://${url}` : `https://${url}.openai.azure.com`
   return `${url}/openai/v1/`
+}
+
+/** Whether `file` is a regular file, following symlinks. */
+export function isFile(file: string): boolean {
+  try {
+    return fs.statSync(file).isFile()
+  } catch {
+    return false
+  }
 }

@@ -60,6 +60,7 @@ import {
   LIVE,
   newId,
   type QuestionRecord,
+  type RunRow,
   type SessionRecord,
   type Store,
   StoreUnwritable,
@@ -86,7 +87,6 @@ import { RunMedia, type Stored } from "../../runtime/worker/media.ts"
 import { RegistryClosed, type Worker, workerEnv } from "../../runtime/worker/spawn.ts"
 import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import {
-  AUTH_FILE_ENV,
   BadConnectionName,
   ConnectionGone,
   type Connections,
@@ -99,7 +99,7 @@ import {
 import { type CallUsage, callUsd, costCap } from "../../models/cost.ts"
 import type { Hooks } from "../../runtime/sessions/hooks.ts"
 import { capPolicy, capPolicyAt, capRoot, capRootId } from "../../runtime/sessions/cap.ts"
-import { type Price, type Provider, ProviderError } from "../../models/provider.ts"
+import { type LlmConfig, type Price, type Provider, ProviderError } from "../../models/provider.ts"
 import { mentionsReasoning, summaryOf } from "../../models/summaries.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { chatJob, perTurnModel, type RunSpec, runCodeRoot } from "./run_spec.ts"
@@ -234,11 +234,19 @@ export const FRESH_NOTE =
 /** A wake's fresh-run note: the message that woke the session is still delivered, so it needn't be sent again. */
 export const WOKEN_NOTE = "This chat continues on a fresh run because its model or connection changed."
 
+/** The fresh-run note of a chat whose connection `name` is another login now (`otherLogin`); `resend` after its worker
+ *  died, when the last message may have got no reply. */
+export function otherLoginNote(name: string, resend: boolean): string {
+  const note =
+    `This chat continues on a fresh run because connection '${name}' is another login now: its endpoint or account ` +
+    "changed, or a login was added again under its name."
+  return resend ? `${note} If your last message got no reply, send it again.` : note
+}
+
 /** Connection `name`'s configured model; null without one, or if it can't be read. */
 export async function ownModel(connections: Connections, name: string): Promise<string | null> {
   try {
-    const model = (await connections.get(name)).llm_config?.model
-    return typeof model === "string" ? model : null
+    return (await connections.get(name)).model
   } catch (error) {
     // Resolving it at the spawn reports the error.
     if (error instanceof ProviderError || error instanceof BadConnectionName) return null
@@ -403,6 +411,40 @@ function cantStart(error: unknown): string {
 
 /** What the session is told when a reply's run log went from under it. */
 const LOST_REPLY = "The reply failed (its run log is gone or can't be read). Send your message again."
+
+/** The note of a chat whose run couldn't read the office's connections (`#storeFault`); `resend` when a message it
+ *  carried was refused, not taken. */
+export function unreadableNote(resend: boolean): string {
+  const note = "This chat's model connections can't be read, so it waits; `opencorp doctor` says why."
+  return resend ? `${note} Send your message again.` : note
+}
+
+/** The note of a chat whose run stopped because its memory input `memory` has no login to embed with, its provider's
+ *  default connection `connection` (`#memoryStop`); `resend` when a message it carried was refused, not taken. */
+export function memoryNote(memory: string, connection: string, resend: boolean): string {
+  const note =
+    `This chat's memory '${memory}' has no login to embed with (connection '${connection}'), so it waits; the ` +
+    "office's owner must restore that login."
+  return resend ? `${note} Send your message again.` : note
+}
+
+/** The note of an SOP thread paused because its memory input `memory` has no login to embed with, its provider's
+ *  default connection `connection` (`#memoryStop`). */
+function memoryPauseNote(memory: string, connection: string): string {
+  return (
+    `${MEMORY_PAUSE}'${memory}' has no login to embed with (connection '${connection}'): this thread waits until the ` +
+    "office's owner restores it; Stop ends it."
+  )
+}
+
+/** How a thread's memory pause note (`memoryPauseNote`) starts. */
+const MEMORY_PAUSE = "This thread's memory "
+
+/** How long, in ms, a run whose worker found the office's connections busy waits before it is tried again. */
+const STORE_RETRY_MS = 1000
+
+/** How many times such a run is tried again before the chat waits. */
+const STORE_RETRIES = 2
 
 /** The run statuses that end a run, whose report waits for the run index. */
 const ENDING: readonly string[] = ["succeeded", "failed", "cancelled"]
@@ -651,6 +693,12 @@ export class SessionActor implements LiveCalls {
   #readvancedFrom: Wait[] | null = null
   /** Whether a worker found the run held by another process (`RunBusyError`) and its one retry is under way. */
   #busyRetried = false
+  /** Whether a worker found the run's own connection gone or changed (`#connectionFault`) since the last `waiting` or
+   *  `succeeded` result. */
+  #faulted = false
+  /** The tries again of a run whose worker found the office's connections busy (`#storeFault`) since the last
+   *  `waiting` or `succeeded` result. */
+  #storeTries = 0
   /** Whether the last worker's run, busy workers aside, came back `waiting`: the timer then waits on `#waits`. */
   #rested = false
   /** The wake-at timer's sleep, aborted at finish, close, a new result or a spawn. */
@@ -793,11 +841,10 @@ export class SessionActor implements LiveCalls {
           args === null ? { decide: false } : (this.#spec?.terminal?.plan(tool, { ...args }) ?? { decide: false }),
         ran: (group, tool, callId) => {
           const spec = this.#spec
-          if (group === "terminal" && tool === "run") return spec?.terminal?.ran(callId) ?? null
-          if (tool !== "start" && tool !== "send") return null
+          if (group === "terminal" && tool === "run") return spec?.terminal?.ran(callId) === true
+          if (tool !== "start" && tool !== "send") return false
           const harness = group === "codex" ? spec?.codex : group === "claude" ? spec?.claude : undefined
-          // A harness goes on when it can't record a message it sent, so no record doesn't mean it never sent it.
-          return harness?.ran(callId) ? true : null
+          return harness?.ran(callId) === true
         },
         release: (callId, note, card) => {
           const delivery: Delivery = {
@@ -1325,7 +1372,7 @@ export class SessionActor implements LiveCalls {
     }
     const { llm_config: llm, env } = next.provider
     const model = typeof llm?.model === "string" ? llm.model : next.name
-    return imageRefusal(model, llm, { ...workerEnv(environ), ...env })
+    return imageRefusal(model, next.provider, { ...workerEnv(environ), ...env })
   }
 
   /** Whether the next run call would be a fresh run: one is held or due, or the record check replaces the run on the
@@ -3107,7 +3154,9 @@ export class SessionActor implements LiveCalls {
     if (typeof named !== "string" || typeof chosen !== "string") return null
     const { connections } = this.#ctx
     if (this.#thread) return { provider: named, model: chosen }
-    if (chosen !== llm!.model && connections.asksSummary({ ...llm, model: chosen }) !== connections.asksSummary(llm)) {
+    const store = provider.store ?? undefined
+    const asks = (config: LlmConfig) => connections.asksSummary(config, store)
+    if (chosen !== llm!.model && asks({ ...llm, model: chosen }) !== asks(llm!)) {
       return null
     }
     return { provider: named, model: chosen }
@@ -3180,7 +3229,13 @@ export class SessionActor implements LiveCalls {
     try {
       const row = store.getRun(runId)
       if (row !== undefined) {
-        store.setRunConfig(runId, { connection: row.connection, model, configSha256: row.configSha256, pinSha256: row.pinSha256 })
+        store.setRunConfig(runId, {
+          connection: row.connection,
+          model,
+          configSha256: row.configSha256,
+          pinSha256: row.pinSha256,
+          connectionId: row.connectionId,
+        })
       }
     } catch (error) {
       this.#log(`session ${this.sessionId}: its run's model can't be recorded (${errorName(error)})`)
@@ -3317,8 +3372,9 @@ export class SessionActor implements LiveCalls {
    * old run loses its answer; otherwise an `advance` job starts with a `complete` for each stored answer that never
    * reached the run. A `chat` job records what its run starts on, and starts from `seed` (a retry's) unless it is a
    * fresh run's. A fresh run the record check asks for on a changed connection or model, unless `#checkProvider` moved
-   * the chat, writes its note first: `FRESH_NOTE` after a worker death (`moved` is `WORKER_REPLACED`), else
-   * `WOKEN_NOTE` when this actor never started a worker (`#startedWorker`). On failure, the job's deliveries are
+   * the chat, writes its note first: `otherLoginNote` when the connection is another login now (`otherLogin`), else
+   * `FRESH_NOTE` after a worker death (`moved` is `WORKER_REPLACED`), else `WOKEN_NOTE` when this actor never started
+   * a worker (`#startedWorker`). On failure, the job's deliveries are
    * answered with the error (`#wakeError`) and dropped, and the error is thrown. `plain` marks a re-advance only for a
    * settled wait. Over the cost cap, unless ending, an `advance` only delivers (`advance: false`, no record check, so a
    * run a switch left takes it too), and none starts without deliveries; the advance waits for a raise
@@ -3431,7 +3487,10 @@ export class SessionActor implements LiveCalls {
       if (fresh !== null && this.#thread) {
         // Back where they waited, for the pause or the end to answer.
         this.#next = [...pendings, ...this.#next]
-        if (why === NEW_MODEL) this.#pause(pauseNote(name, "changed"))
+        if (why === NEW_MODEL) {
+          const change = otherLogin(this.#ctx.store.getRun(run.runId), name, provider) ? "replaced" : "changed"
+          this.#pause(pauseNote(name, change), PAUSED[change])
+        }
         this.#threadFresh(why === NEW_MODEL ? { why: NEW_MODEL, finished: null } : fresh)
         return false
       }
@@ -3442,8 +3501,15 @@ export class SessionActor implements LiveCalls {
         return false
       }
       if (fresh !== null) {
-        // A moved chat has its removal note, which says more; a run that never started needs none.
-        const note = moved === WORKER_REPLACED ? FRESH_NOTE : this.#startedWorker ? null : WOKEN_NOTE
+        // A moved chat has its removal note, which says more; a run that never started needs none. Another login under
+        // the name is told whatever started the worker: nobody in the chat did it.
+        const note = otherLogin(store.getRun(run.runId), name, provider)
+          ? otherLoginNote(name, moved === WORKER_REPLACED)
+          : moved === WORKER_REPLACED
+            ? FRESH_NOTE
+            : this.#startedWorker
+              ? null
+              : WOKEN_NOTE
         if (replace === null && why === NEW_MODEL && !removed && note !== null) {
           store.updateSession(sid, { model_note: note })
         }
@@ -3495,6 +3561,7 @@ export class SessionActor implements LiveCalls {
         pin: await runCodeRoot(this.#ctx, session),
         log: this.#logOf(runId),
         llmConfig: provider.llm_config,
+        store: provider.store,
         turns: session.turns,
         // The model it starts on; null for the one in its config.
         ...((await this.#takesModel(session))
@@ -3508,7 +3575,13 @@ export class SessionActor implements LiveCalls {
         signers,
       })
       this.#holding = this.#holdsNotes()
-      if (run.kind === "chat") store.setRunConfig(runId, { ...runRecord(name, model, provider), pinSha256: pinHash(provider) })
+      if (run.kind === "chat") {
+        store.setRunConfig(runId, {
+          ...runRecord(name, model, provider),
+          pinSha256: pinHash(provider),
+          connectionId: provider.id,
+        })
+      }
       const pricing = await this.#pricing(name, provider)
       const handlers = this.#handlers(run, ask, tools, spec.memories, spec.writes?.(runId) ?? {})
       // The office may have stopped during the awaits above.
@@ -3631,11 +3704,12 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * Closes the parked worker if its connection no longer gives the provider it was spawned with: removed, re-keyed,
-   * edited or unreadable. An SOP thread's run at rest then checks its connection again (`#recheckThread`): a real
-   * change pauses the thread, and a paused one goes on once its connection is back as it was. The office calls it
-   * when a connection changes; resolves once that worker has exited and the thread's check is done, or at once when
-   * the worker is kept. A worker that parks after this call is left to its next check. Never rejects.
+   * Closes the parked worker if its connection no longer gives the provider it was spawned with: removed, replaced
+   * by another, edited or unreadable. A key rotated on the same connection keeps it: its next call reads the key from
+   * the store. An SOP thread's run at rest then checks its connection again (`#recheckThread`): a real change pauses
+   * the thread, and a paused one goes on once its connection is back as it was. The office calls it when a
+   * connection changes; resolves once that worker has exited and the thread's check is done, or at once when the
+   * worker is kept. A worker that parks after this call is left to its next check. Never rejects.
    */
   connectionsChanged(): Promise<void> {
     const parked = this.#parked
@@ -3774,8 +3848,8 @@ export class SessionActor implements LiveCalls {
    * Checks an SOP thread's current run, which a run call would advance, before anything resolves its connection: the
    * fresh run a chat would get when it never started (`COULDNT_START`: its row has no config, or it has no log and
    * never started) or its log is gone (`COULDNT_RESUME`); else whether its connection still gives what the run started
-   * on, as yian replays it (`pinHash`). The connection gone, unusable now, or giving another pin pauses the thread
-   * (`#pause`) and gives `NEW_MODEL`; one that gives the pin ends a pause (`#unpause`) and gives null. Throws what
+   * on, as yian replays it (`pinHash`). The connection gone, unusable now, another login (`otherLogin`) or giving
+   * another pin pauses the thread (`#pause`) and gives `NEW_MODEL`; one that gives the pin ends a pause (`#unpause`) and gives null. Throws what
    * building the session's spec throws.
    */
   async #threadCheck(): Promise<Fresh | null> {
@@ -3793,7 +3867,8 @@ export class SessionActor implements LiveCalls {
       const session = this.#session()
       // As its spawn chose it, but for the summary the model's check may add, which the pin leaves out.
       const { provider } = await this.#hostOf(session, name, session.model, { probe: false })
-      change = pinHash(provider) === row.pinSha256 ? null : "changed"
+      if (otherLogin(row, name, provider)) change = "replaced"
+      else change = pinHash(provider) === row.pinSha256 ? null : "changed"
     } catch (error) {
       if (error instanceof ConnectionGone || error instanceof BadConnectionName) change = "removed"
       else if (error instanceof ProviderError) change = "unusable"
@@ -3803,7 +3878,7 @@ export class SessionActor implements LiveCalls {
       this.#unpause(name)
       return null
     }
-    this.#pause(pauseNote(name, change))
+    this.#pause(pauseNote(name, change), PAUSED[change])
     return { why: NEW_MODEL, finished: null }
   }
 
@@ -3832,12 +3907,12 @@ export class SessionActor implements LiveCalls {
     return false
   }
 
-  /** Pauses the SOP thread with `note` (`pauseNote`), which its `model_note` and a notice in its pane show; nothing
-   *  more when it is paused with that note already. */
-  #pause(note: string): void {
+  /** Pauses the SOP thread with `note` (`pauseNote`), which its `model_note` and a notice in its pane show, and the
+   *  office's log `why`; nothing more when it is paused with that note already. */
+  #pause(note: string, why: string): void {
     if (this.#paused === note) return
     this.#paused = note
-    this.#log(`session ${this.sessionId}: paused: its run's connection changed`)
+    this.#log(`session ${this.sessionId}: paused: ${why}`)
     this.#ctx.store.updateSession(this.sessionId, { model_note: note })
     this.#notice(note)
   }
@@ -5193,6 +5268,8 @@ export class SessionActor implements LiveCalls {
     if (status === "waiting" || status === "succeeded") {
       this.#deaths = 0
       this.#lostLog = false
+      this.#faulted = false
+      this.#storeTries = 0
     }
     if (!busy) {
       this.#busyRetried = false
@@ -5230,6 +5307,12 @@ export class SessionActor implements LiveCalls {
     } else if (status === "cancelled" && this.#thread) {
       // Cancelled from outside the office: a thread ends as its run did, as Stop ends it.
       this.#finish("ended", outcome, STOPPED, run)
+    } else if (status === "error" && memoryFault(outcome!) !== null) {
+      this.#memoryStop(run, memoryFault(outcome!)!)
+    } else if (status === "error" && this.#ownFault(run, outcome!) && !this.#faulted) {
+      await this.#connectionFault(run, outcome!)
+    } else if (status === "error" && isFields(outcome!.storage_fault)) {
+      await this.#storeFault(run, outcome!)
     } else if (status === "error" && this.#ranStarted(run.runId) && this.#logLost(run.runId, outcome!)) {
       this.#log(`session ${this.sessionId}: its run's log is gone or can't be read`)
       await this.#lost(run, { notice: LOST_REPLY })
@@ -5252,6 +5335,115 @@ export class SessionActor implements LiveCalls {
     this.#restSlot()
     if (!this.hasWorker) this.#setRaised(false)
     this.#trySettle("after a worker exit")
+  }
+
+  /** Whether the worker's `error` frame `outcome` is a `ConnectionFault` of `run`'s own connection (`faultFields`):
+   *  gone or changed past the office's checks, as when another process removed it. Not one an agent of the flow asked
+   *  for, which only its own connection allows (`connectionFields`): that run fails, saying which. */
+  #ownFault(run: WorkerRun, outcome: Frame): boolean {
+    const fault = outcome.connection_fault
+    return isFields(fault) && fault.connection === this.#ranOn(run.runId)
+  }
+
+  /**
+   * `run`'s worker found its own connection gone or changed as it took the run (`#ownFault`): a connection change, as
+   * the office's own checks find one. What it carried goes to the next run call, which those checks then move: a chat
+   * to a fresh run, on the default with the note naming the connection when it is gone; an SOP thread, which keeps its
+   * run, to a pause. A message the chat's turn already took is lost with the run, so the chat is told to send it again,
+   * as after a reply that failed. A second in a
+   * row before a `waiting` or `succeeded` result fails the session, as any other error does.
+   */
+  async #connectionFault(run: WorkerRun, outcome: Frame): Promise<void> {
+    const fault = outcome.connection_fault as Frame
+    // A requested name (Yian checks it): no value of the connection's.
+    this.#log(`session ${this.sessionId}: its run's connection ${JSON.stringify(fault.connection)} is gone or changed`)
+    this.#faulted = true
+    // A chat's run can't go on without its connection: a fresh run takes what it carried. A thread keeps its run.
+    if (this.#thread) {
+      this.#carry(run, { failed: true })
+    } else {
+      // A message its turn took is in no history the fresh run gets, as after a reply that failed.
+      const took = run.given.some((p) => p.delivery.op === "send" && typeof p.reply?.seq === "number")
+      if (took) this.#notice(`The reply failed (connection '${fault.connection}' is gone or changed). Send your message again.`)
+      this.#carryFresh(run)
+    }
+    await this.#spawnQuietly("advance")
+  }
+
+  /**
+   * `run`'s worker couldn't read the office's connections (a `StorageError`, its `outcome`). One that may pass
+   * (`retryable`: their lock was busy) is tried again after `STORE_RETRY_MS`, at most `STORE_RETRIES` times, with what
+   * it carried. Any other, or the last try, is logged by the error's type, errno code and whether the store is
+   * damaged, and fails nothing. An SOP thread pauses on its person (`#pause`), with what it carried kept for the run
+   * call after the pause, which its connection's next check makes (`#recheckThread`). A chat stays as it is: what
+   * the run didn't take is refused, and the chat is told (`unreadableNote`), asked to send a message again only when
+   * the run didn't take it. The next message tries again.
+   */
+  async #storeFault(run: WorkerRun, outcome: Frame): Promise<void> {
+    const fault = outcome.storage_fault as Frame
+    const retryable = fault.retryable === true
+    if (retryable && this.#storeTries < STORE_RETRIES) {
+      this.#storeTries += 1
+      this.#log(`session ${this.sessionId}: the office's connections were busy; trying again (${this.#storeTries})`)
+      this.#carry(run, { failed: true })
+      void this.#ctx.scheduler.sleep(STORE_RETRY_MS).then(() =>
+        this.#post("a try again after busy connections", async () => {
+          if (this.#run === null && !this.#finished) await this.#spawnQuietly("advance")
+        }),
+      )
+      return
+    }
+    this.#storeTries = 0
+    const why = `${errorType(outcome)}${errnoOf(outcome)}${fault.damaged === true ? ", damaged" : ""}`
+    this.#log(`session ${this.sessionId}: its run can't read the office's connections (${why}); it waits`)
+    this.#waitWith(run, {
+      chat: unreadableNote,
+      thread: pauseNote(this.#ranOn(run.runId), "unreadable"),
+      why: PAUSED.unreadable,
+      refusal: cantRead,
+    })
+  }
+
+  /**
+   * `run` stopped because its flow's memory input has no login to embed with (`fault`, a `ConnectionFault` with its
+   * `memory`): its provider's default connection is gone, or isn't one the run may use. No rebind helps, and nothing
+   * fails: the session waits (`#waitWith`) with a note naming the memory and its login, which the office's owner must
+   * restore. A run call after then makes the call again, and stops again while the login is still missing.
+   */
+  #memoryStop(run: WorkerRun, fault: Frame): void {
+    const memory = String(fault.memory)
+    const connection = String(fault.connection)
+    this.#log(`session ${this.sessionId}: its memory ${JSON.stringify(memory)} has no login to embed with; it waits`)
+    this.#waitWith(run, {
+      chat: (resend) => memoryNote(memory, connection, resend),
+      thread: memoryPauseNote(memory, connection),
+      why: `its memory ${JSON.stringify(memory)} has no login to embed with`,
+      refusal: memoryUnusable,
+    })
+  }
+
+  /**
+   * Leaves the session as it is after `run` stopped on what only the office's owner can put right, not failed: an SOP
+   * thread pauses on its person with `thread`, logging `why` (`#pause`), what it carried kept for the run call after
+   * the pause; a
+   * chat's deliveries the run didn't take are refused with `refusal()`, and the chat is told `chat(resend)`, `resend`
+   * when a message it carried was refused, not taken. The next message, or the thread's next check, tries again.
+   */
+  #waitWith(
+    run: WorkerRun,
+    says: { chat: (resend: boolean) => string; thread: string; why: string; refusal: () => HarnessError },
+  ): void {
+    if (this.#thread) {
+      this.#carry(run, { failed: true })
+      this.#pause(says.thread, says.why)
+      this.#holdPaused()
+      return
+    }
+    const pendings = [...run.given, ...this.#next.splice(0)]
+    const resend = pendings.some((p) => !p.done && p.delivery.op === "send" && !(p.reply !== null && runHas(p, p.reply)))
+    this.#answerRest(pendings, says.refusal(), says.refusal())
+    this.#notice(says.chat(resend))
+    if (this.#rested) this.#arm(this.#waits ?? [])
   }
 
   /** Whether the worker's `error` frame `outcome` is about run `runId`'s log, and the log is lost: an errno
@@ -5472,7 +5664,7 @@ export class SessionActor implements LiveCalls {
     const ranOn = this.#ranOn(run.runId)
     // Only a terminal can sign the office's own subscription in again.
     const fix =
-      ranOn === OFFICE && run.provider?.env[AUTH_FILE_ENV]
+      ranOn === OFFICE && run.provider?.method === "subscription"
         ? "Run `opencorp onboard` in a terminal to sign in again"
         : `Check connection '${ranOn}'`
     let hint = refusedKey(failure, reason) ? ` ${fix}, or pick another model with /model.` : ""
@@ -5837,6 +6029,8 @@ export class SessionActor implements LiveCalls {
         pin: await runCodeRoot(this.#ctx, session),
         log: this.#logOf(runId),
         llmConfig: provider?.llm_config ?? null,
+        // It calls no model.
+        store: null,
         turns: session.turns,
       })
       let read!: (outcome: { frame: Frame } | { why: string }) => void
@@ -5885,6 +6079,8 @@ export class SessionActor implements LiveCalls {
         pin: await runCodeRoot(this.#ctx, session),
         log,
         llmConfig: provider?.llm_config ?? null,
+        // It calls no model.
+        store: null,
         turns: session.turns,
         deliver: [{ id: newId(), op: "cancel" }],
         advance: false,
@@ -6384,7 +6580,7 @@ function failureOf(frame: Frame): Record<string, unknown> {
 
 /** Why a run failed, by its outcome (a `result` or `error` frame; null when its worker stopped or couldn't start),
  *  without `provider`'s model key or sign-in tokens, and in at most `WHY_CHARS` characters. */
-function whyFailed(outcome: Frame | null, provider: Pick<Provider, "llm_config" | "env"> | null): string {
+function whyFailed(outcome: Frame | null, provider: Pick<Provider, "store" | "id"> | null): string {
   if (outcome === null) return "its worker stopped or couldn't start; see the office log"
   const failure = failureOf(outcome)
   const cause = failure.cause_type
@@ -6413,7 +6609,7 @@ function endedFrame(runId: string, inspection: RunInspection, provider: Provider
 
 /** `value` with `provider`'s model key, or its subscription's tokens as they are now, replaced by `[redacted]`
  *  wherever they appear. */
-function redactKey(value: unknown, provider: Pick<Provider, "llm_config" | "env"> | null): unknown {
+function redactKey(value: unknown, provider: Pick<Provider, "store" | "id"> | null): unknown {
   const secrets = provider === null ? [] : runSecrets(provider)
   return secrets.length > 0 ? redact(value, [], secrets) : value
 }
@@ -6548,23 +6744,55 @@ function notStarted(): HarnessError {
 }
 
 /** Why connection `name`, which an SOP thread's run started on, pauses the thread. */
-type PauseWhy = "changed" | "removed" | "unusable"
+type PauseWhy = "changed" | "replaced" | "removed" | "unusable" | "unreadable"
 
-/** The note of an SOP thread paused because connection `name`, which its run started on, `what`: changed (it no
- *  longer gives the run's pin), was removed (a removed name is never reused), or can't be used now. */
+/** Why an SOP thread paused, by its pause note's kind, as the office's log says it. */
+const PAUSED: Readonly<Record<PauseWhy, string>> = {
+  changed: "its run's connection changed",
+  replaced: "its run's connection is another login now",
+  removed: "its run's connection is gone",
+  unusable: "its run's connection can't be used",
+  unreadable: "the office's connections can't be read",
+}
+
+/**
+ * Whether run `row`, which started on connection `name`, started on another login than `provider` gives now: yian gives
+ * a connection a new id when its endpoint or account changes, and a login added again under a removed name has a new
+ * one too. False for a run on another name, and for one recorded before the office kept the id.
+ */
+function otherLogin(row: RunRow | undefined, name: string, provider: Provider): boolean {
+  if (row === undefined || (row.connection ?? OFFICE) !== name || row.connectionId === null) return false
+  return row.connectionId !== provider.id
+}
+
+/** The note of an SOP thread paused because connection `name`, which its run started on, `what`: changed (the same
+ *  login no longer gives the run's pin: its model or env), replaced (another login now, `otherLogin`, which never
+ *  gives the pin again), was removed, or can't be used now. Only a change or an unusable connection can be undone. */
 function pauseNote(name: string, what: PauseWhy): string {
   const waits = "this thread waits until it is back as it was; Stop ends it."
   if (what === "removed") return `Connection '${name}' was removed, and a run can't move to another: Stop ends this thread.`
   if (what === "unusable") return `Connection '${name}' can't be used now: ${waits}`
+  if (what === "unreadable") {
+    return "The office's model connections can't be read, so this thread waits until they can; `opencorp doctor` says " +
+      "why, and Stop ends it."
+  }
+  if (what === "replaced") {
+    return (
+      `Connection '${name}' was changed or replaced since this thread started: its endpoint or account changed, or a ` +
+      "login was added again under its name. A run can't move to another login, so this thread can't go on: Stop ends " +
+      "it, and you can start it again."
+    )
+  }
   return (
-    `Connection '${name}' changed since this thread's run started: its endpoint, model, settings, header names, env ` +
-    `or sign-in. A run can't move to another connection, so ${waits}`
+    `Connection '${name}' changed since this thread's run started: its model or env. A run can't move to another ` +
+    `connection, so ${waits}`
   )
 }
 
-/** Whether `note` is a pause note (`pauseNote`) of connection `name`. */
+/** Whether `note` is a pause note (`pauseNote`) of connection `name`, or a memory's (`memoryPauseNote`). */
 function isPauseNote(note: string | null | undefined, name: string): boolean {
-  return (["changed", "removed", "unusable"] as const).some((what) => pauseNote(name, what) === note)
+  if (note?.startsWith(MEMORY_PAUSE)) return true
+  return (["changed", "replaced", "removed", "unusable", "unreadable"] as const).some((what) => pauseNote(name, what) === note)
 }
 
 /** A message to an SOP thread's inbox `inbox` (null: its message inbox) that its flow doesn't have. */
@@ -6599,6 +6827,27 @@ function alreadyWithdrawn(): HarnessError {
 
 function tooLarge(): HarnessError {
   return new HarnessError(422, "too_large", "the message is too large")
+}
+
+/** Whether `value` is a frame's object field. */
+function isFields(value: unknown): value is Frame {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** The refusal of what a run took when its worker couldn't read the office's connections (`#storeFault`). */
+function cantRead(): HarnessError {
+  return new HarnessError(503, "connections_unreadable", "the office's connections can't be read now; try again")
+}
+
+/** The `connection_fault` of a worker's `outcome` that a memory met (one naming its `memory`), else null. */
+function memoryFault(outcome: Frame): Frame | null {
+  const fault = outcome.connection_fault
+  return isFields(fault) && typeof fault.memory === "string" ? fault : null
+}
+
+/** The refusal of what a run took when it stopped as its memory has no login to embed with (`#memoryStop`). */
+function memoryUnusable(): HarnessError {
+  return new HarnessError(503, "memory_unusable", "a memory of this chat has no login to embed with; try again once it has")
 }
 
 function runBusy(): HarnessError {

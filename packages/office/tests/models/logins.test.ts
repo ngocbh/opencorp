@@ -4,13 +4,15 @@ import fs from "node:fs"
 import path from "node:path"
 import { beforeEach, expect, setDefaultTimeout, test } from "bun:test"
 import {
+  ApiKeyCredentials,
   type AuthRequest,
   type AuthRequestOptions,
-  AuthStore,
   HttpResponse,
+  OAuthCredentials,
   OpenAIAuth,
 } from "@ngocbh/yian/llm_clients"
-import { AUTH_FILE_ENV, ConnectionFile, Connections } from "../../src/models/connections.ts"
+import { OFFICE } from "@opencorp/protocol"
+import { Connections, PendingLogin } from "../../src/models/connections.ts"
 import {
   FORGET_MS,
   LoginNotFound,
@@ -20,7 +22,6 @@ import {
   type LoginView,
 } from "../../src/models/logins.ts"
 import { ProviderError } from "../../src/models/provider.ts"
-import { writePrivate } from "../../src/util/private_files.ts"
 import { tempDir, waitFor } from "../helpers.ts"
 import { ACCESS, APPROVED, CATALOG, PENDING, REFRESH, SIGNATURE, TOKENS, USERCODE, testScheduler } from "../features/chat/helpers.ts"
 
@@ -91,8 +92,13 @@ async function connections(): Promise<Connections> {
   const office = path.join(tempDir(), "office")
   fs.mkdirSync(office, { mode: 0o700 })
   const conns = new Connections(office, { log: collect })
-  conns.ensureDir()
-  await writePrivate(path.join(conns.dir, "office.json"), JSON.stringify({ llm_config: { provider: "anthropic" } }))
+  const login = { provider: "anthropic", credentials: new ApiKeyCredentials("sk-ant-0123456789"), model: "claude-x" }
+  const pending = await PendingLogin.create(login, OFFICE, conns.ensureDir())
+  try {
+    await conns.addFrom(pending, { name: OFFICE, replace: true })
+  } finally {
+    pending.remove()
+  }
   return conns
 }
 
@@ -137,72 +143,37 @@ test("start returns the url and code then signs in", async () => {
     gate.open()
     const done = await until(logins, login.id, "signed_in")
     expect([done.connection, done.message]).toEqual(["chatgpt", null])
-    const auth = conns.authFile("chatgpt")
-    expect(fs.statSync(auth).mode & 0o777).toBe(0o600)
-    expect(new AuthStore(auth).selection("openai")?.model).toBe("gpt-5.5")
-    expect(await conns.get("chatgpt")).toEqual(
-      ConnectionFile.parse({ method: "subscription", llm_config: { provider: "openai", model: "gpt-5.5" } }),
-    )
-    expect((await conns.resolve("chatgpt", null)).env).toEqual({ [AUTH_FILE_ENV]: auth })
-    noTokens(
-      JSON.stringify(login),
-      JSON.stringify(done),
-      fs.readFileSync(path.join(conns.dir, "chatgpt.json"), "utf8"),
-      logs.join("\n"),
-    )
-    // the tokens are in the sign-in, and only there
-    expect(fs.readFileSync(auth, "utf8")).toContain(SIGNATURE)
+    expect(fs.statSync(conns.store.path).mode & 0o777).toBe(0o600)
+    expect(await conns.get("chatgpt")).toMatchObject({ provider: "openai", method: "subscription", model: "gpt-5.5" })
+    const { credentials } = await conns.store.credentials((await conns.get("chatgpt")).id, { name: "chatgpt" })
+    expect(credentials).toBeInstanceOf(OAuthCredentials)
+    noTokens(JSON.stringify(login), JSON.stringify(done), JSON.stringify(await conns.infos()), logs.join("\n"))
+    // the tokens are in the store, and only there
+    expect(fs.readFileSync(conns.store.path, "utf8")).toContain(SIGNATURE)
+    // no store checked on the way is left behind
+    expect(fs.readdirSync(conns.dir).sort()).toEqual(["auth.json", "auth.json.lock"])
   } finally {
     gate.open()
     await logins.closeAll()
   }
 })
 
-test("the sign in is saved before the connection", async () => {
+test("a sign in the store refuses names no path", async () => {
   const conns = await connections()
-  const seen: boolean[] = []
-  const add = conns.add.bind(conns)
-  // The connection file is written through add's private write, so the failed write comes right after the sign-in.
-  conns.add = (base, conn, options) =>
-    add(base, conn, {
-      signIn: async (authFile) => {
-        await options?.signIn?.(authFile)
-        seen.push(fs.existsSync(authFile))
-        throw new ProviderError(`can't write ${conns.dir}/chatgpt.json`)
-      },
-    })
-  const logins = make(conns, new HTTP(FLOW))
-  try {
-    const login = await logins.start({ by: "ngocbh" })
-    const failed = await until(logins, login.id, "failed")
-    expect(seen).toEqual([true])
-    // Its error names the office's files, which neither the person nor the log is shown.
-    expect([failed.message, failed.connection]).toEqual(["the sign-in couldn't be saved as a connection", null])
-    expect(logs.join("\n")).not.toContain(conns.dir)
-    expect(logs.join("\n")).toContain("ProviderError")
-    expect(fs.existsSync(conns.authFile("chatgpt"))).toBe(false)
-    expect(await conns.names()).toEqual(["office"])
-  } finally {
-    await logins.closeAll()
-  }
-})
-
-test("a sign in its auth store refuses names no path", async () => {
-  const conns = await connections()
-  // yian's lock beside the sign-in's file is a symlink, so its store refuses the save, naming the lock's path.
-  const target = path.join(path.dirname(conns.office), "elsewhere")
-  fs.writeFileSync(target, "")
-  fs.symlinkSync(target, `${conns.authFile("chatgpt")}.lock`)
+  const addFrom = conns.addFrom.bind(conns)
+  conns.addFrom = () => Promise.reject(new ProviderError(`can't write ${conns.store.path}`))
   const logins = make(conns, new HTTP(FLOW))
   try {
     const failed = await until(logins, (await logins.start({ by: "ngocbh" })).id, "failed")
+    // Its error names the office's files, which neither the person nor the log is shown.
     expect([failed.message, failed.connection]).toEqual(["the sign-in couldn't be saved as a connection", null])
     expect(logs.filter((line) => line.startsWith("sign-in"))).toEqual([
-      `sign-in ${failed.id} couldn't save its connection (StorageError)`,
+      `sign-in ${failed.id} couldn't save its connection (ProviderError)`,
     ])
     expect(JSON.stringify(failed) + logs.join("\n")).not.toContain(conns.office)
     expect(await conns.names()).toEqual(["office"])
   } finally {
+    conns.addFrom = addFrom
     await logins.closeAll()
   }
 })
@@ -214,10 +185,13 @@ test("a second sign in is a new connection", async () => {
     const first = await until(logins, (await logins.start({ by: "ngocbh" })).id, "signed_in")
     const second = await until(logins, (await logins.start({ by: "ngocbh" })).id, "signed_in")
     expect([first.connection, second.connection]).toEqual(["chatgpt", "chatgpt-2"])
+    const removed = (await conns.get("chatgpt")).id
     await conns.remove("chatgpt")
+    // A removed name is free again; the login saved under it is another connection, with an id of its own.
     const third = await until(logins, (await logins.start({ by: "ngocbh" })).id, "signed_in")
-    expect(third.connection).toBe("chatgpt-3")
-    expect(await conns.names()).toEqual(["office", "chatgpt-2", "chatgpt-3"])
+    expect(third.connection).toBe("chatgpt")
+    expect((await conns.get("chatgpt")).id).not.toBe(removed)
+    expect(await conns.names()).toEqual(["office", "chatgpt", "chatgpt-2"])
   } finally {
     await logins.closeAll()
   }
@@ -236,7 +210,6 @@ test("cancel stops the poll and saves nothing", async () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(http.calls.length).toBe(calls) // it polls no more
     expect(await conns.names()).toEqual(["office"])
-    expect(fs.existsSync(conns.authFile("chatgpt"))).toBe(false)
     await logins.cancel(login.id, { by: "ngocbh" }) // cancelling an ended sign-in changes nothing
     expect(logins.get(login.id, { by: "ngocbh" }).state).toBe("cancelled")
   } finally {
@@ -253,10 +226,10 @@ test.each(["the listing", "the save"])("a cancel after the code is approved save
     await gate.promise
   }
   if (heldAt === "the save") {
-    const add = conns.add.bind(conns)
-    conns.add = async (...args) => {
+    const addFrom = conns.addFrom.bind(conns)
+    conns.addFrom = async (...args) => {
       await hold()
-      return add(...args)
+      return addFrom(...args)
     }
   }
   const catalog = async () => {
@@ -273,7 +246,6 @@ test.each(["the listing", "the save"])("a cancel after the code is approved save
     gate.open()
     await until(logins, login.id, "cancelled")
     expect(await conns.names()).toEqual(["office"])
-    expect(fs.existsSync(conns.authFile("chatgpt"))).toBe(false)
   } finally {
     gate.open()
     await logins.closeAll()
@@ -311,7 +283,6 @@ test("a failed sign in says why without tokens", async () => {
     expect(refused.message).toContain("HTTP 401")
     noTokens(JSON.stringify(refused), logs.join("\n"))
     expect(await conns.names()).toEqual(["office"])
-    expect(fs.existsSync(conns.authFile("chatgpt"))).toBe(false)
   } finally {
     await first.closeAll()
     await second.closeAll()
@@ -371,12 +342,12 @@ test("close all waits for every sign in at once and refuses new ones", async () 
   const conns = await connections()
   const gate = release()
   let reached = 0
-  // A request rejects at once on a cancel, so each run is held in add instead, where it is deaf to one.
-  const add = conns.add.bind(conns)
-  conns.add = async (...args) => {
+  // A request rejects at once on a cancel, so each run is held in addFrom instead, where it is deaf to one.
+  const addFrom = conns.addFrom.bind(conns)
+  conns.addFrom = async (...args) => {
     reached += 1
     await gate.promise
-    return add(...args)
+    return addFrom(...args)
   }
   // Each sign-in gets its own replies: one shared queue would hand the concurrent sign-ins each other's.
   const logins = new Logins(conns, {
@@ -388,7 +359,7 @@ test("close all waits for every sign in at once and refuses new ones", async () 
   try {
     const ids: string[] = []
     for (let i = 0; i < 3; i++) ids.push((await logins.start({ by: "ngocbh" })).id)
-    await waitFor(() => reached === 3, { what: "every sign-in in add" })
+    await waitFor(() => reached === 3, { what: "every sign-in in addFrom" })
     const began = performance.now()
     await logins.closeAll()
     expect(performance.now() - began).toBeLessThan(1_000) // one wait for them all, not one each

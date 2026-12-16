@@ -6,7 +6,8 @@ import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
 import { Readable, Writable } from "node:stream"
-import type { HqStatus } from "@opencorp/protocol"
+import { type HqStatus, OFFICE } from "@opencorp/protocol"
+import { ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { writeCompany } from "../../../src/company/template.ts"
@@ -14,7 +15,8 @@ import * as fallback from "../../../src/runtime/service/fallback.ts"
 import type { InitOptions } from "../../../src/features/setup/init.ts"
 import { launch, officeAnswers } from "../../../src/runtime/service/launch.ts"
 import { afterStop, main, type Setup } from "../../../src/server/commands/main.ts"
-import { type OnboardOptions, SET_UP, setupConnectionFile, WHO } from "../../../src/features/setup/onboard.ts"
+import { type OnboardOptions, SET_UP, WHO } from "../../../src/features/setup/onboard.ts"
+import { storePath } from "../../../src/models/connections.ts"
 import { KeyboardInterrupt, type Prompter, TtyPrompter } from "../../../src/features/setup/prompts.ts"
 import type { Unread } from "../../../src/runtime/service/service.ts"
 import { selfCommand } from "../../../src/platform.ts"
@@ -71,11 +73,14 @@ test.each(["init", "onboard"])("--json-prompts is an unknown flag of init and on
   expect(s.err()).toContain(`opencorp ${command}: error: Unknown option '--json-prompts'`)
 })
 
+/** A provider on stdin that holds no key and is never called: the model check is a stand-in. */
+const LOCAL_MODEL = { provider: "vllm", model: "stub", endpoint: "http://127.0.0.1:9/v1" }
+
 test("init's help names --provider-stdin and the JSON it reads", async () => {
   const s = standIns(tempDir())
   expect(await main(["init", "--help"], s)).toBe(0)
   expect(s.out()).toContain("--provider-stdin")
-  expect(s.out()).toContain("VLLM_BASE_URL")
+  expect(s.out()).toContain('{"provider":...,"api_key":...,"model":...,"endpoint":...}')
 })
 
 test("a service mode that isnt one is a usage error", async () => {
@@ -631,7 +636,7 @@ function realOffice(spawned: ReturnType<typeof killedAtEnd>) {
     return { code, out: s.out(), err: s.err() }
   }
   const initArgs = ["init", "--provider-stdin", "--company", "Acme", "--name", "Hong Ngoc Bui", "--handle", "ngocbh"]
-  const provider = JSON.stringify({ llm_config: { provider: "openai" } })
+  const provider = JSON.stringify(LOCAL_MODEL)
   return {
     dir,
     socket: path.join(dir, "office", "office.sock"),
@@ -953,11 +958,11 @@ test("an unexpected error is exit 1 with its stack on stderr", async () => {
 
 const KEY = "sk-ant-sentinel-a7d93c10e5b2"
 
-/** Runs `opencorp install init` in a real process on `home` with the key and the fake model's env on stdin. */
-function realInit(home: string, env: Record<string, string>, fakeEnv: Record<string, string>, cwd: string) {
+/** Runs `opencorp install init` in a real process on `home` with the key and the fake model's endpoint on stdin. */
+function realInit(home: string, env: Record<string, string>, endpoint: string, cwd: string) {
   const argv = [...selfCommand(), "install", "init", "--home", home, "--provider-stdin", "--company", "Acme"]
   argv.push("--name", "Ngoc", "--handle", "ngocbh", "--service", "background")
-  const input = JSON.stringify({ llm_config: { ...LLM_CONFIG, api_key: KEY }, env: fakeEnv })
+  const input = JSON.stringify({ provider: LLM_CONFIG.provider, model: LLM_CONFIG.model, api_key: KEY, endpoint })
   return spawnChild(argv, env, { input, bound: 60_000, cwd })
 }
 
@@ -969,7 +974,7 @@ test(
     const dir = tempDir()
     const env = childEnv(dir)
     const { home } = childHome(env)
-    const done = await realInit(home, env, fake.env(), dir)
+    const done = await realInit(home, env, fake.endpoint, dir)
     expect(done.code, done.stderr).toBe(0)
     expect(done.stdout.toString()).not.toContain(KEY)
     expect(done.stderr).not.toContain(KEY)
@@ -977,8 +982,8 @@ test(
     expect(fake.requests()).toHaveLength(1)
     const kinds = [...loadRepo(path.join(home, "company")).people.values()].map((p) => p.kind)
     expect(kinds.sort()).toEqual(["agent", "human"])
-    const file = setupConnectionFile(path.join(home, "office"))
-    expect(JSON.parse(fs.readFileSync(file, "utf8")).llm_config.api_key).toBe(KEY)
+    const store = new ConnectionStore(storePath(path.join(home, "office")))
+    expect(store.secrets(store.require(OFFICE).id)).toEqual([KEY])
     expect(fs.existsSync(path.join(dir, "calls.log"))).toBe(false)
   },
   150_000,
@@ -999,7 +1004,7 @@ test(
     const argv = [...script, "init", "--home", home, "--provider-stdin", "--company", "Acme", "--name", "Ngoc"]
     argv.push("--handle", "ngocbh", "--service", "background")
     // The driver runs with Bun's absolute path, so a PATH with nothing on it is fine.
-    const input = JSON.stringify({ llm_config: { provider: "openai" } })
+    const input = JSON.stringify(LOCAL_MODEL)
     const result = await spawnChild(argv, { ...env, PATH: empty }, { input, bound: 60_000, cwd: dir })
     expect(result.code, result.stderr).toBe(1)
     expect(result.stderr).toStartWith("opencorp init: ")

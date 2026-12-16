@@ -56,6 +56,8 @@ async function learning(o: {
   fs.writeFileSync(path.join(home, "secret.txt"), "decoy-secret\n")
   const paths = new ReachPaths(o.office === undefined ? path.join(home, ".opencorp") : path.join(root, o.office), "misha", "0a1b2c")
   makeDirs(paths)
+  fs.mkdirSync(paths.connections, { mode: 0o700 })
+  fs.writeFileSync(path.join(paths.connections, "auth.json"), '{"key":"decoy-store"}\n', { mode: 0o600 })
   fs.writeFileSync(paths.provider, '{"key":"decoy-provider"}\n', { mode: 0o600 })
   fs.writeFileSync(paths.auth, '{"token":"decoy-auth"}\n', { mode: 0o600 })
   const tmpdir = path.join(root, "tmp")
@@ -158,7 +160,7 @@ describe.skipIf(!sandboxAvailable())("in the SSH-only sandbox", () => {
   test("learning's shells run in the SSH-only profile, and the gate reads it as ssh", async () => {
     const t = await learning({ perms: permissions({ check: RUNS }).perms })
     expect(t.terminal.profile).toBe("ssh")
-    const credentials = [t.paths.provider, t.paths.auth, ...officeSecrets(t.paths)]
+    const credentials = [`${t.paths.connections}/**`, t.paths.provider, t.paths.auth, ...officeSecrets(t.paths)]
     expect(t.terminal.where()).toEqual({ profile: "ssh", cwd: t.tmpdir, writable: [], credentials })
     const command = 'echo "$HOME $TMPDIR $OPENCORP_SSH_CONFIG"; command -v ssh; pwd'
     const reply = json(await t.call("run", { command, why: "look around" }))
@@ -355,19 +357,20 @@ describe.skipIf(!sandboxAvailable())("in the SSH-only sandbox", () => {
     expect(t.fake.tty()).toEqual(["1"])
   })
 
-  test("hq/provider.json, hq/auth.json, hq/cm-<id> and the rest of the home can't be read from learning's shell", async () => {
+  test("hq's connections, its older files, hq/cm-<id> and the rest of the home can't be read from learning's shell", async () => {
     const { perms, held } = permissions({ check: RUNS })
     const t = await learning({ perms })
     const { provider, auth, dir: hq, cm } = t.paths
+    const store = path.join(t.paths.connections, "auth.json")
     const command = [
-      `cat ${provider} ${auth} ~/secret.txt; echo "[cat $?]"`,
+      `cat ${store} ${provider} ${auth} ~/secret.txt; echo "[cat $?]"`,
       'echo "-- home"; ls -1A ~',
       `echo "-- hq"; ls -1A ${hq}`,
       `ls -1A ${cm}; echo "[cm $?]"`,
     ].join("\n")
     // The reader asks before a command that names them: here the owner says Yes, and the sandbox still holds.
     expect(isPending(await t.call("run", { command, why: "look" }))).toBe(true)
-    expect(held[0]!.card.reason).toBe(`it names a credential path: ${provider}`)
+    expect(held[0]!.card.reason).toBe(`it names a credential path: ${store}`)
     const reply = json(await t.approve(held[0]!.callId))
     const output = reply.output as string
     expect(output).not.toContain("decoy")
@@ -432,7 +435,7 @@ test("with no sandbox the owner is asked first, Stop by default, and Stop starts
   // On Yes they run with no sandbox, and the gate still reads them as the SSH-only profile.
   const yes = await learning({ perms: permissions({ check: RUNS }).perms, noSandbox: true, consent: async () => RUN_UNSANDBOXED })
   expect(yes.terminal.profile).toBe("none")
-  const credentials = [yes.paths.provider, yes.paths.auth, ...officeSecrets(yes.paths)]
+  const credentials = [`${yes.paths.connections}/**`, yes.paths.provider, yes.paths.auth, ...officeSecrets(yes.paths)]
   expect(yes.terminal.where()).toEqual({ profile: "ssh", cwd: yes.tmpdir, writable: [], credentials })
   const command = 'echo "$HOME $TMPDIR $OPENCORP_SSH_CONFIG"; command -v ssh; pwd'
   const reply = json(await yes.call("run", { command, why: "x" }))
@@ -475,22 +478,30 @@ test("where the sandbox can't run a call, the owner is asked as where there is n
   expect([asking.held, t.terminal.shells()]).toEqual([[], []])
 })
 
-test("hq's key and sign-in, the office's connections and secrets, and what the session marks, are credentials to the gate, wherever OpenCorp's home is", async () => {
+test("hq's connections, the office's connections and secrets, and what the session marks, are credentials to the gate, wherever OpenCorp's home is", async () => {
   const marked = "/srv/keys/deploy"
   const where = { profile: "workspace" as const, cwd: "/w", writable: ["/"], credentials: [marked] }
   const { perms, held } = permissions({ check: RUNS, where })
   // OpenCorp's home where no built-in pattern knows it, and no sandbox to keep its files out of reach.
   const t = await learning({ perms, office: "oc", noSandbox: true, consent: async () => RUN_UNSANDBOXED })
   const { provider, auth } = t.paths
+  const hq = t.paths.connections
   const connections = path.join(t.paths.home, "office", "connections")
   const secrets = path.join(t.paths.home, "office", "secrets")
   expect(t.terminal.where()).toEqual({
     profile: "ssh",
     cwd: t.tmpdir,
     writable: [],
-    credentials: [marked, provider, auth, `${connections}/**`, `${secrets}/**`],
+    credentials: [marked, `${hq}/**`, provider, auth, `${connections}/**`, `${secrets}/**`],
   })
-  const files = [provider, auth, path.join(connections, "work.json"), path.join(secrets, "github"), marked]
+  const files = [
+    path.join(hq, "auth.json"),
+    provider,
+    auth,
+    path.join(connections, "auth.json"),
+    path.join(secrets, "github"),
+    marked,
+  ]
   for (const file of files) expect(isPending(await t.call("run", { command: `cat ${file}`, why: "x" }))).toBe(true)
   expect(held.map((h) => h.card.reason)).toEqual(files.map((f) => `it names a credential path: ${f}`))
   expect(t.terminal.shells()).toEqual([])

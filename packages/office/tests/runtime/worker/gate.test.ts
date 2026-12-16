@@ -359,7 +359,7 @@ test("every tool source of a chat run reaches the office's gate, and ask_user an
     },
     { ...call, tool: "toolbox_shout", source: { kind: "host", group: "toolbox", tool: "shout" }, args: { text: "hi" } },
   ])
-  expect(rec.gated.every((gated) => gated.callId.startsWith("r1/reply/1/"))).toBe(true)
+  expect(rec.gated.every((gated) => gated.callId.startsWith("r1/reply/2/"))).toBe(true)
   expect(rec.asked.map((request) => request.question)).toEqual(["Where?"])
   const results = JSON.stringify(fake.requests()[1]!.messages)
   for (const text of ["HI", "X", "# Minh", "HEY", "Paris", "Check everything twice."]) expect(results).toContain(text)

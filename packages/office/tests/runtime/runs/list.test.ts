@@ -43,7 +43,7 @@ function launch(runId: string, sessionId: string, flow: string, driver: string, 
     configSha256: null,
     replacesRunId: null,
     createdAt: at,
-  } satisfies Omit<RunRow, "pinSha256" | "endReason" | "endedAt">
+  } satisfies Omit<RunRow, "pinSha256" | "connectionId" | "endReason" | "endedAt">
 }
 
 function indexRow(runId: string, over: Partial<RunIndexRow> = {}): RunIndexRow {
@@ -73,6 +73,7 @@ function indexRow(runId: string, over: Partial<RunIndexRow> = {}): RunIndexRow {
 function inspection(over: Partial<RunInspection> = {}): RunInspection {
   return {
     status: "crashed",
+    stop: null,
     inFlight: [],
     crashedAttempts: new Map(),
     runId: null,

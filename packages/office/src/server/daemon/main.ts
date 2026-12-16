@@ -4,6 +4,7 @@ import fs from "node:fs"
 import type { Server } from "node:http"
 import os from "node:os"
 import path from "node:path"
+import { waitForRefreshes } from "@ngocbh/yian/llm_clients"
 import { type FileLock, FileLockError, waitForLock } from "@ngocbh/yian/platform"
 import { oneReplyProblem } from "../../models/check.ts"
 import { ChatHarness } from "../../features/chat/harness.ts"
@@ -287,6 +288,21 @@ async function sweepOnStart(office: Office, log: ReturnType<typeof officeLogger>
   }
 }
 
+/** Removes the sign-ins a crash or a kill left waiting in office/connections, each with a key or tokens, and logs how
+ *  many, naming none; one still in progress, as an onboard's, holds its lock and stays. A failure is logged by its
+ *  type, and never stops the start. */
+function sweepSignIns(office: Office, log: ReturnType<typeof officeLogger>): void {
+  try {
+    const removed = office.connections.sweepPending(log("WARNING", "opencorp.daemon.main"))
+    if (removed > 0) {
+      const what = `${removed} sign-in${removed === 1 ? "" : "s"}`
+      log("INFO", "opencorp.daemon.main")(`removed ${what} left unfinished in office/connections`)
+    }
+  } catch (error) {
+    log("ERROR", "opencorp.daemon.main")(`the sweep of unfinished sign-ins failed: ${errorType(error)}`)
+  }
+}
+
 /** Marks each terminal record an earlier office left running as interrupted, in every session's `terminal/` folder:
  *  a shell an office stop cut off is never run again, and a command with no exit in it is one the stop cut off. A
  *  folder whose meta.json isn't a record's is logged and left as it is; a failure is logged by its type, and never
@@ -410,7 +426,9 @@ export function buildOffice(
     // Office.stop closes its workers first: the harness's stop closes the Codex sessions, then the registry.
     office.workers = harness
     office.harness = harness
-    // First, before any shell starts: a restored session may open new ones beside the records it cut off.
+    // Before the routes serve a sign-in: what a crash left, with a key in it, goes.
+    office.onStart.push(() => sweepSignIns(office, log))
+    // Before any shell starts: a restored session may open new ones beside the records it cut off.
     office.onStart.push(() => recoverTerminals(paths, log))
     // Before the restore, as Python's restore swept first: the sweep must never end a run a restore resumes or starts.
     office.onStart.push(() => sweepOnStart(office, log))
@@ -633,5 +651,9 @@ export async function main(
     }
     write(crashReport(error))
     return 1
+  } finally {
+    // A subscription's token a model listing is refreshing is saved first (at most a minute): the old one may be
+    // revoked already.
+    await waitForRefreshes()
   }
 }

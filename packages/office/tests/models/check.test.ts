@@ -7,7 +7,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { loadFlow, runFlow } from "@ngocbh/yian"
-import { ApiKeyCredentials, AuthStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, ConnectionStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import {
   CHECK_DEADLINE_MS,
   type CheckWorkers,
@@ -22,13 +22,12 @@ import {
   TIMEOUT_MS,
   withSummaries,
 } from "../../src/models/check.ts"
-import { ConnectionFile, Connections } from "../../src/models/connections.ts"
+import { Connections } from "../../src/models/connections.ts"
 import { Provider } from "../../src/models/provider.ts"
 import { readFlow } from "../../src/company/flow_yaml.ts"
 import { loadConfined } from "../../src/company/flows.ts"
-import { checkProvider, withSignIn } from "../../src/features/setup/onboard.ts"
 import { args, startTime } from "../../src/util/proc.ts"
-import { LLM_CONFIG } from "../../src/testing/fake_llm.ts"
+import { type ConnectionInput, LLM_CONFIG, savedProvider } from "../../src/testing/fake_llm.ts"
 import type { Frame } from "../../src/runtime/worker/channel.ts"
 import { decode } from "../../src/runtime/worker/codec.ts"
 import { type Job, STOP_REASON } from "../../src/runtime/worker/job.ts"
@@ -42,7 +41,13 @@ import { fakeLlm, keyCopies, MIXED_KEY, refusingLlm } from "../features/chat/hel
 setDefaultTimeout(60_000)
 
 const SENTINEL = "sk-ant-sentinel-61f0d2c9a8b3"
-const PROVIDER = checkProvider({ llm_config: { provider: "anthropic", api_key: SENTINEL, model: "claude-x" } })
+/** A run's provider on an Anthropic key: what a check given it would use, though these tests' workers never run it. */
+const PROVIDER = Provider.parse({
+  llm_config: { connection: "office", provider: "anthropic", model: "claude-x" },
+  store: "/nowhere/auth.json",
+  id: "c_0123456789abcdef0123456789abcdef",
+  method: "api_key",
+})
 const KEY = "sk-test-0000000000000000"
 
 const OFFICE = fileURLToPath(new URL("../..", import.meta.url))
@@ -191,8 +196,8 @@ test("the child prints only its result on stdout", async () => {
   const fake = await fakeLlm()
   const registry = makeRegistry()
   const frames = recordFrames()
-  // The fake is reached only through the provider env, so the run inside the worker had it.
-  const provider = Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: SENTINEL }, env: fake.env() })
+  // The fake is reached only through its saved connection, so the run inside the worker had it.
+  const provider = await fake.provider({ apiKey: SENTINEL })
   fake.script({ content: "OK" })
   expect(await oneReplyProblem(registry, provider)).toBeNull()
   const sent = frames.map((frame) => decode(frame) as Frame)
@@ -221,7 +226,7 @@ test("a hung check in a worker is killed and its folder removed", async () => {
     }
     return spawned
   })
-  const provider = Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: SENTINEL }, env: fake.env() })
+  const provider = await fake.provider({ apiKey: SENTINEL })
   fake.script({ hold: true })
   const checking = oneReplyProblem(registry, provider, { timeoutMs: 1000 })
   await fake.waitForRequests(1, 25_000)
@@ -232,9 +237,7 @@ test("a hung check in a worker is killed and its folder removed", async () => {
   const argv = args(worker.pid, ps())
   expect(argv).toContain("__worker")
   expect(argv).not.toContain(SENTINEL)
-  const env = envText(worker.pid)
-  expect(env).toContain("VLLM_BASE_URL")
-  expect(env).not.toContain(SENTINEL)
+  expect(envText(worker.pid)).not.toContain(SENTINEL)
 
   looked()
   expect(await checking).toBe(NOT_FINISHED)
@@ -248,7 +251,7 @@ test("a hung check in a worker is killed and its folder removed", async () => {
 test("a held check in a worker stops with the office without its grace", async () => {
   const fake = await fakeLlm()
   const registry = makeRegistry()
-  const provider = Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: SENTINEL }, env: fake.env() })
+  const provider = await fake.provider({ apiKey: SENTINEL })
   fake.script({ hold: true })
   const frames = recordFrames()
   const checking = oneReplyProblem(registry, provider, { timeoutMs: 30_000 })
@@ -296,10 +299,7 @@ test("the key reaches the model and the start frame only", async () => {
     throw new Error(`store failed for ${SENTINEL}`)
   })
   const frames = recordFrames()
-  const provider = Provider.parse({
-    llm_config: { provider: "vllm", model: "stub", api_key: SENTINEL },
-    env: { VLLM_BASE_URL: `${url}/v1` },
-  })
+  const provider = await keyed(`${url}/v1`, SENTINEL)
 
   const problem = await oneReplyProblem(registry, provider, { log: (line) => void lines.push(line) })
 
@@ -307,9 +307,8 @@ test("the key reaches the model and the start frame only", async () => {
   expect(problem).toContain(probe)
   expect(problem).toContain("[REDACTED]")
   expect(problem).not.toContain(SENTINEL)
-  const holding = frames.filter((frame) => frame.includes(SENTINEL))
-  expect(holding).toHaveLength(1)
-  expect((decode(holding[0]!) as Frame).type).toBe("start")
+  // The key stays in the store: no frame holds it, the job's start included.
+  expect(frames.filter((frame) => frame.includes(SENTINEL))).toEqual([])
   expect(lines.filter((line) => line.includes(SENTINEL))).toEqual([])
   const [job, dir] = spawning.mock.calls[0]!
   expect(lines).toContain(`ERROR could not remove the record of worker ${job.session_id} (Error)`)
@@ -323,10 +322,7 @@ test("a copy of the key in another case or base64 never reaches the problem", as
   const lines: string[] = []
   const store = openStore()
   const registry = makeRegistry(store, { log: (level, line) => void lines.push(`${level} ${line}`) })
-  const provider = Provider.parse({
-    llm_config: { provider: "vllm", model: "stub", api_key: MIXED_KEY },
-    env: { VLLM_BASE_URL: `${url}/v1` },
-  })
+  const provider = await keyed(`${url}/v1`, MIXED_KEY)
 
   const problem = await oneReplyProblem(registry, provider, { log: (line) => void lines.push(line) })
 
@@ -337,6 +333,12 @@ test("a copy of the key in another case or base64 never reaches the problem", as
     expect(lines.filter((line) => line.includes(copy))).toEqual([])
   }
 })
+
+/** A run's provider on a vllm connection at `endpoint` keyed `key`, saved in a store of its own. */
+function keyed(endpoint: string, key: string): Promise<Provider> {
+  const login: ConnectionInput = { provider: "vllm", endpoint, credentials: new ApiKeyCredentials(key), model: "stub" }
+  return savedProvider(login)
+}
 
 /** What `promise` rejects with. */
 async function rejection(promise: Promise<unknown>): Promise<Error> {
@@ -351,38 +353,34 @@ async function rejection(promise: Promise<unknown>): Promise<Error> {
 test("a model that answers has no problem", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "OK" })
-  expect(await modelProblem(Provider.parse({ llm_config: LLM_CONFIG, env: fake.env() }))).toBeNull()
+  expect(await modelProblem(await fake.provider())).toBeNull()
   expect(fake.requests()).toHaveLength(1)
 })
 
-test("a model check given an env runs in that env", async () => {
+test("a model check on no store is refused: it never falls back to the environment's connections", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "OK" })
-  // The fake listens on a random port that only the given env names, so an answer means that env was used.
-  expect(await modelProblem(Provider.parse({ llm_config: LLM_CONFIG }), { env: fake.env() })).toBeNull()
-  expect(fake.requests()).toHaveLength(1)
+  const problem = await modelProblem(Provider.parse({ llm_config: LLM_CONFIG }), { env: fake.env() })
+  expect(problem).toContain("allowConnections")
+  expect(fake.requests()).toEqual([])
 })
 
 test("a model that fails says why without the key", async () => {
   const fake = await fakeLlm()
   fake.script({ error: 401 })
-  const problem = await modelProblem(Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: KEY }, env: fake.env() }))
+  const problem = await modelProblem(await fake.provider({ apiKey: KEY }))
   expect(problem).toBeTruthy()
   expect(problem).not.toContain(KEY)
 })
 
 test("a model that quotes the key in another case or base64 says why without any copy", async () => {
   const url = await refusingLlm(`bad key: ${keyCopies(MIXED_KEY).join(" and ")}`)
-  const problem = await modelProblem(
-    Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: MIXED_KEY }, env: { VLLM_BASE_URL: `${url}/v1` } }),
-  )
+  const problem = await modelProblem(await keyed(`${url}/v1`, MIXED_KEY))
   expect(problem).toEndWith("bad key: [REDACTED] and [REDACTED] and [REDACTED]")
   for (const copy of [MIXED_KEY, ...keyCopies(MIXED_KEY)]) expect(problem).not.toContain(copy)
 })
 
-test("providerSecrets reads a subscription's tokens as they are now, and the login yian's own store holds", async () => {
-  const dir = tempDir()
-  const auth = path.join(dir, "auth.json")
+test("providerSecrets reads a subscription's tokens as they are now in its store, and a key from its own", async () => {
   const tokens = (n: number) =>
     new OAuthCredentials({
       accessToken: `access-${n}-0123456789`,
@@ -390,35 +388,22 @@ test("providerSecrets reads a subscription's tokens as they are now, and the log
       expiresAt: Date.now() / 1000 + 3600,
       accountId: "account-0123456789",
     })
-  await new AuthStore(auth).save("openai", tokens(1), "gpt-5.5")
-  const subscription = withSignIn(
-    ConnectionFile.parse({ method: "subscription", llm_config: { provider: "openai", model: "gpt-5.5" } }),
-    auth,
-  )
-  const base = { HOME: dir }
-  expect(providerSecrets(subscription, base)).toEqual(["access-1-0123456789", "refresh-1-0123456789", "account-0123456789"])
-  await new AuthStore(auth).save("openai", tokens(2), "gpt-5.5")
-  expect(providerSecrets(subscription, base)).toEqual(["access-2-0123456789", "refresh-2-0123456789", "account-0123456789"])
-  // openai with no key runs on the login in the run's HOME, which yian's own store holds.
-  const keyless = Provider.parse({ llm_config: { provider: "openai", model: "gpt-5.5" } })
-  expect(providerSecrets(keyless, base)).toEqual([])
-  await new AuthStore(path.join(dir, ".config", "yian", "auth.json")).save("openai", new ApiKeyCredentials(KEY), "gpt-5.5")
-  expect(providerSecrets(keyless, base)).toEqual([KEY])
-  expect(providerSecrets(Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: KEY } }), base)).toEqual([KEY])
+  const login = (n: number) => ({ provider: "openai", credentials: tokens(n), model: "gpt-5.5" })
+  const subscription = await savedProvider(login(1))
+  expect(providerSecrets(subscription, {})).toEqual(["access-1-0123456789", "refresh-1-0123456789", "account-0123456789"])
+  // yian refreshed them in the store.
+  await new ConnectionStore(subscription.store!).add("office", login(2))
+  expect(providerSecrets(subscription, {})).toEqual(["access-2-0123456789", "refresh-2-0123456789", "account-0123456789"])
+  expect(providerSecrets(await keyed("http://127.0.0.1:9/v1", KEY), {})).toEqual([KEY])
+  // A run on no store reads none, never the user's own.
+  expect(providerSecrets(Provider.parse({ llm_config: { provider: "openai", model: "gpt-5.5" } }), {})).toEqual([])
 })
 
-test("a model check on the sign-in YIAN_AUTH_FILE names says why without any copy of what that sign-in sends", async () => {
-  const dir = tempDir()
-  const auth = path.join(dir, "auth.json")
+test("a model check on a saved key says why without any copy of what that key sends", async () => {
   const url = await refusingLlm(`bad key: ${keyCopies(MIXED_KEY).join(" and ")}`)
-  // A key login, not a subscription: yian sends a subscription only to OpenAI's own host, and this test reaches none.
   // yian sends a saved key only to the endpoint it was saved for.
-  await new AuthStore(auth).save("openai", new ApiKeyCredentials(MIXED_KEY), "gpt-5.5", { endpoint: `${url}/v1` })
-  const provider = Provider.parse({
-    llm_config: { provider: "openai", model: "gpt-5.5" },
-    env: { YIAN_AUTH_FILE: auth, OPENAI_BASE_URL: `${url}/v1` },
-  })
-  const problem = await modelProblem(provider, { env: { HOME: dir } })
+  const login = { provider: "openai", endpoint: `${url}/v1`, credentials: new ApiKeyCredentials(MIXED_KEY), model: "gpt-5.5" }
+  const problem = await modelProblem(await savedProvider(login))
   expect(problem).toEndWith("bad key: [REDACTED] and [REDACTED] and [REDACTED]")
   for (const copy of [MIXED_KEY, ...keyCopies(MIXED_KEY)]) expect(problem).not.toContain(copy)
 })
@@ -427,7 +412,7 @@ test("a model that never answers times out", async () => {
   const fake = await fakeLlm()
   fake.script({ hold: true })
   const started = performance.now()
-  const problem = await modelProblem(Provider.parse({ llm_config: LLM_CONFIG, env: fake.env() }), { timeoutMs: 300 })
+  const problem = await modelProblem(await fake.provider(), { timeoutMs: 300 })
   expect(problem).toBe("timed out")
   expect(performance.now() - started).toBeLessThan(5_000)
 })
@@ -449,7 +434,8 @@ test("the model checks own retry limit wins over the providers env", async () =>
     server.close()
   })
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
-  const provider = Provider.parse({ llm_config: LLM_CONFIG, env: { VLLM_BASE_URL: url, YIAN_MODEL_RETRIES: "6" } })
+  const saved = await savedProvider({ ...LLM_CONFIG, endpoint: url, credentials: null })
+  const provider = Provider.parse({ ...saved, env: { YIAN_MODEL_RETRIES: "6" } })
   expect(await modelProblem(provider)).toBeTruthy()
   expect(posts).toBe(2)
 }, 30_000)
@@ -458,7 +444,7 @@ test("a stop during the model check rejects with its reason", async () => {
   const fake = await fakeLlm()
   fake.script({ hold: true })
   const controller = new AbortController()
-  const checking = modelProblem(Provider.parse({ llm_config: LLM_CONFIG, env: fake.env() }), {
+  const checking = modelProblem(await fake.provider(), {
     signal: controller.signal,
     timeoutMs: 10_000,
   })
@@ -477,7 +463,7 @@ test("a setup run failure never shows the key or url credentials", async () => {
   const { message } = await runSetup(
     flow,
     { text },
-    Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: KEY } }),
+    await keyed("http://127.0.0.1:9/v1", KEY),
     { tools: {} },
   )
   expect(message).toContain("bad key [redacted] for https://***@example.com/v1")
@@ -494,7 +480,7 @@ test("a setup run failure never shows the key in another case or base64", async 
   const { message } = await runSetup(
     flow,
     { text: `bad keys ${keyCopies(MIXED_KEY).join(", ")}` },
-    Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: MIXED_KEY } }),
+    await keyed("http://127.0.0.1:9/v1", MIXED_KEY),
     { tools: {} },
   )
   expect(message).toContain("bad keys [redacted], [redacted], [redacted]")
@@ -508,16 +494,14 @@ test("the unknown model warning stays off the terminal", async () => {
   const listener = (warning: Error) => seen.push(warning.message)
   process.on("warning", listener)
   try {
-    const provider = Provider.parse({
-      llm_config: {
-        // A Chat Completions vendor with a model list (openai's key route goes to /v1/responses, which the fake
-        // doesn't serve).
-        provider: "deepseek",
-        base_url: `${fake.baseUrl}/v1`,
-        api_key: KEY,
-        // Unique: yian warns once per text in a process, and test files share one.
-        model: `unlisted-${crypto.randomUUID()}`,
-      },
+    const provider = await savedProvider({
+      // A Chat Completions vendor with a model list (openai's key route goes to /v1/responses, which the fake
+      // doesn't serve).
+      provider: "deepseek",
+      endpoint: fake.endpoint,
+      credentials: new ApiKeyCredentials(KEY),
+      // Unique: yian warns once per text in a process, and test files share one.
+      model: `unlisted-${crypto.randomUUID()}`,
     })
     expect(await modelProblem(provider)).toBeNull()
     // A warning is emitted on the next tick.
@@ -583,7 +567,8 @@ test("check_model.yaml loads on ts yian and uses only agent nodes", async () => 
 test("check model asks for one word and returns it", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "OK" })
-  const result = await runFlow(await loadCheckModel(), {}, { llmConfig: LLM_CONFIG, env: (n) => fake.env()[n] })
+  const env = (n: string) => fake.env()[n]
+  const result = await runFlow(await loadCheckModel(), {}, { llmConfig: LLM_CONFIG, env, connections: false })
   expect([result.status, result.output]).toEqual(["succeeded", "OK"])
 })
 
@@ -596,29 +581,33 @@ async function openaiAtFake(model = "gpt-5.5") {
   const office = tempDir()
   fs.chmodSync(office, 0o700)
   const connections = new Connections(office)
-  const llm = { provider: "openai", base_url: `${fake.baseUrl}/v1`, api_key: KEY, model }
+  const login = { provider: "openai", endpoint: fake.endpoint, credentials: new ApiKeyCredentials(KEY), model }
+  const base = await savedProvider(login, { store: connections.store.path })
+  const llm = base.llm_config!
+  /** A run on the connection with `config`: `llm`, its own, by default. */
+  const on = (config: Record<string, unknown> = llm) => Provider.parse({ ...base.toJSON(), llm_config: config })
   const said: string[] = []
   const check = withSummaries((provider) => modelProblem(provider), connections, (note) => said.push(note))
-  return { fake, office, connections, llm, said, check }
+  return { fake, office, connections, login, llm, on, said, check }
 }
 
 const REFUSAL = "Unsupported parameter: 'reasoning.summary' is not supported with this model."
 
 test("the check asks for a reasoning summary as the office's runs do, and a model that gives one passes", async () => {
-  const { fake, connections, llm, said, check } = await openaiAtFake()
+  const { fake, connections, llm, on, said, check } = await openaiAtFake()
   fake.script({ api: "responses", content: "OK", reasoning: "One word: OK." })
-  expect(await check(Provider.parse({ llm_config: llm }))).toBeNull()
+  expect(await check(on())).toBeNull()
   expect(fake.requests().map((body) => body.reasoning)).toEqual([{ summary: "auto" }])
   expect([said, connections.asksSummary(llm), connections.knowsSummary(llm)]).toEqual([[], true, true])
 })
 
 test("a model whose provider refuses the summary is checked again without, passes, and its runs ask for none", async () => {
-  const { fake, connections, llm, said, check } = await openaiAtFake("gpt-4.1")
+  const { fake, connections, login, llm, on, said, check } = await openaiAtFake("gpt-4.1")
   fake.script(
     { api: "responses", match: '"summary":"auto"', error: 400, error_message: REFUSAL },
     { api: "responses", content: "OK" },
   )
-  expect(await check(Provider.parse({ llm_config: llm }))).toBeNull()
+  expect(await check(on())).toBeNull()
   expect(fake.requests().map((body) => body.reasoning ?? null)).toEqual([{ summary: "auto" }, null])
   expect(said).toHaveLength(1)
   expect(said[0]).toStartWith("The model answers, but its provider refused a reasoning summary (")
@@ -627,46 +616,46 @@ test("a model whose provider refuses the summary is checked again without, passe
   expect(said[0]).toEndWith("), so the office asks this model for none.")
   expect(said[0]).not.toContain(KEY)
   expect(connections.asksSummary(llm)).toBe(false)
-  await connections.put("second", ConnectionFile.parse({ llm_config: llm }))
-  expect((await connections.resolve("second", null)).llm_config).toEqual(llm)
+  await connections.store.add("second", login)
+  expect((await connections.resolve("second", null)).llm_config).toEqual({ ...llm, connection: "second" })
   // Once recorded, the check asks as runs ask: without.
   fake.script({ api: "responses", content: "OK" })
-  expect(await check(Provider.parse({ llm_config: llm }))).toBeNull()
+  expect(await check(on())).toBeNull()
   expect(fake.requests().at(-1)!.reasoning).toBeUndefined()
 })
 
 test("a refusal of the summary from a model that fails without it too gives the plain problem and records nothing", async () => {
-  const { fake, connections, llm, said, check } = await openaiAtFake()
+  const { fake, connections, llm, on, said, check } = await openaiAtFake()
   fake.script(
     { api: "responses", match: '"summary":"auto"', error: 400, error_message: REFUSAL },
     { api: "responses", error: 404, error_message: "The model does not exist" },
   )
-  const problem = await check(Provider.parse({ llm_config: llm }))
+  const problem = await check(on())
   expect(problem).toContain("The model does not exist")
   expect([fake.requests(), said, connections.asksSummary(llm)]).toEqual([expect.any(Array), [], true])
   expect(fake.requests()).toHaveLength(2)
 })
 
 test("a problem that doesn't name reasoning is the model's own, checked once", async () => {
-  const { fake, connections, llm, said, check } = await openaiAtFake()
+  const { fake, connections, llm, on, said, check } = await openaiAtFake()
   fake.script({ api: "responses", error: 401, error_message: "Incorrect API key provided" })
-  expect(await check(Provider.parse({ llm_config: llm }))).toContain("Incorrect API key provided")
+  expect(await check(on())).toContain("Incorrect API key provided")
   expect([fake.requests().length, said, connections.asksSummary(llm)]).toEqual([1, [], true])
 })
 
 test("the check asks no summary of another provider, nor with reasoning summaries off", async () => {
-  const { fake, office, llm, check } = await openaiAtFake()
+  const { fake, office, on, check } = await openaiAtFake()
   fake.script({ content: "OK" })
-  expect(await check(Provider.parse({ llm_config: LLM_CONFIG, env: fake.env() }))).toBeNull()
+  expect(await check(await fake.provider())).toBeNull()
   expect(fake.requests()[0]).not.toHaveProperty("reasoning")
   fs.writeFileSync(path.join(office, "models.json"), JSON.stringify({ reasoning_summaries: false }))
   fake.script({ api: "responses", content: "OK" })
-  expect(await check(Provider.parse({ llm_config: llm }))).toBeNull()
+  expect(await check(on())).toBeNull()
   expect(fake.requests()[1]).not.toHaveProperty("reasoning")
 })
 
 test("the probe checks a model once per key, endpoint and model, and its record decides the model's runs", async () => {
-  const { fake, connections, llm } = await openaiAtFake("gpt-4.1")
+  const { fake, connections, llm, on } = await openaiAtFake("gpt-4.1")
   const lines: string[] = []
   const probe = new SummaryProbe((provider) => modelProblem(provider), connections, (line) => lines.push(line))
   fake.script(
@@ -674,7 +663,7 @@ test("the probe checks a model once per key, endpoint and model, and its record 
     { api: "responses", content: "OK" },
   )
   // A run's copy, the summary in it, as Connections.resolve gives it; two at once share one check.
-  const run = Provider.parse({ llm_config: { ...llm, openai: { reasoning: { summary: "auto" } } } })
+  const run = on({ ...llm, openai: { reasoning: { summary: "auto" } } })
   await Promise.all([probe.probe(run), probe.probe(run)])
   expect(fake.requests()).toHaveLength(2)
   expect([connections.knowsSummary(llm), connections.asksSummary(llm)]).toEqual([true, false])
@@ -686,19 +675,19 @@ test("the probe checks a model once per key, endpoint and model, and its record 
 })
 
 test("a probe that can't tell is logged by its type, never fails its caller, and isn't tried again here", async () => {
-  const { connections, llm } = await openaiAtFake()
+  const { connections, llm, on } = await openaiAtFake()
   const lines: string[] = []
   let checks = 0
   const failing = new SummaryProbe(async () => {
     checks++
     throw new RegistryClosed()
   }, connections, (line) => lines.push(line))
-  await failing.probe(Provider.parse({ llm_config: llm }))
-  await failing.probe(Provider.parse({ llm_config: llm }))
+  await failing.probe(on())
+  await failing.probe(on())
   expect([checks, connections.knowsSummary(llm), connections.asksSummary(llm)]).toEqual([1, false, true])
   expect(lines).toEqual(["a model's reasoning summary check couldn't run (RegistryClosed); runs on it ask for one"])
   const silent = new SummaryProbe(async () => "timed out", connections, (line) => lines.push(line))
-  await silent.probe(Provider.parse({ llm_config: { ...llm, model: "gpt-5.4" } }))
+  await silent.probe(on({ ...llm, model: "gpt-5.4" }))
   expect(lines.at(-1)).toBe("a model didn't answer its reasoning summary check; runs on it ask for one")
   // Other providers are never asked, so never checked.
   await failing.probe(Provider.parse({ llm_config: LLM_CONFIG }))

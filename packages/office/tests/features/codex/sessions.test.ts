@@ -9,6 +9,7 @@ import { person } from "../../company/helpers.ts"
 import { CEO, ULID } from "../../server/helpers.ts"
 import { NO_GROUP, tempDir, unusableFolders, waitFor } from "../../helpers.ts"
 import { question, session } from "../../runtime/store/helpers.ts"
+import { unreadDefault } from "../chat/helpers.ts"
 import { type Codex, allGone, makeCodex, restarted, start, startSession, status, texts, turnRunning } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
@@ -265,8 +266,7 @@ test.each([
 
 test("a start whose default connection cant be read takes office and says so", async () => {
   const h = makeCodex()
-  h.office.connections.ensureDir()
-  fs.writeFileSync(path.join(h.office.connections.dir, "_default.json"), JSON.stringify({ x: 1 }), { mode: 0o600 })
+  unreadDefault(h)
   const row = await h.sessions.startSession("minh", h.workspace, { openedBy: "ngocbh" })
   expect(row.connection).toBe("office")
   expect(h.lines).toContain("the office's default connection can't be read; new chats take office as the default")

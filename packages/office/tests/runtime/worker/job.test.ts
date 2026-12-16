@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { inspect } from "node:util"
 import { workspaceToolFunctions } from "../../../src/tools/workspace.ts"
 import { decode, encode } from "../../../src/runtime/worker/codec.ts"
-import { groupSpecs, JobError, parseJob, personFlow, toolSpec } from "../../../src/runtime/worker/job.ts"
+import { connectionFields, groupSpecs, JobError, parseJob, personFlow, toolSpec } from "../../../src/runtime/worker/job.ts"
 
 const BASE = {
   kind: "chat",
@@ -13,6 +13,8 @@ const BASE = {
   pin: "/pins/abc",
   flow: "people/minh/../../shared/flows/chat.yaml",
   log: "/runs/r1.jsonl",
+  connections: "/office/connections/auth.json",
+  allow_connections: ["office", "second"],
 }
 
 test("a job round trips through json", () => {
@@ -52,6 +54,12 @@ test("bad jobs are refused", () => {
     [{ kind: "backward" }, "kind"],
     [{ memory: { session: { kind: "session", storage: "/s.db" } } }, "memory"],
     [{ env: { VLLM_BASE_URL: "http://x/v1" } }, "an extra field"],
+    // A job names the store its run may use, or null for none, and which of its connections: never a secret, and
+    // never left out, so a run can't fall back to the user's own logins.
+    [{ connections: undefined }, "connections"],
+    [{ connections: "office/connections/auth.json" }, "connections"],
+    [{ allow_connections: undefined }, "allow_connections"],
+    [{ api_key: "sk-1" }, "an extra field"],
     [{ feedback: 1 }, "an extra field"],
     [{ learnable: true }, "an extra field"],
     // How runs connect is the office's record, not the run's: a job names no parent.
@@ -278,4 +286,15 @@ test("tool spec takes a tool's background, and says nothing of one it lacks", ()
     name: "run", description: "", parameters: { type: "object", properties: {} }, resumable: true, background,
   })
   expect(toolSpec("read", {})).not.toHaveProperty("background")
+})
+
+test("a run is allowed only the connection its llm_config names, in its store; one on no store, or naming none, gets none", () => {
+  const store = "/office/connections/auth.json"
+  expect(connectionFields(store, { connection: "chatgpt", provider: "openai", model: "gpt-5" })).toEqual({
+    connections: store,
+    allow_connections: ["chatgpt"],
+  })
+  expect(connectionFields(store, { provider: "openai", model: "gpt-5" })).toEqual({ connections: store, allow_connections: [] })
+  expect(connectionFields(store, null)).toEqual({ connections: store, allow_connections: [] })
+  expect(connectionFields(null, { connection: "office" })).toEqual({ connections: null, allow_connections: [] })
 })

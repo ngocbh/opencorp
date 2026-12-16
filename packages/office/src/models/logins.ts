@@ -1,10 +1,10 @@
 /** Device sign-ins to the ChatGPT subscription, each adding a connection when it succeeds. */
-import { AuthError, AuthStore, OpenAIAuth } from "@ngocbh/yian/llm_clients"
+import { AuthError, OpenAIAuth } from "@ngocbh/yian/llm_clients"
 import type { ConnectionLogin } from "@opencorp/protocol"
 import type { z } from "zod"
 import { newId } from "../runtime/store/store.ts"
 import { plainAuthError } from "../runtime/worker/rpc.ts"
-import { ConnectionFile, type Connections } from "./connections.ts"
+import { type Connections, PendingLogin } from "./connections.ts"
 import { type ModelCache, typeName } from "./models.ts"
 import { ProviderError } from "./provider.ts"
 
@@ -88,7 +88,7 @@ async function within(promise: Promise<unknown>, ms: number): Promise<void> {
 }
 
 /**
- * Device sign-ins to the ChatGPT subscription; tokens go only to each connection's own auth file.
+ * Device sign-ins to the ChatGPT subscription; tokens go only to the office's store of connections.
  *
  * A sign-in that succeeds adds a new connection, `chatgpt`, `chatgpt-2`, …, on the first model the subscription
  * lists. Only the person who started a sign-in sees or cancels it, and it is forgotten `FORGET_MS` after it ends.
@@ -177,15 +177,14 @@ export class Logins {
       const auth = this.#auth({ signal })
       const creds = await auth.deviceLogin((url, code) => login.show(url, code))
       const models = await auth.subscriptionModels(creds)
-      const llm = { provider: "openai", model: models[0] }
-      const conn = ConnectionFile.parse({ method: "subscription", llm_config: llm })
-      name = await this.connections.add("chatgpt", conn, {
-        // Quick, and calls no queued Connections method: it runs inside the queue of writes.
-        signIn: async (authFile) => {
-          signal.throwIfAborted() // a cancel that came while the models were listed saves nothing
-          await new AuthStore(authFile).save("openai", creds, models[0]!)
-        },
-      })
+      const subscription = { provider: "openai", credentials: creds, model: models[0]! }
+      const pending = await PendingLogin.create(subscription, "chatgpt", this.connections.ensureDir())
+      try {
+        // A cancel that came while the models were listed, or while the save waited its turn, saves nothing.
+        name = await this.connections.addFrom(pending, { name: "chatgpt", signal })
+      } finally {
+        pending.remove()
+      }
     } catch (error) {
       if (error instanceof Stopped) {
         this.#end(login, { state: "cancelled" })

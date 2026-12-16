@@ -2,10 +2,8 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
-import { AuthStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { OFFICE } from "@opencorp/protocol"
 import { modelProblem } from "../../../src/models/check.ts"
-import { AUTH_FILE_ENV, ConnectionFile } from "../../../src/models/connections.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
 import { type Lister, TIMED_OUT, ownModels } from "../../../src/models/models.ts"
 import { type SessionActor, WOKEN_NOTE, refusedKey } from "../../../src/features/chat/session_actor.ts"
@@ -14,13 +12,13 @@ import { loadRepo } from "../../../src/company/loader.ts"
 import { NEW_MODEL } from "../../../src/runtime/runs/outcomes.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
 import type { Delivery } from "../../../src/runtime/worker/job.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
 import { person } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import {
   ACCESS,
   ASK_QUESTION,
+  breakConnection,
   CHAT_FLOW,
   type ChatOffice,
   card,
@@ -34,12 +32,15 @@ import {
   noWorkersLeft,
   REFRESH,
   replyRunning,
+  resave,
   running,
   type ScriptedWorker,
   scriptedWorker,
   session,
   status,
+  subscribe,
   texts,
+  unreadDefault,
   waitingResult,
 } from "./helpers.ts"
 
@@ -149,11 +150,13 @@ async function rejection(promise: Promise<unknown>): Promise<HarnessError> {
   )
 }
 
-/** The text of each user message in a model request, in order. */
+/** The text of each user turn in a model request, in order: Yian's vLLM client joins the user turns in a row into one
+ *  message, a blank line between them, and no turn these tests send holds a blank line. */
 function userTexts(request: Record<string, unknown>): string[] {
   return (request.messages as { role: string; content: unknown }[])
     .filter((m) => m.role === "user")
     .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+    .flatMap((text) => text.split("\n\n"))
 }
 
 test("a new chat records the default connection and its own model", async () => {
@@ -253,7 +256,7 @@ test("a pick that cant be used falls through with a note", async () => {
     connections: { second: "stub-2", third: "stub-3" },
     files: wants("stub-3"),
   })
-  await writePrivate(path.join(h.office.connections.dir, "second.json"), "{not json")
+  breakConnection(h, "second")
   const s = await h.harness.startSession("minh", h.folder, { connection: "second", model: "stub-5" })
   expect(picked(s)).toEqual([
     "third",
@@ -265,7 +268,7 @@ test("a pick that cant be used falls through with a note", async () => {
 
 test("a default that cant be read still takes the pick and the persons model", async () => {
   const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" }, files: wants("stub-2") })
-  await writePrivate(path.join(h.office.connections.dir, "_default.json"), "[]")
+  unreadDefault(h)
   expect(choice(await h.harness.choose(await minh(h), "second", "stub-5"))).toEqual(["second", "stub-5", null])
   expect(choice(await h.harness.choose(await minh(h), null, null))).toEqual(["second", null, null])
   expect(h.logs.join("\n")).toContain("default connection can't be read")
@@ -274,7 +277,7 @@ test("a default that cant be read still takes the pick and the persons model", a
 
 test("a chat on the office because the default cant be read says so", async () => {
   const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" } })
-  await writePrivate(path.join(h.office.connections.dir, "_default.json"), "[]")
+  unreadDefault(h)
   const s = await h.harness.startSession("minh", h.folder)
   expect(picked(s)).toEqual([
     "office",
@@ -290,11 +293,11 @@ test("a chat on the office because the default cant be read says so", async () =
   ])
 })
 
-/** A harness whose default connection is `third`, whose file can't be parsed (`more` adds connections). */
+/** A harness whose default connection is `third`, which can't be read (`more` adds connections). */
 async function brokenDefault(more: Record<string, string> = {}, files: Record<string, unknown> = {}) {
   const h = await makeHarness(await fakeLlm(), { connections: { third: "stub-3", ...more }, files })
   await h.office.connections.setDefault("third")
-  await writePrivate(path.join(h.office.connections.dir, "third.json"), "{not json")
+  breakConnection(h, "third")
   return h
 }
 
@@ -344,19 +347,6 @@ test("a persons model no connection offers falls back past a default that cant b
   saysBroken(h)
 })
 
-test("a default subscription with no sign in gives way to the office", async () => {
-  const h = await makeHarness(await fakeLlm())
-  const auth = await subscribe(h, "third")
-  await h.office.connections.setDefault("third")
-  fs.rmSync(auth)
-  expect(choice(await h.harness.choose(await minh(h), null, null))).toEqual([
-    "office",
-    null,
-    "The office's default connection 'third' can't be used; this chat uses office/stub.",
-  ])
-  saysBroken(h)
-})
-
 test("a chat whose default cant be used starts on the office and says so", async () => {
   const h = await brokenDefault()
   const s = await start(h)
@@ -370,11 +360,11 @@ test("a chat whose default cant be used starts on the office and says so", async
 
 test("a connection that cant be read offers nothing", async () => {
   const h = await makeHarness(await fakeLlm(), {
-    connections: { zed: "stub-2" },
+    connections: { zed: "stub-2", bad: "stub-1" },
     listings: { zed: ["stub-7"] },
     files: wants("stub-7"),
   })
-  await writePrivate(path.join(h.office.connections.dir, "bad.json"), "{not json")
+  breakConnection(h, "bad")
   expect(picked(await h.harness.startSession("minh", h.folder))).toEqual(["zed", "stub-7", null])
   expect(h.logs).toContain("connection bad can't be read; a new chat doesn't start on it")
 })
@@ -388,21 +378,11 @@ test("an unresolved person model falls back with a note", async () => {
   ])
 })
 
-test("the note names a default with no configured model by its name", async () => {
-  const h = await makeHarness(await fakeLlm(), { files: wants("stub-9"), llmConfig: { provider: "vllm" } })
-  // A run without a model can't start; only the choice matters here.
-  expect(choice(await h.harness.choose(await minh(h), null, null))).toEqual([
-    "office",
-    null,
-    "@minh asks for stub-9, which no connection on this office offers; this chat uses office.",
-  ])
-})
-
 test("resolution has one deadline and falls back with a note", async () => {
   // Each listing alone fits the deadline; the two together don't.
-  const slow: Lister = async (conn, name, { deadlineMs }) => {
+  const slow: Lister = async (store, name, { deadlineMs }) => {
     await Bun.sleep(Math.min(600, deadlineMs))
-    if (deadlineMs < 600) return ownModels(conn, name, TIMED_OUT)
+    if (deadlineMs < 600) return ownModels(store.get(name)?.model ?? null, name, TIMED_OUT)
     return { connection: name, models: [{ id: "stub-8", name: null }], listed: true, error: null }
   }
   const h = await makeHarness(await fakeLlm(), {
@@ -529,6 +509,11 @@ test("a switch of model while ask user waits keeps the question open, and the tu
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
 })
 
+/** A run's config on the office's OpenAI connection and `model`, as the summary record keys it. */
+function onOffice(model: string) {
+  return { connection: OFFICE, provider: "openai", model }
+}
+
 /** An OpenAI connection on `fake`'s Responses API, on gpt-5.5. */
 function openaiAt(fake: { baseUrl: string }) {
   return { provider: "openai", base_url: `${fake.baseUrl}/v1`, api_key: "sk-test-summaries-0000", model: "gpt-5.5" }
@@ -543,7 +528,7 @@ test("a chat on OpenAI asks for reasoning summaries; a switch keeps them, and on
   const fake = await fakeLlm()
   const openai = openaiAt(fake)
   const h = await makeHarness(fake, { llmConfig: openai })
-  await h.office.connections.refuseSummaries({ ...openai, model: "gpt-4.1" })
+  await h.office.connections.refuseSummaries(onOffice("gpt-4.1"))
   fake.script(
     { api: "responses", content: "on one", reasoning: "Thinking." },
     { api: "responses", content: "on two" },
@@ -590,7 +575,7 @@ test("/model to a model that refuses reasoning summaries checks it first: the sw
   await h.harness.setModel(s.id, OFFICE, "gpt-4.1")
   // Checked before the switch answered: the refusal is recorded, and a reply on it asks for none.
   expect(reasoningAsked(fake).slice(2)).toEqual([["gpt-4.1", { summary: "auto" }], ["gpt-4.1", null]])
-  expect(h.office.connections.asksSummary({ ...openaiAt(fake), model: "gpt-4.1" })).toBe(false)
+  expect(h.office.connections.asksSummary(onOffice("gpt-4.1"))).toBe(false)
   expect(await tell(h, s.id, "third-turn-text")).toBe("on three")
   expect(errors(h, s.id)).toEqual([])
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
@@ -612,7 +597,7 @@ test("/model to a model that gives reasoning summaries checks it once and keeps 
   const openai = openaiAt(fake)
   const h = await makeHarness(fake, { llmConfig: openai })
   checking(h)
-  await h.office.connections.acceptSummaries(openai)
+  await h.office.connections.acceptSummaries(onOffice(openai.model))
   fake.script({ api: "responses", match: "first-turn-text", content: "on one" })
   const s = await start(h)
   expect(await tell(h, s.id, "first-turn-text")).toBe("on one")
@@ -625,7 +610,7 @@ test("/model to a model that gives reasoning summaries checks it once and keeps 
   const summary = { summary: "auto" }
   expect(reasoningAsked(fake)).toEqual([["gpt-5.5", summary], ["gpt-5.4", summary], ["gpt-5.4", summary]])
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
-  expect(h.office.connections.knowsSummary({ ...openai, model: "gpt-5.4" })).toBe(true)
+  expect(h.office.connections.knowsSummary(onOffice("gpt-5.4"))).toBe(true)
 })
 
 test("a new chat on a model that refuses reasoning summaries is checked before its first run, whose replies ask for none", async () => {
@@ -665,7 +650,7 @@ test("a reply whose provider refused its reasoning summary says so, and the fres
   )
   expect(await tell(h, s.id, "again")).toBe("Back.")
   expect(reasoningAsked(fake)).toEqual([["gpt-5.5", { summary: "auto" }], ["gpt-5.5", null]])
-  expect(h.office.connections.asksSummary(openaiAt(fake))).toBe(false)
+  expect(h.office.connections.asksSummary(onOffice("gpt-5.5"))).toBe(false)
 })
 
 test("a chat on a flow that takes no model moves to a fresh run when its model changes", async () => {
@@ -681,23 +666,6 @@ test("a chat on a flow that takes no model moves to a fresh run when its model c
   expect(runs).toHaveLength(2)
   expect(recordOf(h, s.id)).toEqual([OFFICE, "stub-2"])
   expect(JSON.stringify(fake.requests()[1]!.messages)).toContain("first-turn-text")
-  expect(runs.flatMap((runId) => modelActions(h, runId))).toEqual([])
-})
-
-test("a chat on a connection that names no provider moves to a fresh run when its model changes", async () => {
-  const fake = await fakeLlm()
-  const h = await makeHarness(fake)
-  // Yian's default provider is the fake's.
-  const office = { llm_config: { model: "stub" }, env: { ...fake.env(), YIAN_DEFAULT_PROVIDER: "vllm" }, prices: {} }
-  await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(office))
-  fake.script({ content: "on one" }, { content: "on two" })
-  const s = await start(h)
-  await tell(h, s.id, "a")
-  await h.harness.setModel(s.id, OFFICE, "stub-2")
-  expect(await tell(h, s.id, "b")).toBe("on two")
-  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "stub-2"])
-  const runs = h.store.getSession(s.id)!.run_ids
-  expect(runs).toHaveLength(2)
   expect(runs.flatMap((runId) => modelActions(h, runId))).toEqual([])
 })
 
@@ -888,7 +856,7 @@ test("set model refuses a session that is ending", async () => {
 test("set model refuses a connection that cant be read without naming its file", async () => {
   const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" } })
   const s = await h.harness.startSession("minh", h.folder)
-  await writePrivate(path.join(h.office.connections.dir, "second.json"), "{not json")
+  breakConnection(h, "second", `${h.office.connections.store.path} can't be read`)
   const refused = await rejection(h.harness.setModel(s.id, "second", "stub-5"))
   expect([refused.status, refused.code]).toEqual([409, "connection_unusable"])
   expect(refused.message).toContain("second")
@@ -897,21 +865,7 @@ test("set model refuses a connection that cant be read without naming its file",
   expect(picked(h.store.getSession(s.id)!)).toEqual(["office", null, null])
 })
 
-test("set model refuses a connection yian wont take", async () => {
-  const h = await makeHarness(await fakeLlm(), { connections: { second: "stub-2" } })
-  const s = await h.harness.startSession("minh", h.folder)
-  const bad = { llm_config: { provider: "nope-provider", model: "stub-2" }, env: {} }
-  await writePrivate(path.join(h.office.connections.dir, "second.json"), JSON.stringify(bad))
-  const refused = await rejection(h.harness.setModel(s.id, "second", "stub-5"))
-  expect([refused.status, refused.code]).toEqual([409, "connection_unusable"])
-  expect(refused.message).toContain("second")
-  expect(refused.message).not.toContain(h.office.connections.dir)
-  expect(refused.message).not.toContain("nope-provider")
-  expect(h.logs).toContain(`connection second can't be used; session ${s.id} stays where it is`)
-  expect(picked(h.store.getSession(s.id)!)).toEqual(["office", null, null])
-})
-
-test("a prompt on a connection edited to a provider yian wont take answers 503 and the session stays live", async () => {
+test("a prompt on a connection that can't be used answers 503 and the session stays live", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { connections: { second: "stub-2" } })
   fake.script({ content: "on two" }, { content: "fixed" })
@@ -920,10 +874,7 @@ test("a prompt on a connection edited to a provider yian wont take answers 503 a
   expect(await tell(h, s.id, "a")).toBe("on two")
   // The run call ends after the reply shows (its memory closes first); a prompt before then goes to the live run.
   await waitFor(() => !running(h.registry, s.id), { what: "the run call to end" })
-  const file = path.join(h.office.connections.dir, "second.json")
-  const good = await Bun.file(file).text()
-  const bad = { llm_config: { provider: "nope-provider", model: "stub-2" }, env: fake.env() }
-  await writePrivate(file, JSON.stringify(bad))
+  const fix = breakConnection(h, "second", "connection 'second': yian won't take this provider")
   const refused = await rejection(h.harness.prompt(s.id, "b"))
   expect([refused.status, refused.code]).toEqual([503, "cant_wake"])
   expect(refused.message).not.toContain(h.office.connections.dir)
@@ -931,8 +882,7 @@ test("a prompt on a connection edited to a provider yian wont take answers 503 a
   const prefix = "its connection can't be used ("
   const line = h.logs.find((l) => l.includes(prefix))!
   expect(line).toContain(`${prefix}connection 'second': yian won't take this provider`)
-  expect(line).not.toContain("nope-provider")
-  await writePrivate(file, good)
+  fix()
   expect(await tell(h, s.id, "c")).toBe("fixed")
 })
 
@@ -1297,8 +1247,7 @@ test("a session that fails before its fresh run starts leaves no card of the run
   const h = await makeHarness(fake)
   fake.script(ASK_QUESTION)
   const { s, q } = await asking(h)
-  const provider = { llm_config: { provider: "vllm", model: "stub", api_key: "sk-new-key-3f1a" }, env: fake.env() }
-  await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
+  await resave(h, fake)
   // The fresh run is stored, and its worker never starts; nor does End's.
   h.failNextSpawn()
   await rejection(h.harness.prompt(s.id, "b"))
@@ -1308,13 +1257,12 @@ test("a session that fails before its fresh run starts leaves no card of the run
   expect([status(h, s.id), h.store.getQuestion(q.id)!.status]).toEqual(["failed", "stale"])
 })
 
-test("an answer after the key changed starts the fresh run and is refused", async () => {
+test("an answer after the connection was saved again starts the fresh run and is refused", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
   fake.script(ASK_QUESTION, { content: "on the new key" })
   const { s, q } = await asking(h)
-  const provider = { llm_config: { provider: "vllm", model: "stub", api_key: "sk-new-key-3f1a" }, env: fake.env() }
-  await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
+  await resave(h, fake)
   const refused = await rejection(h.harness.answer(q.id, "A", "option"))
   expect([refused.status, refused.code]).toEqual([409, "not_open"])
   expect(h.store.getQuestion(q.id)?.status).toBe("stale")
@@ -1323,13 +1271,12 @@ test("an answer after the key changed starts the fresh run and is refused", asyn
   expect(await tell(h, s.id, "b")).toBe("on the new key")
 })
 
-test("a typed reply after the key changed goes to the fresh run as a message", async () => {
+test("a typed reply after the connection was saved again goes to the fresh run as a message", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
   fake.script(ASK_QUESTION, { content: "got it" })
   const { s, q } = await asking(h)
-  const provider = { llm_config: { provider: "vllm", model: "stub", api_key: "sk-new-key-3f1a" }, env: fake.env() }
-  await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
+  await resave(h, fake)
   const n = texts(h, s.id).length
   expect(await h.harness.prompt(s.id, "A please")).toBe("queued")
   await waitFor(() => texts(h, s.id).length > n && status(h, s.id) === "idle", { what: "the reply" })
@@ -1346,8 +1293,7 @@ test("a stored answer that never reached its run loses its answer when a fresh r
   const { s, q } = await asking(h)
   // Stored with no complete sent, as when the answer's spawn failed or the office died first.
   h.store.answerQuestion(q.id, "A", "text", "office")
-  const provider = { llm_config: { provider: "vllm", model: "stub", api_key: "sk-new-key-3f1a" }, env: fake.env() }
-  await writePrivate(path.join(h.office.connections.dir, "office.json"), JSON.stringify(provider))
+  await resave(h, fake)
   expect(await tell(h, s.id, "b")).toBe("fresh")
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
   expect(h.store.getQuestion(q.id)?.status).toBe("stale")
@@ -1355,41 +1301,27 @@ test("a stored answer that never reached its run loses its answer when a fresh r
 
 // Subscriptions.
 
-/** A subscription runs against chatgpt.com; should a test's worker ever call it, the call goes nowhere. */
-const NO_NETWORK = { HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9" }
-
-/** Adds subscription `name` on model `gpt-sub`, signed in with fake tokens good for a year; returns its auth file. */
-async function subscribe(o: ChatOffice, name = "chatgpt", prices: Record<string, unknown> = {}): Promise<string> {
-  const creds = new OAuthCredentials({
-    accessToken: ACCESS,
-    refreshToken: REFRESH,
-    expiresAt: Date.now() / 1000 + 365 * 86400,
-    accountId: "account-test",
-  })
-  const conn = ConnectionFile.parse({
-    method: "subscription",
-    llm_config: { provider: "openai", model: "gpt-sub" },
-    env: NO_NETWORK,
-    prices,
-  })
-  await o.office.connections.add(name, conn, {
-    signIn: async (auth) => void (await new AuthStore(auth).save("openai", creds, "gpt-sub")),
-  })
-  return o.office.connections.authFile(name)
-}
-
 test("a subscription chat runs on its own sign in without a key", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake)
-  const auth = await subscribe(h)
+  await subscribe(h)
+  // No worker runs: one would call chatgpt.com.
+  scriptedWorker(h)
   const envs = recordEnvs(h)
-  const s = await start(h, { connection: "chatgpt" })
+  const s = await h.harness.startSession("minh", h.folder, { connection: "chatgpt" })
   const [job] = h.jobs
   const [env] = envs
   expect(h.jobs).toHaveLength(1)
-  expect(env![AUTH_FILE_ENV]).toBe(auth)
+  // The job names the office's store and its connections; the sign-in stays in the store.
+  // Only its own: an agent of its flow that names another connection fails.
+  expect([job!.connections, job!.allow_connections]).toEqual([h.office.connections.store.path, ["chatgpt"]])
   // With the reasoning summary every run on OpenAI asks for.
-  expect(job!.llm_config).toEqual({ provider: "openai", model: "gpt-sub", openai: { reasoning: { summary: "auto" } } })
+  expect(job!.llm_config).toEqual({
+    connection: "chatgpt",
+    provider: "openai",
+    model: "gpt-sub",
+    openai: { reasoning: { summary: "auto" } },
+  })
   for (const text of [JSON.stringify(env), JSON.stringify(job!.llm_config), h.logs.join("\n")]) {
     expect(text).not.toContain(ACCESS)
     expect(text).not.toContain(REFRESH)
@@ -1403,10 +1335,7 @@ test.each([
   ["priced by a key", {}, { "gpt-sub": { input: 2, output: 4 } }, 6],
 ] as const)("a subscription's usage counts what the API would charge, toward its cap only [%s]", async (_case, own, key, usd) => {
   const h = await makeHarness(await fakeLlm())
-  if (Object.keys(key).length > 0) {
-    const file = path.join(h.office.connections.dir, "office.json")
-    await writePrivate(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), prices: key }))
-  }
+  if (Object.keys(key).length > 0) await h.office.connections.setPrices(h.office.connections.store.get(OFFICE)!.id, key)
   await subscribe(h, "chatgpt", own)
   const workers = scriptedWorker(h)
   const s = await h.harness.startSession("minh", h.folder, { connection: "chatgpt" })
@@ -1471,9 +1400,8 @@ test("a subscription chat priced past the cap is never held: a background call's
 
 test("a subscription run is recorded on it and resumed and learned from on the same sign in", async () => {
   const h = await makeHarness(await fakeLlm())
-  const auth = await subscribe(h, "chatgpt", { "gpt-sub": { input: 15, output: 75 } })
+  await subscribe(h, "chatgpt", { "gpt-sub": { input: 15, output: 75 } })
   const workers = scriptedWorker(h)
-  const envs = recordEnvs(h)
   const s = await h.harness.startSession("minh", h.folder, { connection: "chatgpt" })
   const runId = s.run_ids.at(-1)!
   expect(recordOf(h, s.id)).toEqual(["chatgpt", null])
@@ -1481,9 +1409,10 @@ test("a subscription run is recorded on it and resumed and learned from on the s
   workers[0]!.handlers.exited(workers[0]!.worker, 1)
   await waitFor(() => workers.length === 2, { what: "the retry" })
   expect(workers[1]!.job).toMatchObject({ kind: "advance", run_id: runId })
-  expect(h.kinds.map((kind, i) => [kind, envs[i]![AUTH_FILE_ENV]])).toEqual([
-    ["chat", auth],
-    ["advance", auth],
+  const store = h.office.connections.store.path
+  expect(h.jobs.map((job) => [job.kind, job.connections])).toEqual([
+    ["chat", store],
+    ["advance", store],
   ])
   // Counted as the API would charge on the retried run too.
   modelCall(workers[1]!, "gpt-sub", 1_000_000, 0)

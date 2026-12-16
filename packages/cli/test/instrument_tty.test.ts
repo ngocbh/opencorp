@@ -6,7 +6,7 @@ import { describe, expect, onTestFinished, setDefaultTimeout, test } from "bun:t
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import { FakeLLM, LLM_CONFIG, type ScriptedReply } from "@opencorp/office/testing/fake_llm"
+import { FakeLLM, type ScriptedReply } from "@opencorp/office/testing/fake_llm"
 import type { FakeSshBehavior } from "@opencorp/office/testing/fake_ssh"
 import { startOffice, type TestOffice } from "@opencorp/office/testing/office"
 import { builtApp, type Client, client, pidsNaming, reachScript, removeClient } from "./remote"
@@ -58,7 +58,7 @@ function readIfThere(file: string): Buffer | null {
   }
 }
 
-/** A client with no saved path and its hq/provider.json on a fake model of its own, the fake ssh behaving as
+/** A client with no saved path and hq's connection on a fake model of its own, the fake ssh behaving as
  *  `behavior`, and `opencorp hq --no-open` in a terminal of its own, past "Learn it" and into the chat, until it shows
  *  `see` (`@opencorp auto` by default). The model's replies are `script`'s, queued before the chat opens; `before`
  *  readies the client first. */
@@ -74,9 +74,7 @@ async function learning(
   // A path to learn, never one to approve: nothing saved.
   fs.rmSync(c.dest, { recursive: true, force: true })
   before?.(c)
-  fs.writeFileSync(path.join(c.hq, "provider.json"), JSON.stringify({ llm_config: LLM_CONFIG, env: llm.env() }), {
-    mode: 0o600,
-  })
+  await llm.provider({ store: path.join(c.hq, "connections", "auth.json") })
   llm.script(...(typeof script === "function" ? script(c) : script))
   onTestFinished(() => expect(llm.pending()).toEqual([]))
   const t = terminal(c, ["hq", "--no-open"])

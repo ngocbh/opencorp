@@ -70,6 +70,10 @@ cap the fresh run waits until the cap is raised: what you type until then is a m
 answer to a question the chat asked. A switch back before then keeps the chat's run, so its question can be answered
 again. The first pick of an OpenAI model waits a moment while the office checks it.
 
+A chat whose connection is removed moves to the default connection, with a note. One whose connection is another login
+now (its endpoint, header names or sign-in changed, or a login was added again under its name) stays on it, in a fresh
+run, with a note saying so.
+
 A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in
 `company.yaml`; a side chat's is `defaults.side_chat_cost_cap_usd`). A chat stops at its cap and waits on your
 employee's manager, who gets a work item to raise it. The reply at work is cut (it shows interrupted), and the messages
@@ -223,10 +227,14 @@ employee, such as `fix-bugs r1`.
 - A thread never moves to a fresh run. A run that fails fails its thread, and so does a run whose log is lost. A run
   that never started is queued again, to start as before.
 - Its run keeps the connection it started on, which yian replays at each step. A new key, new header values or a
-  [reasoning summaries](/models/#reasoning-summaries) setting doesn't matter. Any other change to that connection
-  (its endpoint, model, settings, header names, env or sign-in, or removing it) pauses the thread: it waits on you,
-  with a note naming the connection, and takes no message until the connection is back as it was (a removed one never
-  is). Stop ends a paused thread.
+  [reasoning summaries](/models/#reasoning-summaries) setting doesn't matter. A change to its model or env pauses the
+  thread: it waits on you, with a note naming the connection, and takes no message until the connection is back as it
+  was. A change to its endpoint, header names or sign-in makes it another login, as does a login added again under its
+  name; that, or removing the connection, pauses it for good, with a note saying so: start it again to go on. Stop
+  ends a paused thread. A memory with no login to embed with (its provider's default connection) pauses a thread too,
+  with a note naming that login: it takes no message, and goes on by itself once the login is restored. A chat waits
+  with such a note, and goes on at your next message; a message its run had taken isn't lost, and one it hadn't is
+  refused, the note asking you to send it again.
 - When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads whose runs a
   crash cut off get their slots back first; then the others whose runs go on, then those waiting to start, each
   oldest first.

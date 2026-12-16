@@ -7,6 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { ApiKeyCredentials, ConnectionStore } from "@ngocbh/yian/llm_clients"
 import { isLocked, openSqlite } from "@ngocbh/yian/platform"
 import { readRunIndex, updateRunIndex } from "@ngocbh/yian/run"
 import { now } from "@opencorp/protocol"
@@ -16,7 +17,7 @@ import { Identity, identityPath, writeIdentity } from "../../../src/runtime/auth
 import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import { ChatHarness } from "../../../src/features/chat/harness.ts"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
-import { Provider } from "../../../src/models/provider.ts"
+import { Connections, PENDING_PREFIX, PendingLogin, STORE_FILE, storePath } from "../../../src/models/connections.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { Transcript } from "../../../src/features/chat/transcript.ts"
 import { HANDLER_WAIT_MS, trackRequests } from "../../../src/server/http.ts"
@@ -45,7 +46,6 @@ import { OFFICE_STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { SCHEMA } from "../../../src/runtime/runs/reader.ts"
 import { latestVersion } from "../../../src/runtime/store/migrate.ts"
 import { Store, newId } from "../../../src/runtime/store/store.ts"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { OfficePaths } from "../../../src/util/home.ts"
 import { InstrumentRecord, readRecord } from "../../../src/tools/terminal/record.ts"
 import { EXIT_GRACE_MS, RegistryClosed, WorkerRegistry } from "../../../src/runtime/worker/spawn.ts"
@@ -650,8 +650,8 @@ test("a bad provider file fails sessions resumed at start but the office starts"
   fs.mkdirSync(path.join(dir, "office", "connections"), { recursive: true, mode: 0o700 })
   fs.chmodSync(path.join(dir, "office"), 0o700)
   fs.writeFileSync(path.join(dir, "office", "hq.json"), '{"tcp": false}')
-  // Not private: loading the provider refuses it.
-  fs.writeFileSync(path.join(dir, "office", "connections", "office.json"), "{}", { mode: 0o644 })
+  // Not private: Yian refuses the store.
+  fs.writeFileSync(storePath(path.join(dir, "office")), "{}", { mode: 0o644 })
   const out = collect()
   const git = recordingGit(tempDir()).git
   office = buildOffice(new OfficePaths(dir), { environ: testEnviron(tempDir()), tools: { git }, guards: {}, write: out.write })
@@ -969,7 +969,7 @@ test("build office checks a model in a worker of its registry", async () => {
   const office = buildOffice(new OfficePaths(home()), { environ: testEnviron(tempDir()), tools: { git: rec.git }, guards: {}, write: collect().write })
   try {
     await office.start()
-    const provider = Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: key }, env: fake.env() })
+    const provider = await fake.provider({ apiKey: key })
     fake.script({ content: "OK" })
     expect(await office.checkModel(provider)).toBeNull()
     expect(fake.authorizations()).toEqual([`Bearer ${key}`])
@@ -1090,7 +1090,7 @@ test("build office updates the run index when a worker exits", async () => {
   await office.start()
   // After the start, so its own update isn't counted.
   const update = spyOn(office.runIndex, "update")
-  const provider = Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: "sk-test-index-0b7e" }, env: fake.env() })
+  const provider = await fake.provider({ apiKey: "sk-test-index-0b7e" })
   fake.script({ content: "OK" })
   expect(await office.checkModel(provider)).toBeNull()
   await waitFor(() => update.mock.calls.length > 0, { what: "a run index update on the worker's exit" })
@@ -1112,7 +1112,7 @@ test("build office prunes pins when a worker exits", async () => {
   await office.start()
   // After the start, so its own prune isn't counted.
   const prune = spyOn(office, "prunePins")
-  const provider = Provider.parse({ llm_config: { ...LLM_CONFIG, api_key: "sk-test-prune-4c1d" }, env: fake.env() })
+  const provider = await fake.provider({ apiKey: "sk-test-prune-4c1d" })
   fake.script({ content: "OK" })
   expect(await office.checkModel(provider)).toBeNull()
   await waitFor(() => prune.mock.calls.length > 0, { what: "a pin prune on the worker's exit" })
@@ -1140,6 +1140,58 @@ test("build office prunes orphan pins on start", async () => {
   expect(prune).toHaveBeenCalled()
   await office.prunePins()
   expect(fs.existsSync(orphan)).toBe(false)
+})
+
+/** A sign-in a crash left waiting in the office's connections folder a minute ago: a folder of its own holding a
+ *  store with a key, whose lock no one holds. Its folder. */
+async function leftPending(paths: OfficePaths): Promise<string> {
+  const folder = fs.mkdtempSync(path.join(new Connections(paths.office).ensureDir(), PENDING_PREFIX))
+  const credentials = new ApiKeyCredentials("sk-ant-left-0123456789")
+  await new ConnectionStore(path.join(folder, STORE_FILE)).add("lan", { provider: "anthropic", credentials, model: "m" })
+  const then = new Date(Date.now() - 60_000)
+  fs.utimesSync(folder, then, then)
+  return folder
+}
+
+/** An office at a new home, built and stopped when the test ends; its log goes to `out`. */
+function startable(out: ReturnType<typeof collect>): { paths: OfficePaths; office: Office } {
+  const paths = new OfficePaths(home())
+  const office = buildOffice(paths, {
+    environ: testEnviron(tempDir()),
+    tools: { git: recordingGit(tempDir()).git },
+    guards: {},
+    write: out.write,
+  })
+  onTestFinished(async () => {
+    try {
+      await office.stop()
+    } finally {
+      office.store.close()
+    }
+  })
+  spyOn(office.models, "warm").mockImplementation(() => new Promise(() => {}))
+  return { paths, office }
+}
+
+test("the office's start removes the sign-ins a crash left waiting, and logs how many, naming none", async () => {
+  const out = collect()
+  const { paths, office } = startable(out)
+  const left = [await leftPending(paths), await leftPending(paths)]
+  await office.start()
+  for (const folder of left) expect(fs.existsSync(folder)).toBe(false)
+  expect(out.text()).toContain("removed 2 sign-ins left unfinished in office/connections")
+  for (const folder of left) expect(out.text()).not.toContain(path.basename(folder))
+})
+
+test("a sign-in in progress as the office starts, as an onboard's, keeps its folder: it holds its lock", async () => {
+  const out = collect()
+  const { paths, office } = startable(out)
+  const login = { provider: "anthropic", credentials: new ApiKeyCredentials("sk-ant-live-0123456789"), model: "m" }
+  const live = await PendingLogin.create(login, "lan", new Connections(paths.office).ensureDir())
+  onTestFinished(() => live.remove())
+  await office.start()
+  expect(fs.existsSync(live.store.path)).toBe(true)
+  expect(out.text()).not.toContain("left unfinished")
 })
 
 test("a failing start sweep does not stop the office start", async () => {

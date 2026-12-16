@@ -74,7 +74,7 @@ test("it has FileMemory's contract and binds a FileMemory input", async () => {
   expect((memory.constructor as typeof MemoryBase).contract).toBe(FileMemory.contract)
   const env = (name: string) => fake.env()[name]
   const inputs = { message: "hi", profile: memory }
-  const result = await runFlow(await loadFlow(PROFILED), inputs, { llmConfig: LLM_CONFIG, env })
+  const result = await runFlow(await loadFlow(PROFILED), inputs, { llmConfig: LLM_CONFIG, env, connections: false })
   expect(result.status).toBe("succeeded")
   expect(JSON.stringify(fake.requests()[0]!.messages)).toContain("Prefers terse answers.")
 })
@@ -306,7 +306,7 @@ test("an agent's write to its notes goes through the office and is committed as 
   const { root, store, memory } = await notesRemote()
   const env = (name: string) => fake.env()[name]
   const inputs = { task: "Fix the bug.", notes: memory }
-  const result = await runFlow(await loadFlow(NOTED), inputs, { llmConfig: LLM_CONFIG, env, runId: "r1" })
+  const result = await runFlow(await loadFlow(NOTED), inputs, { llmConfig: LLM_CONFIG, env, runId: "r1", connections: false })
   expect(result.status).toBe("succeeded")
   expect(fs.readFileSync(path.join(root, "sops/fix-bugs/memory/MEMORY.md"), "utf8")).toBe("Run the tests first.")
   expect(git(root, "log", "-1", "--format=%s")).toBe("notes(sops/fix-bugs): fix-bugs r1 (@minh)")

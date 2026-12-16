@@ -105,7 +105,7 @@ export function reasoningShown(
 const closedText = (closed: string) => (closed === "timed_out" ? "timed out" : closed)
 
 /** How a listed tool call stands, in words: the closer yian wrote its result with (crashed, refused, skipped…), else
- *  its outcome (ok, error, held, pending); one a later yian adds as it is. */
+ *  its outcome (ok, error, held, pending, not_started); one a later yian adds as it is. */
 export const outcomeText = (tool: RunCallToolCall) => (tool.closed ? closedText(tool.closed) : tool.outcome)
 
 /** A listed tool call's row as text: "run_command · ok". */

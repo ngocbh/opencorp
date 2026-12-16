@@ -156,7 +156,8 @@ export const MESSAGE_MOVED = "message_moved"
  * `kind` is `chat` (runs the flow afresh), `advance` (moves the run `run_id` on from its log with yian's
  * `advance`, which uses the recorded flow, inputs and worker bound, so `flow`, `inputs` and `num_workers` are
  * ignored), `check` (runs the office's one-reply model check (`models/flows/check_model.yaml`) on
- * `llm_config`, and reads no other field but `session_id`), or `classify` (runs Auto's check
+ * `llm_config`, and reads no other field but `session_id`, `connections` and `allow_connections`), or `classify` (runs
+ * Auto's check
  * (`runtime/permissions/flows/classify_command.yaml`) on the command in `inputs` with `llm_config`, its run log at
  * `log` under the id `run_id`). `flow` is relative to `pin`. `deliver` lists host calls
  * applied to the run in order, each answered by one `deliver_reply`; `advance: false` applies them without moving
@@ -170,8 +171,10 @@ export const MESSAGE_MOVED = "message_moved"
  * never keeps. `background` names whom the run's background calls may not sign as, the labels others sign its inboxes
  * with as it starts among them; the worker then tells the office of each background note that lands (a `background`
  * frame). With `hold_notes`, the worker holds the run's background
- * notes (yian's `holdNotes`) before its run call, until a `release_notes` frame. A `Job` holds the provider key in
- * `llm_config`, so it is never logged.
+ * notes (yian's `holdNotes`) before its run call, until a `release_notes` frame. A `Job` holds no secret: `llm_config`
+ * names a saved connection, whose login stays in the Yian store at `connections` (null for a run that calls no model,
+ * which then gets none), and `allow_connections` names the only connections of it the run may use. Every run call
+ * passes both, so no run falls back to the logins of the user's own Yian store.
  */
 export const Job = z
   .strictObject({
@@ -184,6 +187,8 @@ export const Job = z
     log: absolute,
     inputs: z.record(z.string(), z.unknown()).default(() => ({})),
     llm_config: z.record(z.string(), z.unknown()).nullable().default(null),
+    connections: absolute.nullable(),
+    allow_connections: z.array(z.string()),
     skills: z.array(z.string()).default(() => []),
     num_workers: z.number().int().default(8),
     groups: z
@@ -229,7 +234,20 @@ export class JobError extends Error {
   }
 }
 
-/** `data` as a `Job`. Throws a `JobError` with value-free text and no cause, since `data` holds the provider key. */
+/** A job's `connections` and `allow_connections` for a run on `llmConfig` in the store at `store`, or on none for
+ *  null: the store, and only the connection `llmConfig` names, the run's own, which its costs are priced and capped
+ *  by. An agent of the flow that names another, or another provider, fails rather than spend on a key no cap counts;
+ *  a config that names none gets none. */
+export function connectionFields(
+  store: string | null,
+  llmConfig: Readonly<Record<string, unknown>> | null,
+): { connections: string | null; allow_connections: string[] } {
+  if (store === null) return { connections: null, allow_connections: [] }
+  const own = llmConfig?.connection
+  return { connections: store, allow_connections: typeof own === "string" ? [own] : [] }
+}
+
+/** `data` as a `Job`. Throws a `JobError` with value-free text and no cause, since `data` holds a run's inputs. */
 export function parseJob(data: unknown): Job {
   const result = Job.safeParse(data)
   if (!result.success) throw new JobError(validationMessage(Job, result.error, data))

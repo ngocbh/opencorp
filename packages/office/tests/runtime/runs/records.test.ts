@@ -39,6 +39,7 @@ function row(s: SessionRecord, runId: string, over: Partial<RunRow> = {}): RunRo
     model: null,
     configSha256: null,
     pinSha256: null,
+    connectionId: null,
     endReason: null,
     endedAt: null,
     replacesRunId: null,
@@ -78,6 +79,7 @@ function wait(node: string): WaitInfo {
 function inspection(over: Partial<RunInspection> = {}): RunInspection {
   return {
     status: "crashed",
+    stop: null,
     inFlight: [],
     crashedAttempts: new Map(),
     runId: null,

@@ -12,15 +12,17 @@ import flowYaml from "./flows/classify_command.yaml" with { type: "file" }
 import { embedded } from "../../platform.ts"
 import { makePrivateFolder } from "../../util/private_files.ts"
 import type { Frame } from "../worker/channel.ts"
-import { type Job, parseJob, type WorkerEnv } from "../worker/job.ts"
+import { connectionFields, type Job, parseJob, type WorkerEnv } from "../worker/job.ts"
 import { BaseHandlers, type WorkerHandlers } from "../worker/rpc.ts"
 import type { Worker } from "../worker/spawn.ts"
 import type { CheckInput, Verdict } from "./policy.ts"
 
-/** The model connection the host chose (the office's), as `llm_config` and its env; the key stays in these. */
+/** The model connection the host chose (the office's): `llm_config`, which names it, its env, and the store it is saved
+ *  in, which alone holds its key. */
 export interface CheckModel {
   readonly llm_config: Readonly<Record<string, unknown>>
   readonly env: Readonly<Record<string, string>>
+  readonly store: string | null
 }
 /** One check's model usage, raw, for the host to price: the sum over its calls; a cache count only when a call
  *  reported one. */
@@ -148,8 +150,8 @@ class ClassifyHandlers extends BaseHandlers {
 }
 
 /** The office's runner: a `classify` worker job through `workers`, in a temp folder of its own, its log in `logDir`.
- *  The key is only in the job's `llm_config` and the connection's env, which the worker's env gets (as
- *  `oneReplyProblem` runs the model check). What the worker spent comes from its last frame. */
+ *  The job names the connection's store, where the worker reads its key (as `oneReplyProblem` runs the model check),
+ *  and the worker's env gets the connection's env. What the worker spent comes from its last frame. */
 export function inWorker(workers: CheckWorkers, model: () => Promise<CheckModel>, o: { logDir: string }): CheckRunner {
   return async (input, { runId, signal, spend }) => {
     const connection = await untilAborted(model(), signal)
@@ -168,6 +170,7 @@ export function inWorker(workers: CheckWorkers, model: () => Promise<CheckModel>
         flow: "classify_command.yaml",
         log: path.join(o.logDir, `${runId}.jsonl`),
         llm_config: connection.llm_config,
+        ...connectionFields(connection.store, connection.llm_config),
         inputs: fieldsOf(input),
       })
       const handlers = new ClassifyHandlers()
@@ -192,8 +195,9 @@ export function inWorker(workers: CheckWorkers, model: () => Promise<CheckModel>
   }
 }
 
-/** The worker's side of a `classify` job: the flow on the command in `job.inputs`, with `job.llm_config`, in `env`
- *  (the worker's own, which holds the connection's env), its run log at `job.log`; its output and what it spent.
+/** The worker's side of a `classify` job: the flow on the command in `job.inputs`, with `job.llm_config` on the
+ *  connections of `job.connections`, in `env` (the worker's own, which holds the connection's env), its run log at
+ *  `job.log`; its output and what it spent.
  *  Rejects with a `CheckFailed` that carries what it spent: when it couldn't judge, passed `deadlineMs`, or `signal`
  *  aborted (`STOPPED`). */
 export async function runClassify(
@@ -209,7 +213,8 @@ export async function runClassify(
       throw new CheckFailed(COULD_NOT_RUN)
     }
     const input = { kind, command, profile, cwd, host } as CheckInput
-    const options = { env, log: job.log, runId: job.run_id, signal, deadlineMs, spend: tally.add }
+    const connections = { connections: job.connections ?? false, allowConnections: job.allow_connections } as const
+    const options = { env, connections, log: job.log, runId: job.run_id, signal, deadlineMs, spend: tally.add }
     const { output } = await classify(input, job.llm_config ?? {}, options)
     return { output, ...tally.spent }
   } catch (error) {
@@ -430,16 +435,17 @@ function isUsage(usage: unknown): boolean {
 }
 
 /**
- * Runs the flow once on `input` with `llmConfig`, in `env` with `CLASSIFY_LIMITS` on top, its run log at `log`
- * under `runId`; `spend` hears each model call's model and usage as it finishes. `cwd`, `host` and `command` reach
- * the prompt escaped. Rejects with `CheckFailed` on any failure or past `deadlineMs`, and with `signal`'s reason once
- * it aborts.
+ * Runs the flow once on `input` with `llmConfig` on `connections`, in `env` with `CLASSIFY_LIMITS` on top, its run log
+ * at `log` under `runId`; `spend` hears each model call's model and usage as it finishes. `cwd`, `host` and `command`
+ * reach the prompt escaped. Rejects with `CheckFailed` on any failure or past `deadlineMs`, and with `signal`'s reason
+ * once it aborts.
  */
 async function classify(
   input: CheckInput,
   llmConfig: Readonly<Record<string, unknown>>,
   o: {
     env: WorkerEnv
+    connections: { connections: string | false; allowConnections: readonly string[] }
     log: string
     runId: string
     signal: AbortSignal
@@ -483,6 +489,7 @@ async function classify(
     const result = await withWarnings(warned, () =>
       runFlow(flow, data, {
         llmConfig,
+        ...o.connections,
         tools: {},
         numWorkers: 0,
         env,

@@ -3,18 +3,26 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
-import { type AuthRequest, AuthStore, HttpResponse, OAuthCredentials, OpenAIAuth } from "@ngocbh/yian/llm_clients"
+import {
+  ApiKeyCredentials,
+  type AuthRequest,
+  ConnectionStore,
+  HttpResponse,
+  isStorageError,
+  OAuthCredentials,
+  OpenAIAuth,
+} from "@ngocbh/yian/llm_clients"
+import { OFFICE } from "@opencorp/protocol"
 import { stringify } from "yaml"
 import { Identity, identityPath, writeIdentity } from "../../../src/runtime/auth/identity.ts"
 import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import { type ModelCheck, modelProblem } from "../../../src/models/check.ts"
-import { ConnectionFile, providerLabel } from "../../../src/models/connections.ts"
+import { connectionLabel, PENDING_PREFIX, SIGN_IN_UNHELD } from "../../../src/models/connections.ts"
 import type { LoginsOptions } from "../../../src/models/logins.ts"
 import { DEADLINE_MS, type Lister, listModels, ownModels } from "../../../src/models/models.ts"
-import { type Provider, ProviderError } from "../../../src/models/provider.ts"
+import { type LlmConfig, type Provider, ProviderError } from "../../../src/models/provider.ts"
 import type { Office } from "../../../src/server/office.ts"
 import { MAX_KEY_CHARS } from "../../../src/features/setup/onboard.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
 import { RegistryClosed } from "../../../src/runtime/worker/spawn.ts"
 import {
   APPROVED,
@@ -30,7 +38,7 @@ import {
   testScheduler,
 } from "../../features/chat/helpers.ts"
 import { git } from "../../company/helpers.ts"
-import { waitFor } from "../../helpers.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
 import { recordEvents } from "../../runtime/store/helpers.ts"
 import { addHuman, bearer, giveDevice, makeOffice, type Reply, request, served } from "../helpers.ts"
 
@@ -54,31 +62,50 @@ const LISTS: Record<string, string[]> = {
 class Listings {
   calls: string[] = []
 
-  readonly list: Lister = async (conn, name) => {
+  readonly list: Lister = async (store, name, { model }) => {
     this.calls.push(name)
-    const llm = conn.llm_config ?? {}
-    if (llm.api_key === REFUSED) return ownModels(conn, name, "HTTP 401", { refused: true })
-    if (llm.api_key === UNREACHABLE) return ownModels(conn, name, "can't reach host")
-    const label = providerLabel(llm)
+    const saved = store.require(name)
+    const own = model === undefined ? saved.model : model
+    const [key] = store.secrets(saved.id)
+    if (key === REFUSED) return ownModels(own, name, "HTTP 401", { refused: true })
+    if (key === UNREACHABLE) return ownModels(own, name, "can't reach host")
+    const label = connectionLabel(saved)
     if (Object.hasOwn(LISTS, label)) {
       return { connection: name, models: LISTS[label]!.map((id) => ({ id, name: null })), listed: true, error: null }
     }
-    return ownModels(conn, name)
+    return ownModels(own, name)
   }
+}
+
+/** What a check was asked: the run's config, and the key in the store it names. */
+interface Checked {
+  llm_config: LlmConfig | null
+  key: string | null
+}
+
+/** The key `provider`'s connection holds in its store, or null. */
+function keyOf(provider: Provider): string | null {
+  if (provider.store === null || provider.id === null) return null
+  return new ConnectionStore(provider.store).secrets(provider.id)[0] ?? null
 }
 
 /** Stands in for the one-reply check: answers the next of `problems` (null: the model answered); records each. */
 class Checks {
-  calls: Provider[] = []
+  calls: Checked[] = []
   problems: (string | null)[] = []
 
   readonly check: ModelCheck = async (provider) => {
-    this.calls.push(provider)
+    this.calls.push({ llm_config: provider.llm_config, key: keyOf(provider) })
     return this.problems.shift() ?? null
   }
 }
 
-/** An office with the office connection (anthropic, keyed `SENTINEL`), served with device tokens; `lister` stands
+/** A run's config on connection `name` and `model`, of `provider` (openai by default). */
+function on(name: string, model: string, provider = "openai"): LlmConfig {
+  return { connection: name, provider, model }
+}
+
+/** An office with the office connection (anthropic's claude-sonnet-4-5, keyed `SENTINEL`), served with device tokens; `lister` stands
  *  in for the `Listings` fake, and `checkModel` for the `Checks` fake. */
 async function setup({
   auth,
@@ -98,10 +125,8 @@ async function setup({
   office.onStop.push(() => office.logins.closeAll())
   fs.mkdirSync(office.paths.office, { recursive: true, mode: 0o700 })
   office.connections.ensureDir()
-  await writePrivate(
-    path.join(office.connections.dir, "office.json"),
-    JSON.stringify({ llm_config: { provider: "anthropic", api_key: SENTINEL } }),
-  )
+  const credentials = new ApiKeyCredentials(SENTINEL)
+  await office.connections.store.add(OFFICE, { provider: "anthropic", credentials, model: "claude-sonnet-4-5" })
   const { sock } = await served(office, { tokens: true, log: (l) => lines.push(l) })
   return { office, sock, listings, checks, lines, company: office.paths.company }
 }
@@ -132,24 +157,30 @@ function commitAsset(company: string, asset: { id: string }): void {
   git(company, "commit", "-qm", `asset ${asset.id}`)
 }
 
-function azureFile(): ConnectionFile {
-  return ConnectionFile.parse({
-    llm_config: {
-      provider: "openai",
-      base_url: "https://acme.openai.azure.com/openai/v1/",
-      api_key: SENTINEL,
-      model: "gpt-5.4",
-    },
+/** Saves connection `name` (`azure`) on acme's Azure resource and gpt-5.4, keyed `key` (`SENTINEL`). */
+async function azure(office: Office, name = "azure", key = SENTINEL): Promise<void> {
+  await office.connections.store.add(name, {
+    provider: "openai",
+    endpoint: "https://acme.openai.azure.com/openai/v1/",
+    credentials: new ApiKeyCredentials(key),
+    model: "gpt-5.4",
   })
 }
 
-function saved(office: Office, name: string): { llm_config: Record<string, unknown> } {
-  return JSON.parse(fs.readFileSync(path.join(office.connections.dir, `${name}.json`), "utf8"))
+/** Connection `name` as the office's store saved it: its provider, endpoint, model and key. */
+/** The endpoint Yian saves for an openai connection that names none. */
+const OPENAI_API = "https://api.openai.com/v1"
+
+function saved(office: Office, name: string): Record<string, unknown> {
+  const store = office.connections.store
+  const { id, provider, endpoint, model } = store.require(name)
+  return { provider, endpoint, model, key: store.secrets(id)[0] }
 }
 
-/** Nothing but the office connection and its folder's lock was written. */
+/** The store holds the office connection alone, and no login checked on the way is left. */
 function onlyOffice(office: Office): void {
-  expect(fs.readdirSync(office.connections.dir).sort()).toEqual([".lock", "office.json"])
+  expect(office.connections.store.list().map((c) => c.name)).toEqual([OFFICE])
+  expect(fs.readdirSync(office.connections.dir).filter((f) => f.startsWith(PENDING_PREFIX))).toEqual([])
 }
 
 type Json = Record<string, unknown>
@@ -174,13 +205,13 @@ test("everyone signed in sees connections without keys", async () => {
   const { office, sock } = await setup()
   const owner = await asOwner(office)
   const ava = asAva(office)
-  await office.connections.put("azure", azureFile())
+  await azure(office)
   const r = await get(sock, "/connections", ava)
   expect(r.status).toBe(200)
   expect(r.text).not.toContain(SENTINEL)
   expect(r.json()).toEqual({
     connections: [
-      { name: "office", provider: "anthropic", method: "api_key", model: null, default: true },
+      { name: "office", provider: "anthropic", method: "api_key", model: "claude-sonnet-4-5", default: true },
       { name: "azure", provider: "azure", method: "api_key", model: "gpt-5.4", default: false },
     ],
     default: "office",
@@ -192,16 +223,12 @@ test("everyone signed in sees connections without keys", async () => {
 test("an office connection on a ChatGPT subscription shows as one, its models listed through its sign-in, its tokens never sent", async () => {
   const seen: Record<string, string | null> = {}
   const { office, sock } = await setup({
-    lister: async (conn, name, { authFile }) => {
-      seen[name] = authFile
+    lister: async (store, name) => {
+      seen[name] = store.path
       return { connection: name, models: [{ id: "gpt-5.5", name: null }], listed: true, error: null }
     },
   })
   const owner = await asOwner(office)
-  await writePrivate(
-    path.join(office.connections.dir, "office.json"),
-    JSON.stringify({ method: "subscription", llm_config: { provider: "openai", model: "gpt-5.5" } }),
-  )
   const tokens = ["office-access-5c1e93b7f2a0", "office-refresh-0a7d2c19e4b8", "office-account-7f3b"]
   const creds = new OAuthCredentials({
     accessToken: tokens[0],
@@ -209,14 +236,15 @@ test("an office connection on a ChatGPT subscription shows as one, its models li
     expiresAt: Date.now() / 1000 + 3600,
     accountId: tokens[2],
   })
-  await new AuthStore(office.connections.authFile("office")).save("openai", creds, "gpt-5.5")
+  await office.connections.store.remove(OFFICE)
+  await office.connections.store.add(OFFICE, { provider: "openai", credentials: creds, model: "gpt-5.5" })
   const listed = await get(sock, "/connections", owner)
   expect(json(listed).connections).toEqual([
     { name: "office", provider: "chatgpt", method: "subscription", model: "gpt-5.5", default: true },
   ])
   const models = await get(sock, "/connections/office/models", owner)
   expect(models.status).toBe(200)
-  expect(seen).toEqual({ office: office.connections.authFile("office") })
+  expect(seen).toEqual({ office: office.connections.store.path })
   for (const reply of [listed, models]) for (const token of tokens) expect(reply.text).not.toContain(token)
 })
 
@@ -229,18 +257,18 @@ test("the owner adds a connection", async () => {
     200,
     { name: "openai", provider: "openai", method: "api_key", model: "gpt-5.5", default: false },
   ])
-  const file = path.join(office.connections.dir, "openai.json")
-  expect(fs.statSync(file).mode & 0o777).toBe(0o600)
-  expect(saved(office, "openai").llm_config).toEqual({ provider: "openai", api_key: SENTINEL, model: "gpt-5.5" })
+  expect(fs.statSync(office.connections.store.path).mode & 0o777).toBe(0o600)
+  expect(saved(office, "openai")).toEqual({ provider: "openai", endpoint: OPENAI_API, model: "gpt-5.5", key: SENTINEL })
   r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, model: "o3" })
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "openai-2", "o3"])
   // A listed model needs no one-reply check to be saved; its one reply asks for a reasoning summary, to learn whether
-  // it gives one before any run asks.
-  expect(checks.calls.map((c) => c.llm_config)).toEqual([
-    summarized({ provider: "openai", api_key: SENTINEL, model: "gpt-5.5" }),
-    summarized({ provider: "openai", api_key: SENTINEL, model: "o3" }),
+  // it gives one before any run asks. Each is checked in a store of its own, gone once it is saved.
+  expect(checks.calls).toEqual([
+    { llm_config: summarized(on("openai", "gpt-5.5")), key: SENTINEL },
+    { llm_config: summarized(on("openai", "o3")), key: SENTINEL },
   ])
-  expect(office.connections.knowsSummary(saved(office, "openai").llm_config)).toBe(true)
+  expect(office.connections.knowsSummary(on("openai", "gpt-5.5"))).toBe(true)
+  onlyPending(office)
   const listed = await get(sock, "/connections", owner)
   expect(r.text + listed.text + lines.join("\n")).not.toContain(SENTINEL)
   expect(events.filter((e) => JSON.stringify(e).includes(SENTINEL))).toEqual([])
@@ -272,13 +300,8 @@ test("a model the listing doesnt offer gets a one reply check", async () => {
   const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, model: "gpt5-prod" })
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "openai", "gpt5-prod"])
   // Checked as its runs will call it, with a reasoning summary asked.
-  expect(checks.calls.at(-1)!.llm_config).toEqual({
-    provider: "openai",
-    api_key: SENTINEL,
-    model: "gpt5-prod",
-    openai: { reasoning: { summary: "auto" } },
-  })
-  expect(saved(office, "openai").llm_config).toEqual({ provider: "openai", api_key: SENTINEL, model: "gpt5-prod" })
+  expect(checks.calls.at(-1)).toEqual({ llm_config: summarized(on("openai", "gpt5-prod")), key: SENTINEL })
+  expect(saved(office, "openai")).toEqual({ provider: "openai", endpoint: OPENAI_API, model: "gpt5-prod", key: SENTINEL })
 })
 
 test("a model whose provider refuses a reasoning summary is checked again without it, saved, and asked for none", async () => {
@@ -288,8 +311,8 @@ test("a model whose provider refuses a reasoning summary is checked again withou
   const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, model: "gpt-4.1" })
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "openai", "gpt-4.1"])
   expect(checks.calls.map((c) => c.llm_config?.openai ?? null)).toEqual([{ reasoning: { summary: "auto" } }, null])
-  const llm = saved(office, "openai").llm_config
-  expect(llm).toEqual({ provider: "openai", api_key: SENTINEL, model: "gpt-4.1" })
+  expect(saved(office, "openai")).toEqual({ provider: "openai", endpoint: OPENAI_API, model: "gpt-4.1", key: SENTINEL })
+  const llm = on("openai", "gpt-4.1")
   expect(office.connections.asksSummary(llm)).toBe(false)
   expect((await office.connections.resolve("openai", null)).llm_config).toEqual(llm)
   // The log names neither the key nor the provider's words.
@@ -300,7 +323,12 @@ test("a model whose provider refuses a reasoning summary is checked again withou
 })
 
 /** `llm` as a run on it asks the model: with a reasoning summary. */
-const summarized = (llm: Record<string, unknown>) => ({ ...llm, openai: { reasoning: { summary: "auto" } } })
+const summarized = (llm: LlmConfig) => ({ ...llm, openai: { reasoning: { summary: "auto" } } })
+
+/** No login checked on the way is left in the connections folder. */
+function onlyPending(office: Office): void {
+  expect(fs.readdirSync(office.connections.dir).filter((f) => f.startsWith(PENDING_PREFIX))).toEqual([])
+}
 
 /** Those of `needles` that `text` holds, case-insensitively. */
 const leaks = (text: string, ...needles: string[]) =>
@@ -424,14 +452,14 @@ test("azure needs an endpoint and gets its v1 url", async () => {
   onlyOffice(office)
   r = await post(sock, "/connections", owner, { provider: "azure", api_key: SENTINEL, endpoint: "acme", model: "o3" })
   expect([r.status, json(r).name, json(r).provider, json(r).model]).toEqual([200, "azure", "azure", "o3"])
-  expect(saved(office, "azure").llm_config).toEqual({
+  expect(saved(office, "azure")).toEqual({
     provider: "openai",
-    base_url: "https://acme.openai.azure.com/openai/v1/",
-    api_key: SENTINEL,
+    endpoint: "https://acme.openai.azure.com/openai/v1/",
     model: "o3",
+    key: SENTINEL,
   })
   // The listing was the check; the one reply only learns whether the model gives a reasoning summary.
-  expect(checks.calls.map((c) => c.llm_config)).toEqual([summarized(saved(office, "azure").llm_config)])
+  expect(checks.calls).toEqual([{ llm_config: summarized(on("azure", "o3")), key: SENTINEL }])
 })
 
 test("a listed model whose summary check fails is saved still, and its runs ask for a summary", async () => {
@@ -441,7 +469,7 @@ test("a listed model whose summary check fails is saved still, and its runs ask 
   const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, model: "o3" })
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "openai", "o3"])
   expect(checks.calls).toHaveLength(1)
-  const llm = saved(office, "openai").llm_config
+  const llm = on("openai", "o3")
   expect([office.connections.knowsSummary(llm), office.connections.asksSummary(llm)]).toEqual([false, true])
   expect(lines).toContain("a model didn't answer its reasoning summary check; runs on it ask for one")
 })
@@ -454,14 +482,14 @@ test("other takes a base url and needs a model", async () => {
   expect([r.status, errorOf(r)]).toEqual([422, "invalid_connection"])
   r = await post(sock, "/connections", owner, { ...body, model: "llama-4" })
   expect([r.status, json(r).name, json(r).provider]).toEqual([200, "custom", "custom"])
-  expect(saved(office, "custom").llm_config).toEqual({
+  expect(saved(office, "custom")).toEqual({
     provider: "openai",
-    base_url: "https://gw.example/v1",
-    api_key: SENTINEL,
+    endpoint: "https://gw.example/v1",
     model: "llama-4",
+    key: SENTINEL,
   })
   // A listing doesn't prove the endpoint serves chat. Checked as its runs call it, with a reasoning summary asked.
-  expect(checks.calls.map((c) => c.llm_config)).toEqual([summarized(saved(office, "custom").llm_config)])
+  expect(checks.calls).toEqual([{ llm_config: summarized(on("custom", "llama-4")), key: SENTINEL }])
 })
 
 test("a custom endpoint that lists its models but doesnt answer is not saved", async () => {
@@ -482,11 +510,11 @@ test("an azure government resource is saved as azure after one reply", async () 
   const body = { provider: "azure", api_key: SENTINEL, endpoint: "https://acme.openai.azure.us", model: "o3" }
   const r = await post(sock, "/connections", owner, body)
   expect([r.status, json(r).name, json(r).provider, json(r).model]).toEqual([200, "azure", "azure", "o3"])
-  expect(saved(office, "azure").llm_config).toEqual({
+  expect(saved(office, "azure")).toEqual({
     provider: "openai",
-    base_url: "https://acme.openai.azure.us/openai/v1/",
-    api_key: SENTINEL,
+    endpoint: "https://acme.openai.azure.us/openai/v1/",
     model: "o3",
+    key: SENTINEL,
   })
   expect(checks.calls).toHaveLength(1)
 })
@@ -502,6 +530,84 @@ test.each([UNREACHABLE, REFUSED])(
     onlyOffice(office)
   },
 )
+
+test("a provider OpenCorp doesn't know, or a model Yian won't take, is refused saying which and why", async () => {
+  const { office, sock, checks } = await setup()
+  const owner = await asOwner(office)
+  const refused = async (body: Record<string, unknown>) => {
+    const r = await post(sock, "/connections", owner, { api_key: SENTINEL, ...body })
+    return [r.status, r.json()]
+  }
+  const providers = "provider must be one of: openai, xai, deepseek, qwen, qwen-cn, glm, glm-cn, minimax, minimax-cn, " +
+    "openrouter, vllm, ollama, anthropic, google, azure"
+  expect(await refused({ provider: "acme" })).toEqual([422, { error: "invalid_connection", message: providers }])
+  expect(await refused({ provider: "Anthropic" })).toEqual([422, { error: "invalid_connection", message: providers }])
+  const model = "model must be printable ASCII with no spaces"
+  expect(await refused({ provider: "anthropic", model: "claude\nx" })).toEqual([
+    422,
+    { error: "invalid_connection", message: model },
+  ])
+  expect(await refused({ provider: "openai", model: "gpt 5" })).toEqual([422, { error: "invalid_connection", message: model }])
+  expect(checks.calls).toEqual([])
+})
+
+test("ollama and vllm need no key, as onboard takes them; any other provider does", async () => {
+  const { office, sock } = await setup()
+  const owner = await asOwner(office)
+  let r = await post(sock, "/connections", owner, { provider: "ollama", model: "llama3" })
+  expect([r.status, r.json()]).toEqual([
+    200,
+    { name: "ollama", provider: "ollama", method: "none", model: "llama3", default: false },
+  ])
+  r = await post(sock, "/connections", owner, { provider: "vllm", api_key: null, model: "qwen" })
+  expect([r.status, (r.json() as { method: string }).method]).toEqual([200, "none"])
+  r = await post(sock, "/connections", owner, { provider: "openai" })
+  expect([r.status, r.json()]).toEqual([
+    422,
+    { error: "invalid_connection", message: "api_key is missing; openai needs a key" },
+  ])
+})
+
+test("an endpoint Yian won't take is refused naming the endpoint, the field the request gave", async () => {
+  const { office, sock } = await setup()
+  const owner = await asOwner(office)
+  for (const endpoint of ["ftp://gw.example/v1", "http://gw.example/v1", "https://gw.example/v1?x=1"]) {
+    const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL, endpoint, model: "m" })
+    const { error, message } = r.json() as { error: string; message: string }
+    expect([r.status, error, message.startsWith("endpoint "), message.includes("base_url")]).toEqual([
+      422,
+      "invalid_connection",
+      true,
+      false,
+    ])
+  }
+  onlyOffice(office)
+})
+
+test("a login that can't be held to be checked is a 409, in words that name no file", async () => {
+  const { office, sock, lines } = await setup()
+  const owner = await asOwner(office)
+  const add = spyOn(ConnectionStore.prototype, "add").mockRejectedValueOnce(storageError())
+  onTestFinished(() => add.mockRestore())
+  const r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL })
+  expect([r.status, r.json()]).toEqual([409, UNUSABLE])
+  expect(lines.some((l) => l.includes(SIGN_IN_UNHELD))).toBe(true)
+  expect(lines.filter((l) => l.includes(PENDING_PREFIX) || l.includes(SENTINEL))).toEqual([])
+  onlyOffice(office)
+})
+
+/** A real `StorageError` from Yian, whose text names a store's file: one refused as readable by others. */
+function storageError(): unknown {
+  const file = path.join(tempDir(), "auth.json")
+  fs.writeFileSync(file, "{}", { mode: 0o644 })
+  try {
+    new ConnectionStore(file).list()
+  } catch (error) {
+    if (isStorageError(error)) return error
+    throw error
+  }
+  throw new Error("the store was read")
+}
 
 test("an endpoint is only for azure or openai", async () => {
   const { office, sock } = await setup()
@@ -541,8 +647,8 @@ test("a custom endpoint that refuses its list gets a one reply check", async () 
   onlyOffice(office)
   r = await post(sock, "/connections", owner, body)
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "custom", "llama-4"])
-  const llm = { provider: "openai", base_url: "https://gw.example/v1", api_key: REFUSED, model: "llama-4" }
-  expect(checks.calls.map((c) => c.llm_config)).toEqual([summarized(llm), summarized(llm)])
+  const checked = { llm_config: summarized(on("custom", "llama-4")), key: REFUSED }
+  expect(checks.calls).toEqual([checked, checked])
 })
 
 test("a default model that doesnt answer is named", async () => {
@@ -579,7 +685,7 @@ test("an unlisted provider named no model is saved on its default", async () => 
   const r = await post(sock, "/connections", owner, { provider: "anthropic", api_key: UNREACHABLE })
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "anthropic", "claude-sonnet-4-5"])
   expect(checks.calls.map((c) => c.llm_config!.model)).toEqual(["claude-sonnet-4-5"])
-  expect(saved(office, "anthropic").llm_config.model).toBe("claude-sonnet-4-5")
+  expect(saved(office, "anthropic").model).toBe("claude-sonnet-4-5")
 })
 
 test("azure that cant list needs a model to check", async () => {
@@ -609,14 +715,15 @@ test("a provider that cant be listed gets a one reply check", async () => {
   const body = { provider: "anthropic", api_key: UNREACHABLE, model: "claude-x" }
   let r = await post(sock, "/connections", owner, body)
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "anthropic", "claude-x"])
-  expect(checks.calls[0]!.llm_config).toEqual({ provider: "anthropic", api_key: UNREACHABLE, model: "claude-x" })
+  expect(checks.calls[0]).toEqual({ llm_config: on("anthropic", "claude-x", "anthropic"), key: UNREACHABLE })
   checks.problems.push("Error code: 404 - model not found")
   r = await post(sock, "/connections", owner, body)
   expect([r.status, r.json()]).toEqual([
     422,
     { error: "model_refused", message: "The model didn't answer: Error code: 404 - model not found" },
   ])
-  expect(fs.readdirSync(office.connections.dir).sort()).toEqual([".lock", "anthropic.json", "office.json"])
+  expect(office.connections.store.list().map((c) => c.name)).toEqual(["anthropic", OFFICE])
+  onlyPending(office)
 })
 
 test("a provider the listing leaves unlisted gets a one reply check", async () => {
@@ -625,14 +732,15 @@ test("a provider the listing leaves unlisted gets a one reply check", async () =
   const body = { provider: "google", api_key: SENTINEL, model: "gemini-x" }
   let r = await post(sock, "/connections", owner, body)
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "google", "gemini-x"])
-  expect(checks.calls.map((c) => c.llm_config)).toEqual([{ provider: "google", api_key: SENTINEL, model: "gemini-x" }])
+  expect(checks.calls).toEqual([{ llm_config: on("google", "gemini-x", "google"), key: SENTINEL }])
   checks.problems.push("Error code: 404 - model not found")
   r = await post(sock, "/connections", owner, body)
   expect([r.status, r.json()]).toEqual([
     422,
     { error: "model_refused", message: "The model didn't answer: Error code: 404 - model not found" },
   ])
-  expect(fs.readdirSync(office.connections.dir).sort()).toEqual([".lock", "google.json", "office.json"])
+  expect(office.connections.store.list().map((c) => c.name)).toEqual(["google", OFFICE])
+  onlyPending(office)
 })
 
 test("anthropic is checked against what its host lists", async () => {
@@ -648,10 +756,10 @@ test("anthropic is checked against what its host lists", async () => {
   const listings = new Listings()
   // The route lists with exactly DEADLINE_MS and a warm-up with what remains of it, so only the route reaches the
   // fake host: in Python the route called the patched real listing while the cache kept the fake one.
-  const lister: Lister = (conn, name, opts) =>
+  const lister: Lister = (store, name, opts) =>
     opts.deadlineMs === DEADLINE_MS
-      ? listModels(conn, name, { ...opts, request: host })
-      : listings.list(conn, name, opts)
+      ? listModels(store, name, { ...opts, request: host })
+      : listings.list(store, name, opts)
   const { office, sock, checks, lines } = await setup({ lister })
   const owner = await asOwner(office)
   let r = await post(sock, "/connections", owner, { provider: "anthropic", api_key: REFUSED })
@@ -665,9 +773,9 @@ test("anthropic is checked against what its host lists", async () => {
   onlyOffice(office)
   r = await post(sock, "/connections", owner, { provider: "anthropic", api_key: SENTINEL })
   expect([r.status, json(r).name, json(r).model]).toEqual([200, "anthropic", "claude-sonnet-4-5"])
-  expect(checks.calls.map((c) => c.llm_config)).toEqual([
-    { provider: "anthropic", api_key: SENTINEL, model: "claude-x" },
-    { provider: "anthropic", api_key: SENTINEL, model: "claude-sonnet-4-5" },
+  expect(checks.calls).toEqual([
+    { llm_config: on("anthropic", "claude-x", "anthropic"), key: SENTINEL },
+    { llm_config: on("anthropic", "claude-sonnet-4-5", "anthropic"), key: SENTINEL },
   ])
   r = await post(sock, "/connections", owner, {
     provider: "anthropic",
@@ -735,17 +843,20 @@ test("office cannot be removed", async () => {
   expect([r.status, errorOf(r)]).toEqual([422, "set_up_by_onboard"])
 })
 
-test("a removed name comes back as a new name", async () => {
+test("a removed name is free again, for a connection with an id of its own", async () => {
   const { office, sock } = await setup()
   const owner = await asOwner(office)
   const body = { provider: "azure", api_key: SENTINEL, endpoint: "acme" }
   expect(json(await post(sock, "/connections", owner, body)).name).toBe("azure")
+  const first = office.connections.store.require("azure").id
   let r = await del(sock, "/connections/azure", owner)
   expect([r.status, r.json()]).toEqual([200, { ok: true }])
-  expect(json(await post(sock, "/connections", owner, body)).name).toBe("azure-2")
-  r = await get(sock, "/connections", owner)
-  expect((json(r).connections as { name: string }[]).map((c) => c.name)).toEqual(["office", "azure-2"])
   expect((await del(sock, "/connections/azure", owner)).status).toBe(404)
+  expect(json(await post(sock, "/connections", owner, body)).name).toBe("azure")
+  r = await get(sock, "/connections", owner)
+  expect((json(r).connections as { name: string }[]).map((c) => c.name)).toEqual(["office", "azure"])
+  // A run started on the removed one never goes on on this one.
+  expect(office.connections.store.require("azure").id).not.toBe(first)
 })
 
 test("a removed connection releases the parked workers that use it", async () => {
@@ -753,7 +864,7 @@ test("a removed connection releases the parked workers that use it", async () =>
   const owner = await asOwner(office)
   const changed: string[] = []
   office.harness = { connectionsChanged: async () => void changed.push("changed") } as unknown as Office["harness"]
-  await office.connections.put("second", azureFile())
+  await azure(office, "second")
   expect((await del(sock, "/connections/second", owner)).status).toBe(200)
   expect(changed).toEqual(["changed"])
 })
@@ -764,7 +875,7 @@ const UNUSABLE = { error: "connection_unusable", message: "the connection can't 
 test("a remove that cant get the sign in lock is 409", async () => {
   const { office, sock, lines } = await setup()
   const owner = await asOwner(office)
-  await office.connections.put("azure", azureFile())
+  await azure(office)
   spyOn(office.connections, "remove").mockRejectedValue(
     new ProviderError("the sign-in of connection 'azure' is busy; try again"),
   )
@@ -776,12 +887,12 @@ test("a remove that cant get the sign in lock is 409", async () => {
 test("a 409 never names the connections file", async () => {
   const { office, sock, lines } = await setup()
   const owner = await asOwner(office)
-  const file = path.join(office.connections.dir, "office.json")
+  const file = office.connections.store.path
   // A provider error's text can name a file under office/connections.
   spyOn(office.connections, "infos").mockRejectedValue(new ProviderError(`${file} can't be read`))
   let r = await get(sock, "/connections", owner)
   expect([r.status, r.json()]).toEqual([409, UNUSABLE])
-  spyOn(office.connections, "add").mockRejectedValue(new ProviderError(`${office.connections.dir} belongs to another user`))
+  spyOn(office.connections, "addFrom").mockRejectedValue(new ProviderError(`${office.connections.dir} belongs to another user`))
   r = await post(sock, "/connections", owner, { provider: "openai", api_key: SENTINEL })
   expect([r.status, r.json()]).toEqual([409, UNUSABLE])
   expect(lines.some((l) => l.includes(`${file} can't be read`))).toBe(true)
@@ -798,18 +909,6 @@ test("an unexpected value error is a 500 not a 404", async () => {
   // A 500 logs the error's type only.
   expect(lines.some((l) => l.endsWith("internal error on DELETE /connections/:name: RangeError"))).toBe(true)
   expect(lines.filter((l) => l.includes(SENTINEL))).toEqual([])
-})
-
-test("a default whose file cant be read is still the default", async () => {
-  const { office, sock } = await setup()
-  const owner = await asOwner(office)
-  await office.connections.put("azure", azureFile())
-  await office.connections.setDefault("azure")
-  await writePrivate(path.join(office.connections.dir, "azure.json"), "{not json")
-  const r = await get(sock, "/connections", owner)
-  expect(r.status).toBe(200)
-  const found = (json(r).connections as { name: string; default: boolean }[]).map((c) => [c.name, c.default])
-  expect([json(r).default, found]).toEqual(["azure", [["office", false]]])
 })
 
 test("unknown names are 404", async () => {
@@ -830,7 +929,7 @@ test("unknown names are 404", async () => {
 test("set default", async () => {
   const { office, sock } = await setup()
   const owner = await asOwner(office)
-  await office.connections.put("azure", azureFile())
+  await azure(office)
   let r = await put(sock, "/connections/default", owner, { connection: "azure" })
   expect(r.status).toBe(200)
   const defaults = (json(r).connections as { default: boolean }[]).map((c) => c.default)
@@ -844,7 +943,7 @@ test("models route lists and unknown connection is 404", async () => {
   const { office, sock, listings } = await setup()
   await asOwner(office)
   const ava = asAva(office)
-  await office.connections.put("azure", azureFile())
+  await azure(office)
   let r = await get(sock, "/connections/azure/models", ava)
   expect([r.status, r.json()]).toEqual([
     200,
@@ -873,17 +972,7 @@ test("models route lists and unknown connection is 404", async () => {
     error: null,
   })
   // An unlisted listing goes through the reply schema without its hidden refused flag or the key.
-  await office.connections.put(
-    "acme",
-    ConnectionFile.parse({
-      llm_config: {
-        provider: "openai",
-        base_url: "https://acme.openai.azure.com/openai/v1/",
-        api_key: UNREACHABLE,
-        model: "gpt-5.4",
-      },
-    }),
-  )
+  await azure(office, "acme", UNREACHABLE)
   r = await get(sock, "/connections/acme/models", ava)
   expect([r.status, r.json()]).toEqual([
     200,
@@ -922,11 +1011,11 @@ test("a malformed add never echoes the key", async () => {
 })
 
 test.each([
-  ["too long", "k".repeat(MAX_KEY_CHARS + 1), "llm_config.api_key is too long (at most 16384 characters)"],
-  ["a space", " ", "llm_config.api_key must be printable ASCII with no leading or trailing spaces"],
-  ["a trailing newline", "k\n", "llm_config.api_key must be printable ASCII with no leading or trailing spaces"],
-  ["a leading tab", "\tsk-abc", "llm_config.api_key must be printable ASCII with no leading or trailing spaces"],
-  ["non-ascii", "sk-é-0123456789", "llm_config.api_key must be printable ASCII with no leading or trailing spaces"],
+  ["too long", "k".repeat(MAX_KEY_CHARS + 1), "api_key is too long (at most 16384 characters)"],
+  ["a space", " ", "api_key must be printable ASCII with no spaces"],
+  ["a trailing newline", "k\n", "api_key must be printable ASCII with no spaces"],
+  ["a leading tab", "\tsk-abc", "api_key must be printable ASCII with no spaces"],
+  ["non-ascii", "sk-é-0123456789", "api_key must be printable ASCII with no spaces"],
 ] as const)("a key that cant be sent as a header is refused before any request [%s]", async (_case, key, message) => {
   const { office, sock, listings, checks, lines } = await setup()
   const owner = await asOwner(office)
@@ -942,12 +1031,11 @@ test.each([
 
 test("a refusal quoting the key in another case or base64 never echoes a copy", async () => {
   const url = await refusingLlm(`bad key: ${keyCopies(MIXED_KEY).join(" and ")}`)
-  // The real check, in-process, at the fake host.
-  const { office, sock, lines } = await setup({
-    checkModel: (provider) => modelProblem(provider, { env: { ANTHROPIC_BASE_URL: url } }),
-  })
+  // The real check, in-process, at the fake host the connection names.
+  const { office, sock, lines } = await setup({ checkModel: (provider) => modelProblem(provider, { env: {} }) })
   const owner = await asOwner(office)
-  const r = await post(sock, "/connections", owner, { provider: "anthropic", api_key: MIXED_KEY, model: "claude-x" })
+  const body = { provider: "openai", api_key: MIXED_KEY, endpoint: `${url}/v1`, model: "claude-x" }
+  const r = await post(sock, "/connections", owner, body)
   expect([r.status, errorOf(r)]).toEqual([422, "model_refused"])
   // yian scrubs the copies before the office sees them, a base64 copy whole, with its edge characters and padding.
   expect(json(r).message).toEndWith("bad key: [REDACTED] and [REDACTED] and [REDACTED]")
@@ -1037,14 +1125,7 @@ test("the owner signs in to a subscription", async () => {
     default: false,
   })
   const models = await get(sock, "/connections/chatgpt/models", owner)
-  noTokens(
-    r.text,
-    shown.text,
-    done.text,
-    listed.text,
-    models.text,
-    fs.readFileSync(path.join(office.connections.dir, "chatgpt.json"), "utf8"),
-  )
+  noTokens(r.text, shown.text, done.text, listed.text, models.text)
 })
 
 test("a sign in is only for openai", async () => {

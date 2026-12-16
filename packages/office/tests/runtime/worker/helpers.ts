@@ -6,11 +6,12 @@ import path from "node:path"
 import { FileMemory } from "@ngocbh/yian"
 import { type GatedCall, pending } from "@ngocbh/yian/tools"
 import { onTestFinished, spyOn } from "bun:test"
+import { OFFICE } from "@opencorp/protocol"
 import { killGroup, sameProcess, startTime } from "../../../src/util/proc.ts"
 import { selfCommand, selfSpawnEnv } from "../../../src/platform.ts"
 import type { Store } from "../../../src/runtime/store/store.ts"
 import { PROFILE_SETTINGS } from "../../../src/company/profile.ts"
-import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
+import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { ownerEnv } from "../../../src/testing/office.ts"
 import { Channel, ChannelClosed, type Frame, socketChannel } from "../../../src/runtime/worker/channel.ts"
 import { encode } from "../../../src/runtime/worker/codec.ts"
@@ -243,6 +244,8 @@ export function workerFor(handlers: WorkerHandlers, over: Partial<JobInput> = {}
     pin: "/pin",
     flow: "flows/echo.yaml",
     log: "/runs/r1/log.jsonl",
+    connections: null,
+    allow_connections: [],
     ...granted,
     ...over,
   })
@@ -283,9 +286,25 @@ export function makeJob(
     log: path.join(base.runs, runId, "log.jsonl"),
     inputs: { message: "hi" },
     llm_config: LLM_CONFIG,
+    // The fake is the connection the env its runs get names (`FakeLLM.env`): they open no store.
+    connections: null,
+    allow_connections: [FAKE_ENV_CONNECTION],
     ...granted,
     ...over,
   })
+}
+
+/** The name Yian gives the connection a fake's env makes (`FakeLLM.env`): its base URL's variable. */
+export const FAKE_ENV_CONNECTION = "env:VLLM_BASE_URL"
+
+/** A job's model fields for a connection to `fake` saved in a store of its own, keyed `apiKey` when given, as the
+ *  office gives them: the key stays in the store. */
+export async function onSaved(
+  fake: FakeLLM,
+  apiKey?: string,
+): Promise<Required<Pick<JobInput, "llm_config" | "connections" | "allow_connections">>> {
+  const saved = await fake.provider({ apiKey })
+  return { llm_config: saved.llm_config, connections: saved.store, allow_connections: [OFFICE] }
 }
 
 /** The office environment a test's workers start from, under the temp folder `root`: the owner's temp home and its

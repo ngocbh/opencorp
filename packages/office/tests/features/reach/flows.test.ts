@@ -90,6 +90,7 @@ test("reach_hq's spec env is a dict of text: a value that isn't text fails the r
         },
         numWorkers: 0,
         env: () => undefined,
+        connections: false,
       },
     )
   const text = await replayed({ PATH: "/usr/bin:/bin", OPENCORP_HOME: "/h/o" })

@@ -9,7 +9,7 @@ import { loadRepo } from "../../../src/company/loader.ts"
 import { killGroup } from "../../../src/util/proc.ts"
 import { Answers } from "../../../src/runtime/questions/ask.ts"
 import { companyTools } from "../../../src/tools/work.ts"
-import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
+import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Job, JobInput } from "../../../src/runtime/worker/job.ts"
 import { advanceAppended, EXIT_FAILED, notResumed } from "../../../src/runtime/worker/main.ts"
 import type { WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
@@ -26,6 +26,7 @@ import {
   inProcessWorker,
   makeJob,
   makeRegistry,
+  onSaved,
   profileMemory,
   Recorder,
   run,
@@ -103,7 +104,7 @@ test("a killed run whose provider has a key resumes with that key", async () => 
   const registry = makeRegistry(openStore())
   const sessionDir = path.join(where.root, "sessions", "s1")
   const key = "sk-test-resume-0123456789"
-  const job = makeJob(where, undefined, { llm_config: { ...LLM_CONFIG, base_url: `${fake.baseUrl}/v1`, api_key: key } })
+  const job = makeJob(where, undefined, await onSaved(fake, key))
   fake.script({ content: "lost", hold: true })
   const worker = await registry.spawn(job, sessionDir, new Recorder(), { env: {} })
   await fake.waitForRequests(1, 30_000)
@@ -389,9 +390,9 @@ test("an ask_question to the manager a crash cut off is sent again, and gets the
   const resumed = new CrashAfterAsking({ tools })
   const rec = await runWorker(registry, advanceJob(job), resumed, sessionDir, { env: fake.env() })
   expect(rec.outcome?.status, String(rec.outcome?.message)).toBe("waiting")
-  expect(calls).toEqual(["r1/reply/1/0", "r1/reply/1/0"])
+  expect(calls).toEqual(["r1/reply/2/0", "r1/reply/2/0"])
   const questions = store.listQuestions()
-  expect(questions.map((q) => [q.call_id, q.status])).toEqual([["r1/reply/1/0", "open"]])
+  expect(questions.map((q) => [q.call_id, q.status])).toEqual([["r1/reply/2/0", "open"]])
   // One work item for the question, beside the session's own.
   expect(store.listWorkItems().map((i) => i.id).sort()).toEqual([item.id, questions[0]!.work_item_id!].sort())
   // The model was never asked again: the call pends on the question it asked before the crash.

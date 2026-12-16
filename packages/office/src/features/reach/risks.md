@@ -17,14 +17,14 @@ Shown before every learning run, ahead of asking to use the model. `{dir}` is th
 ## beforeSaving
 
 Shown on save_access's card with the two files, before the owner saves. `{persist_s}` is how long a login master of
-OpenCorp's stays after its last use, in seconds; `{provider}` and `{auth}` are hq's provider.json and auth.json.
+OpenCorp's stays after its last use, in seconds; `{connections}` is hq's connections folder.
 
 - The script, and `opencorp hq --check` on HQ's machine, run now and on every visit.
 - While `opencorp hq` runs, anything running as you on this machine can reuse its SSH connections without Duo. A crash or `kill -9` closes the ones it keeps itself within seconds; only if its watcher dies too (`kill -9` of its process group) do they stay while an HQ tab is open, the login node's for {persist_s} s more. A connection your own ssh config shares (ControlMaster and ControlPath) stays as long as its ControlPersist says, as from your terminal.
 - Anything on this machine that can reach the port reaches HQ, though HQ still asks it to sign in (its cookie is SameSite=Strict, and the Host header is checked). So don't run `opencorp hq` on a machine others share, such as a cluster login node: they share 127.0.0.1.
 - Each new node HQ runs on asks you to accept its host key; check it the way your cluster documents.
 - The saved files record the cluster's layout, and backups copy them.
-- {provider} or {auth} holds the model's key or its ChatGPT sign-in.
+- {connections} holds the model's key or its ChatGPT sign-in.
 
 ## LEARN
 

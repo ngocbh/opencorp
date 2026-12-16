@@ -93,11 +93,12 @@ export interface Where {
   readonly credentials?: readonly string[]
 }
 
-/** Paths whose contents are credentials, as globs over a path's folders: `**` is any folders, none included, and
- *  `*` stays inside one name; `except` names files a literal path may name without counting, and `at` is where the
- *  file or folder usually lives, for a read of a folder above it. `$NAME` is a variable that names one. A command
- *  that names one, even a read-only one, asks the owner in every mode and dontAsk refuses it: nothing scrubs what
- *  the model sees, and the SSH-only profile lets ssh read `~/.ssh`.
+/** Paths whose contents are credentials, as globs over a path's folders: `**` is any folders, none included, `*`
+ *  stays inside one name; `except` names files a literal path may name without counting, `inside` a folder in which a
+ *  literal path that stays there doesn't count, and `at` is where the file or folder usually lives, for a read of a
+ *  folder above it. `$NAME` is a variable that names one. A command that names one, even a read-only one, asks the
+ *  owner in every mode and dontAsk refuses it: nothing scrubs what the model sees, and the SSH-only profile lets ssh
+ *  read `~/.ssh`.
  *  - A literal name ending `.pub` never counts.
  *  - In a path, `$…` reads as `*`, and the exemptions hold only when nothing in the path is expanded.
  *  - A glob or expansion counts when a literal part names a credential folder or file (`~/.ssh/*`,
@@ -109,6 +110,7 @@ export interface Where {
 export const CREDENTIALS: readonly {
   readonly path: string
   readonly except?: readonly string[]
+  readonly inside?: string
   readonly at?: string
 }[] = [
   { path: "**/.ssh/**", except: ["known_hosts*", "config", "authorized_keys"], at: "~/.ssh" },
@@ -136,6 +138,11 @@ export const CREDENTIALS: readonly {
   { path: "**/.opencorp/**/provider.json" },
   { path: "**/.opencorp/**/connections/**" },
   { path: "$OPENCORP_HOME" },
+  // Yian's own stores of the owner's model logins, which a harness or the yian command may have saved.
+  { path: "**/.config/yian/auth.json", at: "~/.config/yian/auth.json" },
+  // Any home's, wherever it is; a `.yian` folder inside a memory folder is Yian's memory journal, which holds no login.
+  { path: "**/.yian/**", inside: "memory", at: "~/.yian" },
+  { path: "$YIAN_AUTH_FILE" },
 ]
 /** The folders that hold every home: a read of one reads them all. */
 const HOMES = ["/home/*", "/Users/*", "/root"]
@@ -1967,11 +1974,21 @@ function credentialPath(word: string, cwd?: string, marked: readonly string[] = 
   const known = CREDENTIALS.flatMap(({ at }) => (at ? [at.toLowerCase().split("/")] : []))
   if (rooted && [...known, ...mine].some((folder) => couldMatch(path, [...folder, "**"], false))) return true
   if (mine.some((m) => couldMatch(path, [...m, "**"], true))) return true
-  return CREDENTIALS.some(({ path: pattern, except }) => {
+  return CREDENTIALS.some(({ path: pattern, except, inside }) => {
     if (pattern.startsWith("$")) return word.includes(pattern) || word.includes(`\${${pattern.slice(1)}`)
     if (literal && !/[*?[{]/.test(name) && except?.some((e) => overlap(name, e.toLowerCase()))) return false
-    return couldMatch(path, pattern.toLowerCase().split("/"), true)
+    const parts = pattern.toLowerCase().split("/")
+    if (literal && inside !== undefined && staysInside(path, inside, parts.find((part) => part !== "**")!)) return false
+    return couldMatch(path, parts, true)
   })
+}
+
+/** Whether `path` stays in a folder named `inside`: one of its parts names it, no part before could be `folder`, and
+ *  no `..` after climbs out. */
+function staysInside(path: readonly string[], inside: string, folder: string): boolean {
+  const outer = path.indexOf(inside)
+  if (outer < 0 || path.slice(outer + 1).includes("..")) return false
+  return path.slice(0, outer).every((part) => !overlap(part.replace(/\[[^\]]*\]/g, "?"), folder))
 }
 
 function lower(segments: readonly string[]): string[] {

@@ -172,7 +172,8 @@ test("Run Logs read an ask thread's run as they read the chat's, its flow's fold
     ["__start__", "start"],
     ["answer", "agent"],
   ])
-  const call = await replayed(() => runs.call(askRun!, "answer", 1))
+  // Its first model call is the node's second step: the agent's start records its model config first.
+  const call = await replayed(() => runs.call(askRun!, "answer", 2))
   expect(JSON.stringify(call.request)).toContain("Which db?")
   expect(JSON.stringify(call.reply)).toContain("Postgres.")
   // The folder its flow ran from is the run's code root: gone, the office writes it again from its own copy.

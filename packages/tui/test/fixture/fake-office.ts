@@ -1893,7 +1893,7 @@ export function createFakeOffice(
       ({ params, actor }) => {
         checkManage(actor)
         if (params.name === OFFICE)
-          throw fail(422, "set_up_by_onboard", "office is office/connections/office.json; `opencorp onboard` changes it")
+          throw fail(422, "set_up_by_onboard", "office is the office's own connection; `opencorp onboard` changes it")
         connection(params.name)
         state.connections = state.connections.filter((c) => c.name !== params.name)
         return Response.json({ ok: true })

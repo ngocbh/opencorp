@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { foldRunLog, inspectRun, PoolCommitRecord } from "@ngocbh/yian/run"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
-import { type FakeLLM, LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
+import type { FakeLLM, ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { ChannelClosed, type Frame } from "../../../src/runtime/worker/channel.ts"
 import type { Job, JobInput } from "../../../src/runtime/worker/job.ts"
 import { EXIT_FAILED, EXIT_OK } from "../../../src/runtime/worker/main.ts"
@@ -16,6 +16,7 @@ import {
   lastFrame,
   makeJob,
   makeRegistry,
+  onSaved,
   Pending,
   Recorder,
   recordFrames,
@@ -591,11 +592,10 @@ test("an advance job with advance false only delivers", async () => {
   expect(logPayloads(chat, "node_woken")).toEqual([])
 })
 
-test("a delivery leaves yian's state for an advance with the run's key, so the advance replays nothing", async () => {
-  // Made with no key: yian's state for the waiting run holds none, as a new worker's replay of the log would.
-  const chat = makeJob(base(), "flows/coded.yaml", { inputs: {} })
+test("a delivery leaves yian's state for an advance on the run's connection, so the advance replays nothing", async () => {
+  const keyed = await onSaved(await fakeLlm(), "sk-test-0123456789")
+  const chat = makeJob(base(), "flows/coded.yaml", { inputs: {}, ...keyed })
   expect((await run(chat, new Recorder())).outcome?.status).toBe("waiting")
-  const keyed = { llm_config: { ...LLM_CONFIG, api_key: "sk-test", headers: { "x-team": "a" } } }
   const send = { id: "s1", op: "send", inbox: "messages", event: "hi" } as const
   const delivered = await run(advanceJob(chat, { ...keyed, advance: false, deliver: [send] }), new Recorder())
   expect(delivered.replies).toEqual([{ type: "deliver_reply", id: "s1", seq: expect.any(Number) }])
@@ -756,21 +756,20 @@ test.each([
   expect(fs.readFileSync(chat.log, "utf8")).toBe(before)
 })
 
-test("an advance job sends the key only to the model", async () => {
+test("an advance job sends the key only to the model, never in a frame", async () => {
   const fake = await fakeLlm()
-  const key = "sk-ADV-1"
+  const key = "sk-ADV-1-0123456789"
   const frames = recordFrames()
-  const llm_config = { ...LLM_CONFIG, base_url: `${fake.baseUrl}/v1`, api_key: key }
-  const chat = makeJob(base(), "flows/heard.yaml", { inputs: {}, llm_config })
+  const chat = makeJob(base(), "flows/heard.yaml", { inputs: {}, ...(await onSaved(fake, key)) })
   expect((await run(chat, new Recorder(), { env: {} })).outcome?.status).toBe("waiting")
   fake.script({ content: "ok" })
   const send = { id: "s1", op: "send", inbox: "messages", event: "hi" } as const
   const rec = await run(advanceJob(chat, { deliver: [send] }), new Recorder(), { env: {} })
   expect([rec.outcome?.status, rec.outcome?.output]).toEqual(["succeeded", "ok"])
   expect(fake.authorizations()).toEqual([`Bearer ${key}`])
-  // In process, each start frame is recorded twice: as the office sends it and as the worker reads it.
-  const holding = frames.filter((frame) => frame.includes(key)).map((frame) => JSON.parse(frame).type)
-  expect(holding).toEqual(["start", "start", "start", "start"])
+  // The key stays in the store: no frame, the start frames included, holds it.
+  expect(frames.filter((frame) => frame.includes(key))).toEqual([])
+  expect(frames.some((frame) => JSON.parse(frame).type === "start")).toBe(true)
   expect(fs.readFileSync(chat.log, "utf8")).not.toContain(key)
 })
 

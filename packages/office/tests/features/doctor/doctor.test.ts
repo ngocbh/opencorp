@@ -4,9 +4,9 @@ import fs from "node:fs"
 import http from "node:http"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import type { HqStatus, OfficeInfo } from "@opencorp/protocol"
+import { type HqStatus, OFFICE, type OfficeInfo } from "@opencorp/protocol"
 import { VERSION } from "@opencorp/protocol/version"
-import { AuthStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
+import { ApiKeyCredentials, ConnectionStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { openSqlite } from "@ngocbh/yian/platform"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { Identity, IdentityUnreadable, identityPath, readIdentity, writeIdentity } from "../../../src/runtime/auth/identity.ts"
@@ -18,7 +18,9 @@ import type { Check } from "../../../src/features/doctor/doctor.ts"
 import { Launch, launch } from "../../../src/runtime/service/launch.ts"
 import * as launchd from "../../../src/runtime/service/launchd.ts"
 import { sameProcess, startTime } from "../../../src/util/proc.ts"
-import { SET_UP, setupConnectionFile } from "../../../src/features/setup/onboard.ts"
+import { SET_UP } from "../../../src/features/setup/onboard.ts"
+import { PENDING_PREFIX, PendingLogin, PRICES_FILE, STORE_FILE } from "../../../src/models/connections.ts"
+import type { ConnectionInput } from "../../../src/testing/fake_llm.ts"
 import * as service from "../../../src/runtime/service/service.ts"
 import { installPaths } from "../../../src/runtime/service/programs.ts"
 import * as systemd from "../../../src/runtime/service/systemd.ts"
@@ -46,19 +48,27 @@ import { type FakeClaudeScript, installFakeClaude } from "../../../src/testing/f
 setDefaultTimeout(30_000)
 
 const KEY = "sk-ant-test-0123456789"
-const PROVIDER = { llm_config: { provider: "anthropic", api_key: KEY } }
+/** The office connection most tests save: anthropic's claude-haiku-4-5, which models.dev prices, keyed `KEY`. */
+const PROVIDER: ConnectionInput = {
+  provider: "anthropic",
+  credentials: new ApiKeyCredentials(KEY),
+  model: "claude-haiku-4-5",
+}
 
-/** Saves `provider` as the office's setup connection, making `connections/` private first. */
-async function saveProvider(paths: OfficePaths, provider: object): Promise<void> {
+/** The office's store of connections. */
+const storeFile = (paths: OfficePaths) => path.join(paths.office, "connections", STORE_FILE)
+
+/** Saves `login` as the office's connection `name` (`office`), making `connections/` private first; its id. */
+async function saveProvider(paths: OfficePaths, login: ConnectionInput, name: string = OFFICE): Promise<string> {
   const folder = path.join(paths.office, "connections")
-  fs.mkdirSync(folder, { mode: 0o700 })
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
   fs.chmodSync(folder, 0o700)
-  await writePrivate(setupConnectionFile(paths.office), JSON.stringify(provider))
+  return (await new ConnectionStore(storeFile(paths)).add(name, login)).connection.id
 }
 
 /** An onboarded home under `dir`: private home and office, the Acme company, `provider` if given, and
  *  `install.json` naming `mode`. */
-async function onboarded(dir: string, provider?: object, mode = "launchd"): Promise<OfficePaths> {
+async function onboarded(dir: string, provider?: ConnectionInput, mode = "launchd"): Promise<OfficePaths> {
   const paths = new OfficePaths(path.join(dir, "home"))
   fs.mkdirSync(paths.office, { recursive: true, mode: 0o700 })
   fs.chmodSync(paths.home, 0o700)
@@ -288,12 +298,12 @@ test("the assets folder of the binary is checked beside the home, only when ther
 
 test("an onboarded office that isnt running is only a warning", async () => {
   const dir = tempDir()
-  const paths = await onboarded(dir, { llm_config: { provider: "openai" } })
+  const paths = await onboarded(dir, PROVIDER)
   writeService(dir, paths, present(paths))
   const found = await runChecks(dir, paths)
   const got = byName(found)
   expect(got.company!.status).toBe("ok")
-  expect(got.provider).toEqual({ name: "provider", status: "ok", detail: "openai, yian's own login" })
+  expect(got.provider).toEqual({ name: "provider", status: "ok", detail: "anthropic, key saved" })
   const label = launchd.label(launchFor(dir, paths))
   expect(got.service).toEqual({ name: "service", status: "ok", detail: `launchd: ${label} is loaded` })
   expect(got.home).toEqual({ name: "home", status: "ok", detail: paths.home })
@@ -307,28 +317,57 @@ test("an onboarded office that isnt running is only a warning", async () => {
 
 test("a key whose model has no price warns that its chats count nothing toward a cost cap", async () => {
   const dir = tempDir()
-  const house = { llm_config: { provider: "anthropic", api_key: KEY, model: "house-model" } }
+  const house = { ...PROVIDER, model: "house-model" }
   const paths = await onboarded(dir, house)
   expect(byName(await runChecks(dir, paths)).prices).toEqual({
     name: "prices",
     status: "warn",
     detail:
-      "no price for office's house-model in its connection or models.dev, so its chats count nothing toward a cost " +
-      "cap and show no cost; add its price to the connection's prices",
+      `no price for office's house-model in office/connections/${PRICES_FILE} or models.dev, so its chats count ` +
+      "nothing toward a cost cap and show no cost; add its price there, by the connection's id",
   })
-  const priced = { ...house, prices: { "house-model": { input: 1, output: 2 } } }
-  await writePrivate(setupConnectionFile(paths.office), JSON.stringify(priced))
+  // Its own prices, kept by its id.
+  const id = new ConnectionStore(storeFile(paths)).require(OFFICE).id
+  const prices = path.join(paths.office, "connections", PRICES_FILE)
+  await writePrivate(prices, JSON.stringify({ [id]: { "house-model": { input: 1, output: 2 } } }))
   expect(byName(await runChecks(dir, paths)).prices).toBeUndefined()
-  const listed = { llm_config: { ...house.llm_config, model: "claude-haiku-4-5" } }
-  await writePrivate(setupConnectionFile(paths.office), JSON.stringify(listed))
+  fs.rmSync(prices)
+  await saveProvider(paths, { ...house, model: "claude-haiku-4-5" })
   expect(byName(await runChecks(dir, paths)).prices).toBeUndefined()
+})
+
+/** A sign-in a crash left unfinished in the connections folder `dir`: a folder of its own holding a store with a key,
+ *  whose lock no one holds. Its folder. */
+async function crashedSignIn(dir: string): Promise<string> {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const folder = fs.mkdtempSync(path.join(dir, PENDING_PREFIX))
+  await new ConnectionStore(path.join(folder, STORE_FILE)).add("lan", PROVIDER)
+  return folder
+}
+
+test("sign-ins a crash left unfinished, the office's and hq's, are named as safe to delete; one in progress isn't", async () => {
+  const dir = tempDir()
+  const paths = await onboarded(dir, PROVIDER)
+  const office = path.join(paths.office, "connections")
+  expect(byName(await runChecks(dir, paths))["unfinished sign-ins"]).toBeUndefined()
+  const left = [await crashedSignIn(office), await crashedSignIn(path.join(paths.home, "hq", "connections"))]
+  const live = await PendingLogin.create(PROVIDER, "kai", office)
+  onTestFinished(() => live.remove())
+  const got = byName(await runChecks(dir, paths))
+  expect(got["unfinished sign-ins"]).toEqual({
+    name: "unfinished sign-ins",
+    status: "warn",
+    detail:
+      `${left.join(", ")} hold sign-ins that never finished, each with its key or tokens; they're safe to delete, and ` +
+      "the office, or `opencorp hq` for hq's, removes them when it starts",
+  })
+  expect(got.connections!.status).toBe("ok")
 })
 
 test("a subscription whose model has no price doesn't warn: it pays nothing and only loses its estimate", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir, PROVIDER)
-  const subscription = { method: "subscription", llm_config: { provider: "openai", model: "gpt-sub" } }
-  await writePrivate(path.join(paths.office, "connections", "chatgpt.json"), JSON.stringify(subscription))
+  await saveProvider(paths, { provider: "openai", credentials: tokens(3600), model: "gpt-sub" }, "chatgpt")
   const got = byName(await runChecks(dir, paths))
   expect(got.connections?.status).toBe("ok")
   expect(got.prices).toBeUndefined()
@@ -562,13 +601,15 @@ test("a locked office that doesnt answer gets the stop to top up advice", async 
   expect(unchecked.company!.detail).toContain("`opencorp onboard` adds")
 })
 
-test("a provider others can read fails without showing it", async () => {
+test("a store others can read fails without showing it", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir, PROVIDER)
-  fs.chmodSync(setupConnectionFile(paths.office), 0o644)
+  fs.chmodSync(storeFile(paths), 0o644)
   const got = byName(await runChecks(dir, paths))
   expect(got.provider!.status).toBe("fail")
-  expect(got.provider!.detail).toContain("0600")
+  expect(got.provider!.detail).toContain("chmod 600")
+  expect(got.provider!.detail).toEndWith("then add your keys again and sign in to ChatGPT again")
+  expect(got.logins).toBeUndefined()
   expect(keyShown(got)).toBe(false)
 })
 
@@ -583,13 +624,12 @@ test("connections others can read fail without showing them", async () => {
     status: "ok",
     detail: `${folder} is private`,
   })
-  await writePrivate(path.join(folder, "second.json"), JSON.stringify(PROVIDER))
-  fs.chmodSync(path.join(folder, "second.json"), 0o640)
+  fs.chmodSync(storeFile(paths), 0o640)
   let got = byName(await runChecks(dir, paths))
   expect(got.connections).toEqual({
     name: "connections",
     status: "fail",
-    detail: `second.json in ${folder} must be private to its owner (mode 0600)`,
+    detail: `${STORE_FILE} in ${folder} must be private to its owner (mode 0600)`,
   })
   fs.chmodSync(folder, 0o750)
   got = byName(await runChecks(dir, paths))
@@ -601,19 +641,19 @@ test("a symlinked connection is called a symlink, not a loose mode or an errno",
   const dir = tempDir()
   const paths = await onboarded(dir, PROVIDER)
   const folder = path.join(paths.office, "connections")
-  const file = setupConnectionFile(paths.office)
+  const file = storeFile(paths)
   const target = path.join(dir, "elsewhere.json")
-  fs.writeFileSync(target, JSON.stringify(PROVIDER), { mode: 0o600 })
+  fs.copyFileSync(file, target)
   fs.rmSync(file)
   fs.symlinkSync(target, file)
   const found = await runChecks(dir, paths)
   const got = byName(found)
   expect(got.provider!.status).toBe("fail")
-  expect(got.provider!.detail).toContain("is a symlink, not a regular file")
+  expect(got.provider!.detail).toContain("not a symbolic link")
   expect(got.connections).toEqual({
     name: "connections",
     status: "fail",
-    detail: `office.json in ${folder} must be a regular file, not a symlink`,
+    detail: `${STORE_FILE} in ${folder} must be a regular file, not a symlink`,
   })
   for (const c of [got.provider!, got.connections!]) expect(c.detail).not.toContain("ELOOP")
   expect(doctor.report(found)).not.toContain(KEY)
@@ -631,7 +671,7 @@ test("a FIFO in connections must be a regular file, and loose modes are named ap
     detail: `pipe.json in ${folder} must be a regular file`,
   })
   fs.rmSync(path.join(folder, "pipe.json"))
-  fs.symlinkSync(setupConnectionFile(paths.office), path.join(folder, "link.json"))
+  fs.symlinkSync(storeFile(paths), path.join(folder, "link.json"))
   fs.writeFileSync(path.join(folder, "open.json"), "{}", { mode: 0o644 })
   got = byName(await runChecks(dir, paths))
   expect(got.connections!.detail).toBe(
@@ -682,12 +722,13 @@ test("a home or office that is a regular file is reported not thrown", async () 
 
 test("runs and sessions folders that dont exist yet are ok", async () => {
   const dir = tempDir()
-  const paths = await onboarded(dir, { llm_config: { provider: "openai" } })
+  const paths = await onboarded(dir, PROVIDER)
   const found = await runChecks(dir, paths)
   const got = byName(found)
   expect(got.runs).toEqual({ name: "runs", status: "ok", detail: `${paths.runs} doesn't exist yet; the office makes it` })
   expect(got.sessions!.status).toBe("ok")
-  expect(found.map((c) => c.name).slice(3, 7)).toEqual(["connections", "runs", "sessions", "service"])
+  const names = found.map((c) => c.name)
+  expect(names.slice(2, 8)).toEqual(["provider", "logins", "connections", "runs", "sessions", "service"])
   expect(doctor.exitCode(found)).toBe(0)
   fs.mkdirSync(paths.runs, { mode: 0o700 })
   expect(byName(await runChecks(dir, paths)).runs).toEqual({ name: "runs", status: "ok", detail: paths.runs })
@@ -830,7 +871,7 @@ test("a connection removed during the check is skipped", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir, PROVIDER)
   const folder = path.join(paths.office, "connections")
-  await writePrivate(path.join(folder, "second.json"), JSON.stringify(PROVIDER))
+  await writePrivate(path.join(folder, "second.json"), "{}")
   // Loose, so only skipping it keeps the line ok.
   fs.chmodSync(path.join(folder, "second.json"), 0o640)
   const vanished = (p: string): fs.Stats => {
@@ -846,123 +887,123 @@ test("a connection removed during the check is skipped", async () => {
   })
 })
 
-test("a lock file in connections is private", async () => {
+test("the store's lock file holds nothing, and is never flagged", async () => {
   const dir = tempDir()
-  const paths = await onboarded(dir, { llm_config: { provider: "anthropic", api_key: KEY, model: "claude-x" } })
+  const paths = await onboarded(dir, PROVIDER)
   const folder = path.join(paths.office, "connections")
+  const lock = `${storeFile(paths)}.lock`
+  expect(fs.lstatSync(lock).isFile()).toBe(true)
+  fs.chmodSync(lock, 0o644)
   const got = byName(await runChecks(dir, paths))
   expect(got.provider!.status).toBe("ok")
-  expect(fs.lstatSync(path.join(folder, ".lock")).isFile()).toBe(true)
   expect(got.connections).toEqual({ name: "connections", status: "ok", detail: `${folder} is private` })
 })
 
-test("a provider whose folder lock isnt private fails", async () => {
+test("a store yian wont read fails without showing the key", async () => {
   const dir = tempDir()
-  const paths = await onboarded(dir, { llm_config: { provider: "anthropic", api_key: KEY, model: "claude-x" } })
-  fs.chmodSync(path.join(paths.office, "connections", ".lock"), 0o644)
-  const got = byName(await runChecks(dir, paths))
-  const file = setupConnectionFile(paths.office)
-  expect(got.provider!.status).toBe("fail")
-  expect(got.provider!.detail).toStartWith(`can't read ${file}: `)
-  expect(got.provider!.detail).toContain("not private")
-  expect(keyShown(got)).toBe(false)
-})
-
-test("a provider composer wont take fails without showing the key", async () => {
-  const dir = tempDir()
-  const paths = await onboarded(dir, { llm_config: { provider: "anthropic", api_key: KEY, [KEY]: 1 } })
+  const paths = await onboarded(dir, PROVIDER)
+  const file = storeFile(paths)
+  await writePrivate(file, fs.readFileSync(file, "utf8").replace("{", `{"${KEY}": 1,`))
   const got = byName(await runChecks(dir, paths))
   expect(got.provider!.status).toBe("fail")
-  expect(got.provider!.detail).toContain("extra field")
+  expect(got.provider!.detail).toContain("is malformed")
   expect(keyShown(got)).toBe(false)
 })
 
 test("a saved key is reported but not shown", async () => {
   const dir = tempDir()
-  const paths = await onboarded(dir, { llm_config: { provider: "anthropic", api_key: KEY, model: "claude-x" } })
+  const paths = await onboarded(dir, PROVIDER)
   const got = byName(await runChecks(dir, paths))
   expect(got.provider).toEqual({ name: "provider", status: "ok", detail: "anthropic, key saved" })
+  expect(keyShown(got)).toBe(false)
 })
 
-test("a key with no model warns and names the model onboard saves", async () => {
+test("no office connection warns that onboard asks for one", async () => {
   const dir = tempDir()
-  const paths = await onboarded(dir, PROVIDER)
+  const paths = await onboarded(dir)
   const got = byName(await runChecks(dir, paths))
   expect(got.provider).toEqual({
     name: "provider",
     status: "warn",
-    detail: "anthropic, key saved, but no model, so runs fail; `opencorp onboard` saves claude-sonnet-4-5",
+    detail: "no model connection; `opencorp onboard` asks for one",
   })
-  expect(keyShown(got)).toBe(false)
+  expect(got.logins).toBeUndefined()
 })
 
-test("a key for an endpoint of your own with no model fails", async () => {
+test("each connection is listed with its id, and one on yian's azure provider is named", async () => {
   const dir = tempDir()
-  const paths = await onboarded(dir, {
-    llm_config: { provider: "openai", base_url: "https://llm.example/v1", api_key: KEY },
-  })
-  const got = byName(await runChecks(dir, paths))
-  const file = setupConnectionFile(paths.office)
-  expect(got.provider).toEqual({
-    name: "provider",
-    status: "fail",
+  const paths = await onboarded(dir, PROVIDER)
+  const office = new ConnectionStore(storeFile(paths)).require(OFFICE).id
+  let got = byName(await runChecks(dir, paths))
+  expect(got.logins).toEqual({ name: "logins", status: "ok", detail: `office (anthropic, key saved, ${office})` })
+  const endpoint = "https://acme.openai.azure.com"
+  const azure = await saveProvider(paths, { ...PROVIDER, provider: "azure", endpoint, model: "gpt-5.4" }, "acme")
+  got = byName(await runChecks(dir, paths))
+  expect(got.logins).toEqual({
+    name: "logins",
+    status: "warn",
     detail:
-      `${file}: llm_config.model is missing, and an endpoint of your own has no default model;` +
-      " run `opencorp onboard`",
+      `acme (azure, key saved, ${azure}): Yian's azure provider needs OPENAI_API_VERSION, which the office's runs ` +
+      `aren't given; add it again; office (anthropic, key saved, ${office})`,
   })
   expect(keyShown(got)).toBe(false)
 })
 
-const SUBSCRIBED = { method: "subscription", llm_config: { provider: "openai", model: "gpt-5.5" } }
+test("files an older opencorp left are named, with how to start clean", async () => {
+  const dir = tempDir()
+  const paths = await onboarded(dir, PROVIDER)
+  expect(byName(await runChecks(dir, paths))["old files"]).toBeUndefined()
+  const folder = path.join(paths.office, "connections")
+  for (const name of ["office.json", "office.auth.json", "_default.json"]) await writePrivate(path.join(folder, name), "{}")
+  fs.mkdirSync(path.join(paths.home, "hq"), { mode: 0o700 })
+  await writePrivate(path.join(paths.home, "hq", "auth.json"), "{}")
+  const got = byName(await runChecks(dir, paths))
+  const old = ["_default.json", "office.auth.json", "office.json"].map((name) => path.join(folder, name))
+  expect(got["old files"]).toEqual({
+    name: "old files",
+    status: "warn",
+    detail:
+      `an older OpenCorp left ${[...old, path.join(paths.home, "hq", "auth.json")].join(", ")}, which this one ` +
+      "doesn't read and which may hold keys; re-initialise the office (`opencorp offboard`, then `opencorp init`, " +
+      "or `opencorp onboard --from URL` for a company you pushed), then add your keys again and sign in to ChatGPT again",
+  })
+  // What it reads is fine.
+  expect(got.provider!.status).toBe("ok")
+})
+
 const OFFICE_TOKENS = ["office-access-0123456789", "office-refresh-0123456789", "office-account-0123456789"]
 
-/** Saves the office's ChatGPT sign-in, its token expiring `inSeconds` from now. */
-async function signIn(paths: OfficePaths, inSeconds = 3600): Promise<string> {
-  const auth = path.join(paths.office, "connections", "office.auth.json")
+/** ChatGPT sign-in tokens expiring `inSeconds` from now. */
+function tokens(inSeconds: number): OAuthCredentials {
   const [accessToken, refreshToken, accountId] = OFFICE_TOKENS
-  const creds = new OAuthCredentials({ accessToken, refreshToken, accountId, expiresAt: Date.now() / 1000 + inSeconds })
-  await new AuthStore(auth).save("openai", creds, "gpt-5.5")
-  return auth
+  return new OAuthCredentials({ accessToken, refreshToken, accountId, expiresAt: Date.now() / 1000 + inSeconds })
+}
+
+/** Saves the office's connection as a ChatGPT sign-in, its token expiring `inSeconds` from now. */
+async function signIn(paths: OfficePaths, inSeconds = 3600): Promise<void> {
+  await saveProvider(paths, { provider: "openai", credentials: tokens(inSeconds), model: "gpt-5.5" })
 }
 
 test("an office connection on a ChatGPT subscription reports its sign-in, never its tokens", async () => {
   const dir = tempDir()
-  const paths = await onboarded(dir, SUBSCRIBED)
-  const auth = await signIn(paths)
-  const file = setupConnectionFile(paths.office)
+  const paths = await onboarded(dir)
+  await signIn(paths)
   const shown = (got: Record<string, Check>) => OFFICE_TOKENS.some((t) => JSON.stringify(got).includes(t))
   let got = byName(await runChecks(dir, paths))
-  expect(got.provider).toEqual({ name: "provider", status: "ok", detail: "openai, ChatGPT subscription signed in" })
+  expect(got.provider).toEqual({ name: "provider", status: "ok", detail: "chatgpt, ChatGPT subscription signed in" })
   expect(got.connections!.status).toBe("ok")
   expect(shown(got)).toBe(false)
   // Expired: the next run refreshes it.
-  fs.rmSync(auth)
   await signIn(paths, -60)
   got = byName(await runChecks(dir, paths))
   expect(got.provider).toEqual({
     name: "provider",
     status: "warn",
     detail:
-      "openai, ChatGPT subscription signed in, but its token has expired; the office's next run refreshes it, and" +
+      "chatgpt, ChatGPT subscription signed in, but its token has expired; the office's next run refreshes it, and" +
       " `opencorp onboard` signs in again if OpenAI refuses",
   })
-  // Open to others.
-  fs.chmodSync(auth, 0o644)
-  got = byName(await runChecks(dir, paths))
-  expect(got.provider!.status).toBe("fail")
-  expect(got.provider!.detail).toStartWith(`${file} signs in to a ChatGPT subscription, but its sign-in can't be read: `)
-  expect(got.provider!.detail).toContain("must be private to its owner")
-  expect(got.provider!.detail).toEndWith("; run `opencorp onboard` to sign in again")
-  // Missing.
-  fs.rmSync(auth)
-  got = byName(await runChecks(dir, paths))
-  expect(got.provider).toEqual({
-    name: "provider",
-    status: "fail",
-    detail:
-      `${file} signs in to a ChatGPT subscription, but its sign-in ${auth} is missing;` +
-      " run `opencorp onboard` to sign in again",
-  })
+  expect(got.logins!.status).toBe("warn")
   expect(shown(got)).toBe(false)
 })
 
@@ -2571,7 +2612,7 @@ test("a pidfile that is a symlink or fifo shows no pid and never hangs", async (
 test("a pidfile that is a symlink shows no pid and nothing of its target", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir, PROVIDER)
-  fs.symlinkSync(setupConnectionFile(paths.office), path.join(paths.office, "office.pid"))
+  fs.symlinkSync(storeFile(paths), path.join(paths.office, "office.pid"))
   // With no answer from the office, the pid could come only from the pidfile.
   const found = await runningChecks(dir, paths, "unreachable")
   expect(byName(found).office!.detail).toContain("(pid ?)")

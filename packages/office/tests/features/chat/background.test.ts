@@ -8,11 +8,11 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
-import { isInstrumentNote, type Message } from "@opencorp/protocol"
+import { isInstrumentNote, type Message, OFFICE } from "@opencorp/protocol"
 import { type SessionActor, settlesKeptWork } from "../../../src/features/chat/session_actor.ts"
 import type { HarnessError } from "../../../src/runtime/sessions/state.ts"
-import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
-import { writePrivate } from "../../../src/util/private_files.ts"
+import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
+import type { Price } from "../../../src/models/provider.ts"
 import { waitFor } from "../../helpers.ts"
 import {
   capItem,
@@ -48,7 +48,7 @@ const heading = (shell: string, command: string, exit: number) => `${shell}: \`$
 async function backgroundOffice(
   fake: Awaited<ReturnType<typeof fakeLlm>>,
   connections: Record<string, string> = {},
-  prices: Record<string, unknown> = {},
+  prices: Record<string, Price> = {},
   defaults: Record<string, unknown> = {},
 ) {
   const rules = stringify({ rules: [{ effect: "allow", kind: "command", pattern: "make *" }] })
@@ -1080,11 +1080,11 @@ async function letGo(o: ChatOffice): Promise<{ actor: SessionActor; sid: string 
   return { actor, sid }
 }
 
-/** Changes the key of `o`'s office connection: the next run call can't resume a run on it, and starts a fresh one. */
+/** Saves `o`'s office connection again as another one, under another id: the next run call can't resume a run on
+ *  it, and starts a fresh one. */
 async function rekey(o: ChatOffice, fake: Awaited<ReturnType<typeof fakeLlm>>): Promise<void> {
-  const llm_config = { ...LLM_CONFIG, api_key: "sk-rekeyed" }
-  const officeJson = path.join(o.office.paths.office, "connections", "office.json")
-  await writePrivate(officeJson, JSON.stringify({ llm_config, env: fake.env(), prices: {} }))
+  await o.office.connections.store.remove(OFFICE)
+  await fake.provider({ store: o.office.connections.store.path, apiKey: "sk-rekeyed" })
 }
 
 /** The labels of the calls the model's request `n` (from 1) says won't report back, in order. */

@@ -51,7 +51,7 @@ export interface ApprovalHost {
    *  now (`Terminal.plan`); nothing to decide when it has no terminal or the arguments weren't recorded. */
   planCommand(tool: string, args: Readonly<Record<string, unknown>> | null): CommandPlan
   /** Whether the session's instrument already ran call `callId` (`GateHost.ran`). */
-  ran?(group: string, tool: string, callId: string): boolean | null
+  ran?(group: string, tool: string, callId: string): boolean
   /** Runs held call `callId` once (`release`), `note` kept in the run log; `card`'s answer is consumed once the run
    *  takes it. */
   release(callId: string, note: string | null, card: QuestionRecord | null): Promise<void>
@@ -168,7 +168,7 @@ export class ChatApprovals {
         if (!(error instanceof ProviderError)) throw error
         return { prices: provider.prices, subscription: runsOnSubscription(provider) }
       })
-      return { llm_config: provider.llm_config ?? {}, env: provider.env }
+      return { llm_config: provider.llm_config ?? {}, env: provider.env, store: provider.store }
     }
     const logDir = path.join(o.paths.sessionDir(o.session().id), "checks")
     this.#check = new Check({
@@ -184,7 +184,7 @@ export class ChatApprovals {
       post: (label, job) => host.post(label, job),
       settle: (when) => host.settle(when),
       planCommand: (tool, args) => host.planCommand(tool, args),
-      ran: (group, tool, callId) => host.ran?.(group, tool, callId) ?? null,
+      ran: (group, tool, callId) => host.ran?.(group, tool, callId) ?? false,
       release: (callId, note, card) => host.release(callId, note, card),
       completeCall: (callId, output) => host.completeCall(callId, output),
       completeWithAnswer: (card) => host.completeWithAnswer(card),

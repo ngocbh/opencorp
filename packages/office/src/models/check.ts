@@ -14,7 +14,7 @@ import type { Frame } from "../runtime/worker/channel.ts"
 import { type Job, parseJob, type WorkerEnv } from "../runtime/worker/job.ts"
 import { BaseHandlers } from "../runtime/worker/rpc.ts"
 import { RegistryClosed, type WorkerRegistry, workerEnv } from "../runtime/worker/spawn.ts"
-import { type Connections, summaryId } from "./connections.ts"
+import { type Connections, ownConnections, runConnections } from "./connections.ts"
 import * as models from "./models.ts"
 import { Provider } from "./provider.ts"
 import { mentionsReasoning, withoutSummary, withSummary } from "./summaries.ts"
@@ -49,8 +49,8 @@ class CheckHandlers extends BaseHandlers {
  * Why `provider`'s model doesn't answer a one-word request made as an office run makes it, or null when it answers.
  *
  * Runs a `check` job through `workers` in a fresh folder of its own (removed afterwards, with the worker's log: its
- * stderr is dropped, since yian's errors there could quote the request); the key goes only in the job's
- * `llm_config`. `log` gets the "no result" line, with the exit code only. Rejects as `workers.spawn` does
+ * stderr is dropped, since yian's errors there could quote the request); the job names `provider`'s store and every
+ * connection in it, whose login the worker reads there. `log` gets the "no result" line, with the exit code only. Rejects as `workers.spawn` does
  * (`RegistryClosed` once the office is stopping), and with `RegistryClosed` when the office stop ended the check
  * before it gave a result.
  */
@@ -71,6 +71,8 @@ export async function oneReplyProblem(
       flow: "check_model.yaml",
       log: path.join(dir, "log.jsonl"),
       llm_config: provider.llm_config,
+      connections: provider.store,
+      allow_connections: ownConnections(provider),
     })
     const handlers = new CheckHandlers()
     const worker = await workers.spawn(job, dir, handlers, { env: { ...provider.env } })
@@ -99,11 +101,12 @@ function resultOf(frame: Frame | undefined): string | null {
   return problem === null || typeof problem === "string" ? problem : NO_RESULT
 }
 
-/** The worker's side of a `check` job: why the model in `job.llm_config` doesn't answer, or null when it does. The
- *  run's environment is `env`, the worker's own, which holds the provider env. Rejects with `signal`'s reason once
- *  it aborts. */
+/** The worker's side of a `check` job: why the model in `job.llm_config`, on the connections of `job.connections`,
+ *  doesn't answer, or null when it does. The run's environment is `env`, the worker's own, which holds the provider
+ *  env. Rejects with `signal`'s reason once it aborts. */
 export async function runCheck(job: Job, env: WorkerEnv, signal: AbortSignal): Promise<string | null> {
-  return modelProblem(Provider.parse({ llm_config: job.llm_config }), { env, signal })
+  const provider = Provider.parse({ llm_config: job.llm_config, store: job.connections })
+  return modelProblem(provider, { env, signal, allowConnections: job.allow_connections })
 }
 
 /** Why a provider's model doesn't answer, or null when it does. */
@@ -112,7 +115,7 @@ export type ModelCheck = (provider: Provider) => Promise<string | null>
 /** What the summary checks need of the connections: whether a run asks for a reasoning summary, and the record. */
 export type SummaryConnections = Pick<
   Connections,
-  "asksSummary" | "knowsSummary" | "acceptSummaries" | "refuseSummaries"
+  "asksSummary" | "knowsSummary" | "acceptSummaries" | "refuseSummaries" | "summaryId"
 >
 
 /**
@@ -129,14 +132,14 @@ export function withSummaries(
 ): ModelCheck {
   return async (provider) => {
     const llm = provider.llm_config
-    if (llm === null || !connections.asksSummary(llm)) return check(provider)
-    const { env, prices } = provider
-    const asked = await check(Provider.parse({ llm_config: withSummary(llm), env, prices }))
-    if (asked === null) await connections.acceptSummaries(llm)
+    const store = provider.store ?? undefined
+    if (llm === null || !connections.asksSummary(llm, store)) return check(provider)
+    const asked = await check(Provider.parse({ ...provider.toJSON(), llm_config: withSummary(llm) }))
+    if (asked === null) await connections.acceptSummaries(llm, store)
     if (asked === null || asked === models.TIMED_OUT || !mentionsReasoning(asked)) return asked
     const plain = await check(provider)
     if (plain !== null) return plain
-    await connections.refuseSummaries(llm)
+    await connections.refuseSummaries(llm, store)
     say(
       `The model answers, but its provider refused a reasoning summary (${asked}), ` +
         "so the office asks this model for none.",
@@ -154,7 +157,7 @@ export class SummaryProbe {
   readonly #check: ModelCheck
   readonly #connections: SummaryConnections
   readonly #log: (line: string) => void
-  /** Each model's check, by `summaryId`, made or under way. */
+  /** Each model's check, by `Connections.summaryId`, made or under way. */
   readonly #tried = new Map<string, Promise<void>>()
 
   constructor(check: ModelCheck, connections: SummaryConnections, log: (line: string) => void) {
@@ -172,8 +175,9 @@ export class SummaryProbe {
   async probe(provider: Provider, model: string | null = null): Promise<boolean> {
     if (provider.llm_config === null) return false
     const llm = { ...withoutSummary(provider.llm_config), ...(model === null ? {} : { model }) }
-    if (!this.#connections.asksSummary(llm) || this.#connections.knowsSummary(llm)) return false
-    const id = summaryId(llm)
+    const store = provider.store ?? undefined
+    if (!this.#connections.asksSummary(llm, store) || this.#connections.knowsSummary(llm, store)) return false
+    const id = this.#connections.summaryId(llm, store)
     let tried = this.#tried.get(id)
     if (tried === undefined) this.#tried.set(id, (tried = this.#run(provider, llm)))
     await tried
@@ -184,7 +188,7 @@ export class SummaryProbe {
     const refused = () => this.#log("a model refused a reasoning summary; runs on it ask for none")
     const check = withSummaries(this.#check, this.#connections, refused)
     try {
-      const problem = await check(Provider.parse({ llm_config: llm, env: provider.env, prices: provider.prices }))
+      const problem = await check(Provider.parse({ ...provider.toJSON(), llm_config: llm }))
       // Its text may hold what the provider echoed: only that it didn't answer.
       if (problem !== null) this.#log("a model didn't answer its reasoning summary check; runs on it ask for one")
     } catch (error) {
@@ -206,19 +210,20 @@ export const CHECK_LIMITS: Readonly<Record<string, string>> = Object.freeze({
 })
 
 /** The secrets a run on `provider` in `base` (a worker's env from this process's by default) with `provider.env` on
- *  top may send, as yian lists them now: its key, or the login it would use (the sign-in `YIAN_AUTH_FILE` names, or
- *  yian's own store in the run's `HOME`) read again, so tokens refreshed since are in it. */
+ *  top may send, as yian lists them now: the key or sign-in of its connection, read again from its store, so tokens
+ *  refreshed since are in it. */
 export function providerSecrets(provider: Provider, base?: WorkerEnv): string[] {
   const vars: Record<string, string | undefined> = { ...(base ?? workerEnv(process.env)), ...provider.env }
   const env = (name: string) => (Object.hasOwn(vars, name) ? vars[name] : undefined)
-  return [...callCredentials(provider.llm_config, { env })]
+  return [...callCredentials(provider.llm_config, { env, connections: provider.store ?? false })]
 }
 
 /**
  * Runs `flow` with `provider`'s model as an office run would; resolves its result (null when the run threw), and
  * why it failed (null when it didn't), without the key, the sign-in's tokens or URL credentials. The run's
- * environment is `env` (by default a worker's, from this process's) with `provider.env` on top, then `limits`;
- * `onEvent` sees the run's events as `runFlow`'s does. Rejects with `signal`'s reason once it aborts.
+ * environment is `env` (by default a worker's, from this process's) with `provider.env` on top, then `limits`; its
+ * connections are `provider.store`'s, each allowed unless `allowConnections` names the ones that are; `onEvent` sees
+ * the run's events as `runFlow`'s does. Rejects with `signal`'s reason once it aborts.
  */
 export async function runSetup(
   flow: ComposedFlow,
@@ -231,6 +236,7 @@ export async function runSetup(
     signal,
     limits,
     onEvent,
+    allowConnections,
   }: {
     tools: NonNullable<RunFlowOptions["tools"]>
     context?: unknown
@@ -238,6 +244,7 @@ export async function runSetup(
     signal?: AbortSignal
     limits?: Readonly<Record<string, string>>
     onEvent?: RunFlowOptions["onEvent"]
+    allowConnections?: readonly string[]
   },
 ): Promise<{ result: RunResult | null; message: string | null }> {
   // The run gets the environment office runs get, so it authenticates the way they will: a shell variable the
@@ -252,9 +259,20 @@ export async function runSetup(
   let result: RunResult | null = null
   let message: string | null = null
   try {
+    const own = runConnections(provider)
+    const connections = { ...own, ...(allowConnections === undefined ? {} : { allowConnections }) }
     // No workers: the code nodes, and so the terminal, stay in this process.
     result = await withWarnings(handler, () =>
-      runFlow(flow, inputs, { llmConfig: provider.llm_config, tools, numWorkers: 0, context, env, signal, onEvent }),
+      runFlow(flow, inputs, {
+        llmConfig: provider.llm_config,
+        ...connections,
+        tools,
+        numWorkers: 0,
+        context,
+        env,
+        signal,
+        onEvent,
+      }),
     )
     if (result.status === "failed") message = result.failure?.message ?? "the run failed"
   } catch (error) {
@@ -277,7 +295,12 @@ export async function runSetup(
  *  default base, with `CHECK_LIMITS` on top. Rejects with `signal`'s reason once it aborts. */
 export async function modelProblem(
   provider: Provider,
-  { env, signal, timeoutMs = CHECK_DEADLINE_MS }: { env?: WorkerEnv; signal?: AbortSignal; timeoutMs?: number } = {},
+  {
+    env,
+    signal,
+    timeoutMs = CHECK_DEADLINE_MS,
+    allowConnections,
+  }: { env?: WorkerEnv; signal?: AbortSignal; timeoutMs?: number; allowConnections?: readonly string[] } = {},
 ): Promise<string | null> {
   const flow = await loadFlow(embedded(checkModelYaml).toString("utf8"), {
     sourceLabel: "models/flows/check_model.yaml",
@@ -287,7 +310,13 @@ export async function modelProblem(
   const timer = setTimeout(() => deadline.abort(), timeoutMs)
   const both = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
   try {
-    const { message } = await runSetup(flow, {}, provider, { tools: {}, env, signal: both, limits: CHECK_LIMITS })
+    const { message } = await runSetup(flow, {}, provider, {
+      tools: {},
+      env,
+      signal: both,
+      limits: CHECK_LIMITS,
+      ...(allowConnections === undefined ? {} : { allowConnections }),
+    })
     // The run may end as failed, rather than throw, once its signal aborts.
     signal?.throwIfAborted()
     if (message !== null && deadline.signal.aborted) return models.TIMED_OUT

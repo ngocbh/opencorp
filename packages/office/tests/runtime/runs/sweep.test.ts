@@ -57,6 +57,7 @@ function indexRow(runId: string, status: RunStatus): RunIndexRow {
 function inspection(status: RunStatus): RunInspection {
   return {
     status,
+    stop: null,
     inFlight: [],
     crashedAttempts: new Map(),
     runId: null,

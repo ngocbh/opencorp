@@ -6,6 +6,10 @@ description: "The reasoning summaries the office asks OpenAI models for, the key
 Your employees' chats run on the office's connections: the one `opencorp init` saves, and any you add. This page
 covers what the office asks of a model beyond the connection itself, and how to turn it off.
 
+A run uses only its own connection: the chat's or SOP's, the office's for Auto's check, and HQ's for learning. An
+agent in a flow whose `llm_config` names another connection, or another provider, fails with a reason, so every call
+is priced and capped as the run's.
+
 ## Reasoning summaries
 
 OpenAI shares a model's reasoning only as a summary, and only when a request asks for one. So every run on an OpenAI
@@ -50,24 +54,27 @@ turns reasoning summaries off until it's fixed, and the office log says why.
 ## Prices
 
 A chat's cost, and the cost cap that counts it, come from each model call's tokens at the model's price. The price
-is the connection's own, when its `prices` list the model, else the one [models.dev](https://models.dev) lists for
-the connection's provider. A ChatGPT subscription shows its cost at OpenAI's API price, and no cost cap counts it.
+is the connection's own, when it lists the model, else the one [models.dev](https://models.dev) lists for the
+connection's provider. A ChatGPT subscription shows its cost at OpenAI's API price, and no cost cap counts it.
 
 The office ships a copy of models.dev's prices and, while it runs, refreshes it about once a day into
 `~/.opencorp/office/prices.json`. The refresh is a plain download of models.dev's public catalog and sends nothing
 about you. To turn it off, set `OPENCORP_PRICE_FETCH=0` in the shell you run `opencorp start` or `opencorp restart`
 from; the office then prices from the copy it has.
 
-A connection file in `~/.opencorp/office/connections/` lists its own prices under `prices`, by model, in USD per
-million tokens:
+A connection's own prices are in `~/.opencorp/office/connections/prices.json`, under the connection's id, then by
+model, in USD per million tokens. `opencorp doctor` shows each connection's id.
 
 - `input` and `output`: the prompt's tokens and the reply's.
 - `cache_read` and `cache_write`: the prompt's tokens read from and written to the provider's prompt cache. Without
   them, cached tokens cost as much as `input`.
 
 ```json
-{ "prices": { "claude-sonnet-4-5": { "input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75 } } }
+{ "<connection id>": { "claude-sonnet-4-5": { "input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75 } } }
 ```
+
+Prices given to `opencorp init` or `opencorp onboard` with `--provider-stdin` are saved there. `/connect` takes none:
+add a connection's prices to the file by hand. Removing a connection removes its prices.
 
 A call to a model neither the file nor models.dev lists is unpriced: it counts $0, toward the cost cap too. A chat
 whose calls are all unpriced shows a dash for its cost, and one switched to such a model partway shows what its

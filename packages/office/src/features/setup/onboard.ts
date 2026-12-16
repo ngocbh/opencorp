@@ -6,18 +6,18 @@ import os from "node:os"
 import path from "node:path"
 import type { Readable } from "node:stream"
 import { buffer } from "node:stream/consumers"
-import { isDeepStrictEqual } from "node:util"
-import type { Device } from "@opencorp/protocol"
+import { type Device, OFFICE } from "@opencorp/protocol"
 import {
+  ApiKeyCredentials,
   AuthError,
   type AuthRequest,
-  AuthStore,
-  LLMConfig,
   type OAuthCredentials,
   OpenAIAuth,
+  type SavedConnection,
   SUPPORTED_LLM_PROVIDERS,
-  ValidationError,
+  validateEndpoint,
 } from "@ngocbh/yian/llm_clients"
+import { z } from "zod"
 import { type FileLock, FileLockError, isLocked, sqliteErrorCode, waitForLock } from "@ngocbh/yian/platform"
 import { addDevice, DeviceRefused } from "../../runtime/auth/devices.ts"
 import {
@@ -32,9 +32,17 @@ import {
 import { checkPassword } from "../../runtime/auth/passwords.ts"
 import { newToken, tokenSha256 } from "../../runtime/auth/tokens.ts"
 import { type ModelCheck, withSummaries } from "../../models/check.ts"
-import { AUTH_FILE_ENV, azureBaseUrl, ConnectionFile, Connections, isSubscription } from "../../models/connections.ts"
+import {
+  azureBaseUrl,
+  ConnectionGone,
+  Connections,
+  type Login,
+  PendingLogin,
+  runsOnSubscription,
+  storePath,
+} from "../../models/connections.ts"
 import * as models from "../../models/models.ts"
-import { checkLlmConfig, loadProvider, Provider, ProviderError } from "../../models/provider.ts"
+import { checked, type Price, priceSchema, type Provider, ProviderError } from "../../models/provider.ts"
 import { CompanyGit, CompanyGitError } from "../../company/git.ts"
 import { lint } from "../../company/lint.ts"
 import { type CompanyRepo, loadRepo } from "../../company/loader.ts"
@@ -44,7 +52,7 @@ import { checkSocketPath, makeOfficeDir, OfficeStartError } from "../../util/soc
 import { redactUrls, repr } from "../../util/redact.ts"
 import type { Env } from "../../util/env.ts"
 import { strerror } from "../../util/errors.ts"
-import { checkFolder, PrivateFileError, writePrivate } from "../../util/private_files.ts"
+import { PrivateFileError } from "../../util/private_files.ts"
 import { plainAuthError } from "../../runtime/worker/rpc.ts"
 import { shQuote } from "../../runtime/service/fallback.ts"
 import {
@@ -90,73 +98,85 @@ function errnoCode(error: unknown): unknown {
   return (error as NodeJS.ErrnoException | null)?.code
 }
 
-/** The most characters `llm_config.api_key` may have. Servers cap a request's headers at 8-16 KiB in all, so a
- *  longer key can't be sent, and the scrubbers build a pattern from each form of the key that grows with it. */
+/** The most characters a key may have. Servers cap a request's headers at 8-16 KiB in all, so a longer key can't be
+ *  sent, and the scrubbers build a pattern from each form of the key that grows with it. */
 export const MAX_KEY_CHARS = 16384
 
-/** Valid HTTP header text: printable ASCII with inner spaces only, as yian's `checkHeaderValue`
- *  (`src/llm/auth.ts`) checks a key when it sends it. */
-const HEADER_TEXT = /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/
+/** A key Yian takes: printable ASCII with no spaces, as its `ApiKeyCredentials` checks one. */
+const KEY_TEXT = /^[\x21-\x7e]+$/
 
-/** `data` as a provider (`parse` checks its fields; `Provider.parse` by default) whose `llm_config` yian accepts and
- *  whose key can be sent as a header; throws `OnboardError`, whose message never holds a value from `data`. */
-export function checkProvider(data: unknown, parse: (data: unknown) => Provider = Provider.parse): Provider {
-  let provider: Provider
+/** What `opencorp init --provider-stdin` reads: the provider, its model, key and endpoint, and the connection's own
+ *  prices. `azure` names an Azure OpenAI resource or its endpoint, called as openai at its v1 endpoint. */
+const inputSchema = z.strictObject({
+  provider: z.string().min(1),
+  model: z.string().min(1).optional(),
+  api_key: z.string().min(1).optional(),
+  endpoint: z.string().min(1).optional(),
+  prices: z.record(z.string(), priceSchema).default(() => ({})),
+})
+
+/** A login to save as the office's connection, and its own prices. */
+export interface ProviderInput {
+  login: Login
+  prices: Record<string, Price>
+}
+
+/** Throws `OnboardError` unless Yian takes `key` as a key; the message never holds it. */
+export function checkKey(key: string, field = "api_key"): void {
+  // Length first: a huge key is refused without a regex test.
+  if (key.length > MAX_KEY_CHARS) throw new OnboardError(`${field} is too long (at most ${MAX_KEY_CHARS} characters)`)
+  if (!KEY_TEXT.test(key)) throw new OnboardError(`${field} must be printable ASCII with no spaces`)
+}
+
+/** Throws `OnboardError` unless Yian takes `model` as a model's name, as it takes a key: printable ASCII, no spaces. */
+export function checkModel(model: string): void {
+  if (!KEY_TEXT.test(model)) throw new OnboardError("model must be printable ASCII with no spaces")
+}
+
+/** Throws `OnboardError` unless `provider` is one OpenCorp signs in to (Yian's `SUPPORTED_LLM_PROVIDERS`), named as
+ *  Yian names it. */
+export function checkProvider(provider: string): void {
+  if (!(SUPPORTED_LLM_PROVIDERS as readonly string[]).includes(provider)) {
+    throw new OnboardError(`provider must be one of: ${SUPPORTED_LLM_PROVIDERS.join(", ")}`)
+  }
+}
+
+/**
+ * `data`, the provider on stdin, as a login and its prices: a key for every provider but `ollama` and `vllm`, which
+ * take none, and the provider's default model when it has one and `data` names none. Yian checks the rest when the
+ * login is saved. Throws `OnboardError`, whose message never holds a value from `data`.
+ */
+export function checkInput(data: unknown): ProviderInput {
+  let input: z.output<typeof inputSchema>
   try {
-    provider = parse(data)
+    input = checked(inputSchema, data)
   } catch (error) {
     if (error instanceof ProviderError) throw new OnboardError(`the provider isn't valid: ${error.message}`)
     throw error
   }
-  const llm = provider.llm_config ?? {}
-  // Before yian's check, which refuses a key with a control character in words of its own.
-  const key = llm.api_key
-  if (typeof key === "string") {
-    // Length first: a huge key is refused without a regex test.
-    if (key.length > MAX_KEY_CHARS) {
-      throw new OnboardError(`llm_config.api_key is too long (at most ${MAX_KEY_CHARS} characters)`)
-    }
-    if (!HEADER_TEXT.test(key)) {
-      throw new OnboardError("llm_config.api_key must be printable ASCII with no leading or trailing spaces")
-    }
+  const { provider, api_key: key, prices } = input
+  checkProvider(provider)
+  if (input.model !== undefined) checkModel(input.model)
+  if (key !== undefined) checkKey(key)
+  else if (!models.KEYLESS.includes(provider)) throw new OnboardError(`api_key is missing; ${provider} needs a key`)
+  let endpoint = input.endpoint ?? null
+  let named = provider
+  if (provider === "azure") {
+    if (endpoint === null) throw new OnboardError("endpoint is missing; give the Azure OpenAI resource or its endpoint")
+    if (azureProblem(endpoint) !== null) throw new OnboardError(`endpoint isn't valid: ${azureProblem(endpoint)}`)
+    if (input.model === undefined) throw new OnboardError("model is missing; give the Azure deployment's name")
+    // Yian's azure client needs an API version the office doesn't have; a resource's v1 endpoint takes the openai
+    // client with the key and the deployment as the model.
+    named = "openai"
+    endpoint = azureBaseUrl(endpoint)
   }
-  try {
-    checkLlmConfig(llm)
-  } catch (error) {
-    if (error instanceof ProviderError) throw new OnboardError(error.message)
-    throw error
+  const model = input.model ?? (Object.hasOwn(models.DEFAULT_MODELS, provider) ? models.DEFAULT_MODELS[provider] : null)
+  if (model === null || model === undefined) throw new OnboardError(`model is missing, and ${provider} has no default model`)
+  if (endpoint !== null && input.model === undefined) {
+    throw new OnboardError("model is missing, and an endpoint of your own has no default model")
   }
-  const name = llm.provider
-  // Without a key, runs use the login `yian auth <name>` saved, which names its model.
-  if (
-    typeof name === "string" &&
-    name &&
-    !llm.model &&
-    Object.hasOwn(llm, "api_key") &&
-    !Object.hasOwn(models.DEFAULT_MODELS, name)
-  ) {
-    // Yian finds this out only when a run starts; say so before the provider is saved.
-    throw new OnboardError(`llm_config.model is missing, and ${name} has no default model`)
-  }
-  return provider
-}
-
-/**
- * `provider` naming its default model when it has a key and names none.
- *
- * Yian has no default model. Without a key, runs use `yian auth`'s login, which names one. Throws
- * `OnboardError` when `provider` has a key for an endpoint of the owner's own and names no model, since that
- * endpoint has no default.
- */
-export function withDefaultModel(provider: Provider): Provider {
-  const llm = provider.llm_config ?? {}
-  if (llm.model || !Object.hasOwn(llm, "api_key")) return provider
-  if (Object.hasOwn(llm, "base_url")) {
-    throw new OnboardError("llm_config.model is missing, and an endpoint of your own has no default model")
-  }
-  const name = llm.provider
-  if (typeof name !== "string" || !Object.hasOwn(models.DEFAULT_MODELS, name)) return provider
-  return Provider.parse({ ...dump(provider), llm_config: { ...llm, model: models.DEFAULT_MODELS[name] } })
+  const credentials = key === undefined ? null : new ApiKeyCredentials(key)
+  return { login: { provider: named, credentials, model, endpoint }, prices }
 }
 
 /** The deployments at the Azure OpenAI resource whose v1 endpoint is `baseUrl` that are ready and not embedding
@@ -254,13 +274,9 @@ export async function askDeployment(
 
 /** Why `answer` doesn't name an Azure OpenAI endpoint, or null when it does. */
 function azureProblem(answer: string): string | null {
-  try {
-    new LLMConfig({ provider: "openai", base_url: azureBaseUrl(answer), api_key: "-" })
-  } catch (error) {
-    if (!(error instanceof ValidationError)) throw error
-    return "give the resource name, or its endpoint like https://<resource>.openai.azure.com"
-  }
-  return null
+  return keyedBaseUrl(azureBaseUrl(answer))
+    ? null
+    : "give the resource name, or its endpoint like https://<resource>.openai.azure.com"
 }
 
 /** Why `answer` can't be the company repo URL to clone, or null when it can be (or is empty: there's none yet). The
@@ -295,12 +311,12 @@ function serverUrlProblem(answer: string): string | null {
 /** Why a key can't go to a server at an http URL elsewhere. */
 const KEY_OVER_HTTP = "a key goes only over https, or http to localhost, 127.0.0.1 or ::1"
 
-/** Whether yian takes `url` as a `base_url` that a key may be sent to. */
+/** Whether yian takes `url` as an endpoint that a key may be sent to. */
 function keyedBaseUrl(url: string): boolean {
   try {
-    new LLMConfig({ provider: "openai", base_url: url, api_key: "-" })
+    validateEndpoint(url)
   } catch (error) {
-    if (!(error instanceof ValidationError)) throw error
+    if (!(error instanceof RangeError)) throw error
     return false
   }
   return true
@@ -308,11 +324,11 @@ function keyedBaseUrl(url: string): boolean {
 
 /** Why a key can't be sent to the server at `url` (empty: the one on this machine), or null when it can. */
 function keyProblem(url: string): string | null {
-  // Yian's rule for where a key may be sent, which it applies to llm_config.base_url; VLLM_BASE_URL is used as
-  // written, so it is applied here.
+  // Yian's rule for where a key may be sent, which it applies when the connection is saved; asked here, so the
+  // owner can type the URL again.
   if (!url || keyedBaseUrl(url)) return null
   if (url.startsWith("http:") && keyedBaseUrl(`https:${url.slice("http:".length)}`)) return KEY_OVER_HTTP
-  return "yian sends a key only to a lowercase ASCII URL whose host has no underscore"
+  return "yian won't send a key to that URL"
 }
 
 /** The key for provider `name`, read without echo; empty only when not `required`, and `last` for an empty answer
@@ -321,8 +337,7 @@ async function askKey(prompter: Prompter, name: string, required: boolean, last 
   let question: string
   if (last) question = `${name} API key (empty keeps the one you just typed; not shown)`
   else if (required) question = `${name} API key (not shown)`
-  else if (models.KEYLESS.includes(name)) question = `${name} API key (empty for none; not shown)`
-  else question = `${name} API key (empty to use \`yian auth ${name}\`; not shown)`
+  else question = `${name} API key (empty for none; not shown)`
   for (let i = 0; i < TRIES; i++) {
     let key: string
     try {
@@ -333,6 +348,10 @@ async function askKey(prompter: Prompter, name: string, required: boolean, last 
         "there is no terminal to read the key without echo; pass the provider with --provider-stdin instead",
       )
     }
+    if (key && (key.length > MAX_KEY_CHARS || !KEY_TEXT.test(key))) {
+      prompter.say(`That doesn't work: a key is printable ASCII with no spaces, at most ${MAX_KEY_CHARS} characters`)
+      continue
+    }
     if (key || !required) return key
     prompter.say(`That doesn't work: ${name} needs a key`)
   }
@@ -340,7 +359,7 @@ async function askKey(prompter: Prompter, name: string, required: boolean, last 
 }
 
 /** The model for provider `name`, picked from those it lists for `key` (at `baseUrl` when given) when it can be
- *  listed, `last` for an empty answer; empty, without a key, for the model of yian's own login. */
+ *  listed, `last` for an empty answer. */
 export async function askModel(
   prompter: Prompter,
   name: string,
@@ -349,12 +368,6 @@ export async function askModel(
   listers: Listers,
   baseUrl = "",
 ): Promise<string> {
-  if (!key && !models.KEYLESS.includes(name)) {
-    // The runs use yian's own login, which saved its model and which the listing can't use.
-    const login = `the model \`yian auth ${name}\` saved`
-    const picked = await prompter.choose("Model", [login], last || login, true)
-    return picked === login ? "" : picked
-  }
   let listed: string[] = []
   if (prompter.interactive) {
     try {
@@ -378,15 +391,10 @@ export async function askModel(
   )
 }
 
-/** The provider the owner gives, each question defaulting to its answer in `last`, which gets these answers. With
- *  `signIn`, openai asks how it signs in first: a ChatGPT subscription resolves to `Subscribed`, or to null when the
- *  sign-in failed and the owner was told why. */
-async function askProviderData(
-  prompter: Prompter,
-  last: Answers,
-  listers: Listers,
-  signIn?: SignIn,
-): Promise<unknown> {
+/** The login the owner gives, each question defaulting to its answer in `last`, which gets these answers. With
+ *  `signIn`, openai asks how it signs in first: a ChatGPT subscription signs in with a device code, and resolves to
+ *  null when the sign-in failed and the owner was told why. */
+async function askLogin(prompter: Prompter, last: Answers, listers: Listers, signIn?: SignIn): Promise<Login | null> {
   const choices = SUPPORTED_LLM_PROVIDERS.join(", ")
   const name = await askUntil(
     prompter,
@@ -401,14 +409,14 @@ async function askProviderData(
     last.provider = name
   }
   if (name === "azure") {
-    // Yian's azure client reads its endpoint from variables the office doesn't have; a resource's v1 endpoint takes
-    // the openai client with the key and the deployment as the model.
+    // Yian's azure client needs an API version the office doesn't have; a resource's v1 endpoint takes the openai
+    // client with the key and the deployment as the model.
     const question = "Azure OpenAI endpoint or resource name"
     last.endpoint = await askUntil(prompter, question, last.endpoint ?? "", azureProblem)
     last.key = await askKey(prompter, name, true, last.key ?? "")
-    const baseUrl = azureBaseUrl(last.endpoint)
-    last.model = await askDeployment(prompter, baseUrl, last.key, last.model ?? "", listers)
-    return { llm_config: { provider: "openai", base_url: baseUrl, api_key: last.key, model: last.model } }
+    const endpoint = azureBaseUrl(last.endpoint)
+    last.model = await askDeployment(prompter, endpoint, last.key, last.model ?? "", listers)
+    return { provider: "openai", credentials: new ApiKeyCredentials(last.key), model: last.model, endpoint }
   }
   if (name === "openai" && signIn !== undefined) {
     // With no one to watch for a device code, the key, as before.
@@ -419,10 +427,9 @@ async function askProviderData(
     last.method = method
     if (method === SUBSCRIPTION) return subscribe(prompter, last, signIn)
   }
-  const llm: Record<string, string> = { provider: name }
   if (models.KEYLESS.includes(name)) {
-    // The server's URL goes in the env, where yian's client for the provider reads it; the caller's own variable
-    // is never read, so setup works only as the office's runs will.
+    // The server's URL is saved with the connection; the caller's own variables are never read, so setup works only
+    // as the office's runs will.
     for (let i = 0; ; i++) {
       // An empty answer keeps a URL typed before, so the server on this machine is then typed too.
       const question = last.endpoint
@@ -438,18 +445,13 @@ async function askProviderData(
       last.key = ""
       if (i + 1 >= TRIES) throw new OnboardError(problem)
     }
-    if (last.key) llm.api_key = last.key
     last.model = (await askModel(prompter, name, last.model ?? "", last.key, listers, last.endpoint)).trim()
-    if (last.model) llm.model = last.model
-    if (!last.endpoint) return { llm_config: llm }
-    return { llm_config: llm, env: { [models.ENV_BASE_URL[name]!]: last.endpoint } }
+    const credentials = last.key ? new ApiKeyCredentials(last.key) : null
+    return { provider: name, credentials, model: last.model, endpoint: last.endpoint || null }
   }
-  last.key = await askKey(prompter, name, false, last.key ?? "")
-  if (last.key) llm.api_key = last.key
-  else prompter.say(`No key saved; runs will use yian's own login (\`yian auth ${name}\`).`)
+  last.key = await askKey(prompter, name, true, last.key ?? "")
   last.model = (await askModel(prompter, name, last.model ?? "", last.key, listers)).trim()
-  if (last.model) llm.model = last.model
-  return { llm_config: llm }
+  return { provider: name, credentials: new ApiKeyCredentials(last.key), model: last.model, endpoint: null }
 }
 
 /** Asked for openai when the caller keeps a sign-in, and its answers. */
@@ -485,10 +487,8 @@ export function signInRemedy(message: string, remedies: { refused: string; retry
   })
 }
 
-/** Where the picker keeps a ChatGPT subscription's sign-in, and how it signs in. */
+/** How the picker signs in to a ChatGPT subscription. */
 export interface SignIn {
-  /** yian's auth store for the sign-in, in a folder private to this user. */
-  file: string
   /** Makes yian's `OpenAIAuth` (the real one by default). */
   auth?: SubscriptionAuth
   /** Stops a device sign-in while it waits: the owner's Ctrl-C. */
@@ -504,28 +504,10 @@ export function signInLine(url: string, code: string): string {
   )
 }
 
-/** A ChatGPT subscription the owner signed in to: the provider's data, and the sign-in's credentials. */
-class Subscribed {
-  constructor(
-    readonly data: unknown,
-    readonly creds: OAuthCredentials,
-  ) {}
-}
-
 /** Signs in to a ChatGPT subscription with a device code, then asks for one of its models, the first by default;
  *  resolves null when the sign-in failed and the owner was told why. Rejects with `signIn.signal`'s reason once it
- *  aborts, and with `OnboardError` when the sign-in's folder isn't private to this user (checked first, so the owner
- *  never signs in for nothing) or the sign-in failed and there's no one to tell. */
-async function subscribe(prompter: Prompter, last: Answers, signIn: SignIn): Promise<Subscribed | null> {
-  const folder = path.dirname(signIn.file)
-  try {
-    checkFolder(folder, "folder")
-  } catch (error) {
-    if (error instanceof PrivateFileError) throw new OnboardError(`can't keep the sign-in: ${error.message}`)
-    const code = errnoCode(error)
-    if (code === undefined) throw error
-    throw new OnboardError(`can't keep the sign-in in ${folder}: ${code}`)
-  }
+ *  aborts, and with `OnboardError` when the sign-in failed and there's no one to tell. */
+async function subscribe(prompter: Prompter, last: Answers, signIn: SignIn): Promise<Login | null> {
   const signal = signIn.signal ?? new AbortController().signal
   const auth = (signIn.auth ?? OPENAI_AUTH)({ signal })
   let creds: OAuthCredentials
@@ -544,38 +526,38 @@ async function subscribe(prompter: Prompter, last: Answers, signIn: SignIn): Pro
   const fallback = last.model && listed.includes(last.model) ? last.model : listed[0]
   const model = await prompter.choose("Model", listed, fallback)
   last.model = model
-  return new Subscribed({ method: "subscription", llm_config: { provider: "openai", model } }, creds)
+  return { provider: "openai", credentials: creds, model }
 }
 
 /**
- * Whether the subscription sign-in at `file` can be used: null when it can, its tokens refreshed with `auth` first
- * when they expire soon, as a run's first model call would (a fresh token isn't sent anywhere). Else why not, and the
- * owner's fix: setting up the model again when it's missing or can't be read, signing in again when OpenAI refuses it
- * or the refresh moved it to another account. Reads without the lock unless it refreshes. Rejects with `signal`'s
- * reason once it aborts, and with `OnboardError` when the refresh may work later (a lost connection, a 429 or a
- * 5xx), the sign-in kept.
+ * Whether connection `name` of `connections`, a ChatGPT subscription, can be used: null when it can, its tokens
+ * refreshed with `auth` first when they expire soon, as a run's first model call would (a fresh token isn't sent
+ * anywhere). Else why not, and the owner's fix: setting up the model again when it's missing or can't be read,
+ * signing in again when OpenAI refuses it or the refresh moved it to another account. Rejects with `signal`'s reason
+ * once it aborts, and with `OnboardError` when the refresh may work later (a lost connection, a 429 or a 5xx), the
+ * sign-in kept.
  */
 export async function signInProblem(
-  file: string,
+  connections: Connections,
+  name: string,
   auth: SubscriptionAuth = OPENAI_AUTH,
   signal?: AbortSignal,
 ): Promise<{ problem: string; fix: string } | null> {
   const fix = "set up the model again"
-  if (!lexists(file)) return { problem: `its sign-in ${file} is missing`, fix }
-  const store = new AuthStore(file, { signal })
-  let id: string
+  let saved: SavedConnection
   try {
-    const selection = store.selection("openai")
-    if (selection?.method !== "subscription") return { problem: `its sign-in ${file} holds no ChatGPT sign-in`, fix }
-    id = selection.credentialId
+    saved = await connections.get(name)
   } catch (error) {
-    // yian's store says which file and how to fix it, never a value.
-    if (!(error instanceof AuthError)) throw error
+    if (error instanceof ConnectionGone) return { problem: "its sign-in is missing", fix }
+    // Yian's store says which file and how to fix it, never a value.
+    if (!(error instanceof ProviderError)) throw error
     return { problem: `its sign-in can't be read: ${error.message.replace(/\.$/, "")}`, fix }
   }
+  if (saved.method !== "subscription") return { problem: "it holds no ChatGPT sign-in", fix }
   const stop = signal ?? new AbortController().signal
   try {
-    await store.credentials("openai", id, { refresh: (current) => auth({ signal: stop }).refresh(current) })
+    const refresh = (current: OAuthCredentials) => auth({ signal: stop }).refresh(current)
+    await connections.store.credentials(saved.id, { name, refresh, signal: stop })
     return null
   } catch (error) {
     stop.throwIfAborted()
@@ -589,126 +571,39 @@ export async function signInProblem(
       return { problem: `its sign-in refreshed to another ChatGPT account (${why})`, fix: again }
     }
     if (signInRefused(message)) return { problem: `its sign-in has expired or was revoked (${why})`, fix: again }
-    throw new RefreshLater(file, why)
+    throw new RefreshLater(name, why)
   }
 }
 
-/** OpenAI didn't refresh the sign-in at `file` now, `why`: a lost connection, a 429 or a 5xx, which may pass. */
+/** OpenAI didn't refresh the sign-in of connection `connection` now, `why`: a lost connection, a 429 or a 5xx, which
+ *  may pass. */
 export class RefreshLater extends OnboardError {
   override name = "RefreshLater"
 
   constructor(
-    readonly file: string,
+    readonly connection: string,
     readonly why: string,
   ) {
-    super(`OpenAI didn't refresh the ChatGPT sign-in in ${file}: ${why}; try again later`)
+    super(`OpenAI didn't refresh the ChatGPT sign-in of connection '${connection}': ${why}; try again later`)
   }
 }
 
-/** The answers that sign in to subscription `provider` again with Enter at each question: openai, the
- *  subscription, and its model. */
-export function signInAgain(provider: Provider): Answers {
-  const model = provider.llm_config?.model
-  return { provider: "openai", method: SUBSCRIPTION, ...(typeof model === "string" ? { model } : {}) }
+/** The answers that sign in to subscription `saved` again with Enter at each question: openai, the subscription, and
+ *  its model. */
+export function signInAgain(saved: Pick<SavedConnection, "model">): Answers {
+  return { provider: "openai", method: SUBSCRIPTION, model: saved.model }
 }
 
-/** What a run on `provider` gets: a subscription's env also names its sign-in, `file`, in `YIAN_AUTH_FILE`, as a
- *  run on an added subscription connection gets it; any other provider as it is. */
-export function withSignIn(provider: Provider, file: string): Provider {
-  if (!isSubscription(provider)) return provider
-  const { llm_config, env, prices } = provider
-  return Provider.parse({ llm_config, env: { ...env, [AUTH_FILE_ENV]: file }, prices })
-}
-
-/** Removes the sign-in at `file` through yian's own store, under its lock; the lock file stays, and nothing there is
- *  fine. Throws `OnboardError`, whose message names the file, never a token. */
-export async function removeSignIn(file: string): Promise<void> {
+/** `login` saved alone in a store of its own in `connections`' folder, to be checked (`PendingLogin`), as connection
+ *  `office`. Throws `OnboardError` when Yian refuses it or the folder can't be used; the message never holds a value. */
+export async function pendingLogin(connections: Connections, login: Login): Promise<PendingLogin> {
+  connectionsDir(connections)
   try {
-    await new AuthStore(file).delete()
+    return await PendingLogin.create(login, OFFICE, connections.dir)
   } catch (error) {
-    if (!(error instanceof AuthError)) throw error
-    throw new OnboardError(`can't remove the sign-in: ${error.message}`)
-  }
-}
-
-/** Where a new sign-in for `file` waits while its model is checked: beside it, so that taking it is a rename, and a
- *  hard stop during the check leaves the old sign-in, and the provider it was checked with, as they were. */
-export function pendingSignIn(file: string): string {
-  return file.endsWith(".json") ? `${file.slice(0, -".json".length)}.new.json` : `${file}.new`
-}
-
-/** Removes a sign-in waiting for `file` and its lock file, which only a stopped check leaves behind; a symlink is
- *  removed, never followed. Throws `OnboardError`. */
-export function removePendingSignIn(file: string): void {
-  const pending = pendingSignIn(file)
-  for (const leftover of [pending, `${pending}.lock`]) {
-    try {
-      fs.rmSync(leftover, { force: true })
-    } catch (error) {
-      const code = errnoCode(error)
-      if (code === undefined) throw error
-      throw new OnboardError(`can't remove ${leftover}: ${code}`)
-    }
-  }
-}
-
-/** Saves `creds` for `model` (yian's own store, 0600) to wait for `file`, in place of any left there. Throws
- *  `OnboardError`, whose message names the file, never a token. */
-async function saveSignIn(file: string, creds: OAuthCredentials, model: string): Promise<void> {
-  removePendingSignIn(file)
-  try {
-    await new AuthStore(pendingSignIn(file)).save("openai", creds, model)
-  } catch (error) {
-    if (!(error instanceof AuthError)) throw error
-    // yian's store says which file and how to fix it, never a value.
-    throw new OnboardError(`can't save the sign-in: ${error.message}`)
-  }
-}
-
-/** Moves the sign-in waiting for `file` into place. Throws `OnboardError`. */
-function takeSignIn(file: string): void {
-  const pending = pendingSignIn(file)
-  try {
-    fs.renameSync(pending, file)
-  } catch (error) {
-    const code = errnoCode(error)
-    if (code === undefined) throw error
-    throw new OnboardError(`can't move the sign-in to ${file}: ${code}`)
-  }
-  // Its lock guarded the file that is now `file`, which has its own.
-  removePendingSignIn(file)
-}
-
-/** Saves `creds` to wait for `file`, then whether `provider`'s model answers `checkModel` run with that sign-in, as
- *  `answers` checks; the waiting sign-in is removed again unless it does. */
-async function signedInAnswers(
-  prompter: Prompter,
-  provider: Provider,
-  creds: OAuthCredentials,
-  file: string,
-  checkModel: ModelCheck | undefined,
-): Promise<boolean> {
-  await saveSignIn(file, creds, String(provider.llm_config?.model))
-  // Setting up again is how the owner signs in again here.
-  const check = checkModel && (async (p: Provider) => {
-    const problem = await checkModel(p)
-    return problem === null
-      ? null
-      : signInRemedy(problem, { refused: `choose "${SET_UP_AGAIN}"`, retry: `choose "${TRY_AGAIN}"` })
-  })
-  let works: boolean
-  try {
-    works = check === undefined || (await modelAnswers(prompter, withSignIn(provider, pendingSignIn(file)), check))
-  } catch (error) {
-    try {
-      removePendingSignIn(file)
-    } catch {
-      // The error that stopped the check is the one to throw; the next start removes it.
-    }
+    if (error instanceof ProviderError) throw new OnboardError(`the provider isn't valid: ${error.message}`)
     throw error
   }
-  if (!works) removePendingSignIn(file)
-  return works
 }
 
 /** When the model doesn't answer: check the same provider again. */
@@ -734,32 +629,44 @@ export async function modelAnswers(prompter: Prompter, provider: Provider, check
   }
 }
 
-/** Asks for a provider until yian takes it and its model answers `checkModel`, starting from the answers in
- *  `last`; only Ctrl-C or the input ending stops it. With `signIn`, a ChatGPT subscription's sign-in is saved to wait
- *  beside `signIn.file` (`pendingSignIn`) and the model checked with it; it stays only once the model answers. */
-async function workingProvider(
+/** Asks for a login until yian takes it and its model answers `checkModel`, starting from the answers in `last`; only
+ *  Ctrl-C or the input ending stops it. Each login is checked saved alone in a store of its own, which it resolves to;
+ *  the caller saves it and removes it. */
+async function workingLogin(
+  connections: Connections,
   prompter: Prompter,
   checkModel: ModelCheck | undefined,
   last: Answers,
   listers: Listers,
   signIn?: SignIn,
-): Promise<Provider> {
+): Promise<PendingLogin> {
+  // Setting up again is how the owner signs in again here.
+  const check =
+    checkModel &&
+    (async (p: Provider) => {
+      const problem = await checkModel(p)
+      if (problem === null || !runsOnSubscription(p)) return problem
+      return signInRemedy(problem, { refused: `choose "${SET_UP_AGAIN}"`, retry: `choose "${TRY_AGAIN}"` })
+    })
   for (;;) {
-    const data = await askProviderData(prompter, last, listers, signIn)
+    const login = await askLogin(prompter, last, listers, signIn)
     // The sign-in failed, and the owner was told why.
-    if (data === null) continue
-    const subscribed = data instanceof Subscribed ? data : undefined
-    let provider: Provider
+    if (login === null) continue
+    let pending: PendingLogin
     try {
-      provider = subscribed === undefined ? checkProvider(data) : checkProvider(subscribed.data, ConnectionFile.parse)
+      pending = await pendingLogin(connections, login)
     } catch (error) {
       if (!(error instanceof OnboardError) || !prompter.interactive) throw error
       prompter.say(`That doesn't work: ${error.message}`)
       continue
     }
-    if (subscribed !== undefined) {
-      if (await signedInAnswers(prompter, provider, subscribed.creds, signIn!.file, checkModel)) return provider
-    } else if (checkModel === undefined || (await modelAnswers(prompter, provider, checkModel))) return provider
+    try {
+      if (check === undefined || (await modelAnswers(prompter, pending.provider(), check))) return pending
+    } catch (error) {
+      pending.remove()
+      throw error
+    }
+    pending.remove()
   }
 }
 
@@ -773,29 +680,17 @@ export interface Answers {
   model?: string
 }
 
-/** The office's setup connection: `<office>/connections/office.json`. */
-export function setupConnectionFile(office: string): string {
-  return path.join(office, "connections", "office.json")
-}
-
-/** The sign-in of the office's setup connection on a ChatGPT subscription, as `Connections.authFile("office")` names
- *  it: `office.auth.json` beside it. */
-export function setupSignInFile(office: string): string {
-  return path.join(office, "connections", "office.auth.json")
-}
-
-/** The office's setup connection at `file` (`connections/office.json`; none is an empty provider) as its runs get
- *  it: on a subscription, its env names the sign-in beside it. Rejects with `ProviderError` when it can't be used. */
-export async function setupProvider(file: string): Promise<Provider> {
-  const provider = await loadProvider(file, ConnectionFile.parseOffice)
-  return withSignIn(provider, path.join(path.dirname(file), "office.auth.json"))
+/** The office's own connection (`office`) as its runs get it. Rejects with `ProviderError` when it can't be used, and
+ *  `ConnectionGone` when there is none. */
+export async function setupProvider(connections: Connections): Promise<Provider> {
+  return connections.resolve(OFFICE, null)
 }
 
 /** How `ensureProvider` gets a provider. */
 export interface ProviderOptions {
   /** Lists deployments and models to pick from. */
   listers: Listers
-  /** A provider as JSON, which replaces the saved one. */
+  /** A provider as JSON (`checkInput`), which replaces the saved one. */
   stdin?: Readable
   /** Checks the model answers before the provider is saved. */
   checkModel?: ModelCheck
@@ -805,20 +700,8 @@ export interface ProviderOptions {
   auth?: SubscriptionAuth
 }
 
-/** `provider`'s fields that differ from their defaults, in file order (Python's `model_dump(exclude_defaults)`); a
- *  subscription says so first. */
-function dump(provider: Provider): Record<string, unknown> {
-  const data: Record<string, unknown> = {}
-  if (isSubscription(provider)) data.method = "subscription"
-  if (provider.llm_config !== null) data.llm_config = provider.llm_config
-  if (Object.keys(provider.env).length > 0) data.env = provider.env
-  if (Object.keys(provider.prices).length > 0) data.prices = provider.prices
-  return data
-}
-
-/** Makes `office`'s connections folder, 0700. Throws `OnboardError` when it can't be. */
-function connectionsDir(office: string): void {
-  const connections = new Connections(office)
+/** Makes `connections`' folder, 0700. Throws `OnboardError` when it can't be. */
+function connectionsDir(connections: Connections): void {
   try {
     connections.ensureDir()
   } catch (error) {
@@ -830,98 +713,56 @@ function connectionsDir(office: string): void {
   }
 }
 
-/** Writes `provider` as the office's setup connection, readable only by the owner, and checks it loads back; a key
- *  removes the sign-in of one on a subscription first, so a stop between leaves no unmatched pair. */
-async function saveProvider(office: string, provider: Provider): Promise<void> {
-  connectionsDir(office)
-  if (!isSubscription(provider)) await removeSignIn(setupSignInFile(office))
-  await writeProvider(setupConnectionFile(office), provider)
-}
-
-/** Writes `provider` to `file` (0600, in a folder that must already be private to this user) and checks it loads
- *  back. Throws `OnboardError` when it can't be written or read back; the message never holds the key. */
-export async function writeProvider(file: string, provider: Provider): Promise<void> {
+/** Saves `pending`'s login as `connections`' own connection (`office`), in place of the one there, with `prices` as
+ *  its own. Throws `OnboardError` when the store can't be written; the message never holds the key. */
+async function saveLogin(
+  connections: Connections,
+  pending: PendingLogin,
+  prices: Readonly<Record<string, Price>> = {},
+): Promise<void> {
   try {
-    await writePrivate(file, JSON.stringify(dump(provider), null, 2) + "\n")
+    await connections.addFrom(pending, { name: OFFICE, replace: true, prices })
   } catch (error) {
-    // Their messages hold paths, never the key.
-    if (error instanceof PrivateFileError || error instanceof FileLockError) {
-      throw new OnboardError(`can't write ${file}: ${error.message}`)
-    }
+    // Its message names the store's file, never a value.
+    if (error instanceof ProviderError) throw new OnboardError(`can't save the connection: ${error.message}`)
     const code = errnoCode(error)
     if (code === undefined) throw error
-    throw new OnboardError(`can't write ${file}: ${code}`)
-  }
-  try {
-    await loadProvider(file, isSubscription(provider) ? ConnectionFile.parse : Provider.parse, { missingOk: false })
-  } catch (error) {
-    if (error instanceof FileLockError) throw new OnboardError(`can't read ${file}: ${error.message}`)
-    if (error instanceof ProviderError) throw new OnboardError(error.message)
-    throw error
+    throw new OnboardError(`can't save the connection in ${connections.dir}: ${code}`)
   }
 }
 
-/** Asks the owner for a provider until its model answers `checkModel`, then saves it as the office's setup
- *  connection; openai may sign in to a ChatGPT subscription, its sign-in in `setupSignInFile`, saved as
- *  `askProviderTo` saves one. Each question defaults to its answer in `last`, which gets the new answers. Throws
- *  `OnboardError` when there's no one to ask or a file can't be written; the message never holds the key. */
-export async function askProvider(
-  office: string,
+/** `checkModel` made as runs on `connections` call the model, with a reasoning summary asked (`withSummaries`): a
+ *  refusal of one is recorded among them, and the owner told. */
+function checkingSummaries(
+  connections: Connections,
   prompter: Prompter,
-  options: Omit<ProviderOptions, "stdin">,
-): Promise<void> {
-  // Before the device sign-in, which needs its folder private.
-  connectionsDir(office)
-  await askProviderTo(setupConnectionFile(office), prompter, {
-    ...options,
-    checkModel: checkingSummaries(office, prompter, options.checkModel),
-    signIn: { file: setupSignInFile(office), auth: options.auth },
-  })
-}
-
-/** `checkModel` made as runs on `office`'s connections call the model, with a reasoning summary asked
- *  (`withSummaries`): a refusal of one is recorded among them, and the owner told. */
-function checkingSummaries(office: string, prompter: Prompter, checkModel: ModelCheck | undefined): ModelCheck | undefined {
-  return checkModel && withSummaries(checkModel, new Connections(office), (note) => prompter.say(note))
+  checkModel: ModelCheck | undefined,
+): ModelCheck | undefined {
+  return checkModel && withSummaries(checkModel, connections, (note) => prompter.say(note))
 }
 
 /**
- * Asks the owner with init's picker until the model answers `checkModel`, then writes the provider to `file` (0600; a
- * private folder of this user) and resolves to it. Throws as `askProvider` does.
- *
- * With `signIn`, openai may sign in to a ChatGPT subscription. Its sign-in waits beside `signIn.file` while the model
- * is checked with it, and is removed when the model doesn't answer or the check is stopped. Once the model answers,
- * the sign-in at `signIn.file` is removed, `file` is written, and only then the new sign-in moves to `signIn.file`. A
- * stop at any point so leaves `file` beside the sign-in it was checked with, or beside none, which asks again; the
- * caller removes a sign-in still waiting (`removePendingSignIn`) when it next starts, as this does first. Any other
- * provider removes a sign-in left at `signIn.file`.
+ * Asks the owner with init's picker until the model answers `checkModel`, then saves the login as `connections`' own
+ * connection (`office`), in place of the one there, and resolves to what its runs get. openai may sign in to a ChatGPT
+ * subscription. Each question defaults to its answer in `last`, which gets the new answers. The login is checked in a
+ * store of its own, so nothing is saved before its model answers, and a stop leaves the saved one as it was. Throws
+ * `OnboardError` when there's no one to ask or the store can't be written; the message never holds the key.
  */
-export async function askProviderTo(
-  file: string,
+export async function askProvider(
+  connections: Connections,
   prompter: Prompter,
   options: Omit<ProviderOptions, "stdin"> & { signIn?: SignIn },
 ): Promise<Provider> {
-  const { signIn } = options
-  if (signIn !== undefined) removePendingSignIn(signIn.file)
-  const provider = await workingProvider(prompter, options.checkModel, options.last ?? {}, options.listers, signIn)
-  if (signIn === undefined) {
-    await writeProvider(file, provider)
-    return provider
-  }
-  const subscription = isSubscription(provider)
+  connectionsDir(connections)
+  const checkModel = checkingSummaries(connections, prompter, options.checkModel)
+  const signIn = options.signIn ?? { auth: options.auth }
+  const pending = await workingLogin(connections, prompter, checkModel, options.last ?? {}, options.listers, signIn)
   try {
-    await removeSignIn(signIn.file)
-    await writeProvider(file, provider)
-    if (subscription) takeSignIn(signIn.file)
-  } catch (error) {
-    try {
-      if (subscription) removePendingSignIn(signIn.file)
-    } catch {
-      // The error that stopped the save is the one to throw; the next start removes it.
-    }
-    throw error
+    await saveLogin(connections, pending)
+  } finally {
+    pending.remove()
   }
-  return provider
+  return connections.resolve(OFFICE, null)
 }
 
 /** Whether `file` exists, a symlink included; one that can't be looked at counts as missing (Python's `lexists`). */
@@ -935,49 +776,31 @@ export function lexists(file: string): boolean {
 }
 
 /**
- * Makes sure the office's setup connection holds a usable provider; resolves whether it was written.
+ * Makes sure the office's own connection (`office`, in office/connections) is usable; resolves whether it was saved.
  *
- * A provider on `stdin` (JSON) is checked and replaces the file, so a key can be rotated. Without one, an
- * existing file is checked and kept (written again if it lacks the default model a key needs; on a terminal, one
- * yian can't use is asked for again), and a missing one is asked of the owner, the key read without echo, until
- * its model answers `checkModel`. Nothing is written before the model answers. The key never goes through argv or
- * the environment. `last` is as for `askProvider`.
+ * A provider on `stdin` (JSON, `checkInput`) is checked and replaces the saved one, so a key can be rotated. Without
+ * one, a saved connection is kept (on a subscription, once its sign-in works), and a missing one is asked of the
+ * owner, the key read without echo, until its model answers `checkModel`. Nothing is saved before the model answers.
+ * The key never goes through argv or the environment. `last` is as for `askProvider`.
  *
- * Throws `OnboardError` when the provider isn't usable; the message never holds the key. An existing file is left
- * as it was.
+ * Throws `OnboardError` when the provider isn't usable or the store can't be read; the message never holds the key.
  */
 export async function ensureProvider(office: string, prompter: Prompter, options: ProviderOptions): Promise<boolean> {
-  const file = setupConnectionFile(office)
-  // Left by a check stopped hard: it was never checked.
-  removePendingSignIn(setupSignInFile(office))
+  const connections = new Connections(office)
   if (options.stdin === undefined) {
-    if (lexists(file)) {
-      const again = "fix it or remove it and run `opencorp onboard` again"
-      let subscription: Provider | null = null
-      try {
-        const saved = dump(await loadProvider(file, ConnectionFile.parseOffice, { missingOk: false }))
-        const checked = withDefaultModel(checkProvider(saved, ConnectionFile.parseOffice))
-        if (isSubscription(checked)) subscription = checked
-        else if (isDeepStrictEqual(dump(checked), saved)) return false
-        else {
-          // A file from when yian had a default model gets the one it now needs.
-          await saveProvider(office, checked)
-          return true
-        }
-      } catch (error) {
-        if (error instanceof FileLockError) throw new OnboardError(`can't read ${file}: ${error.message}`)
-        // Its message names the file.
-        if (error instanceof ProviderError) throw new OnboardError(`${error.message}; ${again}`)
-        const code = errnoCode(error)
-        if (code !== undefined) throw new OnboardError(`can't read ${file}: ${code}`)
-        if (!(error instanceof OnboardError)) throw error
-        if (!prompter.interactive) throw new OnboardError(`${file}: ${error.message}; ${again}`)
-        prompter.say(`${file}: ${error.message}; set up the model again.`)
+    let saved: SavedConnection | null = null
+    try {
+      saved = await connections.get(OFFICE)
+    } catch (error) {
+      if (!(error instanceof ProviderError)) throw error
+      // Its message names the store's file.
+      if (!(error instanceof ConnectionGone)) {
+        throw new OnboardError(`${error.message}; fix it, or remove it and run \`opencorp onboard\` again`)
       }
-      // Outside the catch: a refresh that may work later stops onboarding, and the sign-in stays.
-      if (subscription !== null) return keepSubscription(office, prompter, options, subscription)
     }
-    await askProvider(office, prompter, options)
+    if (saved?.method === "subscription") return keepSubscription(connections, prompter, options, saved)
+    if (saved !== null) return false
+    await askProvider(connections, prompter, options)
     return true
   }
   // Outside the try: a read error is the stream's, not bad JSON.
@@ -990,43 +813,46 @@ export async function ensureProvider(office: string, prompter: Prompter, options
     // JSON.parse's message quotes the bad input, which may be a key.
     throw new OnboardError("the provider on stdin is not valid JSON")
   }
-  const provider = withDefaultModel(checkProvider(data))
-  let problem: string | null = null
-  const checkModel = checkingSummaries(office, prompter, options.checkModel)
-  if (checkModel !== undefined) {
-    prompter.say("Checking that the model answers...")
-    problem = await checkModel(provider)
+  const { login, prices } = checkInput(data)
+  const pending = await pendingLogin(connections, login)
+  try {
+    let problem: string | null = null
+    const checkModel = checkingSummaries(connections, prompter, options.checkModel)
+    if (checkModel !== undefined) {
+      prompter.say("Checking that the model answers...")
+      problem = await checkModel(pending.provider())
+    }
+    if (problem !== null) throw new OnboardError(`the model didn't answer: ${problem}`)
+    await saveLogin(connections, pending, prices)
+  } finally {
+    pending.remove()
   }
-  if (problem !== null) throw new OnboardError(`the model didn't answer: ${problem}`)
-  await saveProvider(office, provider)
   return true
 }
 
-/** Keeps the office's subscription `provider` when its sign-in works, or when OpenAI couldn't refresh it now, which
- *  is only said, as the office's runs refresh it themselves (false: nothing written); else says why and asks again,
- *  Enter at each question signing in again (true), or, with no one to ask, throws `OnboardError` saying how. */
+/** Keeps the office's subscription `saved` when its sign-in works, or when OpenAI couldn't refresh it now, which is
+ *  only said, as the office's runs refresh it themselves (false: nothing saved); else says why and asks again, Enter
+ *  at each question signing in again (true), or, with no one to ask, throws `OnboardError` saying how. */
 async function keepSubscription(
-  office: string,
+  connections: Connections,
   prompter: Prompter,
   options: ProviderOptions,
-  provider: Provider,
+  saved: SavedConnection,
 ): Promise<boolean> {
   let found: Awaited<ReturnType<typeof signInProblem>>
   try {
-    found = await signInProblem(setupSignInFile(office), options.auth)
+    found = await signInProblem(connections, OFFICE, options.auth)
   } catch (error) {
     // Onboarding goes on, as an office on a key does offline: the service still gets installed or repaired.
     if (!(error instanceof RefreshLater)) throw error
-    prompter.say(
-      `Couldn't refresh the ChatGPT sign-in in ${error.file} now (${error.why}); the office's runs will try again.`,
-    )
+    prompter.say(`Couldn't refresh the office's ChatGPT sign-in now (${error.why}); the office's runs will try again.`)
     return false
   }
   if (found === null) return false
-  const why = `${setupConnectionFile(office)} signs in to a ChatGPT subscription, but ${found.problem}`
+  const why = `The office's connection signs in to a ChatGPT subscription, but ${found.problem}`
   if (!prompter.interactive) throw new OnboardError(`${why}; run \`opencorp onboard\` in a terminal to sign in again`)
   prompter.say(`${why}; ${found.fix}.`)
-  await askProvider(office, prompter, { ...options, last: Object.assign(options.last ?? {}, signInAgain(provider)) })
+  await askProvider(connections, prompter, { ...options, last: Object.assign(options.last ?? {}, signInAgain(saved)) })
   return true
 }
 
@@ -1494,7 +1320,7 @@ export async function onboardLocked(one: Launch, prompter: Prompter, options: On
     checkModel: options.checkModel,
     auth: options.auth,
   })
-  prompter.say(`Model provider: ${wrote ? "saved to" : "up to date at"} ${setupConnectionFile(one.office)}`)
+  prompter.say(`Model provider: ${wrote ? "saved to" : "up to date at"} ${storePath(one.office)}`)
 
   step(4, "Office", "The office runs as a service, so your agents keep working after this terminal closes.")
   let installed: service.Installed

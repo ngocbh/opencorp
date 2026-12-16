@@ -160,9 +160,8 @@ test("the template ends no session by time and its chats have no loop cap", () =
 test("the template compacts history with yian's compact history flow, its summarizer stopped through a steer inbox", () => {
   const yian = read(fileURLToPath(new URL("../../../../yian/examples/compact_history.yaml", import.meta.url)))
   const ours = read(path.join(ROOT, "shared", "flows", "compact_history.yaml"))
-  // Yian's example, but for `stop`, the summarizer's steer inbox Esc interrupts, a summary cut short keeping the old
-  // summary and every turn, and what the summarizer reads and is told (compact_history.test.ts), which is
-  // ngocbh/yian#2006's: newer than the pinned yian's.
+  // Yian's example, but for `stop`, the summarizer's steer inbox Esc interrupts, and a summary cut short keeping the
+  // old summary and every turn.
   const fold = ours.defs.fold
   expect([ours.input.stop, fold.input.stop, fold.nodes.summarize.steer_inbox, ours.nodes.folded.input.stop]).toEqual([
     "!Inbox(Message)",
@@ -181,10 +180,6 @@ test("the template compacts history with yian's compact history flow, its summar
   delete ours.nodes.folded.input.stop
   fold.nodes.summarize.output = "!str"
   Object.assign(fold.output, { summary: "${summarize.output}", history: "${input.recent}" })
-  const { transcript, summarize } = yian.defs.fold.nodes
-  expect(fold.nodes.transcript.code).not.toBe(transcript.code)
-  fold.nodes.transcript.code = transcript.code
-  fold.nodes.summarize.system_prompt = summarize.system_prompt
   expect(ours).toEqual(yian)
   expect(read(CHAT).uses.compact_history).toBe("compact_history")
 })
@@ -209,9 +204,14 @@ function said(messages: Record<string, any>[]): [string, string][] {
   ])
 }
 
-/** The messages of the `index`th model request. */
+/** The messages of the `index`th model request, each user turn on its own: Yian's vLLM client joins the user turns
+ *  in a row into one message, a blank line between them, and no turn these tests send holds a blank line. */
 function requestMessages(fake: FakeLLM, index: number): Record<string, any>[] {
-  return fake.requests()[index]!.messages as Record<string, any>[]
+  return (fake.requests()[index]!.messages as Record<string, any>[]).flatMap((m) =>
+    m.role === "user" && typeof m.content === "string"
+      ? m.content.split("\n\n").map((content: string) => ({ ...m, content }))
+      : [m],
+  )
 }
 
 test.each([["chat"], ["side_chat"]])("the reply's system prompt holds the profile's recall [%s]", async (name) => {

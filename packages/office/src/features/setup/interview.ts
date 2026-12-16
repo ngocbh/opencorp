@@ -3,6 +3,7 @@
 import path from "node:path"
 import { hashPassword, passwordProblem } from "../../runtime/auth/passwords.ts"
 import { providerSecrets } from "../../models/check.ts"
+import { Connections } from "../../models/connections.ts"
 import type { Provider } from "../../models/provider.ts"
 import { type Draft, fieldProblems } from "../../company/draft.ts"
 import type { BuiltinChat, BuiltinSession, ChatEnd } from "../../runtime/sessions/builtin.ts"
@@ -145,8 +146,8 @@ export type InterviewChat = BuiltinChat<never>
 
 /** What the interview runs on, and what it is told. */
 export interface InterviewOptions {
-  /** The office's setup connection, `connections/office.json`, whose model the interview runs on. */
-  readonly file: string
+  /** The office folder, whose own connection (`office`) the interview runs on. */
+  readonly office: string
   /** Where the interview's sessions go, `<office>/setup`: each in a folder of its own, apart from the daemon's. */
   readonly sessions: string
   /** What the owner gave as flags, and the suggested defaults. */
@@ -169,7 +170,12 @@ export function interviewSession(
     flow: { name: "init", text: embedded(initYaml).toString("utf8") },
     inputs: { known: pyJson(options.facts, true) },
     first: INTERVIEW_FIRST,
-    model: { llm_config: { ...(provider.llm_config ?? {}) }, env: { ...provider.env } },
+    model: {
+      llm_config: { ...(provider.llm_config ?? {}) },
+      env: { ...provider.env },
+      store: provider.store,
+      id: provider.id,
+    },
     folder: path.join(options.sessions, newId()),
     tools: (binding) => ({
       groups: { propose_company: { propose_company: proposeCompanyTool({ proposal, binding }) } },
@@ -188,7 +194,7 @@ export function interviewSession(
  * the model's key or sign-in; and with `ProviderError` when the connection can't be used.
  */
 export async function interview(chat: InterviewChat, options: InterviewOptions): Promise<Draft> {
-  const provider = await setupProvider(options.file)
+  const provider = await setupProvider(new Connections(options.office))
   const proposal = new Proposal()
   // Read at each use: the run's first model call may refresh a subscription's tokens.
   const secrets = () => providerSecrets(provider, workerEnv(options.environ ?? process.env))
