@@ -565,6 +565,27 @@ test("a path the host marks as a credential asks in every mode, like one under ~
   table("auto", [[cmd("cat ~/keys/id"), [], S, READ_ONLY], [cmd("cat ~/keys/id.pub"), [], marked, READ_ONLY]])
 })
 
+test("a read of the user's home asks in every mode, wherever the home is, here, over ssh and typed into ssh", () => {
+  const homes = ["/cluster/u", "/gpfs/lab/home/u"]
+  for (const mode of MODES) {
+    const asks = (reason: string): Decision =>
+      mode === "dontAsk" ? { verdict: "deny", reason: DONT + reason } : { verdict: "ask", reason, rules: [] }
+    for (const home of homes)
+      for (const where of [{ ...W, homes }, { ...S, cwd: "/tmp/t", homes }])
+        table(mode, [
+          [cmd(`cat ${home}/*`), [allow("cat *")], where, asks(`it names a credential path: ${home}/*`)],
+          [cmd(`grep -r x ${home}`), [], where, asks(`it reads a folder that holds credentials: ${home}`)],
+          [cmd(`cd ${home} && tar czf /tmp/b.tgz .`), [], where, asks("it reads a folder that holds credentials: .")],
+          [cmd(`ssh h cat ${home}/*`), [allow("ssh *")], where, asks(`on h: it names a credential path: ${home}/*`)],
+          [{ kind: "input", text: `cat ${home}/*`, into: "ssh h" }, [], where, asks(`it names a credential path: ${home}/*`)],
+        ])
+  }
+  table("auto", [
+    [cmd("cat /gpfs/lab/home/u/p/*.ts && grep -r x /gpfs/lab/home/u/p"), [], { ...W, homes }, READ_ONLY],
+    [cmd("cat *.ts && grep -r x ."), [], { ...W, cwd: "/gpfs/lab/home/u/p", homes }, READ_ONLY],
+  ])
+})
+
 test("a content read through an expansion asks wherever the host marks credentials, and in a line typed into ssh or mosh", () => {
   const through = (word: string): Decision => ({ verdict: "ask", reason: `it reads a path named by an expansion: ${word}`, rules: [] })
   const marked: Where = { ...W, credentials: ["/w/keys/id"] }

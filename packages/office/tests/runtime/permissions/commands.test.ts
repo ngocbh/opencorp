@@ -1312,6 +1312,94 @@ test("a path the host marks as a credential counts like one under ~/.ssh", () =>
   expect(cred("cat ~/keys/id", [])).toBeNull()
 })
 
+/** The user's own home, outside the usual folders, as a host gives it: the path that names it and the one it links to. */
+const HOMES = ["/cluster/u", "/gpfs/lab/home/u"]
+/** `credentialOf`'s first answer for `line` run in `cwd`, the user's homes being `homes`. */
+const homed = (line: string, cwd?: string | null, homes: readonly string[] = HOMES, marked: readonly string[] = [], strict = true) =>
+  readCommand(line).parts.map((p) => credentialOf(p, cwd, marked, strict, homes)).find((r) => r !== null) ?? null
+
+test("the user's own home reads as one under /home does, wherever it is, by its name and by what it links to", () => {
+  // Each line and its folder, with H for the home: what the reader says is the same for every home.
+  const asks: [line: string, cwd?: string][] = [
+    ["cat H/*"], ["cat H//*"], ["cat H/./*"], ["cat H/x/../*"], ["cat H/../u/*"], ["head H/.*/*"], ["cat H/{.netrc,x}"],
+    ["cat H/.n*"], ["cat H/$F"], ["tac < H/.n*"], ["f=H/.n*"], ["grep --file=H/.n* x"], ["cat *", "H"], ["cat ../*", "H/p"],
+    ["cat .n*", "H"], ["grep -r x H"], ["grep -r x H/"], ["grep -r x H/p/.."], ["grep -r x H/.config"], ["tar czf b.tgz H"],
+    ["cp -r H /tmp/b"], ["rsync -a H/ /tmp/b"], ["find H -exec cat {} +"], ["grep -r x", "H"], ["grep -r x ..", "H/p"],
+    ["grep -r x ../..", "H/p/q"], ["cat H/.yian/auth.json"], ["cat H/.ssh/id_x"], ["ssh h cat H/*"], ["ssh h grep -r x H"],
+    ["ssh h 'cd H && tar czf b.tgz .'"],
+  ]
+  const runs: [line: string, cwd?: string][] = [
+    ["ls -la H"], ["du -sh H"], ["cat H/notes"], ["cat H/p/*.ts"], ["cat *.ts", "H/p"], ["grep -r x H/p"], ["grep -r x .", "H/p"],
+    ["tar czf b.tgz H/p/src"], ["grep -r x ../q", "H/p"], ["cat H/.ssh/id_x.pub"], ["cat H/.ssh/config"], ["ssh h cat H/notes"],
+    ["cat H/p/memory/.yian/journal.jsonl"], ["grep -r x $d", "H/p"],
+  ]
+  for (const home of ["/home/u", "/Users/u", ...HOMES]) {
+    const at = (text: string) => text.replaceAll("H", home)
+    const said = ([line, cwd]: [string, string?]) => [at(line), homed(at(line), cwd && at(cwd), HOMES, [], false) !== null]
+    expect(asks.map(said)).toEqual(asks.map(([line]) => [at(line), true]))
+    expect(runs.map(said)).toEqual(runs.map(([line]) => [at(line), false]))
+  }
+})
+
+test("a path that could reach the user's own home from a folder above it counts", () => {
+  const reads = (path: string) => `it reads a folder that holds credentials: ${path}`
+  for (const path of [
+    "/gpfs", "/gpfs/", "/gpfs/lab/home", "/gpfs/lab/home/*", "/gpfs/l*", "/gpfs/*/home/u", "/gpfs/lab/home/[t-v]", "/GPFS/Lab",
+    "/gpfs/lab/home/x/..", "/cluster", "/cluster/?", "/gpfs/lab/home/{t,u}",
+  ])
+    expect([path, homed(`grep -r x ${path}`)]).toEqual([path, reads(path)])
+  // A name in an expansion may be the home's, as under /home, in the workspace sandbox too.
+  for (const path of ["/home/$USER", "/gpfs/lab/home/$USER", "/gpfs/lab/home/${USER}", "/cluster/`id -un`"])
+    expect([path, homed(`tar cf b.tar ${path}`, "/w", HOMES, [], false)]).toEqual([path, reads(path)])
+  for (const path of ["/gpfs/*/home/u/*", "/gpfs/lab/home/*/*", "/gp*/lab/h*/u/.n*", "/cluster/[a-z]/*", "/cluster/$USER/*"])
+    expect([path, homed(`cat ${path}`)]).toEqual([path, `it names a credential path: ${path}`])
+  // Another folder beside it, and a relative path from a folder no one knows, are no home.
+  each(
+    [
+      "grep -r x /gpfs/lab/data", "cat /gpfs/lab/data/*", "cat /gpfs/*/x", "grep -r x /clusters", "cat /cluster/*/p/*",
+      "cat */*/*/*/*/*",
+    ],
+    (line) => homed(line),
+    null,
+  )
+})
+
+test("a path the host marks counts by every name of the user's home", () => {
+  const names = ["~/keys/k1", "/cluster/u/keys/k1", "/gpfs/lab/home/u/keys/k1"]
+  for (const marked of names)
+    for (const path of [...names, "$HOME/keys/k1", "/gpfs/*/home/u/keys/k1"])
+      expect([marked, path, homed(`cat ${path}`, "/w", HOMES, [marked])]).toEqual([
+        marked, path, `it names a credential path: ${path}`,
+      ])
+  each(["cat ~/keys/k2", "cat /cluster/u/keys/k1.pub"], (line) => homed(line, "/w", HOMES, names), null)
+})
+
+test("a home the host gives only adds to what asks, whatever it is", () => {
+  // Each names a credential with no home given. One of these homes is above it or fits its glob, so it reads another
+  // way too.
+  const lines = [
+    "cat /etc/ssh/ssh_host_rsa_key", "cat /*/*/ssh_host_rsa_key", "cat /*/*", "grep -r x /etc", "cat /tmp/krb5cc_1",
+    "grep -r x /", "cat /home/u/*", "grep -r x /home", "cat /root/.netrc", "cat ~/.aws/credentials", "tar cf b /*/u",
+    "ssh h cat /home/u/*", "ssh h grep -r x /root",
+  ]
+  for (const homes of [[], ["/"], ["/etc"], ["/etc/ssh"], ["/tmp"], ["/data/u"], ["/home/u"], ["/root"], [""], ["u"], ["~"]])
+    expect([homes, lines.filter((line) => homed(line, "/w", homes) === null)]).toEqual([homes, []])
+  // One that isn't absolute is no home.
+  for (const homes of [[], [""], ["w"], ["."]])
+    expect([homes, homed("cat w/*", undefined, homes), homed("cat *", "/w", homes), homed("grep -r x p", "/w", homes)]).toEqual([
+      homes, null, null, null,
+    ])
+})
+
+test("over ssh the usual homes count, and so does the user's own when the host gives it", () => {
+  expect(homed("ssh h cat /gpfs/lab/home/u/*")).toBe("on h: it names a credential path: /gpfs/lab/home/u/*")
+  expect(homed("ssh h tar czf - /cluster/u")).toBe("on h: it reads a folder that holds credentials: /cluster/u")
+  for (const homes of [HOMES, []]) {
+    const asks = ["cat ~/*", "cat /home/v/*", "grep -r x /Users", "tar cf - /root", "grep -r x .", "cat /far/v/.ssh/id_x", "grep -r x /"]
+    expect(asks.filter((line) => homed(`ssh h '${line}'`, "/w", homes) === null)).toEqual([])
+  }
+})
+
 test("--files0-from reads a file's contents, for wc and du as for sort", () => {
   const cred = (line: string) => readCommand(line).parts.map((p) => credentialOf(p)).find((r) => r !== null) ?? null
   const through = (word: string) => `it reads a path named by an expansion: ${word}`

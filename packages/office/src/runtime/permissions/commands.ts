@@ -35,6 +35,9 @@
  * `builtin`, `exec`, `env` and the other wrappers is ssh to every check. On the SSH-only profile, where an ssh wrapper
  * comes first on PATH, neither does Auto's check judge a line that changes PATH or runs `hash -p` (`pathChange`).
  *
+ * A home is `/root`, a folder in `/home` or `/Users`, and the user's own wherever it is (`Where.homes`), here and over
+ * ssh.
+ *
  * It can't know what a program does with its files, its config or its input: `git` runs hooks and programs its
  * config names (`core.fsmonitor`, `core.pager`, `diff.external`); a script does what it contains; a remote host has
  * its own rc files and `PATH`; `~/.ssh/config` can name a `ProxyCommand` for a host. In a persistent shell, earlier
@@ -91,6 +94,10 @@ export interface Where {
   /** Paths the host marks as credentials beside `CREDENTIALS`, absolute or from `~`, globs allowed: the identity
    *  files a profile binds outside `~/.ssh`. A read of one asks as a read under `~/.ssh` does. */
   readonly credentials?: readonly string[]
+  /** The home folder of the user whose machine this is, absolute, by each path the host knows: as given and with
+   *  links resolved. It counts as a home beside the usual ones (`HOMES`), here and over ssh, where a cluster often has
+   *  the same home. */
+  readonly homes?: readonly string[]
 }
 
 /** Paths whose contents are credentials, as globs over a path's folders: `**` is any folders, none included, `*`
@@ -144,7 +151,8 @@ export const CREDENTIALS: readonly {
   { path: "**/.yian/**", inside: "memory", at: "~/.yian" },
   { path: "$YIAN_AUTH_FILE" },
 ]
-/** The folders that hold every home: a read of one reads them all. */
+/** Where homes usually are, here and over ssh: `segments` reads each as `~`, and a read of a folder that holds them
+ *  reads them all. The host names the user's own wherever it is (`Where.homes`). */
 const HOMES = ["/home/*", "/Users/*", "/root"]
 
 const set = (names: string) => new Set(names.split(" "))
@@ -615,11 +623,12 @@ export function lineCredential(
   cwd?: string | null,
   marked: readonly string[] = [],
   strict = true,
+  homes: readonly string[] = [],
 ): string | null {
   let folders: (string | null | undefined)[] = [cwd]
   for (const part of parts) {
     for (const folder of folders) {
-      const found = credentialOf(part, folder, marked, strict)
+      const found = credentialOf(part, folder, marked, strict, homes)
       if (found !== null) return found
     }
     const moved = folders.map((folder) => folderAfter(part, folder)).filter((folder) => folder !== false)
@@ -653,12 +662,14 @@ function folderAfter(part: SimpleCommand, cwd: string | null | undefined): strin
  *  host. When `strict` (where credentials are reachable: see `decide`), a content read whose path comes
  *  through an expansion counts too, and, when `cwd` is null (the folder can't be known), a content or recursive read
  *  of a relative path; an ssh remote command is always strict. `cwd` is the folder relative paths start from: when
- *  undefined, a relative path is judged as written. An ssh remote command starts at the remote home. */
+ *  undefined, a relative path is judged as written. An ssh remote command starts at the remote home. `homes` are the
+ *  user's own (`Where.homes`). */
 export function credentialOf(
   part: SimpleCommand,
   cwd?: string | null,
   marked: readonly string[] = [],
   strict = true,
+  homes: readonly string[] = [],
 ): string | null {
   const words = programOf(part)
   const [prog = "", ...args] = words
@@ -672,17 +683,17 @@ export function credentialOf(
   const values = assignmentsOf(part).map((a) => a.slice(a.indexOf("=") + 1))
   const literals = [...own, ...values, ...part.reads, ...part.writes, ...part.data.map((d) => d.text)]
   const from = cwd ?? undefined
-  const named = literals.find((word) => isCredential(word, from, marked))
+  const named = literals.find((word) => isCredential(word, from, marked, homes))
   if (named !== undefined) return `it names a credential path: ${named}`
   const hidden = strict ? throughExpansion(part) : null
   if (hidden !== null) return `it reads a path named by an expansion: ${hidden}`
   const climbs = recursivePaths(part).find(({ path, expanded }) =>
-    holdsCredentials(path, from, marked, strict && expanded))
+    holdsCredentials(path, from, marked, strict && expanded, homes))
   if (climbs !== undefined) return `it reads a folder that holds credentials: ${climbs.path}`
   const lost = strict && cwd === null ? relativeRead(part) : null
   if (lost !== null) return `it reads a relative path where the folder isn't known: ${lost}`
   const remote = ssh ? remoteOf(part) : null
-  const found = remote ? lineCredential(remote.read.parts, "~", marked, true) : null
+  const found = remote ? lineCredential(remote.read.parts, "~", marked, true, homes) : null
   return found === null ? null : `on ${remote!.host}: ${found}`
 }
 
@@ -1940,8 +1951,13 @@ function readOperand(part: SimpleCommand, counts: (path: string, at: number) => 
   }
   return null
 }
-function isCredential(word: string, cwd?: string, marked: readonly string[] = []): boolean {
-  return [word, ...joinedValues(word)].some((path) => credentialPath(path, cwd, marked))
+function isCredential(
+  word: string,
+  cwd: string | undefined,
+  marked: readonly string[],
+  homes: readonly string[],
+): boolean {
+  return [word, ...joinedValues(word)].some((path) => credentialPath(path, cwd, marked, homes))
 }
 
 /** The paths a word may carry joined to an option or a key: `--opt=PATH`, `-oPATH`, `key=PATH`, `@PATH`. */
@@ -1956,11 +1972,21 @@ function joinedValues(word: string): string[] {
 
 /** Whether a path names a credential, in any case: macOS's default filesystem ignores case, and on Linux matching
  *  regardless of case only asks more. */
-function credentialPath(word: string, cwd?: string, marked: readonly string[] = []): boolean {
+function credentialPath(
+  word: string,
+  cwd: string | undefined,
+  marked: readonly string[],
+  homes: readonly string[],
+): boolean {
+  const mine = marked.flatMap((m) => readings(m, homes))
+  return readings(word, homes, cwd).some((path) => namesCredential(word, path, mine))
+}
+
+/** `credentialPath` for one reading of `word`, `path`; `mine` are the readings of the paths the host marks. */
+function namesCredential(word: string, path: readonly string[], mine: readonly (readonly string[])[]): boolean {
   const literal = !word.includes("$")
   const name = word.slice(word.lastIndexOf("/") + 1).toLowerCase()
   if (literal && name.endsWith(".pub")) return false
-  const path = lower(segments(word, cwd))
   // A glob, or an expansion written from `/` or a home, that starts at `/` or a home may reach any credential
   // folder; a relative `$X` alone, an argument like any other, doesn't.
   const open = path.findIndex((segment) => /[*?]/.test(segment))
@@ -1970,7 +1996,6 @@ function credentialPath(word: string, cwd?: string, marked: readonly string[] = 
   const top = start.length === 1 ? start[0] === "" || start[0] === "~" : start.length === 2 && start[0] === "" &&
     (start[1] === "home" || start[1] === "users")
   const rooted = open >= 0 && (globs || written) && top
-  const mine = marked.map((m) => lower(segments(m)))
   const known = CREDENTIALS.flatMap(({ at }) => (at ? [at.toLowerCase().split("/")] : []))
   if (rooted && [...known, ...mine].some((folder) => couldMatch(path, [...folder, "**"], false))) return true
   if (mine.some((m) => couldMatch(path, [...m, "**"], true))) return true
@@ -1994,16 +2019,39 @@ function staysInside(path: readonly string[], inside: string, folder: string): b
 function lower(segments: readonly string[]): string[] {
   return segments.map((s) => s.toLowerCase())
 }
+
+/** The ways to read a path, in lower case: as `segments` gives it, always, then with `~` in place of each of `homes`
+ *  it is or lies in, or could by a glob or an expansion. A home only adds a reading, so it never hides what the path
+ *  names as written. One that isn't absolute counts for nothing. */
+function readings(word: string, homes: readonly string[], cwd?: string, expand = true): string[][] {
+  const path = lower(segments(word, cwd, expand))
+  if (path[0] !== "") return [path]
+  const inside = homes.map((home) => lower(segments(home))).filter((home) => {
+    const start = path.slice(0, home.length).map((name) => (/[$`]/.test(name) ? "*" : name))
+    return home[0] === "" && couldMatch(start, home, false)
+  })
+  return [path, ...inside.map((home) => ["~", ...path.slice(home.length)])]
+}
+
 /** Whether a folder a program reads recursively is a credential folder (`at`, or one the host marks), is under
- *  one, or holds one: `~`, `/`, `/home` or a `..` path that climbs to them; or, when `expanded` (strict and given
- *  by an expansion), any. A relative path with no `cwd` counts only when it climbs. */
-function holdsCredentials(word: string, cwd?: string, marked: readonly string[] = [], expanded = false): boolean {
+ *  one, or holds one: `~`, `/`, `/home`, a folder above one of `homes` or a `..` path that climbs to them; or, when
+ *  `expanded` (strict and given by an expansion), any. A relative path with no `cwd` counts only when it climbs. */
+function holdsCredentials(
+  word: string,
+  cwd: string | undefined,
+  marked: readonly string[],
+  expanded: boolean,
+  homes: readonly string[],
+): boolean {
   if (expanded) return true // its value can't be seen
-  const path = lower(segments(word, cwd, false))
-  if (path[0] !== "" && path[0] !== "~" && cwd === undefined) return path[0] === ".."
-  const below = [...path, "**"]
-  const folders = [...CREDENTIALS.flatMap(({ at }) => (at ? [at] : [])), ...HOMES].map((f) => f.toLowerCase().split("/"))
-  return [...folders, ...marked.map((m) => lower(segments(m)))].some((f) => couldMatch(below, [...f, "**"], false))
+  const paths = readings(word, homes, cwd, false)
+  const top = paths[0]![0]
+  if (top !== "" && top !== "~" && cwd === undefined) return top === ".."
+  const usual = [...CREDENTIALS.flatMap(({ at }) => (at ? [at] : [])), ...HOMES].map((f) => f.toLowerCase().split("/"))
+  const folders = [...usual, ...marked.flatMap((m) => readings(m, homes))].map((f) => [...f, "**"])
+  // A home itself, with no `**`: a project folder in it holds none of its credentials.
+  const ends = [...folders, ...homes.map((home) => lower(segments(home)))]
+  return paths.some((path) => ends.some((f) => couldMatch([...path, "**"], f, false)))
 }
 /** The paths a part reads recursively, file contents and all, with whether an expansion gives each, or none: `grep -r`, `rg`, `diff -r`,
  *  `git diff --no-index`, `tar`, `zip`, `rsync`, `cp -r`, `scp -r`, and `find` running a command with `-exec`. */

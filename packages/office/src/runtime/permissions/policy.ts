@@ -196,7 +196,7 @@ export function decide(action: Action, mode: Mode, rules: readonly Rule[], where
   // asks.
   const remote = into !== null && logsIn(into)
   const strict = where.profile === "ssh" || remote || (where.credentials ?? []).length > 0
-  const credential = lineCredential(parts, cwd, where.credentials, strict)
+  const credential = lineCredential(parts, cwd, where.credentials, strict, where.homes)
   if (credential) return held(credential)
   const owner = parts.map((p) => ownerOnly(p, read.unreadable === null)).find((found) => found !== null)
   if (owner) return held(owner)
