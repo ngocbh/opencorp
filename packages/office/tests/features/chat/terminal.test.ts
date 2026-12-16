@@ -404,6 +404,7 @@ sandboxed("a host list's commands take the session's office proxy route, and End
       const real = proxy.lease(session, grant)
       return {
         route: () => real.route(),
+        onBlocked: (listener) => real.onBlocked(listener),
         release: async () => {
           lease.releases += 1
           await real.release()

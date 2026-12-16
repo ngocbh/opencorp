@@ -93,8 +93,12 @@ test("a name matches itself on any port, or only on its listed port", () => {
   expect(decide(grant, "registry.npmjs.org", 8443)).toEqual({ kind: "resolve", name: "registry.npmjs.org" })
   expect(decide(grant, "REGISTRY.npmjs.org.", 443)).toEqual({ kind: "resolve", name: "registry.npmjs.org" })
   expect(decide(grant, "api.github.com", 443)).toEqual({ kind: "resolve", name: "api.github.com" })
-  expect(decide(grant, "api.github.com", 22)).toEqual({ kind: "refuse", why: "api.github.com:22 is not on the host list" })
-  expect(decide(grant, "github.com", 443)).toEqual({ kind: "refuse", why: "github.com:443 is not on the host list" })
+  expect(decide(grant, "api.github.com", 22)).toEqual({
+    kind: "refuse", target: "api.github.com:22", why: "api.github.com:22 is not on the host list",
+  })
+  expect(decide(grant, "github.com", 443)).toEqual({
+    kind: "refuse", target: "github.com:443", why: "github.com:443 is not on the host list",
+  })
   expect(decide(grant, "evil-registry.npmjs.org", 443).kind).toBe("refuse")
 })
 
@@ -121,8 +125,12 @@ test("an IP target is dialed as written only when the same literal is listed", (
   expect(decide(grant, "::ffff:127.0.0.1", 5432)).toEqual({ kind: "dial", address: "127.0.0.1" })
   expect(decide(grant, "[0:0::1]", 6379)).toEqual({ kind: "dial", address: "::1" })
   expect(decide(grant, "10.0.0.7", 22)).toEqual({ kind: "dial", address: "10.0.0.7" })
-  expect(decide(grant, "127.0.0.1", 5433)).toEqual({ kind: "refuse", why: "127.0.0.1:5433 is not on the host list" })
-  expect(decide(grant, "::1", 5432)).toEqual({ kind: "refuse", why: "[::1]:5432 is not on the host list" })
+  expect(decide(grant, "127.0.0.1", 5433)).toEqual({
+    kind: "refuse", target: "127.0.0.1:5433", why: "127.0.0.1:5433 is not on the host list",
+  })
+  expect(decide(grant, "::1", 5432)).toEqual({
+    kind: "refuse", target: "[::1]:5432", why: "[::1]:5432 is not on the host list",
+  })
   expect(decide(grant, "127.0.0.2", 5432).kind).toBe("refuse")
 })
 
@@ -205,4 +213,23 @@ test("Codex gets each entry without a port as an allowed domain, and an entry wi
     ],
   })
   expect(codexDomains(grantOf([], true))).toEqual({ domains: {}, dropped: [] })
+})
+
+test("a refusal names its target as a list entry would, and names none for a host that isn't a valid name", () => {
+  const grant = grantOf(["registry.npmjs.org"])
+  const target = (host: string, port = 443) => {
+    const verdict = decide(grant, host, port)
+    return verdict.kind === "refuse" ? verdict.target : "let through"
+  }
+  expect(target("GitHub.com.")).toBe("github.com:443")
+  expect(target("localhost", 3000)).toBe("127.0.0.1:3000")
+  expect(target("[0:0::1]", 6379)).toBe("[::1]:6379")
+  expect(target("::ffff:10.0.0.7", 80)).toBe("10.0.0.7:80")
+  // U+212A, the Kelvin sign, lowercases to a plain k.
+  expect(target("\u212aernel.org")).toBe("kernel.org:443")
+  const forged = [
+    "a.com\n[approved]", "a.com\r\n", "a.com\x1b[2J", "a.com\0.b.com", "a.com]", "a b.com", "a.com\u2028x",
+    "\u202emoc.a", "fe80::1%en0", "",
+  ]
+  for (const host of forged) expect([host, target(host)]).toEqual([host, null])
 })

@@ -111,29 +111,33 @@ export function loopbackPorts(grant: HostGrant): readonly number[] {
  *
  *  - `dial`: a listed IP literal: connect to `address` as is, no guard.
  *  - `resolve`: a listed name: resolve it once, then connect only to what `pickAddress` keeps.
- *  - `refuse`: not listed, or not a host name at all; `why` names the host, for the 403 body. */
+ *  - `refuse`: not listed, or not a host name at all. `target` is the refused `host:port` as a list entry would
+ *    name it, so it is safe to show whatever the client sent, or null for no valid host; `why` is the 403 body. */
 export type Verdict =
   | { readonly kind: "dial"; readonly address: string }
   | { readonly kind: "resolve"; readonly name: string }
-  | { readonly kind: "refuse"; readonly why: string }
+  | { readonly kind: "refuse"; readonly target: string | null; readonly why: string }
 
 export function decide(grant: HostGrant, host: string, port: number): Verdict {
   const target = normalHost(host)
-  const refuse: Verdict = { kind: "refuse", why: `${showHost(host)}:${port} is not on the host list` }
+  const refuse = (shown: string): Verdict => {
+    const refused = `${shown}:${port}`
+    return { kind: "refuse", target: refused, why: `${refused} is not on the host list` }
+  }
   const portOk = (rule: HostRule) => rule.port === null || rule.port === port
   const ip = literal(target)
   if (ip !== null)
     return grant.rules.some((rule) => rule.kind === "ip" && rule.address === ip.address && portOk(rule))
       ? { kind: "dial", address: ip.address }
-      : refuse
+      : refuse(ip.family === 6 ? `[${ip.address}]` : ip.address)
   // SOCKS carries any bytes: a resolver may stop at a NUL, so `evil.com\0.github.com` must never match `*.github.com`.
-  if (!isName(target)) return { kind: "refuse", why: "the request names no valid host" }
+  if (!isName(target)) return { kind: "refuse", target: null, why: "the request names no valid host" }
   const listed = grant.rules.some(
     (rule) =>
       portOk(rule) &&
       ((rule.kind === "name" && rule.name === target) || (rule.kind === "suffix" && target.endsWith(rule.suffix))),
   )
-  return listed ? { kind: "resolve", name: target } : refuse
+  return listed ? { kind: "resolve", name: target } : refuse(target)
 }
 
 /** The first of a name's resolved `addresses` the proxy may connect to, or null when none: drops loopback, private,
@@ -276,10 +280,6 @@ function normalHost(host: string): string {
   if (out.startsWith("[") && out.endsWith("]")) out = out.slice(1, -1)
   if (out.endsWith(".") && net.isIP(out) === 0) out = out.slice(0, -1)
   return out === "localhost" ? "127.0.0.1" : out
-}
-
-function showHost(host: string): string {
-  return net.isIP(host) === 6 ? `[${host}]` : host
 }
 
 /** `host` as a canonical IP literal (v6 compressed, a v4-mapped v6 as its v4), or null for a name. */
