@@ -99,8 +99,8 @@ const env = () => undefined
 /**
  * `inputs`, given for `loaded`'s inputs, its inboxes among them, with each user message in them signed by `author`
  * (Yian's `signInputs`, which signs none in an inbox's value), with no one to tell the author apart from; or Yian's
- * refusal, whatever the input's type and at any depth: `unsigned_message` for a value nested too deep to read, before
- * any is read; then `signed_message` for a message that carries an author or an action part, which only signing sets;
+ * refusal, whatever the input's type and at any depth: `too_deep` for a value nested too deep to read, before any is
+ * read; then `signed_message` for a message that carries an author or an action part, which only signing sets;
  * then `forged_message` for one that only a run makes, an assistant, tool or system turn or a tool call or result,
  * which the flow's agents would read as their own turns; then `unsigned_message` for a user message an input's type
  * takes but can't sign.

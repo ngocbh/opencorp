@@ -121,9 +121,9 @@ export function stoppedCalls(run: RunInspection, records: () => Iterable<RunLogE
  * did. Each is at its place in the log, an end's loud and any other's quiet. A note sent and then taken back by a hold
  * is in the records, so it isn't one of these.
  *
- * Yian will list them, with their messages (yian#2012): that list then replaces this read of the records, whose
- * classes yian doesn't export, and these words. The office's interrupts cancel no background call, so it looks for no
- * cancel in an `interrupted` record.
+ * Yian's own `owedNotes` lists none for a run that ended, so it can't replace this read of the records, whose classes
+ * yian doesn't export, and these words. The office's interrupts cancel no background call, so it looks for no cancel in
+ * an `interrupted` record.
  */
 export function owedNotes(entries: Iterable<RunLogEntry>, calls: readonly BackgroundCallInfo[]): Note[] {
   // `held` is a run that ended, whose notes can never go now.
