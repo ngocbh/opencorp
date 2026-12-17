@@ -11,7 +11,7 @@ import { ChatApprovals } from "../../../src/features/chat/approvals.ts"
 import { isPending } from "@ngocbh/yian/tools"
 import type { CheckRunner } from "../../../src/runtime/permissions/classifier.ts"
 import type { CheckInput, Mode } from "../../../src/runtime/permissions/policy.ts"
-import { sessionOption, YES } from "../../../src/runtime/questions/approval.ts"
+import { alwaysOption, sessionOption, YES } from "../../../src/runtime/questions/approval.ts"
 import type { Delivery } from "../../../src/runtime/worker/job.ts"
 import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
 import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
@@ -389,6 +389,146 @@ test("a mode switch while Auto's check runs wins over its verdict: ask makes a c
     result: { output: "Not run: this session doesn't ask (dontAsk mode): no allow rule covers an MCP tool." },
   })
   expect(g.deliveries.filter((d) => d.op === "release")).toEqual([])
+})
+
+/** Commits the company's tool rules: each pattern of `denied` denied, by hand. */
+function commitDeny(g: Awaited<ReturnType<typeof gated>>, ...denied: string[]): void {
+  const company = g.o.office.paths.company
+  const rules = denied.map((pattern) => ({ effect: "deny", kind: "tool", pattern }))
+  fs.writeFileSync(path.join(company, "rules.yaml"), stringify({ rules }))
+  git(company, "commit", "-qam", "rules")
+}
+const READ: ToolSource = { kind: "host", group: "workspace", tool: "read_file" }
+const RUNS = { run: true, note: "read-only" } as const
+const DENIED = { refuse: "Not run: a deny rule: host workspace *." }
+
+test("each call is decided by the rules at HEAD as it is made: one committed since the last call, and one taken out", async () => {
+  const g = await gated("auto")
+  expect(await g.gate(READ, 0)).toEqual(RUNS)
+  commitDeny(g, "host workspace *")
+  expect(await g.gate(READ, 1)).toEqual(DENIED)
+  commitDeny(g)
+  expect(await g.gate(READ, 2)).toEqual(RUNS)
+})
+
+/** Holds the next read of HEAD by `g`'s office; returns what ends it, with the HEAD from before. */
+async function heldRead(g: Awaited<ReturnType<typeof gated>>): Promise<() => void> {
+  const { git: clone } = g.o.office
+  const real = clone.readHead.bind(clone)
+  const old = await real()
+  let finish!: (head: string) => void
+  const held = () => new Promise<string>((resolve) => (finish = resolve))
+  spyOn(clone, "readHead").mockImplementationOnce(held).mockImplementation(real)
+  return () => finish(old)
+}
+
+test("of calls gated at once, those made after a commit are decided by it, and an older read that ends late undoes nothing", async () => {
+  const g = await gated("auto")
+  const finish = await heldRead(g)
+  const first = g.gate(READ, 0)
+  commitDeny(g, "host workspace *")
+  expect(await Promise.all([g.gate(READ, 1), g.gate(READ, 2)])).toEqual([DENIED, DENIED])
+  finish()
+  expect(await first).toEqual(DENIED)
+  expect(await g.gate(READ, 3)).toEqual(DENIED)
+})
+
+/** Makes git fail to read a file of `g`'s company while `on` is true, and HEAD too when `head` is set; counts the
+ *  files asked for. */
+function failing(g: Awaited<ReturnType<typeof gated>>, head = false): { on: boolean; asked: number } {
+  const { git: clone } = g.o.office
+  const at = { on: true, asked: 0 }
+  const [entry, readHead] = [clone.entry.bind(clone), clone.readHead.bind(clone)]
+  spyOn(clone, "entry").mockImplementation(async (file, commit) => {
+    at.asked++
+    if (at.on) throw new Error("EIO")
+    return await entry(file, commit)
+  })
+  if (head) spyOn(clone, "readHead").mockImplementation(async () => (at.on ? Promise.reject(new Error("EIO")) : await readHead()))
+  return at
+}
+const UNREAD = "people/minh/rules.yaml doesn't load: can't be read; rules.yaml doesn't load: can't be read"
+const CLAUDE: ToolSource = { kind: "host", group: "claude", tool: "start" }
+
+test.each([["a rules file", false], ["HEAD", true]])("while git can't read %s, the deny rules last read still refuse and the rest asks; the next decision reads again", async (_what, head) => {
+  const g = await gated("auto", { rules: [["deny", "host codex *"]] })
+  commitDeny(g, "host codex *", "host claude *")
+  const reads = failing(g, head)
+  expect(await g.gate(START, 0)).toEqual({ refuse: "Not run: a deny rule: host codex *." })
+  expect(isPending(await g.gate(CLAUDE, 1))).toBe(true)
+  g.held(1)
+  const card = await waitFor(() => g.card(1), { what: "the card" })
+  expect(card.approval!.reason).toBe(UNREAD)
+  // Read again at the same commit, whose rules it then finds.
+  reads.on = false
+  expect(await g.gate(CLAUDE, 2)).toEqual({ refuse: "Not run: a deny rule: host claude *." })
+  await g.actor.answer(card.id, YES, "option", { by: CEO })
+  expect(await g.delivered("complete", 1)).toMatchObject({ result: { output: "Not run: a deny rule: host claude *." } })
+  expect(g.deliveries.filter((d) => d.op === "release")).toEqual([])
+  // Read well, they are kept for that commit.
+  const { asked } = reads
+  expect(await g.gate(START, 3)).toEqual({ refuse: "Not run: a deny rule: host codex *." })
+  expect(reads.asked).toBe(asked)
+})
+
+test("a call gated as a read failed is decided by the rules once yian holds it, with no card, when git reads them again", async () => {
+  const g = await gated("auto")
+  commitDeny(g, "host claude *")
+  const reads = failing(g)
+  expect(isPending(await g.gate(CLAUDE))).toBe(true)
+  reads.on = false
+  g.held()
+  expect(await g.delivered("complete")).toMatchObject({ result: { output: "Not run: a deny rule: host claude *." } })
+  expect(g.cards()).toEqual([])
+})
+
+test("a rules file that was read but doesn't parse isn't read again at that commit", async () => {
+  const g = await gated("auto")
+  const company = g.o.office.paths.company
+  fs.writeFileSync(path.join(company, "rules.yaml"), "rules: [\n")
+  git(company, "commit", "-qam", "broken")
+  const reads = failing(g)
+  reads.on = false
+  expect(isPending(await g.gate(START, 0))).toBe(true)
+  expect(reads.asked).toBe(2)
+  expect(isPending(await g.gate(START, 1))).toBe(true)
+  expect(reads.asked).toBe(2)
+})
+
+test.each([["saved", true], ["that can't be saved", false]])("a deny rule committed while an always is being saved still refuses its call, with the rule %s", async (_what, saves) => {
+  const g = await gated("ask")
+  expect(isPending(await g.gate(MCP))).toBe(true)
+  g.held()
+  const card = await waitFor(() => g.card(), { what: "the card" })
+  const { git: clone, paths } = g.o.office
+  const file = path.join(paths.company, "people/minh/rules.yaml")
+  const locked = clone.locked.bind(clone)
+  // As the save waits for the clone.
+  spyOn(clone, "locked").mockImplementationOnce((async (...args: Parameters<typeof locked>) => {
+    commitDeny(g, "mcp github *")
+    if (!saves) fs.appendFileSync(file, "# not committed\n")
+    return await locked(...args)
+  }) as typeof clone.locked)
+  const rule = "mcp github create_issue"
+  await g.actor.answer(card.id, alwaysOption([rule], "minh"), "option", { by: CEO })
+  const refusal = "Not run: a deny rule: mcp github *."
+  expect(await g.delivered("complete")).toMatchObject({ result: { output: refusal } })
+  expect(g.deliveries.filter((d) => d.op === "release")).toEqual([])
+  expect(fs.readFileSync(file, "utf8").includes(rule)).toBe(saves)
+  expect(await g.gate(MCP, 1)).toEqual({ refuse: refusal })
+})
+
+test("a call whose worker died as the rules were read gets no decision: the run's next worker asks about it again", async () => {
+  const g = await gated("ask")
+  const finish = await heldRead(g)
+  const first = Promise.resolve(g.gate(MCP)).catch((error: Error) => error.message)
+  g.handlers.exited(g.worker, 1)
+  finish()
+  expect(await first).toBe("the worker is gone")
+  // Nothing was held for it, so a late word that yian holds it makes no card.
+  g.held()
+  await Bun.sleep(100)
+  expect(g.cards()).toEqual([])
 })
 
 test("a deny rule that loads while Auto's check runs refuses the call, whatever the check says", async () => {

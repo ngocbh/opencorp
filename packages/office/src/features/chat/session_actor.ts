@@ -4981,8 +4981,12 @@ export class SessionActor implements LiveCalls {
         return SELF_STOPPING.has(group) ? call() : actor.#cancellable(call)
       }
 
-      override gateCall(_worker: unknown, call: OfficeGatedCall): unknown {
+      override async gateCall(_worker: unknown, call: OfficeGatedCall): Promise<unknown> {
+        // By the rules at HEAD as the call is made.
+        await actor.#approvals.reload()
         if (actor.#closed) throw new Error("the office is stopping")
+        // Nothing is kept of a decision no worker reads: the run asks about the call again.
+        if (run.exited) throw new Error("the worker is gone")
         return actor.#approvals.gate(run.runId, call)
       }
     })({ tools, memories, writes })
