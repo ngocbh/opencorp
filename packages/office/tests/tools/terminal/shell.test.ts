@@ -30,6 +30,22 @@ const plain =
     env: { PATH: `${fake ? `${fake.bin}:` : ""}/usr/bin:/bin`, TERM: "xterm-256color", HOME: dir },
   })
 
+/** A plain PTY whose `stty`, once a `hit` file is in `dir`, meets a Ctrl-C and a Ctrl-Z as it stops the terminal reading
+ *  whole lines (`survived` says it went on), and finds that another prompt's has already done so when asked for the
+ *  settings. Each time it writes its process group to `groups`. */
+const hitStty: Start = (dir) => {
+  const bin = path.join(dir, "bin")
+  const real = Bun.which("stty", { PATH: "/usr/bin:/bin" })!
+  fs.mkdirSync(bin)
+  const script =
+    `#!/bin/sh\nif [ -e "${dir}/hit" ]; then case $1 in (-g | -icanon) ps -o pgid= -p $$ >>"${dir}/groups";; esac; ` +
+    `case $1 in (-icanon) kill -INT $$; kill -TSTP $$; : >"${dir}/survived";; ` +
+    `(-g) ${real} -icanon min 0 time 0;; esac; fi\nexec ${real} "$@"\n`
+  fs.writeFileSync(path.join(bin, "stty"), script, { mode: 0o755 })
+  const { start, env } = plain()(dir)
+  return { start, env: { ...env, PATH: `${bin}:${env.PATH}` } }
+}
+
 /** A PTY in the sandbox, with a writable workspace and its env, its shell and the programs it names sealed, as the
  *  office's are. */
 const sandboxed: Start = () => {
@@ -482,6 +498,22 @@ for (const kind of ["bash", "sh"] as const) {
     expect(t.shell.cwd()).toBe(linux ? "/" : null)
     await t.shell.run("true", 5000)
     expect(t.shell.cwd()).toBe("/")
+  })
+
+  test(`${kind}: no key as the prompt drops the owner's leaves the shell reading an empty terminal`, async () => {
+    const t = await openShell({ shell: kind, start: hitStty })
+    fs.writeFileSync(path.join(t.dir, "hit"), "")
+    expect((await t.shell.run("sleep 0.5", 100)).status).toBe("running")
+    t.shell.ownerKeys("abc\r")
+    await waitFor(() => fs.existsSync(path.join(t.dir, "survived")), { timeout: 3000, what: "the drain" })
+    expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+    await Bun.sleep(300)
+    expect(t.pty().modes()).toEqual({ echo: true, canonical: true })
+    // One group held the terminal throughout, not the shell's: a Ctrl-C never reaches the shell meanwhile.
+    const groups = fs.readFileSync(path.join(t.dir, "groups"), "utf8").trim().split(/\s+/)
+    expect(groups).toEqual([groups[0]!, groups[0]!])
+    expect(Number(groups[0])).not.toBe(t.pty().foreground()!)
+    expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
   })
 
   test.skipIf(process.platform !== "linux")(`${kind}: a forged end never says where the shell is`, async () => {

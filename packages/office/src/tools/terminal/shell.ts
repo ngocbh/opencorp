@@ -420,18 +420,21 @@ const NONCE_SHOWN = "[nonce]"
 /** `s` as one sh word. */
 const shQuote = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`
 
-/** While the drain flag (`__oc_d`) exists: removes it, then reads, with no wait, and drops whatever keys the terminal
- *  holds, whole lines or not, and prints `1` for the marker; nothing when there was no flag to remove. `around` keeps
- *  the line settings it finds, for a prompt that doesn't put its own back. It runs in the marker's own command
+/** The drain: while its flag (`$2`) exists, removes it, then reads, with no wait, and drops whatever keys the terminal
+ *  holds, whole lines or not. Its exit says whether it did all that. Then it puts the line settings back: `$5`, or
+ *  those it found, reading whole lines, as it may have found another drain's. A shell that reads a terminal set to not
+ *  wait reads its end, and exits: so no key stops the drain (Ctrl-C, Ctrl-\, Ctrl-Z), nor does losing the terminal. */
+const DRAIN =
+  `trap "" INT QUIT TSTP TTIN TTOU; s=; "$1" "$2" && { s=$("$3" -g); "$3" -icanon min 0 time 0 && "$4"; }; r=$?; ` +
+  `s=\${5:-\${s:+$s icanon}}; [ -z "$s" ] || "$3" $s; exit $r`
+/** Runs the drain (`__oc_j`), which puts back `settings`, and prints `1` for the marker if it dropped the keys. It is
+ *  one program, which no Ctrl-C stops from its start and whose process group holds the terminal throughout: so none
+ *  reaches the shell meanwhile, which would go on to read the terminal beside it. (bash runs a substitution's first
+ *  program in the shell's own group, unless job control is turned on there.) It runs in the marker's own command
  *  substitution, so nothing a command sets can make it say it drained. */
-const drain = (kind: "bash" | "sh", around = false): string => {
-  const c = CLEAN[kind]
-  return (
-    `${c}"$__oc_u" "$__oc_d" 2>/dev/null && { ${around ? `__oc_g=$(${c}"$__oc_y" -g </dev/tty); ` : ""}` +
-    `${c}"$__oc_y" -icanon min 0 time 0 </dev/tty 2>/dev/null; ${c}"$__oc_c" </dev/tty >/dev/null 2>&1; ` +
-    `${around ? `${c}"$__oc_y" "$__oc_g" </dev/tty 2>/dev/null; ` : ""}${c}"$__oc_f" 1; }`
-  )
-}
+const drain = (kind: "bash" | "sh", settings = ""): string =>
+  `set +m; set -m; (trap "" INT; ${CLEAN[kind]}exec /bin/sh -c "$__oc_j" sh "$__oc_u" "$__oc_d" "$__oc_y" "$__oc_c" ` +
+  `${settings}) </dev/tty >/dev/null 2>&1 && ${CLEAN[kind]}"$__oc_f" 1`
 
 /** What the marker's third field adds after the drain's `1`: a comma, the shell's options (`$-`, read in the shell
  *  itself, as bash drops `v` from a subshell's), a comma, and `t` when its stderr is the terminal it reads (or
@@ -447,7 +450,7 @@ const SAME_STDERR = '$({ [ /dev/fd/2 -ef /dev/fd/0 ] || [ /dev/fd/2 -ef /dev/tty
  *  nonce. It prints nothing itself. */
 const SH_MARK =
   `$(__oc_s=${SAME_STDERR}; { printf "\\033]633;opencorp-mark;%s;%s;%s,%s,%s;%s\\007" "\${__oc_m-}" "$__oc_r" ` +
-  `"$(${drain("sh", true)})" "$-" "$__oc_s" "$__oc_q" >/dev/tty; } 2>/dev/null)`
+  `"$(${drain("sh")})" "$-" "$__oc_s" "$__oc_q" >/dev/tty; } 2>/dev/null)`
 
 /** sh's prompt after a line a Ctrl-C stopped (its `__oc_a` still set): SIGINT to what the line left running in the
  *  shell's own process group (its children there; a job, in a group of its own, is spared, as one in the background
@@ -463,14 +466,14 @@ const SH_ABORTED = `$(case \${__oc_a-} in (1) ${CLEAN.sh}exec "$__oc_k" -INT -P 
 const SH_END =
   `unset __oc_q __oc_z __oc_a; ` +
   `{ printf "\\033]633;opencorp-mark;%s;%d;%s;%s;%s\\007" "$1" "$2" ` +
-  `"$(${drain("sh")}; ${CLEAN.sh}"$__oc_y" "$__oc_t" </dev/tty 2>/dev/null),$3" "${NEXT_SH_LINE}" ` +
+  `"$(${drain("sh", '"$__oc_t"')}),$3" "${NEXT_SH_LINE}" ` +
   `"$(${CLEAN.sh}"$__oc_w" -P 2>/dev/null)" >/dev/tty; unset __oc_m; __oc_m=$__oc_z; } 2>/dev/null; set --`
 
 /** The set-up line a `kind` shell types first, its echo cut with everything else before the first marker. `flag` is
  *  the drain flag: while it exists, the next prompt (`drain`) removes it and first empties the terminal of the keys it
  *  holds. */
 function setupLine(kind: "bash" | "sh", flag: string): string {
-  const flagged = `__oc_d=${shQuote(flag)}; `
+  const flagged = `__oc_d=${shQuote(flag)}; __oc_j=${shQuote(DRAIN)}; `
   // Job control is on (`set -m`): each job holds the terminal in a process group of its own, and the shell's group
   // holds it only while the shell runs itself, at its prompt or in a builtin, which the office reads from the kernel.
   if (kind === "bash") {
@@ -494,13 +497,13 @@ function setupLine(kind: "bash" | "sh", flag: string): string {
       `__oc_y=$(type -P stty); __oc_f=$(type -P printf); __oc_w=$(type -P pwd); __oc_t=$("$__oc_y" -g </dev/tty); ` +
       `__oc_u=$(type -P rm); __oc_c=$(type -P cat); ` +
       `__oc_k=/usr/bin/pkill; [ -x $__oc_k ] || __oc_k=/bin/pkill; ` +
-      `${flagged}readonly __oc_y __oc_f __oc_w __oc_t __oc_u __oc_c __oc_k __oc_d; ` +
+      `${flagged}readonly __oc_y __oc_f __oc_w __oc_t __oc_u __oc_c __oc_k __oc_d __oc_j; ` +
       `__oc_b() { __oc_a[0]=1; builtin printf "\\033]633;opencorp-mark;%s;start;%s\\007" "$1" "\${__oc_q[0]-}" ` +
       `>/dev/tty; } 2>/dev/null; ` +
       `__oc_s() { __oc_a[0]=; __oc_n[0]=$1; ${CLEAN.bash}/bin/sh -c 'exit "$1"' sh "$2"; }; ` +
       `__oc_p() { case \${__oc_a[0]-} in (1) ${CLEAN.bash}"$__oc_k" -INT -P $$ -g $$ >/dev/null 2>&1;; esac; ` +
       `__oc_a[0]=; builtin printf "\\033]633;opencorp-mark;%s;%d;%s;%s;%s\\007" "\${__oc_n[0]:-\${__oc_q[0]-}}" "$1" ` +
-      `"$(${drain("bash")}; ${CLEAN.bash}"$__oc_y" "$__oc_t" </dev/tty 2>/dev/null),$2" "${NEXT_BASH}" ` +
+      `"$(${drain("bash", '"$__oc_t"')}),$2" "${NEXT_BASH}" ` +
       `"$(${CLEAN.bash}"$__oc_w" -P 2>/dev/null)" >/dev/tty; __oc_q[0]=\${__oc_z[0]}; __oc_n[0]=; } 2>/dev/null; ` +
       `readonly -f __oc_b __oc_s __oc_p; ` +
       "PROMPT_COMMAND='__oc_p \"$?\" \"$-,$([[ /dev/fd/2 -ef /dev/fd/0 || /dev/fd/2 -ef /dev/tty ]] && " +
@@ -527,7 +530,7 @@ function setupLine(kind: "bash" | "sh", flag: string): string {
     "__oc_e=/usr/bin/env; [ -x $__oc_e ] || __oc_e=/bin/env; " +
     "__oc_k=/usr/bin/pkill; [ -x $__oc_k ] || __oc_k=/bin/pkill; " +
     `__oc_v='set -- $? "$-,${SAME_STDERR}"'; __oc_x='${SH_END}'; ` +
-    "readonly __oc_y __oc_t __oc_f __oc_w __oc_u __oc_c __oc_o __oc_e __oc_k __oc_d __oc_v __oc_x; " +
+    "readonly __oc_y __oc_t __oc_f __oc_w __oc_u __oc_c __oc_o __oc_e __oc_k __oc_d __oc_j __oc_v __oc_x; " +
     "for o in '+o emacs' '+o vi' +B '+o history'; do command set $o 2>/dev/null; done; " +
     "command shopt -u expand_aliases 2>/dev/null\n"
   )
