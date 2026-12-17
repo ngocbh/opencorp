@@ -61,7 +61,9 @@ export function ownStepCalls(flow: ComposedFlow, groups: RunGroups): KnownWords[
 function stepCalls(nodes: Steps, groups: RunGroups): KnownWords[] | null {
   const agents = nodes.filter(([, step]) => step.kind === "agent").map(([at]) => `${at}/`)
   const parent = (at: string) => at.slice(0, Math.max(0, at.lastIndexOf("/")))
-  // A node with nodes under it calls the flow they are, but for a `map` or `loop` of a tool, whose body yian makes.
+  // A node with nodes under it calls the flow they are, but for a `map` or `loop` of a tool, whose body yian makes. One
+  // of a memory's tool counts as calling a flow too: `hostToolCall()` is null there, so nothing used here tells its body
+  // from a flow that calls the tool.
   const callers = new Set(nodes.map(([at]) => parent(at)))
   for (const [at, step] of nodes) if (step.hostToolCall()?.bodyOf != null) callers.delete(parent(at))
   const found = new Map<string, KnownWords>()

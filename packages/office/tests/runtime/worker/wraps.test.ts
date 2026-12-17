@@ -118,6 +118,12 @@ test("a flow or a memory's tool a step calls is listed unnamed, with what that f
   expect(await called(each, GROUPS, defs)).toEqual([...A_FLOW, ["host", "codex", "send"], ["module", "ops", "rate"]])
   const read = "  a:\n    kind: call\n    call: {notes: read}\n    input:\n      path: a.md\n"
   expect(await called(read)).toEqual([A_MEMORY_TOOL])
+  // Mapped, it reads as a flow that calls it, and so does a body written in the step: each counts as calling a flow.
+  const reads = "  a:\n    kind: map\n    over: ${['a.md']}\n    call: {notes: read}\n    input:\n      path: ${item}\n"
+  expect(await called(reads)).toEqual([...A_FLOW, A_MEMORY_TOOL])
+  const written = "  a:\n    kind: call\n    input:\n      n: ${input.n}\n    nodes:\n      b:\n        kind: call\n"
+    + "        call: {codex: send}\n        input:\n          n: ${input.n}\n    output:\n      n: ${input.n}\n"
+  expect(await called(written)).toEqual([...A_FLOW, ["host", "codex", "send"]])
   const waits = "  a:\n    kind: call\n    call: sleep\n    input:\n      for: 1s\n  b:\n    kind: call\n    call: ask\n"
     + "    input:\n      prompt: hi\n"
   expect(await called(waits)).toEqual([])

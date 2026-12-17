@@ -69,7 +69,8 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   steps do. Your rules still cover what those steps call (`call:`, `map`, `loop` or a `call(...)` in a binding, in the
   flow and the flows it calls): a deny rule on any tool or flow of them refuses the flow in every mode, while an ask
   rule doesn't ask. Where OpenCorp can't tell which tool or flow a step calls, a deny rule that could name it refuses:
-  - For a step that calls a flow, any deny rule on a flow; for one that calls a memory's tool, any on a memory's tool.
+  - For a step that calls a flow, has its own `nodes:`, or maps or loops over a memory's tool, any deny rule on a flow.
+  - For a step that calls a memory's tool, any deny rule on a memory's tool.
   - For an SOP's step that names a tool without its group (`call: read_file`), any that could name a group's
     `read_file`, `host codex *` included. Write the group (`call: {workspace: read_file}`) to say which.
 
