@@ -65,6 +65,7 @@ import {
   capGate,
   capItem,
   card,
+  CHAT_FILES,
   type ChatOffice,
   CHAT_FLOW,
   chatOffice,
@@ -189,6 +190,46 @@ test("a message sent while the next turn's history is compacted is a turn and ma
   expect(await sent).toBe("turn")
   // The take is still to wake, but it has the message: no longer at the turn.
   expect(status(o, sid)).toBe("busy")
+})
+
+test("a chat whose worker is lost at its turn, another node at work beside its take, still reads idle", async () => {
+  const fake = await fakeLlm()
+  const chatYaml = "shared/flows/chat.yaml"
+  const turn = "      # The turn: everything sent to either inbox"
+  const aside = `      aside:
+        kind: agent
+        output: !Optional(str)
+        system_prompt: "Tidy up."
+        prompt: "Tidy."
+`
+  const flow = String(CHAT_FILES[chatYaml])
+  expect(flow).toContain(turn)
+  const o = await chatOffice(fake, { files: { ...CHAT_FILES, [chatYaml]: flow.replace(turn, aside + turn) } })
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid)
+  const tidy = { match: "Tidy up.", content: "Tidy.", hold: true }
+  /** Kills the worker at the turn the chat shows, after `asked` model requests; its next one does the other node's
+   *  work again. */
+  const lose = async (asked: number) => {
+    await fake.waitForRequests(asked)
+    await waitFor(() => status(o, sid) === "idle", { what: "the chat at its turn" })
+    const lost = o.registry.get(sid)!
+    fake.script(tidy)
+    process.kill(-lost.pgid, "SIGKILL")
+    await fake.waitForRequests(asked + 1)
+    expect(o.registry.get(sid)!.pgid).not.toBe(lost.pgid)
+    expect(status(o, sid)).toBe("idle")
+    fake.release()
+    await waitFor(() => !actor.hasWorker, { what: "the chat at rest" })
+    expect(status(o, sid)).toBe("idle")
+  }
+  fake.script(tidy)
+  await actor.start()
+  await lose(1)
+  fake.script({ match: "hello", content: "Hi." }, tidy)
+  await actor.prompt("hello")
+  await waitFor(() => texts(o, sid).includes("Hi."), { what: "the reply" })
+  await lose(4)
 })
 
 /** A scripted actor's session: `frame` tells it an event, `call` an agent's flow call as yian sends it (the agent

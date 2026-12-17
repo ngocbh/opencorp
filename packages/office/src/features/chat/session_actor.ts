@@ -731,6 +731,12 @@ class WorkerRun {
     return [...this.inFlight, ...calling]
   }
 
+  /** The takes it waits on while it waits only at its turn. */
+  takes(): Wait[] {
+    const take = { tool: "take", inbox: null, deadline: null, settled: false }
+    return [...this.waiting].flatMap(([node, calls]) => calls.map((call_id) => ({ node, call_id, ...take })))
+  }
+
   /** Forgets the nodes in flight or waiting inside the flow call scopes `scopes`, which left the run with them, and
    *  the flow calls their agents made. */
   endScopes(scopes: readonly string[]): void {
@@ -794,7 +800,8 @@ export class SessionActor implements LiveCalls {
   #parked: Parked | null = null
   /** The worker being spawned, holding its job's deliveries. */
   #starting: WorkerRun | null = null
-  /** The calls the run waited on at its last `waiting` result, or as restore read them; null when unknown. */
+  /** The calls the run waited on at its last `waiting` result, or as restore read them; since a run call was cut off,
+   *  its turn's takes, or none when it was at work; null when unknown. */
   #waits: Wait[] | null = null
   /** The deliveries the next spawn's job carries. */
   #next: Pending[] = []
@@ -824,7 +831,8 @@ export class SessionActor implements LiveCalls {
   #storeTries = 0
   /** The wait before the next of those tries, by identity; null when none is coming. */
   #storeWait: object | null = null
-  /** Whether the last worker's run, busy workers aside, came back `waiting`: the timer then waits on `#waits`. */
+  /** Whether the last worker's run, busy workers aside, came back `waiting`, or was cut off at its turn: it waits on
+   *  `#waits`, as the timer then does. */
   #rested = false
   /** The wake-at timer's sleep, aborted at finish, close, a new result or a spawn. */
   #timer: AbortController | null = null
@@ -1836,6 +1844,10 @@ export class SessionActor implements LiveCalls {
       const pendings = await given
       await Promise.all(pendings.map((p) => p.answer))
       if (pendings.length > 0) before = null
+      // Over the cost cap the reply it stopped ends only after a raise, but answers nothing more.
+      if (pendings.length > 0 && this.#capped() && this.#escTold()) {
+        this.#post("an Esc's questions", () => this.#leftUnanswered(this.#pins?.ceo ?? null))
+      }
       return pendings.length > 0
     } finally {
       // Refused, it is the presser's to press again: the reply goes on.
@@ -3266,6 +3278,9 @@ export class SessionActor implements LiveCalls {
       if (this.#runId !== null && this.#runsStarted.has(this.#runId)) store.markRunStarted(this.#runId)
       const session = store.getSession(this.sessionId)
       if (session === undefined || !SETTLED.includes(session.status)) return false
+      // Cut off at work as the office stops, the run stays as it was shown: the next office goes on with it.
+      const stopping = this.#closed || this.#ctx.workers.closed
+      if (stopping && this.#run === null && this.#runId !== null && !this.#rested) return false
       if (this.#pins === null) throw new Error("the pinned company isn't read yet")
       const asks = this.#runId === null ? [] : store.listQuestions({ runId: this.#runId, status: "open" })
       const who: (string | null)[] = asks.map((q) => q.addressee)
@@ -3824,8 +3839,7 @@ export class SessionActor implements LiveCalls {
     // This spawn is the re-advance; one that fails leaves nothing to wait for.
     this.#readvance = false
     this.#readvancedFrom = plain ? this.#waits : null
-    // Of a run cut short at work, the last known waits were over already.
-    const waits = kind === "advance" && this.#rested ? (this.#waits ?? []) : []
+    const waits = kind === "advance" ? (this.#waits ?? []) : []
     let run = new WorkerRun(this.#runId!, kind, pendings, waits, this.#lateSend)
     this.#starting = run
     let later: Pending[] = []
@@ -5802,8 +5816,10 @@ export class SessionActor implements LiveCalls {
       void runIndex.update().then(changed)
     }
     this.#disarm()
-    if (frame.type === "result" && frame.status === "waiting") this.#waits = waitsOf(frame)
-    run.turnPending = false
+    if (frame.type === "result" && frame.status === "waiting") {
+      this.#waits = waitsOf(frame)
+      run.turnPending = false
+    }
     this.#trySettle("after a result")
   }
 
@@ -5886,7 +5902,10 @@ export class SessionActor implements LiveCalls {
     }
     if (!busy) {
       this.#busyRetried = false
-      this.#rested = status === "waiting"
+      // Cut off at its turn, other nodes at work beside it, the run still waits there; at work, its last waits are over.
+      const cut = status !== "waiting" && !ENDING.includes(String(status))
+      this.#rested = status === "waiting" || (cut && this.#runAtTurn(run))
+      if (cut) this.#waits = this.#rested ? run.takes() : []
     }
     const stopped = status === "stopped" || status === "crashed"
     // Decided by how it stopped, not only by the cap now: a raise before the exit doesn't make a cap stop a death.
@@ -6095,8 +6114,6 @@ export class SessionActor implements LiveCalls {
       return
     }
     this.#carry(run, { failed: true, interrupts: true })
-    // Where it waited before the reply that stopped says nothing of where it stopped.
-    this.#waits = null
     this.#needsAdvance = true
     this.#tried.clear()
     // For an End or a `/model` during the call for what came; the session says so once that stops too.
