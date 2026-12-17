@@ -897,9 +897,11 @@ export class SessionActor implements LiveCalls {
   readonly #nodes = new OpenNodes()
   /** The session's mode, rules, Auto's check and approval cards, as its runs' tools get them. */
   readonly #approvals: ChatApprovals
-  /** Whether Esc came since the last person's message: the run's background notes are held until the next one, over
-   *  an office restart too (`#recordHold`). */
-  #hushed = false
+  /** Whether Esc came and no person's message since was accepted: the run's background notes are held until one is,
+   *  over an office restart too (`#recordHold`). */
+  #escHolds = false
+  /** The people's messages sent since Esc that aren't accepted or refused yet (`#say`). */
+  readonly #spoken = new Set<Pending>()
   /** The last Esc's interrupts (`#escTold`); null when it sent none, or came before this office started. */
   #escs: readonly Pending[] | null = null
   /** The last Esc while the run may not have heard of it: the next run call takes it along (`#takeEsc`). */
@@ -1240,8 +1242,7 @@ export class SessionActor implements LiveCalls {
         this.#unhush()
         return answered
       }
-      this.#unhush({ sending: true })
-      return await this.#send(delivery, reply)
+      return await this.#say(delivery, reply)
     })
     if (pending === null) return "turn"
     const fallback = pending.fallback
@@ -1357,10 +1358,9 @@ export class SessionActor implements LiveCalls {
       signed === null
         ? personSend(name, sent, by ?? (await this.#owner(session)))
         : { id: newId(), op: "send", inbox: name, event: sent, key: signed.key, by: signed.by }
-    this.#unhush({ sending: true })
     // Its reply says whether it waits for a slot, under the limit at HEAD.
     await this.#ctx.slots?.refresh()
-    return await this.#send(delivery, this.#replyNow(session))
+    return await this.#say(delivery, this.#replyNow(session))
   }
 
   /** Answers the run's first open `ask_question` asked with no `to` (the thread's person's) with `text`, when `by`
@@ -1472,6 +1472,28 @@ export class SessionActor implements LiveCalls {
   /** Delivers the `send` `delivery`, answering its caller with `reply` once the run has it. */
   async #send(delivery: Delivery, reply: MessageReply): Promise<Pending> {
     const p = new Pending(delivery, reply)
+    await this.#deliver(p)
+    return p
+  }
+
+  /** Sends a person's message as `#send` does. What Esc holds goes with it (`#hushed`), for good once it is accepted;
+   *  refused, it is held again, and nothing it was to take along goes without it. */
+  async #say(delivery: Delivery, reply: MessageReply): Promise<Pending> {
+    const p = new Pending(delivery, reply)
+    if (this.#escHolds) this.#spoken.add(p)
+    void p.answer.then(
+      () => {
+        // A run has it behind that Esc, or it waits for one that will (`#takeEsc`).
+        if (this.#spoken.has(p)) this.#unhush({ esc: this.#untoldEsc })
+      },
+      () => {
+        if (!this.#spoken.delete(p) || this.#closed) return
+        this.#syncHold()
+        this.#heldUnread = true
+        this.#takeHeld()
+      },
+    )
+    this.#syncHold({ parked: false })
     await this.#deliver(p)
     return p
   }
@@ -1749,6 +1771,8 @@ export class SessionActor implements LiveCalls {
     // At once: behind a raise at work, the office could stop before its turn, and answer at its next start.
     this.#setRaised(false)
     let esc: UntoldEsc | null = null
+    // An Esc before it that the run may not have heard of, which stands unless this one gets there.
+    let before: UntoldEsc | null = null
     const given = this.#command(async () => {
       const session = this.#session()
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
@@ -1771,7 +1795,9 @@ export class SessionActor implements LiveCalls {
         // Esc means stop working: the run's background notes wait for the person's next message or answer, held
         // before the interrupt goes, so none unread starts the next turn. A thread's may never get one, so its notes
         // go on.
-        this.#hushed = true
+        this.#escHolds = true
+        this.#spoken.clear()
+        before = this.#untoldEsc
         this.#untoldEsc = esc = { run_id: this.#runId, by, seen }
         this.#recordHold()
         this.#escs = null
@@ -1807,18 +1833,20 @@ export class SessionActor implements LiveCalls {
     try {
       const pendings = await given
       await Promise.all(pendings.map((p) => p.answer))
+      if (pendings.length > 0) before = null
       return pendings.length > 0
     } finally {
       // Refused, it is the presser's to press again: the reply goes on.
-      this.#escHeard(esc)
+      this.#escHeard(esc, before)
     }
   }
 
-  /** The run heard of Esc `esc`, it was refused, or no turn was at work: it goes to the run no more. An office that
-   *  stops answers its interrupts too, and leaves it recorded for the next one. */
-  #escHeard(esc: UntoldEsc | null): void {
+  /** The run heard of Esc `esc`, it was refused, or no turn was at work: it goes to the run no more, and only `before`,
+   *  one before it that still has to, does. An office that stops answers its interrupts too, and leaves it recorded for
+   *  the next one. */
+  #escHeard(esc: UntoldEsc | null, before: UntoldEsc | null = null): void {
     if (esc === null || this.#untoldEsc !== esc || this.#closed) return
-    this.#untoldEsc = null
+    this.#untoldEsc = before
     this.#recordHold()
   }
 
@@ -1831,10 +1859,11 @@ export class SessionActor implements LiveCalls {
 
   /** Puts an Esc that waits since the office before was killed (`#escWaits`) ahead of `given`, what a run call of
    *  `session` starts with, unless its interrupts are there. Yian leaves alone a turn already stopped, and
-   *  one begun after what the Esc's view showed. */
+   *  one begun after what the Esc's view showed. With no turn to stop, it goes to no run call. */
   async #takeEsc(session: SessionRecord, given: Pending[]): Promise<void> {
     const esc = this.#untoldEsc
-    if (esc === null || !this.#escWaits(session) || given.some((p) => p.delivery.op === "interrupt")) return
+    if (esc === null || given.some((p) => p.delivery.op === "interrupt")) return
+    if (!this.#escWaits(session)) return this.#escHeard(esc)
     const escs = await this.#escsOf(session, esc.by, esc.seen)
     given.unshift(...escs)
     void Promise.all(escs.map((p) => p.answer)).then(() => this.#escHeard(esc), () => {})
@@ -2067,8 +2096,7 @@ export class SessionActor implements LiveCalls {
       if (!(await this.#keepsQueue(session))) throw noQueue()
       if (this.#capped()) this.#ensureCapItem()
       const { delivery, reply } = await this.#message(session, text, by, { queued: true, images })
-      this.#unhush({ sending: true })
-      return await this.#send(delivery, reply)
+      return await this.#say(delivery, reply)
     })
     return (await pending.answer) as MessageReply
   }
@@ -2447,6 +2475,11 @@ export class SessionActor implements LiveCalls {
     await this.#spawnQuietly("advance")
   }
 
+  /** Whether Esc holds what it stopped now: not while a person's message since is on its way, which takes it along. */
+  get #hushed(): boolean {
+    return this.#escHolds && this.#spoken.size === 0
+  }
+
   /** Whether the run's background notes are held now: after Esc until a person speaks or answers (`#hushed`), and
    *  while the cap tree is over its cost cap, until a raise, unless the session is ending. */
   #holdsNotes(): boolean {
@@ -2502,20 +2535,21 @@ export class SessionActor implements LiveCalls {
     })
   }
 
-  /** A person spoke or answered: the background notes held since Esc go (`#syncHold`), with the message that is
-   *  `sending` to the run, if any. */
-  #unhush({ sending = false }: { sending?: boolean } = {}): void {
-    this.#hushed = false
-    this.#untoldEsc = null
+  /** A person spoke or answered: the background notes held since Esc go (`#syncHold`), and the Esc goes to the run no
+   *  more, unless it is `esc`. */
+  #unhush({ esc = null }: { esc?: UntoldEsc | null } = {}): void {
+    this.#escHolds = false
+    this.#spoken.clear()
+    this.#untoldEsc = esc
     this.#recordHold()
-    this.#syncHold({ parked: !sending })
+    this.#syncHold()
   }
 
-  /** Records whether Esc holds the chat's notes (`#hushed`), for the next office start (`readNotesHeld`). A record that
-   *  can't be written or removed is logged, and the hold is right until the office restarts. */
+  /** Records whether Esc holds the chat's notes (`#escHolds`), for the next office start (`readNotesHeld`). A record
+   *  that can't be written or removed is logged, and the hold is right until the office restarts. */
   #recordHold(): void {
     try {
-      writeNotesHeld(this.#ctx.paths.sessionDir(this.sessionId), this.#hushed, this.#untoldEsc)
+      writeNotesHeld(this.#ctx.paths.sessionDir(this.sessionId), this.#escHolds, this.#untoldEsc)
     } catch (error) {
       this.#log(`session ${this.sessionId}: the hold on its notes can't be recorded (${errorName(error)})`)
     }
@@ -2717,8 +2751,8 @@ export class SessionActor implements LiveCalls {
       // An Esc's hold outlasts the office: nothing the restore starts answers a note before a person speaks. A thread,
       // which may never hear from one, has none.
       const folder = this.#ctx.paths.sessionDir(this.sessionId)
-      this.#hushed = !this.#thread && readNotesHeld(folder)
-      this.#untoldEsc = this.#hushed ? readUntoldEsc(folder) : null
+      this.#escHolds = !this.#thread && readNotesHeld(folder)
+      this.#untoldEsc = this.#thread ? null : readUntoldEsc(folder)
       try {
         // So an end here clears it.
         this.#raised = this.#held().raised

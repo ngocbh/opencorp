@@ -207,12 +207,11 @@ export function writeHeld(folder: string, held: Held): void {
 const NOTES_HELD = "notes_held.json"
 
 /** Whether Esc holds the chat's background notes until a person speaks, as session folder `folder` records it: unless
- *  the file is missing. A damaged or unreadable one still holds them: the next message ends a hold too many, while one
- *  too few has the chat answer by itself. */
+ *  the file is missing, or only names an Esc. A damaged or unreadable one still holds them: the next message ends a
+ *  hold too many, while one too few has the chat answer by itself. */
 export function readNotesHeld(folder: string): boolean {
   try {
-    fs.readFileSync(path.join(folder, NOTES_HELD))
-    return true
+    return JSON.parse(fs.readFileSync(path.join(folder, NOTES_HELD), "utf8")).held !== false
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ENOENT"
   }
@@ -223,7 +222,7 @@ export function readNotesHeld(folder: string): boolean {
 const UntoldEsc = z.object({ run_id: z.string().min(1), by: z.string().nullable(), seen: z.string().nullable() })
 export type UntoldEsc = z.infer<typeof UntoldEsc>
 
-/** The Esc recorded with the hold in session folder `folder` that its run may not have heard of; null when none is. */
+/** The Esc recorded in session folder `folder` that its run may not have heard of; null when none is. */
 export function readUntoldEsc(folder: string): UntoldEsc | null {
   try {
     return UntoldEsc.parse(JSON.parse(fs.readFileSync(path.join(folder, NOTES_HELD), "utf8")).esc)
@@ -233,9 +232,9 @@ export function readUntoldEsc(folder: string): UntoldEsc | null {
 }
 
 /** Records in session folder `folder` whether Esc holds the chat's background notes, so an office stop ends no hold,
- *  with that Esc while its run may not have heard of it (`esc`). The actor is its only writer. */
+ *  and that Esc while its run may not have heard of it (`esc`). The actor is its only writer. */
 export function writeNotesHeld(folder: string, held: boolean, esc: UntoldEsc | null = null): void {
-  if (!held) {
+  if (!held && esc === null) {
     fs.rmSync(path.join(folder, NOTES_HELD), { force: true })
     return
   }

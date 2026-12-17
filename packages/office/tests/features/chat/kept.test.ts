@@ -700,9 +700,10 @@ test.each([
 })
 
 /** A chat whose reply to `rome` is at work, with `oslo` queued behind it if `queued`, whose office is killed after an
- *  Esc: before its run heard of it, or with `heard` once the turn after the one that stopped is at work. `restart`
- *  starts the chat as the next office does. */
-async function killedAtEsc({ queued, heard = false }: { queued: boolean; heard?: boolean }) {
+ *  Esc: before its run heard of it, or with `heard` once the turn after the one that stopped is at work; with `said`,
+ *  as the message `later` sent since is on its way too. `restart` starts the chat as the next office does. */
+async function killedAtEsc(how: { queued: boolean; heard?: boolean; said?: boolean }) {
+  const { queued, heard = false, said = false } = how
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
   const { actor: first, sid } = await startActor(h)
@@ -715,8 +716,11 @@ async function killedAtEsc({ queued, heard = false }: { queued: boolean; heard?:
   void first.interrupt().catch(() => {})
   await waitFor(() => readNotesHeld(h.office.paths.sessionDir(sid)), { what: "the Esc" })
   if (heard) await fake.waitForRequests(2)
+  const next = said ? first.prompt("later").catch((error) => error.code) : null
+  if (said) await Bun.sleep(50)
   process.kill(-pgid, "SIGKILL")
   first.close()
+  if (said) expect(await next).toBe("stopping")
   const restart = async () => {
     await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
     const actor = makeActor(h, sid)
@@ -726,8 +730,13 @@ async function killedAtEsc({ queued, heard = false }: { queued: boolean; heard?:
   return { fake, h, sid, restart }
 }
 
-test.each([false, true])("a reply stays stopped though the office was killed before its run heard of the Esc [a message queued behind it: %p]", async (queued) => {
-  const { fake, h, sid, restart } = await killedAtEsc({ queued })
+test.each([
+  ["the Esc", { queued: false }],
+  ["the Esc, with a message queued behind it", { queued: true }],
+  ["the Esc or the message sent after it, which is refused", { queued: false, said: true }],
+])("a reply stays stopped though the office was killed before its run heard of %s", async (_what, how) => {
+  const { queued } = how
+  const { fake, h, sid, restart } = await killedAtEsc(how)
   const actor = await restart()
   if (queued) await waitFor(() => fake.requests().length === 2, { what: "the next turn's reply" })
   await rests(h, actor, sid)
@@ -753,6 +762,37 @@ test("a reply stays stopped after a raise too, the chat over its cost cap as the
   expect(fake.requests()).toHaveLength(1)
   await actor.prompt("go on")
   await waitFor(() => read(fake, ["rome", "go on"]).every((n) => n === 1), { what: "the reply" })
+})
+
+test.each(["another Esc", "a message"])("a reply stays stopped when the office starts again unable to read its connections and refuses %s", async (then) => {
+  const { fake, h, sid, restart } = await killedAtEsc({ queued: false })
+  const store = h.office.connections.store.path
+  fs.chmodSync(store, 0o644)
+  const actor = await restart()
+  await waitFor(() => status(h, sid) === "waiting" && !actor.hasWorker, { what: "the pause" })
+  const refused = then === "a message" ? actor.prompt("later") : actor.interrupt()
+  expect(await refused.then(String, (error) => error.code)).toBe("cant_wake")
+  fs.chmodSync(store, 0o600)
+  const stopped = () => fs.readFileSync(runLog(h, sid), "utf8").includes('"interrupted"')
+  await waitFor(() => stopped() && !actor.hasWorker, { what: "the stop" })
+  await Bun.sleep(300)
+  await rests(h, actor, sid)
+  expect(fake.requests()).toHaveLength(1)
+  await actor.prompt("go on")
+  await waitFor(() => read(fake, ["rome", "go on"]).every((n) => n === 1), { what: "the reply" })
+  expect(read(fake, ["later"])).toEqual([0])
+})
+
+test("a message sent over the cost cap after an office start is answered once it is raised, and the reply an Esc was to stop isn't", async () => {
+  const { fake, h, sid, restart } = await killedAtEsc({ queued: false })
+  h.store.updateSession(sid, { cost: 6 })
+  const actor = await restart()
+  await actor.prompt("later")
+  await actor.setCostCap(10_000)
+  await waitFor(() => read(fake, ["rome", "later"]).every((n) => n === 1), { what: "the reply" })
+  await rests(h, actor, sid)
+  expect(fake.requests()).toHaveLength(2)
+  expect(fs.readFileSync(runLog(h, sid), "utf8")).toContain('"interrupted"')
 })
 
 test("a question stays stopped though the office was killed before its run heard of the Esc", async () => {
@@ -1066,7 +1106,7 @@ test("what a fresh run doesn't have yet shows as not sent once the chat ends wit
   ])
 })
 
-test("after an Esc refused while a chat is paused, only the reply at work goes on: what waits goes with the next message", async () => {
+test.each([false, true])("after an Esc refused while a chat is paused, only the reply at work goes on: what waits goes with the next message that is accepted [one refused first: %p]", async (said) => {
   let killed = () => false
   const connections = (h: HarnessOffice, mode: number) => fs.chmodSync(h.office.connections.store.path, mode)
   const { fake, h, sid, actor, all } = await partMoved([{ content: "Part." }, { content: "All." }], (h) => {
@@ -1076,6 +1116,7 @@ test("after an Esc refused while a chat is paused, only the reply at work goes o
   await waitFor(killed, { what: "the kill" })
   await waitFor(() => status(h, sid) === "waiting" && !actor.hasWorker, { what: "the pause" })
   expect(await actor.interrupt().catch((error) => error.code)).toBe("cant_wake")
+  if (said) expect(await actor.prompt("later").catch((error) => error.code)).toBe("cant_wake")
   connections(h, 0o600)
   await waitFor(() => fake.requests().length === 2 && status(h, sid) === "idle", { what: "the reply at work" })
   await Bun.sleep(300)
