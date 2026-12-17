@@ -158,9 +158,9 @@ to the shell's terminal:
   On macOS the folder comes from them too. What the shell checks for them is in `/proc` on Linux, or a device a program
   in the sandbox can't replace, never a path that one can change.
 - A command ends only at its own mark, or at a prompt after a Ctrl-C has reached it, never on a prompt's word alone.
-  When a prompt's mark comes with no end, and the kernel says for 3 s that the shell sits at its prompt, the office
-  sends that Ctrl-C itself. A command whose line the shell never read is told as not run, and never typed again by the
-  office.
+  When a prompt's mark comes with no end, and the kernel says for 3 s that the shell sits at its prompt, the command
+  ends with no exit, and the employee can't use that shell again. A command whose line the shell never read is told as
+  not run, and never typed again by the office.
 - The office remembers that a shell once wrote what it reads elsewhere, and no mark takes that back: the employee can't
   use that shell again.
 - Shell code an employee's own command leaves behind (a trap, a function) runs in the shell, so it can make marks. The

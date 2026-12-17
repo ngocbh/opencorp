@@ -112,6 +112,8 @@ async function openShell(
     recordDir,
     states,
     pty: () => pty!,
+    /** All that was written to the terminal, the owner's keys too. */
+    typed,
     /** The nonce of the last line the office typed for the agent. */
     nonce: () => typed.map((line) => /(?:__oc_s|set --) ([0-9a-f]{16})/.exec(line)?.[1]).findLast((n) => n !== undefined)!,
     /** The nonce of the prompt that line follows. */
@@ -306,7 +308,7 @@ const BOTH: [string, (start: Start) => Promise<void>][] = [
       expect(t.shell.state()).toEqual({
         status: "idle", waiting: null, command: null, exit: null, error: null, ownerTyping: false,
       })
-      expect(t.pty().modes()).toEqual({ echo: true, canonical: true })
+      expect(t.pty().modes()).toEqual({ echo: true, canonical: true, signals: true })
       expect(t.states.map((state) => state.status)).toEqual(["idle"])
       // The shell's own start-up (its first prompt, its set-up line and its echo) reaches no view.
       expect(await t.view()).toBe("")
@@ -606,7 +608,7 @@ for (const kind of ["bash", "sh"] as const) {
     await waitFor(() => fs.existsSync(path.join(t.dir, "survived")), { timeout: 3000, what: "the drain" })
     expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
     await Bun.sleep(300)
-    expect(t.pty().modes()).toEqual({ echo: true, canonical: true })
+    expect(t.pty().modes()).toEqual({ echo: true, canonical: true, signals: true })
     // One group held the terminal throughout, not the shell's: a Ctrl-C never reaches the shell meanwhile.
     const groups = fs.readFileSync(path.join(t.dir, "groups"), "utf8").trim().split(/\s+/)
     expect(groups).toEqual([groups[0]!, groups[0]!])
@@ -667,34 +669,44 @@ for (const kind of ["bash", "sh"] as const) {
   })
 
   for (const dies of ["sh -c 'kill -INT $$'", "kill -INT $$"]) {
-    test(`${kind}: a command whose line SIGINT stops (${dies}) ends once the shell has sat at its prompt`, async () => {
+    test(`${kind}: a command whose line SIGINT stops (${dies}) ends, and leaves the shell the owner's`, async () => {
       const t = await openShell({ shell: kind })
       expect((await t.shell.run(`${dies}; echo aft""er`, 1500)).status).toBe("running")
       expect(await t.shell.read({ waitMs: 8000 })).toMatchObject({ status: "idle", exit: null })
-      expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+      expect(t.shell.state().unrun).toMatch(/can't tell how that command ended; close this shell/)
       expect(await t.view()).not.toContain("after")
-      expect(readRecord(t.recordDir)!.commands.map((command) => command.exit)).toEqual([null, 0])
+      for (let i = 0; i < 2; i++) {
+        expect((await t.shell.run("echo agent", 5000)).refused).toMatch(/can't tell how that command ended; close/)
+        t.shell.ownerKeys("echo owner-$((6*7))\r")
+        expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+        expect(count(await t.view(), "owner-42\n")).toBe(i + 1)
+      }
+      expect(readRecord(t.recordDir)!.commands.map((command) => command.exit)).toEqual([null])
     })
   }
 
-  test(`${kind}: a command that prints its prompt's marker doesn't end by it, nor read the next command's line`, async () => {
-    const t = await openShell({ shell: kind })
-    const [prompt, token, nonce] =
-      kind === "bash" ? ["${__oc_q[0]}", "__oc_b ", "__oc_s "] : ["$__oc_q", "007' ", "set -- "]
-    // It waits for the next line the office types, then prints that command's start and end with what the line holds.
-    const taker = [
-      `printf '${mark("%s;0;1,himHs,t;7;")}${mark(";shown")}' "${prompt}"; read -r line; echo took >took`,
-      `a=\${line#*"${token}"}; b=\${line#*"${nonce}"}`,
-      `printf '${mark("%s;start;7")}${mark("%s;42;1,himHs,t;9;")}${mark(";shown")}' "\${a%% *}" "\${b%% *}"; read -r line`,
-    ].join("\n")
-    expect((await t.shell.run(taker, 1500)).status).toBe("running")
-    expect((await t.shell.run("echo agent >ran", 100)).refused).toBeDefined()
-    expect(await t.shell.read({ waitMs: 8000 })).toMatchObject({ status: "idle", exit: null })
-    expect(await t.shell.run("echo agent >ran; (exit 3)", 5000)).toMatchObject({ status: "idle", exit: 3 })
-    expect(fs.existsSync(path.join(t.dir, "ran"))).toBe(true)
-    expect(fs.existsSync(path.join(t.dir, "took"))).toBe(false)
-    expect(readRecord(t.recordDir)!.commands.map((command) => command.exit)).toEqual([null, 3])
-  })
+  // A command that prints its prompt's marker, then waits in `read` for the next line the office types. Those that shut
+  // Ctrl-C out print it over and over, so some come after an interrupt too.
+  for (const [first, interrupts] of [
+    ["", false], ["trap '' INT; ", false], ["stty -isig; ", false], ["trap '' INT; ", true], ["stty -isig; ", true],
+  ] as const) {
+    const how = `${first}${interrupts ? "interrupted" : "left alone"}`
+    test(`${kind}: a command that prints its prompt's marker and reads (${how}) gets no other's line`, async () => {
+      const t = await openShell({ shell: kind })
+      const prompt = kind === "bash" ? "${__oc_q[0]}" : "$__oc_q"
+      const prints = `printf '${mark("%s;0;1,himHs,t;7;")}${mark(";shown")}' "${prompt}"`
+      const loops = `(for i in $(seq 200); do ${prints}; sleep 0.04; done) 2>/dev/null &`
+      const taker = `${first}${first === "" ? `${prints};` : loops} read -r line; echo took >took; sleep 5`
+      expect((await t.shell.run(taker, 1000)).status).toBe("running")
+      expect((await t.shell.run("echo agent >ran", 100)).refused).toBeDefined()
+      if (interrupts) t.shell.interrupt()
+      expect(await t.shell.read({ waitMs: 8000 })).toMatchObject({ status: "idle", exit: null })
+      const typed = t.typed.length
+      expect((await t.shell.run("echo agent >ran", 2000)).refused).toMatch(/close this shell and run in a new one/)
+      expect(t.typed.length).toBe(typed)
+      for (const file of ["took", "ran"]) expect(fs.existsSync(path.join(t.dir, file))).toBe(false)
+    })
+  }
 
   test(`${kind}: a prompt's marker doesn't end a command whose Ctrl-C is still to be sent`, async () => {
     const t = await openShell({ shell: kind })
@@ -709,17 +721,23 @@ for (const kind of ["bash", "sh"] as const) {
     expect(fs.existsSync(path.join(t.dir, "ran"))).toBe(true)
   })
 
-  test(`${kind}: a command that waits in a builtin gets a Ctrl-C only once it has printed its prompt's marker`, async () => {
+  test(`${kind}: an interrupt of a command that takes Ctrl-C leaves the shell the agent's`, async () => {
+    const t = await openShell({ shell: kind })
+    for (const command of ["sleep 20", "read x", "sleep 20 | cat", "while :; do :; done", "sleep 20 & wait"]) {
+      for (const by of ["agent", "owner"]) {
+        expect((await t.shell.run(command, 350)).status).toBe("running")
+        if (by === "agent") t.shell.interrupt()
+        else t.shell.ownerKeys("\x03")
+        expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 130 })
+        expect(await t.shell.run("(exit 3)", 5000)).toMatchObject({ status: "idle", exit: 3 })
+      }
+    }
+  })
+
+  test(`${kind}: the office sends no Ctrl-C to a command that waits in a builtin`, async () => {
     const t = await openShell({ shell: kind })
     expect(await t.shell.run("sleep 4 & wait; (exit 3)", 10_000)).toMatchObject({ status: "idle", exit: 3 })
-    // One Ctrl-C, which it catches: it goes on to its own end.
-    const prompt = kind === "bash" ? "${__oc_q[0]}" : "$__oc_q"
-    const prints = `printf '${mark("%s;0;1,himHs,t;7;")}${mark(";shown")}' "${prompt}"`
-    const catches = `trap 'echo hit >>hits' INT; ${prints}; sleep 7 & wait; wait; (exit 4)`
-    expect((await t.shell.run(catches, 5000)).status).toBe("running")
-    expect(fs.readFileSync(path.join(t.dir, "hits"), "utf8")).toBe("hit\n")
-    expect(await t.shell.read({ waitMs: 8000 })).toMatchObject({ status: "idle", exit: 4 })
-    expect(fs.readFileSync(path.join(t.dir, "hits"), "utf8")).toBe("hit\n")
+    expect(t.typed.join("")).not.toContain("\x03")
   })
 
   for (const jobs of ["set -m", "set +m"]) {
@@ -820,8 +838,8 @@ for (const kind of ["bash", "sh"] as const) {
 }
 
 test("the office's own Ctrl-C waits while the owner is part-way through a line", async () => {
-  const t = await openShell()
-  expect((await t.shell.run("sh -c 'kill -INT $$'; echo after", 500)).status).toBe("running")
+  const t = await keyedAtPrompt("bash", "read took\r")
+  expect((await t.shell.run("echo agent >>ran", 500)).status).toBe("running")
   t.shell.ownerKeys("echo own")
   await Bun.sleep(4000)
   expect(t.shell.state().status).toBe("running")
@@ -2050,7 +2068,7 @@ test("a command's line settings don't reach the next command", async () => {
   expect((await t.shell.run("stty eof ';' eol ':' -echo", 5000)).exit).toBe(0)
   const next = await t.shell.run("echo a; echo b:c", 5000)
   expect(next).toMatchObject({ status: "idle", exit: 0, output: "$ echo a; echo b:c\na\nb:c\n" })
-  expect(t.pty().modes()).toEqual({ echo: true, canonical: true })
+  expect(t.pty().modes()).toEqual({ echo: true, canonical: true, signals: true })
   expect(await t.view()).not.toMatch(/[0-9a-f]{16}/)
 })
 

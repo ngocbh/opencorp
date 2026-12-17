@@ -88,15 +88,20 @@
  *  agent's once a Ctrl-C has reached it (a Ctrl-C stops the rest of the line).
  *
  *  **A command with no end of its own.** The shell drops the rest of a line when a program of it dies of SIGINT, the
- *  command's end with it. And the office can't always know that the shell still has a line of the owner's to read,
- *  typed as the last command ended: one that reads a line itself (`read`) takes the agent's. But a prompt's marker
- *  proves neither, as the command can print it (below) and then wait in a builtin, which the kernel can't tell from the
- *  prompt, for the next line the office types. So once such a marker has come with no end, or the agent stops a command
- *  that hasn't started, and the kernel has said for 3 s that the shell sits at its prompt, the office sends one Ctrl-C,
- *  and the prompt it brings ends the command, with no exit: a real prompt only shows again, and a builtin is stopped. A
- *  command that only runs on in a builtin, with no such marker, never gets one. One that shuts Ctrl-C out (`trap ''
- *  INT`, `stty -isig`) can still print its own end after it, but no more than when the agent interrupts it. A command
- *  whose line the shell never read didn't run, and ends saying so (`UNRUN`); its line is never typed twice.
+ *  command's end with it. But a prompt's marker with no end proves nothing, as the command can print it (below) and
+ *  then wait in a builtin, which the kernel can't tell from the prompt, for the next line the office types. So once the
+ *  kernel has said for 3 s after such a marker that the shell sits at its prompt, the command ends with no exit, and
+ *  the office types no more for the agent in that shell: there is no line to take, and the shell is the owner's until
+ *  it's closed. A prompt after a Ctrl-C ends a command that way too when the kernel says that the shell ignores SIGINT
+ *  (Linux only) or that the terminal sends none. One that only catches it (`trap : INT`, or in a program of its line
+ *  that then exits as usual), or ignores it for a while, can still print its own end after a Ctrl-C and read on: the
+ *  module's limit.
+ *
+ *  **A command whose line the shell never read** didn't run, and ends saying so (`UNRUN`). The office can't always know
+ *  that the shell still has a line of the owner's to read, typed as the last command ended: one that reads a line
+ *  itself (`read`) takes the agent's. So when a prompt comes before the start marker, or the agent stops a command that
+ *  hasn't started, and the shell then sits at its prompt for 3 s, a Ctrl-C drops whatever is left of the line, and the
+ *  prompt it brings ends the command. The line is never typed twice.
  *
  *  **A prompt's nonce.** A prompt's marker has no command's nonce, so it carries the prompt's own: each marker names
  *  the nonce the shell's next prompt will carry, 8 bytes from `/dev/urandom` that the shell keeps (`__oc_q`), and the
@@ -219,7 +224,9 @@ import path from "node:path"
 import type { Instrument } from "@opencorp/protocol"
 import type { PtyProcess } from "../../platform.ts"
 import { SEALED_DIR } from "../../runtime/sandbox/sealed.ts"
-import { currentFolder, groupMembers, type ProcessInfo, processClock, processInfo, programOf } from "../../util/proc.ts"
+import {
+  currentFolder, groupMembers, ignoresSigint, type ProcessInfo, processClock, processInfo, programOf,
+} from "../../util/proc.ts"
 import { type OwnerPrompt, ownerPrompt } from "./guards.ts"
 import { ModelView, PlainText } from "./output.ts"
 import type { InstrumentRecord } from "./record.ts"
@@ -227,8 +234,8 @@ import type { InstrumentRecord } from "./record.ts"
 /** A shell's state, as its host lists it. `command` is the agent's command while it runs, never the owner's.
  *  `ownerTyping` says a line the owner is part-way through, or their Ctrl-C whose prompt hasn't come, holds the idle or
  *  running shell, which they can give back: never at a secret prompt, or while the rest of a line is dropped, which
- *  hold it on their own terms. `unrun` says why the shell never ran the agent's last command (`UNRUN`), which then has
- *  no exit. */
+ *  hold it on their own terms. `unrun` says why the agent's last command never ran, or why nothing tells how it ended
+ *  (`UNRUN`): it then has no exit. */
 export interface ShellState {
   status: Instrument["status"]
   waiting: OwnerPrompt | null
@@ -322,8 +329,13 @@ const WRITES_NOTE =
 const WRITES =
   "this shell wrote what it reads or runs (`set -v`, `set -x`) somewhere other than its terminal, where a program " +
   "could read the nonce of the line OpenCorp would type; close this shell and run in a new one"
+/** Why they are refused once a command ended with no way to tell how, or whether it still reads the terminal. */
+const UNTOLD =
+  "the shell dropped the rest of a command's line, or shuts Ctrl-C out, so OpenCorp can't tell how that command " +
+  "ended; close this shell and run in a new one"
 /** Why the shell skipped the agent's command, as its start marker says (the shell is in another folder than the one it
- *  was decided in, or writes what it reads elsewhere), or that it never read its line. */
+ *  was decided in, or writes what it reads elsewhere), that it never read its line, or why a command's end says
+ *  nothing (`untold`). */
 export const UNRUN = {
   moved:
     "the command didn't run: the shell is no longer in the folder it was approved in (a line typed ahead moved it, " +
@@ -332,6 +344,7 @@ export const UNRUN = {
   unread:
     "the command didn't run: the shell never read its line (a line the owner typed took it, or a Ctrl-C dropped it); " +
     "run it again",
+  untold: UNTOLD,
 } as const
 /** How long a prompt the office can't verify shows, while it waits for one, before the views say to close the shell. */
 const STUCK_MS = 3_000
@@ -720,9 +733,10 @@ export class PtyShell {
   private unverified: ReturnType<typeof setTimeout> | undefined
   /** What the views said then: that the prompt isn't the shell's own, or that its prompts name no nonce any more. */
   private stuck: "foreign" | "lost" | "held" | null = null
-  /** A marker has said the shell writes what it reads or runs elsewhere (`SAME_STDERR`), which no later one takes back,
-   *  and whether the owner's view has said why the agent's commands are refused for it (`WRITES_NOTE`). */
-  private writes = false
+  /** Why the agent's commands are refused here for good, which nothing takes back: a marker has said the shell writes
+   *  what it reads or runs elsewhere (`SAME_STDERR`), or a command's end couldn't be told (`untold`). And whether the
+   *  owner's view has said so for the first (`WRITES_NOTE`). */
+  private barred: typeof WRITES | typeof UNTOLD | null = null
   private writesSaid = false
   /** Its start token, whether its start marker has come (the shell has read its line), and when. */
   private startToken: string | null = null
@@ -795,11 +809,9 @@ export class PtyShell {
   /** The agent's command's end came, but the kernel held it: what holds the terminal is no longer that command. Its
    *  exit code, for the prompt that ends it. */
   private endHeld: { exit: number | null } | null = null
-  /** The office sends a Ctrl-C once the shell has sat at its prompt for `STUCK_MS` (`sits`): when it was last seen
-   *  anywhere else. Null when nothing calls for one. */
+  /** Once the shell has sat at its prompt for `STUCK_MS`, the office ends the agent's command (`sits`): when it was
+   *  last seen anywhere else. Null when nothing calls for that. */
   private sitting: number | null = null
-  /** That Ctrl-C went to the agent's command: the prompt that ends it says nothing of its exit. */
-  private struck = false
   /** Whether the owner's view has said so since the shell went `away`. */
   private awaySaid = false
   /** The next nonces that markers the kernel held named: the shell moved on to one of them, unless the marker was
@@ -1387,7 +1399,7 @@ export class PtyShell {
       return this.doubt()
     }
     const elsewhere = stderr !== "t" && (this.kind === "sh" || /[vx]/.test(options))
-    if (elsewhere) this.writes = true
+    if (elsewhere) this.barred ??= WRITES
     // The kernel decides whether the shell is at its prompt; the marker only says what it ended with. The shell's
     // group must hold the terminal, nothing else may be in that group (their `$(…)` program would be, or a process
     // that joined it), and job control must be on, as the marker's options say.
@@ -1427,15 +1439,14 @@ export class PtyShell {
       this.set({})
     }
     if (this.nonce !== null && !this.begun) this.skip("unread")
-    const exited = ending ? exit : this.endHeld !== null ? this.endHeld.exit : this.struck ? null : exit
+    // A Ctrl-C can't have stopped a command that shuts it out, so this prompt may be the command's own.
+    const deaf = () => !this.pty!.modes().signals || ignoresSigint(this.group!.id)
+    if (this.begun && !ending && this.endHeld === null && deaf()) this.skip("untold")
+    const exited = ending || this.endHeld === null ? exit : this.endHeld.exit
     const ended = this.nonce !== null && this.current.unrun !== undefined ? null : exited
     if (this.nonce !== null) {
       this.promptAfter = this.kind === "sh" && ending && !awayEnd
-      try {
-        this.host.record.exit(ended)
-      } catch {
-        // meta.json can't be written now; the record keeps the exit for its next write.
-      }
+      this.keepExit(ended)
     } else if (!this.ownerRunning && !this.away) return
     this.folder = ending ? folderOf(folder) : null
     this.settle()
@@ -1449,30 +1460,46 @@ export class PtyShell {
 
   /** Whether the shell sits at its prompt while the agent's command is still to end: at each timed check, once a
    *  prompt's marker came that ends nothing, or the agent stopped a line the shell hasn't read. Once the kernel has
-   *  said so for `STUCK_MS`, a Ctrl-C goes, and the prompt it brings ends the command: a real prompt only shows again,
-   *  and a builtin that looks like one to the kernel (`read`) is stopped. For a line the shell never read, when that
-   *  brings no prompt (`trap '' INT`), the shell's sitting there as long again ends it. */
+   *  said so for `STUCK_MS`, a command that has started ends there, `untold`. For a line the shell never read, a Ctrl-C
+   *  goes, and the prompt it brings ends it; when none comes (`trap '' INT`), the shell's sitting there as long again
+   *  does. */
   private sits(): void {
     if (this.sitting === null) return
     const now = performance.now()
     const free = this.current.status === "running" && !this.ownerHolds()
     if (!free || (this.notInFront() ?? this.notAlone()) !== null) this.sitting = now
     if (now - this.sitting < STUCK_MS) return
-    this.sitting = this.begun ? null : now
-    this.struck = this.begun
-    if (!this.begun && this.ctrlCSince) {
-      const at = [...this.heldNonces].at(-1) ?? this.nextNonce ?? ""
-      return this.judge(at, "130", ",m,t", at, undefined)
+    if (this.begun) {
+      this.skip("untold")
+      this.keepExit(null)
+      this.folder = null
+      this.settle()
+      return this.set({ status: "idle", waiting: null, command: null, exit: null })
     }
+    const at = [...this.heldNonces].at(-1) ?? this.nextNonce ?? ""
+    if (this.ctrlCSince) return this.judge(at, "130", ",m,t", at, undefined)
+    this.sitting = now
     this.interrupted = true
     if (this.strayKeys) this.makeFlag()
     this.write("\x03")
   }
 
-  /** The agent's command doesn't run: both views say why, and so does the state. */
+  /** The agent's command didn't run, or how it ended can't be told (`untold`): both views say why, and so does the
+   *  state. After the second the office types no more for the agent here: a command that only printed a prompt's
+   *  marker may still be reading the terminal, and would take the next line. */
   private skip(why: keyof typeof UNRUN): void {
+    if (why === "untold") this.barred ??= UNTOLD
     this.emit(bytesOf(`[${UNRUN[why]}]\r\n`))
     this.set({ unrun: UNRUN[why] })
+  }
+
+  /** Puts the agent's command's exit in the record: one that can't be written now is kept for its next write. */
+  private keepExit(exit: number | null): void {
+    try {
+      this.host.record.exit(exit)
+    } catch {
+      // meta.json can't be written now.
+    }
   }
 
   /** Whether `nonce` is one the shell's next prompt may carry. */
@@ -1685,7 +1712,7 @@ export class PtyShell {
     this.spareNonce = null
     this.heldNonces.clear()
     if (this.strayKeys) this.makeFlag()
-    if (how === "writes") this.writes = true
+    if (how === "writes") this.barred ??= WRITES
     if (how !== "start") return this.skip(how)
     this.begunAt = performance.now()
     const wanted = this.stopWanted
@@ -1710,7 +1737,7 @@ export class PtyShell {
     this.away = this.awaySaid = false
     this.endHeld = null
     this.sitting = null
-    this.interrupted = this.struck = false
+    this.interrupted = false
     this.echo = null
     this.agentLine = ""
     if (this.agentDirty) this.kill()
@@ -1933,7 +1960,7 @@ export class PtyShell {
       return `a command is still running in this shell${behind}; ${what}`
     }
     if (this.ownerHolds()) return OWNER_TYPING
-    if (this.writes) return WRITES
+    if (this.barred !== null) return this.barred
     // Its end couldn't be told from a forged one.
     if (this.nextNonce === null) return LOST
     return PtyShell.commandProblem(command, this.kind)
@@ -2005,11 +2032,7 @@ export class PtyShell {
     this.emit(this.neutral(held))
     this.view.append(this.decoder.decode())
     if (this.nonce !== null) {
-      try {
-        this.host.record.exit(code)
-      } catch {
-        // As in `marker`: the record's end saves it.
-      }
+      this.keepExit(code)
     }
     this.settle()
     this.unflag()

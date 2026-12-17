@@ -440,7 +440,7 @@ test("a process on a terminal sees a terminal, and its echo goes off at a passwo
   const t = onTerminal(["/bin/sh", "-c", "tty; printf 'Password: '; stty -echo; read x; stty echo; echo got=$x"])
   await t.shows("Password: ")
   await waitFor(() => !t.pty.modes().echo, { timeout: 2_000, what: "echo off" })
-  expect(t.pty.modes()).toEqual({ echo: false, canonical: true })
+  expect(t.pty.modes()).toEqual({ echo: false, canonical: true, signals: true })
   if (process.platform === "linux") {
     // It leads a session of its own, so its controlling terminal is the new one, never the office's. Field 6 of
     // /proc/<pid>/stat, counted after the comm's last ")".
