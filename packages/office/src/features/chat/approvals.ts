@@ -197,6 +197,7 @@ export class ChatApprovals {
       released: (runId, callId) => host.released(runId, callId),
       secretValues: (runId) => host.secretValues(runId),
       remember: (card) => this.remember(card),
+      denied: (card) => this.denied(card),
       asking: (call) => this.#asking(call),
       cards: {
         byCall: (callId) => this.#store.getQuestionByCall(callId),

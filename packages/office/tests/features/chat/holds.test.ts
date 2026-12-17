@@ -11,7 +11,7 @@ import { ChatApprovals } from "../../../src/features/chat/approvals.ts"
 import { isPending } from "@ngocbh/yian/tools"
 import type { CheckRunner } from "../../../src/runtime/permissions/classifier.ts"
 import type { CheckInput, Mode } from "../../../src/runtime/permissions/policy.ts"
-import { sessionOption, YES } from "../../../src/runtime/questions/approval.ts"
+import { alwaysOption, sessionOption, YES } from "../../../src/runtime/questions/approval.ts"
 import type { Delivery } from "../../../src/runtime/worker/job.ts"
 import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
 import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
@@ -493,6 +493,29 @@ test("a rules file that was read but doesn't parse isn't read again at that comm
   expect(reads.asked).toBe(2)
   expect(isPending(await g.gate(START, 1))).toBe(true)
   expect(reads.asked).toBe(2)
+})
+
+test.each([["saved", true], ["that can't be saved", false]])("a deny rule committed while an always is being saved still refuses its call, with the rule %s", async (_what, saves) => {
+  const g = await gated("ask")
+  expect(isPending(await g.gate(MCP))).toBe(true)
+  g.held()
+  const card = await waitFor(() => g.card(), { what: "the card" })
+  const { git: clone, paths } = g.o.office
+  const file = path.join(paths.company, "people/minh/rules.yaml")
+  const locked = clone.locked.bind(clone)
+  // As the save waits for the clone.
+  spyOn(clone, "locked").mockImplementationOnce((async (...args: Parameters<typeof locked>) => {
+    commitDeny(g, "mcp github *")
+    if (!saves) fs.appendFileSync(file, "# not committed\n")
+    return await locked(...args)
+  }) as typeof clone.locked)
+  const rule = "mcp github create_issue"
+  await g.actor.answer(card.id, alwaysOption([rule], "minh"), "option", { by: CEO })
+  const refusal = "Not run: a deny rule: mcp github *."
+  expect(await g.delivered("complete")).toMatchObject({ result: { output: refusal } })
+  expect(g.deliveries.filter((d) => d.op === "release")).toEqual([])
+  expect(fs.readFileSync(file, "utf8").includes(rule)).toBe(saves)
+  expect(await g.gate(MCP, 1)).toEqual({ refuse: refusal })
 })
 
 test("a call whose worker died as the rules were read gets no decision: the run's next worker asks about it again", async () => {

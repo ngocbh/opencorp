@@ -49,10 +49,12 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   reply or an SOP already at work too: each call is decided by the rules at your latest commit, and a held one again
   when its card is answered. A rule doesn't stop a call that already runs, nor one whose Yes you gave over the cost cap,
   which runs once the cap is raised. It reaches a flow's or an SOP's own steps the next time that flow is called or that
-  SOP starts. A rule names a tool module by its `uses:` alias (`crm` in `module crm *`), so the company's lint refuses a
-  module file given two aliases, and a `uses:` entry it can't read as a path. `/rules` lists the chat's rules, and `d`
-  removes one; only your CEO and the people your employee reports to, directly or up the chain, remove one from
-  `people/<handle>/rules.yaml`.
+  SOP starts. While a rules file doesn't load or can't be read, every call asks, and `dontAsk` refuses it, except plain
+  reads: of files, shells, Codex and Claude Code sessions and memories. Your employee needs those to repair the file, so
+  a deny rule in it may not stop a read until it loads. A rule names a tool module by its `uses:` alias (`crm` in
+  `module crm *`), so the company's lint refuses a module file given two aliases, and a `uses:` entry it can't read as a
+  path. `/rules` lists the chat's rules, and `d` removes one; only your CEO and the people your employee reports to,
+  directly or up the chain, remove one from `people/<handle>/rules.yaml`.
 - **Auto's check** is a model call on the office's connection. It reads the command, or the tool and its arguments,
   never your employee's reason, with your secrets taken out. What it says run runs; the rest asks you, and `dontAsk`
   refuses it. A command over 1000 bytes asks without it.
@@ -473,9 +475,11 @@ GitHub's server.
   caches in your `~/.codex`. Claude Code keeps its sign-in in `~/.claude` (or the Keychain on macOS), and each
   session's transcript in your `~/.claude/projects`, so `/resume` in your own Claude Code lists your employees'
   sessions in that folder.
-- **The mode doesn't apply inside a harness.** Only starting a session asks, and only in `ask` mode. Your employee
-  messages Codex and Claude Code with no card, and the harness runs every command inside their permission without
-  asking.
+- **The mode and your rules don't apply inside a harness.** The commands, file edits and MCP tools that Codex and Claude
+  Code run themselves never reach them: a deny rule on `rm *` doesn't stop Codex's `rm`. The harness runs every command
+  inside your employee's permission without asking. Your rules cover only your employee's own calls to a harness, such
+  as `host codex start` and `host claude send`, and a deny rule on `host codex *` keeps your employee from starting a
+  Codex session or writing to one. With no such rule, only starting a session asks, and only in `ask` mode.
 - **Claude Code's reads are a deny list.** Its commands can't read your home, `~/.opencorp` or the folders where your
   sockets live, but they can read the rest of the disk, such as `/opt` or another drive. Its own file tools are held
   by Claude Code's permission rules, not by the operating system.
