@@ -51,13 +51,14 @@ const PRICED = `  priced:
 const TOOLS = "tools: [toolbox, workspace, terminal, codex, claude, company, sop"
 const FLOW = CHAT_FLOW.replace("\ndefs:\n", `\ndefs:\n${PRICED}`).replace(`${TOOLS}]`, `${TOOLS}, priced]`)
 
-/** The toolbox's `quote`, which records each amount it quotes in `quoted`. */
-function quoteTool(quoted: number[]): OfficeTool {
+/** The toolbox's `quote`, which records each amount it quotes in `quoted`, then does `then`. */
+function quoteTool(quoted: number[], then = (_amount: number) => {}): OfficeTool {
   return {
     description: "Quote an amount.",
     parameters: { type: "object", required: ["amount"], properties: { amount: { type: "integer" } } },
     call: ({ amount }) => {
       quoted.push(Number(amount))
+      then(Number(amount))
       return `quoted ${amount}`
     },
   }
@@ -165,6 +166,67 @@ test.each(STANDS)("a Yes on the card of %s stands when nothing denies it%s", asy
   await c.done()
   expect(c.ran()).toBe(true)
   expect(c.h.store.getQuestion(open.id)).toMatchObject({ answer: YES, answered_by: CEO, status: "consumed" })
+})
+
+/** A chat in `mode` whose reply quotes 1, as which `during` happens, then makes the call `next`: in the same reply of
+ *  its model, or in a `later` one. */
+async function working(
+  next: { name: string; arguments: object },
+  { during, later = false, mode = "auto" }: { during: (h: HarnessOffice) => void; later?: boolean; mode?: "auto" | "ask" },
+) {
+  const first = { name: "toolbox_quote", arguments: { amount: 1 } }
+  const fake = await fakeLlm()
+  fake.script(...(later ? [{ tool_calls: [first] }, { tool_calls: [next] }] : [{ tool_calls: [first, next] }]), { content: "Done." })
+  const quoted: number[] = []
+  const h: HarnessOffice = await makeHarness(fake, {
+    files: { "shared/flows/chat.yaml": FLOW },
+    groups: { toolbox: { quote: quoteTool(quoted, (amount) => amount === 1 && during(h)) } },
+  })
+  shellWith(tempDir())
+  const { id } = await h.harness.startSession("minh", h.folder, { openedBy: CEO })
+  await waitFor(() => status(h, id) === "idle", { what: "the first turn" })
+  h.store.updateSession(id, { mode })
+  await h.harness.prompt(id, "go")
+  const done = () => waitFor(() => texts(h, id).includes("Done.") && status(h, id) === "idle", { what: "the reply" })
+  const results = async () => (await toolResults(h, id)).map((each) => each.output)
+  const ran = () => quoted.includes(5) || fs.existsSync(path.join(h.folder, "made"))
+  return { h, id, done, results, ran }
+}
+
+const NEXT = HELD.flatMap(([what, held]) => [[what, "the same reply", held, false], [what, "a later reply", held, true]] as const)
+test.each(NEXT)("a deny rule committed while a call runs refuses %s made after it in %s of the turn", async (_what, _where, held, later) => {
+  const w = await working(held.call, { during: (h) => commitRules(h, [held.deny]), later })
+  await w.done()
+  expect(await w.results()).toEqual(["quoted 1", held.refused])
+  expect(w.ran()).toBe(false)
+})
+
+const STOPS = [["Esc", "run", "auto"], ["Esc", "ask", "ask"], ["End", "run", "auto"], ["End", "ask", "ask"]] as const
+test.each([...STOPS])("%s while the rules are read for a call that would %s runs nothing and makes no card", async (stop, _would, mode) => {
+  let finish: (() => void) | null = null
+  const w = await working(CALLS["a command"].call, {
+    mode,
+    later: true,
+    // The next read of HEAD is the gate's, for the second call.
+    during: ({ office: { git: clone } }) => {
+      const real = clone.readHead.bind(clone)
+      const held = () => new Promise<string>((resolve) => (finish = () => resolve(real())))
+      spyOn(clone, "readHead").mockImplementationOnce(held).mockImplementation(real)
+    },
+  })
+  await waitFor(() => finish !== null, { what: "the read" })
+  if (stop === "Esc") await w.h.harness.interrupt(w.id)
+  else await w.h.harness.end(w.id)
+  await waitFor(() => status(w.h, w.id) === (stop === "Esc" ? "idle" : "ended"), { what: "the stop" })
+  finish!()
+  await Bun.sleep(200)
+  expect(w.ran()).toBe(false)
+  expect(w.h.store.listQuestions({ sessionId: w.id })).toEqual([])
+  if (stop === "End") return
+  await w.h.harness.prompt(w.id, "go on")
+  await w.done()
+  expect(w.ran()).toBe(false)
+  expect((await w.results())[0]).toBe("quoted 1")
 })
 
 const UNREAD = "rules.yaml doesn't load: isn't valid YAML (line 2)"

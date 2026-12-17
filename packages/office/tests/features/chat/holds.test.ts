@@ -391,6 +391,61 @@ test("a mode switch while Auto's check runs wins over its verdict: ask makes a c
   expect(g.deliveries.filter((d) => d.op === "release")).toEqual([])
 })
 
+/** Commits the company's tool rules: each pattern of `denied` denied, by hand. */
+function commitDeny(g: Awaited<ReturnType<typeof gated>>, ...denied: string[]): void {
+  const company = g.o.office.paths.company
+  const rules = denied.map((pattern) => ({ effect: "deny", kind: "tool", pattern }))
+  fs.writeFileSync(path.join(company, "rules.yaml"), stringify({ rules }))
+  git(company, "commit", "-qam", "rules")
+}
+const READ: ToolSource = { kind: "host", group: "workspace", tool: "read_file" }
+const RUNS = { run: true, note: "read-only" } as const
+const DENIED = { refuse: "Not run: a deny rule: host workspace *." }
+
+test("each call is decided by the rules at HEAD as it is made: one committed since the last call, and one taken out", async () => {
+  const g = await gated("auto")
+  expect(await g.gate(READ, 0)).toEqual(RUNS)
+  commitDeny(g, "host workspace *")
+  expect(await g.gate(READ, 1)).toEqual(DENIED)
+  commitDeny(g)
+  expect(await g.gate(READ, 2)).toEqual(RUNS)
+})
+
+/** Holds the next read of HEAD by `g`'s office; returns what ends it, with the HEAD from before. */
+async function heldRead(g: Awaited<ReturnType<typeof gated>>): Promise<() => void> {
+  const { git: clone } = g.o.office
+  const real = clone.readHead.bind(clone)
+  const old = await real()
+  let finish!: (head: string) => void
+  const held = () => new Promise<string>((resolve) => (finish = resolve))
+  spyOn(clone, "readHead").mockImplementationOnce(held).mockImplementation(real)
+  return () => finish(old)
+}
+
+test("of calls gated at once, those made after a commit are decided by it, and an older read that ends late undoes nothing", async () => {
+  const g = await gated("auto")
+  const finish = await heldRead(g)
+  const first = g.gate(READ, 0)
+  commitDeny(g, "host workspace *")
+  expect(await Promise.all([g.gate(READ, 1), g.gate(READ, 2)])).toEqual([DENIED, DENIED])
+  finish()
+  expect(await first).toEqual(DENIED)
+  expect(await g.gate(READ, 3)).toEqual(DENIED)
+})
+
+test("a call whose worker died as the rules were read gets no decision: the run's next worker asks about it again", async () => {
+  const g = await gated("ask")
+  const finish = await heldRead(g)
+  const first = Promise.resolve(g.gate(MCP)).catch((error: Error) => error.message)
+  g.handlers.exited(g.worker, 1)
+  finish()
+  expect(await first).toBe("the worker is gone")
+  // Nothing was held for it, so a late word that yian holds it makes no card.
+  g.held()
+  await Bun.sleep(100)
+  expect(g.cards()).toEqual([])
+})
+
 test("a deny rule that loads while Auto's check runs refuses the call, whatever the check says", async () => {
   const check = heldCheck()
   const g = await gated("auto", { agent: [["allow", "host toolbox x"]], runCheck: check.runCheck })

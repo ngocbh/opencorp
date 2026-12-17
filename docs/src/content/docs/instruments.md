@@ -45,10 +45,14 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   where its tool comes from, such as `host codex start`, `mcp github create_issue`, `module crm *` or
   `flow drive_harness`; a last `*` stands for one or more words. Starting an SOP thread names the SOP
   (`host sop start fix-bugs`), and `host sop start` names every SOP's start. Deny rules refuse in every mode, then ask
-  rules ask, then allow rules run, then the table decides. A rule names a tool module by its `uses:` alias (`crm` in
-  `module crm *`), so the company's lint refuses a module file given two aliases, and a `uses:` entry it can't read
-  as a path. `/rules` lists the chat's rules, and `d` removes one; only your CEO and the people your employee reports
-  to, directly or up the chain, remove one from `people/<handle>/rules.yaml`.
+  rules ask, then allow rules run, then the table decides. A rule applies from the next call once it is committed, in a
+  reply or an SOP already at work too: each call is decided by the rules at your latest commit, and a held one again
+  when its card is answered. A rule doesn't stop a call that already runs, nor one whose Yes you gave over the cost cap,
+  which runs once the cap is raised. It reaches a flow's or an SOP's own steps the next time that flow is called or that
+  SOP starts. A rule names a tool module by its `uses:` alias (`crm` in `module crm *`), so the company's lint refuses a
+  module file given two aliases, and a `uses:` entry it can't read as a path. `/rules` lists the chat's rules, and `d`
+  removes one; only your CEO and the people your employee reports to, directly or up the chain, remove one from
+  `people/<handle>/rules.yaml`.
 - **Auto's check** is a model call on the office's connection. It reads the command, or the tool and its arguments,
   never your employee's reason, with your secrets taken out. What it says run runs; the rest asks you, and `dontAsk`
   refuses it. A command over 1000 bytes asks without it.
