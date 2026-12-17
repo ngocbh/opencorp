@@ -356,6 +356,7 @@ test("End while the chat waits ends it: what its runs never read shows as not se
   await h.harness.prompt(sid, "third-text")
   await h.harness.end(sid)
   await waitFor(() => status(h, sid) === "ended", { what: "the end" })
+  expect(session(h, sid).model_note).toBeNull()
   await waitFor(() => runs(h, sid)[0] === "cancelled", { what: "the run's cancel" })
   expect(await states(h, sid)).toEqual([["first-text", "read"], ["second-text", "read"], ["third-text", "not sent"]])
   expect([fake.requests().length, errors(h, sid)]).toEqual([1, [NOTE, NOTE]])

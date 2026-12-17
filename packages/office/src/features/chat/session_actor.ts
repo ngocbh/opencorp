@@ -6946,7 +6946,8 @@ export class SessionActor implements LiveCalls {
       finished = store.transaction(() => {
         if (end.workItem) store.updateWorkItem(end.workItem, { status: "done" })
         const result = end.result === null ? {} : { result: end.result }
-        const updated = store.updateSession(this.sessionId, { ...notWaiting(end.final), ...result })
+        const note = isPauseNote(store.getSession(this.sessionId)?.model_note) ? { model_note: null } : {}
+        const updated = store.updateSession(this.sessionId, { ...notWaiting(end.final), ...result, ...note })
         if (end.why !== null && end.runId !== null) store.endRun(end.runId, end.why)
         if (end.ask !== null) this.#settleAsked(end.ask)
         return updated
