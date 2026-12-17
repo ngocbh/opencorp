@@ -18,6 +18,7 @@ import {
   chatOffice,
   errors,
   fakeLlm,
+  FIXED,
   type HarnessOffice,
   makeActor,
   makeHarness,
@@ -32,6 +33,7 @@ import {
   startActor,
   status,
   texts,
+  writes,
 } from "./helpers.ts"
 
 setDefaultTimeout(60_000)
@@ -41,26 +43,6 @@ type Fake = Awaited<ReturnType<typeof fakeLlm>>
 
 /** The office's connection, as the note of a chat whose flow writes vllm for it says. */
 const NOTE = providerNote(OFFICE, "vllm")
-
-/** `flow` with the first agent's connection, provider and model after `after` written as `lines`. */
-function writes(flow: string, after: string, lines: string[]): string {
-  const at = flow.indexOf(after)
-  const [head, rest] = [flow.slice(0, at), flow.slice(at)]
-  const block = / {10}connection: .*\n(?: {10}provider: .*\n)? {10}model: .*\n {10}openai: .*\n/u
-  if (at < 0 || !block.test(rest)) throw new Error(`the flow has no agent after ${after} that names its connection`)
-  return head + rest.replace(block, lines.map((line) => `          ${line}\n`).join(""))
-}
-
-/** A chat flow whose replies run on the person's pick, and whose summarizer asks for a vllm login by the office's
- *  name: a run at rest can't move to another provider's login, and no fresh run starts on it. */
-const FIXED = {
-  ...OLDER_CHAT_FILES,
-  "shared/flows/compact_history.yaml": writes(
-    OLDER_CHAT_FILES["shared/flows/compact_history.yaml"]!,
-    "kind: agent",
-    ["connection: office", "provider: vllm", "model: stub"],
-  ),
-}
 
 /** The chat's flows, which take no `/model` pick. */
 const MODELLESS = { ...CHAT_FILES, "shared/flows/chat.yaml": MODELLESS_CHAT_FLOW }
