@@ -229,6 +229,44 @@ test("in every mode a credential path asks and no allow rule skips it, and dontA
   }
 })
 
+test("in every mode a line that names what the office keeps in its shells asks, whatever allows it, and dontAsk refuses it", async () => {
+  const reason = "it names what OpenCorp keeps in its shells (__oc_)"
+  const lines = [
+    'printf "%s" "$__oc_q"', "echo ${__oc_q}", "echo ${__oc_q[0]}", "echo $((__oc_q))", "echo '__oc_q'", "echo x__oc_q",
+    "__oc_q=1", "a=$__oc_q; ls", "FOO=$__oc_q ls", "ls > $__oc_d", "cat < $__oc_d", "for __oc_q in 1; do ls; done",
+    "__oc_b() { ls; }", "ls # __oc_q",
+    // Nested, and in what a quoted string runs.
+    'echo "$(echo "$__oc_q")"', "echo `echo $__oc_q`", "bash -c 'echo $__oc_q'", "eval 'echo $__oc_q'",
+    "ssh h 'echo $__oc_q'", "nohup echo $__oc_q", "find . -exec echo __oc_q ';'",
+    // A here-document's body, expanded or not, its name, and a here-string.
+    "cat <<E\n$__oc_q\nE", "cat <<'E'\n$__oc_q\nE", "cat <<__oc_\nx\n__oc_", 'cat <<< "$__oc_q"',
+    // Written in pieces the shell joins.
+    "eval 'echo $__o''c_q'", 'eval "echo \\$__o""c_q"', "eval echo \\$__\\oc_q", "eval $'echo $__\\x6fc_q'",
+    'printf "%s" "$__o\\\nc_q"', 'printf "%s" "${__o\\\nc_q}"', "FOO='__o''c_q' ls",
+  ]
+  for (const mode of MODES) {
+    const held: Decision = mode === "dontAsk"
+      ? { verdict: "deny", reason: DONT + reason }
+      : { verdict: "ask", reason, rules: [] }
+    for (const line of lines) {
+      const allowed = [allow(line), allow("printf *"), allow("echo *"), allow("cat *"), allow("ls *"), allow("*")]
+      table(mode, [[cmd(line), [], W, held], [cmd(line), allowed, W, held]])
+      expect([line, (await gated(mode, cmd(line), { check: RUNS })).checked]).toEqual([line, []])
+    }
+    table(mode, [
+      [input('echo "$__oc_q"'), [allow('echo "$__oc_q"', "input")], W, held],
+      [input('echo "$__oc_q', true), [], W, held],
+      [cmd("echo $__oc_q"), [deny("echo *")], W, { verdict: "deny", reason: "a deny rule: echo *" }],
+    ])
+  }
+  // What the reader can't see is decided as before.
+  table("auto", [
+    [cmd("ls __oc"), [], W, READ_ONLY],
+    [cmd("bash show.sh"), [], W, { verdict: "check", rules: ["bash show.sh"] }],
+    [cmd('eval "$x"'), [], W, { verdict: "check", rules: [] }],
+  ])
+})
+
 test("a git push runs in auto and dontAsk only as a plain push of a feature branch, and never goes to Auto's check", () => {
   table("auto", [
     [cmd("git push origin feature"), [], W, PUSH],

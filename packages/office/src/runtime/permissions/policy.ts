@@ -24,7 +24,8 @@
  * into ssh or mosh), it also asks before a program that reads file contents is given a path through an expansion, whose
  * value it can't see; in a workspace sandbox that keeps the home out, such a read follows the usual rules and the
  * sandbox is the guard.
- * Auto's check never judges a push, `sudo` or a local command for ssh.
+ * Auto's check never judges a push, `sudo`, a local command for ssh, or a line that names one of the office's own
+ * variables or functions in its shells (`__oc_…`, quoted, nested or in a here-document), which asks in every mode.
  * While the host says the session is blocked (`CallPolicy.blocked`, a rules file that doesn't load), every action
  * asks as a never-automated one does, and `dontAsk` refuses it; deny rules still refuse first.
  *
@@ -55,8 +56,8 @@
  */
 import { ruleWords } from "@opencorp/protocol"
 import {
-  assignmentsOf, classify, EMPTY, fileOp, innerParts, lineCredential, logsIn, ownerOnly, passesThrough, pathChange,
-  programOf, pushOf, readCommand, remoteOf, type SimpleCommand, sshHosts, sshOf, type Where,
+  assignmentsOf, classify, EMPTY, fileOp, innerParts, lineCredential, logsIn, namesOffice, OFFICE_NAMES, ownerOnly,
+  passesThrough, pathChange, programOf, pushOf, readCommand, remoteOf, type SimpleCommand, sshHosts, sshOf, type Where,
 } from "./commands.ts"
 export type { Where } from "./commands.ts"
 
@@ -208,6 +209,7 @@ export function decide(action: Action, mode: Mode, rules: readonly Rule[], where
   // skip it for this line or the shell's later ones.
   const path = where.profile === "ssh" ? parts.map(pathChange).find((found) => found !== null) : undefined
   if (path) return held(path)
+  if (namesOffice(action.text, everything)) return held(OFFICE_NAMES)
   const asked = first("ask")
   if (asked) return held(`an ask rule: ${asked.pattern}`)
   // A deny rule can't be matched against the commands the reader couldn't see, so no check may judge such a line.
