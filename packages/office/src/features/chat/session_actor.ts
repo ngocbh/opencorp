@@ -3204,8 +3204,8 @@ export class SessionActor implements LiveCalls {
   /** After a raise: with no worker, an `advance` the cap held back starts now, when one was needed, deliveries wait,
    *  a settled call waits, the run's waits are unknown, or it owes its agent an end no parked worker sends
    *  (`#owesEnd`) (with a worker, its exit decides); a queued SOP start is admitted (`#admit`); then the session
-   *  settles. A spawn that fails is logged and told the chat (`#raiseFailed`), a settle that fails is logged, and the
-   *  raise stands. */
+   *  settles. What Esc holds starts only when the raise frees a chat its cap held (`#raised`). A spawn that fails
+   *  is logged and told the chat (`#raiseFailed`), a settle that fails is logged, and the raise stands. */
   async #wakeAfterRaise(session: SessionRecord): Promise<void> {
     // The background notes the cap held go now, and wake the run.
     this.#syncHold()
@@ -3223,7 +3223,8 @@ export class SessionActor implements LiveCalls {
       waits === null ||
       waits.some((wait) => wait.settled) ||
       this.#owesEnd()
-    if (held && !this.hasWorker && !this.#finished && this.#runId !== null && LIVE.includes(session.status)) {
+    const back = this.#hushed && !this.#raised && !this.#ending
+    if (held && !back && !this.hasWorker && !this.#finished && this.#runId !== null && LIVE.includes(session.status)) {
       try {
         await this.#spawn("advance")
       } catch (error) {

@@ -725,6 +725,10 @@ test("after an Esc, a message unread in the run before is answered only with the
   await Bun.sleep(CHECK_MS + 300)
   await rests(h, sid)
   expect([fake.requests().length, await states(h, sid)]).toEqual([2, [...start, ["third-text", "unread"]]])
+  // Nor does a cap set while the chat isn't over one free anything.
+  await h.harness.setCostCap(sid, 10_000, { by: CEO })
+  await rests(h, sid)
+  expect([fake.requests().length, await states(h, sid)]).toEqual([2, [...start, ["third-text", "unread"]]])
   await h.harness.prompt(sid, "go on")
   const all = ["first-text", "second-text", "third-text", "go on"]
   await waitFor(() => read(fake, all).every((n) => n === 1) && texts(h, sid).length === 2, { what: "the reply" })
