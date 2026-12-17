@@ -1616,7 +1616,8 @@ export function startNamesProvider(log: string): boolean {
 }
 
 /** Whether the chat run logged at `log` is in the middle of a turn: its last take has read what the turn answers, and
- *  the turn, the flow's steps after the reply included, hasn't ended. False when the log can't be read. */
+ *  the turn, the flow's steps after the reply included, hasn't ended, as one whose reply failed never does. False when
+ *  the log can't be read. */
 export function turnOpen(log: string): boolean {
   let open = false
   try {
