@@ -890,7 +890,7 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
  *  person who uses Claude Code, most programs there can't reach a local or private literal (a loopback one only on
  *  Linux, with `localhost: true`), and a listed name may resolve to a private address; and for one who uses Codex, an
  *  entry with a port grants nothing there (`codexDomains`), and with `localhost: true` Codex lets a listed name resolve
- *  to a private address. */
+ *  to a private address; and `ask: true` asks for the terminal alone. */
 function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
     const network = person.harness_policy?.network
@@ -919,6 +919,13 @@ function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
         yield repoIssue(file, "person.network_claude_private", `@${handle}'s Claude Code also reaches a listed name`
           + " that resolves to a private address, on your network", "warning")
       }
+    }
+    const harnesses = [
+      ...(person.tools.includes("codex") ? ["Codex"] : []), ...(person.tools.includes("claude") ? ["Claude Code"] : []),
+    ]
+    if (network.ask && harnesses.length > 0) {
+      yield repoIssue(file, "person.network_ask", `ask: true covers only @${handle}'s terminal:`
+        + ` ${harnesses.join(" and ")} will refuse a host that isn't listed without asking`, "warning")
     }
     if (!person.tools.includes("codex")) continue
     const { dropped } = codexDomains(grant)

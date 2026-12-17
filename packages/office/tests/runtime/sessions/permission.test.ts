@@ -220,6 +220,15 @@ test("a person's network is their host list's valid entries as a grant, and no n
   expect(personNetwork({ network: {} })).toBe(false)
 })
 
+test("a list that asks is a grant even when it lists nothing, for the terminal; Codex and Claude Code ask no one", () => {
+  expect(personNetwork({ network: { ask: true } })).toEqual({ kind: "hosts", rules: [], localhost: false })
+  expect(personNetwork({ network: { ask: false } })).toBe(false)
+  const { permission } = layout()
+  const network = (policy: unknown) => permission({ minh: minh({ network: policy }) }).network
+  expect(network({ ask: true })).toBe(false)
+  expect(network({ hosts: ["a.example.com"], ask: true })).toEqual(network({ hosts: ["a.example.com"] }))
+})
+
 test("with no harness policy the folder is read-only and offline, and a path that isn't absolute is refused at start", () => {
   const { ws, install, permission } = layout()
   const bare = permission({ minh: minh(null) })

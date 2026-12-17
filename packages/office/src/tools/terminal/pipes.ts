@@ -327,13 +327,31 @@ function blockedNotes(blocked: readonly Blocked[], person: string): string {
     const more = targets.length - BLOCKED_SHOWN
     return targets.slice(0, BLOCKED_SHOWN).join(", ") + (more > 0 ? ` and ${more} more` : "")
   }
+  const be = (targets: readonly string[]) => (targets.length === 1 ? "is" : "are")
   const notes: string[] = []
   const unlisted = of("unlisted")
   if (unlisted.length > 0) {
     // A session keeps the policy of the commit it started at, so an edit reaches new chats only.
     notes.push(
-      `${list(unlisted)} ${unlisted.length === 1 ? "is" : "are"} not in harness_policy.network.hosts for @${person}. ` +
-        `The owner can add hosts in people/${person}/person.yaml, for new chats.`,
+      `${list(unlisted)} ${be(unlisted)} not in harness_policy.network.hosts for @${person}. The owner can add hosts in ` +
+        `people/${person}/person.yaml, or set network.ask: true there to be asked, for new chats.`,
+    )
+  }
+  const unasked = of("unasked")
+  if (unasked.length > 0) {
+    notes.push(
+      `${list(unasked)} ${be(unasked)} not in harness_policy.network.hosts for @${person}, with no answer from the ` +
+        "owner, who is asked only about public host names, a few at a time, and never in dontAsk mode.",
+    )
+  }
+  const refused = of("refused")
+  if (refused.length > 0) {
+    notes.push(`the owner said no to ${list(refused)} for this chat. Don't try it again.`)
+  }
+  const unanswered = of("unanswered")
+  if (unanswered.length > 0) {
+    notes.push(
+      `the owner was asked about ${list(unanswered)} and hasn't answered yet. You'll be told if they allow it.`,
     )
   }
   const local = of("private")

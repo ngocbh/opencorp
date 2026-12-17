@@ -362,7 +362,7 @@ test("a command's blocked host is noted after its output, for the model, the own
   const output =
     "$ curl https://registry.yarnpkg.com\ncurl: (56) CONNECT tunnel failed, response 403\n" +
     "[blocked while this command ran: registry.yarnpkg.com:443 is not in harness_policy.network.hosts for @minh. " +
-    "The owner can add hosts in people/minh/person.yaml, for new chats.]\n"
+    "The owner can add hosts in people/minh/person.yaml, or set network.ask: true there to be asked, for new chats.]\n"
   expect(reply).toMatchObject({ status: "idle", exit: 1, output })
   expect(t.live()).toBe(output)
   expect(t.log()).toBe(output)
@@ -382,6 +382,24 @@ test("a listed name that resolved to a private address has a note of its own, wh
       "office proxy refuses even for a listed host.]",
     "",
   ])
+})
+
+test("where the owner is asked, a note says what came of it", async () => {
+  const note = async (...blocked: Blocked[]) => (await blockedShell("", blocked).shell.run("get", 5_000)).output.split("\n").slice(1, -1)
+  const of = (reason: Blocked["reason"], ...targets: string[]) => targets.map((target): Blocked => ({ target, reason }))
+  const head = "[blocked while this command ran: "
+  expect(await note(...of("refused", "a.com:443"))).toEqual([
+    `${head}the owner said no to a.com:443 for this chat. Don't try it again.]`,
+  ])
+  expect(await note(...of("unanswered", "a.com:443", "b.com:80"))).toEqual([
+    `${head}the owner was asked about a.com:443, b.com:80 and hasn't answered yet. You'll be told if they allow it.]`,
+  ])
+  // Asking is on already, so it isn't offered.
+  expect(await note(...of("unasked", "10.0.0.7:443"))).toEqual([
+    `${head}10.0.0.7:443 is not in harness_policy.network.hosts for @minh, with no answer from the owner, who is asked ` +
+      "only about public host names, a few at a time, and never in dontAsk mode.]",
+  ])
+  expect(await note(...of("unasked", "a.com:443"), ...of("refused", "b.com:443"), ...of("unanswered", "c.com:443"))).toHaveLength(3)
 })
 
 test("a blocked note lists at most five targets, then how many more", async () => {

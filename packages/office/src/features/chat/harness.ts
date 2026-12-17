@@ -29,6 +29,7 @@ import { type CompanyRepo, loadRepo, missingPerson, personRemoved } from "../../
 import { readRules, removeRule as removeAgentRule, RulesRefused } from "../../company/rules.ts"
 import { loadConfined } from "../../company/flows.ts"
 import type { Bus } from "../../runtime/bus.ts"
+import type { HostWait } from "./host_cards.ts"
 import type { LiveRelay } from "./live.ts"
 import { type CodexSessions, notSupported } from "../codex/sessions.ts"
 import { checkFolder, checkOverlap, folderOf, unsafeWorkspace } from "../../runtime/sessions/folder.ts"
@@ -52,7 +53,7 @@ import { capRootId, checkRaise } from "../../runtime/sessions/cap.ts"
 import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../../runtime/sessions/people.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
-import type { Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
+import type { HostAnswer, Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
 import { personNetwork } from "../../runtime/sessions/permission.ts"
 import {
   DuplicateKey,
@@ -119,6 +120,10 @@ const STOP_WAIT_MS = 10_000
 /** How many employees' SOP forms at a commit the harness keeps (`#formsAt`). */
 const FORMS_KEPT = 64
 
+/** How long a terminal's connection waits for the answer to its host's card: long enough for a person to see it, and
+ *  within what curl, git, npm, Node and Bun wait. */
+const HOST_WAIT_MS = 120_000
+
 /** Why an ask thread stops when its question leaves it, as its run's stop says it. */
 const ASK_LEFT = "Stopped: its question was closed, answered or taken by its person."
 
@@ -171,7 +176,7 @@ export interface ChatOffice {
  *  the Codex sessions; `log` gets its warnings (default `console.error`). A new chat's choice lists models through
  *  `models` (default `office.models`) within `chooseDeadlineMs`. A chat's worker stays parked `keepMs` between run
  *  calls (default `KEEP_MS`; 0 keeps none). Auto's check asks once it runs past `checkTimeoutMs` (default
- *  `CHECK_TIMEOUT_MS`). */
+ *  `CHECK_TIMEOUT_MS`). A terminal's connection waits `hostWaitMs` for its host's card (default `HOST_WAIT_MS`). */
 export type ChatHarnessOptions = {
   monitor: Monitor
   hooks: Hooks
@@ -182,6 +187,7 @@ export type ChatHarnessOptions = {
   chooseDeadlineMs?: number
   keepMs?: number
   checkTimeoutMs?: number
+  hostWaitMs?: number
 }
 
 /**
@@ -206,6 +212,7 @@ export class ChatHarness implements SessionHarness {
   readonly log: (line: string) => void
   readonly models: ModelCache
   readonly chooseDeadlineMs: number
+  readonly #hostWaitMs: number
   /** The office's side of the employees' SOP tools: the SOPs each may start, and the threads it started. */
   readonly sops: SopHost
   /** The office's side of `ask_question` to an employee: the ask thread that answers, and its start. */
@@ -254,6 +261,7 @@ export class ChatHarness implements SessionHarness {
       chooseDeadlineMs = DEADLINE_MS,
       keepMs = KEEP_MS,
       checkTimeoutMs,
+      hostWaitMs = HOST_WAIT_MS,
     }: ChatHarnessOptions,
   ) {
     this.office = office
@@ -265,6 +273,7 @@ export class ChatHarness implements SessionHarness {
     this.log = log
     this.models = models
     this.chooseDeadlineMs = chooseDeadlineMs
+    this.#hostWaitMs = hostWaitMs
     this.answers = new Answers(office.store, { log })
     // The office's own: a second transcript or relay would miss the first one's state.
     if (office.transcript === undefined || office.live === undefined) {
@@ -382,6 +391,13 @@ export class ChatHarness implements SessionHarness {
     office.store.addListener((event) => {
       if (event.type !== "question.updated" || this.#closed) return
       this.#askChanged(event.data as QuestionRecord)
+    })
+    // A host card that closed settles the connections that wait for it, and what its answer does goes on its chat's
+    // actor's queue.
+    office.store.addListener((event) => {
+      if (event.type !== "question.updated" || this.#closed) return
+      const card = event.data as QuestionRecord
+      if (card.approval?.kind === "host") this.#actors.get(card.session_id)?.hostCardChanged(card)
     })
     // A question that moved to another addressee (a take) leaves its chat waiting on whoever had it: the chat settles
     // again. A store listener must not wait: the settle goes on the actor's queue.
@@ -945,10 +961,14 @@ export class ChatHarness implements SessionHarness {
     }
     const policy = repo.people.get(session.person)?.harness_policy
     const network = personNetwork(policy)
+    const ask =
+      typeof policy?.network === "object" && policy.network.ask
+        ? (host: string, signal: AbortSignal) => this.askHost(session.id, host, { signal, waitMs: this.#hostWaitMs })
+        : undefined
     const workspace = this.#workspace(session, {
       writable: policy?.sandbox === "workspace-write",
       network,
-      lease: typeof network === "object" ? this.office.proxy?.lease(session.id, network) : undefined,
+      lease: typeof network === "object" ? this.office.proxy?.lease(session.id, network, ask) : undefined,
     })
     const carried = (question: QuestionRecord) => this.answers.carried(question)
     const terminal = new EmployeeTerminal({
@@ -1062,6 +1082,13 @@ export class ChatHarness implements SessionHarness {
     const actor = this.#actors.get(starterId)
     if (actor === undefined) throw new HarnessError(409, "not_live", `session ${starterId} has no live actor`)
     return actor.takeFromThread(text, signed)
+  }
+
+  /** Whether commands under chat `chatId` may reach `host`, which isn't on its employee's list: one record per chat, by
+   *  host and for every port, whichever of its sessions asks (`HostCards.ask`). Never rejects; `unasked` for a chat with
+   *  no actor. */
+  askHost(chatId: string, host: string, wait: HostWait): Promise<HostAnswer> {
+    return this.#actors.get(chatId)?.askHost(host, wait) ?? Promise.resolve("unasked")
   }
 
   /** Session `sessionId` settles again (`SessionActor.resettle`), if it has an actor. Never rejects. */

@@ -52,6 +52,7 @@ import {
   WORKER_STOPPED,
 } from "../../runtime/runs/outcomes.ts"
 import type { LiveRun } from "../../runtime/runs/records.ts"
+import type { HostAnswer } from "../../runtime/sandbox/proxy.ts"
 import { type AnswerKind, approverOf } from "../../runtime/sessions/harness.ts"
 import { type AtHead, checkPeople, peopleAt } from "../../runtime/sessions/people.ts"
 import {
@@ -117,6 +118,7 @@ import { chatJob, perTurnModel, type RunSpec, runCodeRoot } from "./run_spec.ts"
 import type { ClosedShell } from "./terminal.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn, takenIn } from "./gate.ts"
+import { HostCards, type HostWait } from "./host_cards.ts"
 import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
 import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../runtime/sessions/state.ts"
 import type { Image } from "../../runtime/sessions/attachments.ts"
@@ -874,6 +876,8 @@ export class SessionActor implements LiveCalls {
   readonly #nodes = new OpenNodes()
   /** The session's mode, rules, Auto's check and approval cards, as its runs' tools get them. */
   readonly #approvals: ChatApprovals
+  /** The hosts its employee's commands ask to reach, as their terminal's proxy asks (`askHost`). */
+  readonly #hostCards: HostCards
   /** Whether Esc came since the last person's message: the run's background notes are held until the next one, over
    *  an office restart too (`#recordHold`). */
   #hushed = false
@@ -972,6 +976,19 @@ export class SessionActor implements LiveCalls {
       },
       ...(ctx.checkTimeoutMs === undefined ? {} : { checkTimeoutMs: ctx.checkTimeoutMs }),
       ...(ctx.runCheck === undefined ? {} : { runCheck: ctx.runCheck }),
+    })
+    this.#hostCards = new HostCards({
+      store: ctx.store,
+      git: ctx.git,
+      session: () => this.#session(),
+      liveRun: () => (this.#finished || this.#ending || this.#closed ? null : this.#runId),
+      approver: () => this.#approverNow(),
+      raise: (card) => this.#stored(ctx.store.addQuestion(card)),
+      tell: (text, signed) => this.takeFromThread(text, signed),
+      notice: (text) => this.#notice(text),
+      post: (label, job) => this.#post(label, job),
+      settle: (when) => this.#trySettle(when),
+      log: (line) => this.#log(line),
     })
   }
 
@@ -1273,10 +1290,11 @@ export class SessionActor implements LiveCalls {
   }
 
   /**
-   * Takes `text` from an SOP thread this session started, its end or a question it asks its starter, for the
-   * session's message inbox: a chat's inbox, as a note goes there (no turn context), or an SOP thread's message inbox,
-   * as `#sopSend` sends it. It goes under Yian's send key `key`, signed `by` (the thread's run), so the run takes it
-   * once however often it is sent. Resolves true once the run has it, and false when the session has no message inbox,
+   * Takes `text` from an SOP thread this session started, its end or a question it asks its starter, or from the
+   * office, a host its approver allowed after the command gave up (`HostCards`), for the session's message inbox: a
+   * chat's inbox, as a note goes there (no turn context), or an SOP thread's message inbox, as `#sopSend` sends it. It
+   * goes under Yian's send key `key`, signed `by` (the thread's run, or the office), so the run takes it once however
+   * often it is sent. Resolves true once the run has it, and false when the session has no message inbox,
    * which never gets one. Refused as a message is: `409 not_live`, `409 ending`, `409 queued`, `409 paused`, `503
    * stopping`, `503 cant_wake`.
    */
@@ -1657,15 +1675,27 @@ export class SessionActor implements LiveCalls {
   /**
    * The session's mode was switched to `mode`. A switch to `dontAsk`, which never asks, refuses each open approval
    * card of the current run in the office's own words (`nowDontAsk`), and completes each call, so the run goes on
-   * rather than wait all night. Nothing runs. Nothing happens once finished or ending, or while Esc's interrupt, which
-   * closes the calls, is unanswered.
+   * rather than wait all night; the connections its host cards hold are refused. Nothing runs. Nothing happens once
+   * finished or ending, or while Esc's interrupt, which closes the calls, is unanswered.
    */
   modeChanged(mode: Mode): Promise<void> {
     return this.#command(async () => {
       if (mode !== "dontAsk" || this.#finished || this.#ending || this.#runId === null || this.#interrupting()) return
       await this.#approvals.refuseOpen()
+      this.#hostCards.closeOpen("dontAsk")
       this.#trySettle("after a mode switch")
     })
+  }
+
+  /** Whether the session's commands may reach `host`, which isn't on its employee's list (`HostCards.ask`). Never
+   *  rejects. */
+  askHost(host: string, wait: HostWait): Promise<HostAnswer> {
+    return this.#hostCards.ask(host, wait)
+  }
+
+  /** The session's host card `card` changed, as committed (`HostCards.changed`). */
+  hostCardChanged(card: QuestionRecord): void {
+    this.#hostCards.changed(card)
   }
 
   /** The session's rules, the agent's and the company's, each with its source, and the rules files that don't load,
@@ -1695,10 +1725,11 @@ export class SessionActor implements LiveCalls {
 
   /**
    * Esc: interrupts the workspace and the terminal (a command the agent waits on stops), answers the office tool
-   * calls in flight `INTERRUPTED_CALL`, and interrupts the turn at work on each inbox the flow's agents steer from
-   * (`#escInboxes`: a chat's inbox, then its fold's): through its worker while one runs the run (over the cost cap,
-   * unless ending, only while a reply node runs), else, while the agent waits or was cut short, through a worker
-   * spawned for it; else nothing runs to stop. A chat's notes that come after it wait for the next person's message.
+   * calls in flight `INTERRUPTED_CALL`, closes the open host cards, and interrupts the turn at work on each inbox the
+   * flow's agents steer from (`#escInboxes`: a chat's inbox, then its fold's): through its worker while one runs the
+   * run (over the cost cap, unless ending, only while a reply node runs), else, while the agent waits or was cut
+   * short, through a worker spawned for it; else nothing runs to stop. A chat's notes that come after it wait for the
+   * next person's message.
    * An SOP thread withdraws and holds nothing, and one whose agents read no steer inbox has nothing Esc stops.
    * Each interrupt lasts the turn and is fenced by `seen`, the id of the newest message the view of `by` (who pressed
    * it, the owner when null) shows that isn't unread (`#fence`): a turn that ended before it lands is left alone, and
@@ -1747,6 +1778,7 @@ export class SessionActor implements LiveCalls {
       this.#interruptShells()
       this.#approvals.stop()
       this.#answerCalls()
+      this.#hostCards.closeOpen("interrupted")
       const run = this.#run
       const live = run !== null && run.worker !== null && run.outcome === null
       // Over the cap no reply is about to start: only a reply node still in flight is stopped.
@@ -1858,13 +1890,14 @@ export class SessionActor implements LiveCalls {
     return this.#interrupt !== null && !this.#interrupt.done
   }
 
-  /** Whether the model's question (`ask_question`) or an approval card is open on the current run, or
+  /** Whether the model's question (`ask_question`) or an approval card on a call is open on the current run, or
    *  the run last waited on such a call unsettled (its question answered, the answer not taken, or its approved
    *  action running). */
   #agentWaits(): boolean {
     const { store } = this.#ctx
     const asked = store.listQuestions({ runId: this.#runId!, status: "open" })
-    if (asked.some((q) => q.source === "ask_question" || q.source === "approval")) return true
+    // A host card holds connections, and no call: the agent goes on.
+    if (asked.some((q) => q.source === "ask_question" || (q.source === "approval" && q.call_id !== null))) return true
     // A call the gate held waits on its card, or on Auto's check before it has one.
     const held = (w: Wait) => w.held === true || store.getQuestionByCall(w.call_id)?.source === "approval"
     return (this.#waits ?? []).some((w) => !w.settled && (isAskQuestionCall(w.tool) || held(w)))
@@ -2634,6 +2667,7 @@ export class SessionActor implements LiveCalls {
         // A start queued, or queued again here, asks for its slot within the restore, so the starts keep their order.
         if (this.#unadmitted) await this.#admit()
         this.#resumeMoves()
+        this.#hostCards.resume()
         // What the cap's cut took back just before the office stopped goes back now, shown unread: over the cap, or
         // when the session's folder says some may not have gone back (a raise came first). No other session's log is
         // read for it.
@@ -4728,11 +4762,14 @@ export class SessionActor implements LiveCalls {
    *  posts a settle. */
   readonly #onQuestion: OnQuestion = (question, options) => {
     const stored = this.#ctx.answers.ask(question, options)
-    if (stored.id === question.id) {
-      void this.#ctx.hooks.notify("questionStored", stored)
-      this.#post("settle", () => this.#trySettle("after a question"))
-    }
+    if (stored.id === question.id) this.#stored(stored)
     return stored
+  }
+
+  /** Fires `questionStored` for `question`, a newly stored one of the run's, and posts a settle. */
+  #stored(question: QuestionRecord): void {
+    void this.#ctx.hooks.notify("questionStored", question)
+    this.#post("settle", () => this.#trySettle("after a question"))
   }
 
   /** Runs the office tool call `call`, which Esc, End, the worker's exit or the office stop answers
@@ -7076,14 +7113,14 @@ function heldRefusal({ delivery, reply }: Pending): boolean {
 
 /** Whether the run has the delivery that `reply` answers: it took it, or it refused a send `key_reused` whose key is
  *  that one message's alone: a person's model action (`told`), or what the office signs for a run, a thread's end
- *  (`endKey`), its question (`askKey`) or an employee's message to its thread (`sop:<call id>`), or a person's message
- *  (`sentKey`). The run then has it from before an office stop, in the words of the office that sent it, or from a
- *  worker that died before it answered. A person's other keyed sends are a move's, whose own record says what became
- *  of it. */
+ *  (`endKey`), its question (`askKey`) or an employee's message to its thread (`sop:<call id>`), what the office says
+ *  itself (`host:<card id>`), or a person's message (`sentKey`). The run then has it from before an office stop, in the
+ *  words of the office that sent it, or from a worker that died before it answered. A person's other keyed sends are a
+ *  move's, whose own record says what became of it. */
 function runHas({ delivery, told }: Pending, reply: Frame): boolean {
   if (Object.hasOwn(reply, "seq")) return true
   if (reply.refused !== "key_reused" || delivery.op !== "send") return false
-  return told !== null || delivery.by?.kind === "run" || delivery.by?.kind === "agent"
+  return told !== null || ["run", "agent", "host"].includes(delivery.by?.kind ?? "")
     || delivery.key?.startsWith(sentKey("")) === true
 }
 
