@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test"
 import type { ToolSource } from "@ngocbh/yian/tools"
 import {
-  afterCheck, type CallDecision, cardDenied, decideCall, decideSopStart, MAX_CHECK_BYTES, resent, type Resent,
+  afterCheck, type CallDecision, cardDenied, decideCall, decideCommand, decideSopStart, MAX_CHECK_BYTES, resent, type Resent,
   type ToolCall, toolCard,
 } from "../../../src/runtime/permissions/gate.ts"
 import { type Mode, MODES, type Rule } from "../../../src/runtime/permissions/policy.ts"
@@ -405,6 +405,9 @@ test("a Yes outranks no deny rule on the call its card holds, or on what a grant
     [cardOf(flow, BARE_MERGE), "mcp github merge", "mcp github merge, which may name merge, which this flow calls without its group"],
     // A flow whose steps couldn't be read counts as calling everything.
     [cardOf(flow, null), "host codex start", "host codex start, and what this flow calls can't be read"],
+    // So does a card that holds no words at all.
+    [{ ...cardOf(MCP), calls: [] }, "host codex start", "host codex start, and what this flow calls can't be read"],
+    [{ ...cardOf(MCP), calls: null }, "host codex start", "host codex start, and what this flow calls can't be read"],
   ]
   for (const mode of MODES) {
     for (const [card, pattern, why] of cases) {
@@ -432,14 +435,18 @@ test("a Yes outranks no deny rule on a command or typed line, read as the gate r
   }
 })
 
-test("a Yes stands against everything short of a deny rule: an ask rule, dontAsk, and a rules file that doesn't load", () => {
+test("a Yes stands against an ask rule and dontAsk, but not a rules file that doesn't load, unless the card says so", () => {
+  const blocked = "rules.yaml doesn't load: isn't valid YAML"
   const module = cardOf({ kind: "module", alias: "crm", ref: "./crm.ts", export: "quote" })
   const flow = cardOf({ kind: "flow", flow: "priced", library: null }, [CRM_QUOTE])
   const command = { kind: "command" as const, tool: "terminal_run", action: "cat .env", reason: "Ask mode" }
   for (const mode of MODES) {
     for (const card of [module, flow, command]) {
       const rules = [rule("ask", "*"), { effect: "ask" as const, kind: "command" as const, pattern: "cat *" }, rule("deny", "host codex *")]
-      expect(cardDenied(card, { mode, rules, blocked: "rules.yaml doesn't load" })).toBeNull()
+      expect(cardDenied(card, { mode, rules, blocked: null })).toBeNull()
+      const why = `Not run: ${blocked}, so its deny rules can't be known. Another try asks again, saying so.`
+      expect(cardDenied(card, { mode, rules, blocked })).toBe(why)
+      expect(cardDenied({ ...card, reason: blocked }, { mode, rules, blocked })).toBeNull()
     }
   }
 })
@@ -575,5 +582,22 @@ test("an employee's start is also its host call: a deny rule refuses it, an ask 
       verdict: "refuse",
       reason: `Not started: ${blocked}, so its rules can't be weighed; fix it first.`,
     })
+  }
+})
+
+test("whatever asks while a rules file doesn't load, its card says so, so a Yes on it stands", () => {
+  const blocked = "rules.yaml doesn't load: isn't valid YAML"
+  const policy = { mode: "default" as const, rules: [rule("ask", "host workspace read_file")], blocked }
+  const unnamed = call({ kind: "mcp", server: "a b", tool: "c" })
+  const tools = [call(MCP), { ...call(MODULE), arguments: null }, call(host("workspace", "read_file")), unnamed]
+  for (const each of tools) {
+    const decision = decideCall(each, policy)
+    if (decision.verdict !== "ask") throw new Error(`${each.source.kind} ${decision.verdict}`)
+    expect(decision.reason).toBe(blocked)
+    expect(cardDenied(toolCard(each, decision), policy)).toBeNull()
+  }
+  for (const text of ["ls", "cat ~/.ssh/id_rsa", `ls ${"a".repeat(200_000)}`]) {
+    const plan = { action: { kind: "command" as const, text }, where: { profile: "ssh" as const, cwd: null, writable: [] } }
+    expect(decideCommand(plan, policy)).toMatchObject({ verdict: "ask", reason: blocked })
   }
 })

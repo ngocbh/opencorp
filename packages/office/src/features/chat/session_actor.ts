@@ -1584,8 +1584,8 @@ export class SessionActor implements LiveCalls {
    * not_open` while Esc's interrupt, which may close the call, is unanswered; and for a question whose run a fresh run
    * replaces (`#answerDropped`), with `409 not_open`, as stale, since no run would take its answer, or `503 cant_wake`
    * when that fresh run can't start. An approval card's answer goes to its approvals
-   * (`ChatApprovals.answered`), which complete the call once: a Yes after its action runs. A Yes to a call a deny rule
-   * refuses by now (`ChatApprovals.denied`) isn't stored: the office answers the card with the refusal.
+   * (`ChatApprovals.answered`), which complete the call once: a Yes after its action runs. A Yes to a call the rules
+   * refuse by now (`ChatApprovals.denied`) isn't stored: the office answers the card with the refusal.
    */
   answer(
     questionId: string,
@@ -3808,6 +3808,7 @@ export class SessionActor implements LiveCalls {
       } else if (kind === "advance") {
         await this.#takeEsc(session, pendings)
         pendings.unshift(...this.#storedAnswers(pendings))
+        await this.#weighYes(pendings)
         // First, so a turn the job's deliveries start runs on the session's connection and model.
         const hash = (await this.#choiceOf(session)) === "connection" ? configHash(chosen) : null
         // A run that stays on a connection that is gone isn't told of the default its worker starts on.
@@ -4809,6 +4810,19 @@ export class SessionActor implements LiveCalls {
       this.#resent.add(q.id)
       return this.#complete(q, undefined)
     })
+  }
+
+  /** Weighs each approval card's Yes among `pendings` again, as it may have waited (the office stopped, or its worker
+   *  was lost): one the run never took, whose call the rules refuse by now (`ChatApprovals.denied`), completes the call
+   *  with the refusal instead. */
+  async #weighYes(pendings: Pending[]): Promise<void> {
+    for (const [i, { delivery, questionId }] of pendings.entries()) {
+      const card = delivery.op === "release" && questionId ? this.#ctx.store.getQuestion(questionId) : undefined
+      if (card === undefined || releasedIn(this.#logOf(this.#runId!), card.call_id!)) continue
+      const denied = await this.#approvals.denied(card)
+      const refused = { ...card, answer: denied, answer_kind: "text" as const, answered_by: null }
+      if (denied !== null) pendings[i] = this.#complete(refused, undefined)
+    }
   }
 
   /** The questions answered on a call of the current run that no reply marked consumed or stale, and that `next`

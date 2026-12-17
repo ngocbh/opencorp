@@ -96,10 +96,13 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
   if (source.kind === "host" && source.group === "terminal" && (source.tool === "run" || source.tool === "type")) {
     return { verdict: "refuse", reason: UNREAD_COMMAND }
   }
-  const asks = (reason: string, rules: readonly string[] = []): CallDecision =>
-    policy.mode === "dontAsk"
+  const asks = (why: string, rules: readonly string[] = []): CallDecision => {
+    // Whatever asks while a rules file doesn't load, its card says that it doesn't (`cardDenied`).
+    const reason = policy.blocked ?? why
+    return policy.mode === "dontAsk"
       ? { verdict: "refuse", reason: dontAskRefusal(reason) }
       : { verdict: "ask", reason, rules }
+  }
   const words = toolWords(source, call.arguments)
   if (words === null) return asks(UNNAMED)
   const denied = deniedBy(words, policy)
@@ -124,17 +127,22 @@ function deniedBy(words: readonly (string | null)[], { rules }: CallPolicy): Cal
   return denied === undefined ? null : { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}.` }
 }
 
-/** Why a deny rule of `policy` refuses the call approval card `card` holds, in the gate's words, or null: a Yes
- *  outranks none. It reads the card alone, so one that outlived an office restart is weighed the same. */
+/** Why `policy` refuses the call approval card `card` holds in spite of a Yes, in the gate's words, or null: by a deny
+ *  rule, or while a rules file that the card doesn't say so of doesn't load, whose deny rules the Yes didn't know of.
+ *  It reads the card alone, so one that outlived an office restart is weighed the same. */
 export function cardDenied(card: Approval, policy: CallPolicy): string | null {
   // In `default` mode only a deny rule refuses: everything else that would asks.
   const asking = { ...policy, mode: "default" as const }
-  const { kind, action: text, partial = false, calls = null } = card
+  const { kind, action: text, partial = false } = card
+  // None, as null: what the call does isn't known.
+  const calls = card.calls?.length ? card.calls : null
   const [words = [], ...wraps] = calls ?? []
   const decision = kind === "tool"
     ? (deniedBy(words, asking) ?? refusedWraps(calls && wraps, asking))
     : decideCommand({ action: { kind, text, partial }, where: { profile: "ssh", cwd: null, writable: [] } }, asking)
-  return decision?.verdict === "refuse" ? decision.reason : null
+  if (decision?.verdict === "refuse") return decision.reason
+  if (policy.blocked === null || card.reason.includes(policy.blocked)) return null
+  return `Not run: ${policy.blocked}, so its deny rules can't be known. Another try asks again, saying so.`
 }
 
 /** The call's row: what its source does in `mode` once no rule decided it. */
@@ -257,7 +265,7 @@ export function decideCommand(plan: { action: Action; where: Where }, policy: Ca
     case "deny":
       return { verdict: "refuse", reason: `Not run: ${decision.reason}.` }
     case "ask":
-      return { verdict: "ask", reason: decision.reason, rules: decision.rules }
+      return { verdict: "ask", reason: policy.blocked ?? decision.reason, rules: decision.rules }
     case "check":
       return { verdict: "check", input: checkInput(plan.action, where), rules: decision.rules }
   }

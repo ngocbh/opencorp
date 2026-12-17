@@ -1,20 +1,23 @@
 /** A deny rule committed while something waits: a Yes on an approval card doesn't outrank it, whatever the card holds,
- *  after an office restart too, and a queued SOP is judged again by it when its slot comes. Anything short of a deny
- *  rule leaves the Yes, or the start, as it was approved. */
+ *  after an office restart too, nor does Auto's check or a Yes the office gives itself, and a queued SOP is judged again
+ *  by it when its slot comes. A Yes doesn't outrank a rules file that stopped loading either, until the card says so.
+ *  Anything else leaves the Yes, or the start, as it was approved. */
 import fs from "node:fs"
 import path from "node:path"
-import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import type { Message } from "@opencorp/protocol"
 import { stringify } from "yaml"
 import { sessionOption, YES } from "../../../src/runtime/questions/approval.ts"
 import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
+import type { CheckRunner } from "../../../src/runtime/permissions/classifier.ts"
+import { type CommandPlan, Terminal } from "../../../src/tools/terminal/terminal.ts"
 import { git, person } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import {
-  CHAT_FLOW, card, fakeLlm, fromThread, type HarnessOffice, makeHarness, noWorkersLeft, running, session, shellWith, status,
-  texts, toolResults,
+  CHAT_FLOW, card, chatOffice, fakeLlm, fromThread, type HarnessOffice, makeActor, makeHarness, newSession, noWorkersLeft,
+  running, session, shellWith, status, texts, toolResults,
 } from "./helpers.ts"
 
 setDefaultTimeout(90_000)
@@ -24,10 +27,10 @@ type ToolRule = [effect: string, pattern: string, kind?: string]
 const rulesFile = (rules: ToolRule[]) =>
   stringify({ rules: rules.map(([effect, pattern, kind = "tool"]) => ({ effect, kind, pattern })) })
 
-/** Commits `rules`, or a file of that text, as the company's rules.yaml. */
-function commitRules(h: HarnessOffice, rules: ToolRule[] | string): void {
+/** Commits `rules`, or a file of that text, as the company's rules.yaml, or as `file`. */
+function commitRules(h: Pick<HarnessOffice, "office">, rules: ToolRule[] | string, file = "rules.yaml"): void {
   const root = h.office.paths.company
-  fs.writeFileSync(path.join(root, "rules.yaml"), typeof rules === "string" ? rules : rulesFile(rules))
+  fs.writeFileSync(path.join(root, file), typeof rules === "string" ? rules : rulesFile(rules))
   git(root, "add", "-A")
   git(root, "commit", "-qm", "rules")
 }
@@ -85,10 +88,11 @@ const CALLS = {
 } satisfies Record<string, { call: { name: string; arguments: object }; ask: ToolRule; deny: ToolRule; refused: string }>
 const HELD = Object.entries(CALLS)
 
-/** minh's chat, idle, in an office whose company has the rule `ask`; its next reply makes `calls`, then says Done. */
-async function chat(calls: ScriptedReply["tool_calls"], ask: ToolRule) {
+/** minh's chat, idle, in an office whose company has the rule `ask`; its next `tries` replies make `calls`, then it says
+ *  Done. */
+async function chat(calls: ScriptedReply["tool_calls"], ask: ToolRule, tries = 1) {
   const fake = await fakeLlm()
-  fake.script({ tool_calls: calls }, { content: "Done." })
+  fake.script(...Array.from({ length: tries }, () => ({ tool_calls: calls })), { content: "Done." })
   const quoted: number[] = []
   const h = await makeHarness(fake, {
     files: { "shared/flows/chat.yaml": FLOW, "rules.yaml": rulesFile([ask]) }, groups: { toolbox: { quote: quoteTool(quoted) } },
@@ -126,7 +130,7 @@ test.each(HELD)("a Yes on the card of %s doesn't outrank a deny rule committed w
   const answered = await c.h.harness.answer(open.id, YES, "option", { by: CEO })
   expect(await c.done()).toEqual([held.refused])
   expect(c.ran()).toBe(false)
-  expect(c.notices()).toEqual([`A Yes doesn't outrank a deny rule. ${held.refused}`])
+  expect(c.notices()).toEqual([`A Yes doesn't outrank the rules. ${held.refused}`])
   // The office answers the card, so it doesn't read as the person's Yes.
   const office = { answer: held.refused, answer_kind: "text", answered_by: null }
   expect(answered).toMatchObject(office)
@@ -163,14 +167,39 @@ test.each(STANDS)("a Yes on the card of %s stands when nothing denies it%s", asy
   expect(c.h.store.getQuestion(open.id)).toMatchObject({ answer: YES, answered_by: CEO, status: "consumed" })
 })
 
-test("a Yes stands while a rules file doesn't load, as the card it answers may ask for that", async () => {
-  const { call, ask } = CALLS["a granted flow's call"]
-  const c = await chat([call], ask)
+const UNREAD = "rules.yaml doesn't load: isn't valid YAML (line 2)"
+const unknown = (why: string) => `Not run: ${why}, so its deny rules can't be known. Another try asks again, saying so.`
+
+test.each(HELD)("a Yes on the card of %s runs nothing once a rules file stopped loading; the next try's card says so, and its Yes runs", async (_what, held) => {
+  const c = await chat([held.call], held.ask, 2)
   await c.h.harness.prompt(c.id, "go")
   const open = await c.held()
-  commitRules(c.h, "rules: [oops")
+  commitRules(c.h, "rules: [\n")
+  expect(await c.h.harness.answer(open.id, YES, "option", { by: CEO })).toMatchObject({ answer: unknown(UNREAD), answered_by: null })
+  const next = await c.held()
+  expect(next.approval!.reason).toBe(UNREAD)
+  expect(c.ran()).toBe(false)
+  expect(c.notices()).toEqual([`A Yes doesn't outrank the rules. ${unknown(UNREAD)}`])
+  await c.h.harness.answer(next.id, YES, "option", { by: CEO })
+  expect((await c.done())[0]).toBe(unknown(UNREAD))
+  expect(c.ran()).toBe(true)
+})
+
+test("a card that names one rules file that doesn't load doesn't say so of the next one to break", async () => {
+  const { call, ask } = CALLS["a command"]
+  const c = await chat([call], ask, 2)
+  commitRules(c.h, "rules: [\n")
+  await c.h.harness.prompt(c.id, "go")
+  const open = await c.held()
+  expect(open.approval!.reason).toBe(UNREAD)
+  commitRules(c.h, "rules: [\n", "people/minh/rules.yaml")
   await c.h.harness.answer(open.id, YES, "option", { by: CEO })
-  await c.done()
+  const next = await c.held()
+  expect(next.approval!.reason).toBe(`people/minh/${UNREAD}; ${UNREAD}`)
+  // One of the two repaired since: the card said so of the other.
+  commitRules(c.h, [], "people/minh/rules.yaml")
+  await c.h.harness.answer(next.id, YES, "option", { by: CEO })
+  expect((await c.done())[0]).toBe(unknown(`people/minh/${UNREAD}; ${UNREAD}`))
   expect(c.ran()).toBe(true)
 })
 
@@ -211,6 +240,138 @@ test("the office's refusal of one card settles that call alone: the reply's next
   expect(next.approval).toMatchObject({ kind: "tool", tool: "toolbox_quote" })
   await c.h.harness.answer(next.id, YES, "option", { by: CEO })
   expect(await c.done()).toEqual(["Not run: a deny rule: touch *.", "quoted 5"])
+})
+
+test("a deny rule committed while Auto's check runs refuses the command the check then lets run", async () => {
+  const fake = await fakeLlm()
+  const command = { name: "terminal_run", arguments: { command: "make deploy", why: "as asked" } }
+  fake.script({ tool_calls: [command] }, { content: "Done." })
+  const o = await chatOffice(fake)
+  const id = await newSession(o, { openedBy: CEO })
+  let finish!: () => void
+  let entered = false
+  const go = new Promise<void>((resolve) => (finish = resolve))
+  const runCheck: CheckRunner = async () => {
+    entered = true
+    await go
+    return { output: { verdict: "run", reason: "builds the project" } }
+  }
+  const actor = makeActor(o, id, { runCheck })
+  await actor.start()
+  await waitFor(() => status(o, id) === "idle", { what: "the first turn" })
+  o.office.store.updateSession(id, { mode: "auto" })
+  await actor.prompt("go")
+  await waitFor(() => entered, { what: "the check" })
+  commitRules(o, [["deny", "make *", "command"]])
+  finish()
+  await waitFor(() => texts(o, id).includes("Done.") && status(o, id) === "idle", { what: "the reply" })
+  expect((await toolResults(o, id)).map((each) => each.output)).toEqual(["Not run: a deny rule: make *."])
+  expect(o.pipes.commands).toEqual([])
+})
+
+test("an open card the office would answer Yes itself stays open by a deny rule committed since, and a Yes on it runs nothing", async () => {
+  const { call, refused } = CALLS["a command"]
+  const first = { name: "terminal_run", arguments: { command: "printf hi", why: "as asked" } }
+  const c = await chat([first, call], ["ask", "nothing *", "command"])
+  c.h.store.updateSession(c.id, { mode: "ask" })
+  await c.h.harness.prompt(c.id, "go")
+  const printf = await c.held()
+  await c.h.harness.answer(printf.id, sessionOption(printf.approval!.rules), "option", { by: CEO })
+  await waitFor(() => c.h.store.listQuestions({ sessionId: c.id, status: "open" }).length > 0, { what: "the next card" })
+  const open = await c.held()
+  commitRules(c.h, [["deny", "touch made", "command"]])
+  // In auto the touch is a file operation, which runs: a session rule's removal decides the open card again.
+  c.h.store.updateSession(c.id, { mode: "auto" })
+  const { rules } = await c.h.harness.rules(c.id)
+  const { effect, kind, pattern } = rules.find((rule) => rule.source === "session")!
+  await c.h.harness.removeRule(c.id, { source: "session", effect, kind, pattern }, { by: CEO })
+  expect(c.h.store.getQuestion(open.id)!.status).toBe("open")
+  await c.h.harness.answer(open.id, YES, "option", { by: CEO })
+  expect(await c.done()).toEqual([expect.anything(), refused])
+  expect(c.ran()).toBe(false)
+})
+
+test("a Yes the run never got before the office stopped doesn't outrank a deny rule committed since", async () => {
+  const { call, ask, deny, refused } = CALLS["a tool's call"]
+  const c = await chat([call], ask)
+  await c.h.harness.prompt(c.id, "go")
+  const open = await c.held()
+  c.h.store.answerQuestion(open.id, YES, "option", { person: CEO })
+  await c.h.reopen()
+  commitRules(c.h, [deny])
+  await c.h.harness.restore()
+  expect(await c.done()).toEqual([refused])
+  expect(c.ran()).toBe(false)
+  expect(c.notices()).toEqual([`A Yes doesn't outrank the rules. ${refused}`])
+  expect(c.h.store.getQuestion(open.id)!.status).toBe("consumed")
+})
+
+const LINE = "scancel 42"
+test.each([["input"], ["command"], [null]])("a typed line held on a card, with a deny rule of kind %s on it by the Yes", async (kind) => {
+  const held = { name: "terminal_type", arguments: { shell: "shell 1", text: "42", why: "as asked" } }
+  // The chat's shells take no input, so the terminal's reading of one that does is played: "scancel " waits in it.
+  const plan: CommandPlan = {
+    decide: true, tool: "terminal_type", action: { kind: "input", text: LINE, partial: false, into: "bash" }, why: "as asked",
+    where: { profile: "ssh", cwd: null, writable: [] }, args: { ...held.arguments, line: LINE, into: "bash" },
+    basis: { line: LINE, into: "bash" }, shell: "shell 1",
+  }
+  const spy = spyOn(Terminal.prototype, "plan").mockReturnValue(plan)
+  onTestFinished(() => spy.mockRestore())
+  const c = await chat([held], ["ask", "nothing *", "command"])
+  await c.h.harness.prompt(c.id, "go")
+  const open = await c.held()
+  expect(open.approval).toMatchObject({ kind: "input", action: LINE, partial: false, calls: null })
+  commitRules(c.h, [["deny", "srun *", "input"], ...(kind === null ? [] : [["deny", "scancel *", kind] as ToolRule])])
+  await c.h.harness.answer(open.id, YES, "option", { by: CEO })
+  const [said] = await c.done()
+  const refusal = "Not run: a deny rule: scancel *."
+  if (kind === null) expect(said).not.toBe(refusal)
+  else expect(said).toBe(refusal)
+  expect(c.h.store.getQuestion(open.id)).toMatchObject(kind === null ? { answer: YES, answered_by: CEO } : { answer: refusal, answered_by: null })
+})
+
+/** Two agents at work at once, each in the terminal. */
+const agent = (task: string) => `
+    kind: agent
+    tools: [terminal]
+    input: {}
+    output: !str
+    prompt: "${task}"`
+const PAIR = `id: pair
+name: pair
+input: {}
+nodes:
+  a:${agent("make one")}
+  b:${agent("make two")}
+output: \${[a.output, b.output]}
+`
+test("of several cards open at once, a deny rule refuses the Yes to the one it names, and no other card's answer runs it", async () => {
+  const fake = await fakeLlm()
+  const touch = (file: string) => [{ name: "terminal_run", arguments: { command: `touch ${file}`, why: "as asked" } }]
+  fake.script(
+    { match: "make one", tool_calls: touch("one") }, { match: "make two", tool_calls: touch("two") },
+    { match: "touch one", content: "One." }, { match: "touch two", content: "Two." },
+  )
+  const h = await makeHarness(fake, {
+    files: { "people/minh/pair.yaml": PAIR, "people/minh/person.yaml": person("minh", { sops: [{ flow: "pair.yaml" }] }) },
+  })
+  shellWith(tempDir())
+  const { id } = await h.harness.startSop("pair", {}, { by: CEO, handle: "minh", cwd: h.folder, mode: "ask" })
+  const open = () => h.store.listQuestions({ sessionId: id, status: "open", source: "approval" })
+  await waitFor(() => open().length === 2 && !running(h.registry, id), { what: "both cards" })
+  const of = (action: string) => open().find((each) => each.approval!.action === action)!
+  const [one, two] = [of("touch one"), of("touch two")]
+  expect(one.approval!.rules).toEqual(["touch *"])
+  commitRules(h, [["deny", "touch two", "command"]])
+  // Its rule would let the other card's command run too, were it not denied.
+  await h.harness.answer(one.id, sessionOption(["touch *"]), "option", { by: CEO })
+  await waitFor(() => fs.existsSync(path.join(h.folder, "one")), { what: "the first command" })
+  expect(h.store.getQuestion(two.id)!.status).toBe("open")
+  await h.harness.answer(two.id, YES, "option", { by: CEO })
+  await waitFor(() => ["ended", "failed"].includes(status(h, id)), { what: "the thread's end" })
+  expect([status(h, id), session(h, id).result]).toEqual(["ended", expect.stringContaining("One.")])
+  expect(h.store.getQuestion(two.id)).toMatchObject({ answer: "Not run: a deny rule: touch two.", answered_by: null })
+  expect(fs.existsSync(path.join(h.folder, "two"))).toBe(false)
 })
 
 const SLOW = `id: slow
