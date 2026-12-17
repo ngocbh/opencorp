@@ -139,6 +139,17 @@ test("read head follows loose and packed refs and a detached head", async () => 
   expect(head).toBe(git(company, "rev-parse", "HEAD"))
 })
 
+test("read head never gives a packed ref's older commit for a branch ref it can't read", async () => {
+  const { company, g } = setup()
+  git(company, "pack-refs", "--all")
+  const ref = path.join(company, ".git/refs/heads/main")
+  // A link to itself: reading it fails (ELOOP), for git too, though the ref is there.
+  fs.symlinkSync("main", ref)
+  await expect(g.readHead()).rejects.toThrow()
+  fs.rmSync(ref)
+  expect(await g.readHead()).toBe(await g.head())
+})
+
 test("read head with no commit is a value error", async () => {
   const dir = tempDir()
   git(dir, "init", "-q", "-b", "main")
