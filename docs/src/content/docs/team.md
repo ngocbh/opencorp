@@ -75,7 +75,9 @@ the move as the office's. One whose connection was saved again under its name, w
 on in the same run on the new login, with a note saying so. So does one whose connection is another provider's now,
 unless a message was already waiting for its reply on the old provider, or the chat's flow doesn't name a pick's
 provider, as one that takes no `/model` pick or a copy of an older template doesn't. The chat then goes on in a fresh
-run, which keeps the conversation and answers what waits, with a note saying why.
+run, which keeps the conversation and answers what waits, with a note saying why. A chat whose flow writes `provider:`
+itself runs on no other: it waits, with a note saying so, and goes on in the same run once the connection is that
+provider's, or you pick one that is if the flow takes `/model`.
 
 When a reply fails because of the connection (its login, a limit, or a provider that is down), the chat says why and
 keeps your message. Nothing tries it again by itself, since each try costs: your employee reads it with whatever you

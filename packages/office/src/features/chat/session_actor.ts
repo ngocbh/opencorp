@@ -488,6 +488,26 @@ export function stuckNote(name: string): string {
   return `${PAUSE_NOTE.chat}${why}. Esc ends the reply, and your next message runs on that login.`
 }
 
+/** The note of a chat whose flow `flow` writes `provider` itself for an agent on connection `name`, which was `removed`
+ *  or is another provider's. With `picks`, the flow takes another connection with `/model`. A `name` from the
+ *  environment is what yian asks for when the office has no login for the provider. */
+export function providerNote(
+  name: string,
+  provider: string,
+  flow: string,
+  { picks = false, removed = false }: { picks?: boolean; removed?: boolean } = {},
+): string {
+  const pick = picks ? `, or you pick one for ${provider} with /model` : ""
+  const [why, once] = name.startsWith("env:")
+    ? ["this office has no login for it", "there is one"]
+    : [
+        `connection '${name}' ${removed ? "isn't on this office" : "is another provider's"}`,
+        `'${name}' is a login for ${provider}${pick}`,
+      ]
+  const change = "To use another provider, change `provider:` in the flow and start a new chat."
+  return `${PAUSE_NOTE.chat}its flow ${flow} runs only on ${provider}, and ${why}. It goes on once ${once}. ${change}`
+}
+
 /** What a chat that failed says once its flow `flow` doesn't load, after yian's words for why: a new chat fails too. */
 function unloadedHint(flow: string): string {
   return `Its flow ${path.normalize(flow)} doesn't load: \`opencorp doctor\` says why. Start a new chat once it does.`
@@ -5840,7 +5860,8 @@ export class SessionActor implements LiveCalls {
    * the office has one of that name, the run is tried again on it, once until it rests: its worker's list may have
    * been read before it was added, and a name the run had bound moves to the login it holds now (yian's `rebind`), if
    * the session takes a new one (`#takesNewLogin`). Yian may refuse the move (`#notResumed`). A chat's run that can't
-   * use that login (`#cantUse`) isn't tried: the chat goes on in a fresh run. Otherwise it pauses.
+   * use that login (`#cantUse`) isn't tried: the chat goes on in a fresh run. Otherwise it pauses, as does a chat
+   * whose flow writes another provider for that connection (`#ownProvider`), which no run of it gets past.
    */
   async #connectionFault(run: WorkerRun, outcome: Frame): Promise<void> {
     const fault = outcome.connection_fault as Frame
@@ -5858,7 +5879,9 @@ export class SessionActor implements LiveCalls {
         why = "removed"
         this.#seen = seen
       } else cant = await this.#cantUse(run, fault)
-      note = await this.#pauseNote(name, why)
+      const own = await this.#ownProvider(fault, why === "removed")
+      if (own !== null) cant = "pause"
+      note = own ?? (await this.#pauseNote(name, why))
     } catch (error) {
       if (!(error instanceof ProviderError)) throw error
       why = "unusable"
@@ -5876,6 +5899,18 @@ export class SessionActor implements LiveCalls {
       return
     }
     await this.#pauseRun(run, why, note)
+  }
+
+  /** The note of a chat that stopped on `fault`, whose flow writes the provider of the agent that met it, when the
+   *  fault's connection was `removed` or isn't that provider's now; else null. Rejects as `Connections.get` does. */
+  async #ownProvider(fault: Frame, removed: boolean): Promise<string | null> {
+    const [name, provider] = [String(fault.connection), fault.written_provider]
+    if (this.#thread || typeof provider !== "string") return null
+    if (!removed && (await this.#ctx.connections.get(name)).provider === provider) return null
+    const session = this.#session()
+    const { flow } = await this.#specOf(session)
+    const picks = (await this.#choiceOf(session)) === "connection"
+    return providerNote(name, provider, path.normalize(flow), { picks, removed })
   }
 
   /**

@@ -680,7 +680,8 @@ test("a flow's agent gets only its run's connection: naming another, or another 
   // The run's start refuses the connection the flow names, and the provider's default (pricey) it would take, so no
   // run starts; an agent that would take its provider's key from the environment stops at its start, the fault naming
   // what it asked for, so the office fails the run saying why.
-  const asked = { code: "provider.connection_missing", connection: "env:ANTHROPIC_API_KEY", provider: "anthropic", bound: false }
+  const missing = { code: "provider.connection_missing", connection: "env:ANTHROPIC_API_KEY", provider: "anthropic", bound: false }
+  const asked = { ...missing, written_provider: "anthropic" }
   expect(faults).toEqual([undefined, undefined, asked])
   // Each in the office's words, naming the connection the run may use; none in Yian's, which name the host's options,
   // and nothing of how Yian named the other (a provider's default in the store, or its key's variable).

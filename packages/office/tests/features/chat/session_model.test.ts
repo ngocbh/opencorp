@@ -1,14 +1,14 @@
 /** The connection and model a chat runs on (Python's `tests/chat/test_session_model.py`). */
 import fs from "node:fs"
 import path from "node:path"
-import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterAll, describe, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { iterRunRecords, type PoolCommitRecord, TypedValue } from "@ngocbh/yian/run"
 import { OFFICE } from "@opencorp/protocol"
 import { modelProblem } from "../../../src/models/check.ts"
 import { LLM_CONFIG, type ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { ProviderError } from "../../../src/models/provider.ts"
 import { type Lister, TIMED_OUT, ownModels } from "../../../src/models/models.ts"
-import { goneNote, type SessionActor, reboundNote, refusedKey, reloginNote, stuckNote } from "../../../src/features/chat/session_actor.ts"
+import { goneNote, providerNote, type SessionActor, reboundNote, refusedKey, reloginNote, stuckNote } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { loadRepo } from "../../../src/company/loader.ts"
 import { REBIND_REFUSED } from "../../../src/runtime/runs/outcomes.ts"
@@ -31,6 +31,7 @@ import {
   chatOffice,
   errors,
   fakeLlm,
+  fakeLogin,
   LAN,
   makeActor,
   makeHarness,
@@ -1502,6 +1503,130 @@ test("a reply at work on an older company's flows when its connection becomes an
   expect(fake.requests().map((request) => request.model)).toEqual(["stub", "gpt-5.5"])
   const stored = h.store.getSession(s.id)!
   expect([stored.run_ids.length, stored.model_note]).toEqual([2, reboundNote(OFFICE)])
+})
+
+/** The chat flow `flow` with its reply's connection, provider and model written as `lines` say. */
+function writes(flow: string, lines: readonly string[]): Record<string, string> {
+  const block = /(\n {6}reply:\n {8}kind: agent\n {8}llm_config:\n)(?: {10}connection: .*\n {10}provider: .*\n {10}model: .*\n)/u
+  if (!block.test(flow)) throw new Error("the chat flow's reply no longer names its connection, provider and model")
+  return { "shared/flows/chat.yaml": flow.replace(block, (_, head: string) => head + lines.map((line) => `          ${line}\n`).join("")) }
+}
+
+const PICKED = ["connection: ${sorted.output.model?.connection}", "provider: vllm", "model: ${sorted.output.model?.model}"]
+
+describe.each([
+  ["its connection and provider", writes(MODELLESS_CHAT_FLOW, ["connection: office", "provider: vllm", "model: stub"]), false],
+  ["its provider alone", writes(MODELLESS_CHAT_FLOW, ["provider: vllm", "model: stub"]), false],
+  ["the provider of a pick", writes(CHAT_FILES["shared/flows/chat.yaml"]!, PICKED), true],
+])("a chat whose flow writes %s", (_what, files, picks) => {
+  test("pauses in its run when the connection becomes another provider's, with a note of what helps, and goes on once the login is back", async () => {
+    const fake = await fakeLlm()
+    const h = await makeHarness(fake, { files })
+    fake.script({ content: "one" }, { content: "two" }, { content: "three" })
+    const s = await start(h)
+    expect(await tell(h, s.id, "first-turn-text")).toBe("one")
+    await relogin(h, fake)
+    await h.harness.prompt(s.id, "second-turn-text")
+    const note = providerNote(OFFICE, "vllm", "shared/flows/chat.yaml", { picks })
+    await waitFor(() => h.store.getSession(s.id)!.model_note === note && !running(h.registry, s.id), { what: "the pause" })
+    expect([status(h, s.id), fake.requests().length, errors(h, s.id)]).toEqual(["waiting", 1, [note]])
+    // An office start finds it as it was, and says nothing twice.
+    await h.reopen()
+    await h.harness.restore()
+    await waitFor(() => status(h, s.id) === "waiting" && !running(h.registry, s.id), { what: "the pause again" })
+    expect([errors(h, s.id), fake.requests().length]).toEqual([[note], 1])
+    await resave(h, fake)
+    await settled(h, s.id, "two")
+    expect(await tell(h, s.id, "third-turn-text")).toBe("three")
+    const asked = JSON.stringify(fake.requests().at(-1)!.messages)
+    for (const text of ["first-turn-text", "second-turn-text"]) expect(asked.split(text)).toHaveLength(2)
+    const stored = h.store.getSession(s.id)!
+    expect([stored.run_ids.length, stored.model_note, errors(h, s.id)]).toEqual([1, reloginNote(OFFICE), [note]])
+  })
+
+  test("pauses the same way with a reply at work, and Esc there leaves the next message waiting for the login too", async () => {
+    const fake = await fakeLlm()
+    const h = await makeHarness(fake, { files })
+    fake.script(ASK_QUESTION, { content: "two" })
+    const { s, q } = await asking(h)
+    await relogin(h, fake)
+    await h.harness.answer(q.id, "A", "option")
+    const note = providerNote(OFFICE, "vllm", "shared/flows/chat.yaml", { picks })
+    const paused = () => h.store.getSession(s.id)!.model_note === note && status(h, s.id) === "waiting"
+    await waitFor(() => paused() && !running(h.registry, s.id), { what: "the pause" })
+    await h.harness.interrupt(s.id, { by: CEO })
+    await waitFor(() => status(h, s.id) === "idle" && !running(h.registry, s.id), { what: "the reply's end" })
+    await h.harness.prompt(s.id, "next")
+    await waitFor(() => paused() && !running(h.registry, s.id), { what: "the pause of the next reply" })
+    expect([fake.requests().length, h.store.getSession(s.id)!.run_ids.length]).toEqual([1, 1])
+    await resave(h, fake)
+    await settled(h, s.id, "two")
+    expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
+  })
+})
+
+test("a reply at work whose login is removed says which provider its flow writes, also once that name is another provider's, and finishes on that provider's", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, {
+    files: writes(CHAT_FILES["shared/flows/chat.yaml"]!, PICKED),
+    connections: { second: "stub-2" },
+  })
+  fake.script(ASK_QUESTION, { content: "two" })
+  const { s, q } = await asking(h, { connection: "second" })
+  await h.office.connections.store.remove("second")
+  await h.harness.answer(q.id, "A", "option")
+  const note = (removed: boolean) => providerNote("second", "vllm", "shared/flows/chat.yaml", { picks: true, removed })
+  const paused = (removed: boolean) => () =>
+    h.store.getSession(s.id)!.model_note === note(removed) && status(h, s.id) === "waiting" && !running(h.registry, s.id)
+  await waitFor(paused(true), { what: "the pause on the login gone" })
+  const login = { provider: "openai", model: "gpt-5.5", api_key: "sk-test-relogin-0000", base_url: `${fake.baseUrl}/v1` }
+  await h.office.connections.store.add("second", fakeLogin(fake, login))
+  await waitFor(paused(false), { what: "the pause on another provider's" })
+  expect([errors(h, s.id), fake.requests().length]).toEqual([[note(true), note(false)], 1])
+  expect(note(true)).toBe(
+    "This chat waits: its flow shared/flows/chat.yaml runs only on vllm, and connection 'second' isn't on this office. " +
+      "It goes on once 'second' is a login for vllm, or you pick one for vllm with /model. To use another provider, " +
+      "change `provider:` in the flow and start a new chat.",
+  )
+  await h.office.connections.store.remove("second")
+  await fake.provider({ store: h.office.connections.store.path, name: "second", model: "stub-2" })
+  await settled(h, s.id, "two")
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
+})
+
+test("a chat whose flow writes a provider the office has no login for says so, and starts its reply once there is one", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: writes(CHAT_FILES["shared/flows/chat.yaml"]!, ["provider: openai", "model: gpt-5.5"]) })
+  fake.script({ api: "responses", content: "one" })
+  const s = await start(h)
+  await h.harness.prompt(s.id, "first-turn-text")
+  const note =
+    "This chat waits: its flow shared/flows/chat.yaml runs only on openai, and this office has no login for it. It goes " +
+    "on once there is one. To use another provider, change `provider:` in the flow and start a new chat."
+  await waitFor(() => h.store.getSession(s.id)!.model_note === note && !running(h.registry, s.id), { what: "the pause" })
+  expect([status(h, s.id), errors(h, s.id), fake.requests().length]).toEqual(["waiting", [note], 0])
+  const login = { provider: "openai", model: "gpt-5.5", api_key: "sk-test-relogin-0000", base_url: `${fake.baseUrl}/v1` }
+  await h.office.connections.store.add("second", fakeLogin(fake, login))
+  await settled(h, s.id, "one")
+  expect([h.store.getSession(s.id)!.run_ids.length, h.store.getSession(s.id)!.model_note]).toEqual([1, null])
+})
+
+test("a chat that waits for the provider its flow writes goes on with a pick of that provider", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, {
+    files: writes(CHAT_FILES["shared/flows/chat.yaml"]!, PICKED),
+    connections: { second: "stub-2" },
+  })
+  fake.script({ content: "one" }, { content: "two" }, { content: "three" })
+  const s = await start(h)
+  await tell(h, s.id, "first-turn-text")
+  await relogin(h, fake)
+  await h.harness.prompt(s.id, "second-turn-text")
+  await waitFor(() => status(h, s.id) === "waiting" && !running(h.registry, s.id), { what: "the pause" })
+  await h.harness.setModel(s.id, "second", "stub-2")
+  expect(await tell(h, s.id, "go on")).toBe("two")
+  expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("second-turn-text")
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "stub-2"])
 })
 
 /** Checks that chat `sid`'s one model request since `from` answers `queued-turn-text` after the reply to
