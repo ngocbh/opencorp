@@ -115,8 +115,8 @@ interface Fold {
   /** The sends an accepted take or a reply's steer read, by seq, each to the seq of the record that read it: the take's
    *  commit, or the steer's step. */
   read: Map<number, number>
-  /** The keys of every send to the chat's inbox or its queue that was sent under one. */
-  keys: Set<string>
+  /** The key of every send to the chat's inbox or its queue that was sent under one, each with the send's seq. */
+  keys: Map<string, number>
   /** The sends a withdraw took back, by seq: whether each had gone to the queue, and who sent it. */
   withdrawn: Map<number, { queued: boolean; by: string | null }>
   /** Take commits no success has accepted yet: the send seqs each consumed, by commit seq. */
@@ -149,7 +149,7 @@ function emptyFold(from: Rest | null = null): Fold {
   return {
     sends: new Map(),
     read: new Map(),
-    keys: new Set(),
+    keys: new Map(),
     withdrawn: new Map(),
     takes: new Map(),
     items: [],
@@ -438,6 +438,14 @@ export class Transcript {
     return this.read(runId).some((segment) => segment.keys.has(key))
   }
 
+  /** Whether a turn of the run `runId` has read the send under `key`, read on from its log: as it was sent, or as the
+   *  run answers it again (`keptKey`). */
+  hasRead(runId: string, key: string): boolean {
+    const read = safeRunId(runId) ? this.read(runId) : []
+    const seqs = read.flatMap(({ keys }) => [keys.get(key), keys.get(keptKey(key))])
+    return seqs.some((seq) => seq !== undefined && readIn(read, seq))
+  }
+
   /** What became of the sends to the run `runId`'s chat inbox and queue, read on from its log: `none` ever came, one
    *  still waits `unread`, or each was `read` or taken back. */
   sends(runId: string): "none" | "unread" | "read" {
@@ -541,7 +549,7 @@ export class Transcript {
     if (seed === null || last === undefined || last === seed.from || !runIds.includes(seed.from)) return []
     if (!safeRunId(seed.from) || !safeRunId(last)) return []
     // A background call's note may have moved as its quiet one, under another key.
-    const has = new Set(this.read(last).flatMap(({ keys }) => [...keys].map(endOnce)))
+    const has = new Set(this.read(last).flatMap(({ keys }) => [...keys.keys()].map(endOnce)))
     const read = this.read(seed.from)
     return read.flatMap(({ sends }) =>
       [...sends.values()]
@@ -1126,7 +1134,7 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
   if (kind === "pool_commit" && record instanceof PoolCommitRecord) {
     const queued = record.key === `${record.nodeId}.${queue}`
     if (record.value !== null && (queued || record.key === `${record.nodeId}.${inbox}`)) {
-      if (record.sendKey !== null) state.keys.add(keep(state, record.sendKey))
+      if (record.sendKey !== null) state.keys.set(keep(state, record.sendKey), seq)
       let message: RunMessage | null
       try {
         message = shownMessage(checkMessage(TypedValue.fromWire(record.value).toObject()), record.sendKey)

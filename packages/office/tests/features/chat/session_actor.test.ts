@@ -65,6 +65,7 @@ import {
   capGate,
   capItem,
   card,
+  CHAT_FILES,
   type ChatOffice,
   CHAT_FLOW,
   chatOffice,
@@ -189,6 +190,82 @@ test("a message sent while the next turn's history is compacted is a turn and ma
   expect(await sent).toBe("turn")
   // The take is still to wake, but it has the message: no longer at the turn.
   expect(status(o, sid)).toBe("busy")
+})
+
+/** A started chat whose flow runs another node beside each turn's take, held at work until the fake model's
+ *  `release`. `turn` waits until the chat shows its turn, after `asked` model requests; `kill` then kills its worker,
+ *  with the model ready for that node's work again. */
+async function atTurnAtWork() {
+  const fake = await fakeLlm()
+  const chatYaml = "shared/flows/chat.yaml"
+  const take = "      # The turn: everything sent to either inbox"
+  const aside = `      aside:
+        kind: agent
+        output: !Optional(str)
+        system_prompt: "Tidy up."
+        prompt: "Tidy."
+`
+  const flow = String(CHAT_FILES[chatYaml])
+  expect(flow).toContain(take)
+  const o = await chatOffice(fake, { files: { ...CHAT_FILES, [chatYaml]: flow.replace(take, aside + take) } })
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid)
+  const tidy = { match: "Tidy up.", content: "Tidy.", hold: true }
+  const turn = async (asked: number) => {
+    await fake.waitForRequests(asked)
+    await waitFor(() => status(o, sid) === "idle", { what: "the chat at its turn" })
+  }
+  const kill = () => {
+    fake.script(tidy)
+    process.kill(-o.registry.get(sid)!.pgid, "SIGKILL")
+  }
+  fake.script(tidy)
+  await actor.start()
+  return { fake, o, sid, actor, tidy, turn, kill }
+}
+
+test("a chat whose worker is lost at its turn, another node at work beside its take, still reads idle", async () => {
+  const { fake, o, sid, actor, tidy, turn, kill } = await atTurnAtWork()
+  const lose = async (asked: number) => {
+    await turn(asked)
+    const lost = o.registry.get(sid)!.pgid
+    kill()
+    await fake.waitForRequests(asked + 1)
+    expect(o.registry.get(sid)!.pgid).not.toBe(lost)
+    expect(status(o, sid)).toBe("idle")
+    fake.release()
+    await waitFor(() => !actor.hasWorker, { what: "the chat at rest" })
+    expect(status(o, sid)).toBe("idle")
+  }
+  await lose(1)
+  fake.script({ match: "hello", content: "Hi." }, tidy)
+  await actor.prompt("hello")
+  await waitFor(() => texts(o, sid).includes("Hi."), { what: "the reply" })
+  await lose(4)
+})
+
+test("a chat whose worker is lost at its turn, another node at work, while the connections can't be read pauses, and goes on once they can be", async () => {
+  const { fake, o, sid, actor, turn, kill } = await atTurnAtWork()
+  await turn(1)
+  const store = o.office.connections.store.path
+  fs.chmodSync(store, 0o644)
+  kill()
+  await waitFor(() => !actor.hasWorker && status(o, sid) !== "idle", { what: "the chat without a worker" })
+  expect([status(o, sid), errors(o, sid)]).toEqual(["waiting", [unusableNote()]])
+  fs.chmodSync(store, 0o600)
+  await fake.waitForRequests(2)
+  await waitFor(() => status(o, sid) === "idle", { what: "the chat at its turn again" })
+})
+
+test("End over the cost cap on a chat whose worker was lost at its turn, another node at work, calls no model", async () => {
+  const { fake, o, sid, actor, turn, kill } = await atTurnAtWork()
+  await turn(1)
+  o.office.store.updateSession(sid, { cost: 6 })
+  kill()
+  await waitFor(() => !actor.hasWorker, { what: "the chat without a worker" })
+  await actor.end()
+  expect([status(o, sid), fake.requests().length]).toEqual(["ended", 1])
+  expect(o.office.store.getRun(actor.runId!)?.endReason).toBe(ENDED_OVER_CAP)
 })
 
 /** A scripted actor's session: `frame` tells it an event, `call` an agent's flow call as yian sends it (the agent
@@ -669,6 +746,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     unsent: (...args) => o.transcript.unsent(...args),
     waiting: (...args) => o.transcript.waiting(...args),
     copies: (...args) => o.transcript.copies(...args),
+    hasRead: (runId, key) => o.transcript.hasRead(runId, key),
   }
 }
 
@@ -1822,6 +1900,7 @@ async function movingChat(o: ChatOffice) {
     unsent: (...args) => o.transcript.unsent(...args),
     waiting: (...args) => o.transcript.waiting(...args),
     copies: (...args) => o.transcript.copies(...args),
+    hasRead: (runId, key) => o.transcript.hasRead(runId, key),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()
