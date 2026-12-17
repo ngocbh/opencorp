@@ -43,8 +43,8 @@ import {
   waitForRefreshes,
 } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
-import { isKept } from "./background_notes.ts"
-import { cancelReplaced, readSeed, START } from "./history.ts"
+import { endOnce, isKept } from "./background_notes.ts"
+import { cancelReplaced, readSeed, sentSeqs, START, type UnreadSend } from "./history.ts"
 import { MAIN_CHAT } from "../../company/chat_flow.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { type Channel, ChannelClosed, type Frame, FrameTooLarge, fdChannel } from "./channel.ts"
@@ -717,11 +717,12 @@ function spentFields(error: unknown): Partial<Spent> {
  * traceback}`, with the errno `code` and `syscall` of a failed system call), sent once every delivery received so far
  * is answered. After it the worker keeps applying and answering deliveries until the office closes its side
  * (or `linger` ms pass). A run's result is `{type: "result", status, run_id, output, failure, waits}`, with what the
- * fresh run after a chat's failed reply leaves out (`left_out`, `readSeed`'s `leftOut`), or, for an
- * advance yian refused before it appended anything, `{type: "result", status: "not_resumed", run_id, error_type}`
- * (and `rebind_refused`, the code of a refused rebind); an advance or delivery job whose log is gone or can't be read
- * sends that result with `unreadable: true`, and refuses its deliveries, as does one whose log ends inside its run
- * start (`error_type: "unstarted"`).
+ * fresh run after a chat's failed reply leaves out (`left_out` and, with an SOP thread's result among it,
+ * `left_out_results`: `readSeed`'s `leftOut` and `results`), or, for an advance yian refused before it appended
+ * anything, `{type: "result", status: "not_resumed", run_id, error_type}`
+ * (and, for a refused rebind, `rebind_refused`, its code, and `at_work`, the node ids of the agents at work on the
+ * name); an advance or delivery job whose log is gone or can't be read sends that result with `unreadable: true`, and
+ * refuses its deliveries, as does one whose log ends inside its run start (`error_type: "unstarted"`).
  * If the office closes the channel before the job finished, `exit` is called with `EXIT_ORPHANED`: nobody can answer
  * a question or read the result.
  *
@@ -894,9 +895,10 @@ async function serveJob(
  *  turn, and a `seed_given` event once it has them all; with `seed.cancel` that run is cancelled when it hasn't
  *  finished. An advance job applies the deliveries the run can take now, then moves the run on from its log with yian's
  *  `advance` (or, with `advance: false`, only delivers); when yian refuses the advance before appending anything, the
- *  fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's `rebind_refused` code, and the
- *  deliveries still held are refused `not_started`; so are they when the run's log is gone or can't be read, with
- *  `unreadable: true`, and when it ends inside its run start, with `error_type: "unstarted"` and `unreadable: true`.
+ *  fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's `rebind_refused` code and the
+ *  agents `at_work` on the name, and the deliveries still held are refused `not_started`; so are they when the run's
+ *  log is gone or can't be read, with `unreadable: true`, and when it ends inside its run start, with
+ *  `error_type: "unstarted"` and `unreadable: true`.
  *  Either way, the office's gate decides each tool call the run's agents make before it runs (`gateHook`). */
 async function runJob(
   job: Job,
@@ -926,8 +928,40 @@ async function runJob(
   const media = new RunMedia(log)
   const apply = applier(log, media, read, job.pin)
   deliveries.bind(apply)
-  /** Counts one thing more of what the fresh run carries as in its log (`SEED_GIVEN`). */
-  let given = () => {}
+  /** How much of what the run carries from the one it replaced isn't in its log yet. */
+  let left = 0
+  /** Counts one thing more of that as in it (`SEED_GIVEN`). */
+  const given = () => {
+    if (--left === 0) channel.send({ type: "event", name: SEED_GIVEN, data: {} }).catch(() => {})
+  }
+  /** Says that the run has send `copy` of the one it replaced, whose log is `from`, as its send `seq`, null when it
+   *  couldn't: the office shows it there in place of that copy. A send with no copy to replace (null) says nothing. */
+  const moved = (from: string, copy: number | null, seq: number | null) => {
+    if (copy === null) return
+    const data = { run_id: path.basename(path.dirname(from)), from: copy, seq }
+    channel.send({ type: "event", name: MESSAGE_MOVED, data }).catch(() => {})
+  }
+  /** Gives the run `sends`, what the one it replaced, whose log is `from`, never read: ahead of the job's own
+   *  deliveries, which `serve` queued first. Each goes to the inbox it was sent to and keeps its key: a shell's note
+   *  stays signed by its shell, and a send under a key the run already has appends nothing. */
+  const move = (sends: readonly UnreadSend[], from: string) => {
+    const copies = new Map(sends.map((send, n) => [`moved-${n}`, send.from]))
+    deliveries.pushFront(
+      sends.map(({ inbox, message, key, by }, n) => ({
+        id: `moved-${n}`,
+        op: "send",
+        inbox,
+        event: message,
+        ...(key === null ? {} : { key }),
+        ...(by === null ? {} : { by }),
+        from,
+      })),
+      (delivery, seq) => {
+        if (seq !== null) given()
+        moved(from, copies.get(delivery.id)!, seq)
+      },
+    )
+  }
   /** Ends the wait of an Esc for what the fresh run answers by itself to be taken. */
   let taken = () => {}
   for (const delivery of job.deliver) {
@@ -999,7 +1033,7 @@ async function runJob(
   if (flow !== null) {
     let inputs = job.inputs
     /** Gives the fresh run what the replaced one never read. */
-    let move = () => {}
+    let moveUnread = () => {}
     /** Whether that has a message the fresh run answers by itself. */
     let answers = false
     if (job.seed !== null) {
@@ -1018,36 +1052,9 @@ async function runJob(
       inputs = { ...job.inputs, summary: seeded.summary, history }
       // After a stop the fresh run won't start, so the replaced run stays as it is for the next fresh run.
       if (job.seed.cancel && !signal.aborted) await cancelReplaced(job.seed.log, seedOptions)
-      // Ahead of the job's own deliveries, which `serve` queued first. Each goes to the inbox it was sent to and keeps
-      // its key: a shell's note stays signed by its shell, and a send under a key the fresh run already has appends
-      // nothing.
-      const replaced = path.basename(path.dirname(job.seed.log))
-      const copies = new Map(seeded.unread.map(({ from }, n) => [`moved-${n}`, from]))
       // Its start, which holds the history, and each moved message.
-      let left = 1 + copies.size
-      given = () => {
-        if (--left === 0) channel.send({ type: "event", name: SEED_GIVEN, data: {} }).catch(() => {})
-      }
-      move = () =>
-        deliveries.pushFront(
-          seeded.unread.map(({ inbox, message, key, by }, n) => ({
-            id: `moved-${n}`,
-            op: "send",
-            inbox,
-            event: message,
-            ...(key === null ? {} : { key }),
-            ...(by === null ? {} : { by }),
-            from: job.seed!.log,
-          })),
-          // The office shows each moved message under its new seq in place of its copy in the replaced run.
-          (delivery, seq) => {
-            if (seq !== null) given()
-            const from = copies.get(delivery.id)!
-            if (from === null) return
-            const data = { run_id: replaced, from, seq }
-            channel.send({ type: "event", name: MESSAGE_MOVED, data }).catch(() => {})
-          },
-        )
+      left = 1 + seeded.unread.length
+      moveUnread = () => move(seeded.unread, job.seed!.log)
     }
     const held = job.seed?.hold === true
     if (answers && !held) {
@@ -1059,7 +1066,7 @@ async function runJob(
         return apply(delivery)
       })
     }
-    if (!held) move()
+    if (!held) moveUnread()
     try {
       // A memory is a flow input.
       result = await runFlow(flow, { ...inputs, ...memory }, {
@@ -1071,7 +1078,7 @@ async function runJob(
     } finally {
       taken()
       // After a run call that was stopped too, so nothing the replaced run never read is lost.
-      if (held) move()
+      if (held) moveUnread()
     }
   } else {
     let inspection: ReturnType<typeof inspectRun>
@@ -1089,6 +1096,23 @@ async function runJob(
       // Cut inside its run start: its inputs were never recorded, so nothing can move it on or deliver to it.
       deliveries.refuse()
       return { status: "not_resumed", run_id: job.run_id, error_type: "unstarted", unreadable: true }
+    }
+    if (job.seed !== null && status !== "running") {
+      // The run's last worker died before it had all it carries: it gets the rest first, as its start would have.
+      const { log: from, env, cut } = job.seed
+      const { unread } = await readSeed(from, { env: reader(env), codeRoot: job.pin }, { quiet: job.hold_notes, cut })
+      const seqs = sentSeqs(log)
+      const rest: UnreadSend[] = []
+      for (const send of unread) {
+        const seq = send.key === null ? undefined : seqs.get(endOnce(send.key))
+        // That worker may have died before it said so.
+        if (seq !== undefined) moved(from, send.from, seq)
+        else rest.push(send)
+      }
+      await media.copy(rest.map((send) => send.message), from)
+      left = 1 + rest.length
+      move(rest, from)
+      given()
     }
     if (!job.advance) {
       // This job only delivers to a run at rest; a running one is someone else's to move.
@@ -1126,8 +1150,9 @@ async function runJob(
     } catch (error) {
       if (!notResumed(error, advanceAppended(log, before))) throw error
       deliveries.refuse()
-      // The type only, and a refused rebind's code: a yian message can quote a value or a path.
-      const refused = error instanceof RebindRefused ? { rebind_refused: error.code } : {}
+      // The type only, and a refused rebind's code and agents: a yian message can quote a value or a path.
+      const refused =
+        error instanceof RebindRefused ? { rebind_refused: error.code, at_work: [...error.atWork] } : {}
       return { status: "not_resumed", run_id: job.run_id, error_type: errorName(error), ...refused }
     }
     // A crash resume keeps the recall the run started with; a memory that changed since is only worth a line.
@@ -1137,13 +1162,15 @@ async function runJob(
   }
   // Told here, so the office says what the fresh run does: only a worker reads a history back.
   const failed = result.status === "failed" && MAIN_CHAT.turnWorks([result.failure?.nodeId ?? ""])
+  const seeded = failed ? await readSeed(log, { env: read, codeRoot: job.pin }) : null
   return {
     status: result.status,
     run_id: result.runId,
     output: result.output,
     failure: result.failure,
     waits: wireWaits(result.waits),
-    ...(failed ? { left_out: (await readSeed(log, { env: read, codeRoot: job.pin })).leftOut } : {}),
+    ...(seeded === null ? {} : { left_out: seeded.leftOut }),
+    ...(seeded?.results == null ? {} : { left_out_results: seeded.results }),
   }
 }
 

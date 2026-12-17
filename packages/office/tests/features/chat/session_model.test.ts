@@ -14,6 +14,7 @@ import { loadRepo } from "../../../src/company/loader.ts"
 import { REBIND_REFUSED } from "../../../src/runtime/runs/outcomes.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
 import type { Delivery } from "../../../src/runtime/worker/job.ts"
+import { RegistryClosed } from "../../../src/runtime/worker/spawn.ts"
 import { person } from "../../company/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import { CEO } from "../../server/helpers.ts"
@@ -1501,6 +1502,86 @@ test("a reply at work on an older company's flows when its connection becomes an
   expect(fake.requests().map((request) => request.model)).toEqual(["stub", "gpt-5.5"])
   const stored = h.store.getSession(s.id)!
   expect([stored.run_ids.length, stored.model_note]).toEqual([2, reboundNote(OFFICE)])
+})
+
+/** Checks that chat `sid`'s one model request since `from` answers `queued-turn-text` after the reply to
+ *  `first-turn-text` that Esc stopped, each text there once, and that its last reply is `there`. */
+async function answeredOnce(h: Harness, fake: Awaited<ReturnType<typeof fakeLlm>>, sid: string): Promise<void> {
+  await settled(h, sid, "there")
+  expect(texts(h, sid)).toEqual(["[interrupted]", "there"])
+  expect(texts(h, sid, "user")).toEqual(["first-turn-text", "queued-turn-text"])
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "gpt-5.5"])
+  const asked = JSON.stringify(fake.requests()[1]!.input)
+  for (const text of ["first-turn-text", "queued-turn-text"]) expect(asked.split(text)).toHaveLength(2)
+  const stored = h.store.getSession(sid)!
+  expect([stored.run_ids.length, stored.model_note]).toEqual([2, reboundNote(OFFICE)])
+}
+
+test.each([
+  ["the template's", {}],
+  ["an older company's", OLDER_CHAT_FILES],
+])("Esc in a reply after its connection became another provider's, on %s flows: a fresh run answers what waited behind it, once, and the stopped reply stays stopped", async (_flows, files) => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files })
+  fake.script({ content: "cut", hold: true }, { api: "responses", content: "there" }, { api: "responses", content: "more" })
+  const s = await start(h)
+  await h.harness.prompt(s.id, "first-turn-text")
+  await fake.waitForRequests(1)
+  await h.harness.queue(s.id, "queued-turn-text")
+  await relogin(h, fake)
+  await h.harness.interrupt(s.id, { by: CEO })
+  await answeredOnce(h, fake, s.id)
+})
+
+test("Esc in a chat paused on an older company's flows: a fresh run answers what waited behind the stopped reply, once", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: OLDER_CHAT_FILES })
+  fake.script(ASK_QUESTION, { api: "responses", content: "there" }, { api: "responses", content: "more" })
+  const s = await start(h)
+  await h.harness.prompt(s.id, "first-turn-text")
+  const q = await card(h, s.id, "ask_question")
+  await h.harness.queue(s.id, "queued-turn-text")
+  await relogin(h, fake)
+  await h.harness.answer(q.id, "A", "option")
+  await waitFor(() => h.store.getSession(s.id)!.model_note === stuckNote(OFFICE) && !running(h.registry, s.id), { what: "the pause" })
+  await h.harness.interrupt(s.id, { by: CEO })
+  await answeredOnce(h, fake, s.id)
+})
+
+test.each([false, true])("an office that stops after it replaced a run, before the fresh one's worker starts, starts it again, after an Esc only with the next message: it answers what waits, once [Esc before: %p]", async (esc) => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: OLDER_CHAT_FILES })
+  fake.script({ content: "first", hold: true }, { api: "responses", content: "there" }, { api: "responses", content: "more" })
+  const s = await start(h)
+  await h.harness.prompt(s.id, "first-turn-text")
+  await fake.waitForRequests(1)
+  await h.harness.queue(s.id, "queued-turn-text")
+  await relogin(h, fake)
+  let stopped: Promise<unknown> | null = null
+  const spawn = h.registry.spawn.bind(h.registry)
+  h.registry.spawn = async (job, ...rest) => {
+    if (job.kind !== "chat" || stopped !== null) return spawn(job, ...rest)
+    stopped = h.reopen()
+    throw new RegistryClosed()
+  }
+  if (esc) await h.harness.interrupt(s.id, { by: CEO })
+  else fake.release()
+  await waitFor(() => stopped !== null, { what: "the office's stop" })
+  await stopped
+  expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
+  const spawned = spyOn(h.registry, "spawn")
+  await h.harness.restore()
+  expect(spawned).toHaveBeenCalledTimes(esc ? 0 : 1)
+  if (esc) {
+    expect(texts(h, s.id, "user")).toEqual(["first-turn-text", "queued-turn-text"])
+    await h.harness.prompt(s.id, "go on")
+  }
+  await settled(h, s.id, "there")
+  expect(texts(h, s.id)).toEqual([esc ? "[interrupted]" : "first", "there"])
+  expect(fake.requests().map((request) => request.model)).toEqual(["stub", "gpt-5.5"])
+  const asked = JSON.stringify(fake.requests()[1]!.input)
+  expect(["queued-turn-text", "go on"].map((text) => asked.split(text).length - 1)).toEqual([1, esc ? 1 : 0])
+  expect([h.store.getSession(s.id)!.run_ids.length, errors(h, s.id)]).toEqual([3, []])
 })
 
 test("a chat at rest whose connection signs in another way now goes on in the same run, its note saying so", async () => {

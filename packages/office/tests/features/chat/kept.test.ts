@@ -4,9 +4,12 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { reboundNote, type SessionActor } from "../../../src/features/chat/session_actor.ts"
+import { cancelReplaced } from "../../../src/runtime/worker/history.ts"
+import { MESSAGE_MOVED, SEED_GIVEN } from "../../../src/runtime/worker/job.ts"
+import { endText } from "../../../src/runtime/worker/sop_ends.ts"
 import { CEO } from "../../server/helpers.ts"
 import { OFFICE } from "@opencorp/protocol"
-import { waitFor } from "../../helpers.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
 import {
   type ChatOffice,
   EMPTY,
@@ -382,6 +385,48 @@ test.each(["fails", "is cut off with its run"])("an SOP thread's result whose re
   expect(all.filter(([, text]) => text === "The report is done.")).toHaveLength(1)
 })
 
+test.each([
+  ["400", [["an end", 400]], "The result of SOP thread 'report-0' was left out: your employee reads only that it ended, and you can read the result on the thread."],
+  ["400 with a person's message", [["an end", 500], ["rome", 400]], `${LEFT_OUT} So was the result of SOP thread 'report-0': your employee reads only that it ended, and you can read the result on the thread.`],
+  ["500 three times", [["an end", 500], ["an end", 500], ["an end", 500]], "After three failed tries, the results of SOP threads 'report-0', 'report-1', 'report-2' were left out: your employee reads only that they ended, and you can read the results on the threads."],
+] as const)("an SOP thread's result is left out of a chat whose reply fails with %s, but not that the thread ended", async (_, turns, said) => {
+  const fake = await fakeLlm()
+  const { h, actor, sid } = await changing(fake)
+  const failed = async (from: string, error: number) => {
+    const runs = session(h, sid).run_ids.length
+    const n = session(h, sid).run_ids.length - 1
+    fake.script({ error })
+    if (from === "an end") {
+      const text = endText({ name: `report-${n}`, id: `t${n}`, started: "started from here", how: "ended", result: `Finding ${n}.` })
+      await actor.takeFromThread(text, { key: `sop-end:t${n}`, by: { kind: "run", name: `report-${n}` } })
+    } else await actor.prompt(from)
+    await waitFor(() => session(h, sid).run_ids.length > runs, { what: "the fresh run" })
+    await rests(h, actor, sid)
+  }
+  fake.script({ content: "Hi." })
+  await actor.prompt("hello")
+  await waitFor(() => fake.requests().length === 1, { what: "the first reply" })
+  await rests(h, actor, sid)
+  for (const [from, error] of turns) await failed(from, error)
+  expect(errors(h, sid)).toHaveLength(turns.length)
+  expect(errors(h, sid).at(-1)).toEndWith(`). ${said}`)
+  // What stays is no failed try of its own, and outlives another message that is left out.
+  await failed("oslo", 500)
+  await failed("lima", 500)
+  expect(errors(h, sid).slice(-2)).toEqual([KEPT, KEPT].map((kept) => expect.stringContaining(`). ${kept}`)))
+  await failed("cairo", 500)
+  expect(errors(h, sid).at(-1)).toEndWith(`). ${THREE_TRIES}`)
+  fake.script({ content: "Here." })
+  await actor.prompt("and now?")
+  await waitFor(() => fake.requests().length === turns.length + 5, { what: "the reply" })
+  await rests(h, actor, sid)
+  const ends = turns.filter(([from]) => from === "an end").map((_turn, n) => n)
+  expect(read(fake, ends.map((n) => `The SOP thread report-${n} (t${n}), started from here, has ended. Its result was left out`))).toEqual(ends.map(() => 1))
+  expect(read(fake, ["hello", "Hi.", "Finding", "rome", "oslo", "lima", "cairo", "and now?"])).toEqual([1, 1, 0, 0, 0, 0, 0, 1])
+  // The chat still shows each end where it was read.
+  expect((await shown(h, sid)).filter(([, text]) => text.includes("Finding"))).toHaveLength(ends.length)
+})
+
 test("a message answered again whose reply fails too waits for a person", async () => {
   const fake = await fakeLlm()
   const { h, actor, sid, change } = await changing(fake)
@@ -399,6 +444,303 @@ test("a message answered again whose reply fails too waits for a person", async 
   await waitFor(() => fake.requests().length === 3, { what: "the reply" })
   await rests(h, actor, sid)
   expect(read(fake, ["rome", "go on"])).toEqual([1, 1])
+})
+
+/** Gives the next fresh run only part of what it carries, up to the message `given`, and kills its worker once the run
+ *  has read that, or with `read` false before it read any, the worker having said nothing of what it gave; runs `now`
+ *  then. The returned function says whether it has. */
+function killReading(h: HarnessOffice, given: string, now: () => void, read = true): () => boolean {
+  let [begun, killed] = [false, false]
+  const spawn = h.registry.spawn.bind(h.registry)
+  const cutAfter = (log: string, has: (line: string) => boolean) => {
+    const lines = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n") : []
+    const at = lines.slice(0, -1).findIndex(has)
+    return { at, text: `${lines.slice(0, at + 1).join("\n")}\n` }
+  }
+  const sent = (line: string) => line.includes('"__start__.') && line.includes(given)
+  h.registry.spawn = async (job, dir, handlers, options) => {
+    if (job.kind !== "chat" || begun) return await spawn(job, dir, handlers, options)
+    begun = true
+    const { log: from, env } = job.seed!
+    const log = path.join(tempDir(), path.basename(path.dirname(from)), "log.jsonl")
+    fs.cpSync(path.dirname(from), path.dirname(log), { recursive: true })
+    fs.writeFileSync(log, cutAfter(from, sent).text)
+    await cancelReplaced(from, { env: (name) => env[name], codeRoot: job.pin })
+    const { event } = handlers
+    handlers.event = (worker, frame) => {
+      if (frame.name !== SEED_GIVEN && frame.name !== MESSAGE_MOVED) event.call(handlers, worker, frame)
+    }
+    const worker = await spawn({ ...job, seed: { ...job.seed!, log } }, dir, handlers, options)
+    const look = () => {
+      const took = (line: string) => line.includes('"node_succeeded"') && line.includes("/heard")
+      if (cutAfter(job.log, read ? took : sent).at < 0) return void setImmediate(look)
+      process.kill(-worker.pgid, "SIGKILL")
+      // Until it writes no more.
+      Bun.sleepSync(100)
+      fs.writeFileSync(job.log, cutAfter(job.log, read ? took : sent).text)
+      killed = true
+      now()
+    }
+    look()
+    return worker
+  }
+  return () => killed
+}
+
+test.each([
+  "worker",
+  "office",
+] as const)("what a fresh run lacks as its %s dies reaches it as it goes on, each once and in order", async (dies) => {
+  const fake = await fakeLlm()
+  const { h, actor: first, sid, change } = await changing(fake)
+  fake.script({ content: "lost", hold: true }, ...Array.from({ length: 4 }, (_, n) => ({ content: `Reply ${n}.` })))
+  const cities = Array.from({ length: 8 }, (_, n) => `city-${n}`)
+  await first.prompt("rome", { images: [IMAGE] })
+  await fake.waitForRequests(1)
+  for (const city of cities) await first.queue(city, { images: [IMAGE] })
+  let actor = first
+  const restart = async () => {
+    actor.close()
+    await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+    actor = makeActor(h, sid)
+    await actor.restore()
+  }
+  // An office starts on tools its run can't go on with, the last one's worker killed with its reply at work.
+  actor.close()
+  cut(h, sid, change)
+  const killed = killReading(h, cities[2]!, () => void (dies === "office" && actor.close()))
+  await restart()
+  await waitFor(killed, { what: "the fresh run to read its first messages" })
+  if (dies === "office") await restart()
+  const said = async () => (await shown(h, sid)).flatMap(([author, text]) => (author === null ? [] : [text]))
+  await waitFor(() => JSON.stringify(fake.requests().at(-1)!.messages).includes(cities.at(-1)!), { what: "the last reply" })
+  await rests(h, actor, sid)
+  expect(read(fake, ["rome", ...cities, PNG])).toEqual([1, ...cities.map(() => 1), cities.length + 1])
+  expect([session(h, sid).run_ids.length, await said(), errors(h, sid)]).toEqual([2, ["rome", ...cities], []])
+  expect((await h.harness.messages(sid)).filter((m) => m.unread)).toEqual([])
+  expect(fs.existsSync(path.join(h.office.paths.sessionDir(sid), "held.json"))).toBe(false)
+  const asked = fake.requests().length
+  await restart()
+  await Bun.sleep(300)
+  expect([fake.requests().length, await said()]).toEqual([asked, ["rome", ...cities]])
+})
+
+/** A chat whose run can't go on after an office start, five messages queued behind its reply to `rome`, and whose fresh
+ *  run's worker then dies with only some of them moved; `now` runs at that death. */
+async function halfMoved(now: (h: HarnessOffice, sid: string) => void) {
+  const fake = await fakeLlm()
+  const { h, actor: first, sid, change } = await changing(fake)
+  fake.script({ content: "lost", hold: true }, ...Array.from({ length: 4 }, (_, n) => ({ content: `Reply ${n}.` })))
+  const all = ["rome", ...Array.from({ length: 5 }, (_, n) => `city-${n}`)]
+  await first.prompt("rome")
+  await fake.waitForRequests(1)
+  for (const city of all.slice(1)) await first.queue(city)
+  first.close()
+  cut(h, sid, change)
+  const killed = killReading(h, "city-1", () => now(h, sid))
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+  const actor = makeActor(h, sid)
+  await actor.restore()
+  await waitFor(killed, { what: "the fresh run to read its first messages" })
+  await waitFor(() => !actor.hasWorker, { what: "its worker to exit" })
+  return { fake, h, sid, actor, all }
+}
+
+test.each([
+  ["raised", "before it got any of them"],
+  ["ended", "before it got any of them"],
+  ["raised", "with the first of them"],
+  ["ended", "with the first of them"],
+])("messages wait unread over the cost cap though their fresh run died before it read one, until the cap is %s [%s]", async (then, when) => {
+  const fake = await fakeLlm()
+  const { h, actor: first, sid, change } = await changing(fake)
+  fake.script({ content: "lost", hold: true }, { content: "Here." }, { content: "More." })
+  const all = ["rome", "city-0", "city-1", "city-2"]
+  await first.prompt("rome")
+  await fake.waitForRequests(1)
+  for (const city of all.slice(1)) await first.queue(city)
+  first.close()
+  cut(h, sid, change)
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+  let actor = makeActor(h, sid)
+  const none = when === "before it got any of them"
+  const killed = none ? killStarted(h, () => actor.close()) : killReading(h, "city-0", () => actor.close(), false)
+  await actor.restore()
+  await waitFor(killed, { what: "the fresh run to stop" })
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "its worker to exit" })
+  h.store.updateSession(sid, { cost: 6 })
+  actor = makeActor(h, sid)
+  await actor.restore()
+  await waitFor(() => status(h, sid) === "waiting" && !actor.hasWorker, { what: "the cap" })
+  const waits = all.map((text, n): [string, string] => [text, n === 0 ? "read" : "unread"])
+  expect(await states(h, sid)).toEqual(waits)
+  const last = (await h.harness.messages(sid)).at(-1)!
+  await expect(actor.withdraw(last.id, { by: CEO })).rejects.toMatchObject({ status: 422, code: "refused" })
+  if (then === "ended") {
+    await actor.end()
+    await waitFor(() => status(h, sid) === "ended", { what: "the end" })
+    expect(await states(h, sid)).toEqual(all.map((text, n) => [text, n === 0 ? "read" : "not sent"]))
+    return
+  }
+  await actor.setCostCap(10_000)
+  await waitFor(() => read(fake, all).every((n) => n === 1), { what: "the reply" })
+  await rests(h, actor, sid)
+  expect(await states(h, sid)).toEqual(all.map((text) => [text, "read"]))
+})
+
+/** What chat `sid` shows of its people's messages, whole and in its newest page: each one's text, and its state. */
+async function states(h: HarnessOffice, sid: string): Promise<[string, string][]> {
+  const of = (messages: Awaited<ReturnType<typeof h.harness.messages>>) =>
+    messages.flatMap((m): [string, string][] => {
+      const [part] = m.parts
+      if (m.role !== "user" || part?.type !== "text") return []
+      return [[part.text, m.not_sent ? "not sent" : m.unread ? "unread" : "read"]]
+    })
+  const whole = of(await h.harness.messages(sid))
+  expect(of((await h.harness.messagesPage(sid, 50, null))!.messages)).toEqual(whole)
+  return whole
+}
+
+test("a chat that fails as its messages move still shows those its run doesn't have, unread", async () => {
+  const { h, sid, actor, all } = await halfMoved((h) => {
+    const spawn = h.registry.spawn.bind(h.registry)
+    h.registry.spawn = async (...args) => {
+      const worker = await spawn(...args)
+      process.kill(-worker.pgid, "SIGKILL")
+      return worker
+    }
+  })
+  await waitFor(() => status(h, sid) === "failed" && !actor.hasWorker, { what: "the failure" })
+  const seen = await states(h, sid)
+  expect(seen.map(([text]) => text)).toEqual(all)
+  expect([seen[1]![1], seen.at(-1)![1]]).toEqual(["read", "unread"])
+})
+
+test.each(["raised", "ended"])("over the cost cap, a chat shows the messages its run doesn't have yet, until the cap is raised or the chat ends [%s]", async (then) => {
+  const { fake, h, sid, actor, all } = await halfMoved((h, sid) => void h.store.updateSession(sid, { cost: 6 }))
+  await waitFor(() => status(h, sid) === "waiting", { what: "the cap" })
+  const before = await states(h, sid)
+  expect(before.map(([text]) => text)).toEqual(all)
+  expect([before[1]![1], before.at(-1)![1]]).toEqual(["read", "unread"])
+  const last = (await h.harness.messages(sid)).at(-1)!
+  await expect(actor.withdraw(last.id, { by: CEO })).rejects.toMatchObject({ status: 422, code: "refused" })
+  if (then === "ended") {
+    await actor.end()
+    await waitFor(() => status(h, sid) === "ended", { what: "the end" })
+    expect(await states(h, sid)).toEqual(before.map(([text, state]) => [text, state === "unread" ? "not sent" : state]))
+    return
+  }
+  await actor.setCostCap(10_000)
+  const asked = () => JSON.stringify(fake.requests().at(-1)!.messages)
+  await waitFor(() => asked().includes(all.at(-1)!), { what: "the last reply" })
+  await rests(h, actor, sid)
+  expect(read(fake, all)).toEqual(all.map(() => 1))
+  expect(await states(h, sid)).toEqual(all.map((text) => [text, "read"]))
+})
+
+test.each([
+  ["no worker took", false],
+  ["its worker took", true],
+])("a reply Esc stopped as the office was killed, its run unable to go on, isn't answered by itself, but what waited behind it is [an Esc %s]", async (_, taken) => {
+  for (const queued of [false, true]) {
+    const fake = await fakeLlm()
+    const { h, actor: first, sid, change } = await changing(fake)
+    fake.script({ content: "lost", hold: true }, { content: "Here." }, { content: "More." })
+    await first.prompt("rome")
+    await fake.waitForRequests(1)
+    if (queued) await first.queue("oslo")
+    const { pgid } = h.registry.get(sid)!
+    if (!taken) process.kill(-pgid, "SIGSTOP")
+    void first.interrupt().catch(() => {})
+    const stopped = () => fs.readFileSync(runLog(h, sid), "utf8").includes('"interrupted"')
+    const hold = path.join(h.office.paths.sessionDir(sid), "notes_held.json")
+    await waitFor(() => (taken ? stopped() : fs.existsSync(hold)), { what: "the Esc" })
+    first.close()
+    cut(h, sid, change)
+    await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+    const actor = makeActor(h, sid)
+    await actor.restore()
+    if (queued) await waitFor(() => fake.requests().length === 2, { what: "the reply" })
+    await Bun.sleep(1000)
+    await rests(h, actor, sid)
+    expect([queued, fake.requests().length]).toEqual([queued, queued ? 2 : 1])
+    if (queued) expect(read(fake, ["rome", "oslo"])).toEqual([1, 1])
+  }
+})
+
+/** A chat whose reply to `rome` Esc stopped, with six cities queued behind it, as its office stopped; its run can't go
+ *  on after. `restart` starts the chat as the next office does. */
+async function escaped(replies: readonly { content: string; hold?: boolean }[]) {
+  const fake = await fakeLlm()
+  const { h, actor: first, sid, change } = await changing(fake)
+  fake.script({ content: "lost", hold: true }, ...replies)
+  const cities = Array.from({ length: 6 }, (_, n) => `city-${n}`)
+  await first.prompt("rome")
+  await fake.waitForRequests(1)
+  for (const city of cities) await first.queue(city)
+  void first.interrupt().catch(() => {})
+  await waitFor(() => fs.readFileSync(runLog(h, sid), "utf8").includes('"interrupted"'), { what: "the Esc" })
+  const chat = { actor: first }
+  const restart = async () => {
+    chat.actor.close()
+    await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+    chat.actor = makeActor(h, sid)
+    await chat.actor.restore()
+  }
+  first.close()
+  cut(h, sid, change)
+  /** Sees that each message was read once, the queued ones in order; the next message may be read ahead of them. */
+  const allRead = async () => {
+    await waitFor(() => read(fake, [...cities, "go on"]).every((n) => n === 1), { what: "the reply" })
+    await rests(h, chat.actor, sid)
+    expect(read(fake, [...cities, "go on"])).toEqual([...cities, "go on"].map(() => 1))
+    const seen = (await states(h, sid)).filter(([text]) => text !== "go on")
+    expect(seen).toEqual(["rome", ...cities].map((text) => [text, "read"]))
+    expect(errors(h, sid)).toEqual([])
+  }
+  return { fake, h, sid, cities, chat, restart, allRead }
+}
+
+const REPLIES = Array.from({ length: 4 }, (_, n) => ({ content: `Reply ${n}.` }))
+
+test.each([
+  ["office", "as it starts"],
+  ["office", "once it read some of them"],
+  ["worker", "once it read some of them"],
+] as const)("after an Esc, what a fresh run lacks as its %s dies %s waits, unread, for the next message", async (dies, when) => {
+  const { fake, h, sid, cities, chat, restart, allRead } = await escaped(REPLIES)
+  const now = () => void (dies === "office" && chat.actor.close())
+  const none = when === "as it starts"
+  const killed = none ? killStarted(h, now) : killReading(h, cities[2]!, now)
+  await restart()
+  await waitFor(killed, { what: "the fresh run to stop" })
+  if (dies === "office") {
+    const jobs = h.jobs.length
+    await restart()
+    // With nothing for its run to go on with, the office's start starts none.
+    if (none) expect(h.jobs).toHaveLength(jobs)
+  }
+  await waitFor(() => !chat.actor.hasWorker, { what: "the fresh run to rest" })
+  const asked = JSON.stringify(fake.requests().map(({ messages }) => messages))
+  const waits = cities.slice(none ? 0 : 3)
+  const all = ["rome", ...cities].map((text): [string, string] => [text, waits.includes(text) ? "unread" : "read"])
+  expect(await states(h, sid)).toEqual(all)
+  expect(waits.filter((text) => asked.includes(text))).toEqual([])
+  if (none) expect(fake.requests()).toHaveLength(1)
+  await chat.actor.prompt("go on")
+  await allRead()
+})
+
+test("what Esc held back from a fresh run goes to it though the next message came as it replied", async () => {
+  const [first, ...more] = REPLIES
+  const { fake, h, chat, cities, restart, allRead } = await escaped([{ ...first!, hold: true }, ...more])
+  const killed = killReading(h, cities[2]!, () => {})
+  await restart()
+  await waitFor(killed, { what: "the fresh run to stop" })
+  await fake.waitForRequests(2)
+  await chat.actor.prompt("go on")
+  fake.release()
+  await allRead()
 })
 
 test("a message its run took as its worker died, unsaid, reaches the fresh run once", async () => {
@@ -457,6 +799,50 @@ test.each([
   await again.restore()
   await Bun.sleep(300)
   expect([await shown(h, sid), fake.requests().length]).toEqual([all, 2])
+})
+
+test("a person's message that quotes an SOP thread's end is theirs: the notice says it was left out", async () => {
+  const fake = await fakeLlm()
+  const { h, actor, sid } = await changing(fake)
+  const end = (name: string) =>
+    endText({ name, id: "t1", started: "started from here", how: "ended", result: "Finding 1." })
+  const failed = async (error: number, text: string) => {
+    const runs = session(h, sid).run_ids.length
+    fake.script({ error })
+    await actor.prompt(text)
+    await waitFor(() => session(h, sid).run_ids.length > runs, { what: "the fresh run" })
+    await rests(h, actor, sid)
+    return errors(h, sid).at(-1)
+  }
+  expect(await failed(400, `${end("report-1")}\n\nWhy?`)).toEndWith(`). ${LEFT_OUT}`)
+  // Even of a thread named as its sender is, and kept by a failure before.
+  expect(await failed(400, `${end(CEO)}\n\nWhy?`)).toEndWith(`). ${LEFT_OUT}`)
+  expect(await failed(500, `${end("report-1")}\n\nWhy?`)).toEndWith(`). ${KEPT}`)
+  expect(await failed(400, "rome")).toEndWith(`). ${LEFT_OUT}`)
+  fake.script({ content: "Here." })
+  await actor.prompt("and now?")
+  await waitFor(() => fake.requests().length === 5, { what: "the reply" })
+  expect(read(fake, ["Finding", "Why?", "has ended", "rome", "and now?"])).toEqual([0, 0, 0, 0, 1])
+})
+
+test("an SOP thread's result is left out whatever the thread's name, a line break in it too", async () => {
+  const fake = await fakeLlm()
+  const { h, actor, sid } = await changing(fake)
+  const names = ["two\nlines", "r (x), started from here, has ended. Its result:", "cr\rtab\t日本"]
+  for (const [n, name] of names.entries()) {
+    const runs = session(h, sid).run_ids.length
+    fake.script({ error: 400 })
+    const text = endText({ name, id: `t${n}`, started: "started from here", how: "ended", result: `Finding ${n}.` })
+    await actor.takeFromThread(text, { key: `sop-end:t${n}`, by: { kind: "run", name } })
+    await waitFor(() => session(h, sid).run_ids.length > runs, { what: "the fresh run" })
+    await rests(h, actor, sid)
+    const result = `The result of SOP thread '${name.replace(/\s+/gu, " ")}' was left out`
+    expect(errors(h, sid).at(-1)).toContain(`). ${result}: your employee reads`)
+  }
+  fake.script({ content: "Here." })
+  await actor.prompt("and now?")
+  await waitFor(() => fake.requests().length === names.length + 1, { what: "the reply" })
+  expect(read(fake, ["Finding", "Its result was left out"])).toEqual([0, names.length])
 })
 
 test.each(["worker", "office"])("a fresh run whose %s dies before its start is logged loses neither the history nor a kept message", async (dies) => {

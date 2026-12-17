@@ -20,7 +20,7 @@ import { INTERRUPTED_TEXT } from "../../tools/codex/translate.ts"
 import { CHUNK, HUGE_LINE } from "../../runtime/runs/reader.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { MAIN_CHAT } from "../../company/chat_flow.ts"
-import { isKept, keptKey, noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
+import { endOnce, isKept, keptKey, noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
 import { writtenText } from "./images.ts"
 import { type Held, type HeldSend, nothingHeld } from "./moves.ts"
 
@@ -482,22 +482,25 @@ export class Transcript {
    * `messages` of session `sessionId`, a chat that ended, `why`, with each person's message the last of its runs
    * `runIds` never read shown as never sent (`markUnsent`): those still unread, and, read from its log, those the cost
    * cap's cut took back that never went back (`neverSentBack`), but none that `held` records or says was deleted, then
-   * those of `held`, which waited for a held fresh run and none of `runIds` has (`waiting`). A `newest` read (the whole
-   * transcript, or its newest page) ends with them all, in the order sent; an older page gets none of the log's or
-   * `held`. So what shows needs nothing but the logs and the session's record, whatever became of the run's hard stop.
-   * A log that can't be read adds none, logged.
+   * those that never reached it (`unmoved`), and those of `held`, which waited for a held fresh run and none of
+   * `runIds` has (`waiting`). A `newest` read (the whole transcript, or its newest page) ends with them all, in the
+   * order sent; an older page gets none of the log's or `held`. So what shows needs nothing but the logs and the
+   * session's record, whatever became of the run's hard stop. A log that can't be read adds none, logged.
    */
   unsent(
     sessionId: string,
     runIds: readonly string[],
     messages: readonly Message[],
     why: string,
-    { newest = true, held = nothingHeld() }: { newest?: boolean; held?: Pick<Held, "sends" | "deleted"> } = {},
+    { newest = true, held = nothingHeld() }: { newest?: boolean; held?: Pick<Held, "sends" | "deleted" | "seed"> } = {},
   ): Message[] {
     const runId = runIds.at(-1)!
     const shown = markUnsent(messages, runId, why)
     if (!newest) return shown
-    const waited = this.waiting(sessionId, runIds, held.sends).map((message) => neverSent(message, why))
+    const waited = [
+      ...markUnsent(this.unmoved(sessionId, runIds, held.seed), held.seed?.from ?? "", why),
+      ...this.waiting(sessionId, runIds, held.sends).map((message) => neverSent(message, why)),
+    ]
     const recorded = new Set([...held.sends.map(({ key }) => key), ...held.deleted])
     const log = path.join(this.runs, runId, "log.jsonl")
     if (!safeRunId(runId) || !fs.existsSync(log)) return [...shown, ...waited]
@@ -519,6 +522,22 @@ export class Transcript {
     while (tail > 0 && shown[tail - 1]!.not_sent) tail--
     const never = [...shown.slice(tail), ...taken].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
     return [...shown.slice(0, tail), ...never, ...waited]
+  }
+
+  /** The messages of session `sessionId`'s chat that its fresh run (`seed`), one of the runs `runIds` its transcript
+   *  shows, doesn't have yet, by their keys: unread where they are, in the run it took over from, in the order sent.
+   *  None when `runIds` ends with that run, which then shows them itself, or the fresh run has all (no `seed`). */
+  unmoved(sessionId: string, runIds: readonly string[], seed: Held["seed"]): Message[] {
+    if (seed === null || !runIds.includes(seed.run_id)) return []
+    if (!safeRunId(seed.from) || !safeRunId(seed.run_id)) return []
+    // A background call's note may have moved as its quiet one, under another key.
+    const has = new Set(this.read(seed.run_id).flatMap(({ keys }) => [...keys].map(endOnce)))
+    const read = this.read(seed.from)
+    return read.flatMap(({ sends }) =>
+      [...sends.values()]
+        .filter(({ seq, key }) => !readIn(read, seq) && !(key != null && has.has(endOnce(key))))
+        .map((send) => userMessage(sessionId, seed.from, send, true, this.runs)),
+    )
   }
 
   /** The people's messages of `held` (`Held.sends`), recorded for a fresh run of session `sessionId`'s chat, that none
