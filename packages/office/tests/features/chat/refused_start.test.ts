@@ -135,19 +135,21 @@ function cantResume(h: Pick<HarnessOffice, "registry">): void {
 
 /** Kills the worker of `h`'s next fresh run once that run's log exists, before the office hears that it started, or
  *  with `reads` once it read a message, or its log has that text, its cancel of the run logged at `old` undone as if
- *  the kill had come first; runs `now` then. The returned function says whether it has. */
+ *  the kill had come first; runs `now` then. Those of the next `times` fresh runs die so. The returned function says
+ *  whether all have. */
 function killUncancelled(
   h: Pick<HarnessOffice, "registry">,
   old: string,
   reads: boolean | string,
   now: () => void,
+  times = 1,
 ): () => boolean {
-  let killed = false
+  let kills = 0
   const spawn = h.registry.spawn.bind(h.registry)
   // The first is said only after the cancel.
   const unheard: unknown[] = [SEED_GIVEN, ...(reads ? [] : ["RunStarted", MESSAGE_MOVED])]
   h.registry.spawn = async (job, dir, handlers, options) => {
-    if (killed) return spawn(job, dir, handlers, options)
+    if (kills === times) return spawn(job, dir, handlers, options)
     const before = fs.readFileSync(old)
     const { event } = handlers
     if (job.kind === "chat") {
@@ -155,11 +157,10 @@ function killUncancelled(
     }
     const worker = await spawn(job, dir, handlers, options)
     const look = () => {
-      if (killed) return
       const log = fs.existsSync(job.log) ? fs.readFileSync(job.log, "utf8") : ""
       const due = typeof reads === "string" ? log.includes(reads) : !reads || /"node_succeeded".*\/heard/u.test(log)
       if (log === "" || !due) return void setImmediate(look)
-      killed = true
+      kills += 1
       process.kill(-worker.pgid, "SIGKILL")
       // Until it writes no more.
       Bun.sleepSync(100)
@@ -169,7 +170,7 @@ function killUncancelled(
     if (job.kind === "chat") look()
     return worker
   }
-  return () => killed
+  return () => kills === times
 }
 
 test.each(["", "over an office restart", "after a second start is refused"])(
@@ -461,6 +462,23 @@ test.each([false, true])("a fresh run whose worker dies before the office hears 
   expect([works(), errors(o, sid), runs(o, sid)[0]]).toEqual([false, [STOPS], "cancelled"])
   expect(o.office.store.getQuestion(q.id)!.status).toBe("stale")
   expect(await actor.answer(q.id, "A", "option").then(String, (error) => error.code)).toBe("not_open")
+})
+
+test("a chat that fails as its fresh runs' workers die before they cancel the run before has that run cancelled", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: OLDER_CHAT_FILES })
+  fake.script({ content: "first-reply" })
+  const { id: sid } = await h.harness.startSession("minh", h.folder)
+  await h.harness.prompt(sid, "first-text")
+  await waitFor(() => texts(h, sid).length === 1, { what: "the first reply" })
+  await rests(h, sid)
+  await relogin(h, fake)
+  const old = path.join(h.office.paths.runs, session(h, sid).run_ids[0]!, "log.jsonl")
+  killUncancelled(h, old, false, () => {}, 2)
+  void h.harness.prompt(sid, "second-text").catch(() => {})
+  await waitFor(() => status(h, sid) === "failed", { what: "the failure" })
+  expect(session(h, sid).run_ids).toHaveLength(3)
+  await waitFor(() => runs(h, sid)[0] === "cancelled", { what: "the cancel" })
 })
 
 test("a replaced run whose cancel fails is cancelled at the next office start that can, and never goes on", async () => {

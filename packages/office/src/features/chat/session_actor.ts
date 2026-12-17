@@ -6913,8 +6913,11 @@ export class SessionActor implements LiveCalls {
       this.#answerRest(rest, new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`))
       // Those a fresh run that never started replaced, too.
       this.#staleQuestions([...this.#replaced, ...(runId === null ? [] : [runId])])
-      const uncancelled = this.#thread ? [] : this.#held().uncancelled
-      this.#stopRuns(!ended ? runId : null, [...new Set([...uncancelled, ...this.#replaced.splice(0)])])
+      const { seed, uncancelled } = this.#thread ? nothingHeld() : this.#held()
+      // The run before too, while nobody has said that the fresh run's worker got to cancel it.
+      const before = seed !== null && this.#needsCancel(seed.from) ? [seed.from] : []
+      const due = [...uncancelled, ...before, ...this.#replaced.splice(0)]
+      this.#stopRuns(!ended ? runId : null, [...new Set(due)])
       // Once the run is quiet, its clients see what it never read as never sent.
       if (runId !== null && !this.#thread) void this.#stopped.then(() => this.#showUnsent())
       // Its commands end with the session, and its shells' listings go.
@@ -7090,15 +7093,18 @@ export class SessionActor implements LiveCalls {
   async #cancelReplaced(runIds: readonly string[]): Promise<void> {
     const due = [...new Set([...this.#held().uncancelled, ...runIds])]
     await this.#stopJobs(due)
-    const uncancelled = due.filter((id) => {
-      const log = this.#logOf(id)
-      try {
-        return fs.existsSync(log) && needsCancel(inspectRun(log, { maxLineBytes: LINE_CAP }).status)
-      } catch {
-        return true
-      }
-    })
+    const uncancelled = due.filter((id) => this.#needsCancel(id))
     this.#recordHeld(() => ({ uncancelled }))
+  }
+
+  /** Whether run `runId` still has to be cancelled, by its log: not without one, and so while it can't be read. */
+  #needsCancel(runId: string): boolean {
+    const log = this.#logOf(runId)
+    try {
+      return fs.existsSync(log) && needsCancel(inspectRun(log, { maxLineBytes: LINE_CAP }).status)
+    } catch {
+      return true
+    }
   }
 
   /** Spawns one `advance: false` job that cancels run `runId`, whose frames nobody reads, and resolves once its
