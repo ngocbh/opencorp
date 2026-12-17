@@ -12,7 +12,9 @@ import { GROUPS } from "../../../src/features/chat/sop_start.ts"
 import { YES } from "../../../src/runtime/questions/approval.ts"
 import { ENDED_REFUSED } from "../../../src/runtime/runs/outcomes.ts"
 import type { HarnessError } from "../../../src/runtime/sessions/state.ts"
+import type { Job } from "../../../src/runtime/worker/job.ts"
 import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
+import type { Worker } from "../../../src/runtime/worker/spawn.ts"
 import * as wraps from "../../../src/runtime/worker/wraps.ts"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { git, person, TASK_SOP } from "../../company/helpers.ts"
@@ -20,7 +22,7 @@ import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
   ASK_QUESTION, CHAT_FLOW, card, chatOffice, errors, fakeLlm, fromThread, type HarnessOffice, LAN, makeHarness,
-  noWorkersLeft, running, startActor, status, texts,
+  noWorkersLeft, runLog, running, startActor, status, texts,
 } from "./helpers.ts"
 
 setDefaultTimeout(90_000)
@@ -75,23 +77,30 @@ function commit(h: Pick<HarnessOffice, "office">, files: Record<string, string>)
 const deny = (h: Pick<HarnessOffice, "office">) => commit(h, { "rules.yaml": denies(DENY) })
 const allow = (h: Pick<HarnessOffice, "office">) => commit(h, { "rules.yaml": denies() })
 
-/** The toolbox's `merge`, and what it was given. */
-function merger(): { merge: OfficeTool; merged: unknown[] } {
+/** The toolbox's `merge`, which waits for `held`, and what it was given. */
+function merger(held?: Promise<unknown>): { merge: OfficeTool; merged: unknown[] } {
   const merged: unknown[] = []
   const merge: OfficeTool = {
     description: "Merge it.",
     parameters: { type: "object", properties: { said: {} } },
-    call: ({ said }) => {
+    call: async ({ said }) => {
       merged.push(said)
+      await held
       return "merged"
     },
   }
   return { merge, merged }
 }
 
+interface Options {
+  flow?: string
+  files?: Record<string, unknown>
+  /** What the toolbox's `merge` waits for. */
+  held?: Promise<unknown>
+}
 /** An office whose minh chats on `flow` and has the SOP `summarize`, with what its toolbox's `merge` was given. */
-async function office(fake: Fake, { flow = merging(), files = {} }: { flow?: string; files?: Record<string, unknown> } = {}) {
-  const { merge, merged } = merger()
+async function office(fake: Fake, { flow = merging(), files = {}, held }: Options = {}) {
+  const { merge, merged } = merger(held)
   const h = await makeHarness(fake, {
     files: {
       ...LAN,
@@ -112,7 +121,7 @@ async function chatIn(h: HarnessOffice): Promise<string> {
   return id
 }
 /** An office and its chat (`office`, `chatIn`). */
-async function chat(fake: Fake, options: Parameters<typeof office>[1] = {}) {
+async function chat(fake: Fake, options: Options = {}) {
   const { h, merged } = await office(fake, options)
   return { h, merged, id: await chatIn(h) }
 }
@@ -294,6 +303,50 @@ test("a thread's end waits in a refused chat, over an Esc and a restart too, and
   expect(merged).toEqual(["Both."])
 })
 
+/** Kills the worker of the next `times` run calls of `h` that only deliver, as each starts; how many it killed. */
+function killDeliveries({ registry }: HarnessOffice, times: number): () => number {
+  const [spawn, next] = [registry.spawn.bind(registry), registry.next.bind(registry)]
+  let killed = 0
+  const kill = (job: Job, worker: Worker) => {
+    if (job.kind !== "advance" || job.advance || killed === times) return
+    killed += 1
+    process.kill(-worker.pgid, "SIGKILL")
+  }
+  registry.spawn = async (job, ...rest) => {
+    const worker = await spawn(job, ...rest)
+    kill(job, worker)
+    return worker
+  }
+  registry.next = async (worker, job, handlers) => {
+    const took = await next(worker, job, handlers)
+    if (took) kill(job, worker)
+    return took
+  }
+  return () => killed
+}
+
+test.each([1, 2])("a refused chat at rest stays so when its worker dies %d times as it delivers a thread's end", async (times) => {
+  const fake = await fakeLlm()
+  fake.script({ match: "first", content: "One." }, SUMMED)
+  const { h, id, merged } = await chat(fake)
+  await h.harness.prompt(id, "first", { by: CEO })
+  await replied(h, id, "One.")
+  deny(h)
+  const killed = killDeliveries(h, times)
+  const thread = await h.harness.startSop("summarize", { task: "Sum up the week." }, fromThread(h, id))
+  await waitFor(() => status(h, thread.id) === "ended" && killed() === times, { what: "the worker killed" })
+  await Bun.sleep(500)
+  await rests(h, id)
+  expect([fake.requests().length, merged]).toEqual([2, ["One."]])
+  expect(errors(h, id)).toEqual([WAITS])
+  allow(h)
+  fake.script({ match: ENDED, content: "Both." })
+  await h.harness.prompt(id, "and now?", { by: CEO })
+  await replied(h, id, "Both.")
+  expect(asked(fake, 3)).toContain("and now?")
+  expect(asked(fake, 3).split(ENDED)).toHaveLength(2)
+})
+
 test("a thread's end that comes while a refused chat's reply works starts no reply after it", async () => {
   const fake = await fakeLlm()
   fake.script({ match: "first", content: "One.", hold: true }, SUMMED)
@@ -356,6 +409,30 @@ test.each(["at rest", "at work", "stopped by Esc"])(
     expect(asked(fake, 3)).toContain("and now?")
   },
 )
+
+test("a reply cut off in a step after it finishes, and a thread's end that came meanwhile starts none after it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ match: "first", content: "One." }, SUMMED)
+  const held = Promise.withResolvers<void>()
+  const { h, id, merged } = await chat(fake, { held: held.promise })
+  await h.harness.prompt(id, "first", { by: CEO })
+  await waitFor(() => merged.length === 1, { what: "the step after the reply" })
+  deny(h)
+  const thread = await h.harness.startSop("summarize", { task: "Sum up the week." }, fromThread(h, id))
+  await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+  await Bun.sleep(300)
+  process.kill(-h.registry.get(id)!.pgid, "SIGKILL")
+  held.resolve()
+  await waitFor(() => errors(h, id).length > 0, { what: "the chat told that its next reply waits" })
+  await rests(h, id)
+  // The step runs again, as any a crash cuts off.
+  expect([fake.requests().length, merged, errors(h, id)]).toEqual([2, ["One.", "One."], [WAITS]])
+  allow(h)
+  fake.script({ match: ENDED, content: "Both." })
+  await h.harness.prompt(id, "and now?", { by: CEO })
+  await replied(h, id, "Both.")
+  expect(asked(fake, 3).split(ENDED)).toHaveLength(2)
+})
 
 test("a raise of the cap frees nothing in a refused chat, nor does the rule's end in one over its cap: it takes both", async () => {
   const fake = await fakeLlm()
@@ -453,6 +530,32 @@ test("a reply that an office restart cut off goes on in a chat refused since; an
   await replied(h, id, "One after all.")
   expect(merged).toEqual(["One after all."])
   expect(await refusal(h.harness.prompt(id, "more", { by: CEO }))).toBe(NOT_SENT)
+})
+
+test("a message whose turn a crash cut off before it was read starts no reply at the next office start, in a chat refused since", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "One." }, { match: "second", content: "Two.", hold: true })
+  const { h, id, merged } = await chat(fake)
+  await h.harness.prompt(id, "first", { by: CEO })
+  await replied(h, id, "One.")
+  const before = fs.readFileSync(runLog(h, id), "utf8").split("\n").length
+  await h.harness.prompt(id, "second", { by: CEO })
+  await fake.waitForRequests(2)
+  deny(h)
+  await h.reopen()
+  // As if the worker had died as the turn woke.
+  const lines = fs.readFileSync(runLog(h, id), "utf8").split("\n")
+  const woken = lines.findIndex((line, n) => n >= before - 1 && line.includes('"kind":"node_woken"'))
+  fs.writeFileSync(runLog(h, id), `${lines.slice(0, woken + 1).join("\n")}\n`)
+  expect(status(h, id)).toBe("busy")
+  await h.harness.restore()
+  await waitFor(() => errors(h, id).length > 0, { what: "the chat told that its next reply waits" })
+  await rests(h, id)
+  expect([fake.requests().length, merged, errors(h, id)]).toEqual([2, ["One."], [WAITS]])
+  allow(h)
+  fake.script({ match: "second", content: "Both." })
+  await h.harness.prompt(id, "and now?", { by: CEO })
+  await replied(h, id, "Both.")
 })
 
 test.each(["End", "/exit"])("%s in a refused chat runs none of its flow's steps", async (how) => {

@@ -140,6 +140,7 @@ import {
   startNamesProvider,
   sentUnread,
   type Transcript,
+  turnOpen,
   userMessage,
   withdrawnSends,
 } from "./transcript.ts"
@@ -3941,7 +3942,7 @@ export class SessionActor implements LiveCalls {
    * `queued` once they are recorded (`#hold`); the first spawn after starts it, and one that fails fails the session
    * (`COULDNT_START`), as a failed reply's fresh run does. So it goes, until a message passes, for a chat whose own
    * flow the rules at HEAD refuse (`#weigh`), which is told why (`#tellDenied`); but a reply at work (`#replyOpen`)
-   * finishes, unless it would need a fresh run.
+   * finishes, unless it would need a fresh run; if it was cut off, each new message in `#next` waits until it has.
    * An `advance` after restore found the run ended or unreadable (`#unresumable`), or of a run that never started, is
    * that fresh run. An SOP thread never gets a fresh run of its SOP: its run that would advance is checked first
    * (`#threadCheck`, which pauses it on a connection gone or another login), and every fresh run, whatever path asks
@@ -3994,13 +3995,14 @@ export class SessionActor implements LiveCalls {
     const { store } = this.#ctx
     const sid = this.sessionId
     const denied = !this.#ending && (await this.#weigh()) !== null
-    if (denied && (replace !== null || !this.#replyOpen())) this.#tellDenied()
+    const rests = denied && !this.#replyOpen()
+    if (denied && (replace !== null || rests)) this.#tellDenied()
     if (replace !== null && !this.#ending && (denied || this.#capped())) return this.#holdFresh(replace)
     const from = this.#runId
     // Read before the worker reads them, so the pause a fault brings sees any change since.
     this.#seen = this.#connectionsNow()
     // A job over the cap, or that may start no reply, never calls the model, so no endpoint is replayed: no record check.
-    const over = !this.#ending && (this.#capped() || (denied && !this.#replyOpen()))
+    const over = !this.#ending && (this.#capped() || rests)
     let advance = kind === "chat" || !over
     // Without a slot an SOP thread's run call only delivers, as over the cap. Only its admitted start runs a chat job,
     // with the slot its admission took.
@@ -4013,8 +4015,10 @@ export class SessionActor implements LiveCalls {
       if (this.#next.length === 0) return false
     }
     let pendings = this.#next
-    // A chat job always advances: over the cap, what would wake the agent waits for the job that only delivers.
-    const held = kind === "chat" && over ? pendings.filter(wakes) : []
+    // A chat job always advances: over the cap, what would wake the agent waits for the job that only delivers. So does
+    // a new message in a chat the rules refuse, as a reply that was cut off goes on: it never came to that reply.
+    const holds = kind === "chat" && over ? wakes : denied && advance && !this.#rested ? addsTurn : () => false
+    const held = pendings.filter(holds)
     pendings = pendings.filter((p) => !held.includes(p))
     this.#next = held
     // This spawn is the re-advance; one that fails leaves nothing to wait for.
@@ -4249,13 +4253,10 @@ export class SessionActor implements LiveCalls {
     this.#notice(`The next reply waits: ${why}. ${fix} and send a message, or change the flow and start a new chat.`)
   }
 
-  /** Whether a reply is at work in the run, which no worker runs now, and goes on: it was cut off, or a call of its
-   *  agent's is open or just answered. Not one Esc stopped, nor a run cut off at its turn. */
+  /** Whether a reply is at work in the run, which no worker runs now, and goes on: its log shows a turn that hasn't
+   *  ended (`turnOpen`), however its last run call ended. Not one Esc stopped. */
   #replyOpen(): boolean {
-    if (this.#hushed) return false
-    if (this.#waits === null) return this.#session().status !== "idle"
-    if (this.#waits.length === 0) return !this.#rested
-    return this.#waits.some((wait) => !this.#chat?.isTurn(wait.node))
+    return !this.#hushed && turnOpen(this.#logOf(this.#runId!))
   }
 
   /** Starts `job` with `handlers`: in the parked worker when it ran the same run on the same provider `env`, pin and
