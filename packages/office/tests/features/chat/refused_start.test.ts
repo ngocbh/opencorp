@@ -85,6 +85,16 @@ async function paused(h: HarnessOffice, sid: string, note = NOTE): Promise<void>
   await waitFor(waits, { what: "the pause" })
 }
 
+/** Runs `change`, which has paused chat `sid` try another start, and waits until that one has been refused too: the pause
+ *  shows the same all along. */
+async function refusedAgain(h: HarnessOffice, sid: string, change: () => Promise<unknown>): Promise<void> {
+  let ended = 0
+  h.hooks.callEnded.push(() => void ended++)
+  await change()
+  await waitFor(() => ended > 0, { what: "the next start" })
+  await paused(h, sid)
+}
+
 async function rests(h: HarnessOffice, sid: string): Promise<void> {
   await waitFor(() => status(h, sid) === "idle" && !running(h.registry, sid), { what: "the chat at rest" })
 }
@@ -178,9 +188,8 @@ test.each(["", "over an office restart", "after a second start is refused"])(
       await reopened(h)
       await paused(h, sid)
     } else if (then !== "") {
-      await relogin(h, fake)
-      await waitFor(() => session(h, sid).run_ids.length === 3, { what: "the second start" })
-      await paused(h, sid)
+      await refusedAgain(h, sid, () => relogin(h, fake))
+      expect(session(h, sid).run_ids.length).toBe(3)
     }
     expect([errors(h, sid), runs(h, sid)[0]]).toEqual([[NOTE], "open"])
     await resave(h, fake)
@@ -228,9 +237,7 @@ test("a message sent while nothing has changed since the refusal starts no run, 
   await Bun.sleep(300)
   expect([session(h, sid).run_ids, errors(h, sid), status(h, sid)]).toEqual([before, [NOTE, NOTE, NOTE], "waiting"])
   // Another login that can't start it either: one try, then messages wait again.
-  await relogin(h, fake)
-  await waitFor(() => session(h, sid).run_ids.length === before.length + 1, { what: "the next start" })
-  await paused(h, sid)
+  await refusedAgain(h, sid, () => relogin(h, fake))
   expect(await h.harness.prompt(sid, "fifth-text")).toBe("queued")
   expect(session(h, sid).run_ids.length).toBe(before.length + 1)
   await resave(h, fake)
@@ -246,11 +253,11 @@ test.each([true, false])("after an office restart one start is tried, whatever t
   await h.harness.prompt(sid, "third-text")
   const before = session(h, sid).run_ids.length
   await h.reopen()
-  if (back) await resave(h, fake)
-  await h.harness.restore()
-  if (!back) {
-    await waitFor(() => session(h, sid).run_ids.length === before + 1, { what: "the start" })
-    await paused(h, sid)
+  if (back) {
+    await resave(h, fake)
+    await h.harness.restore()
+  } else {
+    await refusedAgain(h, sid, () => h.harness.restore())
     expect(await h.harness.prompt(sid, "fourth-text")).toBe("queued")
     expect(session(h, sid).run_ids.length).toBe(before + 1)
     await resave(h, fake)
@@ -301,9 +308,8 @@ test("a cost cap reached while the chat waits holds its fresh run until a raise,
   h.store.updateSession(sid, { cost: 6 })
   expect(await h.harness.prompt(sid, "third-text")).toBe("queued")
   const n = session(h, sid).run_ids.length
-  await h.harness.setCostCap(sid, 10_000, { by: CEO })
-  await waitFor(() => session(h, sid).run_ids.length > n, { what: "the start after the raise" })
-  await paused(h, sid)
+  await refusedAgain(h, sid, () => h.harness.setCostCap(sid, 10_000, { by: CEO }))
+  expect(session(h, sid).run_ids.length).toBe(n + 1)
   await resave(h, fake)
   await waitFor(() => read(fake, ["second-text", "third-text"]).every((n) => n === 1), { what: "the reply" })
   await rests(h, sid)
