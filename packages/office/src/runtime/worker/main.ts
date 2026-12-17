@@ -355,6 +355,7 @@ const UNAVAILABLE: Readonly<Record<ConnectionUnavailableReason, string>> = {
   no_such_connection: ", which the office doesn't have",
   variable_unset: ", which the office never gives a run",
   no_default: ", which the office doesn't have",
+  other_provider: ", which is another provider's",
 }
 
 /** What the office says when a fresh run's start refuses a connection an agent of its flow asks for (`error`), for a
@@ -373,11 +374,13 @@ export function unavailableConnection(
   const asked =
     error.reason === "variable_unset"
       ? "a key from the environment"
-      : error.connection !== null
-        ? `the connection '${error.connection}'`
-        : error.provider !== null
-          ? `the ${error.provider} provider's default connection`
-          : "the default connection"
+      : error.reason === "other_provider"
+        ? `the ${error.provider} provider on the connection '${error.connection}'`
+        : error.connection !== null
+          ? `the connection '${error.connection}'`
+          : error.provider !== null
+            ? `the ${error.provider} provider's default connection`
+            : "the default connection"
   const why = UNAVAILABLE[error.reason] ?? ", which it can't have"
   const may = allowed.length === 0 ? "" : `; ${mayUse(allowed)}`
   return `an agent of the run's flow asks for ${asked}${why}${may}`

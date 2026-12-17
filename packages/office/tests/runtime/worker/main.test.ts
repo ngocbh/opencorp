@@ -709,12 +709,14 @@ test("a connection a fresh run can't have is told in the office's words for each
     shown("gone", null, "no_such_connection"),
     shown("env:OPENAI_API_KEY", "openai", "variable_unset"),
     shown(null, null, "no_default"),
+    shown(OFFICE, "vllm", "other_provider"),
   ]).toEqual([
     `an agent of the run's flow asks for the connection 'pricey'; ${may}`,
     `an agent of the run's flow asks for the openai provider's default connection; ${may}`,
     `an agent of the run's flow asks for the connection 'gone', which the office doesn't have; ${may}`,
     `an agent of the run's flow asks for a key from the environment, which the office never gives a run; ${may}`,
     `an agent of the run's flow asks for the default connection, which the office doesn't have; ${may}`,
+    `an agent of the run's flow asks for the vllm provider on the connection '${OFFICE}', which is another provider's; ${may}`,
   ])
   // Its own, gone just before it started.
   expect(shown(OFFICE, "openai", "no_such_connection")).toBe(`the run's own connection, '${OFFICE}', is gone from the office`)
