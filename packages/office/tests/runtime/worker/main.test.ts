@@ -680,7 +680,8 @@ test("a flow's agent gets only its run's connection: naming another, or another 
   // The run's start refuses the connection the flow names, and the provider's default (pricey) it would take, so no
   // run starts; an agent that would take its provider's key from the environment stops at its start, the fault naming
   // what it asked for, so the office fails the run saying why.
-  const asked = { code: "provider.connection_missing", connection: "env:ANTHROPIC_API_KEY", provider: "anthropic", bound: false }
+  const missing = { code: "provider.connection_missing", connection: "env:ANTHROPIC_API_KEY", provider: "anthropic", bound: false }
+  const asked = { ...missing, written_provider: "anthropic" }
   expect(faults).toEqual([undefined, undefined, asked])
   // Each in the office's words, naming the connection the run may use; none in Yian's, which name the host's options,
   // and nothing of how Yian named the other (a provider's default in the store, or its key's variable).
@@ -709,12 +710,14 @@ test("a connection a fresh run can't have is told in the office's words for each
     shown("gone", null, "no_such_connection"),
     shown("env:OPENAI_API_KEY", "openai", "variable_unset"),
     shown(null, null, "no_default"),
+    shown(OFFICE, "vllm", "other_provider"),
   ]).toEqual([
     `an agent of the run's flow asks for the connection 'pricey'; ${may}`,
     `an agent of the run's flow asks for the openai provider's default connection; ${may}`,
     `an agent of the run's flow asks for the connection 'gone', which the office doesn't have; ${may}`,
     `an agent of the run's flow asks for a key from the environment, which the office never gives a run; ${may}`,
     `an agent of the run's flow asks for the default connection, which the office doesn't have; ${may}`,
+    `an agent of the run's flow asks for the vllm provider on the connection '${OFFICE}', which is another provider's; ${may}`,
   ])
   // Its own, gone just before it started.
   expect(shown(OFFICE, "openai", "no_such_connection")).toBe(`the run's own connection, '${OFFICE}', is gone from the office`)

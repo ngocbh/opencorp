@@ -488,6 +488,26 @@ export function stuckNote(name: string): string {
   return `${PAUSE_NOTE.chat}${why}. Esc ends the reply, and your next message runs on that login.`
 }
 
+/** The note of a chat whose flow writes `provider` itself for an agent on connection `name`, which was `removed` or is
+ *  another provider's. With `picks`, a `/model` pick may move that agent. Yian asks for a `name` from the environment
+ *  when the provider has no default login, or when the flow names one itself, and doesn't say which. */
+export function providerNote(name: string, provider: string, { picks = false, removed = false } = {}): string {
+  const now = removed ? "isn't on this office" : "is another provider's"
+  const pick = `You can also try another ${provider} connection with /model: that ends the reply, so send a new message`
+  const [why, ...helps] = name.startsWith("env:")
+    ? [
+        "this office has no login it can use",
+        `A default login for ${provider} helps, unless the flow asks for a key from the environment: no run gets one.`,
+      ]
+    : [
+        `connection '${name}' ${now}`,
+        `The reply goes on once '${name}' is a login for ${provider}.`,
+        ...(picks ? [`${pick} after it.`] : []),
+      ]
+  const change = "To use another provider, change `provider:` in the flow and start a new chat."
+  return [`${PAUSE_NOTE.chat}an agent of its flow runs only on ${provider}, and ${why}.`, ...helps, change].join(" ")
+}
+
 /** What a chat that failed says once its flow `flow` doesn't load, after yian's words for why: a new chat fails too. */
 function unloadedHint(flow: string): string {
   return `Its flow ${path.normalize(flow)} doesn't load: \`opencorp doctor\` says why. Start a new chat once it does.`
@@ -5840,7 +5860,8 @@ export class SessionActor implements LiveCalls {
    * the office has one of that name, the run is tried again on it, once until it rests: its worker's list may have
    * been read before it was added, and a name the run had bound moves to the login it holds now (yian's `rebind`), if
    * the session takes a new one (`#takesNewLogin`). Yian may refuse the move (`#notResumed`). A chat's run that can't
-   * use that login (`#cantUse`) isn't tried: the chat goes on in a fresh run. Otherwise it pauses.
+   * use that login (`#cantUse`) isn't tried: the chat goes on in a fresh run. Otherwise it pauses, as does a chat
+   * whose flow writes another provider for that connection (`#ownProvider`), which no run of it gets past.
    */
   async #connectionFault(run: WorkerRun, outcome: Frame): Promise<void> {
     const fault = outcome.connection_fault as Frame
@@ -5858,7 +5879,9 @@ export class SessionActor implements LiveCalls {
         why = "removed"
         this.#seen = seen
       } else cant = await this.#cantUse(run, fault)
-      note = await this.#pauseNote(name, why)
+      const own = await this.#ownProvider(run, fault, why === "removed")
+      if (own !== null) cant = "pause"
+      note = own ?? (await this.#pauseNote(name, why))
     } catch (error) {
       if (!(error instanceof ProviderError)) throw error
       why = "unusable"
@@ -5876,6 +5899,17 @@ export class SessionActor implements LiveCalls {
       return
     }
     await this.#pauseRun(run, why, note)
+  }
+
+  /** The note of chat `run`, stopped on `fault`, whose flow writes the provider of the agent that met it, when the
+   *  fault's connection was `removed` or isn't that provider's now; else null. It offers a pick only for the connection
+   *  the chat runs on, as the flow writes any other itself. Rejects as `Connections.get` does. */
+  async #ownProvider(run: WorkerRun, fault: Frame, removed: boolean): Promise<string | null> {
+    const [name, provider] = [String(fault.connection), fault.written_provider]
+    if (this.#thread || typeof provider !== "string") return null
+    if (!removed && (await this.#ctx.connections.get(name)).provider === provider) return null
+    const picks = name === this.#ranOn(run.runId) && (await this.#choiceOf(this.#session())) === "connection"
+    return providerNote(name, provider, { picks, removed })
   }
 
   /**
