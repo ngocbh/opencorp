@@ -1527,7 +1527,7 @@ describe.each([
     expect(await tell(h, s.id, "first-turn-text")).toBe("one")
     await relogin(h, fake)
     await h.harness.prompt(s.id, "second-turn-text")
-    const note = providerNote(OFFICE, "vllm", "shared/flows/chat.yaml", { picks })
+    const note = providerNote(OFFICE, "vllm", { picks })
     await waitFor(() => h.store.getSession(s.id)!.model_note === note && !running(h.registry, s.id), { what: "the pause" })
     expect([status(h, s.id), fake.requests().length, errors(h, s.id)]).toEqual(["waiting", 1, [note]])
     // An office start finds it as it was, and says nothing twice.
@@ -1551,7 +1551,7 @@ describe.each([
     const { s, q } = await asking(h)
     await relogin(h, fake)
     await h.harness.answer(q.id, "A", "option")
-    const note = providerNote(OFFICE, "vllm", "shared/flows/chat.yaml", { picks })
+    const note = providerNote(OFFICE, "vllm", { picks })
     const paused = () => h.store.getSession(s.id)!.model_note === note && status(h, s.id) === "waiting"
     await waitFor(() => paused() && !running(h.registry, s.id), { what: "the pause" })
     await h.harness.interrupt(s.id, { by: CEO })
@@ -1575,7 +1575,7 @@ test("a reply at work whose login is removed says which provider its flow writes
   const { s, q } = await asking(h, { connection: "second" })
   await h.office.connections.store.remove("second")
   await h.harness.answer(q.id, "A", "option")
-  const note = (removed: boolean) => providerNote("second", "vllm", "shared/flows/chat.yaml", { picks: true, removed })
+  const note = (removed: boolean) => providerNote("second", "vllm", { picks: true, removed })
   const paused = (removed: boolean) => () =>
     h.store.getSession(s.id)!.model_note === note(removed) && status(h, s.id) === "waiting" && !running(h.registry, s.id)
   await waitFor(paused(true), { what: "the pause on the login gone" })
@@ -1583,35 +1583,78 @@ test("a reply at work whose login is removed says which provider its flow writes
   await h.office.connections.store.add("second", fakeLogin(fake, login))
   await waitFor(paused(false), { what: "the pause on another provider's" })
   expect([errors(h, s.id), fake.requests().length]).toEqual([[note(true), note(false)], 1])
-  expect(note(true)).toBe(
-    "This chat waits: its flow shared/flows/chat.yaml runs only on vllm, and connection 'second' isn't on this office. " +
-      "It goes on once 'second' is a login for vllm, or you pick one for vllm with /model. To use another provider, " +
-      "change `provider:` in the flow and start a new chat.",
-  )
   await h.office.connections.store.remove("second")
   await fake.provider({ store: h.office.connections.store.path, name: "second", model: "stub-2" })
   await settled(h, s.id, "two")
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(1)
 })
 
-test("a chat whose flow writes a provider the office has no login for says so, and starts its reply once there is one", async () => {
+test("the note of a chat that waits for a provider its flow writes", () => {
+  const change = "To use another provider, change `provider:` in the flow and start a new chat."
+  const pick =
+    "You can also try another vllm connection with /model: that ends the reply, so send a new message after it."
+  const runsOnly = "This chat waits: an agent of its flow runs only on vllm, and"
+  const back = "The reply goes on once 'c' is a login for vllm."
+  expect([
+    providerNote("c", "vllm", { picks: true }),
+    providerNote("c", "vllm"),
+    providerNote("c", "vllm", { removed: true }),
+    providerNote("env:HOSTED_VLLM_API_KEY", "vllm", { removed: true }),
+  ]).toEqual([
+    `${runsOnly} connection 'c' is another provider's. ${back} ${pick} ${change}`,
+    `${runsOnly} connection 'c' is another provider's. ${back} ${change}`,
+    `${runsOnly} connection 'c' isn't on this office. ${back} ${change}`,
+    `${runsOnly} this office has no login it can use. A default login for vllm helps, unless the flow asks for a key ` +
+      `from the environment: no run gets one. ${change}`,
+  ])
+})
+
+const OPENAI = { provider: "openai", model: "gpt-5.5", api_key: "sk-test-relogin-0000" }
+
+test("a chat whose flow writes a provider the office has no default login for waits, and starts its reply once there is one", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { files: writes(CHAT_FILES["shared/flows/chat.yaml"]!, ["provider: openai", "model: gpt-5.5"]) })
+  const { store } = h.office.connections
+  const login = fakeLogin(fake, { ...OPENAI, base_url: `${fake.baseUrl}/v1` })
+  // The default goes, and one that isn't the default stays.
+  for (const name of ["first", "second"]) await store.add(name, login)
+  await store.remove("first")
   fake.script({ api: "responses", content: "one" })
   const s = await start(h)
   await h.harness.prompt(s.id, "first-turn-text")
-  const note =
-    "This chat waits: its flow shared/flows/chat.yaml runs only on openai, and this office has no login for it. It goes " +
-    "on once there is one. To use another provider, change `provider:` in the flow and start a new chat."
+  const note = providerNote("env:OPENAI_API_KEY", "openai", { removed: true })
   await waitFor(() => h.store.getSession(s.id)!.model_note === note && !running(h.registry, s.id), { what: "the pause" })
   expect([status(h, s.id), errors(h, s.id), fake.requests().length]).toEqual(["waiting", [note], 0])
-  const login = { provider: "openai", model: "gpt-5.5", api_key: "sk-test-relogin-0000", base_url: `${fake.baseUrl}/v1` }
-  await h.office.connections.store.add("second", fakeLogin(fake, login))
+  await store.setDefault("second", { providerOnly: true })
   await settled(h, s.id, "one")
   expect([h.store.getSession(s.id)!.run_ids.length, h.store.getSession(s.id)!.model_note]).toEqual([1, null])
 })
 
-test("a chat that waits for the provider its flow writes goes on with a pick of that provider", async () => {
+test("a pause on a connection the flow writes for another agent than the reply's offers no pick", async () => {
+  const fake = await fakeLlm()
+  const compact = CHAT_FILES["shared/flows/compact_history.yaml"]!
+  const block = /( {8}llm_config:\n)(?: {10}connection: .*\n {10}provider: .*\n {10}model: .*\n {10}openai: .*\n)/u
+  const cheap = compact
+    .replace(block, "$1          connection: cheap\n          provider: vllm\n          model: stub-2\n")
+    .replace("budget: !int 32000", "budget: !int 1")
+    .replace("keep: !int 4", "keep: !int 1")
+  const h = await makeHarness(fake, {
+    files: { ...CHAT_FILES, "shared/flows/compact_history.yaml": cheap },
+    connections: { cheap: "stub-2" },
+  })
+  fake.script({ content: "one" }, { content: "two" })
+  const s = await start(h)
+  await tell(h, s.id, "first-turn-text")
+  await tell(h, s.id, "second-turn-text")
+  const before = fake.requests().length
+  await relogin(h, fake, "cheap")
+  await h.harness.prompt(s.id, "third-turn-text")
+  const note = providerNote("cheap", "vllm")
+  await waitFor(() => h.store.getSession(s.id)!.model_note === note && !running(h.registry, s.id), { what: "the pause" })
+  expect([status(h, s.id), errors(h, s.id), fake.requests().length]).toEqual(["waiting", [note], before])
+})
+
+test("a pick of the provider its flow writes ends the reply that waits for it, and the next message runs on the pick", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, {
     files: writes(CHAT_FILES["shared/flows/chat.yaml"]!, PICKED),
@@ -1624,6 +1667,8 @@ test("a chat that waits for the provider its flow writes goes on with a pick of 
   await h.harness.prompt(s.id, "second-turn-text")
   await waitFor(() => status(h, s.id) === "waiting" && !running(h.registry, s.id), { what: "the pause" })
   await h.harness.setModel(s.id, "second", "stub-2")
+  await waitFor(() => status(h, s.id) === "idle" && !running(h.registry, s.id), { what: "the reply's end" })
+  expect(fake.requests()).toHaveLength(1)
   expect(await tell(h, s.id, "go on")).toBe("two")
   expect(JSON.stringify(fake.requests().at(-1)!.messages)).toContain("second-turn-text")
   expect(fake.requests().map((request) => request.model)).toEqual(["stub", "stub-2"])

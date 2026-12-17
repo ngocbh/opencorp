@@ -488,24 +488,24 @@ export function stuckNote(name: string): string {
   return `${PAUSE_NOTE.chat}${why}. Esc ends the reply, and your next message runs on that login.`
 }
 
-/** The note of a chat whose flow `flow` writes `provider` itself for an agent on connection `name`, which was `removed`
- *  or is another provider's. With `picks`, the flow takes another connection with `/model`. A `name` from the
- *  environment is what yian asks for when the office has no login for the provider. */
-export function providerNote(
-  name: string,
-  provider: string,
-  flow: string,
-  { picks = false, removed = false }: { picks?: boolean; removed?: boolean } = {},
-): string {
-  const pick = picks ? `, or you pick one for ${provider} with /model` : ""
-  const [why, once] = name.startsWith("env:")
-    ? ["this office has no login for it", "there is one"]
+/** The note of a chat whose flow writes `provider` itself for an agent on connection `name`, which was `removed` or is
+ *  another provider's. With `picks`, a `/model` pick may move that agent. Yian asks for a `name` from the environment
+ *  when the provider has no default login, or when the flow names one itself, and doesn't say which. */
+export function providerNote(name: string, provider: string, { picks = false, removed = false } = {}): string {
+  const now = removed ? "isn't on this office" : "is another provider's"
+  const pick = `You can also try another ${provider} connection with /model: that ends the reply, so send a new message`
+  const [why, ...helps] = name.startsWith("env:")
+    ? [
+        "this office has no login it can use",
+        `A default login for ${provider} helps, unless the flow asks for a key from the environment: no run gets one.`,
+      ]
     : [
-        `connection '${name}' ${removed ? "isn't on this office" : "is another provider's"}`,
-        `'${name}' is a login for ${provider}${pick}`,
+        `connection '${name}' ${now}`,
+        `The reply goes on once '${name}' is a login for ${provider}.`,
+        ...(picks ? [`${pick} after it.`] : []),
       ]
   const change = "To use another provider, change `provider:` in the flow and start a new chat."
-  return `${PAUSE_NOTE.chat}its flow ${flow} runs only on ${provider}, and ${why}. It goes on once ${once}. ${change}`
+  return [`${PAUSE_NOTE.chat}an agent of its flow runs only on ${provider}, and ${why}.`, ...helps, change].join(" ")
 }
 
 /** What a chat that failed says once its flow `flow` doesn't load, after yian's words for why: a new chat fails too. */
@@ -5879,7 +5879,7 @@ export class SessionActor implements LiveCalls {
         why = "removed"
         this.#seen = seen
       } else cant = await this.#cantUse(run, fault)
-      const own = await this.#ownProvider(fault, why === "removed")
+      const own = await this.#ownProvider(run, fault, why === "removed")
       if (own !== null) cant = "pause"
       note = own ?? (await this.#pauseNote(name, why))
     } catch (error) {
@@ -5901,16 +5901,15 @@ export class SessionActor implements LiveCalls {
     await this.#pauseRun(run, why, note)
   }
 
-  /** The note of a chat that stopped on `fault`, whose flow writes the provider of the agent that met it, when the
-   *  fault's connection was `removed` or isn't that provider's now; else null. Rejects as `Connections.get` does. */
-  async #ownProvider(fault: Frame, removed: boolean): Promise<string | null> {
+  /** The note of chat `run`, stopped on `fault`, whose flow writes the provider of the agent that met it, when the
+   *  fault's connection was `removed` or isn't that provider's now; else null. It offers a pick only for the connection
+   *  the chat runs on, as the flow writes any other itself. Rejects as `Connections.get` does. */
+  async #ownProvider(run: WorkerRun, fault: Frame, removed: boolean): Promise<string | null> {
     const [name, provider] = [String(fault.connection), fault.written_provider]
     if (this.#thread || typeof provider !== "string") return null
     if (!removed && (await this.#ctx.connections.get(name)).provider === provider) return null
-    const session = this.#session()
-    const { flow } = await this.#specOf(session)
-    const picks = (await this.#choiceOf(session)) === "connection"
-    return providerNote(name, provider, path.normalize(flow), { picks, removed })
+    const picks = name === this.#ranOn(run.runId) && (await this.#choiceOf(this.#session())) === "connection"
+    return providerNote(name, provider, { picks, removed })
   }
 
   /**
