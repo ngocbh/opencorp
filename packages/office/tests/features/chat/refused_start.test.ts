@@ -737,6 +737,19 @@ test("after an Esc, a message unread in the run before is answered only with the
   expect((await states(h, sid)).every(([, state]) => state === "read")).toBe(true)
 })
 
+test("over the cost cap, a raise after an Esc sends a message unread in the run before too", async () => {
+  const { fake, h, sid } = await unreadBefore()
+  h.store.updateSession(sid, { cost: 10 })
+  await h.harness.interrupt(sid, { by: CEO })
+  await resave(h, fake)
+  await Bun.sleep(CHECK_MS + 300)
+  expect([fake.requests().length, running(h.registry, sid)]).toEqual([2, false])
+  await h.harness.setCostCap(sid, 10_000, { by: CEO })
+  await waitFor(() => texts(h, sid).length === 2, { what: "the reply" })
+  await rests(h, sid)
+  expect(read(fake, ["first-text", "second-text", "third-text"])).toEqual([1, 1, 1])
+})
+
 test("after an Esc, a shell its person closes in the run before starts no fresh run", async () => {
   const fake = await fakeLlm()
   const { o, works } = await building(fake, FIXED)

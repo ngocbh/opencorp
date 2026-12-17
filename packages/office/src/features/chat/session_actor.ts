@@ -6226,6 +6226,8 @@ export class SessionActor implements LiveCalls {
     // An Esc has nothing left to stop.
     for (const p of run.given) if (p.delivery.op === "interrupt") p.resolve(undefined)
     this.#carryFresh(run, { seeded: false })
+    // It was never at work, as one cut off is (`#callEnded`): the run before may have what waits, so a raise starts it.
+    this.#waits = null
     // No run takes an answer to what the one before asked: refused now, none is taken and then lost.
     this.#staleQuestions(this.#replaced)
     if (this.#hushed && !this.#raised) this.#wentOn()
