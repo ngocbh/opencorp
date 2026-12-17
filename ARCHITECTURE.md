@@ -157,6 +157,8 @@ to the shell's terminal:
   what it reads somewhere else. A mark counts only with a nonce that no program can read, and never against the kernel.
   On macOS the folder comes from them too. What the shell checks for them is in `/proc` on Linux, or a device a program
   in the sandbox can't replace, never a path that one can change.
+- A command ends at its own mark, or at the shell's next prompt once the shell has read its line. One whose line the
+  shell never read is told as not run, and never typed again by the office.
 - The office remembers that a shell once wrote what it reads elsewhere, and no mark takes that back: the employee can't
   use that shell again.
 - Shell code an employee's own command leaves behind (a trap, a function) runs in the shell, so it can make marks. The

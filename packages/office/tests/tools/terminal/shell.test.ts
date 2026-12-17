@@ -30,17 +30,13 @@ const plain =
     env: { PATH: `${fake ? `${fake.bin}:` : ""}/usr/bin:/bin`, TERM: "xterm-256color", HOME: dir },
   })
 
-/** A plain PTY whose `stty`, once a `hit` file is in `dir`, meets a Ctrl-C and a Ctrl-Z as it stops the terminal reading
- *  whole lines (`survived` says it went on), and finds that another prompt's has already done so when asked for the
- *  settings. Each time it writes its process group to `groups`. */
-const hitStty: Start = (dir) => {
+/** A plain PTY whose `stty`, once a `changed` file is in its folder, first runs the sh code `first` gives for that
+ *  folder and the real `stty`. */
+const changedStty = (first: (dir: string, stty: string) => string): Start => (dir) => {
   const bin = path.join(dir, "bin")
-  const real = Bun.which("stty", { PATH: "/usr/bin:/bin" })!
+  const stty = Bun.which("stty", { PATH: "/usr/bin:/bin" })!
   fs.mkdirSync(bin)
-  const script =
-    `#!/bin/sh\nif [ -e "${dir}/hit" ]; then case $1 in (-g | -icanon) ps -o pgid= -p $$ >>"${dir}/groups";; esac; ` +
-    `case $1 in (-icanon) kill -INT $$; kill -TSTP $$; : >"${dir}/survived";; ` +
-    `(-g) ${real} -icanon min 0 time 0;; esac; fi\nexec ${real} "$@"\n`
+  const script = `#!/bin/sh\nif [ -e "${dir}/changed" ]; then ${first(dir, stty)}; fi\nexec ${stty} "$@"\n`
   fs.writeFileSync(path.join(bin, "stty"), script, { mode: 0o755 })
   const { start, env } = plain()(dir)
   return { start, env: { ...env, PATH: `${bin}:${env.PATH}` } }
@@ -118,6 +114,8 @@ async function openShell(
     pty: () => pty!,
     /** The nonce of the last line the office typed for the agent. */
     nonce: () => typed.map((line) => /(?:__oc_s|set --) ([0-9a-f]{16})/.exec(line)?.[1]).findLast((n) => n !== undefined)!,
+    /** The nonce of the prompt that line follows. */
+    promptNonce: () => [...printed.matchAll(/;start;(-?\w+)\x07/g)].at(-1)![1]!,
     /** The owner's live view so far, decoded. */
     live: () => new TextDecoder().decode(Buffer.concat(live)),
     /** All of the model's view so far, rebuilt from the live bytes, which are what it reads: a read would move the
@@ -236,6 +234,30 @@ async function forger(t: Awaited<ReturnType<typeof openShell>>): Promise<(fields
     await waitFor(() => fs.existsSync(done), { timeout: 5000, what: "the forged marker" })
     await Bun.sleep(100)
   }
+}
+
+/** A shell whose owner has typed `keys` just after its prompt emptied the terminal, before the office has read that the
+ *  agent's command, `(exit 7)`, ended: the office has no way to know that they are still to come. Its next prompts take
+ *  0.3 s to empty the terminal. */
+async function keyedAtPrompt(kind: "bash" | "sh", keys: string) {
+  const ended = kind === "bash" ? /mark;[0-9a-f]{16};7;1,/ : /mark;[0-9a-f]{16};7;[^]*;shown/
+  let waits = true
+  const start = changedStty(() => 'case "$*" in (*-icanon*) sleep 0.3;; esac')
+  const t = await openShell({
+    shell: kind,
+    start,
+    before: (printed) => {
+      if (!waits || !ended.test(printed)) return
+      waits = false
+      fs.writeFileSync(path.join(t.dir, "changed"), "")
+      t.shell.ownerKeys(keys)
+    },
+  })
+  expect((await t.shell.run("sleep 0.5; (exit 7)", 100)).status).toBe("running")
+  t.shell.ownerKeys("\r")
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 7 })
+  expect(waits).toBe(false)
+  return t
 }
 
 /** The agent's command that leaves a function named `builtin`, which bash looks for before the builtin: it runs each
@@ -571,8 +593,14 @@ for (const kind of ["bash", "sh"] as const) {
   })
 
   test(`${kind}: no key as the prompt drops the owner's leaves the shell reading an empty terminal`, async () => {
-    const t = await openShell({ shell: kind, start: hitStty })
-    fs.writeFileSync(path.join(t.dir, "hit"), "")
+    // A Ctrl-C and a Ctrl-Z as it stops the terminal reading whole lines (`survived` says it went on), which another
+    // prompt's has already done when it's asked for the settings; each time it writes its process group to `groups`.
+    const hit = (dir: string, stty: string) =>
+      `case $1 in (-g | -icanon) ps -o pgid= -p $$ >>"${dir}/groups";; esac; ` +
+      `case $1 in (-icanon) kill -INT $$; kill -TSTP $$; : >"${dir}/survived";; ` +
+      `(-g) ${stty} -icanon min 0 time 0;; esac`
+    const t = await openShell({ shell: kind, start: changedStty(hit) })
+    fs.writeFileSync(path.join(t.dir, "changed"), "")
     expect((await t.shell.run("sleep 0.5", 100)).status).toBe("running")
     t.shell.ownerKeys("abc\r")
     await waitFor(() => fs.existsSync(path.join(t.dir, "survived")), { timeout: 3000, what: "the drain" })
@@ -638,6 +666,96 @@ for (const kind of ["bash", "sh"] as const) {
     expect((await t.shell.run("echo agent", 500)).refused).toBeDefined()
   })
 
+  for (const dies of ["sh -c 'kill -INT $$'", "kill -INT $$"]) {
+    test(`${kind}: a command whose line SIGINT stops (${dies}) ends, with no Ctrl-C of the office's`, async () => {
+      const t = await openShell({ shell: kind })
+      expect(await t.shell.run(`${dies}; echo aft""er`, 5000)).toMatchObject({ status: "idle", exit: 130 })
+      expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+      expect(await t.view()).not.toContain("after")
+      expect(readRecord(t.recordDir)!.commands.map((command) => command.exit)).toEqual([130, 0])
+    })
+  }
+
+  for (const jobs of ["set -m", "set +m"]) {
+    test(`${kind}: a prompt's nonce ends no command while a program of it runs (${jobs})`, async () => {
+      const t = await openShell({ shell: kind })
+      const forge = await forger(t)
+      expect((await t.shell.run(`${jobs}; sleep 3.5; echo slept-$((6*7)); (exit 3)`, 300)).status).toBe("running")
+      await forge(`${t.promptNonce()};0;1,himHs,t;5;/`)
+      await forge(`${t.promptNonce()};0;1,himHs,t;5;/`)
+      if (kind === "sh") await Bun.sleep(2200)
+      expect(await t.view()).not.toContain("slept-42")
+      expect(t.shell.state()).toMatchObject({ status: "running", command: expect.any(String), exit: null })
+      expect((await t.shell.run("echo agent", 100)).refused).toBeDefined()
+      expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ exit: 3 })
+      expect(await t.view()).toContain("slept-42")
+    })
+  }
+
+  test(`${kind}: an end taken on a prompt's word alone never hides the shell's own`, async () => {
+    const t = await openShell({ shell: kind })
+    const forge = await forger(t)
+    // The shell waits in a builtin, which the kernel can't tell from its prompt: the module's limit.
+    expect((await t.shell.run("read x; echo got-$x", 300)).status).toBe("running")
+    await forge(`${t.promptNonce()};0;1,himHs,t;5;/`)
+    if (kind === "sh") await Bun.sleep(2200)
+    t.pty().write("abc\n")
+    await waitFor(async () => (await t.view()).includes("got-abc\n"), { timeout: 5000, what: "the command's own end" })
+    await Bun.sleep(300)
+    expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+    t.shell.ownerKeys("echo owner\r")
+    expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+  })
+
+  test(`${kind}: a key of the owner's as a command ends never makes a prompt take the next command's line`, async () => {
+    const t = await keyedAtPrompt(kind, "\r")
+    let ran = 0
+    for (let i = 0; i < 8 && ran < 2; i++) {
+      const reply = await t.shell.run(`echo ${i} >>ran`, 5000)
+      if (reply.refused !== undefined) await t.shell.read({ waitMs: 5000 })
+      else expect(reply).toMatchObject({ status: "idle", exit: 0 })
+      const lines = fs.existsSync(path.join(t.dir, "ran")) ? fs.readFileSync(path.join(t.dir, "ran"), "utf8") : ""
+      if (reply.refused === undefined) ran += 1
+      expect(count(lines, `${i}\n`)).toBe(reply.refused === undefined ? 1 : 0)
+    }
+    expect(ran).toBe(2)
+  })
+
+  for (const takes of ["read took", "trap '' INT; read took"]) {
+    test(`${kind}: a command whose line the owner's own took (${takes}) ends, and says it didn't run`, async () => {
+      const t = await keyedAtPrompt(kind, `${takes}\r`)
+      const reply = await t.shell.run("echo agent >>ran", 10_000)
+      expect(reply).toMatchObject({ status: "idle", exit: null })
+      expect(reply.output).toMatch(/didn't run: the shell never read its line/)
+      expect(fs.existsSync(path.join(t.dir, "ran"))).toBe(false)
+      expect(readRecord(t.recordDir)!.commands.map((command) => command.exit)).toEqual([7, null])
+      expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+    })
+  }
+
+  // A line of the owner's that the shell runs itself for a second, which the kernel can't tell from its prompt.
+  const busy = "i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done\r"
+
+  test(`${kind}: the owner's Ctrl-C before the shell has read the agent's line ends the command, which didn't run`, async () => {
+    const t = await keyedAtPrompt(kind, busy)
+    expect((await t.shell.run("echo agent >>ran", 0)).status).toBe("running")
+    t.shell.ownerKeys("y\r\x03")
+    const reply = await t.shell.read({ waitMs: 8000 })
+    expect(reply).toMatchObject({ status: "idle", exit: null })
+    expect(reply.output).toMatch(/didn't run: the shell never read its line/)
+    expect(fs.existsSync(path.join(t.dir, "ran"))).toBe(false)
+    expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+  })
+
+  test(`${kind}: the agent's interrupt of a line the shell hasn't read waits until it has`, async () => {
+    const t = await keyedAtPrompt(kind, busy)
+    expect((await t.shell.run("echo agent >>ran; sleep 20", 0)).status).toBe("running")
+    expect(t.shell.interrupt().refused).toBeUndefined()
+    expect(await t.shell.read({ waitMs: 8000 })).toMatchObject({ status: "idle", exit: 130 })
+    expect(fs.existsSync(path.join(t.dir, "ran"))).toBe(true)
+    expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+  })
+
   test.skipIf(Bun.which("python3") === null)(`${kind}: a line another program took off the terminal never reads as run`, async () => {
     const t = await openShell({ shell: kind })
     // A program outside the shell's session, with its terminal as input: it reads what the office types, and prints
@@ -648,8 +766,52 @@ for (const kind of ["bash", "sh"] as const) {
     expect(await t.view()).toContain("all done\n")
     expect(fs.existsSync(path.join(t.dir, "ran"))).toBe(false)
     expect(reply).toMatchObject({ status: "running", exit: null })
+    // Nothing is left to run: the agent's interrupt gives the shell back.
+    expect(t.shell.interrupt().refused).toBeUndefined()
+    const ended = await t.shell.read({ waitMs: 8000 })
+    expect(ended).toMatchObject({ status: "idle", exit: null })
+    expect(ended.output).toMatch(/didn't run: the shell never read its line/)
   })
 }
+
+test("sh: a prompt stopped before its marker is out leaves its nonce to the next", async () => {
+  // What prints the marker is killed as the prompt drops the owner's keys.
+  const killed = (dir: string) =>
+    `case $1 in (-icanon) rm "${dir}/changed"; p=$(ps -o ppid= -p $PPID); kill -KILL $(ps -o ppid= -p $p);; esac`
+  const t = await openShell({ shell: "sh", start: changedStty(killed) })
+  expect((await t.shell.run("sleep 5", 200)).status).toBe("running")
+  fs.writeFileSync(path.join(t.dir, "changed"), "")
+  t.shell.ownerKeys("\x03")
+  await waitFor(() => !fs.existsSync(path.join(t.dir, "changed")), { timeout: 3000, what: "the drain" })
+  await Bun.sleep(300)
+  t.shell.ownerKeys("\r")
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle" })
+  expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+})
+
+test("sh: a prompt a Ctrl-C starts over just after its marker came still says when the next command ends", async () => {
+  const t = await openShell({ shell: "sh" })
+  const forge = await forger(t)
+  expect((await t.shell.run("sleep 5", 200)).status).toBe("running")
+  const nonce = t.promptNonce()
+  t.shell.ownerKeys("\x03")
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 130 })
+  // The same nonce again, with another next one. The command could have printed both, and so a prompt after it: the
+  // shell may carry either next one.
+  await forge(`${nonce};130;1,himHs,t;77;`)
+  await forge("77;0;1,himHs,t;78;")
+  await forge("78;0;1,himHs,t;79;")
+  await forge(";shown")
+  expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+  expect((await t.shell.run("sleep 5", 200)).status).toBe("running")
+  const other = t.promptNonce()
+  t.shell.ownerKeys("\x03")
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 130 })
+  await forge(`${other};130;1,himHs,t;77;`)
+  t.shell.ownerKeys("__oc_m=77\r")
+  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+  expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+})
 
 test("a line over 1000 bytes is refused before anything is typed", async () => {
   const t = await openShell()
