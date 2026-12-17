@@ -1613,18 +1613,21 @@ test("the note of a chat that waits for a provider its flow writes", () => {
   const pick =
     "You can also try another vllm connection with /model: that ends the reply, so send a new message after it."
   const runsOnly = "This chat waits: an agent of its flow runs only on vllm, and"
-  const back = "The reply goes on once 'c' is a login for vllm."
+  const back = "The chat goes on once 'c' is a login for vllm."
   expect([
     providerNote("c", "vllm", { picks: true }),
     providerNote("c", "vllm"),
     providerNote("c", "vllm", { removed: true }),
     providerNote("env:HOSTED_VLLM_API_KEY", "vllm", { removed: true }),
+    providerNote("c", "vllm", { only: true }),
   ]).toEqual([
     `${runsOnly} connection 'c' is another provider's. ${back} ${pick} ${change}`,
     `${runsOnly} connection 'c' is another provider's. ${back} ${change}`,
     `${runsOnly} connection 'c' isn't on this office. ${back} ${change}`,
     `${runsOnly} this office has no login it can use. A default login for vllm helps, unless the flow asks for a key ` +
       `from the environment: no run gets one. ${change}`,
+    `${runsOnly} it may use only this chat's own connection, 'c'. The chat goes on once 'c' is the default login for ` +
+      `vllm, unless the flow names another connection. ${change}`,
   ])
 })
 

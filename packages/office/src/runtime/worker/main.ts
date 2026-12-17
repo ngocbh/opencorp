@@ -420,9 +420,14 @@ export function shownMessage(error: unknown, job: Job | null): string {
  *  maybe one that never finished), the provider it had there, or that its agent asks for (null when unknown), the one
  *  the flow itself writes for that agent, if it does (`written_provider`), so only a login of that one helps, and the
  *  memory input that needed it, if one did (`connection_fault`), so the office can tell its run's own connection gone
- *  or changed from an agent's ask for another or a memory's lost login; a store fault's (`StorageError`) `retryable`
- *  and `damaged` (`storage_fault`). Nothing for any other error. Neither holds a path or a secret. */
+ *  or changed from an agent's ask for another or a memory's lost login; of one that kept a fresh run from starting, so
+ *  it has no log (a `ConnectionUnavailable`), the name asked for (null: a default) and `written_provider`
+ *  (`start_refused`); a store fault's (`StorageError`) `retryable` and `damaged` (`storage_fault`). Nothing for any
+ *  other error. None holds a path or a secret. */
 export function faultFields(error: unknown): Frame {
+  if (error instanceof ConnectionUnavailable) {
+    return { start_refused: { connection: error.connection, written_provider: error.writtenProvider } }
+  }
   if (error instanceof ConnectionFault) {
     const memory = error.memory === null ? {} : { memory: error.memory }
     const { code, connection, provider, recordedId, writtenProvider } = error
@@ -898,13 +903,13 @@ async function serveJob(
  *  of each background call the replacement stops go to the fresh run first, as moved deliveries, each that replaces a
  *  message of the replaced run followed by a `message_moved` event naming that run, its seq there and its seq in the
  *  fresh run (null when it couldn't be delivered), or with `seed.hold` only after the run call, which then rests at its
- *  turn, and a `seed_given` event once it has them all; with `seed.cancel` that run is cancelled when it hasn't
- *  finished. An advance job applies the deliveries the run can take now, then moves the run on from its log with yian's
- *  `advance` (or, with `advance: false`, only delivers); when yian refuses the advance before appending anything, the
- *  fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's `rebind_refused` code and the
- *  agents `at_work` on the name, and the deliveries still held are refused `not_started`; so are they when the run's
- *  log is gone or can't be read, with `unreadable: true`, and when it ends inside its run start, with
- *  `error_type: "unstarted"` and `unreadable: true`.
+ *  turn, and a `seed_given` event once it has them all; with `seed.cancel` that run is cancelled once the fresh run
+ *  has started, when it hasn't finished. An advance job applies the deliveries the run can take now, then moves the
+ *  run on from its log with yian's `advance` (or, with `advance: false`, only delivers); when yian refuses the advance
+ *  before appending anything, the fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's
+ *  `rebind_refused` code and the agents `at_work` on the name, and the deliveries still held are refused `not_started`;
+ *  so are they when the run's log is gone or can't be read, with `unreadable: true`, and when it ends inside its run
+ *  start, with `error_type: "unstarted"` and `unreadable: true`.
  *  Either way, the office's gate decides each tool call the run's agents make before it runs (`gateHook`). */
 async function runJob(
   job: Job,
@@ -936,6 +941,9 @@ async function runJob(
   deliveries.bind(apply)
   /** Counts one thing more of what the fresh run carries as in its log (`SEED_GIVEN`). */
   let given = () => {}
+  /** Cancels the run the fresh run replaces; `cancelled` settles once it has, or at once when there is none. */
+  let cancelOld = async () => {}
+  let cancelled = Promise.resolve()
   /** Ends the wait of an Esc for what the fresh run answers by itself to be taken. */
   let taken = () => {}
   for (const delivery of job.deliver) {
@@ -955,7 +963,8 @@ async function runJob(
       stubbed = true
       return eventStubs(data).map((stub) => ({ type: "event", name: event.type, data: stub }))
     })
-    if (event.type === "RunStarted") given()
+    // Only now: the start may be refused, and the next fresh run then takes over from the old run as it is.
+    if (event.type === "RunStarted") cancelled = cancelOld().then(given)
     return sent.then(() => {
       // The type only: the values are the run's.
       if (stubbed) process.stderr.write(`opencorp __worker: a ${event.type} event frame went without its values\n`)
@@ -1026,14 +1035,13 @@ async function runJob(
       await media.copy(seeded.unread.map((send) => send.message), job.seed.log)
       answers = seeded.unread.some(({ key }) => isKept(key))
       inputs = { ...job.inputs, summary: seeded.summary, history }
-      // After a stop the fresh run won't start, so the replaced run stays as it is for the next fresh run.
-      if (job.seed.cancel && !signal.aborted) await cancelReplaced(job.seed.log, seedOptions)
+      if (job.seed.cancel) cancelOld = () => cancelReplaced(job.seed!.log, seedOptions)
       // Ahead of the job's own deliveries, which `serve` queued first. Each goes to the inbox it was sent to and keeps
       // its key: a shell's note stays signed by its shell, and a send under a key the fresh run already has appends
       // nothing.
       const replaced = path.basename(path.dirname(job.seed.log))
       const copies = new Map(seeded.unread.map(({ from }, n) => [`moved-${n}`, from]))
-      // Its start, which holds the history, and each moved message.
+      // Its start, which holds the history, with the old run's cancel, and each moved message.
       let left = 1 + copies.size
       given = () => {
         if (--left === 0) channel.send({ type: "event", name: SEED_GIVEN, data: {} }).catch(() => {})
@@ -1079,6 +1087,7 @@ async function runJob(
         llmConfig: job.llm_config,
       })
     } finally {
+      await cancelled
       taken()
       // After a run call that was stopped too, so nothing the replaced run never read is lost.
       if (held) move()

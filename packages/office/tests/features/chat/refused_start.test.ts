@@ -1,0 +1,482 @@
+/** A fresh run whose start is refused for a connection its flow asks for: the chat waits, and loses nothing. */
+import fs from "node:fs"
+import path from "node:path"
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { stringify } from "yaml"
+import { OFFICE } from "@opencorp/protocol"
+import { nothingHeld, readHeld } from "../../../src/features/chat/moves.ts"
+import { goneNote, providerNote } from "../../../src/features/chat/session_actor.ts"
+import { COULDNT_START } from "../../../src/runtime/runs/outcomes.ts"
+import { type Job, SEED_GIVEN } from "../../../src/runtime/worker/job.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
+import { CEO } from "../../server/helpers.ts"
+import {
+  ASK_QUESTION,
+  card,
+  CHAT_FILES,
+  chatOffice,
+  errors,
+  fakeLlm,
+  type HarnessOffice,
+  makeActor,
+  makeHarness,
+  MODELLESS_CHAT_FLOW,
+  newSession,
+  noWorkersLeft,
+  OLDER_CHAT_FILES,
+  relogin,
+  resave,
+  running,
+  session,
+  startActor,
+  status,
+  texts,
+} from "./helpers.ts"
+
+setDefaultTimeout(60_000)
+afterAll(noWorkersLeft)
+
+type Fake = Awaited<ReturnType<typeof fakeLlm>>
+
+/** The office's connection, as the note of a chat whose flow writes vllm for it says. */
+const NOTE = providerNote(OFFICE, "vllm")
+
+/** `flow` with the first agent's connection, provider and model after `after` written as `lines`. */
+function writes(flow: string, after: string, lines: string[]): string {
+  const at = flow.indexOf(after)
+  const [head, rest] = [flow.slice(0, at), flow.slice(at)]
+  const block = / {10}connection: .*\n(?: {10}provider: .*\n)? {10}model: .*\n {10}openai: .*\n/u
+  if (at < 0 || !block.test(rest)) throw new Error(`the flow has no agent after ${after} that names its connection`)
+  return head + rest.replace(block, lines.map((line) => `          ${line}\n`).join(""))
+}
+
+/** A chat flow whose replies run on the person's pick, and whose summarizer asks for a vllm login by the office's
+ *  name: a run at rest can't move to another provider's login, and no fresh run starts on it. */
+const FIXED = {
+  ...OLDER_CHAT_FILES,
+  "shared/flows/compact_history.yaml": writes(
+    OLDER_CHAT_FILES["shared/flows/compact_history.yaml"]!,
+    "kind: agent",
+    ["connection: office", "provider: vllm", "model: stub"],
+  ),
+}
+
+/** The chat's flows, which take no `/model` pick. */
+const MODELLESS = { ...CHAT_FILES, "shared/flows/chat.yaml": MODELLESS_CHAT_FLOW }
+
+/** What chat `sid` shows of its people's messages: each one's text, and whether it was read. */
+async function states(h: HarnessOffice, sid: string): Promise<[string, string][]> {
+  return (await h.harness.messages(sid)).flatMap((m): [string, string][] => {
+    const [part] = m.parts
+    if (m.role !== "user" || part?.type !== "text") return []
+    return [[part.text, m.not_sent ? "not sent" : m.unread ? "unread" : "read"]]
+  })
+}
+
+/** How often each of `texts` is in the model's last request. */
+function read(fake: Fake, texts: string[]): number[] {
+  const request = fake.requests().at(-1)!
+  const asked = JSON.stringify(request.messages ?? request.input)
+  return texts.map((text) => asked.split(text).length - 1)
+}
+
+async function paused(h: HarnessOffice, sid: string, note = NOTE): Promise<void> {
+  const waits = () => status(h, sid) === "waiting" && session(h, sid).model_note === note && !running(h.registry, sid)
+  await waitFor(waits, { what: "the pause" })
+}
+
+async function rests(h: HarnessOffice, sid: string): Promise<void> {
+  await waitFor(() => status(h, sid) === "idle" && !running(h.registry, sid), { what: "the chat at rest" })
+}
+
+/** Whether each run of chat `sid` has a log, and how its log says it ended. */
+function runs(h: HarnessOffice, sid: string): (string | null)[] {
+  return session(h, sid).run_ids.map((id) => {
+    const log = path.join(h.office.paths.runs, id, "log.jsonl")
+    if (!fs.existsSync(log)) return null
+    return /"kind":"run_(cancelled|failed|succeeded)"/u.exec(fs.readFileSync(log, "utf8"))?.[1] ?? "open"
+  })
+}
+
+async function reopened(h: HarnessOffice): Promise<void> {
+  await h.reopen()
+  await h.harness.restore()
+}
+
+/** A chat that answered `first-text`, then waits with `second-text`: its login is another provider's now, its run
+ *  can't move there, and the start of its fresh run was refused. */
+async function refused({ files = FIXED, connections = {} }: { files?: Record<string, string>; connections?: Record<string, string> } = {}) {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files, connections })
+  fake.script({ content: "first-reply" }, { content: "second-reply" }, { content: "third-reply" })
+  const { id: sid } = await h.harness.startSession("minh", h.folder)
+  await rests(h, sid)
+  await h.harness.prompt(sid, "first-text")
+  await waitFor(() => texts(h, sid).length === 1, { what: "the first reply" })
+  await rests(h, sid)
+  await relogin(h, fake)
+  await h.harness.prompt(sid, "second-text")
+  await paused(h, sid)
+  return { fake, h, sid }
+}
+
+/** Has Yian refuse to resume the run of `h`'s next advance: its files come from another folder than it started with. */
+function cantResume(h: HarnessOffice): void {
+  const { registry } = h
+  const other = path.join(tempDir(), "pin")
+  let done = false
+  for (const way of ["spawn", "next"] as const) {
+    const go = registry[way].bind(registry) as (...args: unknown[]) => Promise<never>
+    registry[way] = async (...args: unknown[]) => {
+      const n = way === "spawn" ? 0 : 1
+      const job = args[n] as Job
+      if (!done && job.kind === "advance") {
+        done = true
+        fs.cpSync(job.pin, other, { recursive: true })
+        args[n] = { ...job, pin: other }
+      }
+      return go(...args)
+    }
+  }
+}
+
+/** Kills the worker of `h`'s next fresh run once that run's log exists, or with `reads` once it read a message, its
+ *  cancel of the run logged at `old` undone as if the kill had come first; runs `now` then. The returned function says
+ *  whether it has. */
+function killUncancelled(h: HarnessOffice, old: string, reads: boolean, now: () => void): () => boolean {
+  let killed = false
+  const spawn = h.registry.spawn.bind(h.registry)
+  h.registry.spawn = async (job, dir, handlers, options) => {
+    const before = fs.readFileSync(old)
+    const { event } = handlers
+    // Said only after the cancel.
+    if (job.kind === "chat") handlers.event = (worker, frame) => void (frame.name !== SEED_GIVEN && event.call(handlers, worker, frame))
+    const worker = await spawn(job, dir, handlers, options)
+    const look = () => {
+      if (killed) return
+      const log = fs.existsSync(job.log) ? fs.readFileSync(job.log, "utf8") : ""
+      if (log === "" || (reads && !/"node_succeeded".*\/heard/u.test(log))) return void setImmediate(look)
+      killed = true
+      process.kill(-worker.pgid, "SIGKILL")
+      // Until it writes no more.
+      Bun.sleepSync(100)
+      fs.writeFileSync(old, before)
+      now()
+    }
+    if (job.kind === "chat") look()
+    return worker
+  }
+  return () => killed
+}
+
+test.each(["", "over an office restart", "after a second start is refused"])(
+  "a chat whose fresh run can't start waits for the login, then answers what waited once, with its history [%s]",
+  async (then) => {
+    const { fake, h, sid } = await refused()
+    expect([runs(h, sid), errors(h, sid), fake.requests().length]).toEqual([["open", null], [NOTE], 1])
+    if (then === "over an office restart") {
+      await reopened(h)
+      await paused(h, sid)
+    } else if (then !== "") {
+      await relogin(h, fake)
+      await waitFor(() => session(h, sid).run_ids.length === 3, { what: "the second start" })
+      await paused(h, sid)
+    }
+    expect([errors(h, sid), runs(h, sid)[0]]).toEqual([[NOTE], "open"])
+    await resave(h, fake)
+    await waitFor(() => texts(h, sid).length === 2, { what: "the reply" })
+    await rests(h, sid)
+    expect([texts(h, sid), read(fake, ["first-text", "first-reply", "second-text"])]).toEqual([["first-reply", "second-reply"], [1, 1, 1]])
+    expect(await states(h, sid)).toEqual([["first-text", "read"], ["second-text", "read"]])
+    expect([fake.requests().length, session(h, sid).model_note, errors(h, sid)]).toEqual([2, null, [NOTE]])
+    // Only the start that went through cancelled the run before.
+    const ends = runs(h, sid)
+    expect([ends[0], ends.at(-1), ends.slice(1, -1).every((end) => end === null)]).toEqual(["cancelled", "open", true])
+    expect(readHeld(h.office.paths.sessionDir(sid))).toEqual(nothingHeld())
+  },
+)
+
+test("messages sent while the chat waits are kept, over an office restart too, one can be taken back, and the rest is answered in order", async () => {
+  const { fake, h, sid } = await refused()
+  for (const text of ["third-text", "fourth-text"]) expect(await h.harness.prompt(sid, text)).toBe("queued")
+  expect(await h.harness.queue(sid, "fifth-text", { by: CEO })).toBe("queued")
+  await paused(h, sid)
+  const waits = (await h.harness.messages(sid)).find((m) => m.parts.some((part) => part.type === "text" && part.text === "fourth-text"))!
+  await h.harness.withdraw(sid, waits.id, { by: CEO })
+  const left = ["third-text", "fifth-text"]
+  const shown = [["first-text", "read"], ["second-text", "read"], ...left.map((text) => [text, "unread"])] as [string, string][]
+  expect(await states(h, sid)).toEqual(shown)
+  await reopened(h)
+  await paused(h, sid)
+  expect(await states(h, sid)).toEqual(shown)
+  await resave(h, fake)
+  await waitFor(() => read(fake, left).every((n) => n === 1), { what: "the replies" })
+  await rests(h, sid)
+  const asked = JSON.stringify(fake.requests().at(-1)!.messages)
+  const order = ["first-text", "second-text", ...left].map((text) => asked.indexOf(text))
+  expect(order).toEqual(order.toSorted((a, b) => a - b))
+  expect(read(fake, ["first-text", "second-text", "fourth-text", ...left])).toEqual([1, 1, 0, 1, 1])
+  expect((await states(h, sid)).every(([, state]) => state === "read")).toBe(true)
+  // The note shows again with each message.
+  expect([errors(h, sid), runs(h, sid)[0]]).toEqual([[NOTE, NOTE, NOTE, NOTE], "cancelled"])
+})
+
+test("a message sent while nothing has changed since the refusal starts no run, and the note shows again; one sent after a change tries at once", async () => {
+  const { fake, h, sid } = await refused()
+  const before = session(h, sid).run_ids
+  for (const text of ["third-text", "fourth-text"]) expect(await h.harness.prompt(sid, text)).toBe("queued")
+  await Bun.sleep(300)
+  expect([session(h, sid).run_ids, errors(h, sid), status(h, sid)]).toEqual([before, [NOTE, NOTE, NOTE], "waiting"])
+  // Another login that can't start it either: one try, then messages wait again.
+  await relogin(h, fake)
+  await waitFor(() => session(h, sid).run_ids.length === before.length + 1, { what: "the next start" })
+  await paused(h, sid)
+  expect(await h.harness.prompt(sid, "fifth-text")).toBe("queued")
+  expect(session(h, sid).run_ids.length).toBe(before.length + 1)
+  await resave(h, fake)
+  await h.harness.prompt(sid, "sixth-text")
+  const all = ["second-text", "third-text", "fourth-text", "fifth-text", "sixth-text"]
+  await waitFor(() => read(fake, all).every((n) => n === 1), { what: "the reply" })
+  await rests(h, sid)
+  expect([runs(h, sid)[0], session(h, sid).run_ids.length, errors(h, sid).length]).toEqual(["cancelled", before.length + 2, 4])
+})
+
+test.each([true, false])("after an office restart one start is tried, whatever the login is by then, and messages wait again if it is refused [the login changed while the office was stopped: %p]", async (back) => {
+  const { fake, h, sid } = await refused()
+  await h.harness.prompt(sid, "third-text")
+  const before = session(h, sid).run_ids.length
+  await h.reopen()
+  if (back) await resave(h, fake)
+  await h.harness.restore()
+  if (!back) {
+    await waitFor(() => session(h, sid).run_ids.length === before + 1, { what: "the start" })
+    await paused(h, sid)
+    expect(await h.harness.prompt(sid, "fourth-text")).toBe("queued")
+    expect(session(h, sid).run_ids.length).toBe(before + 1)
+    await resave(h, fake)
+  }
+  const all = ["first-text", "second-text", "third-text", ...(back ? [] : ["fourth-text"])]
+  await waitFor(() => read(fake, all).every((n) => n === 1), { what: "the reply" })
+  await rests(h, sid)
+  expect([session(h, sid).run_ids.length, fake.requests().length]).toEqual([before + (back ? 1 : 2), 2])
+  expect((await states(h, sid)).map(([, state]) => state)).toEqual(all.map(() => "read"))
+})
+
+test.each([false, true])("after an Esc while the chat waits, nothing is answered until the next message [sent before the login is back: %p]", async (early) => {
+  const { fake, h, sid } = await refused()
+  await h.harness.prompt(sid, "third-text")
+  await h.harness.interrupt(sid, { by: CEO })
+  await paused(h, sid)
+  if (early) {
+    await h.harness.prompt(sid, "go on")
+    await paused(h, sid)
+  }
+  await resave(h, fake)
+  if (!early) {
+    await rests(h, sid)
+    await Bun.sleep(300)
+    await rests(h, sid)
+    expect([fake.requests().length, texts(h, sid)]).toEqual([1, ["first-reply"]])
+    await h.harness.prompt(sid, "go on")
+  }
+  const all = ["first-text", "second-text", "third-text", "go on"]
+  await waitFor(() => read(fake, all).every((n) => n === 1), { what: "the reply" })
+  await rests(h, sid)
+  expect((await states(h, sid)).map(([, state]) => state)).toEqual(["read", "read", "read", "read"])
+  expect(errors(h, sid)).toEqual(early ? [NOTE, NOTE, NOTE] : [NOTE, NOTE])
+})
+
+test("End while the chat waits ends it: what its runs never read shows as not sent, and the run before is cancelled", async () => {
+  const { fake, h, sid } = await refused()
+  await h.harness.prompt(sid, "third-text")
+  await h.harness.end(sid)
+  await waitFor(() => status(h, sid) === "ended", { what: "the end" })
+  await waitFor(() => runs(h, sid)[0] === "cancelled", { what: "the run's cancel" })
+  expect(await states(h, sid)).toEqual([["first-text", "read"], ["second-text", "read"], ["third-text", "not sent"]])
+  expect([fake.requests().length, errors(h, sid)]).toEqual([1, [NOTE, NOTE]])
+})
+
+test("a cost cap reached while the chat waits holds its fresh run until a raise, which then waits for the login", async () => {
+  const { fake, h, sid } = await refused()
+  h.store.updateSession(sid, { cost: 6 })
+  expect(await h.harness.prompt(sid, "third-text")).toBe("queued")
+  const n = session(h, sid).run_ids.length
+  await h.harness.setCostCap(sid, 10_000, { by: CEO })
+  await waitFor(() => session(h, sid).run_ids.length > n, { what: "the start after the raise" })
+  await paused(h, sid)
+  await resave(h, fake)
+  await waitFor(() => read(fake, ["second-text", "third-text"]).every((n) => n === 1), { what: "the reply" })
+  await rests(h, sid)
+  expect((await states(h, sid)).every(([, state]) => state === "read")).toBe(true)
+})
+
+test("a pick while the chat waits: its fresh run answers what waited on the pick, once", async () => {
+  const { fake, h, sid } = await refused({ connections: { second: "stub-2" } })
+  await h.harness.setModel(sid, "second", "stub-2")
+  await paused(h, sid)
+  await resave(h, fake)
+  await waitFor(() => texts(h, sid).length === 2, { what: "the reply" })
+  await rests(h, sid)
+  const { model } = fake.requests().at(-1)!
+  expect([model, fake.requests().length, read(fake, ["first-text", "second-text"])]).toEqual(["stub-2", 2, [1, 1]])
+  expect(errors(h, sid)).toEqual([NOTE])
+})
+
+test("a question the run before asked is closed once a fresh run has started, and takes no answer while the chat waits", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: FIXED })
+  fake.script(ASK_QUESTION, { content: "second-reply" })
+  const { id: sid } = await h.harness.startSession("minh", h.folder)
+  await h.harness.prompt(sid, "first-text")
+  const q = await card(h, sid, "ask_question")
+  await waitFor(() => status(h, sid) === "waiting" && !running(h.registry, sid), { what: "the question" })
+  await relogin(h, fake)
+  cantResume(h)
+  // Not as a message, which would answer the question.
+  await h.harness.queue(sid, "second-text", { by: CEO })
+  await paused(h, sid)
+  expect([runs(h, sid), h.store.getQuestion(q.id)!.status]).toEqual([["open", null], "open"])
+  await reopened(h)
+  await paused(h, sid)
+  expect(await h.harness.answer(q.id, "A", "option").then(String, (error) => error.code)).toBe("not_open")
+  await paused(h, sid)
+  await resave(h, fake)
+  await waitFor(() => texts(h, sid).length === 1, { what: "the reply" })
+  await rests(h, sid)
+  expect(h.store.getQuestion(q.id)!.status).toBe("stale")
+  expect([runs(h, sid)[0], read(fake, ["first-text", "second-text"])]).toEqual(["cancelled", [1, 1]])
+})
+
+test("a command in the background of the run before runs on while the chat waits; the fresh run that starts stops it, said once", async () => {
+  const fake = await fakeLlm()
+  const rules = stringify({ rules: [{ effect: "allow", kind: "command", pattern: "make *" }] })
+  const o = await chatOffice(fake, { files: { ...FIXED, "people/minh/rules.yaml": rules } })
+  let works = false
+  o.pipes.run = (_command, signal) =>
+    new Promise((resolve) => {
+      works = true
+      signal.addEventListener("abort", () => ((works = false), resolve({ exit: null })), { once: true })
+    })
+  const build = { name: "terminal_run", arguments: { command: "make all", why: "builds", wait: 0 } }
+  fake.script({ tool_calls: [build] }, { content: "Started." }, { content: "Back." }, { content: "Still." })
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid, { keepMs: 0, checkMs: 20 })
+  await actor.start()
+  await actor.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle" && !actor.hasWorker, { what: "the run at rest" })
+  await relogin(o, fake)
+  await actor.prompt("go on")
+  const waits = () => status(o, sid) === "waiting" && session(o, sid).model_note === NOTE && !actor.hasWorker
+  await waitFor(waits, { what: "the pause" })
+  expect([works, errors(o, sid)]).toEqual([true, [NOTE]])
+  await resave(o, fake)
+  await waitFor(() => texts(o, sid).includes("Back.") && status(o, sid) === "idle", { what: "the reply" })
+  await waitFor(() => !works, { what: "the command to stop" })
+  await actor.prompt("and now?")
+  await waitFor(() => texts(o, sid).includes("Still.") && status(o, sid) === "idle", { what: "the next reply" })
+  const stops = "The chat continues on a fresh run, which stops @minh's background calls (shell 1 cmd 1)."
+  expect(errors(o, sid)).toEqual([NOTE, stops])
+  expect([fake.requests().length, read(fake, ["won't report back", "go on"])]).toEqual([4, [1, 1]])
+})
+
+test.each([
+  ["the office, before that has read any", false, true],
+  ["the office, once that has read some", true, true],
+  ["its worker, once that has read some", true, false],
+])("the run a fresh run replaced is cancelled though a kill came first, of %s, and nothing is answered twice", async (_what, reads, office) => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: OLDER_CHAT_FILES })
+  fake.script({ content: "first-reply" })
+  const { actor: first, sid } = await startActor(h)
+  await first.prompt("first-text")
+  await waitFor(() => texts(h, sid).length === 1 && status(h, sid) === "idle" && !running(h.registry, sid), { what: "the first reply" })
+  const old = path.join(h.office.paths.runs, session(h, sid).run_ids[0]!, "log.jsonl")
+  fake.script({ api: "responses", content: "second-reply", hold: true }, { api: "responses", content: "second-reply" })
+  await relogin(h, fake)
+  const killed = killUncancelled(h, old, reads, () => office && first.close())
+  await first.prompt("second-text").catch(() => {})
+  await waitFor(killed, { what: "the kill" })
+  expect(runs(h, sid).slice(0, 2)).toEqual(["open", "open"])
+  if (office) {
+    await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+    await makeActor(h, sid).restore()
+  }
+  fake.release()
+  await waitFor(() => texts(h, sid).length === 2 && status(h, sid) === "idle" && !running(h.registry, sid), { what: "the reply" })
+  expect([runs(h, sid)[0], read(fake, ["first-text", "second-text"])]).toEqual(["cancelled", [1, 1]])
+  expect([texts(h, sid), errors(h, sid)]).toEqual([["first-reply", "second-reply"], []])
+})
+
+test.each([
+  ["its connection and provider", ["connection: office", "provider: vllm", "model: stub"], NOTE],
+  ["its provider alone", ["provider: vllm", "model: stub"], providerNote(OFFICE, "vllm", { only: true })],
+])("a chat whose reply failed as its login became another provider's waits for it, its flow writing %s", async (_what, lines, note) => {
+  const files = { ...CHAT_FILES, "shared/flows/chat.yaml": writes(MODELLESS_CHAT_FLOW, "\n      reply:", lines) }
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files })
+  fake.script({ content: "one" }, { error: 401, hold: true }, { content: "two" }, { content: "three" })
+  const { id: sid } = await h.harness.startSession("minh", h.folder)
+  await h.harness.prompt(sid, "first-text")
+  await waitFor(() => texts(h, sid).length === 1 && status(h, sid) === "idle", { what: "the first reply" })
+  await h.harness.prompt(sid, "second-text")
+  await fake.waitForRequests(2)
+  await relogin(h, fake)
+  fake.release()
+  // The failed reply keeps its message, and the fresh run that was to answer it can't start.
+  await paused(h, sid, note)
+  await h.harness.prompt(sid, "third-text")
+  expect(errors(h, sid).slice(1)).toEqual([note, note])
+  await resave(h, fake)
+  const all = ["first-text", "second-text", "third-text"]
+  await waitFor(() => read(fake, all).every((n) => n === 1) && texts(h, sid).length === 2, { what: "the reply" })
+  await rests(h, sid)
+  expect([fake.requests().length, (await states(h, sid)).map(([, state]) => state)]).toEqual([3, ["read", "read", "read"]])
+  expect(session(h, sid).run_ids.map((id) => h.store.getRun(id)!.endReason)).not.toContain("worker stopped")
+})
+
+test.each([
+  ["a login that is gone", CHAT_FILES, ["connection: second"], goneNote("second", null)],
+  ["it and its provider", CHAT_FILES, ["connection: second", "provider: vllm"], providerNote("second", "vllm", { removed: true })],
+  ["only a provider", CHAT_FILES, ["provider: vllm"], providerNote("env:", "vllm")],
+  ["only a provider, and takes no pick", MODELLESS, ["provider: vllm"], providerNote(OFFICE, "vllm", { only: true })],
+  ["a login it may not use", MODELLESS, ["connection: second"], null],
+])("after a failed reply, a chat whose flow names %s waits for what can come back, else fails", async (_what, files, lines, note) => {
+  const compact = "shared/flows/compact_history.yaml"
+  const flows = { ...files, [compact]: writes(files[compact]!, "kind: agent", [...lines, "model: stub-2"]) }
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: flows, connections: { second: "stub-2" } })
+  fake.script({ content: "first-reply" }, { error: 401, hold: true }, { content: "second-reply" })
+  const { id: sid } = await h.harness.startSession("minh", h.folder, { connection: "second" })
+  await h.harness.prompt(sid, "first-text")
+  await waitFor(() => texts(h, sid).length === 1 && status(h, sid) === "idle", { what: "the first reply" })
+  await h.harness.prompt(sid, "second-text")
+  await fake.waitForRequests(2)
+  await h.office.connections.store.remove("second")
+  // The chat moves to the office's own.
+  if (!lines.includes("connection: second")) await relogin(h, fake)
+  fake.release()
+  if (note === null) {
+    await waitFor(() => status(h, sid) === "failed", { what: "the failure" })
+    expect(errors(h, sid).at(-1)).toContain("asks for the connection 'second'; a run may use only its own connection, 'office'")
+    return
+  }
+  await paused(h, sid, note)
+  expect(await h.harness.prompt(sid, "third-text")).toBe("queued")
+  await paused(h, sid, note)
+  if (lines.includes("connection: second")) {
+    await fake.provider({ store: h.office.connections.store.path, name: "second", model: "stub-2" })
+  } else await resave(h, fake)
+  await waitFor(() => texts(h, sid).length === 2, { what: "the reply" })
+  await rests(h, sid)
+  expect(read(fake, ["first-text", "second-text", "third-text"])).toEqual([1, 1, 1])
+  expect([fake.requests().length, errors(h, sid).slice(1)]).toEqual([3, [note, note]])
+})
+
+test("a chat whose first run can't start fails, as it has nothing to wait with", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: FIXED })
+  await relogin(h, fake)
+  const { id: sid } = await h.harness.startSession("minh", h.folder)
+  await waitFor(() => status(h, sid) === "failed", { what: "the failure" })
+  expect(session(h, sid).run_ids.map((id) => h.store.getRun(id)!.endReason)).toEqual([COULDNT_START])
+})

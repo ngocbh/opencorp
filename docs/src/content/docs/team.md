@@ -98,6 +98,8 @@ too, and the next one runs on the pick. The message it was answering stays in th
 
 - While the connections can't be read, the office refuses messages, Esc and `/model`, and End closes the chat as failed.
 - A chat whose flow takes no `/model` pick runs only on its own connection, so it waits until that is added again.
+- A chat whose flow writes an agent's `provider:`, or takes a pick and names an agent's `connection:`, waits until the
+  office has a login for it. What you send meanwhile waits too: the chat says why again, and answers it then.
 - When a memory is read before the reply starts, there is no reply to end: the office's owner must restore its login.
 
 A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in

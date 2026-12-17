@@ -1069,12 +1069,14 @@ test.each([
 })
 
 test("what a fresh run lacks waits for the next message when an Esc came just before the office stopped, as it was given that", async () => {
-  // The run's next worker stands still, so it takes none of them, nor the Esc.
+  // The run's next worker, after the one that cancels the run before it, stands still, so it takes none of them, nor
+  // the Esc.
   let still = 0
   const { fake, h, sid, actor: first, all } = await halfMoved((h) => {
     const spawn = h.registry.spawn.bind(h.registry)
     h.registry.spawn = async (...args) => {
       const worker = await spawn(...args)
+      if (!args[0].advance) return worker
       process.kill(-worker.pgid, "SIGSTOP")
       still = worker.pgid
       h.registry.spawn = spawn
