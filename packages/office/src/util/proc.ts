@@ -162,6 +162,17 @@ export function currentFolder(pid: number, procRoot = "/proc"): string | null {
   }
 }
 
+/** Whether `pid` ignores SIGINT now, as the kernel has it; false when it can't be read, and on macOS. */
+export function ignoresSigint(pid: number, procRoot = "/proc"): boolean {
+  if (!isPid(pid) || process.platform !== "linux") return false
+  try {
+    const status = fs.readFileSync(path.join(procRoot, String(pid), "status"), "latin1")
+    return (Number.parseInt(/^SigIgn:\s*([0-9a-f]+)$/m.exec(status)?.[1]?.slice(-1) ?? "0", 16) & 2) !== 0
+  } catch {
+    return false
+  }
+}
+
 /** The processes in group `pgid` now, zombies left out, whoever's they are; null when they can't be listed. Linux
  *  reads every process's `<procRoot>/<pid>/stat` (one gone meanwhile is skipped); macOS lists the group. */
 export function groupMembers(pgid: number, procRoot = "/proc"): number[] | null {

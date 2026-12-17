@@ -47,6 +47,19 @@ test("a new shell gets the next name, and a named one is reused", async () => {
   })
 })
 
+test("after a command whose end can't be told, its shell runs no more, and a new one goes on at once", async () => {
+  const { perms } = permissions({ mode: "auto", check: async () => ({ verdict: "run", reason: "ok" }) })
+  const t = openTerminal({ perms })
+  const cut = json(await t.call("run", { command: "sh -c 'kill -INT $$'; echo after", why: "x", wait: 8 }))
+  expect(cut).toMatchObject({ shell: "shell 1", status: "idle", exit: null })
+  expect(cut.note).toMatch(/^No exit: .*can't tell how that command ended; close this shell and run in a new one\.$/)
+  const again = json(await t.call("run", { command: "echo a", why: "x", shell: "shell 1" }))
+  expect(again.refused).toMatch(/close this shell and run in a new one/)
+  expect(json(await t.call("run", { command: "echo b", why: "x" }))).toMatchObject({
+    shell: "shell 2", exit: 0, output: "$ echo b\nb\n",
+  })
+})
+
 test("two calls on one shell queue, and calls on two shells run together", async () => {
   const t = openTerminal({ perms: permissions().perms })
   await t.call("run", { command: "true", why: "x" })
