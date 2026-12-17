@@ -183,10 +183,12 @@
  *
  *  **Secret prompts.** While a command runs, the shell checks `ownerPrompt` after each output chunk and every 200 ms.
  *  At a secret prompt (a password, passphrase or code) it waits for the owner and refuses the agent's keys and its
- *  interrupt, in every mode; so does a line the owner is part-way through. Should the prompt end while the owner is
- *  part-way through their answer (the program timed out, or turned echo back on), the shell kills that line and drops
- *  the owner's keys until their Enter, saying so in the view, so a partial password never reaches a shell prompt or
- *  the record. Every other prompt, ssh's host-key question and Duo's menu among them, is the mode's to decide.
+ *  interrupt, in every mode; so does a line the owner is part-way through. A reply ends on the prompt only once it has
+ *  held for 50 ms, as a command that hides the input as it ends (`stty -echo`) looks the same until the shell's prompt
+ *  puts the terminal back. Should the prompt end while the owner is part-way through their answer (the program timed
+ *  out, or turned echo back on), the shell kills that line and drops the owner's keys until their Enter, saying so in
+ *  the view, so a partial password never reaches a shell prompt or the record. Every other prompt, ssh's host-key
+ *  question and Duo's menu among them, is the mode's to decide.
  *
  *  **What isn't guarded yet.** A password the owner types at a secret prompt can be read by other processes the agent
  *  started in the same terminal: a background process left over from an earlier command that reads the terminal, one
@@ -570,6 +572,9 @@ const DROPPED = new Set(["ENV", "BASH_ENV", "PROMPT_COMMAND", "SHELLOPTS", "BASH
 const GUARD_MS = 200
 /** Two of those checks: how long a command gets to show a secret prompt before a reply a steer ends early. */
 export const PROMPT_CHECK_MS = 2 * GUARD_MS
+/** How long a secret prompt must hold before a reply ends on it: a command that hides the input as it ends
+ *  (`stty -echo`) is over by then, its prompt having put the terminal back. */
+const ASKED_MS = 50
 /** How long a Ctrl-C to the agent's command waits for its end before it goes again, and how many times it does: bash
  *  drops a Ctrl-C that comes while it waits on a child that then exits normally, as at the command's start. */
 const CTRL_C_AGAIN_MS = 300
@@ -746,8 +751,10 @@ export class PtyShell {
   private ready: (() => void) | null = null
   private guardTimer: ReturnType<typeof setInterval> | null = null
   private readonly waiters = new Set<() => void>()
-  /** How many secret prompts have held the shell: a reply's wait ends when one begins. */
+  /** How many secret prompts have held the shell for `ASKED_MS`: a reply's wait ends on each. */
   private holds = 0
+  /** Runs while a secret prompt has held the shell for less. */
+  private asking: ReturnType<typeof setTimeout> | undefined
   /** The folder the agent's last command ended in, as its marker said; null when unknown. */
   private folder: string | null = null
   /** The shell's process group, by the id the office's processes see, with its leader's name and start: the
@@ -1679,7 +1686,10 @@ export class PtyShell {
    *  command runs, and wakes waiting replies. */
   private set(change: Partial<ShellState>): void {
     const next = { ...this.current, ...change }
-    if (next.status === "waiting" && this.current.status !== "waiting") this.holds += 1
+    if (next.status !== "waiting") {
+      clearTimeout(this.asking)
+      this.asking = undefined
+    } else if (this.current.status !== "waiting") this.asking = setTimeout(() => this.asked(), ASKED_MS)
     const dropping = this.current.status === "waiting" && next.status !== "waiting" && this.ownerAtSecret
     if (dropping && next.status !== "ended" && next.status !== "failed") this.drop()
     const live = next.status === "idle" || next.status === "running"
@@ -1694,6 +1704,15 @@ export class PtyShell {
       this.guardTimer = null
     }
     this.host.changed(this.state())
+    this.wake()
+  }
+
+  /** A secret prompt has held the shell for `ASKED_MS`: if it still does, the replies that wait end on it. */
+  private asked(): void {
+    this.guard()
+    if (this.current.status !== "waiting") return
+    this.asking = undefined
+    this.holds += 1
     this.wake()
   }
 
@@ -1771,28 +1790,32 @@ export class PtyShell {
     this.guard()
   }
 
-  /** Resolves once the command ends (or the shell does), a secret prompt begins to hold it, `waitMs` passes or `signal`
-   *  aborts; at once when nothing runs. A wait that starts while a prompt holds waits for what comes after it. */
+  /** Resolves once the command ends (or the shell does), a secret prompt has held it for `ASKED_MS`, `waitMs` passes or
+   *  `signal` aborts, but not while a prompt has held it for less; at once when nothing runs. A wait that starts after
+   *  that waits for what comes after the prompt. */
   private wait(waitMs: number, signal?: AbortSignal): Promise<void> {
     const holds = this.holds
     const ends = this.ends
     const over = () =>
       this.holds !== holds || this.ends !== ends || (this.current.status !== "running" && this.current.status !== "waiting")
     return new Promise((resolve) => {
-      if (over() || signal?.aborted) return resolve()
+      let late = signal?.aborted === true
       const ms = Number.isFinite(waitMs) ? Math.min(Math.max(0, waitMs), WAIT_MAX_MS) : 0
-      const done = () => {
+      const check = () => {
+        if (!over() && (!late || this.asking !== undefined)) return
         clearTimeout(timer)
-        signal?.removeEventListener("abort", done)
+        signal?.removeEventListener("abort", stop)
         this.waiters.delete(check)
         resolve()
       }
-      const check = () => {
-        if (over()) done()
+      const stop = () => {
+        late = true
+        check()
       }
-      const timer = setTimeout(done, ms)
-      signal?.addEventListener("abort", done)
+      const timer = setTimeout(stop, ms)
+      signal?.addEventListener("abort", stop)
       this.waiters.add(check)
+      check()
     })
   }
 

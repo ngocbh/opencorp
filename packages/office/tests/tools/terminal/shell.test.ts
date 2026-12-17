@@ -61,9 +61,16 @@ const sandboxed: Start = () => {
 /** A shell opened on `start` in a fresh folder, with its record in `<dir>/record`. The test's end closes the shell,
  *  then removes the folder. */
 async function openShell(
-  options: { start?: Start; cols?: number; shell?: "bash" | "sh"; argv?: (argv: readonly string[]) => string[] } = {},
+  options: {
+    start?: Start
+    cols?: number
+    shell?: "bash" | "sh"
+    argv?: (argv: readonly string[]) => string[]
+    /** Sees all the shell has printed, as bytes, each time it prints, before the office does. */
+    before?: (printed: string) => void
+  } = {},
 ) {
-  const { start = plain(), cols = 80, shell: kind, argv } = options
+  const { start = plain(), cols = 80, shell: kind, argv, before } = options
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oc-shell-")))
   let shell: PtyShell | undefined
   onTestFinished(async () => {
@@ -82,11 +89,17 @@ async function openShell(
   const { start: startPty, env } = start(dir)
   let pty: PtyProcess | undefined
   const typed: string[] = []
+  let printed = ""
   const states: ShellState[] = []
   const live: Uint8Array[] = []
   const host: ShellHost = {
     start: (args, io) => {
-      const started = startPty(argv ? argv(args) : args, io)
+      const onData = (chunk: Uint8Array) => {
+        printed += Buffer.from(chunk).toString("latin1")
+        before?.(printed)
+        io.onData(chunk)
+      }
+      const started = startPty(argv ? argv(args) : args, { ...io, onData })
       return (pty = { ...started, write: (data) => (typed.push(String(data)), started.write(data)) })
     },
     env,
@@ -1822,6 +1835,56 @@ test("a command's line settings don't reach the next command", async () => {
   expect(await t.view()).not.toMatch(/[0-9a-f]{16}/)
 })
 
+for (const kind of ["bash", "sh"] as const) {
+  test(`${kind}: a command that hides the input as it ends isn't taken for a password prompt`, async () => {
+    // The office reads the command's start only once the command has hidden the input, just before it ends.
+    let hidden: (() => void) | undefined
+    let from = 0
+    const before = (printed: string) => {
+      const started = /;start;-?\d+\x07/.test(printed.slice(from))
+      from = printed.length
+      if (hidden === undefined || !started) return
+      for (let i = 0; i < 2000 && t.pty().modes().echo; i++) Bun.sleepSync(1)
+      queueMicrotask(hidden)
+    }
+    const t = await openShell({ shell: kind, before })
+    const seen: unknown[] = []
+    let read: Promise<unknown> | undefined
+    hidden = () => {
+      // The owner's view, the agent's keys and its Ctrl-C take it for one from the first moment.
+      seen.push(t.shell.state().waiting, t.shell.typeProblem("x"), t.shell.interrupt().refused)
+      // Nor does a reply whose time is over just then say so.
+      read = t.shell.read({ waitMs: 0 })
+    }
+    expect(await t.shell.run("stty -echo", 5000)).toMatchObject({ status: "idle", exit: 0, waiting: null })
+    expect(await read).toMatchObject({ waiting: null })
+    expect(seen).toEqual(["secret", expect.stringMatching(/asking for a password/), expect.stringMatching(/a secret/)])
+  })
+
+  test(`${kind}: a program that hides the input and waits is always reported as asking for a password`, async () => {
+    const t = await openShell({ shell: kind })
+    const asks = [
+      "stty -echo; read x; stty echo",
+      "sleep 0.1; stty -echo; read x; stty echo",
+      "stty -echo; sleep 0.3; printf 'Password: '; read x; stty echo",
+      "sh -c 'stty -echo; printf \"Password: \"; read x; stty echo'",
+      "printf 'Password: '; read x",
+      ...(kind === "bash" ? ["read -s x", "read -rsp 'Password: ' x"] : []),
+    ]
+    for (const command of asks) {
+      expect(await t.shell.run(command, 5000)).toMatchObject({ status: "waiting", exit: null, waiting: "secret" })
+      t.shell.ownerKeys("pw\r")
+      expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+      // Its reply's time is over as the prompt shows: the next one says so, at once.
+      expect(await t.shell.run(command, 0)).toMatchObject({ exit: null })
+      await waitFor(() => t.shell.state().waiting === "secret", { timeout: 5000, what: "the prompt" })
+      expect(await t.shell.read({ waitMs: 0 })).toMatchObject({ status: "waiting", waiting: "secret" })
+      t.shell.ownerKeys("pw\r")
+      expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+    }
+  })
+}
+
 test("the agent's keys are refused once a read turns echo off, before the timed check sees it", async () => {
   const t = await openShell()
   await t.shell.run("stty -echo; read x; stty echo; echo got=[$x]", 60)
@@ -1883,7 +1946,7 @@ test("the owner's line is dropped too when the agent's unfinished line is killed
   await t.shell.type("agent-left", { enter: false, waitMs: 0 })
   await waitFor(() => t.shell.state().status === "waiting", { timeout: 5000, what: "the secret prompt" })
   t.shell.ownerKeys("hunt")
-  expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle" })
+  await waitFor(() => t.shell.state().status === "idle", { timeout: 5000, what: "the prompt's end" })
   t.shell.ownerKeys("er2\r")
   t.shell.ownerKeys("echo back\r")
   expect((await t.shell.read({ waitMs: 5000 })).output).toContain("echo back\nback\n")
