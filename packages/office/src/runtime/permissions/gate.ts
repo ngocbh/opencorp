@@ -21,6 +21,12 @@
  * a module by its `uses:` alias, which the company's lint keeps to one per module file. A CODE step that calls a module
  * in its own code isn't seen. A step that starts an SOP is also judged at that start, by the SOP it names.
  *
+ * A deny rule on a flow's file (`flow shared/flows/deploy.yaml`) is weighed against the files the call runs
+ * (`ToolCall.files`, read from the flow by the worker): the flow's, those that fill it, and those of the flows its steps
+ * call. It refuses that file, whatever it is called by, and no other flow; where the file isn't known, or the rule names
+ * none at HEAD, any flow may be the one it means. An ask rule on a file asks for the flow's own files alone. An allow
+ * rule on one changes nothing: a granted flow that nothing refuses or asks for runs.
+ *
  * A chat's own flow is weighed the same way before the chat starts and at each message, by deny rules on tools alone
  * (`chatRefusal`).
  *
@@ -31,7 +37,8 @@
 import type { ToolSource } from "@ngocbh/yian/tools"
 import type { Approval } from "@opencorp/protocol"
 import {
-  fitsSomeCall, type KnownWords, type StepCall, toolRuleCouldMatch, toolRuleMatches, toolWords,
+  fitsSomeCall, type FlowFiles, type KnownWords, ruledAt, ruledFlow, type RuledPlaces, type StepCall, toolRuleCouldMatch,
+  toolRuleMatches, toolWords,
 } from "../../company/rules.ts"
 import { oneLine } from "../../util/lines.ts"
 import {
@@ -50,6 +57,9 @@ export interface ToolCall {
    *  as the worker read them from the flow; null or absent when they couldn't be read, which counts as calling
    *  everything. */
   readonly wraps?: readonly KnownWords[] | null
+  /** For a flow's call: the flow files it runs, as the worker read them from the flow; null or absent when they couldn't
+   *  be read, or after a restart, which counts as any file. */
+  readonly files?: FlowFiles | null
   /** What the call acts on, as its tool's gate target says (yian's `GatedCall.target`), for its card; null or absent
    *  when it says nothing. It never decides the call. */
   readonly target?: Readonly<Record<string, unknown>> | null
@@ -61,6 +71,8 @@ export interface CallPolicy {
   readonly mode: Mode
   readonly rules: readonly Rule[]
   readonly blocked: string | null
+  /** Where the rules on flow files point for the session's runs (`ruledPlaces`); one it lacks may mean any file. */
+  readonly places?: RuledPlaces
 }
 
 /** Run the call (`note` says why, for the run log), refuse it (the model reads `reason`), hold it on a card (`reason`
@@ -81,6 +93,7 @@ const BY_RULE = "an allow rule"
 const RELEASED = "released before a stop or crash cut it off"
 const UNNAMED = "its name can't be written in a rule, so no rule covers it"
 const UNREAD = "its arguments couldn't be read"
+const UNKNOWN_FLOW = "which flow file this is isn't known"
 const UNREAD_COMMAND = "Not run: the command reader couldn't read what this terminal call would act on."
 /** Why a call sent again that may have run isn't sent again when it would ask: yian can't hold it for an answer. */
 const NEEDS_APPROVAL = "it now needs approval."
@@ -108,11 +121,11 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
       ? { verdict: "refuse", reason: dontAskRefusal(reason) }
       : { verdict: "ask", reason, rules }
   }
+  const files = source.kind === "flow" ? (call.files ?? null) : undefined
   const words = toolWords(source, call.arguments)
-  if (words === null) return asks(UNNAMED)
-  const denied = deniedBy(words, policy)
+  const denied = (words && deniedBy(words, policy)) ?? (files === undefined ? null : refusedFiles(files, policy))
   if (denied !== null) return denied
-  const own = policy.rules.filter((r) => r.kind === "tool" && toolRuleMatches(r.pattern, words))
+  if (words === null) return asks(UNNAMED)
   if (source.kind === "flow") {
     const wrapped = refusedWraps(call.wraps ?? null, policy)
     if (wrapped !== null) return wrapped
@@ -120,7 +133,9 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
   if (policy.blocked !== null && !isRead(words)) return asks(policy.blocked)
   // Nothing can judge a call whose arguments are unknown, nor offer a rule for it.
   if (call.arguments === null) return asks(UNREAD)
-  const asked = own.find((r) => r.effect === "ask")
+  if (files === null) return asks(UNKNOWN_FLOW)
+  const own = policy.rules.filter((r) => r.kind === "tool" && toolRuleMatches(r.pattern, words))
+  const asked = own.find((r) => r.effect === "ask") ?? (files && ruleOn("ask", files.own, policy)?.rule)
   if (asked) return asks(`an ask rule: ${asked.pattern}`)
   if (own.some((r) => r.effect === "allow")) return { verdict: "run", note: BY_RULE }
   return row(call, words, policy.mode, asks)
@@ -130,6 +145,50 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
 function deniedBy(words: readonly (string | null)[], { rules }: CallPolicy): CallDecision | null {
   const denied = rules.find((r) => r.kind === "tool" && r.effect === "deny" && toolRuleMatches(r.pattern, words))
   return denied === undefined ? null : { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}.` }
+}
+
+/** The first rule of `effect` on a flow's file that names one of `files` (null: any file), or may name it, and where that
+ *  file is in `files`; null when there is none. */
+function ruleOn(
+  effect: Rule["effect"],
+  files: readonly (string | null)[] | null,
+  { rules, places }: CallPolicy,
+): { readonly rule: Rule; readonly at: number } | null {
+  for (const rule of rules) {
+    if (rule.effect !== effect || ruledFlow(rule) === null) continue
+    const at = ruledAt(places?.get(rule.pattern), files ?? [null])
+    if (at >= 0) return { rule, at }
+  }
+  return null
+}
+
+/** The refusal of a flow's call that runs the flow files `files` (null: they aren't known) by a deny rule on a file that
+ *  names one of them, or may; null to go on. It says when the rule's own path is what has to change. */
+function refusedFiles(files: FlowFiles | null, policy: CallPolicy): CallDecision | null {
+  const all = files && [...files.own, ...files.steps]
+  const denied = ruleOn("deny", all, policy)
+  if (denied === null) return null
+  const { pattern } = denied.rule
+  const called = files !== null && denied.at >= files.own.length
+  return { verdict: "refuse", reason: `Not run: a deny rule: ${pattern}${fileText(pattern, all?.[denied.at] ?? null, called, policy)}.` }
+}
+
+/** What a refusal by the rule `pattern` on a flow's file says of `file` (null: not known), the flow's own or, when
+ *  `called`, one its steps call. */
+function fileText(pattern: string, file: string | null, called: boolean, { places }: CallPolicy): string {
+  const place = places?.get(pattern)
+  if (place === undefined && places !== undefined) {
+    return ", which names no file in the company repo now, so it may mean any flow; change its path in the rules.yaml that holds it"
+  }
+  if (place === undefined || file === null) {
+    return called ? ", which may name a flow this flow calls" : ", which may name this flow, as its file isn't known"
+  }
+  if (file !== place.own && file !== place.now) {
+    return `, which may name ${file}: that file was moved or removed since this session's commit`
+  }
+  // The rule names it by a link, or by another spelling of its path.
+  const real = pattern === `flow ${file}` ? "" : ` (${file}${file === place.now ? "" : " at this session's commit"})`
+  return `${real}${called ? ", which this flow calls" : ""}`
 }
 
 /** Why `policy` refuses the call approval card `card` holds in spite of a Yes, in the gate's words, or null: by a deny
@@ -144,8 +203,10 @@ export function cardDenied(card: Approval, policy: CallPolicy): string | null {
   // None, as null: what the call does isn't known.
   const calls = card.calls?.length ? card.calls : null
   const [words = [], ...wraps] = calls ?? []
+  // A flow's card that holds no files, such as an older one, may be any file's.
+  const ran = calls === null || words[0] === "flow" ? refusedFiles(card.files ?? null, asking) : null
   const decision = kind === "tool"
-    ? (deniedBy(words, asking) ?? refusedWraps(calls && wraps, asking))
+    ? (deniedBy(words, asking) ?? ran ?? refusedWraps(calls && wraps, asking))
     : decideCommand({ action: { kind, text, partial }, where: { profile: "ssh", cwd: null, writable: [] } }, asking)
   if (decision?.verdict === "refuse") return decision.reason
   if (policy.blocked === null || card.reason.includes(policy.blocked)) return null
@@ -193,18 +254,24 @@ const NEEDS_ALLOW = ["module", "mcp"]
 const SOP_START = { kind: "host", group: "sop", tool: "start" } as const
 
 /**
- * What a start of SOP `sop`, whose own steps call `wraps` (null: everything), is judged to do under `policy`, the new
- * thread's: as granting its flow is, since its steps' calls run ungated (`refusedWraps`). An `employee`'s start is also
- * its host call, `host sop start <sop>`, decided as `decideCall` decides it: a deny rule refuses it, and an ask rule,
- * `ask` mode or a rules file that doesn't load asks (`dontAsk` refuses). A person's start runs once its steps pass, as
- * the person is the approver whom it would ask; but while a rules file doesn't load it is refused, since that file's
- * deny rules can't be known and it has no card to ask on.
+ * What a start of SOP `sop`, whose own steps call `wraps` (null: everything) and which runs the flow files `files`, its
+ * own among them (null: any), is judged to do under `policy`, the new thread's: as granting its flow is, since its
+ * steps' calls run ungated (`refusedFiles`, `refusedWraps`). An `employee`'s start is also its host call,
+ * `host sop start <sop>`, decided as `decideCall` decides it: a deny rule refuses it, and an ask rule, `ask` mode or a
+ * rules file that doesn't load asks (`dontAsk` refuses). A person's start runs once its steps pass, as the person is the
+ * approver whom it would ask; but while a rules file doesn't load it is refused, since that file's deny rules can't be
+ * known and it has no card to ask on.
  */
 export function decideSopStart(
-  { sop, wraps, employee }: { sop: string; wraps: readonly KnownWords[] | null; employee: boolean },
+  { sop, wraps, files, employee }: {
+    sop: string
+    wraps: readonly KnownWords[] | null
+    files: FlowFiles | null
+    employee: boolean
+  },
   policy: CallPolicy,
 ): CallDecision {
-  const wrapped = refusedWraps(wraps, policy)
+  const wrapped = refusedFiles(files, policy) ?? refusedWraps(wraps, policy)
   if (wrapped !== null) return wrapped
   if (employee) return decideCall({ tool: "sop_start", source: SOP_START, arguments: { sop }, attempt: 1 }, policy)
   // A file's deny rules can't be known while it doesn't load, and a person's start has no card to ask on.
@@ -229,14 +296,14 @@ function wrapText(words: KnownWords, caller = "this flow"): string {
   return `which may name a ${words[0] === "flow" ? "flow" : "memory's tool"} ${caller} calls`
 }
 
-/** The first deny rule of `rules` that matches a call of `wraps`, or could where the flow doesn't say which it is, and
- *  where that call is in `wraps`; for calls that can't be read (null), one that some call could match, nowhere. Null
- *  when there is none. */
+/** The first deny rule of `rules`, but for those on a flow's file (`refusedFiles`), that matches a call of `wraps`, or
+ *  could where the flow doesn't say which it is, and where that call is in `wraps`; for calls that can't be read
+ *  (null), one that some call could match, nowhere. Null when there is none. */
 function denyOn(
   wraps: readonly KnownWords[] | null,
   rules: readonly Rule[],
 ): { readonly rule: Rule; readonly at: number | null } | null {
-  const denies = rules.filter((r) => r.kind === "tool" && r.effect === "deny")
+  const denies = rules.filter((r) => r.kind === "tool" && r.effect === "deny" && ruledFlow(r) === null)
   if (wraps === null) {
     const rule = denies.find((r) => fitsSomeCall(r.pattern.split(" ")))
     return rule === undefined ? null : { rule, at: null }
@@ -387,6 +454,7 @@ export function toolCard(call: ToolCall, asked: { reason: string; rules: readonl
     calls: call.source.kind === "flow" && call.wraps == null
       ? null
       : [toolWords(call.source, args) ?? [], ...(call.wraps ?? [])].map((words) => [...words]),
+    files: call.files == null ? null : { own: [...call.files.own], steps: [...call.files.steps] },
   }
 }
 

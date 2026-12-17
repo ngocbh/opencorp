@@ -55,7 +55,7 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   loads. A rule names a tool module by its `uses:` alias (`crm` in `module crm *`), so the company's lint refuses a
   module file given two aliases, and a `uses:` entry it can't read as a path. `/rules` lists the chat's rules, and `d`
   removes one; only your CEO and the people your employee reports to, directly or up the chain, remove one from
-  `people/<handle>/rules.yaml`.
+  `people/<handle>/rules.yaml`. Name a flow [by its file](#rules-on-a-flow) rather than by its name.
 - **Auto's check** is a model call on the office's connection. It reads the command, or the tool and its arguments,
   never your employee's reason, with your secrets taken out. What it says run runs; the rest asks you, and `dontAsk`
   refuses it. A command over 1000 bytes asks without it.
@@ -78,7 +78,8 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   steps do. Your rules still cover what those steps call (`call:`, `map`, `loop` or a `call(...)` in a binding, in the
   flow and the flows it calls): a deny rule on any tool or flow of them refuses the flow in every mode, while an ask
   rule doesn't ask. Where OpenCorp can't tell which tool or flow a step calls, a deny rule that could name it refuses:
-  - For a step that calls a flow, has its own `nodes:`, or maps or loops over a memory's tool, any deny rule on a flow.
+  - For a step that calls a flow, any deny rule on a flow's name. One on [its file](#rules-on-a-flow) refuses that
+    file alone. A step with `nodes:` of its own, or a `map` or `loop`, counts only as what it calls.
   - For a step that calls a memory's tool, any deny rule on a memory's tool.
   - For an SOP's step that names a tool without its group (`call: read_file`), any that could name a group's
     `read_file`, `host codex *` included. Write the group (`call: {workspace: read_file}`) to say which.
@@ -87,6 +88,30 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 - **The record.** Each run's log keeps why each call ran (the rule or form that let it, who said Yes, or Auto's check
   with its own run), what was refused and why, and what your employee read. Each shell's record keeps its commands,
   who ran them and their exits.
+
+### Rules on a flow
+
+Name a flow by its file, as its path in the company repo:
+
+```yaml
+rules:
+  - effect: deny
+    kind: tool
+    pattern: flow shared/flows/deploy.yaml
+```
+
+This refuses that file and no other flow: each call that runs it by any name, through another flow, as one of its
+`defs:`, or filled as a template, and the start of an SOP that is or calls it. A pattern with a `/`, or one that ends in
+`.yaml` or `.yml`, is a file. Any other, such as `flow deploy`, is the name your employee calls a flow by; a step has its
+own name for the flow it calls, so a deny rule on a name refuses every flow with such a step. Prefer the file.
+
+- **A copy is another file**, and so is a flow that reads the file with `!include`. Add a rule for each.
+- **Change the rule with the file.** When you rename or move the file, change the rule's path in the same commit. A chat
+  that started before keeps its own files: when the file at the rule's path is new or has changed since, if only by an
+  edit, the rule also refuses each of them that your latest commit no longer has at the same path, as it may be the one.
+- **A path that names no file** in your latest commit, or a link that leads nowhere or out of the repo, is an error in
+  `opencorp doctor`. Until you fix it, a deny rule with such a path refuses every flow your employee calls and every SOP
+  start, as any flow may be the one it means.
 
 ### A chat's own flow
 

@@ -70,6 +70,13 @@ export const Approval = z.strictObject({
   /** For a tool card: the words a rule names the call by, then those of what a granted flow's own steps call (null for
    *  a word it doesn't say), which deny rules are weighed against at a Yes. Null when they can't be read. Not shown. */
   calls: z.array(z.array(z.string().nullable())).nullable().default(null),
+  /** For a card of a flow's call: the flow files it runs, by repo path (null for one that isn't known), `own`, the
+   *  flow's, and `steps`, those of the flows its steps call, which deny rules are weighed against too. Null when they
+   *  can't be read. Not shown. */
+  files: z
+    .strictObject({ own: z.array(z.string().nullable()), steps: z.array(z.string().nullable()) })
+    .nullable()
+    .default(null),
 })
 export type Approval = z.input<typeof Approval>
 

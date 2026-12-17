@@ -4,11 +4,11 @@ import path from "node:path"
 import type { ComposedFlow } from "@ngocbh/yian"
 import { type RuleFileError, sopName } from "@opencorp/protocol"
 import { mayStartSops, sopStarters } from "../../company/access.ts"
-import { loadConfined } from "../../company/flows.ts"
+import { loadConfined, writtenFiles } from "../../company/flows.ts"
 import type { CompanyGit } from "../../company/git.ts"
 import { lintSop } from "../../company/lint.ts"
 import { type CompanyRepo, loadRepo } from "../../company/loader.ts"
-import { unloaded } from "../../company/rules.ts"
+import { type FlowFiles, type KnownWords, type RuledPlaces, unloaded } from "../../company/rules.ts"
 import { type CallPolicy, decideSopStart } from "../../runtime/permissions/gate.ts"
 import type { Mode, Rule } from "../../runtime/permissions/policy.ts"
 import { readAnswer } from "../../runtime/questions/approval.ts"
@@ -16,7 +16,7 @@ import { HarnessError } from "../../runtime/sessions/state.ts"
 import type { QuestionRecord, SessionRecord } from "../../runtime/store/store.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
-import { ownStepCalls, type RunGroups } from "../../runtime/worker/wraps.ts"
+import { flowFiles, ownStepCalls, type RunGroups } from "../../runtime/worker/wraps.ts"
 import { GROUP_NAMES } from "../../tools/index.ts"
 
 /**
@@ -90,6 +90,14 @@ const TOLD: ReadonlySet<string> = new Set([
   "flow.module_aliases", "flow.module_not_at_head", "flow.module_unsafe", "flow.aliases_unknown", "flow.uses_unread",
 ])
 
+/** An SOP's flow, with what its start is judged by, each null when it can't be read: what its own steps call, and the
+ *  flow files it runs, its own and those it fills among them. */
+export interface SopFlow {
+  readonly flow: ComposedFlow
+  readonly wraps: readonly KnownWords[] | null
+  readonly files: FlowFiles | null
+}
+
 /** The flow of SOP `sop` that `handle` lists in `repo`, the new thread's commit checked out at `pin`, loaded and
  *  linted there (`lintSop`), its modules' aliases checked against the company's at `head` too, whose rules judge the
  *  start. Refused 422 `unknown_sop` when they list none there, and 422 `lint_failed` when it doesn't pass the company's
@@ -100,7 +108,7 @@ export async function sopAt(
   handle: string,
   sop: string,
   { head, log }: { head: CompanyRepo; log: (line: string) => void },
-): Promise<ComposedFlow> {
+): Promise<SopFlow> {
   const entry = repo.people.get(handle)?.sops.find((listed) => sopName(listed) === sop)
   if (entry === undefined) throw new HarnessError(422, "unknown_sop", `@${handle} lists no SOP ${JSON.stringify(sop)}`)
   const issues = await lintSop(repo, handle, sop, { head })
@@ -112,7 +120,8 @@ export async function sopAt(
     throw new HarnessError(422, "lint_failed", `the SOP ${sop} doesn't pass the company's lint (${codes})${why}`)
   }
   try {
-    return await loadConfined(pin, path.join(pin, personFlow(handle, entry.flow)))
+    const flow = await loadConfined(pin, path.join(pin, personFlow(handle, entry.flow)))
+    return { flow, wraps: ownStepCalls(flow, GROUPS), files: flowFiles(flow, pin, writtenFiles(flow, pin)) }
   } catch (error) {
     log(`the SOP ${sop}'s flow doesn't load (${errorName(error)})`)
     throw new HarnessError(422, "lint_failed", `the SOP ${sop}'s flow doesn't load; the company's lint says why`)
@@ -123,23 +132,24 @@ export async function sopAt(
 export const GROUPS: RunGroups = Object.fromEntries(GROUP_NAMES.map((name) => [name, null]))
 
 /**
- * Judges the start of SOP `sop`, whose flow is `loaded`, for a new thread that starts with `inherited`, under the
- * agent's and the company's rules at HEAD (`files`) beside the copied session rules (`decideSopStart`): refused 422
- * `refused` with the gate's reason. The employee's start (`employee`) asks its approver on the card of its call, which
- * the gate held: it goes on only once `card` (the card of the call, if any) was answered Yes by its addressee; a
- * person's start asks nothing.
+ * Judges the start of SOP `sop`, by what its flow calls and runs (`SopFlow`), for a new thread that starts with
+ * `inherited`, under the agent's and the company's rules at HEAD (`files`, with where those on flow files point at the
+ * thread's commit) beside the copied session rules (`decideSopStart`): refused 422 `refused` with the gate's reason. The
+ * employee's start (`employee`) asks its approver on the card of its call, which the gate held: it goes on only once
+ * `card` (the card of the call, if any) was answered Yes by its addressee; a person's start asks nothing.
  */
 export function judgeStart(
   sop: string,
-  loaded: ComposedFlow,
+  { wraps, files: ran }: SopFlow,
   inherited: Inherited,
-  files: { rules: readonly Rule[]; errors: readonly RuleFileError[] },
+  files: { rules: readonly Rule[]; errors: readonly RuleFileError[]; places: RuledPlaces },
   { employee, card }: { employee: boolean; card: QuestionRecord | undefined },
 ): void {
   const policy: CallPolicy = {
     mode: inherited.mode, rules: [...inherited.rules, ...files.rules], blocked: unloaded(files.errors),
+    places: files.places,
   }
-  const decided = decideSopStart({ sop, wraps: ownStepCalls(loaded, GROUPS), employee }, policy)
+  const decided = decideSopStart({ sop, wraps, files: ran, employee }, policy)
   if (decided.verdict === "refuse") throw new HarnessError(422, "refused", decided.reason)
   if (decided.verdict === "run" || approved(card, sop)) return
   const why = decided.verdict === "ask" ? decided.reason : "it asks"
@@ -161,12 +171,12 @@ export async function judgeQueued(
   const sop = session.sop!.name
   const pin = await git.pin(session.repo_commit)
   const head = loadRepo(await git.pin(await git.readHead()))
-  const wraps = ownStepCalls(await sopAt(loadRepo(pin), pin, session.person, sop, { head, log }), GROUPS)
+  const { wraps, files } = await sopAt(loadRepo(pin), pin, session.person, sop, { head, log })
   const now = await policy()
   const rules = now.rules.filter((rule) => rule.effect !== "ask")
   // The employee's start is also its own call, which a deny rule may name.
   for (const employee of session.start_key === null ? [false] : [false, true]) {
-    const decided = decideSopStart({ sop, wraps, employee }, { ...now, rules })
+    const decided = decideSopStart({ sop, wraps, files, employee }, { ...now, rules })
     if (decided.verdict === "refuse") throw new HarnessError(422, "refused", decided.reason)
   }
 }

@@ -1,11 +1,12 @@
 /** What a flow's own steps call, read from its static graph: a granted flow's, which the gate weighs before an agent's
  *  call of it, and a whole SOP's, which the office weighs before it starts. */
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, test } from "bun:test"
-import { loadConfined } from "../../../src/company/flows.ts"
-import { flowStepCalls, ownStepCalls, ownToolCalls } from "../../../src/runtime/worker/wraps.ts"
+import { loadConfined, writtenFiles } from "../../../src/company/flows.ts"
+import { flowFiles, flowStepCalls, ownStepCalls, ownToolCalls } from "../../../src/runtime/worker/wraps.ts"
 import { tempDir } from "../../helpers.ts"
 
 /** A module of three tools. */
@@ -36,7 +37,7 @@ const GROUPS = {
 }
 /** The same groups before the run starts, when only their names are known. */
 const UNBUILT = { codex: null, workspace: null, propose: null }
-/** A flow a step calls, which yian's graph doesn't name, and a memory's tool. */
+/** A flow a step calls, whose name there no rule knows, and a memory's tool. */
 const A_FLOW = [["flow", null], ["flow", null, null]]
 const A_MEMORY_TOOL = ["memory", null, null]
 
@@ -129,15 +130,49 @@ test("a flow or a memory's tool a step calls is listed unnamed, with what that f
   expect(await called(each, GROUPS, defs)).toEqual([...A_FLOW, ["host", "codex", "send"], ["module", "ops", "rate"]])
   const read = "  a:\n    kind: call\n    call: {notes: read}\n    input:\n      path: a.md\n"
   expect(await called(read)).toEqual([A_MEMORY_TOOL])
-  // Mapped, it reads as a flow that calls it, and so does a body written in the step: each counts as calling a flow.
+  // Mapped too. And a body written in the step is its own: it counts as what it calls.
   const reads = "  a:\n    kind: map\n    over: ${['a.md']}\n    call: {notes: read}\n    input:\n      path: ${item}\n"
-  expect(await called(reads)).toEqual([...A_FLOW, A_MEMORY_TOOL])
+  expect(await called(reads)).toEqual([A_MEMORY_TOOL])
   const written = "  a:\n    kind: call\n    input:\n      n: ${input.n}\n    nodes:\n      b:\n        kind: call\n"
     + "        call: {codex: send}\n        input:\n          n: ${input.n}\n    output:\n      n: ${input.n}\n"
-  expect(await called(written)).toEqual([...A_FLOW, ["host", "codex", "send"]])
+  expect(await called(written)).toEqual([["host", "codex", "send"]])
   const waits = "  a:\n    kind: call\n    call: sleep\n    input:\n      for: 1s\n  b:\n    kind: call\n    call: ask\n"
     + "    input:\n      prompt: hi\n"
   expect(await called(waits)).toEqual([])
+})
+
+const NOTED = "input:\n  n: !int\nnodes:\n  a:\n    kind: call\n    call: {codex: send}\n    input:\n      n: ${input.n}\noutput:\n  n: ${input.n}\n"
+const calls = (called: string) => NOTED.replace("{codex: send}", called)
+const uses = (aliases: string) => `uses:\n${aliases}`
+const file = (id: string, body: string, head = "") => `id: ${id}\nname: ${id}\n${head}${body}`
+
+test("the files a flow runs are its own and each that a flow its steps call is written in, by real repo path", async () => {
+  const inner = `defs:\n  priced:\n${NOTED.replaceAll(/^(?=.)/gm, "    ")}`
+  const files = {
+    // An alias that differs from the file's name, a flow in a flow, a library's def, a link, and a filled template.
+    "main.yaml": file("main", "nodes:\n" + ["one", "{lib: priced}", "linked", "acme"].map((call, i) => step(`n${i}`, call)).join(""),
+      "input:\n  n: !int\n" + uses("  one: ./outer\n  lib: ./library\n  linked: ./link\n  acme: ./acme\n")),
+    "outer.yaml": file("outer", calls("again"), uses("  again: ./inner\n")),
+    "inner.yaml": file("inner", NOTED),
+    "library.yaml": file("library", inner),
+    "real.yaml": file("real", NOTED),
+    "acme.yaml": "id: acme\ntemplate: ./team\nfill:\n  who: Acme\n",
+    "team.yaml": file("team", NOTED.replace("{codex: send}", '{codex: "{{who}}"}')),
+  }
+  const dir = tempDir()
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text)
+  fs.symlinkSync("real.yaml", path.join(dir, "link.yaml"))
+  const main = await loadConfined(dir, path.join(dir, "main.yaml"))
+  const steps = ["outer.yaml", "inner.yaml", "library.yaml", "real.yaml", "team.yaml", "acme.yaml"]
+  expect(flowFiles(main, dir, writtenFiles(main, dir))).toEqual({ own: ["main.yaml"], steps })
+  // A filling is written in the template too.
+  const acme = await loadConfined(dir, path.join(dir, "acme.yaml"))
+  expect(flowFiles(acme, dir, writtenFiles(acme, dir))).toEqual({ own: ["acme.yaml", "team.yaml"], steps: [] })
+  // A path that isn't a file in the pin is one that isn't known, and so is none.
+  const missing = [null, "gone.yaml", os.tmpdir(), "../x.yaml"]
+  expect(flowFiles(acme, dir, missing)).toEqual({ own: [null, null, null, null], steps: [] })
+  // An agent's call of a flow it doesn't grant can't be read.
+  expect(flowFiles(main, dir, ["main.yaml"], { node: "n0", tool: "one" })).toBeNull()
 })
 
 test("of the flows a company starts with, which an agent may grant or an SOP be, none calls a tool with its own steps", async () => {

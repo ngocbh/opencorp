@@ -511,7 +511,7 @@ test("a question may be an approval card, holding what it would allow", () => {
   })
   expect(card.approval).toEqual({
     kind: "command", tool: "shell", action: "ls", args: {}, why: "", reason: "Ask mode", rules: [], partial: false,
-    into: null, target: null, calls: null,
+    into: null, target: null, calls: null, files: null,
   })
   expect(Schemas.Question.parse({ ...base, source: "ask_question" }).approval).toBeNull()
   expect(Schemas.Approval.safeParse({ kind: "command", tool: "shell", action: "ls", reason: "", extra: 1 }).success)
@@ -521,7 +521,7 @@ test("a question may be an approval card, holding what it would allow", () => {
   const action = 'crm_quote {"amount":5}'
   const tool = { kind: "tool" as const, tool: "crm_quote", action, reason: "Ask mode", rules: ["module crm quote"] }
   expect(Schemas.Approval.parse({ ...tool, args: { amount: 5 } })).toEqual({
-    ...tool, args: { amount: 5 }, why: "", partial: false, into: null, target: null, calls: null,
+    ...tool, args: { amount: 5 }, why: "", partial: false, into: null, target: null, calls: null, files: null,
   })
   // What the call acts on, as its tool's gate target says: a JSON object, or null.
   const target = { run: "r1", call: "r1/agent/3/0" }

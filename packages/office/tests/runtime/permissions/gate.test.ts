@@ -6,7 +6,7 @@ import {
   afterCheck, type CallDecision, cardDenied, chatRefusal, decideCall, decideCommand, decideSopStart, MAX_CHECK_BYTES, resent, type Resent,
   type ToolCall, toolCard,
 } from "../../../src/runtime/permissions/gate.ts"
-import type { KnownWords } from "../../../src/company/rules.ts"
+import type { KnownWords, RuledPlaces } from "../../../src/company/rules.ts"
 import { type Mode, MODES, type Rule } from "../../../src/runtime/permissions/policy.ts"
 
 const host = (group: string | null, tool: string): ToolSource => ({ kind: "host", group, tool })
@@ -25,8 +25,11 @@ const BARE_MERGE = [["host", null, "merge"], ["mcp", null, "merge"], ["host", "m
 const A_FLOW = [["flow", null], ["flow", null, null]]
 const A_MEMORY_TOOL = [["memory", null, null]]
 
+/** The file `FLOW` is written in, which its call runs. */
+const DRIVE = "shared/flows/drive_harness.yaml"
+
 /** A first call of `source`, by the name the model sees, with `args`; a flow's names what its own steps call
- *  (`wraps`), nothing by default. */
+ *  (`wraps`), nothing by default, and the files it runs, `DRIVE` alone. */
 const call = (
   source: ToolSource,
   args: Record<string, unknown> = { title: "Fix" },
@@ -38,6 +41,7 @@ const call = (
   arguments: args,
   attempt,
   ...(wraps === undefined ? {} : { wraps }),
+  ...(source.kind === "flow" ? { files: { own: [DRIVE], steps: [] } } : {}),
 })
 /** What the gate decides for a call of the granted flow `FLOW` whose steps call `wraps`. */
 const flowCall = (wraps: ToolCall["wraps"], mode: Mode, rules: Rule[] = []) =>
@@ -189,8 +193,10 @@ test("a deny rule that could name what a step calls refuses the flow where the f
 test("a flow whose steps can't be read is taken as calling everything: any deny rule or dontAsk refuses it", () => {
   for (const wraps of [null, undefined]) {
     const unread = (mode: Mode, rules: Rule[] = []) =>
-      decideCall({ tool: "the_tool", source: FLOW, arguments: {}, attempt: 1, ...(wraps === null ? { wraps } : {}) },
-        { mode, rules, blocked: null })
+      decideCall(
+        { tool: "the_tool", source: FLOW, arguments: {}, attempt: 1, files: { own: [DRIVE], steps: [] }, ...(wraps === null ? { wraps } : {}) },
+        { mode, rules, blocked: null },
+      )
     const why = "what this flow calls can't be read"
     for (const mode of ["auto", "default", "ask"] as const) {
       expect(unread(mode)).toEqual(run(`a granted flow; ${why}`))
@@ -390,7 +396,110 @@ test("a tool card shows the call as the model made it, why it asks, and the exac
     into: null,
     target: null,
     calls: [["mcp", "github", "create_issue"]],
+    files: null,
   })
+})
+
+const DEPLOY = "shared/flows/deploy.yaml"
+const OTHER = "shared/flows/other.yaml"
+/** Where a rule on `DEPLOY` points when the run's commit has the file there. */
+const AT_DEPLOY: RuledPlaces = new Map([[`flow ${DEPLOY}`, { own: DEPLOY, now: DEPLOY, atHead: null }]])
+/** Where it points when its path leads to `own` in the run's commit and to `now` at HEAD. */
+const linked = (own: string, now: string): RuledPlaces => new Map([[`flow ${DEPLOY}`, { own, now, atHead: null }]])
+/** Calls of a flow by the files it runs (undefined: not known), and what a deny rule on `DEPLOY` whose place is in `places`
+ *  says of each, or null when it lets it run. */
+const FILE_CASES: [files: ToolCall["files"], places: RuledPlaces | undefined, why: string | null][] = [
+  [{ own: [DEPLOY], steps: [] }, AT_DEPLOY, ""],
+  // A filled flow, of the template or by it.
+  [{ own: [OTHER, DEPLOY], steps: [] }, AT_DEPLOY, ""],
+  [{ own: [OTHER], steps: [OTHER, DEPLOY] }, AT_DEPLOY, ", which this flow calls"],
+  [{ own: [OTHER], steps: [OTHER] }, AT_DEPLOY, null],
+  [{ own: [null], steps: [] }, AT_DEPLOY, ", which may name this flow, as its file isn't known"],
+  [{ own: [OTHER], steps: [null] }, AT_DEPLOY, ", which may name a flow this flow calls"],
+  [undefined, AT_DEPLOY, ", which may name this flow, as its file isn't known"],
+  // The run's commit has no file of the rule's path: one that HEAD no longer has may be it.
+  [
+    { own: [OTHER], steps: [] }, new Map([[`flow ${DEPLOY}`, { own: null, now: null, atHead: new Map([[DEPLOY, "1"]]) }]]),
+    `, which may name ${OTHER}: that file was moved or removed since this session's commit`,
+  ],
+  [{ own: [OTHER], steps: [] }, new Map([[`flow ${DEPLOY}`, { own: null, now: null, atHead: new Map([[DEPLOY, "1"], [OTHER, "2"]]) }]]), null],
+  // The path is a link: to the same file all along, or to another at HEAD than in the run's commit, which has both.
+  [{ own: [DRIVE], steps: [OTHER] }, linked(OTHER, OTHER), ` (${OTHER}), which this flow calls`],
+  [{ own: [OTHER], steps: [] }, linked(OTHER, DRIVE), ` (${OTHER} at this session's commit)`],
+  [{ own: [DRIVE], steps: [] }, linked(OTHER, DRIVE), ` (${DRIVE})`],
+  // A link at HEAD alone, where the run's commit has a file.
+  [{ own: [DEPLOY], steps: [] }, linked(DEPLOY, DRIVE), ""],
+  // HEAD has none either, or where the rules point couldn't be read.
+  [
+    { own: [OTHER], steps: [] }, new Map(),
+    ", which names no file in the company repo now, so it may mean any flow; change its path in the rules.yaml that holds it",
+  ],
+  [{ own: [OTHER], steps: [] }, undefined, ", which may name this flow, as its file isn't known"],
+]
+
+test("a deny rule on a flow's file refuses each call that runs it, or may, in every mode: the call, its card's Yes and a start", () => {
+  const rules = [rule("allow", "*"), rule("deny", `flow ${DEPLOY}`)]
+  for (const mode of MODES) {
+    for (const [files, places, why] of FILE_CASES) {
+      const policy = { mode, rules, blocked: null, ...(places && { places }) }
+      const reason = `Not run: a deny rule: flow ${DEPLOY}${why}.`
+      const made = { ...call(FLOW), files: files ?? null }
+      expect([files, places, decideCall(made, policy)]).toEqual([
+        files, places, why === null ? run("an allow rule") : { verdict: "refuse", reason },
+      ])
+      const card = JSON.parse(JSON.stringify(toolCard(made, { reason: "Ask mode", rules: [] })))
+      expect(cardDenied(card, policy)).toBe(why === null ? null : reason)
+      for (const employee of [true, false]) {
+        const start = { sop: "review", wraps: [], files: files ?? null, employee }
+        expect(decideSopStart(start, policy).verdict).toBe(why === null ? "run" : "refuse")
+      }
+    }
+    // No other tool's call runs a flow's file, whatever the rule points to.
+    for (const source of [MCP, MODULE, MEMORY, host("workspace", "read_file")]) {
+      const policy = { mode, rules, blocked: null, places: new Map() }
+      expect(decideCall(call(source), policy).verdict).toBe("run")
+      expect(cardDenied(cardOf(source), policy)).toBeNull()
+    }
+  }
+})
+
+test("a step that calls a flow is named by no file rule, whatever else its words may be", () => {
+  const policy = (pattern: string) => ({ mode: "auto" as const, rules: [rule("deny", pattern)], blocked: null, places: AT_DEPLOY })
+  const made = { ...call(FLOW, {}, 1, A_FLOW), files: { own: [DRIVE], steps: [OTHER] } }
+  expect(decideCall(made, policy(`flow ${DEPLOY}`))).toEqual(run())
+  expect(decideCall(made, policy("flow deploy"))).toEqual({
+    verdict: "refuse", reason: "Not run: a deny rule: flow deploy, which may name a flow this flow calls.",
+  })
+})
+
+test("an ask rule on a flow's file asks for that flow alone, and an allow rule on one changes nothing", () => {
+  const decided = (files: ToolCall["files"], rules: Rule[], mode: Mode = "auto", places = AT_DEPLOY) =>
+    decideCall({ ...call(FLOW), files: files ?? null }, { mode, rules, blocked: null, places })
+  const ask: CallDecision = { verdict: "ask", reason: `an ask rule: flow ${DEPLOY}`, rules: [] }
+  const asks = [rule("ask", `flow ${DEPLOY}`)]
+  expect(decided({ own: [DEPLOY], steps: [] }, asks)).toEqual(ask)
+  expect(decided({ own: [OTHER, DEPLOY], steps: [] }, asks)).toEqual(ask)
+  expect(decided({ own: [OTHER], steps: [] }, asks, "auto", new Map())).toEqual(ask)
+  expect(decided({ own: [DEPLOY], steps: [] }, asks, "dontAsk")).toEqual(DONT(`an ask rule: flow ${DEPLOY}`))
+  // Granting the flow approved what its steps call.
+  expect(decided({ own: [OTHER], steps: [DEPLOY] }, asks)).toEqual(run())
+  for (const mode of MODES) {
+    const allows = [rule("allow", `flow ${DEPLOY}`), rule("ask", "flow drive_harness")]
+    expect(decided({ own: [DEPLOY], steps: [] }, allows.slice(0, 1), mode)).toEqual(run())
+    expect(decided({ own: [DEPLOY], steps: [] }, allows, mode).verdict).toBe(mode === "dontAsk" ? "refuse" : "ask")
+  }
+})
+
+test("a flow's call whose file isn't known, as after a restart, asks when no deny rule may name it", () => {
+  const { files: _, ...restored } = call(FLOW)
+  const reason = "which flow file this is isn't known"
+  for (const mode of MODES) {
+    for (const rules of [[], [rule("allow", "flow *")], [rule("deny", "flow other")]]) {
+      expect(decideCall(restored, { mode, rules, blocked: null, places: new Map() })).toEqual(
+        mode === "dontAsk" ? DONT(reason) : { verdict: "ask", reason, rules: [] },
+      )
+    }
+  }
 })
 
 /** The card `source`'s call is held on, a flow's steps calling `wraps`. */
@@ -523,7 +632,7 @@ test("an employee's SOP start is a host call named by its SOP: it runs, but asks
 /** What the start of SOP `review`, whose own steps call `wraps`, is judged to do in `mode` under `rules`: by its
  *  employee's call when `employee`. */
 const judged = (mode: Mode, rules: Rule[] = [], { wraps = [] as ToolCall["wraps"], employee = true, blocked = null as string | null } = {}) =>
-  decideSopStart({ sop: "review", wraps: wraps ?? null, employee }, { mode, rules, blocked })
+  decideSopStart({ sop: "review", wraps: wraps ?? null, files: { own: ["sops/review.yaml"], steps: [] }, employee }, { mode, rules, blocked })
 
 test("a start is judged as granting its flow: a deny rule on what its steps call refuses it in every mode, by anyone", () => {
   for (const mode of MODES) {

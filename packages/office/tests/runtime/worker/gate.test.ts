@@ -99,8 +99,9 @@ test("the hook sends each call as one gate_call request, and the office gets it 
   const handlers = new Gating()
   const hook = gateHook(await officeEnd(handlers))
   for (const call of CALLS) expect(await hook(call, { runId: "r1", signal: SIGNAL })).toBeUndefined()
-  // A flow's call names what its own steps call; a hook with no reader of them sends them as unread.
-  expect(handlers.gated).toEqual(CALLS.map((call) => (call.source.kind === "flow" ? { ...call, wraps: null } : call)))
+  // A flow's call names what its own steps call and the files it runs; a hook with no reader of them sends them as unread.
+  const unread = { wraps: null, files: null }
+  expect(handlers.gated).toEqual(CALLS.map((call) => (call.source.kind === "flow" ? { ...call, ...unread } : call)))
   const sent = frames.map((frame) => JSON.parse(frame) as Frame).find((frame) => frame.type === "gate_call")
   expect(sent).toEqual({
     type: "gate_call",
@@ -133,6 +134,21 @@ test("what a flow's steps call reaches the office as the worker read it; nothing
   }
   const seen = handlers.gated.map((call) => (call as { wraps?: unknown }).wraps)
   expect(seen).toEqual([[], read, ...unread.map(() => null)])
+})
+
+test("the files a flow's call runs reach the office as the worker read them; nothing sent, or another shape, counts as unread", async () => {
+  const handlers = new Gating()
+  const worker = workerFor(handlers)
+  const flow = wire(CALLS.find((call) => call.source.kind === "flow")!)
+  const read = [{ own: ["a.yaml"], steps: [] }, { own: ["my flow.yaml", null], steps: ["b.yaml", null] }]
+  const unread = [
+    undefined, null, ["a.yaml"], { own: ["a.yaml"] }, { own: [], steps: [] }, { own: [""], steps: [] }, { own: [1], steps: [] },
+    { own: ["a.yaml"], steps: [], more: [] }, { own: ["a.yaml"], steps: Array(1001).fill("b.yaml") },
+  ]
+  for (const files of [...read, ...unread]) {
+    await answerRequest({ type: "gate_call", id: 1, call: flow, ...(files === undefined ? {} : { files }) }, handlers, worker)
+  }
+  expect(handlers.gated.map((call) => (call as { files?: unknown }).files)).toEqual([...read, ...unread.map(() => null)])
 })
 
 test("the office's answers become yian's: run, run with a note, refuse and hold", async () => {
@@ -472,6 +488,9 @@ test("a granted flow's call reaches the gate naming what its steps call, through
     ["plain", []],
     ["priced", [["module", "crm", "quote"], ["flow", null], ["flow", null, null], ["module", "tally", "tally"]]],
   ])
+  // And the files each runs, by repo path: its own, and those of the flows its steps call.
+  const [own, calls] = [["flows/wrapping.yaml"], rec.gated.map((call) => [call.tool, (call as { files?: unknown }).files])]
+  expect(calls.sort()).toEqual([["plain", { own, steps: [] }], ["priced", { own, steps: own }]])
   // The calls ran: the flow's own calls of the module, ungated.
   expect(JSON.stringify(fake.requests()[1]!.messages)).toContain("counted 2")
 })

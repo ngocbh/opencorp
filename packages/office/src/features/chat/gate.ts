@@ -206,9 +206,9 @@ export class CallGate {
     }
     if (no !== null && decision.verdict !== "refuse") decision = { verdict: "refuse", reason: no }
     if (decision.verdict === "refuse") return { refuse: decision.reason }
-    // A flow's call keeps what its own steps call, so it is decided again by it.
-    const wraps = call.wraps === undefined ? {} : { wraps: call.wraps }
-    const held = { tool, source, arguments: args, attempt, target: call.target, ...wraps }
+    // A flow's call keeps what its own steps call and the files it runs, so it is decided again by them.
+    const steps = source.kind === "flow" ? { wraps: call.wraps ?? null, files: call.files ?? null } : {}
+    const held = { tool, source, arguments: args, attempt, target: call.target, ...steps }
     const terminal = command !== null
     const hold = { runId, callId: call.callId, call: held, terminal, command, held: false, check: null }
     this.#holds.set(call.callId, hold)

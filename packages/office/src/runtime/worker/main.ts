@@ -48,7 +48,7 @@ import { cancelReplaced, readSeed } from "./history.ts"
 import { MAIN_CHAT } from "../../company/chat_flow.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { type Channel, ChannelClosed, type Frame, FrameTooLarge, fdChannel } from "./channel.ts"
-import { flowStepCalls } from "./wraps.ts"
+import { flowFiles, flowStepCalls } from "./wraps.ts"
 import {
   Delivery,
   type DeliveryBy,
@@ -1037,10 +1037,16 @@ async function runJob(
     live,
     tools: jobTools(job, rpc),
     // The office decides each tool call an agent's model makes before it runs; the run is then gated for good, so
-    // every advance of it passes the hook too. A flow's call names what its own steps call, read from the job's flow
-    // (loaded once, an advance's only when it gates a flow's call).
+    // every advance of it passes the hook too. A flow's call names what its own steps call and the files it runs, read
+    // from the job's flow (loaded once, an advance's only when it gates a flow's call).
     beforeToolCall: gateHook(rpc, {
       wraps: async (call) => flowStepCalls(await composed(), call.node, call.tool, job.groups),
+      files: async (call) => {
+        const { source } = call
+        return source.kind === "flow"
+          ? flowFiles(await composed(), job.pin, [source.path, ...source.fillings], call)
+          : null
+      },
     }),
     // No `completesCalls`: the office answers no tool module's `pending()`, so yian fails such a call rather than
     // leave it waiting for good. Host tools that hold their calls are unaffected.

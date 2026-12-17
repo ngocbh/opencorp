@@ -1235,6 +1235,79 @@ test("a tool rule that can't match a tool call is a lint warning", async () => {
   )
 })
 
+/** A company whose rules.yaml holds tool rules on `patterns`, with `files`. */
+function ruled(patterns: string[], files: Record<string, unknown> = {}, effect = "deny"): string {
+  return makeCompany({ "rules.yaml": { rules: patterns.map((pattern) => ({ effect, kind: "tool", pattern })) }, ...files })
+}
+
+test("a rule may name a flow by its file in the repo, also through a link inside it", async () => {
+  const root = ruled(
+    ["flow shared/flows/chat.yaml", "flow ./shared/flows/echo.yaml", "flow top.yaml", "flow shared/flows/linked.yaml", "flow shared/flows/old.yml"],
+    { "shared/flows/echo.yaml": CHILD, "shared/flows/old.yml": CHILD, "top.yaml": CHILD },
+  )
+  fs.symlinkSync("../../top.yaml", path.join(root, "shared/flows/linked.yaml"))
+  expect((await lint(loadRepo(root))).filter((issue) => issue.path === "rules.yaml")).toEqual([])
+})
+
+test.each(["deny", "ask", "allow"])("a rule whose flow file isn't a file of the repo fails lint: %s", async (effect) => {
+  const outside = path.join(tempDir(), "outside.yaml")
+  fs.writeFileSync(outside, CHILD)
+  const bad = [
+    "flow shared/flows/gone.yaml", "flow gone.yml", "flow shared/flows", "flow shared/flows/echo", "flow shared/flows/out.yaml",
+    "flow shared/flows/nowhere.yaml", "flow ../outside.yaml", `flow ${outside}`, "flow shared/flows/*",
+    // A file rule names the whole file, so nothing follows the path.
+    "flow shared/flows/echo.yaml quote", "flow shared/flows/echo.yaml *",
+  ]
+  const root = ruled(["flow shared/flows/echo.yaml", ...bad], { "shared/flows/echo.yaml": CHILD }, effect)
+  fs.symlinkSync(outside, path.join(root, "shared/flows/out.yaml"))
+  fs.symlinkSync("nowhere-else.yaml", path.join(root, "shared/flows/nowhere.yaml"))
+  const found = await withCode(root, "rules.flow_file")
+  expect(found.map((i) => [i.path, i.message.split(":")[0], i.severity])).toEqual(
+    bad.map((_, i) => ["rules.yaml", `rule ${i + 2}`, "error"]),
+  )
+  // The message names no path outside the repo.
+  expect(JSON.stringify(found)).not.toContain(outside)
+})
+
+test("a person's rules file is checked for its flow files too", async () => {
+  const rules = [{ effect: "deny", kind: "tool", pattern: "flow shared/flows/gone.yaml" }]
+  const found = await withCode(makeCompany({ "people/minh/rules.yaml": { rules } }), "rules.flow_file")
+  expect(found.map((i) => [i.path, i.severity])).toEqual([["people/minh/rules.yaml", "error"]])
+})
+
+test("only a tool rule on a flow names a file: a command's pattern or another tool's may hold a path", async () => {
+  const rules = [
+    { effect: "deny", kind: "command", pattern: "flow shared/flows/gone.yaml" },
+    { effect: "deny", kind: "tool", pattern: "mcp files read/gone.yaml" },
+    { effect: "deny", kind: "tool", pattern: "flow deploy" },
+    { effect: "deny", kind: "tool", pattern: "flow billing quote" },
+    { effect: "deny", kind: "tool", pattern: "flow *" },
+  ]
+  expect(await withCode(makeCompany({ "rules.yaml": { rules } }), "rules.flow_file")).toEqual([])
+})
+
+// A rule's word with a / or ending .yaml or .yml is a file, so no flow an employee is granted may go by such a name.
+test.each(["ops/echo", "echo.yaml", "echo.yml"])("a flow granted by a name that reads as a file, %s, fails lint", async (name) => {
+  const chat = (grant: string, uses = "", defs = "") =>
+    `id: chat\nname: chat\n${uses}${defs}nodes:\n  reply:\n    kind: agent\n    tools: ["${grant}"]\n    prompt: hi\n`
+    + "    output: !str\noutput: ${reply.output}\n"
+  const body = CHILD.slice(CHILD.indexOf("input:")).replaceAll(/^(?=.)/gm, "    ")
+  const library = `id: lib\nname: lib\ndefs:\n  "${name}":\n    description: Say it back.\n${body}`
+  const flows = {
+    "an imported file": chat(name, `uses:\n  "${name}": ./echo\n`),
+    "a def": chat(name, "", `defs:\n  "${name}":\n    description: Say it back.\n${body}`),
+    "a library's def": chat("lib", "uses:\n  lib: ./lib\n"),
+  }
+  for (const [what, flow] of Object.entries(flows)) {
+    const files = { "shared/flows/chat.yaml": flow, "shared/flows/echo.yaml": CHILD.replace("input:", "description: Say it back.\ninput:"), "shared/flows/lib.yaml": library }
+    const [issue] = await withCode(makeCompany(files), "person.flow_invalid")
+    expect([what, issue?.message]).toEqual([what, expect.stringContaining(name)])
+    // The same flow under a plain name loads, so its name is what's refused.
+    const plain = Object.fromEntries(Object.entries(files).map(([rel, text]) => [rel, text.replaceAll(`"${name}"`, '"plain"')]))
+    expect([what, await withCode(makeCompany(plain), "person.flow_invalid")]).toEqual([what, []])
+  }
+})
+
 test("a flow that grants a tool whose name holds a space, which no rule could name, fails lint", async () => {
   const flow =
     "id: chat\nname: chat\ndefs:\n  my tool:\n    description: Shout.\n    input:\n      text: !str\n" +

@@ -144,6 +144,17 @@ export function outsideRoot(root: string, resolved: string): boolean {
   return rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)
 }
 
+/** The repo path of file `file`, read from folder `root`: its real path from `root`'s, so every link, and every spelling
+ *  where the file system ignores case, of one file gives one path. Null for what is no file inside `root`. */
+export function repoFile(root: string, file: string): string | null {
+  try {
+    const [top, real] = [fs.realpathSync.native(root), fs.realpathSync.native(path.resolve(root, file))]
+    return outsideRoot(top, real) || !fs.statSync(real).isFile() ? null : path.relative(top, real)
+  } catch {
+    return null
+  }
+}
+
 /** A Node system error's errno code, such as `ENOENT`; undefined for anything else thrown. */
 export function errno(error: unknown): string | undefined {
   const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined
@@ -247,19 +258,33 @@ function reachedModules(flow: ComposedFlow, shown: string): UsedModule[] | null 
 /** The prefix of a filling's `template:` ref among the refs Yian records of a flow file (`FlowSourceFile.refs`). */
 const TEMPLATE_REF = "template:"
 
+/** The keys in `flow.source` of the files `flow` is written in: its root file, then the template each fills in turn, the
+ *  last one filling none. None when it has no source, or its chain of fillings doesn't end. */
+function writtenKeys(flow: ComposedFlow): string[] {
+  const source = flow.source
+  if (source === null) return []
+  const keys = [source.root]
+  while (keys.length <= Object.keys(source.files).length) {
+    const refs = source.files[keys.at(-1)!]?.refs ?? {}
+    const ref = Object.keys(refs).find((name) => name.startsWith(TEMPLATE_REF))
+    if (ref === undefined) return keys
+    keys.push(refs[ref]!)
+  }
+  return []
+}
+
 /** The key in `flow.source` of the flow template at the end of `flow`'s chain of fillings, or null when `flow` is no
  *  filling (its root file names no `template:`) or has no source. */
 function templateKey(flow: ComposedFlow): string | null {
-  const source = flow.source
-  if (source === null) return null
-  let key = source.root
-  for (let depth = 0; depth <= Object.keys(source.files).length; depth += 1) {
-    const refs = source.files[key]?.refs ?? {}
-    const ref = Object.keys(refs).find((name) => name.startsWith(TEMPLATE_REF))
-    if (ref === undefined) return key === source.root ? null : key
-    key = refs[ref]!
-  }
-  return null
+  const keys = writtenKeys(flow)
+  return keys.length > 1 ? keys.at(-1)! : null
+}
+
+/** The files `flow`, loaded from inside `root`, is written in, by repo path (`repoFile`): its own, and for a filling
+ *  each flow template it fills in turn; null for one that can't be told. */
+export function writtenFiles(flow: ComposedFlow, root: string): (string | null)[] {
+  const keys = writtenKeys(flow)
+  return keys.length === 0 ? [null] : keys.map((key) => repoFile(root, path.resolve(flow.source!.dir, key)))
 }
 
 /** The id of `flow` when it is a filling, a flow file that fills a flow template's holes, which Yian loaded as the
