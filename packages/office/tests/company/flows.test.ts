@@ -377,6 +377,17 @@ test("a flow loads under the YIAN_* values given, never under the process's own"
   expect([result.status, result.error]).toEqual([0, null])
 })
 
+test("a flow file whose real name yian keeps for itself is refused, whichever link leads to it", async () => {
+  for (const name of ["<flow>", "<fill>", "echo~2"]) {
+    const root = makeCompany({ "shared/flows/chat.yaml": parentFlow("echo"), [`shared/flows/${name}`]: CHILD })
+    fs.symlinkSync(name, path.join(root, "shared/flows/echo.yaml"))
+    for (const file of ["chat.yaml", "echo.yaml"]) {
+      await expect(loadConfined(root, path.join(root, "shared/flows", file)), `${name} by ${file}`)
+        .rejects.toThrow(/is a name yian reserves; rename the file/)
+    }
+  }
+})
+
 test("a flow the office can't open is the flow's fault when it would stay so, and the system's when it may pass", async () => {
   const root = makeCompany({ "shared/flows/chat.yaml": parentFlow("echo"), "shared/flows/echo.yaml": CHILD })
   const child = path.join(root, "shared/flows/echo.yaml")

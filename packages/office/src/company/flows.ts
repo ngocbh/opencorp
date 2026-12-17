@@ -24,6 +24,9 @@ type LoadOptions = Required<Pick<NonNullable<Parameters<typeof loadFlow>[1]>, "m
 /** No `YIAN_*` values: those of the process that looks at a flow never change what the flow means. */
 const NO_ENV = () => undefined
 
+/** The name Yian's run records give a flow's text that has none. */
+const UNNAMED = "<flow>"
+
 /** A flow, or one of its `uses:` children, resolves outside the company repo. */
 export class FlowOutsideRepo extends Error {
   override name = "FlowOutsideRepo"
@@ -73,8 +76,9 @@ export function readFault(error: unknown): boolean {
  * @throws {LoadError} For a bad flow (a `uses:` pin its child's version doesn't match, or a child's CODE outside
  *   `root`, among them), and for a child's other problems below.
  * @throws {RangeError} For a reference cycle, a `uses:` ref with a NUL, a flow
- *   that is missing, can't be opened (an `UnopenedFile`, named by its errno only), isn't a regular file or is over
- *   `MAX_FLOW_FILE` bytes, or a flow that sets `system.paths` or whose YAML the office can't check for it.
+ *   that is missing, can't be opened (an `UnopenedFile`, named by its errno only), isn't a regular file, is over
+ *   `MAX_FLOW_FILE` bytes or has the real name `<flow>`, or a flow that sets `system.paths` or whose YAML the office
+ *   can't check for it.
  * @throws {TypeError} For a flow that isn't UTF-8 text.
  * @throws {Error} A system error for a read that fails after the open. `readFault` tells the errors that may pass.
  *
@@ -447,6 +451,8 @@ async function load(
   const resolved = resolvePath(file)
   const shown = path.relative(root, resolved) // messages show repo-relative paths
   if (outsideRoot(root, resolved)) throw new FlowOutsideRepo(`${shown} is outside the company repo`)
+  // Yian refuses the other names it keeps itself; this one it takes for a text without a name.
+  if (path.basename(resolved) === UNNAMED) throw new RangeError(`"${UNNAMED}" is a name yian reserves; rename the file`)
   if (loading.has(resolved)) throw new RangeError(`flow-reference cycle at ${shown}`)
   const cached = loaded.get(resolved)
   if (cached !== undefined) return cached
