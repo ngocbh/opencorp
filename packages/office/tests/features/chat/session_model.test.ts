@@ -1619,6 +1619,7 @@ test("the note of a chat that waits for a provider its flow writes", () => {
     providerNote("c", "vllm"),
     providerNote("c", "vllm", { removed: true }),
     providerNote("env:HOSTED_VLLM_API_KEY", "vllm", { removed: true }),
+    providerNote("env:", "vllm", { removed: true }),
     providerNote("c", "vllm", { only: true }),
   ]).toEqual([
     `${runsOnly} connection 'c' is another provider's. ${back} ${pick} ${change}`,
@@ -1626,8 +1627,9 @@ test("the note of a chat that waits for a provider its flow writes", () => {
     `${runsOnly} connection 'c' isn't on this office. ${back} ${change}`,
     `${runsOnly} this office has no login it can use. A default login for vllm helps, unless the flow asks for a key ` +
       `from the environment: no run gets one. ${change}`,
+    `${runsOnly} this office has no login it can use. The chat goes on once there is a default login for vllm. ${change}`,
     `${runsOnly} it may use only this chat's own connection, 'c'. The chat goes on once 'c' is the default login for ` +
-      `vllm, unless the flow names another connection. ${change}`,
+      `vllm. ${change}`,
   ])
 })
 

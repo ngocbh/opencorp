@@ -492,19 +492,23 @@ export function stuckNote(name: string): string {
 
 /** The note of a chat whose flow writes `provider` itself for an agent on connection `name`, which was `removed` or is
  *  another provider's. With `picks`, a `/model` pick may move that agent. With `only`, it asks for the provider's
- *  default login, and may use none but the chat's own, `name`. Yian asks for a `name` from the environment when the
- *  provider has no default login, or when the flow names one itself, and doesn't say which. */
+ *  default login, and may use none but the chat's own, `name`. A `name` of `env:` alone says that the provider has no
+ *  default login; a reply asks for a key from the environment then too, or when the flow names one itself, and Yian
+ *  doesn't say which. */
 export function providerNote(name: string, provider: string, { picks = false, removed = false, only = false } = {}) {
   const now = removed ? "isn't on this office" : "is another provider's"
   const pick = `You can also try another ${provider} connection with /model: that ends the reply, so send a new message`
   const own = [
     `it may use only this chat's own connection, '${name}'`,
-    `The chat goes on once '${name}' is the default login for ${provider}, unless the flow names another connection.`,
+    `The chat goes on once '${name}' is the default login for ${provider}.`,
   ]
   const [why, ...helps] = only ? own : name.startsWith("env:")
     ? [
         "this office has no login it can use",
-        `A default login for ${provider} helps, unless the flow asks for a key from the environment: no run gets one.`,
+        name === "env:"
+          ? `The chat goes on once there is a default login for ${provider}.`
+          : `A default login for ${provider} helps, unless the flow asks for a key from the environment: ` +
+            "no run gets one.",
       ]
     : [
         `connection '${name}' ${now}`,
@@ -518,6 +522,14 @@ export function providerNote(name: string, provider: string, { picks = false, re
 /** What a chat that failed says once its flow `flow` doesn't load, after yian's words for why: a new chat fails too. */
 function unloadedHint(flow: string): string {
   return `Its flow ${path.normalize(flow)} doesn't load: \`opencorp doctor\` says why. Start a new chat once it does.`
+}
+
+/** What a chat on connection `own` that failed says when its flow names connection `name` for an agent, which no run of
+ *  it may use (`#foreign`), after yian's words for why. */
+function foreignHint(name: string, own: string): string {
+  const change = "take that agent's `connection:` out of the flow and start a new chat."
+  if (name.startsWith("env:")) return `No run gets a key from the environment: ${change}`
+  return `This chat runs on '${own}': start a new chat on '${name}', or ${change}`
 }
 
 /** The note of an SOP thread, or an ask thread (`ask`), whose connection `name` was `removed`, or holds another login
@@ -2888,10 +2900,10 @@ export class SessionActor implements LiveCalls {
         this.#markLost(runId)
       }
       const before = session.run_ids.slice(0, -1)
+      const replaces = before.length > 0
+      // What the run before left open ends once a fresh run has started (`#staleReplaced`).
       const last = before.findLastIndex((id) => fs.existsSync(this.#logOf(id)))
-      const replaces = last >= 0
-      // What that run left open ends once a fresh run has started (`#staleReplaced`).
-      if (!lost && replaces) this.#replaced = before.slice(last)
+      if (!lost) this.#replaced = before.slice(Math.max(last, 0))
       if (ending) await this.#end(session, false)
       // The office stopped as it replaced the run before: another fresh run takes over what that one left.
       else if (!lost && replaces && !this.#hushed) await this.#spawnQuietly("advance")
@@ -6000,7 +6012,9 @@ export class SessionActor implements LiveCalls {
       // An error frame isn't how yian ended the run, so the office records why.
       const why = status === "error" ? (started ? WORKER_STOPPED : this.#cantStartWhy()) : null
       const unloaded = status === "error" && !started && !this.#thread && this.#spec?.shape === null
-      this.#finish("failed", outcome, why, run, { hint: unloaded ? unloadedHint(this.#spec!.flow) : null })
+      const foreign = status === "error" ? this.#foreign(run, outcome!) : null
+      const hint = foreign === null ? null : foreignHint(foreign, this.#ranOn(run.runId))
+      this.#finish("failed", outcome, why, run, { hint: unloaded ? unloadedHint(this.#spec!.flow) : hint })
     }
     // A run call that goes on in another kept the slot; at a rest it goes to the next thread that waits.
     this.#restSlot()
@@ -6101,17 +6115,14 @@ export class SessionActor implements LiveCalls {
   }
 
   /** The note of a chat whose fresh `run` was refused its start for a connection an agent of its flow asks for (its
-   *  worker's `outcome`). Null when no login that comes back would let it start, and for a first run, which has nothing
-   *  to wait with. */
+   *  worker's `outcome`). Null when no login that comes back would let it start (`#foreign`), and for the chat's first
+   *  run, which has nothing to wait with. */
   async #refusedNote(run: WorkerRun, outcome: Frame): Promise<string | null> {
     const refused = outcome.start_refused
-    if (run.seed === null || !isFields(refused)) return null
-    // Null asks for a default that names none, as the environment's, which no run gets.
+    if (this.#session().run_ids.length === 1 || !isFields(refused)) return null
+    if (this.#foreign(run, outcome) !== null) return null
     const name = String(refused.connection ?? "env:")
-    if (typeof refused.written_provider !== "string") {
-      const mayUse = name === this.#ranOn(run.runId) || this.#choice === "connection"
-      return mayUse && !name.startsWith("env:") ? goneNote(name, null) : null
-    }
+    if (typeof refused.written_provider !== "string") return name === "env:" ? null : goneNote(name, null)
     try {
       const removed = !(await this.#allowed()).includes(name)
       return (await this.#ownProvider(run, { ...refused, connection: name }, removed)) ?? unusableNote()
@@ -6119,6 +6130,18 @@ export class SessionActor implements LiveCalls {
       if (!(error instanceof ProviderError)) throw error
       return unusableNote()
     }
+  }
+
+  /** The connection that chat `run` was refused its start for (its worker's `outcome`) when its flow names it for an
+   *  agent and no login helps: a key from the environment, or, in a flow that takes no pick, another than the chat's
+   *  own. Else null. */
+  #foreign(run: WorkerRun, outcome: Frame): string | null {
+    const refused = outcome.start_refused
+    // Null is the default of the provider the agent asks for.
+    if (this.#thread || !isFields(refused) || typeof refused.connection !== "string") return null
+    const name = refused.connection
+    const mayUse = this.#choice === "connection" || name === this.#ranOn(run.runId)
+    return mayUse && !name.startsWith("env:") ? null : name
   }
 
   /** Fresh `run` was refused its start, before it had a log: the chat pauses with `note`, and each try again is another

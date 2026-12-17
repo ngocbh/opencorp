@@ -446,6 +446,7 @@ test.each([
   ["only a provider", CHAT_FILES, ["provider: vllm"], providerNote("env:", "vllm")],
   ["only a provider, and takes no pick", MODELLESS, ["provider: vllm"], providerNote(OFFICE, "vllm", { only: true })],
   ["a login it may not use", MODELLESS, ["connection: second"], null],
+  ["a login it may not use and its provider", MODELLESS, ["connection: second", "provider: vllm"], null],
 ])("after a failed reply, a chat whose flow names %s waits for what can come back, else fails", async (_what, files, lines, note) => {
   const compact = "shared/flows/compact_history.yaml"
   const flows = { ...files, [compact]: writes(files[compact]!, "kind: agent", [...lines, "model: stub-2"]) }
@@ -463,7 +464,11 @@ test.each([
   fake.release()
   if (note === null) {
     await waitFor(() => status(h, sid) === "failed", { what: "the failure" })
-    expect(errors(h, sid).at(-1)).toContain("asks for the connection 'second'; a run may use only its own connection, 'office'")
+    expect(errors(h, sid).at(-1)).toContain(
+      "asks for the connection 'second'; a run may use only its own connection, 'office'). This chat runs on 'office': " +
+        "start a new chat on 'second', or take that agent's `connection:` out of the flow and start a new chat.",
+    )
+    expect(session(h, sid).run_ids.length).toBe(2)
     return
   }
   await paused(h, sid, note)
@@ -476,6 +481,18 @@ test.each([
   await rests(h, sid)
   expect(read(fake, ["first-text", "second-text", "third-text"])).toEqual([1, 1, 1])
   expect([fake.requests().length, errors(h, sid).slice(1)]).toEqual([3, [note, note]])
+})
+
+test("a chat whose run before lost its log waits too when its fresh run can't start, over an office restart as well", async () => {
+  const { fake, h, sid } = await refused()
+  // As if the log had gone before that start: the fresh run has no history to take over.
+  fs.rmSync(path.join(h.office.paths.runs, session(h, sid).run_ids[0]!, "log.jsonl"))
+  expect(await h.harness.prompt(sid, "third-text")).toBe("queued")
+  await refusedAgain(h, sid, () => relogin(h, fake))
+  await refusedAgain(h, sid, () => reopened(h))
+  await resave(h, fake)
+  await waitFor(() => read(fake, ["third-text"])[0] === 1, { what: "the reply" })
+  await rests(h, sid)
 })
 
 test("a chat whose first run can't start fails, as it has nothing to wait with", async () => {
