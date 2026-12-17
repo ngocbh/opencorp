@@ -52,7 +52,8 @@ type Fake = Awaited<ReturnType<typeof fakeLlm>>
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const IMAGE = { bytes: Buffer.from(PNG, "base64"), mime: "image/png" as const, name: "shot.png" }
-const CUT = "[this turn failed or was cut off here]"
+const FAILED = "[this turn failed here]"
+const CUT = "[this turn was cut off here]"
 const KEPT = 'Your message is kept: send any message, such as "go on", to try again.'
 const LEFT_OUT = "What you sent since the last reply was left out: change it, or send it again."
 const THREE_TRIES = "After three failed tries, what you sent since the last reply was left out: change it, or send it again."
@@ -354,7 +355,7 @@ test("what a reply did before it failed is read by the next one, and shows once,
   await actor.prompt("go on")
   await waitFor(() => fake.requests().length === 3, { what: "the reply" })
   await rests(h, actor, sid)
-  expect(read(fake, ["rome", "Looking.", CUT, "go on"])).toEqual([1, 1, 1, 1])
+  expect(read(fake, ["rome", "Looking.", FAILED, "go on"])).toEqual([1, 1, 1, 1])
   expect(await shown(h, sid)).toEqual([...before, [CEO, "go on"], [null, "Here."]])
 })
 

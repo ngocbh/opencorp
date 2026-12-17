@@ -1218,7 +1218,7 @@ async function runJob(
   }
   // Told here, so the office says what the fresh run does: only a worker reads a history back.
   const failed = result.status === "failed" && MAIN_CHAT.turnWorks([result.failure?.nodeId ?? ""])
-  const seeded = failed ? await readSeed(log, job.pin, { steps: false }) : null
+  const seeded = failed ? await readSeed(log, job.pin) : null
   return {
     status: result.status,
     run_id: result.runId,

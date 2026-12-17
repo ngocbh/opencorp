@@ -3,7 +3,7 @@ import {
   cancel,
   checkConversation,
   DeliveryRefused,
-  endedByInterrupt,
+  endedByFailure,
   type FoldedRun,
   foldRunLog,
   inspectRun,
@@ -11,6 +11,7 @@ import {
   type Message,
   nodeView,
   PoolCommitRecord,
+  type RunInspection,
   type RunLogEntry,
   unfinishedMessages,
 } from "@ngocbh/yian/run"
@@ -24,9 +25,10 @@ import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
 /** What a fresh run takes from the run it replaces. */
 export interface Seeded {
   readonly summary: string
-  /** The kept turns, one list of messages each; one trailing empty turn dropped. The last one is a turn cut off with the
-   *  run: what its take read, then what its reply did, ending with yian's note of it; or only what it had read, when
-   *  that is kept and isn't in `unread`. It waits for the next message. */
+  /** The kept turns, one list of messages each; one trailing empty turn dropped. The last one is a turn that failed or
+   *  was cut off with the run: what its take read, then what its reply did; or, when that did nothing yet, only what is
+   *  kept of what it had read and isn't in `unread`. It ends with yian's note of which it was, but for a turn cut off
+   *  before its reply started, and waits for the next message. */
   readonly history: Message[][]
   /** The replaced run's sends its agent hasn't read (`unreadSends`), each with its key, so a shell's note stays the
    *  shell's, the notes it owed (`owed`), and what a turn cut off with the run had read, when the fresh run is to
@@ -54,8 +56,8 @@ const HARMLESS_FAILURES: ReadonlySet<unknown> = new Set([
 ])
 
 /** The failed reply in a row that leaves out what was sent since the last one that didn't fail, whatever its code: a
- *  provider may give a code above for a message it refuses. So fewer turns than this are ever kept unanswered, and
- *  a fold leaves the last four alone (`keep` of `compact_history.yaml`): raise this past that, and it folds one away. */
+ *  provider may give a code above for a message it refuses. One cut off, or stopped by Esc, isn't counted. A fold leaves
+ *  the last four turns alone (`keep` of `compact_history.yaml`): raise this past that, and it folds a failed one away. */
 const MAX_TRIES = 3
 
 /**
@@ -73,11 +75,12 @@ const MAX_TRIES = 3
  * row, any message no reply has answered may be why: they are left out, and so are the history's turns since the last
  * one a model replied in (`leftOut` says why). Only that an SOP thread ended stays, without its result (`results`).
  *
- * That turn keeps what its reply did before it was cut off too, so the next reply doesn't do it again: its words, its
- * tool calls and their results, and what it read meanwhile, until the turn is left out. The fresh run still answers
- * that turn's messages by itself with `answer`: they come again after yian's note that the turn was cut off. A reply
- * that had finished answered its messages, so none goes again. Without `steps` the reply isn't read, for a caller that
- * asks only what is left out. One that can't be read is worth a stderr line, and only its messages are kept then.
+ * That turn keeps what its reply did before it failed or was cut off too, so the next reply doesn't do it again: its
+ * words, its tool calls and their results, and what it read meanwhile, until the turn is left out. Yian's note at its
+ * end says which it was, and only a turn that ends with the one for a failure (`endedByFailure`) is a failed try. The
+ * fresh run still answers that turn's messages by itself with `answer`: they come again after that note. A reply that
+ * had finished answered its messages, so none goes again. One that can't be read is worth a stderr line, and only its
+ * messages are kept then.
  *
  * Never rejects: a failed fold seeds `""` and `[]`, with the error's type in `error`, and still reads the sends from the
  * records; a log that can't be read gives none.
@@ -85,12 +88,7 @@ const MAX_TRIES = 3
 export async function readSeed(
   log: string,
   codeRoot: string,
-  {
-    quiet = false,
-    cut = "keep",
-    without,
-    steps = true,
-  }: { quiet?: boolean; steps?: boolean } & Partial<Pick<Seed, "cut" | "without">> = {},
+  { quiet = false, cut = "keep", without }: { quiet?: boolean } & Partial<Pick<Seed, "cut" | "without">> = {},
 ): Promise<Seeded> {
   let entries: RunLogEntry[] | null = null
   let seeded: Omit<Seeded, "unread" | "leftOut" | "results">
@@ -111,16 +109,18 @@ export async function readSeed(
     unread = quiet ? moves.map(quieted) : moves
     let { history } = seeded
     const before = [...history.flat(), ...took]
-    const did = steps && reply !== null ? await replyDid(log, reply, codeRoot, before) : []
+    const did = reply === null ? [] : await replyDid(log, reply, codeRoot, before)
     const answered = history.findLastIndex(replied) + 1
     const open = history.slice(answered)
     // Its messages can't be why the run ended, as whatever did came after the answer.
     const over = reply?.done === true && did.length > 0
+    let turn = kept.map(({ message }) => message)
+    // An unfinished reply's last message is yian's note: one alone says that the reply did nothing yet.
+    if (over || did.length > 1) turn = [...took, ...did]
+    else if (kept.length > 0) turn.push(...(did.length > 0 ? did : await failedNote(log, run, codeRoot)))
     if (!over && run.status === "failed") {
-      // A reply that Esc stopped didn't fail, and a turn that says an end with its result left out was no try. One cut
-      // off with its run is a try: yian's note doesn't tell it from one that failed.
-      const tried = open.filter((turn) => !endedByInterrupt(turn) && !turn.every(toldEnd))
-      const tries = tried.length + (kept.length > 0 ? 1 : 0)
+      // A reply to a background call's note alone has no message to leave out.
+      const tries = open.filter(endedByFailure).length + (kept.length > 0 && endedByFailure(turn) ? 1 : 0)
       leftOut = tries >= MAX_TRIES ? "tries" : HARMLESS_FAILURES.has(run.failure?.code) ? null : "fault"
     } else if (!over && cut === "drop") leftOut = "fault"
     if (leftOut !== null) {
@@ -134,8 +134,7 @@ export async function readSeed(
       if (threads.length > 0) results = { threads, alone: !said }
       history = [...history.slice(0, answered), ...(ends.length > 0 ? [ends.map(({ message }) => message)] : [])]
     }
-    else if (did.length > 0) history = [...history, [...took, ...did]]
-    else if (kept.length > 0) history = [...history, kept.map(({ message }) => message)]
+    else if (turn.length > 0) history = [...history, turn]
     seeded = { ...seeded, history }
   } catch {
     // An unreadable log moves nothing; the fresh run starts all the same.
@@ -144,8 +143,8 @@ export async function readSeed(
 }
 
 /** What `reply` of the run logged at `log` did, as messages that go after `before`: all it added once it had finished,
- *  else what it did until it was cut off, with yian's note of that last. None when it did nothing, or, with one stderr
- *  line, when that can't be read or isn't a conversation after `before`. */
+ *  else what it did until it failed or was cut off, with yian's note of which last. None, with one stderr line, when
+ *  that can't be read or isn't a conversation after `before`. */
 async function replyDid(
   log: string,
   { nodeId, attempt, done }: TurnReply,
@@ -167,6 +166,19 @@ async function replyDid(
   }
 }
 
+/** Yian's note that a turn failed, for one that `run`, logged at `log`, failed in with no reply to read it from, such as
+ *  in the summary of the older turns: the note of the agent that failed. None when the run didn't fail, or a node that
+ *  is no agent did, whose failure always leaves the turn out. */
+async function failedNote(log: string, run: RunInspection, codeRoot: string): Promise<Message[]> {
+  const nodeId = run.failure?.nodeId
+  if (run.status !== "failed" || nodeId == null) return []
+  try {
+    return ((await unfinishedMessages(log, nodeId, { codeRoot })) ?? []).slice(-1) as Message[]
+  } catch {
+    return []
+  }
+}
+
 /** Whether a person sent `message`, of a history, which doesn't say who did. Yian's own, such as an Esc's, has no
  *  author; a background call's note and an SOP thread's question start with the name they are signed with. */
 function fromPerson(message: Message): boolean {
@@ -174,11 +186,6 @@ function fromPerson(message: Message): boolean {
   const text = parts[0]?.type === "text" ? parts[0].text : ""
   const signed = [`${author} (handle \``, `The SOP thread ${author} (`].some((head) => text.startsWith(head))
   return Boolean(author) && !actionOnly(message) && !signed
-}
-
-/** Whether `message` is an SOP thread's end whose result was left out before. */
-function toldEnd(message: Message): boolean {
-  return shortEnd(message)?.cut === false
 }
 
 /** `readSeed`'s `summary` and `history`, from the folded `records`; throws what keeps them from being seeded. */
