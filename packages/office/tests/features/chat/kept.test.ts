@@ -3,6 +3,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { send } from "@ngocbh/yian/run"
 import {
   nothingHeld,
   readHeld,
@@ -885,7 +886,7 @@ test.each([
   const folder = h.office.paths.sessionDir(sid)
   await first.interrupt()
   expect([readNotesHeld(folder), readUntoldEsc(folder)]).toEqual([true, null])
-  if (untold) writeNotesHeld(folder, true, { run_id: session(h, sid).run_ids.at(-1)!, by: null, seen: null })
+  if (untold) writeNotesHeld(folder, true, { run_id: session(h, sid).run_ids.at(-1)!, by: null, seen: null, due: false })
   const actor = await reopen(h, first)
   await actor.restore()
   await rests(h, actor, sid)
@@ -893,6 +894,36 @@ test.each([
   await waitFor(() => fake.requests().length === 2, { what: "the reply" })
   await rests(h, actor, sid)
   expect((await shown(h, sid)).at(-1)).toEqual([null, "Here."])
+})
+
+test.each([
+  ["stays stopped", "messages", true],
+  ["goes on when the message was queued", "queued", true],
+  ["goes on when the message was sent after the Esc", "messages", false],
+])("the reply to a message its run never read, the office killed right after an Esc, %s", async (_what, inbox, due) => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor: first, sid } = await startActor(h)
+  fake.script({ content: "Hi." }, { content: "Here." }, { content: "More." })
+  await first.prompt("rome")
+  await waitFor(() => fake.requests().length === 1, { what: "the first reply" })
+  await rests(h, first, sid)
+  const seen = (await h.harness.messages(sid)).at(-1)!.id
+  const actor = await reopen(h, first)
+  // As the kill left it: the message reached the run as its last run call ended, and no run call has the Esc.
+  const event = { role: "user", author: CEO, parts: [{ type: "text", text: "oslo" }] }
+  await send(runLog(h, sid), inbox, event, { by: { kind: "user", name: CEO } })
+  writeNotesHeld(h.office.paths.sessionDir(sid), true, { run_id: session(h, sid).run_ids.at(-1)!, by: CEO, seen, due })
+  await actor.restore()
+  const replies = inbox === "queued" || !due ? 1 : 0
+  await waitFor(async () => (await shown(h, sid)).length === 4, { what: "the turn's end" })
+  await rests(h, actor, sid)
+  expect((await shown(h, sid)).slice(2)).toEqual([[CEO, "oslo"], [null, replies === 1 ? "Here." : "[interrupted]"]])
+  expect([fake.requests().length, readUntoldEsc(h.office.paths.sessionDir(sid))]).toEqual([1 + replies, null])
+  await actor.prompt("go on")
+  await waitFor(() => fake.requests().length === 2 + replies, { what: "the next reply" })
+  await rests(h, actor, sid)
+  expect(errors(h, sid)).toEqual([])
 })
 
 test("the turn after one Esc stopped goes on when the office is killed as it is at work", async () => {
