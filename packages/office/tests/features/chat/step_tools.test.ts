@@ -20,14 +20,15 @@ const def = (name: string, nodes: string, output: string) =>
 /** A `kind` node `id` that calls `call` to write a file named by `file`, with what else it holds in `more`. */
 const writes = (id: string, kind: string, call: string, file: string, more = "") =>
   `      ${id}:\n        kind: ${kind}\n${more}        call: ${call}\n        input:\n          path: ${file}\n          content: hi\n`
+/** A granted flow def `name` whose step calls the flow `called` with what it is given. */
+const calling = (name: string, called: string) =>
+  def(name, `      w:\n        kind: call\n        call: ${called}\n        input:\n          name: \${input.name}\n`, "${w.output}")
 
 /** The flows the chat's agent is granted, by how each one's steps reach the workspace's `write_file`: each writes a file
  *  of the name it is given. */
 const FLOWS = {
   direct: def("direct", writes("w", "call", "{workspace: write_file}", "${input.name}"), "${w.output}"),
-  nested: def(
-    "nested", "      w:\n        kind: call\n        call: direct\n        input:\n          name: ${input.name}\n", "${w.output}",
-  ),
+  nested: calling("nested", "direct"),
   mapped: def(
     "mapped", writes("w", "map", "{workspace: write_file}", "${item}", "        over: ${[input.name]}\n"), "done",
   ),
@@ -51,19 +52,24 @@ const AGAIN =
   + writes("w", "call", "{workspace: write_file}", "${input.name}")
   + "    output:\n      n: ${input.n + 1}\n"
 
-/** The template's chat flow, its agent granted the flow defs `defs` by `names` too. */
-function granting(names: readonly string[], defs: string): string {
+/** The template's chat flow, its agent granted the flow defs `defs` by `names` too, with `uses` among its `uses:`. */
+function granting(names: readonly string[], defs: string, uses = ""): string {
   const tools = "tools: [toolbox, workspace, terminal, codex, claude, company, sop"
-  const flow = CHAT_FLOW.replace("\ndefs:\n", `\ndefs:\n${defs}`).replace(`${tools}]`, `${tools}, ${names.join(", ")}]`)
+  const flow = CHAT_FLOW.replace("\ndefs:\n", `\ndefs:\n${defs}`).replace("\nuses:\n", `\nuses:\n${uses}`)
+    .replace(`${tools}]`, `${tools}, ${names.join(", ")}]`)
   expect(flow).toContain(`${names.join(", ")}]`)
+  expect(flow).toContain(`\nuses:\n${uses}`)
   return flow
 }
 
 /** A session of minh's in `mode`, idle at its first turn, whose chat flow is `flow`, under tool `rules` (`[effect,
- *  pattern]`) in the company's rules.yaml. */
-async function chat(fake: Awaited<ReturnType<typeof fakeLlm>>, mode: Mode, flow: string, rules: [string, string][] = []) {
+ *  pattern]`) in the company's rules.yaml, with `files` beside them. */
+async function chat(
+  fake: Awaited<ReturnType<typeof fakeLlm>>, mode: Mode, flow: string, rules: [string, string][] = [],
+  files: Record<string, string> = {},
+) {
   const file = stringify({ rules: rules.map(([effect, pattern]) => ({ effect, kind: "tool", pattern })) })
-  const o = await chatOffice(fake, { files: { "shared/flows/chat.yaml": flow, "rules.yaml": file } })
+  const o = await chatOffice(fake, { files: { "shared/flows/chat.yaml": flow, "rules.yaml": file, ...files } })
   const sid = await newSession(o, { openedBy: CEO })
   const actor = makeActor(o, sid)
   await actor.start()
@@ -114,6 +120,23 @@ test.each([...MODES])("in %s a deny rule on a flow refuses a granted flow whose 
     direct: "Not run: a deny rule: flow direct.",
     nested: "Not run: a deny rule: flow direct, which may name a flow this flow calls.",
   })
+})
+
+/** A flow `deploy` that writes a file: a def, a file of its own, and one of a library with a flow that calls it. */
+const DEPLOY = def("deploy", writes("w", "call", "{workspace: write_file}", "${input.name}"), "${w.output}")
+const DEPLOY_FILE = `id: deploy\nname: deploy\n${DEPLOY.replace(/^.*\n/, "").replaceAll(/^ {4}/gm, "")}`
+const OPS_LIBRARY = `id: ops\nname: ops\ndefs:\n${DEPLOY}${calling("release", "deploy")}`
+
+test.each([
+  ["an imported flow", "flow deploy", "release", granting(["release"], calling("release", "ship"), "  ship: ./deploy\n")],
+  ["a library's flow", "flow ops deploy", "ops_release", granting(["ops"], "", "  ops: ./ops\n")],
+])("a deny rule on a flow refuses a granted flow whose step calls %s", async (_, rule, name, flow) => {
+  const fake = await fakeLlm()
+  fake.script({ tool_calls: [{ name, arguments: { name: "x" } }] }, { content: "Done." })
+  const files = { "shared/flows/deploy.yaml": DEPLOY_FILE, "shared/flows/ops.yaml": OPS_LIBRARY }
+  const c = await chat(fake, "auto", flow, [["deny", rule]], files)
+  expect(await c.replied()).toEqual({ [name]: `Not run: a deny rule: ${rule}, which may name a flow this flow calls.` })
+  expect(c.written()).toEqual([])
 })
 
 /** A granted flow that gives the terminal a command in a new shell and in shell 1, then types a line into it. */
