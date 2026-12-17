@@ -4,6 +4,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { OFFICE } from "@opencorp/protocol"
 import {
   personLeft,
   STARTER_ENDED,
@@ -17,6 +18,7 @@ import {
   askMessage,
   StarterAsks,
 } from "../../../src/features/chat/starter_asks.ts"
+import { reloginNote } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type QuestionRecord, type SessionRecord } from "../../../src/runtime/store/store.ts"
 import type { DeliveryBy } from "../../../src/runtime/worker/job.ts"
@@ -32,6 +34,7 @@ import {
   makeHarness,
   noWorkersLeft,
   replyRunning,
+  resave,
   running,
   status,
   texts,
@@ -345,6 +348,31 @@ test("a starter chat whose turn read the question and ended without an answer ha
   fake.script(done("SQLite", CEO), NOTED)
   await h.harness.answer(q.id, "SQLite", "text", { by: CEO })
   await until(h, thread.id, "ended")
+  await h.harness.end(chat.id)
+})
+
+test("a starter chat whose connection is saved again as it reads the question keeps it, and answers it", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  fake.script({ content: "Hi." }, { ...ASK_STARTER, hold: true })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "hello")
+  await waitFor(() => texts(h, chat.id).includes("Hi.") && !running(h.registry, chat.id), { what: "the chat at rest" })
+  const thread = await consult(h, chat)
+  await fake.waitForRequests(2)
+  const held = h.hold()
+  fake.release()
+  await held.entered
+  const q = await questionOf(h, thread.id)
+  // Its reply is refused, and tried again on the new login.
+  await resave(h, fake)
+  fake.script(...answering(q))
+  held.release()
+  await waitFor(() => texts(h, chat.id).includes("Answered."), { what: "the chat's answer" })
+  expect(h.store.getQuestion(q.id)).toMatchObject({ answer: "Postgres", answered_by: "minh", fallback_note: null })
+  expect(h.store.getSession(chat.id)).toMatchObject({ run_ids: chat.run_ids, model_note: reloginNote(OFFICE) })
+  // The thread's own run stays on the login it started on.
+  await h.harness.end(thread.id)
   await h.harness.end(chat.id)
 })
 

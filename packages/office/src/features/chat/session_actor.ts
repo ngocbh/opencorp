@@ -1787,7 +1787,7 @@ export class SessionActor implements LiveCalls {
       if (this.#thread) {
         // A thread at rest, or whose agents read no steer inbox, has nothing Esc stops: its shells and calls go on.
         const run = this.#run
-        const atWork = run !== null && run.worker !== null && run.outcome === null
+        const atWork = run !== null && run.worker !== null && (run.outcome === null || this.#cut)
         if (!atWork && !this.#agentWaits() && this.#storeWait === null) return []
         if ((await this.#escInboxes(session)).length === 0) return []
       }
@@ -1958,11 +1958,20 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** Whether a reply at work was cut short and waits: for its connections, the session paused or a busy store tried
-   *  again soon (`#storeFault`), or for a raise of the cost cap, its worker having died, though one that only delivers
-   *  may run. */
+  /** Whether the run call ended short of a rest and of the run's end, as on a login it lost, its worker still to exit:
+   *  the run may be tried again. One that only delivered left the run as it was, so a run at rest still is. */
+  get #cut(): boolean {
+    const run = this.#run
+    if (run === null || run.outcome === null) return false
+    if (["waiting", ...ENDING].includes(String(run.outcome.status))) return false
+    return !this.#rested || run.worker?.job.advance !== false
+  }
+
+  /** Whether a reply at work was cut short: its run call just ended (`#cut`), or it waits for its connections, the
+   *  session paused or a busy store tried again soon (`#storeFault`), or for a raise of the cost cap, its worker having
+   *  died, though one that only delivers may run. */
   get #cutShort(): boolean {
-    if (this.#paused !== null || this.#storeWait !== null) return true
+    if (this.#paused !== null || this.#storeWait !== null || this.#cut) return true
     const idle = this.#run === null || this.#run.worker?.job.advance === false
     return idle && !this.#rested && this.#unresumable === null && this.#capped()
   }
@@ -3211,9 +3220,10 @@ export class SessionActor implements LiveCalls {
    * assignee, else the pinned manager), or while it is paused and no run call works (on its approver, who puts the
    * login back or ends it); else busy while a worker is spawned or is sure to be (a re-advance, an approved call the
    * office runs, or a message or an answer held for the next job), or while a worker runs the run and it isn't at its
-   * turn; else idle. A starting session moves to busy only once its reply runs: before, a run that starts is busy
-   * whether or not a turn comes; an SOP thread, once its run has started. An SOP thread that isn't waiting is queued
-   * while it waits for a slot (`#queued`): its start, or what woke it, delivered but not advanced. `writeState` leaves
+   * turn, or was cut short (`#cut`); else idle. A starting session moves to busy only once its reply runs or is
+   * cut short: before, a run that starts is busy whether or not a turn comes; an SOP thread, once its run has started.
+   * An SOP thread that isn't waiting is queued while it waits for a slot (`#queued`): its start, or what woke it,
+   * delivered but not advanced. `writeState` leaves
    * ending and finished sessions alone. The current run is marked started in the same transaction once this actor saw it start. Whether
    * it wrote a state (false for an ending or finished session). Called inside queue jobs. Every command reads the
    * pinned company first, so it throws for missing pins only before any command; tests may call it directly when
@@ -3243,7 +3253,7 @@ export class SessionActor implements LiveCalls {
         this.#approvals.busy ||
         // One answered already that no worker could be given waits for the next run call.
         this.#next.some((p) => wakes(p) && (!p.early || this.#run !== null))
-      const running = spawning || (run !== null && run.outcome === null && !this.#runAtTurn(run))
+      const running = spawning || this.#cut || (run !== null && run.outcome === null && !this.#runAtTurn(run))
       // An SOP thread has no turn to show: it leaves starting once its run has started, and not before.
       const sopStarted = this.#runId !== null && this.#ranStarted(this.#runId)
       const fromStarting =
@@ -3251,7 +3261,7 @@ export class SessionActor implements LiveCalls {
           ? sopStarted
             ? (["idle", "busy", "waiting", "queued"] as const)
             : []
-          : this.#replying()
+          : this.#replying() || this.#cut
             ? (["idle", "busy", "waiting"] as const)
             : undefined
       const waiting = asks.length > 0 || held || paused
@@ -3784,7 +3794,8 @@ export class SessionActor implements LiveCalls {
     // This spawn is the re-advance; one that fails leaves nothing to wait for.
     this.#readvance = false
     this.#readvancedFrom = plain ? this.#waits : null
-    const waits = kind === "advance" ? (this.#waits ?? []) : []
+    // Of a run cut short at work, the last known waits were over already.
+    const waits = kind === "advance" && this.#rested ? (this.#waits ?? []) : []
     let run = new WorkerRun(this.#runId!, kind, pendings, waits, this.#lateSend)
     this.#starting = run
     let later: Pending[] = []

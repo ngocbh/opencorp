@@ -442,6 +442,115 @@ function steppedScheduler() {
   return { scheduler, live }
 }
 
+/** A chat whose run rested at its turn, then took the message "b", on `workers[1]`. */
+async function cutLater(o: ChatOffice, over: { scheduler?: Scheduler } = {}) {
+  const workers = scriptedWorker(o)
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid, over)
+  await actor.start()
+  const runId = actor.runId!
+  workers[0]!.handlers.event(workers[0]!.worker, { type: "event", name: "RunStarted", data: { run_id: runId } })
+  restsWith(workers[0]!, runId)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "its turn" })
+  const reply = actor.prompt("b")
+  await waitFor(() => workers.length === 2, { what: "the message's run call" })
+  const { handlers, worker, given } = workers[1]!
+  for (const [i, d] of given().entries()) handlers.deliverReply(worker, { type: "deliver_reply", id: d.id, seq: 10 + i, closed: [] })
+  await reply
+  return { actor, sid, workers, runId }
+}
+
+/** The ways a reply is cut off and tried again, each by the frame its worker sends, if any. */
+const CUTS: [string, Frame | null][] = [
+  ["its connection was saved again", connectionFault(OFFICE)],
+  ["the connections were busy", storeFault(true)],
+  ["its worker was lost", null],
+]
+
+test.each(CUTS)("a chat reads as working until the reply it tries again ends [%s]", async (_, frame) => {
+  const o = await chatOffice(await fakeLlm())
+  const { scheduler, live } = steppedScheduler()
+  const { actor, sid, workers, runId } = await cutLater(o, { scheduler })
+  const { handlers, worker } = workers[1]!
+  const works = async () => {
+    await actor.resettle()
+    expect(status(o, sid)).toBe("busy")
+  }
+  if (frame !== null) handlers.error(worker, frame)
+  await works()
+  handlers.exited(worker, 1)
+  if (frame?.storage_fault !== undefined) {
+    await waitFor(() => live(1000).length === 1, { what: "the moment before the next try" })
+    await works()
+    live(1000)[0]!.wake()
+  }
+  await waitFor(() => workers.length === 3, { what: "the next try" })
+  await works()
+  restsWith(workers[2]!, runId)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "its turn" })
+  expect([workers.length, errors(o, sid)]).toEqual([3, []])
+})
+
+test("a chat whose reply its cost cap stopped reads as working while a raise finishes it", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers, runId } = await cutLater(o)
+  o.office.store.updateSession(sid, { cost: 6 })
+  await actor.checkCap()
+  workers[1]!.handlers.result(workers[1]!.worker, { type: "result", status: "stopped", run_id: runId })
+  workers[1]!.handlers.exited(workers[1]!.worker, 0)
+  await waitFor(() => !actor.hasWorker, { what: "the stop" })
+  await actor.setCostCap(10_000)
+  await waitFor(() => workers.length === 3, { what: "the reply to go on" })
+  await actor.resettle()
+  expect(status(o, sid)).toBe("busy")
+  restsWith(workers[2]!, runId)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "its turn" })
+})
+
+test.each([
+  ["delivered its message", null],
+  ["found its connections busy", storeFault(true)],
+  ["found its run held", { type: "error", message: "RunBusyError: held", traceback: "" }],
+] as [string, Frame | null][])("over the cost cap a chat at rest has nothing for Esc to stop as a worker that only delivers ends [it %s]", async (_, frame) => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers, runId } = await cutLater(o)
+  restsWith(workers[1]!, runId)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "its turn" })
+  o.office.store.updateSession(sid, { cost: 6 })
+  await actor.checkCap()
+  const sent = actor.prompt("c")
+  await waitFor(() => workers.length === 3, { what: "the delivery" })
+  const { handlers, worker, job, given } = workers[2]!
+  expect(job.advance).toBe(false)
+  for (const d of given()) handlers.deliverReply(worker, { type: "deliver_reply", id: d.id, seq: 30, closed: [] })
+  if (frame === null) handlers.result(worker, waitingResult(runId))
+  else handlers.error(worker, frame)
+  expect([await actor.interrupt(), status(o, sid)]).toEqual([false, "waiting"])
+  handlers.exited(worker, 0)
+  expect(await sent).toBe("queued")
+})
+
+test.each(CUTS)("Esc just as a reply is cut off goes to the run call that tries it again [%s]", async (_, frame) => {
+  const o = await chatOffice(await fakeLlm())
+  const { scheduler, live } = steppedScheduler()
+  const { actor, sid, workers, runId } = await cutLater(o, { scheduler })
+  const { handlers, worker } = workers[1]!
+  if (frame !== null) handlers.error(worker, frame)
+  const esc = actor.interrupt()
+  await actor.resettle()
+  handlers.exited(worker, 1)
+  if (frame?.storage_fault !== undefined) {
+    await waitFor(() => live(1000).length === 1, { what: "the moment before the next try" })
+    live(1000)[0]!.wake()
+  }
+  await waitFor(() => workers.length === 3, { what: "the next try" })
+  expect(new Set(workers[2]!.given().map((d) => d.op))).toEqual(new Set(["interrupt"]))
+  restsWith(workers[2]!, runId)
+  expect(await esc).toBe(true)
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "its turn" })
+  expect(workers).toHaveLength(3)
+})
+
 test("a rebind yian refuses for the thinking a reply is in pauses the chat, and Esc goes to the same run with no rebind", async () => {
   const o = await chatOffice(await fakeLlm())
   const { actor, sid, workers } = await tookMessage(o)
