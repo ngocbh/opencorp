@@ -120,7 +120,8 @@ export type HeldSeed = z.output<typeof HeldSeed>
  *  Once the chat `ended` over its cap with that fresh run held, which no run's end may say, its transcript shows what
  *  waited as never sent. `raised` says the cap was raised and what the raise starts hasn't run yet, so an office start
  *  goes on with it. `deleted` names, by their keys, those the cap's cut took back that their senders then took off
- *  `sends`: the run's log still says the cut has them. */
+ *  `sends`: the run's log still says the cut has them. `uncancelled` names the replaced runs whose cancel failed, for
+ *  the next office start to cancel. */
 const Held = z.strictObject({
   sends: z.array(HeldSend),
   seed: HeldSeed.nullable(),
@@ -128,6 +129,7 @@ const Held = z.strictObject({
   ended: z.boolean().default(false),
   raised: z.boolean().default(false),
   deleted: z.array(z.string().min(1)).default([]),
+  uncancelled: z.array(z.string().min(1)).default([]),
 })
 export type Held = z.output<typeof Held>
 export type HeldSend = z.output<typeof HeldSend>
@@ -137,7 +139,7 @@ const HELD = "held.json"
 
 /** A record of nothing that waits. */
 export function nothingHeld(): Held {
-  return { sends: [], seed: null, left: [], ended: false, raised: false, deleted: [] }
+  return { sends: [], seed: null, left: [], ended: false, raised: false, deleted: [], uncancelled: [] }
 }
 
 /** A session's `Held` file holds something else. */
@@ -194,8 +196,8 @@ export function setHeldAside(folder: string): string {
 /** Records in session folder `folder` what waits for a held fresh run; with nothing, removes the record. The actor is
  *  its only writer. */
 export function writeHeld(folder: string, held: Held): void {
-  const { sends, seed, left, deleted, ended, raised } = held
-  if (sends.length + left.length + deleted.length === 0 && seed === null && !ended && !raised) {
+  const { seed, ended, raised, ...lists } = held
+  if (Object.values(lists).every((list) => list.length === 0) && seed === null && !ended && !raised) {
     fs.rmSync(path.join(folder, HELD), { force: true })
     return
   }

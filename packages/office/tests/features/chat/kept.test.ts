@@ -1162,7 +1162,9 @@ test.each([
   await rests(h, actor, sid)
   expect(read(fake, sent)).toEqual(sent.map(() => 1))
   expect(await states(h, sid)).toEqual(sent.map((text) => [text, "read"]))
-  expect(readHeld(h.office.paths.sessionDir(sid))).toEqual(nothingHeld())
+  // The run before couldn't be cancelled either: the next office start cancels it.
+  const uncancelled = goes === "office" ? [] : [session(h, sid).run_ids[0]!]
+  expect(readHeld(h.office.paths.sessionDir(sid))).toEqual({ ...nothingHeld(), uncancelled })
   expect(first).not.toBe(actor)
 })
 

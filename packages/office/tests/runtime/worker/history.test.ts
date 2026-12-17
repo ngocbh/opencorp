@@ -285,7 +285,16 @@ test.each([
   fake.script({ content: "ok" })
   const r1 = await waitingChat(fake)
   if (moves) await run(advanceJob(r1, { advance: false, deliver: [send("m1", "m1")] }), new TemplateOffice(), { env: fake.env() })
-  const rec = await run(nextRun(r1, { seed: seedOf(r1, fake, true, hold) }), new TemplateOffice(), { env: fake.env() })
+  // Its job's own message goes in after them: until then another fresh run may take its place.
+  const own = hold ? [] : [send("m2", "m2")]
+  const rec = new TemplateOffice()
+  const heard: unknown[] = []
+  const { event, deliverReply } = rec
+  rec.event = (worker, frame) => void (heard.push(frame.name), event.call(rec, worker, frame))
+  rec.deliverReply = (worker, frame) => void (heard.push("reply"), deliverReply.call(rec, worker, frame))
+  await run(nextRun(r1, { seed: seedOf(r1, fake, true, hold), deliver: own }), rec, { env: fake.env() })
+  const order = heard.filter((name) => name === SEED_GIVEN || name === "reply")
+  expect(order).toEqual<unknown[]>([SEED_GIVEN, ...own.map(() => "reply")])
   const said = rec.frames.map((frame) => frame.name).filter((name) => ["RunStarted", MESSAGE_MOVED, SEED_GIVEN].includes(name as string))
   // The moved one's own frame follows the one that says it all is in.
   expect(said.toSorted()).toEqual(["RunStarted", ...(moves ? [MESSAGE_MOVED] : []), SEED_GIVEN].toSorted())

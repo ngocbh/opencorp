@@ -182,3 +182,9 @@ function unreadSends(entries: Iterable<RunLogEntry>): { unread: UnreadSend[]; cu
   const turn = [...sends].flatMap(([seq, send]) => (cut.has(seq) ? [{ ...send, from: null }] : []))
   return { unread, cut: turn, esc: escaped > began }
 }
+
+/** Whether a run of `status` could still be moved on, so its end is a cancel. Not an `unstarted` one: yian refuses to
+ *  cancel a log cut inside its run start, and nothing can move it on. */
+export function needsCancel(status: RunInspection["status"]): boolean {
+  return status === "running" || status === "waiting" || status === "stopped" || status === "crashed"
+}

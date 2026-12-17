@@ -155,7 +155,7 @@ export type Seed = z.output<typeof Seed>
 export const MESSAGE_MOVED = "message_moved"
 
 /** The event a worker sends once the fresh run's log has all it was to carry from the replaced one, its start (the
- *  history) and each moved message, with no data. */
+ *  history) and each moved message; its data says whether the replaced run's cancel failed (`uncancelled`). */
 export const SEED_GIVEN = "seed_given"
 
 /**

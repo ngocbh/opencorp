@@ -940,16 +940,24 @@ async function runJob(
   const apply = applier(log, media, read, job.pin)
   deliveries.bind(apply)
   /** Counts one thing more of what the fresh run carries as in its log (`SEED_GIVEN`). */
-  let given = () => {}
-  /** Cancels the run the fresh run replaces; `cancelled` settles once it has, or at once when there is none. */
-  let cancelOld = async () => {}
+  let given = (_cancelled?: boolean) => {}
+  /** Cancels the run the fresh run replaces, if any; `cancelled` settles once it has (`over`), or at once for none. */
+  let cancelOld = async () => true
   let cancelled = Promise.resolve()
+  let over = false
   /** Ends the wait of an Esc for what the fresh run answers by itself to be taken. */
   let taken = () => {}
   for (const delivery of job.deliver) {
     if (delivery.op === "send" && delivery.from !== undefined) await media.copy([delivery.event], delivery.from)
   }
   const onEvent: EventHook = (event) => {
+    // Only now: the start may be refused, and the next fresh run then takes over from the old run as it is.
+    if (event.type === "RunStarted") {
+      cancelled = cancelOld().then((done) => {
+        over = true
+        given(done)
+      })
+    }
     // Not awaited: a delivery waits for the run to go live, which happens after this observer returns.
     if (event.type === "RunStarted" || event.type === "RunResumed") deliveries.open()
     if (event.type === "NodeSucceeded" && MAIN_CHAT.isTurn(event.nodeId)) taken()
@@ -963,8 +971,6 @@ async function runJob(
       stubbed = true
       return eventStubs(data).map((stub) => ({ type: "event", name: event.type, data: stub }))
     })
-    // Only now: the start may be refused, and the next fresh run then takes over from the old run as it is.
-    if (event.type === "RunStarted") cancelled = cancelOld().then(given)
     return sent.then(() => {
       // The type only: the values are the run's.
       if (stubbed) process.stderr.write(`opencorp __worker: a ${event.type} event frame went without its values\n`)
@@ -1019,6 +1025,8 @@ async function runJob(
     let inputs = job.inputs
     /** Gives the fresh run what the replaced one never read. */
     let move = () => {}
+    /** The seq there of each, by its delivery's id. */
+    let copies = new Map<string, number | null>()
     /** Whether that has a message the fresh run answers by itself. */
     let answers = false
     if (job.seed !== null) {
@@ -1040,11 +1048,13 @@ async function runJob(
       // its key: a shell's note stays signed by its shell, and a send under a key the fresh run already has appends
       // nothing.
       const replaced = path.basename(path.dirname(job.seed.log))
-      const copies = new Map(seeded.unread.map(({ from }, n) => [`moved-${n}`, from]))
+      copies = new Map(seeded.unread.map(({ from }, n) => [`moved-${n}`, from]))
       // Its start, which holds the history, with the old run's cancel, and each moved message.
       let left = 1 + copies.size
-      given = () => {
-        if (--left === 0) channel.send({ type: "event", name: SEED_GIVEN, data: {} }).catch(() => {})
+      let uncancelled = {}
+      given = (cancelled = true) => {
+        if (!cancelled) uncancelled = { uncancelled: true }
+        if (--left === 0) channel.send({ type: "event", name: SEED_GIVEN, data: uncancelled }).catch(() => {})
       }
       move = () =>
         deliveries.pushFront(
@@ -1068,15 +1078,16 @@ async function runJob(
         )
     }
     const held = job.seed?.hold === true
-    if (answers && !held) {
+    const take = answers && !held ? new Promise<void>((resolve) => (taken = resolve)) : null
+    deliveries.bind(async (delivery) => {
       // Yian's Stop lasts until the run's next take, which here is still to come: an Esc waits for it, so it stops the
       // reply to that message, as it would in a run that waits for one.
-      const take = new Promise<void>((resolve) => (taken = resolve))
-      deliveries.bind(async (delivery) => {
-        if (delivery.op === "interrupt") await take
-        return apply(delivery)
-      })
-    }
+      if (delivery.op === "interrupt") await take
+      // Behind all that the run before left: until the office hears that this one has that (`SEED_GIVEN`), another
+      // fresh run may take its place, and would know nothing of a message only this one has.
+      else if (delivery.op === "send" && !over && !copies.has(delivery.id)) await cancelled
+      return apply(delivery)
+    })
     if (!held) move()
     try {
       // A memory is a flow input.
