@@ -6,6 +6,7 @@ import { expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test
 import {
   args,
   bootTime,
+  currentFolder,
   groupMembers,
   inOfficeGroup,
   isDaemonLine,
@@ -153,6 +154,17 @@ test("processInfo reads a process's group, program, start and state, and a stop 
   await g.exited
   expect(processInfo(g.pid)).toBeNull()
   for (const id of [0, 1, -1, 1.5, NaN, 2 ** 31]) expect(processInfo(id)).toBeNull()
+})
+
+test.skipIf(process.platform !== "linux")("currentFolder follows a process's cd, and is null for a folder or process that is gone", async () => {
+  const dir = path.join(tempDir(), "a é")
+  fs.mkdirSync(dir)
+  const g = startGroup(`cd '${dir}'; echo there; exec /bin/sleep 61`)
+  await g.line()
+  expect(Buffer.from(currentFolder(g.pid)!, "latin1").toString("utf8")).toBe(fs.realpathSync(dir))
+  fs.rmdirSync(dir)
+  expect(currentFolder(g.pid)).toBeNull()
+  for (const id of [0, -1, NaN, 2 ** 31]) expect(currentFolder(id)).toBeNull()
 })
 
 test.skipIf(process.platform !== "linux")("processInfo reads a proc dir's stat, its comm holding a space and a paren", () => {

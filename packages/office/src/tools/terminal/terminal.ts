@@ -6,8 +6,8 @@
  *  shells in a workspace's sandbox, with its folder and what it may write; `ssh` for the SSH-only profile, with the
  *  credentials it binds marked, and for shells with no sandbox, so that nothing about them is taken on trust. The
  *  owner's home, as its path is given and resolved, is the sandbox's word too, or such shells' `HOME`. A PTY
- *  shell's folder is where its last command left it, as the shell reports it (`PtyShell.cwd`), a home as `~`, or
- *  unknown; a pipes shell's is always the workspace, since each command starts there.
+ *  shell's folder is the one it is in, as the kernel says (on macOS, as its last command's end did: `PtyShell.cwd`), a
+ *  home as `~`, or unknown; a pipes shell's is always the workspace, since each command starts there.
  *
  *  **Every command and every typed line goes through the session's gate** (yian's `beforeToolCall`, which the host
  *  binds): the mode, the rules, the reader and Auto's check, as the workspace's shell does. The terminal decides
@@ -62,7 +62,7 @@ import { SshPolicy } from "../../runtime/sandbox/ssh_policy.ts"
 import { abortWhy, type AbortWhy } from "../../util/aborts.ts"
 import { code, fence, lastLines, oneLine } from "../../util/lines.ts"
 import { PipeShell } from "./pipes.ts"
-import { PROMPT_CHECK_MS, PtyShell, type Reply, type ShellHost, shellKind, type ShellState } from "./shell.ts"
+import { PROMPT_CHECK_MS, PtyShell, type Reply, type ShellHost, shellKind, type ShellState, UNRUN } from "./shell.ts"
 import type { InstrumentRecord, RecordedCommand } from "./record.ts"
 import {
   BACKGROUND, cardArgs, type Parsed, parseArgs, refusalText, replyText, type ToolName, TOOLS, toolSpecs,
@@ -228,6 +228,7 @@ const NO_EXIT_NOTES: Readonly<Record<string, string>> = {
   [AGENT_INTERRUPT]: "No exit: you interrupted the command.",
   [SHELL_ENDED]: "No exit: the shell ended while the command ran.",
   [NO_EXIT]: "No exit: the owner stopped the command (Ctrl-C), or it couldn't run.",
+  ...Object.fromEntries(Object.values(UNRUN).map((why) => [why, `No exit: ${why}.`])),
 }
 const STILL_RUNNING = "No exit yet: the command is still running."
 const SHELL_GONE = "No exit: the shell ended, closed or killed by a signal."
@@ -643,7 +644,12 @@ export class Terminal {
     entry.running = running
     if (call.callId !== undefined) this.runs.set(call.callId, { entry, running })
     const wait = call.background ? 0 : parsed.waitMs
-    const reply = await shell.run(parsed.command, wait, this.waitSignal(call), call.callId)
+    // A line typed ahead can still move the shell before it reads the command's, so the shell itself compares the
+    // folder the gate decided in. A new shell is where it starts.
+    const basis = parsed.shell === null ? null : call.decided?.basis
+    const at = basis != null && "cwd" in basis ? basis.cwd : null
+    const folder = at?.startsWith("~") ? `${this.home}${at.slice(1)}` : at
+    const reply = await shell.run(parsed.command, wait, this.waitSignal(call), call.callId, folder)
     // Refused by the shell itself: it never started.
     if (!running.seen && entry.running === running) entry.running = null
     if (call.background) {
@@ -686,7 +692,8 @@ export class Terminal {
     entry.running = null
     const stopped = state.exit !== null
       ? null
-      : (running.stopped ??
+      : (state.unrun ??
+        running.stopped ??
         (state.status === "failed" ? `the shell failed: ${state.error}` : state.status === "ended" ? SHELL_ENDED : NO_EXIT))
     entry.noExit = stopped
     running.end = { exit: state.exit, stopped }

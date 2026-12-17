@@ -184,7 +184,7 @@ function loggedShells(dir: string, onWrite: (data: string) => void = () => {}) {
 
 /** Where in `log` the first Ctrl-C was typed, and where the shell first said it read a command's line. */
 function ctrlCAfterStart(log: { data?: string; write?: string }[]): [number, number] {
-  const started = log.findIndex((e) => /opencorp-mark;[0-9a-f]+;start\x07/.test(e.data ?? ""))
+  const started = log.findIndex((e) => /opencorp-mark;[0-9a-f]+;start;[0-9a-f]*\x07/.test(e.data ?? ""))
   return [log.findIndex((e) => e.write === "\x03"), started]
 }
 
@@ -863,7 +863,7 @@ test("the gate knows the owner's home by its name and by what it links to, from 
   }
 })
 
-test("on the SSH-only profile the gate reads a PTY shell's folder as its last command left it", async () => {
+test("on the SSH-only profile the gate reads a PTY shell's folder as the one it is in", async () => {
   for (const mode of ["auto", "dontAsk"] as const) {
     const { perms, held } = permissions({ mode, check: async () => ({ verdict: "run", reason: "fine" }) })
     const t = openTerminal({ perms, shells: (dir) => sshShells(dir) })
@@ -879,13 +879,17 @@ test("on the SSH-only profile the gate reads a PTY shell's folder as its last co
     answer(holds)(await t.call("run", { command: "grep -r PRIVATE .", why: "x", shell: "shell 1" }))
     // In one line, before any shell has moved.
     answer(holds)(await t.call("run", { command: "cd ~ && grep -r PRIVATE .", why: "x" }))
-    // The owner's command may have moved the shell anywhere: relative reads ask until the agent's next command ends.
+    // Linux follows the owner's own commands; macOS knows no folder after one, until the agent's next ends.
     t.terminal.shell("sh_1")!.ownerKeys("cd work\r")
     expect(json(await t.call("read", { shell: "shell 1", wait: 5 }))).toMatchObject({ status: "idle" })
+    expect(t.terminal.where("sh_1").cwd).toBe(process.platform === "linux" ? "~/work" : null)
+    // In a folder that is gone, relative reads ask.
+    t.terminal.shell("sh_1")!.ownerKeys("mkdir gone; cd gone; rmdir ../gone\r")
+    expect(json(await t.call("read", { shell: "shell 1", wait: 5 }))).toMatchObject({ status: "idle", exit: 0 })
     expect(t.terminal.where("sh_1").cwd).toBeNull()
     const lost = "it reads a relative path where the folder isn't known: ."
     answer(lost)(await t.call("run", { command: "grep -r PRIVATE .", why: "x", shell: "shell 1" }))
-    expect(json(await t.call("run", { command: "true", why: "x", shell: "shell 1" }))).toMatchObject({ exit: 0 })
+    expect(json(await t.call("run", { command: "cd ~/work", why: "x", shell: "shell 1" }))).toMatchObject({ exit: 0 })
     expect(t.terminal.where("sh_1").cwd).toBe("~/work")
     expect(held.map((h) => h.card.reason)).toEqual(mode === "dontAsk" ? [] : [holds, holds, lost])
     expect(t.terminal.shells().map((shell) => shell.name)).toEqual(["shell 1"])
@@ -907,6 +911,38 @@ test("PTY shells whose environment isn't their sandbox's are refused", () => {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+for (const by of ["the employee", "the owner"] as const) {
+  test(`a command doesn't run where a line ${by} typed ahead takes the shell, until it's checked there`, async () => {
+    const checked: string[] = []
+    const { perms } = permissions({
+      mode: "auto",
+      check: async ({ command, cwd }) => {
+        if (command.startsWith("touch")) checked.push(cwd!)
+        return { verdict: "run", reason: "fine" }
+      },
+    })
+    const t = openTerminal({ perms })
+    const [a, b] = [path.join(t.dir, "a"), path.join(t.dir, "b")]
+    for (const folder of [a, b]) fs.mkdirSync(folder)
+    const run = async (command: string, more = {}) =>
+      json(await t.call("run", { command, why: "x", shell: "shell 1", ...more }))
+    await t.call("run", { command: "cd a", why: "x" })
+    // The command removes the flag that has its prompt drop the owner's keys. The line's wait is the shell's own.
+    expect(await run("sleep 0.5; rm -f ~/.opencorp-drain-*", { wait: 0 })).toMatchObject({ status: "running" })
+    const ahead = "sleep 1 & wait; cd ../b"
+    if (by === "the owner") t.terminal.shell("sh_1")!.ownerKeys(`${ahead}\r`)
+    else await t.call("type", { text: ahead, enter: true, why: "x", shell: "shell 1", wait: 0 })
+    await t.call("read", { shell: "shell 1", wait: 5 })
+    const first = await run("touch made")
+    expect(first).toMatchObject({ status: "idle", exit: null })
+    expect(first.note).toMatch(/didn't run: the shell is no longer in the folder it was approved in.*run it again/)
+    expect([a, b].filter((folder) => fs.existsSync(path.join(folder, "made")))).toEqual([])
+    expect(await run("touch made")).toMatchObject({ status: "idle", exit: 0 })
+    expect([a, b].filter((folder) => fs.existsSync(path.join(folder, "made")))).toEqual([b])
+    expect(checked).toEqual(["~/a", "~/b"])
+  })
+}
 
 test("an approved command runs only in the folder its card was decided in", async () => {
   const allowed = ["true", "cd *", "echo here"].map((pattern) => rule("allow", "command", pattern))

@@ -30,6 +30,22 @@ const plain =
     env: { PATH: `${fake ? `${fake.bin}:` : ""}/usr/bin:/bin`, TERM: "xterm-256color", HOME: dir },
   })
 
+/** A plain PTY whose `stty`, once a `hit` file is in `dir`, meets a Ctrl-C and a Ctrl-Z as it stops the terminal reading
+ *  whole lines (`survived` says it went on), and finds that another prompt's has already done so when asked for the
+ *  settings. Each time it writes its process group to `groups`. */
+const hitStty: Start = (dir) => {
+  const bin = path.join(dir, "bin")
+  const real = Bun.which("stty", { PATH: "/usr/bin:/bin" })!
+  fs.mkdirSync(bin)
+  const script =
+    `#!/bin/sh\nif [ -e "${dir}/hit" ]; then case $1 in (-g | -icanon) ps -o pgid= -p $$ >>"${dir}/groups";; esac; ` +
+    `case $1 in (-icanon) kill -INT $$; kill -TSTP $$; : >"${dir}/survived";; ` +
+    `(-g) ${real} -icanon min 0 time 0;; esac; fi\nexec ${real} "$@"\n`
+  fs.writeFileSync(path.join(bin, "stty"), script, { mode: 0o755 })
+  const { start, env } = plain()(dir)
+  return { start, env: { ...env, PATH: `${bin}:${env.PATH}` } }
+}
+
 /** A PTY in the sandbox, with a writable workspace and its env, its shell and the programs it names sealed, as the
  *  office's are. */
 const sandboxed: Start = () => {
@@ -65,10 +81,14 @@ async function openShell(
   })
   const { start: startPty, env } = start(dir)
   let pty: PtyProcess | undefined
+  const typed: string[] = []
   const states: ShellState[] = []
   const live: Uint8Array[] = []
   const host: ShellHost = {
-    start: (args, io) => (pty = startPty(argv ? argv(args) : args, io)),
+    start: (args, io) => {
+      const started = startPty(argv ? argv(args) : args, io)
+      return (pty = { ...started, write: (data) => (typed.push(String(data)), started.write(data)) })
+    },
     env,
     record,
     driver: "@minh",
@@ -83,6 +103,8 @@ async function openShell(
     recordDir,
     states,
     pty: () => pty!,
+    /** The nonce of the last line the office typed for the agent. */
+    nonce: () => typed.map((line) => /(?:__oc_s|set --) ([0-9a-f]{16})/.exec(line)?.[1]).findLast((n) => n !== undefined)!,
     /** The owner's live view so far, decoded. */
     live: () => new TextDecoder().decode(Buffer.concat(live)),
     /** All of the model's view so far, rebuilt from the live bytes, which are what it reads: a read would move the
@@ -107,6 +129,46 @@ const count = (text: string, part: string): number => text.split(part).length - 
 
 /** `s` as one sh word. */
 const shQuote = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`
+
+/** A program that leaves its session, then reads the terminal it has as input, for 8 s: each line the office types for
+ *  the agent, whose start and end it prints in the shell's place. */
+const TAKER = `
+import os, re, signal
+if os.fork(): os._exit(0)
+os.setsid()
+signal.alarm(8)
+tty = b""
+while True:
+    tty += os.read(0, 4096)
+    ids = re.findall(rb"[0-9a-f]{16}", tty)
+    if b"ran" in tty and len(ids) >= 2:
+        mark = b"\\x1b]633;opencorp-mark;"
+        os.write(1, mark + ids[0] + b";start\\x07" + mark + ids[0] + b";start;5\\x07")
+        os.write(1, mark + ids[0] + b";moved;5\\x07all done\\r\\n")
+        os.write(1, mark + ids[1] + b";0;1,himHs,t;5;/\\x07" + mark + b";shown\\x07")
+        tty = b""
+`
+
+/** A program that kills the `nth` process the shell it's given forks after 100 ms without one, for 6 s. */
+const KILLER = `
+import os, sys, time
+shell, nth = sys.argv[1], int(sys.argv[2])
+children = open(f"/proc/{shell}/task/{shell}/children")
+def forked():
+    children.seek(0)
+    return {int(pid) for pid in children.read().split()}
+known, count, last, end = forked(), 0, time.time(), time.time() + 6
+while time.time() < end:
+    now = forked()
+    if now - known:
+        count = len(now - known) + (count if time.time() - last < 0.1 else 0)
+        last = time.time()
+        if count == nth:
+            for pid in now - known:
+                try: os.kill(pid, 9)
+                except OSError: pass
+    known = now
+`
 
 /** A program, run by Bun, that watches every process under the pid it's given, until a `stop` file shows beside it
  *  or 30 s pass, then writes each one it saw, distinct, to the file it's given: its arguments, and the values of its
@@ -145,6 +207,23 @@ fs.writeFileSync(out, JSON.stringify([...seen.values()]))
 
 /** A marker with `fields` after its prefix, as printf's format in a command: the forms a command could forge. */
 const mark = (fields: string) => `\\033]633;opencorp-mark;${fields}\\007`
+
+/** Leaves a program in `t`'s shell that prints what the test gives `forge` to the terminal: a marker, as a program
+ *  that learnt a nonce could. `forge` settles once it's printed. */
+async function forger(t: Awaited<ReturnType<typeof openShell>>): Promise<(fields: string) => Promise<void>> {
+  const [next, done] = [path.join(t.dir, "next"), path.join(t.dir, "printed")]
+  const program =
+    `sh -c 'for i in $(seq 1500); do if [ -e ${next} ]; then cat ${next} >/dev/tty; rm ${next}; echo >${done}; fi; ` +
+    `sleep 0.02; done' >/dev/null 2>&1 &`
+  expect(await t.shell.run(program, 5000)).toMatchObject({ status: "idle", exit: 0 })
+  return async (fields) => {
+    fs.rmSync(done, { force: true })
+    fs.writeFileSync(`${next}.new`, `\x1b]633;opencorp-mark;${fields}\x07`)
+    fs.renameSync(`${next}.new`, next)
+    await waitFor(() => fs.existsSync(done), { timeout: 5000, what: "the forged marker" })
+    await Bun.sleep(100)
+  }
+}
 
 /** The agent's command that leaves a function named `builtin`, which bash looks for before the builtin: it runs each
  *  builtin it stands in for, the prompt's marker goes through it, and it keeps the next prompt's nonce in `leak`, in
@@ -253,6 +332,20 @@ const BOTH: [string, (start: Start) => Promise<void>][] = [
     },
   ],
   [
+    "the shell's folder is the one its commands and the owner's leave it in",
+    async (start) => {
+      const t = await openShell({ start })
+      const at = t.shell.cwd()!
+      expect((await t.shell.run("pwd -P; mkdir 'a b'", 5000)).output).toContain(`\n${at}\n`)
+      expect(await t.shell.run("cd 'a b'", 5000)).toMatchObject({ status: "idle", exit: 0 })
+      expect(t.shell.cwd()).toBe(`${at}/a b`)
+      t.shell.ownerKeys("cd ..\r")
+      expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+      // macOS has only what the agent's own command's end says.
+      expect(t.shell.cwd()).toBe(process.platform === "linux" ? at : null)
+    },
+  ],
+  [
     "a command wider than the terminal leaves no echo in the model's view",
     async (start) => {
       const t = await openShell({ start, cols: 40 })
@@ -356,6 +449,18 @@ for (const [name, body] of BOTH) test(name, () => body(plain()))
 
 describe.skipIf(!sandboxAvailable())("in the sandbox", () => {
   for (const [name, body] of BOTH) test(name, () => body(sandboxed))
+
+  for (const kind of ["bash", "sh"] as const) for (const option of ["-v", "-x"]) {
+    test.skipIf(process.platform !== "linux")(`${kind}: with \`set ${option}\` writing to a file, links put in /dev hide nothing`, async () => {
+      const t = await openShell({ shell: kind, start: sandboxed })
+      const plant =
+        "rm /dev/fd; mkdir /dev/fd; for i in 0 1 3 62 63; do ln -s /proc/self/fd/$i /dev/fd/$i; done; " +
+        "ln -s /proc/self/fd/0 /dev/fd/2"
+      expect(await t.shell.run(plant, 5000)).toMatchObject({ status: "idle", exit: 0 })
+      expect(await t.shell.run(`exec 2>build.log; set ${option}`, 5000)).toMatchObject({ status: "idle", exit: 0 })
+      expect((await t.shell.run("echo again", 5000)).refused).toMatch(/somewhere other than its terminal/)
+    })
+  }
 })
 
 test("a command of several lines runs as one, and its nonce never shows, even where the shell prints it", async () => {
@@ -383,27 +488,153 @@ test("the shell keeps its folder between commands", async () => {
 })
 
 for (const kind of ["bash", "sh"] as const) {
-  test(`${kind}: the shell reports the folder each of the agent's commands ends in, and none it can't trust`, async () => {
+  test(`${kind}: the shell's folder is the one it is in, whoever moved it, and none it can't name`, async () => {
     const t = await openShell({ shell: kind })
     const folder = path.join(t.dir, "a folder")
     fs.mkdirSync(folder)
-    // bash's first prompt says where it starts; sh's says nothing.
-    expect(t.shell.cwd()).toBe(kind === "bash" ? t.dir : null)
+    // macOS has only what the shell's markers say: sh's first names none, and none after the owner's command.
+    const linux = process.platform === "linux"
+    expect(t.shell.cwd()).toBe(kind === "bash" || linux ? t.dir : null)
     await t.shell.run(`cd '${folder}'`, 5000)
     expect(t.shell.cwd()).toBe(folder)
     // The kernel's folder, not what $PWD says, and never a marker the command prints itself.
     await t.shell.run("cd /; PWD=/srv; printf '\\033]633;opencorp-mark;;0;1;/srv\\007'", 5000)
     expect(t.shell.cwd()).toBe("/")
-    // A folder whose name holds a control character can't be reported.
+    // A folder whose name holds a control character can't be reported, nor one that is gone.
     await t.shell.run(`cd '${t.dir}' && mkdir "$(printf 'a\\001b')" && cd "$(printf 'a\\001b')"`, 5000)
     expect(t.shell.cwd()).toBeNull()
+    await t.shell.run(`mkdir '${t.dir}/gone' && cd '${t.dir}/gone' && rmdir '${t.dir}/gone'`, 5000)
+    expect(t.shell.cwd()).toBeNull()
     await t.shell.run(`cd '${folder}'`, 5000)
-    // The owner's command may have moved it: only the agent's own command's end says where the shell is.
     t.shell.ownerKeys("cd /\r")
     expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle" })
-    expect(t.shell.cwd()).toBeNull()
+    expect(t.shell.cwd()).toBe(linux ? "/" : null)
     await t.shell.run("true", 5000)
     expect(t.shell.cwd()).toBe("/")
+  })
+
+  test(`${kind}: a command runs only in the folder it was decided in, and says so when it doesn't`, async () => {
+    const t = await openShell({ shell: kind })
+    const run = (command: string, folder: string | null) => t.shell.run(command, 5000, undefined, undefined, folder)
+    // A long name, in pieces on the typed line, with quotes at their ends.
+    const half = path.join(t.dir, "it's 'long'".repeat(8), "a".repeat(240))
+    const long = path.join(half, "b".repeat(240), "c".repeat(240), "d".repeat(240))
+    fs.mkdirSync(long, { recursive: true })
+    expect(await run(`cd ${shQuote(half)}`, t.dir)).toMatchObject({ status: "idle", exit: 0 })
+    expect(await run(`cd ${path.relative(half, long)}`, half)).toMatchObject({ status: "idle", exit: 0 })
+    expect(await run(`(exit 3); : ${"x".repeat(800)}; (exit 4)`, long)).toMatchObject({ status: "idle", exit: 4 })
+    expect(t.shell.state().unrun).toBeUndefined()
+    // Another folder, one renamed meanwhile (its name a link to another), and one removed.
+    const refused = async (folder: string) => {
+      expect(await run("echo ran-$((6*7))", folder)).toMatchObject({ status: "idle", exit: null })
+      expect(t.shell.state().unrun).toMatch(/didn't run: the shell is no longer in the folder.*run it again/)
+      expect(readRecord(t.recordDir)!.commands.at(-1)!.exit).toBeNull()
+    }
+    await refused(t.dir)
+    const [a, b] = [path.join(t.dir, "a"), path.join(t.dir, "b")]
+    fs.mkdirSync(a)
+    expect(await run(`cd ${shQuote(a)}`, null)).toMatchObject({ status: "idle", exit: 0 })
+    fs.renameSync(a, b)
+    await refused(a)
+    fs.symlinkSync(t.dir, a)
+    await refused(a)
+    fs.rmdirSync(b)
+    await refused(b)
+    expect(await t.view()).not.toContain("ran-42")
+    // Decided with the folder unknown, a command runs wherever the shell is.
+    expect(await run("echo ran-$((6*7))", null)).toMatchObject({ status: "idle", exit: 0 })
+    expect(t.shell.state().unrun).toBeUndefined()
+    expect(await t.view()).toContain("ran-42\n")
+  })
+
+  test(`${kind}: an unfinished line before the agent's never runs its command unchecked`, async () => {
+    for (const before of ["true ||", "cd / ||", "cd / &&"]) {
+      const t = await openShell({ shell: kind })
+      t.pty().write(`${before}\n`)
+      await Bun.sleep(100)
+      await t.shell.run('touch "$HOME/made"', 700, undefined, undefined, t.dir)
+      expect(fs.existsSync(path.join(t.dir, "made"))).toBe(false)
+    }
+  })
+
+  test(`${kind}: no key as the prompt drops the owner's leaves the shell reading an empty terminal`, async () => {
+    const t = await openShell({ shell: kind, start: hitStty })
+    fs.writeFileSync(path.join(t.dir, "hit"), "")
+    expect((await t.shell.run("sleep 0.5", 100)).status).toBe("running")
+    t.shell.ownerKeys("abc\r")
+    await waitFor(() => fs.existsSync(path.join(t.dir, "survived")), { timeout: 3000, what: "the drain" })
+    expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+    await Bun.sleep(300)
+    expect(t.pty().modes()).toEqual({ echo: true, canonical: true })
+    // One group held the terminal throughout, not the shell's: a Ctrl-C never reaches the shell meanwhile.
+    const groups = fs.readFileSync(path.join(t.dir, "groups"), "utf8").trim().split(/\s+/)
+    expect(groups).toEqual([groups[0]!, groups[0]!])
+    expect(Number(groups[0])).not.toBe(t.pty().foreground()!)
+    expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+  })
+
+  test.skipIf(process.platform !== "linux")(`${kind}: a forged end never says where the shell is`, async () => {
+    const t = await openShell({ shell: kind })
+    const forge = await forger(t)
+    expect((await t.shell.run("read x", 300)).status).toBe("running")
+    await forge(`${t.nonce()};0;,himHs,t;5;/srv`)
+    expect(t.shell.cwd()).toBe(t.dir)
+  })
+
+  test(`${kind}: an end that came while the shell couldn't be taken as at its prompt never hides the shell's own`, async () => {
+    const t = await openShell({ shell: kind })
+    const forge = await forger(t)
+    expect((await t.shell.run("read x; echo got-$x; (exit 3)", 300)).status).toBe("running")
+    // As if job control were off: the shell is held, and the next nonce is one of the forger's own.
+    await forge(`${t.nonce()};0;1,,t;5;/`)
+    if (kind === "sh") await Bun.sleep(2200)
+    expect(t.shell.state().status).toBe("running")
+    t.pty().write("abc\n")
+    expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 3 })
+    expect(await t.view()).toContain("got-abc\n")
+    expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+    t.shell.ownerKeys("echo owner\r")
+    expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
+  })
+
+  for (const ahead of ["sleep 0.5", "y", "sleep 0.2; echo ahead"]) {
+    test(`${kind}: a line typed ahead (${ahead}) of the running command's end leaves the shell idle once it has run`, async () => {
+      // Whether the office reads the end before or after the next line's program holds the terminal is a race: each
+      // try takes either.
+      for (let i = 0; i < 4; i++) {
+        const t = await openShell({ shell: kind })
+        expect((await t.shell.run("sleep 0.3; (exit 3)", 100)).status).toBe("running")
+        expect((await t.shell.type(ahead, { enter: true, waitMs: 0 })).refused).toBeUndefined()
+        await Bun.sleep(1300)
+        expect(t.shell.state().status).toBe("idle")
+        // The record has the command's own exit, not the next line's.
+        expect(readRecord(t.recordDir)!.commands.map((command) => command.exit)).toEqual([3])
+        expect(await t.shell.run("echo agent", 5000)).toMatchObject({ status: "idle", exit: 0 })
+      }
+    })
+  }
+
+  test(`${kind}: with job control off, no forged end makes a shell idle while a program runs in its group`, async () => {
+    const t = await openShell({ shell: kind })
+    const forge = await forger(t)
+    expect((await t.shell.run("set +m; sleep 3.5; echo slept-$((6*7))", 300)).status).toBe("running")
+    await forge(`${t.nonce()};0;1,himHs,t;5;/`)
+    if (kind === "sh") await Bun.sleep(2200)
+    expect(await t.view()).not.toContain("slept-42")
+    expect(t.shell.state().status).toBe("running")
+    expect((await t.shell.run("echo agent", 500)).refused).toBeDefined()
+  })
+
+  test.skipIf(Bun.which("python3") === null)(`${kind}: a line another program took off the terminal never reads as run`, async () => {
+    const t = await openShell({ shell: kind })
+    // A program outside the shell's session, with its terminal as input: it reads what the office types, and prints
+    // the start and the end of the command with the line's own tokens.
+    fs.writeFileSync(path.join(t.dir, "take.py"), TAKER)
+    expect(await t.shell.run("(python3 take.py <&0 2>/dev/null &); sleep 0.5", 5000)).toMatchObject({ exit: 0 })
+    const reply = await t.shell.run("touch ran", 3500)
+    expect(await t.view()).toContain("all done\n")
+    expect(fs.existsSync(path.join(t.dir, "ran"))).toBe(false)
+    expect(reply).toMatchObject({ status: "running", exit: null })
   })
 }
 
@@ -1337,54 +1568,72 @@ for (const kind of ["bash", "sh"] as const) {
         `printf "${mark("%s;0;1;5;/")}" "$n" >/dev/tty; done; sleep 0.05; done' >/dev/null 2>&1 &`
       expect(await t.shell.run(reader, 5000)).toMatchObject({ status: "idle", exit: 0 })
       expect(await t.shell.run(`exec 2>${shQuote(log)}; set ${option}`, 5000)).toMatchObject({ status: "idle", exit: 0 })
-      // The shell can't turn it off before it reads the next line: the agent's lines wait until it's off, and the
-      // owner's view says why, once.
+      // The shell can't turn it off before it reads the next line: the agent's lines are refused, and the owner's view
+      // says why, once.
       expect((await t.shell.run("sleep 1; echo slept", 5000)).refused).toMatch(/somewhere other than its terminal/)
       expect(t.shell.runProblem("echo again")).toMatch(/somewhere other than its terminal/)
       expect((await t.shell.run("echo again", 5000)).refused).toMatch(/somewhere other than its terminal/)
-      const why = "your employee's commands wait: this shell writes what it reads or runs"
+      const why = "your employee can't run commands here any more: this shell wrote what it reads or runs"
       expect(count(t.live(), why)).toBe(1)
-      // The owner's command ends only at the shell's own prompt; once theirs turns it off, the agent's run again.
+      // The owner's command ends only at the shell's own prompt. Theirs turns it off, but the shell stays theirs.
       t.shell.ownerKeys(`sleep 1; set +${option.slice(1)}; exec 2>/dev/tty\r`)
       await Bun.sleep(600)
       expect(t.shell.state().status).toBe("running")
       expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle", exit: 0 })
-      const reply = await t.shell.run("sleep 1; echo slept-$((6*7))", 5000)
-      expect(reply).toMatchObject({ status: "idle", exit: 0 })
-      expect(reply.output).toContain("slept-42\n")
-      // No prompt's nonce, nor any line's after: xtrace writes only the end of the line that turned it on, as that line
-      // runs on (the module's limit for a command that changes how the shell runs it).
+      expect((await t.shell.run("echo again", 5000)).refused).toMatch(/somewhere other than its terminal.*close this shell/)
+      expect(count(t.live(), why)).toBe(1)
+      // No nonce, the line's that turned it on or a prompt's.
       const written = fs.readFileSync(log, "utf8")
-      const ends = new Set(written.match(/[0-9a-f]{16}/g) ?? [])
-      expect(ends.size).toBe(option === "-x" ? 1 : 0)
-      // A line's hex nonce may happen to be all digits, as a prompt's is.
-      expect([...ends].reduce((text, end) => text.replaceAll(end, ""), written)).not.toMatch(/\d{15}/)
+      expect(written).not.toMatch(/[0-9a-f]{16}/)
+      expect(written).not.toMatch(/\d{15}/)
     })
   }
 
-  test(`${kind}: the end nonce xtrace wrote to a file never ends the owner's command, after their Ctrl-C or not`, async () => {
+  test(`${kind}: a line typed ahead that sends \`set -v\` to a file keeps the agent's next command from running`, async () => {
     const t = await openShell({ shell: kind })
-    const log = path.join(t.dir, "x.log")
-    // A program that reads the file for a nonce and prints the prompt it could forge with it: nothing written
-    // elsewhere, and a next nonce of its own, for 8 s.
-    const reader =
-      `sh -c 'for i in $(seq 160); do for n in $(grep -ao "[0-9a-f]\\{16\\}" ${shQuote(log)} 2>/dev/null); do ` +
-      `printf "${mark("%s;0;1,hiBHs,;42;/")}" "$n" >/dev/tty; done; sleep 0.05; done' >/dev/null 2>&1 &`
-    expect(await t.shell.run(reader, 5000)).toMatchObject({ status: "idle", exit: 0 })
-    // The line that turns xtrace on writes its own end there, a nonce the office has used.
-    expect(await t.shell.run(`exec 2>${shQuote(log)}; set -x`, 5000)).toMatchObject({ status: "idle", exit: 0 })
-    await waitFor(() => /[0-9a-f]{16}/.test(fs.readFileSync(log, "utf8")), { timeout: 5000, what: "the traced nonce" })
+    expect((await t.shell.run("sleep 0.5", 100)).status).toBe("running")
+    const ahead = `sleep 1 & wait; exec 2>${shQuote(path.join(t.dir, "v.log"))}; set -v`
+    expect((await t.shell.type(ahead, { enter: true, waitMs: 0 })).refused).toBeUndefined()
+    expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle" })
+    expect(await t.shell.run("touch made", 5000)).toMatchObject({ status: "idle", exit: null })
+    expect(t.shell.state().unrun).toMatch(/didn't run: this shell wrote what it reads/)
+    expect(fs.existsSync(path.join(t.dir, "made"))).toBe(false)
+    expect(t.shell.runProblem("echo again")).toMatch(/somewhere other than its terminal/)
+  })
+
+  test(`${kind}: the nonce of a command that ended never ends the owner's command, after their Ctrl-C or not`, async () => {
+    const t = await openShell({ shell: kind })
+    const forge = await forger(t)
+    expect(await t.shell.run(`exec 2>${shQuote(path.join(t.dir, "x.log"))}; set -x`, 5000)).toMatchObject({
+      status: "idle",
+      exit: 0,
+    })
     // The owner's program outlives their Ctrl-C, which would start a prompt over.
     t.shell.ownerKeys(`sh -c 'trap "" INT; sleep 2; echo owner-$((6*7))'\r`)
     await Bun.sleep(300)
+    await forge(`${t.nonce()};0;1,hiBHms,t;42;/`)
     t.shell.ownerKeys("\x03")
-    await Bun.sleep(800)
+    await forge(`${t.nonce()};0;1,hiBHms,t;42;/`)
+    await Bun.sleep(500)
     expect(t.shell.state().status).toBe("running")
     expect(t.shell.runProblem("echo agent")).toMatch(/^the owner's command is running/)
     expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle" })
-    // Still writing elsewhere: the agent's lines still wait.
     expect(t.shell.runProblem("echo agent")).toMatch(/somewhere other than its terminal/)
   })
+
+  test.skipIf(process.platform !== "linux" || Bun.which("python3") === null)(
+    `${kind}: a shell whose prompt can't say where its stderr goes takes no line, with \`set -v\` on`,
+    async () => {
+      const t = await openShell({ shell: kind })
+      // A program that kills one of the processes the shell forks as a line ends, among them that check.
+      fs.writeFileSync(path.join(t.dir, "kill.py"), KILLER)
+      const nth = kind === "bash" ? 2 : 1
+      expect(await t.shell.run(`python3 kill.py $$ ${nth} >/dev/null 2>&1 &`, 5000)).toMatchObject({ status: "idle" })
+      await Bun.sleep(500)
+      await t.shell.run(`exec 2>${shQuote(path.join(t.dir, "v.log"))}; set -v`, 3000)
+      expect(t.shell.runProblem("echo agent")).not.toBeNull()
+    },
+  )
 
   test(`${kind}: with history on, the agent's command can't read its own line's nonce`, async () => {
     const t = await openShell({ shell: kind })

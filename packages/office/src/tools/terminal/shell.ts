@@ -14,13 +14,16 @@
  *  takes says so (below) and, as the marker comes, the foreground group is the one the shell held when it was ready,
  *  still led by the shell (`isShell`: the name, start and program file it had then, and not stopped), with nothing
  *  else in it (where the owner's `$(…)`'s program would be, or a process that joined it), and job control still on, as
- *  each marker's options say. A marker that comes while the kernel says otherwise is taken as nothing but the next
- *  nonce it names, which the shell may have moved on to (one forged needed a nonce the office takes anyway): no text
- *  a program prints, with whatever nonce, makes the office type into another program or give the owner's line away.
+ *  each marker's options say (off, each program runs in the shell's own group, where the shell then isn't alone). A
+ *  marker that comes while the kernel says otherwise is taken as nothing but the next nonce it names, which the shell
+ *  may have moved on to (one forged needed a nonce the office takes anyway): no text a program prints, with whatever
+ *  nonce, makes the office type into another program or give the owner's line away.
  *  The end of the agent's command that comes with the shell in front but not alone, or job control off, is taken, and
- *  the shell held as not at its prompt (`away`) until a marker that passes. So it is when, right before it types the
- *  agent's command, the office reads the kernel again, or the owner starts a line at the idle prompt, and it says
- *  the same: the owner's view says why and how out (end that program, or close the shell), once, and the owner's key
+ *  the shell held as not at its prompt (`away`) until a marker that passes. What is held hides no marker after it: the
+ *  command's nonce is still taken, and a command whose end came while a line typed ahead held the terminal ends at the
+ *  shell's next prompt, with the exit its end gave. So it is when, right before it types the agent's command, the
+ *  office reads the kernel again, or the owner starts a line at the idle prompt, and it says the same: the owner's view
+ *  says why and how out (end that program, or close the shell), once, and the owner's key
  *  still goes. A prompt the kernel holds with the shell in front, as the owner's command ends, says so too, and after
  *  3 s refusals say to close the shell. With the shell in front and no marker, the shell is idle but unknown: the
  *  office waits. The markers carry the details: exit codes, the folder, the nonce chain, whether the drain ran. An
@@ -43,12 +46,17 @@
  *  sandbox refuses: its seccomp filter on Linux (doctor warns where it can't load), Seatbelt's profile on macOS. The
  *  sandbox is the security boundary.
  *
- *  **Where a command ends.** The host types the agent's command as `\__oc_b <start>; eval '<command>'; \__oc_s
- *  <nonce> $?`, with a fresh start token and nonce for each command. `__oc_b` prints a start marker with the start
- *  token: the shell has read the line. `__oc_s` sets `__oc_n` to the nonce and keeps the command's exit code; the
- *  `PROMPT_COMMAND` the shell's set-up line installs then puts the terminal's line settings back as they were at the
- *  start, prints a marker (an OSC holding `__oc_n`, the exit code, whether it drained the terminal and the next
- *  prompt's nonce) and clears `__oc_n`. Only a marker with the command's nonce ends it.
+ *  **Where a command ends.** The host types the agent's command as `{ \__oc_b <start> '<folder>' && eval
+ *  '<command>'; }; { \__oc_s <nonce> $?; } 2>/dev/null`, with a fresh start token and nonce for each command. `__oc_b`
+ *  prints a start marker with the start token and the prompt's nonce (below), which no typed line holds: the shell
+ *  itself has read the line, and no end counts before that. It fails, and its marker says why, when the shell isn't in
+ *  the folder the gate decided the command in, as a line typed ahead can move it after the office looked, or writes
+ *  what it reads elsewhere by then (below): the command doesn't run, and its end has no exit (`unrun`). It compares the
+ *  folders themselves (`-ef`), so one renamed or removed since counts as another, unless its old name leads there; with
+ *  the folder unknown to the gate, nothing is compared. `__oc_s` sets `__oc_n` to the nonce and keeps the command's
+ *  exit code; the `PROMPT_COMMAND` the shell's set-up line installs then puts the terminal's line settings back as they
+ *  were at the start, prints a marker (an OSC holding `__oc_n`, the exit code, whether it drained the terminal and the
+ *  next prompt's nonce) and clears `__oc_n`. Only a marker with the command's nonce ends it.
  *  - The nonce is in no variable, `PS1` or environment while the command runs, or between commands: it reaches the
  *    shell in the typed line's last call, which runs once the command has. The shell reads the whole line before it
  *    runs any of it, so nothing of it is left for the command to read as input.
@@ -59,17 +67,19 @@
  *    That stops a function named `printf` or `stty`, but not one named `builtin`, or by a program's path, which bash
  *    looks for before the program: shell code a command leaves, which changes how the shell runs (below).
  *  - The line settings come back before each marker, so a command's `stty eof ';'` can't split the next typed line.
- *  - No history keeps a line the office types, which names `__oc_` (`HISTIGNORE`, read-only). The shell can't turn
- *    verbose or xtrace off before it reads a line (bash puts back what its prompt changes), so while either writes
- *    to anything but its terminal (a command's `exec 2>file`), the agent's lines wait, as that file would get the
- *    line's nonce; xtrace that a line turns on writes that line's own end there, the limit below.
+ *  - No history keeps a line the office types, which names `__oc_` (`HISTIGNORE`, read-only), and no trace has its
+ *    nonce: the call that takes it runs with its stderr, where xtrace writes, going nowhere.
+ *  - The shell can't turn verbose off before it reads a line (bash puts back what its prompt changes), so once it or
+ *    xtrace has written to anything but the terminal (a command's `exec 2>file`), the agent's commands are refused
+ *    until the shell is closed, as that file would get the line's nonce. No later marker says otherwise. A line typed
+ *    ahead can do it after the last marker: the file then gets a nonce, of a command that doesn't run.
  *  - `eval` takes a command whatever its syntax: one that doesn't parse fails and still ends.
  *  - A nonce or start token the shell prints (with `set -x`, say) is neutralised in the views, even split across
  *    reads.
- *  - Each marker carries the shell's folder as the kernel has it (`pwd -P`, by path), not as `$PWD` says, for the
- *    gate (`cwd`). Only a marker with the agent's nonce sets it: after any other end, the owner's command or one a
- *    Ctrl-C stopped, the folder is unknown until the agent's next command ends. A command that can forge its end
- *    (below) can forge that marker's folder too.
+ *  - The gate's folder (`cwd`) is the kernel's on Linux, whatever a marker says. On macOS it is the marker's, as the
+ *    kernel has it (`pwd -P`, by path), not as `$PWD` says: only a marker with the agent's nonce sets it, so after any
+ *    other end, the owner's command or one a Ctrl-C stopped, it is unknown until the agent's next command ends. A
+ *    command that can forge its end (below) can forge that marker's folder too.
  *
  *  Without `PROMPT_COMMAND` (another sh), the typed line puts the settings back and prints the marker itself with sh's
  *  builtin printf (`SH_END`, which `eval` runs once `set --` has put the nonce in `$1`), and `PS1`
@@ -110,9 +120,9 @@
  *  prompts name no nonce any more (sh's with `set -a` on, or `od` stopped), leaving can't help: they say to close the
  *  shell (the employee's close, or ctrl+d once it's idle).
  *
- *  The marker keeps the record's boundaries and exit codes, and the gate's folder, honest; the kernel, not the marker,
+ *  The marker keeps the record's boundaries and exit codes, and macOS's folder, honest; the kernel, not the marker,
  *  says the shell is at its prompt (above). The shell holds the typed line, nonce and all, while it runs it, so a
- *  command that changes how the shell runs it can still forge its end and its folder (a DEBUG trap sees the line, in
+ *  command that changes how the shell runs it can still forge its end (a DEBUG trap sees the line, in
  *  `BASH_COMMAND`) or hide it (a command that hides it leaves the shell running until it is closed), and a command
  *  that outlives a Ctrl-C can forge the prompt after it with the nonce it read; either ends the command only while the
  *  shell holds the terminal. A program that can read the shell's memory (above) can read both nonces. Shell code a
@@ -193,7 +203,7 @@ import path from "node:path"
 import type { Instrument } from "@opencorp/protocol"
 import type { PtyProcess } from "../../platform.ts"
 import { SEALED_DIR } from "../../runtime/sandbox/sealed.ts"
-import { groupMembers, type ProcessInfo, processClock, processInfo, programOf } from "../../util/proc.ts"
+import { currentFolder, groupMembers, type ProcessInfo, processClock, processInfo, programOf } from "../../util/proc.ts"
 import { type OwnerPrompt, ownerPrompt } from "./guards.ts"
 import { ModelView, PlainText } from "./output.ts"
 import type { InstrumentRecord } from "./record.ts"
@@ -201,7 +211,8 @@ import type { InstrumentRecord } from "./record.ts"
 /** A shell's state, as its host lists it. `command` is the agent's command while it runs, never the owner's.
  *  `ownerTyping` says a line the owner is part-way through, or their Ctrl-C whose prompt hasn't come, holds the idle or
  *  running shell, which they can give back: never at a secret prompt, or while the rest of a line is dropped, which
- *  hold it on their own terms. */
+ *  hold it on their own terms. `unrun` says why the shell never ran the agent's last command (`UNRUN`), which then has
+ *  no exit. */
 export interface ShellState {
   status: Instrument["status"]
   waiting: OwnerPrompt | null
@@ -209,6 +220,7 @@ export interface ShellState {
   exit: number | null
   error: string | null
   ownerTyping: boolean
+  unrun?: string | undefined
 }
 
 /** What a call on the shell returns: its state, and a page of the model's view from where the call started. `next`
@@ -286,15 +298,22 @@ const STUCK =
 const LOST =
   "this shell's prompts can't be verified any more (in sh, `set -a` does that), so OpenCorp can't tell when a " +
   "command ends; close this shell and run in a new one"
-/** What the owner's view shows, muted, the first time the agent's command waits for that: why. */
+/** What the owner's view shows, muted, the first time the agent's command is refused for that: why. */
 const WRITES_NOTE =
-  "\r\n\x1b[2m[your employee's commands wait: this shell writes what it reads or runs (set -v, set -x) somewhere " +
-  "other than its terminal; turn that off (set +vx), or send stderr back (exec 2>/dev/tty)]\x1b[22m\r\n"
-/** Why the agent's command waits while the shell writes what it reads or runs elsewhere (`OTHER_STDERR`). */
+  "\r\n\x1b[2m[your employee can't run commands here any more: this shell wrote what it reads or runs (set -v, " +
+  "set -x) somewhere other than its terminal; the shell is yours until it's closed]\x1b[22m\r\n"
+/** Why the agent's commands are refused once the shell has written what it reads or runs elsewhere (`SAME_STDERR`). */
 const WRITES =
-  "this shell writes what it reads or runs (`set -v`, `set -x`) somewhere other than its terminal, where a program " +
-  "could read the nonce of the line OpenCorp would type; ask the owner to turn that off at its prompt (`set +vx`, or " +
-  "`exec 2>/dev/tty`), or close this shell and run in a new one"
+  "this shell wrote what it reads or runs (`set -v`, `set -x`) somewhere other than its terminal, where a program " +
+  "could read the nonce of the line OpenCorp would type; close this shell and run in a new one"
+/** Why the shell skipped the agent's command, by what its start marker says: the shell is in another folder than the
+ *  one it was decided in, or writes what it reads elsewhere. */
+export const UNRUN = {
+  moved:
+    "the command didn't run: the shell is no longer in the folder it was approved in (a line typed ahead moved it, " +
+    "or the folder was renamed or removed); run it again to have it checked where the shell is now",
+  writes: `the command didn't run: ${WRITES}`,
+} as const
 /** How long a prompt the office can't verify shows, while it waits for one, before the views say to close the shell. */
 const STUCK_MS = 3_000
 /** Why the kernel says the shell isn't at its prompt (`notInFront`, `notAlone`), whatever a marker says. */
@@ -340,7 +359,7 @@ const ERASE = "\x7f"
 
 /** A marker: the OSC the shell prints at its prompt, with the agent's command's nonce (the prompt's own at any other
  *  prompt), the exit code, `1` when the prompt drained the terminal (`drain`) and where the shell writes what it reads
- *  (`OTHER_STDERR`), the next prompt's nonce (`NEXT_BASH`) and, but for sh's prompt, the folder. */
+ *  (`SAME_STDERR`), the next prompt's nonce (`NEXT_BASH`) and, but for sh's prompt, the folder. */
 const MARK = "\x1b]633;opencorp-mark;"
 /** The text that begins the marker a prompt shows (`PS1`'s), which a shell prints once the prompt is expanded. */
 const SHOWN = `${MARK};shown`
@@ -416,57 +435,69 @@ const NONCE_SHOWN = "[nonce]"
 /** `s` as one sh word. */
 const shQuote = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`
 
-/** While the drain flag (`__oc_d`) exists: removes it, then reads, with no wait, and drops whatever keys the terminal
- *  holds, whole lines or not, and prints `1` for the marker; nothing when there was no flag to remove. `around` keeps
- *  the line settings it finds, for a prompt that doesn't put its own back. It runs in the marker's own command
+/** The drain: while its flag (`$2`) exists, removes it, then reads, with no wait, and drops whatever keys the terminal
+ *  holds, whole lines or not. Its exit says whether it did all that. Then it puts the line settings back: `$5`, or
+ *  those it found, reading whole lines, as it may have found another drain's. A shell that reads a terminal set to not
+ *  wait reads its end, and exits: so no key stops the drain (Ctrl-C, Ctrl-\, Ctrl-Z), nor does losing the terminal. */
+const DRAIN =
+  `trap "" INT QUIT TSTP TTIN TTOU; s=; "$1" "$2" && { s=$("$3" -g); "$3" -icanon min 0 time 0 && "$4"; }; r=$?; ` +
+  `s=\${5:-\${s:+$s icanon}}; [ -z "$s" ] || "$3" $s; exit $r`
+/** Runs the drain (`__oc_j`), which puts back `settings`, and prints `1` for the marker if it dropped the keys. It is
+ *  one program, which no Ctrl-C stops from its start and whose process group holds the terminal throughout: so none
+ *  reaches the shell meanwhile, which would go on to read the terminal beside it. (bash runs a substitution's first
+ *  program in the shell's own group, unless job control is turned on there.) It runs in the marker's own command
  *  substitution, so nothing a command sets can make it say it drained. */
-const drain = (kind: "bash" | "sh", around = false): string => {
-  const c = CLEAN[kind]
-  return (
-    `${c}"$__oc_u" "$__oc_d" 2>/dev/null && { ${around ? `__oc_g=$(${c}"$__oc_y" -g </dev/tty); ` : ""}` +
-    `${c}"$__oc_y" -icanon min 0 time 0 </dev/tty 2>/dev/null; ${c}"$__oc_c" </dev/tty >/dev/null 2>&1; ` +
-    `${around ? `${c}"$__oc_y" "$__oc_g" </dev/tty 2>/dev/null; ` : ""}${c}"$__oc_f" 1; }`
-  )
+const drain = (kind: "bash" | "sh", settings = ""): string =>
+  `set +m; set -m; (trap "" INT; ${CLEAN[kind]}exec /bin/sh -c "$__oc_j" sh "$__oc_u" "$__oc_d" "$__oc_y" "$__oc_c" ` +
+  `${settings}) </dev/tty >/dev/null 2>&1 && ${CLEAN[kind]}"$__oc_f" 1`
+
+/** Whether the shell's stderr is the terminal it reads, or `/dev/tty`, as a test of its own descriptors: on Linux in
+ *  `/proc`, which no program can change. In the sandbox one can change the links in `/dev` (`/dev/fd`), but none of its
+ *  devices (`/dev/tty`). */
+const FDS = process.platform === "linux" ? "/proc/self/fd" : "/dev/fd"
+const STDERR = {
+  bash: `[[ -t 2 && ( ${FDS}/2 -ef ${FDS}/0 || ${FDS}/2 -ef /dev/tty ) ]]`,
+  sh: `{ [ -t 2 ] && { [ ${FDS}/2 -ef ${FDS}/0 ] || [ ${FDS}/2 -ef /dev/tty ]; }; }`,
 }
 
 /** What the marker's third field adds after the drain's `1`: a comma, the shell's options (`$-`, read in the shell
- *  itself, as bash drops `v` from a subshell's), a comma, and `o` when its stderr isn't the terminal it reads (nor
- *  `/dev/tty`). With
- *  verbose or xtrace on (`set -v`, `set -x`), the shell writes what it reads or runs there, where a program could read
- *  the nonce of the next line the office types: the office types none until that's off (`WRITES`). bash's
- *  come in from its `PROMPT_COMMAND`, as `$2`, since the prompt's function sends its own stderr nowhere. */
-const OTHER_STDERR = '$([ /dev/fd/2 -ef /dev/fd/0 ] || [ /dev/fd/2 -ef /dev/tty ] || "$__oc_f" o)'
+ *  itself, as bash drops `v` from a subshell's), a comma, and `t` when its stderr is the terminal it reads (or
+ *  `/dev/tty`): a check a program stopped says nothing, which counts as elsewhere. With verbose or xtrace on (`set -v`,
+ *  `set -x`), the shell writes what it reads or runs there, where a program could read the nonce of the next line the
+ *  office types: the office types no more lines in that shell (`WRITES`). bash's come in from its `PROMPT_COMMAND`, as
+ *  `$2`, since the prompt's function sends its own stderr nowhere. */
+const SAME_STDERR = `$(${STDERR.sh} && ${CLEAN.sh}"$__oc_f" t)`
 
 /** The subshell that writes sh's prompt's marker to the terminal: the nonce the prompt carries, its exit code, the
- *  drain and where the shell writes what it reads (`OTHER_STDERR`; `$-` in a subshell has no `v`, so sh's office
+ *  drain and where the shell writes what it reads (`SAME_STDERR`; `$-` in a subshell has no `v`, so sh's office
  *  takes any stderr but the terminal as writing there, which it checks before its own goes nowhere), and the next
  *  nonce. It prints nothing itself. */
 const SH_MARK =
-  `$(__oc_s=${OTHER_STDERR}; { printf "\\033]633;opencorp-mark;%s;%s;%s,%s,%s;%s\\007" "\${__oc_m-}" "$__oc_r" ` +
-  `"$(${drain("sh", true)})" "$-" "$__oc_s" "$__oc_q" >/dev/tty; } 2>/dev/null)`
+  `$(__oc_s=${SAME_STDERR}; { printf "\\033]633;opencorp-mark;%s;%s;%s,%s,%s;%s\\007" "\${__oc_m-}" "$__oc_r" ` +
+  `"$(${drain("sh")})" "$-" "$__oc_s" "$__oc_q" >/dev/tty; } 2>/dev/null)`
 
 /** sh's prompt after a line a Ctrl-C stopped (its `__oc_a` still set): SIGINT to what the line left running in the
  *  shell's own process group (its children there; a job, in a group of its own, is spared, as one in the background
  *  must be), from a subshell that `exec` makes `pkill` itself (without the loader's variables), so it spares itself.
  *  It prints nothing. */
-const SH_ABORTED = `$(case \${__oc_a-} in (1) ${CLEAN.sh}exec "$__oc_k" -INT -P $$ -g $$ >/dev/null 2>&1;; esac)`
+const SH_ABORTED = `$(case \${__oc_a-} in (start) ${CLEAN.sh}exec "$__oc_k" -INT -P $$ -g $$ >/dev/null 2>&1;; esac)`
 
 /** sh's end of the agent's command, which its typed line runs with `eval` (a special builtin, which sh finds before
- *  any function) once `set --` has put the command's nonce and exit code in `$1` and `$2`, which no program's
+ *  any function) once `set --` has put the command's nonce, exit code and flags in `$1` to `$3`, which no program's
  *  environment holds: as bash's prompt does, it unsets `__oc_q` (so an `export` of it doesn't last), puts the line
  *  settings back after the drain, and prints the marker with sh's builtin `printf`, with the next prompt's nonce, its
- *  trace going nowhere; then it clears `$1` and `$2`. It goes in the set-up line's single quotes, so it has none. */
+ *  trace going nowhere; then it clears them. It goes in the set-up line's single quotes, so it has none. */
 const SH_END =
-  `unset __oc_q __oc_z __oc_a; set -- "$1" "$2" "$-,${OTHER_STDERR}"; ` +
+  `unset __oc_q __oc_z __oc_a; ` +
   `{ printf "\\033]633;opencorp-mark;%s;%d;%s;%s;%s\\007" "$1" "$2" ` +
-  `"$(${drain("sh")}; ${CLEAN.sh}"$__oc_y" "$__oc_t" </dev/tty 2>/dev/null),$3" "${NEXT_SH_LINE}" ` +
+  `"$(${drain("sh", '"$__oc_t"')}),$3" "${NEXT_SH_LINE}" ` +
   `"$(${CLEAN.sh}"$__oc_w" -P 2>/dev/null)" >/dev/tty; unset __oc_m; __oc_m=$__oc_z; } 2>/dev/null; set --`
 
 /** The set-up line a `kind` shell types first, its echo cut with everything else before the first marker. `flag` is
  *  the drain flag: while it exists, the next prompt (`drain`) removes it and first empties the terminal of the keys it
  *  holds. */
 function setupLine(kind: "bash" | "sh", flag: string): string {
-  const flagged = `__oc_d=${shQuote(flag)}; `
+  const flagged = `__oc_d=${shQuote(flag)}; __oc_j=${shQuote(DRAIN)}; `
   // Job control is on (`set -m`): each job holds the terminal in a process group of its own, and the shell's group
   // holds it only while the shell runs itself, at its prompt or in a builtin, which the office reads from the kernel.
   if (kind === "bash") {
@@ -478,7 +509,7 @@ function setupLine(kind: "bash" | "sh", flag: string): string {
     // The start's line settings are saved for each prompt to restore, after its drain. No history keeps a line the
     // office types, which names `__oc_` (`HISTIGNORE`); the prompt can't turn verbose or xtrace off for the next
     // line (bash puts back what `PROMPT_COMMAND` changes), so `PROMPT_COMMAND` passes the options and where stderr
-    // goes, from outside the function (`OTHER_STDERR`). After a line a Ctrl-C stopped (`__oc_b` without its
+    // goes, from outside the function (`SAME_STDERR`). After a line a Ctrl-C stopped (`__oc_b` without its
     // `__oc_s`), it sends SIGINT to what the line left running in the shell's group. It prints the nonce it carries
     // before it makes the next its own, and its trace (a command's `set -x`) goes nowhere, as it holds both; no trace
     // can go to another file (`BASH_XTRACEFD`). `PS1` is a marker that says a prompt shows, which a shell that takes
@@ -490,16 +521,18 @@ function setupLine(kind: "bash" | "sh", flag: string): string {
       `__oc_y=$(type -P stty); __oc_f=$(type -P printf); __oc_w=$(type -P pwd); __oc_t=$("$__oc_y" -g </dev/tty); ` +
       `__oc_u=$(type -P rm); __oc_c=$(type -P cat); ` +
       `__oc_k=/usr/bin/pkill; [ -x $__oc_k ] || __oc_k=/bin/pkill; ` +
-      `${flagged}readonly __oc_y __oc_f __oc_w __oc_t __oc_u __oc_c __oc_k __oc_d; ` +
-      `__oc_b() { __oc_a[0]=1; builtin printf "\\033]633;opencorp-mark;%s;start\\007" "$1" >/dev/tty; }; ` +
+      `${flagged}readonly __oc_y __oc_f __oc_w __oc_t __oc_u __oc_c __oc_k __oc_d __oc_j; ` +
+      `__oc_b() { [[ $- != *[vx]* ]] || ${STDERR.bash}; ` +
+      `{ [[ $? == 0 ]] && __oc_a[1]=start || __oc_a[1]=writes; [[ -z $2 || . -ef $2 ]] || __oc_a[1]=moved; ` +
+      `__oc_a[0]=1; builtin printf "\\033]633;opencorp-mark;%s;%s;%s\\007" "$1" "\${__oc_a[1]}" "\${__oc_q[0]-}" ` +
+      `>/dev/tty; [[ \${__oc_a[1]} == start ]]; } 2>/dev/null; }; ` +
       `__oc_s() { __oc_a[0]=; __oc_n[0]=$1; ${CLEAN.bash}/bin/sh -c 'exit "$1"' sh "$2"; }; ` +
       `__oc_p() { case \${__oc_a[0]-} in (1) ${CLEAN.bash}"$__oc_k" -INT -P $$ -g $$ >/dev/null 2>&1;; esac; ` +
       `__oc_a[0]=; builtin printf "\\033]633;opencorp-mark;%s;%d;%s;%s;%s\\007" "\${__oc_n[0]:-\${__oc_q[0]-}}" "$1" ` +
-      `"$(${drain("bash")}; ${CLEAN.bash}"$__oc_y" "$__oc_t" </dev/tty 2>/dev/null),$2" "${NEXT_BASH}" ` +
+      `"$(${drain("bash", '"$__oc_t"')}),$2" "${NEXT_BASH}" ` +
       `"$(${CLEAN.bash}"$__oc_w" -P 2>/dev/null)" >/dev/tty; __oc_q[0]=\${__oc_z[0]}; __oc_n[0]=; } 2>/dev/null; ` +
       `readonly -f __oc_b __oc_s __oc_p; ` +
-      "PROMPT_COMMAND='__oc_p \"$?\" \"$-,$([[ /dev/fd/2 -ef /dev/fd/0 || /dev/fd/2 -ef /dev/tty ]] || " +
-      "builtin printf o)\"'; " +
+      `PROMPT_COMMAND='__oc_p "$?" "$-,$(${STDERR.bash} && builtin printf t)"'; ` +
       "readonly PROMPT_COMMAND\n"
     )
   }
@@ -521,7 +554,8 @@ function setupLine(kind: "bash" | "sh", flag: string): string {
     `__oc_o=${SEALED_DIR}/od; [ -x $__oc_o ] || __oc_o=/usr/bin/od; [ -x $__oc_o ] || __oc_o=/bin/od; ` +
     "__oc_e=/usr/bin/env; [ -x $__oc_e ] || __oc_e=/bin/env; " +
     "__oc_k=/usr/bin/pkill; [ -x $__oc_k ] || __oc_k=/bin/pkill; " +
-    `__oc_x='${SH_END}'; readonly __oc_y __oc_t __oc_f __oc_w __oc_u __oc_c __oc_o __oc_e __oc_k __oc_d __oc_x; ` +
+    `__oc_v='set -- $? "$-,${SAME_STDERR}"'; __oc_x='${SH_END}'; ` +
+    "readonly __oc_y __oc_t __oc_f __oc_w __oc_u __oc_c __oc_o __oc_e __oc_k __oc_d __oc_j __oc_v __oc_x; " +
     "for o in '+o emacs' '+o vi' +B '+o history'; do command set $o 2>/dev/null; done; " +
     "command shopt -u expand_aliases 2>/dev/null\n"
   )
@@ -562,14 +596,28 @@ export function shellKind(choice?: "bash" | "sh"): "bash" | "sh" {
 }
 
 /** The line the host types for the agent's `command` in a `kind` shell, with `start` and `nonce`; sh's ends with
- *  `SH_END`. It names `__oc_`, so no history keeps it (`HISTIGNORE`, read-only). */
-function typedLine(command: string, start: string, nonce: string, kind: "bash" | "sh"): string {
-  const quoted = `'${command.replaceAll("'", "'\\''")}'`
-  return kind === "bash"
-    ? `\\__oc_b ${start}; eval ${quoted}; \\__oc_s ${nonce} $?\n`
-    : `printf '\\033]633;opencorp-mark;%s;start\\007' ${start} >/dev/tty; __oc_a=1; eval ${quoted}; ` +
-        `set -- ${nonce} $?; eval "$__oc_x"\n`
+ *  `SH_END`. The command runs only if the shell is in `folder` (null: wherever it is) and doesn't write what it reads
+ *  elsewhere (`STDERR`), as its start marker says. No part of it, read alone or after an unfinished line, runs the
+ *  command without that check. What takes the nonce runs with its trace (`set -x`) going nowhere. It names `__oc_`, so
+ *  no history keeps it (`HISTIGNORE`, read-only). */
+function typedLine(command: string, start: string, nonce: string, kind: "bash" | "sh", folder: string | null): string {
+  // Each part of a long folder goes on a line of its own.
+  const where = [...(folder ?? "").matchAll(/.{1,100}/gsu)].map(([part]) => shQuote(part)).join("\\\n")
+  const line = (gap: string): string => {
+    const run = `${gap}&& eval ${shQuote(command)}; }`
+    return kind === "bash"
+      ? `{ \\__oc_b ${start} ${where}${run}; { \\__oc_s ${nonce} $?; } 2>/dev/null\n`
+      : `{ __oc_a=start; ${where && `[ . -ef ${where} ] || __oc_a=moved; `}${STDERR.sh} || __oc_a=writes; ` +
+          `{ printf '\\033]633;opencorp-mark;%s;%s;%s\\007' ${start} "$__oc_a" "\${__oc_m-}" >/dev/tty; } ` +
+          `2>/dev/null; [ "$__oc_a" = start ]${run}; eval "$__oc_v"; ` +
+          `{ set -- ${nonce} "$@"; eval "$__oc_x"; } 2>/dev/null\n`
+  }
+  // One line when it fits: another program on the terminal then reads all of it or none.
+  return longLine(line(" ")) ? line("\\\n") : line(" ")
 }
+
+/** Whether a line of `text` is too long to type. */
+const longLine = (text: string): boolean => text.split("\n").some((line) => Buffer.byteLength(line) > LINE_MAX)
 
 /** `env` for the shell: its prompts empty, no history file, and nothing that runs code or sets options at its start. */
 function shellEnv(env: Record<string, string>): Record<string, string> {
@@ -641,8 +689,8 @@ export class PtyShell {
   private unverified: ReturnType<typeof setTimeout> | undefined
   /** What the views said then: that the prompt isn't the shell's own, or that its prompts name no nonce any more. */
   private stuck: "foreign" | "lost" | "held" | null = null
-  /** The last marker the office took said the shell writes what it reads or runs elsewhere (`OTHER_STDERR`), and
-   *  whether the owner's view has said why the agent's commands wait for it (`WRITES_NOTE`). */
+  /** A marker has said the shell writes what it reads or runs elsewhere (`SAME_STDERR`), which no later one takes back,
+   *  and whether the owner's view has said why the agent's commands are refused for it (`WRITES_NOTE`). */
   private writes = false
   private writesSaid = false
   /** Its start token, whether its start marker has come (the shell has read its line), and when. */
@@ -711,8 +759,9 @@ export class PtyShell {
   /** Why the kernel said the shell wasn't at its prompt when the last marker the office would have taken came, or
    *  when it went `away`; null once it takes one. */
   private behind: string | null = null
-  /** The agent's command's end came, but the kernel held it: what holds the terminal is no longer that command. */
-  private endHeld = false
+  /** The agent's command's end came, but the kernel held it: what holds the terminal is no longer that command. Its
+   *  exit code, for the prompt that ends it. */
+  private endHeld: { exit: number | null } | null = null
   /** Whether the owner's view has said so since the shell went `away`. */
   private awaySaid = false
   /** The next nonces that markers the kernel held named: the shell moved on to one of them, unless the marker was
@@ -775,20 +824,29 @@ export class PtyShell {
     return this.agentLine
   }
 
-  /** The folder the shell is in: where its first prompt (bash's) or the agent's last command said it was, as the
-   *  kernel has it. Null when that can't be known: sh's first prompt says nothing; a folder whose name holds a control
-   *  character, isn't UTF-8 or is over 4096 bytes isn't reported; and a command that ended without the agent's nonce
-   *  (the owner's, or one a Ctrl-C stopped) may have moved it. A command that changes
-   *  how the shell runs it (a DEBUG trap reads the nonce in `BASH_COMMAND`) can forge the folder as it can its end. */
+  /** The folder the shell is in. Linux: the one the kernel has it in now, whoever moved it, never what a marker says.
+   *  macOS: where its first prompt (bash's) or the agent's last command said it was, and null after a command that
+   *  ended without the agent's nonce (the owner's, or one a Ctrl-C stopped). Null for a folder that is gone, or whose
+   *  name holds a control character, isn't UTF-8 or is over 4096 bytes. */
   cwd(): string | null {
-    return this.folder
+    if (process.platform !== "linux") return this.folder
+    const { status } = this.current
+    if (this.group === null || status === "ended" || status === "failed") return null
+    return folderOf(currentFolder(this.group.id) ?? undefined)
   }
 
-  /** Runs the agent's `command` and waits for its end, a secret prompt, `waitMs` or `signal`. Refused, with nothing
+  /** Runs the agent's `command`, if the shell is still in `folder` as it starts (null: wherever it is; else it ends at
+   *  once, `unrun`), and waits for its end, a secret prompt, `waitMs` or `signal`. Refused, with nothing
    *  typed, when the shell isn't idle, the owner is part-way through a line, the command is empty or holds a control
    *  character other than newline and tab, or a line of it would be over 1000 bytes. Its record names `callId`, the
    *  yian call that ran it, when given. */
-  async run(command: string, waitMs: number, signal?: AbortSignal, callId?: string): Promise<Reply> {
+  async run(
+    command: string,
+    waitMs: number,
+    signal?: AbortSignal,
+    callId?: string,
+    folder: string | null = null,
+  ): Promise<Reply> {
     let why = this.runProblem(command)
     if (why !== null) return this.refusal(why)
     if (this.strayKeys) {
@@ -800,7 +858,7 @@ export class PtyShell {
     if (why !== null) return this.refusal(why)
     const nonce = randomBytes(NONCE_BYTES).toString("hex")
     const token = randomBytes(NONCE_BYTES).toString("hex")
-    const typed = typedLine(command, token, nonce, this.kind)
+    const typed = typedLine(command, token, nonce, this.kind, folder)
     try {
       this.host.record.command(command, this.host.driver, callId)
     } catch (error) {
@@ -818,7 +876,7 @@ export class PtyShell {
     }
     this.since = this.agentSince = processClock() ?? Number.POSITIVE_INFINITY
     this.behind = null
-    this.endHeld = false
+    this.endHeld = null
     // A marker's start held back at the prompt was output after all; the echo must come first.
     this.emit(this.held)
     this.held = ""
@@ -832,7 +890,7 @@ export class PtyShell {
     this.echo = bytesOf(typed).replaceAll("\n", "\r\n")
     this.echoAt = 0
     this.emit(bytesOf(`$ ${command.replaceAll("\n", "\r\n")}\r\n`))
-    this.set({ status: "running", waiting: null, command, exit: null })
+    this.set({ status: "running", waiting: null, command, exit: null, unrun: undefined })
     this.write(typed)
     await this.wait(waitMs, signal)
     return this.reply(start)
@@ -1221,7 +1279,7 @@ export class PtyShell {
     next: string | undefined,
     folder: string | undefined,
   ): void {
-    if (exitText === "start") return this.begin(nonce)
+    if (exitText === "start" || exitText === "moved" || exitText === "writes") return this.begin(nonce, exitText, flags)
     if (exitText === "shown") {
       this.judgeDeferred()
       return this.shown()
@@ -1245,7 +1303,7 @@ export class PtyShell {
    *  waits for its prompt's end. Its keys and Ctrl-C would go to what holds the terminal after it: a line the owner
    *  typed while it ran, which no prompt dropped (a command can keep it from doing so), runs then as theirs. */
   private endCame(): boolean {
-    return this.nonce !== null && (this.endHeld || this.deferred.some(([nonce]) => nonce === this.nonce))
+    return this.nonce !== null && (this.endHeld !== null || this.deferred.some(([nonce]) => nonce === this.nonce))
   }
 
   /** Judges sh's markers that waited for its prompt's end, in the order they came. */
@@ -1265,14 +1323,22 @@ export class PtyShell {
   ): void {
     const [drain = "", options = "", stderr = ""] = flags.split(",")
     const drained = drain === "1"
-    const ending = this.nonce !== null && nonce === this.nonce
+    const ending = this.begun && this.nonce !== null && nonce === this.nonce
+    const exit = /^-?\d+$/.test(exitText) ? Number(exitText) : null
     // A prompt a Ctrl-C started over once its marker was out names the nonce of the marker the office last took: taken
     // only once a Ctrl-C has reached the terminal since.
     const again = this.ctrlCSince && this.lastNonce !== null && nonce === this.lastNonce
-    const expected = (this.nextNonce !== null && nonce === this.nextNonce) || this.heldNonces.has(nonce)
-    const prompt = !ending && (expected || again)
-    // sh's prompt after the agent's line may come once the agent's next line is typed, but always before it runs.
-    if (!ending && !(prompt && (this.promptAfter || this.nonce === null || this.interrupted))) return this.doubt()
+    const prompt = !ending && (this.expects(nonce) || again)
+    // sh's prompt after the agent's line may come once the agent's next line is typed, but always before it runs. Once
+    // that line's end has been held, the shell's next prompt ends it.
+    const over = this.nonce === null || this.interrupted || this.endHeld !== null
+    if (!ending && !(prompt && (this.promptAfter || over))) {
+      // The owner's Enter before the agent's line: the nonce it names is the one the line will start with.
+      if (prompt && !this.begun) this.hold(next)
+      return this.doubt()
+    }
+    const elsewhere = stderr !== "t" && (this.kind === "sh" || /[vx]/.test(options))
+    if (elsewhere) this.writes = true
     // The kernel decides whether the shell is at its prompt; the marker only says what it ended with. The shell's
     // group must hold the terminal, nothing else may be in that group (their `$(…)` program would be, or a process
     // that joined it), and job control must be on, as the marker's options say.
@@ -1285,24 +1351,20 @@ export class PtyShell {
       // next is the shell's own, unverified.
       this.behind = `a prompt's mark came while ${shared}`
       this.taken = true
-      if (ending) this.endHeld = true
+      if (ending) this.endHeld = { exit }
       // sh's prompt after the agent's line came, held: the next is the owner's.
       if (prompt && this.promptAfter) this.promptAfter = false
-      if (promptNonce(next) !== null) this.heldNonces.add(next!)
-      if (this.heldNonces.size > HELD_MAX) this.heldNonces.delete(this.heldNonces.values().next().value!)
+      this.hold(next)
       // With another program in front, its own screen is the owner's: the shell's prompt comes once it ends.
       if (shared !== IN_FRONT) this.heldPrompt(shared)
       return
     }
     this.behind = awayEnd ? `its command ended while ${shared}` : null
     this.took()
-    this.writes = stderr === "o" && (this.kind === "sh" || /[vx]/.test(options))
-    if (!this.writes) this.writesSaid = false
     // Not after a Ctrl-C, whose prompt's nonce is one the command could read; nor while the shell writes what it reads
-    // or runs elsewhere, as xtrace a line turns on writes that line's end, which a program could then read.
-    this.lastNonce = !this.writes && (ending || this.nonce === null || this.promptAfter) ? nonce : null
+    // or runs elsewhere, where a program could read it.
+    this.lastNonce = !elsewhere && (ending || this.nonce === null || this.promptAfter) ? nonce : null
     this.nextNonce = promptNonce(next)
-    const exit = /^-?\d+$/.test(exitText) ? Number(exitText) : null
     this.prompted(drained)
     if (prompt && this.promptAfter) {
       // sh's prompt after the agent's line, which already ended it: never the end of a command started since. The
@@ -1315,18 +1377,35 @@ export class PtyShell {
       this.promptDue = false
       this.set({})
     }
+    const exited = ending || this.endHeld === null ? exit : this.endHeld.exit
+    const ended = this.nonce !== null && this.current.unrun !== undefined ? null : exited
     if (this.nonce !== null) {
-      this.promptAfter = this.kind === "sh" && ending
+      this.promptAfter = this.kind === "sh" && ending && !awayEnd
       try {
-        this.host.record.exit(exit)
+        this.host.record.exit(ended)
       } catch {
         // meta.json can't be written now; the record keeps the exit for its next write.
       }
     } else if (!this.ownerRunning && !this.away) return
     this.folder = ending ? folderOf(folder) : null
     this.settle()
-    if (awayEnd) return this.goAway(exit)
-    this.set({ status: "idle", waiting: null, command: null, exit })
+    if (awayEnd) {
+      // The shell says each end once: if this one was forged, its own still comes, and names its next prompt.
+      if (ending) this.heldNonces.add(nonce)
+      return this.goAway(ended)
+    }
+    this.set({ status: "idle", waiting: null, command: null, exit: ended })
+  }
+
+  /** Whether `nonce` is one the shell's next prompt may carry. */
+  private expects(nonce: string): boolean {
+    return (this.nextNonce !== null && nonce === this.nextNonce) || this.heldNonces.has(nonce)
+  }
+
+  /** Keeps `next`, the nonce a marker the office didn't take names for the prompt after it. */
+  private hold(next: string | undefined): void {
+    if (promptNonce(next) !== null) this.heldNonces.add(next!)
+    if (this.heldNonces.size > HELD_MAX) this.heldNonces.delete(this.heldNonces.values().next().value!)
   }
 
   /** bash's prompt shows (`PS1`'s marker): its own when the office took a marker since it last showed, else a prompt
@@ -1337,9 +1416,10 @@ export class PtyShell {
   }
 
   /** Whether the office waits for a prompt: the end of the owner's command, the prompt their Ctrl-C brings, or the end
-   *  of the agent's command once a Ctrl-C has reached it. */
+   *  of the agent's command once a Ctrl-C has reached it or its own end was held. */
   private waitsForPrompt(): boolean {
-    return this.ownerRunning || this.away || this.promptDue || (this.nonce !== null && this.interrupted)
+    const ends = this.nonce !== null && (this.interrupted || this.endHeld !== null)
+    return this.ownerRunning || this.away || this.promptDue || ends
   }
 
   /** A prompt showed that the office can't verify. While it waits for one, the owner's live view and the model's say
@@ -1512,10 +1592,19 @@ export class PtyShell {
     this.awaySaid = false
   }
 
-  /** The shell has read the agent's command's line, if `token` is its start token: a Ctrl-C that waited goes now. */
-  private begin(token: string): void {
+  /** The shell has read the agent's command's line, if `token` is its start token and `prompt` the prompt's nonce,
+   *  which no typed line holds: a Ctrl-C that waited goes now. */
+  private begin(token: string, how: "start" | "moved" | "writes", prompt: string): void {
     if (this.nonce === null || token !== this.startToken || this.begun) return
+    // sh reads a line only once its prompt is out, even one that went to another stderr and so never showed.
+    this.judgeDeferred()
+    if (!this.expects(prompt)) return
     this.begun = true
+    if (how === "writes") this.writes = true
+    if (how !== "start") {
+      this.emit(bytesOf(`[${UNRUN[how]}]\r\n`))
+      return this.set({ unrun: UNRUN[how] })
+    }
     this.begunAt = performance.now()
     const wanted = this.stopWanted
     if (wanted === false) return
@@ -1536,7 +1625,8 @@ export class PtyShell {
     this.begun = this.stopWanted = false
     clearTimeout(this.again)
     this.ownerRunning = false
-    this.away = this.awaySaid = this.endHeld = false
+    this.away = this.awaySaid = false
+    this.endHeld = null
     this.interrupted = false
     this.echo = null
     this.agentLine = ""
@@ -1712,8 +1802,8 @@ export class PtyShell {
     if (command.trim() === "") return "the command is empty"
     if (CONTROL.test(command)) return "a command can't hold a control character other than newline and tab"
     const zeros = "0".repeat(2 * NONCE_BYTES)
-    const typed = typedLine(command, zeros, zeros, kind)
-    if (typed.split("\n").some((line) => Buffer.byteLength(line) > LINE_MAX)) return LONG_LINE
+    const typed = typedLine(command, zeros, zeros, kind, null)
+    if (longLine(typed)) return LONG_LINE
     return null
   }
 

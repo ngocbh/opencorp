@@ -146,6 +146,22 @@ imports and what imports it").
 - features: profile, codex, claude, setup → chat, doctor, reach → questions;
 - server: root → routes → hq, local → daemon, commands.
 
+**Who the office believes about a shell it shares** (`tools/terminal/shell.ts`), since any program may print anything
+to the shell's terminal:
+- The kernel says whether the shell is at its prompt: its process group holds the terminal, with nothing else in it.
+  On Linux it also says which folder the shell is in.
+- The shell itself checks, right before it runs an employee's command, that it's still in the folder the gate decided
+  for: a line typed ahead can move it after the office looked. If it isn't, the command doesn't run, the employee is
+  told, and a new call is decided anew. With the folder unknown to the gate there's nothing to compare.
+- The shell's marks say that a command ended, with which exit, whether job control is on, and whether the shell writes
+  what it reads somewhere else. A mark counts only with a nonce that no program can read, and never against the kernel.
+  On macOS the folder comes from them too. What the shell checks for them is in `/proc` on Linux, or a device a program
+  in the sandbox can't replace, never a path that one can change.
+- The office remembers that a shell once wrote what it reads elsewhere, and no mark takes that back: the employee can't
+  use that shell again.
+- Shell code an employee's own command leaves behind (a trap, a function) runs in the shell, so it can make marks. The
+  sandbox holds that, not these checks.
+
 ## Feature folders
 
 Each feature of the office is Yian flows plus the code that runs them, laid out the same way:
