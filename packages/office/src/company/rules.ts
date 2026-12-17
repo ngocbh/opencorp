@@ -121,6 +121,11 @@ export function loadRules(
   return { rules, warnings }
 }
 
+/** Which rules files don't load, and why, of `errors` (`loadRules`), in one line; null when all do. */
+export function unloaded(errors: readonly RuleFileError[]): string | null {
+  return errors.map((file) => `${file.path} doesn't load: ${file.message}`).join("; ") || null
+}
+
 /** A tool call's words, which a `tool` rule's pattern matches: its source's kind, then the names its source gives
  *  it. A host tool's group comes before its name (`host codex start`), but a tool named as its group, or with no
  *  group, is its name alone (`host propose_company`), so its words stay the same whether its group has other tools or
@@ -157,6 +162,12 @@ const SOP_START = ["host", "sop", "start"] as const
 /** A call's words (`toolWords`) as far as they are known, null for each that isn't: what a flow says of a tool or flow
  *  one of its own steps calls. */
 export type KnownWords = readonly (string | null)[]
+
+/** What a step of a flow calls: the step, by its path in the flow's static graph, and the call's words. */
+export interface StepCall {
+  readonly step: string
+  readonly words: KnownWords
+}
 
 /** Whether tool rule `pattern` matches a call's `words` (`toolWords`): word for word, where a last `*` stands for one
  *  or more further words, so `host codex *` names the `codex` group's tools and not a lone tool `codex`. A rule on

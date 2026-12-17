@@ -49,12 +49,13 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   reply or an SOP already at work too: each call is decided by the rules at your latest commit, and a held one again
   when its card is answered. A rule doesn't stop a call that already runs, nor one whose Yes you gave over the cost cap,
   which runs once the cap is raised. It reaches a flow's or an SOP's own steps the next time that flow is called or that
-  SOP starts. While a rules file doesn't load or can't be read, every call asks, and `dontAsk` refuses it, except plain
-  reads: of files, shells, Codex and Claude Code sessions and memories. Your employee needs those to repair the file, so
-  a deny rule in it may not stop a read until it loads. A rule names a tool module by its `uses:` alias (`crm` in
-  `module crm *`), so the company's lint refuses a module file given two aliases, and a `uses:` entry it can't read as a
-  path. `/rules` lists the chat's rules, and `d` removes one; only your CEO and the people your employee reports to,
-  directly or up the chain, remove one from `people/<handle>/rules.yaml`.
+  SOP starts, and a [chat's own flow](#a-chats-own-flow) at the next message. While a rules file doesn't load or can't
+  be read, every call asks, and `dontAsk` refuses it, except plain reads: of files, shells, Codex and Claude Code
+  sessions and memories. Your employee needs those to repair the file, so a deny rule in it may not stop a read until it
+  loads. A rule names a tool module by its `uses:` alias (`crm` in `module crm *`), so the company's lint refuses a
+  module file given two aliases, and a `uses:` entry it can't read as a path. `/rules` lists the chat's rules, and `d`
+  removes one; only your CEO and the people your employee reports to, directly or up the chain, remove one from
+  `people/<handle>/rules.yaml`.
 - **Auto's check** is a model call on the office's connection. It reads the command, or the tool and its arguments,
   never your employee's reason, with your secrets taken out. What it says run runs; the rest asks you, and `dontAsk`
   refuses it. A command over 1000 bytes asks without it.
@@ -86,6 +87,23 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 - **The record.** Each run's log keeps why each call ran (the rule or form that let it, who said Yes, or Auto's check
   with its own run), what was refused and why, and what your employee read. Each shell's record keeps its commands,
   who ran them and their exits.
+
+### A chat's own flow
+
+The steps of a chat's own flow (`shared/flows/chat.yaml`) run with no mode, card or check. The one your company starts
+with calls no tool itself. If a step of yours does (`call: {github: merge}`), a deny rule on that tool refuses the
+chat: it doesn't start, and a message to an open one isn't sent. Rules on flows don't count.
+
+- **What to do.** The refusal names the rule, the step and its tool, and what you typed stays in the prompt. Change the
+  rule, and the next message goes through. Or change the flow and start a new chat: an open one keeps the flow it
+  started with.
+- **A reply at work finishes**, the flow's steps after it included, as does one that waits on your answer or that an
+  office restart cut off. A message your employee's run took before the rule was committed may still be answered too.
+- **What waits.** A background call's end, an SOP thread's end or question, or a message that waited for the cost cap
+  starts no reply in a refused chat. It goes to your employee with the next message that goes through; raising the cap
+  doesn't free it.
+- **A rules file that doesn't load** refuses only a chat whose flow calls a tool itself, and the refusal names the file.
+- **End** runs none of the flow's remaining steps, and marks each message your employee never read as not sent.
 
 ## The shell
 
@@ -564,8 +582,8 @@ GitHub's server.
 - **A flow's own steps.** Only the calls your employee's model makes go through the mode. A granted flow's own steps
   run without it: your deny rules see the tools and flows they call, but not what a CODE step does in its own code,
   which runs on a worker thread with no sandbox, as you, its imports held to the repo as a module's are. Grant only
-  flows you trust. A step can't run a shell command: the terminal refuses one the mode didn't decide. A chat's own flow
-  isn't judged when a chat starts, so your rules don't cover its own steps.
+  flows you trust. A step can't run a shell command: the terminal refuses one the mode didn't decide. An SOP's steps
+  and a [chat's own](#a-chats-own-flow) run the same way.
 - **Rules name a module by its alias, not its code.** A module is its file in the company repo. A module file that
   re-exports another (`export * from "./crm.ts"`), or a copy of one, is a module of its own: a rule on `module crm *`
   doesn't name it. Rule on the alias each module file has.

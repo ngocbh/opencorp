@@ -9,7 +9,7 @@ import { oversees } from "../../company/access.ts"
 import { CompanyRepoBusy, type CompanyGit } from "../../company/git.ts"
 import { type CompanyRepo, loadRepo } from "../../company/loader.ts"
 import {
-  addRules, readRules, removeRule, type Rule as SavedRule, RulesRefused, UNREADABLE,
+  addRules, readRules, removeRule, type Rule as SavedRule, RulesRefused, unloaded, UNREADABLE,
 } from "../../company/rules.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { type CapPrices, type Connections, runsOnSubscription } from "../../models/connections.ts"
@@ -312,7 +312,7 @@ export class ChatApprovals {
   #blocked(): string | null {
     // Never decided before a read; were it, no file's deny rules would be known yet.
     if (this.#files === null) return "the rules files haven't been read yet"
-    return this.#files.errors.map((file) => `${file.path} doesn't load: ${file.message}`).join("; ") || null
+    return unloaded(this.#files.errors)
   }
 
   /** Whether a check on a held call runs now: the session reads busy. */

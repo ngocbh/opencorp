@@ -14,7 +14,7 @@ import { agentCall, agentCalls, type AgentToolResult, iterRunRecords, type RunLo
 import { pending } from "@ngocbh/yian/tools"
 import { type LiveEvent, type Message, now, OFFICE, Session, WorkItem } from "@opencorp/protocol"
 import { ChatHarness } from "../../../src/features/chat/harness.ts"
-import type { SopStarter } from "../../../src/features/chat/sop_start.ts"
+import { GROUPS as GROUP_NAMED, type SopStarter } from "../../../src/features/chat/sop_start.ts"
 import { Hooks } from "../../../src/runtime/sessions/hooks.ts"
 import { type Lister, ModelCache } from "../../../src/models/models.ts"
 import type { Connections } from "../../../src/models/connections.ts"
@@ -43,10 +43,11 @@ import {
   savedProvider,
 } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
-import { type Delivery, Job, type JobInput } from "../../../src/runtime/worker/job.ts"
+import { type Delivery, Job, type JobInput, personFlow } from "../../../src/runtime/worker/job.ts"
 import { MemoryHost, type MemoryRequest } from "../../../src/runtime/worker/memory_host.ts"
 import type { JobWorker, OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import type { Worker, WorkerRegistry } from "../../../src/runtime/worker/spawn.ts"
+import { ownToolCalls } from "../../../src/runtime/worker/wraps.ts"
 import type { Result, RunOptions } from "../../../src/runtime/sandbox/run.ts"
 import { WorkspaceTools } from "../../../src/tools/workspace.ts"
 import { baseFiles, person } from "../../company/helpers.ts"
@@ -1076,6 +1077,11 @@ export async function chatOffice(
     sopFlow: async (session) => {
       const pin = await git.pin(session.repo_commit)
       return loadConfined(pin, path.join(pin, sopFlow(loadRepo(pin), session)))
+    },
+    chatCalls: async (session) => {
+      const pin = await git.pin(session.repo_commit)
+      const flow = personFlow(session.person, loadRepo(pin).people.get(session.person)!.main!)
+      return ownToolCalls(await loadConfined(pin, path.join(pin, flow)), GROUP_NAMED)
     },
     scheduler: realScheduler,
     log,

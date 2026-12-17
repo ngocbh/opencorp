@@ -26,12 +26,15 @@ import {
 import type { CompanyGit } from "../../company/git.ts"
 import type { CompanySnapshots } from "../../company/snapshot.ts"
 import { type CompanyRepo, loadRepo, missingPerson, personRemoved } from "../../company/loader.ts"
-import { readRules, removeRule as removeAgentRule, RulesRefused } from "../../company/rules.ts"
+import {
+  readRules, removeRule as removeAgentRule, RulesRefused, type StepCall, unloaded,
+} from "../../company/rules.ts"
 import { loadConfined } from "../../company/flows.ts"
 import type { Bus } from "../../runtime/bus.ts"
 import type { LiveRelay } from "./live.ts"
 import { type CodexSessions, notSupported } from "../codex/sessions.ts"
 import { checkFolder, checkOverlap, folderOf, unsafeWorkspace } from "../../runtime/sessions/folder.ts"
+import { chatRefusal } from "../../runtime/permissions/gate.ts"
 import type { Monitor } from "../../runtime/permissions/monitor.ts"
 import { type Mode, MODES } from "../../runtime/permissions/policy.ts"
 import { profileTools } from "../profile/manager.ts"
@@ -107,14 +110,15 @@ import { HarnessError, notAnAgent } from "../../runtime/sessions/state.ts"
 import type { Image } from "../../runtime/sessions/attachments.ts"
 import { SopSlots, takesSlot } from "./sop_slots.ts"
 import { checkSopCycle } from "./sop_cycle.ts"
-import { callNode, checkStarts, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
+import { callNode, checkStarts, GROUPS, type Inherited, judgeStart, sopAt, type SopStarter } from "./sop_start.ts"
 import { Sops } from "./sop_host.ts"
 import { checkStartInputs, inboxSchemas, sopForms as formsOf, startInputs } from "./sop_inputs.ts"
 import { SopEnds } from "./sop_end.ts"
 import { StarterAsks } from "./starter_asks.ts"
 import type { SopHost } from "../../tools/sops.ts"
 import type { AskHost } from "../../tools/work.ts"
-import type { DeliveryBy } from "../../runtime/worker/job.ts"
+import { type DeliveryBy, personFlow } from "../../runtime/worker/job.ts"
+import { ownToolCalls } from "../../runtime/worker/wraps.ts"
 import { EmployeeTerminal } from "./terminal.ts"
 import { EmployeeCodex } from "./codex.ts"
 import { EmployeeClaude } from "./claude.ts"
@@ -125,8 +129,31 @@ import { heldId, imageFile, isHeldId, leftIn, pageOf, type Transcript, type Tran
 
 /** How long, in milliseconds, the stop waits for worker requests, office tool bodies and actor jobs still running. */
 const STOP_WAIT_MS = 10_000
-/** How many employees' SOP forms at a commit the harness keeps (`#formsAt`). */
-const FORMS_KEPT = 64
+/** How many employees' SOP forms, and chat flows' calls, at a commit the harness keeps (`kept`). */
+const AT_COMMIT_KEPT = 64
+
+/** What `load` reads for employee `handle` at `commit`, loaded once and kept in `map`, the newest `AT_COMMIT_KEPT` of
+ *  them, since it never changes. A load that fails is tried again by the next read. */
+function keptAt<T>(map: Map<string, Promise<T>>, commit: string, handle: string, load: () => Promise<T>): Promise<T> {
+  const key = `${commit} ${handle}`
+  const kept = map.get(key)
+  if (kept !== undefined) {
+    // Read again: the newest last, so the oldest goes first.
+    map.delete(key)
+    map.set(key, kept)
+    return kept
+  }
+  const loading = load()
+  map.set(key, loading)
+  loading.catch(() => {
+    if (map.get(key) === loading) map.delete(key)
+  })
+  for (const old of map.keys()) {
+    if (map.size <= AT_COMMIT_KEPT) break
+    map.delete(old)
+  }
+  return loading
+}
 
 /** How long a terminal's connection waits for the answer to its host's card: long enough for a person to see it, and
  *  within what curl, git, npm, Node and Bun wait. */
@@ -251,6 +278,8 @@ export class ChatHarness implements SessionHarness {
   /** The forms of an employee's SOPs at a commit, by `<commit> <handle>`, oldest first: the same at one commit, so they
    *  are loaded once (`#formsAt`). */
   readonly #forms = new Map<string, Promise<SopForm[]>>()
+  /** The tools an employee's chat flow calls itself at a commit, kept as `#forms` are (`#chatCalls`). */
+  readonly #calls = new Map<string, Promise<StepCall[] | null>>()
   /** The slots the office's SOP threads run in, under the company's limit at HEAD (`#limitAtHead`). */
   readonly #slots = new SopSlots({ read: () => this.#limitAtHead() })
   /** Each ended SOP thread's end, sent to the thread it was started from. */
@@ -345,6 +374,7 @@ export class ChatHarness implements SessionHarness {
         return { ...spec, groups: (ctx) => this.#counted(spec.groups(ctx)) }
       },
       sopFlow: (session) => this.#sopFlow(session),
+      chatCalls: (session) => this.#chatCalls(session.repo_commit, session.person),
       scheduler,
       environ: workers.environ,
       runIndex: office.runIndex,
@@ -452,7 +482,8 @@ export class ChatHarness implements SessionHarness {
 
   /**
    * Starts `handle`'s main chat in `cwd` on `harness`: a Codex chat is the Codex sessions' start; a yian chat is
-   * checked (`#open`), stored `starting` with its work item and worked folder, and started by its new actor. Any
+   * checked (`#open`), stored `starting` with its work item and worked folder, and started by its new actor. Refused
+   * 422 `refused`, storing nothing, while the rules at HEAD refuse the employee's chat flow (`chatRefusal`). Any
    * other harness is 422. A yian chat that can't start is `failed`, and the start throws: a `HarnessError` as it
    * is, else 500 `start_failed` naming the session.
    */
@@ -476,6 +507,11 @@ export class ChatHarness implements SessionHarness {
       return this.#codexOrUnsupported().startSession(handle, cwd, { harness, openedBy, connection, model })
     if (harness !== "yian") throw unsupported(harness)
     const opened = await this.#open(handle, cwd, { connection, model })
+    const { rules, errors } = await readRules(this.office.git, handle, opened.head)
+    const refusal = await chatRefusal({ rules, blocked: unloaded(errors) }, () => this.#chatCalls(opened.head, handle))
+    if (refusal !== null) {
+      throw new HarnessError(422, "refused", `Not started: ${refusal.why}. ${refusal.fix} or the flow first.`)
+    }
     // Checked again before any write: the office may have begun stopping during the checks.
     this.#running()
     // One synchronous step from the first write to the actor, so every call on the session finds its actor.
@@ -841,6 +877,21 @@ export class ChatHarness implements SessionHarness {
   async #sopFlow(session: SessionRecord): Promise<ComposedFlow> {
     const pin = await this.office.git.pin(session.repo_commit)
     return this.#loaded(pin, sopFlow(loadRepo(pin), session), `the SOP ${session.sop!.name}`)
+  }
+
+  /** The tools the steps of employee `handle`'s own chat flow call at `commit` (`ownToolCalls`), read once and kept, as
+   *  `#formsAt` keeps forms; null when the flow doesn't load there (logged by the error's type) or yian can't say. */
+  async #chatCalls(commit: string, handle: string): Promise<readonly StepCall[] | null> {
+    try {
+      return await keptAt(this.#calls, commit, handle, async () => {
+        const pin = await this.office.git.pin(commit)
+        const { main } = loadRepo(pin).people.get(handle)!
+        return ownToolCalls(await loadConfined(pin, path.join(pin, personFlow(handle, main!))), GROUPS)
+      })
+    } catch (error) {
+      this.log(`@${handle}'s chat flow doesn't load (${errorName(error)})`)
+      return null
+    }
   }
 
   /** The flow at `flow` in `pin`, loaded, `what` naming it (`the SOP <name>`). Throws 422 `lint_failed` when it doesn't
@@ -1381,30 +1432,12 @@ export class ChatHarness implements SessionHarness {
   }
 
   /** The forms of `handle`'s SOPs at `commit` (`sopForms`), from `at`, that commit's repo and its pin when the caller
-   *  has them: loaded once and kept, the newest `FORMS_KEPT` commits' and employees', since they never change. A load
-   *  that fails is tried again by the next read. */
+   *  has them: loaded once and kept (`keptAt`). */
   #formsAt(commit: string, handle: string, at: { repo?: CompanyRepo; pin?: string } = {}): Promise<SopForm[]> {
-    const key = `${commit} ${handle}`
-    const kept = this.#forms.get(key)
-    if (kept !== undefined) {
-      // Read again: the newest last, so the oldest goes first.
-      this.#forms.delete(key)
-      this.#forms.set(key, kept)
-      return kept
-    }
-    const loading = (async () => {
+    return keptAt(this.#forms, commit, handle, async () => {
       const pin = at.pin ?? (await this.office.git.pin(commit))
       return formsOf(at.repo ?? loadRepo(pin), pin, handle, (line) => this.log(line))
-    })()
-    this.#forms.set(key, loading)
-    loading.catch(() => {
-      if (this.#forms.get(key) === loading) this.#forms.delete(key)
     })
-    for (const old of this.#forms.keys()) {
-      if (this.#forms.size <= FORMS_KEPT) break
-      this.#forms.delete(old)
-    }
-    return loading
   }
 
   /** Whether a start of SOP `sop` from thread `from`'s run `runId` would run up its chain (`checkSopCycle`). */
@@ -1900,8 +1933,8 @@ export class ChatHarness implements SessionHarness {
 
   /** `messages` of the chat `session` (its newest, unless an older page), then those its fresh run doesn't have yet,
    *  unread: the ones still to move to it (`Transcript.unmoved`), and the ones that wait for a held one
-   *  (`Transcript.waiting`). Once it ended over its cost cap, or with messages that waited (`notSentWhy`), each
-   *  person's message no run read is shown as never sent, and why (`Transcript.unsent`). */
+   *  (`Transcript.waiting`). Once it ended over its cost cap or refused by the rules, or with messages that waited
+   *  (`notSentWhy`), each person's message no run read is shown as never sent, and why (`Transcript.unsent`). */
   #withHeld(session: SessionRecord, messages: Message[], { newest = true }: { newest?: boolean } = {}): Message[] {
     const held = this.#held(session)
     const why = notSentWhy(this.store, session, held)

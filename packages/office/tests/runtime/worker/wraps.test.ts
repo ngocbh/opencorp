@@ -5,7 +5,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { expect, test } from "bun:test"
 import { loadConfined } from "../../../src/company/flows.ts"
-import { flowStepCalls, ownStepCalls } from "../../../src/runtime/worker/wraps.ts"
+import { flowStepCalls, ownStepCalls, ownToolCalls } from "../../../src/runtime/worker/wraps.ts"
 import { tempDir } from "../../helpers.ts"
 
 /** A module of three tools. */
@@ -63,6 +63,17 @@ test("a whole flow's own steps' calls are listed, in its child flows too, but no
   expect(flowStepCalls(flow, "work", "priced", GROUPS)).toEqual([["module", "ops", "price"]])
   // A flow tool the agent doesn't have can't be read.
   expect(flowStepCalls(flow, "work", "other", GROUPS)).toBeNull()
+})
+
+test("the tools a whole flow calls itself are listed with the first step that calls each, without the flows it calls", async () => {
+  const flow = await loaded({ "sop.yaml": SOP, "ops.ts": OPS }, "sop.yaml")
+  expect(ownToolCalls(flow, GROUPS)).toEqual([
+    { step: "counted", words: ["module", "ops", "step"] }, { step: "rate/each", words: ["module", "ops", "rate"] },
+  ])
+  const twice = `id: sop\nname: sop\ninput:\n  n: !int\nuses:\n  ops: ./ops.ts\nnodes:\n${step("a", "{ops: rate}")}${step("b", "{ops: rate}")}`
+  expect(ownToolCalls(await loaded({ "sop.yaml": twice, "ops.ts": OPS }, "sop.yaml"), GROUPS)).toEqual([
+    { step: "a", words: ["module", "ops", "rate"] },
+  ])
 })
 
 test("a flow whose steps call nothing lists nothing", async () => {

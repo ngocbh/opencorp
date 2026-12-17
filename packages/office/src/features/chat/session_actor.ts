@@ -21,7 +21,7 @@ import {
 } from "@opencorp/protocol"
 import type { z } from "zod"
 import type { CompanyGit } from "../../company/git.ts"
-import type { Rule } from "../../company/rules.ts"
+import type { Rule, StepCall } from "../../company/rules.ts"
 import { loadRepo } from "../../company/loader.ts"
 import type { Bus } from "../../runtime/bus.ts"
 import type { LiveRelay } from "./live.ts"
@@ -36,6 +36,7 @@ import {
 } from "../../runtime/questions/ask.ts"
 import { approvalResult, readAnswer } from "../../runtime/questions/approval.ts"
 import type { CheckRunner } from "../../runtime/permissions/classifier.ts"
+import { chatRefusal, type ChatRefusal } from "../../runtime/permissions/gate.ts"
 import { formatAnswer, MAX_ANSWER_BYTES } from "../../runtime/questions/format.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { endedScopes, growsFlowCall, inScopes, OpenNodes } from "../../runtime/runs/nodes.ts"
@@ -44,6 +45,7 @@ import {
   COULDNT_RESUME,
   COULDNT_START,
   ENDED_OVER_CAP,
+  ENDED_REFUSED,
   flowLabel,
   OFFICE as OFFICE_DRIVER,
   REBIND_REFUSED,
@@ -225,6 +227,8 @@ export interface ActorContext {
   spec(session: SessionRecord): RunSpec | Promise<RunSpec>
   /** The loaded flow of SOP thread `session`'s SOP at its commit; may throw a `HarnessError`. */
   sopFlow(session: SessionRecord): Promise<ComposedFlow>
+  /** The tools the steps of chat `session`'s own flow call, at its commit; null when they can't be read. */
+  chatCalls(session: SessionRecord): Promise<readonly StepCall[] | null>
   /** The clock and sleeps of the wake-at timer (yian's `Scheduler`; `realScheduler` in the office). */
   readonly scheduler: Scheduler
   /** The office's environment its workers start from, for a worker's env (`workerEnv`): the chat harness passes its
@@ -388,8 +392,9 @@ export function unreadOutput(why: string): string {
 }
 
 /** Why the people's messages `session`'s last run never read, and those that waited for a held fresh run (`held`), were
- *  never sent (`unsent`): its chat ended over its cost cap, or, when the end isn't recorded so, ended with messages
- *  still recorded or before its fresh run could start; else null, a live chat's or one that ended another way. */
+ *  never sent (`unsent`): its chat ended over its cost cap or while the rules refused its flow, or, when the end isn't
+ *  recorded so, ended with messages still recorded or before its fresh run could start; else null, a live chat's or one
+ *  that ended another way. */
 export function notSentWhy(
   store: Pick<Store, "getRun">,
   session: SessionRecord | undefined,
@@ -398,6 +403,7 @@ export function notSentWhy(
   const runId = session?.run_ids.at(-1)
   if (session === undefined || runId === undefined || LIVE.includes(session.status)) return null
   const end = store.getRun(runId)?.endReason
+  if (end === ENDED_REFUSED) return "the chat ended while a rule refused its flow"
   if (held.ended || end === ENDED_OVER_CAP) return "the chat ended over its cost cap"
   // The record couldn't be written at the end, or the fresh run couldn't start.
   return held.sends.length + held.left.length > 0 || end === COULDNT_START ? "the chat ended first" : null
@@ -793,6 +799,10 @@ export class SessionActor implements LiveCalls {
   /** Whether the session is a thread, an SOP thread or an ask thread, whose one run is the thread: it never gets a
    *  fresh run of its flow. */
   readonly #thread: boolean
+  /** Whether the rules are weighed on the session's own flow (`#weigh`): a chat with an employee, whose flow is its
+   *  company's. An SOP is weighed as it starts; a side chat, an ask thread and the profile manager run the office's own
+   *  flows, whose steps call no tool. */
+  readonly #weighed: boolean
   /** Whether the session is an ask thread, whose end answers its question or hands it back. */
   readonly #ask: boolean
   /** The session's person, whose slots an SOP thread's run calls take. */
@@ -831,8 +841,16 @@ export class SessionActor implements LiveCalls {
   #next: Pending[] = []
   /** Whether a worker accepted a delivery after its `result`, so the run needs another `advance`. */
   #readvance = false
-  /** Whether the run needs an `advance` that the cost cap held back (a job over the cap only delivers). */
+  /** Whether the run needs an `advance` that the cost cap or the rules (`#denied`) held back (the job then only
+   *  delivers). */
   #needsAdvance = false
+  /** Why the rules refuse the chat's own flow, as last weighed (`#weigh`); null when they don't. Until a message passes,
+   *  what comes from no person goes to the run and waits there, as over the cost cap; a reply at work finishes. */
+  #denied: ChatRefusal | null = null
+  /** Whether the queue's job at work has weighed the rules (`#weigh`), which holds for the whole job. */
+  #weighedNow = false
+  /** The refusal the chat was last told of that holds its next reply (`#tellDenied`), so it is told once. */
+  #deniedTold: string | null = null
   /** Whether the cap was raised and what that starts hasn't run yet, as the record says (`Held.raised`). */
   #raised = false
   /** Whether recorded messages (`Held.sends`) may still have to join `#next` (`#takeHeld`): the record wasn't or
@@ -918,7 +936,7 @@ export class SessionActor implements LiveCalls {
   #restored = false
   /** The fresh run that replaces a run that is over, which the next advance starts: one restore found ended in yian (no
    *  office end reason; `finished`, how yian ended it), a lost one (`#markLost`), or any whose fresh run the cost cap
-   *  holds back (`held`); null when none. */
+   *  or the rules hold back (`held`); null when none. */
   #unresumable: Fresh | null = null
   /** The office tool calls in flight, each answered `INTERRUPTED_CALL` when called. */
   readonly #calls = new Set<() => void>()
@@ -980,6 +998,7 @@ export class SessionActor implements LiveCalls {
     this.sessionId = sessionId
     this.#thread = session.kind === "sop" || session.kind === "ask"
     this.#ask = session.kind === "ask"
+    this.#weighed = session.kind === "main"
     this.#person = session.person
     this.#slotted = takesSlot(session.kind) && ctx.slots !== undefined
     this.#runId = session.run_ids.at(-1) ?? null
@@ -1242,7 +1261,8 @@ export class SessionActor implements LiveCalls {
    * An SOP thread's message goes to its `inbox` (null: its message inbox), which must take messages, as `#sopSend`
    * sends it: it never answers a question and runs no `turnContext` hook, and the flow has no exit command. A chat
    * takes no `inbox`. Refused with `409 not_live` (the session finished), `503 stopping` (the office stops), `409
-   * ending`, `422 refused` (text that isn't well-formed, a `promptCheck` hook, or an SOP inbox that takes values),
+   * ending`, `422 refused` (text that isn't well-formed, a `promptCheck` hook, an SOP inbox that takes values, or a
+   * chat whose own flow the rules refuse by now, `#weigh`, while a reply works too; an answer lets the reply finish),
    * `409 no_inbox`, `422 not_supported` (an `inbox` for a chat, or `images`, as `#imageRefusal` says), `422
    * too_large`, or `503 cant_wake` (the run could not take it). `text` is null only for a message of `images` alone.
    */
@@ -1280,6 +1300,7 @@ export class SessionActor implements LiveCalls {
         if (by !== null) this.#ctx.store.endedBy(this.sessionId, by)
         return null
       }
+      const refusal = await this.#weigh()
       // A session capped with no charge (a cap of 0, or a side chat reopened at its cap) has no item yet.
       if (this.#capped()) this.#ensureCapItem()
       const { delivery, reply } = await this.#message(session, text, by, { images })
@@ -1291,6 +1312,7 @@ export class SessionActor implements LiveCalls {
         this.#unhush()
         return answered
       }
+      if (refusal !== null) throw notSent(refusal)
       return await this.#say(delivery, reply)
     })
     if (pending === null) return "turn"
@@ -1308,7 +1330,11 @@ export class SessionActor implements LiveCalls {
     }
     // The call settled, or isn't pending, before the answer reached it (it timed out or closed, or the reply hasn't
     // asked yet): the text is the next message.
-    const sent = await this.#command(async () => this.#send(fallback, this.#replyNow(this.#live())))
+    const sent = await this.#command(async () => {
+      const refusal = await this.#weigh()
+      if (refusal !== null) throw notSent(refusal)
+      return this.#send(fallback, this.#replyNow(this.#live()))
+    })
     return (await sent.answer) as MessageReply
   }
 
@@ -1370,6 +1396,8 @@ export class SessionActor implements LiveCalls {
         if (shape?.message == null) return null
         return await this.#sopSend(session, null, event, null, { text: true, signed: { key, by } })
       }
+      // So a reply at work in a chat the rules refuse by now isn't given it: it would start the next one.
+      await this.#weigh()
       // As a person's message: over the cap the manager gets the item to raise it.
       if (this.#capped()) this.#ensureCapItem()
       const delivery: Delivery = { id: newId(), op: "send", inbox: chat.inbox, event, key, by }
@@ -1897,8 +1925,9 @@ export class SessionActor implements LiveCalls {
         return []
       }
       const live = run !== null && run.worker !== null && run.outcome === null
-      // Over the cap no reply is about to start: only a reply node still in flight is stopped.
-      const running = live && (this.#ending || !this.#capped() || this.#replying())
+      // Over the cap, or in a job that only delivers, no reply is about to start: only a reply node still in flight is
+      // stopped.
+      const running = live && (this.#ending || !this.#startsNone() || this.#replying())
       if (!running && !this.#agentWaits() && !this.#cutShort && !due) return []
       return await this.#stopTurn(session, by, seen)
     })
@@ -1906,12 +1935,12 @@ export class SessionActor implements LiveCalls {
       const pendings = await given
       await Promise.all(pendings.map((p) => p.answer))
       if (pendings.length > 0) before = null
-      // Over the cost cap the reply it stopped ends only after a raise, but answers nothing more. A question it hadn't
-      // read is the next reply's.
-      if (pendings.length > 0 && this.#capped() && this.#escTold()) {
+      // Over the cost cap the reply it stopped ends only after a raise, and in a chat the rules refuse only after a
+      // message passes, but answers nothing more. A question it hadn't read is the next reply's.
+      if (pendings.length > 0 && this.#startsNone() && this.#escTold()) {
         this.#post("an Esc's questions", () => {
           const had = (id: string) => this.#ctx.transcript.hasRead(this.#runId!, askKey(id))
-          if (this.#capped()) this.#leftUnanswered(this.#pins?.ceo ?? null, had)
+          if (this.#startsNone()) this.#leftUnanswered(this.#pins?.ceo ?? null, had)
         })
       }
       return pendings.length > 0
@@ -2071,9 +2100,9 @@ export class SessionActor implements LiveCalls {
    *  next one, as it was sent when the last one ended. It waits in `#next`, the worker takes it once its run call is
    *  over, or took it just before, so a call the run waited on has settled. Not to a message put in the queue, which an
    *  Esc on the reply before it leaves alone, nor to one that waits in the record (`early`), which Esc holds back; and
-   *  over the cost cap to none. */
+   *  over the cost cap, or once the rules refuse the chat's flow, to none (`#startsNone`). */
   #replyDue(): boolean {
-    if (this.#capped()) return false
+    if (this.#startsNone()) return false
     const run = this.#run
     if (run !== null && run.outcome === null && run.turnPending) return true
     const settled = waitsOf(run?.outcome ?? {}).filter((wait) => wait.settled)
@@ -2084,6 +2113,12 @@ export class SessionActor implements LiveCalls {
     return [...this.#next, ...taken].some(
       (p) => wakes(p) && !p.early && !(p.delivery.op === "send" && p.delivery.inbox === queue),
     )
+  }
+
+  /** Whether no reply starts in the run call at work, or in the next one: over the cost cap, or with the rules refusing
+   *  the chat's own flow and no run call at work that began before. */
+  #startsNone(): boolean {
+    return this.#capped() || (this.#denied !== null && this.#run?.worker?.job.advance !== true)
   }
 
   /** Whether the run's log is sure to tell a turn the last Esc stopped from one that began after it: its run took each
@@ -2217,6 +2252,8 @@ export class SessionActor implements LiveCalls {
         throw new HarnessError(422, "refused", "the exit command can't be queued; send it to end the chat")
       }
       if (!(await this.#keepsQueue(session))) throw noQueue()
+      const refusal = await this.#weigh()
+      if (refusal !== null) throw notSent(refusal)
       if (this.#capped()) this.#ensureCapItem()
       const { delivery, reply } = await this.#message(session, text, by, { queued: true, images })
       return await this.#say(delivery, reply)
@@ -2607,6 +2644,8 @@ export class SessionActor implements LiveCalls {
    */
   async #wakeForNote(): Promise<void> {
     if (this.#closed || this.#finished || this.#ending || this.#runId === null || this.#unadmitted) return
+    // A note of a reply at work in a chat the rules refuse by now is held at once: unread, it would start the next one.
+    await this.#weigh()
     if (this.#holdsNotes()) return
     const session = this.#ctx.store.getSession(this.sessionId)
     if (session === undefined || !LIVE.includes(session.status) || session.status === "ending") return
@@ -2624,9 +2663,10 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Whether the run's background notes are held now: after Esc until a person speaks or answers (`#hushed`), and
-   *  while the cap tree is over its cost cap, until a raise, unless the session is ending. */
+   *  while the cap tree is over its cost cap, until a raise, or the rules refuse the chat's own flow, until a message
+   *  passes, unless the session is ending. */
   #holdsNotes(): boolean {
-    return this.#hushed || (!this.#ending && this.#capped())
+    return this.#hushed || (!this.#ending && (this.#capped() || this.#denied !== null))
   }
 
   /** Tells the worker that runs the run, or the parked one, to hold the run's background notes or let them go
@@ -2719,7 +2759,8 @@ export class SessionActor implements LiveCalls {
    * fails fails the session, and End throws its error. Over the cost cap a waiting run is ended the same way; a reply
    * that runs is stopped, and a run stopped, crashed or unknown, or one a fresh run was to replace, is cancelled,
    * ending the session `ENDED_OVER_CAP`; its transcript then shows what the run never read, what the cap's cut took
-   * back and what waited for the fresh run as not sent.
+   * back and what waited for the fresh run as not sent. While the rules refuse the chat's own flow the run is cancelled
+   * too, whatever it does (`ENDED_REFUSED`): reading its inbox closed, the flow would go on to its other steps.
    * An SOP thread has no inbox to close: End is its Stop (`#stopThread`). Refused with `404 not_found` (the session
    * row is gone), `409 not_live` or `503 stopping`.
    */
@@ -2773,11 +2814,12 @@ export class SessionActor implements LiveCalls {
       this.#stopThread()
       return
     }
+    const refused = (await this.#weigh()) !== null
     if (this.#unresumable?.why === null) {
       // Yian ended the run: nothing is left to close, so the session ends as the run did; but one that failed, over the
-      // cap, ends below, so what it never read shows as not sent.
+      // cap or refused by the rules, ends below, so what it never read shows as not sent.
       const ended = this.#unresumable.finished
-      if (ended?.status === "succeeded" || !this.#capped()) {
+      if (ended?.status === "succeeded" || (!refused && !this.#capped())) {
         this.#finish(ended?.status === "succeeded" ? "ended" : "failed", ended, null)
         return
       }
@@ -2791,6 +2833,10 @@ export class SessionActor implements LiveCalls {
     this.#closeShells()
     this.#approvals.stop()
     this.#answerCalls()
+    if (refused) {
+      this.#finish("ended", null, ENDED_REFUSED)
+      return
+    }
     let chat: ChatFlow
     try {
       // Restore may not have built the spec, and a folder gone or unsafe since fails its build.
@@ -3240,6 +3286,8 @@ export class SessionActor implements LiveCalls {
    *  settles. What Esc holds starts only when the raise frees a chat its cap held (`#raised`). A spawn that fails
    *  is logged and told the chat (`#raiseFailed`), a settle that fails is logged, and the raise stands. */
   async #wakeAfterRaise(session: SessionRecord): Promise<void> {
+    // A raise frees nothing the rules hold.
+    await this.#weigh()
     // The background notes the cap held go now, and wake the run.
     this.#syncHold()
     // So does what the cap's cut took back, should a stop have come before it went back.
@@ -3478,6 +3526,7 @@ export class SessionActor implements LiveCalls {
   #post(label: string, job: () => unknown): void {
     this.#tail = this.#tail.then(async () => {
       if (this.#closed) return
+      this.#weighedNow = false
       try {
         await job()
       } catch (error) {
@@ -3493,6 +3542,7 @@ export class SessionActor implements LiveCalls {
     return new Promise<T>((resolve, reject) => {
       this.#tail = this.#tail.then(async () => {
         if (this.#closed) return reject(stopping())
+        this.#weighedNow = false
         try {
           // Read first, so no settle after a command lacks the owner; a failure surfaces where the job reads them.
           await this.#pinsOf(this.#session())
@@ -3536,7 +3586,8 @@ export class SessionActor implements LiveCalls {
 
   /** Sends `p` to the worker while it hasn't sent its `result`, else adds it to `#next`; true when that leaves
    *  `#next` for a spawn now (no worker runs). Over the cost cap, unless ending, a `send` or `complete` for a worker
-   *  whose job may call the model waits in `#next` for a job that only delivers; otherwise nothing goes to the worker
+   *  whose job may call the model waits in `#next` for a job that only delivers; so does a `send` while the rules refuse
+   *  the chat's own flow, but nothing else, so the reply at work finishes; otherwise nothing goes to the worker
    *  ahead of what `#next` holds. Nor does one that wakes the agent go ahead of what a run started over the cap is
    *  given once it rests (`Seed.hold`), raised since. */
   async #give(p: Pending): Promise<boolean> {
@@ -3548,10 +3599,13 @@ export class SessionActor implements LiveCalls {
     const run = this.#run
     if (run !== null && run.worker !== null && run.outcome === null) {
       // Over the cap what wakes the agent never reaches a run that may reply; under it, nothing overtakes it.
+      const { advance } = run.worker.job
       const held =
         !this.#ending && this.#capped()
-          ? wakes(p) && run.worker.job.advance
-          : this.#next.length > 0 || (wakes(p) && run.seed?.hold === true)
+          ? wakes(p) && advance
+          : !this.#ending && this.#denied !== null && advance
+            ? p.delivery.op === "send"
+            : this.#next.length > 0 || (wakes(p) && run.seed?.hold === true)
       if (held) {
         this.#next.push(p)
         return false
@@ -3738,16 +3792,16 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** The decided reply of a message queued now: `queued` over the cost cap, where no turn runs until a raise. An SOP
-   *  thread's message is `queued` over the cap or while its run waits for a slot (`#wouldSlot`), `steer` while a run
-   *  call that advances its run works, else `turn`. */
+  /** The decided reply of a message queued now: `queued` over the cost cap, where no turn runs until a raise, and while
+   *  the rules refuse the chat's own flow. An SOP thread's message is `queued` over the cap or while its run waits for a
+   *  slot (`#wouldSlot`), `steer` while a run call that advances its run works, else `turn`. */
   #replyNow(session: SessionRecord): MessageReply {
     if (this.#chat === null) {
       if (this.#capped()) return "queued"
       if (this.#replying() && this.#run!.worker?.job.advance !== false) return "steer"
       return this.#wouldSlot() ? "turn" : "queued"
     }
-    if (this.#capped()) return "queued"
+    if (this.#capped() || this.#denied !== null) return "queued"
     if (this.#replying()) return "steer"
     return this.#atTurn(session) ? "turn" : "queued"
   }
@@ -3877,7 +3931,9 @@ export class SessionActor implements LiveCalls {
    * too. A fresh run over the cap whose old run is over (`replace`), unless ending, is held instead (`Fresh.held`):
    * every spawn until a raise or End keeps `#next` for it, as the fresh run would carry it, and answers its messages
    * `queued` once they are recorded (`#hold`); the first spawn after starts it, and one that fails fails the session
-   * (`COULDNT_START`), as a failed reply's fresh run does.
+   * (`COULDNT_START`), as a failed reply's fresh run does. So it goes, until a message passes, for a chat whose own
+   * flow the rules at HEAD refuse (`#weigh`), which is told why (`#tellDenied`); but a reply at work (`#replyOpen`)
+   * finishes, unless it would need a fresh run.
    * An `advance` after restore found the run ended or unreadable (`#unresumable`), or of a run that never started, is
    * that fresh run. An SOP thread never gets a fresh run of its SOP: its run that would advance is checked first
    * (`#threadCheck`, which pauses it on a connection gone or another login), and every fresh run, whatever path asks
@@ -3929,19 +3985,14 @@ export class SessionActor implements LiveCalls {
     }
     const { store } = this.#ctx
     const sid = this.sessionId
-    if (replace !== null && !this.#ending && this.#capped()) {
-      // The run ended, or can't be resumed, so it takes no delivery; and its fresh run's job can't only deliver, so it
-      // waits for a raise.
-      this.#unresumable = { ...replace, held: true }
-      this.#needsAdvance = true
-      this.#next = this.#hold(this.#freshCarry(this.#next))
-      return false
-    }
+    const denied = !this.#ending && (await this.#weigh()) !== null
+    if (denied && (replace !== null || !this.#replyOpen())) this.#tellDenied()
+    if (replace !== null && !this.#ending && (denied || this.#capped())) return this.#holdFresh(replace)
     const from = this.#runId
     // Read before the worker reads them, so the pause a fault brings sees any change since.
     this.#seen = this.#connectionsNow()
-    // A job over the cap never calls the model, so no endpoint is replayed: no record check.
-    const over = !this.#ending && this.#capped()
+    // A job over the cap, or that may start no reply, never calls the model, so no endpoint is replayed: no record check.
+    const over = !this.#ending && (this.#capped() || (denied && !this.#replyOpen()))
     let advance = kind === "chat" || !over
     // Without a slot an SOP thread's run call only delivers, as over the cap. Only its admitted start runs a chat job,
     // with the slot its admission took.
@@ -3985,6 +4036,12 @@ export class SessionActor implements LiveCalls {
         this.#next = [...pendings, ...this.#next]
         this.#threadFresh(fresh)
         return false
+      }
+      if (fresh !== null && denied) {
+        // The reply at work can't go on, and the fresh run would start one of its own.
+        this.#next = [...pendings, ...this.#next]
+        this.#tellDenied()
+        return this.#holdFresh(fresh)
       }
       if (fresh !== null && this.#ending && this.#capped()) {
         // A run that would be replaced, found only now: the chat ends as one whose run stopped at the cap (`#end`).
@@ -4148,6 +4205,49 @@ export class SessionActor implements LiveCalls {
     } finally {
       if (this.#starting === run) this.#starting = null
     }
+  }
+
+  /** Holds the fresh run `replace`: the run it replaces ended, or can't be resumed, so it takes no delivery, and the
+   *  fresh run's job can't only deliver, so it waits for a raise, or for the rules to let the chat go on, with what it
+   *  will carry (`#hold`). Always false: no worker started. */
+  #holdFresh(replace: Fresh): false {
+    this.#unresumable = { ...replace, held: true }
+    this.#needsAdvance = true
+    this.#next = this.#hold(this.#freshCarry(this.#next))
+    return false
+  }
+
+  /** Weighs the chat's own flow by the rules at HEAD (`chatRefusal`), once for each job of the queue, and returns why
+   *  they refuse it, if they do, the run's notes then held (`#syncHold`). What was kept from a reply at work goes to it
+   *  once they don't. Null for a session whose flow isn't weighed (`#weighed`). */
+  async #weigh(): Promise<ChatRefusal | null> {
+    if (!this.#weighed || this.#weighedNow) return this.#denied
+    this.#weighedNow = true
+    const was = this.#denied
+    this.#denied = await chatRefusal(await this.#approvals.policyNow(), () => this.#ctx.chatCalls(this.#session()))
+    if (this.#denied !== null) this.#syncHold()
+    else {
+      this.#deniedTold = null
+      if (was !== null && this.#run !== null && !this.#run.exited) await this.#flushNext()
+    }
+    return this.#denied
+  }
+
+  /** Tells the chat's people why its next reply waits, once per reason. */
+  #tellDenied(): void {
+    if (this.#denied === null || this.#deniedTold === this.#denied.why) return
+    this.#deniedTold = this.#denied.why
+    const { why, fix } = this.#denied
+    this.#notice(`The next reply waits: ${why}. ${fix} and send a message, or change the flow and start a new chat.`)
+  }
+
+  /** Whether a reply is at work in the run, which no worker runs now, and goes on: it was cut off, or a call of its
+   *  agent's is open or just answered. Not one Esc stopped, nor a run cut off at its turn. */
+  #replyOpen(): boolean {
+    if (this.#hushed) return false
+    if (this.#waits === null) return this.#session().status !== "idle"
+    if (this.#waits.length === 0) return !this.#rested
+    return this.#waits.some((wait) => !this.#chat?.isTurn(wait.node))
   }
 
   /** Starts `job` with `handlers`: in the parked worker when it ran the same run on the same provider `env`, pin and
@@ -4820,19 +4920,20 @@ export class SessionActor implements LiveCalls {
     return pendings
   }
 
-  /** As a chat finishes over its cap, for whatever reason: what waits in `#next`, and what `run`, when its run call is
-   *  over, never applied, is recorded as for a held fresh run (`#hold`), and, when it was `ended` for the cap or a
-   *  message waits, that it ended so (`Held.ended`), so its transcript shows each as not sent. The deliveries so
-   *  answered; none for an SOP thread, or under the cap. */
+  /** As a chat finishes over its cap, or refused by the rules, for whatever reason: what waits in `#next`, and what
+   *  `run`, when its run call is over, never applied, is recorded as for a held fresh run (`#hold`), and, when it was
+   *  `ended` for the cap or a message waits over it, that it ended so (`Held.ended`), so its transcript shows each as
+   *  not sent. The deliveries so answered; none for an SOP thread, or for a chat that nothing holds. */
   #keepUnsent(run: WorkerRun | null, ended: boolean): Pending[] {
     if (this.#thread || this.#runId === null) return []
     try {
-      if (!ended && !this.#capped()) return []
+      const capped = ended || this.#capped()
+      if (!capped && this.#denied === null) return []
       const given = run !== null && run !== this.#run ? run.given : []
       const waiting = [...given, ...this.#next].filter(unapplied)
       const kept = waiting.filter((p) => p.delivery.op === "send" || p.fallback !== null)
       if (kept.length > 0) this.#hold(this.#freshCarry(kept))
-      if (ended || this.#held().sends.length > 0) this.#recordHeld(() => ({ ended: true }))
+      if (ended || (capped && this.#held().sends.length > 0)) this.#recordHeld(() => ({ ended: true }))
       return kept
     } catch (error) {
       // A store that can't be read: the end goes on.
@@ -6001,6 +6102,8 @@ export class SessionActor implements LiveCalls {
   async #callEnded(run: WorkerRun): Promise<void> {
     // Before the pause's watch may read them again.
     const seen = this.#seen
+    // Read while the run still counts as at work, so the chat never shows at rest between two run calls.
+    await this.#weigh().catch(() => null)
     this.#run = null
     // Its first reply may fail before it has all it was to carry. Of a finished session the transcript shows the rest.
     if (run.outcome !== null && run.unseeded && !this.#finished && this.#ranStarted(run.runId)) await this.#restLeft()
@@ -6625,12 +6728,11 @@ export class SessionActor implements LiveCalls {
     } catch (error) {
       this.#log(`session ${this.sessionId}: its failed run can't tell what waits (${errorKind(error)})`)
     }
-    const capped = this.#capped()
-    const then = capped ? "once the cost cap is raised" : "now"
+    const then = this.#capped() ? "once the cost cap is raised" : this.#denied !== null ? "once the rules allow it" : "now"
     if (!outcome.left_out) {
       return waits
         ? `Your message is kept, and the next one tries again ${then}.`
-        : `Your message is kept: send any message, such as "go on", to try again${capped ? ` ${then}` : ""}.`
+        : `Your message is kept: send any message, such as "go on", to try again${then === "now" ? "" : ` ${then}`}.`
     }
     const tried = waits ? then : back ? "with your next message" : null
     const after = outcome.left_out === "tries" ? "after three failed tries, " : ""
@@ -6815,7 +6917,7 @@ export class SessionActor implements LiveCalls {
    *  nothing on, so the session never fails for it: what it carried waits (`#undelivered`). */
   async #died(run: WorkerRun, status: string | null): Promise<void> {
     this.#log(`session ${this.sessionId}: ${status === null ? "its worker exited (no outcome)" : `its run ${status}`}`)
-    const delivers = run.worker?.job.advance === false && !this.#ending && this.#capped()
+    const delivers = run.worker?.job.advance === false && !this.#ending && this.#startsNone()
     if (this.#deaths >= 1 && delivers) {
       this.#deaths = 0
       this.#carry(run)
@@ -7202,7 +7304,7 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Shows the session's clients each person's message no run read as never sent, as its transcript shows them
-   *  (`Transcript.unsent`), when the chat ended over its cost cap (`notSentWhy`). A log that can't be read is
+   *  (`Transcript.unsent`), when the chat ended with it held (`notSentWhy`). A log that can't be read is
    *  logged. */
   #showUnsent(): void {
     // The office stopped: its clients load them from the next one.
@@ -7807,6 +7909,12 @@ function sendKeyOf(found: Pick<Own, "runId" | "seq">): string {
 /** A message to the queue of a chat whose flow keeps none, or of an SOP thread, which keeps none. */
 function noQueue(): HarnessError {
   return new HarnessError(422, "not_supported", "this chat keeps no queue: its flow has no `queued` inbox")
+}
+
+/** A message to a chat whose own flow the rules refuse: why, and both ways on. */
+function notSent({ why, fix }: ChatRefusal): HarnessError {
+  const ways = `${fix}, and the next message goes through; or change the flow and start a new chat.`
+  return new HarnessError(422, "refused", `Not sent: ${why}. ${ways}`)
 }
 
 /** A message, or a switch of model, to an SOP thread paused for `note`. */

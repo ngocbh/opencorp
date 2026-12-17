@@ -1,11 +1,11 @@
 /** What a flow's own steps call: what the office's gate weighs before an agent's call of a granted flow runs, and the
- *  office before an SOP starts, since those steps run ungated. */
+ *  office before an SOP starts and before a chat's next reply, since those steps run ungated. */
 import type { ComposedFlow } from "@ngocbh/yian"
 import { staticNodes, staticPathOf } from "@ngocbh/yian/run"
-import { type KnownWords, toolWords } from "../../company/rules.ts"
+import { type KnownWords, type StepCall, toolWords } from "../../company/rules.ts"
 
-/** The office's tool groups a run may have, by name: each one's tools, or null where they aren't known (an SOP's,
- *  before it starts). A group a step names that isn't one of them is an MCP server. */
+/** The office's tool groups a run may have, by name: each one's tools, or null where they aren't known (an SOP's or a
+ *  chat's, before it starts). A group a step names that isn't one of them is an MCP server. */
 export type RunGroups = Readonly<Record<string, readonly { readonly name: string }[] | null>>
 
 type Steps = ReturnType<typeof staticNodes>
@@ -39,7 +39,7 @@ export function flowStepCalls(flow: ComposedFlow, node: string, tool: string, gr
   try {
     const root = `${staticPathOf(node)}/${tool}/`
     const inside = staticNodes(flow).filter(([at]) => at.startsWith(root))
-    return inside.length === 0 ? null : stepCalls(inside, groups)
+    return inside.length === 0 ? null : (stepCalls(inside, groups)?.map(({ words }) => words) ?? null)
   } catch {
     return null
   }
@@ -49,6 +49,17 @@ export function flowStepCalls(flow: ComposedFlow, node: string, tool: string, gr
  *  flows they call in turn call, but not what a flow an agent of it grants calls, which the gate weighs when the agent
  *  calls it. Null when they can't be read. */
 export function ownStepCalls(flow: ComposedFlow, groups: RunGroups): KnownWords[] | null {
+  return ownCalls(flow, groups)?.map(({ words }) => words) ?? null
+}
+
+/** The tools the whole of `flow` calls with its own steps, each with the first step that calls it: what `ownStepCalls`
+ *  reads, but for the flows its steps call, whose own steps are read too. Null when they can't be read. */
+export function ownToolCalls(flow: ComposedFlow, groups: RunGroups): StepCall[] | null {
+  return ownCalls(flow, groups)?.filter(({ words }) => words[0] !== "flow") ?? null
+}
+
+/** What the whole of `flow` calls with its own steps (`stepCalls`); null when they can't be read. */
+function ownCalls(flow: ComposedFlow, groups: RunGroups): StepCall[] | null {
   try {
     return stepCalls(staticNodes(flow), groups)
   } catch {
@@ -56,23 +67,26 @@ export function ownStepCalls(flow: ComposedFlow, groups: RunGroups): KnownWords[
   }
 }
 
-/** What the steps `nodes` (yian's static nodes, by path) call in a run with `groups`, each once, leaving out the agents
- *  and what is under them; null when yian can't say what a step calls. Throws what yian's node methods throw. */
-function stepCalls(nodes: Steps, groups: RunGroups): KnownWords[] | null {
+/** What the steps `nodes` (yian's static nodes, by path) call in a run with `groups`, each once, with the first step
+ *  that does, leaving out the agents and what is under them; null when yian can't say what a step calls. Throws what
+ *  yian's node methods throw. */
+function stepCalls(nodes: Steps, groups: RunGroups): StepCall[] | null {
   const agents = nodes.filter(([, step]) => step.kind === "agent").map(([at]) => `${at}/`)
   const parent = (at: string) => at.slice(0, Math.max(0, at.lastIndexOf("/")))
   // A node with nodes under it calls the flow they are, but for a `map` or `loop` of a tool, whose body yian makes. One
   // of a memory's tool counts as calling a flow too: `hostToolCall()` is null there, so nothing used here tells its body
   // from a flow that calls the tool.
   const callers = new Set(nodes.map(([at]) => parent(at)))
-  for (const [at, step] of nodes) if (step.hostToolCall()?.bodyOf != null) callers.delete(parent(at))
-  const found = new Map<string, KnownWords>()
+  const made = new Set(nodes.filter(([, step]) => step.hostToolCall()?.bodyOf != null).map(([at]) => at))
+  for (const at of made) callers.delete(parent(at))
+  const found = new Map<string, StepCall>()
   for (const [at, step] of nodes) {
     if (step.kind === "agent" || agents.some((agent) => at.startsWith(agent))) continue
     const called = callers.has(at) ? A_FLOW : toolCalled(step, groups)
     for (const words of called) {
       if (words === null) return null
-      found.set(JSON.stringify(words), words)
+      const key = JSON.stringify(words)
+      if (!found.has(key)) found.set(key, { step: made.has(at) ? parent(at) : at, words })
     }
   }
   return [...found.values()]
