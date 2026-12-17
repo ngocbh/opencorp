@@ -134,15 +134,14 @@ export type BackgroundLabels = z.output<typeof BackgroundLabels>
  *  `background.signers`. */
 export const SignersFrame = z.strictObject({ type: z.literal("signers"), labels: BackgroundLabels.shape.signers })
 
-/** The run of the same session a fresh `chat` run replaces: its log, the env that run had, whether to cancel it,
- *  whether to `hold` what it never read (the chat is over its cost cap): the fresh run gets it only once it rests at
- *  its turn, so the next advance answers it; and what becomes of the messages of a turn `cut` off with it: the fresh
- *  run answers them by itself (it couldn't go on, though nothing failed), each once, or `again` when the turn's reply
- *  never started; keeps them in its history; or drops them. Of a run that failed, its log decides in its place
- *  (`readSeed`). None of the sends whose seqs `without` lists goes to it: their senders took them back. */
+/** The run of the same session a fresh `chat` run replaces: its log, whether to cancel it, whether to `hold` what it
+ *  never read (the chat is over its cost cap): the fresh run gets it only once it rests at its turn, so the next
+ *  advance answers it; and what becomes of the messages of a turn `cut` off with it: the fresh run answers them by
+ *  itself (it couldn't go on, though nothing failed), each once, or `again` when the turn's reply never started; keeps
+ *  them in its history; or drops them. Of a run that failed, its log decides in its place (`readSeed`). None of the
+ *  sends whose seqs `without` lists goes to it: their senders took them back. */
 export const Seed = z.strictObject({
   log: absolute,
-  env: z.record(z.string(), z.string()),
   cancel: z.boolean(),
   hold: z.boolean(),
   cut: z.enum(["answer", "again", "keep", "drop"]),
@@ -169,10 +168,10 @@ export const SEED_GIVEN = "seed_given"
  * Auto's check
  * (`runtime/permissions/flows/classify_command.yaml`) on the command in `inputs` with `llm_config`, its run log at
  * `log` under the id `run_id`). `flow` is relative to `pin`. `deliver` lists host calls
- * applied to the run in order, each answered by one `deliver_reply`; `advance: false` applies them without moving
- * the run. `seed` names the run of the same session a fresh `chat` run replaces (its log, the env that run had,
- * whether to cancel it); the worker seeds the flow's `summary` and `history` inputs from it and moves its unread
- * messages. A job names no parent: which run started which is the office's record (its run links), not the run's.
+ * applied to the run in order, each answered by one `deliver_reply`; `advance: false` applies them without moving the
+ * run. `seed` names the run of the same session a fresh `chat` run replaces (its log, whether to cancel it); the worker
+ * seeds the flow's `summary` and `history` inputs from it and moves its unread messages. A job names no parent: which
+ * run started which is the office's record (its run links), not the run's.
  * `memory` names the flow's memory inputs the office keeps: the worker binds each, by that name, to the office's
  * memory of the name, on the run call and every `advance`; `writable` names those of them whose changes and undos the
  * worker sends to the office, which takes them only for a memory it bound writable. With `keep`, a worker whose run

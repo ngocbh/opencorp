@@ -148,7 +148,7 @@ test("an interrupt returns the text so far", async () => {
   expect(ended.length).toBe(1)
   expect(ended[0]!.interrupted).toBe(true)
   expect(rec.replies).toEqual([{ type: "deliver_reply", id: "i1", seq: expect.any(Number), closed: [] }])
-  const folded = await foldRunLog(job.log, { env: (name) => env[name], codeRoot: job.pin })
+  const folded = await foldRunLog(job.log, { codeRoot: job.pin })
   const newMessages = folded.records.find(
     ({ entry, value }) =>
       value !== null &&

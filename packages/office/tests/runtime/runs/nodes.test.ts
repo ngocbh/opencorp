@@ -147,34 +147,32 @@ test("node kinds come from the flows static nodes", async () => {
 
 test("a recorded run names its node kinds", async () => {
   const { log, codeRoot } = await realRun(tempDir(), LOOP_FLOW)
-  const options = { env: () => undefined, codeRoot }
-  const kinds = await recordedKinds(log, options)
+  const kinds = await recordedKinds(log, codeRoot)
   expect([kindOf(kinds, "l"), kindOf(kinds, "l#1/__end__")]).toEqual(["loop", "end"])
   const reader = new RunLogReader()
   const index = await reader.index(log)
   const held = index.held
-  const once = await reader.kinds(log, index, options)
+  const once = await reader.kinds(log, index, codeRoot)
   expect(once).toEqual(kinds)
-  expect(await reader.kinds(log, index, options)).toBe(once!)
+  expect(await reader.kinds(log, index, codeRoot)).toBe(once!)
   expect(index.held - held).toBe([...once!.keys()].reduce((sum, nodePath) => sum + 64 + nodePath.length, 0))
   // A run start over FLOW_BYTES isn't compiled.
   const big = path.join(tempDir(), "big.jsonl")
   fs.writeFileSync(big, Buffer.concat([runStarted(0, { yianVersion: "0".repeat(FLOW_BYTES) }), started(1, "a")]))
   const bigIndex = await refresh(big, null)
-  expect([bigIndex.startEnd! > FLOW_BYTES, await reader.kinds(big, bigIndex, options)]).toEqual([true, null])
+  expect([bigIndex.startEnd! > FLOW_BYTES, await reader.kinds(big, bigIndex, codeRoot)]).toEqual([true, null])
 })
 
 test("kinds wait for the run start to be read", async () => {
   const { log, codeRoot } = await realRun(tempDir(), LOOP_FLOW)
-  const options = { env: () => undefined, codeRoot }
   const bytes = fs.readFileSync(log)
   const firstEnd = bytes.indexOf(0x0a)
   const torn = path.join(tempDir(), "torn.jsonl")
   fs.writeFileSync(torn, bytes.subarray(0, firstEnd))
   const reader = new RunLogReader()
   const index = await refresh(torn, null)
-  expect(await reader.kinds(torn, index, options)).toBeNull()
+  expect(await reader.kinds(torn, index, codeRoot)).toBeNull()
   fs.appendFileSync(torn, bytes.subarray(firstEnd))
   expect(await refresh(torn, index)).toBe(index)
-  expect(kindOf(await reader.kinds(torn, index, options), "l")).toBe("loop")
+  expect(kindOf(await reader.kinds(torn, index, codeRoot), "l")).toBe("loop")
 })

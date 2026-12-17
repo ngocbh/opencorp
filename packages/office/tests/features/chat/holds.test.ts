@@ -5,7 +5,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { stringify } from "yaml"
-import type { GatedCall, ToolSource } from "@ngocbh/yian/tools"
+import type { GatedCall, GatedSource } from "@ngocbh/yian/tools"
 import { iterRunRecords } from "@ngocbh/yian/run"
 import { ChatApprovals } from "../../../src/features/chat/approvals.ts"
 import { isPending } from "@ngocbh/yian/tools"
@@ -26,9 +26,9 @@ import {
 setDefaultTimeout(60_000)
 afterAll(noWorkersLeft)
 
-const MCP: ToolSource = { kind: "mcp", server: "github", tool: "create_issue" }
-const MODULE: ToolSource = { kind: "module", alias: "crm", ref: "./crm.ts", export: "quote" }
-const START: ToolSource = { kind: "host", group: "codex", tool: "start" }
+const MCP: GatedSource = { kind: "mcp", server: "github", tool: "create_issue" }
+const MODULE: GatedSource = { kind: "module", alias: "crm", ref: "./crm.ts", export: "quote", path: "/w/crm.ts" }
+const START: GatedSource = { kind: "host", group: "codex", tool: "start" }
 
 /** Auto's check that waits for the test: each check waits until `finish` gives it a verdict, or its stop. */
 function heldCheck(): { runCheck: CheckRunner; judged: CheckInput[]; finish(verdict: "run" | "ask"): void } {
@@ -99,7 +99,7 @@ async function gated(
   const { worker, handlers, deliveries } = workers[0]!
   const callId = (n: number) => `${runId}/chat#0/reply/1/${n}`
   const gate = (
-    source: ToolSource,
+    source: GatedSource,
     n = 0,
     args: GatedCall["arguments"] = { title: "Fix" },
     attempt = 1,
@@ -129,7 +129,7 @@ async function gated(
 
 test("a call its row or a rule decides runs, with its note, or is refused, and no card is made", async () => {
   const g = await gated("default", { rules: [["deny", "mcp gitlab *"], ["allow", "module crm *"]] })
-  const read: ToolSource = { kind: "host", group: "workspace", tool: "read_file" }
+  const read: GatedSource = { kind: "host", group: "workspace", tool: "read_file" }
   expect(await g.gate(read)).toEqual({ run: true, note: "read-only" })
   // Yian's decision for a run with no note is none at all.
   expect(await g.gate({ kind: "memory", input: "profile", tool: "read" })).toBeUndefined()
@@ -301,7 +301,7 @@ test("a rule a Yes adds releases the run's other held calls it now allows, as ap
 })
 
 test("removing the ask rule that held a call decides it again, and its row now runs it", async () => {
-  const quote: ToolSource = { kind: "host", group: "toolbox", tool: "quote" }
+  const quote: GatedSource = { kind: "host", group: "toolbox", tool: "quote" }
   const g = await gated("auto", { agent: [["ask", "host toolbox *"]] })
   expect(isPending(await g.gate(quote))).toBe(true)
   g.held()
@@ -336,7 +336,7 @@ test("a refusal that stands for a call sent again says that it may have run; its
   expect(await g.gate(MCP, 0, { title: "Fix" }, 2)).toEqual({ refuse: UNSENT(github) })
   expect(await g.gate(MODULE, 1, { amount: 5 }, 3)).toEqual({ refuse: UNSENT("a deny rule: module crm *.") })
   g.o.office.store.updateSession(g.sid, { mode: "dontAsk" })
-  const gitlab: ToolSource = { kind: "mcp", server: "gitlab", tool: "merge" }
+  const gitlab: GatedSource = { kind: "mcp", server: "gitlab", tool: "merge" }
   const unasked = "this session doesn't ask (dontAsk mode): no allow rule covers an MCP tool."
   expect(await g.gate(gitlab, 2)).toEqual({ refuse: `Not run: ${unasked}` })
   expect(await g.gate(gitlab, 2, { title: "Fix" }, 2)).toEqual({ refuse: UNSENT(unasked) })
@@ -357,7 +357,7 @@ test("a No refuses the reply's later calls: one sent again reads that it may hav
 
 test("an instrument's call sent again that the terminal has no record of never reads Not run: yian recorded its start", async () => {
   const g = await gated("ask")
-  const shell: ToolSource = { kind: "host", group: "terminal", tool: "run" }
+  const shell: GatedSource = { kind: "host", group: "terminal", tool: "run" }
   const run = (command: string, attempt: number) => g.gate(shell, 0, { command, why: "as asked" }, attempt)
   const mode = (to: Mode) => g.o.office.store.updateSession(g.sid, { mode: to })
   expect(await run("make deploy", 2)).toEqual({ refuse: UNSENT("it now needs approval.") })
@@ -367,7 +367,7 @@ test("an instrument's call sent again that the terminal has no record of never r
   expect(await run("sudo make deploy", 2)).toEqual({ refuse: UNSENT(refuse.slice("Not run: ".length)) })
   mode("ask")
   // A harness goes on when it can't record a message it sent, so it can't tell.
-  const codex: ToolSource = { kind: "host", group: "codex", tool: "start" }
+  const codex: GatedSource = { kind: "host", group: "codex", tool: "start" }
   expect(await g.gate(codex, 1, { message: "fix it" }, 2)).toEqual({ refuse: UNSENT("it now needs approval.") })
 })
 
@@ -398,7 +398,7 @@ function commitDeny(g: Awaited<ReturnType<typeof gated>>, ...denied: string[]): 
   fs.writeFileSync(path.join(company, "rules.yaml"), stringify({ rules }))
   git(company, "commit", "-qam", "rules")
 }
-const READ: ToolSource = { kind: "host", group: "workspace", tool: "read_file" }
+const READ: GatedSource = { kind: "host", group: "workspace", tool: "read_file" }
 const RUNS = { run: true, note: "read-only" } as const
 const DENIED = { refuse: "Not run: a deny rule: host workspace *." }
 
@@ -448,7 +448,7 @@ function failing(g: Awaited<ReturnType<typeof gated>>, head = false): { on: bool
   return at
 }
 const UNREAD = "people/minh/rules.yaml doesn't load: can't be read; rules.yaml doesn't load: can't be read"
-const CLAUDE: ToolSource = { kind: "host", group: "claude", tool: "start" }
+const CLAUDE: GatedSource = { kind: "host", group: "claude", tool: "start" }
 
 test.each([["a rules file", false], ["HEAD", true]])("while git can't read %s, the deny rules last read still refuse and the rest asks; the next decision reads again", async (_what, head) => {
   const g = await gated("auto", { rules: [["deny", "host codex *"]] })

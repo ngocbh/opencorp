@@ -3,7 +3,7 @@
  *  held call, the cards a held call waits on, and what an answer to one does. The host binds where its cards live,
  *  its policy, its check and how a held call is released or completed. */
 import { iterRunRecords, type PendingCall } from "@ngocbh/yian/run"
-import { type GatedCall, type GateDecision, pending } from "@ngocbh/yian/tools"
+import { type GateDecision, pending, type ToolSource } from "@ngocbh/yian/tools"
 import {
   afterCheck, type CallDecision, type CallPolicy, decideCall, decideCommand, resent, type ToolCall, toolCard,
 } from "../../runtime/permissions/gate.ts"
@@ -218,7 +218,7 @@ export class CallGate {
   /** For a terminal command or typed line, what the terminal would act on, or `passes` when there's nothing to decide
    *  (the call's own refusal stops it when it acts); null for any other call. */
   #planned(call: {
-    source: GatedCall["source"]
+    source: ToolSource
     arguments: Readonly<Record<string, unknown>> | null
   }): Planned | "passes" | null {
     const { source } = call

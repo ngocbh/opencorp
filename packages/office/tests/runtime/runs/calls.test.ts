@@ -18,7 +18,6 @@ const FAILED = "01JA1H00000000000000000C03"
 const SUMMARIZED = "01JA1H00000000000000000C04"
 const UNSUMMARIZED = "01JA1H00000000000000000C05"
 const THOUGHT = "The user greets me, so I greet them back."
-const FOLD = { env: () => undefined, codeRoot: null }
 
 let dir: string
 let gated: string
@@ -107,7 +106,7 @@ test("a listed tool call held, started or not started has no result step, and an
 })
 
 test("a rebuilt call holds the request, the reply and each tool call's result with the gate's notes", async () => {
-  const call = RunCall.parse(await readCall(gated, "writer", 2, FOLD))
+  const call = RunCall.parse(await readCall(gated, "writer", 2, null))
   expect(call.request).toMatchObject({
     model: "stub",
     params: { provider: "vllm", model: "stub" },
@@ -130,7 +129,7 @@ test("a rebuilt call holds the request, the reply and each tool call's result wi
 })
 
 test("a retried call shows each attempt, the failed one's error and wait", async () => {
-  const call = await readCall(gated, "writer", 11, FOLD)
+  const call = await readCall(gated, "writer", 11, null)
   expect(call.n).toBe(12)
   expect(call.attempts.map(({ n, error, retry_in }) => ({ n, kind: error?.kind ?? null, waited: retry_in !== null })))
     .toEqual([{ n: 11, kind: "incomplete", waited: true }, { n: 12, kind: null, waited: false }])
@@ -143,25 +142,25 @@ test("a retried call shows each attempt, the failed one's error and wait", async
 })
 
 test("an interrupted call says so, with what arrived before the cut", async () => {
-  const call = await readCall(interrupted, "reply", 2, FOLD)
+  const call = await readCall(interrupted, "reply", 2, null)
   expect(call).toMatchObject({ finish: "interrupted", interrupted: true })
   expect(call.request!.system).toBe("Help.")
 })
 
 test("the reasoning summary an OpenAI connection asks for is the reply's thought; with summaries off, only its tokens", async () => {
-  const call = RunCall.parse(await readCall(summarized, "reply", 2, FOLD))
+  const call = RunCall.parse(await readCall(summarized, "reply", 2, null))
   expect(call.reply!.parts).toEqual([{ type: "reasoning", text: THOUGHT }, { type: "text", text: "Hello." }])
   const params = { provider: "openai", model: "gpt-5.5", openai: { reasoning: { summary: "auto" } } }
   expect(call.request!.params).toMatchObject(params)
   expect(call.usage).toMatchObject({ reasoning_tokens: 12 })
-  const kept = RunCall.parse(await readCall(unsummarized, "reply", 2, FOLD))
+  const kept = RunCall.parse(await readCall(unsummarized, "reply", 2, null))
   expect(kept.reply!.parts).toEqual([{ type: "reasoning", text: "" }, { type: "text", text: "Hello." }])
   expect(kept.request!.params).not.toHaveProperty("openai")
   expect(kept.usage).toMatchObject({ reasoning_tokens: 12 })
 })
 
 test("a failed call names its connection, never the key or the header sent with it", async () => {
-  const call = await readCall(failed, "reply", 2, FOLD)
+  const call = await readCall(failed, "reply", 2, null)
   expect(call).toMatchObject({ finish: null, reply: null })
   expect(call.attempts.map((attempt) => attempt.error !== null)).toEqual([true])
   // Its endpoint and organization are the connection's, which the request's settings leave out and the call names.

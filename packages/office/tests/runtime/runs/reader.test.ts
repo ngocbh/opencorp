@@ -981,41 +981,38 @@ async function derivedOf(log: string, nodeId: string) {
   return { index, event }
 }
 
-const NO_ENV = () => undefined
-
 test("a derived commit shows its value when rebuilt", async () => {
   const { log, codeRoot } = await realRun(tempDir(), LOOP_FLOW)
   const { index, event } = await derivedOf(log, "l#0/__end__")
   expect([event.payload!.key, event.payload!.value, isDerived(event)]).toEqual(["l#0/__end__", undefined, true])
-  const opened = await rebuiltEvent(log, event.seq, { env: NO_ENV, codeRoot }, FOLD_BYTES)
+  const opened = await rebuiltEvent(log, event.seq, codeRoot, FOLD_BYTES)
   expect(opened).toEqual({ ...event, payload: { ...event.payload, kind: "object", value: { n: 1 } } })
   expect(readEvent(log, index, event.seq)).toEqual(event)
   // The loop's end commits under the loop's own key.
   const end = await derivedOf(log, "l~2")
-  const loopEnd = await rebuiltEvent(log, end.event.seq, { env: NO_ENV, codeRoot }, FOLD_BYTES)
+  const loopEnd = await rebuiltEvent(log, end.event.seq, codeRoot, FOLD_BYTES)
   expect([loopEnd!.payload!.key, loopEnd!.payload!.value]).toEqual(["l", { n: 2 }])
   // A record that holds its value is as written; one past the log is none.
   const started = readEvent(log, index, 1)!
-  expect([isDerived(started), await rebuiltEvent(log, 1, { env: NO_ENV, codeRoot }, FOLD_BYTES)]).toEqual([false, started])
-  expect(await rebuiltEvent(log, 10_000, { env: NO_ENV, codeRoot }, FOLD_BYTES)).toBeNull()
+  expect([isDerived(started), await rebuiltEvent(log, 1, codeRoot, FOLD_BYTES)]).toEqual([false, started])
+  expect(await rebuiltEvent(log, 10_000, codeRoot, FOLD_BYTES)).toBeNull()
 })
 
 test("a log over the cap shows no derived value", async () => {
   const { log, codeRoot } = await realRun(tempDir(), LOOP_FLOW)
   const { event } = await derivedOf(log, "l#0/__end__")
-  expect(await rebuiltEvent(log, event.seq, { env: NO_ENV, codeRoot }, 1)).toEqual(event)
+  expect(await rebuiltEvent(log, event.seq, codeRoot, 1)).toEqual(event)
 })
 
 test("a code reference outside the code root shows no derived value and no kinds", async () => {
   const { log, codeRoot } = await realRun(tempDir(), CODED_LOOP_FLOW, { "helpers.ts": CODED_LOOP_HELPERS })
   const { index, event } = await derivedOf(log, "l#0/__end__")
   const reader = new RunLogReader()
-  const outside = { env: NO_ENV, codeRoot: tempDir() }
+  const outside = tempDir()
   expect(await rebuiltEvent(log, event.seq, outside, FOLD_BYTES)).toEqual(event)
   expect(await recordedKinds(log, outside)).toBeNull()
-  const inside = { env: NO_ENV, codeRoot }
-  expect((await rebuiltEvent(log, event.seq, inside, FOLD_BYTES))!.payload!.value).toEqual({ n: 1 })
-  expect(kindOf(await reader.kinds(log, index, inside), "l#0/prep")).toBe("code")
+  expect((await rebuiltEvent(log, event.seq, codeRoot, FOLD_BYTES))!.payload!.value).toEqual({ n: 1 })
+  expect(kindOf(await reader.kinds(log, index, codeRoot), "l#0/prep")).toBe("code")
 })
 
 test("a real log is in the schema this office reads and starts with the fields the test logs write", async () => {

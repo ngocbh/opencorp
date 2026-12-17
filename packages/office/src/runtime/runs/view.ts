@@ -19,13 +19,10 @@ export interface ViewJob {
   codeRoot: string | null
 }
 
-/** The run's environment: the office runs flows with no `YIAN_*` values. */
-const env = () => undefined
-
 /** `job`'s view: one `nodeView`, and one more of its ender for a flow call's or a loop's outputs. Throws what
  *  `nodeView` throws: a log of another schema, no such attempt, a flow built in code. */
 export async function readView(job: ViewJob): Promise<RunNodeView> {
-  const options = { env, codeRoot: job.codeRoot, maxLineBytes: LINE_CAP }
+  const options = { codeRoot: job.codeRoot, maxLineBytes: LINE_CAP }
   const view = await nodeView(job.log, job.nodeId, job.attempt, options)
   const outputs = job.ender === null
     ? view.outputs

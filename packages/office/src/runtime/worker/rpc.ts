@@ -489,13 +489,20 @@ function decisionFields(decision: unknown): Frame {
 }
 
 const nonEmpty = z.string().min(1)
-/** A `GatedCall`'s `source` as the wire carries it: yian's `ToolSource`. */
+/** A `GatedCall`'s `source` as the wire carries it: yian's `GatedSource`. */
 const WireSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("host"), group: nonEmpty.nullable(), tool: nonEmpty }),
   z.strictObject({ kind: z.literal("mcp"), server: nonEmpty, tool: nonEmpty }),
-  z.strictObject({ kind: z.literal("module"), alias: nonEmpty, ref: nonEmpty, export: nonEmpty }),
+  z.strictObject({ kind: z.literal("module"), alias: nonEmpty, ref: nonEmpty, export: nonEmpty, path: nonEmpty }),
   z.strictObject({ kind: z.literal("memory"), input: nonEmpty, tool: nonEmpty }),
-  z.strictObject({ kind: z.literal("flow"), flow: nonEmpty, library: nonEmpty.nullable() }),
+  z.strictObject({
+    kind: z.literal("flow"),
+    flow: nonEmpty,
+    library: nonEmpty.nullable(),
+    path: nonEmpty.nullable(),
+    def: nonEmpty.nullable(),
+    fillings: z.array(nonEmpty.nullable()),
+  }),
 ])
 /** A `gate_call` request's `call`. `arguments` is the model's, kept as sent; `target` is what the tool's `gateTarget`
  *  says the call acts on, null when it says nothing. */

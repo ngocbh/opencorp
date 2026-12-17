@@ -1,5 +1,6 @@
 /** The worker's `beforeToolCall` hook: each tool call of a chat or advance job's agents is one `gate_call` request to
  *  the office, whose answer runs it (with a note or not), refuses it or holds it; a request that fails refuses it. */
+import fs from "node:fs"
 import path from "node:path"
 import type { GatedCall } from "@ngocbh/yian"
 import { inspectRun, iterRunRecords } from "@ngocbh/yian/run"
@@ -77,10 +78,10 @@ const CALLS: GatedCall[] = [
   { kind: "host", group: "toolbox", tool: "shout" },
   { kind: "host", group: null, tool: "lookup" },
   { kind: "mcp", server: "github", tool: "create_issue" },
-  { kind: "module", alias: "crm", ref: "./crm.ts", export: "quote" },
+  { kind: "module", alias: "crm", ref: "./crm.ts", export: "quote", path: "/pin/flows/crm.ts" },
   { kind: "memory", input: "profile", tool: "read" },
-  { kind: "flow", flow: "helper", library: null },
-  { kind: "flow", flow: "quote", library: "billing" },
+  { kind: "flow", flow: "helper", library: null, path: "/pin/flows/gated.yaml", def: "helper", fillings: [] },
+  { kind: "flow", flow: "quote", library: "billing", path: null, def: null, fillings: ["/pin/flows/f.yaml", null] },
 ].map((source, i) => ({
   callId: `r1/reply/1/${i}`,
   node: "reply",
@@ -365,8 +366,10 @@ test("every tool source of a chat run reaches the office's gate, and ask_user an
     tool, source, args, scopes, attempt, node,
   }))
   const call = { scopes: [], attempt: 1, node: "reply" }
+  const file = fs.realpathSync(path.join(where.pin, "flows/gated.yaml"))
+  const helper = { kind: "flow", flow: "helper", library: null, path: file, def: "helper", fillings: [] } as const
   expect(seen.sort((a, b) => a.tool.localeCompare(b.tool))).toEqual([
-    { ...call, tool: "helper", source: { kind: "flow", flow: "helper", library: null }, args: { text: "hey" } },
+    { ...call, tool: "helper", source: helper, args: { text: "hey" } },
     { ...call, tool: "lookup", source: { kind: "host", group: null, tool: "lookup" }, args: { text: "x" } },
     {
       ...call,
@@ -411,7 +414,11 @@ test("a tool module's tool: an agent's call reaches the gate as a module call, t
   expect([rec.outcome?.status, rec.outcome?.output], String(rec.outcome?.message)).toEqual(["succeeded", "done"])
   // Only the agent's call is gated, as a module's tool.
   expect(rec.gated.map(({ tool, source, arguments: args }) => ({ tool, source, args }))).toMatchObject([
-    { tool: "crm_quote", source: { kind: "module", alias: "crm", ref: "./crm.ts" }, args: { amount: 5n } },
+    {
+      tool: "crm_quote",
+      source: { kind: "module", alias: "crm", path: fs.realpathSync(path.join(where.pin, "flows/crm.ts")) },
+      args: { amount: 5n },
+    },
   ])
   // The flow's own call ran before the agent's, with no gate; neither saw an office context.
   const asked = JSON.stringify(fake.requests().map((r) => r.messages))

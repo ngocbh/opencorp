@@ -24,7 +24,7 @@ import type {
   RunCallPart,
   RunCallUsage,
 } from "@opencorp/protocol"
-import { DEPTH_CAP, type FoldOptions } from "./reader.ts"
+import { DEPTH_CAP } from "./reader.ts"
 
 /** The most UTF-16 code units of one string a call shows; a longer one is cut with "…" and named in `cut`. */
 export const CALL_TEXT_CHARS = 64 << 10
@@ -45,15 +45,15 @@ export function callAt(calls: readonly RunCallEntry[], n: number): RunCallEntry 
   return calls.find((call) => n <= call.n && n > call.n - call.attempts)
 }
 
-/** Model call `n` (any of its attempts) of node `node` in the log at `log`, rebuilt under `fold` (the run's
- *  environment and code root; null for the one it recorded). */
+/** Model call `n` (any of its attempts) of node `node` in the log at `log`, rebuilt with the recorded flow's CODE
+ *  inside `codeRoot` (null for the folder the run recorded). */
 export async function readCall(
   log: string,
   node: string,
   n: number,
-  fold: { env: FoldOptions["env"]; codeRoot: string | null },
+  codeRoot: string | null,
 ): Promise<RunCall> {
-  return callWire(await agentCall(log, { nodeId: node, n }, { env: fold.env, codeRoot: fold.codeRoot }))
+  return callWire(await agentCall(log, { nodeId: node, n }, { codeRoot }))
 }
 
 /** A listed call in the protocol's words. */

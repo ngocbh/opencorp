@@ -28,7 +28,6 @@ import {
   type Attempt,
   attemptAt,
   FOLD_BYTES,
-  type FoldOptions,
   type Index,
   isDerived,
   logStream,
@@ -284,8 +283,8 @@ export class RunLogs {
    *  NotFound without the run, NoLog without its log, UnreadableLog for a log this office can't read. */
   async nodes(runId: string, { before, limit }: { before: number | null; limit: number }): Promise<RunNodePage> {
     const { file, index, session } = await this.#logIndex(runId)
-    const fold = await this.#fold(session)
-    const kinds = fold ? await this.#reader.kinds(file, index, fold) : null
+    const codeRoot = await this.#rootOf(session)
+    const kinds = codeRoot ? await this.#reader.kinds(file, index, codeRoot) : null
     const page = nodePage(index, { before, limit })
     return {
       nodes: page.nodes.map((a) => runNode(a, kinds)),
@@ -300,8 +299,8 @@ export class RunLogs {
   async node(runId: string, seq: number): Promise<RunNodeDetail> {
     const { file, index, session } = await this.#logIndex(runId)
     const attempt = this.#attempt(runId, index, seq)
-    const fold = await this.#fold(session)
-    const kinds = fold ? await this.#reader.kinds(file, index, fold) : null
+    const codeRoot = await this.#rootOf(session)
+    const kinds = codeRoot ? await this.#reader.kinds(file, index, codeRoot) : null
     return nodeDetail(file, index, attempt, kinds)
   }
 
@@ -325,26 +324,26 @@ export class RunLogs {
     // Once settled, an attempt's view can't change; a flow call's or a loop's once what returns its value has.
     const settled = (a: Attempt) => a.status !== "open" && a.status !== "waiting"
     const keep = settled(attempt) && (attempt.status !== "expanded" || outcome === "succeeded" || outcome === "failed")
-    const fold = await this.#fold(session)
+    const codeRoot = await this.#rootOf(session)
     const job: ReplayJob = {
       kind: "view",
       log: file,
       nodeId: attempt.nodeId,
       attempt: n,
       ender: ender === null || ender.status !== "succeeded" ? null : { nodeId: ender.nodeId, attempt: endN! },
-      codeRoot: fold?.codeRoot ?? null,
+      codeRoot: codeRoot ?? null,
       maxBytes: this.#callBytes,
     }
     // One that can still change is read again once it moves on.
     const key = [index, "view", attempt.nodeId, n, keep ? "" : `${attempt.status}:${outcome}`] as const
-    const options = { keep, pinned: this.#pinned(fold), signal, what: "read this node's values" }
+    const options = { keep, pinned: this.#pinned(codeRoot), signal, what: "read this node's values" }
     return this.#ask<RunNodeView>(runId, key, job, options)
   }
 
-  /** Whether a replay under `fold` read under the session's code root: false when it couldn't be had, and a result
-   *  then may say the flow doesn't load where the code root would cure it. True with no code root to ask for. */
-  #pinned(fold: FoldOptions | undefined): boolean {
-    return this.#codeRoot === undefined || fold !== undefined
+  /** Whether a replay under `codeRoot` read under the session's: false when it couldn't be had, and a result then may
+   *  say the flow doesn't load where the code root would cure it. True with no code root to ask for. */
+  #pinned(codeRoot: string | undefined): boolean {
+    return this.#codeRoot === undefined || codeRoot !== undefined
   }
 
   /**
@@ -395,9 +394,9 @@ export class RunLogs {
     const found = readEvent(file, index, seq)
     if (found === null) throw new NotFound(`run ${runId} has no record ${seq}`)
     if (!isDerived(found) || index.offset > this.#callBytes) return found
-    const fold = await this.#fold(session)
-    if (fold === undefined) return found
-    const job: ReplayJob = { kind: "record", log: file, seq, codeRoot: fold.codeRoot, maxBytes: this.#callBytes }
+    const codeRoot = await this.#rootOf(session)
+    if (codeRoot === undefined) return found
+    const job: ReplayJob = { kind: "record", log: file, seq, codeRoot, maxBytes: this.#callBytes }
     try {
       // A commit's value never changes once written.
       const options = { keep: true, pinned: true, signal, what: "rebuild a record" }
@@ -430,13 +429,13 @@ export class RunLogs {
     if (entry === undefined) throw new NotFound(`run ${runId} has no such model call`)
     const last = latestAttempt(index, node)
     const keep = last !== null && last.status !== "open" && last.status !== "waiting"
-    const fold = await this.#fold(session)
-    const job: ReplayJob = { kind: "call", log: file, node, n: entry.n, codeRoot: fold?.codeRoot ?? null,
+    const codeRoot = await this.#rootOf(session)
+    const job: ReplayJob = { kind: "call", log: file, node, n: entry.n, codeRoot: codeRoot ?? null,
                              maxBytes: this.#callBytes }
     // One that can still change is read again once its node or one of its tool calls moves on.
     const results = entry.tool_calls?.filter((tool) => tool.result_n != null).length ?? 0
     const key = [index, "call", node, entry.n, keep ? "" : `${last?.seq}:${last?.status}:${results}`] as const
-    const options = { keep, pinned: this.#pinned(fold), signal, what: "rebuild this model call" }
+    const options = { keep, pinned: this.#pinned(codeRoot), signal, what: "rebuild this model call" }
     return this.#ask<RunCall>(runId, key, job, options)
   }
 
@@ -525,11 +524,11 @@ export class RunLogs {
     }
   }
 
-  /** How a log of `session`'s is replayed: under the code root of its runs; undefined without one. */
-  async #fold(session: SessionRecord): Promise<FoldOptions | undefined> {
+  /** The code root a log of `session`'s is replayed under, that of its runs; undefined without one. */
+  async #rootOf(session: SessionRecord): Promise<string | undefined> {
     if (!this.#codeRoot) return undefined
     try {
-      return { env: () => undefined, codeRoot: await this.#codeRoot(session) }
+      return await this.#codeRoot(session)
     } catch (error) {
       this.#log(`the code root for a run page failed (${errorName(error)})`)
       return undefined

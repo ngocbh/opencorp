@@ -201,8 +201,8 @@ test("while a call is rebuilt, its reads answer 202 at once and the office's oth
   // Asked again, it comes once rebuilt, as the call yian rebuilds; then it is kept, its node having ended.
   const done = await replayed(sock, target)
   expect(done.status).toBe(200)
-  const fold = { env: () => undefined, codeRoot: null }
-  expect(RunCall.parse(done.json())).toEqual(RunCall.parse(await readCall(office.runs.logPath(runId), "writer", 2, fold)))
+  const read = await readCall(office.runs.logPath(runId), "writer", 2, null)
+  expect(RunCall.parse(done.json())).toEqual(RunCall.parse(read))
   const again = performance.now()
   expect((await request(sock, "GET", target)).status).toBe(200)
   expect(performance.now() - again).toBeLessThan(500)

@@ -93,15 +93,12 @@ export function nodeKinds(flow: ComposedFlow): Map<string, string> {
 
 /**
  * Each static node path of the flow the run log `log` recorded, with its node's kind, for display only: the flow is
- * compiled as yian resumes it, under `env`'s `YIAN_*` values, its CODE references kept inside `codeRoot`. An empty map
+ * compiled under the `YIAN_*` values the run recorded, its CODE references kept inside `codeRoot`. An empty map
  * for a flow built in code; null when the recorded flow doesn't load (kinds unknown).
  */
-export async function recordedKinds(
-  log: string,
-  options: { env: (name: string) => string | undefined; codeRoot: string },
-): Promise<Map<string, string> | null> {
+export async function recordedKinds(log: string, codeRoot: string): Promise<Map<string, string> | null> {
   try {
-    const flow = await loadRecordedFlow(log, options)
+    const flow = await loadRecordedFlow(log, { codeRoot })
     return flow === null ? new Map() : nodeKinds(flow)
   } catch {
     return null

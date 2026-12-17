@@ -477,11 +477,11 @@ function movePart(h: HarnessOffice, given: string, then: (log: string, worker: W
   h.registry.spawn = async (job, dir, handlers, options) => {
     if (job.kind !== "chat" || begun) return await spawn(job, dir, handlers, options)
     begun = true
-    const { log: from, env } = job.seed!
+    const { log: from } = job.seed!
     const log = path.join(tempDir(), path.basename(path.dirname(from)), "log.jsonl")
     fs.cpSync(path.dirname(from), path.dirname(log), { recursive: true })
     fs.writeFileSync(log, cutAfter(from, sends(given)).text)
-    await cancelReplaced(from, { env: (name) => env[name], codeRoot: job.pin })
+    await cancelReplaced(from, job.pin)
     const { event } = handlers
     handlers.event = (worker, frame) => {
       if (frame.name !== SEED_GIVEN && frame.name !== MESSAGE_MOVED) event.call(handlers, worker, frame)
