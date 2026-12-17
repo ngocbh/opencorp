@@ -449,7 +449,8 @@ GitHub's server.
 - **A flow's own steps.** Only the calls your employee's model makes go through the mode. A granted flow's own steps
   run without it: your deny rules see the tools and flows they call, but not what a CODE step does in its own code,
   which runs on a worker thread with no sandbox, as you, its imports held to the repo as a module's are. Grant only
-  flows you trust. A step can't run a shell command: the terminal refuses one the mode didn't decide.
+  flows you trust. A step can't run a shell command: the terminal refuses one the mode didn't decide. A chat's own flow
+  isn't judged when a chat starts, so your rules don't cover its own steps.
 - **Rules name a module by its alias, not its code.** A module is its file in the company repo. A module file that
   re-exports another (`export * from "./crm.ts"`), or a copy of one, is a module of its own: a rule on `module crm *`
   doesn't name it. Rule on the alias each module file has.
