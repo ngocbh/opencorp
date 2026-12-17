@@ -8,7 +8,9 @@ import { OFFICE, type RemoveRuleRequest, type RuleFileError } from "@opencorp/pr
 import { oversees } from "../../company/access.ts"
 import { CompanyRepoBusy, type CompanyGit } from "../../company/git.ts"
 import { type CompanyRepo, loadRepo } from "../../company/loader.ts"
-import { addRules, readRules, removeRule, type Rule as SavedRule, RulesRefused } from "../../company/rules.ts"
+import {
+  addRules, readRules, removeRule, type Rule as SavedRule, RulesRefused, UNREADABLE,
+} from "../../company/rules.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { type CapPrices, type Connections, runsOnSubscription } from "../../models/connections.ts"
 import { type ChargedCall, callUsd } from "../../models/cost.ts"
@@ -78,7 +80,8 @@ export interface ApprovalHost {
  * hand too, applies from the next call; one that runs already isn't stopped. Deny wins, then ask, then allow, whichever
  * source a rule comes from.
  * While either file exists but doesn't load, every action of the session asks (dontAsk refuses it), its card offering
- * no rule, until a commit fixes it; deny rules from the rest still refuse first.
+ * no rule, until a commit fixes it; deny rules from the rest still refuse first. One whose read failed keeps the rules
+ * last read of it too, and is read again at the next decision.
  *
  * One check per session, so the same command in the session is judged once. Each check runs as a `classify` worker
  * job on the office's connection, resolved again for each check; its run log, which holds its verdict, goes to the
@@ -112,7 +115,7 @@ export class ChatApprovals {
   readonly #log: (line: string) => void
   /** The agent's and the company's rules as last read at HEAD, and the files that didn't load; null until read. */
   #files: { rules: SavedRule[]; errors: RuleFileError[] } | null = null
-  /** The commit `#files` were read at, so they are read again only once HEAD moved. */
+  /** The commit `#files` were read at, so they are read again only once HEAD moved; null when a read of it failed. */
   #readAt: string | null = null
   /** How many reads of the files have started, and which one `#files` holds: an older read that ends late never
    *  replaces a newer one, so a call made after a commit is never decided by the rules before it. */
@@ -230,10 +233,12 @@ export class ChatApprovals {
       this.#applied = Math.max(this.#applied, n)
       return
     }
-    const read = await readRules(this.#git, this.#handle, head ?? "HEAD")
+    const { rules, errors } = await readRules(this.#git, this.#handle, head ?? "HEAD")
     if (n < this.#applied) return
-    this.#files = read
-    this.#readAt = head
+    const unread = errors.filter((file) => file.message === UNREADABLE)
+    const kept = this.#files?.rules.filter((rule) => unread.some((file) => file.source === rule.source)) ?? []
+    this.#files = { rules: [...rules, ...kept], errors }
+    this.#readAt = unread.length === 0 ? head : null
     this.#applied = n
   }
 

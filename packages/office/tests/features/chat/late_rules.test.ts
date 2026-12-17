@@ -247,6 +247,23 @@ test.each(HELD)("a Yes on the card of %s runs nothing once a rules file stopped 
   expect(c.ran()).toBe(true)
 })
 
+test("a failed read of the rules at a Yes hides no deny rule: the next try is refused by it, at the same commit", async () => {
+  const { call, ask, deny, refused } = CALLS["a tool's call"]
+  const c = await chat([call], ask, 2)
+  await c.h.harness.prompt(c.id, "go")
+  const open = await c.held()
+  commitRules(c.h, [ask, deny])
+  const { git: clone } = c.h.office
+  const entry = clone.entry.bind(clone)
+  const fails = async () => Promise.reject(new Error("EIO"))
+  // Once for each file.
+  spyOn(clone, "entry").mockImplementationOnce(fails).mockImplementationOnce(fails).mockImplementation(entry)
+  await c.h.harness.answer(open.id, YES, "option", { by: CEO })
+  const unread = "people/minh/rules.yaml doesn't load: can't be read; rules.yaml doesn't load: can't be read"
+  expect(await c.done()).toEqual([unknown(unread), refused])
+  expect(c.ran()).toBe(false)
+})
+
 test("a card that names one rules file that doesn't load doesn't say so of the next one to break", async () => {
   const { call, ask } = CALLS["a command"]
   const c = await chat([call], ask, 2)

@@ -47,7 +47,8 @@ const LINK = "is a symbolic link; a rules file must be a regular file"
 const FOLDER = "is a folder; a rules file must be a regular file"
 const NOT_A_FILE = "isn't a regular file; a rules file must be one"
 const TOO_BIG = `is over ${MAX_RULES_BYTES} bytes, the most a rules file may hold`
-const UNREADABLE = "can't be read"
+/** A file whose read failed, rather than what it holds: another read of the same commit may load it. */
+export const UNREADABLE = "can't be read"
 /** Why a rule's pattern doesn't load: `matches` could never match it. */
 const PATTERN_FORM = "pattern: must be words with one space between each"
 /** Lint's warning for a `*` that is part of a word, or a word before the last. */
