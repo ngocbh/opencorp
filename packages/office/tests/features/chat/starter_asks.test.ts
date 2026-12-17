@@ -393,7 +393,6 @@ async function cutReading(h: HarnessOffice, fake: Awaited<ReturnType<typeof fake
   const q = await questionOf(h, thread.id)
   await fake.waitForRequests(3)
   await replyRunning(h)
-  fake.script(...answering(q))
   await cut(h, chat.id, () => process.kill(-h.registry.get(chat.id)!.pgid, "SIGKILL"))
   return { chat, thread, q }
 }
@@ -442,6 +441,7 @@ test.each(CUTS)("a starter chat cut off as it reads the question %s, keeps it an
   const { chat, thread, q } = await cutReading(h, fake, cut)
   await waitFor(() => !running(h.registry, chat.id) && status(h, chat.id) === shown, { what: `the chat ${shown}` })
   expect(h.store.getQuestion(q.id)).toMatchObject({ status: "open", addressee_session: chat.id, fallback_note: null })
+  fake.script(...answering(q))
   await goOn(h, chat.id)
   await waitFor(() => texts(h, chat.id).includes("Answered."), { what: "the chat's answer" })
   expect(h.store.getQuestion(q.id)).toMatchObject({ answer: "Postgres", answered_by: "minh", fallback_note: null })
@@ -461,6 +461,29 @@ test.each([
   await waitFor(() => h.store.getQuestion(q.id)!.addressee === CEO, { what: "the question handed back" })
   expect(h.store.getQuestion(q.id)).toMatchObject({ status: "open", addressee_session: null, fallback_note: note })
   await h.harness.end(thread.id)
+})
+
+test("Esc on a reply cut off over the cost cap leaves the chat a question it hadn't read, which the chat answers after a raise", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  let later: SessionRecord | undefined
+  const { chat, thread, q } = await cutReading(h, fake, async (_, sid, kill) => {
+    fake.script(ASK_STARTER)
+    later = await consult(h, h.store.getSession(sid)!)
+    await waitFor(() => h.store.listQuestions({ sessionId: later!.id })[0]?.delivered_at, { what: "its question sent" })
+    h.store.updateSession(sid, { cost: 6 })
+    kill()
+  })
+  const unread = await questionOf(h, later!.id)
+  await waitFor(() => !running(h.registry, chat.id) && status(h, chat.id) === "waiting", { what: "the chat over its cap" })
+  await h.harness.interrupt(chat.id, { by: CEO })
+  await waitFor(() => h.store.getQuestion(q.id)!.addressee === CEO, { what: "the question it read handed back" })
+  expect(h.store.getQuestion(unread.id)).toMatchObject({ addressee_session: chat.id, fallback_note: null })
+  fake.script(...answering(unread))
+  await h.harness.setCostCap(chat.id, 100, { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Answered."), { what: "the chat's answer" })
+  expect(h.store.getQuestion(unread.id)).toMatchObject({ answer: "Postgres", answered_by: "minh", fallback_note: null })
+  for (const { id } of [thread, later!, chat]) await h.harness.end(id)
 })
 
 test("a starter chat that ends with the question hands it to the thread's person, saying so", async () => {

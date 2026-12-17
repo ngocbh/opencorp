@@ -161,6 +161,7 @@ import {
   writeTakenBack,
 } from "./moves.ts"
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
+import { askKey } from "./starter_asks.ts"
 import { judgeQueued } from "./sop_start.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
 import { cutResult, outputText, threadResult } from "./sop_end.ts"
@@ -213,7 +214,7 @@ export interface ActorContext {
   readonly transcript: Pick<
     Transcript,
     | "forget" | "unread" | "sentMessage" | "send" | "sends" | "withdrawn" | "keyed" | "shown" | "takes" | "messages"
-    | "unsent" | "waiting" | "copies"
+    | "unsent" | "waiting" | "copies" | "hasRead"
   >
   /** The office's live relay, fed each worker's live frames; the actor's `calls` reads it. */
   readonly live: Pick<LiveRelay, "frame" | "detach" | "calls" | "forget" | "unreadShown">
@@ -831,8 +832,8 @@ export class SessionActor implements LiveCalls {
   #storeTries = 0
   /** The wait before the next of those tries, by identity; null when none is coming. */
   #storeWait: object | null = null
-  /** Whether the last worker's run, busy workers aside, came back `waiting`, or was cut off at its turn: it waits on
-   *  `#waits`, as the timer then does. */
+  /** Whether the last worker's run, busy workers aside, came back `waiting`: the timer then waits on `#waits`. One cut
+   *  off still has to go on, at its turn too, where other nodes were at work beside it. */
   #rested = false
   /** The wake-at timer's sleep, aborted at finish, close, a new result or a spawn. */
   #timer: AbortController | null = null
@@ -1844,9 +1845,13 @@ export class SessionActor implements LiveCalls {
       const pendings = await given
       await Promise.all(pendings.map((p) => p.answer))
       if (pendings.length > 0) before = null
-      // Over the cost cap the reply it stopped ends only after a raise, but answers nothing more.
+      // Over the cost cap the reply it stopped ends only after a raise, but answers nothing more. A question it hadn't
+      // read is the next reply's.
       if (pendings.length > 0 && this.#capped() && this.#escTold()) {
-        this.#post("an Esc's questions", () => this.#leftUnanswered(this.#pins?.ceo ?? null))
+        this.#post("an Esc's questions", () => {
+          const had = (id: string) => this.#ctx.transcript.hasRead(this.#runId!, askKey(id))
+          if (this.#capped()) this.#leftUnanswered(this.#pins?.ceo ?? null, had)
+        })
       }
       return pendings.length > 0
     } finally {
@@ -3324,13 +3329,13 @@ export class SessionActor implements LiveCalls {
     return wrote
   }
 
-  /** The chat rests at its turn, so its run read each question a thread it started asked it that the run has
-   *  (`delivered_at`): one still open went unanswered by the turn that read it, and goes to that thread's person (its
-   *  opener, else `ceo`), with a note saying so (`fallBack`). */
-  #leftUnanswered(ceo: string | null): void {
+  /** Each question a thread it started asked the chat that its run has (`delivered_at`) and read, as `had` says by its
+   *  id, or as a chat that rests at its turn did: one still open went unanswered by the turn that read it, and goes to
+   *  that thread's person (its opener, else `ceo`), with a note saying so (`fallBack`). */
+  #leftUnanswered(ceo: string | null, had: (id: string) => boolean = () => true): void {
     const { store } = this.#ctx
     for (const question of store.listQuestions({ addresseeSession: this.sessionId, status: "open" })) {
-      if (question.delivered_at === null) continue
+      if (question.delivered_at === null || !had(question.id)) continue
       const asker = store.getSession(question.session_id)
       const person = asker === undefined ? null : approverOf(asker, ceo)
       if (person !== null) fallBack(store, question.id, person, STARTER_TURN)
@@ -5902,10 +5907,10 @@ export class SessionActor implements LiveCalls {
     }
     if (!busy) {
       this.#busyRetried = false
+      this.#rested = status === "waiting"
       // Cut off at its turn, other nodes at work beside it, the run still waits there; at work, its last waits are over.
-      const cut = status !== "waiting" && !ENDING.includes(String(status))
-      this.#rested = status === "waiting" || (cut && this.#runAtTurn(run))
-      if (cut) this.#waits = this.#rested ? run.takes() : []
+      const cut = !this.#rested && !ENDING.includes(String(status))
+      if (cut) this.#waits = this.#runAtTurn(run) ? run.takes() : []
     }
     const stopped = status === "stopped" || status === "crashed"
     // Decided by how it stopped, not only by the cap now: a raise before the exit doesn't make a cap stop a death.

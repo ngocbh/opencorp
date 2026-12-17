@@ -316,6 +316,20 @@ test("a message a fresh run answers again shows only where the replaced run read
   expect(transcript.waiting(sid, [], [held])).toEqual([])
 })
 
+test("a keyed send is read once a turn has read it, as it was sent or as a fresh run answers it again", async () => {
+  const fake = await fakeLlm()
+  const runs = tempDir()
+  const job = await waitingChat(fake, "chat", {}, { runs })
+  const keyed = (id: string, key: string) => ({ id, op: "send", inbox: "messages", event: message("ask"), key }) as const
+  const transcript = new Transcript(runs)
+  const read = () => ["ask:a", "ask:b", "ask:c"].map((key) => transcript.hasRead("r1", key))
+  await apply(job, fake, [keyed("a", "ask:a"), keyed("b", keptKey("ask:b"))])
+  expect(read()).toEqual([false, false, false])
+  fake.script({ content: "Read." })
+  await run(advanceJob(job), new TemplateOffice(), { env: fake.env() })
+  expect(read()).toEqual([true, true, false])
+})
+
 test("an ended chat's messages its last run never read show as never sent, a person's only", () => {
   const user = (id: string, over: Partial<Message> = {}): Message => ({
     id, session_id: "S", role: "user", author: "minh", unread: true, parts: [], created_at: "t", ...over,
