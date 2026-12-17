@@ -37,6 +37,7 @@ import { OfficeProxy } from "../../runtime/sandbox/proxy.ts"
 import { storeProblem } from "../../runtime/store/problem.ts"
 import { Store } from "../../runtime/store/store.ts"
 import { OfficePaths } from "../../util/home.ts"
+import { replaceFile, syncFolder } from "../../util/private_files.ts"
 import { reap } from "../../runtime/worker/reaper.ts"
 import { recoverRecords } from "../../tools/terminal/record.ts"
 import { WorkerRegistry } from "../../runtime/worker/spawn.ts"
@@ -189,6 +190,31 @@ export class PidFile {
       held.lock.release()
       this.#held = undefined
     }
+  }
+}
+
+/** The mark at `path` of an office that stopped in order. The next start takes it: one that finds none follows a crash,
+ *  a kill or a power cut. So does one whose mark couldn't be written, or can't be taken for good. */
+export class StopMark {
+  #taken = false
+
+  constructor(readonly path: string) {}
+
+  /** Takes the last office's mark, for good; whether it had left one. */
+  take(): boolean {
+    this.#taken = true
+    try {
+      fs.rmSync(this.path)
+      syncFolder(path.dirname(this.path))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Leaves this office's mark. One that never took the last one leaves that as it is: its start failed before. */
+  leave(): void {
+    if (this.#taken) replaceFile(path.dirname(this.path), path.basename(this.path), "")
   }
 }
 
@@ -349,11 +375,11 @@ function openStore<T>(file: string, step: () => T): T {
  *  with a `Monitor`: the harness is the office's workers and its session harness, so the office's stop closes it
  *  first (the Codex sessions, then the workers). On start: the terminal records an earlier office left running marked
  *  interrupted (`recoverTerminals`), the run index brought up to date and the start sweep, then the harness's
- *  restore (before the extensions' start callbacks), then a model warm-up (not awaited), the daily refresh of the
- *  model prices (unless `environ` sets `PRICE_FETCH_ENV` to `0`; stopped on stop), the HEAD watcher and pin
- *  pruning (now, after each session ends or fails, and after each worker exit); on stop, the
- *  sign-ins still waiting are cancelled and the watcher stops. `OfficeStartError` when `tools` has no git, or the
- *  store can't be opened or read (`storeProblem`). */
+ *  restore (before the extensions' start callbacks), told whether the office before crashed (`StopMark`), then a model
+ *  warm-up (not awaited), the daily refresh of the model prices (unless `environ` sets `PRICE_FETCH_ENV` to `0`;
+ *  stopped on stop), the HEAD watcher and pin pruning (now, after each session ends or fails, and after each worker
+ *  exit); on stop, the sign-ins still waiting are cancelled, the watcher stops, and last this office leaves its mark.
+ *  `OfficeStartError` when `tools` has no git, or the store can't be opened or read (`storeProblem`). */
 export function buildOffice(
   paths: OfficePaths,
   { tools, guards, write, environ }: { tools: Tools; guards: SandboxOfficePaths; write: Write; environ: Env },
@@ -394,6 +420,9 @@ export function buildOffice(
       runIndex: { log: log("WARNING", "opencorp.runs.indexer") },
       resizer: new ImageResizer({ log: log("WARNING", "opencorp.sessions.resize") }),
     })
+    const mark = new StopMark(paths.stopped)
+    // First here, so last at the stop: the runs were let go by then.
+    office.onStop.push(() => mark.leave())
     // Bounded: closeAll waits at most STOP_WAIT_MS for the sign-ins to stop.
     office.onStop.push(() => office.logins.closeAll())
     office.transcript = new Transcript(paths.runs, { log: log("WARNING", "opencorp.chat.transcript") })
@@ -433,7 +462,7 @@ export function buildOffice(
     // Before the restore, as Python's restore swept first: the sweep must never end a run a restore resumes or starts.
     office.onStart.push(() => sweepOnStart(office, log))
     // Before loadExtensions adds the cards' sweep, so the sweep sees the statuses restore settled.
-    office.onStart.push(() => harness.restore())
+    office.onStart.push(() => harness.restore({ crashed: !mark.take() }))
     // Not awaited: a slow provider must not hold up the start. warm never rejects.
     office.onStart.push(() => void office.models.warm())
     office.onStart.push(() => office.prices.start())

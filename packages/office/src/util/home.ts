@@ -11,6 +11,8 @@ export class OfficePaths {
   readonly pidfile: string
   /** The single-daemon lock. */
   readonly lock: string
+  /** What an office that stopped in order leaves for the next one (`StopMark`). */
+  readonly stopped: string
   readonly worktrees: string
   readonly runs: string
   readonly sessions: string
@@ -27,6 +29,7 @@ export class OfficePaths {
     this.socket = path.join(this.office, "office.sock")
     this.pidfile = path.join(this.office, "office.pid")
     this.lock = path.join(this.office, "office.lock")
+    this.stopped = path.join(this.office, "office.stopped")
     this.worktrees = path.join(this.office, "worktrees")
     this.runs = path.join(this.office, "runs")
     this.sessions = path.join(this.office, "sessions")
