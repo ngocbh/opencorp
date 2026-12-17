@@ -172,6 +172,7 @@ harness_policy:
       - api.example.com:443    # one port only
       - "127.0.0.1:5432"       # a service on your machine
     localhost: true            # run dev servers and reach them
+    ask: true                  # ask me about any other host
 ```
 
 - **How it works.** A command reaches only OpenCorp's proxy, which connects it to a listed host and refuses any other
@@ -181,7 +182,8 @@ harness_policy:
   proxy doesn't read what it carries.
 - **A refused host is named.** Few programs print the proxy's reason, so OpenCorp adds a line such as
   `[blocked while this command ran: registry.yarnpkg.com:443 is not in harness_policy.network.hosts for @engineer. ...]`
-  after the command's output, for you and your employee. A host you add to the list opens in new chats only.
+  after the command's output, for you and your employee. A host you add to the list opens in new chats only, unless
+  [`ask`](#be-asked-about-other-hosts) is on.
 - **Private addresses.** A name that resolves to a private or local address, or to your machine's own, is refused, so
   a DNS record can't open your network. An address you list yourself is allowed. An address on your machine needs a
   port, such as `127.0.0.1:5432` or `localhost:5432`, and any program, such as `psql`, can then connect to it.
@@ -197,8 +199,29 @@ harness_policy:
 
 The company's lint refuses an entry with a scheme, a path, a space or a bad port, a `*` anywhere but a leading `*.`, a
 wildcard over a whole top-level domain (`*.com`), and an entry listed twice. It warns about a listed address on your
-machine or network, about `localhost: true`, and about what a list does differently in your employee's Codex or Claude
-Code.
+machine or network, about `localhost: true`, about `ask: true` for an employee who also uses Codex or Claude Code, and
+about what a list does differently in those two.
+
+#### Be asked about other hosts
+
+With `ask: true`, a command that reaches a host the list doesn't open waits while the chat shows you a card. It works
+with no `hosts` too: every public host then asks. The default is `false`, which refuses.
+
+| Choice | What it does |
+|---|---|
+| **Allow this session** | Opens the host in this chat, on every port |
+| **Always allow for @engineer** | Also adds the exact host to `hosts` in their `person.yaml` and commits it. The card offers it only to your CEO or someone up your employee's chain. If it can't be saved, the chat says why |
+| **No** | Refuses the host in this chat. Your employee reads that you said no |
+
+- **One card per host.** Every connection to a host shares its card, and the card names the other hosts that wait. At
+  most five are open at once, and a host past that is refused.
+- **If you're away.** A connection waits two minutes, or less if its program gives up first: pip does after 15 seconds.
+  The command then fails and the card stays open. When you allow the host later, your employee is told to run the
+  command again.
+- **What never asks.** An IP address, a name on your machine or network (such as `localhost` or `db.internal`), and any
+  host in `dontAsk` mode are refused as without `ask`. Switching the chat to `dontAsk`, or Esc, refuses what waits. A
+  host you allowed is still refused when its name resolves to a private address.
+- **Only the shell asks.** Codex and Claude Code refuse an unlisted host.
 
 #### A list of hosts in Codex
 
