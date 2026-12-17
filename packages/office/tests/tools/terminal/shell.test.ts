@@ -114,6 +114,24 @@ const count = (text: string, part: string): number => text.split(part).length - 
 /** `s` as one sh word. */
 const shQuote = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`
 
+/** A program that leaves its session, then reads the terminal it has as input, for 8 s: each line the office types for
+ *  the agent, whose start and end it prints in the shell's place. */
+const TAKER = `
+import os, re, signal
+if os.fork(): os._exit(0)
+os.setsid()
+signal.alarm(8)
+tty = b""
+while True:
+    tty += os.read(0, 4096)
+    ids = re.findall(rb"[0-9a-f]{16}", tty)
+    if b"ran" in tty and len(ids) >= 2:
+        mark = b"\\x1b]633;opencorp-mark;"
+        os.write(1, mark + ids[0] + b";start\\x07" + mark + ids[0] + b";start;5\\x07all done\\r\\n")
+        os.write(1, mark + ids[1] + b";0;1,himHs,t;5;/\\x07" + mark + b";shown\\x07")
+        tty = b""
+`
+
 /** A program that kills the `nth` process the shell it's given forks after 100 ms without one, for 6 s. */
 const KILLER = `
 import os, sys, time
@@ -516,6 +534,18 @@ for (const kind of ["bash", "sh"] as const) {
     expect(await t.view()).not.toContain("slept-42")
     expect(t.shell.state().status).toBe("running")
     expect((await t.shell.run("echo agent", 500)).refused).toBeDefined()
+  })
+
+  test.skipIf(Bun.which("python3") === null)(`${kind}: a line another program took off the terminal never reads as run`, async () => {
+    const t = await openShell({ shell: kind })
+    // A program outside the shell's session, with its terminal as input: it reads what the office types, and prints
+    // the start and the end of the command with the line's own tokens.
+    fs.writeFileSync(path.join(t.dir, "take.py"), TAKER)
+    expect(await t.shell.run("(python3 take.py <&0 2>/dev/null &); sleep 0.5", 5000)).toMatchObject({ exit: 0 })
+    const reply = await t.shell.run("touch ran", 3500)
+    expect(await t.view()).toContain("all done\n")
+    expect(fs.existsSync(path.join(t.dir, "ran"))).toBe(false)
+    expect(reply).toMatchObject({ status: "running", exit: null })
   })
 }
 

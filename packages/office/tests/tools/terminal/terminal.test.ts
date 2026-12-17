@@ -184,7 +184,7 @@ function loggedShells(dir: string, onWrite: (data: string) => void = () => {}) {
 
 /** Where in `log` the first Ctrl-C was typed, and where the shell first said it read a command's line. */
 function ctrlCAfterStart(log: { data?: string; write?: string }[]): [number, number] {
-  const started = log.findIndex((e) => /opencorp-mark;[0-9a-f]+;start\x07/.test(e.data ?? ""))
+  const started = log.findIndex((e) => /opencorp-mark;[0-9a-f]+;start;[0-9a-f]*\x07/.test(e.data ?? ""))
   return [log.findIndex((e) => e.write === "\x03"), started]
 }
 

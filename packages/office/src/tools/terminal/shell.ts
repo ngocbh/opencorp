@@ -48,9 +48,10 @@
  *
  *  **Where a command ends.** The host types the agent's command as `\__oc_b <start>; eval '<command>'; { \__oc_s
  *  <nonce> $?; } 2>/dev/null`, with a fresh start token and nonce for each command. `__oc_b` prints a start marker with
- *  the start token: the shell has read the line. `__oc_s` sets `__oc_n` to the nonce and keeps the command's exit code;
- *  the `PROMPT_COMMAND` the shell's set-up line installs then puts the terminal's line settings back as they were at
- *  the start, prints a marker (an OSC holding `__oc_n`, the exit code, whether it drained the terminal and the next
+ *  the start token and the prompt's nonce (below), which no typed line holds: the shell itself has read the line, and
+ *  no end counts before that. `__oc_s` sets `__oc_n` to the nonce and keeps the command's exit code; the
+ *  `PROMPT_COMMAND` the shell's set-up line installs then puts the terminal's line settings back as they were at the
+ *  start, prints a marker (an OSC holding `__oc_n`, the exit code, whether it drained the terminal and the next
  *  prompt's nonce) and clears `__oc_n`. Only a marker with the command's nonce ends it.
  *  - The nonce is in no variable, `PS1` or environment while the command runs, or between commands: it reaches the
  *    shell in the typed line's last call, which runs once the command has. The shell reads the whole line before it
@@ -494,7 +495,8 @@ function setupLine(kind: "bash" | "sh", flag: string): string {
       `__oc_u=$(type -P rm); __oc_c=$(type -P cat); ` +
       `__oc_k=/usr/bin/pkill; [ -x $__oc_k ] || __oc_k=/bin/pkill; ` +
       `${flagged}readonly __oc_y __oc_f __oc_w __oc_t __oc_u __oc_c __oc_k __oc_d; ` +
-      `__oc_b() { __oc_a[0]=1; builtin printf "\\033]633;opencorp-mark;%s;start\\007" "$1" >/dev/tty; }; ` +
+      `__oc_b() { __oc_a[0]=1; builtin printf "\\033]633;opencorp-mark;%s;start;%s\\007" "$1" "\${__oc_q[0]-}" ` +
+      `>/dev/tty; } 2>/dev/null; ` +
       `__oc_s() { __oc_a[0]=; __oc_n[0]=$1; ${CLEAN.bash}/bin/sh -c 'exit "$1"' sh "$2"; }; ` +
       `__oc_p() { case \${__oc_a[0]-} in (1) ${CLEAN.bash}"$__oc_k" -INT -P $$ -g $$ >/dev/null 2>&1;; esac; ` +
       `__oc_a[0]=; builtin printf "\\033]633;opencorp-mark;%s;%d;%s;%s;%s\\007" "\${__oc_n[0]:-\${__oc_q[0]-}}" "$1" ` +
@@ -572,7 +574,7 @@ function typedLine(command: string, start: string, nonce: string, kind: "bash" |
   const quoted = `'${command.replaceAll("'", "'\\''")}'`
   return kind === "bash"
     ? `\\__oc_b ${start}; eval ${quoted}; { \\__oc_s ${nonce} $?; } 2>/dev/null\n`
-    : `printf '\\033]633;opencorp-mark;%s;start\\007' ${start} >/dev/tty; __oc_a=1; eval ${quoted}; ` +
+    : `printf '\\033]633;opencorp-mark;%s;start;%s\\007' ${start} "\${__oc_m-}" >/dev/tty; __oc_a=1; eval ${quoted}; ` +
         `eval "$__oc_v"; { set -- ${nonce} "$@"; eval "$__oc_x"; } 2>/dev/null\n`
 }
 
@@ -1229,7 +1231,7 @@ export class PtyShell {
     next: string | undefined,
     folder: string | undefined,
   ): void {
-    if (exitText === "start") return this.begin(nonce)
+    if (exitText === "start") return this.begin(nonce, flags)
     if (exitText === "shown") {
       this.judgeDeferred()
       return this.shown()
@@ -1273,7 +1275,7 @@ export class PtyShell {
   ): void {
     const [drain = "", options = "", stderr = ""] = flags.split(",")
     const drained = drain === "1"
-    const ending = this.nonce !== null && nonce === this.nonce
+    const ending = this.begun && this.nonce !== null && nonce === this.nonce
     const exit = /^-?\d+$/.test(exitText) ? Number(exitText) : null
     // A prompt a Ctrl-C started over once its marker was out names the nonce of the marker the office last took: taken
     // only once a Ctrl-C has reached the terminal since.
@@ -1282,7 +1284,11 @@ export class PtyShell {
     // sh's prompt after the agent's line may come once the agent's next line is typed, but always before it runs. Once
     // that line's end has been held, the shell's next prompt ends it.
     const over = this.nonce === null || this.interrupted || this.endHeld !== null
-    if (!ending && !(prompt && (this.promptAfter || over))) return this.doubt()
+    if (!ending && !(prompt && (this.promptAfter || over))) {
+      // The owner's Enter before the agent's line: the nonce it names is the one the line will start with.
+      if (prompt && !this.begun) this.hold(next)
+      return this.doubt()
+    }
     const elsewhere = stderr !== "t" && (this.kind === "sh" || /[vx]/.test(options))
     if (elsewhere) this.writes = true
     // The kernel decides whether the shell is at its prompt; the marker only says what it ended with. The shell's
@@ -1537,9 +1543,10 @@ export class PtyShell {
     this.awaySaid = false
   }
 
-  /** The shell has read the agent's command's line, if `token` is its start token: a Ctrl-C that waited goes now. */
-  private begin(token: string): void {
-    if (this.nonce === null || token !== this.startToken || this.begun) return
+  /** The shell has read the agent's command's line, if `token` is its start token and `prompt` the prompt's nonce,
+   *  which no typed line holds: a Ctrl-C that waited goes now. */
+  private begin(token: string, prompt: string): void {
+    if (this.nonce === null || token !== this.startToken || this.begun || !this.expects(prompt)) return
     this.begun = true
     this.begunAt = performance.now()
     const wanted = this.stopWanted
