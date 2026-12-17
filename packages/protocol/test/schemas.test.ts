@@ -324,10 +324,10 @@ test("a file part may give its name and size, or say its file is missing", () =>
 
 test("a person's network is a boolean or a host list, the list's fields defaulted, its hosts left to lint", () => {
   expect(Schemas.HarnessPolicy.parse({ network: true }).network).toBe(true)
-  expect(Schemas.HarnessPolicy.parse({ network: {} }).network).toEqual({ hosts: [], localhost: false })
-  const list = { hosts: ["registry.npmjs.org", "*.github.com", "https://not.a.host/"], localhost: true }
+  expect(Schemas.HarnessPolicy.parse({ network: {} }).network).toEqual({ hosts: [], localhost: false, ask: false })
+  const list = { hosts: ["registry.npmjs.org", "*.github.com", "https://not.a.host/"], localhost: true, ask: true }
   expect(Schemas.HarnessPolicy.parse({ network: list }).network).toEqual(list)
-  for (const network of ["yes", ["a.b"], { hosts: "a.b" }, { hosts: [], localhost: "yes" }, { hosts: [], ports: [] }])
+  for (const network of ["yes", ["a.b"], { hosts: "a.b" }, { hosts: [], localhost: "yes" }, { ask: 1 }, { hosts: [], ports: [] }])
     expect(Schemas.HarnessPolicy.safeParse({ network }).success).toBe(false)
 })
 
@@ -502,6 +502,10 @@ test("a question may be an approval card, holding what it would allow", () => {
   expect(Schemas.Approval.parse({ ...tool, target }).target).toEqual(target)
   expect(Schemas.Approval.safeParse({ ...tool, target: "r1" }).success).toBe(false)
   expect(Schemas.Approval.safeParse({ ...tool, target: [1] }).success).toBe(false)
+  // A host card holds a host the agent's commands reach, and no yian call.
+  const host = { kind: "host" as const, tool: "network", action: "a.com", reason: "not listed", rules: ["a.com"] }
+  const held = Schemas.Question.parse({ ...base, source: "approval", call_id: null, approval: host })
+  expect([held.call_id, held.approval?.kind, held.approval?.rules]).toEqual([null, "host", ["a.com"]])
 })
 
 test("a rule has a source, and a rules list names the files that don't load", () => {

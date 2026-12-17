@@ -5,6 +5,7 @@
 import {
   APPROVAL_YES,
   Approval as ApprovalSchema,
+  APPROVAL_NO,
   approvalSessionOption,
   Attachment as AttachmentSchema,
   CancelBackgroundRequest,
@@ -978,22 +979,28 @@ export function createFakeOffice(
    * Opens an approval card in session `sessionId` holding `approval` for a new call of its run, as the office's
    * gate does for an agent's command: asked by the session's agent, titled by what it wants, its action as the
    * question (escaped and numbered with the office's own `shownAction`), and Yes, then "don't ask again this
-   * session" when it has rules to add.
+   * session" when it has rules to add. A host card holds no call, and offers the session and No.
    */
   function addApproval(sessionId: string, approval: Approval, fields: Partial<Question> = {}) {
     const asker = session(sessionId).person
     const held = ApprovalSchema.parse(approval)
     const rules = held.rules
-    const what =
-      held.kind === "tool" ? "call a tool" : held.kind === "input" ? "type into a running command" : "run a command"
+    const what = {
+      tool: "call a tool", input: "type into a running command", command: "run a command", host: "reach a host",
+    }[held.kind]
+    const options = [
+      ...(held.kind === "host" ? [] : [APPROVAL_YES]),
+      ...(rules.length ? [approvalSessionOption(rules)] : []),
+      ...(held.kind === "host" ? [APPROVAL_NO] : []),
+    ]
     return addQuestion({
       session_id: sessionId,
-      call_id: `run-1/reply/${++approvals}/0`,
+      call_id: held.kind === "host" ? null : `run-1/reply/${++approvals}/0`,
       source: "approval",
       asker,
       title: `@${asker} wants to ${what}`,
       question: shownAction(held.action),
-      options: rules.length ? [APPROVAL_YES, approvalSessionOption(rules)] : [APPROVAL_YES],
+      options,
       approval: held,
       ...fields,
     })

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { APPROVAL_YES, approvalAlwaysOption, approvalSessionOption } from "@opencorp/protocol"
+import { APPROVAL_NO, APPROVAL_YES, approvalAlwaysOption, approvalSessionOption } from "@opencorp/protocol"
 import { shownAction } from "@opencorp/office/util/show"
 import {
   permissionAlwaysLines,
@@ -7,6 +7,7 @@ import {
   permissionPresentation,
   TARGET_CHARS,
   targetText,
+  waitingHosts,
 } from "../../src/util/permission"
 
 test("each tool's approval has its title and body: a shell command, a typed line, and any other tool", () => {
@@ -114,4 +115,36 @@ test("a target too long to show whole shows its head and how much more there is"
   expect(shown.text.startsWith('{"text":"xxx')).toBe(true)
   expect(shown.more).toBe('{"text":""}'.length)
   expect(targetText({ text: "x".repeat(TARGET_CHARS - '{"text":""}'.length) })!.more).toBe(0)
+})
+
+test("a host card shows its host whole, and flags a name that may look like another", () => {
+  const card = { kind: "host" as const, tool: "network" }
+  expect(permissionPresentation(card, "registry.yarnpkg.com")).toEqual({ lines: ["registry.yarnpkg.com"] })
+  for (const host of ["xn--pypal-4ve.com", "login.xn--pypal-4ve.com", "a.xn--p1ai"]) {
+    const shown = permissionPresentation(card, host)
+    expect(shown.lines).toEqual([host])
+    expect(shown.warning).toContain("may look like another")
+  }
+  expect(permissionPresentation(card, "exn--ample.com").warning).toBeUndefined()
+})
+
+test("the other hosts that wait show in one line, a long one by its end, which names whose it is", () => {
+  expect(waitingHosts([])).toBeNull()
+  expect(waitingHosts(["pypi.org", "files.pythonhosted.org"])).toBe("Also waiting: pypi.org, files.pythonhosted.org")
+  const long = `${"a.".repeat(60)}evil.example.com`
+  const line = waitingHosts([long])!
+  expect(line).toEndWith("evil.example.com")
+  expect(line).toContain("…")
+  expect(line.length).toBeLessThan(70)
+})
+
+test("a host card offers its session, its always and its No, never a plain Yes", () => {
+  const rules = ["a.com"]
+  const [session, always] = [approvalSessionOption(rules), approvalAlwaysOption(rules, "minh")]
+  expect(permissionOptions([session, always, APPROVAL_NO], rules, "minh")).toEqual({ session, always, no: "No" })
+  expect(permissionOptions([session, APPROVAL_NO], rules, "minh")).toEqual({ session, no: "No" })
+  expect(permissionAlwaysLines("always", rules, "minh", "host")).toEqual([
+    "Always open to @minh's commands, on every port (people/minh/person.yaml):",
+    "- a.com",
+  ])
 })

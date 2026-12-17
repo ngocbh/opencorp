@@ -27,11 +27,16 @@ export const HarnessPolicy = z.strictObject({
   sandbox: z.enum(["read-only", "workspace-write"]).default("read-only"),
   /** Whether the person's sessions reach the network: `false` none, `true` every host, or a host list, which holds
    *  their terminal through the office's proxy, and their Codex and Claude Code through each one's own (`localhost`:
-   *  also bind and reach loopback). The office's lint checks each host. */
+   *  also bind and reach loopback; `ask`: their terminal's commands that reach another public host wait while the
+   *  session's approver is asked). The office's lint checks each host. */
   network: z
     .union([
       z.boolean(),
-      z.strictObject({ hosts: z.array(z.string()).default(() => []), localhost: z.boolean().default(false) }),
+      z.strictObject({
+        hosts: z.array(z.string()).default(() => []),
+        localhost: z.boolean().default(false),
+        ask: z.boolean().default(false),
+      }),
     ])
     .default(false),
   /** Extra folders the person's harness commands may read, or also write, beside the session's folder: each mounted

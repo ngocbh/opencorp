@@ -18,13 +18,15 @@ export function isInstrumentNote(message: {
 export const PAIR_CODE_TTL_MS = 5 * 60_000
 
 /** An approval card's Yes options, as the office offers and reads them and its clients pick them: Yes; with rules to
- *  add, "don't ask again this session" for those rules; and "always" for them, saved to agent `handle`'s rules file,
- *  where the card's approver may save them. */
+ *  add, "don't ask again this session" for those rules; and "always" for them, saved to agent `handle`'s rules file
+ *  (a host to its person.yaml), where the card's approver may save them. */
 export const APPROVAL_YES = "Yes"
 export const approvalSessionOption = (rules: readonly string[]) =>
   `Yes, and don't ask again this session for: ${rules.join(", ")}`
 export const approvalAlwaysOption = (rules: readonly string[], handle: string) =>
   `Yes, and always allow for @${handle}: ${rules.join(", ")}`
+/** The No of a card that asks for no words with it: a host's. It offers no plain Yes. */
+export const APPROVAL_NO = "No"
 
 /** `pattern`'s words, or null when it isn't a `RulePattern` (the empty pattern has no words). Rules match by these
  *  words alone, so a pattern no rules file could hold matches nothing. */

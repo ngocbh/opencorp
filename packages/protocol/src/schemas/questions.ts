@@ -43,13 +43,14 @@ export type DiscussionEntry = z.input<typeof DiscussionEntry>
 
 /** What an approval card asks its approver to allow: the action exactly as it would run, the tool and arguments
  *  that run it, the agent's own reason (untrusted), why policy asks, and the allow rules "don't ask again" adds
- *  (empty: it may add none). The card's `call_id` is the yian call it holds. */
+ *  (empty: it may add none). The card's `call_id` is the yian call it holds, or null for a `host` card, which holds
+ *  connections instead. */
 export const Approval = z.strictObject({
   /** `command`: a command to run; `input`: a line to type into a running command; `tool`: a call of any other tool,
-   *  whose `rules` are tool rules. */
-  kind: z.enum(["command", "input", "tool"]),
-  /** The tool that would act: `shell`, `terminal_run`, `terminal_type`, or a tool card's tool by the name the model
-   *  sees. */
+   *  whose `rules` are tool rules; `host`: a host the agent's commands reach that isn't on its list, its one rule. */
+  kind: z.enum(["command", "input", "tool", "host"]),
+  /** The tool that would act: `shell`, `terminal_run`, `terminal_type`, a tool card's tool by the name the model sees,
+   *  or `network` for a host. */
   tool: z.string(),
   action: z.string(),
   args: z.record(z.string(), z.unknown()).default(() => ({})),
@@ -77,16 +78,17 @@ export const Question = z.strictObject({
   node_id: z.string().nullable(),
   /**
    * The yian call it answers (`<run>/<node>` for a TOOL `ask`, `<run>/<node>/<n>/<index>` for an agent's call); null
-   * for a question no yian call asked (a Codex request).
+   * for a question no yian call asked (a Codex request, or a host the agent's commands reach).
    */
   call_id: z.string().nullable().default(null),
   /**
    * Where the question comes from. `ask_question`: an agent's `ask_question` call, to the thread's person or to the
    * person it names. `ask`: a flow's TOOL `ask` node. `harness`: a request from the session's harness (a Codex
    * approval or question). It takes only an `option` or `text` answer; no side chat, send back or stop. It goes
-   * `stale` when the harness stops waiting. `approval`: an agent's call held for the session's approver: one of its
-   * options, or text, which is No and what to do instead. Its stop is Esc on the asking chat, as the card of a
-   * question to the thread's person is, and answers it `interrupted`. No side chat or send back.
+   * `stale` when the harness stops waiting. `approval`: an agent's call, or a host its commands reach, held for the
+   * session's approver: one of its options, or text, which is No and what to do instead. Its stop is Esc on the
+   * asking chat, as the card of a question to the thread's person is, and answers it `interrupted`. No side chat or
+   * send back.
    */
   source: z.enum(["ask_question", "ask", "harness", "approval"]),
   asker: Handle,
