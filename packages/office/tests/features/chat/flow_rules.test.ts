@@ -217,6 +217,24 @@ test("a reply at work finishes; a message typed meanwhile is refused at once, an
   expect(asked(fake, 2)).not.toContain("third")
 })
 
+test.each(["steer", "queue"] as const)("a message the run has moves to the %s at once while a refused chat's reply works", async (to) => {
+  const fake = await fakeLlm()
+  fake.script({ match: "first", content: "One.", hold: true }, { match: "second", content: "Two." })
+  const { h, id } = await chat(fake)
+  await h.harness.prompt(id, "first", { by: CEO })
+  await fake.waitForRequests(1)
+  await h.harness[to === "steer" ? "queue" : "prompt"](id, "second", { by: CEO })
+  deny(h)
+  expect(await refusal(h.harness.prompt(id, "third", { by: CEO }))).toBe(NOT_SENT)
+  const second = async () =>
+    (await h.harness.messages(id)).filter(({ parts: [part] }) => part?.type === "text" && part.text === "second")
+  const moved = h.harness.setDelivery(id, (await second())[0]!.id, to, { by: CEO })
+  expect(await Promise.race([moved, Bun.sleep(5000)])).toEqual({ moved: true, why: null, text: null })
+  expect((await second()).map(({ unread, queued }) => [unread, queued])).toEqual([[true, to === "queue"]])
+  fake.release()
+  await replied(h, id, "Two.")
+})
+
 test("a reply that waits on its question goes on with the answer, typed or on its card; what follows is refused", async () => {
   const fake = await fakeLlm()
   fake.script(ASK_QUESTION, { content: "One." }, ASK_QUESTION, { content: "Two." })

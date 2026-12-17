@@ -639,6 +639,8 @@ class Pending {
   readonly told: Told | null
   /** When a message the cap's cut took back was sent (`#takenBack`); null for any other delivery, sent as it is made. */
   readonly sentAt: string | null
+  /** Whether it sends on a message the run had, taken back to move it between inbox and queue (`#finishMove`). */
+  readonly moves: boolean
   /** Settles with the caller's answer: `acked`, or the `HarnessError` the delivery is refused with. */
   readonly answer: Promise<unknown>
   #resolve!: (value: unknown) => void
@@ -652,11 +654,13 @@ class Pending {
       fallback = null,
       told = null,
       sentAt = null,
+      moves = false,
     }: {
       questionId?: string | null
       fallback?: Delivery | null
       told?: Told | null
       sentAt?: string | null
+      moves?: boolean
     } = {},
   ) {
     this.delivery = delivery
@@ -665,6 +669,7 @@ class Pending {
     this.fallback = fallback
     this.told = told
     this.sentAt = sentAt
+    this.moves = moves
     this.answer = new Promise((resolve, reject) => {
       this.#resolve = resolve
       this.#reject = reject
@@ -2476,7 +2481,10 @@ export class SessionActor implements LiveCalls {
       const sent = await this.#command(async () => {
         this.#live()
         const from = this.#logOf(move.run_id)
-        return this.#send({ id: newId(), op: "send", inbox, event, key, from, ...byPerson(move.by) }, "queued")
+        const delivery: Delivery = { id: newId(), op: "send", inbox, event, key, from, ...byPerson(move.by) }
+        const p = new Pending(delivery, "queued", { moves: true })
+        await this.#deliver(p)
+        return p
       })
       await sent.answer
     }
@@ -3586,10 +3594,10 @@ export class SessionActor implements LiveCalls {
 
   /** Sends `p` to the worker while it hasn't sent its `result`, else adds it to `#next`; true when that leaves
    *  `#next` for a spawn now (no worker runs). Over the cost cap, unless ending, a `send` or `complete` for a worker
-   *  whose job may call the model waits in `#next` for a job that only delivers; so does a `send` while the rules refuse
-   *  the chat's own flow, but nothing else, so the reply at work finishes; otherwise nothing goes to the worker
-   *  ahead of what `#next` holds. Nor does one that wakes the agent go ahead of what a run started over the cap is
-   *  given once it rests (`Seed.hold`), raised since. */
+   *  whose job may call the model waits in `#next` for a job that only delivers; so does a new message while the rules
+   *  refuse the chat's own flow (`addsTurn`), but nothing else, so the reply at work finishes; otherwise nothing goes
+   *  to the worker ahead of what `#next` holds. Nor does one that wakes the agent go ahead of what a run started over
+   *  the cap is given once it rests (`Seed.hold`), raised since. */
   async #give(p: Pending): Promise<boolean> {
     // The office stopped while the command waited: no worker may start for it.
     if (this.#closed) {
@@ -3604,7 +3612,7 @@ export class SessionActor implements LiveCalls {
         !this.#ending && this.#capped()
           ? wakes(p) && advance
           : !this.#ending && this.#denied !== null && advance
-            ? p.delivery.op === "send"
+            ? addsTurn(p)
             : this.#next.length > 0 || (wakes(p) && run.seed?.hold === true)
       if (held) {
         this.#next.push(p)
@@ -7656,6 +7664,11 @@ function costFigure(usd: number): string {
  *  (`release`). */
 function wakes(p: Pending): boolean {
   return p.delivery.op === "send" || p.delivery.op === "complete" || p.delivery.op === "release"
+}
+
+/** Whether `p` may start a reply after the one at work: a message, but for one the run had (`Pending.moves`). */
+function addsTurn(p: Pending): boolean {
+  return p.delivery.op === "send" && !p.moves
 }
 
 /** The error type an `error` frame names (its message reads `<type>: <message>`), never its message. */
