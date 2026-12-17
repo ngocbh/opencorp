@@ -912,6 +912,38 @@ test("PTY shells whose environment isn't their sandbox's are refused", () => {
   }
 })
 
+for (const by of ["the employee", "the owner"] as const) {
+  test(`a command doesn't run where a line ${by} typed ahead takes the shell, until it's checked there`, async () => {
+    const checked: string[] = []
+    const { perms } = permissions({
+      mode: "auto",
+      check: async ({ command, cwd }) => {
+        if (command.startsWith("touch")) checked.push(cwd!)
+        return { verdict: "run", reason: "fine" }
+      },
+    })
+    const t = openTerminal({ perms })
+    const [a, b] = [path.join(t.dir, "a"), path.join(t.dir, "b")]
+    for (const folder of [a, b]) fs.mkdirSync(folder)
+    const run = async (command: string, more = {}) =>
+      json(await t.call("run", { command, why: "x", shell: "shell 1", ...more }))
+    await t.call("run", { command: "cd a", why: "x" })
+    // The command removes the flag that has its prompt drop the owner's keys. The line's wait is the shell's own.
+    expect(await run("sleep 0.5; rm -f ~/.opencorp-drain-*", { wait: 0 })).toMatchObject({ status: "running" })
+    const ahead = "sleep 1 & wait; cd ../b"
+    if (by === "the owner") t.terminal.shell("sh_1")!.ownerKeys(`${ahead}\r`)
+    else await t.call("type", { text: ahead, enter: true, why: "x", shell: "shell 1", wait: 0 })
+    await t.call("read", { shell: "shell 1", wait: 5 })
+    const first = await run("touch made")
+    expect(first).toMatchObject({ status: "idle", exit: null })
+    expect(first.note).toMatch(/didn't run: the shell is no longer in the folder it was approved in.*run it again/)
+    expect([a, b].filter((folder) => fs.existsSync(path.join(folder, "made")))).toEqual([])
+    expect(await run("touch made")).toMatchObject({ status: "idle", exit: 0 })
+    expect([a, b].filter((folder) => fs.existsSync(path.join(folder, "made")))).toEqual([b])
+    expect(checked).toEqual(["~/a", "~/b"])
+  })
+}
+
 test("an approved command runs only in the folder its card was decided in", async () => {
   const allowed = ["true", "cd *", "echo here"].map((pattern) => rule("allow", "command", pattern))
   const { perms, held } = permissions({ mode: "ask", rules: allowed })

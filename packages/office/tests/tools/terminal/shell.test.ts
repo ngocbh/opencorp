@@ -143,7 +143,8 @@ while True:
     ids = re.findall(rb"[0-9a-f]{16}", tty)
     if b"ran" in tty and len(ids) >= 2:
         mark = b"\\x1b]633;opencorp-mark;"
-        os.write(1, mark + ids[0] + b";start\\x07" + mark + ids[0] + b";start;5\\x07all done\\r\\n")
+        os.write(1, mark + ids[0] + b";start\\x07" + mark + ids[0] + b";start;5\\x07")
+        os.write(1, mark + ids[0] + b";moved;5\\x07all done\\r\\n")
         os.write(1, mark + ids[1] + b";0;1,himHs,t;5;/\\x07" + mark + b";shown\\x07")
         tty = b""
 `
@@ -448,6 +449,18 @@ for (const [name, body] of BOTH) test(name, () => body(plain()))
 
 describe.skipIf(!sandboxAvailable())("in the sandbox", () => {
   for (const [name, body] of BOTH) test(name, () => body(sandboxed))
+
+  for (const kind of ["bash", "sh"] as const) for (const option of ["-v", "-x"]) {
+    test.skipIf(process.platform !== "linux")(`${kind}: with \`set ${option}\` writing to a file, links put in /dev hide nothing`, async () => {
+      const t = await openShell({ shell: kind, start: sandboxed })
+      const plant =
+        "rm /dev/fd; mkdir /dev/fd; for i in 0 1 3 62 63; do ln -s /proc/self/fd/$i /dev/fd/$i; done; " +
+        "ln -s /proc/self/fd/0 /dev/fd/2"
+      expect(await t.shell.run(plant, 5000)).toMatchObject({ status: "idle", exit: 0 })
+      expect(await t.shell.run(`exec 2>build.log; set ${option}`, 5000)).toMatchObject({ status: "idle", exit: 0 })
+      expect((await t.shell.run("echo again", 5000)).refused).toMatch(/somewhere other than its terminal/)
+    })
+  }
 })
 
 test("a command of several lines runs as one, and its nonce never shows, even where the shell prints it", async () => {
@@ -498,6 +511,50 @@ for (const kind of ["bash", "sh"] as const) {
     expect(t.shell.cwd()).toBe(linux ? "/" : null)
     await t.shell.run("true", 5000)
     expect(t.shell.cwd()).toBe("/")
+  })
+
+  test(`${kind}: a command runs only in the folder it was decided in, and says so when it doesn't`, async () => {
+    const t = await openShell({ shell: kind })
+    const run = (command: string, folder: string | null) => t.shell.run(command, 5000, undefined, undefined, folder)
+    // A long name, in pieces on the typed line, with quotes at their ends.
+    const half = path.join(t.dir, "it's 'long'".repeat(8), "a".repeat(240))
+    const long = path.join(half, "b".repeat(240), "c".repeat(240), "d".repeat(240))
+    fs.mkdirSync(long, { recursive: true })
+    expect(await run(`cd ${shQuote(half)}`, t.dir)).toMatchObject({ status: "idle", exit: 0 })
+    expect(await run(`cd ${path.relative(half, long)}`, half)).toMatchObject({ status: "idle", exit: 0 })
+    expect(await run(`(exit 3); : ${"x".repeat(800)}; (exit 4)`, long)).toMatchObject({ status: "idle", exit: 4 })
+    expect(t.shell.state().unrun).toBeUndefined()
+    // Another folder, one renamed meanwhile (its name a link to another), and one removed.
+    const refused = async (folder: string) => {
+      expect(await run("echo ran-$((6*7))", folder)).toMatchObject({ status: "idle", exit: null })
+      expect(t.shell.state().unrun).toMatch(/didn't run: the shell is no longer in the folder.*run it again/)
+      expect(readRecord(t.recordDir)!.commands.at(-1)!.exit).toBeNull()
+    }
+    await refused(t.dir)
+    const [a, b] = [path.join(t.dir, "a"), path.join(t.dir, "b")]
+    fs.mkdirSync(a)
+    expect(await run(`cd ${shQuote(a)}`, null)).toMatchObject({ status: "idle", exit: 0 })
+    fs.renameSync(a, b)
+    await refused(a)
+    fs.symlinkSync(t.dir, a)
+    await refused(a)
+    fs.rmdirSync(b)
+    await refused(b)
+    expect(await t.view()).not.toContain("ran-42")
+    // Decided with the folder unknown, a command runs wherever the shell is.
+    expect(await run("echo ran-$((6*7))", null)).toMatchObject({ status: "idle", exit: 0 })
+    expect(t.shell.state().unrun).toBeUndefined()
+    expect(await t.view()).toContain("ran-42\n")
+  })
+
+  test(`${kind}: an unfinished line before the agent's never runs its command unchecked`, async () => {
+    for (const before of ["true ||", "cd / ||", "cd / &&"]) {
+      const t = await openShell({ shell: kind })
+      t.pty().write(`${before}\n`)
+      await Bun.sleep(100)
+      await t.shell.run('touch "$HOME/made"', 700, undefined, undefined, t.dir)
+      expect(fs.existsSync(path.join(t.dir, "made"))).toBe(false)
+    }
   })
 
   test(`${kind}: no key as the prompt drops the owner's leaves the shell reading an empty terminal`, async () => {
@@ -1531,6 +1588,18 @@ for (const kind of ["bash", "sh"] as const) {
       expect(written).not.toMatch(/\d{15}/)
     })
   }
+
+  test(`${kind}: a line typed ahead that sends \`set -v\` to a file keeps the agent's next command from running`, async () => {
+    const t = await openShell({ shell: kind })
+    expect((await t.shell.run("sleep 0.5", 100)).status).toBe("running")
+    const ahead = `sleep 1 & wait; exec 2>${shQuote(path.join(t.dir, "v.log"))}; set -v`
+    expect((await t.shell.type(ahead, { enter: true, waitMs: 0 })).refused).toBeUndefined()
+    expect(await t.shell.read({ waitMs: 5000 })).toMatchObject({ status: "idle" })
+    expect(await t.shell.run("touch made", 5000)).toMatchObject({ status: "idle", exit: null })
+    expect(t.shell.state().unrun).toMatch(/didn't run: this shell wrote what it reads/)
+    expect(fs.existsSync(path.join(t.dir, "made"))).toBe(false)
+    expect(t.shell.runProblem("echo again")).toMatch(/somewhere other than its terminal/)
+  })
 
   test(`${kind}: the nonce of a command that ended never ends the owner's command, after their Ctrl-C or not`, async () => {
     const t = await openShell({ shell: kind })
