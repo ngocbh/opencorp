@@ -5,7 +5,7 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
 import { OFFICE } from "@opencorp/protocol"
 import { nothingHeld, readHeld } from "../../../src/features/chat/moves.ts"
-import { goneNote, providerNote } from "../../../src/features/chat/session_actor.ts"
+import { CHECK_MS, goneNote, providerNote } from "../../../src/features/chat/session_actor.ts"
 import { COULDNT_START } from "../../../src/runtime/runs/outcomes.ts"
 import { type Job, MESSAGE_MOVED, SEED_GIVEN } from "../../../src/runtime/worker/job.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -293,8 +293,7 @@ test.each([false, true])("after an Esc while the chat waits, nothing is answered
   }
   await resave(h, fake)
   if (!early) {
-    await rests(h, sid)
-    await Bun.sleep(300)
+    await Bun.sleep(CHECK_MS + 300)
     await rests(h, sid)
     expect([fake.requests().length, texts(h, sid), session(h, sid).run_ids.length]).toEqual([1, ["first-reply"], 2])
     await h.harness.prompt(sid, "go on")
@@ -304,6 +303,69 @@ test.each([false, true])("after an Esc while the chat waits, nothing is answered
   await rests(h, sid)
   expect((await states(h, sid)).map(([, state]) => state)).toEqual(["read", "read", "read", "read"])
   expect(errors(h, sid)).toEqual(early ? [NOTE, NOTE, NOTE] : [NOTE, NOTE])
+})
+
+test("an Esc between a start's refusal and its worker's exit gives the wait up too", async () => {
+  const { fake, h, sid } = await refused()
+  const spawn = h.registry.spawn.bind(h.registry)
+  let exit: (() => void) | null = null
+  h.registry.spawn = (job, dir, handlers, options) => {
+    const { exited } = handlers
+    handlers.exited = (worker, code) => void (exit = () => exited.call(handlers, worker, code))
+    return spawn(job, dir, handlers, options)
+  }
+  await relogin(h, fake)
+  await waitFor(() => exit !== null, { what: "the next start's refusal" })
+  expect(status(h, sid)).toBe("busy")
+  const esc = h.harness.interrupt(sid, { by: CEO })
+  await Bun.sleep(100)
+  h.registry.spawn = spawn
+  exit!()
+  await esc
+  await rests(h, sid)
+  expect(session(h, sid).model_note).toBeNull()
+  await resave(h, fake)
+  await Bun.sleep(CHECK_MS + 300)
+  await rests(h, sid)
+  expect([fake.requests().length, session(h, sid).run_ids.length, errors(h, sid)]).toEqual([1, 3, [NOTE]])
+  await h.harness.prompt(sid, "go on")
+  await waitFor(() => texts(h, sid).length === 2, { what: "the reply" })
+  await rests(h, sid)
+  expect(read(fake, ["first-text", "second-text", "go on"])).toEqual([1, 1, 1])
+  expect(await states(h, sid)).toEqual([["first-text", "read"], ["second-text", "read"], ["go on", "read"]])
+})
+
+test.each([
+  ["the login comes back, then a raise", ["login", "raise"]],
+  ["a raise, then the login comes back", ["raise", "login"]],
+  ["a raise, an office restart, then the login comes back", ["raise", "restart", "login"]],
+])("over the cost cap, an Esc gives the wait for a login up too, and a raise sends what waits all the same [%s]", async (_, steps) => {
+  const { fake, h, sid } = await refused()
+  await h.harness.prompt(sid, "third-text")
+  h.store.updateSession(sid, { cost: 10 })
+  await h.harness.interrupt(sid, { by: CEO })
+  await waitFor(() => !running(h.registry, sid), { what: "the Esc" })
+  expect(session(h, sid).model_note).toBeNull()
+  const go = {
+    login: () => resave(h, fake),
+    raise: () => h.harness.setCostCap(sid, 10_000, { by: CEO }),
+    restart: () => reopened(h),
+  }
+  const last = steps.at(-1)
+  for (const step of steps as (keyof typeof go)[]) {
+    await go[step]()
+    if (step === last) break
+    // Over the cap nothing starts, and after the raise the chat says again what it waits for.
+    if (steps.indexOf("raise") <= steps.indexOf(step)) await paused(h, sid)
+    else await Bun.sleep(CHECK_MS + 300)
+    expect([step, fake.requests().length, running(h.registry, sid)]).toEqual([step, 1, false])
+  }
+  await waitFor(() => texts(h, sid).length === 2, { what: "the reply" })
+  await rests(h, sid)
+  expect(read(fake, ["first-text", "second-text", "third-text"])).toEqual([1, 1, 1])
+  expect((await states(h, sid)).every(([, state]) => state === "read")).toBe(true)
+  expect([runs(h, sid)[0], session(h, sid).model_note]).toEqual(["cancelled", null])
+  expect(readHeld(h.office.paths.sessionDir(sid))).toEqual(nothingHeld())
 })
 
 test("End while the chat waits ends it: what its runs never read shows as not sent, and the run before is cancelled", async () => {
@@ -659,7 +721,7 @@ test("after an Esc, a message unread in the run before is answered only with the
   await h.harness.interrupt(sid, { by: CEO })
   await rests(h, sid)
   await resave(h, fake)
-  await Bun.sleep(500)
+  await Bun.sleep(CHECK_MS + 300)
   await rests(h, sid)
   expect([fake.requests().length, await states(h, sid)]).toEqual([2, [...start, ["third-text", "unread"]]])
   await h.harness.prompt(sid, "go on")
@@ -709,6 +771,9 @@ test("a chat whose run before lost its log waits too when its fresh run can't st
   await resave(h, fake)
   await waitFor(() => read(fake, ["third-text"])[0] === 1, { what: "the reply" })
   await rests(h, sid)
+  // Said once: the message it was to answer went with that log.
+  const lost = errors(h, sid).filter((error) => error.startsWith("The model can't see this chat's earlier messages"))
+  expect([lost.length, readHeld(h.office.paths.sessionDir(sid))]).toEqual([1, nothingHeld()])
 })
 
 test("a chat whose first run can't start fails, as it has nothing to wait with", async () => {

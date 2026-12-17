@@ -1857,7 +1857,7 @@ export class SessionActor implements LiveCalls {
       this.#approvals.stop()
       this.#answerCalls()
       const run = this.#run
-      if (this.#unstarted && !this.#capped()) {
+      if (this.#unstarted) {
         // No turn is at work, and the start that waits for its login is given up: the next message tries again.
         this.#needsAdvance = false
         this.#wentOn()
@@ -3236,8 +3236,8 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Records whether what a raise starts hasn't run yet (`Held.raised`): from the raise until the run call it starts
-   *  ends, can't start (`#raiseFailed`) or isn't needed, or the person presses Esc. The office's stop, which closes the
-   *  workers before this actor, leaves it. */
+   *  ends, can't start (`#raiseFailed`) or isn't needed, or the person presses Esc. A start that waits for its login
+   *  after an Esc still has to run. The office's stop, which closes the workers before this actor, leaves it. */
   #setRaised(raised: boolean): void {
     if (this.#raised === raised || this.#closed || this.#ctx.workers.closed) return
     this.#raised = raised
@@ -3954,13 +3954,17 @@ export class SessionActor implements LiveCalls {
         return false
       }
       if (fresh !== null) {
-        // A lost run's own turns are gone, so an older run's history would be stale context.
-        seed = fresh.lost ? null : await this.#seed(session, fresh.why)
+        // A lost run's own turns are gone, so an older run's history would be stale context. So are those of the run a
+        // refused start was to take over from, when its log is gone since.
+        const due = this.#held().seed
+        const gone = due !== null && !fs.existsSync(this.#logOf(due.from))
+        seed = fresh.lost || gone ? null : await this.#seed(session, fresh.why)
         await this.#replace(session, spec, fresh.why, fresh.finished)
         // It starts on the session's model, and needs nothing the old run waited for.
         this.#retell = false
         this.#endPause()
-        if (fresh.lost) {
+        if (gone) this.#recordHeld(() => ({ seed: null }))
+        if (fresh.lost || gone) {
           this.#notice(
             "The model can't see this chat's earlier messages (its run log is gone or damaged); a fresh run answers " +
               "without them. If a message got no reply, send it again.",
@@ -6082,7 +6086,9 @@ export class SessionActor implements LiveCalls {
     }
     // A run call that goes on in another kept the slot; at a rest it goes to the next thread that waits.
     this.#restSlot()
-    if (!this.hasWorker) this.#setRaised(false)
+    // A chat that waits for its login though Esc holds it does so for a raise, which the next office start must know of.
+    const waits = this.#hushed && this.#paused !== null && this.#unstarted
+    if (!this.hasWorker && !waits) this.#setRaised(false)
     this.#trySettle("after a worker exit")
   }
 
@@ -6210,7 +6216,7 @@ export class SessionActor implements LiveCalls {
 
   /** Fresh `run` was refused its start, before it had a log: the chat pauses with `note`, and each try again is another
    *  fresh run, seeded as this one was (`#seed`), which the messages this one was given wait for (`#undelivered`). An
-   *  ending chat has nothing to wait for, and after an Esc the next message tries again. */
+   *  ending chat has nothing to wait for, and after an Esc the next message tries again, or a raise. */
   async #startRefused(run: WorkerRun, note: string): Promise<void> {
     if (this.#ending) return this.#finish("ended", null, COULDNT_START, run)
     // An Esc has nothing left to stop.
@@ -6218,7 +6224,7 @@ export class SessionActor implements LiveCalls {
     this.#carryFresh(run, { seeded: false })
     // No run takes an answer to what the one before asked: refused now, none is taken and then lost.
     this.#staleQuestions(this.#replaced)
-    if (this.#hushed) this.#wentOn()
+    if (this.#hushed && !this.#raised) this.#wentOn()
     else {
       this.#needsAdvance = true
       this.#pause("replaced", note)
