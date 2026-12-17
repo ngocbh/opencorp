@@ -1329,6 +1329,28 @@ test("a deny rule on a host tool or a flow the SOP's steps call refuses its star
   await h.harness.end(chat.id)
 })
 
+test("a deny rule on a flow refuses the start of an SOP whose step calls an imported flow or a library's", async () => {
+  const uses = (alias: string) => `uses:\n  ${alias}\n`
+  const library = `id: ops\nname: ops\ndefs:\n${["deploy", "release"].map((name) =>
+    `  ${name}:\n    input:\n      path: !str\n    nodes:\n      r:\n        kind: call\n`
+      + `        call: ${name === "release" ? "deploy" : "{workspace: read_file}"}\n        input:\n`
+      + "          path: ${input.path}\n    output: ${r.output}\n").join("")}`
+  const h = await office(await fakeLlm(), {
+    "shared/flows/deploy.yaml": filing("deploy", "{workspace: read_file}"),
+    "shared/flows/ops.yaml": library,
+    "people/minh/shipped.yaml": filing("shipped", "ship", uses("ship: ../../shared/flows/deploy")),
+    "people/minh/released.yaml": filing("released", "{ops: release}", uses("ops: ../../shared/flows/ops")),
+    "people/minh/person.yaml": minh({ sops: [{ flow: "shipped.yaml" }, { flow: "released.yaml" }] }),
+  })
+  for (const [sop, rule] of [["shipped", "flow deploy"], ["released", "flow ops deploy"]] as const) {
+    await commit(h, { "rules.yaml": rulesFile([["deny", rule]]) })
+    expect(await reason(h.harness.startSop(sop, { path: "a.md" }, home(h)))).toBe(
+      `Not run: a deny rule: ${rule}, which may name a flow this flow calls.`,
+    )
+  }
+  expect(h.store.listSessions({ kind: "sop" })).toEqual([])
+})
+
 test("an SOP whose steps call a host tool starts in every mode when no deny rule could name it, an ask rule on it included", async () => {
   const fake = await fakeLlm()
   const h = await office(fake, filed([["ask", "host workspace read_file"], ["deny", "host codex start"], ["deny", "mcp *"]]))
