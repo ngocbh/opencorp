@@ -14,7 +14,8 @@ import { HarnessError } from "../../runtime/sessions/state.ts"
 import type { QuestionRecord } from "../../runtime/store/store.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
-import { ownModuleTools } from "../../runtime/worker/wraps.ts"
+import { ownStepCalls, type RunGroups } from "../../runtime/worker/wraps.ts"
+import { GROUP_NAMES } from "../../tools/index.ts"
 
 /**
  * Who starts an SOP thread. A person outside a chat (HQ's person panel, the TUI's home screen): `by` starts employee
@@ -116,6 +117,9 @@ export async function sopAt(
   }
 }
 
+/** The groups an SOP's run may have, whose tools aren't known before it starts. */
+const GROUPS: RunGroups = Object.fromEntries(GROUP_NAMES.map((name) => [name, null]))
+
 /**
  * Judges the start of SOP `sop`, whose flow is `loaded`, for a new thread that starts with `inherited`, under the
  * agent's and the company's rules at HEAD (`files`) beside the copied session rules (`decideSopStart`): refused 422
@@ -136,7 +140,7 @@ export function judgeStart(
     rules: [...inherited.rules, ...files.rules],
     blocked: broken === undefined ? null : `${broken.path} doesn't load: ${broken.message}`,
   }
-  const decided = decideSopStart({ sop, wraps: ownModuleTools(loaded), employee }, policy)
+  const decided = decideSopStart({ sop, wraps: ownStepCalls(loaded, GROUPS), employee }, policy)
   if (decided.verdict === "refuse") throw new HarnessError(422, "refused", decided.reason)
   if (decided.verdict === "run" || approved(card, sop)) return
   const why = decided.verdict === "ask" ? decided.reason : "it asks"

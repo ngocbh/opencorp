@@ -38,7 +38,7 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 | File, company, asset and memory tools | Run | Run | Run | Run |
 | Starting a Codex or Claude Code session, or an SOP thread | Runs | Runs | Asks | Runs |
 | A tool module's or an MCP server's tool | Auto's check | Asks | Asks | Refused, unless an allow rule covers it |
-| A flow granted to your employee | Runs | Runs | Runs | Runs if an allow rule covers each module tool it calls |
+| A flow granted to your employee | Runs | Runs | Runs | Runs if an allow rule covers each module and MCP tool it calls |
 
 - **Rules.** The company's `rules.yaml` and your employee's `people/<handle>/rules.yaml` allow, ask or deny. A rule of
   kind `command` or `input` names shell commands or typed lines (`git status *`). One of kind `tool` names a call by
@@ -66,10 +66,15 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   longer let run, isn't sent again: your employee reads that its outcome is unknown, to check what it did first, and
   why it wasn't sent again.
 - **Granted flows.** A flow you grant your employee runs with no card or check: granting it approves what its own
-  steps do. Your rules still cover the tool modules those steps call (`call:`, `map`, `loop` or a `call(...)` in a
-  binding, in the flow and the flows it calls): a deny rule on one refuses the flow in every mode, while an ask rule
-  doesn't ask. When OpenCorp can't read which module tools a flow calls, it counts the flow as calling every one. The
-  calls the flow's own agents make go through the mode as your employee's do.
+  steps do. Your rules still cover what those steps call (`call:`, `map`, `loop` or a `call(...)` in a binding, in the
+  flow and the flows it calls): a deny rule on any tool or flow of them refuses the flow in every mode, while an ask
+  rule doesn't ask. Where OpenCorp can't tell which tool or flow a step calls, a deny rule that could name it refuses:
+  - For a step that calls a flow, has its own `nodes:`, or maps or loops over a memory's tool, any deny rule on a flow.
+  - For a step that calls a memory's tool, any deny rule on a memory's tool.
+  - For an SOP's step that names a tool without its group (`call: read_file`), any that could name a group's
+    `read_file`, `host codex *` included. Write the group (`call: {workspace: read_file}`) to say which.
+
+  The calls the flow's own agents make go through the mode as your employee's do.
 - **The record.** Each run's log keeps why each call ran (the rule or form that let it, who said Yes, or Auto's check
   with its own run), what was refused and why, and what your employee read. Each shell's record keeps its commands,
   who ran them and their exits.
@@ -443,9 +448,10 @@ GitHub's server.
 ## Where the permission stops
 
 - **A flow's own steps.** Only the calls your employee's model makes go through the mode. A granted flow's own steps
-  run without it: your rules see the module tools they call, but not what a CODE step does in its own code, which
-  runs on a worker thread with no sandbox, as you, its imports held to the repo as a module's are. Grant only flows
-  you trust.
+  run without it: your deny rules see the tools and flows they call, but not what a CODE step does in its own code,
+  which runs on a worker thread with no sandbox, as you, its imports held to the repo as a module's are. Grant only
+  flows you trust. A step can't run a shell command: the terminal refuses one the mode didn't decide. A chat's own flow
+  isn't judged when a chat starts, so your rules don't cover its own steps.
 - **Rules name a module by its alias, not its code.** A module is its file in the company repo. A module file that
   re-exports another (`export * from "./crm.ts"`), or a copy of one, is a module of its own: a rule on `module crm *`
   doesn't name it. Rule on the alias each module file has.
