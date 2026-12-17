@@ -36,8 +36,8 @@ export interface Seeded {
   /** Why what was sent since a model last replied is left out, when it is: the reply's failure may be its `fault`, or
    *  it was the `MAX_TRIES`th failed one in a row (`tries`). */
   readonly leftOut: "fault" | "tries" | null
-  /** The SOP threads whose results are left out with it, by name, and whether nothing else is (`alone`): the history's
-   *  last turn then says that each ended. Null when none is. */
+  /** The SOP threads whose results are left out with it, by name, and whether no person's message is (`alone`): the
+   *  history's last turn then says that each ended. Null when none is. */
   readonly results: { readonly threads: readonly string[]; readonly alone: boolean } | null
   /** The type of the error that kept the history from being seeded; `null` when it was seeded. */
   readonly error: string | null
@@ -125,13 +125,12 @@ export async function readSeed(
     } else if (!over && cut === "drop") leftOut = "fault"
     if (leftOut !== null) {
       const left = [
-        ...open.flat().map((message) => ({ message, end: shortEnd(message) })),
-        ...kept.map((send) => ({ message: send.message, end: shortSent(send) })),
+        ...open.flat().map((message) => ({ end: shortEnd(message), person: fromPerson(message) })),
+        ...kept.map((send) => ({ end: shortSent(send), person: send.by?.kind !== "run" })),
       ]
       const ends = left.flatMap(({ end }) => end ?? [])
       const threads = ends.filter((end) => end.cut).map((end) => end.name)
-      // Yian's own message, such as an Esc's, has no author.
-      const said = left.some(({ message, end }) => end === null && message.author && !actionOnly(message))
+      const said = left.some(({ end, person }) => end === null && person)
       if (threads.length > 0) results = { threads, alone: !said }
       history = [...history.slice(0, answered), ...(ends.length > 0 ? [ends.map(({ message }) => message)] : [])]
     }
@@ -166,6 +165,15 @@ async function replyDid(
     process.stderr.write(`opencorp __worker: what a cut-off reply did was not seeded (${errorName(error)})\n`)
     return []
   }
+}
+
+/** Whether a person sent `message`, of a history, which doesn't say who did. Yian's own, such as an Esc's, has no
+ *  author; a background call's note and an SOP thread's question start with the name they are signed with. */
+function fromPerson(message: Message): boolean {
+  const { author, parts } = message
+  const text = parts[0]?.type === "text" ? parts[0].text : ""
+  const signed = [`${author} (handle \``, `The SOP thread ${author} (`].some((head) => text.startsWith(head))
+  return Boolean(author) && !actionOnly(message) && !signed
 }
 
 /** Whether `message` is an SOP thread's end whose result was left out before. */

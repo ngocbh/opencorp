@@ -3,6 +3,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { stringify } from "yaml"
 import { send } from "@ngocbh/yian/run"
 import {
   nothingHeld,
@@ -23,6 +24,7 @@ import {
   ASK_QUESTION,
   card,
   type ChatOffice,
+  chatOffice,
   EMPTY,
   errors,
   fakeLlm,
@@ -458,6 +460,42 @@ test.each([
   expect(read(fake, ["hello", "Hi.", "Finding", "rome", "oslo", "lima", "cairo", "and now?"])).toEqual([1, 1, 0, 0, 0, 0, 0, 1])
   // The chat still shows each end where it was read.
   expect((await shown(h, sid)).filter(([, text]) => text.includes("Finding"))).toHaveLength(ends.length)
+})
+
+test("a background command's note left out with SOP threads' results is nothing a person sent, so the notice names the results alone", async () => {
+  const fake = await fakeLlm()
+  const rules = stringify({ rules: [{ effect: "allow", kind: "command", pattern: "make *" }] })
+  const o = await chatOffice(fake, { files: { "people/minh/rules.yaml": rules }, llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const ends = new Map<string, () => void>()
+  o.pipes.run = (command, signal) =>
+    new Promise((resolve) => {
+      ends.set(command, () => resolve({ output: `${command} is done\n`, exit: 0 }))
+      signal.addEventListener("abort", () => resolve({ exit: null }), { once: true })
+    })
+  const { actor, sid } = await startActor(o)
+  const run = (command: string, wait: object = {}) => ({ name: "terminal_run", arguments: { command, why: "builds", ...wait } })
+  fake.script(
+    { tool_calls: [run("make docs", { wait: 0 })] },
+    { tool_calls: [run("make all")] },
+    { error: 503 },
+    { error: 400 },
+  )
+  const end = async (n: number) => {
+    const text = endText({ name: `report-${n}`, id: `t${n}`, started: "started from here", how: "ended", result: `Finding ${n}.` })
+    await actor.takeFromThread(text, { key: `sop-end:t${n}`, by: { kind: "run", name: `report-${n}` } })
+  }
+  await end(1)
+  await waitFor(() => ends.has("make all"), { what: "the second command" })
+  ends.get("make docs")!()
+  await waitFor(() => fs.readFileSync(runLog(o, sid), "utf8").includes("make docs is done"), { what: "the note" })
+  ends.get("make all")!()
+  await waitFor(() => session(o, sid).run_ids.length === 2, { what: "the fresh run" })
+  await rests(o, actor, sid)
+  expect(read(fake, ["make docs is done"])).toEqual([1])
+  await end(2)
+  await waitFor(() => session(o, sid).run_ids.length === 3, { what: "the next one" })
+  await rests(o, actor, sid)
+  expect(errors(o, sid).at(-1)).toContain("). The results of SOP threads 'report-1', 'report-2' were left out: ")
 })
 
 test("a message answered again whose reply fails too waits for a person", async () => {

@@ -9,6 +9,9 @@ import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { type Delivery, type Job, MESSAGE_MOVED, SEED_GIVEN, type Seed } from "../../../src/runtime/worker/job.ts"
 import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
 import { dueSends } from "../../../src/runtime/worker/unread_sends.ts"
+import { endText } from "../../../src/runtime/worker/sop_ends.ts"
+import type { QuestionRecord, SessionRecord } from "../../../src/runtime/store/store.ts"
+import { askMessage } from "../../../src/features/chat/starter_asks.ts"
 import { conversationOf } from "../../../src/features/chat/transcript.ts"
 import { captureStderr, tempDir, waitFor } from "../../helpers.ts"
 import {
@@ -838,6 +841,26 @@ test("a reply that did something and failed still counts as failed: what may be 
   expect(fifth).toEqual([one, ["five", "toolbox_stub()", "= ok", CUT]])
   expect((await say(r5, fake, "six")).outcome?.left_out).toBe("fault")
   expect((await follow(r5, "r6", fake))[1]).toEqual([one])
+})
+
+test.each([
+  ["an SOP thread's question", true],
+  ["a person's message", false],
+] as const)("an SOP thread's result left out with %s kept before says whether a person's message is left out too", async (what, alone) => {
+  const fake = await fakeLlm()
+  fake.script(USE, { error: 503 }, { error: 400 })
+  const r1 = await waitingChat(fake)
+  const thread = { id: "t1", name: "report" } as SessionRecord
+  const asks = askMessage(thread, { id: "q1", question: "Which one?", options: [] as string[] } as QuestionRecord)
+  const by = (name: string) => ({ kind: "run", name }) as const
+  const first = alone ? { ...send("q", asks, "report"), key: "ask:q1", by: by("report") } : send("m", "Which one?", "lan")
+  await run(advanceJob(r1, { deliver: [first as Delivery] }), new TemplateOffice(), { env: fake.env() })
+  const [r2, turns] = await follow(r1, "r2", fake)
+  expect(turns).toEqual([[alone ? asks : "Which one?", "toolbox_stub()", "= ok", CUT]])
+  const result = endText({ name: "report", id: "t1", started: "started from here", how: "ended", result: "Done." })
+  const end = { ...send("e", result, "report"), key: "sop-end:t1", by: by("report") } as Delivery
+  const { outcome } = await run(advanceJob(r2, { seed: null, deliver: [end] }), new TemplateOffice(), { env: fake.env() })
+  expect([outcome?.left_out, outcome?.left_out_results]).toEqual(["fault", { threads: ["report"], alone }])
 })
 
 test("what a reply to a background call's note did is kept with the note, and starts nothing", async () => {
