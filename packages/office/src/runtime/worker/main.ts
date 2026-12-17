@@ -947,9 +947,11 @@ async function runJob(
   }: { env: WorkerEnv; signal: AbortSignal; notes: NoteHolder; signers: () => readonly string[] },
 ): Promise<Frame> {
   const read = reader(env)
-  const flow = job.kind === "chat" ? await loadConfined(job.pin, path.join(job.pin, job.flow)) : null
+  // Under the values it runs with: yian refuses to start a run on a flow loaded under others.
+  const load = () => loadConfined(job.pin, path.join(job.pin, job.flow), { env: read })
+  const flow = job.kind === "chat" ? await load() : null
   let loading: Promise<ComposedFlow> | null = flow === null ? null : Promise.resolve(flow)
-  const composed = () => (loading ??= loadConfined(job.pin, path.join(job.pin, job.flow)))
+  const composed = () => (loading ??= load())
   const runs = path.dirname(path.dirname(job.log))
   if (job.log !== path.join(runs, job.run_id, "log.jsonl")) {
     throw new RangeError("a job's log must be <runs>/<run_id>/log.jsonl")

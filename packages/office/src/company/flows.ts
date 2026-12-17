@@ -17,8 +17,12 @@ export const MAX_FLOW_FILE = 1 << 20
 /** `MAX_FLOW_FILE` as messages show it. */
 const LIMIT = `${MAX_FLOW_FILE >> 20} MiB`
 
-/** A host's memory class, as `loadFlow`'s `memoryTypes` takes it. */
-type MemoryClass = NonNullable<NonNullable<Parameters<typeof loadFlow>[1]>["memoryTypes"]>[number]
+/** What every flow of one load is loaded with: the host's memory classes, and the environment for its `YIAN_*`
+ *  values. Yian refuses to start a run on a flow when it, or a child given to it, was loaded under other values. */
+type LoadOptions = Required<Pick<NonNullable<Parameters<typeof loadFlow>[1]>, "memoryTypes" | "env">>
+
+/** No `YIAN_*` values: those of the process that looks at a flow never change what the flow means. */
+const NO_ENV = () => undefined
 
 /** A flow, or one of its `uses:` children, resolves outside the company repo. */
 export class FlowOutsideRepo extends Error {
@@ -78,21 +82,21 @@ export function readFault(error: unknown): boolean {
  * agents reach, in it and its child flow files, under the alias each file gives it (`UsedModule`), for lint;
  * `unread`, each `uses:` entry the office can't read as a path, and each flow whose modules Yian can't list; `files`,
  * the path from `root` of each flow file the load came to, this one's first, also when it then fails.
- * `memoryTypes`, the host's memory classes, which the flow and each child load with (`loadFlow`'s `memoryTypes`).
+ * `memoryTypes`, the host's memory classes, and `env`, whose `YIAN_*` values count (none unless given), are what the
+ * flow and each child load with (`loadFlow`'s). A caller that runs the flow passes the `env` it runs it with.
  */
 export async function loadConfined(
   root: string,
   file: string,
-  { modules, unread, files, memoryTypes = [] }: {
+  { modules, unread, files, memoryTypes = [], env = NO_ENV }: {
     modules?: UsedModule[]
     unread?: UnreadUse[]
     files?: string[]
-    memoryTypes?: readonly MemoryClass[]
-  } = {},
+  } & Partial<LoadOptions> = {},
 ): Promise<ComposedFlow> {
   try {
     const found = { modules: modules ?? [], unread: unread ?? [], files: files ?? [] }
-    return await load(resolvePath(root), file, new Set(), new Map(), found, memoryTypes)
+    return await load(resolvePath(root), file, new Set(), new Map(), found, { memoryTypes, env })
   } catch (error) {
     if (!(error instanceof LoadError)) throw error
     // yian wraps what the child resolver throws in its own LoadError.
@@ -276,7 +280,7 @@ async function templateModules(
   const file = path.resolve(source.dir, key)
   const shown = path.relative(root, resolvePath(file))
   const refs = source.files[key]?.refs ?? {}
-  const top = (await inspectTemplate(source, { env: () => undefined })).value
+  const top = (await inspectTemplate(source, { env: NO_ENV })).value
   const uses = isRecord(top) ? top.uses : undefined
   if (!isRecord(uses)) return { found: [], unread: [] }
   const found: UsedModule[] = []
@@ -317,7 +321,8 @@ async function openHoles(root: string, file: string): Promise<string[]> {
   const shown = path.relative(top, resolved)
   if (outsideRoot(top, resolved)) throw new FlowOutsideRepo(`${shown} is outside the company repo`)
   const text = new TextDecoder("utf-8", { fatal: true }).decode(readFlowBytes(resolved, shown))
-  const report = await inspectTemplate(text, { sourceLabel: shown, baseDir: path.dirname(resolved), codeRoot: top })
+  const options = { sourceLabel: shown, baseDir: path.dirname(resolved), codeRoot: top, env: NO_ENV }
+  const report = await inspectTemplate(text, options)
   return report.holes.filter((hole) => hole.filledBy === null).map((hole) => hole.name)
 }
 
@@ -428,7 +433,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * yian calls the child resolver as `(ref, version)` for `<dir>/<ref>.yaml`, and wraps anything else it
  * throws in a `LoadError` caused by it. yian ignores `system.paths` when a child resolver is given, so
  * such a flow is refused rather than loaded differently from `yian run`. yian holds a child's CODE to the
- * parent's `codeRoot`, which each load here passes anyway. Each loads with the host's `memoryTypes`.
+ * parent's `codeRoot`, which each load here passes anyway. Each loads with the same `given`.
  */
 async function load(
   root: string,
@@ -436,7 +441,7 @@ async function load(
   loading: ReadonlySet<string>,
   loaded: Map<string, ComposedFlow>,
   found: { modules: UsedModule[]; unread: UnreadUse[]; files: string[] },
-  memoryTypes: readonly MemoryClass[],
+  given: LoadOptions,
 ): Promise<ComposedFlow> {
   // Resolved paths are compared, so /var -> /private/var on macOS and symlinked roots work.
   const resolved = resolvePath(file)
@@ -458,9 +463,9 @@ async function load(
   // Yian says which folder a ref resolves against: the flow template's, for a filling's `uses:`.
   const childResolver = async (ref: string, _version: string | null, from: string): Promise<ComposedFlow> => {
     if (ref.includes("\0")) throw new RangeError(`${JSON.stringify(ref)}: embedded null byte`)
-    return await load(root, path.resolve(from, ref + ".yaml"), importing, loaded, found, memoryTypes)
+    return await load(root, path.resolve(from, ref + ".yaml"), importing, loaded, found, given)
   }
-  const options = { childResolver, sourceLabel: shown, baseDir: dir, codeRoot: root, memoryTypes }
+  const options = { childResolver, sourceLabel: shown, baseDir: dir, codeRoot: root, ...given }
   if (doc === undefined) {
     // The office's reader is stricter than yian's (it refuses merge cycles, which yian accepts), so a read
     // error is never taken as "no system.paths". yian reports a real syntax error with its location.
