@@ -1939,7 +1939,8 @@ export class SessionActor implements LiveCalls {
    *  the current run (`Transcript.shown`), which the worker raises to the pressing person's own send since. A message
    *  of another run, or none, is no fence: the interrupt stops the turn current when it lands. But what a fresh run
    *  answers by itself (`Seed.cut`) shows where the run it replaced read it: a view that showed that turn is fenced at
-   *  the fresh run's first take, and one that didn't at its start, so its Esc stops nothing. */
+   *  the fresh run's first take, and one that didn't at its start, so its Esc stops only an answer to the person's
+   *  own message. */
   #fence(seen: string | null): { seen?: number } {
     const runId = this.#runId
     if (seen === null || runId === null) return {}

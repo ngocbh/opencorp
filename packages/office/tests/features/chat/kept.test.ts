@@ -336,11 +336,13 @@ test("a reply cut off with a run that can't go on is answered by the fresh run i
 })
 
 test.each([
-  ["as the fresh run starts", "its message", true],
-  ["once its reply is at work", "its message", true],
-  ["as the fresh run starts", "only what came before it", false],
-  ["once its reply is at work", "only what came before it", false],
-])("Esc %s, from a view that showed %s: the reply the fresh run gives by itself stops, %p", async (when, _, stops) => {
+  ["as the fresh run starts", "its message", CEO, true],
+  ["once its reply is at work", "its message", CEO, true],
+  ["as the fresh run starts", "only what came before the presser's own message", CEO, true],
+  ["once its reply is at work", "only what came before the presser's own message", CEO, true],
+  ["as the fresh run starts", "only what came before another person's message", "lan", false],
+  ["once its reply is at work", "only what came before another person's message", "lan", false],
+])("Esc %s, from a view that showed %s: the reply the fresh run gives %s by itself stops, %p", async (when, view, by, stops) => {
   const fake = await fakeLlm()
   const { h, actor, sid, change } = await changing(fake)
   fake.script({ content: "One." }, { content: "lost", hold: true }, { content: "Here.", hold: true }, { content: "More." })
@@ -348,14 +350,14 @@ test.each([
   await waitFor(() => fake.requests().length === 1, { what: "the first reply" })
   await rests(h, actor, sid)
   const before = (await h.harness.messages(sid)).at(-1)!.id
-  await actor.prompt("rome")
+  await actor.prompt("rome", { by })
   await fake.waitForRequests(2)
   const jobs = h.jobs.length
   cut(h, sid, change)
   await waitFor(() => h.jobs.slice(jobs).some((job) => job.kind === "chat") && actor.hasWorker, { what: "the fresh run" })
   if (when !== "as the fresh run starts") await fake.waitForRequests(3)
   const shownNow = (await h.harness.messages(sid)).filter((m) => m.role === "user").at(-1)!.id
-  await actor.interrupt({ by: CEO, seen: stops ? shownNow : before })
+  await actor.interrupt({ by: CEO, seen: view === "its message" ? shownNow : before })
   if (!stops) await fake.waitForRequests(3)
   fake.release()
   await rests(h, actor, sid)
