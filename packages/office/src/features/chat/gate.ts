@@ -58,6 +58,8 @@ export interface GateHost {
   /** What the session's terminal would act on for its tool `tool` (`run`, `type`) with `args`, read from its shells
    *  now (`Terminal.plan`); nothing to decide when it has no terminal or the arguments weren't recorded. */
   planCommand(tool: string, args: Readonly<Record<string, unknown>> | null): CommandPlan
+  /** Reads the rules `policy` decides by again where the host keeps them in files, before a held call is decided. */
+  reload?(): Promise<void>
   /** Whether the session's instrument already ran call `callId` of its tool `tool` of `group` (a terminal's `run`, a
    *  harness's `start` or `send`), so the call, sent again under its id, only takes up what it ran. False when it
    *  didn't, or when the host can't tell, as for any other tool or with no `ran`. */
@@ -302,8 +304,10 @@ export class CallGate {
    * with no card runs (released), is refused (completed with why), gets its card, or goes to Auto's check.
    */
   async #settle(hold: Hold, by: string | null): Promise<void> {
-    // A check on it decides it when it ends.
-    if (hold.check !== null) return
+    // First, so nothing changes between the look at the hold and its card and the release.
+    await this.#host.reload?.()
+    // Closed meanwhile; or a check on it decides it when it ends.
+    if (this.#holds.get(hold.callId) !== hold || hold.check !== null) return
     const card = this.#host.cards.byCall(hold.callId)
     if (this.#host.liveRun() !== hold.runId || (card !== undefined && card.status !== "open")) {
       this.#holds.delete(hold.callId)
@@ -402,6 +406,7 @@ export class CallGate {
       hold.check = null
       if (stop.signal.aborted || this.#holds.get(hold.callId) !== hold) return
       this.#host.post("a check's verdict", async () => {
+        await this.#host.reload?.()
         if (this.#holds.get(hold.callId) !== hold || this.#host.liveRun() !== hold.runId) return
         const now = this.#decide(hold)
         const mode = this.#host.policy().mode
@@ -415,7 +420,8 @@ export class CallGate {
    * Acts on approval card `card`'s answer, stored on a call of the run that can still take it. A Yes (or don't ask
    * again, or always) releases the call where yian holds it, its rules added first, noting who approved it; a terminal
    * call then takes its approval from the card. Any other answer completes the call now with what it says
-   * (`approvalResult`); a No answers every other open card of the run the same way, by the same approver.
+   * (`approvalResult`); a No answers every other open card of the run the same way, by the same approver. The office's
+   * own answer, a deny rule's refusal in a Yes's place, settles its call alone.
    */
   async answered(card: QuestionRecord): Promise<void> {
     const read = readAnswer(card)
@@ -431,9 +437,10 @@ export class CallGate {
       return
     }
     // Before the answer goes: a call of the reply gated meanwhile gets the No, not a card.
-    if (read.answer === "no") this.#refusedReplies.set(replyOf(card.call_id!), approvalResult(card))
+    const no = read.answer === "no" && card.answered_by !== null
+    if (no) this.#refusedReplies.set(replyOf(card.call_id!), approvalResult(card))
     await this.#host.completeWithAnswer(card)
-    if (read.answer !== "no") return
+    if (!no) return
     await this.#answerOpen(() => card.answer, card.answer_kind ?? "text", card.answered_by)
   }
 

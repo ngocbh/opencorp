@@ -16,7 +16,7 @@ import { ProviderError } from "../../models/provider.ts"
 import {
   Check, type CheckRecord, type CheckRunner, type CheckWorkers, inWorker,
 } from "../../runtime/permissions/classifier.ts"
-import type { CallPolicy, ToolCall } from "../../runtime/permissions/gate.ts"
+import { type CallPolicy, cardDenied, type ToolCall } from "../../runtime/permissions/gate.ts"
 import { type Mode, type Permissions, type Rule, RuleBook, type Where } from "../../runtime/permissions/policy.ts"
 import { holdApproval, readAnswer } from "../../runtime/questions/approval.ts"
 import type { OnQuestion } from "../../runtime/questions/ask.ts"
@@ -74,8 +74,9 @@ export interface ApprovalHost {
  * on the office's connection, cards held through the run's `onQuestion`, and what an answer to a card does.
  *
  * The agent's rules (`people/<handle>/rules.yaml`) and the company's (`rules.yaml`) are read at the company repo's
- * HEAD when a run's permissions are built and again after each change this session commits, and kept, so a committed
- * hand edit applies from the session's next run. Deny wins, then ask, then allow, whichever source a rule comes from.
+ * HEAD when a run's permissions are built, before a held call or its Yes is decided, and after each change this session
+ * commits, and kept, so for any other call a committed hand edit applies from the session's next run. Deny wins, then
+ * ask, then allow, whichever source a rule comes from.
  * While either file exists but doesn't load, every action of the session asks (dontAsk refuses it), its card offering
  * no rule, until a commit fixes it; deny rules from the rest still refuse first.
  *
@@ -181,6 +182,7 @@ export class ChatApprovals {
     this.#gate = new CallGate({
       liveRun: () => host.liveRun(),
       policy: () => this.#policy(),
+      reload: () => this.reload(),
       judge: (input, signal) => this.#check.judge(input, signal),
       post: (label, job) => host.post(label, job),
       settle: (when) => host.settle(when),
@@ -304,8 +306,7 @@ export class ChatApprovals {
   #blocked(): string | null {
     // Never decided before a read; were it, no file's deny rules would be known yet.
     if (this.#files === null) return "the rules files haven't been read yet"
-    const [first] = this.#files.errors
-    return first === undefined ? null : `${first.path} doesn't load: ${first.message}`
+    return this.#files.errors.map((file) => `${file.path} doesn't load: ${file.message}`).join("; ") || null
   }
 
   /** Whether a check on a held call runs now: the session reads busy. */
@@ -356,6 +357,21 @@ export class ChatApprovals {
   /** A switch to `dontAsk` refuses every open card of the run (`CallGate.refuseOpen`). */
   refuseOpen(): Promise<void> {
     return this.#gate.refuseOpen()
+  }
+
+  /** Why the rules refuse the call of approval card `card` by now, whatever Yes it is answered with (`cardDenied`), the
+   *  chat told; null when they don't, or for a No. */
+  async denied(card: QuestionRecord): Promise<string | null> {
+    if (["no", "interrupted"].includes(readAnswer(card).answer)) return null
+    const refusal = cardDenied(card.approval!, await this.policyNow())
+    if (refusal !== null) this.#host.notice(`A Yes doesn't outrank the rules. ${refusal}`)
+    return refusal
+  }
+
+  /** What the session decides by as the rules files stand at HEAD now. */
+  async policyNow(): Promise<CallPolicy> {
+    await this.reload()
+    return this.#policy()
   }
 
   /** What the gate decides by now: the session's mode, its rules and why every call asks, if one does. */
