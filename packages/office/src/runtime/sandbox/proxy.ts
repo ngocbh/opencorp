@@ -25,7 +25,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { killGroup } from "../../util/proc.ts"
-import { decide, type HostGrant, loopbackPorts, type LoopbackTarget, loopbackTargets, pickAddresses } from "../../util/hosts.ts"
+import { decide, type HostGrant, loopbackPorts, type LoopbackTarget, loopbackTargets, pickAddresses, publicName } from "../../util/hosts.ts"
 import { type Gate, Refusal, serve } from "./proxy_wire.ts"
 import { SAFE_PATH, SandboxUnavailable } from "./run.ts"
 
@@ -46,10 +46,18 @@ export interface Route {
 export interface Blocked {
   /** `host:port` in canonical form (`decide`'s), so it is safe to show: never the client's own bytes. */
   readonly target: string
-  /** `unlisted`: the host list doesn't name it. `private`: the list does, but it resolved only to private or local
-   *  addresses, which listing the name doesn't open. */
-  readonly reason: "unlisted" | "private"
+  /** `unlisted`: the host list doesn't name it, and the lease asks no one. `unasked`: the same, where the lease asks
+   *  but not about this one. `refused`: a person said no to it. `unanswered`: a person was asked and hasn't answered.
+   *  `private`: it is listed or allowed, but resolved only to private or local addresses, which neither opens. */
+  readonly reason: "unlisted" | "unasked" | "refused" | "unanswered" | "private"
 }
+
+/** What came of asking a person about a host: `unasked` when nobody was. */
+export type HostAnswer = "allowed" | "refused" | "unanswered" | "unasked"
+
+/** Asks a person whether the session's commands may reach `host`, a public name in canonical form; `signal` aborts
+ *  once nothing waits for the answer. */
+export type AskHost = (host: string, signal: AbortSignal) => Promise<HostAnswer>
 
 /** One session's claim on the proxy, for the session's terminal pipes. Cheap to make: nothing happens until `route`. */
 export interface Lease {
@@ -105,6 +113,7 @@ interface Listener {
 interface Claim {
   readonly session: string
   readonly grant: HostGrant
+  readonly ask: AskHost | undefined
   readonly listeners: ReadonlySet<(blocked: Blocked) => void>
 }
 
@@ -174,11 +183,12 @@ export class OfficeProxy {
     this.#platform = options.platform ?? process.platform
   }
 
-  /** `session`'s lease under `grant`. */
-  lease(session: string, grant: HostGrant): Lease {
+  /** `session`'s lease under `grant`. With `ask`, a connection to a public name the grant doesn't list waits for its
+   *  answer, and only an allow looks the name up: a lookup alone can carry data out. */
+  lease(session: string, grant: HostGrant, ask?: AskHost): Lease {
     let held: Promise<Held> | null = null
     const listeners = new Set<(blocked: Blocked) => void>()
-    const claim: Claim = { session, grant, listeners }
+    const claim: Claim = { session, grant, ask, listeners }
     const release = async () => {
       const current = held
       held = null
@@ -283,7 +293,7 @@ export class OfficeProxy {
 
   /** Serves the proxy at `where`, each connection under the claim `authorize` gives it. */
   async #listen(where: net.ListenOptions, authorize: Gate<Claim>["authorize"]): Promise<Listener> {
-    const gate: Gate<Claim> = { authorize, open: (claim, host, port) => this.#dial(claim, host, port) }
+    const gate: Gate<Claim> = { authorize, open: (claim, host, port, signal) => this.#dial(claim, host, port, signal) }
     const sockets = new Set<net.Socket>()
     const server = net.createServer((socket) => {
       sockets.add(socket)
@@ -305,15 +315,22 @@ export class OfficeProxy {
     return { server, close }
   }
 
-  /** A connected socket to what `claim`'s grant lets `host:port` reach, or a `Refusal`, which its listeners hear. */
-  async #dial(claim: Claim, host: string, port: number): Promise<net.Socket | Refusal> {
-    const verdict = decide(claim.grant, host, port)
+  /** A connected socket to what `claim`'s grant, or the person its ask reaches, lets `host:port` reach, or a `Refusal`,
+   *  which its listeners hear unless the client hung up (`signal`) before the answer. */
+  async #dial(claim: Claim, host: string, port: number, signal: AbortSignal): Promise<net.Socket | Refusal> {
+    let verdict = decide(claim.grant, host, port)
     const blocked = (target: string, reason: Blocked["reason"], why: string) => {
       for (const listener of claim.listeners) listener({ target, reason })
       return new Refusal(why)
     }
     if (verdict.kind === "refuse") {
-      return verdict.target === null ? new Refusal(verdict.why) : blocked(verdict.target, "unlisted", verdict.why)
+      const { target, why } = verdict
+      if (target === null) return new Refusal(why)
+      if (claim.ask === undefined) return blocked(target, "unlisted", why)
+      const name = publicName(host)
+      const answer = name === null ? "unasked" : await this.#asked(claim.ask, name, signal)
+      if (answer !== "allowed") return signal.aborted ? new Refusal(why) : blocked(target, answer, why)
+      verdict = { kind: "resolve", name: name! }
     }
     let addresses: readonly string[]
     if (verdict.kind === "dial") {
@@ -331,6 +348,16 @@ export class OfficeProxy {
     }
     const connect = this.#options.connect ?? defaultConnect
     return connected(addresses, (address) => connect(address, port))
+  }
+
+  /** What `ask` answers for `name`; one that fails asked no one. */
+  async #asked(ask: AskHost, name: string, signal: AbortSignal): Promise<HostAnswer> {
+    try {
+      return await ask(name, signal)
+    } catch (error) {
+      this.#options.log(`office proxy: a host can't be asked about (${errorType(error)})`)
+      return "unasked"
+    }
   }
 
   /** Starts `session`'s namespace holder and waits for it to say it is ready; `NoRoute` if it doesn't. */

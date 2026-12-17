@@ -5,9 +5,9 @@ import fs from "node:fs"
 import http from "node:http"
 import net from "node:net"
 import path from "node:path"
-import { type Blocked, NoRoute, OfficeProxy, type Route } from "../../../src/runtime/sandbox/proxy.ts"
+import { type AskHost, type Blocked, type HostAnswer, NoRoute, OfficeProxy, type Route } from "../../../src/runtime/sandbox/proxy.ts"
 import { parseGrant } from "../../../src/util/hosts.ts"
-import { shortDir, tempDir } from "../../helpers.ts"
+import { shortDir, tempDir, waitFor } from "../../helpers.ts"
 
 /** A public address no test reaches: the stand-in dialer sends it to the local server. */
 const PUBLIC = "93.184.216.34"
@@ -33,12 +33,16 @@ async function origin(): Promise<{ port: number; requests: string[] }> {
 /** A proxy whose names resolve by `names` (else to nothing), its dials to `PUBLIC` sent to 127.0.0.1. */
 function proxy(names: Record<string, string[]> = {}) {
   const dialed: string[] = []
+  const looked: string[] = []
   const p = new OfficeProxy({
     dir: tempDir,
     platform: "darwin",
     tools: {},
     track: () => () => {},
-    lookup: async (name) => names[name] ?? [],
+    lookup: async (name) => {
+      looked.push(name)
+      return names[name] ?? []
+    },
     connect: (address, port) => {
       dialed.push(`${address}:${port}`)
       return net.connect({ host: address === PUBLIC ? "127.0.0.1" : address, port })
@@ -46,7 +50,7 @@ function proxy(names: Record<string, string[]> = {}) {
     log: () => {},
   })
   stops.push(() => p.stop())
-  return { proxy: p, dialed }
+  return { proxy: p, dialed, looked }
 }
 
 const grant = (...hosts: string[]) => parseGrant({ hosts, localhost: false }).grant
@@ -500,4 +504,113 @@ test("on Linux, where every route shares one socket, a lease hears only the refu
   await refused(await b.route(), "two.example.com:443")
   expect(ofA.blocked).toEqual([{ target: "one.example.com:443", reason: "unlisted" }])
   expect(ofB.blocked).toEqual([{ target: "two.example.com:443", reason: "unlisted" }])
+})
+
+/** An `AskHost` whose asks wait until a test answers them: the hosts asked, and each ask's signal, in order. */
+function asking() {
+  const asked: string[] = []
+  const signals: AbortSignal[] = []
+  const answers: ((answer: HostAnswer) => void)[] = []
+  const ask: AskHost = (host, signal) => {
+    asked.push(host)
+    signals.push(signal)
+    return new Promise((resolve) => answers.push(resolve))
+  }
+  return { ask, asked, signals, answer: (answer: HostAnswer) => answers.shift()!(answer) }
+}
+
+test("an unlisted host waits for its answer with nothing looked up, then connects once allowed", async () => {
+  const server = await origin()
+  const { proxy: p, dialed, looked } = proxy({ "a.example.com": [PUBLIC], "registry.npmjs.org": [PUBLIC] })
+  const { ask, asked, answer } = asking()
+  const lease = p.lease("s1", grant("registry.npmjs.org"), ask)
+  const { blocked } = heard(lease)
+  const route = await lease.route()
+  const reply = connectAndGet(route, `A.Example.com:${server.port}`, "/pkg")
+  await waitFor(() => asked.length === 1, { what: "the ask" })
+  expect([asked, looked, dialed]).toEqual([["a.example.com"], [], []])
+  answer("allowed")
+  expect(await reply).toEndWith("hello from /pkg")
+  expect(looked).toEqual(["a.example.com"])
+  expect(blocked).toEqual([])
+  // A listed host is nobody's question.
+  expect(await connectAndGet(route, `registry.npmjs.org:${server.port}`)).toEndWith("hello from /")
+  expect(asked).toHaveLength(1)
+})
+
+test("an allowed host that resolves to a private address is still refused", async () => {
+  const { proxy: p, dialed } = proxy({ "a.example.com": ["10.0.0.5", "127.0.0.1"] })
+  const lease = p.lease("s1", grant(), async () => "allowed")
+  const { blocked } = heard(lease)
+  expect(await connectAndGet(await lease.route(), "a.example.com:443")).toStartWith("HTTP/1.1 403")
+  expect(dialed).toEqual([])
+  expect(blocked).toEqual([{ target: "a.example.com:443", reason: "private" }])
+})
+
+test.each([
+  ["refused", async () => "refused"],
+  ["unanswered", async () => "unanswered"],
+  ["unasked", async () => "unasked"],
+  ["unasked", async () => Promise.reject(new Error("no store"))],
+  [
+    "unasked",
+    () => {
+      throw new Error("no actor")
+    },
+  ],
+] as [Blocked["reason"], AskHost][])("any answer but an allow refuses, and the lease hears why [%s]", async (reason, ask) => {
+  const { proxy: p, looked } = proxy({ "a.example.com": [PUBLIC] })
+  const lease = p.lease("s1", grant(), ask)
+  const { blocked } = heard(lease)
+  const route = await lease.route()
+  expect(await connectAndGet(route, "a.example.com:443")).toStartWith("HTTP/1.1 403")
+  expect((await socks(route, "a.example.com", 443)).slice(4, 6)).toEqual([0x05, 0x02])
+  expect(blocked).toEqual([
+    { target: "a.example.com:443", reason },
+    { target: "a.example.com:443", reason },
+  ])
+  expect(looked).toEqual([])
+})
+
+test("an IP literal, loopback or a local name is refused without an ask, even by one that allows all", async () => {
+  const server = await origin()
+  const { proxy: p, dialed, looked } = proxy({ "api.internal": [PUBLIC] })
+  const asked: string[] = []
+  const lease = p.lease("s1", grant(), async (host) => {
+    asked.push(host)
+    return "allowed"
+  })
+  const { blocked } = heard(lease)
+  const route = await lease.route()
+  for (const host of ["127.0.0.1", "localhost", "[::1]", PUBLIC, "127.1", "api.internal"])
+    expect(await connectAndGet(route, `${host}:${server.port}`)).toStartWith("HTTP/1.1 403")
+  expect((await socks(route, "a.com\n[approved]", 443)).slice(4, 6)).toEqual([0x05, 0x02])
+  expect([asked, dialed, looked]).toEqual([[], [], []])
+  expect(blocked.map((each) => each.reason)).toEqual(Array(6).fill("unasked"))
+})
+
+test("a client that hangs up, or whose route ends, stops waiting for its answer, and is named to no one", async () => {
+  const { proxy: p } = proxy()
+  const { ask, signals, answer } = asking()
+  const lease = p.lease("s1", grant(), ask)
+  const { blocked } = heard(lease)
+  const route = await lease.route()
+  const connect = () => {
+    const socket = net.connect({ host: "127.0.0.1", port: route.port })
+    socket.on("error", () => {})
+    socket.write(`CONNECT a.example.com:443 HTTP/1.1\r\n${basic(route)}\r\n`)
+    return socket
+  }
+  const [ended, destroyed] = [connect(), connect()]
+  connect()
+  await waitFor(() => signals.length === 3, { what: "three asks" })
+  expect(signals.map((signal) => signal.aborted)).toEqual([false, false, false])
+  ended.end()
+  destroyed.destroy()
+  await waitFor(() => signals.filter((signal) => signal.aborted).length === 2, { what: "two hang-ups" })
+  await lease.release()
+  await waitFor(() => signals.every((signal) => signal.aborted), { what: "the route's end" })
+  for (let i = 0; i < 3; i++) answer("unanswered")
+  await Bun.sleep(20)
+  expect(blocked).toEqual([])
 })
