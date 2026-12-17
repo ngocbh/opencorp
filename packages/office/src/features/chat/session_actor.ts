@@ -3388,6 +3388,10 @@ export class SessionActor implements LiveCalls {
       // Back at its turn, a chat has read what its run had. Its waits unknown (restore hasn't read them), it hasn't.
       if (!running && this.#chat !== null && (run !== null || this.#waits !== null) && this.#atTurn(session)) {
         this.#leftUnanswered(this.#pins.ceo)
+      } else if (!running && !paused && this.#hushed && this.#unstarted) {
+        // Esc gave up the reply of the run before too. A question it hadn't read is the next reply's.
+        const had = (id: string) => session.run_ids.some((run) => this.#ctx.transcript.hasRead(run, askKey(id)))
+        this.#leftUnanswered(this.#pins.ceo, had)
       }
       return true
     })
