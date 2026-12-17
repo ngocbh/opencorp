@@ -1408,6 +1408,22 @@ test("Esc right after a send, from a view with no id for it yet, stops the turn 
   expect(texts(o, sid, "user")).toEqual(["one", "two"])
 })
 
+test("a message sent right after Esc gets a reply of its own, though the worker that stops the one before is only starting", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "On two." }, { content: "never" })
+  const o = await chatOffice(fake)
+  // No worker is kept, so all three reach the new one before its run goes on: the first take finds them together.
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid, { keepMs: 0 })
+  await actor.start()
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the first worker's exit" })
+  expect(await Promise.all([actor.prompt("one"), actor.interrupt(), actor.prompt("two")])).toEqual(["turn", true, "queued"])
+  await waitFor(() => texts(o, sid).includes("On two.") && status(o, sid) === "idle", { what: "the second turn" })
+  expect(texts(o, sid)).toEqual(["[interrupted]", "On two."])
+  expect(texts(o, sid, "user")).toEqual(["one", "two"])
+  expect(fake.requests()).toHaveLength(1)
+})
+
 /** A session whose first reply ended, unseen, just before Esc from a view of it lands: a message queued during that
  *  reply has started the next turn, whose reply holds. Returns the actor, the session and the view's newest message. */
 async function turnEndedBeforeEsc(fake: Awaited<ReturnType<typeof fakeLlm>>) {
