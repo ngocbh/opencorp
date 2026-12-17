@@ -1488,6 +1488,25 @@ test("a chat on an older company's flows, whose choice names no provider, switch
   expect(JSON.stringify(fake.requests().at(-1)!.input).split("first-turn-text")).toHaveLength(2)
 })
 
+test("Esc as a reply is tried again on its connection's new login stops it: nothing is sent, and the next message is answered", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake)
+  fake.script({ content: "on one" }, { content: "on a new key" })
+  const s = await start(h)
+  expect(await tell(h, s.id, "a")).toBe("on one")
+  await rests(h, s.id)
+  await resave(h, fake)
+  await h.harness.prompt(s.id, "b")
+  await waitFor(() => OFFICE in (h.jobs.at(-1)!.rebind ?? {}) && running(h.registry, s.id), { what: "the try again" })
+  expect(status(h, s.id)).toBe("busy")
+  await h.harness.interrupt(s.id, { by: CEO })
+  await rests(h, s.id)
+  await Bun.sleep(300)
+  expect([texts(h, s.id), fake.requests().length]).toEqual([["on one", "[interrupted]"], 1])
+  expect(await tell(h, s.id, "c")).toBe("on a new key")
+  expect([h.store.getSession(s.id)!.run_ids.length, errors(h, s.id)]).toEqual([1, []])
+})
+
 test("a reply at work on an older company's flows when its connection becomes another provider's pauses; once Esc ends it, the chat goes on in a fresh run", async () => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { files: OLDER_CHAT_FILES })

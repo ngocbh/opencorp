@@ -3429,14 +3429,18 @@ test.each([
   const [first] = workers
   if (when === "taken") await esc(actor, first!, reply)
   first!.handlers.error(first!.worker, connectionFault(OFFICE))
-  if (when === "at the fault") await outcome(actor.interrupt())
+  // Esc before the worker's exit waits for what that brings.
+  const late = when === "at the fault" ? outcome(actor.interrupt()) : null
+  await actor.resettle()
   first!.handlers.exited(first!.worker, 1)
   await waitFor(() => workers.length === 2, { what: "the rebind" })
   workers[1]!.handlers.result(workers[1]!.worker, rebindRefused(old, "rebind.provider"))
-  if (when === "at the refusal") await outcome(actor.interrupt())
+  const later = when === "at the refusal" ? outcome(actor.interrupt()) : late
+  await actor.resettle()
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => workers.length === 3, { what: "the fresh run" })
   expect(workers[2]!.job).toMatchObject({ kind: "chat", seed: { cut } })
+  if (later !== null) expect(await later).toBe("true")
 })
 
 test("an Esc between a run's word that it can't go on and its worker's exit keeps the turn cut off", async () => {
@@ -3445,10 +3449,12 @@ test("an Esc between a run's word that it can't go on and its worker's exit keep
   await waitFor(() => workers.length === 2, { what: "the advance" })
   const refused = { type: "result", status: "not_resumed", run_id: old, error_type: "ResumeError" }
   workers[1]!.handlers.result(workers[1]!.worker, refused)
-  await outcome(actor.interrupt())
+  const pressed = outcome(actor.interrupt())
+  await actor.resettle()
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => workers.length === 3, { what: "the fresh run" })
   expect(workers[2]!.job).toMatchObject({ kind: "chat", seed: { cut: "keep" } })
+  expect(await pressed).toBe("true")
 })
 
 test.each([
