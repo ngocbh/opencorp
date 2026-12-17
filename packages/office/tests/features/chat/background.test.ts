@@ -922,8 +922,9 @@ test("Esc and the next message work when the hold's file can't be written or rem
   await actor.prompt("what happened?")
   await waitFor(() => texts(o, sid).includes("It built.") && status(o, sid) === "idle", { what: "the reply" })
   expect(notesRead(fake, 3)).toEqual(["shell 1: `make all` ended"])
+  // As Esc came, as it found nothing at work, and as the message came.
   const logged = o.logs.filter((line) => line.includes("the hold on its notes can't be recorded"))
-  expect(logged).toHaveLength(2)
+  expect(logged).toHaveLength(3)
   for (const line of logged) expect(line).not.toContain(o.office.paths.sessions)
 })
 

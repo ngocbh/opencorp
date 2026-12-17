@@ -83,11 +83,12 @@ export function writeTakenBack(folder: string, runId: string | null): void {
   replaceFile(folder, TAKEN_BACK, JSON.stringify({ run_id: runId }))
 }
 
-/** A message answered `queued` that no run has, since over the cost cap the chat's run was over, or couldn't be given
- *  it, and the fresh run that takes it waits for a raise, one the cap's cut took back from its run
- *  (`SessionActor`'s `#takenBack`) included: when it was sent, a time no other one has (`apart`), so
- *  the id it shows under is told by it (`heldId`), and its `send`, whose `key` tells whether a run has it since, and
- *  whose images are files of the run whose log is `from`. */
+/** A message that no run has: one answered `queued` over the cost cap, as the chat's run was over, or couldn't be given
+ *  it, and the fresh run that takes it waits for a raise, one the cap's cut took back from its run (`SessionActor`'s
+ *  `#takenBack`) included; or one, or a note, that a fresh run lacked of what it was to carry (`#restLeft`). It is when
+ *  it was sent, a time no other one has (`apart`), so the id it shows under is told by it (`heldId`), and its `send`,
+ *  whose `key` tells whether a run has it since, and whose images are files of the run whose log is `from`. One that
+ *  Esc `stopped` from being answered waits until a person speaks, whatever else the chat's run does. */
 const HeldSend = z.strictObject({
   at: z.string().min(1),
   inbox: z.string().min(1),
@@ -95,29 +96,35 @@ const HeldSend = z.strictObject({
   key: z.string().min(1),
   by: DeliveryBy.optional(),
   from: z.string().min(1),
+  stopped: z.boolean().optional(),
 })
 
-/** What waits for a fresh run held at the chat's cost cap: the messages no run has (`sends`), in the order they were
- *  sent, and `seed`, the fresh run `run_id`, held there or not (`hold`), that is still to get what it carries from run
- *  `from`, by its seed's `cut`, null when none is: one that stops before is replaced from `from` again, by the same
- *  `cut` unless Esc came since (`esc`), but one that has read some of it already is given the `rest` as it goes on.
+/** Fresh run `run_id`, still to get some of what it carries from run `from`, by its seed's `cut`. */
+// Not strict: an older office also wrote whether the fresh run had read some of it.
+const HeldSeed = z.object({
+  run_id: z.string().min(1),
+  from: z.string().min(1),
+  // Only a held one was recorded at first, with no `hold`.
+  hold: z.boolean().default(true),
+  cut: Seed.shape.cut.default("keep"),
+  esc: z.boolean().default(false),
+})
+export type HeldSeed = z.output<typeof HeldSeed>
+
+/** What waits for a chat's run: the messages no run has (`sends`), in the order they were sent, which a fresh run held
+ *  at the cost cap waits with, or which a fresh run still lacked as its worker died, and `seed`, the fresh run
+ *  `run_id`, held there or not (`hold`), that is still to get what it carries from run `from`, by its seed's `cut`,
+ *  null when none is: one that stops before it read any is replaced from `from` again, by the same `cut` unless Esc
+ *  came since (`esc`); what one that has read some lacks joins `sends`, or, while a log keeps that from being read, it
+ *  is one of `left`, whatever run took its place since.
  *  Once the chat `ended` over its cap with that fresh run held, which no run's end may say, its transcript shows what
  *  waited as never sent. `raised` says the cap was raised and what the raise starts hasn't run yet, so an office start
  *  goes on with it. `deleted` names, by their keys, those the cap's cut took back that their senders then took off
  *  `sends`: the run's log still says the cut has them. */
 const Held = z.strictObject({
   sends: z.array(HeldSend),
-  seed: z
-    .strictObject({
-      run_id: z.string().min(1),
-      from: z.string().min(1),
-      // Only a held one was recorded at first, with no `hold`.
-      hold: z.boolean().default(true),
-      cut: Seed.shape.cut.default("keep"),
-      rest: z.boolean().default(false),
-      esc: z.boolean().default(false),
-    })
-    .nullable(),
+  seed: HeldSeed.nullable(),
+  left: z.array(HeldSeed).default([]),
   ended: z.boolean().default(false),
   raised: z.boolean().default(false),
   deleted: z.array(z.string().min(1)).default([]),
@@ -130,7 +137,7 @@ const HELD = "held.json"
 
 /** A record of nothing that waits. */
 export function nothingHeld(): Held {
-  return { sends: [], seed: null, ended: false, raised: false, deleted: [] }
+  return { sends: [], seed: null, left: [], ended: false, raised: false, deleted: [] }
 }
 
 /** A session's `Held` file holds something else. */
@@ -187,7 +194,8 @@ export function setHeldAside(folder: string): string {
 /** Records in session folder `folder` what waits for a held fresh run; with nothing, removes the record. The actor is
  *  its only writer. */
 export function writeHeld(folder: string, held: Held): void {
-  if (held.sends.length + held.deleted.length === 0 && held.seed === null && !held.ended && !held.raised) {
+  const { sends, seed, left, deleted, ended, raised } = held
+  if (sends.length + left.length + deleted.length === 0 && seed === null && !ended && !raised) {
     fs.rmSync(path.join(folder, HELD), { force: true })
     return
   }
@@ -195,7 +203,7 @@ export function writeHeld(folder: string, held: Held): void {
   replaceFile(folder, HELD, JSON.stringify(held))
 }
 
-/** The file in a session's folder that says Esc holds its background notes. */
+/** The file in a session's folder that says Esc holds its background notes, and names an Esc its run may not know. */
 const NOTES_HELD = "notes_held.json"
 
 /** Whether Esc holds the chat's background notes until a person speaks, as session folder `folder` records it: unless
@@ -210,13 +218,27 @@ export function readNotesHeld(folder: string): boolean {
   }
 }
 
-/** Records in session folder `folder` whether Esc holds the chat's background notes, so an office stop ends no hold.
- *  The actor is its only writer. */
-export function writeNotesHeld(folder: string, held: boolean): void {
+/** An Esc that run `run_id` may not have heard of yet: who pressed it, the owner when null, and the id of the newest
+ *  message their view showed, if it said. */
+const UntoldEsc = z.object({ run_id: z.string().min(1), by: z.string().nullable(), seen: z.string().nullable() })
+export type UntoldEsc = z.infer<typeof UntoldEsc>
+
+/** The Esc recorded with the hold in session folder `folder` that its run may not have heard of; null when none is. */
+export function readUntoldEsc(folder: string): UntoldEsc | null {
+  try {
+    return UntoldEsc.parse(JSON.parse(fs.readFileSync(path.join(folder, NOTES_HELD), "utf8")).esc)
+  } catch {
+    return null
+  }
+}
+
+/** Records in session folder `folder` whether Esc holds the chat's background notes, so an office stop ends no hold,
+ *  with that Esc while its run may not have heard of it (`esc`). The actor is its only writer. */
+export function writeNotesHeld(folder: string, held: boolean, esc: UntoldEsc | null = null): void {
   if (!held) {
     fs.rmSync(path.join(folder, NOTES_HELD), { force: true })
     return
   }
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
-  replaceFile(folder, NOTES_HELD, JSON.stringify({ held }))
+  replaceFile(folder, NOTES_HELD, JSON.stringify({ held, esc }))
 }

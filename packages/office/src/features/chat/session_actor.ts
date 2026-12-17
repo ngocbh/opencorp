@@ -95,6 +95,7 @@ import {
 import { RunMedia, type Stored } from "../../runtime/worker/media.ts"
 import { RegistryClosed, type Worker, workerEnv } from "../../runtime/worker/spawn.ts"
 import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
+import { dueSends } from "../../runtime/worker/unread_sends.ts"
 import {
   BadConnectionName,
   type CapPrices,
@@ -141,6 +142,7 @@ import {
   apart,
   type Held,
   HeldDamaged,
+  type HeldSeed,
   type HeldSend,
   type Move,
   nothingHeld,
@@ -148,8 +150,10 @@ import {
   readMoves,
   readNotesHeld,
   readTakenBack,
+  readUntoldEsc,
   sameMove,
   setHeldAside,
+  type UntoldEsc,
   withCut,
   writeHeld,
   writeMoves,
@@ -208,7 +212,7 @@ export interface ActorContext {
   readonly transcript: Pick<
     Transcript,
     | "forget" | "unread" | "sentMessage" | "send" | "sends" | "withdrawn" | "keyed" | "shown" | "takes" | "messages"
-    | "unsent" | "waiting"
+    | "unsent" | "waiting" | "copies"
   >
   /** The office's live relay, fed each worker's live frames; the actor's `calls` reads it. */
   readonly live: Pick<LiveRelay, "frame" | "detach" | "calls" | "forget" | "unreadShown">
@@ -391,13 +395,13 @@ export function notSentWhy(
   const end = store.getRun(runId)?.endReason
   if (held.ended || end === ENDED_OVER_CAP) return "the chat ended over its cost cap"
   // The record couldn't be written at the end, or the fresh run couldn't start.
-  return held.sends.length > 0 || end === COULDNT_START ? "the chat ended first" : null
+  return held.sends.length + held.left.length > 0 || end === COULDNT_START ? "the chat ended first" : null
 }
 
 /** `runIds`, a session's runs, without the fresh run that never got what it was to carry (`Held.seed`) and any before
- *  it that didn't either: the run it is `from` holds that. One that has read some of it counts. */
+ *  it that didn't either: the run it is `from` holds that. */
 function carried(runIds: string[], { seed }: Held): string[] {
-  if (seed === null || seed.rest) return runIds
+  if (seed === null) return runIds
   const [from, last] = [runIds.indexOf(seed.from), runIds.indexOf(seed.run_id)]
   return runIds.filter((_, n) => n <= from || n > last)
 }
@@ -682,8 +686,6 @@ class WorkerRun {
   seed: Seed | null = null
   /** Whether it is still to get some of what it carries from the run it replaces (`seed`). */
   unseeded = false
-  /** Whether Esc held back some of what its run carries, which it goes on without (`#restOf`). */
-  lacks = false
   /** Whether its worker exited (its handler ran), maybe before the actor's exit job did. */
   exited = false
   /** Whether its worker parked after its run call (its handler ran), maybe before the actor's park job did. */
@@ -781,8 +783,8 @@ export class SessionActor implements LiveCalls {
   #needsAdvance = false
   /** Whether the cap was raised and what that starts hasn't run yet, as the record says (`Held.raised`). */
   #raised = false
-  /** Whether the messages recorded for a held fresh run couldn't be read at the start (`#heldAgain`): the next run call
-   *  reads them again. */
+  /** Whether recorded messages (`Held.sends`) may still have to join `#next` (`#takeHeld`): the record wasn't or
+   *  couldn't be read since the start, a fresh run left some (`#restLeft`), read or not, or Esc holds them back. */
   #heldUnread = false
   /** Whether a worker accepted a message after its `result`, or in a job that only delivers: the next worker's take
    *  will read it. */
@@ -879,6 +881,8 @@ export class SessionActor implements LiveCalls {
   #hushed = false
   /** The last Esc's interrupts (`#escTold`); null when it sent none, or came before this office started. */
   #escs: readonly Pending[] | null = null
+  /** The last Esc while the run may not have heard of it: the next run call takes it along (`#takeEsc`). */
+  #untoldEsc: UntoldEsc | null = null
   /** The message that shows each background call's end, by the call's handle (`#showNote`). */
   readonly #endsShown = new Map<string, string>()
   /** The keys of the people's sends the cap's cut took back that went back to the run (`#takenBack`). */
@@ -1713,7 +1717,8 @@ export class SessionActor implements LiveCalls {
   ): Promise<boolean> {
     // At once: behind a raise at work, the office could stop before its turn, and answer at its next start.
     this.#setRaised(false)
-    const pendings = await this.#command(async () => {
+    let esc: UntoldEsc | null = null
+    const given = this.#command(async () => {
       const session = this.#session()
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
         throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`)
@@ -1736,10 +1741,24 @@ export class SessionActor implements LiveCalls {
         // before the interrupt goes, so none unread starts the next turn. A thread's may never get one, so its notes
         // go on.
         this.#hushed = true
+        this.#untoldEsc = esc = { run_id: this.#runId, by, seen }
         this.#recordHold()
         this.#escs = null
-        // Nor may the run that takes the place of one still to get what it carries answer that by itself.
-        if (this.#held().seed !== null) this.#recordHeld(({ seed }) => ({ seed: seed && { ...seed, esc: true } }))
+        // Nor may the run that takes the place of one still to get what it carries answer that by itself. The same goes
+        // for recorded messages on their way to a run, which an office stop may keep from it; over the cap none is, and
+        // a raise sends them.
+        const held = this.#held()
+        const stops = held.sends.length > 0 && !this.#capped()
+        if (held.seed !== null || stops) {
+          this.#recordHeld(({ seed, sends }) => ({
+            seed: seed && { ...seed, esc: true },
+            sends: stops ? sends.map((send) => ({ ...send, stopped: true })) : sends,
+          }))
+        }
+        if (stops) {
+          this.#heldUnread = true
+          this.#takeHeld()
+        }
         // Nor does what a raise ahead of it in the queue was starting go on at the next office start.
         this.#setRaised(false)
         this.#syncHold()
@@ -1754,15 +1773,54 @@ export class SessionActor implements LiveCalls {
       if (!running && !this.#agentWaits() && !this.#cutShort) return []
       return await this.#stopTurn(session, by, seen)
     })
-    await Promise.all(pendings.map((p) => p.answer))
-    return pendings.length > 0
+    try {
+      const pendings = await given
+      await Promise.all(pendings.map((p) => p.answer))
+      return pendings.length > 0
+    } finally {
+      // Refused, it is the presser's to press again: the reply goes on.
+      this.#escHeard(esc)
+    }
   }
 
-  /** Sends Esc's interrupts of the turn at work, on each of `#escInboxes`, as `by` (the owner when null), fenced by
-   *  `seen` (`#fence`); returns them. The next turn may start in the run call that takes them, so a chat whose
-   *  connection was removed moves to the default first. */
+  /** The run heard of Esc `esc`, it was refused, or no turn was at work: it goes to the run no more. An office that
+   *  stops answers its interrupts too, and leaves it recorded for the next one. */
+  #escHeard(esc: UntoldEsc | null): void {
+    if (esc === null || this.#untoldEsc !== esc || this.#closed) return
+    this.#untoldEsc = null
+    this.#recordHold()
+  }
+
+  /** Whether an Esc that the run may not have heard of has a turn of `session`'s to stop, at work or not known to have
+   *  ended. No worker runs now. */
+  #escWaits(session: SessionRecord): boolean {
+    if (this.#untoldEsc === null || this.#untoldEsc.run_id !== this.#runId || this.#ending) return false
+    return this.#waits === null || this.#midReply(session)
+  }
+
+  /** Puts an Esc that waits since the office before was killed (`#escWaits`) ahead of `given`, what a run call of
+   *  `session` starts with, unless its interrupts are there. Yian leaves alone a turn already stopped, and
+   *  one begun after what the Esc's view showed. */
+  async #takeEsc(session: SessionRecord, given: Pending[]): Promise<void> {
+    const esc = this.#untoldEsc
+    if (esc === null || !this.#escWaits(session) || given.some((p) => p.delivery.op === "interrupt")) return
+    const escs = await this.#escsOf(session, esc.by, esc.seen)
+    given.unshift(...escs)
+    void Promise.all(escs.map((p) => p.answer)).then(() => this.#escHeard(esc), () => {})
+  }
+
+  /** Sends Esc's interrupts of the turn at work (`#escsOf`); returns them. The next turn may start in the run call that
+   *  takes them, so a chat whose connection was removed moves to the default first. */
   async #stopTurn(session: SessionRecord, by: string | null, seen: string | null = null): Promise<Pending[]> {
     if (!this.#thread) await this.#leaveRemoved()
+    const escs = await this.#escsOf(session, by, seen)
+    await this.#deliverAll(escs)
+    return escs
+  }
+
+  /** Esc's interrupts of the turn at work, on each of `#escInboxes`, as `by` (the owner when null), fenced by `seen`
+   *  (`#fence`). */
+  async #escsOf(session: SessionRecord, by: string | null, seen: string | null): Promise<Pending[]> {
     const inboxes = await this.#escInboxes(session)
     // Who pressed it, the owner when no one is named, as a message is theirs: the turn their own send started counts
     // as seen.
@@ -1773,7 +1831,6 @@ export class SessionActor implements LiveCalls {
     )
     this.#interrupt = escs.at(-1)!
     this.#escs = escs
-    await this.#deliverAll(escs)
     return escs
   }
 
@@ -2077,9 +2134,9 @@ export class SessionActor implements LiveCalls {
     const at = messageId.lastIndexOf(":")
     const [runId, digits] = [messageId.slice(0, at), messageId.slice(at + 1)]
     const seq = /^[0-9]{1,15}$/.test(digits) ? Number(digits) : 0
-    const { seed } = this.#held()
+    const { seed, left } = this.#held()
     const shown = [shownRuns(this.#ctx.store, this.#ctx.paths.runs, session, nothingHeld()).at(-1)]
-    if (seed !== null) shown.push(seed.from)
+    for (const run of [...left, ...(seed === null ? [] : [seed])]) shown.push(run.from)
     const send = at > 0 && shown.includes(runId) && seq > 0 ? this.#ctx.transcript.send(runId, seq) : null
     if (send === null || send.by !== by) throw noSuchSend()
     if (send.state === "read") throw alreadyRead()
@@ -2089,15 +2146,17 @@ export class SessionActor implements LiveCalls {
     return found
   }
 
-  /** The message recorded for a held fresh run (`#hold`) that `messageId` names, `by`'s. Refused `404 not_found` when
-   *  the record has none of `by`'s by that id, nor had one a run took off it (`#heldTaken`), and `409 already_read`
-   *  when a run has it, though the office never heard so, or is being given it. */
+  /** The recorded message (`Held.sends`) that `messageId` names, `by`'s. Refused `404 not_found` when the record has
+   *  none of `by`'s by that id, nor had one a run took off it (`#heldTaken`), and `409 already_read` when a run has it,
+   *  though the office never heard so, or is being given it. */
   #ownHeld(messageId: string, by: string): HeldSend {
-    if (this.#heldUnread) this.#next.unshift(...this.#heldAgain())
+    this.#takeHeld()
     const send = this.#held().sends.find((held) => heldId(held) === messageId) ?? this.#heldTaken.get(messageId)
-    if (send === undefined || send.by?.name !== by) throw noSuchSend()
+    if (send?.by?.kind !== "user" || send.by.name !== by) throw noSuchSend()
     const waits = this.#ctx.transcript.waiting(this.sessionId, this.#session().run_ids, [send]).length > 0
-    if (!waits || !this.#next.some((p) => isSendOf(p, send))) throw alreadyRead()
+    // One that Esc holds back waits in the record alone.
+    const back = this.#heldBack(send) && !this.#run?.given.some((p) => isSendOf(p, send))
+    if (!waits || !(back || this.#next.some((p) => isSendOf(p, send)))) throw alreadyRead()
     return send
   }
 
@@ -2416,6 +2475,7 @@ export class SessionActor implements LiveCalls {
    *  `sending` to the run, if any. */
   #unhush({ sending = false }: { sending?: boolean } = {}): void {
     this.#hushed = false
+    this.#untoldEsc = null
     this.#recordHold()
     this.#syncHold({ parked: !sending })
   }
@@ -2424,7 +2484,7 @@ export class SessionActor implements LiveCalls {
    *  can't be written or removed is logged, and the hold is right until the office restarts. */
   #recordHold(): void {
     try {
-      writeNotesHeld(this.#ctx.paths.sessionDir(this.sessionId), this.#hushed)
+      writeNotesHeld(this.#ctx.paths.sessionDir(this.sessionId), this.#hushed, this.#untoldEsc)
     } catch (error) {
       this.#log(`session ${this.sessionId}: the hold on its notes can't be recorded (${errorName(error)})`)
     }
@@ -2565,6 +2625,7 @@ export class SessionActor implements LiveCalls {
     // End's interrupt goes first, ahead of the messages waiting for the run too, so a reply one of them would start
     // stops before its model call; then what the cap's cut took back, then the messages held since, which End refuses,
     // and the close, whose take reads them all unanswered. A running worker takes each as it is given.
+    this.#takeHeld()
     const held = this.#next.splice(0)
     let spawn = false
     for (const op of ops.filter((op) => op.op === "interrupt")) spawn = (await this.#give(new Pending(op))) || spawn
@@ -2606,7 +2667,8 @@ export class SessionActor implements LiveCalls {
    * fresh run still to get some of what it carries (`Held.seed`) is replaced the same way, or, once it has read some,
    * advanced to get the rest; but when Esc came since the last person's message, all that waits for the next one. A
    * waiting run's questions are reconciled and it sleeps, its timer armed, unless it can wake now. Over the cost cap
-   * any run sleeps. Any other run is advanced, and an ending session ended again. A spec refused for its folder
+   * any run sleeps. Any other run is advanced, and an ending session ended again. An Esc the run may not have heard of
+   * goes with its run call (`#takeEsc`), so the turn it was to stop stays stopped. A spec refused for its folder
    * (missing or unsafe) leaves a session that isn't ending asleep, a waiting run's timer armed and its questions
    * reconciled by the first spec built; the next message checks the folder again. Any other failure is logged by its
    * type and fails the session, unless the office stops. Does nothing a second time, or once a worker runs or the
@@ -2623,13 +2685,16 @@ export class SessionActor implements LiveCalls {
       this.#restoring = true
       // An Esc's hold outlasts the office: nothing the restore starts answers a note before a person speaks. A thread,
       // which may never hear from one, has none.
-      this.#hushed = !this.#thread && readNotesHeld(this.#ctx.paths.sessionDir(this.sessionId))
+      const folder = this.#ctx.paths.sessionDir(this.sessionId)
+      this.#hushed = !this.#thread && readNotesHeld(folder)
+      this.#untoldEsc = this.#hushed ? readUntoldEsc(folder) : null
       try {
         // So an end here clears it.
         this.#raised = this.#held().raised
         // Ahead of any run call, which takes them along.
-        const held = this.#heldAgain()
-        this.#next.push(...held)
+        this.#heldUnread = true
+        await this.#retryLeft()
+        this.#takeHeld()
         await this.#restore()
         // A start queued, or queued again here, asks for its slot within the restore, so the starts keep their order.
         if (this.#unadmitted) await this.#admit()
@@ -2640,7 +2705,7 @@ export class SessionActor implements LiveCalls {
         const cut = this.#takenBackRun() ?? (this.#capped() ? this.#runId : null)
         if (cut !== null && !this.#finished) await this.#takenBack(cut)
         // Under the cap they wait for the raise below, or, after Esc or a start that failed, for the next message.
-        if (held.length > 0 && (this.#ending || this.#capped()) && !this.#finished && this.#run === null) {
+        if (this.#next.length > 0 && (this.#ending || this.#capped()) && !this.#finished && this.#run === null) {
           await this.#spawnQuietly("advance")
         }
         // The office stopped at a raise before what that starts had run: it starts now, as the raise would have it.
@@ -2699,10 +2764,11 @@ export class SessionActor implements LiveCalls {
       return
     }
     const { seed } = this.#held()
-    // One that has read some of what it was to carry goes on, and is given the rest.
-    const rest = seed?.run_id === runId && this.#ctx.transcript.takes(runId).length > 0
-    if (rest) this.#restLeft()
-    else if (seed?.run_id === runId) {
+    if (seed?.run_id === runId && this.#ctx.transcript.takes(runId).length > 0) {
+      // One that has read some of what it was to carry goes on, and is given the rest.
+      await this.#restLeft()
+      this.#takeHeld()
+    } else if (seed?.run_id === runId) {
       // The fresh run never got all it was to carry: another takes its place (`#seed`) now, or for one begun over the
       // cap once that is raised (`restore`), or, after an Esc too, at the next message.
       this.#unresumable = { why: WORKER_REPLACED, finished: null }
@@ -2785,9 +2851,11 @@ export class SessionActor implements LiveCalls {
       const unread = this.#unreadAnswers([]).length > 0
       // A background call the office's stop let go: the advance re-attaches it, or takes its end.
       const loose = inspection.background.some((call) => call.state === "open" && !call.live)
-      if (!ending && (capped || (!inspection.ready && !unread && !loose && (!rest || this.#hushed)))) {
-        // Over the cap, the answer, or what the run still lacks, goes with the advance a raise starts.
-        if (unread || rest) this.#needsAdvance = true
+      // A message no run has, as the office stopped with it on its way: it goes to this one now.
+      const waits = this.#escWaits(session) || (!this.#hushed && this.#next.length > 0)
+      if (!ending && (capped || (!inspection.ready && !unread && !loose && !waits))) {
+        // Over the cap the answer goes with the advance a raise starts.
+        if (unread) this.#needsAdvance = true
         this.#arm(this.#waits ?? [])
         await this.#threadAtRest()
         return
@@ -2956,10 +3024,10 @@ export class SessionActor implements LiveCalls {
       await this.#admitQuietly()
       return
     }
+    this.#takeHeld()
     const waits = this.#waits
     const held =
       this.#needsAdvance ||
-      this.#heldUnread ||
       this.#next.length > 0 ||
       waits === null ||
       waits.some((wait) => wait.settled) ||
@@ -3592,8 +3660,8 @@ export class SessionActor implements LiveCalls {
       seed = null,
     }: { plain?: boolean; replace?: Fresh | null; seed?: Seed | null } = {},
   ): Promise<boolean> {
-    // Sent before the office started, so ahead of what came since.
-    if (this.#heldUnread) this.#next.unshift(...this.#heldAgain())
+    if (this.#heldUnread) await this.#retryLeft()
+    this.#takeHeld()
     // A run restore found ended or unreadable, or a chat's that never started, takes nothing: its fresh run goes as a
     // `replace`, held over the cap.
     if (kind === "advance") {
@@ -3707,13 +3775,13 @@ export class SessionActor implements LiveCalls {
           this.#endClosed = { runId: this.#runId!, inboxes: new Set(ends) }
         }
       } else if (kind === "advance") {
+        await this.#takeEsc(session, pendings)
         pendings.unshift(...this.#storedAnswers(pendings))
         // First, so a turn the job's deliveries start runs on the session's connection and model.
         const hash = (await this.#choiceOf(session)) === "connection" ? configHash(chosen) : null
         // A run that stays on a connection that is gone isn't told of the default its worker starts on.
         const tell = name === own ? this.#modelTell(run.runId, this.#choiceFor(name, chosen), provider.id, hash) : null
         if (tell !== null) pendings.unshift(tell)
-        seed ??= await this.#restOf(run)
       }
       const runId = run.runId
       later = pendings.splice(withinBytes(pendings, this.#ctx.startBytes ?? START_BYTES))
@@ -3777,8 +3845,7 @@ export class SessionActor implements LiveCalls {
         run.unseeded = true
         const { log, hold, cut } = seed
         const from = path.basename(path.dirname(log))
-        const rest = run.kind === "advance"
-        this.#recordHeld(() => ({ seed: { run_id: runId, from, hold, cut, rest, esc: false } }))
+        this.#recordHeld(() => ({ seed: { run_id: runId, from, hold, cut, esc: false } }))
       }
       run.worker = await this.#launch(job, handlers, provider.env)
       // Only now: a spawn that fails leaves it for the next worker's take.
@@ -4272,19 +4339,6 @@ export class SessionActor implements LiveCalls {
     return { log: this.#logOf(runId), env, cancel: true, hold, cut }
   }
 
-  /** The seed the advance `run` takes when its run's worker died before the run had all it was to carry, but after it
-   *  read some of it (`Held.seed`'s `rest`): its worker then gives it what its log doesn't have. Else null, also when
-   *  Esc came since the last person's message, unless the chat ends: the run lacks it until the next one
-   *  (`WorkerRun.lacks`). */
-  async #restOf(run: WorkerRun): Promise<Seed | null> {
-    const { seed } = this.#thread ? nothingHeld() : this.#held()
-    if (seed?.run_id !== run.runId || !seed.rest) return null
-    run.lacks = this.#hushed && !this.#ending
-    if (run.lacks) return null
-    const { from, cut } = seed
-    return { log: this.#logOf(from), env: await this.#seedEnv(from), cancel: false, hold: false, cut }
-  }
-
   /** The env a worker reads run `runId`'s log with: the office's allowed one and that run's connection's. */
   async #seedEnv(runId: string): Promise<Record<string, string>> {
     return { ...workerEnv(this.#ctx.environ), ...((await this.#ranProvider(runId))?.env ?? {}) }
@@ -4530,11 +4584,25 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** At restore, or as an ended session starts again, the messages recorded for a held fresh run (`#hold`) that no
-   *  run of the session has, by their keys in its runs' logs from the one each waited behind on, as they waited.
-   *  Those a run has, read or taken back since, leave the record. One that may be in a log that can't be read stays:
-   *  the run it goes to takes a key it has once, so it is read twice only if a run of such a log had read it. None
-   *  when the record can't be read now, logged: the next run call tries again. */
+  /** Whether Esc holds recorded message `send` back: until a person speaks, or the chat ends. */
+  #heldBack(send: HeldSend): boolean {
+    return send.stopped === true && this.#hushed && !this.#ending
+  }
+
+  /** Puts the recorded messages that still have to go to a run (`#heldAgain`) in front of `#next`: they were sent
+   *  before what came since. Those Esc holds back (`#heldBack`) leave it, and wait in the record alone. */
+  #takeHeld(): void {
+    if (!this.#heldUnread) return
+    const again = this.#heldAgain()
+    const back = this.#held().sends.filter((send) => this.#heldBack(send))
+    this.#next = [...again, ...this.#next.filter((p) => !back.some((send) => isSendOf(p, send)))]
+  }
+
+  /** The recorded messages (`Held.sends`) that no run of the session has, by their keys in its runs' logs from the one
+   *  each waited behind on, as they waited, but those that go to a run already and those Esc holds back (`#heldBack`),
+   *  which a later run call takes. Those a run has, read or taken back since, leave the record. One that may be in a
+   *  log that can't be read stays: the run it goes to takes a key it has once, so it is read twice only if a run of
+   *  such a log had read it. None when the record can't be read now, logged: the next run call tries again. */
   #heldAgain(): Pending[] {
     const session = this.#ctx.store.getSession(this.sessionId)
     if (session === undefined || !LIVE.includes(session.status)) return []
@@ -4546,8 +4614,7 @@ export class SessionActor implements LiveCalls {
       this.#log(`session ${this.sessionId}: the messages that wait can't be read now (${errorKind(error)})`)
       return []
     }
-    this.#heldUnread = false
-    const { sends, ended } = held
+    const { sends, left, ended } = held
     if (ended) this.#recordHeld(() => ({ ended: false }))
     const has = this.#taker(session)
     const waiting = sends.filter(({ key, from }) => !has(path.basename(path.dirname(from)), key))
@@ -4558,7 +4625,10 @@ export class SessionActor implements LiveCalls {
       if (waiting.includes(send)) this.#publishHeld(send)
       else this.#publishRemoved(heldId(send))
     }
-    return waiting.map(({ at: _at, ...send }) => {
+    this.#heldUnread = left.length > 0 || waiting.some((send) => this.#heldBack(send))
+    const going = [...this.#next, ...(this.#run?.given ?? [])]
+    const due = waiting.filter((send) => !this.#heldBack(send) && !going.some((p) => isSendOf(p, send)))
+    return due.map(({ at: _at, stopped: _stopped, ...send }) => {
       const p = new Pending({ id: newId(), op: "send", ...send })
       p.early = true
       p.resolve("queued")
@@ -4644,7 +4714,7 @@ export class SessionActor implements LiveCalls {
       if (from === undefined || newest === undefined || from === newest) return told
       const lost = store.getRun(from)?.endReason === COULDNT_RESUME
       if (!lost && transcript.sends(from) === "unread") {
-        told.seed = { run_id: newest, from, hold: true, cut: "keep", rest: false, esc: false }
+        told.seed = { run_id: newest, from, hold: true, cut: "keep", esc: false }
       }
     } catch (error) {
       this.#log(`session ${this.sessionId}: its runs can't tell what waits (${errorKind(error)})`)
@@ -5533,17 +5603,21 @@ export class SessionActor implements LiveCalls {
 
   /**
    * The fresh run `runId` took over send `from` of the run it replaced, `run_id`, as its send `seq` (null when it
-   * couldn't), as a `message_moved` event's `data` says: clients drop the old copy and get the fresh run's, as its log
-   * shows it, unread until the run reads it, when the live relay publishes it again. A `run_id` that isn't one of the
-   * session's runs is ignored, so a worker can't hide another run's message.
+   * couldn't), as a `message_moved` event's `data` says: clients drop the old copy, and that of any fresh run between
+   * them, which died before it read it, and get the fresh run's, as its log shows it, unread until the run reads it,
+   * when the live relay publishes it again. A `run_id` that isn't one of the session's runs is ignored, so a worker
+   * can't hide another run's message.
    */
   #moved(runId: string, data: Record<string, unknown>): void {
     const { run_id: replaced, from, seq } = data
     if (typeof replaced !== "string" || !Number.isSafeInteger(from)) return
-    if (!this.#session().run_ids.includes(replaced)) return
+    const { run_ids: runIds } = this.#session()
+    if (!runIds.includes(replaced)) return
     this.#publishRemoved(messageId(replaced, from as number))
-    if (!Number.isSafeInteger(seq)) return
     try {
+      const between = runIds.slice(runIds.indexOf(replaced) + 1, runIds.indexOf(runId))
+      for (const id of this.#ctx.transcript.copies(between, replaced, from as number)) this.#publishRemoved(id)
+      if (!Number.isSafeInteger(seq)) return
       const message = this.#ctx.transcript.sentMessage(this.sessionId, runId, seq as number)
       if (message === null) return
       if (message.unread) this.#ctx.live.unreadShown(runId, message.id)
@@ -5638,9 +5712,8 @@ export class SessionActor implements LiveCalls {
   /** `run`'s run call ended, its worker gone or parked: as `#exited` says. */
   async #callEnded(run: WorkerRun): Promise<void> {
     this.#run = null
-    // The worker of a fresh run that started gave it all it was to carry before its outcome. One that only gives a run
-    // the rest may fail before it does, and says once it has.
-    if (run.outcome !== null && run.kind === "chat" && this.#ranStarted(run.runId)) this.#seedGiven(run)
+    // Its first reply may fail before it has all it was to carry. Of a finished session the transcript shows the rest.
+    if (run.outcome !== null && run.unseeded && !this.#finished && this.#ranStarted(run.runId)) await this.#restLeft()
     const session = this.#ctx.store.getSession(this.sessionId)
     if (session !== undefined) void this.#ctx.hooks.notify("callEnded", session)
     // Nobody is left to read what these calls return, finished or not: a Codex or Claude Code turn the employee
@@ -5960,11 +6033,11 @@ export class SessionActor implements LiveCalls {
   /**
    * `run`'s worker ended with a `waiting` result, whose waits are `#waits`. What it never answered (but an
    * `interrupt`) and what it refused `not_started` go to the next worker, which is spawned when there is any, when
-   * `#next` holds some, when a stored answer no spawn sent again waits (`#unreadAnswers`, `#resent`), or when a
-   * delivery came after the result (`readvance`), or when a person has spoken since Esc held back what the run still
-   * lacks (`WorkerRun.lacks`). A settled wait alone is advanced too, but not again when the last spawn was such a plain
-   * re-advance and the run still waits on the same calls, each as settled as before: it made no progress, so it waits
-   * for the next command. With no worker started, the timer waits for the earliest deadline. Over the cost cap, unless
+   * `#next` holds some, such as what Esc held back until a person spoke (`#takeHeld`), when a stored answer no spawn
+   * sent again waits (`#unreadAnswers`, `#resent`), or when a delivery came after the result (`readvance`). A settled
+   * wait alone is advanced too, but not again when the last spawn was such a plain re-advance and the run still waits
+   * on the same calls, each as settled as before: it made no progress, so it waits for the next command. With no
+   * worker started, the timer waits for the earliest deadline. Over the cost cap, unless
    * ending, only deliveries are taken to the run, and the advance waits for a raise; an advance the cap held back is
    * spawned once it is raised. An ending session over the cap with a settled wait other than its turn's ends
    * `ENDED_OVER_CAP`.
@@ -5979,12 +6052,12 @@ export class SessionActor implements LiveCalls {
     }
     const from = this.#readvancedFrom
     this.#carry(run)
+    this.#takeHeld()
     // Armed before the spawn, which disarms it once its worker starts: a spawn that fails leaves the timer.
     this.#arm(waits)
     if (this.#ending) this.#closeTurnInboxes(run.runId, waits)
     // An answer no reply settled yet, sent again once: a reply that failed leaves it for the next spawn.
     const resend = this.#unreadAnswers(this.#next).some((q) => !this.#resent.has(q.id))
-    if (run.lacks && !this.#hushed) this.#needsAdvance = true
     if (!this.#ending && this.#capped()) {
       if (readvance || resend || waits.some((wait) => wait.settled)) this.#needsAdvance = true
       if (this.#next.length > 0) await this.#spawnQuietly("advance")
@@ -6150,6 +6223,7 @@ export class SessionActor implements LiveCalls {
     const what = staticPathOf(id) === chat.summarizer ? "Summarizing the older messages" : "The reply"
     this.#keptOf = outcome.left_out ? null : run.runId
     this.#carryFresh(run)
+    this.#takeHeld()
     this.#notice(`${what} failed (${reason}). ${this.#afterFailure(run, outcome)}${hint}`)
     this.#deaths = 0
     try {
@@ -6165,9 +6239,11 @@ export class SessionActor implements LiveCalls {
   }
 
   /** What becomes of the messages of `run`'s failed reply (its result `outcome`), as its worker read it from the log
-   *  the fresh run is seeded from (`left_out`); a message that still waits there, or in `#next`, goes to that run. */
+   *  the fresh run is seeded from (`left_out`); a message that still waits there, or in `#next`, goes to that run, and
+   *  one that Esc holds back (`#heldBack`) goes with the next message. */
   #afterFailure(run: WorkerRun, outcome: Frame): string {
     let waits = this.#next.some(({ delivery }) => delivery.op === "send" && !actionOnly(delivery.event as RunMessage))
+    const back = this.#held().sends.some((send) => this.#heldBack(send) && !actionOnly(send.event as RunMessage))
     try {
       waits ||= this.#ctx.transcript.sends(run.runId) === "unread"
     } catch (error) {
@@ -6180,16 +6256,17 @@ export class SessionActor implements LiveCalls {
         ? `Your message is kept, and the next one tries again ${then}.`
         : `Your message is kept: send any message, such as "go on", to try again${capped ? ` ${then}` : ""}.`
     }
+    const tried = waits ? then : back ? "with your next message" : null
     const after = outcome.left_out === "tries" ? "after three failed tries, " : ""
     const results = (outcome.left_out_results ?? null) as LeftOutResults | null
     if (results?.alone) {
       const said = sentence(`${after}${saidOfResults(results)}`)
-      return waits ? `${said} What still waited is tried ${then}.` : said
+      return tried === null ? said : `${said} What still waited is tried ${tried}.`
     }
     const left = sentence(`${after}what you sent since the last reply was left out`)
-    const said = waits
-      ? `${left}, except what still waited: that is tried ${then}.`
-      : `${left}: change it, or send it again.`
+    const said = tried === null
+      ? `${left}: change it, or send it again.`
+      : `${left}, except what still waited: that is tried ${tried}.`
     return results === null ? said : `${said} ${sentence(saidOfResults(results))}`
   }
 
@@ -6232,10 +6309,63 @@ export class SessionActor implements LiveCalls {
     return store.getRun(runId)?.connection ?? store.getSession(this.sessionId)?.connection ?? OFFICE
   }
 
-  /** The fresh run `Held.seed` names has read some of what it carries, and may lack more: its next advance gives it the
-   *  rest (`#restOf`), and no other run takes its place. */
-  #restLeft(): void {
-    this.#recordHeld(({ seed }) => ({ seed: seed && { ...seed, rest: true } }))
+  /** The fresh run `Held.seed` names, whose worker is gone, has read some of what it was to carry, so no other run
+   *  takes its place: what it lacks (`dueSends`) is recorded with the messages no run has, ahead of those sent since,
+   *  for a run call to take along (`#takeHeld`), or, since an Esc, for the next message, and shows as one of them. One
+   *  write does both, so an office stop neither loses one nor has it sent twice; each waits behind that run, its images
+   *  copied there, as the run it came from has its key. While a log keeps it from being read, it is tried again at each
+   *  run call and office start (`Held.left`), and the chat says so once. */
+  async #restLeft(): Promise<void> {
+    const { seed } = this.#held()
+    if (seed === null || (await this.#takeRest(seed))) return
+    this.#recordHeld(({ left }) => ({ seed: null, left: [...left, seed] }))
+    this.#heldUnread = true
+    this.#notice(
+      "Messages that waited may not have reached the model yet: the run log they are in can't be read now. Your next " +
+        "message tries again; if one never shows, send it again.",
+    )
+  }
+
+  /** Tries what couldn't be read before again (`#restLeft`). */
+  async #retryLeft(): Promise<void> {
+    for (const seed of this.#held().left) await this.#takeRest(seed)
+  }
+
+  /** Records what fresh run `seed` lacks, as `#restLeft` says. False, logged, when a log can't be read. */
+  async #takeRest(seed: HeldSeed): Promise<boolean> {
+    const [from, log] = [this.#logOf(seed.from), this.#logOf(seed.run_id)]
+    const media = new RunMedia(log)
+    const [rest, gone]: [HeldSend[], Record<string, unknown>[]] = [[], []]
+    try {
+      for (const send of dueSends(from, seed.cut, log, { maxLineBytes: LINE_CAP })) {
+        if (send.from !== null) gone.push({ run_id: seed.from, from: send.from, seq: send.took })
+        if (send.took !== null) continue
+        let event: unknown = send.message
+        try {
+          event = (await media.store(send.message, from)).event
+        } catch (error) {
+          // The run it goes to then says that the image is gone.
+          this.#log(`session ${this.sessionId}: an image of a message that waits can't be copied (${errorName(error)})`)
+        }
+        const key = send.key ?? sentKey(`${seed.from}:${send.at}`)
+        const by = send.by === null ? {} : { by: send.by as DeliveryBy }
+        const stopped = this.#hushed ? { stopped: true } : {}
+        rest.push({ at: send.sent, inbox: send.inbox, event, key, ...by, from: log, ...stopped })
+      }
+    } catch (error) {
+      this.#log(`session ${this.sessionId}: what its fresh run lacks can't be read (${errorName(error)})`)
+      return false
+    }
+    const keys = new Set(rest.map(({ key }) => key))
+    this.#recordHeld(({ sends, left, seed: now }) => ({
+      sends: apart(withCut(sends, rest)),
+      seed: now?.run_id === seed.run_id ? null : now,
+      left: left.filter((run) => run.run_id !== seed.run_id),
+    }))
+    if (rest.length > 0) this.#heldUnread = true
+    for (const data of gone) this.#moved(seed.run_id, data)
+    for (const send of this.#held().sends) if (keys.has(send.key)) this.#publishHeld(send)
+    return true
   }
 
   /** `run` has all it was to carry: no other run takes its place for it. */
@@ -6322,7 +6452,7 @@ export class SessionActor implements LiveCalls {
     // (`#seed`), unless a turn of it took some, which would be answered twice: it gets the rest as it goes on.
     const lacks = status === null && run.unseeded
     const unseeded = lacks && this.#ctx.transcript.takes(run.runId).length === 0
-    if (lacks && !unseeded) this.#restLeft()
+    if (lacks && !unseeded) await this.#restLeft()
     // The advance resumes the reply the interrupt was meant to cut; yian keeps a Stop that already took, so the
     // interrupt sent again does nothing more.
     if (unseeded) this.#carryFresh(run, { seeded: false })

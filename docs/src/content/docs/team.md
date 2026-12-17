@@ -83,7 +83,8 @@ send next, such as `go on`. After any other failure, such as a message too long 
 last reply still shows but is left out of the conversation: change it, or send it again. The third failed reply in a row
 leaves it out too, whatever failed. When nothing failed and only the chat's run can't go on, as after some updates of the
 office, a fresh run answers your message by itself, once. Only when the run's log can't be read is the message lost; the
-chat then asks you to send it again.
+chat then asks you to send it again. If that log can't be read only after the fresh run took some of what waited, the
+chat says so, and your next message tries the rest again.
 
 A chat pauses when a reply can't go on without a login: its connection was removed meanwhile, or holds a new login the
 reply can't move to once it is at work (another provider's, or another way to sign in), the office's connections can't

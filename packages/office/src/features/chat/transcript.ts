@@ -492,15 +492,15 @@ export class Transcript {
     runIds: readonly string[],
     messages: readonly Message[],
     why: string,
-    { newest = true, held = nothingHeld() }: { newest?: boolean; held?: Pick<Held, "sends" | "deleted" | "seed"> } = {},
+    { newest = true, held = nothingHeld() }: { newest?: boolean; held?: Omit<Held, "ended" | "raised"> } = {},
   ): Message[] {
     const runId = runIds.at(-1)!
     const shown = markUnsent(messages, runId, why)
     if (!newest) return shown
     const waited = [
-      ...markUnsent(this.unmoved(sessionId, runIds, held.seed), held.seed?.from ?? "", why),
-      ...this.waiting(sessionId, runIds, held.sends).map((message) => neverSent(message, why)),
-    ]
+      ...this.unmoved(sessionId, runIds, held),
+      ...this.waiting(sessionId, runIds, held.sends),
+    ].map((m) => (m.instrument == null ? neverSent(m, why) : m))
     const recorded = new Set([...held.sends.map(({ key }) => key), ...held.deleted])
     const log = path.join(this.runs, runId, "log.jsonl")
     if (!safeRunId(runId) || !fs.existsSync(log)) return [...shown, ...waited]
@@ -524,14 +524,24 @@ export class Transcript {
     return [...shown.slice(0, tail), ...never, ...waited]
   }
 
-  /** The messages of session `sessionId`'s chat that its fresh run (`seed`), one of the runs `runIds` its transcript
-   *  shows, doesn't have yet, by their keys: unread where they are, in the run it took over from, in the order sent.
-   *  None when `runIds` ends with that run, which then shows them itself, or the fresh run has all (no `seed`). */
-  unmoved(sessionId: string, runIds: readonly string[], seed: Held["seed"]): Message[] {
-    if (seed === null || !runIds.includes(seed.run_id)) return []
-    if (!safeRunId(seed.from) || !safeRunId(seed.run_id)) return []
+  /** The messages of session `sessionId`'s chat still to move to its fresh run (`seed`), unread where they are, in the
+   *  run it takes over from, in the order sent: those that the last of `runIds`, the runs its transcript shows, doesn't
+   *  have, by their keys. That is the fresh run, or, before that one has a log, one before it that died before it read
+   *  any. None when `runIds` ends with the run they are in, which then shows them itself, or the fresh run has all (no
+   *  `seed`). Ahead of them come those each run of `left` lacks, the same way. */
+  unmoved(sessionId: string, runIds: readonly string[], { seed, left }: Pick<Held, "seed" | "left">): Message[] {
+    const until = (run: string) => runIds.slice(0, runIds.indexOf(run) + 1)
+    const rest = left.flatMap((run) => this.lacking(sessionId, until(run.run_id), run))
+    return [...rest, ...this.lacking(sessionId, runIds, seed)]
+  }
+
+  /** What `unmoved` shows for one fresh run. */
+  private lacking(sessionId: string, runIds: readonly string[], seed: Held["seed"]): Message[] {
+    const last = runIds.at(-1)
+    if (seed === null || last === undefined || last === seed.from || !runIds.includes(seed.from)) return []
+    if (!safeRunId(seed.from) || !safeRunId(last)) return []
     // A background call's note may have moved as its quiet one, under another key.
-    const has = new Set(this.read(seed.run_id).flatMap(({ keys }) => [...keys].map(endOnce)))
+    const has = new Set(this.read(last).flatMap(({ keys }) => [...keys].map(endOnce)))
     const read = this.read(seed.from)
     return read.flatMap(({ sends }) =>
       [...sends.values()]
@@ -540,9 +550,9 @@ export class Transcript {
     )
   }
 
-  /** The people's messages of `held` (`Held.sends`), recorded for a fresh run of session `sessionId`'s chat, that none
-   *  of its runs `runIds` has, by their keys in the logs from the run each waited behind on, unread, in the order
-   *  sent. A log that can't be read has none, logged. */
+  /** The messages of `held` (`Held.sends`), recorded for a run of session `sessionId`'s chat, that none of its runs
+   *  `runIds` has, by their keys in the logs from the run each waited behind on, unread, in the order sent. A log that
+   *  can't be read has none, logged. */
   waiting(sessionId: string, runIds: readonly string[], held: readonly HeldSend[]): Message[] {
     const has = (id: string, key: string) => {
       try {
@@ -557,6 +567,16 @@ export class Transcript {
       const since = Math.max(0, runIds.indexOf(heldRun(send)))
       return message === null || runIds.slice(since).some((id) => has(id, send.key)) ? [] : [message]
     })
+  }
+
+  /** The ids of the messages of the runs `runIds` that are copies of the one sent to the run `runId` at `seq`, by its
+   *  key. */
+  copies(runIds: readonly string[], runId: string, seq: number): string[] {
+    const key = runIds.length === 0 ? null : sendIn(this.covering(runId, seq), seq)?.key
+    if (key == null) return []
+    const same = (send: Send) => send.key != null && endOnce(send.key) === endOnce(key)
+    const sent = (id: string) => this.read(id).flatMap(({ sends }) => [...sends.values()].filter(same))
+    return runIds.flatMap((id) => sent(id).map((send) => messageId(id, send.seq)))
   }
 
   /** The user message of the send at `seq` of the run `runId` (session `sessionId`'s), unread or not as its log says;
@@ -1387,12 +1407,12 @@ export function heldId(send: HeldSend): string {
 }
 
 /** Recorded message `send` of session `sessionId`, unread where it waits, with its images in its run's folder under
- *  `runs`; null for one no person sent, or an action alone. */
+ *  `runs`; null for one the chat doesn't show (`shownMessage`). */
 export function heldMessage(sessionId: string, send: HeldSend, runs: string): Message | null {
-  const { at, inbox, key, by } = send
-  const message = send.event as RunMessage
-  if (by?.kind !== "user" || shownMessage(message, key) === null) return null
-  const waits: Send = { seq: heldSeq(send), at, message, key, by: by.name, queued: inbox === MAIN_CHAT.queue }
+  const { at, inbox, key } = send
+  const message = shownMessage(send.event as RunMessage, key)
+  if (message === null) return null
+  const waits: Send = { seq: heldSeq(send), at, message, key, queued: inbox === MAIN_CHAT.queue }
   return userMessage(sessionId, heldRun(send), waits, true, runs)
 }
 

@@ -1772,7 +1772,7 @@ export class ChatHarness implements SessionHarness {
     const runIds = this.#shownRuns(session, held)
     if (why === null) {
       if (!newest) return messages
-      const unmoved = this.transcript.unmoved(session.id, runIds, held.seed)
+      const unmoved = this.transcript.unmoved(session.id, runIds, held)
       return [...messages, ...unmoved, ...this.transcript.waiting(session.id, runIds, held.sends)]
     }
     return this.transcript.unsent(session.id, runIds, messages, why, { newest, held })
