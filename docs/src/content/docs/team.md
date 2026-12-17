@@ -81,11 +81,13 @@ provider's. A `/model` pick of another of that provider's, if the flow takes one
 your next message runs on the pick.
 
 When a reply fails because of the connection (its login, a limit, or a provider that is down), the chat says why and
-keeps your message. Nothing tries it again by itself, since each try costs: your employee reads it with whatever you
-send next, such as `go on`. After any other failure, such as a message too long for the model, what you sent since the
-last reply still shows but is left out of the conversation: change it, or send it again. The third failed reply in a row
-leaves it out too, whatever failed. When nothing failed and only the chat's run can't go on, as after some updates of the
-office, a fresh run answers your message by itself, once. Only when the run's log can't be read is the message lost; the
+keeps your message and the steps the reply had finished. Nothing tries it again by itself, since each try costs: your
+employee reads both with whatever you send next, such as `go on`, so they needn't repeat those steps. A command or tool
+cut off as it ran may still have done its work, so they're told to check first. After any other failure, such as a
+message too long for the model, what you sent since the last reply still shows but is left out of the conversation, with
+those steps: change it, or send it again. The third failed reply in a row leaves it out too, whatever failed. When
+nothing failed and only the chat's run can't go on, as after some updates of the office, a fresh run goes on from those
+steps and answers your message by itself, once. Only when the run's log can't be read is the message lost; the
 chat then asks you to send it again. If that log can't be read only after the fresh run took some of what waited, the
 chat says so, and your next message tries the rest again.
 

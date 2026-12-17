@@ -50,6 +50,7 @@ type Fake = Awaited<ReturnType<typeof fakeLlm>>
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const IMAGE = { bytes: Buffer.from(PNG, "base64"), mime: "image/png" as const, name: "shot.png" }
+const CUT = "[this turn failed or was cut off here]"
 const KEPT = 'Your message is kept: send any message, such as "go on", to try again.'
 const LEFT_OUT = "What you sent since the last reply was left out: change it, or send it again."
 const THREE_TRIES = "After three failed tries, what you sent since the last reply was left out: change it, or send it again."
@@ -317,7 +318,8 @@ test("a reply cut off with a run that can't go on is answered by the fresh run i
   cut(h, sid, change)
   await waitFor(() => fake.requests().length === 4, { what: "the fresh run's reply" })
   await rests(h, actor, sid)
-  expect(read(fake, ["One.", "rome", PNG])).toEqual([1, 1, 1])
+  // The message stays with what its reply did, and comes again after that.
+  expect(read(fake, ["One.", "rome", PNG, "Looking.", CUT])).toEqual([1, 2, 2, 1, 1])
   expect(errors(h, sid)).toEqual([])
   const all = await shown(h, sid)
   expect(all.map(([who]) => who)).toEqual([CEO, null, "lan", null, null])
@@ -333,7 +335,25 @@ test("a reply cut off with a run that can't go on is answered by the fresh run i
   await again.prompt("b")
   await waitFor(() => fake.requests().length === 5, { what: "the next reply" })
   await rests(h, again, sid)
-  expect(read(fake, ["rome", "Two."])).toEqual([1, 1])
+  expect(read(fake, ["rome", "Looking.", "Two."])).toEqual([2, 1, 1])
+})
+
+test("what a reply did before it failed is read by the next one, and shows once, where it was", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor, sid } = await startActor(h)
+  fake.script({ content: "Looking.", tool_calls: [{ name: "toolbox_stub", arguments: {} }] }, { error: 500 }, { content: "Here." })
+  await actor.prompt("rome")
+  await waitFor(() => session(h, sid).run_ids.length === 2, { what: "the fresh run" })
+  await rests(h, actor, sid)
+  expect(errors(h, sid)).toEqual([expect.stringContaining(KEPT)])
+  const before = await shown(h, sid)
+  expect(before).toEqual([[CEO, "rome"], [null, expect.stringMatching(/^Looking\. \(toolbox_stub\)/)]])
+  await actor.prompt("go on")
+  await waitFor(() => fake.requests().length === 3, { what: "the reply" })
+  await rests(h, actor, sid)
+  expect(read(fake, ["rome", "Looking.", CUT, "go on"])).toEqual([1, 1, 1, 1])
+  expect(await shown(h, sid)).toEqual([...before, [CEO, "go on"], [null, "Here."]])
 })
 
 test.each([

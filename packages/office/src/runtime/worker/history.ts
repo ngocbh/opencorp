@@ -9,21 +9,24 @@ import {
   inspectRun,
   iterRunRecords,
   type Message,
+  nodeView,
   PoolCommitRecord,
   type RunLogEntry,
+  unfinishedMessages,
 } from "@ngocbh/yian/run"
 import { quieted } from "./background_notes.ts"
 import type { Seed } from "./job.ts"
 import { errorName } from "./rpc.ts"
 import { shortEnd, shortSent } from "./sop_ends.ts"
-import { carriedOver, needsCancel, START, type UnreadSend } from "./unread_sends.ts"
+import { carriedOver, needsCancel, replied, START, type TurnReply, type UnreadSend } from "./unread_sends.ts"
 import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
 
 /** What a fresh run takes from the run it replaces. */
 export interface Seeded {
   readonly summary: string
-  /** The kept turns, one list of messages each; one trailing empty turn dropped. The last one holds only what a turn
-   *  cut off with the run had read, when that is kept and isn't in `unread`: it waits for the next message. */
+  /** The kept turns, one list of messages each; one trailing empty turn dropped. The last one is a turn cut off with the
+   *  run: what its take read, then what its reply did, ending with yian's note of it; or only what it had read, when
+   *  that is kept and isn't in `unread`. It waits for the next message. */
   readonly history: Message[][]
   /** The replaced run's sends its agent hasn't read (`unreadSends`), each with its key, so a shell's note stays the
    *  shell's, the notes it owed (`owed`), and what a turn cut off with the run had read, when the fresh run is to
@@ -57,10 +60,10 @@ const MAX_TRIES = 3
 
 /**
  * The `summary` and `history` the run logged at `log` carried last: its last accepted turn end's, or, when it
- * finished no turn, its START inputs'; and what its agent hasn't read (`Seeded.unread`), so it is read before the run is
- * cancelled. The log is read with CODE references confined to `codeRoot`. With `quiet`, while the chat's background
- * notes are held (Esc's hold), each of those moves as a quiet one, which starts no turn: nothing may until a person
- * speaks.
+ * finished no turn, its START inputs'; and what its agent hasn't read (`Seeded.unread`). So it is read before the run is
+ * cancelled, and nothing may move the run on in between: a tool call this says never ran would then run. The log is
+ * read with CODE references confined to `codeRoot`. With `quiet`, while the chat's background notes are held (Esc's
+ * hold), each of those moves as a quiet one, which starts no turn: nothing may until a person speaks.
  *
  * The messages of a turn cut off with the run are kept as the history's last turn, so nothing answers them until a
  * person speaks: a reply that always fails would else be tried again and again, each time at a cost. With `cut`
@@ -70,13 +73,24 @@ const MAX_TRIES = 3
  * row, any message no reply has answered may be why: they are left out, and so are the history's turns since the last
  * one a model replied in (`leftOut` says why). Only that an SOP thread ended stays, without its result (`results`).
  *
+ * That turn keeps what its reply did before it was cut off too, so the next reply doesn't do it again: its words, its
+ * tool calls and their results, and what it read meanwhile, until the turn is left out. The fresh run still answers
+ * that turn's messages by itself with `answer`: they come again after yian's note that the turn was cut off. A reply
+ * that had finished answered its messages, so none goes again. Without `steps` the reply isn't read, for a caller that
+ * asks only what is left out. One that can't be read is worth a stderr line, and only its messages are kept then.
+ *
  * Never rejects: a failed fold seeds `""` and `[]`, with the error's type in `error`, and still reads the sends from the
  * records; a log that can't be read gives none.
  */
 export async function readSeed(
   log: string,
   codeRoot: string,
-  { quiet = false, cut = "keep", without }: { quiet?: boolean } & Partial<Pick<Seed, "cut" | "without">> = {},
+  {
+    quiet = false,
+    cut = "keep",
+    without,
+    steps = true,
+  }: { quiet?: boolean; steps?: boolean } & Partial<Pick<Seed, "cut" | "without">> = {},
 ): Promise<Seeded> {
   let entries: RunLogEntry[] | null = null
   let seeded: Omit<Seeded, "unread" | "leftOut" | "results">
@@ -93,17 +107,22 @@ export async function readSeed(
   try {
     const records = entries ?? [...iterRunRecords(log)]
     const run = inspectRun(log)
-    const { moves, kept } = carriedOver(log, () => records, run, { cut, without })
+    const { moves, kept, took, reply } = carriedOver(log, () => records, run, { cut, without })
     unread = quiet ? moves.map(quieted) : moves
     let { history } = seeded
+    const before = [...history.flat(), ...took]
+    const did = steps && reply !== null ? await replyDid(log, reply, codeRoot, before) : []
     const answered = history.findLastIndex(replied) + 1
     const open = history.slice(answered)
-    if (run.status === "failed") {
-      // A reply that Esc stopped didn't fail, and a turn that says an end with its result left out was no try.
+    // Its messages can't be why the run ended, as whatever did came after the answer.
+    const over = reply?.done === true && did.length > 0
+    if (!over && run.status === "failed") {
+      // A reply that Esc stopped didn't fail, and a turn that says an end with its result left out was no try. One cut
+      // off with its run is a try: yian's note doesn't tell it from one that failed.
       const tried = open.filter((turn) => !endedByInterrupt(turn) && !turn.every(toldEnd))
       const tries = tried.length + (kept.length > 0 ? 1 : 0)
       leftOut = tries >= MAX_TRIES ? "tries" : HARMLESS_FAILURES.has(run.failure?.code) ? null : "fault"
-    } else if (cut === "drop") leftOut = "fault"
+    } else if (!over && cut === "drop") leftOut = "fault"
     if (leftOut !== null) {
       const left = [
         ...open.flat().map((message) => ({ message, end: shortEnd(message) })),
@@ -116,6 +135,7 @@ export async function readSeed(
       if (threads.length > 0) results = { threads, alone: !said }
       history = [...history.slice(0, answered), ...(ends.length > 0 ? [ends.map(({ message }) => message)] : [])]
     }
+    else if (did.length > 0) history = [...history, [...took, ...did]]
     else if (kept.length > 0) history = [...history, kept.map(({ message }) => message)]
     seeded = { ...seeded, history }
   } catch {
@@ -124,14 +144,33 @@ export async function readSeed(
   return { ...seeded, unread, leftOut, results }
 }
 
+/** What `reply` of the run logged at `log` did, as messages that go after `before`: all it added once it had finished,
+ *  else what it did until it was cut off, with yian's note of that last. None when it did nothing, or, with one stderr
+ *  line, when that can't be read or isn't a conversation after `before`. */
+async function replyDid(
+  log: string,
+  { nodeId, attempt, done }: TurnReply,
+  codeRoot: string,
+  before: readonly Message[],
+): Promise<Message[]> {
+  try {
+    let did: unknown
+    if (done) {
+      const { outputs } = await nodeView(log, nodeId, attempt, { codeRoot })
+      did = outputs.find(({ name }) => name === "new_messages")?.value
+    } else did = await unfinishedMessages(log, nodeId, { codeRoot })
+    if (!Array.isArray(did)) throw new TypeError("the reply's messages can't be read")
+    checkConversation([...before, ...(did as Message[])])
+    return did as Message[]
+  } catch (error) {
+    process.stderr.write(`opencorp __worker: what a cut-off reply did was not seeded (${errorName(error)})\n`)
+    return []
+  }
+}
+
 /** Whether `message` is an SOP thread's end whose result was left out before. */
 function toldEnd(message: Message): boolean {
   return shortEnd(message)?.cut === false
-}
-
-/** Whether a model replied in `turn`, so its messages don't fail every reply. */
-function replied(turn: Message[]): boolean {
-  return turn.some((message) => message.role === "assistant")
 }
 
 /** `readSeed`'s `summary` and `history`, from the folded `records`; throws what keeps them from being seeded. */

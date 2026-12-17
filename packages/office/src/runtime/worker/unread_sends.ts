@@ -1,6 +1,7 @@
 /** What a chat's fresh run is to get of the sends of the run it replaces, read from that run's log records. It drives no
  *  run, so the office reads it too. */
 import {
+  endedUnfinished,
   inspectRun,
   iterRunRecords,
   type Message,
@@ -33,17 +34,28 @@ export interface UnreadSend {
   readonly by: PoolCommitRecord["by"]
 }
 
+/** The reply of a turn, once it started: its node, which of that node's starts the last one is, from 1, and whether it
+ *  finished (`done`). */
+export interface TurnReply {
+  readonly nodeId: string
+  readonly attempt: number
+  readonly done: boolean
+}
+
 /** Of the run logged at `log`, its records read by `records` and it inspected as `run`: what goes to the fresh run that
- *  replaces it by its seed's `cut` and `without` (`moves`: `Seeded.unread`, none of it quiet), and what was read in the
- *  turn cut off with it that waits in the history instead (`kept`). */
+ *  replaces it by its seed's `cut` and `without` (`moves`: `Seeded.unread`, none of it quiet), and of the turn cut off
+ *  with it, what was read that waits in the history instead (`kept`: all of it once its reply finished), what its take
+ *  read (`took`), and its `reply`. */
 export function carriedOver(
   log: string,
   records: () => Iterable<RunLogEntry>,
   run: RunInspection,
   { cut, without = [] }: Pick<Seed, "cut" | "without">,
-): { moves: UnreadSend[]; kept: UnreadSend[] } {
+): { moves: UnreadSend[]; kept: UnreadSend[]; took: Message[]; reply: TurnReply | null } {
   const sends = unreadSends(records())
-  const answers = run.status !== "failed" && (cut === "answer" || cut === "again") && !sends.esc
+  const { took, reply } = sends
+  const open = run.status !== "failed" && !sends.esc && !reply?.done
+  const answers = open && (cut === "answer" || cut === "again")
   const waits = ({ key }: UnreadSend) => !answers || (cut === "answer" && isKept(key))
   const key = ({ key, at }: UnreadSend) => (isKept(key) ? key : keptKey(key ?? at))
   const calls = run.background.filter((call) => INBOXES.has(call.inbox))
@@ -54,7 +66,7 @@ export function carriedOver(
   ].sort((a, b) => a.at - b.at)
   const ended = stoppedCalls({ ...run, background: calls }, records)
   moves.push(...ended.map((call) => ({ ...stopNote(call, run.lastSeq ?? 0), from: null })))
-  return { moves, kept: sends.cut.filter(waits) }
+  return { moves, kept: sends.cut.filter(waits), took, reply }
 }
 
 /** A send a fresh run was to get from the run it replaced: when it came there (`sent`), and its seq in the fresh run,
@@ -101,18 +113,26 @@ export function dueSends(
  * (Esc sends them anew, a move to the queue or back sends them to the other inbox, and a delete drops them), so none
  * is moved. Nor is a person's `/model` action: the fresh run starts on the session's model.
  *
- * One kind of consumed send moves too, since no history holds it: an action (a cancelled call's note, a shell its
+ * One kind of consumed send moves too, since no history may hold it: an action (a cancelled call's note, a shell its
  * person closed) or a background call's note read since the last turn that ended having read a message, answered or, as
- * the chat closed, not. The flow only notes an action for the next such turn, and a reply that failed, or was cut off
- * with its run, leaves nothing in the history. A note moves as a quiet one then (`readAgain`): its turn came, and one
- * that started another would fail again and again on a connection that fails. A background call's note that a hold took
- * back, or kept from being sent, is one the run owes (`owed`).
+ * the chat closed, not. The flow only notes an action for the next such turn, and of a turn that failed, or was cut off
+ * with its run, the history has a note only with the steps of its reply, so the next reply may read it twice. A note
+ * moves as a quiet one then (`readAgain`): its turn came, and one that started another would fail again and again on a
+ * connection that fails. A background call's note that a hold took back, or kept from being sent, is one the run owes
+ * (`owed`).
  *
  * `cut` is the rest of what was read since the last turn that ended, in log order: the messages of a turn that failed,
- * or was cut off with its run. `esc` says whether an Esc stopped that turn: one logged since its first take picked a
- * message up, as yian's Stop lasts until a take does.
+ * or was cut off with its run. `took` is what that turn's take read, a background call's note too, but no action, and
+ * `reply` its reply, null before one started. `esc` says whether an Esc stopped that turn: one logged since its first
+ * take picked a message up, as yian's Stop lasts until a take does.
  */
-function unreadSends(entries: Iterable<RunLogEntry>): { unread: UnreadSend[]; cut: UnreadSend[]; esc: boolean } {
+function unreadSends(entries: Iterable<RunLogEntry>): {
+  unread: UnreadSend[]
+  cut: UnreadSend[]
+  took: Message[]
+  reply: TurnReply | null
+  esc: boolean
+} {
   const sends = new Map<number, Omit<UnreadSend, "from">>()
   const takes = new Map<number, readonly number[]>()
   /** Where each turn's take picked its messages up: at its first commit, or as it waited, at its first message. */
@@ -121,6 +141,8 @@ function unreadSends(entries: Iterable<RunLogEntry>): { unread: UnreadSend[]; cu
   const consumed = new Set<number>()
   const noted = new Set<number>()
   const cut = new Set<number>()
+  const took = new Set<number>()
+  let reply = null as TurnReply | null
   /** Whether the turn now read has read more than actions. */
   let said = false
   /** Where the turn now read began, and where the last Esc landed. */
@@ -152,16 +174,25 @@ function unreadSends(entries: Iterable<RunLogEntry>): { unread: UnreadSend[]; cu
           picks.set(record.nodeId, waited.has(record.nodeId) ? Math.min(...record.take.events) : entry.seq)
         }
       }
+    } else if (entry.kind === "node_started") {
+      const { nodeId } = entry
+      if (MAIN_CHAT.isReply(nodeId)) reply = { nodeId: nodeId!, attempt: (reply?.attempt ?? 0) + 1, done: false }
     } else if (entry.kind === "node_succeeded") {
+      if (reply !== null && entry.nodeId === reply.nodeId) reply = { ...reply, done: true }
       // yian doesn't export the success and step record classes, so their fields are read by the record's kind.
       const commit = (record as { commit?: unknown }).commit
       const taken = typeof commit === "number" ? (takes.get(commit) ?? []) : []
       if (taken.length > 0 && cut.size === 0) began = picks.get(entry.nodeId!)!
-      for (const seq of taken) read(seq)
+      for (const seq of taken) {
+        read(seq)
+        took.add(seq)
+      }
       if (entry.nodeId !== null && MAIN_CHAT.endsTurn(entry.nodeId)) {
         // Its end puts what it read, and what was noted before, in the history.
         if (said) noted.clear()
         cut.clear()
+        took.clear()
+        reply = null
         said = false
       }
     } else if (entry.kind === "node_waiting") {
@@ -185,7 +216,14 @@ function unreadSends(entries: Iterable<RunLogEntry>): { unread: UnreadSend[]; cu
     .filter(([seq]) => !consumed.has(seq) || noted.has(seq))
     .map(([seq, send]) => (noted.has(seq) ? { ...readAgain(send), from: null } : { ...send, from: seq }))
   const turn = [...sends].flatMap(([seq, send]) => (cut.has(seq) ? [{ ...send, from: null }] : []))
-  return { unread, cut: turn, esc: escaped > began }
+  const heard = [...sends].flatMap(([seq, { message }]) => (took.has(seq) && !actionOnly(message) ? [message] : []))
+  return { unread, cut: turn, took: heard, reply, esc: escaped > began }
+}
+
+/** Whether a model replied in `turn`, so its messages don't fail every reply: not when the reply failed or was cut off,
+ *  whatever it did before. */
+export function replied(turn: readonly Message[]): boolean {
+  return turn.some((message) => message.role === "assistant") && !endedUnfinished(turn)
 }
 
 /** Whether a run of `status` could still be moved on, so its end is a cancel. Not an `unstarted` one: yian refuses to
