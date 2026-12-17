@@ -262,6 +262,15 @@ async function keyedAtPrompt(kind: "bash" | "sh", keys: string) {
   return t
 }
 
+/** Makes the office's clock run five times as fast until the test ends, so it has seen the shell sit at its prompt for
+ *  3 s after 0.6 s. Timers keep their pace: it still looks every 200 ms. */
+function fastClock(): void {
+  const now = performance.now.bind(performance)
+  const began = now()
+  const clock = spyOn(performance, "now").mockImplementation(() => began + 5 * (now() - began))
+  onTestFinished(() => clock.mockRestore())
+}
+
 /** The agent's command that leaves a function named `builtin`, which bash looks for before the builtin: it runs each
  *  builtin it stands in for, the prompt's marker goes through it, and it keeps the next prompt's nonce in `leak`, in
  *  the shell's folder. */
@@ -671,7 +680,8 @@ for (const kind of ["bash", "sh"] as const) {
   for (const dies of ["sh -c 'kill -INT $$'", "kill -INT $$"]) {
     test(`${kind}: a command whose line SIGINT stops (${dies}) ends, and leaves the shell the owner's`, async () => {
       const t = await openShell({ shell: kind })
-      expect((await t.shell.run(`${dies}; echo aft""er`, 1500)).status).toBe("running")
+      expect((await t.shell.run(`${dies}; echo aft""er`, 300)).status).toBe("running")
+      fastClock()
       expect(await t.shell.read({ waitMs: 8000 })).toMatchObject({ status: "idle", exit: null })
       expect(t.shell.state().unrun).toMatch(/can't tell how that command ended; close this shell/)
       expect(await t.view()).not.toContain("after")
@@ -697,9 +707,10 @@ for (const kind of ["bash", "sh"] as const) {
       const prints = `printf '${mark("%s;0;1,himHs,t;7;")}${mark(";shown")}' "${prompt}"`
       const loops = `(for i in $(seq 200); do ${prints}; sleep 0.04; done) 2>/dev/null &`
       const taker = `${first}${first === "" ? `${prints};` : loops} read -r line; echo took >took; sleep 5`
-      expect((await t.shell.run(taker, 1000)).status).toBe("running")
+      expect((await t.shell.run(taker, 400)).status).toBe("running")
       expect((await t.shell.run("echo agent >ran", 100)).refused).toBeDefined()
       if (interrupts) t.shell.interrupt()
+      else fastClock()
       expect(await t.shell.read({ waitMs: 8000 })).toMatchObject({ status: "idle", exit: null })
       const typed = t.typed.length
       expect((await t.shell.run("echo agent >ran", 2000)).refused).toMatch(/close this shell and run in a new one/)
@@ -787,6 +798,7 @@ for (const kind of ["bash", "sh"] as const) {
   for (const takes of ["read took", "trap '' INT; read took"]) {
     test(`${kind}: a command whose line the owner's own took (${takes}) ends, and says it didn't run`, async () => {
       const t = await keyedAtPrompt(kind, `${takes}\r`)
+      fastClock()
       const reply = await t.shell.run("echo agent >>ran", 10_000)
       expect(reply).toMatchObject({ status: "idle", exit: null })
       expect(reply.output).toMatch(/didn't run: the shell never read its line/)
@@ -830,6 +842,7 @@ for (const kind of ["bash", "sh"] as const) {
     expect(fs.existsSync(path.join(t.dir, "ran"))).toBe(false)
     expect(reply).toMatchObject({ status: "running", exit: null })
     // Nothing is left to run: the agent's interrupt gives the shell back.
+    fastClock()
     expect(t.shell.interrupt().refused).toBeUndefined()
     const ended = await t.shell.read({ waitMs: 8000 })
     expect(ended).toMatchObject({ status: "idle", exit: null })
@@ -841,7 +854,8 @@ test("the office's own Ctrl-C waits while the owner is part-way through a line",
   const t = await keyedAtPrompt("bash", "read took\r")
   expect((await t.shell.run("echo agent >>ran", 500)).status).toBe("running")
   t.shell.ownerKeys("echo own")
-  await Bun.sleep(4000)
+  fastClock()
+  await Bun.sleep(1000)
   expect(t.shell.state().status).toBe("running")
   t.shell.ownerKeys("er-$((6*7))\r")
   expect(await t.shell.read({ waitMs: 8000 })).toMatchObject({ status: "idle", exit: null })
