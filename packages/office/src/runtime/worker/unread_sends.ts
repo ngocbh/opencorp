@@ -34,13 +34,13 @@ export interface UnreadSend {
 }
 
 /** Of the run logged at `log`, its records read by `records` and it inspected as `run`: what goes to the fresh run that
- *  replaces it by its seed's `cut` (`moves`: `Seeded.unread`, none of it quiet), and what was read in the turn cut off
- *  with it that waits in the history instead (`kept`). */
+ *  replaces it by its seed's `cut` and `without` (`moves`: `Seeded.unread`, none of it quiet), and what was read in the
+ *  turn cut off with it that waits in the history instead (`kept`). */
 export function carriedOver(
   log: string,
   records: () => Iterable<RunLogEntry>,
   run: RunInspection,
-  cut: Seed["cut"],
+  { cut, without = [] }: Pick<Seed, "cut" | "without">,
 ): { moves: UnreadSend[]; kept: UnreadSend[] } {
   const sends = unreadSends(records())
   const answers = run.status !== "failed" && (cut === "answer" || cut === "again") && !sends.esc
@@ -48,7 +48,7 @@ export function carriedOver(
   const key = ({ key, at }: UnreadSend) => (isKept(key) ? key : keptKey(key ?? at))
   const calls = run.background.filter((call) => INBOXES.has(call.inbox))
   const moves = [
-    ...sends.unread,
+    ...sends.unread.filter(({ at }) => !without.includes(at)),
     ...sends.cut.filter((send) => !waits(send)).map((send) => ({ ...send, key: key(send) })),
     ...owed(log, calls).map((note) => ({ ...note, from: note.at })),
   ].sort((a, b) => a.at - b.at)
@@ -64,11 +64,16 @@ export interface DueSend extends UnreadSend {
   readonly took: number | null
 }
 
-/** What the fresh run logged at `to` was to get from the run it replaced, logged at `log`, by its seed's `cut`, in the
- *  order its worker gives it (`Seeded.unread`), and whether it has each, by its key: an end's note is loud or quiet by
+/** What the fresh run logged at `to` was to get from the run it replaced, logged at `log`, by its `seed`, in the order
+ *  its worker gives it (`Seeded.unread`), and whether it has each, by its key: an end's note is loud or quiet by
  *  whether the chat's notes were held then. Read from the records alone, none over `maxLineBytes` long; throws what
  *  keeps a log from being read. */
-export function dueSends(log: string, cut: Seed["cut"], to: string, options: { maxLineBytes: number }): DueSend[] {
+export function dueSends(
+  log: string,
+  seed: Pick<Seed, "cut" | "without">,
+  to: string,
+  options: { maxLineBytes: number },
+): DueSend[] {
   const took = new Map<string, number>()
   for (const { seq, envelope } of iterRunRecords(to, options)) {
     const { record } = envelope
@@ -81,7 +86,7 @@ export function dueSends(log: string, cut: Seed["cut"], to: string, options: { m
       yield entry
     }
   }
-  const { moves } = carriedOver(log, records, inspectRun(log, options), cut)
+  const { moves } = carriedOver(log, records, inspectRun(log, options), seed)
   return moves.map((send) => ({
     ...send,
     sent: sent.get(send.at)!,

@@ -79,7 +79,7 @@ const MAX_TRIES = 3
 export async function readSeed(
   log: string,
   options: SeedOptions,
-  { quiet = false, cut = "keep" }: { quiet?: boolean; cut?: Seed["cut"] } = {},
+  { quiet = false, cut = "keep", without }: { quiet?: boolean } & Partial<Pick<Seed, "cut" | "without">> = {},
 ): Promise<Seeded> {
   let entries: RunLogEntry[] | null = null
   let seeded: Omit<Seeded, "unread" | "leftOut" | "results">
@@ -96,7 +96,7 @@ export async function readSeed(
   try {
     const records = entries ?? [...iterRunRecords(log)]
     const run = inspectRun(log)
-    const { moves, kept } = carriedOver(log, () => records, run, cut)
+    const { moves, kept } = carriedOver(log, () => records, run, { cut, without })
     unread = quiet ? moves.map(quieted) : moves
     let { history } = seeded
     const answered = history.findLastIndex(replied) + 1

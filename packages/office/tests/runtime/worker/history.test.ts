@@ -577,7 +577,8 @@ test("the records tell what a fresh run was to get, in order, and which of it it
   await run(r2, new TemplateOffice(), { env: fake.env() })
   const quiet = { ...ended("one", "one ended"), key: "background:one:ended" } as Delivery
   const got = await run(advanceJob(r2, { advance: false, deliver: [quiet] }), new TemplateOffice(), { env: fake.env() })
-  const due = (cut: "answer" | "keep") => dueSends(r1.log, cut, r2.log, { maxLineBytes: 1 << 20 })
+  const due = (cut: "answer" | "keep", without?: number[]) =>
+    dueSends(r1.log, { cut, ...(without && { without }) }, r2.log, { maxLineBytes: 1 << 20 })
   const first = due("answer").find(({ key }) => key === "kept:sent:uno")!
   expect([first.from, first.took]).toEqual([null, expect.any(Number)])
   // One that waits in the fresh run's history isn't sent to it.
@@ -590,7 +591,10 @@ test("the records tell what a fresh run was to get, in order, and which of it it
   ])
   const times = due("answer").map(({ sent }) => Date.parse(sent))
   expect(times).toEqual([...times].sort((a, b) => a - b))
-  expect(() => dueSends(r1.log, "keep", path.join(tempDir(), "log.jsonl"), { maxLineBytes: 1 << 20 })).toThrow()
+  // Nor is one its sender took back, whichever inbox it waits in.
+  expect(due("keep", [dos!, tres!])).toEqual(due("keep").filter(({ key }) => key!.startsWith("background:")))
+  const none = path.join(tempDir(), "log.jsonl")
+  expect(() => dueSends(r1.log, { cut: "keep" }, none, { maxLineBytes: 1 << 20 })).toThrow()
 })
 
 test("an unread queued send is moved into the fresh run's queue, keeping who sent it", async () => {

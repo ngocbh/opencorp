@@ -139,13 +139,14 @@ export const SignersFrame = z.strictObject({ type: z.literal("signers"), labels:
  *  its turn, so the next advance answers it; and what becomes of the messages of a turn `cut` off with it: the fresh
  *  run answers them by itself (it couldn't go on, though nothing failed), each once, or `again` when the turn's reply
  *  never started; keeps them in its history; or drops them. Of a run that failed, its log decides in its place
- *  (`readSeed`). */
+ *  (`readSeed`). None of the sends whose seqs `without` lists goes to it: their senders took them back. */
 export const Seed = z.strictObject({
   log: absolute,
   env: z.record(z.string(), z.string()),
   cancel: z.boolean(),
   hold: z.boolean(),
   cut: z.enum(["answer", "again", "keep", "drop"]),
+  without: z.array(z.number().int().positive()).optional(),
 })
 export type Seed = z.output<typeof Seed>
 

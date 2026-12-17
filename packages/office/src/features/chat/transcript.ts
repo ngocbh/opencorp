@@ -205,6 +205,14 @@ export function messageId(runId: string, seq: number): string {
   return `${runId}:${String(seq).padStart(12, "0")}`
 }
 
+/** `messages` without those their senders took back while they waited for the fresh run that `held` says is still to
+ *  get them (`Held.seed`'s `without`): the log they are in can't say so. */
+export function leftIn(messages: readonly Message[], { seed, left }: Pick<Held, "seed" | "left">): Message[] {
+  const runs = seed === null ? left : [...left, seed]
+  const out = new Set(runs.flatMap(({ from, without = [] }) => without.map((seq) => messageId(from, seq))))
+  return messages.filter(({ id }) => !out.has(id))
+}
+
 /** The seq in the id of a message of the run `runId` (`messageId`), or null for an id of no message of that run. */
 function seqOf(id: string, runId: string): number | null {
   const at = id.lastIndexOf(":")

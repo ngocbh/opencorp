@@ -1031,7 +1031,7 @@ async function runJob(
     let answers = false
     if (job.seed !== null) {
       const seedOptions = { env: reader(job.seed.env), codeRoot: job.pin }
-      const seeded = await readSeed(job.seed.log, seedOptions, { quiet: job.hold_notes, cut: job.seed.cut })
+      const seeded = await readSeed(job.seed.log, seedOptions, { ...job.seed, quiet: job.hold_notes })
       if (seeded.error !== null) {
         process.stderr.write(`opencorp __worker: history not seeded (${seeded.error})\n`)
         await channel.send({ type: "event", name: "history_not_seeded", data: { error_type: seeded.error } })

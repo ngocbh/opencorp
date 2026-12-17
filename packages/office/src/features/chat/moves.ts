@@ -99,7 +99,8 @@ const HeldSend = z.strictObject({
   stopped: z.boolean().optional(),
 })
 
-/** Fresh run `run_id`, still to get some of what it carries from run `from`, by its seed's `cut`. */
+/** Fresh run `run_id`, still to get some of what it carries from run `from`, by its seed's `cut`, but none of the sends
+ *  there whose seqs `without` lists: their senders took them back. */
 // Not strict: an older office also wrote whether the fresh run had read some of it.
 const HeldSeed = z.object({
   run_id: z.string().min(1),
@@ -108,6 +109,7 @@ const HeldSeed = z.object({
   hold: z.boolean().default(true),
   cut: Seed.shape.cut.default("keep"),
   esc: z.boolean().default(false),
+  without: Seed.shape.without,
 })
 export type HeldSeed = z.output<typeof HeldSeed>
 
