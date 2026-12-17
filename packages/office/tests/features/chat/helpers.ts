@@ -124,9 +124,29 @@ export const OLDER_CHAT_FILES = Object.fromEntries(
   Object.entries(CHAT_FILES).map(([file, flow]) => [file, older(file, flow)]),
 )
 
-/** Has `h`'s office run its own flows (a side chat's) as an older one had them, whose choice names no provider, until
- *  it opens again (`reopen`), as at an update. */
-export function olderOffice(h: { harness: ChatHarness }): void {
+/** `flow` with the first agent's connection, provider and model after `after` written as `lines`. */
+export function writes(flow: string, after: string, lines: string[]): string {
+  const at = flow.indexOf(after)
+  const [head, rest] = [flow.slice(0, at), flow.slice(at)]
+  const block = / {10}connection: .*\n(?: {10}provider: .*\n)? {10}model: .*\n {10}openai: .*\n/u
+  if (at < 0 || !block.test(rest)) throw new Error(`the flow has no agent after ${after} that names its connection`)
+  return head + rest.replace(block, lines.map((line) => `          ${line}\n`).join(""))
+}
+
+/** A chat flow whose replies run on the person's pick, and whose summarizer asks for a vllm login by the office's
+ *  name: a run at rest can't move to another provider's login, and no fresh run starts on it. */
+export const FIXED = {
+  ...OLDER_CHAT_FILES,
+  "shared/flows/compact_history.yaml": writes(
+    OLDER_CHAT_FILES["shared/flows/compact_history.yaml"]!,
+    "kind: agent",
+    ["connection: office", "provider: vllm", "model: stub"],
+  ),
+}
+
+/** Has `h`'s office run its own flows (a side chat's) as an older one had them, whose choice names no provider, or as
+ *  `files` writes one, until it opens again (`reopen`), as at an update. */
+export function olderOffice(h: { harness: ChatHarness }, files: Readonly<Record<string, string>> = {}): void {
   const { harness } = h
   const spec = harness.spec.bind(harness)
   harness.spec = async (session) => {
@@ -134,7 +154,7 @@ export function olderOffice(h: { harness: ChatHarness }): void {
     if (built.root === undefined) return built
     for (const name of fs.readdirSync(built.root).filter((name) => name.endsWith(".yaml"))) {
       const file = path.join(built.root, name)
-      fs.writeFileSync(file, older(name, fs.readFileSync(file, "utf8")))
+      fs.writeFileSync(file, files[name] ?? older(name, fs.readFileSync(file, "utf8")))
     }
     return { ...built, shape: await readShape(built.root, built.flow) }
   }

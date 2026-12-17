@@ -16,7 +16,7 @@ import { quieted } from "./background_notes.ts"
 import type { Seed } from "./job.ts"
 import { errorName } from "./rpc.ts"
 import { shortEnd, shortSent } from "./sop_ends.ts"
-import { carriedOver, START, type UnreadSend } from "./unread_sends.ts"
+import { carriedOver, needsCancel, START, type UnreadSend } from "./unread_sends.ts"
 import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
 
 /** What a fresh run takes from the run it replaces. */
@@ -79,7 +79,7 @@ const MAX_TRIES = 3
 export async function readSeed(
   log: string,
   options: SeedOptions,
-  { quiet = false, cut = "keep" }: { quiet?: boolean; cut?: Seed["cut"] } = {},
+  { quiet = false, cut = "keep", without }: { quiet?: boolean } & Partial<Pick<Seed, "cut" | "without">> = {},
 ): Promise<Seeded> {
   let entries: RunLogEntry[] | null = null
   let seeded: Omit<Seeded, "unread" | "leftOut" | "results">
@@ -96,7 +96,7 @@ export async function readSeed(
   try {
     const records = entries ?? [...iterRunRecords(log)]
     const run = inspectRun(log)
-    const { moves, kept } = carriedOver(log, () => records, run, cut)
+    const { moves, kept } = carriedOver(log, () => records, run, { cut, without })
     unread = quiet ? moves.map(quieted) : moves
     let { history } = seeded
     const answered = history.findLastIndex(replied) + 1
@@ -162,18 +162,16 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
 
 /**
  * Cancels the run at `log` when it hasn't finished, under `env` with CODE references confined to `codeRoot`. Never
- * rejects: a cancel that fails writes one stderr line with the refusal's reason or the error's type, and the run is
- * left as it is.
+ * rejects: a cancel that fails writes one stderr line with the refusal's reason or the error's type, the run is left as
+ * it is, and it gives false.
  */
-export async function cancelReplaced(log: string, { env, codeRoot }: SeedOptions): Promise<void> {
+export async function cancelReplaced(log: string, { env, codeRoot }: SeedOptions): Promise<boolean> {
   try {
-    const { status } = inspectRun(log)
-    // Not an `unstarted` run: yian refuses to cancel a log cut inside its run start, and nothing can move it on.
-    if (status === "running" || status === "waiting" || status === "stopped" || status === "crashed") {
-      await cancel(log, { env, codeRoot })
-    }
+    if (needsCancel(inspectRun(log).status)) await cancel(log, { env, codeRoot })
+    return true
   } catch (error) {
     const why = error instanceof DeliveryRefused ? error.reason : errorName(error)
     process.stderr.write(`opencorp __worker: the replaced run was not cancelled (${why})\n`)
+    return false
   }
 }

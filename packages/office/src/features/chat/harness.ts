@@ -112,7 +112,7 @@ import { EmployeeClaude } from "./claude.ts"
 import type { ClaudeSessions } from "../claude/sessions.ts"
 import { speakers } from "../../runtime/sessions/speakers.ts"
 import { type Held, nothingHeld, readHeld } from "./moves.ts"
-import { heldId, imageFile, isHeldId, pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
+import { heldId, imageFile, isHeldId, leftIn, pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
 
 /** How long, in milliseconds, the stop waits for worker requests, office tool bodies and actor jobs still running. */
 const STOP_WAIT_MS = 10_000
@@ -1770,12 +1770,10 @@ export class ChatHarness implements SessionHarness {
     const held = this.#held(session)
     const why = notSentWhy(this.store, session, held)
     const runIds = this.#shownRuns(session, held)
-    if (why === null) {
-      if (!newest) return messages
-      const unmoved = this.transcript.unmoved(session.id, runIds, held)
-      return [...messages, ...unmoved, ...this.transcript.waiting(session.id, runIds, held.sends)]
-    }
-    return this.transcript.unsent(session.id, runIds, messages, why, { newest, held })
+    if (why !== null) return leftIn(this.transcript.unsent(session.id, runIds, messages, why, { newest, held }), held)
+    if (!newest) return leftIn(messages, held)
+    const unmoved = this.transcript.unmoved(session.id, runIds, held)
+    return [...leftIn([...messages, ...unmoved], held), ...this.transcript.waiting(session.id, runIds, held.sends)]
   }
 
   /** The runs whose logs `session`'s transcript shows (`shownRuns`). */

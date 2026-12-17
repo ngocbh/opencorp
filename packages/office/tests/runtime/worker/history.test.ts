@@ -3,6 +3,7 @@ import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { foldRunLog, inspectRun, interrupt, PoolCommitRecord, send as sendTo } from "@ngocbh/yian/run"
+import { lockFile } from "@ngocbh/yian/platform"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { type Delivery, type Job, MESSAGE_MOVED, SEED_GIVEN, type Seed } from "../../../src/runtime/worker/job.ts"
@@ -285,11 +286,51 @@ test.each([
   fake.script({ content: "ok" })
   const r1 = await waitingChat(fake)
   if (moves) await run(advanceJob(r1, { advance: false, deliver: [send("m1", "m1")] }), new TemplateOffice(), { env: fake.env() })
-  const rec = await run(nextRun(r1, { seed: seedOf(r1, fake, true, hold) }), new TemplateOffice(), { env: fake.env() })
+  // Its job's own message goes in after them: until then another fresh run may take its place.
+  const own = hold ? [] : [send("m2", "m2")]
+  const rec = new TemplateOffice()
+  const heard: unknown[] = []
+  const { event, deliverReply } = rec
+  rec.event = (worker, frame) => void (heard.push(frame.name), event.call(rec, worker, frame))
+  rec.deliverReply = (worker, frame) => void (heard.push("reply"), deliverReply.call(rec, worker, frame))
+  await run(nextRun(r1, { seed: seedOf(r1, fake, true, hold), deliver: own }), rec, { env: fake.env() })
+  const order = heard.filter((name) => name === SEED_GIVEN || name === "reply")
+  expect(order).toEqual<unknown[]>([SEED_GIVEN, ...own.map(() => "reply")])
   const said = rec.frames.map((frame) => frame.name).filter((name) => ["RunStarted", MESSAGE_MOVED, SEED_GIVEN].includes(name as string))
   // The moved one's own frame follows the one that says it all is in.
   expect(said.toSorted()).toEqual(["RunStarted", ...(moves ? [MESSAGE_MOVED] : []), SEED_GIVEN].toSorted())
   expect(said[0]).toBe("RunStarted")
+})
+
+test.each([
+  ["the fresh run's reply at once, ahead of a message that waits for the old run's cancel", true],
+  ["the turn of the message before it when no reply is at work", false],
+])("an Esc stops %s", async (_, works) => {
+  const fake = await fakeLlm()
+  fake.script({ content: "ok" })
+  const r1 = await waitingChat(fake)
+  const before = advanceJob(r1, { advance: false, deliver: [send("m1", "m1")] })
+  if (works) await run(before, new TemplateOffice(), { env: fake.env() })
+  // Held, it makes the old run's cancel wait some hundred ms, then fail.
+  const lock = lockFile(`${r1.log}.lock`)
+  onTestFinished(() => lock.release())
+  const rec = new TemplateOffice()
+  const heard: unknown[] = []
+  const { event, deliverReply } = rec
+  rec.event = (worker, frame) => void (heard.push(frame.name), event.call(rec, worker, frame))
+  rec.deliverReply = (worker, frame) => void (heard.push(frame.id), deliverReply.call(rec, worker, frame))
+  const r2 = nextRun(r1, {
+    seed: seedOf(r1, fake),
+    deliver: [send("m2", "m2"), { id: "esc", op: "interrupt", inbox: "messages", until: "turn" }],
+  })
+  await run(r2, rec, { env: fake.env() })
+  const order = heard.filter((name) => name === SEED_GIVEN || name === "m2" || name === "esc")
+  expect(order).toEqual<unknown[]>(works ? ["esc", SEED_GIVEN, "m2"] : [SEED_GIVEN, "m2", "esc"])
+  const next = await run(advanceJob(r2, { seed: null, deliver: [] }), new TemplateOffice(), { env: fake.env() })
+  expect(waitingAt(next)).toEqual([`chat#${works ? 2 : 1}/heard`])
+  // Each stopped reply ends before its model is asked; that to a message behind it isn't stopped.
+  const asked = fake.requests().map((request) => JSON.stringify(request.messages).split("m2").length - 1)
+  expect(asked).toEqual(works ? [1] : [])
 })
 
 test.each([
@@ -568,7 +609,8 @@ test("the records tell what a fresh run was to get, in order, and which of it it
   await run(r2, new TemplateOffice(), { env: fake.env() })
   const quiet = { ...ended("one", "one ended"), key: "background:one:ended" } as Delivery
   const got = await run(advanceJob(r2, { advance: false, deliver: [quiet] }), new TemplateOffice(), { env: fake.env() })
-  const due = (cut: "answer" | "keep") => dueSends(r1.log, cut, r2.log, { maxLineBytes: 1 << 20 })
+  const due = (cut: "answer" | "keep", without?: number[]) =>
+    dueSends(r1.log, { cut, ...(without && { without }) }, r2.log, { maxLineBytes: 1 << 20 })
   const first = due("answer").find(({ key }) => key === "kept:sent:uno")!
   expect([first.from, first.took]).toEqual([null, expect.any(Number)])
   // One that waits in the fresh run's history isn't sent to it.
@@ -581,7 +623,10 @@ test("the records tell what a fresh run was to get, in order, and which of it it
   ])
   const times = due("answer").map(({ sent }) => Date.parse(sent))
   expect(times).toEqual([...times].sort((a, b) => a - b))
-  expect(() => dueSends(r1.log, "keep", path.join(tempDir(), "log.jsonl"), { maxLineBytes: 1 << 20 })).toThrow()
+  // Nor is one its sender took back, whichever inbox it waits in.
+  expect(due("keep", [dos!, tres!])).toEqual(due("keep").filter(({ key }) => key!.startsWith("background:")))
+  const none = path.join(tempDir(), "log.jsonl")
+  expect(() => dueSends(r1.log, { cut: "keep" }, none, { maxLineBytes: 1 << 20 })).toThrow()
 })
 
 test("an unread queued send is moved into the fresh run's queue, keeping who sent it", async () => {

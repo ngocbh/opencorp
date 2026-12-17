@@ -1069,12 +1069,14 @@ test.each([
 })
 
 test("what a fresh run lacks waits for the next message when an Esc came just before the office stopped, as it was given that", async () => {
-  // The run's next worker stands still, so it takes none of them, nor the Esc.
+  // The run's next worker, after the one that cancels the run before it, stands still, so it takes none of them, nor
+  // the Esc.
   let still = 0
   const { fake, h, sid, actor: first, all } = await halfMoved((h) => {
     const spawn = h.registry.spawn.bind(h.registry)
     h.registry.spawn = async (...args) => {
       const worker = await spawn(...args)
+      if (!args[0].advance) return worker
       process.kill(-worker.pgid, "SIGSTOP")
       still = worker.pgid
       h.registry.spawn = spawn
@@ -1160,7 +1162,9 @@ test.each([
   await rests(h, actor, sid)
   expect(read(fake, sent)).toEqual(sent.map(() => 1))
   expect(await states(h, sid)).toEqual(sent.map((text) => [text, "read"]))
-  expect(readHeld(h.office.paths.sessionDir(sid))).toEqual(nothingHeld())
+  // The run before couldn't be cancelled either: the next office start cancels it.
+  const uncancelled = goes === "office" ? [] : [session(h, sid).run_ids[0]!]
+  expect(readHeld(h.office.paths.sessionDir(sid))).toEqual({ ...nothingHeld(), uncancelled })
   expect(first).not.toBe(actor)
 })
 
