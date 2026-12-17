@@ -9,7 +9,7 @@ import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
 import { isInstrumentNote, type Message } from "@opencorp/protocol"
-import { type SessionActor, settlesKeptWork } from "../../../src/features/chat/session_actor.ts"
+import { type SessionActor, settlesKeptWork, unusableNote } from "../../../src/features/chat/session_actor.ts"
 import type { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import type { Price } from "../../../src/models/provider.ts"
@@ -18,6 +18,7 @@ import {
   capItem,
   type ChatOffice,
   chatOffice,
+  errors,
   expectSessionPages,
   fakeLlm,
   makeActor,
@@ -391,6 +392,53 @@ test("an office restart while a command runs in the background of a resting run 
   })
   expect(o.pipes.commands).toEqual(["make all"])
   expect(notes(o, sid)).toHaveLength(1)
+})
+
+test.each([
+  ["stops", false],
+  ["is killed", false],
+  ["is killed, and an Esc comes while the chat waits", true],
+])("a chat with a command in the background waits when the next office can't read its connections, and takes the call up once it can [the office %s]", async (how, esc) => {
+  const fake = await fakeLlm()
+  const gone = { match: "shell 1 (gone)", content: "It stopped with the office." }
+  fake.script(run("make all"), { content: "Started." }, gone, { content: "Here." })
+  const { o } = await backgroundOffice(fake)
+  const { actor: first, sid } = await startActor(o)
+  await first.prompt("build it")
+  await waitFor(() => texts(o, sid).includes("Started.") && status(o, sid) === "idle", { what: "the first reply" })
+  if (how === "stops") await shutDown(o, first)
+  else {
+    const worker = o.registry.get(sid)
+    first.close()
+    if (worker) process.kill(-worker.pgid, "SIGKILL")
+    await waitFor(() => o.registry.get(sid) === undefined, { what: "the worker to exit" })
+  }
+  const actor = makeActor(o, sid, { checkMs: 20, ...(how === "stops" ? { workers: o.newRegistry() } : {}) })
+  const store = o.office.connections.store.path
+  fs.chmodSync(store, 0o644)
+  await actor.restore()
+  expect([status(o, sid), session(o, sid).model_note]).toEqual(["waiting", unusableNote()])
+  expect(errors(o, sid)).toEqual([unusableNote()])
+  // Nothing sent now is taken, and the chat doesn't end for it.
+  const code = (error: HarnessError) => error.code
+  expect(await actor.prompt("hello?").catch(code)).toBe("cant_wake")
+  if (esc) expect(await actor.interrupt({ by: "ngocbh" }).then(String, code)).toBe("cant_wake")
+  expect(status(o, sid)).toBe("waiting")
+  fs.chmodSync(store, 0o600)
+  if (esc) {
+    // An Esc holds the note until the person speaks.
+    await waitFor(() => session(o, sid).model_note === null && status(o, sid) === "idle", { what: "the pause to end" })
+    await Bun.sleep(300)
+    expect(fake.requests()).toHaveLength(2)
+    await actor.prompt("and now?")
+  }
+  await waitFor(() => texts(o, sid).includes("It stopped with the office.") && status(o, sid) === "idle", {
+    what: "the reply to the call's end",
+  })
+  expect([o.pipes.commands, notes(o, sid).length, session(o, sid).model_note]).toEqual([["make all"], 1, null])
+  expect([errors(o, sid), session(o, sid).run_ids.length, fake.requests().length]).toEqual([[unusableNote()], 1, 3])
+  await actor.prompt("and then?")
+  await waitFor(() => texts(o, sid).at(-1) === "Here." && status(o, sid) === "idle", { what: "the next reply" })
 })
 
 test("Ctrl+X Ctrl+K cancels the employee's background calls: their commands stop, and the employee reads one quiet note of each at its next turn", async () => {

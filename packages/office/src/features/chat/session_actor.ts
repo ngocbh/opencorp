@@ -2925,6 +2925,8 @@ export class SessionActor implements LiveCalls {
         await this.#threadAtRest()
         return
       }
+      // So connections that can't be read now pause it.
+      this.#needsAdvance = true
     } else if (capped && !ending) {
       // Stopped, crashed or still held by a writer the reaper missed: a raise advances it.
       await this.#threadAtRest()
