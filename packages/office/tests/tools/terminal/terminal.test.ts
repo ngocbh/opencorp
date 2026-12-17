@@ -863,7 +863,7 @@ test("the gate knows the owner's home by its name and by what it links to, from 
   }
 })
 
-test("on the SSH-only profile the gate reads a PTY shell's folder as its last command left it", async () => {
+test("on the SSH-only profile the gate reads a PTY shell's folder as the one it is in", async () => {
   for (const mode of ["auto", "dontAsk"] as const) {
     const { perms, held } = permissions({ mode, check: async () => ({ verdict: "run", reason: "fine" }) })
     const t = openTerminal({ perms, shells: (dir) => sshShells(dir) })
@@ -879,13 +879,17 @@ test("on the SSH-only profile the gate reads a PTY shell's folder as its last co
     answer(holds)(await t.call("run", { command: "grep -r PRIVATE .", why: "x", shell: "shell 1" }))
     // In one line, before any shell has moved.
     answer(holds)(await t.call("run", { command: "cd ~ && grep -r PRIVATE .", why: "x" }))
-    // The owner's command may have moved the shell anywhere: relative reads ask until the agent's next command ends.
+    // Linux follows the owner's own commands; macOS knows no folder after one, until the agent's next ends.
     t.terminal.shell("sh_1")!.ownerKeys("cd work\r")
     expect(json(await t.call("read", { shell: "shell 1", wait: 5 }))).toMatchObject({ status: "idle" })
+    expect(t.terminal.where("sh_1").cwd).toBe(process.platform === "linux" ? "~/work" : null)
+    // In a folder that is gone, relative reads ask.
+    t.terminal.shell("sh_1")!.ownerKeys("mkdir gone; cd gone; rmdir ../gone\r")
+    expect(json(await t.call("read", { shell: "shell 1", wait: 5 }))).toMatchObject({ status: "idle", exit: 0 })
     expect(t.terminal.where("sh_1").cwd).toBeNull()
     const lost = "it reads a relative path where the folder isn't known: ."
     answer(lost)(await t.call("run", { command: "grep -r PRIVATE .", why: "x", shell: "shell 1" }))
-    expect(json(await t.call("run", { command: "true", why: "x", shell: "shell 1" }))).toMatchObject({ exit: 0 })
+    expect(json(await t.call("run", { command: "cd ~/work", why: "x", shell: "shell 1" }))).toMatchObject({ exit: 0 })
     expect(t.terminal.where("sh_1").cwd).toBe("~/work")
     expect(held.map((h) => h.card.reason)).toEqual(mode === "dontAsk" ? [] : [holds, holds, lost])
     expect(t.terminal.shells().map((shell) => shell.name)).toEqual(["shell 1"])

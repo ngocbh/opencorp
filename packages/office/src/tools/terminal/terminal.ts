@@ -6,8 +6,8 @@
  *  shells in a workspace's sandbox, with its folder and what it may write; `ssh` for the SSH-only profile, with the
  *  credentials it binds marked, and for shells with no sandbox, so that nothing about them is taken on trust. The
  *  owner's home, as its path is given and resolved, is the sandbox's word too, or such shells' `HOME`. A PTY
- *  shell's folder is where its last command left it, as the shell reports it (`PtyShell.cwd`), a home as `~`, or
- *  unknown; a pipes shell's is always the workspace, since each command starts there.
+ *  shell's folder is the one it is in, as the kernel says (on macOS, as its last command's end did: `PtyShell.cwd`), a
+ *  home as `~`, or unknown; a pipes shell's is always the workspace, since each command starts there.
  *
  *  **Every command and every typed line goes through the session's gate** (yian's `beforeToolCall`, which the host
  *  binds): the mode, the rules, the reader and Auto's check, as the workspace's shell does. The terminal decides
