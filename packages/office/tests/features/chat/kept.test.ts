@@ -886,7 +886,7 @@ test.each([
   const folder = h.office.paths.sessionDir(sid)
   await first.interrupt()
   expect([readNotesHeld(folder), readUntoldEsc(folder)]).toEqual([true, null])
-  if (untold) writeNotesHeld(folder, true, { run_id: session(h, sid).run_ids.at(-1)!, by: null, seen: null })
+  if (untold) writeNotesHeld(folder, true, { run_id: session(h, sid).run_ids.at(-1)!, by: null, seen: null, due: false })
   const actor = await reopen(h, first)
   await actor.restore()
   await rests(h, actor, sid)
@@ -897,9 +897,10 @@ test.each([
 })
 
 test.each([
-  ["stays stopped", "messages"],
-  ["goes on when the message was queued", "queued"],
-])("the reply to a message its run never read, the office killed right after an Esc, %s", async (_what, inbox) => {
+  ["stays stopped", "messages", true],
+  ["goes on when the message was queued", "queued", true],
+  ["goes on when the message was sent after the Esc", "messages", false],
+])("the reply to a message its run never read, the office killed right after an Esc, %s", async (_what, inbox, due) => {
   const fake = await fakeLlm()
   const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
   const { actor: first, sid } = await startActor(h)
@@ -912,9 +913,9 @@ test.each([
   // As the kill left it: the message reached the run as its last run call ended, and no run call has the Esc.
   const event = { role: "user", author: CEO, parts: [{ type: "text", text: "oslo" }] }
   await send(runLog(h, sid), inbox, event, { by: { kind: "user", name: CEO } })
-  writeNotesHeld(h.office.paths.sessionDir(sid), true, { run_id: session(h, sid).run_ids.at(-1)!, by: CEO, seen })
+  writeNotesHeld(h.office.paths.sessionDir(sid), true, { run_id: session(h, sid).run_ids.at(-1)!, by: CEO, seen, due })
   await actor.restore()
-  const replies = inbox === "queued" ? 1 : 0
+  const replies = inbox === "queued" || !due ? 1 : 0
   await waitFor(async () => (await shown(h, sid)).length === 4, { what: "the turn's end" })
   await rests(h, actor, sid)
   expect((await shown(h, sid)).slice(2)).toEqual([[CEO, "oslo"], [null, replies === 1 ? "Here." : "[interrupted]"]])

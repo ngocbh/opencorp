@@ -1779,6 +1779,7 @@ export class SessionActor implements LiveCalls {
       if (this.#finished || !LIVE.includes(session.status) || this.#runId === null) {
         throw new HarnessError(409, "not_live", `session ${this.sessionId} has no live run`)
       }
+      const due = this.#replyDue()
       if (question !== null) {
         if (this.#ending || session.status === "ending") throw new HarnessError(409, "ending", "the session is ending")
         const status = this.#ctx.store.getQuestion(question)?.status
@@ -1789,7 +1790,7 @@ export class SessionActor implements LiveCalls {
         // A thread at rest, or whose agents read no steer inbox, has nothing Esc stops: its shells and calls go on.
         const run = this.#run
         const atWork = run !== null && run.worker !== null && (run.outcome === null || this.#cut)
-        if (!atWork && !this.#agentWaits() && this.#storeWait === null && !this.#replyDue()) return []
+        if (!atWork && !this.#agentWaits() && this.#storeWait === null && !due) return []
         if ((await this.#escInboxes(session)).length === 0) return []
       }
       if (!this.#thread) {
@@ -1799,7 +1800,7 @@ export class SessionActor implements LiveCalls {
         this.#escHolds = true
         this.#spoken.clear()
         before = this.#untoldEsc
-        this.#untoldEsc = esc = { run_id: this.#runId, by, seen }
+        this.#untoldEsc = esc = { run_id: this.#runId, by, seen, due }
         this.#recordHold()
         this.#escs = null
         // Nor may the run that takes the place of one still to get what it carries answer that by itself. The same goes
@@ -1828,7 +1829,7 @@ export class SessionActor implements LiveCalls {
       const live = run !== null && run.worker !== null && run.outcome === null
       // Over the cap no reply is about to start: only a reply node still in flight is stopped.
       const running = live && (this.#ending || !this.#capped() || this.#replying())
-      if (!running && !this.#agentWaits() && !this.#cutShort && !this.#replyDue()) return []
+      if (!running && !this.#agentWaits() && !this.#cutShort && !due) return []
       return await this.#stopTurn(session, by, seen)
     })
     try {
@@ -1856,8 +1857,13 @@ export class SessionActor implements LiveCalls {
   #escWaits(session: SessionRecord): boolean {
     if (this.#untoldEsc === null || this.#untoldEsc.run_id !== this.#runId || this.#ending) return false
     if (this.#waits === null || this.#midReply(session)) return true
-    // Or a turn still to start: the office was killed before the run call that reads its message (`#replyDue`).
-    const { unread } = inspectRun(this.#logOf(this.#runId), { maxLineBytes: LINE_CAP })
+    // Or a turn still to start: the office was killed before the run call that reads its message.
+    return this.#untoldEsc.due && this.#messageWaits()
+  }
+
+  /** Whether the run has a message in the chat's inbox that no turn has read: the next one will. */
+  #messageWaits(): boolean {
+    const { unread } = inspectRun(this.#logOf(this.#runId!), { maxLineBytes: LINE_CAP })
     return unread.some(({ inbox }) => inbox === this.#chat?.inbox)
   }
 
@@ -1981,12 +1987,17 @@ export class SessionActor implements LiveCalls {
     return idle && !this.#rested && this.#unresumable === null && this.#capped()
   }
 
-  /** Whether the next run call replies to what was sent as the last one ended: it waits in `#next`, or the worker takes
-   *  it once its run call is over. Not to a message put in the queue, which an Esc on the reply before it leaves alone,
-   *  nor to one that waits in the record (`early`), which Esc holds back; and over the cost cap to none. */
+  /** Whether a reply to what was sent is about to start: in the run call at work, whose turn is to read it, or in the
+   *  next one, as it was sent when the last one ended. It waits in `#next`, the worker takes it once its run call is
+   *  over, or took it just before, so a call the run waited on has settled. Not to a message put in the queue, which an
+   *  Esc on the reply before it leaves alone, nor to one that waits in the record (`early`), which Esc holds back; and
+   *  over the cost cap to none. */
   #replyDue(): boolean {
     if (this.#capped()) return false
     const run = this.#run
+    if (run !== null && run.outcome === null && run.turnPending) return true
+    const settled = waitsOf(run?.outcome ?? {}).filter((wait) => wait.settled)
+    if (settled.some((wait) => !this.#chat?.isTurn(wait.node)) || (settled.length > 0 && this.#messageWaits())) return true
     const last = run === null || run.outcome === null ? [] : run.given
     const taken = last.filter((p) => p.reply === null || (p.late && runHas(p, p.reply)))
     const queue = this.#chat?.queue

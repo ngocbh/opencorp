@@ -1396,15 +1396,15 @@ async function slowCallOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
 }
 
 /** A chat that has answered "one", in the moment when its run call is over and its worker hasn't left; `go` lets it
- *  leave. `seen` is the newest message a view of it shows. */
-async function betweenCalls() {
+ *  leave. `on` gives what its run call does besides (`lingering`). `seen` is the newest message a view of it shows. */
+async function betweenCalls(on: (actor: SessionActor) => Parameters<ReturnType<typeof lingering>["hold"]>[0] = () => ({})) {
   const fake = await fakeLlm()
   fake.script({ content: "One." }, { content: "Two." })
   const o = await chatOffice(fake)
   const worker = lingering(o)
   const { actor, sid } = await startActor(o)
   await waitFor(() => !actor.hasWorker, { what: "the first worker to leave" })
-  worker.hold()
+  worker.hold(on(actor))
   expect(await say(o, actor, sid, "one")).toBe("One.")
   await waitFor(worker.waits, { what: "the run call's end" })
   return { o, fake, actor, sid, seen: newestSeen(o, sid), go: worker.go }
@@ -1444,7 +1444,7 @@ test.each([
   const sent = early ?? sends()
   const esc = actor.interrupt({ by: CEO })
   await actor.resettle()
-  expect(readUntoldEsc(folder)).toEqual({ run_id: actor.runId!, by: CEO, seen: null })
+  expect(readUntoldEsc(folder)).toEqual({ run_id: actor.runId!, by: CEO, seen: null, due: true })
   handlers.exited(worker, 0)
   await waitFor(() => workers.length === 2, { what: "the next run call" })
   const given = workers[1]!.given()
@@ -1454,6 +1454,36 @@ test.each([
   for (const { id } of given) workers[1]!.handlers.deliverReply(workers[1]!.worker, { type: "deliver_reply", id, seq: 12 })
   await sent
   expect([await esc, readUntoldEsc(folder)]).toEqual([true, null])
+})
+
+test("an Esc on a message its run took just before the run call ended stops its reply", async () => {
+  // The message comes as the chat is back at its turn, and the Esc with the run call's result.
+  const { o, fake, actor, sid, go } = await betweenCalls((chat) => ({
+    waiting: () => void chat.prompt("two", { by: CEO }),
+    ended: () => void chat.interrupt({ by: CEO }),
+  }))
+  await actor.resettle()
+  go()
+  await waitFor(() => texts(o, sid).length === 2 && status(o, sid) === "idle" && !actor.hasWorker, { what: "its end" })
+  expect([texts(o, sid), texts(o, sid, "user")]).toEqual([["One.", "[interrupted]"], ["one", "two"]])
+  expect([fake.requests().length, errors(o, sid)]).toEqual([1, []])
+})
+
+test("an Esc records whether a message waited for the turn about to read it", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const { worker, handlers, deliveries } = workers[0]!
+  const due = () => readUntoldEsc(o.office.paths.sessionDir(sid))!.due
+  void outcome(actor.interrupt({ by: CEO }))
+  await actor.resettle()
+  expect(due()).toBe(false)
+  const sent = actor.prompt("b", { by: CEO })
+  await waitFor(() => deliveries.some((d) => d.op === "send"), { what: "the message" })
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries.find((d) => d.op === "send")!.id, seq: 9 })
+  await sent
+  void outcome(actor.interrupt({ by: CEO }))
+  await actor.resettle()
+  expect(due()).toBe(true)
 })
 
 test.each(["at rest", "over its cost cap"])("between two run calls, an Esc on a chat %s starts nothing", async (how) => {
@@ -1474,19 +1504,26 @@ test.each(["at rest", "over its cost cap"])("between two run calls, an Esc on a 
   expect(workers.slice(1).map((w) => w.given().map((d) => d.op))).toEqual(how === "at rest" ? [] : [["send"]])
 })
 
-test.each(["an answer", "a Yes"])("between two run calls, an Esc after %s stops the reply that reads it", async (what) => {
+test.each(["an answer", "a Yes", "an answer its run took"])("between two run calls, an Esc after %s stops the reply that reads it", async (what) => {
   const o = await chatOffice(await fakeLlm())
   const { actor, q, first, workers, sid } = await askedOnce(o)
-  const asked = what === "an answer" ? q : heldCard(o, actor, sid)
+  const [answer, took] = [what !== "a Yes", what === "an answer its run took"]
+  const asked = answer ? q : heldCard(o, actor, sid)
   const wait = { ...TAKE, node: "chat#0/reply", call_id: asked.call_id!, tool: "company_ask_question", inbox: null }
-  first.handlers.result(first.worker, waitingResult(actor.runId!, [wait]))
-  await actor.answer(asked.id, what === "an answer" ? "A" : YES, what === "an answer" ? "text" : "option")
+  const ends = () => first.handlers.result(first.worker, waitingResult(actor.runId!, [{ ...wait, settled: took }]))
+  if (!took) ends()
+  await actor.answer(asked.id, answer ? "A" : YES, answer ? "text" : "option")
+  if (took) {
+    const { id } = first.deliveries.at(-1)!
+    first.handlers.deliverReply(first.worker, { type: "deliver_reply", id, seq: 9 })
+    ends()
+  }
   void outcome(actor.interrupt())
   await actor.resettle()
   first.handlers.exited(first.worker, 0)
   await waitFor(() => workers.length === 2, { what: "the next run call" })
   const ops = workers[1]!.given().map((d) => d.op)
-  expect(ops.slice(0, 2)).toEqual([what === "an answer" ? "complete" : "release", "interrupt"])
+  expect(ops.slice(0, 2)).toEqual([took ? "interrupt" : answer ? "complete" : "release", "interrupt"])
 })
 
 /** The id of the newest message of session `sid` a view shows that isn't unread, as a client sends it with Esc. */
