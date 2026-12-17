@@ -43,7 +43,14 @@ import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import { CEO } from "../../server/helpers.ts"
 import { person, TASK_SOP } from "../../company/helpers.ts"
-import { readHeld, readMoves, readTakenBack, writeMoves, writeTakenBack } from "../../../src/features/chat/moves.ts"
+import {
+  readHeld,
+  readMoves,
+  readTakenBack,
+  readUntoldEsc,
+  writeMoves,
+  writeTakenBack,
+} from "../../../src/features/chat/moves.ts"
 import { advanceJob, run as runJob } from "../../runtime/worker/helpers.ts"
 import { fold } from "../codex/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -69,6 +76,7 @@ import {
   free,
   interrupts,
   LAN,
+  lingering,
   livingWorkers,
   logPrefix,
   makeActor,
@@ -1386,6 +1394,100 @@ async function slowCallOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   o.registry.next = (worker, job, handlers) => next(worker, job, recorded(handlers))
   return { o, called, replies }
 }
+
+/** A chat that has answered "one", in the moment when its run call is over and its worker hasn't left; `go` lets it
+ *  leave. `seen` is the newest message a view of it shows. */
+async function betweenCalls() {
+  const fake = await fakeLlm()
+  fake.script({ content: "One." }, { content: "Two." })
+  const o = await chatOffice(fake)
+  const worker = lingering(o)
+  const { actor, sid } = await startActor(o)
+  await waitFor(() => !actor.hasWorker, { what: "the first worker to leave" })
+  worker.hold()
+  expect(await say(o, actor, sid, "one")).toBe("One.")
+  await waitFor(worker.waits, { what: "the run call's end" })
+  return { o, fake, actor, sid, seen: newestSeen(o, sid), go: worker.go }
+}
+
+test.each([
+  ["their own message stops its reply", CEO, "prompt", ["[interrupted]"]],
+  ["another's message they haven't seen leaves its reply alone", "lan", "prompt", ["Two."]],
+  ["a message they queued leaves its reply alone", CEO, "queue", ["Two."]],
+] as const)("between two run calls, a person's Esc after %s", async (_what, by, how, replies) => {
+  const { o, fake, actor, sid, seen, go } = await betweenCalls()
+  const sent = actor[how]("two", { by })
+  const esc = actor.interrupt({ seen, by: CEO })
+  await actor.resettle()
+  expect(status(o, sid)).toBe("busy")
+  go()
+  expect([await sent, await esc]).toEqual(["turn", how === "prompt"])
+  await waitFor(() => texts(o, sid).length === 2 && status(o, sid) === "idle" && !actor.hasWorker, { what: "its end" })
+  expect([texts(o, sid), texts(o, sid, "user")]).toEqual([["One.", ...replies], ["one", "two"]])
+  expect([fake.requests().length, errors(o, sid)]).toEqual([replies[0] === "Two." ? 2 : 1, []])
+})
+
+test.each([
+  ["waits for the next one", "held"],
+  ["is on its way to the worker", "sent"],
+  ["reached the run after it", "late"],
+])("an Esc on a message that %s as a run call ends goes behind it, recorded until a run has it", async (_what, how) => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const { worker, handlers, deliveries } = workers[0]!
+  const folder = o.office.paths.sessionDir(sid)
+  const sends = () => actor.prompt("b", { by: CEO })
+  const early = how === "held" ? null : sends()
+  if (early !== null) await waitFor(() => deliveries.length === 1, { what: "the message" })
+  handlers.result(worker, waitingResult(actor.runId!))
+  if (how === "late") handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 9 })
+  const sent = early ?? sends()
+  const esc = actor.interrupt({ by: CEO })
+  await actor.resettle()
+  expect(readUntoldEsc(folder)).toEqual({ run_id: actor.runId!, by: CEO, seen: null })
+  handlers.exited(worker, 0)
+  await waitFor(() => workers.length === 2, { what: "the next run call" })
+  const given = workers[1]!.given()
+  const by = { kind: "user", name: CEO }
+  const stops = ["messages", "fold_stop"].map((inbox) => ({ op: "interrupt", inbox, by }))
+  expect(given).toMatchObject([...(how === "late" ? [] : [{ op: "send" }]), ...stops])
+  for (const { id } of given) workers[1]!.handlers.deliverReply(workers[1]!.worker, { type: "deliver_reply", id, seq: 12 })
+  await sent
+  expect([await esc, readUntoldEsc(folder)]).toEqual([true, null])
+})
+
+test.each(["at rest", "over its cost cap"])("between two run calls, an Esc on a chat %s starts nothing", async (how) => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const { worker, handlers } = workers[0]!
+  handlers.result(worker, waitingResult(actor.runId!))
+  await actor.resettle()
+  if (how !== "at rest") {
+    o.office.store.updateSession(sid, { cost: 6 })
+    void outcome(actor.prompt("b"))
+  }
+  expect(await actor.interrupt()).toBe(false)
+  expect(readUntoldEsc(o.office.paths.sessionDir(sid))).toBeNull()
+  handlers.exited(worker, 0)
+  await waitFor(() => !actor.hasWorker || workers.length === 2, { what: "the worker to leave" })
+  await actor.resettle()
+  expect(workers.slice(1).map((w) => w.given().map((d) => d.op))).toEqual(how === "at rest" ? [] : [["send"]])
+})
+
+test.each(["an answer", "a Yes"])("between two run calls, an Esc after %s stops the reply that reads it", async (what) => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, q, first, workers, sid } = await askedOnce(o)
+  const asked = what === "an answer" ? q : heldCard(o, actor, sid)
+  const wait = { ...TAKE, node: "chat#0/reply", call_id: asked.call_id!, tool: "company_ask_question", inbox: null }
+  first.handlers.result(first.worker, waitingResult(actor.runId!, [wait]))
+  await actor.answer(asked.id, what === "an answer" ? "A" : YES, what === "an answer" ? "text" : "option")
+  void outcome(actor.interrupt())
+  await actor.resettle()
+  first.handlers.exited(first.worker, 0)
+  await waitFor(() => workers.length === 2, { what: "the next run call" })
+  const ops = workers[1]!.given().map((d) => d.op)
+  expect(ops.slice(0, 2)).toEqual([what === "an answer" ? "complete" : "release", "interrupt"])
+})
 
 /** The id of the newest message of session `sid` a view shows that isn't unread, as a client sends it with Esc. */
 function newestSeen(o: ChatOffice, sid: string): string {

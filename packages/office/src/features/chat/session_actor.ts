@@ -1754,8 +1754,9 @@ export class SessionActor implements LiveCalls {
    * Esc: interrupts the workspace and the terminal (a command the agent waits on stops), answers the office tool
    * calls in flight `INTERRUPTED_CALL`, and interrupts the turn at work on each inbox the flow's agents steer from
    * (`#escInboxes`: a chat's inbox, then its fold's): through its worker while one runs the run (over the cost cap,
-   * unless ending, only while a reply node runs), else, while the agent waits or was cut short, through a worker
-   * spawned for it; else nothing runs to stop. A chat's notes that come after it wait for the next person's message.
+   * unless ending, only while a reply node runs), else, while the agent waits, was cut short or is about to reply
+   * (`#replyDue`), through a worker spawned for it; else nothing runs to stop. A chat's notes that come after it wait
+   * for the next person's message.
    * An SOP thread withdraws and holds nothing, and one whose agents read no steer inbox has nothing Esc stops.
    * Each interrupt lasts the turn and is fenced by `seen`, the id of the newest message the view of `by` (who pressed
    * it, the owner when null) shows that isn't unread (`#fence`): a turn that ended before it lands is left alone, and
@@ -1788,7 +1789,7 @@ export class SessionActor implements LiveCalls {
         // A thread at rest, or whose agents read no steer inbox, has nothing Esc stops: its shells and calls go on.
         const run = this.#run
         const atWork = run !== null && run.worker !== null && (run.outcome === null || this.#cut)
-        if (!atWork && !this.#agentWaits() && this.#storeWait === null) return []
+        if (!atWork && !this.#agentWaits() && this.#storeWait === null && !this.#replyDue()) return []
         if ((await this.#escInboxes(session)).length === 0) return []
       }
       if (!this.#thread) {
@@ -1827,7 +1828,7 @@ export class SessionActor implements LiveCalls {
       const live = run !== null && run.worker !== null && run.outcome === null
       // Over the cap no reply is about to start: only a reply node still in flight is stopped.
       const running = live && (this.#ending || !this.#capped() || this.#replying())
-      if (!running && !this.#agentWaits() && !this.#cutShort) return []
+      if (!running && !this.#agentWaits() && !this.#cutShort && !this.#replyDue()) return []
       return await this.#stopTurn(session, by, seen)
     })
     try {
@@ -1854,7 +1855,10 @@ export class SessionActor implements LiveCalls {
    *  ended. No worker runs now. */
   #escWaits(session: SessionRecord): boolean {
     if (this.#untoldEsc === null || this.#untoldEsc.run_id !== this.#runId || this.#ending) return false
-    return this.#waits === null || this.#midReply(session)
+    if (this.#waits === null || this.#midReply(session)) return true
+    // Or a turn still to start: the office was killed before the run call that reads its message (`#replyDue`).
+    const { unread } = inspectRun(this.#logOf(this.#runId), { maxLineBytes: LINE_CAP })
+    return unread.some(({ inbox }) => inbox === this.#chat?.inbox)
   }
 
   /** Puts an Esc that waits since the office before was killed (`#escWaits`) ahead of `given`, what a run call of
@@ -1975,6 +1979,20 @@ export class SessionActor implements LiveCalls {
     if (this.#paused !== null || this.#storeWait !== null || this.#cut) return true
     const idle = this.#run === null || this.#run.worker?.job.advance === false
     return idle && !this.#rested && this.#unresumable === null && this.#capped()
+  }
+
+  /** Whether the next run call replies to what was sent as the last one ended: it waits in `#next`, or the worker takes
+   *  it once its run call is over. Not to a message put in the queue, which an Esc on the reply before it leaves alone,
+   *  nor to one that waits in the record (`early`), which Esc holds back; and over the cost cap to none. */
+  #replyDue(): boolean {
+    if (this.#capped()) return false
+    const run = this.#run
+    const last = run === null || run.outcome === null ? [] : run.given
+    const taken = last.filter((p) => p.reply === null || (p.late && runHas(p, p.reply)))
+    const queue = this.#chat?.queue
+    return [...this.#next, ...taken].some(
+      (p) => wakes(p) && !p.early && !(p.delivery.op === "send" && p.delivery.inbox === queue),
+    )
   }
 
   /** Whether the run's log is sure to tell a turn the last Esc stopped from one that began after it: its run took each

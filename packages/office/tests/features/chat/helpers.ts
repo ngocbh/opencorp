@@ -1561,6 +1561,30 @@ export function killApplied(h: { registry: WorkerRegistry }, now: () => void = (
   return () => killed
 }
 
+/** Once `hold` is called, the office doesn't hear that a worker of `registry` left, as in the moment between a run
+ *  call's result and its worker's exit, until `go` is: `waits` says whether one did. */
+export function lingering({ registry }: { registry: WorkerRegistry }): { hold(): void; waits(): boolean; go(): void } {
+  const [spawn, next] = [registry.spawn.bind(registry), registry.next.bind(registry)]
+  let holds = false
+  const left: (() => void)[] = []
+  const late = (handlers: WorkerHandlers<Worker>): WorkerHandlers<Worker> => {
+    const { exited, parked } = handlers
+    handlers.exited = (...args) => void (holds ? left.push(() => exited.apply(handlers, args)) : exited.apply(handlers, args))
+    handlers.parked = (...args) => void (holds ? left.push(() => parked.apply(handlers, args)) : parked.apply(handlers, args))
+    return handlers
+  }
+  registry.spawn = (job, dir, handlers, options) => spawn(job, dir, late(handlers), options)
+  registry.next = (worker, job, handlers) => next(worker, job, late(handlers))
+  return {
+    hold: () => void (holds = true),
+    waits: () => left.length > 0,
+    go: () => {
+      holds = false
+      for (const leave of left.splice(0)) leave()
+    },
+  }
+}
+
 /** The longest a command of `shellWith`'s may run: one that hangs fails the test fast instead. */
 const COMMAND_S = 30
 
