@@ -764,6 +764,55 @@ test("a reply stays stopped after a raise too, the chat over its cost cap as the
   await waitFor(() => read(fake, ["rome", "go on"]).every((n) => n === 1), { what: "the reply" })
 })
 
+test.each([
+  ["", {}],
+  ["with a message queued behind it", { queued: true }],
+  ["as the run is given a message sent since", { since: true }],
+  ["the office restarted again before the raise", { again: true }],
+  ["only its worker killed, the office still there", { stays: true }],
+])("an Esc on a reply a kill cut over the cost cap stops that reply, after a raise too [%s]", async (_what, how) => {
+  const { queued, since, again, stays } = how as Partial<Record<"queued" | "since" | "again" | "stays", boolean>>
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor: first, sid } = await startActor(h)
+  fake.script({ content: "lost", hold: true }, { content: "Here." }, { content: "More." })
+  await first.prompt("rome")
+  await fake.waitForRequests(1)
+  if (queued) await first.queue("oslo")
+  if (!stays) first.close()
+  h.store.updateSession(sid, { cost: 6 })
+  process.kill(-h.registry.get(sid)!.pgid, "SIGKILL")
+  await waitFor(() => h.registry.get(sid) === undefined && !(stays && first.hasWorker), { what: "the worker to exit" })
+  let actor = first
+  if (!stays) {
+    actor = makeActor(h, sid)
+    await actor.restore()
+  }
+  if (since) expect(await actor.queue("oslo")).toBe("queued")
+  expect(await actor.interrupt({ by: CEO })).toBe(true)
+  if (again) {
+    actor = await reopen(h, actor)
+    await actor.restore()
+  }
+  expect(fake.requests()).toHaveLength(1)
+  await actor.setCostCap(10_000)
+  const behind = queued || since
+  const interrupted = () => fs.readFileSync(runLog(h, sid), "utf8").includes('"interrupted"')
+  await waitFor(() => interrupted() && fake.requests().length === (behind ? 2 : 1), { what: "the stop" })
+  await rests(h, actor, sid)
+  await Bun.sleep(300)
+  await rests(h, actor, sid)
+  expect(fake.requests()).toHaveLength(behind ? 2 : 1)
+  if (behind) expect(read(fake, ["oslo"])).toEqual([1])
+  expect((await shown(h, sid))[1]).toEqual([null, "[interrupted]"])
+  // A second Esc has nothing left to stop.
+  expect(await actor.interrupt({ by: CEO })).toBe(false)
+  await actor.prompt("go on")
+  await waitFor(() => read(fake, ["rome", "go on"]).every((n) => n === 1), { what: "the reply" })
+  await rests(h, actor, sid)
+  expect([fake.requests().length, errors(h, sid)]).toEqual([behind ? 3 : 2, []])
+})
+
 test.each(["another Esc", "a message"])("a reply stays stopped when the office starts again unable to read its connections and refuses %s", async (then) => {
   const { fake, h, sid, restart } = await killedAtEsc({ queued: false })
   const store = h.office.connections.store.path

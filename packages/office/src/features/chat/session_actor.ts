@@ -1958,10 +1958,13 @@ export class SessionActor implements LiveCalls {
     }
   }
 
-  /** Whether a reply at work was cut short and waits for its connections: the session is paused, or a busy store is
-   *  tried again soon (`#storeFault`). */
+  /** Whether a reply at work was cut short and waits: for its connections, the session paused or a busy store tried
+   *  again soon (`#storeFault`), or for a raise of the cost cap, its worker having died, though one that only delivers
+   *  may run. */
   get #cutShort(): boolean {
-    return this.#paused !== null || this.#storeWait !== null
+    if (this.#paused !== null || this.#storeWait !== null) return true
+    const idle = this.#run === null || this.#run.worker?.job.advance === false
+    return idle && !this.#rested && this.#unresumable === null && this.#capped()
   }
 
   /** Whether the run's log is sure to tell a turn the last Esc stopped from one that began after it: its run took each
