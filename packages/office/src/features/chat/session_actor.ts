@@ -526,11 +526,12 @@ function unloadedHint(flow: string): string {
 }
 
 /** What a chat on connection `own` that failed says when its flow names connection `name` for an agent, which no run of
- *  it may use (`#foreign`), after yian's words for why. */
-function foreignHint(name: string, own: string): string {
+ *  it may use (`#foreign`), after yian's words for why; `here` is whether the office has that connection. */
+function foreignHint(name: string, own: string, here: boolean): string {
   const change = "take that agent's `connection:` out of the flow and start a new chat."
   if (name.startsWith("env:")) return `No run gets a key from the environment: ${change}`
-  return `This chat runs on '${own}': start a new chat on '${name}', or ${change}`
+  if (here) return `This chat runs on '${own}': start a new chat on '${name}', or ${change}`
+  return `This chat runs on '${own}', and the office has no '${name}': add it and start a new chat on it, or ${change}`
 }
 
 /** The note of an SOP thread, or an ask thread (`ask`), whose connection `name` was `removed`, or holds another login
@@ -6081,7 +6082,9 @@ export class SessionActor implements LiveCalls {
       const why = status === "error" ? (started ? WORKER_STOPPED : this.#cantStartWhy()) : null
       const unloaded = status === "error" && !started && !this.#thread && this.#spec?.shape === null
       const foreign = status === "error" ? this.#foreign(run, outcome!) : null
-      const hint = foreign === null ? null : foreignHint(foreign, this.#ranOn(run.runId))
+      // While the connections can't be read it may be there, and a new chat says what it needs.
+      const here = foreign !== null && (await this.#allowed().catch(() => [foreign])).includes(foreign)
+      const hint = foreign === null ? null : foreignHint(foreign, this.#ranOn(run.runId), here)
       this.#finish("failed", outcome, why, run, { hint: unloaded ? unloadedHint(this.#spec!.flow) : hint })
     }
     // A run call that goes on in another kept the slot; at a rest it goes to the next thread that waits.

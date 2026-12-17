@@ -620,8 +620,9 @@ test.each([
   if (note === null) {
     await waitFor(() => status(h, sid) === "failed", { what: "the failure" })
     expect(errors(h, sid).at(-1)).toContain(
-      "asks for the connection 'second'; a run may use only its own connection, 'office'). This chat runs on 'office': " +
-        "start a new chat on 'second', or take that agent's `connection:` out of the flow and start a new chat.",
+      "asks for the connection 'second'; a run may use only its own connection, 'office'). This chat runs on " +
+        "'office', and the office has no 'second': add it and start a new chat on it, or take that agent's " +
+        "`connection:` out of the flow and start a new chat.",
     )
     expect(session(h, sid).run_ids.length).toBe(2)
     return
@@ -783,4 +784,17 @@ test("a chat whose first run can't start fails, as it has nothing to wait with",
   const { id: sid } = await h.harness.startSession("minh", h.folder)
   await waitFor(() => status(h, sid) === "failed", { what: "the failure" })
   expect(session(h, sid).run_ids.map((id) => h.store.getRun(id)!.endReason)).toEqual([COULDNT_START])
+})
+
+test("a chat that can't start for a login its flow names, which it may not use, says which one to start a new chat on", async () => {
+  const compact = "shared/flows/compact_history.yaml"
+  const second = writes(MODELLESS[compact]!, "kind: agent", ["connection: second", "model: stub-2"])
+  const files = { ...MODELLESS, [compact]: second }
+  const h = await makeHarness(await fakeLlm(), { files, connections: { second: "stub-2" } })
+  const { id: sid } = await h.harness.startSession("minh", h.folder)
+  await waitFor(() => status(h, sid) === "failed", { what: "the failure" })
+  expect(errors(h, sid).at(-1)).toContain(
+    "This chat runs on 'office': start a new chat on 'second', or take that agent's `connection:` out of the flow " +
+      "and start a new chat.",
+  )
 })
