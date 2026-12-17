@@ -3,6 +3,7 @@ import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { foldRunLog, inspectRun, interrupt, PoolCommitRecord, send as sendTo } from "@ngocbh/yian/run"
+import { lockFile } from "@ngocbh/yian/platform"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { type Delivery, type Job, MESSAGE_MOVED, SEED_GIVEN, type Seed } from "../../../src/runtime/worker/job.ts"
@@ -299,6 +300,37 @@ test.each([
   // The moved one's own frame follows the one that says it all is in.
   expect(said.toSorted()).toEqual(["RunStarted", ...(moves ? [MESSAGE_MOVED] : []), SEED_GIVEN].toSorted())
   expect(said[0]).toBe("RunStarted")
+})
+
+test.each([
+  ["the fresh run's reply at once, ahead of a message that waits for the old run's cancel", true],
+  ["the turn of the message before it when no reply is at work", false],
+])("an Esc stops %s", async (_, works) => {
+  const fake = await fakeLlm()
+  fake.script({ content: "ok" })
+  const r1 = await waitingChat(fake)
+  const before = advanceJob(r1, { advance: false, deliver: [send("m1", "m1")] })
+  if (works) await run(before, new TemplateOffice(), { env: fake.env() })
+  // Held, it makes the old run's cancel wait some hundred ms, then fail.
+  const lock = lockFile(`${r1.log}.lock`)
+  onTestFinished(() => lock.release())
+  const rec = new TemplateOffice()
+  const heard: unknown[] = []
+  const { event, deliverReply } = rec
+  rec.event = (worker, frame) => void (heard.push(frame.name), event.call(rec, worker, frame))
+  rec.deliverReply = (worker, frame) => void (heard.push(frame.id), deliverReply.call(rec, worker, frame))
+  const r2 = nextRun(r1, {
+    seed: seedOf(r1, fake),
+    deliver: [send("m2", "m2"), { id: "esc", op: "interrupt", inbox: "messages", until: "turn" }],
+  })
+  await run(r2, rec, { env: fake.env() })
+  const order = heard.filter((name) => name === SEED_GIVEN || name === "m2" || name === "esc")
+  expect(order).toEqual<unknown[]>(works ? ["esc", SEED_GIVEN, "m2"] : [SEED_GIVEN, "m2", "esc"])
+  const next = await run(advanceJob(r2, { seed: null, deliver: [] }), new TemplateOffice(), { env: fake.env() })
+  expect(waitingAt(next)).toEqual([`chat#${works ? 2 : 1}/heard`])
+  // Each stopped reply ends before its model is asked; that to a message behind it isn't stopped.
+  const asked = fake.requests().map((request) => JSON.stringify(request.messages).split("m2").length - 1)
+  expect(asked).toEqual(works ? [1] : [])
 })
 
 test.each([

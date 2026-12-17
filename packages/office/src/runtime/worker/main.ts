@@ -132,8 +132,13 @@ type Outcome =
   | { failed: string }
 
 /** A queued delivery; a `moved` one is a message moved from the replaced run, which the office never sent, and
- *  `moved` hears its seq once applied, or null when it wasn't. */
-type Queued = { delivery: Delivery; moved: ((seq: number | null) => void) | null }
+ *  `moved` hears its seq once applied, or null when it wasn't. `early`, once tried ahead of its turn, settles with
+ *  whether it was applied and answered then. */
+type Queued = { delivery: Delivery; moved: ((seq: number | null) => void) | null; early: Promise<boolean> | null }
+
+/** Tries a delivery ahead of those queued before it: its outcome once applied, null when it goes in its turn after all.
+ *  Null at once for one that always does. Never rejects. */
+type Ahead = (delivery: Delivery) => Promise<Outcome | null> | null
 
 /**
  * The deliveries a worker applies to its run, in order, each answered by one `deliver_reply`; a moved one is answered
@@ -148,6 +153,7 @@ class Deliveries {
   #busy = false
   #idle: (() => void)[] = []
   #apply: ((delivery: Delivery) => Promise<Outcome>) | null = null
+  #ahead: Ahead = () => null
   readonly #reply: (frame: Frame) => Promise<void>
   /** Settles once the last reply is written (or couldn't be). */
   #written: Promise<void> = Promise.resolve()
@@ -157,14 +163,15 @@ class Deliveries {
     this.#reply = reply
   }
 
-  /** Sets how a delivery is applied, once the run's log is known. */
-  bind(apply: (delivery: Delivery) => Promise<Outcome>): void {
+  /** Sets how a delivery is applied, once the run's log is known, and how one that waits for another is tried first. */
+  bind(apply: (delivery: Delivery) => Promise<Outcome>, ahead: Ahead = () => null): void {
     this.#apply = apply
+    this.#ahead = ahead
   }
 
   /** Queues `delivery` last. On an open, idle queue it is applied before this returns. */
   push(delivery: Delivery): void {
-    this.#queue.push({ delivery, moved: null })
+    this.#queue.push({ delivery, moved: null, early: null })
     this.#pump()
   }
 
@@ -174,6 +181,7 @@ class Deliveries {
     const queued = deliveries.map((delivery) => ({
       delivery,
       moved: moved === undefined ? null : (seq: number | null) => moved(delivery, seq),
+      early: null,
     }))
     this.#queue.unshift(...queued)
     this.#pump()
@@ -205,20 +213,34 @@ class Deliveries {
   #pump(): void {
     if (this.#state === "refusing") {
       for (const queued of this.#queue.splice(0)) this.#answer(queued, { refused: "not_started" })
-    } else if (this.#state === "open" && !this.#busy && this.#queue.length > 0) {
-      this.#busy = true
-      // `#run` never rejects: `#apply` is bound before `open()`, and the applier catches every error.
-      void this.#run(this.#queue.shift()!).finally(() => {
-        this.#busy = false
-        this.#pump()
-      })
+    } else if (this.#state === "open" && this.#queue.length > 0) {
+      if (!this.#busy) {
+        this.#busy = true
+        // `#run` never rejects: `#apply` is bound before `open()`, and the applier catches every error.
+        void this.#run(this.#queue.shift()!).finally(() => {
+          this.#busy = false
+          this.#pump()
+        })
+      }
+      for (const queued of this.#queue) queued.early ??= this.#tried(queued)
       return
     }
     if (!this.#busy && this.#queue.length === 0) for (const resolve of this.#idle.splice(0)) resolve()
   }
 
+  /** Tries `queued` ahead of its turn (`Ahead`), and answers it if that applied it; whether it did. */
+  #tried(queued: Queued): Promise<boolean> | null {
+    const tried = this.#ahead(queued.delivery)
+    if (tried === null) return null
+    return tried.then((outcome) => {
+      if (outcome !== null) this.#answer(queued, outcome)
+      return outcome !== null
+    })
+  }
+
   // Calls `apply` before its first await, so a delivery to the live run commits in this tick.
   async #run(queued: Queued): Promise<void> {
+    if (queued.early !== null && (await queued.early)) return
     this.#answer(queued, await this.#apply!(queued.delivery))
   }
 
@@ -945,8 +967,10 @@ async function runJob(
   let cancelOld = async () => true
   let cancelled = Promise.resolve()
   let over = false
-  /** Ends the wait of an Esc for what the fresh run answers by itself to be taken. */
+  /** Ends the wait of an Esc for the fresh run's first turn. */
   let taken = () => {}
+  /** Whether a turn of the chat is at work. */
+  let atWork = false
   for (const delivery of job.deliver) {
     if (delivery.op === "send" && delivery.from !== undefined) await media.copy([delivery.event], delivery.from)
   }
@@ -960,7 +984,11 @@ async function runJob(
     }
     // Not awaited: a delivery waits for the run to go live, which happens after this observer returns.
     if (event.type === "RunStarted" || event.type === "RunResumed") deliveries.open()
-    if (event.type === "NodeSucceeded" && MAIN_CHAT.isTurn(event.nodeId)) taken()
+    if (event.type === "NodeWaiting" && MAIN_CHAT.isTurn(event.nodeId)) atWork = false
+    if (event.type === "NodeSucceeded" && MAIN_CHAT.isTurn(event.nodeId)) {
+      atWork = true
+      taken()
+    }
     // A fresh run's log exists from its start: its notes can be held from then on.
     if (event.type === "RunStarted") void notes.bind(log).then(() => (job.hold_notes ? notes.hold() : notes.release()))
     // A send that fails rejects the run. An event over the frame limit goes without its values: the office reads none
@@ -1078,16 +1106,28 @@ async function runJob(
         )
     }
     const held = job.seed?.hold === true
-    const take = answers && !held ? new Promise<void>((resolve) => (taken = resolve)) : null
-    deliveries.bind(async (delivery) => {
-      // Yian's Stop lasts until the run's next take, which here is still to come: an Esc waits for it, so it stops the
-      // reply to that message, as it would in a run that waits for one.
-      if (delivery.op === "interrupt") await take
-      // Behind all that the run before left: until the office hears that this one has that (`SEED_GIVEN`), another
-      // fresh run may take its place, and would know nothing of a message only this one has.
-      else if (delivery.op === "send" && !over && !copies.has(delivery.id)) await cancelled
-      return apply(delivery)
-    })
+    const begun = new Promise<void>((resolve) => (taken = resolve))
+    const take = answers && !held ? begun : null
+    /** Applies an Esc to the turn at work; null when there is none, or the message ahead of it waits no more. */
+    const stopNow = async (esc: Delivery): Promise<Outcome | null> => {
+      await Promise.race([begun, cancelled])
+      if (over || !atWork) return null
+      const outcome = await apply(esc)
+      return "seq" in outcome && outcome.seq !== null ? outcome : null
+    }
+    deliveries.bind(
+      async (delivery) => {
+        // Yian's Stop lasts until the run's next take, which here is still to come: an Esc waits for it, so it stops
+        // the reply to that message, as it would in a run that waits for one.
+        if (delivery.op === "interrupt") await take
+        // Behind all that the run before left: until the office hears that this one has that (`SEED_GIVEN`), another
+        // fresh run may take its place, and would know nothing of a message only this one has.
+        else if (delivery.op === "send" && !over && !copies.has(delivery.id)) await cancelled
+        return apply(delivery)
+      },
+      // That wait is as long as the old run's log, and the reply at work goes on meanwhile.
+      (delivery) => (delivery.op === "interrupt" ? stopNow(delivery) : null),
+    )
     if (!held) move()
     try {
       // A memory is a flow input.
