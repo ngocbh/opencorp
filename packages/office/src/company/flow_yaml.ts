@@ -1,11 +1,13 @@
 /**
- * Reads company files and flows, and writes company files (`writeYaml`), as YAML 1.2 under the rules TS
- * yian reads flows by: the core schema (`yes`, `on` and dates are text, `0755` is decimal), `<<` merge
- * keys in PyYAML's order, repeated keys refused, and a cap on nesting and on the nodes aliases expand to.
+ * Reads company files and flows, and writes company files (`writeYaml`, and `appendToList` into one its owner
+ * wrote), as YAML 1.2 under the rules TS yian reads flows by: the core schema (`yes`, `on` and dates are text,
+ * `0755` is decimal), `<<` merge keys in PyYAML's order, repeated keys refused, and a cap on nesting and on the
+ * nodes aliases expand to.
  * Company files and flows are repo content agents write, so reading is linear in the text plus the node
  * cap, never overflows the stack, and refuses bad input only with a `YamlError` whose fixed message names
  * a line, never the text: a company file can hold a password hash.
  */
+import { isDeepStrictEqual } from "node:util"
 import {
   type Alias,
   isAlias,
@@ -61,6 +63,54 @@ export function writeYaml(value: unknown): string {
  */
 export function readFlow(text: string): unknown {
   return read(text, true)
+}
+
+/**
+ * Company file `text` with `item`, text that reads as itself in YAML, last in the list at the keys `at`, which is made
+ * when its mapping lacks it: inserted in the list's own layout, with every other byte (comments, quotes, line ends) as
+ * written. Null when that can't be done with nothing else the file says changed: no mapping there, a list that other
+ * keys share, or a layout it doesn't know. `text` must read (`readYaml`).
+ */
+export function appendToList(text: string, at: readonly string[], item: string): string | null {
+  const added = insertItem(text, at, item)
+  if (added === null) return null
+  const want = readYaml(text) as Record<string, unknown>
+  const parent = at.slice(0, -1).reduce((value, key) => value[key] as Record<string, unknown>, want)
+  const key = at.at(-1)!
+  parent[key] = [...((parent[key] as unknown[] | undefined) ?? []), item]
+  try {
+    return isDeepStrictEqual(readYaml(added), want) ? added : null
+  } catch (error) {
+    if (error instanceof YamlError) return null
+    throw error
+  }
+}
+
+/** `text` with `item` inserted where the layout of the list at `at` wants it, for `appendToList` to check. */
+function insertItem(text: string, at: readonly string[], item: string): string | null {
+  // As `read` reads it, which keeps every offset.
+  let parent: unknown = parseDocument(text.replace(/\r(?!\n)/g, "\n"), {
+    version: "1.2", schema: "core", merge: false, uniqueKeys: false, prettyErrors: false,
+  }).contents
+  const pairOf = (key: string) =>
+    isMap(parent) ? parent.items.find((pair) => isScalar(pair.key) && pair.key.value === key) : undefined
+  for (const key of at.slice(0, -1)) parent = pairOf(key)?.value
+  if (!isMap(parent)) return null
+  const list = pairOf(at.at(-1)!)
+  // What is added goes after the list's last item, or with no list, after its mapping's last value.
+  const holder = list === undefined ? parent : list.value
+  if (!isMap(holder) && !isSeq(holder)) return null
+  const last = (isMap(holder) ? holder.items.at(-1)?.value : holder.items.at(-1)) as Node | null | undefined
+  const entry = list === undefined ? `${at.at(-1)}: [${item}]` : holder.flow ? item : `- ${item}`
+  const insert = (offset: number, added: string) => text.slice(0, offset) + added + text.slice(offset)
+  const start = holder.range![0]
+  if (!last?.range) return holder.flow ? insert(start + 1, entry) : null
+  if (holder.flow) return insert(last.range[1], `, ${entry}`)
+  const indent = text.slice(text.lastIndexOf("\n", start - 1) + 1, start)
+  if (indent.trim() !== "") return null
+  const eol = text.includes("\r\n") ? "\r\n" : "\n"
+  const newline = text.indexOf("\n", last.range[1])
+  return insert(newline === -1 ? text.length : newline - (eol.length - 1), `${eol}${indent}${entry}`)
 }
 
 /** Reads `text` as one YAML document; `flowTags` lets tags outside the core schema through, read as text. */

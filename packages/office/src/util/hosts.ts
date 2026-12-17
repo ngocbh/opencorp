@@ -140,6 +140,15 @@ export function decide(grant: HostGrant, host: string, port: number): Verdict {
   return listed ? { kind: "resolve", name: target } : refuse(target)
 }
 
+/** Whether `grant` lists canonical name `host` on every port, by itself or under a wildcard. */
+export function listsHost(grant: HostGrant, host: string): boolean {
+  return grant.rules.some(
+    (rule) =>
+      rule.port === null &&
+      ((rule.kind === "name" && rule.name === host) || (rule.kind === "suffix" && host.endsWith(rule.suffix))),
+  )
+}
+
 /** The names that reach this machine or its network, with every name under them. */
 const LOCAL_NAMES = ["localhost", "local", "internal", "home.arpa"]
 /** A last label no resolver reads as part of an address, as one may `127.1` and `0x7f.1`. */
