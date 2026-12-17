@@ -66,6 +66,9 @@ export const Approval = z.strictObject({
    * says nothing. Cards show it first. It is display only: the answer binds to the card's call id.
    */
   target: z.record(z.string(), z.unknown()).nullable().default(null),
+  /** For a tool card: the words a rule names the call by, then those of what a granted flow's own steps call (null for
+   *  a word it doesn't say), which deny rules are weighed against at a Yes. Null when they can't be read. Not shown. */
+  calls: z.array(z.array(z.string().nullable())).nullable().default(null),
 })
 export type Approval = z.input<typeof Approval>
 

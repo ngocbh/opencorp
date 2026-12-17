@@ -161,6 +161,7 @@ import {
   writeTakenBack,
 } from "./moves.ts"
 import { actionOnly, type ChatFlow, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
+import { judgeQueued } from "./sop_start.ts"
 import { type SlotAsk, type SopSlots, takesSlot } from "./sop_slots.ts"
 import { cutResult, outputText, threadResult } from "./sop_end.ts"
 import { sentValue } from "./sop_inputs.ts"
@@ -1077,7 +1078,7 @@ export class SessionActor implements LiveCalls {
         if (this.#closed) throw stopping()
         if (this.#thread) {
           this.#unadmitted = true
-          await this.#admit()
+          await this.#admit({ judged: true })
           this.#trySettle("at its start")
           return
         }
@@ -1110,9 +1111,10 @@ export class SessionActor implements LiveCalls {
    * transaction the thread is `starting` and its run is stored (with its link when its spec names the run that started
    * it), then the run starts from the thread's stored inputs. At the cap it waits for a raise, the tree's manager given
    * the item to raise it; without a slot it waits for one (`#slotGranted`). Nothing once admitted, finished or closed.
-   * Throws as a start does: a `HarnessError` when the spec can't be built, else what the spawn throws.
+   * An SOP's start that waited is judged again by the rules as they stand now (`judgeQueued`), unless just `judged`.
+   * Throws as a start does: a `HarnessError` when it is refused or the spec can't be built, else what the spawn throws.
    */
-  async #admit(): Promise<void> {
+  async #admit({ judged = false }: { judged?: boolean } = {}): Promise<void> {
     if (!this.#unadmitted || this.#finished || this.#closed) return
     const session = this.#session()
     await this.#pinsOf(session)
@@ -1121,6 +1123,10 @@ export class SessionActor implements LiveCalls {
       return
     }
     if (!(await this.#slot("start"))) return
+    if (!judged && session.kind === "sop") {
+      const { git } = this.#ctx
+      await judgeQueued(session, () => this.#approvals.policyNow(), { git, log: (line) => this.#log(line) })
+    }
     // Built first, so a spec that can't be built records no run.
     const spec = await this.#specOf(session)
     const owner = await this.#owner(session)
@@ -1578,7 +1584,8 @@ export class SessionActor implements LiveCalls {
    * not_open` while Esc's interrupt, which may close the call, is unanswered; and for a question whose run a fresh run
    * replaces (`#answerDropped`), with `409 not_open`, as stale, since no run would take its answer, or `503 cant_wake`
    * when that fresh run can't start. An approval card's answer goes to its approvals
-   * (`ChatApprovals.answered`), which complete the call once: a Yes after its action runs.
+   * (`ChatApprovals.answered`), which complete the call once: a Yes after its action runs. A Yes to a call a deny rule
+   * refuses by now (`ChatApprovals.denied`) isn't stored: the office answers the card with the refusal.
    */
   answer(
     questionId: string,
@@ -1615,10 +1622,14 @@ export class SessionActor implements LiveCalls {
       if (question.call_id !== null && question.run_id === this.#runId && !this.#finished) {
         this.#checkSize(question, value, kind, answerer)
       }
+      const given = { ...question, answer: value, answer_kind: kind }
+      const denied = question.source === "approval" ? await this.#approvals.denied(given) : null
       let stored: QuestionRecord
       try {
         // Checked again as it is stored: a take may have moved the question since the check above.
-        stored = store.answerQuestion(questionId, value, kind, { person: answerer })
+        stored = denied === null
+          ? store.answerQuestion(questionId, value, kind, { person: answerer })
+          : store.answerQuestion(questionId, denied, "text", "office")
       } catch (error) {
         if (error instanceof InvalidTransition) {
           throw new HarnessError(409, "not_open", `question ${questionId} is no longer open`)

@@ -415,7 +415,8 @@ export class CallGate {
    * Acts on approval card `card`'s answer, stored on a call of the run that can still take it. A Yes (or don't ask
    * again, or always) releases the call where yian holds it, its rules added first, noting who approved it; a terminal
    * call then takes its approval from the card. Any other answer completes the call now with what it says
-   * (`approvalResult`); a No answers every other open card of the run the same way, by the same approver.
+   * (`approvalResult`); a No answers every other open card of the run the same way, by the same approver. The office's
+   * own answer, a deny rule's refusal in a Yes's place, settles its call alone.
    */
   async answered(card: QuestionRecord): Promise<void> {
     const read = readAnswer(card)
@@ -431,9 +432,10 @@ export class CallGate {
       return
     }
     // Before the answer goes: a call of the reply gated meanwhile gets the No, not a card.
-    if (read.answer === "no") this.#refusedReplies.set(replyOf(card.call_id!), approvalResult(card))
+    const no = read.answer === "no" && card.answered_by !== null
+    if (no) this.#refusedReplies.set(replyOf(card.call_id!), approvalResult(card))
     await this.#host.completeWithAnswer(card)
-    if (read.answer !== "no") return
+    if (!no) return
     await this.#answerOpen(() => card.answer, card.answer_kind ?? "text", card.answered_by)
   }
 

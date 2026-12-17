@@ -102,9 +102,9 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
       : { verdict: "ask", reason, rules }
   const words = toolWords(source, call.arguments)
   if (words === null) return asks(UNNAMED)
+  const denied = deniedBy(words, policy)
+  if (denied !== null) return denied
   const own = policy.rules.filter((r) => r.kind === "tool" && toolRuleMatches(r.pattern, words))
-  const denied = own.find((r) => r.effect === "deny")
-  if (denied) return { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}.` }
   if (source.kind === "flow") {
     const wrapped = refusedWraps(call.wraps ?? null, policy)
     if (wrapped !== null) return wrapped
@@ -116,6 +116,25 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
   if (asked) return asks(`an ask rule: ${asked.pattern}`)
   if (own.some((r) => r.effect === "allow")) return { verdict: "run", note: BY_RULE }
   return row(call, words, policy.mode, asks)
+}
+
+/** The refusal of a call of `words` by a deny rule that names it, or null. */
+function deniedBy(words: readonly (string | null)[], { rules }: CallPolicy): CallDecision | null {
+  const denied = rules.find((r) => r.kind === "tool" && r.effect === "deny" && toolRuleMatches(r.pattern, words))
+  return denied === undefined ? null : { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}.` }
+}
+
+/** Why a deny rule of `policy` refuses the call approval card `card` holds, in the gate's words, or null: a Yes
+ *  outranks none. It reads the card alone, so one that outlived an office restart is weighed the same. */
+export function cardDenied(card: Approval, policy: CallPolicy): string | null {
+  // In `default` mode only a deny rule refuses: everything else that would asks.
+  const asking = { ...policy, mode: "default" as const }
+  const { kind, action: text, partial = false, calls = null } = card
+  const [words = [], ...wraps] = calls ?? []
+  const decision = kind === "tool"
+    ? (deniedBy(words, asking) ?? refusedWraps(calls && wraps, asking))
+    : decideCommand({ action: { kind, text, partial }, where: { profile: "ssh", cwd: null, writable: [] } }, asking)
+  return decision?.verdict === "refuse" ? decision.reason : null
 }
 
 /** The call's row: what its source does in `mode` once no rule decided it. */
@@ -284,7 +303,8 @@ export function afterCheck(verdict: Verdict, rules: readonly string[], mode: Mod
 
 /** The approval card a call is held on: the call as the model made it (its name and its arguments as JSON, or its
  *  name alone when they couldn't be read), what it acts on as its tool's gate target says (null when it says
- *  nothing), why it asks, and the rules "don't ask again" may add. A big integer shows as its digits. */
+ *  nothing), why it asks, the rules "don't ask again" may add, and what a deny rule is weighed against when its answer
+ *  comes (`cardDenied`). A big integer shows as its digits. */
 export function toolCard(call: ToolCall, asked: { reason: string; rules: readonly string[] }): Approval {
   const args = call.arguments
   const target = call.target ?? null
@@ -299,6 +319,9 @@ export function toolCard(call: ToolCall, asked: { reason: string; rules: readonl
     partial: false,
     into: null,
     target: target === null ? null : (JSON.parse(jsonText(target, true)) as Record<string, unknown>),
+    calls: call.source.kind === "flow" && call.wraps == null
+      ? null
+      : [toolWords(call.source, args) ?? [], ...(call.wraps ?? [])].map((words) => [...words]),
   }
 }
 

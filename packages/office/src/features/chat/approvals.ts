@@ -16,7 +16,7 @@ import { ProviderError } from "../../models/provider.ts"
 import {
   Check, type CheckRecord, type CheckRunner, type CheckWorkers, inWorker,
 } from "../../runtime/permissions/classifier.ts"
-import type { CallPolicy, ToolCall } from "../../runtime/permissions/gate.ts"
+import { type CallPolicy, cardDenied, type ToolCall } from "../../runtime/permissions/gate.ts"
 import { type Mode, type Permissions, type Rule, RuleBook, type Where } from "../../runtime/permissions/policy.ts"
 import { holdApproval, readAnswer } from "../../runtime/questions/approval.ts"
 import type { OnQuestion } from "../../runtime/questions/ask.ts"
@@ -356,6 +356,21 @@ export class ChatApprovals {
   /** A switch to `dontAsk` refuses every open card of the run (`CallGate.refuseOpen`). */
   refuseOpen(): Promise<void> {
     return this.#gate.refuseOpen()
+  }
+
+  /** Why a deny rule refuses the call of approval card `card` by now, whatever Yes it is answered with (`cardDenied`),
+   *  the chat told; null when none does, or for a No. */
+  async denied(card: QuestionRecord): Promise<string | null> {
+    if (["no", "interrupted"].includes(readAnswer(card).answer)) return null
+    const refusal = cardDenied(card.approval!, await this.policyNow())
+    if (refusal !== null) this.#host.notice(`A Yes doesn't outrank a deny rule. ${refusal}`)
+    return refusal
+  }
+
+  /** What the session decides by as the rules files stand at HEAD now. */
+  async policyNow(): Promise<CallPolicy> {
+    await this.reload()
+    return this.#policy()
   }
 
   /** What the gate decides by now: the session's mode, its rules and why every call asks, if one does. */

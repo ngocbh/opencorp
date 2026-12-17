@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test"
 import type { ToolSource } from "@ngocbh/yian/tools"
 import {
-  afterCheck, type CallDecision, decideCall, decideSopStart, MAX_CHECK_BYTES, resent, type Resent,
+  afterCheck, type CallDecision, cardDenied, decideCall, decideSopStart, MAX_CHECK_BYTES, resent, type Resent,
   type ToolCall, toolCard,
 } from "../../../src/runtime/permissions/gate.ts"
 import { type Mode, MODES, type Rule } from "../../../src/runtime/permissions/policy.ts"
@@ -388,7 +388,60 @@ test("a tool card shows the call as the model made it, why it asks, and the exac
     partial: false,
     into: null,
     target: null,
+    calls: [["mcp", "github", "create_issue"]],
   })
+})
+
+/** The card `source`'s call is held on, a flow's steps calling `wraps`. */
+const cardOf = (source: ToolSource, wraps?: ToolCall["wraps"]) =>
+  toolCard({ ...call(source), ...(wraps === undefined ? {} : { wraps }) }, { reason: "Ask mode", rules: [] })
+
+test("a Yes outranks no deny rule on the call its card holds, or on what a granted flow's steps call, in every mode", () => {
+  const flow = { kind: "flow", flow: "priced", library: null } as const
+  const cases: [ReturnType<typeof cardOf>, string, string][] = [
+    [cardOf(MCP), "mcp github *", "mcp github *"],
+    [cardOf(flow, []), "flow priced", "flow priced"],
+    [cardOf(flow, [CODEX_START]), "host codex *", "host codex *, on host codex start, which this flow calls"],
+    [cardOf(flow, BARE_MERGE), "mcp github merge", "mcp github merge, which may name merge, which this flow calls without its group"],
+    // A flow whose steps couldn't be read counts as calling everything.
+    [cardOf(flow, null), "host codex start", "host codex start, and what this flow calls can't be read"],
+  ]
+  for (const mode of MODES) {
+    for (const [card, pattern, why] of cases) {
+      const rules = [rule("allow", "*"), rule("deny", pattern)]
+      expect(cardDenied(card, { mode, rules, blocked: null })).toBe(`Not run: a deny rule: ${why}.`)
+      // As stored and read back.
+      expect(cardDenied(JSON.parse(JSON.stringify(card)), { mode, rules, blocked: "rules.yaml doesn't load" })).not.toBeNull()
+    }
+  }
+})
+
+test("a Yes outranks no deny rule on a command or typed line, read as the gate reads it", () => {
+  const card = (kind: "command" | "input", action: string, partial = false) =>
+    ({ kind, tool: "terminal_run", action, reason: "Ask mode", partial })
+  const deny = (kind: "command" | "input", pattern: string) => ({ effect: "deny" as const, kind, pattern })
+  for (const mode of MODES) {
+    const denied = (held: Parameters<typeof cardDenied>[0], by: ReturnType<typeof deny>) =>
+      cardDenied(held, { mode, rules: [by], blocked: null })
+    expect(denied(card("command", "cd a && rm -rf b"), deny("command", "rm *"))).toBe("Not run: a deny rule: rm *.")
+    expect(denied(card("input", "rm b"), deny("input", "rm *"))).toBe("Not run: a deny rule: rm *.")
+    // A finished line may run as a command wherever it goes; one typed without Enter doesn't yet.
+    expect(denied(card("input", "rm b"), deny("command", "rm *"))).toBe("Not run: a deny rule: rm *.")
+    expect(denied(card("input", "rm b", true), deny("command", "rm *"))).toBeNull()
+    expect(denied(card("command", "ls"), deny("command", "rm *"))).toBeNull()
+  }
+})
+
+test("a Yes stands against everything short of a deny rule: an ask rule, dontAsk, and a rules file that doesn't load", () => {
+  const module = cardOf({ kind: "module", alias: "crm", ref: "./crm.ts", export: "quote" })
+  const flow = cardOf({ kind: "flow", flow: "priced", library: null }, [CRM_QUOTE])
+  const command = { kind: "command" as const, tool: "terminal_run", action: "cat .env", reason: "Ask mode" }
+  for (const mode of MODES) {
+    for (const card of [module, flow, command]) {
+      const rules = [rule("ask", "*"), { effect: "ask" as const, kind: "command" as const, pattern: "cat *" }, rule("deny", "host codex *")]
+      expect(cardDenied(card, { mode, rules, blocked: "rules.yaml doesn't load" })).toBeNull()
+    }
+  }
 })
 
 test("a tool card holds what the call acts on, as its tool's gate target says, a big integer as its digits", () => {
