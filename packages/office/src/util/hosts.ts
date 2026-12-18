@@ -1,8 +1,8 @@
 /** A person's host list: its grammar, what each entry grants, and which addresses a resolved name may reach. Pure,
  *  with no I/O. Lint reports from `parseGrant`'s errors and rules; the office builds a policy from its grant, and
- *  Codex's from `codexDomains`; the proxy decides each connection with `decide` and `pickAddresses`. Ported in part from
- *  sandbox-runtime @ 0bbebed (`src/sandbox/domain-pattern.ts`, `src/sandbox/address.ts`, the pure half of
- *  `resolved-address-guard.ts`).
+ *  Codex's from `codexDomains`; the proxy decides each connection with `decide`, `publicName` and `pickAddresses`.
+ *  Ported in part from sandbox-runtime @ 0bbebed (`src/sandbox/domain-pattern.ts`, `src/sandbox/address.ts`, the pure
+ *  half of `resolved-address-guard.ts`).
  *
  *  Lives in util, not runtime/sandbox: company/lint may import only util, and it must read the grammar the proxy
  *  enforces. */
@@ -138,6 +138,30 @@ export function decide(grant: HostGrant, host: string, port: number): Verdict {
       ((rule.kind === "name" && rule.name === target) || (rule.kind === "suffix" && target.endsWith(rule.suffix))),
   )
   return listed ? { kind: "resolve", name: target } : refuse(target)
+}
+
+/** Whether `grant` lists canonical name `host` on every port, by itself or under a wildcard. */
+export function listsHost(grant: HostGrant, host: string): boolean {
+  return grant.rules.some(
+    (rule) =>
+      rule.port === null &&
+      ((rule.kind === "name" && rule.name === host) || (rule.kind === "suffix" && host.endsWith(rule.suffix))),
+  )
+}
+
+/** The names that reach this machine or its network, with every name under them. */
+const LOCAL_NAMES = ["localhost", "local", "internal", "home.arpa"]
+/** A last label no resolver reads as part of an address, as one may `127.1` and `0x7f.1`. */
+const TOP_LABEL = /^(?:[a-z]+|xn--[a-z0-9-]+)$/u
+
+/** `host` in canonical form when it is a public name a person may be asked about, else null: an IP literal, a single
+ *  label, a name whose last label isn't letters or `xn--`, or one under `localhost`, `local`, `internal` or
+ *  `home.arpa`. */
+export function publicName(host: string): string | null {
+  const name = normalHost(host)
+  const dot = name.lastIndexOf(".")
+  if (!isName(name) || dot === -1 || !TOP_LABEL.test(name.slice(dot + 1))) return null
+  return LOCAL_NAMES.some((local) => name === local || name.endsWith(`.${local}`)) ? null : name
 }
 
 /** Those of a name's resolved `addresses` the proxy may connect to, or null when none: drops loopback, private,

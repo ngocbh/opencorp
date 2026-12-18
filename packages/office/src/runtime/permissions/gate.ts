@@ -131,6 +131,8 @@ function deniedBy(words: readonly (string | null)[], { rules }: CallPolicy): Cal
  *  rule, or while a rules file that the card doesn't say so of doesn't load, whose deny rules the Yes didn't know of.
  *  It reads the card alone, so one that outlived an office restart is weighed the same. */
 export function cardDenied(card: Approval, policy: CallPolicy): string | null {
+  // A host card holds no call, and no rule names a host.
+  if (card.kind === "host") return null
   // In `default` mode only a deny rule refuses: everything else that would asks.
   const asking = { ...policy, mode: "default" as const }
   const { kind, action: text, partial = false } = card

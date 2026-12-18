@@ -415,9 +415,11 @@ export class ChatApprovals {
   async remember(question: QuestionRecord): Promise<boolean> {
     const card = question.approval
     const read = readAnswer(question)
-    if (card === null || (read.answer !== "session" && read.answer !== "always")) return false
+    // A host card's answer is a host's, never a rule.
+    if (card === null || card.kind === "host" || (read.answer !== "session" && read.answer !== "always")) return false
     if (card.rules.length === 0) return false
-    const rules = card.rules.map((pattern): Rule => ({ effect: "allow", kind: card.kind, pattern }))
+    const { kind } = card
+    const rules = card.rules.map((pattern): Rule => ({ effect: "allow", kind, pattern }))
     if (read.answer === "always" && question.answered_by !== null) {
       const why = await this.#save(rules, question.answered_by)
       if (why === null) return true

@@ -1548,6 +1548,22 @@ export class Store {
     return this.#list(QUESTIONS, where, "created_at, rowid")
   }
 
+  /** The host cards of session `sessionId`, newest first, optionally only those for `host` or in `status`. */
+  hostCards(sessionId: string, { host, status }: { host?: string; status?: QuestionRecord["status"] } = {}): QuestionRecord[] {
+    const wanted = [
+      ["json_extract(approval, '$.action')", host],
+      ["status", status],
+    ].filter(([, value]) => value !== undefined) as [string, string][]
+    const and = wanted.map(([column]) => ` AND ${column} = ?`).join("")
+    return this.db
+      .prepare(
+        "SELECT * FROM questions WHERE session_id = ? AND source = 'approval' " +
+          `AND json_extract(approval, '$.kind') = 'host'${and} ORDER BY rowid DESC`,
+      )
+      .all(sessionId, ...wanted.map(([, value]) => value))
+      .map((row) => this.#entity(QUESTIONS, row))
+  }
+
   /** The questions still owed to a starter chat: open, asked of the asking thread's starter (`asked_to` `starter`) and
    *  addressed to it, and not yet delivered to its run, oldest first; only those addressed to session `starterId` when
    *  given. */

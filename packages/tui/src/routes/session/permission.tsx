@@ -18,7 +18,9 @@ import { createReadThrough, wrap } from "../../ui/read-through"
 import { errorMessage } from "../../util/error"
 import { display } from "../../util/printable"
 import { personLabel } from "../../util/transcript"
-import { permissionAlwaysLines, permissionOptions, permissionPresentation } from "../../util/permission"
+import {
+  permissionAlwaysLines, permissionOptions, permissionPresentation, waitingHosts,
+} from "../../util/permission"
 import { leaveBindings } from "../chat/leave"
 import { QUESTION_MODE } from "../chat/question-view"
 import { showRefusal } from "../chat/refusal"
@@ -67,7 +69,8 @@ function wrapLines(lines: readonly Line[], width: number): Row[] {
  * approver who may save it to the agent's rules file), and No with what to do instead. Its choices appear only once
  * the card's last row has been on screen, and a card that can't show its target whole offers only No: nothing is
  * approved from a card not shown whole. The selection starts on No, a digit only selects, and Enter confirms.
- * "Don't ask again" and "always" show the exact rules on a page of their own first. Esc asks to stop the agent, and
+ * "Don't ask again" and "always" show the exact rules on a page of their own first. A host card has no Yes: allowing
+ * the host for the session sends at once, and so does its No, which takes no words. Esc asks to stop the agent, and
  * Ctrl+C leaves as on any card. The options page stays mounted, hidden, while those pages show, so the owner comes
  * back to it as they left it: read, scrolled, and full screen or not.
  */
@@ -100,6 +103,7 @@ export function PermissionPrompt(props: {
       ? {}
       : permissionOptions(question().options ?? [], question().approval?.rules ?? [], question().asker),
   )
+  const host = createMemo(() => question().approval?.kind === "host")
   // "Always" keeps the rules in the agent's file, so it names the agent.
   const alwaysLabel = createMemo(() => `Always allow for @${display(question().asker)}`)
   // Its place among the session's open approval cards, oldest first.
@@ -107,6 +111,12 @@ export function PermissionPrompt(props: {
     const open = permission.cards(question().session_id)
     const at = open.findIndex((q) => q.id === question().id)
     return open.length > 1 && at >= 0 ? ` · ${at + 1} of ${open.length}` : ""
+  })
+  // In the header, so a host that starts to wait leaves the selection as it was.
+  const waiting = createMemo(() => {
+    if (!host()) return null
+    const others = permission.cards(question().session_id).filter((q) => q.id !== question().id)
+    return waitingHosts(others.flatMap((q) => (q.approval?.kind === "host" ? [q.approval.action] : [])))
   })
 
   // Base-mode keys (the prompt's, Shift+Tab's mode switch) are off while the card shows, as a question card's are:
@@ -123,7 +133,10 @@ export function PermissionPrompt(props: {
     const title = display(question().title ?? "Permission required")
     return [
       { text: `△ ${title}${count()}`, tone: "text", mark: { len: 1, tone: "warning" } },
-      { text: `  ${p.icon} ${p.title}`, tone: "text", mark: { len: 2 + p.icon.length, tone: "muted" } },
+      ...(p.icon && p.title
+        ? [{ text: `  ${p.icon} ${p.title}`, tone: "text" as const, mark: { len: 2 + p.icon.length, tone: "muted" as const } }]
+        : []),
+      ...(waiting() ? [{ text: waiting()!, tone: "muted" as const, indent: 2 }] : []),
     ]
   })
   const body = createMemo((): Line[] => {
@@ -152,6 +165,7 @@ export function PermissionPrompt(props: {
           ]
         : []),
       ...call,
+      ...(presentation().warning ? [{ text: presentation().warning!, tone: "warning" as const }] : []),
       ...(notes.length > 0 ? [{ text: "", tone: "text" as const }, ...notes] : []),
     ]
   })
@@ -163,16 +177,18 @@ export function PermissionPrompt(props: {
     },
   ])
   const alwaysBody = createMemo((): Line[] =>
-    permissionAlwaysLines(store.always, question().approval?.rules ?? [], question().asker).map((text, i) => ({
-      text,
-      tone: i === 0 ? "muted" : "text",
-    })),
+    permissionAlwaysLines(
+      store.always,
+      question().approval?.rules ?? [],
+      question().asker,
+      question().approval?.kind,
+    ).map((text, i) => ({ text, tone: i === 0 ? "muted" : "text" })),
   )
   // In the order the office offers them, then No.
   const options = createMemo(
     (): Record<string, string> => ({
       ...(choices().yes ? { yes: "Yes" } : {}),
-      ...(choices().session ? { session: "Don't ask again this session" } : {}),
+      ...(choices().session ? { session: host() ? "Allow this session" : "Don't ask again this session" } : {}),
       ...(choices().always ? { always: alwaysLabel() } : {}),
       no: "No",
     }),
@@ -258,7 +274,9 @@ export function PermissionPrompt(props: {
         onEscape={() => props.stoppable !== false && setConfirming(true)}
         onSelect={(option) => {
           if (option === "yes") return send({ answer: choices().yes!, answer_kind: "option" })
+          if (option === "session" && host()) return send({ answer: choices().session!, answer_kind: "option" })
           if (option === "session" || option === "always") return setStore({ stage: "always", always: option })
+          if (choices().no) return send({ answer: choices().no!, answer_kind: "option" })
           setStore("stage", "reject")
         }}
       />

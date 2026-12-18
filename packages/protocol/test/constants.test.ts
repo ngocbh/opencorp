@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import {
-  APPROVAL_YES, approvalAlwaysOption, approvalSessionOption, base64Size, Handle, isInstrumentNote, MAX_ATTACHMENT_BYTES,
+  APPROVAL_NO, APPROVAL_YES, approvalAlwaysOption, approvalSessionOption, base64Size, Handle, isInstrumentNote, MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS, MAX_IMAGE_BASE64, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, Message, PAIR_CODE_TTL_MS,
 } from "@opencorp/protocol"
 
@@ -19,7 +19,7 @@ test("base64 takes four characters for every three bytes or part of three", () =
 })
 
 test("an approval card's Yes options name the rules they add, and always the agent whose file keeps them", () => {
-  expect(APPROVAL_YES).toBe("Yes")
+  expect([APPROVAL_YES, APPROVAL_NO]).toEqual(["Yes", "No"])
   expect(approvalSessionOption(["rm -rf build", "make clean"])).toBe(
     "Yes, and don't ask again this session for: rm -rf build, make clean",
   )

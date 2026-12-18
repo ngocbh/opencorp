@@ -1096,6 +1096,21 @@ test("a clean host list of public names lints with no finding", async () => {
   expect(await lint(loadRepo(root))).toEqual([])
 })
 
+test("asking about unlisted hosts warns once that it covers the terminal alone, for a person who uses Codex or Claude Code", async () => {
+  const found = async (tools: string[], network: unknown) => {
+    const root = makeCompany({ "people/minh/person.yaml": person("minh", { tools, harness_policy: { network } }) })
+    return (await withCode(root, "person.network_ask")).map((i) => [i.severity, i.message])
+  }
+  const covers = (who: string) => [
+    ["warning", `ask: true covers only @minh's terminal: ${who} will refuse a host that isn't listed without asking`],
+  ]
+  expect(await found(["codex"], { ask: true })).toEqual(covers("Codex"))
+  expect(await found(["claude"], { hosts: ["a.example.com"], ask: true })).toEqual(covers("Claude Code"))
+  expect(await found(["codex", "claude"], { ask: true })).toEqual(covers("Codex and Claude Code"))
+  expect(await found(["yian"], { ask: true })).toEqual([])
+  expect(await found(["codex", "claude"], { hosts: ["a.example.com"] })).toEqual([])
+})
+
 test("a host list warns of local literals, of localhost on macOS, and of what differs in Claude Code and Codex", async () => {
   const network = { hosts: ["127.0.0.1:5432", "10.0.0.7", "registry.npmjs.org"], localhost: true }
   const minh = (changes: Record<string, unknown>) => makeCompany({ "people/minh/person.yaml": person("minh", changes) })

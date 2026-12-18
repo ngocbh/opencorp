@@ -1,11 +1,13 @@
-import { APPROVAL_YES, approvalAlwaysOption, approvalSessionOption, type Approval } from "@opencorp/protocol"
+import { APPROVAL_NO, APPROVAL_YES, approvalAlwaysOption, approvalSessionOption, type Approval } from "@opencorp/protocol"
 
-/** How an approval card shows what it asks to allow: an icon and a title naming what would act, the body's lines,
- *  each shown whole, and, when the call's tool says what it acts on, that target (`targetText`). */
+/** How an approval card shows what it asks to allow: an icon and a title naming what would act (none for a host, which
+ *  the card's own title covers), the body's lines, each shown whole, what to look out for in them, and, when the call's
+ *  tool says what it acts on, that target (`targetText`). */
 export type PermissionPresentation = {
-  icon: string
-  title: string
+  icon?: string
+  title?: string
   lines: string[]
+  warning?: string
   target?: TargetText
 }
 
@@ -18,6 +20,20 @@ export const TARGET_CHARS = 4000
 
 /** A UTF-16 code unit outside printable ASCII, which a target shows as its JSON escape. */
 const UNPRINTABLE = /[^\x20-\x7e]/g
+
+/** Said under a host with an `xn--` label, which a browser may draw in letters like another's. */
+const LOOKALIKE = "An xn-- name is written in another script and may look like another site's: check it."
+
+/** The most characters of another host that waits a card shows. */
+const WAITING_CHARS = 40
+
+/** The other hosts a card says wait for an answer too, or null for none. A long one is cut at its start: its end says
+ *  whose it is. */
+export function waitingHosts(hosts: readonly string[]): string | null {
+  if (hosts.length === 0) return null
+  const short = (host: string) => (host.length > WAITING_CHARS ? `…${host.slice(1 - WAITING_CHARS)}` : host)
+  return `Also waiting: ${hosts.map((host) => short(shownText(host))).join(", ")}`
+}
 
 /** The tools that run a command in a shell. */
 const SHELLS = new Set(["shell", "workspace_shell", "terminal_run"])
@@ -49,7 +65,8 @@ export function targetText(target: Readonly<Record<string, unknown>> | null | un
  * - a shell command: `# Shell command`, and `$ ` before its first line;
  * - a typed line: `⌨ Type into <shell>`, the line, whether it ends without Enter, and the command it goes into;
  * - a tool card (`kind: "tool"`), whatever its tool's name, and any other tool: `⚙ Call tool <tool>`, and the action;
- *   with what its call acts on (`approval.target`) when its tool says.
+ *   with what its call acts on (`approval.target`) when its tool says;
+ * - a host card (`kind: "host"`): the host, flagged when its name is in another script, which can look like another.
  */
 export function permissionPresentation(
   approval: Pick<Approval, "tool" | "args" | "partial" | "into" | "target"> & { kind?: Approval["kind"] },
@@ -59,6 +76,10 @@ export function permissionPresentation(
   if (approval.kind === "tool") {
     const target = targetText(approval.target)
     return { icon: "⚙", title: `Call tool ${shownText(approval.tool)}`, lines, ...(target && { target }) }
+  }
+  if (approval.kind === "host") {
+    const script = shown.split(".").some((label) => label.startsWith("xn--"))
+    return { lines, ...(script && { warning: LOOKALIKE }) }
   }
   if (SHELLS.has(approval.tool))
     return { icon: "#", title: "Shell command", lines: lines.map((line, i) => (i === 0 ? `$ ${line}` : `  ${line}`)) }
@@ -77,25 +98,37 @@ export function permissionPresentation(
   return { icon: "⚙", title: `Call tool ${shownText(approval.tool)}`, lines }
 }
 
-/** What a "don't ask again" (`session`) or "always" page says it saves, then each rule whole, one per line. */
-export function permissionAlwaysLines(kind: "session" | "always", rules: readonly string[], asker: string): string[] {
+/** What a "don't ask again" (`session`) or "always" page says it saves, then each rule whole, one per line; `card` is
+ *  its approval's kind. */
+export function permissionAlwaysLines(
+  kind: "session" | "always",
+  rules: readonly string[],
+  asker: string,
+  card?: Approval["kind"],
+): string[] {
   const intro =
-    kind === "session"
-      ? "These will run without asking for the rest of this session:"
-      : `These will always run for @${asker} without asking (people/${asker}/rules.yaml):`
+    card === "host"
+      ? `Always open to @${asker}'s commands, on every port (people/${asker}/person.yaml):`
+      : kind === "session"
+        ? "These will run without asking for the rest of this session:"
+        : `These will always run for @${asker} without asking (people/${asker}/rules.yaml):`
   return [intro, ...rules.map((rule) => `- ${shownText(rule)}`)]
 }
 
-/** A card's Yes choices among its own `options`, by the protocol's labels for its `rules` and its agent `asker`: Yes,
- *  and "don't ask again" and "always" when the card offers them for those rules. Any other label is never offered. */
+/** A card's choices among its own `options`, by the protocol's labels for its `rules` and its agent `asker`: Yes, "don't
+ *  ask again" and "always" when the card offers them for those rules, and a No that takes no words. Any other label is
+ *  never offered. */
 export function permissionOptions(
   options: readonly string[],
   rules: readonly string[],
   asker: string,
-): { yes?: string; session?: string; always?: string } {
+): { yes?: string; session?: string; always?: string; no?: string } {
   const offered = (label: string) => (options.includes(label) ? label : undefined)
   const yes = offered(APPROVAL_YES)
   const session = rules.length > 0 ? offered(approvalSessionOption(rules)) : undefined
   const always = rules.length > 0 ? offered(approvalAlwaysOption(rules, asker)) : undefined
-  return { ...(yes ? { yes } : {}), ...(session ? { session } : {}), ...(always ? { always } : {}) }
+  const no = offered(APPROVAL_NO)
+  return {
+    ...(yes ? { yes } : {}), ...(session ? { session } : {}), ...(always ? { always } : {}), ...(no ? { no } : {}),
+  }
 }

@@ -1052,8 +1052,11 @@ export class LocalHost {
   /** Adds the rules an answered card's "don't ask again" chose to the session's own; whether it added any. */
   #remember(question: QuestionRecord): boolean {
     const card = question.approval
-    if (card === null || readAnswer(question).answer !== "session" || card.rules.length === 0) return false
-    for (const pattern of card.rules) this.#book.add({ effect: "allow", kind: card.kind, pattern })
+    // No employee's host list here, so no host card either.
+    if (card === null || card.kind === "host" || readAnswer(question).answer !== "session") return false
+    if (card.rules.length === 0) return false
+    const { kind } = card
+    for (const pattern of card.rules) this.#book.add({ effect: "allow", kind, pattern })
     return true
   }
 

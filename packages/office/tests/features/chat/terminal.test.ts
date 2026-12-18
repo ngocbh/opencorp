@@ -405,6 +405,7 @@ sandboxed("a host list's commands take the session's office proxy route, and End
       return {
         route: () => real.route(),
         onBlocked: (listener) => real.onBlocked(listener),
+        hangUps: () => real.hangUps(),
         release: async () => {
           lease.releases += 1
           await real.release()

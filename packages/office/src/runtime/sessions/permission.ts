@@ -56,7 +56,7 @@ export function employeePermission(
     workspace: session.cwd,
     ...thread,
     writable: policy?.sandbox === "workspace-write",
-    network: personNetwork(policy),
+    network: harnessNetwork(policy),
     folders: listedFolders(session.person, policy, office.home, note),
     home: office.home,
     officeHome: office.officeHome,
@@ -67,13 +67,23 @@ export function employeePermission(
 }
 
 /** A person's network, from their `harness_policy.network`: `true`, `false`, or the grant of their host list's valid
- *  entries. A list that grants no host and no `localhost` is `false`, the same sandbox as no network. Their terminal,
- *  Codex and Claude Code are each held to a grant. */
+ *  entries. A list that grants no host and no `localhost` is `false`, the same sandbox as no network, unless it asks
+ *  about the hosts it doesn't list (`ask`). Their terminal, Codex and Claude Code are each held to a grant. */
 export function personNetwork(policy: Pick<HarnessPolicy, "network"> | null | undefined): boolean | HostGrant {
   const network = policy?.network
   if (typeof network !== "object") return network === true
   const { grant } = parseGrant({ hosts: network.hosts ?? [], localhost: network.localhost ?? false })
-  return grant.rules.length === 0 && !grant.localhost ? false : grant
+  return grantsNothing(grant) && network.ask !== true ? false : grant
+}
+
+/** `personNetwork` for Codex and Claude Code, which ask no one: a list that grants nothing is no network there. */
+function harnessNetwork(policy: Pick<HarnessPolicy, "network"> | null): boolean | HostGrant {
+  const network = personNetwork(policy)
+  return typeof network === "object" && grantsNothing(network) ? false : network
+}
+
+function grantsNothing(grant: HostGrant): boolean {
+  return grant.rules.length === 0 && !grant.localhost
 }
 
 /** The MCP servers `handle` may use: each plain name (as lint has it) that their person allows in `repo`, the

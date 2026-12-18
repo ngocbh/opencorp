@@ -9,6 +9,7 @@ import {
   loopbackTargets,
   parseGrant,
   pickAddresses,
+  publicName,
 } from "../../src/util/hosts.ts"
 
 const grantOf = (hosts: string[], localhost = false) => parseGrant({ hosts, localhost }).grant
@@ -241,4 +242,20 @@ test("a refusal names its target as a list entry would, and names none for a hos
     "\u202emoc.a", "fe80::1%en0", "",
   ]
   for (const host of forged) expect([host, target(host)]).toEqual([host, null])
+})
+
+test("a public name is one a person may be asked about, in canonical form", () => {
+  expect(["Registry.YarnPKG.com.", "a_b.example.io", "xn--e1afmkfd.xn--p1ai", "1.2.3.example"].map(publicName)).toEqual([
+    "registry.yarnpkg.com", "a_b.example.io", "xn--e1afmkfd.xn--p1ai", "1.2.3.example",
+  ])
+})
+
+test.each([
+  "93.184.216.34", "127.0.0.1", "::1", "[2606:4700::1111]", "localhost", "LOCALHOST.", "registry",
+  // What a resolver may still read as an address.
+  "127.1", "0x7f.1", "0x7f.0x1", "2130706433", "1.2.3.4.5",
+  "db.localhost", "printer.local", "api.internal", "router.home.arpa",
+  "", ".", "a..com", "a.com\0.github.com", "a.com\n[approved]", "a b.com", "пример.рф", "a.com:443", "*.example.com",
+])("no one is asked about an address, a bare or local name, or what isn't a name [%j]", (host) => {
+  expect(publicName(host)).toBeNull()
 })

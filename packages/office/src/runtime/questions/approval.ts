@@ -1,8 +1,10 @@
 /** Approval cards: an agent's call held, by its yian call id, until the session's approver picks Yes, Yes and
  *  don't ask again, Yes and always where they may keep it, or types what to do instead. Nothing here waits: yian holds
- *  the call, and the session's gate releases it on a Yes or completes it with any other answer. */
+ *  the call, and the session's gate releases it on a Yes or completes it with any other answer. A host card
+ *  (`hostCard`) holds no call: connections to its host wait for it, and its answer lasts for the session
+ *  (`hostState`). */
 import {
-  APPROVAL_YES, type Approval, approvalAlwaysOption, approvalSessionOption, Question, now, validationMessage,
+  APPROVAL_NO, APPROVAL_YES, type Approval, approvalAlwaysOption, approvalSessionOption, Question, now, validationMessage,
 } from "@opencorp/protocol"
 import { newId, type QuestionRecord, type SessionRecord } from "../store/store.ts"
 import { jsonLine, strip } from "../../util/redact.ts"
@@ -23,6 +25,61 @@ const UNNAMED_ALWAYS = (rules: readonly string[]) => `Yes, and always allow: ${r
 
 /** What a held call completed on a Yes returns: a Yes releases its call, so a completed one never ran. */
 const NOT_RELEASED = "Not run: its approval didn't reach the held call."
+
+/** Where a host stands in a chat, by its newest card there: nobody was asked, its card is open, or a person allowed or
+ *  refused it. */
+export type HostState =
+  | { readonly kind: "unasked" }
+  | { readonly kind: "open"; readonly card: QuestionRecord }
+  | { readonly kind: "allowed" | "refused" }
+
+/** What `newest`, a host's newest card in its chat (undefined for none), says of it. Only a person's answer lasts: after
+ *  an interrupt, a card that went stale or the office's own No, the host is asked about again. */
+export function hostState(newest: QuestionRecord | undefined): HostState {
+  if (newest === undefined || newest.status === "stale") return { kind: "unasked" }
+  if (newest.status === "open") return { kind: "open", card: newest }
+  const { answer } = readAnswer(newest)
+  if (answer === "interrupted" || newest.answered_by === null) return { kind: "unasked" }
+  return { kind: answer === "no" ? "refused" : "allowed" }
+}
+
+/** The card that asks `addressee` whether the commands of `session`'s employee may reach public name `host`, for run
+ *  `runId`; with `always`, that person may keep it in the employee's list. */
+export function hostCard(
+  session: SessionRecord,
+  runId: string,
+  host: string,
+  { always, addressee }: { always: boolean; addressee: string },
+): QuestionRecord {
+  const t = now()
+  const rules = [host]
+  return Question.parse({
+    id: newId(),
+    session_id: session.id,
+    run_id: runId,
+    node_id: null,
+    call_id: null,
+    source: "approval",
+    asker: session.person,
+    addressee,
+    work_item_id: session.work_item_id,
+    title: `@${session.person} wants to reach a host`,
+    question: shownAction(host),
+    options: [sessionOption(rules), ...(always ? [alwaysOption(rules, session.person)] : []), APPROVAL_NO],
+    approval: {
+      kind: "host",
+      tool: "network",
+      action: host,
+      reason:
+        `it isn't in network.hosts for @${session.person}. Allowing it opens every port, and commands can send it ` +
+        "anything they can read.",
+      rules,
+    },
+    status: "open",
+    created_at: t,
+    updated_at: t,
+  })
+}
 
 /** The card a call is held on: the protocol's `Approval`, with its rules read-only. */
 export type HeldCard = Omit<Approval, "rules"> & { readonly rules?: readonly string[] }

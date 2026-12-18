@@ -261,8 +261,9 @@ export class WorkspaceTools {
    *  helper, writable and online as the workspace is, and tracked for the start-up reaper while it runs. Under a host
    *  list each command takes the lease's route, the first acquiring it; `release` ends the route, and a later
    *  command acquires afresh. A command's result names each target the lease's route was refused while it ran
-   *  (`BLOCKED_MAX` at most), those another command of the session asked for included. A host list with no lease, or a
-   *  route the proxy can't give, fails the command as a sandbox that can't run does. */
+   *  (`BLOCKED_MAX` at most), those another command of the session asked for included, and those it gave up on while a
+   *  person was asked, but none a stop cut off. A host list with no lease, or a route the proxy can't give, fails the
+   *  command as a sandbox that can't run does. */
   pipes(): Extract<TerminalShells, { kind: "pipes" }> {
     const sandbox = this.#shellPolicy
     return {
@@ -276,10 +277,14 @@ export class WorkspaceTools {
         const route = await lease.route()
         const blocked = new Map<string, Blocked>()
         const stop = lease.onBlocked((each) => {
+          // Stopping a command hangs up its connections, which is no news to whoever stopped it.
+          if (options.signal?.aborted) return
           if (blocked.size < BLOCKED_MAX) blocked.set(each.target, each)
         })
         try {
-          return { ...(await run(sandbox, argv, { ...tracked, route })), blocked: [...blocked.values()] }
+          const result = await run(sandbox, argv, { ...tracked, route })
+          if (!result.interrupted) await lease.hangUps()
+          return { ...result, blocked: [...blocked.values()] }
         } finally {
           stop()
         }

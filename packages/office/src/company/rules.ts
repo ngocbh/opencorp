@@ -23,19 +23,23 @@ import {
   Handle, now, Rule as RuleSchema, type RuleFileError, RulePattern, ruleWords, Timestamp, validationMessage,
 } from "@opencorp/protocol"
 import { z } from "zod"
-import { actorLine, oversees } from "./access.ts"
+import { actorLine } from "./access.ts"
 import { readYaml, writeYaml } from "./flow_yaml.ts"
-import type { CompanyGit, LockedGit } from "./git.ts"
+import type { CompanyGit } from "./git.ts"
 import { parseFile, type RepoIssue, repoIssue } from "./issues.ts"
-import { loadRepo } from "./loader.ts"
+import { asOverseer, cloneFile, RulesRefused, writeFile } from "./overseen.ts"
+
+export { RulesRefused }
 
 /** A rule with its source, who added it and when, as the protocol serves it. */
 export type Rule = z.output<typeof RuleSchema>
 /** A rule's effect, kind and pattern: what it decides. */
 export type RuleText = Pick<Rule, "effect" | "kind" | "pattern">
 
+/** An agent's rules file, in its folder. */
+const RULES_FILE = "rules.yaml"
 /** The repo path of `handle`'s rules file. */
-export const rulesPath = (handle: string) => `people/${handle}/rules.yaml`
+export const rulesPath = (handle: string) => `people/${handle}/${RULES_FILE}`
 /** The repo path of the company's rules file, for every agent. */
 export const COMPANY_RULES = "rules.yaml"
 
@@ -76,20 +80,6 @@ const FileRule = z.strictObject({
 })
 /** A rules file: its rules, checked one by one so a message names the rule. */
 const RulesFile = z.strictObject({ rules: z.array(z.unknown()).nullable().default(null) })
-
-/** Why the office won't change a rules file: `company_rule` for the company's, which only a hand edit changes;
- *  `forbidden` for an agent's, by someone who doesn't oversee it; `refused` for an agent's that doesn't load, isn't a
- *  regular file, or has changes nobody committed. */
-export class RulesRefused extends Error {
-  override name = "RulesRefused"
-
-  constructor(
-    readonly code: "company_rule" | "forbidden" | "refused",
-    message: string,
-  ) {
-    super(message)
-  }
-}
 
 /** What a rules path holds: nothing (null), a regular file's bytes, or why it can't be one (an issue). */
 export type Found = Uint8Array | RepoIssue | null
@@ -276,36 +266,6 @@ export async function readRules(
   return { rules, errors }
 }
 
-/** How many times a change of an agent's rules file checks its author again when commits land between that check and
- *  the repo lock. */
-const OVERSEER_TRIES = 3
-
-/**
- * Runs `change` holding the repo lock once `by` oversees agent `handle` (`oversees`) at HEAD as it stands under that
- * lock, so no commit of the office's, a chain change among them, lands between the check and the write. HEAD is read and
- * `by` checked there before the lock, which a pin needs; a HEAD that moved by the time the lock is held is checked again.
- * Refuses (`RulesRefused`) anyone else (`forbidden`), and a HEAD that keeps moving (`refused`).
- */
-async function asOverseer<T>(
-  git: CompanyGit,
-  handle: string,
-  by: string,
-  change: (locked: LockedGit) => Promise<T>,
-): Promise<T> {
-  for (let tries = 0; tries < OVERSEER_TRIES; tries++) {
-    const head = await git.head()
-    if (!oversees(loadRepo(await git.pin(head)), by, handle)) {
-      const who = `only the CEO or someone @${handle} reports to, directly or up the chain`
-      throw new RulesRefused("forbidden", `${who}, may change @${handle}'s rules`)
-    }
-    const done = await git.locked(async (locked) =>
-      (await git.head()) === head ? { value: await change(locked) } : null,
-    )
-    if (done !== null) return done.value
-  }
-  throw new RulesRefused("refused", "the company repo kept changing; try again")
-}
-
 /** Adds `rules` that `handle`'s file (never the company's) doesn't have, as `by`'s, and commits it naming `by`; nothing
  *  when it has them all. Refuses (`RulesRefused`) someone who doesn't oversee `handle` (`asOverseer`), and a file that
  *  doesn't load or that the clone has changes to. */
@@ -314,7 +274,7 @@ export async function addRules(git: CompanyGit, handle: string, rules: readonly 
   if (rules.some((rule) => !RulePattern.safeParse(rule.pattern).success)) {
     throw new RulesRefused("refused", "a rule's pattern must be words with one space between each")
   }
-  await asOverseer(git, handle, by, async (locked) => {
+  await asOverseer(git, handle, by, "rules", async (locked) => {
     const { rules: kept, before } = await current(git, handle)
     const added: Rule[] = []
     for (const rule of rules) {
@@ -324,7 +284,7 @@ export async function addRules(git: CompanyGit, handle: string, rules: readonly 
     }
     if (added.length === 0) return
     const subject = `Rules: ${listed(added)} for @${handle} (from @${by}'s approval)`
-    await write(locked, git, handle, [...kept, ...added], subject + actorLine(by), before)
+    await writeFile(locked, git, handle, RULES_FILE, fileText(handle, [...kept, ...added]), subject + actorLine(by), before)
   })
 }
 
@@ -338,12 +298,12 @@ export async function removeRule(
   by: string,
 ): Promise<boolean> {
   if (rule.source === "company") throw new RulesRefused("company_rule", COMPANY_ONLY)
-  return asOverseer(git, handle, by, async (locked) => {
+  return asOverseer(git, handle, by, "rules", async (locked) => {
     const { rules, before } = await current(git, handle)
     const kept = rules.filter((r) => !same(r, rule))
     if (kept.length === rules.length) return false
     const subject = `Rules: remove ${listed([rule])} for @${handle} (by @${by})`
-    await write(locked, git, handle, kept, subject + actorLine(by), before)
+    await writeFile(locked, git, handle, RULES_FILE, fileText(handle, kept), subject + actorLine(by), before)
     return true
   })
 }
@@ -400,58 +360,12 @@ async function current(git: CompanyGit, handle: string): Promise<{ rules: Rule[]
   }
   const read = loadRules(rel, head, "agent")
   if ("issue" in read) throw fix
-  const before = cloneFile(git.root, handle)
-  const changed = head === null ? before !== null : before === null || !Buffer.from(head as Uint8Array).equals(before)
-  if (changed) throw new RulesRefused("refused", `${rel} has changes nobody committed; commit or discard them first`)
-  return { rules: read.rules, before }
+  return { rules: read.rules, before: cloneFile(git.root, handle, RULES_FILE, head as Uint8Array | null) }
 }
 
-/** The bytes of `handle`'s rules file in the clone, or null when it has none. Refuses a folder or file that is a link
- *  or isn't a regular file, since a write through one would change a file outside the repo. */
-function cloneFile(root: string, handle: string): Buffer | null {
-  const rel = rulesPath(handle)
-  const folder = path.join(root, "people", handle)
-  let real: string
-  try {
-    real = fs.realpathSync(folder)
-  } catch {
-    throw new RulesRefused("refused", `@${handle} has no folder in the company repo`)
-  }
-  if (real !== path.join(fs.realpathSync(root), "people", handle)) {
-    throw new RulesRefused("refused", `people/${handle} must be a folder in the company repo`)
-  }
-  const stat = fs.lstatSync(path.join(folder, "rules.yaml"), { throwIfNoEntry: false })
-  if (stat === undefined) return null
-  if (!stat.isFile()) throw new RulesRefused("refused", `${rel} must be a regular file`)
-  return fs.readFileSync(path.join(folder, "rules.yaml"))
-}
-
-/** Writes `rules` as `handle`'s file and commits it through `locked` with `message`; the clone's file is put back as
- *  it was (`before`, null for none) if that fails, unless the commit is known to have landed. */
-async function write(
-  locked: LockedGit,
-  git: CompanyGit,
-  handle: string,
-  rules: readonly Rule[],
-  message: string,
-  before: Buffer | null,
-): Promise<void> {
-  const rel = rulesPath(handle)
-  const file = path.join(git.root, rel)
-  const text = header(handle) + writeYaml({ rules: rules.map(stored) })
-  const head = await git.head()
-  try {
-    overwrite(file, text)
-    await locked.commit([rel], message)
-  } catch (error) {
-    // Put back over a commit that landed, the old file would be read, and committed, by the next change.
-    const landed = await git.head().catch(() => null)
-    if (landed === null || landed === head) {
-      if (before === null) fs.rmSync(file, { force: true })
-      else overwrite(file, before)
-    }
-    throw error
-  }
+/** `handle`'s rules file holding `rules`. */
+function fileText(handle: string, rules: readonly Rule[]): string {
+  return header(handle) + writeYaml({ rules: rules.map(stored) })
 }
 
 /** A rule as its file holds it: no source, and no `by` or `at` it lacks. */
@@ -466,15 +380,4 @@ function header(handle: string): string {
     `# @${handle}'s rules for commands, typed input and tool calls: allow, ask or deny. A deny wins, then an ask,\n` +
     `# then an allow, whichever file a rule comes from: the session's, @${handle}'s, or the company's rules.yaml.\n`
   )
-}
-
-/** Writes `data` to `file`, creating it, never through a symlink. */
-function overwrite(file: string, data: string | Buffer): void {
-  const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants
-  const fd = fs.openSync(file, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o644)
-  try {
-    fs.writeFileSync(fd, data)
-  } finally {
-    fs.closeSync(fd)
-  }
 }

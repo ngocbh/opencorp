@@ -17,8 +17,9 @@ export interface Gate<G> {
   /** The grant of the user and password the client sent (HTTP: `Proxy-Authorization: Basic`, SOCKS5: method 0x02),
    *  or null: HTTP 407, SOCKS auth failure. */
   authorize(user: string, password: string): G | null
-  /** A connected socket to `host:port`, or a `Refusal`. Rejects when the dial fails: HTTP 502, SOCKS 0x05. */
-  open(grant: G, host: string, port: number): Promise<net.Socket | Refusal>
+  /** A connected socket to `host:port`, or a `Refusal`. Rejects when the dial fails: HTTP 502, SOCKS 0x05. It may
+   *  take as long as a person does to answer; `signal` aborts once the client's socket closes. */
+  open(grant: G, host: string, port: number, signal: AbortSignal): Promise<net.Socket | Refusal>
 }
 
 /** How long a client has to finish its request or handshake before the socket is closed. */
@@ -175,6 +176,15 @@ function hostPort(target: string): { host: string; port: number } | null {
   return host === "" ? null : { host, port }
 }
 
+/** What `gate` opens for the client on `socket`, which may wait for it as long as it takes. */
+function open<G>(socket: net.Socket, gate: Gate<G>, grant: G, host: string, port: number): Promise<net.Socket | Refusal> {
+  socket.setTimeout(0)
+  const gone = new AbortController()
+  if (socket.destroyed) gone.abort()
+  else socket.once("close", () => gone.abort())
+  return gate.open(grant, host, port, gone.signal)
+}
+
 /** The upstream `gate` opens, or null once the client has had its 403 or 502. */
 async function opened<G>(
   socket: net.Socket,
@@ -183,10 +193,9 @@ async function opened<G>(
   host: string,
   port: number,
 ): Promise<net.Socket | null> {
-  socket.setTimeout(0)
   let upstream: net.Socket | Refusal
   try {
-    upstream = await gate.open(grant, host, port)
+    upstream = await open(socket, gate, grant, host, port)
   } catch (error) {
     reply(socket, 502, `can't reach ${host}:${port} (${(error as NodeJS.ErrnoException).code ?? "error"})`)
     return null
@@ -265,10 +274,9 @@ async function socks<G>(socket: net.Socket, reader: Reader, gate: Gate<G>): Prom
       : type === 0x03
         ? bytes.toString("utf8")
         : Array.from({ length: 8 }, (_, i) => bytes.readUInt16BE(i * 2).toString(16)).join(":")
-  socket.setTimeout(0)
   let upstream: net.Socket | Refusal
   try {
-    upstream = await gate.open(grant, host, port)
+    upstream = await open(socket, gate, grant, host, port)
   } catch {
     return socksReply(socket, SOCKS.refused)
   }

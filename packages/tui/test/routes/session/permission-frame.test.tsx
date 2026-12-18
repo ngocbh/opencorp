@@ -897,3 +897,112 @@ test("a card that comes back read to its end stays there; one whose call changed
     office.stop()
   }
 })
+
+/** A host card as the office makes it, for `host`. */
+const reach = (host: string): Approval => ({
+  kind: "host",
+  tool: "network",
+  action: host,
+  reason:
+    "it isn't in network.hosts for @minh. Allowing it opens every port, and commands can send it anything they can read.",
+  rules: [host],
+})
+const YARN = "registry.yarnpkg.com"
+
+test("a host card shows the host whole, why it asks, and its three choices, with No selected", async () => {
+  const options = [SESSION([YARN]), ALWAYS([YARN], "minh"), "No"]
+  const { office, q, app } = await boot(reach(YARN), { fields: { options } })
+  try {
+    const f = await app.until((f) => f.includes(CHOICES))
+    expect(f).toContain("△ @minh wants to reach a host")
+    expect(f.split("\n").find((row) => row.includes(YARN))!.replace("┃", "").trim()).toBe(YARN)
+    expect(f).toContain("Asking because: it isn't in network.hosts for @minh.")
+    expect(f).toMatch(/ Allow this session +Always allow for @minh +No /)
+    for (const absent of [" Yes ", "Call tool", "Shell command", "Also waiting", "may look like another"])
+      expect(f).not.toContain(absent)
+    // No asks for no words: Enter on a fresh card sends it.
+    app.input.pressEnter()
+    await until(() => answers(office, q).length === 1)
+    expect(answers(office, q)).toEqual([{ answer: "No", answer_kind: "option" }])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("Allow this session on a host card sends at once", async () => {
+  const { office, q, app } = await boot(reach(YARN))
+  try {
+    const f = await app.until((f) => f.includes(CHOICES))
+    expect(f).not.toContain("Always allow")
+    app.input.pressKey("1")
+    app.input.pressEnter()
+    await until(() => answers(office, q).length === 1)
+    expect(answers(office, q)).toEqual([{ answer: SESSION([YARN]), answer_kind: "option" }])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("Always on a host card names the file it changes on a page of its own, and Confirm sends it", async () => {
+  const options = [SESSION([YARN]), ALWAYS([YARN], "minh"), "No"]
+  const { office, q, app } = await boot(reach(YARN), { fields: { options } })
+  try {
+    await app.until((f) => f.includes(CHOICES))
+    app.input.pressKey("2")
+    app.input.pressEnter()
+    const f = await app.until((f) => f.includes("△ Always allow for @minh") && f.includes(" Confirm "))
+    expect(f).toContain("people/minh/person.yaml")
+    expect(f).toContain(`- ${YARN}`)
+    expect(answers(office, q)).toEqual([])
+    app.input.pressKey("1")
+    app.input.pressEnter()
+    await until(() => answers(office, q).length === 1)
+    expect(answers(office, q)).toEqual([{ answer: ALWAYS([YARN], "minh"), answer_kind: "option" }])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("a host card names the other hosts that wait, and one that starts to wait leaves the selection as it was", async () => {
+  const office = createFakeOffice()
+  const s = office.state.sessions[0]
+  const first = office.addApproval(s.id, reach(YARN))
+  office.addApproval(s.id, APPROVAL)
+  office.addApproval(s.id, reach("pypi.org"))
+  const app = await bootFrame(createStub(office), { sessionID: s.id })
+  try {
+    let f = await app.until((f) => f.includes(CHOICES))
+    expect(f).toContain("△ @minh wants to reach a host · 1 of 3")
+    // Hosts only: the command that waits has a card of its own.
+    expect(f).toContain("Also waiting: pypi.org")
+    app.input.pressKey("1")
+    office.addApproval(s.id, reach("files.pythonhosted.org"))
+    f = await app.until((f) => f.includes("Also waiting: pypi.org, files.pythonhosted.org") && f.includes(CHOICES))
+    app.input.pressEnter()
+    await until(() => answers(office, first).length === 1)
+    expect(answers(office, first)).toEqual([{ answer: SESSION([YARN]), answer_kind: "option" }])
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
+
+test("a long host is shown to its last character, wrapped, and a name in another script is flagged", async () => {
+  const host = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.xn--pypal-4ve.com`
+  const { office, app } = await boot(reach(host), { size: { width: 80, height: 40 } })
+  try {
+    const f = await app.until((f) => f.includes(CHOICES))
+    const rows = f.split("\n").map((row) => row.replace("┃", "").trim())
+    const from = rows.findIndex((row) => row.startsWith("aaaa"))
+    let shown = ""
+    for (let i = from; shown.length < host.length && rows[i]; i++) shown += rows[i]
+    expect(shown).toBe(host)
+    expect(f).toContain("may look like another")
+  } finally {
+    await app.stop()
+    office.stop()
+  }
+})
