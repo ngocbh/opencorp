@@ -1,6 +1,6 @@
 /** An employee's permission for their harness, from their person: the session's folder writable or read-only and the
- *  network on, off or a host list as their `harness_policy` sets them, the folders it lists, each mounted as listed,
- *  and the owner's MCP servers it allows. */
+ *  network on, off or a host list as their `harness_policy` sets them, whether other hosts are asked about, the
+ *  folders it lists, each mounted as listed, and the owner's MCP servers it allows. */
 import fs from "node:fs"
 import path from "node:path"
 import type { HarnessPolicy } from "@opencorp/protocol"
@@ -57,6 +57,7 @@ export function employeePermission(
     ...thread,
     writable: policy?.sandbox === "workspace-write",
     network: harnessNetwork(policy),
+    asksHosts: typeof policy?.network === "object" && policy.network.ask === true,
     folders: listedFolders(session.person, policy, office.home, note),
     home: office.home,
     officeHome: office.officeHome,
@@ -76,7 +77,8 @@ export function personNetwork(policy: Pick<HarnessPolicy, "network"> | null | un
   return grantsNothing(grant) && network.ask !== true ? false : grant
 }
 
-/** `personNetwork` for Codex and Claude Code, which ask no one: a list that grants nothing is no network there. */
+/** `personNetwork` for a harness's own sandbox: a list that grants nothing is no network there. Claude Code asks about
+ *  other hosts beside it (`asksHosts`), and Codex asks no one. */
 function harnessNetwork(policy: Pick<HarnessPolicy, "network"> | null): boolean | HostGrant {
   const network = personNetwork(policy)
   return typeof network === "object" && grantsNothing(network) ? false : network

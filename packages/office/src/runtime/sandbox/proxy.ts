@@ -57,6 +57,13 @@ export interface Blocked {
  *  answered it. */
 export type HostAnswer = "allowed" | "refused" | "unanswered" | "closed" | "unasked"
 
+/** How long a connection waits for its host's answer. */
+export interface HostWait {
+  /** Aborts once nothing waits any more: the client hung up, or its command was stopped. */
+  readonly signal: AbortSignal
+  readonly waitMs: number
+}
+
 /** Asks a person whether the session's commands may reach `host`, a public name in canonical form; `signal` aborts
  *  once nothing waits for the answer. */
 export type AskHost = (host: string, signal: AbortSignal) => Promise<HostAnswer>

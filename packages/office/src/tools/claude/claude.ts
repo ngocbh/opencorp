@@ -11,12 +11,17 @@
  *  plugin directory, and hooks off in the flag settings. Only the tools the office allows are on (`--tools`,
  *  `CLAUDE_TOOLS`), and those MCP servers' tools, which `--tools` doesn't reach. It asks nothing
  *  (`--permission-mode=acceptEdits` with the sandbox's auto-allow, and `--permission-prompts=none`): what would ask
- *  is refused, and so is any request it sends the office. */
+ *  is refused, and so is any request it sends the office.
+ *
+ *  **But for a host.** Where the employee's commands may ask about a host that isn't listed (`asksHosts`), Claude Code
+ *  asks the office instead (`--permission-prompt-tool=stdio`), one request per host, and `askHost` answers it. The flag
+ *  has it ask about everything else it would, such as a command it can't check: that is refused as ever. */
 import { type ChildProcess, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { type EmployeePermission, claudeStart, mcpCwd, promptFolder } from "../../runtime/sandbox/harness_profile.ts"
+import type { AskHost } from "../../runtime/sandbox/proxy.ts"
 import { which } from "../../util/env.ts"
 import { killGroup } from "../../util/proc.ts"
 import type { SentImage } from "../harness/user.ts"
@@ -75,6 +80,18 @@ export const PLAIN_COMMANDS =
   "Prefer plain commands, without `( )` groups, `$(…)` substitutions or loops, and put scratch files in the working " +
   "folder or `$TMPDIR`. If a command is refused as too complex, split it into plain steps."
 
+/** Milliseconds a host Claude Code asks about waits for its answer: short of the two minutes after which Claude Code
+ *  stops a command, so the command fails naming the host instead. */
+export const CLAUDE_HOST_WAIT_MS = 90_000
+
+/** What a session that may ask about hosts is told: Claude Code's own words for a No, for no answer yet and for a host
+ *  nobody was asked about are the same. */
+export const ASKED_HOSTS =
+  "When a command reaches a host that isn't allowed yet, the owner may be asked, and the command waits up to " +
+  `${CLAUDE_HOST_WAIT_MS / 1000} seconds for their answer. ` +
+  "If it then fails with `deny network-outbound ... (user denied)`, they said no, haven't answered yet, or weren't " +
+  "asked: don't retry it in a loop, go on without that host, and name it in your answer."
+
 /** How the office talks to Claude Code: stream-json both ways, every message written out. */
 export const STREAM_ARGS = ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"] as const
 
@@ -82,6 +99,9 @@ export const STREAM_ARGS = ["--output-format", "stream-json", "--verbose", "--in
 export const START_TIMEOUT_MS = 30_000
 /** Milliseconds Claude Code has to exit after stdin closes, before it is stopped. */
 export const CLOSE_GRACE_MS = 5_000
+/** The tool Claude Code's sandbox names when it asks about a host (2.1.325 and 2.1.348, measured): its input is the host
+ *  alone, with no port. */
+const NETWORK_TOOL = "SandboxNetworkAccess"
 /** Milliseconds an `interrupt` has to answer. */
 const CONTROL_TIMEOUT_MS = 30_000
 /** Milliseconds Claude Code has, after SIGTERM, to stop its commands' process trees and exit, before its group is
@@ -186,8 +206,9 @@ export type McpLoad = { file: string | null; servers: readonly string[] }
  *  (a settings file would sit where its commands could change it, and Claude Code applies a changed file at once).
  *  `sessionId` starts a session with that id, `resume` goes on with one; `model` overrides Claude Code's default;
  *  `persist: false` keeps no session on disk; `instructions` is a file of system prompt text to append
- *  (`writeInstructions`), the CLAUDE.md files no settings source loads; `mcp` names the file of the MCP servers the
- *  employee may use, whose tools the flag settings then allow, since nothing could approve them. */
+ *  (`writeInstructions`), the CLAUDE.md files no settings source loads; `asksHosts` has it ask the office about a host
+ *  its settings don't open, as they must let it (`EmployeePermission.asksHosts`); `mcp` names the file of the MCP
+ *  servers the employee may use, whose tools the flag settings then allow, since nothing could approve them. */
 export function claudeArgs(
   start: { settings: Record<string, unknown>; addDirs: readonly string[] },
   {
@@ -196,6 +217,7 @@ export function claudeArgs(
     model,
     persist = true,
     instructions,
+    asksHosts = false,
     mcp,
   }: {
     sessionId?: string
@@ -203,6 +225,7 @@ export function claudeArgs(
     model?: string
     persist?: boolean
     instructions?: string
+    asksHosts?: boolean
     mcp?: McpLoad
   } = {},
 ): string[] {
@@ -217,7 +240,7 @@ export function claudeArgs(
     "--strict-mcp-config",
     ...(loads ? [`--mcp-config=${mcp.file}`] : []),
     "--permission-mode=acceptEdits",
-    "--permission-prompts=none",
+    asksHosts ? "--permission-prompt-tool=stdio" : "--permission-prompts=none",
     `--tools=${CLAUDE_TOOLS.join(",")}`,
     "--settings",
     JSON.stringify(settings),
@@ -238,7 +261,8 @@ function allowing(settings: Record<string, unknown>, rules: readonly string[]): 
 }
 
 /** What a session under employee permission `p` runs: `claude`, with `claudeArgs` of `claudeStart(p)` and the office's
- *  own words for the session (`prompt`, when given), then on its commands (`PLAIN_COMMANDS`), then the owner's and
+ *  own words for the session (`prompt`, when given), then on its commands (`PLAIN_COMMANDS`, and `ASKED_HOSTS` where
+ *  they may ask about hosts, which `asksHosts` says), then the owner's and
  *  the project's instructions when there are any (`claudeInstructions`, from `configDir`, Claude Code's config
  *  folder), written to `opencorp.instructions.md` in `promptDir`, the start's own folder for them, never its temp
  *  folder (private, and out of reach of its commands and file tools, as `promptFolder` checks it; the file 0600), for
@@ -274,12 +298,15 @@ export function claudeSession(
   env: Record<string, string>
   instructions: string
   mcp: McpLoad & { missing: string[] }
+  asksHosts: boolean
 } {
   const start = claudeStart(p)
+  const asksHosts = p.asksHosts === true
   const allowed = p.allowedMcp ?? []
   const cwd = allowed.length > 0 ? mcpCwd(p) : null
   const found = claudeInstructions({ configDir, workspace: p.workspace, gitRoot: p.gitRoot })
-  const parts = [prompt === undefined ? null : `${prompt.trim()}\n`, `${PLAIN_COMMANDS}\n`, found]
+  const hosts = asksHosts ? `${ASKED_HOSTS}\n` : null
+  const parts = [prompt === undefined ? null : `${prompt.trim()}\n`, `${PLAIN_COMMANDS}\n`, hosts, found]
   const text = parts.filter((t): t is string => t !== null).join("\n")
   const instructions = writeInstructions(promptFolder(p, promptDir), "opencorp", text)
   let mcp: McpLoad & { missing: string[] } = { file: null, servers: [], missing: [] }
@@ -289,8 +316,8 @@ export function claudeSession(
     const file = servers.length === 0 ? null : writeMcpConfig(path.dirname(cwd), picked.servers)
     mcp = { file, servers, missing: picked.missing }
   }
-  const args = claudeArgs(start, { ...rest, instructions, mcp })
-  return { command: [claude, ...args], env: start.env, instructions, mcp }
+  const args = claudeArgs(start, { ...rest, instructions, asksHosts, mcp })
+  return { command: [claude, ...args], env: start.env, instructions, mcp, asksHosts }
 }
 
 /** The tools a turn's `system`/`init` line lists beyond `CLAUDE_TOOLS`, and, when its start loaded MCP servers
@@ -317,12 +344,19 @@ export function signedIn(account: unknown): boolean {
   return account.tokenSource !== "none" || account.apiKeySource !== undefined
 }
 
-/** What the office answers a control request Claude Code sends it: a tool's permission is denied, since nobody
- *  answers here (decided by the settings and the mode, which ask nothing), and any other request (a hook callback, an
- *  MCP message, an elicitation), which the office never registered for, is refused. */
+/** What the office answers a control request Claude Code sends it, but for a host it asks about (`hostAsked`): a
+ *  tool's permission is denied, since nobody answers here (decided by the settings and the mode, which ask nothing),
+ *  and any other request (a hook callback, an MCP message, an elicitation), which the office never registered for, is
+ *  refused. */
 export function refusal(request: Msg): { response: Msg } | { error: string } {
   if (request.subtype === "can_use_tool") return { response: { behavior: "deny", message: DENIED } }
   return { error: `the office serves no ${String(request.subtype).slice(0, 100)} request` }
+}
+
+/** The host a control request asks to connect to, or null for any other request. */
+function hostAsked(request: Msg): string | null {
+  if (request.subtype !== "can_use_tool" || request.tool_name !== NETWORK_TOOL || !isObj(request.input)) return null
+  return typeof request.input.host === "string" ? request.input.host : null
 }
 
 /** Whether `version` (`X.Y.Z`, perhaps with more after) comes before `floor`; true when it can't be read. */
@@ -360,6 +394,9 @@ export type ClaudeProcessOptions = {
   instructions?: string | null
   /** The MCP servers its start loaded (`claudeSession`'s `mcp`): their file, removed as the instructions file is. */
   mcp?: McpLoad | null
+  /** Answers each host Claude Code asks about, where its start has it ask (`claudeSession`'s `asksHosts`): only an
+   *  `allowed` lets it connect. Without one, a host is refused as any other request is. */
+  askHost?: AskHost | undefined
 }
 
 /** One Claude Code in its own process group, recorded for the start-up reaper through `track`.
@@ -378,6 +415,8 @@ export class ClaudeProcess {
   #untrack: (() => void) | null = null
   /** The log's size when this start opened it: what Claude Code wrote since is this start's own. */
   #logStart = 0
+  /** The hosts' requests not answered yet, by request id; each aborts once nothing waits for it. */
+  readonly #asks = new Map<string, AbortController>()
   #killed = false
   #killing: Promise<void> | null = null
   /** Rejects the start with the reason a `result` gave for stopping it, until `initialize` is answered. */
@@ -455,7 +494,8 @@ export class ClaudeProcess {
         }
         options.onMessage(msg)
       },
-      onRequest: (id, request) => this.#refuse(id, request),
+      onRequest: (id, request) => this.#request(id, request),
+      onCancel: (id) => this.#forgetAsk(id),
       onClosed: () => void this.#closed(),
       kill: () => this.#signal(),
       log: this.#log,
@@ -535,6 +575,7 @@ export class ClaudeProcess {
   /** Closes stdin, gives it `graceMs`, then stops it (`kill`). */
   async close(graceMs = CLOSE_GRACE_MS): Promise<void> {
     this.closing = true
+    this.#forgetAsks()
     const stdin = this.proc?.stdin
     if (stdin && !stdin.destroyed && !stdin.writableEnded) stdin.end()
     if (this.proc) await this.#waitExit(graceMs)
@@ -549,6 +590,7 @@ export class ClaudeProcess {
    *  one's work is done; it never rejects. */
   kill({ now = false }: { now?: boolean } = {}): Promise<void> {
     this.closing = true
+    this.#forgetAsks()
     if (now) this.#signal()
     return (this.#killing ??= this.#killOnce())
   }
@@ -558,12 +600,53 @@ export class ClaudeProcess {
     return this.stream
   }
 
-  /** Answers Claude Code's own control request at once (`refusal`), and logs which it was. */
-  #refuse(id: string, request: Msg): void {
-    const answer = refusal(request)
+  /** Gives up the hosts' requests still open, as no command waits for them any more: each is denied once its `askHost`
+   *  settles, and a later command asks again. */
+  dropAsks(): void {
+    for (const ask of this.#asks.values()) ask.abort()
+  }
+
+  /** Answers Claude Code's own control request: a host through `askHost`, anything else refused at once (`refusal`). */
+  #request(id: string, request: Msg): void {
+    const host = hostAsked(request)
+    const { askHost } = this.#options
+    if (host !== null && askHost !== undefined && !this.closing) return void this.#askHost(id, request, host, askHost)
     this.#log(`claude: refused Claude Code's ${String(request.subtype).slice(0, 100)} request`)
+    if (request.subtype === "can_use_tool") {
+      // Claude Code writes this line for a call it refuses itself, and none for one the office does.
+      const { tool_name, tool_use_id, decision_reason } = request
+      this.#options.onMessage({ type: "system", subtype: "permission_denied", tool_name, tool_use_id, decision_reason })
+    }
+    this.#answer(id, refusal(request))
+  }
+
+  async #askHost(id: string, request: Msg, host: string, askHost: AskHost): Promise<void> {
+    const ask = new AbortController()
+    this.#asks.set(id, ask)
+    let allowed = false
+    try {
+      allowed = (await askHost(host, ask.signal)) === "allowed"
+    } catch (error) {
+      this.#log(`claude: a host can't be asked about (${nameOf(error)})`)
+    }
+    // Taken back, or Claude Code has gone: nothing reads an answer.
+    if (!this.#asks.delete(id)) return
+    this.#answer(id, allowed ? { response: { behavior: "allow", updatedInput: request.input } } : refusal(request))
+  }
+
+  #answer(id: string, answer: ReturnType<typeof refusal>): void {
     const sent = "response" in answer ? this.stream!.answer(id, answer.response) : this.stream!.refuse(id, answer.error)
     sent.catch(() => this.#log("claude: couldn't answer a request: Claude Code's stdin is closed"))
+  }
+
+  #forgetAsk(id: string): void {
+    const ask = this.#asks.get(id)
+    this.#asks.delete(id)
+    ask?.abort()
+  }
+
+  #forgetAsks(): void {
+    for (const id of [...this.#asks.keys()]) this.#forgetAsk(id)
   }
 
   /** The error for a Claude Code that failed or died while starting: its sandbox, when its result's
@@ -680,6 +763,7 @@ export class ClaudeProcess {
   }
 
   async #closed(): Promise<void> {
+    this.#forgetAsks()
     this.proc?.stdout?.destroy() // the reader has finished with it
     await this.#waitExit(EXIT_WAIT_MS)
     this.#forget()

@@ -12,7 +12,12 @@
  *  Claude Code of the session with it: the running one, one starting, and one the idle stop is closing. An office
  *  stop ends every session without telling its instrument, which keeps it to continue after the restart, and a start
  *  ends what a crash left live, marking its record interrupted. After a restart, the chat's instrument continues one
- *  (`resumeInstrument`): the same child session, Claude Code started with `--resume` by the same path. */
+ *  (`resumeInstrument`): the same child session, Claude Code started with `--resume` by the same path.
+ *
+ *  **Its hosts.** Where the employee's `network.ask` is on, a host its commands reach that isn't listed is asked about
+ *  in the chat it works for, as the chat's terminal asks, and one answer serves both (`SessionHarness.askHost`). Claude
+ *  Code never says that a command stopped waiting (2.1.325 and 2.1.348 cancel no request), so the session gives an ask
+ *  up itself once no tool call runs: an allow that comes later is then late, and the employee is told of it. */
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -38,8 +43,10 @@ import {
   removeFolder,
   sweepTemp,
 } from "../../runtime/sandbox/harness_temp.ts"
+import type { HostAnswer } from "../../runtime/sandbox/proxy.ts"
 import { type OfficePaths as SandboxOfficePaths, UnsafeProfile, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import { checkFolder } from "../../runtime/sessions/folder.ts"
+import type { SessionHarness } from "../../runtime/sessions/harness.ts"
 import { type HarnessThread, employeePermission } from "../../runtime/sessions/permission.ts"
 import { instructions } from "../../runtime/sessions/speakers.ts"
 import { HarnessError, continueFirst, notWaiting, resumable, writeState } from "../../runtime/sessions/state.ts"
@@ -48,6 +55,7 @@ import { workerEnv } from "../../runtime/worker/spawn.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import { startTime } from "../../util/proc.ts"
 import {
+  CLAUDE_HOST_WAIT_MS,
   CLOSE_GRACE_MS,
   ClaudeMissing,
   ClaudeProcess,
@@ -80,6 +88,8 @@ export interface ClaudeOffice {
   readonly tools: Tools
   /** What every workspace must stay clear of, and the owner's home. */
   readonly guards: SandboxOfficePaths
+  /** Asks about a host in a chat; set after these sessions, so read when one asks. */
+  readonly harness: Pick<SessionHarness, "askHost"> | undefined
 }
 
 /** How `ClaudeSessions` runs Claude Code, how long it waits, and where its warnings go. */
@@ -490,6 +500,7 @@ export class ClaudeSessions {
       environ: this.#environ,
       instructions: prepared.instructions,
       mcp: prepared.mcp,
+      askHost: prepared.asksHosts ? (host, signal) => this.#askHost(live, host, signal) : undefined,
       onMessage: (msg) => live.line(proc, msg),
       onExit: (p) => live.exited(p),
       logLine: this.log,
@@ -503,6 +514,11 @@ export class ClaudeSessions {
     fs.mkdirSync(runDir, { recursive: true, mode: 0o700 })
     fs.chmodSync(runDir, 0o700)
     return proc
+  }
+
+  /** What the chat `live` works for says of `host`; `unasked` for one no chat can ask about. */
+  async #askHost(live: ClaudeSession, host: string, signal: AbortSignal): Promise<HostAnswer> {
+    return (await this.office.harness?.askHost?.(live.chat, host, { signal, waitMs: CLAUDE_HOST_WAIT_MS })) ?? "unasked"
   }
 
   /** Drops `live` once it finished, and its temp, programs, instructions and MCP folders. */
@@ -572,6 +588,8 @@ export class ClaudeSession {
   readonly sessionId: string
   readonly cwd: string
   readonly person: string
+  /** The chat whose instrument it is. */
+  readonly chat: string
   /** The Claude Code session's own id, which each later start resumes. */
   readonly claudeId: string
   readonly instrument: InstrumentOf
@@ -619,6 +637,7 @@ export class ClaudeSession {
     this.sessionId = session.id
     this.cwd = session.cwd
     this.person = session.person
+    this.chat = session.instrument_of!
     this.claudeId = session.harness_session_id!
     this.instrument = instrument
     this.translator = new Translator(session.id, (e) => this.#event(e))
@@ -733,7 +752,10 @@ export class ClaudeSession {
   /** Asks `proc` to interrupt its turn and cancel what waits; what it cancelled is done with. */
   async #interrupt(proc: ClaudeProcess): Promise<void> {
     try {
-      const answer = await proc.interrupt({ cancelQueued: true })
+      const interrupted = proc.interrupt({ cancelQueued: true })
+      // After the interrupt is written, so no command goes on with a No first.
+      proc.dropAsks()
+      const answer = await interrupted
       // What it cancelled never runs, whether or not a line says so.
       for (const uuid of Array.isArray(answer.cancelled) ? answer.cancelled : []) this.#pending.delete(String(uuid))
       this.#update()
@@ -826,6 +848,8 @@ export class ClaudeSession {
       if (took === null && !this.#lifecycle) this.#pending.clear()
     }
     this.translator.line(msg)
+    // Only where a call or the turn ends: a request could come ahead of its call's line.
+    if ((msg.type === "user" || msg.type === "result") && !this.translator.calling) proc.dropAsks()
     this.#update()
   }
 

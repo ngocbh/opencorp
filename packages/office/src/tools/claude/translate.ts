@@ -52,6 +52,11 @@ export class Translator {
     return this.#turn
   }
 
+  /** Whether a tool call of the running turn has no result yet. */
+  get calling(): boolean {
+    return this.#tools.size > 0
+  }
+
   /** Adds a user message with its `images`; `author` is the human who sent it. A message mid-turn is a steer: what
    *  Claude Code writes next opens a new assistant message. */
   user(text: string, author: string | null, images: readonly SentImage[] = []): void {

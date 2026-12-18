@@ -5,7 +5,8 @@
  *
  *  A control request is `{type: "control_request", request_id, request: {subtype, ...}}`; its answer is
  *  `{type: "control_response", response: {subtype: "success", request_id, response?}}`, or `subtype: "error"` with
- *  `error`. Claude Code sends its own control requests the same way. */
+ *  `error`. Claude Code sends its own control requests the same way, and may take one back with
+ *  `{type: "control_cancel_request", request_id}`. */
 import { randomUUID } from "node:crypto"
 import type { Readable, Writable } from "node:stream"
 
@@ -32,10 +33,12 @@ export class StreamClosed extends Error {
 /** What a `StreamJson` calls. `kill` stops Claude Code (its process group) and must not throw; `log` defaults to
  *  `console.error`. */
 export type StreamHandlers = {
-  /** Every line that is neither a control request nor a control response: the conversation and its bookkeeping. */
+  /** Every line that is no control request, cancel or response: the conversation and its bookkeeping. */
   onMessage(msg: Msg): void
   /** Claude Code's own control request `id`, which must be answered (`answer` or `refuse`). */
   onRequest(id: string, request: Msg): void
+  /** Claude Code took back its request `id`, which then needs no answer. */
+  onCancel(id: string): void
   onClosed(): void
   kill(): void
   log?: (line: string) => void
@@ -240,6 +243,9 @@ export class StreamJson {
     }
     if (msg.type === "control_request" && typeof msg.request_id === "string" && isObj(msg.request)) {
       return this.#handleRequest(msg.request_id, msg.request)
+    }
+    if (msg.type === "control_cancel_request" && typeof msg.request_id === "string") {
+      return this.#handlers.onCancel(msg.request_id)
     }
     try {
       this.#handlers.onMessage(msg)

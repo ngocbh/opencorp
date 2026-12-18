@@ -11,7 +11,7 @@ import { addHost, opensHost } from "../../company/network_hosts.ts"
 import { RulesRefused } from "../../company/overseen.ts"
 import { hostCard, hostState, nowDontAsk, readAnswer } from "../../runtime/questions/approval.ts"
 import { INTERRUPTED } from "../../runtime/questions/format.ts"
-import type { HostAnswer } from "../../runtime/sandbox/proxy.ts"
+import type { HostAnswer, HostWait } from "../../runtime/sandbox/proxy.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
 import { InvalidTransition, type QuestionRecord, type SessionRecord, type Store } from "../../runtime/store/store.ts"
 import type { DeliveryBy } from "../../runtime/worker/job.ts"
@@ -21,13 +21,6 @@ import { publicName } from "../../util/hosts.ts"
 /** The most host cards a chat has open at once: the employee's commands choose the hosts, so they choose how many
  *  cards there would be. */
 export const MAX_HOST_CARDS = 5
-
-/** How long a connection waits for its answer. */
-export interface HostWait {
-  /** Aborts once nothing waits any more: the client hung up, or its command was stopped. */
-  readonly signal: AbortSignal
-  readonly waitMs: number
-}
 
 /** What a chat's host cards need of its actor. */
 export interface HostCardsHost {

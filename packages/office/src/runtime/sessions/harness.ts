@@ -7,6 +7,7 @@ import { loadRepo } from "../../company/loader.ts"
 import type { Image } from "./attachments.ts"
 import type { Hooks } from "./hooks.ts"
 import type { Live } from "../runs/records.ts"
+import type { HostAnswer, HostWait } from "../sandbox/proxy.ts"
 import type { QuestionRecord, SessionRecord } from "../store/store.ts"
 
 /** The four ways a question is answered (`option`, `text`, `sent_back`, `interrupted`): the store's `answer_kind`. */
@@ -165,6 +166,10 @@ export interface SessionHarness extends CardActor {
     limit: number,
     before: string | null,
   ): Promise<{ messages: Message[]; next: string | null } | null>
+  /** Whether commands under chat `sessionId` may reach `host`, which isn't on its employee's list, asking its approver
+   *  when nobody has: one answer for the chat, whichever of its sessions asks. Never rejects. The chat harness
+   *  implements it. */
+  askHost?(sessionId: string, host: string, wait: HostWait): Promise<HostAnswer>
   /** What memory says about its runs, for Run Logs; the chat harness implements it. */
   live?(): Live
   /** Closes each parked worker whose connection changed; the chat harness implements it. Never rejects. */

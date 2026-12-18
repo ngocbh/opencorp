@@ -29,7 +29,6 @@ import { type CompanyRepo, loadRepo, missingPerson, personRemoved } from "../../
 import { readRules, removeRule as removeAgentRule, RulesRefused } from "../../company/rules.ts"
 import { loadConfined } from "../../company/flows.ts"
 import type { Bus } from "../../runtime/bus.ts"
-import type { HostWait } from "./host_cards.ts"
 import type { LiveRelay } from "./live.ts"
 import { type CodexSessions, notSupported } from "../codex/sessions.ts"
 import { checkFolder, checkOverlap, folderOf, unsafeWorkspace } from "../../runtime/sessions/folder.ts"
@@ -53,7 +52,7 @@ import { capRootId, checkRaise } from "../../runtime/sessions/cap.ts"
 import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../../runtime/sessions/people.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
-import type { HostAnswer, Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
+import type { HostAnswer, HostWait, Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
 import { personNetwork } from "../../runtime/sessions/permission.ts"
 import {
   DuplicateKey,
