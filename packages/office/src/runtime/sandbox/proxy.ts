@@ -25,7 +25,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { killGroup } from "../../util/proc.ts"
-import { decide, type HostGrant, loopbackPorts, type LoopbackTarget, loopbackTargets, pickAddress } from "../../util/hosts.ts"
+import { decide, type HostGrant, loopbackPorts, type LoopbackTarget, loopbackTargets, pickAddresses } from "../../util/hosts.ts"
 import { type Gate, Refusal, serve } from "./proxy_wire.ts"
 import { SAFE_PATH, SandboxUnavailable } from "./run.ts"
 
@@ -116,8 +116,12 @@ interface Held {
 
 /** How long a Linux holder has to say it is ready. */
 const HOLDER_READY_MS = 5_000
-/** How long a dial has to connect. */
+/** How long a dial has to connect, at whichever of a name's addresses. */
 const DIAL_MS = 10_000
+/** How long an address has to connect before the next is tried beside it (RFC 8305's recommended delay). */
+const NEXT_DIAL_MS = 250
+/** The most of a name's addresses one dial tries. */
+const MAX_ADDRESSES = 8
 /** The holder's bridge to the proxy, on the namespace's own 127.0.0.1: this port, or the next the list leaves free. */
 const BRIDGE_PORT = 3128
 
@@ -311,20 +315,22 @@ export class OfficeProxy {
     if (verdict.kind === "refuse") {
       return verdict.target === null ? new Refusal(verdict.why) : blocked(verdict.target, "unlisted", verdict.why)
     }
-    let address: string
+    let addresses: readonly string[]
     if (verdict.kind === "dial") {
-      address = verdict.address
+      const { address } = verdict
+      addresses = [address]
       const loopback = address === "::1" || address.startsWith("127.")
       if (loopback && this.#ports.has(port)) return new Refusal(`${host}:${port} is the office proxy`)
     } else {
       const lookup = this.#options.lookup ?? lookupAll
-      const picked = pickAddress(await lookup(verdict.name), ownAddresses())
+      const picked = pickAddresses(await lookup(verdict.name), ownAddresses())
       if (picked === null) {
         return blocked(`${verdict.name}:${port}`, "private", `${verdict.name} resolved to a private or local address`)
       }
-      address = picked
+      addresses = picked.slice(0, MAX_ADDRESSES)
     }
-    return connected((this.#options.connect ?? defaultConnect)(address, port))
+    const connect = this.#options.connect ?? defaultConnect
+    return connected(addresses, (address) => connect(address, port))
   }
 
   /** Starts `session`'s namespace holder and waits for it to say it is ready; `NoRoute` if it doesn't. */
@@ -416,21 +422,44 @@ function defaultConnect(address: string, port: number): net.Socket {
   return net.connect({ host: address, port })
 }
 
-/** `socket` once connected; rejects with its error, or after `DIAL_MS`. */
-function connected(socket: net.Socket): Promise<net.Socket> {
+/** The first socket to connect of those `connect` opens to `addresses`, each opened once one before it fails or
+ *  `NEXT_DIAL_MS` passes; the others are destroyed. Rejects with the last error once every one failed, or after
+ *  `DIAL_MS`. */
+function connected(addresses: readonly string[], connect: (address: string) => net.Socket): Promise<net.Socket> {
   return new Promise<net.Socket>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      socket.destroy()
+    const waiting = [...addresses]
+    const pending = new Set<net.Socket>()
+    let nextTimer: NodeJS.Timeout | undefined
+    const finish = () => {
+      clearTimeout(limit)
+      clearTimeout(nextTimer)
+      for (const socket of pending) socket.destroy()
+      pending.clear()
+    }
+    const limit = setTimeout(() => {
+      finish()
       reject(Object.assign(new Error("connect timed out"), { code: "ETIMEDOUT" }))
     }, DIAL_MS)
-    socket.once("connect", () => {
-      clearTimeout(timer)
-      resolve(socket)
-    })
-    socket.once("error", (error) => {
-      clearTimeout(timer)
-      reject(error)
-    })
+    const next = () => {
+      clearTimeout(nextTimer)
+      const socket = connect(waiting.shift()!)
+      pending.add(socket)
+      if (waiting.length > 0) nextTimer = setTimeout(next, NEXT_DIAL_MS)
+      socket.once("connect", () => {
+        if (!pending.delete(socket)) return
+        finish()
+        resolve(socket)
+      })
+      // Stays on, so a destroyed socket's late error is never unhandled.
+      socket.on("error", (error) => {
+        if (!pending.delete(socket)) return
+        if (waiting.length > 0) return next()
+        if (pending.size > 0) return
+        finish()
+        reject(error)
+      })
+    }
+    next()
   })
 }
 
