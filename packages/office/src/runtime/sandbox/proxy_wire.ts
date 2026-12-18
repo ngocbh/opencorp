@@ -12,7 +12,7 @@ export class Refusal {
   constructor(readonly why: string) {}
 }
 
-/** What the proxy decides for one connection. `G` is whatever `authorize` hands back (the proxy: the grant). */
+/** What the proxy decides for one connection. `G` is whatever `authorize` hands back (the proxy: the route's claim). */
 export interface Gate<G> {
   /** The grant of the user and password the client sent (HTTP: `Proxy-Authorization: Basic`, SOCKS5: method 0x02),
    *  or null: HTTP 407, SOCKS auth failure. */

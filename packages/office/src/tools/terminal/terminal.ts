@@ -57,11 +57,11 @@ import { type Action, type Basis, type Decided, type Permissions, type Where } f
 import fs from "node:fs"
 import { backgroundEnd, type BackgroundEnd } from "@ngocbh/yian"
 import { SandboxPolicy } from "../../runtime/sandbox/policy.ts"
-import { type Result, type RunOptions, SandboxUnavailable } from "../../runtime/sandbox/run.ts"
+import { type RunOptions, SandboxUnavailable } from "../../runtime/sandbox/run.ts"
 import { SshPolicy } from "../../runtime/sandbox/ssh_policy.ts"
 import { abortWhy, type AbortWhy } from "../../util/aborts.ts"
 import { code, fence, lastLines, oneLine } from "../../util/lines.ts"
-import { PipeShell } from "./pipes.ts"
+import { type PipeResult, PipeShell } from "./pipes.ts"
 import { PROMPT_CHECK_MS, PtyShell, type Reply, type ShellHost, shellKind, type ShellState, UNRUN } from "./shell.ts"
 import type { InstrumentRecord, RecordedCommand } from "./record.ts"
 import {
@@ -88,8 +88,9 @@ export type TerminalShells =
   | {
       readonly kind: "pipes"
       readonly sandbox: SandboxPolicy
-      /** Runs one command's argv in `sandbox`: `run` from runtime/sandbox, with the host's tracking. */
-      run(argv: readonly string[], options: RunOptions): Promise<Result>
+      /** Runs one command's argv in `sandbox`: `run` from runtime/sandbox, with the host's tracking, and what the
+       *  office proxy blocked meanwhile. */
+      run(argv: readonly string[], options: RunOptions): Promise<PipeResult>
       /** Ends what the pipes hold beyond their commands (a host list's route to the office proxy); idempotent, and
        *  the pipes may run again after it, acquiring afresh. */
       readonly release: () => Promise<void>

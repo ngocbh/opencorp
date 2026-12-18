@@ -7,6 +7,7 @@ import path from "node:path"
 import { describe, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { now } from "@opencorp/protocol"
 import { SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
+import type { Blocked } from "../../../src/runtime/sandbox/proxy.ts"
 import { type Result, run, SandboxUnavailable } from "../../../src/runtime/sandbox/run.ts"
 import { PAGE_SIZE } from "../../../src/tools/terminal/output.ts"
 import { type PipeHost, PipeShell } from "../../../src/tools/terminal/pipes.ts"
@@ -36,7 +37,7 @@ function openShell(call?: PipeHost["run"]) {
     name: "shell 1",
     kind: "terminal",
     profile: "workspace",
-    driver: "@minh",
+    driver: "minh",
     started: now(),
   })
   const states: ShellState[] = []
@@ -49,7 +50,7 @@ function openShell(call?: PipeHost["run"]) {
   const host: PipeHost = {
     run: sandboxed,
     record,
-    driver: "@minh",
+    driver: "minh",
     changed: (state) => states.push(state),
     output: (chunk) => live.push(chunk),
   }
@@ -188,7 +189,7 @@ describe.skipIf(!sandboxAvailable())("in the sandbox", () => {
     expect(performance.now() - at).toBeLessThan(5_000)
     // The command and what it left in the background are gone.
     expect(await ended(sleeping)).toBe(true)
-    expect(readRecord(t.recordDir)!.commands).toMatchObject([{ command, by: "@minh", exit: null }])
+    expect(readRecord(t.recordDir)!.commands).toMatchObject([{ command, by: "minh", exit: null }])
     expect(t.states.map((state) => [state.status, state.exit])).toEqual([
       ["idle", null],
       ["running", null],
@@ -264,7 +265,7 @@ describe.skipIf(!sandboxAvailable())("in the sandbox", () => {
     expect(readRecord(t.recordDir)).toMatchObject({
       state: "ended",
       commands: [
-        { command: "echo hi; exit 3", by: "@minh", exit: 3 },
+        { command: "echo hi; exit 3", by: "minh", exit: 3 },
         { command: drawn, exit: 0 },
         { command: many, exit: 0 },
       ],
@@ -344,4 +345,54 @@ test("a pipes shell where the sandbox can't run fails, saying why", async () => 
   expect((await t.shell.run("true", 1_000)).refused).toBe(`the shell failed: ${error}`)
   expect(readRecord(t.recordDir)).toMatchObject({ state: "failed", error, commands: [{ command: "echo hi" }] })
   expect(t.log()).toBe(`$ echo hi\n[${error}]\n`)
+})
+
+/** A pipes shell whose command prints `output`, exits 1 and had `blocked` refused while it ran. */
+const blockedShell = (output: string, blocked: readonly Blocked[]) =>
+  openShell(async (_argv, options) => {
+    options.onOutput?.("stdout", Buffer.from(output))
+    return { ...result(1), blocked }
+  })
+
+const unlisted = (...targets: string[]): Blocked[] => targets.map((target) => ({ target, reason: "unlisted" }))
+
+test("a command's blocked host is noted after its output, for the model, the owner and the record alike", async () => {
+  const t = blockedShell("curl: (56) CONNECT tunnel failed, response 403\n", unlisted("registry.yarnpkg.com:443"))
+  const reply = await t.shell.run("curl https://registry.yarnpkg.com", 5_000)
+  const output =
+    "$ curl https://registry.yarnpkg.com\ncurl: (56) CONNECT tunnel failed, response 403\n" +
+    "[blocked while this command ran: registry.yarnpkg.com:443 is not in harness_policy.network.hosts for @minh. " +
+    "The owner can add hosts in people/minh/person.yaml, for new chats.]\n"
+  expect(reply).toMatchObject({ status: "idle", exit: 1, output })
+  expect(t.live()).toBe(output)
+  expect(t.log()).toBe(output)
+})
+
+test("a blocked host's note starts its own line after output that ends inside one", async () => {
+  const reply = await blockedShell("fetching", unlisted("a.com:443")).shell.run("get", 5_000)
+  expect(reply.output).toStartWith("$ get\nfetching\n[blocked while this command ran: a.com:443 is not in ")
+})
+
+test("a listed name that resolved to a private address has a note of its own, which offers no fix by the list", async () => {
+  const blocked: Blocked[] = [{ target: "intranet.example.com:80", reason: "private" }, ...unlisted("a.com:443")]
+  const lines = (await blockedShell("", blocked).shell.run("get", 5_000)).output.split("\n")
+  expect(lines[1]).toStartWith("[blocked while this command ran: a.com:443 is not in ")
+  expect(lines.slice(2)).toEqual([
+    "[blocked while this command ran: intranet.example.com:80 resolved to a private or local address, which the " +
+      "office proxy refuses even for a listed host.]",
+    "",
+  ])
+})
+
+test("a blocked note lists at most five targets, then how many more", async () => {
+  const targets = Array.from({ length: 8 }, (_, i) => `h${i}.com:443`)
+  const five = await blockedShell("", unlisted(...targets.slice(0, 5))).shell.run("get", 5_000)
+  expect(five.output).toContain(": h0.com:443, h1.com:443, h2.com:443, h3.com:443, h4.com:443 are not in ")
+  const eight = await blockedShell("", unlisted(...targets)).shell.run("get", 5_000)
+  expect(eight.output).toContain(": h0.com:443, h1.com:443, h2.com:443, h3.com:443, h4.com:443 and 3 more are not in ")
+  expect(eight.output).not.toContain("h5.com")
+})
+
+test("a command that fails with nothing blocked gets no note", async () => {
+  expect((await blockedShell("no such file\n", []).shell.run("get", 5_000)).output).toBe("$ get\nno such file\n")
 })

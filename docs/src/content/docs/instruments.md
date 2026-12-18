@@ -192,6 +192,9 @@ harness_policy:
   they are; a program that ignores it reaches nothing, such as `fetch` in Node 20 and older. Debian's own `npm` package
   fails with a 407, because it drops the proxy's password: install npm from Node.js instead. TLS stays end to end: the
   proxy doesn't read what it carries.
+- **A refused host is named.** Few programs print the proxy's reason, so OpenCorp adds a line such as
+  `[blocked while this command ran: registry.yarnpkg.com:443 is not in harness_policy.network.hosts for @engineer. ...]`
+  after the command's output, for you and your employee. A host you add to the list opens in new chats only.
 - **Private addresses.** A name that resolves to a private or local address, or to your machine's own, is refused, so
   a DNS record can't open your network. An address you list yourself is allowed. An address on your machine needs a
   port, such as `127.0.0.1:5432` or `localhost:5432`, and any program, such as `psql`, can then connect to it.

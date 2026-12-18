@@ -3,10 +3,11 @@
 import { startTime } from "../util/proc.ts"
 import { pyJson, repr, strip } from "../util/redact.ts"
 import type { SandboxPolicy } from "../runtime/sandbox/policy.ts"
-import type { Lease, Route } from "../runtime/sandbox/proxy.ts"
+import type { Blocked, Lease } from "../runtime/sandbox/proxy.ts"
 import { fsHelper, type Result, run, type RunOptions, SandboxUnavailable } from "../runtime/sandbox/run.ts"
 import { newId, type Store } from "../runtime/store/store.ts"
 import type { ToolCallOptions } from "../runtime/worker/rpc.ts"
+import type { PipeResult } from "./terminal/pipes.ts"
 import type { TerminalShells } from "./terminal/terminal.ts"
 import type { ToolContext } from "./context.ts"
 
@@ -17,6 +18,10 @@ export const READ_TOOLS = ["read_file", "list", "search"] as const
 // (every op's output is bounded: 200k read characters, 200 search matches, 5000 names,
 // each at most 6 bytes a character as JSON), so a cut-off reply is reported as an error.
 export const FILE_OUTPUT_CAP = 16 << 20
+
+/** The most distinct blocked targets one command's result holds, so a command that tries endless names can't fill the
+ *  office's memory. */
+const BLOCKED_MAX = 1000
 
 type ToolName = (typeof TOOL_NAMES)[number]
 
@@ -255,26 +260,32 @@ export class WorkspaceTools {
   /** The terminal's pipes over this workspace: each command one call in the workspace's sandbox without the file
    *  helper, writable and online as the workspace is, and tracked for the start-up reaper while it runs. Under a host
    *  list each command takes the lease's route, the first acquiring it; `release` ends the route, and a later
-   *  command acquires afresh. A host list with no lease, or a route the proxy can't give, fails the command as a
-   *  sandbox that can't run does. */
+   *  command acquires afresh. A command's result names each target the lease's route was refused while it ran
+   *  (`BLOCKED_MAX` at most), those another command of the session asked for included. A host list with no lease, or a
+   *  route the proxy can't give, fails the command as a sandbox that can't run does. */
   pipes(): Extract<TerminalShells, { kind: "pipes" }> {
     const sandbox = this.#shellPolicy
     return {
       kind: "pipes",
       sandbox,
-      run: async (argv: readonly string[], options: RunOptions) =>
-        run(sandbox, argv, {
-          ...options,
-          ...(sandbox.hosts === null ? {} : { route: await this.#route() }),
-          track: (pid) => this.#track(pid),
-        }),
+      run: async (argv, options) => {
+        const tracked: RunOptions = { ...options, track: (pid) => this.#track(pid) }
+        if (sandbox.hosts === null) return run(sandbox, argv, tracked)
+        const lease = this.#lease
+        if (lease === undefined) throw new SandboxUnavailable("a host list needs the office proxy")
+        const route = await lease.route()
+        const blocked = new Map<string, Blocked>()
+        const stop = lease.onBlocked((each) => {
+          if (blocked.size < BLOCKED_MAX) blocked.set(each.target, each)
+        })
+        try {
+          return { ...(await run(sandbox, argv, { ...tracked, route })), blocked: [...blocked.values()] }
+        } finally {
+          stop()
+        }
+      },
       release: () => this.#lease?.release() ?? Promise.resolve(),
     }
-  }
-
-  #route(): Promise<Route> {
-    if (this.#lease === undefined) return Promise.reject(new SandboxUnavailable("a host list needs the office proxy"))
-    return this.#lease.route()
   }
 
   /** Records running call `pid` as a `call:<id>` row for the start-up reaper; returns its removal. */

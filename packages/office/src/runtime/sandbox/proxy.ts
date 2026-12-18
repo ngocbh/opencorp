@@ -7,12 +7,13 @@
  *  with it. A macOS command can read another's environment, its token included, so what keeps a token to its session
  *  is the port: Seatbelt lets a session's calls reach their own route's, and of the rest only what its list allows.
  *
- *  On Linux, where a command sees no other session's processes, every route shares one unix socket in `dir`, opened on
- *  the first route and closed on `stop`, which only a session's namespace holder reaches; a map keyed by token holds
- *  each route's session and grant, so two leases of one session never touch each other's entry. A route also holds the
- *  session's network namespace: one process group led by `unshare`, with lo up, a socat on 127.0.0.1 (the bridge)
- *  to the proxy's socket, and one socat per listed loopback address and port that reaches it through the bridge with a
- *  CONNECT (so the proxy still checks the list and the token). Each call joins it with nsenter.
+ *  On Linux, where a command sees no other session's processes, every route shares one unix socket in `dir`, opened
+ *  on the first route and closed on `stop`, which only a session's namespace holder reaches; a map keyed by token
+ *  holds each route's claim (its session, grant and listeners), so two leases of one session never touch each other's
+ *  entry. A route also holds the session's network namespace: one process group led by `unshare`, with lo up, a socat
+ *  on 127.0.0.1 (the bridge) to the proxy's socket, and one socat per listed loopback address and port that reaches
+ *  it through the bridge with a CONNECT (so the proxy still checks the list and the token). Each call joins it with
+ *  nsenter.
  *
  *  Crash: the holder's group is a reaper row (`track`), which the next office's start-up reap kills; `dir` is emptied
  *  when the socket next opens, and a token that outlived its office matches nothing. */
@@ -41,6 +42,15 @@ export interface Route {
   readonly join: { readonly pid: number; readonly nsenter: string } | null
 }
 
+/** A target the proxy refused a command, and why. */
+export interface Blocked {
+  /** `host:port` in canonical form (`decide`'s), so it is safe to show: never the client's own bytes. */
+  readonly target: string
+  /** `unlisted`: the host list doesn't name it. `private`: the list does, but it resolved only to private or local
+   *  addresses, which listing the name doesn't open. */
+  readonly reason: "unlisted" | "private"
+}
+
 /** One session's claim on the proxy, for the session's terminal pipes. Cheap to make: nothing happens until `route`. */
 export interface Lease {
   /** The session's route, acquired on the first call and the same until `release`; a call after `release` acquires
@@ -48,6 +58,10 @@ export interface Lease {
    *  acquisition. Rejects with `NoRoute` when the proxy can't serve it (stopped, or Linux lacking a program the
    *  holder needs, or a holder that didn't start). */
   route(): Promise<Route>
+  /** Calls `listener` with each target refused on the lease's route, a route taken after `release` included, before
+   *  the command that asked hears of it; returns the listener's removal. A request that names no valid host, or the
+   *  proxy's own port, is refused unheard. */
+  onBlocked(listener: (blocked: Blocked) => void): () => void
   /** Ends the session's route: on macOS closes its listener and that listener's connections; on Linux forgets its
    *  token, kills its holder's group, and removes its reaper row and auth file. Idempotent; a no-op for a session
    *  never routed. Waits for an acquisition in flight, then ends it. */
@@ -85,6 +99,13 @@ export interface ProxyOptions {
 interface Listener {
   readonly server: net.Server
   close(): Promise<void>
+}
+
+/** What a lease's route serves: the session and grant `lease` was given, and who hears its refusals. */
+interface Claim {
+  readonly session: string
+  readonly grant: HostGrant
+  readonly listeners: ReadonlySet<(blocked: Blocked) => void>
 }
 
 /** One acquired route and how to end it. */
@@ -142,8 +163,8 @@ export class OfficeProxy {
   readonly #ports = new Set<number>()
   /** Linux: the listener every route shares, on the unix socket at `path`. */
   #shared: Promise<Listener & { readonly path: string }> | null = null
-  /** Linux: each route's session and grant, by token. */
-  readonly #tokens = new Map<string, { readonly session: string; readonly grant: HostGrant }>()
+  /** Linux: each route's claim, by token. */
+  readonly #tokens = new Map<string, Claim>()
   /** The release of each lease holding or acquiring a route, for `stop`. */
   readonly #live = new Set<() => Promise<void>>()
   #stopped = false
@@ -156,6 +177,8 @@ export class OfficeProxy {
   /** `session`'s lease under `grant`. */
   lease(session: string, grant: HostGrant): Lease {
     let held: Promise<Held> | null = null
+    const listeners = new Set<(blocked: Blocked) => void>()
+    const claim: Claim = { session, grant, listeners }
     const release = async () => {
       const current = held
       held = null
@@ -164,7 +187,7 @@ export class OfficeProxy {
     }
     const route = () => {
       if (held === null) {
-        const acquiring = this.#acquire(session, grant, () => {
+        const acquiring = this.#acquire(claim, () => {
           if (held === acquiring) void release()
         })
         held = acquiring
@@ -177,7 +200,11 @@ export class OfficeProxy {
       }
       return held.then((h) => h.route)
     }
-    return { route, release }
+    const onBlocked = (listener: (blocked: Blocked) => void) => {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    }
+    return { route, onBlocked, release }
   }
 
   /** Releases every held route, closes Linux's socket and removes `dir`. After `stop`, `route` rejects `NoRoute`.
@@ -194,18 +221,18 @@ export class OfficeProxy {
   }
 
   /** A route's acquisition; on Linux its holder's own end calls `lost`. */
-  async #acquire(session: string, grant: HostGrant, lost: () => void): Promise<Held> {
+  async #acquire(claim: Claim, lost: () => void): Promise<Held> {
     if (this.#stopped) throw new NoRoute("the office proxy has stopped")
     const token = randomBytes(32).toString("base64url")
-    if (this.#platform === "darwin") return this.#ownPort(session, grant, token)
-    if (this.#platform.startsWith("linux")) return this.#ownNamespace(session, grant, token, lost)
+    if (this.#platform === "darwin") return this.#ownPort(claim, token)
+    if (this.#platform.startsWith("linux")) return this.#ownNamespace(claim, token, lost)
     throw new NoRoute(`no office proxy for platform ${JSON.stringify(this.#platform)}`)
   }
 
   /** A macOS route: a listener on a port of its own that takes only `token`. */
-  async #ownPort(session: string, grant: HostGrant, token: string): Promise<Held> {
+  async #ownPort(claim: Claim, token: string): Promise<Held> {
     const listener = await this.#listen({ host: "127.0.0.1", port: 0 }, (user, password) =>
-      user === session && password === token ? grant : null,
+      user === claim.session && password === token ? claim : null,
     ).catch(cantListen)
     const { port } = listener.server.address() as net.AddressInfo
     this.#ports.add(port)
@@ -217,11 +244,11 @@ export class OfficeProxy {
       await end()
       throw new NoRoute("the office proxy has stopped")
     }
-    return { route: { session, token, port, join: null }, end }
+    return { route: { session: claim.session, token, port, join: null }, end }
   }
 
   /** A Linux route: the shared socket, and the holder of the session's namespace. */
-  async #ownNamespace(session: string, grant: HostGrant, token: string, lost: () => void): Promise<Held> {
+  async #ownNamespace(claim: Claim, token: string, lost: () => void): Promise<Held> {
     const missing = HOLDER_TOOLS.filter((name) => this.#options.tools[name] === undefined)
     if (missing.length > 0) throw new NoRoute(`a host list needs ${missing.join(", ")}, which this machine lacks`)
     const opening = (this.#shared ??= this.#openShared())
@@ -230,8 +257,8 @@ export class OfficeProxy {
       return cantListen(error)
     })
     if (this.#stopped) throw new NoRoute("the office proxy has stopped")
-    const held = await this.#holder(session, grant, token, shared.path, lost)
-    this.#tokens.set(token, { session, grant })
+    const held = await this.#holder(claim.session, claim.grant, token, shared.path, lost)
+    this.#tokens.set(token, claim)
     return {
       route: held.route,
       end: () => {
@@ -248,15 +275,15 @@ export class OfficeProxy {
     fs.chmodSync(dir, 0o700)
     const socket = path.join(dir, "proxy.sock")
     const listener = await this.#listen({ path: socket }, (user, password) => {
-      const entry = this.#tokens.get(password)
-      return entry !== undefined && entry.session === user ? entry.grant : null
+      const claim = this.#tokens.get(password)
+      return claim !== undefined && claim.session === user ? claim : null
     })
     return { ...listener, path: socket }
   }
 
-  /** Serves the proxy at `where`, each connection under the grant `authorize` gives it. */
-  async #listen(where: net.ListenOptions, authorize: Gate<HostGrant>["authorize"]): Promise<Listener> {
-    const gate: Gate<HostGrant> = { authorize, open: (grant, host, port) => this.#dial(grant, host, port) }
+  /** Serves the proxy at `where`, each connection under the claim `authorize` gives it. */
+  async #listen(where: net.ListenOptions, authorize: Gate<Claim>["authorize"]): Promise<Listener> {
+    const gate: Gate<Claim> = { authorize, open: (claim, host, port) => this.#dial(claim, host, port) }
     const sockets = new Set<net.Socket>()
     const server = net.createServer((socket) => {
       sockets.add(socket)
@@ -278,10 +305,16 @@ export class OfficeProxy {
     return { server, close }
   }
 
-  /** A connected socket to what `grant` lets `host:port` reach, or a `Refusal`. */
-  async #dial(grant: HostGrant, host: string, port: number): Promise<net.Socket | Refusal> {
-    const verdict = decide(grant, host, port)
-    if (verdict.kind === "refuse") return new Refusal(verdict.why)
+  /** A connected socket to what `claim`'s grant lets `host:port` reach, or a `Refusal`, which its listeners hear. */
+  async #dial(claim: Claim, host: string, port: number): Promise<net.Socket | Refusal> {
+    const verdict = decide(claim.grant, host, port)
+    const blocked = (target: string, reason: Blocked["reason"], why: string) => {
+      for (const listener of claim.listeners) listener({ target, reason })
+      return new Refusal(why)
+    }
+    if (verdict.kind === "refuse") {
+      return verdict.target === null ? new Refusal(verdict.why) : blocked(verdict.target, "unlisted", verdict.why)
+    }
     let addresses: readonly string[]
     if (verdict.kind === "dial") {
       const { address } = verdict
@@ -291,7 +324,9 @@ export class OfficeProxy {
     } else {
       const lookup = this.#options.lookup ?? lookupAll
       const picked = pickAddresses(await lookup(verdict.name), ownAddresses())
-      if (picked === null) return new Refusal(`${verdict.name} resolved to a private or local address`)
+      if (picked === null) {
+        return blocked(`${verdict.name}:${port}`, "private", `${verdict.name} resolved to a private or local address`)
+      }
       addresses = picked.slice(0, MAX_ADDRESSES)
     }
     const connect = this.#options.connect ?? defaultConnect

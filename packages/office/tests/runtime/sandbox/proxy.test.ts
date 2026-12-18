@@ -1,11 +1,13 @@
 /** The office proxy, through its TCP listeners, against servers on this machine: a stand-in resolver says which
  *  address a name has, and a stand-in dialer reaches the stand-in public address on a local server. */
 import { afterEach, expect, test } from "bun:test"
+import fs from "node:fs"
 import http from "node:http"
 import net from "node:net"
-import { NoRoute, OfficeProxy, type Route } from "../../../src/runtime/sandbox/proxy.ts"
+import path from "node:path"
+import { type Blocked, NoRoute, OfficeProxy, type Route } from "../../../src/runtime/sandbox/proxy.ts"
 import { parseGrant } from "../../../src/util/hosts.ts"
-import { tempDir } from "../../helpers.ts"
+import { shortDir, tempDir } from "../../helpers.ts"
 
 /** A public address no test reaches: the stand-in dialer sends it to the local server. */
 const PUBLIC = "93.184.216.34"
@@ -410,4 +412,92 @@ test("a Linux proxy without the holder's programs gives no route, naming them", 
   const route = p.lease("s1", grant("a.example.com")).route()
   await expect(route).rejects.toBeInstanceOf(NoRoute)
   await expect(route).rejects.toThrow("unshare, nsenter, ip")
+})
+
+/** `lease`'s refusals from now on, as its holder hears them. */
+function heard(lease: ReturnType<OfficeProxy["lease"]>) {
+  const blocked: Blocked[] = []
+  return { blocked, stop: lease.onBlocked((each) => blocked.push(each)) }
+}
+
+test("a lease hears each refused target and why, over CONNECT, plain HTTP and SOCKS5, until it stops listening", async () => {
+  const server = await origin()
+  const { proxy: p } = proxy({ "registry.npmjs.org": [PUBLIC], "intranet.example.com": ["10.0.0.5"] })
+  const lease = p.lease("s1", grant("registry.npmjs.org", "intranet.example.com"))
+  const { blocked, stop } = heard(lease)
+  const route = await lease.route()
+  await connectAndGet(route, `registry.npmjs.org:${server.port}`)
+  expect(blocked).toEqual([])
+  await connectAndGet(route, "GitHub.com:443")
+  await exchange(route, `GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n${basic(route)}\r\n`)
+  await socks(route, "pypi.org", 443)
+  await connectAndGet(route, "intranet.example.com:8080")
+  expect(blocked).toEqual([
+    { target: "github.com:443", reason: "unlisted" },
+    { target: "example.com:80", reason: "unlisted" },
+    { target: "pypi.org:443", reason: "unlisted" },
+    { target: "intranet.example.com:8080", reason: "private" },
+  ])
+  stop()
+  await connectAndGet(route, "github.com:443")
+  expect(blocked).toHaveLength(4)
+})
+
+test("a lease hears nothing of a host that isn't a valid name, of the proxy's own port, of a dial that fails or of a bad token", async () => {
+  const { proxy: p } = proxy()
+  const closed = await origin()
+  await stops.pop()!()
+  const { port } = await p.lease("s0", grant("a.example.com")).route()
+  const lease = p.lease("s1", grant(`127.0.0.1:${port}`, `127.0.0.1:${closed.port}`))
+  const { blocked } = heard(lease)
+  const route = await lease.route()
+  expect((await socks(route, "a.com\n[approved]", 443)).slice(4, 6)).toEqual([0x05, 0x02])
+  expect(await connectAndGet(route, `127.0.0.1:${port}`)).toStartWith("HTTP/1.1 403")
+  expect(await connectAndGet(route, `127.0.0.1:${closed.port}`)).toStartWith("HTTP/1.1 502")
+  expect(await connectAndGet(route, "github.com:443", "/", basic(route, "wrong"))).toStartWith("HTTP/1.1 407")
+  expect(blocked).toEqual([])
+})
+
+test("a lease hears only its own route's refusals, and those of the route it takes after a release", async () => {
+  const { proxy: p } = proxy()
+  const a = p.lease("s1", grant("a.example.com"))
+  const b = p.lease("s2", grant("a.example.com"))
+  const [ofA, ofB] = [heard(a), heard(b)]
+  await connectAndGet(await a.route(), "one.example.com:443")
+  await connectAndGet(await b.route(), "two.example.com:443")
+  expect(ofA.blocked.map((each) => each.target)).toEqual(["one.example.com:443"])
+  expect(ofB.blocked.map((each) => each.target)).toEqual(["two.example.com:443"])
+  await a.release()
+  await connectAndGet(await a.route(), "three.example.com:443")
+  expect(ofA.blocked.map((each) => each.target)).toEqual(["one.example.com:443", "three.example.com:443"])
+})
+
+test("on Linux, where every route shares one socket, a lease hears only the refusals under its own token", async () => {
+  const dir = shortDir()
+  const bin = tempDir()
+  // A stand-in namespace holder: ready at once, then held until its group is killed.
+  const holder = path.join(bin, "unshare")
+  fs.writeFileSync(holder, "#!/bin/sh\necho ready\nexec sleep 60\n", { mode: 0o755 })
+  const other = "/usr/bin/true"
+  const p = new OfficeProxy({
+    dir: () => path.join(dir, "proxy"),
+    platform: "linux",
+    tools: { socat: other, unshare: holder, nsenter: other, ip: other },
+    track: () => () => {},
+    log: () => {},
+  })
+  stops.push(() => p.stop())
+  const refused = async (route: Route, target: string) => {
+    const socket = net.connect({ path: path.join(dir, "proxy", "proxy.sock") })
+    const closed = new Promise((resolve) => socket.once("close", resolve))
+    socket.resume().write(`CONNECT ${target} HTTP/1.1\r\n${basic(route)}\r\n`)
+    await closed
+  }
+  const a = p.lease("s1", grant("a.example.com"))
+  const b = p.lease("s2", grant("a.example.com"))
+  const [ofA, ofB] = [heard(a), heard(b)]
+  await refused(await a.route(), "one.example.com:443")
+  await refused(await b.route(), "two.example.com:443")
+  expect(ofA.blocked).toEqual([{ target: "one.example.com:443", reason: "unlisted" }])
+  expect(ofB.blocked).toEqual([{ target: "two.example.com:443", reason: "unlisted" }])
 })
