@@ -396,9 +396,11 @@ test("where the owner is asked, a note says what came of it", async () => {
   ])
   // Asking is on already, so it isn't offered.
   expect(await note(...of("unasked", "10.0.0.7:443"))).toEqual([
-    `${head}10.0.0.7:443 is not in harness_policy.network.hosts for @minh, with no answer from the owner, who is asked ` +
-      "only about public host names, a few at a time, and never in dontAsk mode.]",
+    `${head}10.0.0.7:443 is not in harness_policy.network.hosts for @minh. The owner wasn't asked about it: they are ` +
+      "asked only about public host names, at most five at a time, and never in dontAsk mode. They can add it in " +
+      "people/minh/person.yaml, for new chats.]",
   ])
+  expect((await note(...of("unasked", "10.0.0.7:443", "10.0.0.8:443")))[0]).toContain("wasn't asked about them: ")
   expect(await note(...of("unasked", "a.com:443"), ...of("refused", "b.com:443"), ...of("unanswered", "c.com:443"))).toHaveLength(3)
 })
 

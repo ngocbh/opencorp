@@ -340,8 +340,10 @@ function blockedNotes(blocked: readonly Blocked[], person: string): string {
   const unasked = of("unasked")
   if (unasked.length > 0) {
     notes.push(
-      `${list(unasked)} ${be(unasked)} not in harness_policy.network.hosts for @${person}, with no answer from the ` +
-        "owner, who is asked only about public host names, a few at a time, and never in dontAsk mode.",
+      `${list(unasked)} ${be(unasked)} not in harness_policy.network.hosts for @${person}. The owner wasn't asked ` +
+        `about ${unasked.length === 1 ? "it" : "them"}: they are asked only about public host names, at most five at a ` +
+        `time, and never in dontAsk mode. They can add ${unasked.length === 1 ? "it" : "them"} in ` +
+        `people/${person}/person.yaml, for new chats.`,
     )
   }
   const refused = of("refused")
