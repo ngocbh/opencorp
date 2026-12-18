@@ -8,7 +8,7 @@ import {
   loopbackPorts,
   loopbackTargets,
   parseGrant,
-  pickAddress,
+  pickAddresses,
 } from "../../src/util/hosts.ts"
 
 const grantOf = (hosts: string[], localhost = false) => parseGrant({ hosts, localhost }).grant
@@ -161,22 +161,31 @@ test.each([
   "not-an-address",
 ])("%p is local: a resolved name never dials it", (address) => {
   expect(isLocalAddress(address)).toBe(true)
-  expect(pickAddress([address], new Set())).toBeNull()
+  expect(pickAddresses([address], new Set())).toBeNull()
 })
 
 test.each(["93.184.216.34", "172.32.0.1", "100.128.0.1", "2606:2800:220:1::1", "::ffff:93.184.216.34"])(
   "%p is public: a resolved name may dial it",
   (address) => {
     expect(isLocalAddress(address)).toBe(false)
-    expect(pickAddress([address], new Set())).toBe(address)
+    expect(pickAddresses([address], new Set())).toEqual([address])
   },
 )
 
-test("the first public address not the machine's own is picked", () => {
+test("every public address not the machine's own is picked", () => {
   const own = new Set(["93.184.216.34", "2606:2800:220:1::1"])
-  expect(pickAddress(["127.0.0.1", "93.184.216.34", "10.0.0.1", "151.101.0.1"], own)).toBe("151.101.0.1")
-  expect(pickAddress(["::ffff:93.184.216.34", "2606:2800:220:1::1"], own)).toBeNull()
-  expect(pickAddress([], own)).toBeNull()
+  const resolved = ["127.0.0.1", "93.184.216.34", "151.101.0.1", "10.0.0.1", "151.101.64.1"]
+  expect(pickAddresses(resolved, own)).toEqual(["151.101.0.1", "151.101.64.1"])
+  expect(pickAddresses(["::ffff:93.184.216.34", "2606:2800:220:1::1"], own)).toBeNull()
+  expect(pickAddresses([], own)).toBeNull()
+})
+
+test("picked addresses take turns by family, the first one's first, then the longer family's rest", () => {
+  const [a4, b4, c4] = ["151.101.0.1", "151.101.64.1", "151.101.128.1"] as const
+  const [a6, b6, c6] = ["2001:db8::1", "2001:db8::2", "2001:db8::3"] as const
+  expect(pickAddresses([a6, b6, c6, a4, b4], new Set())).toEqual([a6, a4, b6, b4, c6])
+  expect(pickAddresses([a4, a6, b6, c6], new Set())).toEqual([a4, a6, b6, c6])
+  expect(pickAddresses([a4, b4, c4, a6], new Set())).toEqual([a4, a6, b4, c4])
 })
 
 test("a local or private literal is a local rule; a public one or a name is not", () => {

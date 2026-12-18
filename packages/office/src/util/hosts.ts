@@ -1,6 +1,6 @@
 /** A person's host list: its grammar, what each entry grants, and which addresses a resolved name may reach. Pure,
  *  with no I/O. Lint reports from `parseGrant`'s errors and rules; the office builds a policy from its grant, and
- *  Codex's from `codexDomains`; the proxy decides each connection with `decide` and `pickAddress`. Ported in part from
+ *  Codex's from `codexDomains`; the proxy decides each connection with `decide` and `pickAddresses`. Ported in part from
  *  sandbox-runtime @ 0bbebed (`src/sandbox/domain-pattern.ts`, `src/sandbox/address.ts`, the pure half of
  *  `resolved-address-guard.ts`).
  *
@@ -110,7 +110,7 @@ export function loopbackPorts(grant: HostGrant): readonly number[] {
  *  IP literal, brackets allowed); `localhost` is read as `127.0.0.1`.
  *
  *  - `dial`: a listed IP literal: connect to `address` as is, no guard.
- *  - `resolve`: a listed name: resolve it once, then connect only to what `pickAddress` keeps.
+ *  - `resolve`: a listed name: resolve it once, then connect only to what `pickAddresses` keeps.
  *  - `refuse`: not listed, or not a host name at all; `why` names the host, for the 403 body. */
 export type Verdict =
   | { readonly kind: "dial"; readonly address: string }
@@ -136,19 +136,24 @@ export function decide(grant: HostGrant, host: string, port: number): Verdict {
   return listed ? { kind: "resolve", name: target } : refuse
 }
 
-/** The first of a name's resolved `addresses` the proxy may connect to, or null when none: drops loopback, private,
+/** Those of a name's resolved `addresses` the proxy may connect to, or null when none: drops loopback, private,
  *  link-local, CGNAT, ULA, multicast, unspecified, the metadata addresses, v4-mapped and other v4-carrying forms of
- *  each, and `own` (this machine's interface addresses), so a DNS record can't grant more than the list does. */
-export function pickAddress(addresses: readonly string[], own: ReadonlySet<string>): string | null {
+ *  each, and `own` (this machine's interface addresses), so a DNS record can't grant more than the list does. In the
+ *  order to try them: IPv6 and IPv4 in turn, the first one's family first (RFC 8305). */
+export function pickAddresses(addresses: readonly string[], own: ReadonlySet<string>): readonly string[] | null {
   const ownSet = new net.BlockList()
   for (const address of own) addAddress(ownSet, address)
+  const kept: string[] = []
   for (const address of addresses) {
     if (net.isIP(address) === 0 || isLocalAddress(address)) continue
     const v4 = embeddedIPv4(address)
     if (inSet(ownSet, address) || (v4 !== undefined && inSet(ownSet, v4))) continue
-    return address
+    kept.push(address)
   }
-  return null
+  if (kept.length === 0) return null
+  const first = kept.filter((address) => net.isIP(address) === net.isIP(kept[0]!))
+  const second = kept.filter((address) => net.isIP(address) !== net.isIP(kept[0]!))
+  return [...first.flatMap((address, i) => [address, ...second.slice(i, i + 1)]), ...second.slice(first.length)]
 }
 
 /** Whether `address` (an IP literal) is loopback, private, link-local, CGNAT, ULA, multicast, unspecified, broadcast
