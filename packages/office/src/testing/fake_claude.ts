@@ -63,6 +63,16 @@
  *      `{"exit": code}` exits at once, as a crash would, leaving what `spawn` started;
  *    - `{"spawn": seconds}` starts `sleep <seconds>` in the fake's own process group, as a command Claude Code runs
  *      may be, logs its pid as `{"dir": "spawn", "pid": n}`, and leaves it running: only the group's kill ends it.
+ *    - `{"reach": host, "gives_up"?}` writes a `Bash` call of `curl https://<host>`, which runs nothing, and the result
+ *      real ones gave (2.1.325 and 2.1.348, measured): nothing printed when the sandbox's `network.allowedDomains` has
+ *      the host or the host program allowed it earlier in this run; else, with `strictAllowlist`, a 403 and `host is not
+ *      on the allow list`; else the host program gets `can_use_tool` for `SandboxNetworkAccess` with the host, and
+ *      anything but an allow is a 403 and `user denied`, asked again at the next command. After `gives_up` seconds the
+ *      command ends by itself. Its request then stays open, as an interrupted one's does: no cancel is sent, and an
+ *      allow still counts later. A command for a host with a request open joins it (unmeasured). Not modelled: a host
+ *      that must ask with no `--permission-prompt-tool stdio`.
+ *    - `{"request": body, "cancel"?}` sends the host program control request `body` and waits for its answer, or after
+ *      `cancel` seconds sends `control_cancel_request` (unrecorded: no real run sent one) and goes on.
  *  - **How it asks before a tool,** in the order Claude Code's docs give (unrecorded, from the docs):
  *    1. a tool the session doesn't list is refused;
  *    2. the deny rules, from `--disallowedTools` and the settings' `permissions.deny`: in every mode;
@@ -115,6 +125,7 @@ import { randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import readline from "node:readline"
+import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { CHECKOUT_FLAGS, selfCommand } from "../platform.ts"
 
@@ -129,6 +140,8 @@ export type FakeClaudeStep =
   | { fail: string; status?: number }
   | { exit: number }
   | { spawn: number }
+  | { reach: string; gives_up?: number }
+  | { request: Obj; cancel?: number }
 
 export interface FakeClaudeScript {
   /** Each turn takes the next list of steps; a turn past the end writes only its result. */
@@ -372,6 +385,8 @@ const SUBAGENT_STATS = {
   refused: { depth_limit: 0, concurrency_limit: 0, budget: 0 },
   by_type: {},
 }
+/** What a command that printed nothing returns, as recorded. */
+const NO_OUTPUT = "(Bash completed with no output)"
 /** The recorded tool results' decision, for every tool the fake lets run; what a prompt's or a mode's allow writes
  *  there is unrecorded. */
 const ALLOWED = { permission_decision: { decision: "accept", source: "config", reason_type: "other" } }
@@ -886,6 +901,9 @@ class Fake {
   /** The uuids whose `queued` is written already. */
   readonly announced = new Set<string>()
   readonly pending = new Map<string, (answer: Obj) => void>()
+  /** The hosts allowed in this run, and each host's request still open. */
+  readonly reachable = new Set<string>()
+  readonly reaching = new Map<string, Promise<boolean>>()
   turnsDone: number
   results = 0
   ids = 0
@@ -933,7 +951,7 @@ class Fake {
     if (this.ending) return
     process.stdout.write(JSON.stringify(msg) + "\n")
     this.log({ dir: "out", msg })
-    if (msg.type !== "control_request" && msg.type !== "control_response") this.keep(msg)
+    if (!String(msg.type).startsWith("control_")) this.keep(msg)
   }
 
   keep(msg: Obj): void {
@@ -1122,6 +1140,8 @@ class Fake {
         return this.settle(turn, "cancelled")
       } else if ("exit" in step) return this.end(step.exit)
       else if ("spawn" in step) this.spawnChild(step.spawn)
+      else if ("reach" in step) await this.reach(turn, step.reach, step.gives_up)
+      else if ("request" in step) await this.request(turn, step.request, step.cancel)
       if (turn.interrupt !== null) break
     }
     if (turn.interrupt !== null) return this.abort(turn, turn.interrupt)
@@ -1259,7 +1279,11 @@ class Fake {
       return { allow: false, message: `${NO_APPROVAL}${name}, as the fake's rules read it.`, source: "nobody" }
     if (this.mode === "dontAsk" || this.flags["permission-prompt-tool"] !== "stdio")
       return { allow: false, message: denied(name), source: "mode" }
-    const answered = await this.ask(turn, { subtype: "can_use_tool", tool_name: name, input, tool_use_id: id })
+    const answered = await this.ask(turn, {
+      subtype: "can_use_tool", tool_name: name, input, tool_use_id: id,
+      // As 2.1.325 and 2.1.348 say why it needs approval.
+      decision_reason: `${name}, as the fake's rules read it.`, decision_reason_type: "other",
+    })
     if (answered === null) return null
     const r = isObj(answered.response) ? answered.response : {}
     if (r.updatedPermissions !== undefined) unmodelled("a can_use_tool answer's updatedPermissions")
@@ -1273,12 +1297,87 @@ class Fake {
 
   /** Sends the host a control request and resolves to its answer, or null when an interrupt comes first. */
   async ask(turn: Turn, request: Obj): Promise<Obj | null> {
-    const id = randomUUID()
-    const answered = new Promise<Obj>((resolve) => this.pending.set(id, resolve))
-    this.write({ type: "control_request", request_id: id, request })
+    const { id, answered } = this.sent(request)
     const got = await Promise.race([answered, turn.interrupted])
     this.pending.delete(id)
     return got
+  }
+
+  /** A command that connects to `host`, for at most `givesUp` seconds. */
+  async reach(turn: Turn, host: string, givesUp?: number): Promise<void> {
+    const id = `toolu_fake_${++this.ids}`
+    const input = { command: `curl -sS https://${host}` }
+    this.write(
+      this.assistant(turn, [{ type: "tool_use", id, name: "Bash", input, caller: { type: "direct" } }], {
+        wire_tool_inputs: { [id]: input },
+      }),
+    )
+    turn.tool = id
+    const ended = givesUp === undefined ? [] : [sleep(givesUp * 1000).then(() => "gave up" as const)]
+    const got = await Promise.race([this.connects(host), turn.interrupted, ...ended])
+    if (got === null) return
+    turn.tool = null
+    turn.requests++
+    if (got === true) return this.write(this.toolResult(id, NO_OUTPUT, false, NO_OUTPUT, ALLOWED))
+    const why = this.policy.sandbox.network?.strictAllowlist === true ? "host is not on the allow list" : "user denied"
+    const said =
+      got === "gave up"
+        ? "Exit code 28\ncurl: (28) Connection timed out"
+        : "Exit code 56\ncurl: (56) CONNECT tunnel failed, response 403\n\n<sandbox_violations>\n" +
+          `deny network-outbound ${host}:443 (${why})\n</sandbox_violations>`
+    this.write(this.toolResult(id, said, true, `Error: ${said}`, ALLOWED))
+  }
+
+  /** Whether a connection to `host` is let through, asking the host program once while its request is open. */
+  connects(host: string): Promise<boolean> {
+    const network = isObj(this.policy.sandbox.network) ? this.policy.sandbox.network : {}
+    const listed = strings(network.allowedDomains)
+    const opens = (entry: string) => entry === "*" || entry === host || (entry.startsWith("*.") && host.endsWith(entry.slice(1)))
+    if (listed.some(opens) || this.reachable.has(host)) return Promise.resolve(true)
+    if (network.strictAllowlist === true) return Promise.resolve(false)
+    if (this.flags["permission-prompt-tool"] !== "stdio") unmodelled("a host to ask about with no --permission-prompt-tool stdio")
+    const asking =
+      this.reaching.get(host) ??
+      this.sent({
+        subtype: "can_use_tool",
+        tool_name: "SandboxNetworkAccess",
+        display_name: "SandboxNetworkAccess",
+        input: { host },
+        permission_suggestions: [
+          {
+            type: "addRules",
+            rules: [{ toolName: "WebFetch", ruleContent: `domain:${host}` }],
+            behavior: "allow",
+            destination: "session",
+          },
+        ],
+        // Its own, not the command's.
+        tool_use_id: randomUUID(),
+      }).answered.then((answered) => {
+        this.reaching.delete(host)
+        const allowed = answered.subtype === "success" && answered.response?.behavior === "allow"
+        if (allowed && !isObj(answered.response.updatedInput)) unmodelled("a can_use_tool allow without updatedInput")
+        if (allowed) this.reachable.add(host)
+        return allowed
+      })
+    this.reaching.set(host, asking)
+    return asking
+  }
+
+  /** Sends control request `body` and waits for its answer, an interrupt, or `cancel` seconds, when it is cancelled. */
+  async request(turn: Turn, body: Obj, cancel?: number): Promise<void> {
+    const { id, answered } = this.sent(body)
+    const late = cancel === undefined ? [] : [sleep(cancel * 1000).then(() => "cancel" as const)]
+    const got = await Promise.race([answered, turn.interrupted, ...late])
+    if (got === "cancel") this.write({ type: "control_cancel_request", request_id: id })
+  }
+
+  /** Sends the host program control request `body`: its id, and its answer once it comes. */
+  sent(body: Obj): { id: string; answered: Promise<Obj> } {
+    const id = randomUUID()
+    const answered = new Promise<Obj>((resolve) => this.pending.set(id, resolve))
+    this.write({ type: "control_request", request_id: id, request: body })
+    return { id, answered }
   }
 
   /** Runs `command` here; null when an interrupt comes first, which kills its group. */
