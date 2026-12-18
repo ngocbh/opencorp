@@ -589,7 +589,7 @@ test("an IP literal, loopback or a local name is refused without an ask, even by
   expect(blocked.map((each) => each.reason)).toEqual(Array(6).fill("unasked"))
 })
 
-test("a client that hangs up, or whose route ends, stops waiting for its answer, and is named to no one", async () => {
+test("a client that hangs up, or whose route ends, stops waiting for its answer, and the lease hears what came of it", async () => {
   const { proxy: p } = proxy()
   const { ask, signals, answer } = asking()
   const lease = p.lease("s1", grant(), ask)
@@ -611,6 +611,6 @@ test("a client that hangs up, or whose route ends, stops waiting for its answer,
   await lease.release()
   await waitFor(() => signals.every((signal) => signal.aborted), { what: "the route's end" })
   for (let i = 0; i < 3; i++) answer("unanswered")
-  await Bun.sleep(20)
-  expect(blocked).toEqual([])
+  await waitFor(() => blocked.length === 3, { what: "the refusals" })
+  expect(blocked).toEqual(Array(3).fill({ target: "a.example.com:443", reason: "unanswered" }))
 })

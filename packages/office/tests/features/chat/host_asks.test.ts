@@ -221,7 +221,7 @@ test("the terminal's lease asks only where network.ask is on, even with no host 
     h.office.proxy = {
       lease: (_session, grant, ask) => {
         leases.push([grant.rules.length, ask !== undefined])
-        return { route: () => Promise.reject(new Error("none")), onBlocked: () => () => {}, release: async () => {} }
+        return { route: () => Promise.reject(new Error("none")), onBlocked: () => () => {}, hangUps: async () => {}, release: async () => {} }
       },
       stop: async () => {},
     }

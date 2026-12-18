@@ -70,6 +70,9 @@ export interface Lease {
    *  the command that asked hears of it; returns the listener's removal. A request that names no valid host, or the
    *  proxy's own port, is refused unheard. */
   onBlocked(listener: (blocked: Blocked) => void): () => void
+  /** Resolves once no connection on the lease's route waits for a person's answer, or after `HANG_UP_MS`. A command's
+   *  end can be seen before the hang-up of its connections, whose refusals the listeners have heard by then. */
+  hangUps(): Promise<void>
   /** Ends the session's route: on macOS closes its listener and that listener's connections; on Linux forgets its
    *  token, kills its holder's group, and removes its reaper row and auth file. Idempotent; a no-op for a session
    *  never routed. Waits for an acquisition in flight, then ends it. */
@@ -115,6 +118,8 @@ interface Claim {
   readonly grant: HostGrant
   readonly ask: AskHost | undefined
   readonly listeners: ReadonlySet<(blocked: Blocked) => void>
+  /** The asks that wait for an answer now. */
+  readonly asking: Set<Promise<HostAnswer>>
 }
 
 /** One acquired route and how to end it. */
@@ -129,6 +134,8 @@ const HOLDER_READY_MS = 5_000
 const DIAL_MS = 10_000
 /** How long an address has to connect before the next is tried beside it (RFC 8305's recommended delay). */
 const NEXT_DIAL_MS = 250
+/** How long an ended command's connections have to be seen hanging up. */
+const HANG_UP_MS = 250
 /** The most of a name's addresses one dial tries. */
 const MAX_ADDRESSES = 8
 /** The holder's bridge to the proxy, on the namespace's own 127.0.0.1: this port, or the next the list leaves free. */
@@ -188,7 +195,7 @@ export class OfficeProxy {
   lease(session: string, grant: HostGrant, ask?: AskHost): Lease {
     let held: Promise<Held> | null = null
     const listeners = new Set<(blocked: Blocked) => void>()
-    const claim: Claim = { session, grant, ask, listeners }
+    const claim: Claim = { session, grant, ask, listeners, asking: new Set() }
     const release = async () => {
       const current = held
       held = null
@@ -214,7 +221,14 @@ export class OfficeProxy {
       listeners.add(listener)
       return () => void listeners.delete(listener)
     }
-    return { route, onBlocked, release }
+    const hangUps = async () => {
+      if (claim.asking.size === 0) return
+      let timer: NodeJS.Timeout | undefined
+      const limit = new Promise<void>((resolve) => (timer = setTimeout(resolve, HANG_UP_MS)))
+      await Promise.race([Promise.all(claim.asking), limit])
+      clearTimeout(timer)
+    }
+    return { route, onBlocked, hangUps, release }
   }
 
   /** Releases every held route, closes Linux's socket and removes `dir`. After `stop`, `route` rejects `NoRoute`.
@@ -316,7 +330,7 @@ export class OfficeProxy {
   }
 
   /** A connected socket to what `claim`'s grant, or the person its ask reaches, lets `host:port` reach, or a `Refusal`,
-   *  which its listeners hear unless the client hung up (`signal`) before the answer. */
+   *  which its listeners hear, also when the client hung up (`signal`) before the answer. */
   async #dial(claim: Claim, host: string, port: number, signal: AbortSignal): Promise<net.Socket | Refusal> {
     let verdict = decide(claim.grant, host, port)
     const blocked = (target: string, reason: Blocked["reason"], why: string) => {
@@ -328,8 +342,14 @@ export class OfficeProxy {
       if (target === null) return new Refusal(why)
       if (claim.ask === undefined) return blocked(target, "unlisted", why)
       const name = publicName(host)
-      const answer = name === null ? "unasked" : await this.#asked(claim.ask, name, signal)
-      if (answer !== "allowed") return signal.aborted ? new Refusal(why) : blocked(target, answer, why)
+      let answer: HostAnswer = "unasked"
+      if (name !== null) {
+        const asking = this.#asked(claim.ask, name, signal)
+        claim.asking.add(asking)
+        answer = await asking
+        claim.asking.delete(asking)
+      }
+      if (answer !== "allowed") return blocked(target, answer, why)
       verdict = { kind: "resolve", name: name! }
     }
     let addresses: readonly string[]

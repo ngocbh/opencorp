@@ -216,8 +216,8 @@ with no `hosts` too: every public host then asks. The default is `false`, which 
 - **One card per host.** Every connection to a host shares its card, and the card names the other hosts that wait. At
   most five are open at once, and a host past that is refused.
 - **If you're away.** A connection waits two minutes, or less if its program gives up first: pip does after 15 seconds.
-  The command then fails and the card stays open. When you allow the host later, your employee is told to run the
-  command again.
+  The command then fails, your employee reads that you haven't answered yet, and the card stays open. When you allow
+  the host later, your employee is told to run the command again.
 - **What never asks.** An IP address, a name on your machine or network (such as `localhost` or `db.internal`), and any
   host in `dontAsk` mode are refused as without `ask`. Switching the chat to `dontAsk`, or Esc, refuses what waits. A
   host you allowed is still refused when its name resolves to a private address.

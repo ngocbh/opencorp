@@ -6,7 +6,7 @@ import net from "node:net"
 import path from "node:path"
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { helperCommand } from "../../src/platform.ts"
-import { HOLDER_TOOLS, type Lease, OfficeProxy } from "../../src/runtime/sandbox/proxy.ts"
+import { type AskHost, HOLDER_TOOLS, type Lease, OfficeProxy } from "../../src/runtime/sandbox/proxy.ts"
 import { SandboxUnavailable } from "../../src/runtime/sandbox/run.ts"
 import { resolveTools } from "../../src/runtime/service/programs.ts"
 import { TOOL_NAMES, tools as workspaceGroup, WorkspaceTools } from "../../src/tools/workspace.ts"
@@ -174,6 +174,30 @@ test.skipIf(!sandboxAvailable() || !ROUTABLE)("two commands of one session that 
   expect(targets(one.blocked)).toEqual(["one.example.com:443", "two.example.com:443"])
   expect(targets(two.blocked)).toEqual(["one.example.com:443", "two.example.com:443"])
 })
+
+test.skipIf(!sandboxAvailable() || !ROUTABLE)(
+  "a command that gives up on a host while its person is asked names it; one that is stopped then names nothing",
+  async () => {
+    const proxy = new OfficeProxy({ dir: shortDir, tools: PROGRAMS, track: () => () => {}, log: () => {} })
+    onTestFinished(() => proxy.stop())
+    let asks = 0
+    const ask: AskHost = (_host, signal) => {
+      asks += 1
+      return new Promise((resolve) => signal.addEventListener("abort", () => resolve("unanswered")))
+    }
+    const pipes = listedTools(proxy.lease("s1", LISTED, ask)).pipes()
+    const curl = (seconds: number, signal?: AbortSignal) =>
+      pipes.run(["/usr/bin/env", "curl", "-sS", "-m", String(seconds), "https://pypi.org/"], { timeout: 30, signal })
+    const gaveUp = await curl(1)
+    expect([gaveUp.exit, gaveUp.blocked]).toEqual([28, [{ target: "pypi.org:443", reason: "unanswered" }]])
+    const stop = new AbortController()
+    const stopping = curl(20, stop.signal)
+    await waitFor(() => asks === 2, { what: "the second ask" })
+    stop.abort()
+    const stopped = await stopping
+    expect([stopped.interrupted, stopped.blocked]).toEqual([true, []])
+  },
+)
 
 test.skipIf(!sandboxAvailable())("under a host list the file tools run without the office proxy", async () => {
   const tools = listedTools()
