@@ -1,5 +1,5 @@
-/** A chat's host cards: a connection of its employee's commands to a public host that isn't on their list waits while
- *  the session's approver is asked, once per host.
+/** A chat's host cards: a connection of its employee's commands, in their terminal or their Claude Code, to a public
+ *  host that isn't on their list waits while the session's approver is asked, once per host.
  *
  *  A host's state in the chat is its newest card's row (`hostState`), so an answer lasts for the session, over an
  *  office restart and a fresh run too. The only thing kept in memory is which connections wait now. An `answered` row
@@ -69,20 +69,25 @@ export class HostCards {
     if (name === null) return "unasked"
     try {
       let state = this.#state(name)
-      let always = false
+      let offer = { always: false, claude: false }
       if (state.kind === "unasked") {
         const { git } = this.#host
         const repo = loadRepo(await git.pin(await git.readHead()))
-        const { person } = this.#host.session()
+        const { person, repo_commit } = this.#host.session()
         if (opensHost(repo.people.get(person), name)) return "allowed"
         const approver = this.#host.approver()
-        always = approver !== null && oversees(repo, approver, person)
+        // Their chat runs at its own commit, and an "always" holds for the chats HEAD starts.
+        const chat = loadRepo(await git.pin(repo_commit))
+        offer = {
+          always: approver !== null && oversees(repo, approver, person),
+          claude: [chat, repo].some((at) => at.people.get(person)?.tools.includes("claude")),
+        }
         // Nothing waits from this read until the card is joined or raised, so two connections never raise two.
         state = this.#state(name)
       }
       if (state.kind === "allowed" || state.kind === "refused") return state.kind
       if (this.#host.session().mode === "dontAsk" || signal.aborted) return "unasked"
-      const card = state.kind === "open" ? state.card : this.#raise(name, always)
+      const card = state.kind === "open" ? state.card : this.#raise(name, offer)
       return card === null ? "unasked" : await this.#answer(card.id, { signal, waitMs })
     } catch (error) {
       this.#log(`a host can't be asked about (${errorName(error)})`)
@@ -126,15 +131,16 @@ export class HostCards {
     return hostState(this.#host.store.hostCards(this.#host.session().id, { host })[0])
   }
 
-  /** A new card on `host`, offering "always" when `always`; null when none may be made. */
-  #raise(host: string, always: boolean): QuestionRecord | null {
+  /** A new card on `host`, offering "always" when `always`, and warning of Claude Code when `claude`; null when none may
+   *  be made. */
+  #raise(host: string, offer: { always: boolean; claude: boolean }): QuestionRecord | null {
     const { store } = this.#host
     const session = this.#host.session()
     const runId = this.#host.liveRun()
     const addressee = this.#host.approver()
     if (runId === null || addressee === null) return null
     if (store.hostCards(session.id, { status: "open" }).length >= MAX_HOST_CARDS) return null
-    const card = hostCard(session, runId, host, { always, addressee })
+    const card = hostCard(session, runId, host, { ...offer, addressee })
     this.#host.raise(card)
     return card
   }
