@@ -68,7 +68,8 @@ export class HostCards {
 
   /** Whether the chat's commands may reach `host`: as its card was answered in this chat, or as the employee's list at
    *  HEAD says, else as the approver answers within `waitMs`, on the one card every connection to the host shares.
-   *  `unasked` when it isn't a public name, the mode is `dontAsk`, `MAX_HOST_CARDS` are open, or nobody may answer.
+   *  `unasked` when it isn't a public name, the mode is `dontAsk`, `MAX_HOST_CARDS` are open, or nobody may answer;
+   *  `closed` when its card closes meanwhile with no person's answer.
    *  Never rejects: what can't be read or stored is refused, as unasked. */
   async ask(host: string, { signal, waitMs }: HostWait): Promise<HostAnswer> {
     const name = publicName(host)
@@ -102,7 +103,7 @@ export class HostCards {
     if (card.status === "open") return
     const { kind } = hostState(card)
     const waiting = [...(this.#waiting.get(card.id) ?? [])]
-    for (const settle of waiting) settle(kind === "allowed" || kind === "refused" ? kind : "unasked")
+    for (const settle of waiting) settle(kind === "allowed" || kind === "refused" ? kind : "closed")
     if (card.status === "answered") this.#act(card.id, { late: waiting.length === 0 })
   }
 

@@ -394,6 +394,11 @@ test("where the owner is asked, a note says what came of it", async () => {
   expect(await note(...of("unanswered", "a.com:443", "b.com:80"))).toEqual([
     `${head}the owner was asked about a.com:443, b.com:80 and hasn't answered yet. You'll be told if they allow it.]`,
   ])
+  // The owner saw a card, so it never says they weren't asked.
+  expect(await note(...of("closed", "a.com:443"))).toEqual([
+    `${head}the owner was asked about a.com:443, but the question closed before they answered, as Esc or a switch to ` +
+      "dontAsk mode closes it. They said neither yes nor no.]",
+  ])
   // Asking is on already, so it isn't offered.
   expect(await note(...of("unasked", "10.0.0.7:443"))).toEqual([
     `${head}10.0.0.7:443 is not in harness_policy.network.hosts for @minh. The owner wasn't asked about it: they are ` +
