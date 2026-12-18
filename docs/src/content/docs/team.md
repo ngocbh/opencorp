@@ -75,7 +75,10 @@ the move as the office's. One whose connection was saved again under its name, w
 on in the same run on the new login, with a note saying so. So does one whose connection is another provider's now,
 unless a message was already waiting for its reply on the old provider, or the chat's flow doesn't name a pick's
 provider, as one that takes no `/model` pick or a copy of an older template doesn't. The chat then goes on in a fresh
-run, which keeps the conversation and answers what waits, with a note saying why.
+run, which keeps the conversation and answers what waits, with a note saying why. A chat whose flow writes `provider:`
+itself runs on no other: it waits, with a note saying so, and goes on in the same run once the connection is that
+provider's. A `/model` pick of another of that provider's, if the flow takes one, ends the reply, as in any pause, and
+your next message runs on the pick.
 
 When a reply fails because of the connection (its login, a limit, or a provider that is down), the chat says why and
 keeps your message. Nothing tries it again by itself, since each try costs: your employee reads it with whatever you
@@ -83,7 +86,8 @@ send next, such as `go on`. After any other failure, such as a message too long 
 last reply still shows but is left out of the conversation: change it, or send it again. The third failed reply in a row
 leaves it out too, whatever failed. When nothing failed and only the chat's run can't go on, as after some updates of the
 office, a fresh run answers your message by itself, once. Only when the run's log can't be read is the message lost; the
-chat then asks you to send it again.
+chat then asks you to send it again. If that log can't be read only after the fresh run took some of what waited, the
+chat says so, and your next message tries the rest again.
 
 A chat pauses when a reply can't go on without a login: its connection was removed meanwhile, or holds a new login the
 reply can't move to once it is at work (another provider's, or another way to sign in), the office's connections can't
@@ -94,6 +98,11 @@ too, and the next one runs on the pick. The message it was answering stays in th
 
 - While the connections can't be read, the office refuses messages, Esc and `/model`, and End closes the chat as failed.
 - A chat whose flow takes no `/model` pick runs only on its own connection, so it waits until that is added again.
+- A chat whose flow writes an agent's `provider:`, or takes a pick and names an agent's `connection:`, waits until the
+  office has a login for it. What you send meanwhile waits too: the chat says why again, and answers it then. You can
+  take back what waits. After Esc it's answered only with your next message, or when you raise the cost cap it's over.
+  When no login can help, as with another connection than the chat's own in a flow that takes no pick, the chat fails
+  and says what to change in the flow.
 - When a memory is read before the reply starts, there is no reply to end: the office's owner must restore its login.
 
 A chat has no cost cap unless one is set: its own, set with `/cost-cap`, or the company's (`defaults.cost_cap_usd` in
@@ -296,9 +305,10 @@ thread answers to them.
 - **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
   thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take
   or inputs that don't fit its types or `asserts:`, or already runs up the chain of threads it would start from; or
-  the thread's person isn't your CEO or a person your employee reports to. So does a rule: a deny rule on a tool module
-  that the flow's own steps call refuses it in every mode, and in `dontAsk` allow rules must cover each such tool, as
-  for a [granted flow](/instruments/#the-mode).
+  the thread's person isn't your CEO or a person your employee reports to. So does a rule: a deny rule on a tool or flow
+  that the flow's own steps call refuses it in every mode, and in `dontAsk` allow rules must cover each module and MCP
+  tool they call, as for a [granted flow](/instruments/#the-mode). A queued start is judged by the rules again when its
+  turn comes, and the thread fails with the reason if they refuse it; an ask rule doesn't ask a second time.
 - **A tool module's alias.** Rules name a module by its alias, and a module is its file in the company repo (a link
   counts as the file it leads to, which must be a regular file in the repo). A start is refused when a module the SOP
   reaches is imported under another alias by any flow the company lists or keeps in `shared/flows/`,

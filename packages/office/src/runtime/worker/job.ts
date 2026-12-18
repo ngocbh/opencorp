@@ -139,13 +139,14 @@ export const SignersFrame = z.strictObject({ type: z.literal("signers"), labels:
  *  its turn, so the next advance answers it; and what becomes of the messages of a turn `cut` off with it: the fresh
  *  run answers them by itself (it couldn't go on, though nothing failed), each once, or `again` when the turn's reply
  *  never started; keeps them in its history; or drops them. Of a run that failed, its log decides in its place
- *  (`readSeed`). */
+ *  (`readSeed`). None of the sends whose seqs `without` lists goes to it: their senders took them back. */
 export const Seed = z.strictObject({
   log: absolute,
   env: z.record(z.string(), z.string()),
   cancel: z.boolean(),
   hold: z.boolean(),
   cut: z.enum(["answer", "again", "keep", "drop"]),
+  without: z.array(z.number().int().positive()).optional(),
 })
 export type Seed = z.output<typeof Seed>
 
@@ -155,7 +156,7 @@ export type Seed = z.output<typeof Seed>
 export const MESSAGE_MOVED = "message_moved"
 
 /** The event a worker sends once the fresh run's log has all it was to carry from the replaced one, its start (the
- *  history) and each moved message, with no data. */
+ *  history) and each moved message; its data says whether the replaced run's cancel failed (`uncancelled`). */
 export const SEED_GIVEN = "seed_given"
 
 /**
@@ -171,9 +172,7 @@ export const SEED_GIVEN = "seed_given"
  * applied to the run in order, each answered by one `deliver_reply`; `advance: false` applies them without moving
  * the run. `seed` names the run of the same session a fresh `chat` run replaces (its log, the env that run had,
  * whether to cancel it); the worker seeds the flow's `summary` and `history` inputs from it and moves its unread
- * messages. An `advance` of that fresh run with the same `seed` only moves the messages again, which gives the run
- * those its worker died before it sent. A job names no parent: which run started which is the office's record (its run
- * links), not the run's.
+ * messages. A job names no parent: which run started which is the office's record (its run links), not the run's.
  * `memory` names the flow's memory inputs the office keeps: the worker binds each, by that name, to the office's
  * memory of the name, on the run call and every `advance`; `writable` names those of them whose changes and undos the
  * worker sends to the office, which takes them only for a memory it bound writable. With `keep`, a worker whose run
@@ -223,10 +222,7 @@ export const Job = z
     message: "advance false needs kind advance",
     path: ["advance"],
   })
-  .refine((job) => job.seed === null || job.kind === "chat" || job.kind === "advance", {
-    message: "a seed needs kind chat or advance",
-    path: ["seed"],
-  })
+  .refine((job) => job.seed === null || job.kind === "chat", { message: "a seed needs kind chat", path: ["seed"] })
   .refine((job) => Object.keys(job.rebind).length === 0 || job.kind === "advance", {
     message: "a rebind needs kind advance",
     path: ["rebind"],

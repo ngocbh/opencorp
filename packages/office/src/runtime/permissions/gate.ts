@@ -13,18 +13,21 @@
  *
  * A granted flow runs with no card or check: granting it approved what it does. The calls its agents' models make are
  * gated on their own, but its own steps' calls (a TOOL, `call`, `map` or `loop` node, in it and in the flows it calls)
- * never reach the gate, so the module tools they call (`ToolCall.wraps`, read from the flow by the worker) are weighed
- * here: a deny rule on one refuses the flow in every mode, and in `dontAsk` each must be covered by an allow rule; an
- * ask rule on one doesn't ask, as granting the flow approved it. A flow whose module tools can't be read counts as
- * calling every one; one that calls none runs in every mode. Rules name a module by its `uses:` alias, which the
- * company's lint keeps to one per module file. A CODE step that calls a module in its own code isn't seen.
+ * never reach the gate, so what they call (`ToolCall.wraps`, read from the flow by the worker) is weighed here: a deny
+ * rule on any tool or flow of them refuses the flow in every mode, and in `dontAsk` an allow rule must cover each tool
+ * module's and MCP server's tool, as a model's call of one needs there; an ask rule on one doesn't ask, as granting the
+ * flow approved it. Where the flow doesn't say which tool or flow a step calls, a deny rule that could name it refuses,
+ * and one whose steps can't be read counts as calling everything; one that calls nothing runs in every mode. Rules name
+ * a module by its `uses:` alias, which the company's lint keeps to one per module file. A CODE step that calls a module
+ * in its own code isn't seen. A step that starts an SOP is also judged at that start, by the SOP it names.
  *
  * The terminal's `run` and `type` are decided by the command reader instead (`decideCommand`), on what the
- * terminal's plan reads from its shells: the same mode, rules, reader and Auto's check its own gate used.
+ * terminal's plan reads from its shells: the same mode, rules, reader and Auto's check its own gate used. A flow's own
+ * step runs none: the terminal refuses a command or typed line the gate didn't decide.
  */
 import type { ToolSource } from "@ngocbh/yian/tools"
 import type { Approval } from "@opencorp/protocol"
-import { toolRuleMatches, toolWords } from "../../company/rules.ts"
+import { fitsSomeCall, type KnownWords, toolRuleCouldMatch, toolRuleMatches, toolWords } from "../../company/rules.ts"
 import { oneLine } from "../../util/lines.ts"
 import {
   type Action, type CheckInput, checkInput, decide, dontAskRefusal, type Mode, type Rule, type Verdict, type Where,
@@ -38,20 +41,13 @@ export interface ToolCall {
   readonly source: ToolSource
   readonly arguments: Readonly<Record<string, unknown>> | null
   readonly attempt: number
-  /** For a flow's call: the tool modules' tools its own steps call (`call:`, `map`, `loop`, in it and the flows it
-   *  calls), as the worker read them from the flow; null or absent when they couldn't be read, which counts as every
-   *  module tool. */
-  readonly wraps?: readonly WrappedTool[] | null
+  /** For a flow's call: the words of what its own steps call (`call:`, `map`, `loop`, in it and the flows it calls),
+   *  as the worker read them from the flow; null or absent when they couldn't be read, which counts as calling
+   *  everything. */
+  readonly wraps?: readonly KnownWords[] | null
   /** What the call acts on, as its tool's gate target says (yian's `GatedCall.target`), for its card; null or absent
    *  when it says nothing. It never decides the call. */
   readonly target?: Readonly<Record<string, unknown>> | null
-}
-
-/** A tool module's tool a flow calls itself: its `uses:` alias and its export, as `module <alias> <export>` names
- *  it. */
-export interface WrappedTool {
-  readonly alias: string
-  readonly export: string
 }
 
 /** What the gate decides by: the session's mode, its rules (the session's, the agent's and the company's; only `tool`
@@ -100,15 +96,18 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
   if (source.kind === "host" && source.group === "terminal" && (source.tool === "run" || source.tool === "type")) {
     return { verdict: "refuse", reason: UNREAD_COMMAND }
   }
-  const asks = (reason: string, rules: readonly string[] = []): CallDecision =>
-    policy.mode === "dontAsk"
+  const asks = (why: string, rules: readonly string[] = []): CallDecision => {
+    // Whatever asks while a rules file doesn't load, its card says that it doesn't (`cardDenied`).
+    const reason = policy.blocked ?? why
+    return policy.mode === "dontAsk"
       ? { verdict: "refuse", reason: dontAskRefusal(reason) }
       : { verdict: "ask", reason, rules }
+  }
   const words = toolWords(source, call.arguments)
   if (words === null) return asks(UNNAMED)
+  const denied = deniedBy(words, policy)
+  if (denied !== null) return denied
   const own = policy.rules.filter((r) => r.kind === "tool" && toolRuleMatches(r.pattern, words))
-  const denied = own.find((r) => r.effect === "deny")
-  if (denied) return { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}.` }
   if (source.kind === "flow") {
     const wrapped = refusedWraps(call.wraps ?? null, policy)
     if (wrapped !== null) return wrapped
@@ -120,6 +119,32 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
   if (asked) return asks(`an ask rule: ${asked.pattern}`)
   if (own.some((r) => r.effect === "allow")) return { verdict: "run", note: BY_RULE }
   return row(call, words, policy.mode, asks)
+}
+
+/** The refusal of a call of `words` by a deny rule that names it, or null. */
+function deniedBy(words: readonly (string | null)[], { rules }: CallPolicy): CallDecision | null {
+  const denied = rules.find((r) => r.kind === "tool" && r.effect === "deny" && toolRuleMatches(r.pattern, words))
+  return denied === undefined ? null : { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}.` }
+}
+
+/** Why `policy` refuses the call approval card `card` holds in spite of a Yes, in the gate's words, or null: by a deny
+ *  rule, or while a rules file that the card doesn't say so of doesn't load, whose deny rules the Yes didn't know of.
+ *  It reads the card alone, so one that outlived an office restart is weighed the same. */
+export function cardDenied(card: Approval, policy: CallPolicy): string | null {
+  // A host card holds no call, and no rule names a host.
+  if (card.kind === "host") return null
+  // In `default` mode only a deny rule refuses: everything else that would asks.
+  const asking = { ...policy, mode: "default" as const }
+  const { kind, action: text, partial = false } = card
+  // None, as null: what the call does isn't known.
+  const calls = card.calls?.length ? card.calls : null
+  const [words = [], ...wraps] = calls ?? []
+  const decision = kind === "tool"
+    ? (deniedBy(words, asking) ?? refusedWraps(calls && wraps, asking))
+    : decideCommand({ action: { kind, text, partial }, where: { profile: "ssh", cwd: null, writable: [] } }, asking)
+  if (decision?.verdict === "refuse") return decision.reason
+  if (policy.blocked === null || card.reason.includes(policy.blocked)) return null
+  return `Not run: ${policy.blocked}, so its deny rules can't be known. Another try asks again, saying so.`
 }
 
 /** The call's row: what its source does in `mode` once no rule decided it. */
@@ -155,22 +180,23 @@ function row(
   return { verdict: "check", input: { kind: "tool", command, profile: "none", cwd: "", host: "" }, rules: exact }
 }
 
-const UNREAD_WRAPS = "the module tools this flow calls can't be read"
+const UNREAD_WRAPS = "what this flow calls can't be read"
+/** The kinds of tool whose calls `dontAsk` refuses without an allow rule (`row`), by the first of their words. */
+const NEEDS_ALLOW = ["module", "mcp"]
 
 /** Where an employee's start of an SOP comes from, as a call: its `sop` group's `start`, whose arguments name the SOP. */
 const SOP_START = { kind: "host", group: "sop", tool: "start" } as const
 
 /**
- * What a start of SOP `sop`, whose own steps call module tools `wraps` (null: every module tool), is judged to do
- * under `policy`, the new thread's: as granting its flow is, since its steps' calls run ungated. A deny rule on a
- * module tool it calls refuses it in every mode, and in `dontAsk` each must be covered by an allow rule. An
- * `employee`'s start is also its host call, `host sop start <sop>`, decided as `decideCall` decides it: a deny rule
- * refuses it, and an ask rule, `ask` mode or a rules file that doesn't load asks (`dontAsk` refuses). A person's start
- * runs once its modules pass, as the person is the approver whom it would ask; but while a rules file doesn't load it
- * is refused, since that file's deny rules can't be known and it has no card to ask on.
+ * What a start of SOP `sop`, whose own steps call `wraps` (null: everything), is judged to do under `policy`, the new
+ * thread's: as granting its flow is, since its steps' calls run ungated (`refusedWraps`). An `employee`'s start is also
+ * its host call, `host sop start <sop>`, decided as `decideCall` decides it: a deny rule refuses it, and an ask rule,
+ * `ask` mode or a rules file that doesn't load asks (`dontAsk` refuses). A person's start runs once its steps pass, as
+ * the person is the approver whom it would ask; but while a rules file doesn't load it is refused, since that file's
+ * deny rules can't be known and it has no card to ask on.
  */
 export function decideSopStart(
-  { sop, wraps, employee }: { sop: string; wraps: readonly WrappedTool[] | null; employee: boolean },
+  { sop, wraps, employee }: { sop: string; wraps: readonly KnownWords[] | null; employee: boolean },
   policy: CallPolicy,
 ): CallDecision {
   const wrapped = refusedWraps(wraps, policy)
@@ -183,44 +209,46 @@ export function decideSopStart(
   return { verdict: "run", note: null }
 }
 
-/** A granted flow's note when it calls module tools: granting the flow approved them. */
-function wrapsNote(wraps: readonly WrappedTool[] | null): string | null {
+/** A granted flow's note when its steps call tools it names: granting the flow approved them. */
+function wrapsNote(wraps: readonly KnownWords[] | null): string | null {
   if (wraps === null) return `a granted flow; ${UNREAD_WRAPS}`
-  if (wraps.length === 0) return null
-  return `a granted flow; it calls ${wraps.map((tool) => wrappedWords(tool).join(" ")).join(", ")}`
+  const named = wraps.filter((words) => !words.includes(null))
+  return named.length === 0 ? null : `a granted flow; it calls ${named.map((words) => words.join(" ")).join(", ")}`
 }
 
-/** `tool`'s words, as a rule names a model's call of it. */
-function wrappedWords(tool: WrappedTool): string[] {
-  return ["module", tool.alias, tool.export]
+/** What a refusal says of `words`, which the flow calls and a rule matches or, where a word isn't known, could. */
+function wrapText(words: KnownWords): string {
+  if (!words.includes(null)) return `on ${words.join(" ")}, which this flow calls`
+  const name = words.at(-1)
+  if (name != null) return `which may name ${name}, which this flow calls without its group`
+  return `which may name a ${words[0] === "flow" ? "flow" : "memory's tool"} this flow calls`
 }
 
 /**
- * The refusal of a call of a flow whose own steps call module tools `wraps` (null: every module tool), or null to go
- * on: a deny rule on one of them refuses it in every mode, and in `dontAsk` each must be covered by an allow rule
- * (an allow rule on the flow itself covers none of them). Granting the flow approved them otherwise: no card or check.
+ * The refusal of a call of a flow whose own steps call `wraps` (null: everything), or null to go on: a deny rule that
+ * matches one, or could where the flow doesn't say which it is, refuses it in every mode, and in `dontAsk` an allow rule
+ * must cover each tool module's and MCP server's tool (one on the flow itself covers none of them). One whose group the
+ * flow doesn't say needs none: the office gives no run an MCP server's tools, so it is the office's own. Granting the
+ * flow approved them otherwise: no card or check.
  */
-function refusedWraps(wraps: readonly WrappedTool[] | null, policy: CallPolicy): CallDecision | null {
-  const tools = policy.rules.filter((r) => r.kind === "tool")
+function refusedWraps(wraps: readonly KnownWords[] | null, policy: CallPolicy): CallDecision | null {
+  const rules = policy.rules.filter((r) => r.kind === "tool")
+  const denies = rules.filter((r) => r.effect === "deny")
+  const allowed = (words: KnownWords) => rules.some((r) => r.effect === "allow" && toolRuleMatches(r.pattern, words))
   if (wraps === null) {
-    // Every module tool: a rule that could name one, or cover them all.
-    const denied = tools.find((r) => r.effect === "deny" && (/^module\s/u.test(r.pattern.trim()) || r.pattern.trim() === "*"))
+    const denied = denies.find((r) => fitsSomeCall(r.pattern.split(" ")))
     if (denied) return { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}, and ${UNREAD_WRAPS}.` }
-    const all = tools.some((r) => r.effect === "allow" && ["module *", "*"].includes(r.pattern.trim()))
+    const all = NEEDS_ALLOW.every((kind) => allowed([kind, null, null]))
     return policy.mode === "dontAsk" && !all ? { verdict: "refuse", reason: dontAskRefusal(UNREAD_WRAPS) } : null
   }
-  for (const tool of wraps) {
-    const denied = tools.find((r) => r.effect === "deny" && toolRuleMatches(r.pattern, wrappedWords(tool)))
-    if (denied) {
-      const named = wrappedWords(tool).join(" ")
-      return { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}, on ${named}, which this flow calls.` }
-    }
+  for (const words of wraps) {
+    const denied = denies.find((r) => toolRuleCouldMatch(r.pattern, words))
+    if (denied) return { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}, ${wrapText(words)}.` }
   }
   if (policy.mode !== "dontAsk") return null
-  const uncovered = wraps.find((tool) =>
-    !tools.some((r) => r.effect === "allow" && toolRuleMatches(r.pattern, wrappedWords(tool))))
+  const uncovered = wraps.find((words) => NEEDS_ALLOW.includes(words[0]!) && !words.includes(null) && !allowed(words))
   if (uncovered === undefined) return null
-  return { verdict: "refuse", reason: dontAskRefusal(`no allow rule covers ${wrappedWords(uncovered).join(" ")}, which this flow calls`) }
+  return { verdict: "refuse", reason: dontAskRefusal(`no allow rule covers ${uncovered.join(" ")}, which this flow calls`) }
 }
 
 /** What the gate decides for a terminal command or typed line (`action`, run `where`), by the command reader
@@ -239,7 +267,7 @@ export function decideCommand(plan: { action: Action; where: Where }, policy: Ca
     case "deny":
       return { verdict: "refuse", reason: `Not run: ${decision.reason}.` }
     case "ask":
-      return { verdict: "ask", reason: decision.reason, rules: decision.rules }
+      return { verdict: "ask", reason: policy.blocked ?? decision.reason, rules: decision.rules }
     case "check":
       return { verdict: "check", input: checkInput(plan.action, where), rules: decision.rules }
   }
@@ -285,7 +313,8 @@ export function afterCheck(verdict: Verdict, rules: readonly string[], mode: Mod
 
 /** The approval card a call is held on: the call as the model made it (its name and its arguments as JSON, or its
  *  name alone when they couldn't be read), what it acts on as its tool's gate target says (null when it says
- *  nothing), why it asks, and the rules "don't ask again" may add. A big integer shows as its digits. */
+ *  nothing), why it asks, the rules "don't ask again" may add, and what a deny rule is weighed against when its answer
+ *  comes (`cardDenied`). A big integer shows as its digits. */
 export function toolCard(call: ToolCall, asked: { reason: string; rules: readonly string[] }): Approval {
   const args = call.arguments
   const target = call.target ?? null
@@ -300,6 +329,9 @@ export function toolCard(call: ToolCall, asked: { reason: string; rules: readonl
     partial: false,
     into: null,
     target: target === null ? null : (JSON.parse(jsonText(target, true)) as Record<string, unknown>),
+    calls: call.source.kind === "flow" && call.wraps == null
+      ? null
+      : [toolWords(call.source, args) ?? [], ...(call.wraps ?? [])].map((words) => [...words]),
   }
 }
 

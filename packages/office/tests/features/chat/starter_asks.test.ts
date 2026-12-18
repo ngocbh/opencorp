@@ -4,6 +4,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { OFFICE } from "@opencorp/protocol"
 import {
   personLeft,
   STARTER_ENDED,
@@ -17,8 +18,10 @@ import {
   askMessage,
   StarterAsks,
 } from "../../../src/features/chat/starter_asks.ts"
+import { providerNote, reloginNote } from "../../../src/features/chat/session_actor.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type QuestionRecord, type SessionRecord } from "../../../src/runtime/store/store.ts"
+import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import type { DeliveryBy } from "../../../src/runtime/worker/job.ts"
 import { git, person, REVIEW_SOP } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
@@ -26,12 +29,15 @@ import { waitFor } from "../../helpers.ts"
 import { openStore, question, session } from "../../runtime/store/helpers.ts"
 import {
   fakeLlm,
+  FIXED,
   fromThread,
   type HarnessOffice,
   LAN,
   makeHarness,
   noWorkersLeft,
+  relogin,
   replyRunning,
+  resave,
   running,
   status,
   texts,
@@ -346,6 +352,179 @@ test("a starter chat whose turn read the question and ended without an answer ha
   await h.harness.answer(q.id, "SQLite", "text", { by: CEO })
   await until(h, thread.id, "ended")
   await h.harness.end(chat.id)
+})
+
+test("a starter chat whose connection is saved again as it reads the question keeps it, and answers it", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  fake.script({ content: "Hi." }, { ...ASK_STARTER, hold: true })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "hello")
+  await waitFor(() => texts(h, chat.id).includes("Hi.") && !running(h.registry, chat.id), { what: "the chat at rest" })
+  const thread = await consult(h, chat)
+  await fake.waitForRequests(2)
+  const held = h.hold()
+  fake.release()
+  await held.entered
+  const q = await questionOf(h, thread.id)
+  // Its reply is refused, and tried again on the new login.
+  await resave(h, fake)
+  fake.script(...answering(q))
+  held.release()
+  await waitFor(() => texts(h, chat.id).includes("Answered."), { what: "the chat's answer" })
+  expect(h.store.getQuestion(q.id)).toMatchObject({ answer: "Postgres", answered_by: "minh", fallback_note: null })
+  expect(h.store.getSession(chat.id)).toMatchObject({ run_ids: chat.run_ids, model_note: reloginNote(OFFICE) })
+  // The thread's own run stays on the login it started on.
+  await h.harness.end(thread.id)
+  await h.harness.end(chat.id)
+})
+
+/** Cuts off the reply of `h`'s chat `sid`, whose worker `kill` kills. */
+type Cut = (h: HarnessOffice, sid: string, kill: () => void) => unknown
+
+/** The chat of `h`, at rest before, whose reply (`reply`) reads the question of the consult thread it started as `cut`
+ *  kills the reply's worker, or has the model answer. */
+async function cutReading(
+  h: HarnessOffice,
+  fake: Awaited<ReturnType<typeof fakeLlm>>,
+  cut: Cut,
+  reply: ScriptedReply = { content: "Thinking." },
+) {
+  fake.script({ content: "Hi." }, { ...ASK_STARTER, hold: true })
+  const chat = await chatOf(h)
+  await h.harness.prompt(chat.id, "hello")
+  await waitFor(() => texts(h, chat.id).includes("Hi.") && !running(h.registry, chat.id), { what: "the chat at rest" })
+  const thread = await consult(h, chat)
+  await fake.waitForRequests(2)
+  fake.script({ match: READ_IT, ...reply, hold: true })
+  fake.release()
+  const q = await questionOf(h, thread.id)
+  await fake.waitForRequests(3)
+  await replyRunning(h)
+  await cut(h, chat.id, () => process.kill(-h.registry.get(chat.id)!.pgid, "SIGKILL"))
+  return { chat, thread, q }
+}
+
+/** What cuts a chat's reply off so that it goes on only later, the state the chat shows until then, and what lets it go
+ *  on. */
+const CUTS: [string, string, Cut, (h: HarnessOffice, sid: string) => unknown][] = [
+  [
+    "over its cost cap, until a raise",
+    "waiting",
+    (h, sid, kill) => {
+      h.store.updateSession(sid, { cost: 6 })
+      kill()
+    },
+    (h, sid) => h.harness.setCostCap(sid, 100, { by: CEO }),
+  ],
+  [
+    "while its connections can't be read, until they can",
+    "waiting",
+    (h, _sid, kill) => {
+      fs.chmodSync(h.office.connections.store.path, 0o644)
+      kill()
+    },
+    (h) => fs.chmodSync(h.office.connections.store.path, 0o600),
+  ],
+  [
+    "as the office stops, until the next start",
+    "busy",
+    async (h, _sid, kill) => {
+      const held = h.hold()
+      kill()
+      await held.entered
+      const { registry } = h
+      const reopened = h.reopen()
+      await waitFor(() => registry.closed, { what: "the office stopping" })
+      held.release()
+      await reopened
+    },
+    (h) => h.harness.restore(),
+  ],
+]
+
+test.each(CUTS)("a starter chat cut off as it reads the question %s, keeps it and answers it", async (_, shown, cut, goOn) => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const { chat, thread, q } = await cutReading(h, fake, cut)
+  await waitFor(() => !running(h.registry, chat.id) && status(h, chat.id) === shown, { what: `the chat ${shown}` })
+  expect(h.store.getQuestion(q.id)).toMatchObject({ status: "open", addressee_session: chat.id, fallback_note: null })
+  fake.script(...answering(q))
+  await goOn(h, chat.id)
+  await waitFor(() => texts(h, chat.id).includes("Answered."), { what: "the chat's answer" })
+  expect(h.store.getQuestion(q.id)).toMatchObject({ answer: "Postgres", answered_by: "minh", fallback_note: null })
+  await h.harness.end(thread.id)
+  await h.harness.end(chat.id)
+})
+
+test.each([
+  ["Esc", STARTER_TURN, (h: HarnessOffice, sid: string) => h.harness.interrupt(sid, { by: CEO })],
+  ["End", STARTER_ENDED, (h: HarnessOffice, sid: string) => h.harness.end(sid)],
+] as const)("%s on a reply cut off over the cost cap hands the question it read to the thread's person", async (_, note, stop) => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const { chat, thread, q } = await cutReading(h, fake, CUTS[0]![2])
+  await waitFor(() => !running(h.registry, chat.id) && status(h, chat.id) === "waiting", { what: "the chat over its cap" })
+  await stop(h, chat.id)
+  await waitFor(() => h.store.getQuestion(q.id)!.addressee === CEO, { what: "the question handed back" })
+  expect(h.store.getQuestion(q.id)).toMatchObject({ status: "open", addressee_session: null, fallback_note: note })
+  await h.harness.end(thread.id)
+})
+
+test("Esc on a reply cut off over the cost cap leaves the chat a question it hadn't read, which the chat answers after a raise", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  let later: SessionRecord | undefined
+  const { chat, thread, q } = await cutReading(h, fake, async (_, sid, kill) => {
+    fake.script(ASK_STARTER)
+    later = await consult(h, h.store.getSession(sid)!)
+    await waitFor(() => h.store.listQuestions({ sessionId: later!.id })[0]?.delivered_at, { what: "its question sent" })
+    h.store.updateSession(sid, { cost: 6 })
+    kill()
+  })
+  const unread = await questionOf(h, later!.id)
+  await waitFor(() => !running(h.registry, chat.id) && status(h, chat.id) === "waiting", { what: "the chat over its cap" })
+  await h.harness.interrupt(chat.id, { by: CEO })
+  await waitFor(() => h.store.getQuestion(q.id)!.addressee === CEO, { what: "the question it read handed back" })
+  expect(h.store.getQuestion(unread.id)).toMatchObject({ addressee_session: chat.id, fallback_note: null })
+  fake.script(...answering(unread))
+  await h.harness.setCostCap(chat.id, 100, { by: CEO })
+  await waitFor(() => texts(h, chat.id).includes("Answered."), { what: "the chat's answer" })
+  expect(h.store.getQuestion(unread.id)).toMatchObject({ answer: "Postgres", answered_by: "minh", fallback_note: null })
+  for (const { id } of [thread, later!, chat]) await h.harness.end(id)
+})
+
+test.each([false, true])("a starter chat that waits for its login keeps the questions it was asked; an Esc hands back only the one its reply had read [the office killed after it: %p]", async (killed) => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { files: { ...FILES, ...FIXED }, questions: true })
+  let later: SessionRecord | undefined
+  const failing = async (_: HarnessOffice, sid: string) => {
+    fake.script(ASK_STARTER)
+    later = await consult(h, h.store.getSession(sid)!)
+    await waitFor(() => h.store.listQuestions({ sessionId: later!.id })[0]?.delivered_at, { what: "its question sent" })
+    await relogin(h, fake)
+    fake.release()
+  }
+  const { chat, thread, q } = await cutReading(h, fake, failing, { error: 401 })
+  const unread = await questionOf(h, later!.id)
+  const note = () => h.store.getSession(chat.id)!.model_note
+  await waitFor(() => !running(h.registry, chat.id) && note() === providerNote(OFFICE, "vllm"), { what: "the wait" })
+  const keeps = { status: "open", addressee_session: chat.id, fallback_note: null }
+  for (const { id } of [q, unread]) expect(h.store.getQuestion(id)).toMatchObject(keeps)
+  await h.harness.interrupt(chat.id, { by: CEO })
+  if (killed) {
+    await h.reopen()
+    await h.harness.restore()
+  }
+  await waitFor(() => h.store.getQuestion(q.id)!.addressee === CEO, { what: "the question it read handed back" })
+  expect(h.store.getQuestion(q.id)).toMatchObject({ addressee_session: null, fallback_note: STARTER_TURN })
+  expect(h.store.getQuestion(unread.id)).toMatchObject(keeps)
+  await resave(h, fake)
+  fake.script(...answering(unread))
+  await h.harness.prompt(chat.id, "go on")
+  await waitFor(() => texts(h, chat.id).includes("Answered."), { what: "the chat's answer" })
+  expect(h.store.getQuestion(unread.id)).toMatchObject({ answer: "Postgres", answered_by: "minh", fallback_note: null })
+  for (const { id } of [thread, later!, chat]) await h.harness.end(id)
 })
 
 test("a starter chat that ends with the question hands it to the thread's person, saying so", async () => {

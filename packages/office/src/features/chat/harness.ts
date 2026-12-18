@@ -113,7 +113,7 @@ import { EmployeeClaude } from "./claude.ts"
 import type { ClaudeSessions } from "../claude/sessions.ts"
 import { speakers } from "../../runtime/sessions/speakers.ts"
 import { type Held, nothingHeld, readHeld } from "./moves.ts"
-import { heldId, imageFile, isHeldId, pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
+import { heldId, imageFile, isHeldId, leftIn, pageOf, type Transcript, type TranscriptPage } from "./transcript.ts"
 
 /** How long, in milliseconds, the stop waits for worker requests, office tool bodies and actor jobs still running. */
 const STOP_WAIT_MS = 10_000
@@ -502,10 +502,10 @@ export class ChatHarness implements SessionHarness {
    * takes from a start, each message in them carrying no author or action part and none one only a run makes, and
    * each the employee's start gives one it can sign (`startInputs`), each fitting its type and its flow's asserts as
    * its run will check them (`checkStartInputs`), all 422 `invalid_inputs`, not run up the chain it would start from
-   * (422 `sop_cycle`), and pass
-   * its judging (`judgeStart`, 422 `refused`): a deny rule on a module tool its steps call, `dontAsk` without allow
-   * rules on each, and for the employee's start its host call `host sop start <sop>`, which the gate held on a card for
-   * the thread's person if it asks. Refused too as a chat's start is (`#atHead`, `checkFolder`), 422 `invalid_body` for
+   * (422 `sop_cycle`), and pass its judging (`judgeStart`, 422 `refused`): a deny rule on what its steps call,
+   * `dontAsk` without allow rules on each tool module's and MCP server's tool of it, and for the employee's start its
+   * host call `host sop start <sop>`, which the gate held on a card for the thread's person if it asks. Refused too as
+   * a chat's start is (`#atHead`, `checkFolder`), 422 `invalid_body` for
    * a mode the office doesn't have or a start from a session that is neither the employee's call nor a person's typing,
    * 403 `not_allowed` unless the new thread's person (`Inherited.person`: who starts it outside a chat or types it in a
    * chat or thread, or the starter's approver, whom the employee's start acts for) is the CEO or a human up the
@@ -1797,12 +1797,10 @@ export class ChatHarness implements SessionHarness {
     const held = this.#held(session)
     const why = notSentWhy(this.store, session, held)
     const runIds = this.#shownRuns(session, held)
-    if (why === null) {
-      if (!newest) return messages
-      const unmoved = this.transcript.unmoved(session.id, runIds, held.seed)
-      return [...messages, ...unmoved, ...this.transcript.waiting(session.id, runIds, held.sends)]
-    }
-    return this.transcript.unsent(session.id, runIds, messages, why, { newest, held })
+    if (why !== null) return leftIn(this.transcript.unsent(session.id, runIds, messages, why, { newest, held }), held)
+    if (!newest) return leftIn(messages, held)
+    const unmoved = this.transcript.unmoved(session.id, runIds, held)
+    return [...leftIn([...messages, ...unmoved], held), ...this.transcript.waiting(session.id, runIds, held.sends)]
   }
 
   /** The runs whose logs `session`'s transcript shows (`shownRuns`). */

@@ -485,7 +485,7 @@ test("a question may be an approval card, holding what it would allow", () => {
   })
   expect(card.approval).toEqual({
     kind: "command", tool: "shell", action: "ls", args: {}, why: "", reason: "Ask mode", rules: [], partial: false,
-    into: null, target: null,
+    into: null, target: null, calls: null,
   })
   expect(Schemas.Question.parse({ ...base, source: "ask_question" }).approval).toBeNull()
   expect(Schemas.Approval.safeParse({ kind: "command", tool: "shell", action: "ls", reason: "", extra: 1 }).success)
@@ -495,7 +495,7 @@ test("a question may be an approval card, holding what it would allow", () => {
   const action = 'crm_quote {"amount":5}'
   const tool = { kind: "tool" as const, tool: "crm_quote", action, reason: "Ask mode", rules: ["module crm quote"] }
   expect(Schemas.Approval.parse({ ...tool, args: { amount: 5 } })).toEqual({
-    ...tool, args: { amount: 5 }, why: "", partial: false, into: null, target: null,
+    ...tool, args: { amount: 5 }, why: "", partial: false, into: null, target: null, calls: null,
   })
   // What the call acts on, as its tool's gate target says: a JSON object, or null.
   const target = { run: "r1", call: "r1/agent/3/0" }
@@ -506,6 +506,10 @@ test("a question may be an approval card, holding what it would allow", () => {
   const host = { kind: "host" as const, tool: "network", action: "a.com", reason: "not listed", rules: ["a.com"] }
   const held = Schemas.Question.parse({ ...base, source: "approval", call_id: null, approval: host })
   expect([held.call_id, held.approval?.kind, held.approval?.rules]).toEqual([null, "host", ["a.com"]])
+  // What deny rules are weighed against at a Yes: each call's words, null for one that isn't known.
+  const calls = [["flow", "priced"], ["host", null, "merge"]]
+  expect(Schemas.Approval.parse({ ...tool, calls }).calls).toEqual(calls)
+  expect(Schemas.Approval.safeParse({ ...tool, calls: ["flow priced"] }).success).toBe(false)
 })
 
 test("a rule has a source, and a rules list names the files that don't load", () => {

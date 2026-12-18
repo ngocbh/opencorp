@@ -43,7 +43,14 @@ import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import type { OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import { CEO } from "../../server/helpers.ts"
 import { person, TASK_SOP } from "../../company/helpers.ts"
-import { readHeld, readMoves, readTakenBack, writeMoves, writeTakenBack } from "../../../src/features/chat/moves.ts"
+import {
+  readHeld,
+  readMoves,
+  readTakenBack,
+  readUntoldEsc,
+  writeMoves,
+  writeTakenBack,
+} from "../../../src/features/chat/moves.ts"
 import { advanceJob, run as runJob } from "../../runtime/worker/helpers.ts"
 import { fold } from "../codex/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
@@ -58,6 +65,7 @@ import {
   capGate,
   capItem,
   card,
+  CHAT_FILES,
   type ChatOffice,
   CHAT_FLOW,
   chatOffice,
@@ -69,6 +77,7 @@ import {
   free,
   interrupts,
   LAN,
+  lingering,
   livingWorkers,
   logPrefix,
   makeActor,
@@ -181,6 +190,82 @@ test("a message sent while the next turn's history is compacted is a turn and ma
   expect(await sent).toBe("turn")
   // The take is still to wake, but it has the message: no longer at the turn.
   expect(status(o, sid)).toBe("busy")
+})
+
+/** A started chat whose flow runs another node beside each turn's take, held at work until the fake model's
+ *  `release`. `turn` waits until the chat shows its turn, after `asked` model requests; `kill` then kills its worker,
+ *  with the model ready for that node's work again. */
+async function atTurnAtWork() {
+  const fake = await fakeLlm()
+  const chatYaml = "shared/flows/chat.yaml"
+  const take = "      # The turn: everything sent to either inbox"
+  const aside = `      aside:
+        kind: agent
+        output: !Optional(str)
+        system_prompt: "Tidy up."
+        prompt: "Tidy."
+`
+  const flow = String(CHAT_FILES[chatYaml])
+  expect(flow).toContain(take)
+  const o = await chatOffice(fake, { files: { ...CHAT_FILES, [chatYaml]: flow.replace(take, aside + take) } })
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid)
+  const tidy = { match: "Tidy up.", content: "Tidy.", hold: true }
+  const turn = async (asked: number) => {
+    await fake.waitForRequests(asked)
+    await waitFor(() => status(o, sid) === "idle", { what: "the chat at its turn" })
+  }
+  const kill = () => {
+    fake.script(tidy)
+    process.kill(-o.registry.get(sid)!.pgid, "SIGKILL")
+  }
+  fake.script(tidy)
+  await actor.start()
+  return { fake, o, sid, actor, tidy, turn, kill }
+}
+
+test("a chat whose worker is lost at its turn, another node at work beside its take, still reads idle", async () => {
+  const { fake, o, sid, actor, tidy, turn, kill } = await atTurnAtWork()
+  const lose = async (asked: number) => {
+    await turn(asked)
+    const lost = o.registry.get(sid)!.pgid
+    kill()
+    await fake.waitForRequests(asked + 1)
+    expect(o.registry.get(sid)!.pgid).not.toBe(lost)
+    expect(status(o, sid)).toBe("idle")
+    fake.release()
+    await waitFor(() => !actor.hasWorker, { what: "the chat at rest" })
+    expect(status(o, sid)).toBe("idle")
+  }
+  await lose(1)
+  fake.script({ match: "hello", content: "Hi." }, tidy)
+  await actor.prompt("hello")
+  await waitFor(() => texts(o, sid).includes("Hi."), { what: "the reply" })
+  await lose(4)
+})
+
+test("a chat whose worker is lost at its turn, another node at work, while the connections can't be read pauses, and goes on once they can be", async () => {
+  const { fake, o, sid, actor, turn, kill } = await atTurnAtWork()
+  await turn(1)
+  const store = o.office.connections.store.path
+  fs.chmodSync(store, 0o644)
+  kill()
+  await waitFor(() => !actor.hasWorker && status(o, sid) !== "idle", { what: "the chat without a worker" })
+  expect([status(o, sid), errors(o, sid)]).toEqual(["waiting", [unusableNote()]])
+  fs.chmodSync(store, 0o600)
+  await fake.waitForRequests(2)
+  await waitFor(() => status(o, sid) === "idle", { what: "the chat at its turn again" })
+})
+
+test("End over the cost cap on a chat whose worker was lost at its turn, another node at work, calls no model", async () => {
+  const { fake, o, sid, actor, turn, kill } = await atTurnAtWork()
+  await turn(1)
+  o.office.store.updateSession(sid, { cost: 6 })
+  kill()
+  await waitFor(() => !actor.hasWorker, { what: "the chat without a worker" })
+  await actor.end()
+  expect([status(o, sid), fake.requests().length]).toEqual(["ended", 1])
+  expect(o.office.store.getRun(actor.runId!)?.endReason).toBe(ENDED_OVER_CAP)
 })
 
 /** A scripted actor's session: `frame` tells it an event, `call` an agent's flow call as yian sends it (the agent
@@ -660,6 +745,8 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
     unsent: (...args) => o.transcript.unsent(...args),
     waiting: (...args) => o.transcript.waiting(...args),
+    copies: (...args) => o.transcript.copies(...args),
+    hasRead: (runId, key) => o.transcript.hasRead(runId, key),
   }
 }
 
@@ -1386,6 +1473,137 @@ async function slowCallOffice(fake: Awaited<ReturnType<typeof fakeLlm>>) {
   return { o, called, replies }
 }
 
+/** A chat that has answered "one", in the moment when its run call is over and its worker hasn't left; `go` lets it
+ *  leave. `on` gives what its run call does besides (`lingering`). `seen` is the newest message a view of it shows. */
+async function betweenCalls(on: (actor: SessionActor) => Parameters<ReturnType<typeof lingering>["hold"]>[0] = () => ({})) {
+  const fake = await fakeLlm()
+  fake.script({ content: "One." }, { content: "Two." })
+  const o = await chatOffice(fake)
+  const worker = lingering(o)
+  const { actor, sid } = await startActor(o)
+  await waitFor(() => !actor.hasWorker, { what: "the first worker to leave" })
+  worker.hold(on(actor))
+  expect(await say(o, actor, sid, "one")).toBe("One.")
+  await waitFor(worker.waits, { what: "the run call's end" })
+  return { o, fake, actor, sid, seen: newestSeen(o, sid), go: worker.go }
+}
+
+test.each([
+  ["their own message stops its reply", CEO, "prompt", ["[interrupted]"]],
+  ["another's message they haven't seen leaves its reply alone", "lan", "prompt", ["Two."]],
+  ["a message they queued leaves its reply alone", CEO, "queue", ["Two."]],
+] as const)("between two run calls, a person's Esc after %s", async (_what, by, how, replies) => {
+  const { o, fake, actor, sid, seen, go } = await betweenCalls()
+  const sent = actor[how]("two", { by })
+  const esc = actor.interrupt({ seen, by: CEO })
+  await actor.resettle()
+  expect(status(o, sid)).toBe("busy")
+  go()
+  expect([await sent, await esc]).toEqual(["turn", how === "prompt"])
+  await waitFor(() => texts(o, sid).length === 2 && status(o, sid) === "idle" && !actor.hasWorker, { what: "its end" })
+  expect([texts(o, sid), texts(o, sid, "user")]).toEqual([["One.", ...replies], ["one", "two"]])
+  expect([fake.requests().length, errors(o, sid)]).toEqual([replies[0] === "Two." ? 2 : 1, []])
+})
+
+test.each([
+  ["waits for the next one", "held"],
+  ["is on its way to the worker", "sent"],
+  ["reached the run after it", "late"],
+])("an Esc on a message that %s as a run call ends goes behind it, recorded until a run has it", async (_what, how) => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const { worker, handlers, deliveries } = workers[0]!
+  const folder = o.office.paths.sessionDir(sid)
+  const sends = () => actor.prompt("b", { by: CEO })
+  const early = how === "held" ? null : sends()
+  if (early !== null) await waitFor(() => deliveries.length === 1, { what: "the message" })
+  handlers.result(worker, waitingResult(actor.runId!))
+  if (how === "late") handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries[0]!.id, seq: 9 })
+  const sent = early ?? sends()
+  const esc = actor.interrupt({ by: CEO })
+  await actor.resettle()
+  expect(readUntoldEsc(folder)).toEqual({ run_id: actor.runId!, by: CEO, seen: null, due: true })
+  handlers.exited(worker, 0)
+  await waitFor(() => workers.length === 2, { what: "the next run call" })
+  const given = workers[1]!.given()
+  const by = { kind: "user", name: CEO }
+  const stops = ["messages", "fold_stop"].map((inbox) => ({ op: "interrupt", inbox, by }))
+  expect(given).toMatchObject([...(how === "late" ? [] : [{ op: "send" }]), ...stops])
+  for (const { id } of given) workers[1]!.handlers.deliverReply(workers[1]!.worker, { type: "deliver_reply", id, seq: 12 })
+  await sent
+  expect([await esc, readUntoldEsc(folder)]).toEqual([true, null])
+})
+
+test("an Esc on a message its run took just before the run call ended stops its reply", async () => {
+  // The message comes as the chat is back at its turn, and the Esc with the run call's result.
+  const { o, fake, actor, sid, go } = await betweenCalls((chat) => ({
+    waiting: () => void chat.prompt("two", { by: CEO }),
+    ended: () => void chat.interrupt({ by: CEO }),
+  }))
+  await actor.resettle()
+  go()
+  await waitFor(() => texts(o, sid).length === 2 && status(o, sid) === "idle" && !actor.hasWorker, { what: "its end" })
+  expect([texts(o, sid), texts(o, sid, "user")]).toEqual([["One.", "[interrupted]"], ["one", "two"]])
+  expect([fake.requests().length, errors(o, sid)]).toEqual([1, []])
+})
+
+test("an Esc records whether a message waited for the turn about to read it", async () => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const { worker, handlers, deliveries } = workers[0]!
+  const due = () => readUntoldEsc(o.office.paths.sessionDir(sid))!.due
+  void outcome(actor.interrupt({ by: CEO }))
+  await actor.resettle()
+  expect(due()).toBe(false)
+  const sent = actor.prompt("b", { by: CEO })
+  await waitFor(() => deliveries.some((d) => d.op === "send"), { what: "the message" })
+  handlers.deliverReply(worker, { type: "deliver_reply", id: deliveries.find((d) => d.op === "send")!.id, seq: 9 })
+  await sent
+  void outcome(actor.interrupt({ by: CEO }))
+  await actor.resettle()
+  expect(due()).toBe(true)
+})
+
+test.each(["at rest", "over its cost cap"])("between two run calls, an Esc on a chat %s starts nothing", async (how) => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, sid, workers } = await startedScripted(o)
+  const { worker, handlers } = workers[0]!
+  handlers.result(worker, waitingResult(actor.runId!))
+  await actor.resettle()
+  if (how !== "at rest") {
+    o.office.store.updateSession(sid, { cost: 6 })
+    void outcome(actor.prompt("b"))
+  }
+  expect(await actor.interrupt()).toBe(false)
+  expect(readUntoldEsc(o.office.paths.sessionDir(sid))).toBeNull()
+  handlers.exited(worker, 0)
+  await waitFor(() => !actor.hasWorker || workers.length === 2, { what: "the worker to leave" })
+  await actor.resettle()
+  expect(workers.slice(1).map((w) => w.given().map((d) => d.op))).toEqual(how === "at rest" ? [] : [["send"]])
+})
+
+test.each(["an answer", "a Yes", "an answer its run took"])("between two run calls, an Esc after %s stops the reply that reads it", async (what) => {
+  const o = await chatOffice(await fakeLlm())
+  const { actor, q, first, workers, sid } = await askedOnce(o)
+  const [answer, took] = [what !== "a Yes", what === "an answer its run took"]
+  const asked = answer ? q : heldCard(o, actor, sid)
+  const wait = { ...TAKE, node: "chat#0/reply", call_id: asked.call_id!, tool: "company_ask_question", inbox: null }
+  const ends = () => first.handlers.result(first.worker, waitingResult(actor.runId!, [{ ...wait, settled: took }]))
+  if (!took) ends()
+  await actor.answer(asked.id, answer ? "A" : YES, answer ? "text" : "option")
+  if (took) {
+    const { id } = first.deliveries.at(-1)!
+    first.handlers.deliverReply(first.worker, { type: "deliver_reply", id, seq: 9 })
+    ends()
+  }
+  void outcome(actor.interrupt())
+  await actor.resettle()
+  first.handlers.exited(first.worker, 0)
+  await waitFor(() => workers.length === 2, { what: "the next run call" })
+  const ops = workers[1]!.given().map((d) => d.op)
+  expect(ops.slice(0, 2)).toEqual([took ? "interrupt" : answer ? "complete" : "release", "interrupt"])
+})
+
 /** The id of the newest message of session `sid` a view shows that isn't unread, as a client sends it with Esc. */
 function newestSeen(o: ChatOffice, sid: string): string {
   return o.transcript.messages(sid, session(o, sid).run_ids).findLast((m) => !m.unread)!.id
@@ -1405,6 +1623,22 @@ test("Esc right after a send, from a view with no id for it yet, stops the turn 
   await waitFor(() => texts(o, sid).includes("[interrupted]") && status(o, sid) === "idle", { what: "the stopped turn" })
   expect(fake.requests()).toHaveLength(1)
   expect(texts(o, sid, "user")).toEqual(["one", "two"])
+})
+
+test("a message sent right after Esc gets a reply of its own, though the worker that stops the one before is only starting", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "On two." }, { content: "never" })
+  const o = await chatOffice(fake)
+  // No worker is kept, so all three reach the new one before its run goes on: the first take finds them together.
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid, { keepMs: 0 })
+  await actor.start()
+  await waitFor(() => status(o, sid) === "idle" && !actor.hasWorker, { what: "the first worker's exit" })
+  expect(await Promise.all([actor.prompt("one"), actor.interrupt(), actor.prompt("two")])).toEqual(["turn", true, "queued"])
+  await waitFor(() => texts(o, sid).includes("On two.") && status(o, sid) === "idle", { what: "the second turn" })
+  expect(texts(o, sid)).toEqual(["[interrupted]", "On two."])
+  expect(texts(o, sid, "user")).toEqual(["one", "two"])
+  expect(fake.requests()).toHaveLength(1)
 })
 
 /** A session whose first reply ended, unseen, just before Esc from a view of it lands: a message queued during that
@@ -1665,6 +1899,8 @@ async function movingChat(o: ChatOffice) {
     messages: (sessionId, runIds, live) => o.transcript.messages(sessionId, runIds, live),
     unsent: (...args) => o.transcript.unsent(...args),
     waiting: (...args) => o.transcript.waiting(...args),
+    copies: (...args) => o.transcript.copies(...args),
+    hasRead: (runId, key) => o.transcript.hasRead(runId, key),
   }
   const actor = makeActor(o, sid, { transcript })
   await actor.start()
@@ -3427,14 +3663,18 @@ test.each([
   const [first] = workers
   if (when === "taken") await esc(actor, first!, reply)
   first!.handlers.error(first!.worker, connectionFault(OFFICE))
-  if (when === "at the fault") await outcome(actor.interrupt())
+  // Esc before the worker's exit waits for what that brings.
+  const late = when === "at the fault" ? outcome(actor.interrupt()) : null
+  await actor.resettle()
   first!.handlers.exited(first!.worker, 1)
   await waitFor(() => workers.length === 2, { what: "the rebind" })
   workers[1]!.handlers.result(workers[1]!.worker, rebindRefused(old, "rebind.provider"))
-  if (when === "at the refusal") await outcome(actor.interrupt())
+  const later = when === "at the refusal" ? outcome(actor.interrupt()) : late
+  await actor.resettle()
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => workers.length === 3, { what: "the fresh run" })
   expect(workers[2]!.job).toMatchObject({ kind: "chat", seed: { cut } })
+  if (later !== null) expect(await later).toBe("true")
 })
 
 test("an Esc between a run's word that it can't go on and its worker's exit keeps the turn cut off", async () => {
@@ -3443,10 +3683,12 @@ test("an Esc between a run's word that it can't go on and its worker's exit keep
   await waitFor(() => workers.length === 2, { what: "the advance" })
   const refused = { type: "result", status: "not_resumed", run_id: old, error_type: "ResumeError" }
   workers[1]!.handlers.result(workers[1]!.worker, refused)
-  await outcome(actor.interrupt())
+  const pressed = outcome(actor.interrupt())
+  await actor.resettle()
   workers[1]!.handlers.exited(workers[1]!.worker, 0)
   await waitFor(() => workers.length === 3, { what: "the fresh run" })
   expect(workers[2]!.job).toMatchObject({ kind: "chat", seed: { cut: "keep" } })
+  expect(await pressed).toBe("true")
 })
 
 test.each([

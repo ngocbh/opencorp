@@ -557,9 +557,13 @@ export class CompanyGit {
       let head = (await fs.promises.readFile(path.join(gitdir, "HEAD"), "utf8")).trim()
       if (head.startsWith("ref: ")) {
         const ref = head.slice("ref: ".length)
-        const loose = path.join(gitdir, ref)
-        if ((await fs.promises.stat(loose).catch(() => null))?.isFile()) {
-          head = (await fs.promises.readFile(loose, "utf8")).trim()
+        const loose = await fs.promises.readFile(path.join(gitdir, ref), "utf8").catch((error) => {
+          // As git does, only a missing file sends to packed-refs, which may hold an older commit of one that is there.
+          if (error.code !== "ENOENT") throw error
+          return null
+        })
+        if (loose !== null) {
+          head = loose.trim()
         } else {
           // `git gc` moves refs into packed-refs
           const packed = (await fs.promises.readFile(path.join(gitdir, "packed-refs"), "utf8")).split("\n")

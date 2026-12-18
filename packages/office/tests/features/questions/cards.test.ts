@@ -3,7 +3,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { inspect } from "node:util"
-import { iterRunRecords } from "@ngocbh/yian/run"
+import { inspectRun, iterRunRecords } from "@ngocbh/yian/run"
 import { realScheduler, type Scheduler } from "@ngocbh/yian/platform"
 import { afterAll, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { stringify } from "yaml"
@@ -14,7 +14,7 @@ import { HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts
 import type { Office } from "../../../src/server/office.ts"
 import { register } from "../../../src/features/questions/extension.ts"
 import { type Cards, SIDE_END_WAIT_MS } from "../../../src/features/questions/cards.ts"
-import { unusableNote } from "../../../src/features/chat/session_actor.ts"
+import { CHECK_MS, providerNote, unusableNote } from "../../../src/features/chat/session_actor.ts"
 import { CARRIED_NOTE, INTERRUPTED, SENT_BACK } from "../../../src/runtime/questions/format.ts"
 import { FRAMING, firstMessage } from "../../../src/features/questions/seed.ts"
 import { BACK_HINT, SEED_FILE } from "../../../src/features/questions/side.ts"
@@ -29,6 +29,7 @@ import {
   PICK,
   TIMED_CHAT,
   fakeLlm,
+  FIXED,
   fromThread,
   GATE,
   GATE_ANSWER,
@@ -38,6 +39,9 @@ import {
   makeHarness,
   noWorkersLeft,
   OFFICE_FLOWS,
+  olderOffice,
+  relogin,
+  resave,
   running,
   status,
   texts,
@@ -1775,6 +1779,33 @@ test("a side chat reopened at its cap holds what its old run never read until a 
   expect(h.store.getSession(side.id)!.run_ids).toHaveLength(2)
   await h.harness.setCostCap(side.id, 20, { by: CEO })
   await answeredInOrder(h, fake, side.id)
+})
+
+test.each([
+  ["the login comes back, then a raise", ["login", "raise"]],
+  ["an Esc, a raise, then the login comes back", ["esc", "raise", "login"]],
+])("a side chat reopened at its cap whose run can't start for its login answers what waits once, after %s", async (_, steps) => {
+  const fake = await fakeLlm()
+  const { h, q, side } = await endedAtCap(fake)
+  olderOffice(h, { "compact_history.yaml": FIXED["shared/flows/compact_history.yaml"]! })
+  await relogin(h, fake)
+  await h.office.cards!.openSide(q.id, "how often?")
+  const note = () => h.store.getSession(side.id)!.model_note
+  await waitFor(() => held(h, side.id) && note() === providerNote("office", "vllm"), { what: "the wait" })
+  const go = {
+    raise: () => h.harness.setCostCap(side.id, 20, { by: CEO }),
+    login: () => resave(h, fake),
+    esc: () => h.harness.interrupt(side.id, { by: CEO }),
+  }
+  for (const step of steps as (keyof typeof go)[]) {
+    expect(fake.requests()).toHaveLength(3)
+    await go[step]()
+    if (step !== steps.at(-1)) await Bun.sleep(CHECK_MS + 300)
+  }
+  await answeredInOrder(h, fake, side.id)
+  const { run_ids } = h.store.getSession(side.id)!
+  const logs = run_ids.map((id) => path.join(h.office.paths.runs, id, "log.jsonl")).filter((log) => fs.existsSync(log))
+  expect([logs.map((log) => inspectRun(log).status), note()]).toEqual([["cancelled", "waiting"], null])
 })
 
 test("a raise while a side chat reopens at its cap keeps its messages in order, in one turn", async () => {

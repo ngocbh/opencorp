@@ -94,7 +94,7 @@ test("holding a call stores one card for its call id, asked by the agent, and re
   ])
   expect(card.approval).toEqual({
     kind: "command", tool: "terminal_run", action: "ls -la", args: {}, why: "", reason: "Ask mode", rules: RULES,
-    partial: false, into: null, target: null,
+    partial: false, into: null, target: null, calls: null,
   })
   expect(card.question).toBe("ls -la")
   expect(hold(CARD, call()).id).toBe(card.id)
@@ -193,6 +193,17 @@ test("a switch to dontAsk refuses a card in the office's own words, which no per
   // The same words from the approver are theirs, and others stored with no one named are nobody's in particular.
   expect(refused(2, { person: "ngoc" })).toBe(`Not run: @ngoc said no: ${JSON.stringify(words)}`)
   expect(refused(3, "office", "use rg")).toBe('Not run: the user said no: "use rg"')
+})
+
+test("the office's answer to a Yes a deny rule outranks is the gate's refusal, which no person's answer reads as", () => {
+  const { store, hold } = setup()
+  const denied = "Not run: a deny rule: rm *."
+  const result = (n: number, by: Parameters<typeof store.answerQuestion>[3]) => {
+    hold(CARD, call(n))
+    return approvalResult(store.answerQuestion(store.getQuestionByCall(call(n))!.id, denied, "text", by))
+  }
+  expect(result(1, "office")).toBe(denied)
+  expect(result(2, { person: "ngoc" })).toBe(`Not run: @ngoc said no: ${JSON.stringify(denied)}`)
 })
 
 test("a card nobody may answer isn't made: its call is refused", () => {

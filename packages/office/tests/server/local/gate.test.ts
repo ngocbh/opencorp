@@ -211,16 +211,18 @@ test("a command approved after its shell moved to another folder runs nothing: t
   await host.prompt("touch it", OWNER)
   const [card] = await cards(host, 1)
   expect(card!.approval!.args).toMatchObject({ cwd: "~" })
-  // The owner moves the shell while the card waits: where the owner's own command left it, the gate can't know.
+  // The owner moves the shell while the card waits. On macOS the gate can't know where their command left it.
+  const moved = process.platform === "linux" ? "~/sub" : null
   const id = terminal.shells()[0]!.id
   terminal.shell(id)!.ownerKeys("cd sub\r")
-  await waitFor(() => terminal.where(id).cwd !== "~", { what: "the shell moved" })
+  const idle = () => terminal.shell(id)!.state().status === "idle"
+  await waitFor(() => terminal.where(id).cwd === moved && idle(), { what: "the shell moved" })
   host.answer(card!.id, YES, "option", OWNER)
   await replied(host, "Refused.")
   const [result] = results(agentRequests(fake.requests()), 3)
   expect(JSON.parse(result!).refused).toBe(
-    "the shell is in another folder than when this command was approved (~, now unknown); run it again to have " +
-      "it checked there",
+    `the shell is in another folder than when this command was approved (~, now ${moved ?? "unknown"}); run it again ` +
+      "to have it checked there",
   )
   expect(fs.existsSync(path.join(work, "moved"))).toBe(false)
   expect(fs.existsSync(path.join(work, "sub", "moved"))).toBe(false)

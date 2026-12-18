@@ -5,16 +5,18 @@ import type { ComposedFlow } from "@ngocbh/yian"
 import { type RuleFileError, sopName } from "@opencorp/protocol"
 import { mayStartSops, sopStarters } from "../../company/access.ts"
 import { loadConfined } from "../../company/flows.ts"
+import type { CompanyGit } from "../../company/git.ts"
 import { lintSop } from "../../company/lint.ts"
-import type { CompanyRepo } from "../../company/loader.ts"
+import { type CompanyRepo, loadRepo } from "../../company/loader.ts"
 import { type CallPolicy, decideSopStart } from "../../runtime/permissions/gate.ts"
 import type { Mode, Rule } from "../../runtime/permissions/policy.ts"
 import { readAnswer } from "../../runtime/questions/approval.ts"
 import { HarnessError } from "../../runtime/sessions/state.ts"
-import type { QuestionRecord } from "../../runtime/store/store.ts"
+import type { QuestionRecord, SessionRecord } from "../../runtime/store/store.ts"
 import { personFlow } from "../../runtime/worker/job.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
-import { ownModuleTools } from "../../runtime/worker/wraps.ts"
+import { ownStepCalls, type RunGroups } from "../../runtime/worker/wraps.ts"
+import { GROUP_NAMES } from "../../tools/index.ts"
 
 /**
  * Who starts an SOP thread. A person outside a chat (HQ's person panel, the TUI's home screen): `by` starts employee
@@ -116,6 +118,9 @@ export async function sopAt(
   }
 }
 
+/** The groups an SOP's run may have, whose tools aren't known before it starts. */
+const GROUPS: RunGroups = Object.fromEntries(GROUP_NAMES.map((name) => [name, null]))
+
 /**
  * Judges the start of SOP `sop`, whose flow is `loaded`, for a new thread that starts with `inherited`, under the
  * agent's and the company's rules at HEAD (`files`) beside the copied session rules (`decideSopStart`): refused 422
@@ -136,7 +141,7 @@ export function judgeStart(
     rules: [...inherited.rules, ...files.rules],
     blocked: broken === undefined ? null : `${broken.path} doesn't load: ${broken.message}`,
   }
-  const decided = decideSopStart({ sop, wraps: ownModuleTools(loaded), employee }, policy)
+  const decided = decideSopStart({ sop, wraps: ownStepCalls(loaded, GROUPS), employee }, policy)
   if (decided.verdict === "refuse") throw new HarnessError(422, "refused", decided.reason)
   if (decided.verdict === "run" || approved(card, sop)) return
   const why = decided.verdict === "ask" ? decided.reason : "it asks"
@@ -145,6 +150,27 @@ export function judgeStart(
     "refused",
     `Not started: starting ${sop} asks @${inherited.person} first (${why}), and they haven't said Yes to this call`,
   )
+}
+
+/** Judges SOP thread `session`'s queued start again as its turn comes, by what `policy` then reads: refused as a fresh
+ *  start of its flow is (`sopAt`, `decideSopStart`). Its start was approved, so no ask rule asks, or refuses, again; a
+ *  rules file that doesn't load refuses it whoever started it, as no card can ask now. */
+export async function judgeQueued(
+  session: SessionRecord,
+  policy: () => Promise<CallPolicy>,
+  { git, log }: { git: CompanyGit; log: (line: string) => void },
+): Promise<void> {
+  const sop = session.sop!.name
+  const pin = await git.pin(session.repo_commit)
+  const head = loadRepo(await git.pin(await git.readHead()))
+  const wraps = ownStepCalls(await sopAt(loadRepo(pin), pin, session.person, sop, { head, log }), GROUPS)
+  const now = await policy()
+  const rules = now.rules.filter((rule) => rule.effect !== "ask")
+  // The employee's start is also its own call, which a deny rule may name.
+  for (const employee of session.start_key === null ? [false] : [false, true]) {
+    const decided = decideSopStart({ sop, wraps, employee }, { ...now, rules })
+    if (decided.verdict === "refuse") throw new HarnessError(422, "refused", decided.reason)
+  }
 }
 
 /** The name the model calls an SOP's start by: the `sop` group's `start`. */

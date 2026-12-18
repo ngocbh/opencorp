@@ -207,7 +207,7 @@ export interface PtyProcess {
   /** The terminal's echo and whole-line flags now: a password read turns echo off and keeps whole lines; a
    *  full-screen program turns both off. Read from the terminal's side; never set from it (that doesn't reach the
    *  program's line discipline). Both read false once the terminal is closed. */
-  modes(): { echo: boolean; canonical: boolean }
+  modes(): { echo: boolean; canonical: boolean; signals: boolean }
   /** The terminal's foreground process group (what `tcgetpgrp` on it says), by the id the office's own processes
    *  see, whatever PID namespace the group runs in; null when it can't be read, the terminal has none, the session
    *  leader's controlling terminal is no longer the one it had at the first read, or the leader has exited. Bun gives
@@ -234,6 +234,7 @@ export interface PtyProcess {
 // termios c_lflag bits: Linux's from <asm-generic/termbits.h>; macOS's from <sys/termios.h> (unverified here).
 const ECHO = process.platform === "darwin" ? 0x8 : 0o10
 const ICANON = process.platform === "darwin" ? 0x100 : 0o2
+const ISIG = process.platform === "darwin" ? 0x80 : 0o1
 /** How long a terminal stays open after its process exits while a descendant still holds it, so its output drains;
  *  then it closes. */
 const DRAIN_MS = 1_000
@@ -288,7 +289,7 @@ export function spawnPty(
     resize: (cols, rows) => terminal.resize(cols, rows),
     modes: () => {
       const flags = terminal.localFlags
-      return { echo: (flags & ECHO) !== 0, canonical: (flags & ICANON) !== 0 }
+      return { echo: (flags & ECHO) !== 0, canonical: (flags & ICANON) !== 0, signals: (flags & ISIG) !== 0 }
     },
     foreground: () => {
       // Set when the leader is reaped: its pid may be another process's after that.

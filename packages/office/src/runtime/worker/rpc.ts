@@ -24,6 +24,7 @@ import {
   tool,
 } from "@ngocbh/yian/tools"
 import { z } from "zod"
+import { fitsSomeCall, type KnownWords } from "../../company/rules.ts"
 import { ABORT_WHYS, type AbortWhy, ToolAborted } from "../../util/aborts.ts"
 import { repr } from "../../util/redact.ts"
 import { ChannelClosed, type Channel, type Frame } from "./channel.ts"
@@ -399,9 +400,9 @@ export function gateHook(
     wraps,
   }: {
     timeoutMs?: number
-    /** For a flow's call, the tool modules' tools the flow's own steps call (`wraps`): null when they can't be read,
-     *  undefined for a call that isn't a flow's. */
-    wraps?: (call: GatedCall) => Promise<readonly ModuleTool[] | null | undefined>
+    /** For a flow's call, what the flow's own steps call (`wraps`), by the words a rule names each by: null when they
+     *  can't be read, undefined for a call that isn't a flow's. */
+    wraps?: (call: GatedCall) => Promise<readonly KnownWords[] | null | undefined>
   } = {},
 ): (call: GatedCall, ctx: GateContext) => Promise<GateDecision> {
   return async (call, ctx) => {
@@ -412,21 +413,15 @@ export function gateHook(
   }
 }
 
-/** A tool module's tool, by its `uses:` alias and export: what a flow's own step calls. */
-export interface ModuleTool {
-  readonly alias: string
-  readonly export: string
-}
+/** The office's `GatedCall`: yian's, and, for a flow's call, what the flow's own steps call, by the words a rule names
+ *  each by (`KnownWords`); null or absent when they couldn't be read. */
+export type OfficeGatedCall = GatedCall & { readonly wraps?: readonly KnownWords[] | null }
 
-/** The office's `GatedCall`: yian's, and, for a flow's call, the module tools the flow calls (`ModuleTool`); null or
- *  absent when they couldn't be read. */
-export type OfficeGatedCall = GatedCall & { readonly wraps?: readonly ModuleTool[] | null }
-
-/** `wraps(call)`, or null when there is none or it fails: what can't be read counts as every module tool. */
+/** `wraps(call)`, or null when there is none or it fails: what can't be read counts as calling everything. */
 async function readWraps(
-  wraps: ((call: GatedCall) => Promise<readonly ModuleTool[] | null | undefined>) | undefined,
+  wraps: ((call: GatedCall) => Promise<readonly KnownWords[] | null | undefined>) | undefined,
   call: GatedCall,
-): Promise<readonly ModuleTool[] | null> {
+): Promise<readonly KnownWords[] | null> {
   try {
     return (await wraps?.(call)) ?? null
   } catch {
@@ -434,21 +429,19 @@ async function readWraps(
   }
 }
 
-/** The most module tools a `gate_call`'s `wraps` holds, and the longest alias or export: past them it is unread. */
+/** The most calls a `gate_call`'s `wraps` holds, and the longest word of one: past them it is unread. */
 const MAX_WRAPS = 1000
-const MAX_WRAP_NAME = 256
+const MAX_WRAP_WORD = 256
 
-/** A `gate_call` request's `wraps`: the module tools, or null for one that is null, malformed or too big. */
-function wrapsOf(raw: unknown): readonly ModuleTool[] | null {
+/** A `gate_call` request's `wraps`: the words of what the flow's steps call, or null for one that is null, malformed,
+ *  too big, or holds words no call has. */
+function wrapsOf(raw: unknown): readonly KnownWords[] | null {
   if (!Array.isArray(raw) || raw.length > MAX_WRAPS) return null
-  const name = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= MAX_WRAP_NAME
-  const tools: ModuleTool[] = []
-  for (const item of raw) {
-    const fields = isPlainObject(item) ? item : {}
-    if (!name(fields.alias) || !name(fields.export)) return null
-    tools.push({ alias: fields.alias as string, export: fields.export as string })
-  }
-  return tools
+  const isWord = (word: unknown) =>
+    word === null || (typeof word === "string" && /^\S+$/u.test(word) && word.length <= MAX_WRAP_WORD)
+  const isCall = (words: unknown) =>
+    Array.isArray(words) && words.length > 0 && words.every(isWord) && fitsSomeCall(words)
+  return raw.every(isCall) ? raw : null
 }
 
 /** `call` in the wire's field names. */
@@ -959,7 +952,7 @@ function requestArgs(kind: RequestType, frame: Frame): RequestArgs {
     }
     case "gate_call": {
       const call = gatedCall(need("call", isPlainObject))
-      // A flow's call names the module tools it calls; with none sent, they count as unread.
+      // A flow's call names what its own steps call; with nothing sent, they count as unread.
       return { kind, call: call.source.kind === "flow" ? { ...call, wraps: wrapsOf(frame.wraps) } : call }
     }
     default:

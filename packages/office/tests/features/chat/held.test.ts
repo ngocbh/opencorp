@@ -4,7 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { type HarnessError, notWaiting } from "../../../src/runtime/sessions/state.ts"
-import { nothingHeld, readHeld, writeHeld } from "../../../src/features/chat/moves.ts"
+import { nothingHeld, readHeld, readNotesHeld, writeHeld } from "../../../src/features/chat/moves.ts"
 import type { SessionActor } from "../../../src/features/chat/session_actor.ts"
 import { heldId } from "../../../src/features/chat/transcript.ts"
 import { isLive } from "../../../src/features/questions/side.ts"
@@ -127,11 +127,58 @@ function recorded(h: HarnessOffice, sid: string, sends: [key: string, text: stri
   })
 }
 
-test("a record from before others than held fresh runs were in it still loads, its run as a held one", () => {
+test.each([
+  ["before others than held fresh runs were in it", {}],
+  ["when it said whether its run had read some", { rest: false }],
+])("a record from %s still loads, its run as a held one", (_, more) => {
   const folder = tempDir()
-  fs.writeFileSync(path.join(folder, "held.json"), JSON.stringify({ sends: [], seed: { run_id: "b", from: "a" } }))
-  const seed = { run_id: "b", from: "a", hold: true, cut: "keep", rest: false, esc: false } as const
+  const old = { sends: [], seed: { run_id: "b", from: "a", ...more } }
+  fs.writeFileSync(path.join(folder, "held.json"), JSON.stringify(old))
+  const seed = { run_id: "b", from: "a", hold: true, cut: "keep", esc: false } as const
   expect(readHeld(folder)).toEqual({ ...nothingHeld(), seed })
+})
+
+test.each([
+  ["goes to it at the next start", false],
+  ["waits for the next message since an Esc", true],
+])("a recorded message still on its way to a chat's run as the office stopped %s", async (_, stopped) => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Hi." }, { content: "Here." }, { content: "More." })
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { id } = await h.harness.startSession("minh", h.folder)
+  const rests = () => waitFor(() => status(h, id) === "idle" && !running(h.registry, id), { what: "the chat to rest" })
+  await h.harness.prompt(id, "hi")
+  await waitFor(() => fake.requests().length === 1, { what: "the first reply" })
+  await rests()
+  await h.reopen()
+  recorded(h, id, [["sent:1", "rome", CEO]])
+  if (stopped) {
+    // The run's worker stands still, so it takes neither the message nor the Esc before the office stops.
+    const spawn = h.registry.spawn.bind(h.registry)
+    h.registry.spawn = async (...args) => {
+      const worker = await spawn(...args)
+      process.kill(-worker.pgid, "SIGSTOP")
+      return worker
+    }
+    await h.harness.restore()
+    const esc = h.harness.interrupt(id, { by: CEO }).catch(() => {})
+    await waitFor(() => readNotesHeld(h.office.paths.sessionDir(id)), { what: "the Esc" })
+    process.kill(-h.registry.get(id)!.pgid, "SIGKILL")
+    await h.reopen()
+    await esc
+  }
+  await h.harness.restore()
+  if (stopped) {
+    await Bun.sleep(300)
+    expect([fake.requests().length, (await waiting(h, id)).map(({ text }) => text)]).toEqual([1, ["rome"]])
+    await h.harness.prompt(id, "go on")
+  }
+  await waitFor(() => fake.requests().length > 1, { what: "its reply" })
+  await rests()
+  const all = ["rome", ...(stopped ? ["go on"] : [])]
+  expect(times(JSON.stringify(fake.requests().at(-1)!.messages), all)).toEqual(all.map(() => 1))
+  expect((await sent(h, id)).map(([text]) => text)).toEqual(all)
+  expect(readHeld(h.office.paths.sessionDir(id))).toEqual(nothingHeld())
 })
 
 test("a message that can't be recorded is refused, and never sent", async () => {
@@ -281,6 +328,18 @@ test("a message its fresh run took as a worker died, before the office heard, sh
     unread: false,
     parts: [{ text: "rome" }],
   })
+})
+
+test("an Esc over the cap doesn't keep what waits there from the reply a raise starts, after an office restart too", async () => {
+  const { fake, h, id, asked } = await heldFor("a failed reply")
+  await h.harness.prompt(id, "rome")
+  await h.harness.prompt(id, "oslo")
+  await h.harness.interrupt(id, { by: CEO })
+  await h.reopen()
+  await h.harness.restore()
+  expect((await waiting(h, id)).map(({ text }) => text)).toEqual(["rome", "oslo"])
+  expect(times(await raised(h, fake, id, asked), ["rome", "oslo"])).toEqual([1, 1])
+  expect(await waiting(h, id)).toEqual([])
 })
 
 test("messages an earlier office recorded at one time show under an id each, which taking one back leaves the rest", async () => {
