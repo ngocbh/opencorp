@@ -1096,18 +1096,15 @@ test("a clean host list of public names lints with no finding", async () => {
   expect(await lint(loadRepo(root))).toEqual([])
 })
 
-test("asking about unlisted hosts warns once that it covers the terminal alone, for a person who uses Codex or Claude Code", async () => {
+test("asking about unlisted hosts warns that Codex doesn't, for a person who uses it", async () => {
   const found = async (tools: string[], network: unknown) => {
     const root = makeCompany({ "people/minh/person.yaml": person("minh", { tools, harness_policy: { network } }) })
     return (await withCode(root, "person.network_ask")).map((i) => [i.severity, i.message])
   }
-  const covers = (who: string) => [
-    ["warning", `ask: true covers only @minh's terminal: ${who} will refuse a host that isn't listed without asking`],
-  ]
-  expect(await found(["codex"], { ask: true })).toEqual(covers("Codex"))
-  expect(await found(["claude"], { hosts: ["a.example.com"], ask: true })).toEqual(covers("Claude Code"))
-  expect(await found(["codex", "claude"], { ask: true })).toEqual(covers("Codex and Claude Code"))
-  expect(await found(["yian"], { ask: true })).toEqual([])
+  const warned = [["warning", "ask: true doesn't cover @minh's Codex, which refuses a host that isn't listed without asking"]]
+  expect(await found(["codex"], { ask: true })).toEqual(warned)
+  expect(await found(["codex", "claude"], { hosts: ["a.example.com"], ask: true })).toEqual(warned)
+  expect(await found(["yian", "claude"], { ask: true })).toEqual([])
   expect(await found(["codex", "claude"], { hosts: ["a.example.com"] })).toEqual([])
 })
 
