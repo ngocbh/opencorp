@@ -379,6 +379,7 @@ test("a rebind to another kind of login is not resumed, saying why, after its de
     run_id: "r1",
     error_type: "RebindRefused",
     rebind_refused: "rebind.provider",
+    at_work: ["reply"],
   })
   // Applied offline first, as yian answers it: this flow has no such inbox.
   expect(rec.replies).toEqual([{ type: "deliver_reply", id: "i1", refused: "unknown_inbox" }])

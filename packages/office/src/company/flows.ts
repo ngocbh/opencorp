@@ -76,20 +76,22 @@ export function readFault(error: unknown): boolean {
  *
  * `modules`, when given, gets each tool module a loaded flow's `uses:` names, and each one Yian says its steps and
  * agents reach, in it and its child flow files, under the alias each file gives it (`UsedModule`), for lint;
- * `unread`, each `uses:` entry the office can't read as a path, and each flow whose modules Yian can't list.
+ * `unread`, each `uses:` entry the office can't read as a path, and each flow whose modules Yian can't list; `files`,
+ * the path from `root` of each flow file the load came to, this one's first, also when it then fails.
  * `memoryTypes`, the host's memory classes, which the flow and each child load with (`loadFlow`'s `memoryTypes`).
  */
 export async function loadConfined(
   root: string,
   file: string,
-  { modules, unread, memoryTypes = [] }: {
+  { modules, unread, files, memoryTypes = [] }: {
     modules?: UsedModule[]
     unread?: UnreadUse[]
+    files?: string[]
     memoryTypes?: readonly MemoryClass[]
   } = {},
 ): Promise<ComposedFlow> {
   try {
-    const found = { modules: modules ?? [], unread: unread ?? [] }
+    const found = { modules: modules ?? [], unread: unread ?? [], files: files ?? [] }
     return await load(resolvePath(root), file, new Set(), new Map(), found, memoryTypes)
   } catch (error) {
     if (!(error instanceof LoadError)) throw error
@@ -351,7 +353,7 @@ function declaresSystemPaths(doc: unknown): boolean {
  * @throws {RangeError} When it is missing, can't be opened, isn't a regular file or is over `MAX_FLOW_FILE`
  *   bytes.
  */
-function readFlowBytes(resolved: string, shown: string): Buffer {
+export function readFlowBytes(resolved: string, shown: string): Buffer {
   return readCapped(resolved, shown, MAX_FLOW_FILE, `the ${LIMIT} flow size limit`)
 }
 
@@ -433,7 +435,7 @@ async function load(
   file: string,
   loading: ReadonlySet<string>,
   loaded: Map<string, ComposedFlow>,
-  found: { modules: UsedModule[]; unread: UnreadUse[] },
+  found: { modules: UsedModule[]; unread: UnreadUse[]; files: string[] },
   memoryTypes: readonly MemoryClass[],
 ): Promise<ComposedFlow> {
   // Resolved paths are compared, so /var -> /private/var on macOS and symlinked roots work.
@@ -443,6 +445,7 @@ async function load(
   if (loading.has(resolved)) throw new RangeError(`flow-reference cycle at ${shown}`)
   const cached = loaded.get(resolved)
   if (cached !== undefined) return cached
+  found.files.push(shown)
   const text = new TextDecoder("utf-8", { fatal: true }).decode(readFlowBytes(resolved, shown))
   const doc = readShape(text)
   if (doc !== undefined) {

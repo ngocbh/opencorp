@@ -6,7 +6,9 @@ import { expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test
 import {
   args,
   bootTime,
+  currentFolder,
   groupMembers,
+  ignoresSigint,
   inOfficeGroup,
   isDaemonLine,
   killGroup,
@@ -153,6 +155,28 @@ test("processInfo reads a process's group, program, start and state, and a stop 
   await g.exited
   expect(processInfo(g.pid)).toBeNull()
   for (const id of [0, 1, -1, 1.5, NaN, 2 ** 31]) expect(processInfo(id)).toBeNull()
+})
+
+test.skipIf(process.platform !== "linux")("ignoresSigint tells ignoring it from handling it", async () => {
+  for (const [trap, ignores] of [["''", true], [":", false], ["-", false]] as const) {
+    const child = Bun.spawn(["/bin/sh", "-c", `trap ${trap} INT; echo set; read x`], { stdin: "pipe", stdout: "pipe" })
+    await child.stdout.getReader().read()
+    expect(ignoresSigint(child.pid)).toBe(ignores)
+    child.kill()
+    await child.exited
+  }
+  for (const id of [0, -1, NaN, 2 ** 31]) expect(ignoresSigint(id)).toBe(false)
+})
+
+test.skipIf(process.platform !== "linux")("currentFolder follows a process's cd, and is null for a folder or process that is gone", async () => {
+  const dir = path.join(tempDir(), "a é")
+  fs.mkdirSync(dir)
+  const g = startGroup(`cd '${dir}'; echo there; exec /bin/sleep 61`)
+  await g.line()
+  expect(Buffer.from(currentFolder(g.pid)!, "latin1").toString("utf8")).toBe(fs.realpathSync(dir))
+  fs.rmdirSync(dir)
+  expect(currentFolder(g.pid)).toBeNull()
+  for (const id of [0, -1, NaN, 2 ** 31]) expect(currentFolder(id)).toBeNull()
 })
 
 test.skipIf(process.platform !== "linux")("processInfo reads a proc dir's stat, its comm holding a space and a paren", () => {

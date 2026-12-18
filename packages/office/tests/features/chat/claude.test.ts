@@ -16,7 +16,7 @@ import type { FakeClaudeScript } from "../../../src/testing/fake_claude.ts"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import { waitFor } from "../../helpers.ts"
-import { fakeLlm, makeHarness, resave, running } from "./helpers.ts"
+import { fakeLlm, makeHarness, running } from "./helpers.ts"
 import type { SessionRecord } from "../../../src/runtime/store/store.ts"
 import { type Claude, allGone, chatOf, makeClaude, reopened } from "../claude/helpers.ts"
 
@@ -330,15 +330,13 @@ const sentToClaude = (h: Awaited<ReturnType<typeof shownImage>>["h"]) =>
 
 test("the employee sends Claude Code an image the owner sent the chat, by its label's id, after a fresh run too", async () => {
   const start = { name: "claude_start", arguments: { message: "What is this?", images: [SHOT_ID], wait: 30 } }
-  const { fake, h, s } = await shownImage({ tool_calls: [start] }, { content: "Claude Code saw a red dot." })
-  // Saved again with a key: another kind of login, which its run can't move to. The turn that finds it is lost, and
-  // the chat goes on in a fresh run.
-  await resave(h, fake, "office", "gpt-4o")
-  await h.harness.prompt(s.id, "Ask Claude Code what it is.", { by: "ngocbh" })
+  const { fake, h, s } = await shownImage({ error: 400 }, { tool_calls: [start] }, { content: "Claude Code saw a red dot." })
+  // This reply fails, and the chat goes on in a fresh run.
+  await h.harness.prompt(s.id, "Look closer.", { by: "ngocbh" })
   const rests = () => h.store.getSession(s.id)?.status === "idle" && !running(h.registry, s.id)
   await waitFor(() => h.store.getSession(s.id)!.run_ids.length === 2 && rests(), { what: "the fresh run" })
   await h.harness.prompt(s.id, "Ask Claude Code what it is.", { by: "ngocbh" })
-  await waitFor(() => fake.requests().length === 3, { what: "the reply to the tool's" })
+  await waitFor(() => fake.requests().length === 4, { what: "the reply to the tool's" })
   expect(h.store.getSession(s.id)!.run_ids).toHaveLength(2)
   expect(sentToClaude(h)).toEqual([
     [

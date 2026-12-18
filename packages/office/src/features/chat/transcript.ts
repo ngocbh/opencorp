@@ -20,7 +20,7 @@ import { INTERRUPTED_TEXT } from "../../tools/codex/translate.ts"
 import { CHUNK, HUGE_LINE } from "../../runtime/runs/reader.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { MAIN_CHAT } from "../../company/chat_flow.ts"
-import { isKept, keptKey, noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
+import { endOnce, isKept, keptKey, noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
 import { writtenText } from "./images.ts"
 import { type Held, type HeldSend, nothingHeld } from "./moves.ts"
 
@@ -115,8 +115,8 @@ interface Fold {
   /** The sends an accepted take or a reply's steer read, by seq, each to the seq of the record that read it: the take's
    *  commit, or the steer's step. */
   read: Map<number, number>
-  /** The keys of every send to the chat's inbox or its queue that was sent under one. */
-  keys: Set<string>
+  /** The key of every send to the chat's inbox or its queue that was sent under one, each with the send's seq. */
+  keys: Map<string, number>
   /** The sends a withdraw took back, by seq: whether each had gone to the queue, and who sent it. */
   withdrawn: Map<number, { queued: boolean; by: string | null }>
   /** Take commits no success has accepted yet: the send seqs each consumed, by commit seq. */
@@ -149,7 +149,7 @@ function emptyFold(from: Rest | null = null): Fold {
   return {
     sends: new Map(),
     read: new Map(),
-    keys: new Set(),
+    keys: new Map(),
     withdrawn: new Map(),
     takes: new Map(),
     items: [],
@@ -203,6 +203,14 @@ function safeRunId(runId: string): boolean {
 /** A message's id: its run and the seq of the record that opens it, the seq padded so ids sort in log order. */
 export function messageId(runId: string, seq: number): string {
   return `${runId}:${String(seq).padStart(12, "0")}`
+}
+
+/** `messages` without those their senders took back while they waited for the fresh run that `held` says is still to
+ *  get them (`Held.seed`'s `without`): the log they are in can't say so. */
+export function leftIn(messages: readonly Message[], { seed, left }: Pick<Held, "seed" | "left">): Message[] {
+  const runs = seed === null ? left : [...left, seed]
+  const out = new Set(runs.flatMap(({ from, without = [] }) => without.map((seq) => messageId(from, seq))))
+  return messages.filter(({ id }) => !out.has(id))
 }
 
 /** The seq in the id of a message of the run `runId` (`messageId`), or null for an id of no message of that run. */
@@ -438,6 +446,14 @@ export class Transcript {
     return this.read(runId).some((segment) => segment.keys.has(key))
   }
 
+  /** Whether a turn of the run `runId` has read the send under `key`, read on from its log: as it was sent, or as the
+   *  run answers it again (`keptKey`). */
+  hasRead(runId: string, key: string): boolean {
+    const read = safeRunId(runId) ? this.read(runId) : []
+    const seqs = read.flatMap(({ keys }) => [keys.get(key), keys.get(keptKey(key))])
+    return seqs.some((seq) => seq !== undefined && readIn(read, seq))
+  }
+
   /** What became of the sends to the run `runId`'s chat inbox and queue, read on from its log: `none` ever came, one
    *  still waits `unread`, or each was `read` or taken back. */
   sends(runId: string): "none" | "unread" | "read" {
@@ -482,22 +498,25 @@ export class Transcript {
    * `messages` of session `sessionId`, a chat that ended, `why`, with each person's message the last of its runs
    * `runIds` never read shown as never sent (`markUnsent`): those still unread, and, read from its log, those the cost
    * cap's cut took back that never went back (`neverSentBack`), but none that `held` records or says was deleted, then
-   * those of `held`, which waited for a held fresh run and none of `runIds` has (`waiting`). A `newest` read (the whole
-   * transcript, or its newest page) ends with them all, in the order sent; an older page gets none of the log's or
-   * `held`. So what shows needs nothing but the logs and the session's record, whatever became of the run's hard stop.
-   * A log that can't be read adds none, logged.
+   * those that never reached it (`unmoved`), and those of `held`, which waited for a held fresh run and none of
+   * `runIds` has (`waiting`). A `newest` read (the whole transcript, or its newest page) ends with them all, in the
+   * order sent; an older page gets none of the log's or `held`. So what shows needs nothing but the logs and the
+   * session's record, whatever became of the run's hard stop. A log that can't be read adds none, logged.
    */
   unsent(
     sessionId: string,
     runIds: readonly string[],
     messages: readonly Message[],
     why: string,
-    { newest = true, held = nothingHeld() }: { newest?: boolean; held?: Pick<Held, "sends" | "deleted"> } = {},
+    { newest = true, held = nothingHeld() }: { newest?: boolean; held?: Omit<Held, "ended" | "raised"> } = {},
   ): Message[] {
     const runId = runIds.at(-1)!
     const shown = markUnsent(messages, runId, why)
     if (!newest) return shown
-    const waited = this.waiting(sessionId, runIds, held.sends).map((message) => neverSent(message, why))
+    const waited = [
+      ...this.unmoved(sessionId, runIds, held),
+      ...this.waiting(sessionId, runIds, held.sends),
+    ].map((m) => (m.instrument == null ? neverSent(m, why) : m))
     const recorded = new Set([...held.sends.map(({ key }) => key), ...held.deleted])
     const log = path.join(this.runs, runId, "log.jsonl")
     if (!safeRunId(runId) || !fs.existsSync(log)) return [...shown, ...waited]
@@ -521,9 +540,35 @@ export class Transcript {
     return [...shown.slice(0, tail), ...never, ...waited]
   }
 
-  /** The people's messages of `held` (`Held.sends`), recorded for a fresh run of session `sessionId`'s chat, that none
-   *  of its runs `runIds` has, by their keys in the logs from the run each waited behind on, unread, in the order
-   *  sent. A log that can't be read has none, logged. */
+  /** The messages of session `sessionId`'s chat still to move to its fresh run (`seed`), unread where they are, in the
+   *  run it takes over from, in the order sent: those that the last of `runIds`, the runs its transcript shows, doesn't
+   *  have, by their keys. That is the fresh run, or, before that one has a log, one before it that died before it read
+   *  any. None when `runIds` ends with the run they are in, which then shows them itself, or the fresh run has all (no
+   *  `seed`). Ahead of them come those each run of `left` lacks, the same way. */
+  unmoved(sessionId: string, runIds: readonly string[], { seed, left }: Pick<Held, "seed" | "left">): Message[] {
+    const until = (run: string) => runIds.slice(0, runIds.indexOf(run) + 1)
+    const rest = left.flatMap((run) => this.lacking(sessionId, until(run.run_id), run))
+    return [...rest, ...this.lacking(sessionId, runIds, seed)]
+  }
+
+  /** What `unmoved` shows for one fresh run. */
+  private lacking(sessionId: string, runIds: readonly string[], seed: Held["seed"]): Message[] {
+    const last = runIds.at(-1)
+    if (seed === null || last === undefined || last === seed.from || !runIds.includes(seed.from)) return []
+    if (!safeRunId(seed.from) || !safeRunId(last)) return []
+    // A background call's note may have moved as its quiet one, under another key.
+    const has = new Set(this.read(last).flatMap(({ keys }) => [...keys.keys()].map(endOnce)))
+    const read = this.read(seed.from)
+    return read.flatMap(({ sends }) =>
+      [...sends.values()]
+        .filter(({ seq, key }) => !readIn(read, seq) && !(key != null && has.has(endOnce(key))))
+        .map((send) => userMessage(sessionId, seed.from, send, true, this.runs)),
+    )
+  }
+
+  /** The messages of `held` (`Held.sends`), recorded for a run of session `sessionId`'s chat, that none of its runs
+   *  `runIds` has, by their keys in the logs from the run each waited behind on, unread, in the order sent. A log that
+   *  can't be read has none, logged. */
   waiting(sessionId: string, runIds: readonly string[], held: readonly HeldSend[]): Message[] {
     const has = (id: string, key: string) => {
       try {
@@ -538,6 +583,16 @@ export class Transcript {
       const since = Math.max(0, runIds.indexOf(heldRun(send)))
       return message === null || runIds.slice(since).some((id) => has(id, send.key)) ? [] : [message]
     })
+  }
+
+  /** The ids of the messages of the runs `runIds` that are copies of the one sent to the run `runId` at `seq`, by its
+   *  key. */
+  copies(runIds: readonly string[], runId: string, seq: number): string[] {
+    const key = runIds.length === 0 ? null : sendIn(this.covering(runId, seq), seq)?.key
+    if (key == null) return []
+    const same = (send: Send) => send.key != null && endOnce(send.key) === endOnce(key)
+    const sent = (id: string) => this.read(id).flatMap(({ sends }) => [...sends.values()].filter(same))
+    return runIds.flatMap((id) => sent(id).map((send) => messageId(id, send.seq)))
   }
 
   /** The user message of the send at `seq` of the run `runId` (session `sessionId`'s), unread or not as its log says;
@@ -1087,7 +1142,7 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
   if (kind === "pool_commit" && record instanceof PoolCommitRecord) {
     const queued = record.key === `${record.nodeId}.${queue}`
     if (record.value !== null && (queued || record.key === `${record.nodeId}.${inbox}`)) {
-      if (record.sendKey !== null) state.keys.add(keep(state, record.sendKey))
+      if (record.sendKey !== null) state.keys.set(keep(state, record.sendKey), seq)
       let message: RunMessage | null
       try {
         message = shownMessage(checkMessage(TypedValue.fromWire(record.value).toObject()), record.sendKey)
@@ -1368,12 +1423,12 @@ export function heldId(send: HeldSend): string {
 }
 
 /** Recorded message `send` of session `sessionId`, unread where it waits, with its images in its run's folder under
- *  `runs`; null for one no person sent, or an action alone. */
+ *  `runs`; null for one the chat doesn't show (`shownMessage`). */
 export function heldMessage(sessionId: string, send: HeldSend, runs: string): Message | null {
-  const { at, inbox, key, by } = send
-  const message = send.event as RunMessage
-  if (by?.kind !== "user" || shownMessage(message, key) === null) return null
-  const waits: Send = { seq: heldSeq(send), at, message, key, by: by.name, queued: inbox === MAIN_CHAT.queue }
+  const { at, inbox, key } = send
+  const message = shownMessage(send.event as RunMessage, key)
+  if (message === null) return null
+  const waits: Send = { seq: heldSeq(send), at, message, key, queued: inbox === MAIN_CHAT.queue }
   return userMessage(sessionId, heldRun(send), waits, true, runs)
 }
 
@@ -1543,6 +1598,20 @@ export function sendUnder(log: string, key: string): { seq: number; files: unkno
     return { seq, files: parts.flatMap((part) => (part.type === "media" ? [part.file] : [])) }
   }
   return null
+}
+
+/** Whether the chat run logged at `log` started on a `/model` choice that names its connection's provider, as it does
+ *  when its flow takes one. False when the log can't be read. */
+export function startNamesProvider(log: string): boolean {
+  try {
+    for (const { envelope } of iterRunRecords(log, { kinds: ["pool_commit"] })) {
+      const { record } = envelope
+      if (!(record instanceof PoolCommitRecord) || record.key !== "__start__" || record.value === null) continue
+      const { model } = TypedValue.fromWire(record.value).toObject() as { model?: { provider?: unknown } | null }
+      return typeof model?.provider === "string"
+    }
+  } catch {}
+  return false
 }
 
 /** A turn of a chat's conversation: its messages (without the reply, for one the run itself answered), and whether a

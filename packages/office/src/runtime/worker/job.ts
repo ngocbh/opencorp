@@ -137,14 +137,16 @@ export const SignersFrame = z.strictObject({ type: z.literal("signers"), labels:
 /** The run of the same session a fresh `chat` run replaces: its log, the env that run had, whether to cancel it,
  *  whether to `hold` what it never read (the chat is over its cost cap): the fresh run gets it only once it rests at
  *  its turn, so the next advance answers it; and what becomes of the messages of a turn `cut` off with it: the fresh
- *  run answers them by itself (it couldn't go on, though nothing failed), keeps them in its history, or drops them. Of
- *  a run that failed, its log decides in its place (`readSeed`). */
+ *  run answers them by itself (it couldn't go on, though nothing failed), each once, or `again` when the turn's reply
+ *  never started; keeps them in its history; or drops them. Of a run that failed, its log decides in its place
+ *  (`readSeed`). None of the sends whose seqs `without` lists goes to it: their senders took them back. */
 export const Seed = z.strictObject({
   log: absolute,
   env: z.record(z.string(), z.string()),
   cancel: z.boolean(),
   hold: z.boolean(),
-  cut: z.enum(["answer", "keep", "drop"]),
+  cut: z.enum(["answer", "again", "keep", "drop"]),
+  without: z.array(z.number().int().positive()).optional(),
 })
 export type Seed = z.output<typeof Seed>
 
@@ -154,7 +156,7 @@ export type Seed = z.output<typeof Seed>
 export const MESSAGE_MOVED = "message_moved"
 
 /** The event a worker sends once the fresh run's log has all it was to carry from the replaced one, its start (the
- *  history) and each moved message, with no data. */
+ *  history) and each moved message; its data says whether the replaced run's cancel failed (`uncancelled`). */
 export const SEED_GIVEN = "seed_given"
 
 /**

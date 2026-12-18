@@ -8,7 +8,9 @@ import { OFFICE, type RemoveRuleRequest, type RuleFileError } from "@opencorp/pr
 import { oversees } from "../../company/access.ts"
 import { CompanyRepoBusy, type CompanyGit } from "../../company/git.ts"
 import { type CompanyRepo, loadRepo } from "../../company/loader.ts"
-import { addRules, readRules, removeRule, type Rule as SavedRule, RulesRefused } from "../../company/rules.ts"
+import {
+  addRules, readRules, removeRule, type Rule as SavedRule, RulesRefused, UNREADABLE,
+} from "../../company/rules.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { type CapPrices, type Connections, runsOnSubscription } from "../../models/connections.ts"
 import { type ChargedCall, callUsd } from "../../models/cost.ts"
@@ -16,7 +18,7 @@ import { ProviderError } from "../../models/provider.ts"
 import {
   Check, type CheckRecord, type CheckRunner, type CheckWorkers, inWorker,
 } from "../../runtime/permissions/classifier.ts"
-import type { CallPolicy, ToolCall } from "../../runtime/permissions/gate.ts"
+import { type CallPolicy, cardDenied, type ToolCall } from "../../runtime/permissions/gate.ts"
 import { type Mode, type Permissions, type Rule, RuleBook, type Where } from "../../runtime/permissions/policy.ts"
 import { holdApproval, readAnswer } from "../../runtime/questions/approval.ts"
 import type { OnQuestion } from "../../runtime/questions/ask.ts"
@@ -74,10 +76,12 @@ export interface ApprovalHost {
  * on the office's connection, cards held through the run's `onQuestion`, and what an answer to a card does.
  *
  * The agent's rules (`people/<handle>/rules.yaml`) and the company's (`rules.yaml`) are read at the company repo's
- * HEAD when a run's permissions are built and again after each change this session commits, and kept, so a committed
- * hand edit applies from the session's next run. Deny wins, then ask, then allow, whichever source a rule comes from.
+ * HEAD before each decision (of a call, a held one, or a card's Yes), and kept while HEAD stays, so a committed edit, by
+ * hand too, applies from the next call; one that runs already isn't stopped. Deny wins, then ask, then allow, whichever
+ * source a rule comes from.
  * While either file exists but doesn't load, every action of the session asks (dontAsk refuses it), its card offering
- * no rule, until a commit fixes it; deny rules from the rest still refuse first.
+ * no rule, until a commit fixes it; deny rules from the rest still refuse first. One whose read failed keeps the rules
+ * last read of it too, and is read again at the next decision.
  *
  * One check per session, so the same command in the session is judged once. Each check runs as a `classify` worker
  * job on the office's connection, resolved again for each check; its run log, which holds its verdict, goes to the
@@ -111,10 +115,10 @@ export class ChatApprovals {
   readonly #log: (line: string) => void
   /** The agent's and the company's rules as last read at HEAD, and the files that didn't load; null until read. */
   #files: { rules: SavedRule[]; errors: RuleFileError[] } | null = null
-  /** The commit `#files` were read at, so a run's build reads them again only once HEAD moved. */
+  /** The commit `#files` were read at, so they are read again only once HEAD moved; null when a read of it failed. */
   #readAt: string | null = null
   /** How many reads of the files have started, and which one `#files` holds: an older read that ends late never
-   *  replaces a newer one. */
+   *  replaces a newer one, so a call made after a commit is never decided by the rules before it. */
   #reads = 0
   #applied = 0
   /** Why each session rule an "always" couldn't save to the agent's file stays in the session, by `ruleKey`. */
@@ -181,6 +185,7 @@ export class ChatApprovals {
     this.#gate = new CallGate({
       liveRun: () => host.liveRun(),
       policy: () => this.#policy(),
+      reload: () => this.reload(),
       judge: (input, signal) => this.#check.judge(input, signal),
       post: (label, job) => host.post(label, job),
       settle: (when) => host.settle(when),
@@ -192,6 +197,7 @@ export class ChatApprovals {
       released: (runId, callId) => host.released(runId, callId),
       secretValues: (runId) => host.secretValues(runId),
       remember: (card) => this.remember(card),
+      denied: (card) => this.denied(card),
       asking: (call) => this.#asking(call),
       cards: {
         byCall: (callId) => this.#store.getQuestionByCall(callId),
@@ -228,17 +234,19 @@ export class ChatApprovals {
       this.#applied = Math.max(this.#applied, n)
       return
     }
-    const read = await readRules(this.#git, this.#handle, head ?? "HEAD")
+    const { rules, errors } = await readRules(this.#git, this.#handle, head ?? "HEAD")
     if (n < this.#applied) return
-    this.#files = read
-    this.#readAt = head
+    const unread = errors.filter((file) => file.message === UNREADABLE)
+    const kept = this.#files?.rules.filter((rule) => unread.some((file) => file.source === rule.source)) ?? []
+    this.#files = { rules: [...rules, ...kept], errors }
+    this.#readAt = unread.length === 0 ? head : null
     this.#applied = n
   }
 
   /** The session's rules, the agent's and the company's, each with its source, and the rules files that don't load,
-   *  as the session decides by them now (read first if they weren't yet). */
+   *  as the session decides by them now (read again first). */
   async list(): Promise<{ rules: SavedRule[]; errors: RuleFileError[] }> {
-    if (this.#files === null) await this.reload()
+    await this.reload()
     const own = this.book.list().map((r): SavedRule => ({
       ...r, source: "session", by: null, at: null, note: this.#unsaved.get(ruleKey(r)) ?? null,
     }))
@@ -304,8 +312,7 @@ export class ChatApprovals {
   #blocked(): string | null {
     // Never decided before a read; were it, no file's deny rules would be known yet.
     if (this.#files === null) return "the rules files haven't been read yet"
-    const [first] = this.#files.errors
-    return first === undefined ? null : `${first.path} doesn't load: ${first.message}`
+    return this.#files.errors.map((file) => `${file.path} doesn't load: ${file.message}`).join("; ") || null
   }
 
   /** Whether a check on a held call runs now: the session reads busy. */
@@ -318,7 +325,7 @@ export class ChatApprovals {
     this.#gate.stop()
   }
 
-  /** The gate's decision on tool call `call` of run `runId` (`CallGate.gate`). */
+  /** The gate's decision on tool call `call` of run `runId` (`CallGate.gate`), by the rules as last read (`reload`). */
   gate(runId: string, call: OfficeGatedCall): GateDecision {
     return this.#gate.gate(runId, call)
   }
@@ -356,6 +363,21 @@ export class ChatApprovals {
   /** A switch to `dontAsk` refuses every open card of the run (`CallGate.refuseOpen`). */
   refuseOpen(): Promise<void> {
     return this.#gate.refuseOpen()
+  }
+
+  /** Why the rules refuse the call of approval card `card` by now, whatever Yes it is answered with (`cardDenied`), the
+   *  chat told; null when they don't, or for a No. */
+  async denied(card: QuestionRecord): Promise<string | null> {
+    if (["no", "interrupted"].includes(readAnswer(card).answer)) return null
+    const refusal = cardDenied(card.approval!, await this.policyNow())
+    if (refusal !== null) this.#host.notice(`A Yes doesn't outrank the rules. ${refusal}`)
+    return refusal
+  }
+
+  /** What the session decides by as the rules files stand at HEAD now. */
+  async policyNow(): Promise<CallPolicy> {
+    await this.reload()
+    return this.#policy()
   }
 
   /** What the gate decides by now: the session's mode, its rules and why every call asks, if one does. */

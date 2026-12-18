@@ -50,7 +50,7 @@ test.skipIf(!sandboxAvailable())("a sandboxed shell on a terminal reads a passwo
   ])
   await t.shows("pw: ")
   await waitFor(() => !t.pty.modes().echo, { timeout: 2_000, what: "echo off" })
-  expect(t.pty.modes()).toEqual({ echo: false, canonical: true })
+  expect(t.pty.modes()).toEqual({ echo: false, canonical: true, signals: true })
   t.pty.write("s3cret\n")
   await t.shows("got=s3cret")
   expect(await t.pty.exited).toBe(0)

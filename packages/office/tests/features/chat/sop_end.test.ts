@@ -10,7 +10,6 @@ import { now, OFFICE, Session, SOP_RESULT_BYTES } from "@opencorp/protocol"
 import {
   cutResult,
   endAuthor,
-  endKey,
   endMessage,
   outputText,
   RESULT_CUT,
@@ -22,6 +21,7 @@ import { PERSON_REMOVED, STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
 import type { DeliveryBy } from "../../../src/runtime/worker/job.ts"
+import { endKey } from "../../../src/runtime/worker/sop_ends.ts"
 import { git, person, REVIEW_SOP, TASK_SOP } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"

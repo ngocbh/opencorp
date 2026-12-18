@@ -44,11 +44,11 @@ import {
 } from "@ngocbh/yian/llm_clients"
 import { loadSkills, type Skill } from "@ngocbh/yian/skills"
 import { isKept } from "./background_notes.ts"
-import { cancelReplaced, readSeed, START } from "./history.ts"
+import { cancelReplaced, readSeed } from "./history.ts"
 import { MAIN_CHAT } from "../../company/chat_flow.ts"
 import { loadConfined } from "../../company/flows.ts"
 import { type Channel, ChannelClosed, type Frame, FrameTooLarge, fdChannel } from "./channel.ts"
-import { flowModuleTools } from "./wraps.ts"
+import { flowStepCalls } from "./wraps.ts"
 import {
   Delivery,
   type DeliveryBy,
@@ -75,6 +75,7 @@ import {
   Rpc,
   SIGN_IN_UNUSABLE,
 } from "./rpc.ts"
+import { START } from "./unread_sends.ts"
 
 export const EXIT_OK = 0
 export const EXIT_FAILED = 1
@@ -131,8 +132,13 @@ type Outcome =
   | { failed: string }
 
 /** A queued delivery; a `moved` one is a message moved from the replaced run, which the office never sent, and
- *  `moved` hears its seq once applied, or null when it wasn't. */
-type Queued = { delivery: Delivery; moved: ((seq: number | null) => void) | null }
+ *  `moved` hears its seq once applied, or null when it wasn't. `early`, once tried ahead of its turn, settles with
+ *  whether it was applied and answered then. */
+type Queued = { delivery: Delivery; moved: ((seq: number | null) => void) | null; early: Promise<boolean> | null }
+
+/** Tries a delivery ahead of those queued before it: its outcome once applied, null when it goes in its turn after all.
+ *  Null at once for one that always does. Never rejects. */
+type Ahead = (delivery: Delivery) => Promise<Outcome | null> | null
 
 /**
  * The deliveries a worker applies to its run, in order, each answered by one `deliver_reply`; a moved one is answered
@@ -147,6 +153,7 @@ class Deliveries {
   #busy = false
   #idle: (() => void)[] = []
   #apply: ((delivery: Delivery) => Promise<Outcome>) | null = null
+  #ahead: Ahead = () => null
   readonly #reply: (frame: Frame) => Promise<void>
   /** Settles once the last reply is written (or couldn't be). */
   #written: Promise<void> = Promise.resolve()
@@ -156,14 +163,15 @@ class Deliveries {
     this.#reply = reply
   }
 
-  /** Sets how a delivery is applied, once the run's log is known. */
-  bind(apply: (delivery: Delivery) => Promise<Outcome>): void {
+  /** Sets how a delivery is applied, once the run's log is known, and how one that waits for another is tried first. */
+  bind(apply: (delivery: Delivery) => Promise<Outcome>, ahead: Ahead = () => null): void {
     this.#apply = apply
+    this.#ahead = ahead
   }
 
   /** Queues `delivery` last. On an open, idle queue it is applied before this returns. */
   push(delivery: Delivery): void {
-    this.#queue.push({ delivery, moved: null })
+    this.#queue.push({ delivery, moved: null, early: null })
     this.#pump()
   }
 
@@ -173,6 +181,7 @@ class Deliveries {
     const queued = deliveries.map((delivery) => ({
       delivery,
       moved: moved === undefined ? null : (seq: number | null) => moved(delivery, seq),
+      early: null,
     }))
     this.#queue.unshift(...queued)
     this.#pump()
@@ -204,20 +213,34 @@ class Deliveries {
   #pump(): void {
     if (this.#state === "refusing") {
       for (const queued of this.#queue.splice(0)) this.#answer(queued, { refused: "not_started" })
-    } else if (this.#state === "open" && !this.#busy && this.#queue.length > 0) {
-      this.#busy = true
-      // `#run` never rejects: `#apply` is bound before `open()`, and the applier catches every error.
-      void this.#run(this.#queue.shift()!).finally(() => {
-        this.#busy = false
-        this.#pump()
-      })
+    } else if (this.#state === "open" && this.#queue.length > 0) {
+      if (!this.#busy) {
+        this.#busy = true
+        // `#run` never rejects: `#apply` is bound before `open()`, and the applier catches every error.
+        void this.#run(this.#queue.shift()!).finally(() => {
+          this.#busy = false
+          this.#pump()
+        })
+      }
+      for (const queued of this.#queue) queued.early ??= this.#tried(queued)
       return
     }
     if (!this.#busy && this.#queue.length === 0) for (const resolve of this.#idle.splice(0)) resolve()
   }
 
+  /** Tries `queued` ahead of its turn (`Ahead`), and answers it if that applied it; whether it did. */
+  #tried(queued: Queued): Promise<boolean> | null {
+    const tried = this.#ahead(queued.delivery)
+    if (tried === null) return null
+    return tried.then((outcome) => {
+      if (outcome !== null) this.#answer(queued, outcome)
+      return outcome !== null
+    })
+  }
+
   // Calls `apply` before its first await, so a delivery to the live run commits in this tick.
   async #run(queued: Queued): Promise<void> {
+    if (queued.early !== null && (await queued.early)) return
     this.#answer(queued, await this.#apply!(queued.delivery))
   }
 
@@ -354,6 +377,7 @@ const UNAVAILABLE: Readonly<Record<ConnectionUnavailableReason, string>> = {
   no_such_connection: ", which the office doesn't have",
   variable_unset: ", which the office never gives a run",
   no_default: ", which the office doesn't have",
+  other_provider: ", which is another provider's",
 }
 
 /** What the office says when a fresh run's start refuses a connection an agent of its flow asks for (`error`), for a
@@ -372,11 +396,13 @@ export function unavailableConnection(
   const asked =
     error.reason === "variable_unset"
       ? "a key from the environment"
-      : error.connection !== null
-        ? `the connection '${error.connection}'`
-        : error.provider !== null
-          ? `the ${error.provider} provider's default connection`
-          : "the default connection"
+      : error.reason === "other_provider"
+        ? `the ${error.provider} provider on the connection '${error.connection}'`
+        : error.connection !== null
+          ? `the connection '${error.connection}'`
+          : error.provider !== null
+            ? `the ${error.provider} provider's default connection`
+            : "the default connection"
   const why = UNAVAILABLE[error.reason] ?? ", which it can't have"
   const may = allowed.length === 0 ? "" : `; ${mayUse(allowed)}`
   return `an agent of the run's flow asks for ${asked}${why}${may}`
@@ -413,15 +439,22 @@ export function shownMessage(error: unknown, job: Job | null): string {
 
 /** What the office reads of a connection or store fault that ended a job, beside its message: a `ConnectionFault`'s
  *  code, the name its run asked for the connection by, whether the run had bound it (`bound`: a call went out on it,
- *  maybe one that never finished), and the memory input that needed it, if one did (`connection_fault`), so the
- *  office can tell its run's own connection gone or changed from an agent's ask for another or a memory's lost login;
- *  a store fault's (`StorageError`) `retryable` and `damaged` (`storage_fault`). Nothing for any other error. Neither
- *  holds a path or a secret. */
+ *  maybe one that never finished), the provider it had there, or that its agent asks for (null when unknown), the one
+ *  the flow itself writes for that agent, if it does (`written_provider`), so only a login of that one helps, and the
+ *  memory input that needed it, if one did (`connection_fault`), so the office can tell its run's own connection gone
+ *  or changed from an agent's ask for another or a memory's lost login; of one that kept a fresh run from starting, so
+ *  it has no log (a `ConnectionUnavailable`), the name asked for (null: a default) and `written_provider`
+ *  (`start_refused`); a store fault's (`StorageError`) `retryable` and `damaged` (`storage_fault`). Nothing for any
+ *  other error. None holds a path or a secret. */
 export function faultFields(error: unknown): Frame {
+  if (error instanceof ConnectionUnavailable) {
+    return { start_refused: { connection: error.connection, written_provider: error.writtenProvider } }
+  }
   if (error instanceof ConnectionFault) {
     const memory = error.memory === null ? {} : { memory: error.memory }
-    const bound = error.recordedId !== null
-    return { connection_fault: { code: error.code, connection: error.connection, bound, ...memory } }
+    const { code, connection, provider, recordedId, writtenProvider } = error
+    const written = writtenProvider === null ? {} : { written_provider: writtenProvider }
+    return { connection_fault: { code, connection, provider, bound: recordedId !== null, ...written, ...memory } }
   }
   if (isStorageError(error)) return { storage_fault: { retryable: error.retryable, damaged: error.damaged } }
   return {}
@@ -717,11 +750,12 @@ function spentFields(error: unknown): Partial<Spent> {
  * traceback}`, with the errno `code` and `syscall` of a failed system call), sent once every delivery received so far
  * is answered. After it the worker keeps applying and answering deliveries until the office closes its side
  * (or `linger` ms pass). A run's result is `{type: "result", status, run_id, output, failure, waits}`, with what the
- * fresh run after a chat's failed reply leaves out (`left_out`, `readSeed`'s `leftOut`), or, for an
- * advance yian refused before it appended anything, `{type: "result", status: "not_resumed", run_id, error_type}`
- * (and `rebind_refused`, the code of a refused rebind); an advance or delivery job whose log is gone or can't be read
- * sends that result with `unreadable: true`, and refuses its deliveries, as does one whose log ends inside its run
- * start (`error_type: "unstarted"`).
+ * fresh run after a chat's failed reply leaves out (`left_out` and, with an SOP thread's result among it,
+ * `left_out_results`: `readSeed`'s `leftOut` and `results`), or, for an advance yian refused before it appended
+ * anything, `{type: "result", status: "not_resumed", run_id, error_type}`
+ * (and, for a refused rebind, `rebind_refused`, its code, and `at_work`, the node ids of the agents at work on the
+ * name); an advance or delivery job whose log is gone or can't be read sends that result with `unreadable: true`, and
+ * refuses its deliveries, as does one whose log ends inside its run start (`error_type: "unstarted"`).
  * If the office closes the channel before the job finished, `exit` is called with `EXIT_ORPHANED`: nobody can answer
  * a question or read the result.
  *
@@ -891,12 +925,13 @@ async function serveJob(
  *  of each background call the replacement stops go to the fresh run first, as moved deliveries, each that replaces a
  *  message of the replaced run followed by a `message_moved` event naming that run, its seq there and its seq in the
  *  fresh run (null when it couldn't be delivered), or with `seed.hold` only after the run call, which then rests at its
- *  turn, and a `seed_given` event once it has them all; with `seed.cancel` that run is cancelled when it hasn't
- *  finished. An advance job applies the deliveries the run can take now, then moves the run on from its log with yian's
- *  `advance` (or, with `advance: false`, only delivers); when yian refuses the advance before appending anything, the
- *  fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's `rebind_refused` code, and the
- *  deliveries still held are refused `not_started`; so are they when the run's log is gone or can't be read, with
- *  `unreadable: true`, and when it ends inside its run start, with `error_type: "unstarted"` and `unreadable: true`.
+ *  turn, and a `seed_given` event once it has them all; with `seed.cancel` that run is cancelled once the fresh run
+ *  has started, when it hasn't finished. An advance job applies the deliveries the run can take now, then moves the
+ *  run on from its log with yian's `advance` (or, with `advance: false`, only delivers); when yian refuses the advance
+ *  before appending anything, the fields are `{status: "not_resumed", run_id, error_type}`, with a refused rebind's
+ *  `rebind_refused` code and the agents `at_work` on the name, and the deliveries still held are refused `not_started`;
+ *  so are they when the run's log is gone or can't be read, with `unreadable: true`, and when it ends inside its run
+ *  start, with `error_type: "unstarted"` and `unreadable: true`.
  *  Either way, the office's gate decides each tool call the run's agents make before it runs (`gateHook`). */
 async function runJob(
   job: Job,
@@ -927,16 +962,33 @@ async function runJob(
   const apply = applier(log, media, read, job.pin)
   deliveries.bind(apply)
   /** Counts one thing more of what the fresh run carries as in its log (`SEED_GIVEN`). */
-  let given = () => {}
-  /** Ends the wait of an Esc for what the fresh run answers by itself to be taken. */
+  let given = (_cancelled?: boolean) => {}
+  /** Cancels the run the fresh run replaces, if any; `cancelled` settles once it has (`over`), or at once for none. */
+  let cancelOld = async () => true
+  let cancelled = Promise.resolve()
+  let over = false
+  /** Ends the wait of an Esc for the fresh run's first turn. */
   let taken = () => {}
+  /** Whether a turn of the chat is at work. */
+  let atWork = false
   for (const delivery of job.deliver) {
     if (delivery.op === "send" && delivery.from !== undefined) await media.copy([delivery.event], delivery.from)
   }
   const onEvent: EventHook = (event) => {
+    // Only now: the start may be refused, and the next fresh run then takes over from the old run as it is.
+    if (event.type === "RunStarted") {
+      cancelled = cancelOld().then((done) => {
+        over = true
+        given(done)
+      })
+    }
     // Not awaited: a delivery waits for the run to go live, which happens after this observer returns.
     if (event.type === "RunStarted" || event.type === "RunResumed") deliveries.open()
-    if (event.type === "NodeSucceeded" && MAIN_CHAT.isTurn(event.nodeId)) taken()
+    if (event.type === "NodeWaiting" && MAIN_CHAT.isTurn(event.nodeId)) atWork = false
+    if (event.type === "NodeSucceeded" && MAIN_CHAT.isTurn(event.nodeId)) {
+      atWork = true
+      taken()
+    }
     // A fresh run's log exists from its start: its notes can be held from then on.
     if (event.type === "RunStarted") void notes.bind(log).then(() => (job.hold_notes ? notes.hold() : notes.release()))
     // A send that fails rejects the run. An event over the frame limit goes without its values: the office reads none
@@ -947,7 +999,6 @@ async function runJob(
       stubbed = true
       return eventStubs(data).map((stub) => ({ type: "event", name: event.type, data: stub }))
     })
-    if (event.type === "RunStarted") given()
     return sent.then(() => {
       // The type only: the values are the run's.
       if (stubbed) process.stderr.write(`opencorp __worker: a ${event.type} event frame went without its values\n`)
@@ -984,9 +1035,11 @@ async function runJob(
     live,
     tools: jobTools(job, rpc),
     // The office decides each tool call an agent's model makes before it runs; the run is then gated for good, so
-    // every advance of it passes the hook too. A flow's call names the module tools its own steps call, read from the
-    // job's flow (loaded once, an advance's only when it gates a flow's call).
-    beforeToolCall: gateHook(rpc, { wraps: async (call) => flowModuleTools(await composed(), call.node, call.tool) }),
+    // every advance of it passes the hook too. A flow's call names what its own steps call, read from the job's flow
+    // (loaded once, an advance's only when it gates a flow's call).
+    beforeToolCall: gateHook(rpc, {
+      wraps: async (call) => flowStepCalls(await composed(), call.node, call.tool, job.groups),
+    }),
     // No `completesCalls`: the office answers no tool module's `pending()`, so yian fails such a call rather than
     // leave it waiting for good. Host tools that hold their calls are unaffected.
     skills: pickSkills(job.pin, job.person, job.skills),
@@ -1000,11 +1053,13 @@ async function runJob(
     let inputs = job.inputs
     /** Gives the fresh run what the replaced one never read. */
     let move = () => {}
+    /** The seq there of each, by its delivery's id. */
+    let copies = new Map<string, number | null>()
     /** Whether that has a message the fresh run answers by itself. */
     let answers = false
     if (job.seed !== null) {
       const seedOptions = { env: reader(job.seed.env), codeRoot: job.pin }
-      const seeded = await readSeed(job.seed.log, seedOptions, { quiet: job.hold_notes, cut: job.seed.cut })
+      const seeded = await readSeed(job.seed.log, seedOptions, { ...job.seed, quiet: job.hold_notes })
       if (seeded.error !== null) {
         process.stderr.write(`opencorp __worker: history not seeded (${seeded.error})\n`)
         await channel.send({ type: "event", name: "history_not_seeded", data: { error_type: seeded.error } })
@@ -1016,17 +1071,18 @@ async function runJob(
       await media.copy(seeded.unread.map((send) => send.message), job.seed.log)
       answers = seeded.unread.some(({ key }) => isKept(key))
       inputs = { ...job.inputs, summary: seeded.summary, history }
-      // After a stop the fresh run won't start, so the replaced run stays as it is for the next fresh run.
-      if (job.seed.cancel && !signal.aborted) await cancelReplaced(job.seed.log, seedOptions)
+      if (job.seed.cancel) cancelOld = () => cancelReplaced(job.seed!.log, seedOptions)
       // Ahead of the job's own deliveries, which `serve` queued first. Each goes to the inbox it was sent to and keeps
       // its key: a shell's note stays signed by its shell, and a send under a key the fresh run already has appends
       // nothing.
       const replaced = path.basename(path.dirname(job.seed.log))
-      const copies = new Map(seeded.unread.map(({ from }, n) => [`moved-${n}`, from]))
-      // Its start, which holds the history, and each moved message.
+      copies = new Map(seeded.unread.map(({ from }, n) => [`moved-${n}`, from]))
+      // Its start, which holds the history, with the old run's cancel, and each moved message.
       let left = 1 + copies.size
-      given = () => {
-        if (--left === 0) channel.send({ type: "event", name: SEED_GIVEN, data: {} }).catch(() => {})
+      let uncancelled = {}
+      given = (cancelled = true) => {
+        if (!cancelled) uncancelled = { uncancelled: true }
+        if (--left === 0) channel.send({ type: "event", name: SEED_GIVEN, data: uncancelled }).catch(() => {})
       }
       move = () =>
         deliveries.pushFront(
@@ -1050,15 +1106,28 @@ async function runJob(
         )
     }
     const held = job.seed?.hold === true
-    if (answers && !held) {
-      // Yian's Stop lasts until the run's next take, which here is still to come: an Esc waits for it, so it stops the
-      // reply to that message, as it would in a run that waits for one.
-      const take = new Promise<void>((resolve) => (taken = resolve))
-      deliveries.bind(async (delivery) => {
-        if (delivery.op === "interrupt") await take
-        return apply(delivery)
-      })
+    const begun = new Promise<void>((resolve) => (taken = resolve))
+    const take = answers && !held ? begun : null
+    /** Applies an Esc to the turn at work; null when there is none, or the message ahead of it waits no more. */
+    const stopNow = async (esc: Delivery): Promise<Outcome | null> => {
+      await Promise.race([begun, cancelled])
+      if (over || !atWork) return null
+      const outcome = await apply(esc)
+      return "seq" in outcome && outcome.seq !== null ? outcome : null
     }
+    deliveries.bind(
+      async (delivery) => {
+        // Yian's Stop lasts until the run's next take, which here is still to come: an Esc waits for it, so it stops
+        // the reply to that message, as it would in a run that waits for one.
+        if (delivery.op === "interrupt") await take
+        // Behind all that the run before left: until the office hears that this one has that (`SEED_GIVEN`), another
+        // fresh run may take its place, and would know nothing of a message only this one has.
+        else if (delivery.op === "send" && !over && !copies.has(delivery.id)) await cancelled
+        return apply(delivery)
+      },
+      // That wait is as long as the old run's log, and the reply at work goes on meanwhile.
+      (delivery) => (delivery.op === "interrupt" ? stopNow(delivery) : null),
+    )
     if (!held) move()
     try {
       // A memory is a flow input.
@@ -1069,6 +1138,7 @@ async function runJob(
         llmConfig: job.llm_config,
       })
     } finally {
+      await cancelled
       taken()
       // After a run call that was stopped too, so nothing the replaced run never read is lost.
       if (held) move()
@@ -1126,8 +1196,9 @@ async function runJob(
     } catch (error) {
       if (!notResumed(error, advanceAppended(log, before))) throw error
       deliveries.refuse()
-      // The type only, and a refused rebind's code: a yian message can quote a value or a path.
-      const refused = error instanceof RebindRefused ? { rebind_refused: error.code } : {}
+      // The type only, and a refused rebind's code and agents: a yian message can quote a value or a path.
+      const refused =
+        error instanceof RebindRefused ? { rebind_refused: error.code, at_work: [...error.atWork] } : {}
       return { status: "not_resumed", run_id: job.run_id, error_type: errorName(error), ...refused }
     }
     // A crash resume keeps the recall the run started with; a memory that changed since is only worth a line.
@@ -1137,13 +1208,15 @@ async function runJob(
   }
   // Told here, so the office says what the fresh run does: only a worker reads a history back.
   const failed = result.status === "failed" && MAIN_CHAT.turnWorks([result.failure?.nodeId ?? ""])
+  const seeded = failed ? await readSeed(log, { env: read, codeRoot: job.pin }) : null
   return {
     status: result.status,
     run_id: result.runId,
     output: result.output,
     failure: result.failure,
     waits: wireWaits(result.waits),
-    ...(failed ? { left_out: (await readSeed(log, { env: read, codeRoot: job.pin })).leftOut } : {}),
+    ...(seeded === null ? {} : { left_out: seeded.leftOut }),
+    ...(seeded?.results == null ? {} : { left_out_results: seeded.results }),
   }
 }
 

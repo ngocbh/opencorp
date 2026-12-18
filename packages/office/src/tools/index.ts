@@ -24,6 +24,9 @@ const GROUPS: Record<string, (ctx: ToolContext) => Record<string, OfficeTool>> =
   sop: sops.tools,
 }
 
+/** The names of the office's tool groups. */
+export const GROUP_NAMES: readonly string[] = Object.keys(GROUPS)
+
 /** The `terminal` group: the session's shells (`run`, `type`, `read`, `interrupt`, `close`, which a model calls
  *  `terminal_run` and so on), as its host bound them; none without a terminal. */
 function terminal(ctx: ToolContext): Record<string, TerminalTool> {

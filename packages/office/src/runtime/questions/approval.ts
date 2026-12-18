@@ -63,9 +63,9 @@ export function nowDontAsk(card: QuestionRecord): string {
 }
 
 /** What a held call completed with its card's answer returns, after the gate's "Not run:": the office's own refusal
- *  (`nowDontAsk`), the approver's No, naming who answered, or an interrupt. An approver's words are a JSON string, so
- *  none reads as the office's or as another answer. A Yes releases the call instead; one completed never ran. Never
- *  runs anything. */
+ *  (`nowDontAsk`, or the gate's), the approver's No, naming who answered, or an interrupt. An approver's words are a
+ *  JSON string, so none reads as the office's or as another answer. A Yes releases the call instead; one completed
+ *  never ran. Never runs anything. */
 export function approvalResult(question: QuestionRecord): string {
   const read = readAnswer(question)
   if (read.answer === "interrupted") return INTERRUPTED
@@ -73,6 +73,8 @@ export function approvalResult(question: QuestionRecord): string {
     const { answer, answered_by } = question
     // Only the office's own answers name no one.
     if (answered_by === null && answer === nowDontAsk(question)) return `Not run: ${answer}.`
+    // The gate's refusal (`cardDenied`), as the office answers a Yes that the rules outrank.
+    if (answered_by === null && String(answer).startsWith("Not run: ")) return String(answer)
     const no = `Not run: ${answered_by ? `@${answered_by}` : "the user"} said no`
     return read.say === "" ? `${no}.` : `${no}: ${jsonLine(read.say)}`
   }

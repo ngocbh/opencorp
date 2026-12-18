@@ -38,17 +38,23 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 | File, company, asset and memory tools | Run | Run | Run | Run |
 | Starting a Codex or Claude Code session, or an SOP thread | Runs | Runs | Asks | Runs |
 | A tool module's or an MCP server's tool | Auto's check | Asks | Asks | Refused, unless an allow rule covers it |
-| A flow granted to your employee | Runs | Runs | Runs | Runs if an allow rule covers each module tool it calls |
+| A flow granted to your employee | Runs | Runs | Runs | Runs if an allow rule covers each module and MCP tool it calls |
 
 - **Rules.** The company's `rules.yaml` and your employee's `people/<handle>/rules.yaml` allow, ask or deny. A rule of
   kind `command` or `input` names shell commands or typed lines (`git status *`). One of kind `tool` names a call by
   where its tool comes from, such as `host codex start`, `mcp github create_issue`, `module crm *` or
   `flow drive_harness`; a last `*` stands for one or more words. Starting an SOP thread names the SOP
   (`host sop start fix-bugs`), and `host sop start` names every SOP's start. Deny rules refuse in every mode, then ask
-  rules ask, then allow rules run, then the table decides. A rule names a tool module by its `uses:` alias (`crm` in
-  `module crm *`), so the company's lint refuses a module file given two aliases, and a `uses:` entry it can't read
-  as a path. `/rules` lists the chat's rules, and `d` removes one; only your CEO and the people your employee reports
-  to, directly or up the chain, remove one from `people/<handle>/rules.yaml`.
+  rules ask, then allow rules run, then the table decides. A rule applies from the next call once it is committed, in a
+  reply or an SOP already at work too: each call is decided by the rules at your latest commit, and a held one again
+  when its card is answered. A rule doesn't stop a call that already runs, nor one whose Yes you gave over the cost cap,
+  which runs once the cap is raised. It reaches a flow's or an SOP's own steps the next time that flow is called or that
+  SOP starts. While a rules file doesn't load or can't be read, every call asks, and `dontAsk` refuses it, except plain
+  reads: of files, shells, Codex and Claude Code sessions and memories. Your employee needs those to repair the file, so
+  a deny rule in it may not stop a read until it loads. A rule names a tool module by its `uses:` alias (`crm` in
+  `module crm *`), so the company's lint refuses a module file given two aliases, and a `uses:` entry it can't read as a
+  path. `/rules` lists the chat's rules, and `d` removes one; only your CEO and the people your employee reports to,
+  directly or up the chain, remove one from `people/<handle>/rules.yaml`.
 - **Auto's check** is a model call on the office's connection. It reads the command, or the tool and its arguments,
   never your employee's reason, with your secrets taken out. What it says run runs; the rest asks you, and `dontAsk`
   refuses it. A command over 1000 bytes asks without it.
@@ -60,16 +66,23 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   "Always allow"; one no longer up the chain when they press it gets the chat-only rule, and the chat says why. No
   tells your employee what you wrote. While a card is open, the reply's later calls wait, and a No refuses those that
   would ask too. Esc closes the card and stops your employee, the call not run. Switching to `dontAsk` refuses the
-  open cards. An open card survives an office restart, and is decided again by the rules then. A call a restart or
-  crash cut off before it started is decided again when the work resumes; one cut off after your Yes doesn't run again,
-  and your employee reads that its outcome is unknown. A call cut off while it ran, which the mode or your rules no
-  longer let run, isn't sent again: your employee reads that its outcome is unknown, to check what it did first, and
-  why it wasn't sent again.
+  open cards. An open card survives an office restart, and is decided again by the rules then. A Yes doesn't outrank a
+  deny rule: when one committed while the card was open matches, the call is refused, and the chat says which. Nor does
+  it when a rules file stopped loading after the card was made, as its deny rules can't be known: the call is refused,
+  and if your employee tries again, the card says so and your Yes runs it. A call a restart or crash cut off before it
+  started is decided again when the work resumes; one cut off after your Yes doesn't run again, and your employee reads
+  that its outcome is unknown. A call cut off while it ran, which the mode or your rules no longer let run, isn't sent
+  again: your employee reads that its outcome is unknown, to check what it did first, and why it wasn't sent again.
 - **Granted flows.** A flow you grant your employee runs with no card or check: granting it approves what its own
-  steps do. Your rules still cover the tool modules those steps call (`call:`, `map`, `loop` or a `call(...)` in a
-  binding, in the flow and the flows it calls): a deny rule on one refuses the flow in every mode, while an ask rule
-  doesn't ask. When OpenCorp can't read which module tools a flow calls, it counts the flow as calling every one. The
-  calls the flow's own agents make go through the mode as your employee's do.
+  steps do. Your rules still cover what those steps call (`call:`, `map`, `loop` or a `call(...)` in a binding, in the
+  flow and the flows it calls): a deny rule on any tool or flow of them refuses the flow in every mode, while an ask
+  rule doesn't ask. Where OpenCorp can't tell which tool or flow a step calls, a deny rule that could name it refuses:
+  - For a step that calls a flow, has its own `nodes:`, or maps or loops over a memory's tool, any deny rule on a flow.
+  - For a step that calls a memory's tool, any deny rule on a memory's tool.
+  - For an SOP's step that names a tool without its group (`call: read_file`), any that could name a group's
+    `read_file`, `host codex *` included. Write the group (`call: {workspace: read_file}`) to say which.
+
+  The calls the flow's own agents make go through the mode as your employee's do.
 - **The record.** Each run's log keeps why each call ran (the rule or form that let it, who said Yes, or Auto's check
   with its own run), what was refused and why, and what your employee read. Each shell's record keeps its commands,
   who ran them and their exits.
@@ -446,9 +459,10 @@ GitHub's server.
 ## Where the permission stops
 
 - **A flow's own steps.** Only the calls your employee's model makes go through the mode. A granted flow's own steps
-  run without it: your rules see the module tools they call, but not what a CODE step does in its own code, which
-  runs on a worker thread with no sandbox, as you, its imports held to the repo as a module's are. Grant only flows
-  you trust.
+  run without it: your deny rules see the tools and flows they call, but not what a CODE step does in its own code,
+  which runs on a worker thread with no sandbox, as you, its imports held to the repo as a module's are. Grant only
+  flows you trust. A step can't run a shell command: the terminal refuses one the mode didn't decide. A chat's own flow
+  isn't judged when a chat starts, so your rules don't cover its own steps.
 - **Rules name a module by its alias, not its code.** A module is its file in the company repo. A module file that
   re-exports another (`export * from "./crm.ts"`), or a copy of one, is a module of its own: a rule on `module crm *`
   doesn't name it. Rule on the alias each module file has.
@@ -464,9 +478,11 @@ GitHub's server.
   caches in your `~/.codex`. Claude Code keeps its sign-in in `~/.claude` (or the Keychain on macOS), and each
   session's transcript in your `~/.claude/projects`, so `/resume` in your own Claude Code lists your employees'
   sessions in that folder.
-- **The mode doesn't apply inside a harness.** Only starting a session asks, and only in `ask` mode. Your employee
-  messages Codex and Claude Code with no card, and the harness runs every command inside their permission without
-  asking.
+- **The mode and your rules don't apply inside a harness.** The commands, file edits and MCP tools that Codex and Claude
+  Code run themselves never reach them: a deny rule on `rm *` doesn't stop Codex's `rm`. The harness runs every command
+  inside your employee's permission without asking. Your rules cover only your employee's own calls to a harness, such
+  as `host codex start` and `host claude send`, and a deny rule on `host codex *` keeps your employee from starting a
+  Codex session or writing to one. With no such rule, only starting a session asks, and only in `ask` mode.
 - **Claude Code's reads are a deny list.** Its commands can't read your home, `~/.opencorp` or the folders where your
   sockets live, but they can read the rest of the disk, such as `/opt` or another drive. Its own file tools are held
   by Claude Code's permission rules, not by the operating system.

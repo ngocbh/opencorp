@@ -98,7 +98,7 @@ test("the hook sends each call as one gate_call request, and the office gets it 
   const handlers = new Gating()
   const hook = gateHook(await officeEnd(handlers))
   for (const call of CALLS) expect(await hook(call, { runId: "r1", signal: SIGNAL })).toBeUndefined()
-  // A flow's call names the module tools it calls; a hook with no reader of them sends them as unread.
+  // A flow's call names what its own steps call; a hook with no reader of them sends them as unread.
   expect(handlers.gated).toEqual(CALLS.map((call) => (call.source.kind === "flow" ? { ...call, wraps: null } : call)))
   const sent = frames.map((frame) => JSON.parse(frame) as Frame).find((frame) => frame.type === "gate_call")
   expect(sent).toEqual({
@@ -115,6 +115,23 @@ test("the hook sends each call as one gate_call request, and the office gets it 
       attempt: 1,
     },
   })
+})
+
+test("what a flow's steps call reaches the office as the worker read it; nothing sent, or words no call has, counts as unread", async () => {
+  const handlers = new Gating()
+  const worker = workerFor(handlers)
+  const flow = wire(CALLS.find((call) => call.source.kind === "flow")!)
+  const read = [["host", "codex", "start"], ["mcp", null, "merge"], ["flow", null], ["memory", null, null]]
+  const unread = [
+    undefined, null, "host codex start", [null], [[]], ["host codex start"], [["host", "codex start"]], [["host", ""]],
+    [["tool", "codex", "start"]], [[null, "codex", "start"]], [["mcp", "merge"]], [["host", "codex", 1]],
+    [{ alias: "crm", export: "quote" }], [["host", "x".repeat(257)]], Array(1001).fill(["host", "codex", "start"]),
+  ]
+  for (const wraps of [[], read, ...unread]) {
+    await answerRequest({ type: "gate_call", id: 1, call: flow, ...(wraps === undefined ? {} : { wraps }) }, handlers, worker)
+  }
+  const seen = handlers.gated.map((call) => (call as { wraps?: unknown }).wraps)
+  expect(seen).toEqual([[], read, ...unread.map(() => null)])
 })
 
 test("the office's answers become yian's: run, run with a note, refuse and hold", async () => {
@@ -428,7 +445,7 @@ const TALLY = `export const tally = {
 }
 `
 
-test("a granted flow's call reaches the gate naming the module tools its steps call, through nested flows and maps", async () => {
+test("a granted flow's call reaches the gate naming what its steps call, through nested flows and maps", async () => {
   const fake = await fakeLlm()
   fake.script(
     {
@@ -446,7 +463,7 @@ test("a granted flow's call reaches the gate naming the module tools its steps c
   const seen = rec.gated.map((call) => [call.tool, (call as { wraps?: unknown }).wraps])
   expect(seen.sort()).toEqual([
     ["plain", []],
-    ["priced", [{ alias: "crm", export: "quote" }, { alias: "tally", export: "tally" }]],
+    ["priced", [["module", "crm", "quote"], ["flow", null], ["flow", null, null], ["module", "tally", "tally"]]],
   ])
   // The calls ran: the flow's own calls of the module, ungated.
   expect(JSON.stringify(fake.requests()[1]!.messages)).toContain("counted 2")
@@ -481,8 +498,8 @@ const TAGGING =
   "id: tagging\nname: tagging\ndescription: Tag it.\ninput:\n  t: !str\nuses:\n  ops: ./ops.ts\nnodes:\n  tagged:\n" +
   "    kind: call\n    call: {ops: tag}\n    input:\n      t: ${input.t}\noutput: ${tagged.output}\n"
 
-// Drift guards. The module tools a granted flow calls are read through yian's static graph with node methods yian
-// doesn't document yet (`toolModules()`, `hostToolCall()`; yian#1823 asks for the documented API). Were a yian change to
+// Drift guards. What a granted flow's steps call is read through yian's static graph with node methods yian doesn't
+// document yet (`toolModules()`, `hostToolCall()`; yian#1823 asks for the documented API). Were a yian change to
 // make them return nothing rather than throw, the gate's rule would fail open: each way a flow reaches a module tool
 // is pinned here as listed.
 test("a granted flow's module tools are listed whether it reaches them by a loop, a lifted call, a library's def or a child file", async () => {
@@ -509,10 +526,10 @@ test("a granted flow's module tools are listed whether it reaches them by a loop
   expect([rec.outcome?.status, rec.outcome?.output], String(rec.outcome?.message)).toEqual(["succeeded", "done"])
   const seen = Object.fromEntries(rec.gated.map((call) => [call.tool, (call as { wraps?: unknown }).wraps]))
   expect(seen).toEqual({
-    looped: [{ alias: "ops", export: "step" }],
-    lifted: [{ alias: "ops", export: "rate" }],
-    billing_price: [{ alias: "ops", export: "price" }],
-    tagging: [{ alias: "ops", export: "tag" }],
+    looped: [["module", "ops", "step"]],
+    lifted: [["module", "ops", "rate"]],
+    billing_price: [["module", "ops", "price"]],
+    tagging: [["module", "ops", "tag"]],
   })
   const read = JSON.stringify(fake.requests()[1]!.messages)
   for (const text of ["rated 1", "priced 2", "tagged a"]) expect(read).toContain(text)

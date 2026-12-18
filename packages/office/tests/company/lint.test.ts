@@ -453,7 +453,52 @@ test("a main flow whose model input takes no connection gets a warning: its chat
   expect(rest).toEqual([])
   expect([issue!.path, issue!.severity]).toEqual(["people/minh/person.yaml", "warning"])
   expect(issue!.message).toStartWith("../../shared/flows/chat.yaml's model input takes no connection")
-  expect(issue!.message).toContain("`Model: {connection: str, model: str, reasoning: Optional(Reasoning)}`")
+  expect(issue!.message).toContain("`Model: {connection: str, provider: Optional(str), model: str, reasoning: Optional(Reasoning)}`")
+  // The chat passes the pick to the fold: one file copied without the other doesn't load.
+  expect(issue!.message).toContain("shared/flows/chat.yaml does; copy shared/flows/compact_history.yaml with it")
+})
+
+/** The template's flow `name`. */
+function shipped(name: string): string {
+  return fs.readFileSync(new URL(`../../src/company/template/shared/flows/${name}`, import.meta.url), "utf8")
+}
+
+/** The template's `compact_history.yaml` as it was before its model named a provider. */
+const OLDER_FOLD = shipped("compact_history.yaml").replace("provider: Optional(str), ", "").replace(/ +provider: .*\n/u, "")
+const TOGETHER = "; files copied from the template have to be copied together: copy shared/flows/compact_history.yaml with "
+
+test("the template's own flow beside an older file it uses, or without it, says to copy them together", async () => {
+  expect(OLDER_FOLD).not.toContain("provider:")
+  for (const fold of [{ "shared/flows/compact_history.yaml": OLDER_FOLD }, {}]) {
+    const root = makeCompany({ "shared/flows/chat.yaml": shipped("chat.yaml"), ...fold })
+    const [issue, ...rest] = await withCode(root, "person.flow_invalid")
+    expect(rest).toEqual([])
+    expect(issue!.message).toEndWith(`${TOGETHER}shared/flows/chat.yaml`)
+  }
+})
+
+test("a flow of a person's own, or an edited one of the template's, that doesn't load says nothing of the template's files", async () => {
+  const mine = { "people/minh/person.yaml": person("minh", { main: "mine.yaml" }) }
+  const wrong = (text: string) => text.replace(/output:[\s\S]*$/u, "output: ${nope.output.x}\n")
+  const broken = "id: echo\nname: echo\noutputs: 1\n"
+  for (const files of [
+    // Wrong in itself, beside its own file under a template's name.
+    { ...mine, "people/minh/mine.yaml": wrong(parentFlow("compact_history")), "people/minh/compact_history.yaml": CHILD },
+    { ...mine, "people/minh/mine.yaml": wrong(parentFlow("lib/issue_to_pr")), "people/minh/lib/issue_to_pr.yaml": CHILD },
+    // Its own file under a template's name is what is wrong.
+    { ...mine, "people/minh/mine.yaml": parentFlow("chat"), "people/minh/chat.yaml": broken },
+    { "shared/flows/chat.yaml": parentFlow("compact_history"), "shared/flows/compact_history.yaml": broken },
+    // Edited, so the edit may be why, whatever its fold is.
+    { "shared/flows/chat.yaml": `# mine\n${shipped("chat.yaml")}`, "shared/flows/compact_history.yaml": OLDER_FOLD },
+    {
+      "shared/flows/chat.yaml": shipped("chat.yaml").replace("turns: ${input.turns}\n", "turns: ${input.turnz}\n"),
+      "shared/flows/compact_history.yaml": `# ours\n${shipped("compact_history.yaml")}`,
+    },
+  ]) {
+    const [issue, ...rest] = await withCode(makeCompany(files), "person.flow_invalid")
+    expect(rest).toEqual([])
+    expect(issue!.message).not.toContain("template")
+  }
 })
 
 test("a main flow whose messages input is not an inbox of messages is a lint error", async () => {

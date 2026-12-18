@@ -26,6 +26,7 @@ import {
   type HarnessOffice,
   interrupts,
   LAN,
+  lingering,
   makeActor,
   makeHarness,
   neverStarted,
@@ -308,6 +309,28 @@ test("Esc on an SOP thread cuts the turn of the agents reading its steer inboxes
   expect(fake.requests()).toHaveLength(1)
   // A thread may never get a person's message, so its notes aren't held.
   expect(fs.existsSync(path.join(h.office.paths.sessionDir(thread.id), "notes_held.json"))).toBe(false)
+})
+
+test("Esc on an SOP thread just after a message, its last run call over, cuts the turn that reads it", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "never" })
+  const h = await office(fake)
+  const worker = lingering(h)
+  worker.hold()
+  const thread = await start(h, "review", { change: "PR 12" })
+  await waitFor(worker.waits, { what: "the run call's end" })
+  const given = [
+    h.harness.sendValue(thread.id, "verdicts", { approve: true, note: "fine" }, { by: "ngocbh" }),
+    h.harness.prompt(thread.id, "Ship it.", { by: "ngocbh" }),
+  ]
+  const esc = h.harness.interrupt(thread.id, { by: "ngocbh" })
+  await Bun.sleep(50)
+  worker.go()
+  await Promise.all([...given, esc])
+  await until(h, thread.id, "ended")
+  expect(sends(h, thread.id).map(([inbox]) => inbox)).toEqual(["verdicts", "messages"])
+  expect(h.store.getSession(thread.id)!.interrupted_by).toBe("ngocbh")
+  expect(fake.requests()).toHaveLength(0)
 })
 
 test("a card's stop on an SOP thread's own question only answers it interrupted: the asking agent goes on", async () => {
