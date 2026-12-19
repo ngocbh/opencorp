@@ -890,7 +890,7 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
  *  person who uses Claude Code, most programs there can't reach a local or private literal (a loopback one only on
  *  Linux, with `localhost: true`), and a listed name may resolve to a private address; and for one who uses Codex, an
  *  entry with a port grants nothing there (`codexDomains`), and with `localhost: true` Codex lets a listed name resolve
- *  to a private address; and `ask: true` asks for the terminal alone. */
+ *  to a private address, and it asks about no host, whatever `ask` says. */
 function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
     const network = person.harness_policy?.network
@@ -920,14 +920,11 @@ function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
           + " that resolves to a private address, on your network", "warning")
       }
     }
-    const harnesses = [
-      ...(person.tools.includes("codex") ? ["Codex"] : []), ...(person.tools.includes("claude") ? ["Claude Code"] : []),
-    ]
-    if (network.ask && harnesses.length > 0) {
-      yield repoIssue(file, "person.network_ask", `ask: true covers only @${handle}'s terminal:`
-        + ` ${harnesses.join(" and ")} will refuse a host that isn't listed without asking`, "warning")
-    }
     if (!person.tools.includes("codex")) continue
+    if (network.ask) {
+      yield repoIssue(file, "person.network_ask", `ask: true doesn't cover @${handle}'s Codex, which refuses a host that`
+        + " isn't listed without asking", "warning")
+    }
     const { dropped } = codexDomains(grant)
     for (const rule of dropped) {
       yield repoIssue(file, "person.network_codex_port", `host ${JSON.stringify(showRule(rule))} grants nothing in`

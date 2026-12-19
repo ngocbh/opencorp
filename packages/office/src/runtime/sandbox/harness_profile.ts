@@ -34,6 +34,9 @@ export interface EmployeePermission {
   writable: boolean
   /** The person's network (`personNetwork`): every host, none, or their host list's grant. */
   network: boolean | HostGrant
+  /** Whether a person is asked about a public host `network` doesn't open (`network.ask`). Claude Code's sandbox asks
+   *  the office; Codex asks no one. */
+  asksHosts?: boolean
   /** A fresh, empty, private folder for this thread (0700, the user's, not a link), outside `<OPENCORP_HOME>` and never
    *  the employee shell's `<sessionDir>/tmp`: the harness's TMPDIR (and Claude Code's `CLAUDE_CODE_TMPDIR`). */
   tmpdir: string
@@ -332,7 +335,7 @@ export function claudeStart(p: EmployeePermission): {
           ...c.held.map((held) => held.path),
         ],
       },
-      network: claudeNetwork(c.network),
+      network: claudeNetwork(c.network, p.asksHosts === true),
     },
     permissions: {
       blockReadsOutsideWorkingDirectories: true,
@@ -378,26 +381,28 @@ export function claudeStart(p: EmployeePermission): {
 }
 
 /** The `network` of Claude Code's sandbox: none, every host (`*`) and the owner's loopback, or a grant's entries as
- *  listed. Claude Code's own proxy holds it, and refuses any other host without asking (`strictAllowlist`). A grant
- *  differs from the terminal's in two entries:
+ *  listed. Claude Code's own proxy holds it, and refuses any other host without asking (`strictAllowlist`), unless
+ *  `asks`: it then asks about each, and refuses it where nobody can answer. A grant differs from the terminal's in two
+ *  entries:
  *
- *  - A listed name that resolves to a private address is connected, and no setting stops it; one that resolves to
- *    loopback is refused.
+ *  - A listed or allowed name that resolves to a private address is connected, and no setting stops it; one that
+ *    resolves to loopback is refused.
  *  - A local literal is out of most programs' reach: Claude Code's `NO_PROXY` has them connect to it directly, which
  *    the sandbox blocks.
  *
  *  `allowLocalBinding` lets commands bind and reach the owner's loopback on macOS. On Linux it does nothing: the
  *  sandbox has a loopback of its own there. */
-function claudeNetwork(network: boolean | HostGrant): {
+function claudeNetwork(network: boolean | HostGrant, asks: boolean): {
   allowedDomains: string[]
-  strictAllowlist: true
+  strictAllowlist?: true
   allowLocalBinding?: true
 } {
-  if (network === false) return { allowedDomains: [], strictAllowlist: true }
+  const strict = asks ? {} : { strictAllowlist: true as const }
+  if (network === false) return { allowedDomains: [], ...strict }
   if (network === true) return { allowedDomains: ["*"], strictAllowlist: true, allowLocalBinding: true }
   return {
     allowedDomains: network.rules.map(showRule),
-    strictAllowlist: true,
+    ...strict,
     ...(network.localhost ? { allowLocalBinding: true } : {}),
   }
 }

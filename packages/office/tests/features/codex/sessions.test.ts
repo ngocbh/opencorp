@@ -332,6 +332,7 @@ test("a session's employee permission comes from their person at the session's p
   )
   const thread = { gitRoot: null, tmpdir: "/tmp/opencorp-t/thread", fence: "/tmp/opencorp-t/fence" }
   expect(await h.sessions.permission(row.id, thread)).toEqual({
+    asksHosts: false,
     workspace: cwd,
     ...thread,
     writable: true,

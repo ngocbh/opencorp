@@ -363,6 +363,13 @@ function blockedNotes(blocked: readonly Blocked[], person: string): string {
       `the owner was asked about ${list(unanswered)} and hasn't answered yet. You'll be told if they allow it.`,
     )
   }
+  const closed = of("closed")
+  if (closed.length > 0) {
+    notes.push(
+      `the owner was asked about ${list(closed)}, but the question closed before they answered, as Esc or a switch to ` +
+        "dontAsk mode closes it. They said neither yes nor no.",
+    )
+  }
   const local = of("private")
   if (local.length > 0) {
     notes.push(

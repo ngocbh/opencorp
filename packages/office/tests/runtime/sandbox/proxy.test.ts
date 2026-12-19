@@ -550,6 +550,7 @@ test("an allowed host that resolves to a private address is still refused", asyn
 test.each([
   ["refused", async () => "refused"],
   ["unanswered", async () => "unanswered"],
+  ["closed", async () => "closed"],
   ["unasked", async () => "unasked"],
   ["unasked", async () => Promise.reject(new Error("no store"))],
   [

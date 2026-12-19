@@ -15,19 +15,21 @@ function pipes() {
   })
   const messages: Msg[] = []
   const requests: [string, Msg][] = []
+  const cancelled: string[] = []
   const logged: string[] = []
   let closed = 0
   let killed = 0
   const stream = new StreamJson(stdin, stdout, {
     onMessage: (msg) => messages.push(msg),
     onRequest: (id, request) => requests.push([id, request]),
+    onCancel: (id) => cancelled.push(id),
     onClosed: () => closed++,
     kill: () => killed++,
     log: (line) => logged.push(line),
   })
   stream.start()
   const write = (msg: Msg | string) => stdout.write((typeof msg === "string" ? msg : JSON.stringify(msg)) + "\n")
-  return { stream, stdin, stdout, written, messages, requests, logged, write, closed: () => closed, killed: () => killed }
+  return { stream, stdin, stdout, written, messages, requests, cancelled, logged, write, closed: () => closed, killed: () => killed }
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 10))
@@ -55,14 +57,15 @@ test("a control request resolves with its answer's response, and an error answer
   expect(p.messages).toEqual([])
 })
 
-test("Claude Code's own requests go to their handler and are answered by id; every other line to the message handler", async () => {
+test("Claude Code's own requests and their cancels go to their handlers, a request answered by id; every other line to the message handler", async () => {
   const p = pipes()
   p.write({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash" } })
   p.write({ type: "system", subtype: "init" })
   p.write({ type: "control_cancel_request", request_id: "r1" })
   await tick()
   expect(p.requests).toEqual([["r1", { subtype: "can_use_tool", tool_name: "Bash" }]])
-  expect(p.messages.map((m) => m.type)).toEqual(["system", "control_cancel_request"])
+  expect(p.cancelled).toEqual(["r1"])
+  expect(p.messages.map((m) => m.type)).toEqual(["system"])
   await p.stream.answer("r1", { behavior: "deny", message: "no" })
   await p.stream.refuse("r2", "unsupported")
   expect(p.written).toEqual([

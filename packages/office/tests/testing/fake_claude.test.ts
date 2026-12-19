@@ -302,6 +302,49 @@ test("with --permission-prompt-tool stdio a tool step asks can_use_tool, and a d
   expect(await claude.close()).toBe(0)
 })
 
+test("a command's unlisted host asks the host program, lasts once allowed and is asked again once denied; a strict list asks nothing", async () => {
+  const denied = (why: string) => `(${why})\n</sandbox_violations>`
+  const steps = ["a.example.com", "a.example.com", "b.example.com", "b.example.com", "listed.example.com"].map((reach) => ({ reach }))
+  const settings = (network: Msg) => JSON.stringify({ sandbox: { enabled: true, network: { allowedDomains: ["listed.example.com"], ...network } } })
+  const { fake, work } = fakeClaude({ turns: [steps] })
+  const claude = new Claude(fake, ["--permission-prompt-tool=stdio", "--settings", settings({})], work)
+  claude.respond((m) =>
+    isRequest("can_use_tool")(m)
+      ? answer(m.request_id, m.request.input.host.startsWith("a.") ? { behavior: "allow", updatedInput: m.request.input } : { behavior: "deny", message: "No." })
+      : undefined,
+  )
+  claude.send(user("Go.", "u-1"))
+  const lines = await claude.turn()
+  expect(lines.filter(isRequest("can_use_tool")).map((m) => [m.request.tool_name, m.request.input])).toEqual(
+    ["a.example.com", "b.example.com", "b.example.com"].map((host) => ["SandboxNetworkAccess", { host }]),
+  )
+  expect(verdicts(lines)).toEqual(["ran", "ran", "refused", "refused", "ran"])
+  expect(lines.filter(isToolResult)[2]!.message.content[0].content).toEndWith(denied("user denied"))
+  expect(await claude.close()).toBe(0)
+
+  const listed = new Claude(fake, ["--permission-prompts=none", "--settings", settings({ strictAllowlist: true })], work)
+  listed.send(user("Go.", "u-2"))
+  const strict = await listed.turn()
+  expect(strict.some(isRequest("can_use_tool"))).toBe(false)
+  expect(strict.filter(isToolResult)[0]!.message.content[0].content).toEndWith(denied("host is not on the allow list"))
+  expect(await listed.close()).toBe(0)
+})
+
+test("a command that gives up leaves its host's request open, and a late allow holds for the next command", async () => {
+  const { fake, work } = fakeClaude({ turns: [[{ reach: "a.example.com", gives_up: 0.1 }], [{ reach: "a.example.com" }]] })
+  const claude = new Claude(fake, ["--permission-prompt-tool=stdio"], work)
+  claude.send(user("Go.", "u-1"))
+  const [ask] = (await claude.until(isRequest("can_use_tool"), "the host's request")).slice(-1)
+  const first = await claude.turn()
+  expect(toolResult(first)!.message.content[0].content).toContain("timed out")
+  expect(first.some((m) => m.type === "control_cancel_request")).toBe(false)
+  claude.send(answer(ask!.request_id, { behavior: "allow", updatedInput: ask!.request.input }))
+  claude.send(user("Again.", "u-2"))
+  const second = await claude.turn()
+  expect([second.some(isRequest("can_use_tool")), verdicts(second)]).toEqual([false, ["ran"]])
+  expect(await claude.close()).toBe(0)
+})
+
 /** How each step of a one-turn script fared in a fake started with `args`, which must not ask the host. */
 async function outcome(args: string[], steps: FakeClaudeStep[], script: FakeClaudeScript = {}): Promise<string[]> {
   const { fake, work } = fakeClaude({ ...script, turns: [steps] })

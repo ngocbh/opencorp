@@ -44,12 +44,13 @@ export function hostState(newest: QuestionRecord | undefined): HostState {
 }
 
 /** The card that asks `addressee` whether the commands of `session`'s employee may reach public name `host`, for run
- *  `runId`; with `always`, that person may keep it in the employee's list. */
+ *  `runId`; with `always`, that person may keep it in the employee's list. With `claude`, the employee uses Claude Code,
+ *  whose own proxy connects an allowed name whatever it resolves to, so the card says so. */
 export function hostCard(
   session: SessionRecord,
   runId: string,
   host: string,
-  { always, addressee }: { always: boolean; addressee: string },
+  { always, claude, addressee }: { always: boolean; claude: boolean; addressee: string },
 ): QuestionRecord {
   const t = now()
   const rules = [host]
@@ -72,7 +73,10 @@ export function hostCard(
       action: host,
       reason:
         `it isn't in network.hosts for @${session.person}. Allowing it opens every port, and commands can send it ` +
-        "anything they can read.",
+        "anything they can read." +
+        (claude
+          ? ` @${session.person}'s Claude Code also connects if the name resolves to a private address on your network.`
+          : ""),
       rules,
     },
     status: "open",

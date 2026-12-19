@@ -52,7 +52,7 @@ import {
   WORKER_STOPPED,
 } from "../../runtime/runs/outcomes.ts"
 import type { LiveRun } from "../../runtime/runs/records.ts"
-import type { HostAnswer } from "../../runtime/sandbox/proxy.ts"
+import type { HostAnswer, HostWait } from "../../runtime/sandbox/proxy.ts"
 import { type AnswerKind, approverOf } from "../../runtime/sessions/harness.ts"
 import { type AtHead, checkPeople, peopleAt } from "../../runtime/sessions/people.ts"
 import {
@@ -119,7 +119,7 @@ import { chatJob, perTurnModel, type RunSpec, runCodeRoot } from "./run_spec.ts"
 import type { ClosedShell } from "./terminal.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn, takenIn } from "./gate.ts"
-import { HostCards, type HostWait } from "./host_cards.ts"
+import { HostCards } from "./host_cards.ts"
 import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
 import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../runtime/sessions/state.ts"
 import type { Image } from "../../runtime/sessions/attachments.ts"

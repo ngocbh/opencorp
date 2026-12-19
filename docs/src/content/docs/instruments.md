@@ -212,13 +212,14 @@ harness_policy:
 
 The company's lint refuses an entry with a scheme, a path, a space or a bad port, a `*` anywhere but a leading `*.`, a
 wildcard over a whole top-level domain (`*.com`), and an entry listed twice. It warns about a listed address on your
-machine or network, about `localhost: true`, about `ask: true` for an employee who also uses Codex or Claude Code, and
-about what a list does differently in those two.
+machine or network, about `localhost: true`, about `ask: true` for an employee who also uses Codex, and about what a
+list does differently in Codex and Claude Code.
 
 #### Be asked about other hosts
 
-With `ask: true`, a command that reaches a host the list doesn't open waits while the chat shows you a card. It works
-with no `hosts` too: every public host then asks. The default is `false`, which refuses.
+With `ask: true`, a command that reaches a host the list doesn't open waits while the chat shows you a card, whether it
+runs in your employee's shell or in their Claude Code. It works with no `hosts` too: every public host then asks. The
+default is `false`, which refuses.
 
 | Choice | What it does |
 |---|---|
@@ -227,14 +228,18 @@ with no `hosts` too: every public host then asks. The default is `false`, which 
 | **No** | Refuses the host in this chat. Your employee reads that you said no |
 
 - **One card per host.** Every connection to a host shares its card, and the card names the other hosts that wait. At
-  most five are open at once, and a host past that is refused.
-- **If you're away.** A connection waits two minutes, or less if its program gives up first: pip does after 15 seconds.
+  most five are open at once, and a host past that is refused. Your answer holds in the chat's shell and in all its
+  Claude Code sessions.
+- **If you're away.** A connection waits two minutes (90 seconds in Claude Code), or less if its program gives up first:
+  pip does after 15 seconds.
   The command then fails, your employee reads that you haven't answered yet, and the card stays open. When you allow
   the host later, your employee is told to run the command again.
 - **What never asks.** An IP address, a name on your machine or network (such as `localhost` or `db.internal`), and any
-  host in `dontAsk` mode are refused as without `ask`. Switching the chat to `dontAsk`, or Esc, refuses what waits. A
-  host you allowed is still refused when its name resolves to a private address.
-- **Only the shell asks.** Codex and Claude Code refuse an unlisted host.
+  host in `dontAsk` mode are refused as without `ask`. Switching the chat to `dontAsk`, or Esc, refuses what waits.
+- **Private addresses.** In the shell, a host you allowed is still refused when its name resolves to a private address.
+  Claude Code [connects to it](#a-list-of-hosts-in-claude-code), so the card warns you when your employee uses Claude
+  Code.
+- **Codex doesn't ask.** It refuses an unlisted host.
 
 #### A list of hosts in Codex
 
@@ -252,15 +257,18 @@ while your `~/.codex/config.toml` has any there but `enabled`, the session doesn
 
 #### A list of hosts in Claude Code
 
-Claude Code holds its commands to the list with its own proxy, and refuses an unlisted host without asking you. It
-differs from the shell in three ways:
+Claude Code holds its commands to the list with its own proxy, and refuses an unlisted host unless
+[`ask`](#be-asked-about-other-hosts) is on. It differs from the shell in these ways:
 
-- **A listed name can reach your private network.** A name that resolves to a private address, such as `192.168.1.10`,
-  is reached; one that resolves to your machine's loopback is refused. List only names whose DNS you trust.
+- **A listed or allowed name can reach your private network.** A name that resolves to a private address, such as
+  `192.168.1.10`, is reached; one that resolves to your machine's loopback is refused. Open only names whose DNS you
+  trust.
 - **Most programs can't reach a listed local address.** Claude Code tells programs to skip its proxy for addresses such
   as `127.0.0.1:5432` or `10.0.0.7`, and its sandbox blocks them from connecting directly.
 - **`localhost: true`** reaches every service on your machine's loopback on macOS, as in the shell. On Linux a command
   reaches only a server it started itself.
+- **A refusal doesn't say why.** Claude Code reads `user denied` for your No, for a card you haven't answered and for a
+  host you weren't asked about. With `ask` on, OpenCorp tells it so, and not to retry in a loop.
 
 ## Tool modules
 
@@ -380,17 +388,17 @@ an earlier version that no session has started from for a day and none still run
 npm or Homebrew, say) runs where it is. Your employee's Codex sessions are refused if that cache folder lies in their
 project folder or a folder they list.
 
-**Claude Code** asks you nothing either: what its permission doesn't allow is refused. Its only tools are its file
-tools, Bash and ToolSearch: none that acts on your claude.ai account (routines, Claude Design, push notifications),
-reaches outside its sandbox or runs on after the turn. A Claude Code that offers more is stopped before it uses them.
-Neither your Claude Code settings nor the project's load: your hooks, plugins, skills, permission rules and default
-model don't apply there, nor any MCP server but those you [allow them](#mcp-servers), and auto memory, background
-sessions and agent view are off. Only a `/login` sign-in
-reaches it: an API key in your shell or your settings doesn't. OpenCorp passes it your `~/.claude/CLAUDE.md` and the
-project's `CLAUDE.md` (at the folder and at its repository's root, or its `AGENTS.md` when there's none) as text; an `@`
-import in them isn't followed. It doesn't take messages from your other Claude Code sessions, and can't message or list
-them. On Linux its sandbox fails every command in a folder your employee may only read, so an employee whose
-`harness_policy` keeps the folder read-only can't start it: make it `workspace-write`, or have them use Codex.
+**Claude Code** asks you only about [hosts](#be-asked-about-other-hosts), and only with `ask` on: anything else its
+permission doesn't allow is refused. Its only tools are its file tools, Bash and ToolSearch: none that acts on your
+claude.ai account (routines, Claude Design, push notifications), reaches outside its sandbox or runs on after the
+turn. A Claude Code that offers more is stopped before it uses them. Neither your Claude Code settings nor the
+project's load: your hooks, plugins, skills, permission rules and default model don't apply there, nor any MCP server
+but those you [allow them](#mcp-servers), and auto memory, background sessions and agent view are off. Only a `/login`
+sign-in reaches it: an API key in your shell or your settings doesn't. OpenCorp passes it your `~/.claude/CLAUDE.md`
+and the project's `CLAUDE.md` (at the folder and at its repository's root, or its `AGENTS.md` when there's none) as
+text; an `@` import in them isn't followed. It doesn't take messages from your other Claude Code sessions, and can't
+message or list them. On Linux its sandbox fails every command in a folder your employee may only read, so an employee
+whose `harness_policy` keeps the folder read-only can't start it: make it `workspace-write`, or have them use Codex.
 `opencorp doctor` names them.
 
 Claude Code also refuses a command it can't check before it runs, such as one with a `( )` group or a `$(…)`

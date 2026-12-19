@@ -92,6 +92,7 @@ test("the employee's harness gets the person's folders as listed", () => {
     office: { home },
     othersWritable: [],
     allowedMcp: [],
+    asksHosts: false,
   })
   expect(notes).toEqual([])
   // Codex mounts each with its access, and lifts the deny-by-name of the credential folder it covers, never the fence.
@@ -220,13 +221,23 @@ test("a person's network is their host list's valid entries as a grant, and no n
   expect(personNetwork({ network: {} })).toBe(false)
 })
 
-test("a list that asks is a grant even when it lists nothing, for the terminal; Codex and Claude Code ask no one", () => {
+test("a list that asks is a grant even when it lists nothing, for the terminal; Codex asks no one, and Claude Code the office", () => {
   expect(personNetwork({ network: { ask: true } })).toEqual({ kind: "hosts", rules: [], localhost: false })
   expect(personNetwork({ network: { ask: false } })).toBe(false)
-  const { permission } = layout()
-  const network = (policy: unknown) => permission({ minh: minh({ network: policy }) }).network
-  expect(network({ ask: true })).toBe(false)
-  expect(network({ hosts: ["a.example.com"], ask: true })).toEqual(network({ hosts: ["a.example.com"] }))
+  const { install, permission } = layout()
+  const both = (network: unknown) => {
+    const p = permission({ minh: minh({ network }) })
+    const { sandbox } = claudeStart(p).settings as { sandbox: { network: unknown } }
+    return { claude: sandbox.network, codex: codexThread(p, "opencorp-s1", { install }) }
+  }
+  expect(both({ ask: true }).claude).toEqual({ allowedDomains: [] })
+  expect(both({ ask: true }).codex).toEqual(both(false).codex)
+  const hosts = ["a.example.com"]
+  expect(both({ hosts, localhost: true, ask: true }).claude).toEqual({ allowedDomains: hosts, allowLocalBinding: true })
+  expect(both({ hosts, ask: true }).codex).toEqual(both({ hosts }).codex)
+  for (const off of [{ hosts }, { hosts, ask: false }])
+    expect(both(off).claude).toEqual({ allowedDomains: hosts, strictAllowlist: true })
+  expect(both({ ask: false }).claude).toEqual({ allowedDomains: [], strictAllowlist: true })
 })
 
 test("with no harness policy the folder is read-only and offline, and a path that isn't absolute is refused at start", () => {

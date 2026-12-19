@@ -8,8 +8,11 @@ import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from
 import type { Part } from "@opencorp/protocol"
 import { ClaudeSessions } from "../../../src/features/claude/sessions.ts"
 import type { Image } from "../../../src/runtime/sessions/attachments.ts"
+import type { SessionHarness } from "../../../src/runtime/sessions/harness.ts"
+import type { FakeClaudeScript } from "../../../src/testing/fake_claude.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
-import { ClaudeProcess, PLAIN_COMMANDS } from "../../../src/tools/claude/claude.ts"
+import type { HostAnswer, HostWait } from "../../../src/runtime/sandbox/proxy.ts"
+import { ASKED_HOSTS, ClaudeProcess, PLAIN_COMMANDS } from "../../../src/tools/claude/claude.ts"
 import { CLAUDE, readClaudeRecord } from "../../../src/tools/claude/instrument.ts"
 import { HarnessRecord } from "../../../src/tools/harness/record.ts"
 import { person } from "../../company/helpers.ts"
@@ -391,6 +394,97 @@ test("an employee with a host list starts Claude Code held to it, and one whose 
     allowedDomains: ["*"],
     strictAllowlist: true,
     allowLocalBinding: true,
+  })
+})
+
+/** minh's person with Claude Code and `network`. */
+const networked = (network: unknown) => ({
+  "people/minh/person.yaml": person("minh", {
+    tools: ["yian", "claude"],
+    harness_policy: { sandbox: "workspace-write", network },
+  }),
+})
+
+test("only with network.ask on does Claude Code start so that it asks about a host, and is told what its No can mean", async () => {
+  const start = async (network: unknown) => {
+    const h = makeClaude({ files: networked(network) })
+    await started(h)
+    const { argv, flags, appended } = starts(h)[0]!
+    const { "permission-prompts": prompts, "permission-prompt-tool": tool, settings } = flags!
+    return { argv: argv!, appended, asks: { prompts, tool, network: settings.sandbox.network } }
+  }
+  const hosts = ["registry.npmjs.org"]
+  const on = await start({ hosts, ask: true })
+  expect(on.asks).toEqual({ prompts: undefined, tool: "stdio", network: { allowedDomains: hosts } })
+  expect(on.appended).toContain(`${PLAIN_COMMANDS}\n\n${ASKED_HOSTS}\n`)
+  expect((await start({ ask: true })).asks).toEqual({ prompts: undefined, tool: "stdio", network: { allowedDomains: [] } })
+  const off = await start({ hosts })
+  expect(off.asks).toEqual({ prompts: "none", tool: undefined, network: { allowedDomains: hosts, strictAllowlist: true } })
+  expect(off.appended).not.toContain(ASKED_HOSTS)
+  expect((await start(false)).asks).toEqual({ prompts: "none", tool: undefined, network: { allowedDomains: [], strictAllowlist: true } })
+})
+
+/** A session whose office asks about hosts and whose one turn is `steps`, sent "Go."; `asks` are the hosts asked about,
+ *  in order, each left for the test to answer. */
+async function asking(steps: NonNullable<FakeClaudeScript["turns"]>[number]) {
+  const h = makeClaude({ files: networked({ ask: true }), script: { turns: [steps] } })
+  const asks: { chat: string; host: string; wait: HostWait; answer(a: HostAnswer): void }[] = []
+  h.office.harness = {
+    askHost: (chat: string, host: string, wait: HostWait) =>
+      new Promise<HostAnswer>((answer) => {
+        asks.push({ chat, host, wait, answer })
+        wait.signal.addEventListener("abort", () => answer("unanswered"))
+      }),
+  } as unknown as SessionHarness
+  const s = await started(h)
+  await h.sessions.prompt(s.id, "Go.", { by: "minh" })
+  const ask = await waitFor(() => asks[0], { what: "the ask" })
+  /** What the command's connection came to: its tool part's output or error. */
+  const came = () =>
+    h.sessions.messages(s.id).flatMap((m) => m.parts).flatMap((p) => (p.type === "tool" ? [p.error ?? p.output] : []))
+  return { h, ...s, asks, ask, came }
+}
+
+test("a host Claude Code asks about is asked in the chat it works for, for 90 seconds, and connects once allowed", async () => {
+  const { h, id, chat, asks, ask, came } = await asking([{ reach: "a.example.com" }, { reach: "a.example.com" }])
+  expect([ask.chat, ask.host, ask.wait.waitMs]).toEqual([chat.id, "a.example.com", 90_000])
+  ask.answer("allowed")
+  await waitFor(() => status(h, id) === "idle", { what: "the turn's end" })
+  expect([asks.length, came()]).toEqual([1, Array(2).fill("(Bash completed with no output)")])
+})
+
+test("once the command that asked has ended, its ask is given up, though the turn goes on", async () => {
+  const { h, id, ask } = await asking([{ reach: "a.example.com", gives_up: 0.2 }, { sleep: 30 }])
+  expect(ask.wait.signal.aborted).toBe(false)
+  await waitFor(() => ask.wait.signal.aborted, { what: "the ask given up" })
+  expect(status(h, id)).toBe("busy")
+})
+
+test.each([
+  ["Esc", (h: Claude, id: string) => h.sessions.interrupt(id)],
+  ["the session's end", (h: Claude, id: string) => h.sessions.end(id)],
+  ["the office's stop", (h: Claude) => h.sessions.closeAll()],
+  ["a crash", (h: Claude, id: string) => void process.kill(h.sessions.get(id)!.proc!.pid, "SIGKILL")],
+] as [string, (h: Claude, id: string) => unknown][])("an ask open at %s is given up", async (_, stop) => {
+  const { h, id, ask } = await asking([{ reach: "a.example.com" }, { sleep: 30 }])
+  await stop(h, id)
+  await waitFor(() => ask.wait.signal.aborted, { what: "the ask given up" })
+})
+
+test("with no chat harness to ask, a host is refused", async () => {
+  const h = makeClaude({ files: networked({ ask: true }), script: { turns: [[{ reach: "a.example.com" }]] } })
+  const { id } = await started(h)
+  await h.sessions.prompt(id, "Go.", { by: "minh" })
+  await waitFor(() => JSON.stringify(h.sessions.messages(id)).includes("(user denied)"), { what: "the refusal" })
+})
+
+test("a command refused while hosts are asked about still shows as one line naming it and why", async () => {
+  const command = "OUT=results/eval make eval"
+  const h = makeClaude({ files: networked({ ask: true }), script: { turns: [[{ tool: "Bash", input: { command } }]] } })
+  const { heard, id } = await started(h)
+  await h.sessions.prompt(id, "Run the eval.", { by: "minh" })
+  await waitFor(() => heard.said().includes(`Claude Code refused \`${command}\`: Bash, as the fake's rules read it.`), {
+    what: "the line",
   })
 })
 

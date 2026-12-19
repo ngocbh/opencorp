@@ -48,12 +48,21 @@ export interface Blocked {
   readonly target: string
   /** `unlisted`: the host list doesn't name it, and the lease asks no one. `unasked`: the same, where the lease asks
    *  but not about this one. `refused`: a person said no to it. `unanswered`: a person was asked and hasn't answered.
-   *  `private`: it is listed or allowed, but resolved only to private or local addresses, which neither opens. */
-  readonly reason: "unlisted" | "unasked" | "refused" | "unanswered" | "private"
+   *  `closed`: a person was asked, and the question closed with no answer. `private`: it is listed or allowed, but
+   *  resolved only to private or local addresses, which neither opens. */
+  readonly reason: "unlisted" | "unasked" | "refused" | "unanswered" | "closed" | "private"
 }
 
-/** What came of asking a person about a host: `unasked` when nobody was. */
-export type HostAnswer = "allowed" | "refused" | "unanswered" | "unasked"
+/** What came of asking a person about a host: `unasked` when nobody was, `closed` when their question closed before they
+ *  answered it. */
+export type HostAnswer = "allowed" | "refused" | "unanswered" | "closed" | "unasked"
+
+/** How long a connection waits for its host's answer. */
+export interface HostWait {
+  /** Aborts once nothing waits any more: the client hung up, or its command was stopped. */
+  readonly signal: AbortSignal
+  readonly waitMs: number
+}
 
 /** Asks a person whether the session's commands may reach `host`, a public name in canonical form; `signal` aborts
  *  once nothing waits for the answer. */

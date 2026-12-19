@@ -6,6 +6,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { type EmployeePermission, claudeStart } from "../../../src/runtime/sandbox/harness_profile.ts"
+import type { AskHost, HostAnswer } from "../../../src/runtime/sandbox/proxy.ts"
 import { mcpFolder } from "../../../src/runtime/sandbox/harness_temp.ts"
 import { startIn } from "../../../src/tools/claude/mcp.ts"
 import { type FakeClaude, type FakeClaudeScript, installFakeClaude } from "../../../src/testing/fake_claude.ts"
@@ -84,7 +85,7 @@ function proc(
   root: string,
   fake: FakeClaude,
   p: EmployeePermission,
-  { environ = {}, command }: { environ?: Record<string, string>; command?: string[] } = {},
+  { environ = {}, command, askHost }: { environ?: Record<string, string>; command?: string[]; askHost?: AskHost } = {},
 ) {
   const start = claudeStart(p)
   const lines: Obj[] = []
@@ -92,7 +93,7 @@ function proc(
   let exited!: () => void
   const exits = new Promise<void>((resolve) => (exited = resolve))
   const claude = new ClaudeProcess({
-    command: command ?? [fake.claude, ...claudeArgs(start)],
+    command: command ?? [fake.claude, ...claudeArgs(start, { asksHosts: p.asksHosts ?? false })],
     cwd: p.workspace,
     env: { ...BASE, ...start.env },
     log: path.join(root, "claude.log"),
@@ -100,6 +101,7 @@ function proc(
     onMessage: (msg) => lines.push(msg),
     onExit: () => exited(),
     logLine: (line) => logged.push(line),
+    askHost,
   })
   return { claude, start, lines, logged, exits }
 }
@@ -611,6 +613,142 @@ test("a request Claude Code sends is refused at once: a tool's permission is den
   for (const subtype of ["hook_callback", "mcp_message", "elicitation", "something_new"]) {
     expect(refusal({ subtype }), subtype).toMatchObject({ error: expect.any(String) })
   }
+})
+
+/** What the office answered each request the fake sent, in the order it sent them: its response, its error, or nothing
+ *  yet. */
+function answers(fake: FakeClaude): unknown[] {
+  const log = fake.log()
+  const given = (id: string) => log.find((e) => e.dir === "in" && e.msg?.response?.request_id === id)?.msg!.response
+  return log
+    .filter((e) => e.dir === "out" && e.msg?.type === "control_request")
+    .map((e) => given(e.msg!.request_id))
+    .map((response) => response?.response ?? response?.error ?? null)
+}
+
+/** A started Claude Code that asks about hosts through `askHost`, on a fake whose one turn is `steps`, sent "Go.". */
+async function asking(steps: NonNullable<FakeClaudeScript["turns"]>[number], askHost: AskHost) {
+  const { root, fake, permission } = layout({ turns: [steps] })
+  const t = proc(root, fake, permission({ asksHosts: true }), { askHost })
+  await t.claude.start()
+  await t.claude.send("Go.")
+  const done = () => waitFor(() => t.lines.some((m) => m.type === "result"), { what: "the turn's end" })
+  return { ...t, fake, done }
+}
+
+/** An `AskHost` whose asks wait until the test answers them: each ask's host, signal and answer, in order. */
+function held() {
+  const asks: { host: string; signal: AbortSignal; answer(a: HostAnswer): void }[] = []
+  const askHost: AskHost = (host, signal) => new Promise((answer) => asks.push({ host, signal, answer }))
+  return { asks, askHost, next: (n = 1) => waitFor(() => asks[n - 1], { what: `ask ${n}` }) }
+}
+
+const REFUSED = { behavior: "deny", message: expect.stringContaining("Nobody can approve this here") }
+
+test("a host Claude Code asks about is let through on an allow alone, and an ask that fails denies", async () => {
+  const outcomes: [string, () => Promise<HostAnswer>][] = [
+    ["allowed", async () => "allowed"],
+    ["refused", async () => "refused"],
+    ["unanswered", async () => "unanswered"],
+    ["closed", async () => "closed"],
+    ["unasked", async () => "unasked"],
+    ["rejects", () => Promise.reject(new Error("secret words"))],
+    ["throws", () => { throw new Error("secret words") }],
+  ]
+  const of = new Map(outcomes.map(([name, ask]) => [`${name}.example.com`, ask]))
+  const t = await asking([...of.keys()].map((reach) => ({ reach })), (host) => of.get(host)!())
+  await t.done()
+  expect(answers(t.fake)).toEqual([
+    { behavior: "allow", updatedInput: { host: "allowed.example.com" } },
+    ...Array(outcomes.length - 1).fill(REFUSED),
+  ])
+  expect(t.logged.join()).not.toContain("secret words")
+  await t.claude.close(1000)
+})
+
+test("with hosts asked about, every other request is refused as before: a tool, a network request with no host, another kind", async () => {
+  const asked: string[] = []
+  const network = { subtype: "can_use_tool", tool_name: "SandboxNetworkAccess" }
+  const t = await asking(
+    [
+      { tool: "Bash", input: { command: "OUT=x make eval" } },
+      { request: { ...network, input: {} } },
+      { request: { ...network, input: { host: ["a.example.com"] } } },
+      { request: { ...network } },
+      { request: { subtype: "hook_callback", tool_name: "SandboxNetworkAccess", input: { host: "a.example.com" } } },
+    ],
+    async (host) => (asked.push(host), "allowed"),
+  )
+  await t.done()
+  expect(asked).toEqual([])
+  expect(answers(t.fake)).toEqual([REFUSED, REFUSED, REFUSED, REFUSED, "the office serves no hook_callback request"])
+  await t.claude.close(1000)
+})
+
+test("a Claude Code started to ask nobody has even a host's request refused", async () => {
+  const { root, fake, permission } = layout({
+    turns: [[{ request: { subtype: "can_use_tool", tool_name: "SandboxNetworkAccess", input: { host: "a.example.com" } } }]],
+  })
+  const { claude, lines } = proc(root, fake, permission())
+  await claude.start()
+  await claude.send("Go.")
+  await waitFor(() => lines.some((m) => m.type === "result"), { what: "the turn's end" })
+  expect(answers(fake)).toEqual([REFUSED])
+  await claude.close(1000)
+})
+
+test("a tool the office refuses is told of as Claude Code tells of its own refusals, since it writes none of those then", async () => {
+  const command = "OUT=x make eval"
+  const t = await asking([{ tool: "Bash", input: { command } }], async () => "allowed")
+  await t.done()
+  expect(t.lines.filter((m) => m.subtype === "permission_denied")).toEqual([
+    {
+      type: "system", subtype: "permission_denied", tool_name: "Bash", tool_use_id: expect.any(String),
+      decision_reason: "Bash, as the fake's rules read it.",
+    },
+  ])
+  await t.claude.close(1000)
+})
+
+test("while a host's answer is awaited, Claude Code's other lines come through, and dropping the asks answers them", async () => {
+  const h = held()
+  const t = await asking([{ reach: "a.example.com", gives_up: 0.1 }, { say: "Meanwhile." }, { sleep: 30 }], h.askHost)
+  const ask = await h.next()
+  await waitFor(() => t.lines.some((m) => m.message?.content?.[0]?.text === "Meanwhile."), { what: "its words" })
+  expect([ask.signal.aborted, answers(t.fake)]).toEqual([false, [null]])
+  t.claude.dropAsks()
+  expect(ask.signal.aborted).toBe(true)
+  ask.answer("unanswered")
+  await waitFor(() => answers(t.fake)[0] !== null, { what: "the answer" })
+  expect(answers(t.fake)).toEqual([REFUSED])
+  await t.claude.close(1000)
+})
+
+test("a request Claude Code cancels is given up, and gets no answer", async () => {
+  const h = held()
+  const request = { subtype: "can_use_tool", tool_name: "SandboxNetworkAccess", input: { host: "a.example.com" } }
+  const t = await asking([{ request, cancel: 0.1 }, { sleep: 0.5 }], h.askHost)
+  const ask = await h.next()
+  await waitFor(() => ask.signal.aborted, { what: "the cancel" })
+  ask.answer("unanswered")
+  await t.done()
+  expect(answers(t.fake)).toEqual([null])
+  await t.claude.close(1000)
+})
+
+test.each(["exit", "close", "kill"] as const)("an ask still open when Claude Code goes is given up: %s", async (how) => {
+  const h = held()
+  const steps = [{ reach: "a.example.com", gives_up: 0.1 }, how === "exit" ? { exit: 1 } : { sleep: 30 }]
+  const t = await asking(steps, h.askHost)
+  const ask = await h.next()
+  if (how === "close") await t.claude.close(1000)
+  if (how === "kill") await t.claude.kill()
+  await t.exits
+  expect(ask.signal.aborted).toBe(true)
+  // Nothing is written to a Claude Code that has gone.
+  ask.answer("unanswered")
+  await Bun.sleep(20)
+  expect([answers(t.fake), t.logged]).toEqual([[null], []])
 })
 
 test("close ends claude, its group and its pipes, and calls on exit once", async () => {

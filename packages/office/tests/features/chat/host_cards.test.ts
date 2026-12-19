@@ -142,6 +142,29 @@ test("an unlisted host raises one card, with no plain Yes, and the connection wa
   expect(h.yaml()).toBe(ASKS.trim())
 })
 
+test("the card of an employee who uses Claude Code, at their chat's commit or at HEAD, warns that it reaches private addresses", async () => {
+  const uses = `${ASKS}tools: [yian, claude]\n`
+  const warning = " @minh's Claude Code also connects if the name resolves to a private address on your network."
+  const plain = "commands can send it anything they can read."
+  /** The end of the reason on the card of a chat started with person file `then`, once HEAD has `head`. */
+  const reason = async (then: string, head: string) => {
+    const h = await hosts({ files: { [PERSON_YAML]: then } })
+    if (head !== then) {
+      fs.writeFileSync(path.join(h.o.office.paths.company, PERSON_YAML), head)
+      await h.o.office.git.commit([PERSON_YAML], CEO)
+    }
+    const asked = h.ask(HOST)
+    const { approval } = await h.card()
+    await h.answer("no")
+    await asked
+    return approval!.reason.slice(approval!.reason.indexOf(plain))
+  }
+  expect(await reason(uses, uses)).toBe(plain + warning)
+  expect(await reason(uses, ASKS)).toBe(plain + warning)
+  expect(await reason(ASKS, uses)).toBe(plain + warning)
+  expect(await reason(ASKS, ASKS)).toBe(plain)
+})
+
 test("connections to one host share its card, and two that race across the HEAD read raise one", async () => {
   const h = await hosts()
   const root = h.o.office.git.root
@@ -270,7 +293,7 @@ test("dontAsk asks nobody but keeps what was allowed; a switch to it refuses wha
   const card = await h.card()
   h.store.updateSession(h.sid, { mode: "dontAsk" })
   h.closeOpen("dontAsk")
-  expect(await asked).toBe("unasked")
+  expect(await asked).toBe("closed")
   await h.settled()
   expect(h.store.getQuestion(card.id)).toMatchObject({ status: "consumed", answered_by: null })
   expect([await h.ask(HOST), await h.ask("pypi.org")]).toEqual(["unasked", "allowed"])
@@ -288,7 +311,7 @@ test("Esc refuses what waits and lasts for nothing: the next connection asks aga
   const asked = h.ask(HOST)
   const card = await h.card()
   h.closeOpen("interrupted")
-  expect(await asked).toBe("unasked")
+  expect(await asked).toBe("closed")
   expect(h.store.getQuestion(card.id)!.answer_kind).toBe("interrupted")
   const again = h.ask(HOST)
   expect((await h.card()).id).not.toBe(card.id)
@@ -306,7 +329,7 @@ test("when the run is replaced, what waits is refused, and a person's earlier an
   const card = await h.card()
   h.state.run = "run-next"
   h.store.setQuestionStatus(card.id, "stale")
-  expect(await asked).toBe("unasked")
+  expect(await asked).toBe("closed")
   expect([await h.ask("a.example.com"), await h.ask("b.example.com")]).toEqual(["allowed", "refused"])
   const again = h.ask(HOST)
   expect((await h.card()).run_id).toBe("run-next")
