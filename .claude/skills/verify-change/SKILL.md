@@ -59,7 +59,7 @@ The question is always: **can an employee now do what the change says, and only 
 
 When the change touches chats, sessions or flows, also run the basics in [basics.md](./basics.md).
 
-Worked example, #1123, which lets `harness_policy.network` be a list of hosts. The overlay is `people/engineer/person.yaml` with this under `harness_policy:`:
+Worked example, #1123, which lets `permissions.network` be a list of hosts. The overlay is `people/engineer/person.yaml` with this under `permissions:`:
 
 ```
   network:

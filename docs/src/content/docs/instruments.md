@@ -91,7 +91,7 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 
 Your employee runs their commands in a shell sandboxed to the project folder: a command reaches that folder and a
 private temp folder, and nothing else of your home or of `~/.opencorp`. Each command starts afresh in the project
-folder. A new hire may write the folder and has no network; `harness_policy` in their `people/<handle>/person.yaml`
+folder. A new hire may write the folder and has no network; `permissions` in their `people/<handle>/person.yaml`
 says so, and can open the network to [a list of hosts](#the-shells-network). In a folder they may write, `.git`'s
 hooks and config and the project config Codex and Claude Code read (`.codex/`, `.agents/`, `.claude/`, `.mcp.json`)
 stay read-only, so a command can't plant something that later runs as you. In a folder with no repository, `.git`
@@ -171,12 +171,12 @@ work in the shell.
 
 ### The shell's network
 
-`network` in `harness_policy` is `false` (no network, the default), `true` (every host), or a list of hosts. A list
+`network` in `permissions` is `false` (no network, the default), `true` (every host), or a list of hosts. A list
 holds your employee's shell, [their Codex](#a-list-of-hosts-in-codex) and
 [their Claude Code](#a-list-of-hosts-in-claude-code).
 
 ```yaml
-harness_policy:
+permissions:
   filesystem:
     write: workspace
   network:
@@ -195,7 +195,7 @@ harness_policy:
   fails with a 407, because it drops the proxy's password: install npm from Node.js instead. TLS stays end to end: the
   proxy doesn't read what it carries.
 - **A refused host is named.** Few programs print the proxy's reason, so OpenCorp adds a line such as
-  `[blocked while this command ran: registry.yarnpkg.com:443 is not in harness_policy.network.hosts for @engineer. ...]`
+  `[blocked while this command ran: registry.yarnpkg.com:443 is not in permissions.network.hosts for @engineer. ...]`
   after the command's output, for you and your employee. A host you add to the list opens in new chats only, unless
   [`ask`](#be-asked-about-other-hosts) is on.
 - **Private addresses.** A name that resolves to a private or local address, or to your machine's own, is refused, so
@@ -357,10 +357,10 @@ session by name and its next message continues it, so the work goes on where it 
 
 ## What an employee may touch
 
-`harness_policy` in your employee's `people/<handle>/person.yaml` sets what their commands may touch:
+`permissions` in your employee's `people/<handle>/person.yaml` sets what their commands may touch:
 
 ```yaml
-harness_policy:
+permissions:
   filesystem:
     write: workspace
     allow_read: [~/.cargo]
@@ -404,7 +404,7 @@ sign-in reaches it: an API key in your shell or your settings doesn't. OpenCorp 
 and the project's `CLAUDE.md` (at the folder and at its repository's root, or its `AGENTS.md` when there's none) as
 text; an `@` import in them isn't followed. It doesn't take messages from your other Claude Code sessions, and can't
 message or list them. On Linux its sandbox fails every command in a folder your employee may only read, so an employee
-whose `harness_policy` keeps the folder read-only can't start it: set `filesystem.write` to `workspace`, or have them
+whose `permissions` keeps the folder read-only can't start it: set `filesystem.write` to `workspace`, or have them
 use Codex. `opencorp doctor` names them.
 
 Claude Code also refuses a command it can't check before it runs, such as one with a `( )` group or a `$(…)`
@@ -458,10 +458,10 @@ folders of tools you run yourself read-only: `~/.cargo` read-only, `~/miniconda3
 ## MCP servers
 
 Your employees' Codex and Claude Code load none of your MCP servers unless you allow them, by name, in
-`harness_policy`:
+`permissions`:
 
 ```yaml
-harness_policy:
+permissions:
   filesystem:
     write: workspace
   mcp_servers: [github]      # your servers they may use; none by default
