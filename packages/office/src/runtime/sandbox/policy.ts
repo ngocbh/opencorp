@@ -294,7 +294,7 @@ export interface PolicyInit {
 export class SandboxPolicy {
   /** The session's folder; readable, and writable if `writable`. */
   readonly workspace: string
-  /** Whether the workspace is writable (`harness_policy.sandbox` is `workspace-write`). Its `protectedPaths`
+  /** Whether the workspace is writable (`harness_policy.filesystem.write` is `workspace`). Its `protectedPaths`
    *  stay read-only. */
   readonly writable: boolean
   /** Whether the call may use IP networking directly (`harness_policy.network: true`). False for a host list, so a

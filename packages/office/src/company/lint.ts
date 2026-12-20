@@ -8,6 +8,7 @@ import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
 import { codexDomains, isLocalRule, loopbackTargets, parseGrant, showRule } from "../util/hosts.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
+import { type ExtraFolder, extraFolders } from "./extra_folders.ts"
 import {
   errno, fillingIdOf, FlowOutsideRepo, loadConfined, MAX_MODULE_FILE, outsideRoot,
   readFlowBytes, readModuleBytes, resolvePath, templateHoles, type UnreadUse, type UsedModule,
@@ -816,7 +817,7 @@ function* checkDevices(repo: CompanyRepo): Iterable<RepoIssue> {
 function* checkFolders(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
     const seen = new Set<string>()
-    for (const folder of person.harness_policy?.folders ?? []) {
+    for (const folder of extraFolders(person.harness_policy)) {
       const problem = folderProblem(folder, seen)
       if (problem !== null) {
         yield repoIssue(personPath(handle), "person.folder_invalid", `folder ${JSON.stringify(folder.path)}${problem}`)
@@ -835,7 +836,7 @@ function* checkFolders(repo: CompanyRepo): Iterable<RepoIssue> {
 
 /** Why a harness won't start with the listed `folder` (the text after its name), or null; `seen` holds the folders
  *  listed before it, as written less a trailing `/`. */
-function folderProblem(folder: { path: string; access: "read" | "write" }, seen: Set<string>): string | null {
+function folderProblem(folder: ExtraFolder, seen: Set<string>): string | null {
   const p = folder.path
   if (p.includes("\0")) return ": embedded null byte"
   if (!path.isAbsolute(p) && !p.startsWith("~/")) return " isn't absolute; write it as /… or as ~/… in your home"

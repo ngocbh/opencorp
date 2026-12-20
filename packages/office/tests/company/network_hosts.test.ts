@@ -41,7 +41,7 @@ async function refusal(change: Promise<void>): Promise<RulesRefused> {
 test.each([
   [
     "a block list with comments",
-    "harness_policy:\n  sandbox: workspace-write  # writes\n  network:\n    hosts:\n      - registry.npmjs.org     # npm\n      # git\n" +
+    "harness_policy:\n  filesystem:\n    write: workspace  # writes\n  network:\n    hosts:\n      - registry.npmjs.org     # npm\n      # git\n" +
       '      - "*.github.com"   # all\n\n    ask: true   # cards\n\n# end\ntools: [codex,   claude]\n',
     '      - "*.github.com"   # all\n',
     `      - "*.github.com"   # all\n      - ${HOST}\n`,

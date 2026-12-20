@@ -19,7 +19,7 @@ export const NEW_AGENT = {
   kind: "agent",
   main: "../../shared/flows/chat.yaml",
   tools: ["yian"],
-  harness_policy: { sandbox: "workspace-write", network: false },
+  harness_policy: { filesystem: { write: "workspace" }, network: false },
 } as const
 
 type Person = z.output<typeof PersonSchema>

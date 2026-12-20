@@ -24,7 +24,18 @@ export const Company = z.strictObject({
 export type Company = z.input<typeof Company>
 
 export const HarnessPolicy = z.strictObject({
-  sandbox: z.enum(["read-only", "workspace-write"]).default("read-only"),
+  /** What the person's commands may touch on disk, beside reading the session's folder. */
+  filesystem: z
+    .strictObject({
+      /** Whether they may write the session's folder (`workspace`) or not (`none`). */
+      write: z.enum(["workspace", "none"]).default("none"),
+      /** Extra folders their harness commands may read: each mounted as listed, whatever it holds. A path is absolute
+       *  or starts with `~/`, the owner's home; the office's lint checks it. */
+      allow_read: z.array(z.string()).default(() => []),
+      /** Extra folders their harness commands may read and write, listed as `allow_read`'s are. */
+      allow_write: z.array(z.string()).default(() => []),
+    })
+    .default(() => ({ write: "none" as const, allow_read: [], allow_write: [] })),
   /** Whether the person's sessions reach the network: `false` none, `true` every host, or a host list, which holds
    *  their terminal through the office's proxy, and their Codex and Claude Code through each one's own (`localhost`:
    *  also bind and reach loopback; `ask`: their terminal's and Claude Code's commands that reach another public host
@@ -39,10 +50,6 @@ export const HarnessPolicy = z.strictObject({
       }),
     ])
     .default(false),
-  /** Extra folders the person's harness commands may read, or also write, beside the session's folder: each mounted
-   *  as listed, whatever it holds. A path is absolute or starts with `~/`, the owner's home; the office's lint checks
-   *  it. */
-  folders: z.array(z.strictObject({ path: z.string(), access: z.enum(["read", "write"]) })).default(() => []),
   /** The owner's MCP servers the person's Codex and Claude Code may use, by the name the owner's harness config gives
    *  each; every other server stays off. An allowed server runs as the owner, outside the person's folder fence. The
    *  office's lint checks each name. */

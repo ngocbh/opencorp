@@ -42,7 +42,7 @@ export interface HarnessOpen {
   cwd: string
   /** The person's profile text (`memory/profile.md`). */
   profile: string
-  /** The person's sandbox and network; null takes the defaults (read-only, no network). */
+  /** The person's `harness_policy`; null takes the defaults (read-only, no network). */
   policy: HarnessPolicy | null
   /** The model to use; null keeps the harness's own choice. */
   model: string | null

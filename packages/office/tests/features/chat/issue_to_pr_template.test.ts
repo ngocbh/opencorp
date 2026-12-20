@@ -89,7 +89,7 @@ const PUBLISH_GUARDS = ["Merge nothing, and change nothing else on GitHub or in 
  *  git and the project's tests; the SOP's notes hold what an earlier run learned. */
 function files(): Record<string, unknown> {
   const rules = ["git *", "sh test.sh"].map((pattern) => ({ effect: "allow", kind: "command", pattern }))
-  const policy = { sandbox: "workspace-write", network: false, mcp_servers: ["github"] }
+  const policy = { filesystem: { write: "workspace" }, network: false, mcp_servers: ["github"] }
   return {
     "shared/flows/drive_harness.yaml": template("shared/flows/drive_harness.yaml"),
     [SOP]: template(SOP),

@@ -65,19 +65,21 @@ function minh(policy: Record<string, unknown> | null): Record<string, unknown> {
 
 test("the employee's harness gets the person's folders as listed", () => {
   const { home, officeHome, ws, tmp, fence, install, cargo, ml, shared, notes, permission } = layout()
-  const folders = [
-    { path: "~/.cargo", access: "read" },
-    { path: "~/miniconda3/envs/ml", access: "write" },
-    { path: shared, access: "write" },
-    // A credential folder is mounted as listed too: nothing is refused for what it holds.
-    { path: "~/.ssh", access: "read" },
-  ]
-  const p = permission({ minh: minh({ sandbox: "workspace-write", network: false, folders }) })
+  const policy = {
+    filesystem: {
+      write: "workspace",
+      // A credential folder is mounted as listed too: nothing is refused for what it holds.
+      allow_read: ["~/.cargo", "~/.ssh"],
+      allow_write: ["~/miniconda3/envs/ml", shared],
+    },
+    network: false,
+  }
+  const p = permission({ minh: minh(policy) })
   const listed: { path: string; access: "read" | "write" }[] = [
     { path: cargo, access: "read" },
+    { path: path.join(home, ".ssh"), access: "read" },
     { path: ml, access: "write" },
     { path: shared, access: "write" },
-    { path: path.join(home, ".ssh"), access: "read" },
   ]
   expect(p).toEqual({
     workspace: ws,
@@ -116,19 +118,14 @@ test("a listed folder that doesn't exist is noted and mounts nothing", () => {
   const { root, cargo, install, notes, permission } = layout()
   const file = path.join(root, "a-file")
   fs.writeFileSync(file, "")
-  const folders = [
-    { path: "~/gone", access: "read" },
-    { path: file, access: "write" },
-    { path: path.join(file, "below"), access: "read" },
-    { path: "~/.cargo", access: "read" },
-  ]
-  const p = permission({ minh: minh({ folders }) })
+  const listed = { allow_read: ["~/gone", path.join(file, "below"), "~/.cargo"], allow_write: [file] }
+  const p = permission({ minh: minh({ filesystem: listed }) })
   expect(p.folders).toEqual([{ path: cargo, access: "read" }])
   expect(notes).toEqual([
     `@minh's listed folder "~/gone" isn't there, so their harness mounts nothing for it`,
-    `@minh's listed folder ${JSON.stringify(file)} isn't a folder, so their harness mounts nothing for it`,
     `@minh's listed folder ${JSON.stringify(path.join(file, "below"))} isn't there, so their harness mounts nothing`
       + " for it",
+    `@minh's listed folder ${JSON.stringify(file)} isn't a folder, so their harness mounts nothing for it`,
   ])
   const filesystem = (codexThread(p, "opencorp-s1", { install }).config.permissions as any)["opencorp-s1"].filesystem
   expect(Object.keys(filesystem).filter((entry) => entry.startsWith(root + "/a-file") || entry.endsWith("/gone")))
@@ -140,14 +137,9 @@ test("another person's writable folders, at the session's commit or at head, and
   const ann = person("minh", {
     handle: "ann",
     name: "Ann",
-    harness_policy: { folders: [{ path: "~/.cargo", access: "write" }, { path: "rel/tools", access: "write" }] },
+    harness_policy: { filesystem: { allow_write: ["~/.cargo", "rel/tools"] } },
   })
-  const listing = minh({
-    folders: [
-      { path: "~/.cargo", access: "read" },
-      { path: "~/miniconda3/envs/ml", access: "read" },
-    ],
-  })
+  const listing = minh({ filesystem: { allow_read: ["~/.cargo", "~/miniconda3/envs/ml"] } })
   const p = permission({ minh: listing, ann })
   expect(p.folders).toEqual([
     { path: cargo, access: "read" },
@@ -158,7 +150,7 @@ test("another person's writable folders, at the session's commit or at head, and
   expect(harnessPath(p).split(":")).not.toContain(path.join(cargo, "bin"))
   expect(harnessPath(p).split(":")).toContain(path.join(ml, "bin"))
   // At head minh's own listing may have changed too: a session of theirs started since may write it.
-  const head = company({ minh: minh({ folders: [{ path: "~/miniconda3/envs/ml", access: "write" }] }) })
+  const head = company({ minh: minh({ filesystem: { allow_write: ["~/miniconda3/envs/ml"] } }) })
   const later = permission({ minh: listing, ann }, "minh", { repos: [head], workspaces: [shared] })
   expect(later.othersWritable).toEqual([cargo, ml, shared])
   expect(harnessPath(later).split(":")).not.toContain(path.join(ml, "bin"))
@@ -249,7 +241,7 @@ test("with no harness policy the folder is read-only and offline, and a path tha
   })
   // Lint reports each as an error; the harness won't start on it rather than mount something else.
   for (const wrong of ["envs/ml", "/data/a\0b"]) {
-    const p = permission({ minh: minh({ sandbox: "workspace-write", folders: [{ path: wrong, access: "write" }] }) })
+    const p = permission({ minh: minh({ filesystem: { write: "workspace", allow_write: [wrong] } }) })
     expect(p.folders).toEqual([{ path: wrong, access: "write" }])
     expect(() => codexThread(p, "opencorp-s1", { install }), wrong).toThrow(UnsafeProfile)
   }

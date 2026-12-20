@@ -20,7 +20,7 @@ const CONNECTED = "(Bash completed with no output)"
 const FILES = {
   "people/minh/person.yaml": person("minh", {
     tools: ["yian", "claude"],
-    harness_policy: { sandbox: "workspace-write", network: { ask: true } },
+    harness_policy: { filesystem: { write: "workspace" }, network: { ask: true } },
   }),
 }
 

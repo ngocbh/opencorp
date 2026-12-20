@@ -1240,35 +1240,30 @@ test("a flow that grants a tool whose name holds a space, which no rule could na
 })
 
 test("a person's folders load with their access, and a relative path fails lint", async () => {
-  const folders: { path: string; access: "read" | "write" }[] = [
-    { path: "~/.cargo", access: "read" },
-    { path: "/data/shared", access: "write" },
-    { path: "envs/ml", access: "write" },
-    { path: "~", access: "read" },
-    { path: "~ann/tools", access: "read" },
-    { path: "/data/a\0b", access: "read" },
-  ]
-  const policy = { sandbox: "workspace-write" as const, network: false, folders }
+  const policy = {
+    filesystem: {
+      write: "workspace" as const,
+      allow_read: ["~/.cargo", "~", "~ann/tools", "/data/a\0b"],
+      allow_write: ["/data/shared", "envs/ml"],
+    },
+    network: false,
+  }
   const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: policy }) })
   expect(loadRepo(root).people.get("minh")!.harness_policy).toEqual({ ...policy, mcp_servers: [] })
   const found = (await withCode(root, "person.folder_invalid")).map((i) => [i.path, i.message, i.severity])
   const fix = "isn't absolute; write it as /… or as ~/… in your home"
   expect(found).toEqual([
-    ["people/minh/person.yaml", `folder "envs/ml" ${fix}`, "error"],
     ["people/minh/person.yaml", `folder "~" ${fix}`, "error"],
     ["people/minh/person.yaml", `folder "~ann/tools" ${fix}`, "error"],
     ["people/minh/person.yaml", `folder "/data/a\\u0000b": embedded null byte`, "error"],
+    ["people/minh/person.yaml", `folder "envs/ml" ${fix}`, "error"],
   ])
 })
 
 test("every listed folder is a lint warning saying it is unguarded, and none is refused for what it holds", async () => {
-  const folders = [
-    { path: "~/.ssh", access: "read" },
-    { path: "~/.opencorp", access: "write" },
-    { path: "~/", access: "read" },
-  ]
+  const filesystem = { allow_read: ["~/.ssh", "~/"], allow_write: ["~/.opencorp"] }
   const root = makeCompany({
-    "people/minh/person.yaml": person("minh", { harness_policy: { folders } }),
+    "people/minh/person.yaml": person("minh", { harness_policy: { filesystem } }),
   })
   expect(await issues(root)).toEqual(new Set())
   const found = (await lint(loadRepo(root))).map((i) => [i.code, i.path, i.message, i.severity])
@@ -1279,22 +1274,19 @@ test("every listed folder is a lint warning saying it is unguarded, and none is 
   const file = "people/minh/person.yaml"
   expect(found).toEqual([
     ["person.folder_unguarded", file, `folder "~/.ssh" is unguarded: ${reads}; ${secrets}`, "warning"],
-    ["person.folder_unguarded", file, `folder "~/.opencorp" is unguarded: ${reads} ${writes}; ${secrets}`, "warning"],
     ["person.folder_unguarded", file, `folder "~/" is unguarded: ${reads}; ${secrets}`, "warning"],
+    ["person.folder_unguarded", file, `folder "~/.opencorp" is unguarded: ${reads} ${writes}; ${secrets}`, "warning"],
   ])
 })
 
 test("a folder that holds or lies in the harnesses' private folder under /tmp fails lint, /tmp itself included", async () => {
   const top = `/tmp/opencorp-${process.getuid!()}`
-  const folders: { path: string; access: "read" | "write" }[] = [
-    { path: "/tmp", access: "read" },
-    { path: `${top}/claude/s1`, access: "read" },
-    { path: `/private${top}`, access: "read" },
-    { path: "/tmp/../tmp/x/..", access: "read" },
+  const filesystem = {
+    allow_read: ["/tmp", `${top}/claude/s1`, `/private${top}`, "/tmp/../tmp/x/.."],
     // Beside it is fine.
-    { path: "/tmp/opencorp-shared", access: "write" },
-  ]
-  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { folders } }) })
+    allow_write: ["/tmp/opencorp-shared"],
+  }
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { filesystem } }) })
   const found = (await withCode(root, "person.folder_invalid")).map((i) => i.message)
   const why = `, where the harnesses keep every session's private folders; list a folder outside it`
   expect(found).toEqual([
@@ -1306,27 +1298,32 @@ test("a folder that holds or lies in the harnesses' private folder under /tmp fa
 })
 
 test("a folder the harness won't start with fails lint: the whole disk, one listed twice, a pattern, or a ':' on PATH", async () => {
-  const folders: { path: string; access: "read" | "write" }[] = [
-    { path: "/", access: "write" },
-    { path: "~/.cargo", access: "read" },
-    { path: "~/.cargo/", access: "write" },
-    { path: "/data/env*", access: "read" },
-    { path: "/data/{a,b}", access: "write" },
-    { path: "/opt/a:b", access: "read" },
+  const filesystem = {
+    allow_read: ["~/.cargo", "/data/env*", "/opt/a:b"],
     // A writable folder's bin isn't on PATH, so a ':' is fine there.
-    { path: "/opt/c:d", access: "write" },
-  ]
-  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { folders } }) })
+    allow_write: ["/", "~/.cargo/", "/data/{a,b}", "/opt/c:d"],
+  }
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { filesystem } }) })
   const found = (await withCode(root, "person.folder_invalid")).map((i) => i.message)
   expect(found).toEqual([
+    `folder "/data/env*" holds *, ?, [, ], { or }, which the harnesses read as a pattern`,
+    `folder "/opt/a:b" holds a ':', which can't go on PATH, where a read-only folder's bin goes`,
     `folder "/" is the whole disk, which no harness starts with; list only the folders in it you need`,
     `folder "~/.cargo/" is listed twice`,
-    `folder "/data/env*" holds *, ?, [, ], { or }, which the harnesses read as a pattern`,
     `folder "/data/{a,b}" holds *, ?, [, ], { or }, which the harnesses read as a pattern`,
-    `folder "/opt/a:b" holds a ':', which can't go on PATH, where a read-only folder's bin goes`,
   ])
   const unguarded = (await withCode(root, "person.folder_unguarded")).map((i) => i.message.split(" is unguarded")[0])
   expect(unguarded).toEqual([`folder "~/.cargo"`, `folder "/opt/c:d"`])
+})
+
+test.each([
+  ["to read", { allow_read: ["~/data", "~/data"] }],
+  ["to write", { allow_write: ["~/data", "~/data"] }],
+  ["to read and to write", { allow_read: ["~/data"], allow_write: ["~/data"] }],
+])("a folder listed twice, %s, fails lint once", async (_lists, filesystem) => {
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { filesystem } }) })
+  const found = (await withCode(root, "person.folder_invalid")).map((i) => i.message)
+  expect(found).toEqual([`folder "~/data" is listed twice`])
 })
 
 // SOPs

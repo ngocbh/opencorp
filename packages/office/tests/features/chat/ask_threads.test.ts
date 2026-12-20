@@ -43,7 +43,7 @@ const FILES: Record<string, unknown> = {
     handle: "kai",
     name: "Kai",
     title: "Lead",
-    harness_policy: { sandbox: "workspace-write", network: true },
+    harness_policy: { filesystem: { write: "workspace" }, network: true },
   }),
   "people/minh/person.yaml": person("minh", { manager: "kai" }),
 }

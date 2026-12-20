@@ -965,7 +965,7 @@ export class ChatHarness implements SessionHarness {
         ? (host: string, signal: AbortSignal) => this.askHost(session.id, host, { signal, waitMs: this.#hostWaitMs })
         : undefined
     const workspace = this.#workspace(session, {
-      writable: policy?.sandbox === "workspace-write",
+      writable: policy?.filesystem.write === "workspace",
       network,
       lease: typeof network === "object" ? this.office.proxy?.lease(session.id, network, ask) : undefined,
     })

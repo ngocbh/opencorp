@@ -101,7 +101,8 @@ commits in their folder and works through [Claude Code](/instruments/#codex-and-
 ```yaml
 tools: [yian, claude]
 harness_policy:
-  sandbox: workspace-write
+  filesystem:
+    write: workspace
   network: false
   mcp_servers: [github-thanh]
 ```

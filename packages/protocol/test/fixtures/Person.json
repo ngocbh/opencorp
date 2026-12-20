@@ -11,8 +11,8 @@
   "skills": ["code-review"],
   "tools": ["yian"],
   "harness_policy": {
-    "sandbox": "workspace-write", "network": false,
-    "folders": [{ "path": "~/.cargo", "access": "read" }, { "path": "/data/shared", "access": "write" }]
+    "filesystem": { "write": "workspace", "allow_read": ["~/.cargo"], "allow_write": ["/data/shared"] },
+    "network": false
   },
   "routines": [
     { "name": "triage_ceo_queue", "trigger": { "event": "work_item.created", "assignee": "ngocbh" },

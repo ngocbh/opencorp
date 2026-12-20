@@ -177,7 +177,8 @@ holds your employee's shell, [their Codex](#a-list-of-hosts-in-codex) and
 
 ```yaml
 harness_policy:
-  sandbox: workspace-write
+  filesystem:
+    write: workspace
   network:
     hosts:
       - registry.npmjs.org     # this host, on any port
@@ -360,17 +361,22 @@ session by name and its next message continues it, so the work goes on where it 
 
 ```yaml
 harness_policy:
-  sandbox: workspace-write   # they may write the project folder; read-only by default
+  filesystem:
+    write: workspace
+    allow_read: [~/.cargo]
+    allow_write: [~/miniconda3/envs/ml, /data/shared]
   network: false             # or true (every host), or a list of hosts
-  folders:                   # extra folders, each read-only or writable
-    - { path: ~/.cargo, access: read }
-    - { path: ~/miniconda3/envs/ml, access: write }
-    - { path: /data/shared, access: write }
 ```
 
+| Key in `filesystem` | What it does |
+|---|---|
+| `write` | `workspace`: they may write the project folder. `none` (the default): they may only read it. |
+| `allow_read` | Extra folders they may read. None by default. |
+| `allow_write` | Extra folders they may read and write. None by default. |
+
 When your employee works in Codex or Claude Code, that harness's own sandbox holds their commands to the project
-folder, a private temp folder and the listed folders, each with exactly the access listed. The shell doesn't mount
-the listed folders.
+folder, a private temp folder and the listed folders, each with exactly the access its list gives. The shell doesn't
+mount the listed folders.
 
 **Codex** asks you nothing: every command and file edit runs at once inside that permission, and one it refuses goes
 back to Codex. In your employee's Codex threads your hooks, `notify`, apps and plugins are off, and so are your MCP
@@ -398,8 +404,8 @@ sign-in reaches it: an API key in your shell or your settings doesn't. OpenCorp 
 and the project's `CLAUDE.md` (at the folder and at its repository's root, or its `AGENTS.md` when there's none) as
 text; an `@` import in them isn't followed. It doesn't take messages from your other Claude Code sessions, and can't
 message or list them. On Linux its sandbox fails every command in a folder your employee may only read, so an employee
-whose `harness_policy` keeps the folder read-only can't start it: make it `workspace-write`, or have them use Codex.
-`opencorp doctor` names them.
+whose `harness_policy` keeps the folder read-only can't start it: set `filesystem.write` to `workspace`, or have them
+use Codex. `opencorp doctor` names them.
 
 Claude Code also refuses a command it can't check before it runs, such as one with a `( )` group or a `$(…)`
 substitution, or one naming a path outside its working folders: the project folder, the listed folders and the
@@ -456,7 +462,8 @@ Your employees' Codex and Claude Code load none of your MCP servers unless you a
 
 ```yaml
 harness_policy:
-  sandbox: workspace-write
+  filesystem:
+    write: workspace
   mcp_servers: [github]      # your servers they may use; none by default
 ```
 

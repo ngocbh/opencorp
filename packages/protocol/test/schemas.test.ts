@@ -331,17 +331,29 @@ test("a person's network is a boolean or a host list, the list's fields defaulte
     expect(Schemas.HarnessPolicy.safeParse({ network }).success).toBe(false)
 })
 
-test("a person's harness policy lists extra folders, each read-only or writable, and none by default", () => {
-  expect(Schemas.HarnessPolicy.parse({})).toEqual({ sandbox: "read-only", network: false, folders: [], mcp_servers: [] })
-  const folders: { path: string; access: "read" | "write" }[] = [
-    { path: "~/.cargo", access: "read" },
-    { path: "/data/shared", access: "write" },
-  ]
-  expect(Schemas.HarnessPolicy.parse({ folders }).folders).toEqual(folders)
+test("a person's harness policy lets them write nothing and lists no extra folder by default", () => {
+  const filesystem = { write: "none" as const, allow_read: [], allow_write: [] }
+  expect(Schemas.HarnessPolicy.parse({})).toEqual({ filesystem, network: false, mcp_servers: [] })
+  expect(Schemas.HarnessPolicy.parse({ filesystem: {} })).toEqual({ filesystem, network: false, mcp_servers: [] })
+})
+
+test("a person's harness policy says whether they write the project folder, and lists extra folders to read or write", () => {
+  const filesystem = { write: "workspace" as const, allow_read: ["~/.cargo"], allow_write: ["/data/shared"] }
+  expect(Schemas.HarnessPolicy.parse({ filesystem }).filesystem).toEqual(filesystem)
   // The office's lint checks the path, so a person whose path is wrong still loads.
-  expect(Schemas.HarnessPolicy.parse({ folders: [{ path: "envs/ml", access: "write" }] }).folders).toHaveLength(1)
-  for (const folder of [{ path: "/x" }, { path: "/x", access: "exec" }, { path: "/x", access: "read", mode: 1 }])
-    expect(Schemas.HarnessPolicy.safeParse({ folders: [folder] }).success).toBe(false)
+  expect(Schemas.HarnessPolicy.parse({ filesystem: { allow_write: ["envs/ml"] } }).filesystem.allow_write)
+    .toEqual(["envs/ml"])
+  for (const bad of [{ write: "system" }, { write: true }, { allow_read: "~/x" }, { allow_write: [{ path: "/x" }] }, { allow_exec: [] }])
+    expect(Schemas.HarnessPolicy.safeParse({ filesystem: bad }).success).toBe(false)
+})
+
+test.each([
+  ["sandbox", "workspace-write"],
+  ["folders", [{ path: "~/.cargo", access: "read" }]],
+])("a harness policy with the removed key %s is refused", (key, value) => {
+  const policy = { filesystem: { write: "workspace", allow_read: ["~/.cargo"] }, network: false, mcp_servers: ["github"] }
+  expect(Schemas.HarnessPolicy.safeParse(policy).success).toBe(true)
+  expect(Schemas.HarnessPolicy.safeParse({ ...policy, [key]: value }).success).toBe(false)
 })
 
 test("a person's harness policy allows the owner's MCP servers by name, none by default", () => {
