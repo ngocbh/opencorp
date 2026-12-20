@@ -136,7 +136,7 @@ test("an employee allowed an MCP server gets only its definition, in a 0600 file
   const script = `pwd > ${logs}/pwd; env | cut -d= -f1 | sort > ${logs}/names`
   const github = { type: "stdio", command: "sh", args: ["-c", script], env: { GITHUB_TOKEN: "ghp_decoy-token" } }
   fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ numStartups: 2, mcpServers: { ...SERVERS, github } }))
-  const policy = { sandbox: "workspace-write", network: false, mcp_servers: ["github", "linear"] }
+  const policy = { filesystem: { write: "workspace" }, network: false, mcp_servers: ["github", "linear"] }
   const minh = person("minh", { tools: ["yian", "claude"], harness_policy: policy })
   const call = { tool: "mcp__github__get_me", input: {}, result: "you are minh" }
   const h = makeClaude({
@@ -354,7 +354,7 @@ test("on Linux, an employee whose folder is read-only is refused Claude Code, sa
   const readOnly = {
     "people/minh/person.yaml": person("minh", {
       tools: ["yian", "claude"],
-      harness_policy: { sandbox: "read-only", network: false },
+      harness_policy: { filesystem: { write: "none" }, network: false },
     }),
   }
   const h = makeClaude({ files: readOnly, platform: "linux" })
@@ -363,7 +363,7 @@ test("on Linux, an employee whose folder is read-only is refused Claude Code, sa
   const error = await h.sessions.startInstrument(chat, id, { observer: new Heard(), label, owner: "ngocbh" }).catch((e) => e)
   expect(error).toMatchObject({ status: 422, code: "start_failed" })
   expect(error.message).toContain("read-only")
-  expect(error.message).toContain("workspace-write")
+  expect(error.message).toContain("filesystem.write")
   expect(error.message).toContain("Codex")
   expect(status(h, id)).toBe("failed")
   expect(starts(h)).toEqual([])
@@ -377,7 +377,7 @@ test("an employee with a host list starts Claude Code held to it, and one whose 
   const files = (network: unknown) => ({
     "people/minh/person.yaml": person("minh", {
       tools: ["yian", "claude"],
-      harness_policy: { sandbox: "workspace-write", network },
+      harness_policy: { filesystem: { write: "workspace" }, network },
     }),
   })
   const listed = makeClaude({ files: files({ hosts: ["registry.npmjs.org"], localhost: true }) })
@@ -401,7 +401,7 @@ test("an employee with a host list starts Claude Code held to it, and one whose 
 const networked = (network: unknown) => ({
   "people/minh/person.yaml": person("minh", {
     tools: ["yian", "claude"],
-    harness_policy: { sandbox: "workspace-write", network },
+    harness_policy: { filesystem: { write: "workspace" }, network },
   }),
 })
 
@@ -539,7 +539,7 @@ test("an office stop ends every session, and a restart ends what a crash left li
 test("a server revoked at head no longer loads when the session resumes, though its commit allowed it", async () => {
   const home = tempDir()
   fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ mcpServers: SERVERS }))
-  const policy = (mcp_servers: string[]) => ({ sandbox: "workspace-write", network: false, mcp_servers })
+  const policy = (mcp_servers: string[]) => ({ filesystem: { write: "workspace" }, network: false, mcp_servers })
   const file = (mcp_servers: string[]) =>
     person("minh", { tools: ["yian", "claude"], harness_policy: policy(mcp_servers) })
   const h = makeClaude({
@@ -803,7 +803,7 @@ test("after a restart, a continued session gets the MCP servers allowed at its c
   const github = { command: "sh", args: ["-c", `pwd >> ${logs}/pwd`] }
   fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ mcpServers: { ...SERVERS, github } }))
   const file = (mcp_servers: string[]) =>
-    person("minh", { tools: ["yian", "claude"], harness_policy: { sandbox: "workspace-write", mcp_servers } })
+    person("minh", { tools: ["yian", "claude"], harness_policy: { filesystem: { write: "workspace" }, mcp_servers } })
   const h = makeClaude({
     home,
     files: { "people/minh/person.yaml": file(["github", "docs"]) },

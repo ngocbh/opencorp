@@ -146,7 +146,7 @@ export function baseFiles(): Record<string, unknown> {
       main: "../../shared/flows/chat.yaml",
       skills: ["code-review"],
       tools: ["yian"],
-      harness_policy: { sandbox: "workspace-write", network: false },
+      harness_policy: { filesystem: { write: "workspace" }, network: false },
     },
     "people/minh/memory/profile.md": "# Minh, Engineer\n",
     "shared/flows/chat.yaml": MAIN,

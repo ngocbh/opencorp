@@ -336,7 +336,7 @@ test("an MCP server the owner adds while a session runs refuses the next turn, w
 
 /** minh's person file with Codex and a host list: `hosts`, and `localhost` when set. */
 function listed(hosts: string[], localhost = false) {
-  const harness_policy = { sandbox: "workspace-write", network: { hosts, localhost } }
+  const harness_policy = { filesystem: { write: "workspace" }, network: { hosts, localhost } }
   return { "people/minh/person.yaml": person("minh", { tools: ["yian", "codex"], harness_policy }) }
 }
 
@@ -420,7 +420,7 @@ test("the owner's own settings for codex's proxy, which codex would add to the h
 })
 
 test("a server the employee may use, added while a session runs, is fine if Codex reaches it by URL, and refuses the turn if Codex would start it as a program, which the load didn't place in the office's folder", async () => {
-  const policy = { sandbox: "workspace-write", mcp_servers: ["github", "web", "lint", "docs"] }
+  const policy = { filesystem: { write: "workspace" }, mcp_servers: ["github", "web", "lint", "docs"] }
   const h = makeCodex({
     files: { "people/minh/person.yaml": person("minh", { tools: ["yian", "codex"], harness_policy: policy }) },
   })
@@ -463,7 +463,7 @@ test("a session whose employee's permission can't be built fails with why, befor
     files: {
       "people/minh/person.yaml": person("minh", {
         tools: ["yian", "codex"],
-        harness_policy: { sandbox: "workspace-write", network: false, folders: [{ path: "relative", access: "read" }] },
+        harness_policy: { filesystem: { write: "workspace", allow_read: ["relative"] }, network: false },
       }),
     },
   })

@@ -28,7 +28,7 @@ type Fake = Awaited<ReturnType<typeof fakeLlm>>
 function files(network: Record<string, unknown>, ...allowed: string[]) {
   const rules = allowed.map((pattern) => ({ effect: "allow", kind: "command", pattern }))
   return {
-    "people/minh/person.yaml": person("minh", { harness_policy: { sandbox: "workspace-write", network } }),
+    "people/minh/person.yaml": person("minh", { harness_policy: { filesystem: { write: "workspace" }, network } }),
     ...(rules.length > 0 ? { "people/minh/rules.yaml": stringify({ rules }) } : {}),
   }
 }

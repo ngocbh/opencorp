@@ -4,6 +4,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { HarnessPolicy } from "@opencorp/protocol"
+import { extraFolders } from "../../company/extra_folders.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
 import { MCP_SERVER_NAME } from "../../company/naming.ts"
 import { type HostGrant, parseGrant } from "../../util/hosts.ts"
@@ -47,15 +48,14 @@ export function employeePermission(
     ...(others.repos ?? []).flatMap((other) => [...other.people]),
   ]
   const othersWritable = people
-    .flatMap(([, person]) => person.harness_policy?.folders ?? [])
-    .filter((folder) => folder.access === "write")
-    .map((folder) => inHome(folder.path, office.home))
+    .flatMap(([, person]) => person.harness_policy?.filesystem.allow_write ?? [])
+    .map((folder) => inHome(folder, office.home))
     // One that isn't absolute names no folder that person's harness can write: their permission refuses it.
     .filter((p) => path.isAbsolute(p) && !p.includes("\0"))
   return {
     workspace: session.cwd,
     ...thread,
-    writable: policy?.sandbox === "workspace-write",
+    writable: policy?.filesystem.write === "workspace",
     network: harnessNetwork(policy),
     asksHosts: typeof policy?.network === "object" && policy.network.ask === true,
     folders: listedFolders(session.person, policy, office.home, note),
@@ -105,17 +105,16 @@ function allowedMcp(
  *  no harness may run a program from. One that isn't absolute, or holds a null byte, names nothing. */
 export function writableFolders(repo: Pick<CompanyRepo, "people">, home: string): string[] {
   const all = [...repo.people.values()]
-    .flatMap((person) => person.harness_policy?.folders ?? [])
-    .filter((folder) => folder.access === "write")
-    .map((folder) => inHome(folder.path, home))
+    .flatMap((person) => person.harness_policy?.filesystem.allow_write ?? [])
+    .map((folder) => inHome(folder, home))
     .filter((p) => path.isAbsolute(p) && !p.includes("\0"))
   return [...new Set(all)]
 }
 
-/** `policy`'s folders as `handle`'s harness mounts them, in order and each with its access: `~/…` in `home`, and one
- *  that isn't a folder there (missing, a file, or one the office can't look at) left out, with a `note` saying so. A
- *  path that is neither absolute nor `~/…`, or holds a null byte, is kept as written, so the permission's check
- *  refuses it, as lint reports it. None is left out for what it holds. */
+/** `policy`'s folders as `handle`'s harness mounts them, in `extraFolders`' order and each with its access: `~/…` in
+ *  `home`, and one that isn't a folder there (missing, a file, or one the office can't look at) left out, with a
+ *  `note` saying so. A path that is neither absolute nor `~/…`, or holds a null byte, is kept as written, so the
+ *  permission's check refuses it, as lint reports it. None is left out for what it holds. */
 function listedFolders(
   handle: string,
   policy: HarnessPolicy | null,
@@ -123,7 +122,7 @@ function listedFolders(
   note: (line: string) => void,
 ): EmployeePermission["folders"][number][] {
   const folders: EmployeePermission["folders"][number][] = []
-  for (const folder of policy?.folders ?? []) {
+  for (const folder of extraFolders(policy)) {
     const p = inHome(folder.path, home)
     const missing = path.isAbsolute(p) && !p.includes("\0") ? notAFolder(p) : null
     if (missing !== null) {

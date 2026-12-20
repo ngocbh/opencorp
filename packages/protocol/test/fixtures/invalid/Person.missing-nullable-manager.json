@@ -10,8 +10,7 @@
   "main": "../../shared/flows/chat.yaml",
   "sops": [
     {
-      "flow": "sops/release.yaml",
-      "gate": false
+      "flow": "sops/release.yaml"
     }
   ],
   "skills": [
@@ -21,7 +20,9 @@
     "yian"
   ],
   "harness_policy": {
-    "sandbox": "workspace-write",
+    "filesystem": {
+      "write": "workspace"
+    },
     "network": false
   },
   "routines": [

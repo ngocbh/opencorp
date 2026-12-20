@@ -1891,11 +1891,11 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
   return found
 }
 
-/** The employees in `repo` who use Claude Code with a folder they may only read (no `harness_policy`, or its sandbox
- *  not `workspace-write`), by handle. */
+/** The employees in `repo` who use Claude Code with a folder they may only read (no `harness_policy`, or its
+ *  `filesystem.write` not `workspace`), by handle. */
 export function readOnlyClaude(repo: Pick<CompanyRepo, "people">): string[] {
   return [...repo.people]
-    .filter(([, person]) => person.tools.includes("claude") && person.harness_policy?.sandbox !== "workspace-write")
+    .filter(([, person]) => person.tools.includes("claude") && person.harness_policy?.filesystem.write !== "workspace")
     .map(([handle]) => handle)
     .sort()
 }

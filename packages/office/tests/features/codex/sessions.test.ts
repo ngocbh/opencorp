@@ -315,11 +315,8 @@ test("esc on a session on another harness that is not live is 409 and a missing 
 })
 
 test("a session's employee permission comes from their person at the session's pinned commit, ~/ in the owner's home", async () => {
-  const folders = [
-    { path: "~/tools", access: "read" },
-    { path: "~/gone", access: "write" },
-  ]
-  const policy = { sandbox: "workspace-write", network: true, folders, mcp_servers: ["github"] }
+  const filesystem = { write: "workspace", allow_read: ["~/tools"], allow_write: ["~/gone"] }
+  const policy = { filesystem, network: true, mcp_servers: ["github"] }
   const h = makeCodex({
     files: { "people/minh/person.yaml": person("minh", { tools: ["yian", "codex"], harness_policy: policy }) },
   })
@@ -349,7 +346,7 @@ test("a session's employee permission comes from their person at the session's p
 })
 
 test("a session whose employee may use an MCP server starts it in the office's empty MCP folder of the session, removed at its end and swept after a crash", async () => {
-  const policy = { sandbox: "workspace-write", mcp_servers: ["github"] }
+  const policy = { filesystem: { write: "workspace" }, mcp_servers: ["github"] }
   const h = makeCodex({
     files: { "people/minh/person.yaml": person("minh", { tools: ["yian", "codex"], harness_policy: policy }) },
   })
@@ -372,7 +369,7 @@ test("a session whose employee may use an MCP server starts it in the office's e
 })
 
 test("a session's employee permission keeps what others may write since, and live sessions' folders, off its PATH", async () => {
-  const listing = { harness_policy: { folders: [{ path: "~/tools", access: "read" }] } }
+  const listing = { harness_policy: { filesystem: { allow_read: ["~/tools"] } } }
   const h = makeCodex({
     files: { "people/minh/person.yaml": person("minh", { tools: ["yian", "codex"], ...listing }) },
   })
@@ -386,7 +383,7 @@ test("a session's employee permission keeps what others may write since, and liv
     session({ person: "minh", harness: "codex", cwd, repo_commit: pinned, status: "ended" }),
   )
   // Since the session's commit, ann may write ~/tools; and another session is live in a folder of its own.
-  const writes = { harness_policy: { folders: [{ path: "~/tools", access: "write" }] } }
+  const writes = { harness_policy: { filesystem: { allow_write: ["~/tools"] } } }
   const ann = person("minh", { handle: "ann", name: "Ann", ...writes })
   fs.mkdirSync(path.join(h.office.paths.company, "people/ann"), { recursive: true })
   fs.writeFileSync(path.join(h.office.paths.company, "people/ann/person.yaml"), JSON.stringify(ann))
