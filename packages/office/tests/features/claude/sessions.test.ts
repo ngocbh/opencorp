@@ -137,7 +137,7 @@ test("an employee allowed an MCP server gets only its definition, in a 0600 file
   const github = { type: "stdio", command: "sh", args: ["-c", script], env: { GITHUB_TOKEN: "ghp_decoy-token" } }
   fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ numStartups: 2, mcpServers: { ...SERVERS, github } }))
   const policy = { filesystem: { write: "workspace" }, network: false, mcp_servers: ["github", "linear"] }
-  const minh = person("minh", { tools: ["yian", "claude"], harness_policy: policy })
+  const minh = person("minh", { tools: ["yian", "claude"], permissions: policy })
   const call = { tool: "mcp__github__get_me", input: {}, result: "you are minh" }
   const h = makeClaude({
     home,
@@ -354,7 +354,7 @@ test("on Linux, an employee whose folder is read-only is refused Claude Code, sa
   const readOnly = {
     "people/minh/person.yaml": person("minh", {
       tools: ["yian", "claude"],
-      harness_policy: { filesystem: { write: "none" }, network: false },
+      permissions: { filesystem: { write: "none" }, network: false },
     }),
   }
   const h = makeClaude({ files: readOnly, platform: "linux" })
@@ -377,7 +377,7 @@ test("an employee with a host list starts Claude Code held to it, and one whose 
   const files = (network: unknown) => ({
     "people/minh/person.yaml": person("minh", {
       tools: ["yian", "claude"],
-      harness_policy: { filesystem: { write: "workspace" }, network },
+      permissions: { filesystem: { write: "workspace" }, network },
     }),
   })
   const listed = makeClaude({ files: files({ hosts: ["registry.npmjs.org"], localhost: true }) })
@@ -401,7 +401,7 @@ test("an employee with a host list starts Claude Code held to it, and one whose 
 const networked = (network: unknown) => ({
   "people/minh/person.yaml": person("minh", {
     tools: ["yian", "claude"],
-    harness_policy: { filesystem: { write: "workspace" }, network },
+    permissions: { filesystem: { write: "workspace" }, network },
   }),
 })
 
@@ -541,7 +541,7 @@ test("a server revoked at head no longer loads when the session resumes, though 
   fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ mcpServers: SERVERS }))
   const policy = (mcp_servers: string[]) => ({ filesystem: { write: "workspace" }, network: false, mcp_servers })
   const file = (mcp_servers: string[]) =>
-    person("minh", { tools: ["yian", "claude"], harness_policy: policy(mcp_servers) })
+    person("minh", { tools: ["yian", "claude"], permissions: policy(mcp_servers) })
   const h = makeClaude({
     home,
     files: { "people/minh/person.yaml": file(["github", "docs"]) },
@@ -803,7 +803,7 @@ test("after a restart, a continued session gets the MCP servers allowed at its c
   const github = { command: "sh", args: ["-c", `pwd >> ${logs}/pwd`] }
   fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ mcpServers: { ...SERVERS, github } }))
   const file = (mcp_servers: string[]) =>
-    person("minh", { tools: ["yian", "claude"], harness_policy: { filesystem: { write: "workspace" }, mcp_servers } })
+    person("minh", { tools: ["yian", "claude"], permissions: { filesystem: { write: "workspace" }, mcp_servers } })
   const h = makeClaude({
     home,
     files: { "people/minh/person.yaml": file(["github", "docs"]) },

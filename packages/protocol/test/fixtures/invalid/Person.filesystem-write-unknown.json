@@ -20,7 +20,7 @@
   "tools": [
     "yian"
   ],
-  "harness_policy": {
+  "permissions": {
     "filesystem": {
       "write": "system"
     },

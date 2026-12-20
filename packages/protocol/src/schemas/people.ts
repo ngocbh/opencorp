@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { DeviceName, GitId, Handle, Id, PasswordHash, Timestamp, TokenHash } from "./common"
-import { HarnessPolicy, RepoIssue, Routine, Sop } from "./company"
+import { PersonPermissions, RepoIssue, Routine, Sop } from "./company"
 
 /** A device a human uses opencorp from: requests carrying the token whose hash this is act as that person. */
 export const Device = z.strictObject({
@@ -23,7 +23,7 @@ export const Person = z.strictObject({
   /** The harnesses this person's chats may run on: `yian` (their own chat, on the Yian engine), `codex` and
    *  `claude`. Empty means `yian` alone. */
   tools: z.array(z.enum(["yian", "codex", "claude"])).default(() => []),
-  harness_policy: HarnessPolicy.nullable().default(null),
+  permissions: PersonPermissions.nullable().default(null),
   routines: z.array(Routine).default(() => []),
   provider_policy: z.string().default("default"),
   /** The devices this human uses opencorp from, each with a unique name. */

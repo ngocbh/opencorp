@@ -905,7 +905,7 @@ export class ChatHarness implements SessionHarness {
   /**
    * The run spec of `session` at its pinned commit, by its kind. A main chat's and a side chat's workspace tools run
    * under a sandbox over the session's folder, checked again (422 when it is gone or unsafe), with a private tmp dir
-   * under the session's folder: a main chat's as the person's `harness_policy` says, a side chat's read-only and
+   * under the session's folder: a main chat's as the person's `permissions` says, a side chat's read-only and
    * offline whatever it says. A main chat's commands run in its terminal, the pipes shell in that same sandbox
    * (`EmployeeTerminal`), and an employee who uses the codex or claude harness drives Codex or Claude Code sessions as
    * its instruments (`EmployeeCodex`, `EmployeeClaude`); a side chat has none of them. A side chat's runs see its question, if it has one. A profile manager
@@ -958,7 +958,7 @@ export class ChatHarness implements SessionHarness {
       const shape = await this.#flowShape(root, ASK_FLOW, "the ask flow")
       return askSpec({ store, git, repo, session, workspace, question, root, shape })
     }
-    const policy = repo.people.get(session.person)?.harness_policy
+    const policy = repo.people.get(session.person)?.permissions
     const network = personNetwork(policy)
     const ask =
       typeof policy?.network === "object" && policy.network.ask

@@ -95,7 +95,7 @@ function files(): Record<string, unknown> {
     [SOP]: template(SOP),
     "people/minh/person.yaml": person("minh", {
       tools: ["yian", "claude"],
-      harness_policy: policy,
+      permissions: policy,
       sops: [{ flow: `../../${SOP}` }],
     }),
     "people/minh/rules.yaml": stringify({ rules }),

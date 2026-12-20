@@ -29,7 +29,7 @@ name: Minh
 kind: agent
 title: Engineer
 manager: lan
-harness_policy:
+permissions:
   network:
     hosts: [registry.npmjs.org]  # npm
     ask: true

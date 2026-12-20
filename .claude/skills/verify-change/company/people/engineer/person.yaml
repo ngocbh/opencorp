@@ -7,6 +7,6 @@ main: ../../shared/flows/chat.yaml
 tools:
   - yian
   - claude
-harness_policy:
+permissions:
   filesystem:
     write: workspace

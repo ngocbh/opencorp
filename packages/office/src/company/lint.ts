@@ -809,7 +809,7 @@ function* checkDevices(repo: CompanyRepo): Iterable<RepoIssue> {
   }
 }
 
-/** Each folder a person's `harness_policy` lists is one their harness starts with: absolute or starting with `~/`,
+/** Each folder a person's `permissions` lists is one their harness starts with: absolute or starting with `~/`,
  *  the owner's home; not the whole disk, listed once, with no pattern character, neither holding nor in the harnesses'
  *  private folder under `/tmp` (`harnessTemps`), and, read-only, no `:` (its `bin` goes on PATH). Each one that is
  *  gets a warning that it is unguarded: the office mounts it for the person's harness commands as listed, whatever it
@@ -817,7 +817,7 @@ function* checkDevices(repo: CompanyRepo): Iterable<RepoIssue> {
 function* checkFolders(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
     const seen = new Set<string>()
-    for (const folder of extraFolders(person.harness_policy)) {
+    for (const folder of extraFolders(person.permissions)) {
       const problem = folderProblem(folder, seen)
       if (problem !== null) {
         yield repoIssue(personPath(handle), "person.folder_invalid", `folder ${JSON.stringify(folder.path)}${problem}`)
@@ -860,13 +860,13 @@ function folderProblem(folder: ExtraFolder, seen: Set<string>): string | null {
   return null
 }
 
-/** Each MCP server a person's `harness_policy` allows is named plainly (`MCP_SERVER_NAME`) and once: one named
+/** Each MCP server a person's `permissions` allows is named plainly (`MCP_SERVER_NAME`) and once: one named
  *  otherwise allows nothing. Each one that is gets a warning: it runs as the owner, outside the person's folder fence,
  *  with whatever credentials the owner gave it. */
 function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
     const seen = new Set<string>()
-    for (const name of person.harness_policy?.mcp_servers ?? []) {
+    for (const name of person.permissions?.mcp_servers ?? []) {
       const shown = JSON.stringify(name)
       if (!MCP_SERVER_NAME.test(name)) {
         yield repoIssue(personPath(handle), "person.mcp_server_invalid", `MCP server ${shown} isn't a server name:`
@@ -885,7 +885,7 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
   }
 }
 
-/** Each entry of a person's host list (`harness_policy.network.hosts`) parses (`parseGrant`): one that doesn't grants
+/** Each entry of a person's host list (`permissions.network.hosts`) parses (`parseGrant`): one that doesn't grants
  *  nothing. Warnings: a listed local or private literal reaches a service on the owner's machine or network,
  *  `localhost: true` reaches every loopback service on macOS, the proxy's port of every other session included; for a
  *  person who uses Claude Code, most programs there can't reach a local or private literal (a loopback one only on
@@ -894,7 +894,7 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
  *  to a private address, and it asks about no host, whatever `ask` says. */
 function* checkNetwork(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
-    const network = person.harness_policy?.network
+    const network = person.permissions?.network
     if (typeof network !== "object") continue
     const file = personPath(handle)
     const { grant, errors } = parseGrant({ hosts: network.hosts ?? [], localhost: network.localhost ?? false })

@@ -45,7 +45,7 @@ async function refused(promise: Promise<unknown>): Promise<HireRefused> {
 const GOLDEN = {
   "people/lan/person.yaml":
     "handle: lan\nname: Lan\nkind: agent\ntitle: QA\nmanager: ngocbh\n" +
-    "main: ../../shared/flows/chat.yaml\ntools:\n- yian\nharness_policy:\n  filesystem:\n    write: workspace\n",
+    "main: ../../shared/flows/chat.yaml\ntools:\n- yian\npermissions:\n  filesystem:\n    write: workspace\n",
   "people/lan/memory/profile.md": "# Lan, QA\n",
 }
 
@@ -93,7 +93,7 @@ test("a new hire gets the m1 defaults", async () => {
   await hiring.hire(req(FORM, true), "ngocbh")
   const lan = loadRepo(git.root).people.get("lan")!
   expect([lan.kind, lan.tools, lan.groups, lan.skills]).toEqual(["agent", ["yian"], [], []])
-  expect(lan.harness_policy).toEqual({
+  expect(lan.permissions).toEqual({
     filesystem: { write: "workspace", allow_read: [], allow_write: [] },
     network: false,
     mcp_servers: [],

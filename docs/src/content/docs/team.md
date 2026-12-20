@@ -132,7 +132,7 @@ card. They may also ask their manager, who gets a work item for it, anyone in th
 or, from an SOP thread, the chat it was started from (`starter`).
 
 - **Another employee** answers in an ask thread of their own, on their own model. It reads the asking session's
-  folder and the work items, and nothing else: whatever their `harness_policy` says, it can't change files, run
+  folder and the work items, and nothing else: whatever their `permissions` says, it can't change files, run
   commands, reach the network, ask anyone or start anything. It runs OpenCorp's own ask flow, never a file in your
   company repo, and its mode stays `dontAsk`. Its reply is the answer. It takes no message; you may stop
   it. It counts toward that employee's `max_sop_threads`, and spends from the same cost cap as the chat or thread
@@ -171,9 +171,9 @@ same way.
 
 Your employee runs their commands in a sandboxed shell, and hands work to Codex or Claude Code when `tools` in their
 `person.yaml` lists that harness. [Instruments and permissions](/instruments/) says how you watch and steer each one,
-what `harness_policy` lets it touch, and where that permission stops.
+what `permissions` lets it touch, and where that permission stops.
 
-To let your employee's Codex and Claude Code use one of your MCP servers, name it in their `harness_policy`
+To let your employee's Codex and Claude Code use one of your MCP servers, name it in their `permissions`
 (`mcp_servers: [github]`). An allowed server runs as you, outside their folder fence: allowing `github` lets them do
 whatever your GitHub token can. See [MCP servers](/instruments/#mcp-servers), and
 [Give an employee GitHub](/github/) to set up GitHub's server.

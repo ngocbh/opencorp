@@ -100,7 +100,7 @@ commits in their folder and works through [Claude Code](/instruments/#codex-and-
 
 ```yaml
 tools: [yian, claude]
-harness_policy:
+permissions:
   filesystem:
     write: workspace
   network: false

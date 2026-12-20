@@ -1,4 +1,4 @@
-/** Adding a host to an employee's list (`harness_policy.network.hosts` in `person.yaml`), as a host card's "always"
+/** Adding a host to an employee's list (`permissions.network.hosts` in `person.yaml`), as a host card's "always"
  *  does. The owner writes that file by hand, so the host is inserted into its text, and every other byte stays. */
 import type { Person } from "@opencorp/protocol"
 import { listsHost, parseGrant, publicName } from "../util/hosts.ts"
@@ -10,8 +10,8 @@ import { asOverseer, cloneFile, RulesRefused, writeFile } from "./overseen.ts"
 const PERSON_FILE = "person.yaml"
 
 /** Whether `person`'s commands may reach public name `host` on every port without asking. */
-export function opensHost(person: Pick<Person, "harness_policy"> | undefined, host: string): boolean {
-  const network = person?.harness_policy?.network
+export function opensHost(person: Pick<Person, "permissions"> | undefined, host: string): boolean {
+  const network = person?.permissions?.network
   if (typeof network !== "object") return network === true
   return listsHost(parseGrant({ hosts: network.hosts ?? [], localhost: false }).grant, host)
 }
@@ -30,7 +30,7 @@ export async function addHost(git: CompanyGit, handle: string, host: string, by:
     // `asOverseer` loaded the employee from these bytes, so they read as YAML.
     const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(head)
     if (opensHost(readYaml(text) as Person, host)) return
-    const added = appendToList(text, ["harness_policy", "network", "hosts"], host)
+    const added = appendToList(text, ["permissions", "network", "hosts"], host)
     if (added === null) throw new RulesRefused("refused", `add it to ${rel} by hand`)
     const subject = `Hosts: allow ${JSON.stringify(host)} for @${handle} (from @${by}'s approval)`
     await writeFile(locked, git, handle, PERSON_FILE, added, subject + actorLine(by), before)
