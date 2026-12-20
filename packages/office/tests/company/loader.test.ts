@@ -85,6 +85,7 @@ test("a person file under the old names is refused with the new ones", () => {
     [{ harnesses: ["codex"] }, "`harnesses` was renamed `tools`"],
     [{ tools: ["composer", "codex"] }, "`composer` was renamed `yian`"],
     [{ harnesses: ["composer"] }, "`harnesses` was renamed `tools`; `composer` was renamed `yian`"],
+    [{ harness_policy: { network: false } }, "`harness_policy` was renamed `permissions`"],
   ] as const
   for (const [changes, message] of cases) {
     const repo = loadRepo(makeCompany({ "people/minh/person.yaml": person("minh", changes) }))

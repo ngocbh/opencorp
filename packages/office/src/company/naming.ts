@@ -105,7 +105,7 @@ export function labelProblems(people: readonly { readonly handle: string; readon
   return found.flat()
 }
 
-/** A name a person's `harness_policy.mcp_servers` allows a server by: letters, digits, `-` and `_`, the names Claude
+/** A name a person's `permissions.mcp_servers` allows a server by: letters, digits, `-` and `_`, the names Claude
  *  Code's `claude mcp add` takes, which its tool names (`mcp__<server>__<tool>`) keep as they are; and no `__`, which
  *  would make one server's tools read as another's. Any other allows nothing. */
 export const MCP_SERVER_NAME = /^(?!.*__)[A-Za-z0-9_-]+$/

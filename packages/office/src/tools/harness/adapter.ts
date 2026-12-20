@@ -1,5 +1,5 @@
 /** The shape every external agent harness adapter takes, and the types it passes. Types only. */
-import type { AnswerField, HarnessPolicy, HarnessUsage, Message, Part, QuestionPage } from "@opencorp/protocol"
+import type { AnswerField, HarnessUsage, Message, Part, PersonPermissions, QuestionPage } from "@opencorp/protocol"
 
 /** Environment variables by name. */
 export type Env = Record<string, string>
@@ -42,8 +42,8 @@ export interface HarnessOpen {
   cwd: string
   /** The person's profile text (`memory/profile.md`). */
   profile: string
-  /** The person's `harness_policy`; null takes the defaults (read-only, no network). */
-  policy: HarnessPolicy | null
+  /** The person's `permissions`; null takes the defaults (read-only, no network). */
+  policy: PersonPermissions | null
   /** The model to use; null keeps the harness's own choice. */
   model: string | null
   /** The harness session id to resume; null starts a new one. */

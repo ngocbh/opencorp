@@ -24,13 +24,13 @@ import {
   within,
 } from "./policy.ts"
 
-/** What an employee may touch, as OpenCorp sets it (the person's `harness_policy` and the session's folder). */
+/** What an employee may touch, as OpenCorp sets it (the person's `permissions` and the session's folder). */
 export interface EmployeePermission {
   /** The session's folder; it must pass `checkWorkspace` with the office's guards. */
   workspace: string
   /** Its git root (`git rev-parse --show-toplevel`), when it has one: Codex keys project trust by it. */
   gitRoot: string | null
-  /** `harness_policy.filesystem.write === "workspace"`. */
+  /** `permissions.filesystem.write === "workspace"`. */
   writable: boolean
   /** The person's network (`personNetwork`): every host, none, or their host list's grant. */
   network: boolean | HostGrant
@@ -43,10 +43,10 @@ export interface EmployeePermission {
   /** The sentinel file every Codex profile denies (`/tmp/opencorp-<uid>/codex/fence`), which no listing covers. The
    *  office makes it first. */
   fence: string
-  /** The person's extra folders (`allow_read` and `allow_write` in `harness_policy.filesystem`), each mounted
+  /** The person's extra folders (`allow_read` and `allow_write` in `permissions.filesystem`), each mounted
    *  as given. */
   folders: readonly { path: string; access: "read" | "write" }[]
-  /** The owner's MCP servers the person may use, by name (`harness_policy.mcp_servers`, plain names only): each runs
+  /** The owner's MCP servers the person may use, by name (`permissions.mcp_servers`, plain names only): each runs
    *  as the owner, outside this permission. Every other server stays off. */
   allowedMcp?: readonly string[]
   /** The owner's home and `<OPENCORP_HOME>`, denied by name except where a listed folder covers them. */

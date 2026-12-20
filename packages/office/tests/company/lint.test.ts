@@ -1061,7 +1061,7 @@ test("a rules file whose rules aren't allow, ask or deny on command or input is 
 
 test("each MCP server a person allows is a lint warning that it runs as the owner, outside their fence", async () => {
   const root = makeCompany({
-    "people/minh/person.yaml": person("minh", { harness_policy: { mcp_servers: ["github", "linear_v2", "my-docs"] } }),
+    "people/minh/person.yaml": person("minh", { permissions: { mcp_servers: ["github", "linear_v2", "my-docs"] } }),
   })
   expect(await issues(root)).toEqual(new Set())
   const found = (await lint(loadRepo(root))).map((i) => [i.code, i.path, i.message, i.severity])
@@ -1078,7 +1078,7 @@ test("each MCP server a person allows is a lint warning that it runs as the owne
 
 test("a host list's bad entries fail lint, each naming the entry", async () => {
   const hosts = ["registry.npmjs.org", "https://github.com", "*", "a.example.com:99999", "registry.npmjs.org", "::1"]
-  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { network: { hosts } } }) })
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { permissions: { network: { hosts } } }) })
   const found = (await withCode(root, "person.network_invalid")).map((i) => [i.path, i.message.split(" ")[1], i.severity])
   const file = "people/minh/person.yaml"
   expect(found).toEqual([
@@ -1092,13 +1092,13 @@ test("a host list's bad entries fail lint, each naming the entry", async () => {
 
 test("a clean host list of public names lints with no finding", async () => {
   const network = { hosts: ["registry.npmjs.org", "*.github.com:443", "93.184.216.34"] }
-  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { network } }) })
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { permissions: { network } }) })
   expect(await lint(loadRepo(root))).toEqual([])
 })
 
 test("asking about unlisted hosts warns that Codex doesn't, for a person who uses it", async () => {
   const found = async (tools: string[], network: unknown) => {
-    const root = makeCompany({ "people/minh/person.yaml": person("minh", { tools, harness_policy: { network } }) })
+    const root = makeCompany({ "people/minh/person.yaml": person("minh", { tools, permissions: { network } }) })
     return (await withCode(root, "person.network_ask")).map((i) => [i.severity, i.message])
   }
   const warned = [["warning", "ask: true doesn't cover @minh's Codex, which refuses a host that isn't listed without asking"]]
@@ -1111,7 +1111,7 @@ test("asking about unlisted hosts warns that Codex doesn't, for a person who use
 test("a host list warns of local literals, of localhost on macOS, and of what differs in Claude Code and Codex", async () => {
   const network = { hosts: ["127.0.0.1:5432", "10.0.0.7", "registry.npmjs.org"], localhost: true }
   const minh = (changes: Record<string, unknown>) => makeCompany({ "people/minh/person.yaml": person("minh", changes) })
-  const root = minh({ tools: ["codex", "claude"], harness_policy: { network } })
+  const root = minh({ tools: ["codex", "claude"], permissions: { network } })
   const found = (await lint(loadRepo(root))).map((i) => [i.code, i.path, i.severity])
   const file = "people/minh/person.yaml"
   expect(found).toEqual([
@@ -1132,7 +1132,7 @@ test("a host list warns of local literals, of localhost on macOS, and of what di
   expect(unreached).toEqual([`"127.0.0.1:5432"`, `"10.0.0.7"`])
   // macOS reaches the owner's loopback with localhost: true, and only then.
   const onLinux = async (localhost: boolean) =>
-    (await withCode(minh({ tools: ["claude"], harness_policy: { network: { ...network, localhost } } }), "person.network_claude_local"))
+    (await withCode(minh({ tools: ["claude"], permissions: { network: { ...network, localhost } } }), "person.network_claude_local"))
       .map((i) => i.message.includes("out of reach on Linux"))
   expect(await onLinux(true)).toEqual([true, false])
   expect(await onLinux(false)).toEqual([false, false])
@@ -1140,7 +1140,7 @@ test("a host list warns of local literals, of localhost on macOS, and of what di
   expect(port!.message).toContain(`"127.0.0.1:5432"`)
 
   const codes = async (tools: string[], network: unknown) =>
-    (await lint(loadRepo(minh({ tools, harness_policy: { network } })))).map((i) => i.code)
+    (await lint(loadRepo(minh({ tools, permissions: { network } })))).map((i) => i.code)
   const listed = { hosts: ["registry.npmjs.org"] }
   for (const tools of [["yian"], ["codex"]]) expect(await codes(tools, listed)).toEqual([])
   // One warning however many names are listed, with a port or not; none for a public address.
@@ -1171,7 +1171,7 @@ test("a host list warns of local literals, of localhost on macOS, and of what di
 
 test("an MCP server name that isn't plain, or is listed twice, fails lint and allows nothing", async () => {
   const mcp_servers = ["github", "", "a.b", "my server", "mcp__x", "gh__evil", "*", "../x", "x\0y", "my_docs-2", "github"]
-  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { mcp_servers } }) })
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { permissions: { mcp_servers } }) })
   const found = (await withCode(root, "person.mcp_server_invalid")).map((i) => [i.path, i.message, i.severity])
   const plain =
     "isn't a server name: write it with letters, digits, - and _ only, and no __, as your Codex or Claude Code config names it"
@@ -1248,8 +1248,8 @@ test("a person's folders load with their access, and a relative path fails lint"
     },
     network: false,
   }
-  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: policy }) })
-  expect(loadRepo(root).people.get("minh")!.harness_policy).toEqual({ ...policy, mcp_servers: [] })
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { permissions: policy }) })
+  expect(loadRepo(root).people.get("minh")!.permissions).toEqual({ ...policy, mcp_servers: [] })
   const found = (await withCode(root, "person.folder_invalid")).map((i) => [i.path, i.message, i.severity])
   const fix = "isn't absolute; write it as /… or as ~/… in your home"
   expect(found).toEqual([
@@ -1263,7 +1263,7 @@ test("a person's folders load with their access, and a relative path fails lint"
 test("every listed folder is a lint warning saying it is unguarded, and none is refused for what it holds", async () => {
   const filesystem = { allow_read: ["~/.ssh", "~/"], allow_write: ["~/.opencorp"] }
   const root = makeCompany({
-    "people/minh/person.yaml": person("minh", { harness_policy: { filesystem } }),
+    "people/minh/person.yaml": person("minh", { permissions: { filesystem } }),
   })
   expect(await issues(root)).toEqual(new Set())
   const found = (await lint(loadRepo(root))).map((i) => [i.code, i.path, i.message, i.severity])
@@ -1286,7 +1286,7 @@ test("a folder that holds or lies in the harnesses' private folder under /tmp fa
     // Beside it is fine.
     allow_write: ["/tmp/opencorp-shared"],
   }
-  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { filesystem } }) })
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { permissions: { filesystem } }) })
   const found = (await withCode(root, "person.folder_invalid")).map((i) => i.message)
   const why = `, where the harnesses keep every session's private folders; list a folder outside it`
   expect(found).toEqual([
@@ -1303,7 +1303,7 @@ test("a folder the harness won't start with fails lint: the whole disk, one list
     // A writable folder's bin isn't on PATH, so a ':' is fine there.
     allow_write: ["/", "~/.cargo/", "/data/{a,b}", "/opt/c:d"],
   }
-  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { filesystem } }) })
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { permissions: { filesystem } }) })
   const found = (await withCode(root, "person.folder_invalid")).map((i) => i.message)
   expect(found).toEqual([
     `folder "/data/env*" holds *, ?, [, ], { or }, which the harnesses read as a pattern`,
@@ -1321,7 +1321,7 @@ test.each([
   ["to write", { allow_write: ["~/data", "~/data"] }],
   ["to read and to write", { allow_read: ["~/data"], allow_write: ["~/data"] }],
 ])("a folder listed twice, %s, fails lint once", async (_lists, filesystem) => {
-  const root = makeCompany({ "people/minh/person.yaml": person("minh", { harness_policy: { filesystem } }) })
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { permissions: { filesystem } }) })
   const found = (await withCode(root, "person.folder_invalid")).map((i) => i.message)
   expect(found).toEqual([`folder "~/data" is listed twice`])
 })

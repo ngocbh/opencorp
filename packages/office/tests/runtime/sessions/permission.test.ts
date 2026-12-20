@@ -1,5 +1,5 @@
 /** An employee's permission for their harness, from their person: the folder's access, the network, the folders
- *  their `harness_policy` lists and the MCP servers it allows, as both harnesses take them. */
+ *  their `permissions` lists and the MCP servers it allows, as both harnesses take them. */
 import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "bun:test"
@@ -58,9 +58,9 @@ function company(people: Record<string, unknown>) {
   return loadRepo(makeCompany(files))
 }
 
-/** minh's person file with `harness_policy` set to `policy`. */
+/** minh's person file with `permissions` set to `policy`. */
 function minh(policy: Record<string, unknown> | null): Record<string, unknown> {
-  return person("minh", { harness_policy: policy })
+  return person("minh", { permissions: policy })
 }
 
 test("the employee's harness gets the person's folders as listed", () => {
@@ -137,7 +137,7 @@ test("another person's writable folders, at the session's commit or at head, and
   const ann = person("minh", {
     handle: "ann",
     name: "Ann",
-    harness_policy: { filesystem: { allow_write: ["~/.cargo", "rel/tools"] } },
+    permissions: { filesystem: { allow_write: ["~/.cargo", "rel/tools"] } },
   })
   const listing = minh({ filesystem: { allow_read: ["~/.cargo", "~/miniconda3/envs/ml"] } })
   const p = permission({ minh: listing, ann })
@@ -158,7 +158,7 @@ test("another person's writable folders, at the session's commit or at head, and
 
 test("the employee's harness may use the MCP servers their person allows, each plain name once; another person's don't count", () => {
   const { install, permission } = layout()
-  const ann = person("minh", { handle: "ann", name: "Ann", harness_policy: { mcp_servers: ["docs"] } })
+  const ann = person("minh", { handle: "ann", name: "Ann", permissions: { mcp_servers: ["docs"] } })
   const mcp_servers = ["github", "a.b", "my server", "linear", "github"]
   const p = permission({ minh: minh({ mcp_servers }), ann })
   // A name that isn't plain allows nothing, as lint says.
@@ -232,7 +232,7 @@ test("a list that asks is a grant even when it lists nothing, for the terminal; 
   expect(both({ ask: false }).claude).toEqual({ allowedDomains: [], strictAllowlist: true })
 })
 
-test("with no harness policy the folder is read-only and offline, and a path that isn't absolute is refused at start", () => {
+test("with no permissions the folder is read-only and offline, and a path that isn't absolute is refused at start", () => {
   const { ws, install, permission } = layout()
   const bare = permission({ minh: minh(null) })
   expect([bare.writable, bare.network, bare.folders, bare.allowedMcp]).toEqual([false, false, [], []])

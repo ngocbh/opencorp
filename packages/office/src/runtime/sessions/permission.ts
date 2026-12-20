@@ -1,9 +1,9 @@
 /** An employee's permission for their harness, from their person: the session's folder writable or read-only and the
- *  network on, off or a host list as their `harness_policy` sets them, whether other hosts are asked about, the
+ *  network on, off or a host list as their `permissions` sets them, whether other hosts are asked about, the
  *  folders it lists, each mounted as listed, and the owner's MCP servers it allows. */
 import fs from "node:fs"
 import path from "node:path"
-import type { HarnessPolicy } from "@opencorp/protocol"
+import type { PersonPermissions } from "@opencorp/protocol"
 import { extraFolders } from "../../company/extra_folders.ts"
 import type { CompanyRepo } from "../../company/loader.ts"
 import { MCP_SERVER_NAME } from "../../company/naming.ts"
@@ -29,7 +29,7 @@ export interface Others {
 }
 
 /** The permission of `session`'s person in `repo` for one harness thread in the session's folder: read-only, offline
- *  and with no MCP server when they have no `harness_policy` (or aren't in `repo`), their folders as `listedFolders`
+ *  and with no MCP server when they have no `permissions` (or aren't in `repo`), their folders as `listedFolders`
  *  gives them, and the MCP servers they may use (`allowedMcp`: allowed in `repo` and in `others.repos`).
  *  What others may write stays off the harness PATH: every other person's writable folders in `repo`, everyone's in
  *  `others.repos` (this person's too, since a session of theirs started there may write them), and
@@ -42,13 +42,13 @@ export function employeePermission(
   note: (line: string) => void,
   others: Others = {},
 ): EmployeePermission {
-  const policy = repo.people.get(session.person)?.harness_policy ?? null
+  const policy = repo.people.get(session.person)?.permissions ?? null
   const people = [
     ...[...repo.people].filter(([handle]) => handle !== session.person),
     ...(others.repos ?? []).flatMap((other) => [...other.people]),
   ]
   const othersWritable = people
-    .flatMap(([, person]) => person.harness_policy?.filesystem.allow_write ?? [])
+    .flatMap(([, person]) => person.permissions?.filesystem.allow_write ?? [])
     .map((folder) => inHome(folder, office.home))
     // One that isn't absolute names no folder that person's harness can write: their permission refuses it.
     .filter((p) => path.isAbsolute(p) && !p.includes("\0"))
@@ -67,10 +67,10 @@ export function employeePermission(
   }
 }
 
-/** A person's network, from their `harness_policy.network`: `true`, `false`, or the grant of their host list's valid
+/** A person's network, from their `permissions.network`: `true`, `false`, or the grant of their host list's valid
  *  entries. A list that grants no host and no `localhost` is `false`, the same sandbox as no network, unless it asks
  *  about the hosts it doesn't list (`ask`). Their terminal, Codex and Claude Code are each held to a grant. */
-export function personNetwork(policy: Pick<HarnessPolicy, "network"> | null | undefined): boolean | HostGrant {
+export function personNetwork(policy: Pick<PersonPermissions, "network"> | null | undefined): boolean | HostGrant {
   const network = policy?.network
   if (typeof network !== "object") return network === true
   const { grant } = parseGrant({ hosts: network.hosts ?? [], localhost: network.localhost ?? false })
@@ -79,7 +79,7 @@ export function personNetwork(policy: Pick<HarnessPolicy, "network"> | null | un
 
 /** `personNetwork` for a harness's own sandbox: a list that grants nothing is no network there. Claude Code asks about
  *  other hosts beside it (`asksHosts`), and Codex asks no one. */
-function harnessNetwork(policy: Pick<HarnessPolicy, "network"> | null): boolean | HostGrant {
+function harnessNetwork(policy: Pick<PersonPermissions, "network"> | null): boolean | HostGrant {
   const network = personNetwork(policy)
   return typeof network === "object" && grantsNothing(network) ? false : network
 }
@@ -96,7 +96,7 @@ function allowedMcp(
   others: readonly Pick<CompanyRepo, "people">[],
   handle: string,
 ): string[] {
-  const allows = (r: Pick<CompanyRepo, "people">) => r.people.get(handle)?.harness_policy?.mcp_servers ?? []
+  const allows = (r: Pick<CompanyRepo, "people">) => r.people.get(handle)?.permissions?.mcp_servers ?? []
   const everywhere = (name: string) => others.every((r) => allows(r).includes(name))
   return [...new Set(allows(repo).filter((name) => MCP_SERVER_NAME.test(name) && everywhere(name)))]
 }
@@ -105,7 +105,7 @@ function allowedMcp(
  *  no harness may run a program from. One that isn't absolute, or holds a null byte, names nothing. */
 export function writableFolders(repo: Pick<CompanyRepo, "people">, home: string): string[] {
   const all = [...repo.people.values()]
-    .flatMap((person) => person.harness_policy?.filesystem.allow_write ?? [])
+    .flatMap((person) => person.permissions?.filesystem.allow_write ?? [])
     .map((folder) => inHome(folder, home))
     .filter((p) => path.isAbsolute(p) && !p.includes("\0"))
   return [...new Set(all)]
@@ -117,7 +117,7 @@ export function writableFolders(repo: Pick<CompanyRepo, "people">, home: string)
  *  permission's check refuses it, as lint reports it. None is left out for what it holds. */
 function listedFolders(
   handle: string,
-  policy: HarnessPolicy | null,
+  policy: PersonPermissions | null,
   home: string,
   note: (line: string) => void,
 ): EmployeePermission["folders"][number][] {

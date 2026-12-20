@@ -279,10 +279,10 @@ async function curl(spec: RunSpec, session: SessionRecord, url: string): Promise
   return String(reply.output).split("\n")[1]!
 }
 
-/** A harness whose company gives minh a writable, online `harness_policy`, a `notes.txt` in its folder, and a
+/** A harness whose company gives minh a writable, online `permissions`, a `notes.txt` in its folder, and a
  *  `starting` side session there. */
 async function sideInFolder(fake: Awaited<ReturnType<typeof fakeLlm>>) {
-  const minh = person("minh", { harness_policy: { filesystem: { write: "workspace" }, network: true } })
+  const minh = person("minh", { permissions: { filesystem: { write: "workspace" }, network: true } })
   const h = await makeHarness(fake, {
     files: { "people/minh/person.yaml": minh },
     defaults: { side_seed_max_chars: 1000 },
@@ -293,7 +293,7 @@ async function sideInFolder(fake: Awaited<ReturnType<typeof fakeLlm>>) {
 }
 
 test("a side run reads the workspace but cannot change it", async () => {
-  // minh's own harness_policy is writable and online; a side chat is read-only and offline anyway (its tools
+  // minh's own permissions is writable and online; a side chat is read-only and offline anyway (its tools
   // run under the sandbox, so the sandbox test below checks them).
   const { h, side } = await sideInFolder(await fakeLlm())
   const spec = await h.harness.spec(side)
@@ -319,7 +319,7 @@ test.if(sandboxAvailable())("a side chats workspace refuses the writes and netwo
   const main = await h.harness.spec({ ...side, kind: "main", question_id: null })
   await main.workspace!.call("write_file", { path: "notes.txt", content: "fixed\n" })
   expect(fs.readFileSync(notes, "utf8")).toBe("fixed\n")
-  // A main chat's commands reach the network its harness_policy gives them.
+  // A main chat's commands reach the network its permissions gives them.
   expect(await curl(main, side, fake.baseUrl)).toMatch(/^[1-5]\d\d$/)
   await main.terminal!.close()
 })

@@ -336,8 +336,8 @@ test("an MCP server the owner adds while a session runs refuses the next turn, w
 
 /** minh's person file with Codex and a host list: `hosts`, and `localhost` when set. */
 function listed(hosts: string[], localhost = false) {
-  const harness_policy = { filesystem: { write: "workspace" }, network: { hosts, localhost } }
-  return { "people/minh/person.yaml": person("minh", { tools: ["yian", "codex"], harness_policy }) }
+  const permissions = { filesystem: { write: "workspace" }, network: { hosts, localhost } }
+  return { "people/minh/person.yaml": person("minh", { tools: ["yian", "codex"], permissions }) }
 }
 
 test("a session under a host list takes messages once codex says, at every load, that its proxy holds the thread to the list", async () => {
@@ -422,7 +422,7 @@ test("the owner's own settings for codex's proxy, which codex would add to the h
 test("a server the employee may use, added while a session runs, is fine if Codex reaches it by URL, and refuses the turn if Codex would start it as a program, which the load didn't place in the office's folder", async () => {
   const policy = { filesystem: { write: "workspace" }, mcp_servers: ["github", "web", "lint", "docs"] }
   const h = makeCodex({
-    files: { "people/minh/person.yaml": person("minh", { tools: ["yian", "codex"], harness_policy: policy }) },
+    files: { "people/minh/person.yaml": person("minh", { tools: ["yian", "codex"], permissions: policy }) },
   })
   // At the load: github, a program the employee may use (placed), web, one reached by URL (left as it is), and
   // other, which they may not use (off).
@@ -463,7 +463,7 @@ test("a session whose employee's permission can't be built fails with why, befor
     files: {
       "people/minh/person.yaml": person("minh", {
         tools: ["yian", "codex"],
-        harness_policy: { filesystem: { write: "workspace", allow_read: ["relative"] }, network: false },
+        permissions: { filesystem: { write: "workspace", allow_read: ["relative"] }, network: false },
       }),
     },
   })

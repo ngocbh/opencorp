@@ -1049,7 +1049,7 @@ export async function codexCheck(
 }
 
 /**
- * The employees in `repo` the owner allows MCP servers (each plain name in their `harness_policy.mcp_servers`, as
+ * The employees in `repo` the owner allows MCP servers (each plain name in their `permissions.mcp_servers`, as
  * their harness takes it), each server with whether `defined` says the owner's Codex config and Claude Code's
  * user-scope servers define it (null: unknown there, the harness's own line saying why); names only, never a
  * definition. A warning when a server isn't defined for a harness its employee uses, where it then doesn't load;
@@ -1064,7 +1064,7 @@ export function mcpCheck(
   let missing = false
   const lines: string[] = []
   for (const [handle, person] of [...repo.people].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const allowed = [...new Set((person.harness_policy?.mcp_servers ?? []).filter((n) => MCP_SERVER_NAME.test(n)))]
+    const allowed = [...new Set((person.permissions?.mcp_servers ?? []).filter((n) => MCP_SERVER_NAME.test(n)))]
     if (allowed.length === 0) continue
     const servers = allowed.map((name) => {
       for (const [harness, names] of [["codex", defined.codex], ["claude", defined.claude]] as const) {
@@ -1884,18 +1884,18 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
     const claudeNames = claudeMcp === null ? null : Object.keys(claudeMcp)
     const line = mcpCheck(company, { codex: codexMcp ?? null, claude: claudeNames })
     if (line !== null) found.push(line)
-    const listed = [...company.people.values()].some((p) => typeof personNetwork(p.harness_policy) === "object")
+    const listed = [...company.people.values()].some((p) => typeof personNetwork(p.permissions) === "object")
     const hostList = hostListCheck(host.platform, listed, resolveTools(run.env))
     if (hostList !== null) found.push(hostList)
   }
   return found
 }
 
-/** The employees in `repo` who use Claude Code with a folder they may only read (no `harness_policy`, or its
+/** The employees in `repo` who use Claude Code with a folder they may only read (no `permissions`, or its
  *  `filesystem.write` not `workspace`), by handle. */
 export function readOnlyClaude(repo: Pick<CompanyRepo, "people">): string[] {
   return [...repo.people]
-    .filter(([, person]) => person.tools.includes("claude") && person.harness_policy?.filesystem.write !== "workspace")
+    .filter(([, person]) => person.tools.includes("claude") && person.permissions?.filesystem.write !== "workspace")
     .map(([handle]) => handle)
     .sort()
 }

@@ -392,7 +392,7 @@ sandboxed("a host list's commands take the session's office proxy route, and End
   fake.script(term("call_env", "run", { command: "echo $HTTPS_PROXY", why: "checks" }), said("call_env", "Checked."))
   const network = { hosts: ["registry.npmjs.org", "https://bad"], localhost: false }
   const h = await makeHarness(fake, {
-    files: { ...allowing("echo *"), "people/minh/person.yaml": person("minh", { harness_policy: { network } }) },
+    files: { ...allowing("echo *"), "people/minh/person.yaml": person("minh", { permissions: { network } }) },
   })
   const proxy = new OfficeProxy({ dir: shortDir, tools: resolveTools({ PATH: process.env.PATH }), track: () => () => {}, log: () => {} })
   onTestFinished(() => proxy.stop())
@@ -434,7 +434,7 @@ sandboxed("a host list's commands fail closed in an office with no proxy", async
   fake.script(term("call_env", "run", { command: "echo hi", why: "checks" }), said("call_env", "Tried."))
   const network = { hosts: ["registry.npmjs.org"] }
   const h = await makeHarness(fake, {
-    files: { ...allowing("echo *"), "people/minh/person.yaml": person("minh", { harness_policy: { network } }) },
+    files: { ...allowing("echo *"), "people/minh/person.yaml": person("minh", { permissions: { network } }) },
   })
   const id = await chat(h)
   await h.harness.prompt(id, "try it")

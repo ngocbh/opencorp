@@ -10,7 +10,7 @@
   "sops": [{ "flow": "sops/release.yaml", "name": "release" }, { "flow": "sops/triage.yaml" }],
   "skills": ["code-review"],
   "tools": ["yian"],
-  "harness_policy": {
+  "permissions": {
     "filesystem": { "write": "workspace", "allow_read": ["~/.cargo"], "allow_write": ["/data/shared"] },
     "network": false
   },

@@ -274,7 +274,7 @@ export function peopleLabels(people: Iterable<Person>): string[] {
  * The office's side chat flow, from `root`, the folder the office wrote it to (`writeOfficeFlow`), who the asker is and
  * who they're talking with, their profile as its `profile` memory, and read-only lookups: the workspace's read tools
  * and the work items. The caller passes a `workspace` built read-only and offline whatever the person's
- * `harness_policy` says: a side chat explains, it doesn't act. Its history budget leaves room for the seed, the first
+ * `permissions` says: a side chat explains, it doesn't act. Its history budget leaves room for the seed, the first
  * turn. Its runs nest under the question's run and node; with no question, under none. Throws `HarnessError` (`422`)
  * when the asker isn't in `repo`.
  */
@@ -364,7 +364,7 @@ export async function runCodeRoot(
  * whom (`asked_by`: the question's asker, and the thread's person, its opener), the question and its options, their
  * profile as its `profile` memory, read-only, and read-only lookups: the workspace's read tools and the work items
  * around the question. The caller passes a `workspace` built read-only and offline whatever the employee's
- * `harness_policy` says: an ask thread explains, it doesn't act. It has no terminal, instruments, toolbox, company or
+ * `permissions` says: an ask thread explains, it doesn't act. It has no terminal, instruments, toolbox, company or
  * `sop` group and no skills, so it can't change anything, ask anyone or start anything. Its run nests under the run
  * whose call asked, and that call's node (`run_links` kind `ask`). Throws `HarnessError` (`422`) when the employee
  * isn't in `repo`.
@@ -496,7 +496,7 @@ export function perTurnModel(shape: FlowShape): boolean {
  * The run spec of an SOP thread, `repo` being the session's pinned commit and `shape` its SOP's flow's there.
  *
  * Its flow is the SOP's (`sopFlow`), with no chat shape. Its runs get a main chat's tool groups (built as `mainSpec`
- * builds them, under the person's `harness_policy`, which `workspace` and `terminal` carry) and its person's skills;
+ * builds them, under the person's `permissions`, which `workspace` and `terminal` carry) and its person's skills;
  * the flow's agents grant what they use. The office binds what the flow declares of: `person` and `talking_to` (the
  * thread's person, its opener), the person's profile as `profile`, read-only, and the SOP's notes as `notes`
  * (`GitSopNotes`), which each run changes through the office as the employee, with the run, under change ids prefixed

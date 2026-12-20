@@ -361,7 +361,7 @@ test("a command's blocked host is noted after its output, for the model, the own
   const reply = await t.shell.run("curl https://registry.yarnpkg.com", 5_000)
   const output =
     "$ curl https://registry.yarnpkg.com\ncurl: (56) CONNECT tunnel failed, response 403\n" +
-    "[blocked while this command ran: registry.yarnpkg.com:443 is not in harness_policy.network.hosts for @minh. " +
+    "[blocked while this command ran: registry.yarnpkg.com:443 is not in permissions.network.hosts for @minh. " +
     "The owner can add hosts in people/minh/person.yaml, or set network.ask: true there to be asked, for new chats.]\n"
   expect(reply).toMatchObject({ status: "idle", exit: 1, output })
   expect(t.live()).toBe(output)
@@ -401,7 +401,7 @@ test("where the owner is asked, a note says what came of it", async () => {
   ])
   // Asking is on already, so it isn't offered.
   expect(await note(...of("unasked", "10.0.0.7:443"))).toEqual([
-    `${head}10.0.0.7:443 is not in harness_policy.network.hosts for @minh. The owner wasn't asked about it: they are ` +
+    `${head}10.0.0.7:443 is not in permissions.network.hosts for @minh. The owner wasn't asked about it: they are ` +
       "asked only about public host names, at most five at a time, and never in dontAsk mode. They can add it in " +
       "people/minh/person.yaml, for new chats.]",
   ])

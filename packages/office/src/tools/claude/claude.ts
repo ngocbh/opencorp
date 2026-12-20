@@ -59,7 +59,7 @@ export function readOnlyFails(platform: NodeJS.Platform = process.platform): boo
 /** What to do about it, for an employee who uses Claude Code with a folder they may only read. */
 export const READ_ONLY_FIX =
   "on Linux Claude Code's sandbox fails every command in a folder its employee may only read; the owner sets " +
-  "filesystem.write to workspace in their harness_policy, or they use Codex for read-only work"
+  "filesystem.write to workspace in their permissions, or they use Codex for read-only work"
 
 /** Whether Claude Code's sandbox needs socat on `platform`: on Linux it bridges the sandbox's network through it, and
  *  refuses to start without it ("socat not installed"). */

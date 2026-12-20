@@ -23,7 +23,7 @@ export const Company = z.strictObject({
 })
 export type Company = z.input<typeof Company>
 
-export const HarnessPolicy = z.strictObject({
+export const PersonPermissions = z.strictObject({
   /** What the person's commands may touch on disk, beside reading the session's folder. */
   filesystem: z
     .strictObject({
@@ -55,7 +55,7 @@ export const HarnessPolicy = z.strictObject({
    *  office's lint checks each name. */
   mcp_servers: z.array(z.string()).default(() => []),
 })
-export type HarnessPolicy = z.input<typeof HarnessPolicy>
+export type PersonPermissions = z.input<typeof PersonPermissions>
 
 /** An SOP's name: lowercase letters and digits, with single `-` or `_` between them, at most 64 characters. It names
  *  the SOP's notes, `sops/<name>/memory/` in the company repo, so it is a plain folder name. */

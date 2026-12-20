@@ -340,14 +340,14 @@ function blockedNotes(blocked: readonly Blocked[], person: string): string {
   if (unlisted.length > 0) {
     // A session keeps the policy of the commit it started at, so an edit reaches new chats only.
     notes.push(
-      `${list(unlisted)} ${be(unlisted)} not in harness_policy.network.hosts for @${person}. The owner can add hosts in ` +
+      `${list(unlisted)} ${be(unlisted)} not in permissions.network.hosts for @${person}. The owner can add hosts in ` +
         `people/${person}/person.yaml, or set network.ask: true there to be asked, for new chats.`,
     )
   }
   const unasked = of("unasked")
   if (unasked.length > 0) {
     notes.push(
-      `${list(unasked)} ${be(unasked)} not in harness_policy.network.hosts for @${person}. The owner wasn't asked ` +
+      `${list(unasked)} ${be(unasked)} not in permissions.network.hosts for @${person}. The owner wasn't asked ` +
         `about ${unasked.length === 1 ? "it" : "them"}: they are asked only about public host names, at most five at a ` +
         `time, and never in dontAsk mode. They can add ${unasked.length === 1 ? "it" : "them"} in ` +
         `people/${person}/person.yaml, for new chats.`,

@@ -14,7 +14,7 @@ const PASSWORD_HASH = "$scrypt$ln=15,r=8,p=1$c2FsdHNhbHRzYWx0c2FsdA$Z2lHqGqVnSkf
 /** Today's protocol defs: every one has a zod schema of the same name. */
 const NAMES = [
   "Id", "Handle", "Ulid", "GitId", "DeviceName", "TokenHash", "Device", "PasswordHash", "ConnectionName",
-  "Timestamp", "CompanyDefaults", "Company", "HarnessPolicy", "SopName", "Sop", "Routine", "Person", "Group",
+  "Timestamp", "CompanyDefaults", "Company", "PersonPermissions", "SopName", "Sop", "Routine", "Person", "Group",
   "AssetTool", "Grant", "Asset", "WorkItem", "Comment", "Session", "SessionMode", "Unpriced", "HarnessUsage", "Message",
   "MessagePage", "MessageRemoved", "Part", "TextPart", "FilePart", "Attachment", "ToolPart", "ErrorPart", "Permission", "QuestionOption",
   "QuestionPage",
@@ -323,45 +323,45 @@ test("a file part may give its name and size, or say its file is missing", () =>
 })
 
 test("a person's network is a boolean or a host list, the list's fields defaulted, its hosts left to lint", () => {
-  expect(Schemas.HarnessPolicy.parse({ network: true }).network).toBe(true)
-  expect(Schemas.HarnessPolicy.parse({ network: {} }).network).toEqual({ hosts: [], localhost: false, ask: false })
+  expect(Schemas.PersonPermissions.parse({ network: true }).network).toBe(true)
+  expect(Schemas.PersonPermissions.parse({ network: {} }).network).toEqual({ hosts: [], localhost: false, ask: false })
   const list = { hosts: ["registry.npmjs.org", "*.github.com", "https://not.a.host/"], localhost: true, ask: true }
-  expect(Schemas.HarnessPolicy.parse({ network: list }).network).toEqual(list)
+  expect(Schemas.PersonPermissions.parse({ network: list }).network).toEqual(list)
   for (const network of ["yes", ["a.b"], { hosts: "a.b" }, { hosts: [], localhost: "yes" }, { ask: 1 }, { hosts: [], ports: [] }])
-    expect(Schemas.HarnessPolicy.safeParse({ network }).success).toBe(false)
+    expect(Schemas.PersonPermissions.safeParse({ network }).success).toBe(false)
 })
 
-test("a person's harness policy lets them write nothing and lists no extra folder by default", () => {
+test("a person's permissions let them write nothing and list no extra folder by default", () => {
   const filesystem = { write: "none" as const, allow_read: [], allow_write: [] }
-  expect(Schemas.HarnessPolicy.parse({})).toEqual({ filesystem, network: false, mcp_servers: [] })
-  expect(Schemas.HarnessPolicy.parse({ filesystem: {} })).toEqual({ filesystem, network: false, mcp_servers: [] })
+  expect(Schemas.PersonPermissions.parse({})).toEqual({ filesystem, network: false, mcp_servers: [] })
+  expect(Schemas.PersonPermissions.parse({ filesystem: {} })).toEqual({ filesystem, network: false, mcp_servers: [] })
 })
 
-test("a person's harness policy says whether they write the project folder, and lists extra folders to read or write", () => {
+test("a person's permissions say whether they write the project folder, and list extra folders to read or write", () => {
   const filesystem = { write: "workspace" as const, allow_read: ["~/.cargo"], allow_write: ["/data/shared"] }
-  expect(Schemas.HarnessPolicy.parse({ filesystem }).filesystem).toEqual(filesystem)
+  expect(Schemas.PersonPermissions.parse({ filesystem }).filesystem).toEqual(filesystem)
   // The office's lint checks the path, so a person whose path is wrong still loads.
-  expect(Schemas.HarnessPolicy.parse({ filesystem: { allow_write: ["envs/ml"] } }).filesystem.allow_write)
+  expect(Schemas.PersonPermissions.parse({ filesystem: { allow_write: ["envs/ml"] } }).filesystem.allow_write)
     .toEqual(["envs/ml"])
   for (const bad of [{ write: "system" }, { write: true }, { allow_read: "~/x" }, { allow_write: [{ path: "/x" }] }, { allow_exec: [] }])
-    expect(Schemas.HarnessPolicy.safeParse({ filesystem: bad }).success).toBe(false)
+    expect(Schemas.PersonPermissions.safeParse({ filesystem: bad }).success).toBe(false)
 })
 
 test.each([
   ["sandbox", "workspace-write"],
   ["folders", [{ path: "~/.cargo", access: "read" }]],
-])("a harness policy with the removed key %s is refused", (key, value) => {
+])("permissions with the removed key %s are refused", (key, value) => {
   const policy = { filesystem: { write: "workspace", allow_read: ["~/.cargo"] }, network: false, mcp_servers: ["github"] }
-  expect(Schemas.HarnessPolicy.safeParse(policy).success).toBe(true)
-  expect(Schemas.HarnessPolicy.safeParse({ ...policy, [key]: value }).success).toBe(false)
+  expect(Schemas.PersonPermissions.safeParse(policy).success).toBe(true)
+  expect(Schemas.PersonPermissions.safeParse({ ...policy, [key]: value }).success).toBe(false)
 })
 
-test("a person's harness policy allows the owner's MCP servers by name, none by default", () => {
-  expect(Schemas.HarnessPolicy.parse({ mcp_servers: ["github", "linear"] }).mcp_servers).toEqual(["github", "linear"])
+test("a person's permissions allow the owner's MCP servers by name, none by default", () => {
+  expect(Schemas.PersonPermissions.parse({ mcp_servers: ["github", "linear"] }).mcp_servers).toEqual(["github", "linear"])
   // The office's lint checks each name, so a person whose name is wrong still loads.
-  expect(Schemas.HarnessPolicy.parse({ mcp_servers: ["a b"] }).mcp_servers).toEqual(["a b"])
+  expect(Schemas.PersonPermissions.parse({ mcp_servers: ["a b"] }).mcp_servers).toEqual(["a b"])
   for (const mcp_servers of ["github", [1], [{ name: "github" }]])
-    expect(Schemas.HarnessPolicy.safeParse({ mcp_servers }).success).toBe(false)
+    expect(Schemas.PersonPermissions.safeParse({ mcp_servers }).success).toBe(false)
 })
 
 test("an SOP names its flow, and a name that defaults to the flow file's stem; it has no gate", () => {

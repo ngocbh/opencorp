@@ -1842,9 +1842,9 @@ test("given the office, the check loads a thread under an employee's permission,
 function mcpCompany() {
   const minh = person("minh", {
     tools: ["yian", "codex", "claude"],
-    harness_policy: { filesystem: { write: "workspace" }, mcp_servers: ["github", "linear", "not plain"] },
+    permissions: { filesystem: { write: "workspace" }, mcp_servers: ["github", "linear", "not plain"] },
   })
-  const ann = person("minh", { handle: "ann", name: "Ann", tools: ["claude"], harness_policy: { mcp_servers: ["docs"] } })
+  const ann = person("minh", { handle: "ann", name: "Ann", tools: ["claude"], permissions: { mcp_servers: ["docs"] } })
   const bob = person("minh", { handle: "bob", name: "Bob", tools: ["codex"] })
   return loadRepo(
     makeCompany({ "people/minh/person.yaml": minh, "people/ann/person.yaml": ann, "people/bob/person.yaml": bob }),
@@ -1901,7 +1901,7 @@ test("doctor on Linux reads the employees' host lists and the office's PATH for 
   const write = (network: unknown) =>
     fs.writeFileSync(
       path.join(paths.company, "people/minh/person.yaml"),
-      writeYaml(person("minh", { harness_policy: { network } })),
+      writeYaml(person("minh", { permissions: { network } })),
     )
   const line = async () =>
     byName(await runChecks(dir, paths, { platform: "linux", environ: { PATH: bin }, ptraceScope: () => "1\n" }))["host list"]
@@ -1915,7 +1915,7 @@ test("doctor's MCP line reads the names Codex's check found and the owner's .cla
   const dir = tempDir()
   const paths = await onboarded(dir)
   const policy = { mcp_servers: ["github", "docs"] }
-  const minh = person("minh", { tools: ["yian", "codex", "claude"], harness_policy: policy })
+  const minh = person("minh", { tools: ["yian", "codex", "claude"], permissions: policy })
   fs.mkdirSync(path.join(paths.company, "people/minh"), { recursive: true })
   fs.writeFileSync(path.join(paths.company, "people/minh/person.yaml"), writeYaml(minh))
   const servers = { github: { command: "gh-mcp", env: { GITHUB_TOKEN: "ghp_decoy-token" } } }
@@ -2282,10 +2282,10 @@ test("on Linux, claude fails without a socat for its sandbox, saying how to fix 
 test("doctor names the employees who use Claude Code with a read-only folder, from the company's people", () => {
   const repo = {
     people: new Map([
-      ["minh", { tools: ["yian", "claude"], harness_policy: { filesystem: { write: "none" }, network: false } }],
-      ["lan", { tools: ["claude"], harness_policy: null }],
-      ["tuan", { tools: ["claude"], harness_policy: { filesystem: { write: "workspace" }, network: false } }],
-      ["vy", { tools: ["codex"], harness_policy: { filesystem: { write: "none" }, network: false } }],
+      ["minh", { tools: ["yian", "claude"], permissions: { filesystem: { write: "none" }, network: false } }],
+      ["lan", { tools: ["claude"], permissions: null }],
+      ["tuan", { tools: ["claude"], permissions: { filesystem: { write: "workspace" }, network: false } }],
+      ["vy", { tools: ["codex"], permissions: { filesystem: { write: "none" }, network: false } }],
     ]),
   }
   expect(doctor.readOnlyClaude(repo as never)).toEqual(["lan", "minh"])
@@ -2393,7 +2393,7 @@ test("checks give the harness checks every person's writable listed folders, as 
   const dir = fs.realpathSync(tempDir())
   const paths = await onboarded(dir)
   const person = path.join(paths.company, "people/ngocbh/person.yaml")
-  fs.appendFileSync(person, "harness_policy:\n  filesystem:\n    allow_read: [/data/ro]\n    allow_write: [~/shared]\n")
+  fs.appendFileSync(person, "permissions:\n  filesystem:\n    allow_read: [/data/ro]\n    allow_write: [~/shared]\n")
   const { seen, seenClaude } = await checksSeeingCodex(dir, { PATH: "/usr/bin:/bin", HOME: dir }, { paths })
   for (const office of [seen[0]!.office, seenClaude[0]!.office]) {
     expect(office).toEqual({ home: dir, officeHome: paths.home, othersWritable: [path.join(dir, "shared")] })
