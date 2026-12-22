@@ -128,6 +128,10 @@ function cacheEnv(home: string, tmpdir: string): Record<string, string> {
     PIP_CACHE_DIR: path.join(cache, "pip"),
     UV_CACHE_DIR: path.join(cache, "uv"),
     GOCACHE: path.join(cache, "go-build"),
+    // pnpm 11 reads the first name, earlier ones the second. Left out, pnpm can't write its store in the home and puts
+    // one in the project.
+    pnpm_config_store_dir: path.join(cache, "pnpm-store"),
+    npm_config_store_dir: path.join(cache, "pnpm-store"),
     COREPACK_HOME: path.join(home, ".cache/node/corepack"),
   }
 }

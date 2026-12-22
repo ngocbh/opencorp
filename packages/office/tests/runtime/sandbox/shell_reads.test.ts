@@ -258,7 +258,10 @@ onMac("with open reads HOME is the owner's, PATH starts with theirs, and caches 
   const system = SAFE_PATH.split(":").filter((entry) => entry !== "/usr/bin")
   expect(env.PATH!.split(":")).toEqual([tools!, "/usr/bin", ...system, cargo!])
   expect(env).toMatchObject({ HOME: home, TMPDIR: tmp, COREPACK_HOME: `${home}/.cache/node/corepack` })
-  for (const name of ["XDG_CACHE_HOME", "npm_config_cache", "YARN_CACHE_FOLDER", "PIP_CACHE_DIR", "UV_CACHE_DIR", "GOCACHE"]) {
+  for (const name of [
+    "XDG_CACHE_HOME", "npm_config_cache", "YARN_CACHE_FOLDER", "PIP_CACHE_DIR", "UV_CACHE_DIR", "GOCACHE",
+    "pnpm_config_store_dir", "npm_config_store_dir",
+  ]) {
     expect(env[name]!.startsWith(`${tmp}/cache`), name).toBe(true)
   }
   expect(scrubbedEnv(policy({ read: "workspace", path: [tools!] }))).toEqual({

@@ -272,6 +272,16 @@ export function checkClearOf(workspace: string, kept: readonly string[]): void {
   }
 }
 
+/** Throws `UnsafeWorkspace` if `workspace` is or lies in one of `denied` (`Hidden.denied`), both resolved. */
+export function checkNotDenied(workspace: string, denied: readonly string[]): void {
+  const hidden = denied.find((dir) => within(workspace, dir))
+  if (hidden === undefined) return
+  throw new UnsafeWorkspace(
+    `workspace ${workspace} is or lies in ${hidden}, which deny_read hides`,
+    "it is or lies in a folder hidden from the employee (deny_read)",
+  )
+}
+
 /** What a `SandboxPolicy` is built from; a policy's own fields are a superset, so
  *  `new SandboxPolicy({ ...policy, helper })` rebuilds one with every check re-run; `withHelper` keeps the
  *  check and changes only the helper. */
@@ -352,13 +362,7 @@ export class SandboxPolicy {
     }
     this.homes = [...new Set([home, this.office.home])]
     check(this.workspace, this.office, cache)
-    const hidden = this.denied.find((dir) => within(this.workspace, dir))
-    if (hidden !== undefined) {
-      throw new UnsafeWorkspace(
-        `workspace ${this.workspace} is or lies in ${hidden}, which deny_read hides`,
-        "it is or lies in a folder hidden from the employee (deny_read)",
-      )
-    }
+    checkNotDenied(this.workspace, this.denied)
   }
 
   /** The call's `HOME`: the user's own with `open`, which it can read but not write; else its temp folder. */

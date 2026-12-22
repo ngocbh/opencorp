@@ -24,10 +24,10 @@
  * (`python -c`).
  * The reader asks, in every mode, before a command that names a credential path anywhere in the line (an operand,
  * an option's value, an assignment, a `for` list, a here-string or a redirect), one the host marks
- * (`Where.credentials`), or a folder that holds them. On the SSH-only profile and over ssh, where credentials are
- * reachable, it also asks before a program that reads file contents is given a path through an expansion, whose
- * value it can't see; in the workspace sandbox, which keeps the home out, such a read follows the usual rules and
- * the sandbox is the guard. Auto's check never judges a push, `sudo`, a local command for ssh (the wrapper's
+ * (`Where.credentials`), or a folder that holds them. On the SSH-only profile, with open reads and over ssh, where
+ * credentials are reachable, it also asks before a program that reads file contents is given a path through an
+ * expansion, whose value it can't see; in a workspace sandbox that keeps the home out, such a read follows the usual
+ * rules and the sandbox is the guard. Auto's check never judges a push, `sudo`, a local command for ssh (the wrapper's
  * `OPENCORP_SSH_CONFIG` among them), an ssh the shell's PATH doesn't find (by path, `command -p`, or a PATH the part
  * sets or clears), which skips a wrapper there, or a command that controls a shared ssh connection (`-O` but `check`,
  * `-S`, `ControlPath`, `ControlMaster`, and port forwards): the owner's own connections can be reached from the
@@ -101,6 +101,9 @@ export interface Where {
   readonly homes?: readonly string[]
   /** The workspace, absolute, on the `workspace` profile only: a folder named `home` in it is the project's own. */
   readonly workspace?: string
+  /** Whether the workspace's sandbox reads the whole machine but its hidden paths: the home's other credentials
+   *  (`~/.npmrc`, `~/.config/gh`) are then reachable, as they are outside that sandbox. */
+  readonly openReads?: boolean
 }
 /** The folders on this machine that the reader is told of. */
 type Known = Pick<Where, "homes" | "workspace">
