@@ -332,19 +332,33 @@ test("a person's network is a boolean or a host list, the list's fields defaulte
 })
 
 test("a person's permissions let them write nothing and list no extra folder by default", () => {
-  const filesystem = { write: "none" as const, allow_read: [], allow_write: [] }
+  const filesystem = {
+    read: "workspace" as const, write: "none" as const, allow_read: [], allow_write: [], deny_read: [],
+  }
   expect(Schemas.PersonPermissions.parse({})).toEqual({ filesystem, network: false, mcp_servers: [] })
   expect(Schemas.PersonPermissions.parse({ filesystem: {} })).toEqual({ filesystem, network: false, mcp_servers: [] })
 })
 
 test("a person's permissions say whether they write the project folder, and list extra folders to read or write", () => {
-  const filesystem = { write: "workspace" as const, allow_read: ["~/.cargo"], allow_write: ["/data/shared"] }
+  const filesystem = {
+    read: "system" as const, write: "workspace" as const,
+    allow_read: ["~/.cargo"], allow_write: ["/data/shared"], deny_read: ["~/notes"],
+  }
   expect(Schemas.PersonPermissions.parse({ filesystem }).filesystem).toEqual(filesystem)
   // The office's lint checks the path, so a person whose path is wrong still loads.
   expect(Schemas.PersonPermissions.parse({ filesystem: { allow_write: ["envs/ml"] } }).filesystem.allow_write)
     .toEqual(["envs/ml"])
-  for (const bad of [{ write: "system" }, { write: true }, { allow_read: "~/x" }, { allow_write: [{ path: "/x" }] }, { allow_exec: [] }])
+  for (const bad of [{ read: "none" }, { read: true }, { deny_read: "~/x" }, { write: "system" }, { write: true }, { allow_read: "~/x" }, { allow_write: [{ path: "/x" }] }, { allow_exec: [] }])
     expect(Schemas.PersonPermissions.safeParse({ filesystem: bad }).success).toBe(false)
+})
+
+test("a company hides no extra path by default, and may list some", () => {
+  const company = { name: "acme", ceo: "ngocbh" }
+  expect(Schemas.Company.parse(company).sandbox).toEqual({ deny_read: [] })
+  const sandbox = { deny_read: ["~/.config/acme"] }
+  expect(Schemas.Company.parse({ ...company, sandbox }).sandbox).toEqual(sandbox)
+  for (const bad of [{ deny_read: "~/x" }, { allow_read: [] }, null])
+    expect(Schemas.Company.safeParse({ ...company, sandbox: bad }).success).toBe(false)
 })
 
 test.each([
