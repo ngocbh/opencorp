@@ -39,10 +39,10 @@ export const PersonPermissions = z.strictObject({
       read: z.enum(["system", "workspace"]).default("workspace"),
       /** Whether they may write the session's folder (`workspace`) or not (`none`). */
       write: z.enum(["workspace", "none"]).default("none"),
-      /** Extra folders their harness commands may read: each mounted as listed, whatever it holds. A path is absolute
+      /** Extra folders their commands may read, in every instrument: each opened as listed, whatever it holds. A path is absolute
        *  or starts with `~/`, the owner's home; the office's lint checks it. */
       allow_read: z.array(z.string()).default(() => []),
-      /** Extra folders their harness commands may read and write, listed as `allow_read`'s are. */
+      /** Extra folders their commands may read and write, listed as `allow_read`'s are. */
       allow_write: z.array(z.string()).default(() => []),
       /** Paths to hide from them beside the built-in hidden list, whatever else is readable. A path is absolute or
        *  starts with `~/`; the office's lint checks it. Not enforced yet. */

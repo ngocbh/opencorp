@@ -342,7 +342,7 @@ test("a session's employee permission comes from their person at the session's p
     othersWritable: [path.join(home, "gone")],
     allowedMcp: ["github"],
   })
-  expect(h.lines).toContain(`@minh's listed folder "~/gone" isn't there, so their harness mounts nothing for it`)
+  expect(h.lines).toContain(`@minh's listed folder "~/gone" isn't there, so their commands get nothing for it`)
 })
 
 test("a session whose employee may use an MCP server starts it in the office's empty MCP folder of the session, removed at its end and swept after a crash", async () => {

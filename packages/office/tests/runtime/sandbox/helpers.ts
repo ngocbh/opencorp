@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { type Helper, helperCommand } from "../../../src/platform.ts"
 import { type OfficePaths, SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
 import { command, filterInput, fsHelper, run, scrubbedEnv } from "../../../src/runtime/sandbox/run.ts"
+import type { ShellFolders } from "../../../src/runtime/sandbox/shell_folders.ts"
 import { SshPolicy } from "../../../src/runtime/sandbox/ssh_policy.ts"
 import type { HostGrant } from "../../../src/util/hosts.ts"
 import { sameProcess, startTime } from "../../../src/util/proc.ts"
@@ -50,6 +51,7 @@ export function goldenPolicy(fields: {
   readOnly?: readonly string[]
   install?: readonly string[]
   helper?: Helper
+  folders?: ShellFolders
 }): SandboxPolicy {
   return Object.assign(Object.create(SandboxPolicy.prototype), {
     workspace: fields.workspace,
@@ -59,6 +61,7 @@ export function goldenPolicy(fields: {
     tmpdir: fields.tmpdir,
     readOnly: fields.readOnly ?? [],
     helper: fields.helper,
+    folders: fields.folders ?? null,
     office: { home: "/Users/me", install: fields.install ?? [], tools: [], path: [] },
     homes: ["/Users/me"],
   })

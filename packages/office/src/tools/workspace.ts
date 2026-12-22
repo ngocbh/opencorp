@@ -209,7 +209,7 @@ export class WorkspaceTools {
   constructor(policy: SandboxPolicy, options: WorkspaceOptions) {
     const { argv, helper } = fsHelper(options.officeHome)
     this.#argv = argv
-    this.#filePolicy = policy.withoutHosts().withHelper(helper)
+    this.#filePolicy = policy.withoutHosts().withoutFolders().withHelper(helper)
     this.#shellPolicy = policy.helper === undefined ? policy : policy.withHelper(undefined)
     this.#store = options.store
     this.#fileTimeout = options.fileTimeout ?? 30

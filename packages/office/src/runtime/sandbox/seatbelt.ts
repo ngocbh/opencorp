@@ -2,8 +2,9 @@
 import fs from "node:fs"
 import path from "node:path"
 import { type HostGrant, loopbackPorts } from "../../util/hosts.ts"
-import { helperFiles, type SandboxPolicy } from "./policy.ts"
+import { helperFiles, type ProtectedPaths, protectedIn, type SandboxPolicy } from "./policy.ts"
 import type { Route } from "./proxy.ts"
+import type { ShellFolders } from "./shell_folders.ts"
 import type { SshPolicy } from "./ssh_policy.ts"
 
 export const SYSTEM_SUBPATHS: readonly string[] = [
@@ -97,7 +98,8 @@ export const SETUID_PROGRAMS: readonly string[] = [
  *
  * Allowed: system and toolchain paths read-only, the workspace (read, or read-write
  * with its `protectedPaths` read-only), the private tmpdir, the
- * policy's extra read-only paths, the helper's own files when `policy.helper` is set,
+ * policy's extra read-only paths, its listed folders (`folderRules`), the helper's own files
+ * when `policy.helper` is set,
  * a few mach services, and IP networking only if `policy.network`; with a host list (`policy.hosts`) and the
  * `route` to the office proxy, only the proxy's port and the list's loopback ports (`hostRules`). The install folders
  * of the office and its programs are write-denied. Everything else, including unix
@@ -125,26 +127,25 @@ export function profile(
   const developer = options.developerDir === undefined ? developerDir() : options.developerDir
   const ws = policy.workspace
   const lines = head(developer, options.tty ?? false)
-  lines.push(...metadata([policy.workspace, policy.tmpdir, ...policy.readOnly], developer), ";; The workspace.")
+  const listed = policy.folders?.listed.map((folder) => folder.path) ?? []
+  // Before everything the call always gets, which wins over what a listed folder says of it.
+  if (policy.folders !== null) lines.push(...folderRules(policy.folders))
+  lines.push(
+    ...metadata([policy.workspace, policy.tmpdir, ...policy.readOnly, ...listed], developer),
+    ";; The workspace.",
+  )
   if (policy.writable) {
-    const { git, hooks, config, folders, files } = policy.protectedPaths
-    // Seatbelt matches a path that doesn't exist yet too, so a missing project config is held as well.
-    const denied = [
-      `(literal ${quote(git)})`,
-      `(subpath ${quote(hooks)})`,
-      `(literal ${quote(config)})`,
-      ...folders.map((p) => `(subpath ${quote(p)})`),
-      ...files.map((p) => `(literal ${quote(p)})`),
-    ]
     lines.push(
       `(allow file-read* file-write* (subpath ${quote(ws)}))`,
       ";; Model code must not plant git hooks or config the owner later runs",
       ";; unsandboxed, nor rename .git to swap in a planted one, nor plant",
       ";; a harness's project config, which a harness run as the owner loads.",
-      "(deny file-write* " + denied.join(" ") + ")",
+      denyProtected(policy.protectedPaths),
     )
   } else {
     lines.push(`(allow file-read* (subpath ${quote(ws)}))`)
+    // A writable listed folder may hold it.
+    if (policy.folders !== null) lines.push(`(deny file-write* (subpath ${quote(ws)}))`)
   }
   lines.push(";; The private temp directory.", `(allow file-read* file-write* (subpath ${quote(policy.tmpdir)}))`)
   if (policy.readOnly.length > 0) {
@@ -181,6 +182,43 @@ export function profile(
   if (policy.network) lines.push(";; IP networking only: unix sockets (office, tmux) stay denied.", ...NETWORK_RULES)
   if (policy.hosts !== null && options.route !== undefined) lines.push(...hostRules(policy.hosts, options.route))
   return end(lines, options.tty ?? false)
+}
+
+/** The rule that keeps `paths` read-only. Seatbelt matches a path that doesn't exist yet too, so a missing project
+ *  config is held as well. */
+function denyProtected({ git, hooks, config, folders, files }: ProtectedPaths): string {
+  const denied = [
+    `(literal ${quote(git)})`,
+    `(subpath ${quote(hooks)})`,
+    `(literal ${quote(config)})`,
+    ...folders.map((p) => `(subpath ${quote(p)})`),
+    ...files.map((p) => `(literal ${quote(p)})`),
+  ]
+  return "(deny file-write* " + denied.join(" ") + ")"
+}
+
+/** The listed folders' rules: each one's access, an inner one's after its outer one's; then what a writable one may
+ *  not change (its own `.git` and project config, as the workspace's, and `held` and `pinned`), and the office's home,
+ *  closed whole. */
+function folderRules({ listed, held, pinned, closed }: ShellFolders): string[] {
+  const lines = [";; The listed folders."]
+  for (const { path: p, access } of listed) {
+    lines.push(
+      access === "write"
+        ? `(allow file-read* file-write* (subpath ${quote(p)}))`
+        : `(allow file-read* (subpath ${quote(p)}))`,
+    )
+  }
+  for (const { path: p, access } of listed) if (access === "write") lines.push(denyProtected(protectedIn(p)))
+  const kept = [...held.map((h) => `(subpath ${quote(h.path)})`), ...pinned.map((p) => `(literal ${quote(p)})`)]
+  if (kept.length > 0) {
+    lines.push(
+      ";; What runs or loads outside the sandbox, and the folders on the way to it, which can't be renamed.",
+      "(deny file-write* " + kept.join(" ") + ")",
+    )
+  }
+  if (closed !== null) lines.push(";; The office's home.", `(deny file-read* file-write* (subpath ${quote(closed)}))`)
+  return lines
 }
 
 /** A host list's network rules: the office proxy's port on loopback, each listed loopback port, and trustd for TLS

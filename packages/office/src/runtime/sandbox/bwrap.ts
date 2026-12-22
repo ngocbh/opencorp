@@ -1,7 +1,8 @@
 /** bubblewrap (Linux) command lines for sandboxed calls. */
 import fs from "node:fs"
-import { helperFiles, type SandboxPolicy } from "./policy.ts"
+import { helperFiles, protectedIn, type SandboxPolicy } from "./policy.ts"
 import type { Route } from "./proxy.ts"
+import type { ShellFolders } from "./shell_folders.ts"
 import type { SshPolicy } from "./ssh_policy.ts"
 
 // Top-level system directories; on merged-/usr systems some are links into /usr.
@@ -41,7 +42,7 @@ export const SSH_SYSTEM_FILES: readonly string[] = [
  * The call gets new pid, ipc, uts, and (unless `policy.network`) network namespaces, a
  * fresh `/proc` that shows only its own processes, and (unless `tty`) a new session. It dies with its
  * parent. Only system paths, the workspace, the tmpdir, the policy's read-only paths,
- * and the helper's own files (when `policy.helper` is set) are mounted; the home
+ * its listed folders (`folderBinds`) and the helper's own files (when `policy.helper` is set) are mounted; the home
  * directory, `/run/user` (the D-Bus user bus), and every other path are absent.
  *
  * With `tty` the call keeps the terminal it was started on: no new session, so a program can read `/dev/tty`
@@ -61,6 +62,8 @@ export function command(policy: SandboxPolicy, argv: readonly string[], options:
   const join = joinNamespace(policy, options.route)
   const args = system({ ...options, network: policy.network, joined: join.length > 0, files: SYSTEM_FILES })
   for (const p of policy.readOnly) args.push("--ro-bind-try", p, p)
+  // Before the temp folder and the workspace, which a listed folder may hold: later mounts cover earlier ones.
+  if (policy.folders !== null) args.push(...folderBinds(policy.folders))
   args.push("--bind", policy.tmpdir, policy.tmpdir)
   const ws = policy.workspace
   if (policy.writable) args.push("--bind", ws, ws, ...protectedBinds(policy))
@@ -70,7 +73,36 @@ export function command(policy: SandboxPolicy, argv: readonly string[], options:
   }
   // The tmpfs root holds only mount points; read-only, so writes outside the
   // binds fail instead of landing in a throwaway directory.
-  return [...join, ...args, ...sealedBinds(options), "--remount-ro", "/", "--chdir", ws, "--", ...argv]
+  const closed = policy.folders?.closed ?? null
+  const sealed = closed === null ? ["--remount-ro", "/"] : ["--remount-ro", closed, "--remount-ro", "/"]
+  return [...join, ...args, ...sealedBinds(options), ...sealed, "--chdir", ws, "--", ...argv]
+}
+
+/** The mounts of the listed folders: each with its access, an inner one after its outer one; each of `pinned` and
+ *  `held` onto itself, so it can't be renamed, `held` read-only; and an empty folder over the office's home. In a
+ *  writable folder its own `.git` hooks and config and project config are held where they exist; a missing one can be
+ *  created, as nothing is made in a folder that isn't the session's. A missing folder of `held` is made first, as the
+ *  workspace's project config is; a missing file can still be created. A link is never bound (`protectedBinds`). */
+function folderBinds({ listed, held, pinned, closed }: ShellFolders): string[] {
+  const binds = listed.flatMap(({ path: p, access }) => [access === "write" ? "--bind" : "--ro-bind", p, p])
+  const present = (p: string) => {
+    const stat = lstat(p)
+    return stat !== undefined && !stat.isSymbolicLink()
+  }
+  for (const { path: root, access } of listed) {
+    if (access !== "write") continue
+    const { git, hooks, config, folders, files } = protectedIn(root)
+    if (present(git)) binds.push(lstat(git)!.isDirectory() ? "--bind" : "--ro-bind", git, git)
+    // Not through a linked `.git`, which could lead anywhere.
+    for (const p of [...(present(git) ? [hooks, config] : []), ...folders, ...files]) {
+      if (present(p)) binds.push("--ro-bind", p, p)
+    }
+  }
+  for (const { path: p, folder } of held) if (folder && lstat(p) === undefined) fs.mkdirSync(p, { recursive: true })
+  for (const p of pinned) if (present(p)) binds.push("--bind", p, p)
+  for (const { path: p } of held) if (present(p)) binds.push("--ro-bind", p, p)
+  if (closed !== null) binds.push("--tmpfs", closed)
+  return binds
 }
 
 /** The nsenter that joins a host list's call to its session's network namespace, or nothing without a host list. */

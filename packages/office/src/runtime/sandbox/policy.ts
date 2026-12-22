@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import type { Helper } from "../../platform.ts"
 import type { HostGrant } from "../../util/hosts.ts"
+import type { ShellFolders } from "./shell_folders.ts"
 
 /** Home paths holding credentials or office state; a workspace may not be one of them or
  *  lie inside one, since the workspace is readable (and maybe writable) by model code. */
@@ -284,6 +285,8 @@ export interface PolicyInit {
   readOnly?: readonly string[]
   helper?: Helper | undefined
   office?: OfficePaths
+  /** The person's listed folders (`shellFolders`), or null for none. */
+  folders?: ShellFolders | null
 }
 
 /** The access one sandboxed call gets. Every path is resolved except tool and PATH entries, which are
@@ -311,6 +314,8 @@ export class SandboxPolicy {
   readonly helper: Helper | undefined
   /** The office's own paths and the home dir, every list set. */
   readonly office: Required<OfficePaths>
+  /** The listed folders the call may also read or write, or null. */
+  readonly folders: ShellFolders | null
   /** The user's home, not the call's: as given, and resolved. */
   readonly homes: readonly string[]
 
@@ -323,6 +328,7 @@ export class SandboxPolicy {
     this.tmpdir = existingDir("tmpdir", init.tmpdir, cache)
     this.readOnly = (init.readOnly ?? []).map((p) => walk(p, undefined, cache))
     this.helper = resolveHelper(init.helper, cache)
+    this.folders = init.folders ?? null
     const office = init.office ?? {}
     const home = office.home ?? os.homedir()
     this.office = {
@@ -353,19 +359,29 @@ export class SandboxPolicy {
     return Object.assign(Object.create(SandboxPolicy.prototype) as SandboxPolicy, { ...this, hosts: null })
   }
 
+  /** This policy with no listed folder: for the file helper's calls, which stay on the workspace. */
+  withoutFolders(): SandboxPolicy {
+    if (this.folders === null) return this
+    return Object.assign(Object.create(SandboxPolicy.prototype) as SandboxPolicy, { ...this, folders: null })
+  }
+
   /** The workspace paths that stay read-only in a writable workspace: `.git` (its hooks and config; `.git` itself
    *  can't be renamed), and the harnesses' project config folders and files (`PROJECT_CONFIG_FOLDERS`,
    *  `PROJECT_CONFIG_FILES`). */
   get protectedPaths(): ProtectedPaths {
-    const ws = this.workspace
-    const git = path.join(ws, ".git")
-    return {
-      git,
-      hooks: path.join(git, "hooks"),
-      config: path.join(git, "config"),
-      folders: PROJECT_CONFIG_FOLDERS.map((name) => path.join(ws, name)),
-      files: PROJECT_CONFIG_FILES.map((name) => path.join(ws, name)),
-    }
+    return protectedIn(this.workspace)
+  }
+}
+
+/** `SandboxPolicy.protectedPaths` for any writable folder `dir`. */
+export function protectedIn(dir: string): ProtectedPaths {
+  const git = path.join(dir, ".git")
+  return {
+    git,
+    hooks: path.join(git, "hooks"),
+    config: path.join(git, "config"),
+    folders: PROJECT_CONFIG_FOLDERS.map((name) => path.join(dir, name)),
+    files: PROJECT_CONFIG_FILES.map((name) => path.join(dir, name)),
   }
 }
 
@@ -375,7 +391,7 @@ export class SandboxPolicy {
 export const PROJECT_CONFIG_FOLDERS: readonly string[] = [".codex", ".agents", ".claude"]
 export const PROJECT_CONFIG_FILES: readonly string[] = [".mcp.json"]
 
-/** `SandboxPolicy.protectedPaths`: absolute paths in the workspace. */
+/** `SandboxPolicy.protectedPaths`: absolute paths in a writable folder. */
 export interface ProtectedPaths {
   git: string
   hooks: string

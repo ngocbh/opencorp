@@ -810,10 +810,10 @@ function* checkDevices(repo: CompanyRepo): Iterable<RepoIssue> {
   }
 }
 
-/** Each folder a person's `permissions` lists is one their harness starts with: absolute or starting with `~/`,
+/** Each folder a person's `permissions` lists is one their sandboxes take: absolute or starting with `~/`,
  *  the owner's home; not the whole disk, listed once, with no pattern character, neither holding nor in the harnesses'
  *  private folder under `/tmp` (`harnessTemps`), and, read-only, no `:` (its `bin` goes on PATH). Each one that is
- *  gets a warning that it is unguarded: the office mounts it for the person's harness commands as listed, whatever it
+ *  gets a warning that it is unguarded: the person's commands get it as listed, whatever it
  *  holds; and one that opens a path hidden otherwise (`hiddenUnder`) gets another, naming it. */
 function* checkFolders(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
@@ -829,7 +829,7 @@ function* checkFolders(repo: CompanyRepo): Iterable<RepoIssue> {
           + " change as you"
         : ""
       yield repoIssue(personPath(handle), "person.folder_unguarded",
-        `folder ${JSON.stringify(folder.path)} is unguarded: @${handle}'s harness commands can read everything in`
+        `folder ${JSON.stringify(folder.path)} is unguarded: @${handle}'s commands can read everything in`
         + ` it${writes}; list no folder that holds secrets`, "warning")
       const opened = openedBy(folder.path)
       if (opened !== null) {
