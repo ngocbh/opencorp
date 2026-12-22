@@ -1,6 +1,7 @@
 /** The terminal's tools as the model calls them: every command and every whole typed line through the session's
  *  permissions, Auto's check included; what asks held on a card; dontAsk refusing; secret prompts the owner's alone;
  *  one JSON reply; a wait of at most two minutes. Real PTYs throughout, with no sandbox. */
+import { toolSpecs } from "../../../src/tools/terminal/tools.ts"
 import fs from "node:fs"
 import path from "node:path"
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test"
@@ -483,4 +484,11 @@ test("an approved call runs once, and is refused if its shell ended meanwhile", 
     shell: "shell 1", status: "ended", refused: "the shell has ended; start a new one",
   })
   expect(t.record("sh_1").commands.map((c) => c.command)).toEqual(["echo approved-once"])
+})
+
+test("a pipes terminal tells the model which listed folders its commands reach", () => {
+  const listed = [{ path: "/data/in", access: "read" as const }, { path: "/data/out", access: "write" as const }]
+  const said = 'which the owner listed for you: "/data/in" (read only), "/data/out" (read and write).'
+  expect(toolSpecs("pipes", false, listed).run.description).toContain(said)
+  expect(toolSpecs("pipes", false, []).run.description).not.toContain("owner listed")
 })

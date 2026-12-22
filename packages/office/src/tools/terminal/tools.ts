@@ -1,6 +1,7 @@
 /** The terminal tool group as the model sees it (group `terminal`: `terminal_run` and the rest): the five tools'
  *  descriptions and parameters, how their arguments are read, and the one JSON object each reply is. The JSON form
  *  keeps a command's output from posing as the reply's own fields. */
+import type { Listed } from "../../runtime/sandbox/listed.ts"
 import type { Reply } from "./shell.ts"
 
 export const TOOLS = ["run", "type", "read", "interrupt", "close"] as const
@@ -62,6 +63,13 @@ const SHELLS_PIPES =
   "folder, and where the network may be off. It has no terminal and no input, and nothing carries over between " +
   "commands, not the folder (`cd`) nor any variable, so join steps that need each other in one command " +
   "(`cd src && make`). A program that asks a question gets no answer."
+
+/** What the pipes say of the listed `folders`, or nothing without one. */
+function reached(folders: readonly Listed[]): string {
+  if (folders.length === 0) return ""
+  const each = folders.map((f) => `${JSON.stringify(f.path)} (${f.access === "write" ? "read and write" : "read only"})`)
+  return ` The sandbox also reaches these folders, which the owner listed for you: ${each.join(", ")}.`
+}
 
 /** What happens to a command still running at its reply: the agent follows it with read, or, where its calls can
  *  run in the background (`background`), the command moves there and the agent is told of its end. */
@@ -160,12 +168,13 @@ const parameters = () => {
 
 /** The five tools' descriptions and parameters, for a terminal of PTY shells or of the workspace's pipes; with
  *  `background`, a command still running when its wait ends moves to the background, and the agent is told of its
- *  end. */
+ *  end. `folders` are the listed folders its commands reach beside the workspace, which the model is told of. */
 export function toolSpecs(
   kind: "pty" | "pipes",
   background = false,
+  folders: readonly Listed[] = [],
 ): Record<ToolName, { readonly description: string; readonly parameters: Record<string, unknown> }> {
-  const shells = kind === "pty" ? SHELLS_PTY : SHELLS_PIPES
+  const shells = kind === "pty" ? SHELLS_PTY : SHELLS_PIPES + reached(folders)
   const params = parameters()
   return {
     run: { description: runDescription(shells, background ? RUNNING.background : RUNNING.read), parameters: params.run },

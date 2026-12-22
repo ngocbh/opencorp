@@ -442,3 +442,45 @@ sandboxed("a host list's commands fail closed in an office with no proxy", async
   expect(raw(fake, "call_env")).toContain("a host list needs the office proxy")
   expect(raw(fake, "call_env")).not.toContain("hi\n")
 })
+
+/** A company where minh may write the project, with `filesystem`'s lists, and `cat` runs unasked. */
+function listing(filesystem: Record<string, unknown>): Record<string, unknown> {
+  const permissions = { filesystem: { write: "workspace", ...filesystem }, network: false }
+  return { "people/minh/person.yaml": person("minh", { permissions }), ...allowing("cat *") }
+}
+
+sandboxed("an employee's commands reach the folders their permissions list, and the model is told of them", async () => {
+  const root = fs.realpathSync(tempDir())
+  const [data, out] = [path.join(root, "data"), path.join(root, "out")]
+  for (const dir of [data, out]) fs.mkdirSync(dir)
+  fs.writeFileSync(path.join(data, "a"), "listed-text")
+  const fake = await fakeLlm()
+  fake.script(
+    term("call_read", "run", { command: `cat ${data}/a`, why: "reads" }), said("call_read", "Read."),
+    term("call_write", "run", { command: `touch ${out}/b`, why: "writes" }, "write it"), said("call_write", "Wrote."),
+  )
+  const h = await makeHarness(fake, { files: listing({ allow_read: [data], allow_write: [out] }) })
+  const id = await chat(h)
+  await h.harness.prompt(id, "read it")
+  await replied(h, id, "Read.")
+  expect(result(fake, "call_read")).toMatchObject({ exit: 0, output: expect.stringContaining("listed-text") })
+  // Unasked, as a file made in the workspace is.
+  await h.harness.prompt(id, "write it")
+  await replied(h, id, "Wrote.")
+  expect(result(fake, "call_write")).toMatchObject({ exit: 0 })
+  expect(fs.existsSync(path.join(out, "b"))).toBe(true)
+  expect(JSON.stringify(fake.requests()[0]!.tools)).toContain("which the owner listed for you")
+})
+
+sandboxed("a listing the sandbox refuses opens no folder, is logged, and the chat still runs", async () => {
+  const data = fs.realpathSync(tempDir())
+  fs.writeFileSync(path.join(data, "a"), "listed-text")
+  const fake = await fakeLlm()
+  fake.script(term("call_read", "run", { command: `cat ${data}/a`, why: "reads" }), said("call_read", "Tried."))
+  const h = await makeHarness(fake, { files: listing({ allow_read: [data, `${data}/`] }) })
+  const id = await chat(h)
+  await h.harness.prompt(id, "read it")
+  await replied(h, id, "Tried.")
+  expect(result(fake, "call_read")!.exit).not.toBe(0)
+  expect(h.logs.join("\n")).toContain("the terminal opens none of @minh's listed folders")
+})

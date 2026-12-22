@@ -122,10 +122,10 @@ test("a listed folder that doesn't exist is noted and mounts nothing", () => {
   const p = permission({ minh: minh({ filesystem: listed }) })
   expect(p.folders).toEqual([{ path: cargo, access: "read" }])
   expect(notes).toEqual([
-    `@minh's listed folder "~/gone" isn't there, so their harness mounts nothing for it`,
-    `@minh's listed folder ${JSON.stringify(path.join(file, "below"))} isn't there, so their harness mounts nothing`
+    `@minh's listed folder "~/gone" isn't there, so their commands get nothing for it`,
+    `@minh's listed folder ${JSON.stringify(path.join(file, "below"))} isn't there, so their commands get nothing`
       + " for it",
-    `@minh's listed folder ${JSON.stringify(file)} isn't a folder, so their harness mounts nothing for it`,
+    `@minh's listed folder ${JSON.stringify(file)} isn't a folder, so their commands get nothing for it`,
   ])
   const filesystem = (codexThread(p, "opencorp-s1", { install }).config.permissions as any)["opencorp-s1"].filesystem
   expect(Object.keys(filesystem).filter((entry) => entry.startsWith(root + "/a-file") || entry.endsWith("/gone")))

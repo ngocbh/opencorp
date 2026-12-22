@@ -22,6 +22,7 @@ import { helperFiles, isInside, type SandboxPolicy } from "./policy.ts"
 import type { Route } from "./proxy.ts"
 import { hostFilter } from "./seccomp.ts"
 import { profile, sshProfile } from "./seatbelt.ts"
+import { writableOf } from "./listed.ts"
 import { SEALED_DIR, sealedCopy } from "./sealed.ts"
 import type { SshPolicy } from "./ssh_policy.ts"
 
@@ -82,7 +83,7 @@ export interface Result {
 }
 
 /** Returns the whole environment of a sandboxed call; nothing is inherited; the checkout helper also turns
- *  off Bun's transpiler cache. An SSH-only call's HOME is the owner's home, as ssh's `~` is, and it gets the agent's
+ *  off Bun's transpiler cache. PATH is the system folders, then the listed read-only folders' `bin`s. An SSH-only call's HOME is the owner's home, as ssh's `~` is, and it gets the agent's
  *  socket and a ticket file where the policy binds them. With `route`, the office proxy's variables: `HTTP_PROXY`,
  *  `HTTPS_PROXY` and their lowercase forms as `http://<session>:<token>@127.0.0.1:<port>`, `ALL_PROXY` and
  *  `all_proxy` as `socks5h://…` (names resolve at the proxy: the call has no DNS), `NODE_USE_ENV_PROXY=1`, and, only
@@ -103,6 +104,7 @@ export function scrubbedEnv(policy: CallPolicy, route?: Route): Record<string, s
     if (policy.ccache !== null) env.KRB5CCNAME = policy.ccache
     return env
   }
+  if (policy.folders !== null) env.PATH = [SAFE_PATH, ...policy.folders.bins].join(":")
   // Bun would cache the helper's transpiled code under HOME, which sandboxed calls can write.
   if (policy.helper !== undefined && "entry" in policy.helper) env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"
   if (route !== undefined) Object.assign(env, proxyEnv(route, policy.hosts?.localhost ?? false))
@@ -136,7 +138,8 @@ function workDir(policy: CallPolicy): string {
  *  folder's, the rest of what it writes being files. */
 function writableDirs(policy: CallPolicy): string[] {
   if (isSsh(policy)) return [policy.tmpdir]
-  return [policy.tmpdir, ...(policy.writable ? [policy.workspace] : [])]
+  const listed = policy.folders === null ? [] : writableOf(policy.folders.listed)
+  return [policy.tmpdir, ...(policy.writable ? [policy.workspace] : []), ...listed]
 }
 
 // Sets RLIMIT_NPROC to $1, then execs the rest of its argv. The cap comes in as $1, never in the script text.

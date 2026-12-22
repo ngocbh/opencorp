@@ -1,6 +1,6 @@
 import type { PersonPermissions } from "@opencorp/protocol"
 
-/** A folder beside the session's that a person's harness commands may read, or read and write. */
+/** A folder beside the session's that a person's commands may read, or read and write. */
 export interface ExtraFolder {
   path: string
   access: "read" | "write"

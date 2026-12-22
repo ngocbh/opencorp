@@ -1271,7 +1271,7 @@ test("every listed folder is a lint warning saying it is unguarded, and none is 
   const found = (await lint(loadRepo(root)))
     .filter((i) => i.code !== "person.folder_opens_hidden")
     .map((i) => [i.code, i.path, i.message, i.severity])
-  const reads = "@minh's harness commands can read everything in it"
+  const reads = "@minh's commands can read everything in it"
   const secrets = "list no folder that holds secrets"
   const writes = "and change anything in it, programs included, and a program in it that you run yourself runs"
     + " their change as you"

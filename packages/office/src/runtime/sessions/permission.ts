@@ -43,15 +43,6 @@ export function employeePermission(
   others: Others = {},
 ): EmployeePermission {
   const policy = repo.people.get(session.person)?.permissions ?? null
-  const people = [
-    ...[...repo.people].filter(([handle]) => handle !== session.person),
-    ...(others.repos ?? []).flatMap((other) => [...other.people]),
-  ]
-  const othersWritable = people
-    .flatMap(([, person]) => person.permissions?.filesystem.allow_write ?? [])
-    .map((folder) => inHome(folder, office.home))
-    // One that isn't absolute names no folder that person's harness can write: their permission refuses it.
-    .filter((p) => path.isAbsolute(p) && !p.includes("\0"))
   return {
     workspace: session.cwd,
     ...thread,
@@ -62,9 +53,29 @@ export function employeePermission(
     home: office.home,
     officeHome: office.officeHome,
     office: office.guards,
-    othersWritable: [...new Set([...othersWritable, ...(others.workspaces ?? [])])],
+    othersWritable: othersWritable(repo, session.person, office.home, others),
     allowedMcp: allowedMcp(repo, others.repos ?? [], session.person),
   }
+}
+
+/** The folders others than `handle`'s own session may write: every other person's writable ones in `repo`, everyone's
+ *  in `others.repos`, and `others.workspaces`. */
+export function othersWritable(
+  repo: Pick<CompanyRepo, "people">,
+  handle: string,
+  home: string,
+  others: Others,
+): string[] {
+  const people = [
+    ...[...repo.people].filter(([other]) => other !== handle),
+    ...(others.repos ?? []).flatMap((other) => [...other.people]),
+  ]
+  const listed = people
+    .flatMap(([, person]) => person.permissions?.filesystem.allow_write ?? [])
+    .map((folder) => inHome(folder, home))
+    // One that isn't absolute names no folder that person's harness can write: their permission refuses it.
+    .filter((p) => path.isAbsolute(p) && !p.includes("\0"))
+  return [...new Set([...listed, ...(others.workspaces ?? [])])]
 }
 
 /** A person's network, from their `permissions.network`: `true`, `false`, or the grant of their host list's valid
@@ -111,11 +122,11 @@ export function writableFolders(repo: Pick<CompanyRepo, "people">, home: string)
   return [...new Set(all)]
 }
 
-/** `policy`'s folders as `handle`'s harness mounts them, in `extraFolders`' order and each with its access: `~/…` in
- *  `home`, and one that isn't a folder there (missing, a file, or one the office can't look at) left out, with a
- *  `note` saying so. A path that is neither absolute nor `~/…`, or holds a null byte, is kept as written, so the
+/** `policy`'s folders as `handle`'s shell and harness mount them, in `extraFolders`' order and each with its access:
+ *  `~/…` in `home`, and one that isn't a folder there (missing, a file, or one the office can't look at) left out, with
+ *  a `note` saying so. A path that is neither absolute nor `~/…`, or holds a null byte, is kept as written, so the
  *  permission's check refuses it, as lint reports it. None is left out for what it holds. */
-function listedFolders(
+export function listedFolders(
   handle: string,
   policy: PersonPermissions | null,
   home: string,
@@ -127,7 +138,7 @@ function listedFolders(
     const missing = path.isAbsolute(p) && !p.includes("\0") ? notAFolder(p) : null
     if (missing !== null) {
       const shown = JSON.stringify(folder.path)
-      note(`@${handle}'s listed folder ${shown} ${missing}, so their harness mounts nothing for it`)
+      note(`@${handle}'s listed folder ${shown} ${missing}, so their commands get nothing for it`)
       continue
     }
     folders.push({ path: p, access: folder.access })

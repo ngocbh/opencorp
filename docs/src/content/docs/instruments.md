@@ -90,7 +90,8 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 ## The shell
 
 Your employee runs their commands in a shell sandboxed to the project folder: a command reaches that folder and a
-private temp folder, and nothing else of your home or of `~/.opencorp`. Each command starts afresh in the project
+private temp folder, the [folders you list](#what-an-employee-may-touch) for them, and nothing else of your home or of
+`~/.opencorp`. Each command starts afresh in the project
 folder. A new hire may write the folder and has no network; `permissions` in their `people/<handle>/person.yaml`
 says so, and can open the network to [a list of hosts](#the-shells-network). In a folder they may write, `.git`'s
 hooks and config and the project config Codex and Claude Code read (`.codex/`, `.agents/`, `.claude/`, `.mcp.json`)
@@ -374,9 +375,20 @@ permissions:
 | `allow_read` | Extra folders they may read. None by default. |
 | `allow_write` | Extra folders they may read and write. None by default. |
 
-When your employee works in Codex or Claude Code, that harness's own sandbox holds their commands to the project
-folder, a private temp folder and the listed folders, each with exactly the access its list gives. The shell doesn't
-mount the listed folders.
+The shell's sandbox, and Codex's and Claude Code's own when your employee works in one, hold their commands to the
+project folder, a private temp folder and the listed folders, each with the access its list gives.
+
+**In the shell**, a listed folder also works like this:
+
+- **`~/.opencorp` never opens**, even if you list it or your whole home.
+- **Some things stay read-only in a folder they may write**, because they run or load as you, outside the sandbox:
+  Codex's and Claude Code's config, the programs OpenCorp runs, every folder on the office's `PATH`, and the `.git` hooks
+  and config and project config at the top of the listed folder. On Linux, a missing one of those last can still be
+  created.
+- **A read-only folder's `bin`** goes on the shell's `PATH`, unless someone else may write it.
+- **The office's own file tools** stay on the project folder, and so do side chats and ask threads.
+- **A list the sandbox refuses** (a folder listed twice, or one inside another they may write) opens none of its folders.
+  The chat still starts, and the office log says why. Codex and Claude Code refuse to start on such a list.
 
 **Codex** asks you nothing: every command and file edit runs at once inside that permission, and one it refuses goes
 back to Codex. In your employee's Codex threads your hooks, `notify`, apps and plugins are off, and so are your MCP

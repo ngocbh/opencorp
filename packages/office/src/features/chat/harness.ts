@@ -51,9 +51,14 @@ import {
 import { capRootId, checkRaise } from "../../runtime/sessions/cap.ts"
 import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../../runtime/sessions/people.ts"
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
-import { type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
+import { type EmployeePermission, harnessHomes } from "../../runtime/sandbox/harness_profile.ts"
+import { harnessTop } from "../../runtime/sandbox/harness_temp.ts"
+import {
+  type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeProfile, UnsafeWorkspace,
+} from "../../runtime/sandbox/policy.ts"
+import { type ShellFolders, shellFolders } from "../../runtime/sandbox/shell_folders.ts"
 import type { HostAnswer, HostWait, Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
-import { personNetwork } from "../../runtime/sessions/permission.ts"
+import { listedFolders, othersWritable, personNetwork } from "../../runtime/sessions/permission.ts"
 import {
   DuplicateKey,
   InvalidTransition,
@@ -171,11 +176,17 @@ export interface ChatOffice {
   readonly proxy: Pick<OfficeProxy, "lease"> | undefined
 }
 
+/** A person's listed folders for their terminal: `~/` is `home`, and `othersWritable` are the folders others may
+ *  write. */
+type Listing = Pick<EmployeePermission, "folders" | "home"> & { othersWritable: readonly string[] }
+
 /** What the chat harness is built on. `workers` is the registry its runs' workers start in; `hooks` are shared with
  *  the Codex sessions; `log` gets its warnings (default `console.error`). A new chat's choice lists models through
  *  `models` (default `office.models`) within `chooseDeadlineMs`. A chat's worker stays parked `keepMs` between run
  *  calls (default `KEEP_MS`; 0 keeps none). Auto's check asks once it runs past `checkTimeoutMs` (default
- *  `CHECK_TIMEOUT_MS`). A terminal's connection waits `hostWaitMs` for its host's card (default `HOST_WAIT_MS`). */
+ *  `CHECK_TIMEOUT_MS`). A terminal's connection waits `hostWaitMs` for its host's card (default `HOST_WAIT_MS`).
+ *  `environ` is the office's environment (default `process.env`): its `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are kept
+ *  read-only in a terminal's listed folders. */
 export type ChatHarnessOptions = {
   monitor: Monitor
   hooks: Hooks
@@ -187,6 +198,7 @@ export type ChatHarnessOptions = {
   keepMs?: number
   checkTimeoutMs?: number
   hostWaitMs?: number
+  environ?: Record<string, string | undefined>
 }
 
 /**
@@ -212,6 +224,7 @@ export class ChatHarness implements SessionHarness {
   readonly models: ModelCache
   readonly chooseDeadlineMs: number
   readonly #hostWaitMs: number
+  readonly #harnessHomes: readonly string[]
   /** The office's side of the employees' SOP tools: the SOPs each may start, and the threads it started. */
   readonly sops: SopHost
   /** The office's side of `ask_question` to an employee: the ask thread that answers, and its start. */
@@ -261,6 +274,7 @@ export class ChatHarness implements SessionHarness {
       keepMs = KEEP_MS,
       checkTimeoutMs,
       hostWaitMs = HOST_WAIT_MS,
+      environ = process.env,
     }: ChatHarnessOptions,
   ) {
     this.office = office
@@ -273,6 +287,7 @@ export class ChatHarness implements SessionHarness {
     this.models = models
     this.chooseDeadlineMs = chooseDeadlineMs
     this.#hostWaitMs = hostWaitMs
+    this.#harnessHomes = harnessHomes(environ)
     this.answers = new Answers(office.store, { log })
     // The office's own: a second transcript or relay would miss the first one's state.
     if (office.transcript === undefined || office.live === undefined) {
@@ -967,6 +982,7 @@ export class ChatHarness implements SessionHarness {
     const workspace = this.#workspace(session, {
       writable: policy?.filesystem.write === "workspace",
       network,
+      listing: await this.#listing(session, repo),
       lease: typeof network === "object" ? this.office.proxy?.lease(session.id, network, ask) : undefined,
     })
     const carried = (question: QuestionRecord) => this.answers.carried(question)
@@ -1009,12 +1025,31 @@ export class ChatHarness implements SessionHarness {
     return mainSpec({ store, git, repo, session, ...tools })
   }
 
+  /** The folders `session`'s person lists in `repo`, for their terminal, with the folders others may write, which stay
+   *  off its PATH; undefined when they list none. */
+  async #listing(session: SessionRecord, repo: CompanyRepo): Promise<Listing | undefined> {
+    const home = this.office.guards.home ?? os.homedir()
+    const policy = repo.people.get(session.person)?.permissions ?? null
+    const folders = listedFolders(session.person, policy, home, (line) => this.log(line))
+    if (folders.length === 0) return undefined
+    const { git, store } = this.office
+    const head = loadRepo(await git.pin(await git.head()))
+    const workspaces = store.listSessions({ status: [...LIVE] }).map((live) => live.cwd)
+    return { home, folders, othersWritable: othersWritable(repo, session.person, home, { repos: [head], workspaces }) }
+  }
+
   /** The workspace tools of `session`'s folder, checked again (422 when it is gone or unsafe), under a sandbox
    *  `writable` and with `network` as given (a host list's commands taking `lease`'s route), with a private tmp dir
-   *  under the session's folder. */
+   *  under the session's folder, and `listing`'s folders open to its commands. A listing the sandbox refuses opens
+   *  none of them, and the log says why: the chat still starts, unlike a harness, which is one of its tools. */
   #workspace(
     session: SessionRecord,
-    { writable, network, lease }: { writable: boolean; network: boolean | HostGrant; lease?: Lease | undefined },
+    {
+      writable,
+      network,
+      lease,
+      listing,
+    }: { writable: boolean; network: boolean | HostGrant; lease?: Lease | undefined; listing?: Listing | undefined },
   ): WorkspaceTools {
     const { store, paths } = this.office
     const log = (line: string) => this.log(`session ${session.id}: ${line}`)
@@ -1025,9 +1060,21 @@ export class ChatHarness implements SessionHarness {
     fs.mkdirSync(tmpdir, { recursive: true, mode: 0o700 })
     // The policy runs `checkWorkspace`, so a spec build checks the folder once; the overlap check follows it, so a
     // folder failing both keeps the workspace check's reason.
+    const office = this.office.guards
     let sandbox: SandboxPolicy
     try {
-      sandbox = new SandboxPolicy({ workspace: real, writable, network, tmpdir, office: this.office.guards })
+      let folders: ShellFolders | null = null
+      if (listing !== undefined) {
+        const thread = { workspace: session.cwd, writable, tmpdir, office, officeHome: paths.home }
+        const harness = { harnessHomes: this.#harnessHomes, tempRoot: harnessTop() }
+        try {
+          folders = shellFolders({ ...thread, ...harness, ...listing })
+        } catch (error) {
+          if (!(error instanceof UnsafeProfile)) throw error
+          log(`the terminal opens none of @${session.person}'s listed folders: ${JSON.stringify(error.message)}`)
+        }
+      }
+      sandbox = new SandboxPolicy({ workspace: real, writable, network, tmpdir, office, folders })
     } catch (error) {
       if (error instanceof UnsafeWorkspace) throw unsafeWorkspace(error, log)
       throw error

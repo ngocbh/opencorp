@@ -10,6 +10,11 @@ import { UnsafeProfile } from "./policy.ts"
 /** The harnesses that run under an employee's permission. */
 export type HarnessName = "codex" | "claude"
 
+/** `<base>/opencorp-<uid>`, the harnesses' private folder, which may not be there yet. */
+export function harnessTop(base = "/tmp"): string {
+  return path.join(base, `opencorp-${process.getuid!()}`)
+}
+
 /** `<base>/opencorp-<uid>/<harness>`, which holds the harness's sessions' temp folders and the fence. Both levels are
  *  made 0700 when missing; `UnsafeProfile` when one isn't the user's own private folder (a link is refused). */
 export function harnessRoot(harness: HarnessName, base = "/tmp"): string {

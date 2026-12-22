@@ -56,6 +56,7 @@
 import { type Action, type Basis, type Decided, type Permissions, type Where } from "../../runtime/permissions/policy.ts"
 import fs from "node:fs"
 import { backgroundEnd, type BackgroundEnd } from "@ngocbh/yian"
+import { writableOf } from "../../runtime/sandbox/listed.ts"
 import { SandboxPolicy } from "../../runtime/sandbox/policy.ts"
 import { type RunOptions, SandboxUnavailable } from "../../runtime/sandbox/run.ts"
 import { SshPolicy } from "../../runtime/sandbox/ssh_policy.ts"
@@ -342,7 +343,9 @@ export class Terminal {
    *  background })`; where the host lets it, `run` declares its background, is resumable and signs its calls
    *  (`onYield`). */
   tools(): Record<ToolName, TerminalTool> {
-    const specs = toolSpecs(this.host.shells.kind, this.backgrounds)
+    const { sandbox } = this.host.shells
+    const folders = sandbox instanceof SandboxPolicy ? sandbox.folders?.listed : undefined
+    const specs = toolSpecs(this.host.shells.kind, this.backgrounds, folders)
     const tool = (name: ToolName): TerminalTool => ({
       ...specs[name],
       ...(name === "run" && this.backgrounds
@@ -422,11 +425,15 @@ export class Terminal {
   private startWhere(): Where {
     const base = this.host.permissions.where()
     const { sandbox } = this.host.shells
-    const marked = [...(base.credentials ?? []), ...(sandbox instanceof SshPolicy ? sandbox.credentials : [])]
+    const folders = sandbox instanceof SandboxPolicy ? sandbox.folders : null
+    // A hidden path a listed folder opens is within reach, so the reader asks about it.
+    const reachable = sandbox instanceof SshPolicy ? sandbox.credentials : (folders?.opened ?? [])
+    const marked = [...(base.credentials ?? []), ...reachable]
     const credentials = marked.length > 0 ? { credentials: marked } : {}
     if (sandbox instanceof SandboxPolicy) {
       const { workspace, tmpdir } = sandbox
-      const writable = sandbox.writable ? [workspace, tmpdir] : [tmpdir]
+      const listed = folders === null ? [] : writableOf(folders.listed)
+      const writable = [...(sandbox.writable ? [workspace] : []), tmpdir, ...listed]
       return { profile: "workspace", cwd: workspace, writable, workspace, homes: this.homes, ...credentials }
     }
     const cwd = sandbox instanceof SshPolicy ? sandbox.tmpdir : base.cwd

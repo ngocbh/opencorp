@@ -11,18 +11,22 @@ import path from "node:path"
 import { type HostGrant, codexDomains, showRule } from "../../util/hosts.ts"
 import { MCP_CWD } from "./harness_temp.ts"
 import {
+  binsOf, checkReached, cleanEntries, HARNESS_CONFIG, heldPaths, type Kept, keptPaths, type Listed, listedFolders,
+  openToOthers, readOnlyOf, writableOf,
+} from "./listed.ts"
+import {
   checkClearOf,
   checkWorkspace,
   existingDir,
   type OfficePaths,
-  PROJECT_CONFIG_FILES,
-  PROJECT_CONFIG_FOLDERS,
   realPath,
   SENSITIVE_HOME_PATHS,
   UnsafeProfile,
   UnsafeWorkspace,
   within,
 } from "./policy.ts"
+
+export { gitRootOf, openToOthers } from "./listed.ts"
 
 /** What an employee may touch, as OpenCorp sets it (the person's `permissions` and the session's folder). */
 export interface EmployeePermission {
@@ -111,20 +115,6 @@ const SOCKET_ROOTS: readonly string[] = [
 ]
 /** Characters Codex (`*?[]`) or Claude Code's sandbox (also `{}`) read as a pattern in a path. */
 const PATTERN = /[*?[\]{}]/
-/** The harnesses' own config under the home, and whether each is a folder: Codex's `~/.codex`, and Claude Code's
- *  `~/.claude` and `~/.claude.json`. */
-const HARNESS_CONFIG: readonly [string, boolean][] = [
-  [".codex", true],
-  [".claude", true],
-  [".claude.json", false],
-]
-
-/** A listed folder, resolved. */
-interface Listed {
-  path: string
-  access: "read" | "write"
-}
-
 /** An employee's permission, checked and with every path resolved. */
 interface Checked {
   workspace: string
@@ -156,12 +146,6 @@ interface Checked {
   programReads: string[]
   /** `mcpHome`, resolved. */
   mcpHome: string | null
-}
-
-/** A path kept read-only, and whether it is a folder (Claude Code's edit deny then covers what is in it). */
-interface Kept {
-  path: string
-  folder: boolean
 }
 
 /** The per-thread Codex override (the session-flags layer) and the profile id it defines, for `thread/start` and
@@ -629,16 +613,6 @@ function programsOf(programs: string, offLimits: readonly string[], officeHome: 
   return real
 }
 
-/** The paths of the writable ones of `folders`. */
-function writableOf(folders: readonly Listed[]): string[] {
-  return folders.filter((folder) => folder.access === "write").map((folder) => folder.path)
-}
-
-/** The paths of the read-only ones of `folders`. */
-function readOnlyOf(folders: readonly Listed[]): string[] {
-  return folders.filter((folder) => folder.access === "read").map((folder) => folder.path)
-}
-
 /** `tmpdir` resolved, if it is an existing folder, not a link, the user's, private (no group or other access) and
  *  empty, and neither in nor holding the office's home (where the employee shell's own temp folders are). */
 function privateFolder(tmpdir: string, officeHome: string): string {
@@ -666,95 +640,6 @@ function fenceFile(fence: string, officeHome: string): string {
   const real = realPath(fence)
   if (within(real, officeHome)) throw new UnsafeProfile(`${what} lies in ${officeHome}`)
   return real
-}
-
-/** `p.folders` resolved, each exactly as listed: refused if it is the session's folder or listed twice, or if its
- *  path walks through a folder the harness can write (the session's folder if writable, the temp folder, another
- *  writable listed folder), where the harness could swap a folder on the way for a link before the next build. */
-function listedFolders(p: EmployeePermission, workspace: string, tmpdir: string): Listed[] {
-  const walks = p.folders.map((folder) => {
-    if (folder.access !== "read" && folder.access !== "write") {
-      throw new UnsafeProfile(`the listed folder ${folder.path} has no access "read" or "write"`)
-    }
-    const visited: string[] = []
-    return { path: realPath(folder.path, visited), access: folder.access, visited }
-  })
-  const writable = [...(p.writable ? [workspace] : []), tmpdir, ...writableOf(walks)]
-  walks.forEach((walk, i) => {
-    if (walk.path === workspace) throw new UnsafeProfile(`the listed folder ${walk.path} is the session's folder`)
-    if (walks.findIndex((other) => other.path === walk.path) !== i) {
-      throw new UnsafeProfile(`the folder ${walk.path} is listed twice`)
-    }
-    for (const root of writable) {
-      if (root === walk.path) continue
-      const through = within(walk.path, root) ? walk.path : walk.visited.find((v) => v !== root && within(v, root))
-      if (through !== undefined) {
-        throw new UnsafeProfile(
-          `the listed folder ${walk.path} is reached through ${through}, in ${root}, which the harness can write`,
-        )
-      }
-    }
-  })
-  return walks.map((walk) => ({ path: walk.path, access: walk.access }))
-}
-
-/** The project paths both harnesses keep read-only, whatever listed folder covers them, in the session's folder and
- *  at its git root, and `.git` alone in each other folder above the session's folder that `writable` (the folders the
- *  harness can write) holds: git finds a repository in any folder above, and runs its config as the owner. Above the
- *  writable folders nothing is kept, since the harness can't write there and a `read` entry would open it.
- *
- *  `.git` is kept whole (a folder, a worktree's `.git` file, or missing, which both harnesses' sandboxes hold too, so
- *  no `git init` starts a repository), then the project config folders and files. Only its parts would leave
- *  `mv .git` open, and Codex can't mount a missing part inside a read-only `.git`. A link is left out, unprotected:
- *  both harnesses' Linux sandboxes bind a read-only path onto itself, which follows a link and would mount its
- *  target. */
-function keptPaths(workspace: string, gitRoot: string | null, writable: readonly string[]): Kept[] {
-  const others = writable.filter((root) => root !== workspace)
-  const dirs: [dir: string, whole: boolean][] = [[workspace, true]]
-  // Folders above one outside every writable folder are outside them too.
-  for (let dir = path.dirname(workspace); others.some((root) => within(dir, root)); dir = path.dirname(dir)) {
-    dirs.push([dir, dir === gitRoot])
-    if (dir === "/") break
-  }
-  const kept = dirs.flatMap(([dir, whole]): Kept[] => {
-    const git = path.join(dir, ".git")
-    return [
-      { path: git, folder: !fs.lstatSync(git, { throwIfNoEntry: false })?.isFile() },
-      ...(whole ? PROJECT_CONFIG_FOLDERS.map((name) => ({ path: path.join(dir, name), folder: true })) : []),
-      ...(whole ? PROJECT_CONFIG_FILES.map((name) => ({ path: path.join(dir, name), folder: false })) : []),
-    ]
-  })
-  return kept.filter((k) => !fs.lstatSync(k.path, { throwIfNoEntry: false })?.isSymbolicLink())
-}
-
-/** What of `config` (the office's home and the harnesses' own config, resolved) is held read-only whatever is listed:
- *  each one a folder in `writable` holds, and each writable listed folder inside one. A command that wrote Codex's
- *  `config.toml` would widen the next thread's own profile, which is deep-merged with it; one that wrote the office's
- *  files, its grants. One no writable folder covers stays as it is, denied by name or read-only, so no `read` entry
- *  opens it. While a command runs, Claude Code's Linux sandbox holds a missing one with an empty file on the host. */
-function heldPaths(folders: readonly Listed[], writable: readonly string[], config: readonly Kept[]): Kept[] {
-  const covered = config.filter((c) => writable.some((root) => within(c.path, root)))
-  const inside = writableOf(folders)
-    .filter((w) => config.some((c) => c.path !== w && within(w, c.path)))
-    .map((w) => ({ path: w, folder: true }))
-  const held = new Map([...covered, ...inside].map((k) => [k.path, k]))
-  return [...held.values()]
-}
-
-/** Throws `UnsafeWorkspace` if the walk to `workspace` passes a link inside one of `writable` (the temp folder and the
- *  writable listed folders): the harness could repoint it before the next start. The session's folder may lie in a
- *  writable listed folder; only a link on the way is refused, as for a listed folder. */
-function checkReached(workspace: string, writable: readonly string[]): void {
-  const walked: string[] = []
-  realPath(workspace, walked)
-  for (const step of walked) {
-    const root = writable.find((r) => step !== r && within(step, r))
-    if (root === undefined || !fs.lstatSync(step, { throwIfNoEntry: false })?.isSymbolicLink()) continue
-    throw new UnsafeWorkspace(
-      `workspace ${workspace} is reached through ${step}, a link in ${root}, which the harness can write`,
-      "it is reached through a link the employee can change",
-    )
-  }
 }
 
 /** How a harness's install is named in a refusal. */
@@ -906,34 +791,12 @@ function installFolder(install: string, writable: readonly string[], name: strin
 /** The harness PATH over `folders`, leaving out each entry that is in, or walks through, one of `writable`, and each
  *  listed `bin` that others than the user may write (it or its folder is group- or other-writable). */
 function pathOf(folders: readonly Listed[], writable: readonly string[]): string {
-  const bins = readOnlyOf(folders)
-    .filter((folder) => !openToOthers(folder) && !openToOthers(path.join(folder, "bin")))
-    .map((folder) => path.join(folder, "bin"))
-  const entries = [...SYSTEM_PATH, ...bins].filter((entry) => {
-    const visited: string[] = []
-    const real = realPath(entry, visited)
-    return ![real, ...visited].some((p) => writable.some((root) => within(p, root)))
-  })
+  const entries = cleanEntries([...SYSTEM_PATH, ...binsOf(folders)], writable)
   // A `:` would split an entry in two, and an empty PATH searches the working folder.
   const bad = entries.find((entry) => entry.includes(":"))
   if (bad !== undefined) throw new UnsafeProfile(`the harness PATH can't hold ${bad}, which has a ':'`)
   if (entries.length === 0) throw new UnsafeProfile("nothing is left on the harness PATH: every folder is writable")
-  return [...new Set(entries)].join(":")
-}
-
-/** Whether `p` (followed) exists and its group or others may write it. */
-export function openToOthers(p: string): boolean {
-  const stat = fs.statSync(p, { throwIfNoEntry: false })
-  return stat !== undefined && (stat.mode & 0o022) !== 0
-}
-
-/** The git root of `dir`, a resolved folder: the nearest folder at or above it holding `.git` (a folder, a worktree's
- *  file, or a link), as `git rev-parse --show-toplevel` finds it, or null. Nothing is run. */
-export function gitRootOf(dir: string): string | null {
-  for (let at = dir; ; at = path.dirname(at)) {
-    if (fs.lstatSync(path.join(at, ".git"), { throwIfNoEntry: false }) !== undefined) return at
-    if (at === path.dirname(at)) return null
-  }
+  return entries.join(":")
 }
 
 /** The harnesses' own config folders the office's environment sets apart from the home (`CODEX_HOME`,
