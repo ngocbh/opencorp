@@ -23,7 +23,8 @@ export const Company = z.strictObject({
   /** What every employee's sandbox holds to, beside their own `permissions`. */
   sandbox: z
     .strictObject({
-      /** Paths to hide from every employee, written as `PersonPermissions`' `filesystem.deny_read`. Not enforced yet. */
+      /** Paths to hide from every employee, written as `PersonPermissions`' `filesystem.deny_read`, and enforced where
+       *  that is. */
       deny_read: z.array(z.string()).default(() => []),
     })
     .default(() => ({ deny_read: [] })),
@@ -35,7 +36,8 @@ export const PersonPermissions = z.strictObject({
   filesystem: z
     .strictObject({
       /** What they may read beside the session's folder and the listed ones: system folders only (`workspace`), or the
-       *  whole machine but the hidden paths (`system`). `system` isn't enforced yet: it reads as `workspace`. */
+       *  whole machine but the hidden paths (`system`). `system` is for their terminal on macOS; elsewhere it reads as
+       *  `workspace`. */
       read: z.enum(["system", "workspace"]).default("workspace"),
       /** Whether they may write the session's folder (`workspace`) or not (`none`). */
       write: z.enum(["workspace", "none"]).default("none"),
@@ -45,7 +47,8 @@ export const PersonPermissions = z.strictObject({
       /** Extra folders their commands may read and write, listed as `allow_read`'s are. */
       allow_write: z.array(z.string()).default(() => []),
       /** Paths to hide from them beside the built-in hidden list, whatever else is readable. A path is absolute or
-       *  starts with `~/`; the office's lint checks it. Not enforced yet. */
+       *  starts with `~/`; the office's lint checks it. Enforced on macOS in their terminal and the office's
+       *  file tools, not yet in Codex or Claude Code. */
       deny_read: z.array(z.string()).default(() => []),
     })
     .default(() => ({
