@@ -89,6 +89,14 @@ sandboxed("the office's home stays closed when the whole home is listed, and the
   expect((await sh(inside, `cat ${home}/.opencorp/office/auth.json`)).out).not.toContain("decoy")
 })
 
+sandboxed("the office's home can't be read by moving a folder on the way to it", async () => {
+  const { home, tmp, write, policy } = layout()
+  write("deep/office/auth.json")
+  const p = policy({ ".": "write" }, { officeHome: path.join(home, "deep/office"), tmpdir: tmp })
+  expect((await sh(p, `mv ${home}/deep ${home}/moved; cat ${home}/moved/office/auth.json`)).out).not.toContain("decoy")
+  expect((await sh(p, `echo x > ${home}/deep/note && mkdir ${home}/a && mv ${home}/a ${home}/b`)).ok).toBe(true)
+})
+
 sandboxed("a writable home doesn't let a command change what runs or loads outside the sandbox", async () => {
   const { home, write, policy } = layout()
   const kept = [".codex/config.toml", ".claude/settings.json", ".claude.json", "tools/bin/git", "opt/codex/codex", "code/.git/config"]

@@ -32,8 +32,9 @@ export interface ShellFolders {
    *  folders on its PATH, all of which run or load outside any sandbox; and `.git` and project config above the
    *  session's folder. */
   held: readonly Kept[]
-  /** The folders between a writable folder and what it holds of `held` or the session's folder. None can be renamed,
-   *  or a command could move one away and put its own in its place. */
+  /** The folders between a writable folder and what it holds of `held`, the session's folder or the office's home. None
+   *  can be renamed, or a command could move one away and put its own in its place, or read what `closed` hides under
+   *  another name. */
   pinned: readonly string[]
   /** `<OPENCORP_HOME>` where a listed folder covers it or lies in it: closed whatever is listed, since it holds the
    *  model's key and every session's record. Null otherwise. */
@@ -82,7 +83,7 @@ export function shellFolders(p: ShellListing): ShellFolders | null {
   return {
     listed,
     held,
-    pinned: between(roots, [workspace, ...held.map((h) => h.path)]),
+    pinned: between(roots, [workspace, officeHome, ...held.map((h) => h.path)]),
     closed: covers(officeHome) ? officeHome : null,
     // A `:` would split an entry in two.
     bins: cleanEntries(binsOf(listed).filter((bin) => fs.existsSync(bin) && !bin.includes(":")), writable),
