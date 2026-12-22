@@ -162,3 +162,15 @@ export function binsOf(folders: readonly Listed[]): string[] {
     .filter((folder) => !openToOthers(folder) && !openToOthers(path.join(folder, "bin")))
     .map((folder) => path.join(folder, "bin"))
 }
+
+/** The folders strictly between each of `roots` and each of `targets` it holds, outer ones first, each once. */
+export function between(roots: readonly string[], targets: readonly string[]): string[] {
+  const found = new Set<string>()
+  for (const root of roots) {
+    for (const target of targets) {
+      if (target === root || !within(target, root)) continue
+      for (let dir = path.dirname(target); dir !== root; dir = path.dirname(dir)) found.add(dir)
+    }
+  }
+  return [...found].sort((a, b) => a.length - b.length)
+}

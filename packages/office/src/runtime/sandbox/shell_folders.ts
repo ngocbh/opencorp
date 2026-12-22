@@ -4,7 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { hiddenPaths } from "./hidden.ts"
 import {
-  binsOf, checkReached, cleanEntries, gitRootOf, HARNESS_CONFIG, heldPaths, type Kept, keptPaths, type Listed,
+  between, binsOf, checkReached, cleanEntries, gitRootOf, HARNESS_CONFIG, heldPaths, type Kept, keptPaths, type Listed,
   listedFolders, writableOf,
 } from "./listed.ts"
 import { existingDir, type OfficePaths, realPath, UnsafeProfile, within } from "./policy.ts"
@@ -111,16 +111,4 @@ function heldIn(
   const above = keptPaths(workspace, gitRootOf(workspace), roots).filter((kept) => !within(kept.path, workspace))
   const held = [...heldPaths(listed, roots, config), ...run, ...above]
   return [...new Map(held.map((kept) => [kept.path, kept])).values()]
-}
-
-/** The folders strictly between each of `roots` and each of `targets` it holds, outer ones first, each once. */
-function between(roots: readonly string[], targets: readonly string[]): string[] {
-  const found = new Set<string>()
-  for (const root of roots) {
-    for (const target of targets) {
-      if (target === root || !within(target, root)) continue
-      for (let dir = path.dirname(target); dir !== root; dir = path.dirname(dir)) found.add(dir)
-    }
-  }
-  return [...found].sort((a, b) => a.length - b.length)
 }
