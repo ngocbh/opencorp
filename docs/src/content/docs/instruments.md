@@ -91,7 +91,7 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 
 Your employee runs their commands in a shell sandboxed to the project folder: a command reaches that folder and a
 private temp folder, the [folders you list](#what-an-employee-may-touch) for them, and nothing else of your home or of
-`~/.opencorp`. Each command starts afresh in the project
+`~/.opencorp`, unless you give them [open reads](#open-reads). Each command starts afresh in the project
 folder. A new hire may write the folder and has no network; `permissions` in their `people/<handle>/person.yaml`
 says so, and can open the network to [a list of hosts](#the-shells-network). In a folder they may write, `.git`'s
 hooks and config and the project config Codex and Claude Code read (`.codex/`, `.agents/`, `.claude/`, `.mcp.json`)
@@ -374,6 +374,8 @@ permissions:
 | `write` | `workspace`: they may write the project folder. `none` (the default): they may only read it. |
 | `allow_read` | Extra folders they may read. None by default. |
 | `allow_write` | Extra folders they may read and write. None by default. |
+| `read` | `workspace` (the default): beyond the folders above, only system folders. `system`: your whole machine, except what's hidden ([Open reads](#open-reads)). |
+| `deny_read` | Paths to hide from them, whatever else they may read. None by default. |
 
 The shell's sandbox, and Codex's and Claude Code's own when your employee works in one, hold their commands to the
 project folder, a private temp folder and the listed folders, each with the access its list gives.
@@ -466,6 +468,39 @@ counts each one as a lint warning.
 
 So list no folder that holds secrets, make a folder writable only where your employee must write there, and keep the
 folders of tools you run yourself read-only: `~/.cargo` read-only, `~/miniconda3/envs/ml` writable.
+
+### Open reads
+
+With `read: system`, your employee's shell can read your machine and use your tools as you have them set up:
+
+```yaml
+permissions:
+  filesystem:
+    read: system
+    write: workspace
+    deny_read: [~/Documents/private]
+```
+
+`read: system` and `deny_read` work only on macOS, and not yet in Codex or Claude Code sessions.
+
+- **What stays hidden:** credentials such as `~/.ssh`, shell histories, most of `~/Library`, `~/.opencorp`, Codex's and
+  Claude Code's config, and other programs' temp files. Some credentials stay readable, such as `~/.npmrc` and
+  `~/.config/gh`, because `npm` and `gh` need them. A command that names one asks you first, but a script that reads one
+  doesn't.
+- **`~` is your real home**, and they can't write to it. Tool caches go to the session's temp folder instead.
+- **Your `PATH`** comes first, less any folder your employee or someone else may write.
+- **The office's file tools**, side chats and ask threads don't get open reads.
+
+`deny_read` works with either `read`, and also hides its paths from the office's file tools, side chats and ask threads.
+It wins over `allow_read` and `allow_write`. To hide a path from every employee, list it under `sandbox` in
+`company.yaml`:
+
+```yaml
+sandbox:
+  deny_read: [~/Documents/private]
+```
+
+A chat won't start in a hidden folder, or while a `deny_read` path isn't valid. `opencorp doctor` says what is wrong.
 
 ## MCP servers
 
