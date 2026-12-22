@@ -6,6 +6,7 @@ import { type ComposedFlow, FileMemory, inputSchema, LoadError, memoryUses } fro
 import { loadSkillDir, type Skill, SkillError } from "@ngocbh/yian/skills"
 import { SopName, sopName } from "@opencorp/protocol"
 import { scannedImports } from "../platform.ts"
+import { hiddenUnder } from "../util/hidden.ts"
 import { codexDomains, isLocalRule, loopbackTargets, parseGrant, showRule } from "../util/hosts.ts"
 import { MAIN_CHAT } from "./chat_flow.ts"
 import { type ExtraFolder, extraFolders } from "./extra_folders.ts"
@@ -813,7 +814,7 @@ function* checkDevices(repo: CompanyRepo): Iterable<RepoIssue> {
  *  the owner's home; not the whole disk, listed once, with no pattern character, neither holding nor in the harnesses'
  *  private folder under `/tmp` (`harnessTemps`), and, read-only, no `:` (its `bin` goes on PATH). Each one that is
  *  gets a warning that it is unguarded: the office mounts it for the person's harness commands as listed, whatever it
- *  holds. */
+ *  holds; and one that opens a path hidden otherwise (`hiddenUnder`) gets another, naming it. */
 function* checkFolders(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
     const seen = new Set<string>()
@@ -830,8 +831,85 @@ function* checkFolders(repo: CompanyRepo): Iterable<RepoIssue> {
       yield repoIssue(personPath(handle), "person.folder_unguarded",
         `folder ${JSON.stringify(folder.path)} is unguarded: @${handle}'s harness commands can read everything in`
         + ` it${writes}; list no folder that holds secrets`, "warning")
+      const opened = openedBy(folder.path)
+      if (opened !== null) {
+        yield repoIssue(personPath(handle), "person.folder_opens_hidden",
+          `folder ${JSON.stringify(folder.path)} opens ${opened.names} to @${handle},`
+          + ` which ${opened.count > 1 ? "are" : "is"} hidden otherwise`, "warning")
+      }
     }
   }
+}
+
+/** The hidden paths the listed `folder` opens, the first three by name, or null for none. */
+function openedBy(folder: string): { names: string; count: number } | null {
+  const found = hiddenUnder(folder)
+  if (found.length === 0) return null
+  // One it lies inside is the only one it opens, and only in part.
+  const part = found.length === 1 && within(path.normalize(folder), found[0]!) && !within(found[0]!, listedKey(folder))
+  if (part) return { names: `part of ${found[0]}`, count: 1 }
+  const shown = found.slice(0, 3).join(", ")
+  const more = found.length - 3
+  return { names: more > 0 ? `${shown} and ${more} more` : shown, count: found.length }
+}
+
+/** A listed path as written, normalized and less any trailing `/`, to tell one listed twice. */
+function listedKey(p: string): string {
+  return path.normalize(p).replace(/(?<=.)\/+$/, "")
+}
+
+/** What a person may read, and what is hidden from them (`filesystem.read`, and `deny_read` here and in
+ *  `company.yaml`): each `deny_read` path is one the sandboxes can hold (`denyReadProblem`). Warnings: open reads with
+ *  an every-host network, and each setting the sandboxes don't enforce yet. */
+function* checkReads(repo: CompanyRepo): Iterable<RepoIssue> {
+  const company = repo.company?.sandbox?.deny_read ?? []
+  for (const why of denyReadProblems(company)) yield repoIssue("company.yaml", "company.deny_read_invalid", why)
+  if (company.length > 0) {
+    yield repoIssue("company.yaml", "company.not_enforced", "sandbox.deny_read isn't enforced yet: it hides nothing",
+      "warning")
+  }
+  for (const [handle, person] of sorted(repo.people)) {
+    const file = personPath(handle)
+    const { read, deny_read = [] } = person.permissions?.filesystem ?? {}
+    for (const why of denyReadProblems(deny_read)) yield repoIssue(file, "person.deny_read_invalid", why)
+    if (read === "system" && person.permissions?.network === true) {
+      yield repoIssue(file, "person.open_reads_any_host", `read: system with network: true lets @${handle} send anything`
+        + " they can read, all of your machine but the hidden paths, to any host; list the hosts they need instead",
+        "warning")
+    }
+    if (read === "system") {
+      yield repoIssue(file, "person.not_enforced", `filesystem.read: system isn't enforced yet: @${handle} reads what`
+        + " workspace allows", "warning")
+    }
+    if (deny_read.length > 0) {
+      yield repoIssue(file, "person.not_enforced", "filesystem.deny_read isn't enforced yet: it hides nothing from"
+        + ` @${handle}`, "warning")
+    }
+  }
+}
+
+/** Why each of `paths` that the sandboxes can't hide can't be, in order. */
+function* denyReadProblems(paths: readonly string[]): Iterable<string> {
+  const seen = new Set<string>()
+  for (const p of paths) {
+    const problem = denyReadProblem(p, seen)
+    if (problem !== null) yield `deny_read path ${JSON.stringify(p)}${problem}`
+  }
+}
+
+/** Why the sandboxes can't hide `p` (the text after its name), or null; `seen` holds those listed before it. */
+function denyReadProblem(p: string, seen: Set<string>): string | null {
+  if (p.includes("\0")) return ": embedded null byte"
+  if (!path.isAbsolute(p) && !p.startsWith("~/")) return " isn't absolute; write it as /… or as ~/… in your home"
+  const key = listedKey(p)
+  if (key === "/") return " is the whole disk; list only the paths in it to hide"
+  if (key === "~" || !(path.isAbsolute(p) || key.startsWith("~/"))) {
+    return " is your whole home; list only the paths in it to hide"
+  }
+  if (seen.has(key)) return " is listed twice"
+  seen.add(key)
+  if (/[*?[\]{}]/.test(p)) return " holds *, ?, [, ], { or }, which the harnesses read as a pattern"
+  return null
 }
 
 /** Why a harness won't start with the listed `folder` (the text after its name), or null; `seen` holds the folders
@@ -1353,4 +1431,4 @@ function sopFlowProblems(ref: string, flow: ComposedFlow): [string, string][] {
 }
 
 const CHECKS: Check[] = [checkIdCase, checkLabels, checkManagers, checkCeo, checkGroups, checkPersonGroups, checkAssets,
-  checkFlows, checkSkills, checkProfiles, checkDevices, checkFolders, checkMcpServers, checkNetwork, checkRules, checkSops]
+  checkFlows, checkSkills, checkProfiles, checkDevices, checkFolders, checkReads, checkMcpServers, checkNetwork, checkRules, checkSops]

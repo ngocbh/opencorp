@@ -1249,7 +1249,9 @@ test("a person's folders load with their access, and a relative path fails lint"
     network: false,
   }
   const root = makeCompany({ "people/minh/person.yaml": person("minh", { permissions: policy }) })
-  expect(loadRepo(root).people.get("minh")!.permissions).toEqual({ ...policy, mcp_servers: [] })
+  expect(loadRepo(root).people.get("minh")!.permissions).toEqual({
+    ...policy, filesystem: { ...policy.filesystem, read: "workspace", deny_read: [] }, mcp_servers: [],
+  })
   const found = (await withCode(root, "person.folder_invalid")).map((i) => [i.path, i.message, i.severity])
   const fix = "isn't absolute; write it as /… or as ~/… in your home"
   expect(found).toEqual([
@@ -1266,7 +1268,9 @@ test("every listed folder is a lint warning saying it is unguarded, and none is 
     "people/minh/person.yaml": person("minh", { permissions: { filesystem } }),
   })
   expect(await issues(root)).toEqual(new Set())
-  const found = (await lint(loadRepo(root))).map((i) => [i.code, i.path, i.message, i.severity])
+  const found = (await lint(loadRepo(root)))
+    .filter((i) => i.code !== "person.folder_opens_hidden")
+    .map((i) => [i.code, i.path, i.message, i.severity])
   const reads = "@minh's harness commands can read everything in it"
   const secrets = "list no folder that holds secrets"
   const writes = "and change anything in it, programs included, and a program in it that you run yourself runs"
@@ -1324,6 +1328,71 @@ test.each([
   const root = makeCompany({ "people/minh/person.yaml": person("minh", { permissions: { filesystem } }) })
   const found = (await withCode(root, "person.folder_invalid")).map((i) => i.message)
   expect(found).toEqual([`folder "~/data" is listed twice`])
+})
+
+test("a listed folder that opens a hidden path is a warning naming what it opens", async () => {
+  const filesystem = {
+    allow_read: ["~/.ssh", "~/.cargo", "~/Library/Caches"],
+    allow_write: ["~/.config", "~/.aws/sso"],
+  }
+  const root = makeCompany({ "people/minh/person.yaml": person("minh", { permissions: { filesystem } }) })
+  const found = (await withCode(root, "person.folder_opens_hidden")).map((i) => [i.message, i.severity])
+  expect(found).toEqual([
+    [`folder "~/.ssh" opens ~/.ssh to @minh, which is hidden otherwise`, "warning"],
+    [expect.stringMatching(
+      /^folder "~\/\.config" opens ~\/\.config\/gcloud, .+, .+ and \d+ more to @minh, which are hidden otherwise$/), "warning"],
+    [`folder "~/.aws/sso" opens part of ~/.aws to @minh, which is hidden otherwise`, "warning"],
+  ])
+})
+
+test("a deny_read path the sandboxes can't hold fails lint, a person's and the company's", async () => {
+  const deny_read = ["~/notes", "/data/secret", "notes", "~/env*", "/", "~/", "~/x/..", "~/notes/", "/a\0b"]
+  const why = [
+    `"notes" isn't absolute; write it as /… or as ~/… in your home`,
+    `"~/env*" holds *, ?, [, ], { or }, which the harnesses read as a pattern`,
+    `"/" is the whole disk; list only the paths in it to hide`,
+    `"~/" is your whole home; list only the paths in it to hide`,
+    `"~/x/.." is your whole home; list only the paths in it to hide`,
+    `"~/notes/" is listed twice`,
+    `"/a\\u0000b": embedded null byte`,
+  ].map((text) => `deny_read path ${text}`)
+  const root = makeCompany({
+    "company.yaml": { name: "test-corp", ceo: "ngocbh", sandbox: { deny_read } },
+    "people/minh/person.yaml": person("minh", { permissions: { filesystem: { deny_read } } }),
+  })
+  const shown = (code: string) => withCode(root, code).then((all) => all.map((i) => [i.path, i.message, i.severity]))
+  expect(await shown("person.deny_read_invalid")).toEqual(why.map((m) => ["people/minh/person.yaml", m, "error"]))
+  expect(await shown("company.deny_read_invalid")).toEqual(why.map((m) => ["company.yaml", m, "error"]))
+})
+
+test("open reads with an every-host network are a warning, and a host list's aren't", async () => {
+  const at = (network: unknown, read = "system") =>
+    withCode(
+      makeCompany({ "people/minh/person.yaml": person("minh", { permissions: { filesystem: { read }, network } }) }),
+      "person.open_reads_any_host",
+    )
+  expect((await at(true)).map((i) => [i.message, i.severity])).toEqual([[
+    "read: system with network: true lets @minh send anything they can read, all of your machine but the hidden"
+    + " paths, to any host; list the hosts they need instead", "warning",
+  ]])
+  expect(await at({ hosts: ["registry.npmjs.org"] })).toEqual([])
+  expect(await at(false)).toEqual([])
+  expect(await at(true, "workspace")).toEqual([])
+})
+
+test("a read setting that isn't enforced yet is a warning saying so", async () => {
+  const root = makeCompany({
+    "company.yaml": { name: "test-corp", ceo: "ngocbh", sandbox: { deny_read: ["~/a"] } },
+    "people/minh/person.yaml": person("minh", { permissions: { filesystem: { read: "system", deny_read: ["~/b"] } } }),
+  })
+  const found = (await lint(loadRepo(root))).filter((i) => i.code.endsWith("not_enforced"))
+  expect(found.map((i) => [i.code, i.path, i.message, i.severity])).toEqual([
+    ["company.not_enforced", "company.yaml", "sandbox.deny_read isn't enforced yet: it hides nothing", "warning"],
+    ["person.not_enforced", "people/minh/person.yaml",
+      "filesystem.read: system isn't enforced yet: @minh reads what workspace allows", "warning"],
+    ["person.not_enforced", "people/minh/person.yaml",
+      "filesystem.deny_read isn't enforced yet: it hides nothing from @minh", "warning"],
+  ])
 })
 
 // SOPs

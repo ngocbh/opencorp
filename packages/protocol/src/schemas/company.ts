@@ -20,6 +20,13 @@ export const Company = z.strictObject({
   ceo: Handle,
   hq: z.string().nullable().default(null),
   defaults: CompanyDefaults.nullable().default(null),
+  /** What every employee's sandbox holds to, beside their own `permissions`. */
+  sandbox: z
+    .strictObject({
+      /** Paths to hide from every employee, written as `PersonPermissions`' `filesystem.deny_read`. Not enforced yet. */
+      deny_read: z.array(z.string()).default(() => []),
+    })
+    .default(() => ({ deny_read: [] })),
 })
 export type Company = z.input<typeof Company>
 
@@ -27,6 +34,9 @@ export const PersonPermissions = z.strictObject({
   /** What the person's commands may touch on disk, beside reading the session's folder. */
   filesystem: z
     .strictObject({
+      /** What they may read beside the session's folder and the listed ones: system folders only (`workspace`), or the
+       *  whole machine but the hidden paths (`system`). `system` isn't enforced yet: it reads as `workspace`. */
+      read: z.enum(["system", "workspace"]).default("workspace"),
       /** Whether they may write the session's folder (`workspace`) or not (`none`). */
       write: z.enum(["workspace", "none"]).default("none"),
       /** Extra folders their harness commands may read: each mounted as listed, whatever it holds. A path is absolute
@@ -34,8 +44,17 @@ export const PersonPermissions = z.strictObject({
       allow_read: z.array(z.string()).default(() => []),
       /** Extra folders their harness commands may read and write, listed as `allow_read`'s are. */
       allow_write: z.array(z.string()).default(() => []),
+      /** Paths to hide from them beside the built-in hidden list, whatever else is readable. A path is absolute or
+       *  starts with `~/`; the office's lint checks it. Not enforced yet. */
+      deny_read: z.array(z.string()).default(() => []),
     })
-    .default(() => ({ write: "none" as const, allow_read: [], allow_write: [] })),
+    .default(() => ({
+      read: "workspace" as const,
+      write: "none" as const,
+      allow_read: [],
+      allow_write: [],
+      deny_read: [],
+    })),
   /** Whether the person's sessions reach the network: `false` none, `true` every host, or a host list, which holds
    *  their terminal through the office's proxy, and their Codex and Claude Code through each one's own (`localhost`:
    *  also bind and reach loopback; `ask`: their terminal's and Claude Code's commands that reach another public host

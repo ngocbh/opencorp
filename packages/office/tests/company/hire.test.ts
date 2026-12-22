@@ -94,7 +94,7 @@ test("a new hire gets the m1 defaults", async () => {
   const lan = loadRepo(git.root).people.get("lan")!
   expect([lan.kind, lan.tools, lan.groups, lan.skills]).toEqual(["agent", ["yian"], [], []])
   expect(lan.permissions).toEqual({
-    filesystem: { write: "workspace", allow_read: [], allow_write: [] },
+    filesystem: { read: "workspace", write: "workspace", allow_read: [], allow_write: [], deny_read: [] },
     network: false,
     mcp_servers: [],
   })
