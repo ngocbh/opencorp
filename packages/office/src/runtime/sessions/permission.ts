@@ -1,6 +1,7 @@
 /** An employee's permission for their harness, from their person: the session's folder writable or read-only and the
  *  network on, off or a host list as their `permissions` sets them, whether other hosts are asked about, the
- *  folders it lists, each mounted as listed, and the owner's MCP servers it allows. */
+ *  folders it lists, each mounted as listed, what it reads beyond them and what is hidden from it, and the owner's MCP
+ *  servers it allows. */
 import fs from "node:fs"
 import path from "node:path"
 import type { PersonPermissions } from "@opencorp/protocol"
@@ -18,8 +19,20 @@ export type HarnessThread = Pick<EmployeePermission, "gitRoot" | "tmpdir" | "fen
 export interface PermissionOffice {
   home: string
   officeHome: string
+  /** Their `path` is the owner's PATH, which open reads put first on the commands'. */
   guards: SandboxOfficePaths
+  /** Default this machine's. */
+  platform?: NodeJS.Platform
 }
+
+/** The `deny_read` paths that hold for `handle` in `repo`, as written: the company's, then their own. */
+export function denyReadOf(repo: Pick<CompanyRepo, "people" | "company">, handle: string): string[] {
+  const own = repo.people.get(handle)?.permissions?.filesystem.deny_read ?? []
+  return [...(repo.company?.sandbox.deny_read ?? []), ...own]
+}
+
+/** What the log hears where `filesystem.read: system` or `deny_read` is set and the sandboxes don't hold it. */
+export const READS_NOT_APPLIED = "filesystem.read: system and deny_read aren't applied on this platform, only on macOS"
 
 /** What else others may write, beside other people's writable folders in the session's own commit: the company at
  *  other commits the office runs (its head), and the folders of live sessions. */
@@ -30,12 +43,13 @@ export interface Others {
 
 /** The permission of `session`'s person in `repo` for one harness thread in the session's folder: read-only, offline
  *  and with no MCP server when they have no `permissions` (or aren't in `repo`), their folders as `listedFolders`
- *  gives them, and the MCP servers they may use (`allowedMcp`: allowed in `repo` and in `others.repos`).
+ *  gives them, their open reads and what is hidden from them on macOS (elsewhere neither, which `note` hears), and the
+ *  MCP servers they may use (`allowedMcp`: allowed in `repo` and in `others.repos`).
  *  What others may write stays off the harness PATH: every other person's writable folders in `repo`, everyone's in
  *  `others.repos` (this person's too, since a session of theirs started there may write them), and
  *  `others.workspaces`. */
 export function employeePermission(
-  repo: Pick<CompanyRepo, "people">,
+  repo: Pick<CompanyRepo, "people" | "company">,
   session: { person: string; cwd: string },
   thread: HarnessThread,
   office: PermissionOffice,
@@ -43,6 +57,10 @@ export function employeePermission(
   others: Others = {},
 ): EmployeePermission {
   const policy = repo.people.get(session.person)?.permissions ?? null
+  const denyRead = denyReadOf(repo, session.person)
+  const system = policy?.filesystem.read === "system"
+  const held = (office.platform ?? process.platform) === "darwin"
+  if (!held && (system || denyRead.length > 0)) note(READS_NOT_APPLIED)
   return {
     workspace: session.cwd,
     ...thread,
@@ -50,6 +68,8 @@ export function employeePermission(
     network: harnessNetwork(policy),
     asksHosts: typeof policy?.network === "object" && policy.network.ask === true,
     folders: listedFolders(session.person, policy, office.home, note),
+    ...(held && system ? { openReads: { path: office.guards.path ?? [] } } : {}),
+    ...(held && denyRead.length > 0 ? { denyRead } : {}),
     home: office.home,
     officeHome: office.officeHome,
     office: office.guards,

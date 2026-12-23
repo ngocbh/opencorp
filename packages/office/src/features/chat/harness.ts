@@ -60,7 +60,9 @@ import {
 import { type ShellFolders, shellFolders } from "../../runtime/sandbox/shell_folders.ts"
 import { openReads } from "../../runtime/sandbox/shell_reads.ts"
 import type { HostAnswer, HostWait, Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
-import { listedFolders, othersWritable, personNetwork } from "../../runtime/sessions/permission.ts"
+import {
+  denyReadOf, listedFolders, othersWritable, personNetwork, READS_NOT_APPLIED,
+} from "../../runtime/sessions/permission.ts"
 import {
   DuplicateKey,
   InvalidTransition,
@@ -185,12 +187,6 @@ type Reach = Pick<EmployeePermission, "folders" | "home"> & {
   system: boolean
   denyRead: readonly string[]
   othersWritable: readonly string[]
-}
-
-/** The `deny_read` paths that hold for `handle` in `repo`, as written: the company's, then their own. */
-function denyReadOf(repo: CompanyRepo, handle: string): string[] {
-  const own = repo.people.get(handle)?.permissions?.filesystem.deny_read ?? []
-  return [...(repo.company?.sandbox.deny_read ?? []), ...own]
 }
 
 /** What the chat harness is built on. `workers` is the registry its runs' workers start in; `hooks` are shared with
@@ -1088,7 +1084,7 @@ export class ChatHarness implements SessionHarness {
   ): Hidden | null {
     if (!system && denyRead.length === 0) return null
     if (this.#platform !== "darwin") {
-      log("filesystem.read: system and deny_read aren't applied on this platform, only on macOS")
+      log(READS_NOT_APPLIED)
       return null
     }
     try {

@@ -246,3 +246,21 @@ test("with no permissions the folder is read-only and offline, and a path that i
     expect(() => codexThread(p, "opencorp-s1", { install }), wrong).toThrow(UnsafeProfile)
   }
 })
+
+test("a person's open reads and the company's and their own deny_read reach their harness on macOS alone, and elsewhere the log says so", () => {
+  const { home, officeHome, ws, tmp, fence, notes } = layout()
+  const files = {
+    "company.yaml": { name: "test-corp", ceo: "ngocbh", sandbox: { deny_read: ["~/a"] } },
+    "people/minh/person.yaml": minh({ filesystem: { read: "system", deny_read: ["~/b"] } }),
+  }
+  const repo = loadRepo(makeCompany(files))
+  const on = (platform: NodeJS.Platform) =>
+    employeePermission(repo, { person: "minh", cwd: ws }, { gitRoot: ws, tmpdir: tmp, fence },
+      { home, officeHome, guards: { home, path: ["/opt/tools/bin"] }, platform }, (line) => notes.push(line))
+  const mac = on("darwin")
+  expect([mac.openReads, mac.denyRead]).toEqual([{ path: ["/opt/tools/bin"] }, ["~/a", "~/b"]])
+  expect(notes).toEqual([])
+  const linux = on("linux")
+  expect([linux.openReads, linux.denyRead]).toEqual([undefined, undefined])
+  expect(notes).toEqual(["filesystem.read: system and deny_read aren't applied on this platform, only on macOS"])
+})
