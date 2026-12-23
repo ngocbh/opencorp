@@ -1443,6 +1443,7 @@ export async function makeHarness(
     lister = listed(listings),
     chooseDeadlineMs,
     checkTimeoutMs,
+    platform,
     ...options
   }: Omit<NonNullable<Parameters<typeof chatOffice>[1]>, "office"> & {
     codex?: boolean
@@ -1453,6 +1454,7 @@ export async function makeHarness(
     lister?: Lister
     chooseDeadlineMs?: number
     checkTimeoutMs?: number
+    platform?: string
   } = {},
 ) {
   let harness: ChatHarness | undefined
@@ -1484,6 +1486,7 @@ export async function makeHarness(
       models,
       ...(chooseDeadlineMs === undefined ? {} : { chooseDeadlineMs }),
       ...(checkTimeoutMs === undefined ? {} : { checkTimeoutMs }),
+      ...(platform === undefined ? {} : { platform }),
     })
     const { groups } = options
     if (groups !== undefined) {

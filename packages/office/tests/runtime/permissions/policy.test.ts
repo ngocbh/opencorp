@@ -629,6 +629,37 @@ test("a content read through an expansion asks wherever the host marks credentia
   table("dontAsk", [[cmd("cat $F"), [], marked, { verdict: "deny", reason: DONT + "it reads a path named by an expansion: $F" }]])
 })
 
+test("with open reads a read of the home's credentials asks, and ordinary work is decided as before", () => {
+  const homes = ["/Users/u"]
+  const closed: Where = { ...W, workspace: "/w", homes }
+  const open: Where = { ...closed, openReads: true }
+  const asks = (reason: string): Decision => ({ verdict: "ask", reason, rules: [] })
+  table("auto", [
+    [cmd("cat ~/.npmrc"), [allow("cat *")], open, asks("it names a credential path: ~/.npmrc")],
+    [cmd("cat ~/.config/gh/hosts.yml"), [], open, asks("it names a credential path: ~/.config/gh/hosts.yml")],
+    [cmd("grep -r token ~"), [], open, asks("it reads a folder that holds credentials: ~")],
+    [cmd('cat "$F"'), [], open, asks("it reads a path named by an expansion: $F")],
+    [cmd('cat "$F"'), [], closed, READ_ONLY],
+    [cmd("cat ~/notes/a.md"), [], open, READ_ONLY],
+  ])
+  table("dontAsk", [
+    [cmd('cat "$F"'), [], open, { verdict: "deny", reason: DONT + "it reads a path named by an expansion: $F" }],
+  ])
+  const ordinary = [
+    "node -v", "pnpm test", "cat src/a.ts", "ls", "ls -la src", "git status", "git diff HEAD~1", "grep -rn foo src",
+    "rg foo", "cd src && make", "mkdir -p src/x", "rm -r dist", "echo $HOME", "for f in *.md; do echo $f; done",
+    "git commit -m 'x $y'", "find . -name '*.ts'", "sed -n 1,5p src/a.ts | head -2",
+  ]
+  for (const mode of MODES)
+    for (const line of ordinary) {
+      expect(decide(cmd(line), mode, [], open), line).toEqual(decide(cmd(line), mode, [], closed))
+    }
+  // The home isn't the writable temp folder: no write to it passes as a file operation in the workspace.
+  for (const line of ["touch ~/x", "touch /Users/u/x", "cp a /Users/u/.zshrc", "mkdir $HOME/x", "cd ~ && touch x"])
+    expect(decide(cmd(line), "auto", [], open).verdict, line).toBe("check")
+  expect(decide(cmd("touch x"), "auto", [], open)).toMatchObject({ verdict: "allow" })
+})
+
 test("a cd earlier in the line moves the folder later relative reads start from, and one the reader can't follow leaves it unknown", () => {
   const T: Where = { profile: "ssh", cwd: "/tmp/t", writable: [] }
   const unknown: Where = { ...T, cwd: null }

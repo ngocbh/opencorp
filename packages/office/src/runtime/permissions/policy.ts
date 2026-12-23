@@ -20,9 +20,10 @@
  * The reader asks, in every mode, before a command that names a credential path anywhere in the line (an operand,
  * an option's value, an assignment, a `for` list, a here-string or a redirect), one the host marks
  * (`Where.credentials`), or a folder that holds them. Where credentials are reachable (the SSH-only profile, a
- * profile the host marks credentials on, an ssh remote command, and a line typed into ssh or mosh), it also asks
- * before a program that reads file contents is given a path through an expansion, whose value it can't see; in the
- * workspace sandbox, which keeps the home out, such a read follows the usual rules and the sandbox is the guard.
+ * workspace sandbox with open reads, a profile the host marks credentials on, an ssh remote command, and a line typed
+ * into ssh or mosh), it also asks before a program that reads file contents is given a path through an expansion, whose
+ * value it can't see; in a workspace sandbox that keeps the home out, such a read follows the usual rules and the
+ * sandbox is the guard.
  * Auto's check never judges a push, `sudo` or a local command for ssh.
  * While the host says the session is blocked (`CallPolicy.blocked`, a rules file that doesn't load), every action
  * asks as a never-automated one does, and `dontAsk` refuses it; deny rules still refuse first.
@@ -191,11 +192,12 @@ export function decide(action: Action, mode: Mode, rules: readonly Rule[], where
   if (action.never !== undefined) return held(action.never)
   // A typed line goes to a program that may be a shell anywhere, a remote one at its home most likely.
   const cwd = action.kind === "input" ? "~" : where.cwd
-  // Outside the workspace sandbox, over ssh or mosh, or where the host marks credentials, they are reachable, so a
-  // content read through an expansion asks; otherwise the sandbox keeps them out, and only a literal credential path
-  // asks.
+  // Outside the workspace sandbox, with its open reads, over ssh or mosh, or where the host marks credentials, they are
+  // reachable, so a content read through an expansion asks; otherwise the sandbox keeps them out, and only a literal
+  // credential path asks.
   const remote = into !== null && logsIn(into)
-  const strict = where.profile === "ssh" || remote || (where.credentials ?? []).length > 0
+  const strict =
+    where.profile === "ssh" || remote || where.openReads === true || (where.credentials ?? []).length > 0
   // The workspace is a folder of the shell's sandbox, not of what a typed line goes to.
   const workspace = where.profile === "workspace" && action.kind === "command" ? where.workspace : undefined
   const credential = lineCredential(parts, cwd, where.credentials, strict, { homes: where.homes, workspace })

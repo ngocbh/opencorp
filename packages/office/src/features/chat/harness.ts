@@ -53,10 +53,12 @@ import { checkAct, checkDismiss, checkPeople, dismissersAt, peopleAt } from "../
 import type { Instruments } from "../../runtime/sessions/instruments.ts"
 import { type EmployeePermission, harnessHomes } from "../../runtime/sandbox/harness_profile.ts"
 import { harnessTop } from "../../runtime/sandbox/harness_temp.ts"
+import { type Hidden, hiddenPaths } from "../../runtime/sandbox/hidden.ts"
 import {
-  type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeProfile, UnsafeWorkspace,
+  checkNotDenied, type OfficePaths as SandboxOfficePaths, SandboxPolicy, UnsafeProfile, UnsafeWorkspace,
 } from "../../runtime/sandbox/policy.ts"
 import { type ShellFolders, shellFolders } from "../../runtime/sandbox/shell_folders.ts"
+import { openReads } from "../../runtime/sandbox/shell_reads.ts"
 import type { HostAnswer, HostWait, Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
 import { listedFolders, othersWritable, personNetwork } from "../../runtime/sessions/permission.ts"
 import {
@@ -176,9 +178,20 @@ export interface ChatOffice {
   readonly proxy: Pick<OfficeProxy, "lease"> | undefined
 }
 
-/** A person's listed folders for their terminal: `~/` is `home`, and `othersWritable` are the folders others may
- *  write. */
-type Listing = Pick<EmployeePermission, "folders" | "home"> & { othersWritable: readonly string[] }
+/** What a person's sandbox reaches on disk beside the session's folder: their listed folders, whether their commands
+ *  read the whole machine (`system`), and what is hidden from them (`denyRead`, as written). `~/` is `home`, and
+ *  `othersWritable` are the folders others may write. */
+type Reach = Pick<EmployeePermission, "folders" | "home"> & {
+  system: boolean
+  denyRead: readonly string[]
+  othersWritable: readonly string[]
+}
+
+/** The `deny_read` paths that hold for `handle` in `repo`, as written: the company's, then their own. */
+function denyReadOf(repo: CompanyRepo, handle: string): string[] {
+  const own = repo.people.get(handle)?.permissions?.filesystem.deny_read ?? []
+  return [...(repo.company?.sandbox.deny_read ?? []), ...own]
+}
 
 /** What the chat harness is built on. `workers` is the registry its runs' workers start in; `hooks` are shared with
  *  the Codex sessions; `log` gets its warnings (default `console.error`). A new chat's choice lists models through
@@ -186,7 +199,8 @@ type Listing = Pick<EmployeePermission, "folders" | "home"> & { othersWritable: 
  *  calls (default `KEEP_MS`; 0 keeps none). Auto's check asks once it runs past `checkTimeoutMs` (default
  *  `CHECK_TIMEOUT_MS`). A terminal's connection waits `hostWaitMs` for its host's card (default `HOST_WAIT_MS`).
  *  `environ` is the office's environment (default `process.env`): its `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are kept
- *  read-only in a terminal's listed folders. */
+ *  read-only in a terminal's listed folders, and hidden from its open reads, which `platform` (default this one's) has
+ *  on macOS alone. */
 export type ChatHarnessOptions = {
   monitor: Monitor
   hooks: Hooks
@@ -199,6 +213,7 @@ export type ChatHarnessOptions = {
   checkTimeoutMs?: number
   hostWaitMs?: number
   environ?: Record<string, string | undefined>
+  platform?: string
 }
 
 /**
@@ -225,6 +240,7 @@ export class ChatHarness implements SessionHarness {
   readonly chooseDeadlineMs: number
   readonly #hostWaitMs: number
   readonly #harnessHomes: readonly string[]
+  readonly #platform: string
   /** The office's side of the employees' SOP tools: the SOPs each may start, and the threads it started. */
   readonly sops: SopHost
   /** The office's side of `ask_question` to an employee: the ask thread that answers, and its start. */
@@ -275,6 +291,7 @@ export class ChatHarness implements SessionHarness {
       checkTimeoutMs,
       hostWaitMs = HOST_WAIT_MS,
       environ = process.env,
+      platform = process.platform,
     }: ChatHarnessOptions,
   ) {
     this.office = office
@@ -288,6 +305,7 @@ export class ChatHarness implements SessionHarness {
     this.chooseDeadlineMs = chooseDeadlineMs
     this.#hostWaitMs = hostWaitMs
     this.#harnessHomes = harnessHomes(environ)
+    this.#platform = platform
     this.answers = new Answers(office.store, { log })
     // The office's own: a second transcript or relay would miss the first one's state.
     if (office.transcript === undefined || office.live === undefined) {
@@ -593,6 +611,7 @@ export class ChatHarness implements SessionHarness {
       throw new HarnessError(422, "unknown_sop", `@${handle} lists no SOP ${JSON.stringify(sop)}`)
     }
     const repo = commit === head ? atHead : loadRepo(pin)
+    this.#checkDenied(repo, handle, cwd)
     const loaded = await sopAt(repo, pin, handle, sop, { head: atHead, log: this.log })
     if (!person.sops.some((entry) => sopName(entry) === sop)) {
       throw new HarnessError(422, "unknown_sop", `@${handle} no longer lists the SOP ${sop}`)
@@ -921,7 +940,8 @@ export class ChatHarness implements SessionHarness {
    * The run spec of `session` at its pinned commit, by its kind. A main chat's and a side chat's workspace tools run
    * under a sandbox over the session's folder, checked again (422 when it is gone or unsafe), with a private tmp dir
    * under the session's folder: a main chat's as the person's `permissions` says, a side chat's read-only and
-   * offline whatever it says. A main chat's commands run in its terminal, the pipes shell in that same sandbox
+   * offline whatever it says, and both without what `deny_read` hides (422 `lint_failed` when a path can't be). A main
+   * chat's commands run in its terminal, the pipes shell in that same sandbox
    * (`EmployeeTerminal`), and an employee who uses the codex or claude harness drives Codex or Claude Code sessions as
    * its instruments (`EmployeeCodex`, `EmployeeClaude`); a side chat has none of them. A side chat's runs see its question, if it has one. A profile manager
    * has only its profile tools, over the person's profile, and no workspace. An SOP thread's spec is a main chat's
@@ -960,7 +980,8 @@ export class ChatHarness implements SessionHarness {
     const monitor = this.monitor
     if (session.kind === "side") {
       // A side chat explains, it doesn't act.
-      const workspace = this.#workspace(session, { writable: false, network: false })
+      const reach = await this.#reach(session, repo, { acts: false })
+      const workspace = this.#workspace(session, { writable: false, network: false, reach })
       const question = session.question_id === null ? undefined : store.getQuestion(session.question_id)
       return sideSpec({ store, git, repo, session, workspace, question, root: await own() })
     }
@@ -968,7 +989,8 @@ export class ChatHarness implements SessionHarness {
       const question = session.question_id === null ? undefined : store.getQuestion(session.question_id)
       if (question === undefined) throw new HarnessError(422, "not_found", `ask thread ${session.id} has no question`)
       // An ask thread explains, it doesn't act, whatever the employee's policy says.
-      const workspace = this.#workspace(session, { writable: false, network: false })
+      const reach = await this.#reach(session, repo, { acts: false })
+      const workspace = this.#workspace(session, { writable: false, network: false, reach })
       const root = await own()
       const shape = await this.#flowShape(root, ASK_FLOW, "the ask flow")
       return askSpec({ store, git, repo, session, workspace, question, root, shape })
@@ -982,7 +1004,7 @@ export class ChatHarness implements SessionHarness {
     const workspace = this.#workspace(session, {
       writable: policy?.filesystem.write === "workspace",
       network,
-      listing: await this.#listing(session, repo),
+      reach: await this.#reach(session, repo, { acts: true }),
       lease: typeof network === "object" ? this.office.proxy?.lease(session.id, network, ask) : undefined,
     })
     const carried = (question: QuestionRecord) => this.answers.carried(question)
@@ -1025,22 +1047,63 @@ export class ChatHarness implements SessionHarness {
     return mainSpec({ store, git, repo, session, ...tools })
   }
 
-  /** The folders `session`'s person lists in `repo`, for their terminal, with the folders others may write, which stay
-   *  off its PATH; undefined when they list none. */
-  async #listing(session: SessionRecord, repo: CompanyRepo): Promise<Listing | undefined> {
+  /** What `session`'s person reaches in `repo`: what is hidden from them, by the company or for them alone, and, when
+   *  the session `acts`, their listed folders and open reads, with the folders others may write, which stay off its
+   *  PATH. */
+  async #reach(session: SessionRecord, repo: CompanyRepo, { acts }: { acts: boolean }): Promise<Reach> {
     const home = this.office.guards.home ?? os.homedir()
     const policy = repo.people.get(session.person)?.permissions ?? null
-    const folders = listedFolders(session.person, policy, home, (line) => this.log(line))
-    if (folders.length === 0) return undefined
+    const denyRead = denyReadOf(repo, session.person)
+    const folders = acts ? listedFolders(session.person, policy, home, (line) => this.log(line)) : []
+    const system = acts && policy?.filesystem.read === "system"
+    if (!system && folders.length === 0) return { home, denyRead, system, folders, othersWritable: [] }
     const { git, store } = this.office
     const head = loadRepo(await git.pin(await git.head()))
     const workspaces = store.listSessions({ status: [...LIVE] }).map((live) => live.cwd)
-    return { home, folders, othersWritable: othersWritable(repo, session.person, home, { repos: [head], workspaces }) }
+    const others = othersWritable(repo, session.person, home, { repos: [head], workspaces })
+    return { home, denyRead, system, folders, othersWritable: others }
+  }
+
+  /** Refuses a new session of `handle`'s in `cwd`, a checked folder, for what `deny_read` in `repo` says, before
+   *  anything is written: 422 `unsafe_workspace` when it hides the folder, 422 `lint_failed` as `#hidden` does. The
+   *  session's spec checks both again, and says so where neither is applied. */
+  #checkDenied(repo: CompanyRepo, handle: string, cwd: string): void {
+    if (this.#platform !== "darwin") return
+    const home = this.office.guards.home ?? os.homedir()
+    const hidden = this.#hidden({ home, system: false, denyRead: denyReadOf(repo, handle) }, this.log)
+    try {
+      checkNotDenied(cwd, hidden?.denied ?? [])
+    } catch (error) {
+      if (error instanceof UnsafeWorkspace) throw unsafeWorkspace(error, this.log)
+      throw error
+    }
+  }
+
+  /** What `reach` hides, resolved; null when it neither opens nor hides anything, and where the sandbox can't yet (only
+   *  macOS's can), which `log` hears. Throws 422 `lint_failed` for a `deny_read` path the sandbox can't hold, so no
+   *  session starts with it open; `log` gets the path. */
+  #hidden(
+    { home, system, denyRead }: Pick<Reach, "home" | "system" | "denyRead">,
+    log: (line: string) => void,
+  ): Hidden | null {
+    if (!system && denyRead.length === 0) return null
+    if (this.#platform !== "darwin") {
+      log("filesystem.read: system and deny_read aren't applied on this platform, only on macOS")
+      return null
+    }
+    try {
+      return hiddenPaths({ home, officeHome: this.office.paths.home, harnessHomes: this.#harnessHomes, denyRead })
+    } catch (error) {
+      if (!(error instanceof UnsafeProfile)) throw error
+      log(`the session is refused: ${JSON.stringify(error.message)}`)
+      throw new HarnessError(422, "lint_failed", "a deny_read path can't be hidden; the company's lint says why")
+    }
   }
 
   /** The workspace tools of `session`'s folder, checked again (422 when it is gone or unsafe), under a sandbox
    *  `writable` and with `network` as given (a host list's commands taking `lease`'s route), with a private tmp dir
-   *  under the session's folder, and `listing`'s folders open to its commands. A listing the sandbox refuses opens
+   *  under the session's folder, `reach`'s hidden paths closed to all of them (`#hidden`), and its folders and open
+   *  reads open to its commands. A listing the sandbox refuses opens
    *  none of them, and the log says why: the chat still starts, unlike a harness, which is one of its tools. */
   #workspace(
     session: SessionRecord,
@@ -1048,8 +1111,8 @@ export class ChatHarness implements SessionHarness {
       writable,
       network,
       lease,
-      listing,
-    }: { writable: boolean; network: boolean | HostGrant; lease?: Lease | undefined; listing?: Listing | undefined },
+      reach,
+    }: { writable: boolean; network: boolean | HostGrant; lease?: Lease | undefined; reach: Reach },
   ): WorkspaceTools {
     const { store, paths } = this.office
     const log = (line: string) => this.log(`session ${session.id}: ${line}`)
@@ -1061,20 +1124,24 @@ export class ChatHarness implements SessionHarness {
     // The policy runs `checkWorkspace`, so a spec build checks the folder once; the overlap check follows it, so a
     // folder failing both keeps the workspace check's reason.
     const office = this.office.guards
+    const hidden = this.#hidden(reach, log)
     let sandbox: SandboxPolicy
     try {
       let folders: ShellFolders | null = null
-      if (listing !== undefined) {
+      if (reach.folders.length > 0) {
         const thread = { workspace: session.cwd, writable, tmpdir, office, officeHome: paths.home }
         const harness = { harnessHomes: this.#harnessHomes, tempRoot: harnessTop() }
         try {
-          folders = shellFolders({ ...thread, ...harness, ...listing })
+          folders = shellFolders({ ...thread, ...harness, ...reach })
         } catch (error) {
           if (!(error instanceof UnsafeProfile)) throw error
           log(`the terminal opens none of @${session.person}'s listed folders: ${JSON.stringify(error.message)}`)
         }
       }
-      sandbox = new SandboxPolicy({ workspace: real, writable, network, tmpdir, office, folders })
+      const call = { workspace: real, writable, tmpdir, folders, othersWritable: reach.othersWritable }
+      const open = hidden !== null && reach.system ? openReads(hidden, { ...call, path: office.path ?? [] }) : null
+      const denied = hidden?.denied ?? []
+      sandbox = new SandboxPolicy({ workspace: real, writable, network, tmpdir, office, folders, denied, open })
     } catch (error) {
       if (error instanceof UnsafeWorkspace) throw unsafeWorkspace(error, log)
       throw error
@@ -2106,6 +2173,7 @@ export class ChatHarness implements SessionHarness {
   async #open(handle: string, cwd: string, { connection, model }: { connection: string | null; model: string | null }) {
     const { head, repo, person } = await this.#atHead(handle)
     const real = checkFolder(this.office, cwd, this.log)
+    this.#checkDenied(repo, handle, real)
     return { head, repo, person, cwd: real, ...(await this.choose(person, connection, model)) }
   }
 

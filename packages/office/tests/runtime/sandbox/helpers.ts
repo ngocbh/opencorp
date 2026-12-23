@@ -62,6 +62,8 @@ export function goldenPolicy(fields: {
     readOnly: fields.readOnly ?? [],
     helper: fields.helper,
     folders: fields.folders ?? null,
+    denied: [],
+    open: null,
     office: { home: "/Users/me", install: fields.install ?? [], tools: [], path: [] },
     homes: ["/Users/me"],
   })

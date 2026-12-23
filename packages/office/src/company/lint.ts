@@ -860,13 +860,13 @@ function listedKey(p: string): string {
 
 /** What a person may read, and what is hidden from them (`filesystem.read`, and `deny_read` here and in
  *  `company.yaml`): each `deny_read` path is one the sandboxes can hold (`denyReadProblem`). Warnings: open reads with
- *  an every-host network, and each setting the sandboxes don't enforce yet. */
+ *  an every-host network, and each setting that Codex's and Claude Code's sandboxes, and Linux's, don't enforce yet. */
 function* checkReads(repo: CompanyRepo): Iterable<RepoIssue> {
   const company = repo.company?.sandbox?.deny_read ?? []
   for (const why of denyReadProblems(company)) yield repoIssue("company.yaml", "company.deny_read_invalid", why)
   if (company.length > 0) {
-    yield repoIssue("company.yaml", "company.not_enforced", "sandbox.deny_read isn't enforced yet: it hides nothing",
-      "warning")
+    yield repoIssue("company.yaml", "company.not_enforced", "sandbox.deny_read holds only in OpenCorp's own chats on"
+      + " macOS: it hides nothing from Codex or Claude Code yet", "warning")
   }
   for (const [handle, person] of sorted(repo.people)) {
     const file = personPath(handle)
@@ -878,12 +878,12 @@ function* checkReads(repo: CompanyRepo): Iterable<RepoIssue> {
         "warning")
     }
     if (read === "system") {
-      yield repoIssue(file, "person.not_enforced", `filesystem.read: system isn't enforced yet: @${handle} reads what`
-        + " workspace allows", "warning")
+      yield repoIssue(file, "person.not_enforced", "filesystem.read: system works only in the terminal on macOS: in"
+        + ` Codex and Claude Code @${handle} still reads what workspace allows`, "warning")
     }
     if (deny_read.length > 0) {
-      yield repoIssue(file, "person.not_enforced", "filesystem.deny_read isn't enforced yet: it hides nothing from"
-        + ` @${handle}`, "warning")
+      yield repoIssue(file, "person.not_enforced", "filesystem.deny_read holds only in OpenCorp's own chats on"
+        + ` macOS: it hides nothing from @${handle}'s Codex or Claude Code yet`, "warning")
     }
   }
 }

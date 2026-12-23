@@ -1,7 +1,34 @@
 /** The paths an employee's commands may not read when they may read the rest of the machine, resolved on this one. */
+import fs from "node:fs"
 import path from "node:path"
 import { HIDDEN_HOME_PATHS } from "../../util/hidden.ts"
 import { realPath, UnsafeProfile, within } from "./policy.ts"
+
+/** Where the owner's own Unix sockets and temp files live: tmux's, ssh-agent's, D-Bus's (`/run/user/<uid>`), other
+ *  Claude Code sessions' inboxes. Claude Code's Bash sandbox reads everything but `denyRead`, and on Linux the seccomp
+ *  filter that blocks a Unix socket is optional (no setting requires it, doctor can't see it without a model call, and
+ *  whether it is in place is unverified with a real Claude Code), so a command that can read a socket there can
+ *  connect to it and act as the owner. So they
+ *  are all denied, but what a listed folder covers; the session's folder and temp folder (`allowRead`) are re-opened
+ *  inside them. macOS's per-user temp folders are under `/var/folders`.
+ *
+ *  - `/run/systemd/resolve`, whose stub `/etc/resolv.conf` often links to, stays denied with a network too:
+ *    Claude Code's proxy resolves names outside the sandbox, so commands need no resolver.
+ *  - Unverified with a real Claude Code: that the temp folder, an `allowRead` under the `/tmp` deny, works, and that
+ *    the sandbox's proxy bridge puts its sockets in the session's temp folder (its `TMPDIR`), not in `/tmp`. */
+export const SOCKET_ROOTS: readonly string[] = [
+  "/tmp",
+  "/var/tmp",
+  "/var/run",
+  "/run",
+  "/dev/shm",
+  ...(process.platform === "darwin" ? ["/var/folders"] : []),
+]
+
+/** The `SOCKET_ROOTS` this machine has, resolved, each once. */
+export function socketRoots(): string[] {
+  return [...new Set(SOCKET_ROOTS.filter((root) => fs.existsSync(root)).map((root) => realPath(root)))]
+}
 
 /** Whose paths to hide. */
 export interface HiddenFrom {

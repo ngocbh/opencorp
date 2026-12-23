@@ -2,9 +2,12 @@
 import fs from "node:fs"
 import path from "node:path"
 import { type HostGrant, loopbackPorts } from "../../util/hosts.ts"
-import { helperFiles, type ProtectedPaths, protectedIn, type SandboxPolicy } from "./policy.ts"
+import { socketRoots } from "./hidden.ts"
+import { between, writableOf } from "./listed.ts"
+import { helperFiles, type ProtectedPaths, protectedIn, type SandboxPolicy, within } from "./policy.ts"
 import type { Route } from "./proxy.ts"
 import type { ShellFolders } from "./shell_folders.ts"
+import type { OpenReads } from "./shell_reads.ts"
 import type { SshPolicy } from "./ssh_policy.ts"
 
 export const SYSTEM_SUBPATHS: readonly string[] = [
@@ -16,6 +19,7 @@ export const SYSTEM_SUBPATHS: readonly string[] = [
   "/private/etc/ssl",
   "/private/var/db/timezone",
 ]
+const DEVICES: readonly string[] = ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"]
 export const SYSTEM_LITERALS: readonly string[] = [
   "/private/etc/hosts",
   "/private/etc/resolv.conf",
@@ -30,10 +34,7 @@ export const SYSTEM_LITERALS: readonly string[] = [
   // xcrun shims such as /usr/bin/git find the developer directory through these.
   "/private/var/select/developer_dir",
   "/private/var/db/xcode_select_link",
-  "/dev/null",
-  "/dev/zero",
-  "/dev/random",
-  "/dev/urandom",
+  ...DEVICES,
 ]
 // Top-level links that path lookups go through.
 export const ROOT_LINKS: readonly string[] = ["/etc", "/tmp", "/var"]
@@ -66,6 +67,8 @@ export const SYSCTL_NAMES: readonly string[] = [
   "vm.loadavg",
 ]
 export const DNS_SOCKET = "/private/var/run/mDNSResponder"
+const DESCRIPTORS_RULE =
+  '(allow file-read* file-write-data (subpath "/dev/fd") (literal "/dev/stdout") (literal "/dev/stderr"))'
 // A terminal call's own terminal, and no other; see `profile`'s `tty`.
 const TTY_RULE = '(allow file-read* file-write* file-ioctl (literal "/dev/tty") (literal (param "TTY")))'
 // macOS's TIOCSTI, _IOW('t', 114, char): pushing a byte into the terminal's input. Seatbelt applies the last rule that
@@ -99,10 +102,11 @@ export const SETUID_PROGRAMS: readonly string[] = [
  * Allowed: system and toolchain paths read-only, the workspace (read, or read-write
  * with its `protectedPaths` read-only), the private tmpdir, the
  * policy's extra read-only paths, its listed folders (`folderRules`), the helper's own files
- * when `policy.helper` is set,
+ * when `policy.helper` is set, everything but the hidden paths with `policy.open` (`openRules`),
  * a few mach services, and IP networking only if `policy.network`; with a host list (`policy.hosts`) and the
  * `route` to the office proxy, only the proxy's port and the list's loopback ports (`hostRules`). The install folders
- * of the office and its programs are write-denied. Everything else, including unix
+ * of the office and its programs are write-denied. `policy.denied` is closed whatever else is allowed (`deniedRules`),
+ * but for the call's own temp folder and programs. Everything else, including unix
  * sockets, Apple Events, and LaunchServices, is denied.
  *
  * `canary`, a directory, gets a `file-write-data` rule (a no-op on a directory) that
@@ -127,6 +131,7 @@ export function profile(
   const developer = options.developerDir === undefined ? developerDir() : options.developerDir
   const ws = policy.workspace
   const lines = head(developer, options.tty ?? false)
+  if (policy.open !== null) lines.push(...openRules(policy.open, policy.office.home, options.tty ?? false))
   const listed = policy.folders?.listed.map((folder) => folder.path) ?? []
   // Before everything the call always gets, which wins over what a listed folder says of it.
   if (policy.folders !== null) lines.push(...folderRules(policy.folders))
@@ -147,6 +152,7 @@ export function profile(
     // A writable listed folder may hold it.
     if (policy.folders !== null) lines.push(`(deny file-write* (subpath ${quote(ws)}))`)
   }
+  if (policy.denied.length > 0) lines.push(...deniedRules(policy))
   lines.push(";; The private temp directory.", `(allow file-read* file-write* (subpath ${quote(policy.tmpdir)}))`)
   if (policy.readOnly.length > 0) {
     lines.push(allow("file-read*", policy.readOnly.map((p) => `(subpath ${quote(p)})`)))
@@ -195,6 +201,48 @@ function denyProtected({ git, hooks, config, folders, files }: ProtectedPaths): 
     ...files.map((p) => `(literal ${quote(p)})`),
   ]
   return "(deny file-write* " + denied.join(" ") + ")"
+}
+
+/** Open reads: the whole disk, less the devices, the socket and temp roots (other sessions' temp folders are there) and
+ *  the hidden paths; then the devices every call has, and what stays readable inside a hidden folder. A `home` in a
+ *  temp root is opened as any other home is. */
+function openRules({ builtin, reopened }: OpenReads, home: string, tty: boolean): string[] {
+  const roots = socketRoots()
+  const opened = roots.some((root) => within(home, root)) ? [home] : []
+  // One may lie in a re-opened folder, such as an office's home in ~/Library/Caches.
+  const inner = builtin.filter((hidden) => reopened.some((open) => within(hidden, open)))
+  const subpaths = (paths: readonly string[]) => paths.map((p) => `(subpath ${quote(p)})`)
+  const reopen = (paths: readonly string[]) =>
+    paths.length === 0
+      ? []
+      : [
+          allow("file-read*", subpaths(paths)),
+          allow("file-read-metadata", ancestors(paths).map((p) => `(literal ${quote(p)})`)),
+        ]
+  return [
+    ";; Open reads: everything but the devices, the socket and temp roots, and the hidden paths.",
+    "(allow file-read*)",
+    deny("file-read*", subpaths(["/dev", ...roots])),
+    ...reopen(opened),
+    ...(builtin.length > 0 ? [deny("file-read*", subpaths(builtin))] : []),
+    ...reopen(reopened),
+    ...(inner.length > 0 ? [deny("file-read*", subpaths(inner))] : []),
+    allow("file-read*", DEVICES.map((p) => `(literal ${quote(p)})`)),
+    DESCRIPTORS_RULE,
+    ...(tty ? [TTY_RULE] : []),
+  ]
+}
+
+/** What `deny_read` closes, to reads and writes. The folders between a writable one and a closed path inside it can't
+ *  be moved, or `mv a b` would put `a/secret` at a path no rule names. */
+function deniedRules({ workspace, writable, folders, denied }: SandboxPolicy): string[] {
+  const roots = [...(writable ? [workspace] : []), ...writableOf(folders?.listed ?? [])]
+  const pinned = between(roots, denied)
+  return [
+    ";; deny_read: closed whatever is listed, and the folders on the way there can't be moved.",
+    deny("file-read* file-write*", denied.map((p) => `(subpath ${quote(p)})`)),
+    ...(pinned.length > 0 ? [deny("file-write*", pinned.map((p) => `(literal ${quote(p)})`))] : []),
+  ]
 }
 
 /** The listed folders' rules: each one's access, an inner one's after its outer one's; then what a writable one may
@@ -348,7 +396,7 @@ function head(
     ...(more.system ?? []),
     '(allow file-write-data (literal "/dev/null"))',
     ";; The call's own descriptors by path, so `echo x > /dev/stderr` works.",
-    '(allow file-read* file-write-data (subpath "/dev/fd") (literal "/dev/stdout") (literal "/dev/stderr"))',
+    DESCRIPTORS_RULE,
   ]
   if (tty) lines.push(TTY_RULE)
   return lines
@@ -365,6 +413,10 @@ function metadata(readable: readonly string[], developer: string | null): string
 
 function allow(op: string, filters: readonly string[]): string {
   return `(allow ${op} ` + filters.join(" ") + ")"
+}
+
+function deny(op: string, filters: readonly string[]): string {
+  return `(deny ${op} ` + filters.join(" ") + ")"
 }
 
 /** Quotes a string for SBPL. */

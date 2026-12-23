@@ -299,7 +299,7 @@ export class Terminal {
   /** Whether the shells take typed keys: PTYs, not the workspace's pipes. */
   readonly interactive: boolean
   /** The owner's home as the kernel names it, which a PTY shell's folder is told the gate under as `~`; null for
-   *  shells in a workspace's sandbox, whose home is their temp folder. */
+   *  shells in a workspace's sandbox, which the gate is told by its path. */
   private readonly home: string | null
   /** The owner's home by each path the host knows, for the gate (`Where.homes`). */
   private readonly homes: readonly string[]
@@ -327,8 +327,7 @@ export class Terminal {
     }
     if (shells.kind === "pty" && shells.sandbox !== null) {
       const { sandbox, env } = shells
-      const home = sandbox instanceof SshPolicy ? sandbox.home : sandbox.tmpdir
-      if (env.HOME !== home || env.TMPDIR !== sandbox.tmpdir) {
+      if (env.HOME !== sandbox.home || env.TMPDIR !== sandbox.tmpdir) {
         throw new RangeError(`the shells' environment isn't their sandbox's: HOME ${env.HOME}, TMPDIR ${env.TMPDIR}`)
       }
     }
@@ -344,8 +343,10 @@ export class Terminal {
    *  (`onYield`). */
   tools(): Record<ToolName, TerminalTool> {
     const { sandbox } = this.host.shells
-    const folders = sandbox instanceof SandboxPolicy ? sandbox.folders?.listed : undefined
-    const specs = toolSpecs(this.host.shells.kind, this.backgrounds, folders)
+    const reach = sandbox instanceof SandboxPolicy
+      ? { folders: sandbox.folders?.listed ?? [], openReads: sandbox.open !== null }
+      : undefined
+    const specs = toolSpecs(this.host.shells.kind, this.backgrounds, reach)
     const tool = (name: ToolName): TerminalTool => ({
       ...specs[name],
       ...(name === "run" && this.backgrounds
@@ -434,7 +435,8 @@ export class Terminal {
       const { workspace, tmpdir } = sandbox
       const listed = folders === null ? [] : writableOf(folders.listed)
       const writable = [...(sandbox.writable ? [workspace] : []), tmpdir, ...listed]
-      return { profile: "workspace", cwd: workspace, writable, workspace, homes: this.homes, ...credentials }
+      const reads = sandbox.open === null ? {} : { openReads: true }
+      return { profile: "workspace", cwd: workspace, writable, workspace, homes: this.homes, ...reads, ...credentials }
     }
     const cwd = sandbox instanceof SshPolicy ? sandbox.tmpdir : base.cwd
     return { profile: "ssh", cwd, writable: [], homes: this.homes, ...credentials }

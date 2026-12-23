@@ -10,6 +10,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { type HostGrant, codexDomains, showRule } from "../../util/hosts.ts"
 import { MCP_CWD } from "./harness_temp.ts"
+import { socketRoots } from "./hidden.ts"
 import {
   binsOf, checkReached, cleanEntries, HARNESS_CONFIG, heldPaths, type Kept, keptPaths, type Listed, listedFolders,
   openToOthers, readOnlyOf, writableOf,
@@ -93,26 +94,6 @@ export function systemPath(): string[] {
   return [...SYSTEM_PATH]
 }
 
-/** Where the owner's own Unix sockets and temp files live: tmux's, ssh-agent's, D-Bus's (`/run/user/<uid>`), other
- *  Claude Code sessions' inboxes. Claude Code's Bash sandbox reads everything but `denyRead`, and on Linux the seccomp
- *  filter that blocks a Unix socket is optional (no setting requires it, doctor can't see it without a model call, and
- *  whether it is in place is unverified with a real Claude Code), so a command that can read a socket there can
- *  connect to it and act as the owner. So they
- *  are all denied, but what a listed folder covers; the session's folder and temp folder (`allowRead`) are re-opened
- *  inside them. macOS's per-user temp folders are under `/var/folders`.
- *
- *  - `/run/systemd/resolve`, whose stub `/etc/resolv.conf` often links to, stays denied with a network too:
- *    Claude Code's proxy resolves names outside the sandbox, so commands need no resolver.
- *  - Unverified with a real Claude Code: that the temp folder, an `allowRead` under the `/tmp` deny, works, and that
- *    the sandbox's proxy bridge puts its sockets in the session's temp folder (its `TMPDIR`), not in `/tmp`. */
-const SOCKET_ROOTS: readonly string[] = [
-  "/tmp",
-  "/var/tmp",
-  "/var/run",
-  "/run",
-  "/dev/shm",
-  ...(process.platform === "darwin" ? ["/var/folders"] : []),
-]
 /** Characters Codex (`*?[]`) or Claude Code's sandbox (also `{}`) read as a pattern in a path. */
 const PATTERN = /[*?[\]{}]/
 /** An employee's permission, checked and with every path resolved. */
@@ -292,9 +273,7 @@ export function claudeStart(p: EmployeePermission): {
   const mirrored = c.denied.filter((denied) => !opened.some((p) => within(p, denied)))
   const readOnly = readOnlyOf(c.folders)
   const writable = writableOf(c.folders)
-  const sockets = [...new Set(SOCKET_ROOTS.filter((p) => fs.existsSync(p)).map((p) => realPath(p)))].filter(
-    (root) => !covered(root),
-  )
+  const sockets = socketRoots().filter((root) => !covered(root))
   const denyRead = [...(covered(c.home) ? [] : [c.home]), ...sockets, ...c.denied, ...(c.mcpHome ? [c.mcpHome] : [])]
   const settings = {
     sandbox: {
@@ -490,7 +469,7 @@ function checked(p: EmployeePermission): Checked {
   ])
   const others = (p.othersWritable ?? []).map((dir) => realPath(dir))
   const programs = p.programs === undefined ? null : programsOf(p.programs, [...writable, ...others], officeHome)
-  const sockets = SOCKET_ROOTS.filter((root) => fs.existsSync(root)).map((root) => realPath(root))
+  const sockets = socketRoots()
   const programReads = (p.programReads ?? []).map((dir) =>
     readFolder(dir, [...writable, ...others], [home, officeHome, ...byName], sockets),
   )

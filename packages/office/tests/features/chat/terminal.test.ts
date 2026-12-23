@@ -15,9 +15,11 @@ import { decidedFor } from "../../../src/tools/terminal/terminal.ts"
 import { Instruments } from "../../../src/runtime/sessions/instruments.ts"
 import { OfficeProxy } from "../../../src/runtime/sandbox/proxy.ts"
 import { resolveTools } from "../../../src/runtime/service/programs.ts"
+import type { WorkspaceTools } from "../../../src/tools/workspace.ts"
 import { person } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { shortDir, tempDir, waitFor } from "../../helpers.ts"
+import { question, session } from "../../runtime/store/helpers.ts"
 import { ended, ownSleepers, sandboxAvailable } from "../../runtime/sandbox/helpers.ts"
 import { fakePipes, json, permissions } from "../../tools/terminal/helpers.ts"
 import { fakeLlm, type HarnessOffice, makeHarness, noWorkersLeft, running, status, texts, toolResults } from "./helpers.ts"
@@ -443,6 +445,21 @@ sandboxed("a host list's commands fail closed in an office with no proxy", async
   expect(raw(fake, "call_env")).not.toContain("hi\n")
 })
 
+/** Makes `h`'s owner one whose home, a temp folder, holds `files`, with `bin` in it on their PATH; returns the home. */
+function ownHome(h: HarnessOffice, files: Record<string, string>): string {
+  const home = fs.realpathSync(tempDir())
+  for (const [rel, text] of Object.entries(files)) {
+    const p = path.join(home, rel)
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, text, { mode: 0o755 })
+  }
+  Object.assign(h.office.guards, { home, path: [path.join(home, "bin")] })
+  return home
+}
+
+/** Open reads and `deny_read` hold on macOS alone. */
+const ON_MAC = process.platform === "darwin"
+
 /** A company where minh may write the project, with `filesystem`'s lists, and `cat` runs unasked. */
 function listing(filesystem: Record<string, unknown>): Record<string, unknown> {
   const permissions = { filesystem: { write: "workspace", ...filesystem }, network: false }
@@ -483,4 +500,98 @@ sandboxed("a listing the sandbox refuses opens no folder, is logged, and the cha
   await replied(h, id, "Tried.")
   expect(result(fake, "call_read")!.exit).not.toBe(0)
   expect(h.logs.join("\n")).toContain("the terminal opens none of @minh's listed folders")
+})
+
+test.if(ON_MAC && sandboxAvailable())("with read: system commands read the owner's home and run their tools, but reach nothing hidden", async () => {
+  const fake = await fakeLlm()
+  // A script, so the sandbox alone keeps the hidden files out: a command that names one asks first.
+  fake.script(term("call_read", "run", { command: "sh read.sh", why: "reads" }), said("call_read", "Read."))
+  const h = await makeHarness(fake, {
+    files: {
+      ...listing({ read: "system", deny_read: ["~/private"] }),
+      ...allowing("sh read.sh"),
+      "company.yaml": stringify({ name: "test-corp", ceo: CEO, sandbox: { deny_read: ["~/shared"] } }),
+    },
+  })
+  const home = ownHome(h, {
+    "notes/a": "ordinary-text", "bin/owned-tool": "#!/bin/sh\necho tool-ran\n",
+    ".ssh/id": "hidden-text", "private/k": "hidden-text", "shared/k": "hidden-text",
+  })
+  fs.writeFileSync(
+    path.join(h.folder, "read.sh"),
+    "cat ~/notes/a; owned-tool; for f in .ssh/id private/k shared/k; do cat ~/$f || echo no $f; done; touch ~/new\n",
+  )
+  const id = await chat(h)
+  await h.harness.prompt(id, "read it")
+  await replied(h, id, "Read.")
+  const { output } = result(fake, "call_read") as { output: string }
+  for (const text of ["ordinary-text", "tool-ran", "no .ssh/id", "no private/k", "no shared/k"]) expect(output).toContain(text)
+  expect(output).not.toContain("hidden-text")
+  expect(fs.existsSync(path.join(home, "new"))).toBe(false)
+  expect(JSON.stringify(fake.requests())).toContain("read the rest of the machine")
+})
+
+/** A company whose minh reads the machine, hidden from `own` and, with everyone, from `company`. */
+function hiding(own: string[], company: string[] = []): Record<string, unknown> {
+  return {
+    ...listing({ read: "system", deny_read: own }),
+    "company.yaml": stringify({ name: "test-corp", ceo: CEO, sandbox: { deny_read: company } }),
+  }
+}
+
+/** The sandbox of a stored session of minh's in `h`'s folder, of kind `kind`. */
+async function sandboxOf(h: HarnessOffice, kind: "main" | "side" | "ask") {
+  const at = { cwd: h.folder, repo_commit: await h.office.git.head() }
+  const main = h.store.createSession(session(at))
+  const asked = kind === "ask" ? h.store.addQuestion(question(main.id)) : undefined
+  const s = kind === "main" ? main : h.store.createSession(session({ ...at, kind, question_id: asked?.id ?? null }))
+  return ((await h.harness.spec(s)).workspace as WorkspaceTools).pipes().sandbox
+}
+
+test.each(["main", "side", "ask"] as const)("the sandbox of a %s session hides what the company and the person's deny_read name", async (kind) => {
+  const h = await makeHarness(await fakeLlm(), { files: hiding(["~/private"], ["~/shared"]), platform: "darwin" })
+  const home = ownHome(h, { "private/k": "", "shared/k": "" })
+  const sandbox = await sandboxOf(h, kind)
+  expect([...sandbox.denied].sort()).toEqual([path.join(home, "private"), path.join(home, "shared")])
+  // Only a session that acts reads the rest of the machine.
+  expect(sandbox.open !== null).toBe(kind === "main")
+})
+
+test("without read: system a chat still hides its deny_read, and reads only its folder", async () => {
+  const h = await makeHarness(await fakeLlm(), { files: listing({ deny_read: ["~/private"] }), platform: "darwin" })
+  const home = ownHome(h, { "private/k": "" })
+  const sandbox = await sandboxOf(h, "main")
+  expect([sandbox.denied, sandbox.open]).toEqual([[path.join(home, "private")], null])
+})
+
+test.each([
+  ["company", hiding([], ["not-absolute"])],
+  ["person", hiding(["not-absolute"])],
+])("a chat whose %s deny_read can't be held is refused, writing nothing, and the log alone names the path", async (_by, files) => {
+  const h = await makeHarness(await fakeLlm(), { files, platform: "darwin" })
+  ownHome(h, {})
+  const error = await h.harness.startSession("minh", h.folder, { openedBy: CEO }).catch((e: unknown) => e)
+  expect(error).toMatchObject({ status: 422, code: "lint_failed" })
+  expect((error as Error).message).not.toContain("not-absolute")
+  expect(h.logs.join("\n")).toContain("not-absolute")
+  expect(h.store.listSessions()).toEqual([])
+  // One stored before the path went wrong gets no sandbox either.
+  await expect(sandboxOf(h, "main")).rejects.toMatchObject({ status: 422, code: "lint_failed" })
+})
+
+test("a chat in a folder deny_read hides is refused, and one beside it starts", async () => {
+  const h = await makeHarness(await fakeLlm(), { files: hiding(["~/private"]), platform: "darwin" })
+  const home = ownHome(h, { "private/project/k": "", "project/k": "" })
+  const start = (dir: string) => h.harness.startSession("minh", path.join(home, dir), { openedBy: CEO })
+  await expect(start("private/project")).rejects.toMatchObject({ status: 422, code: "unsafe_workspace" })
+  expect(h.store.listSessions()).toEqual([])
+  expect((await start("project")).cwd).toBe(path.join(home, "project"))
+})
+
+test("off macOS neither setting is applied, and the log says so once a session", async () => {
+  const h = await makeHarness(await fakeLlm(), { files: hiding(["~/private"]), platform: "linux" })
+  ownHome(h, { "private/k": "" })
+  const sandbox = await sandboxOf(h, "main")
+  expect([sandbox.denied, sandbox.open]).toEqual([[], null])
+  expect(h.logs.filter((line) => line.includes("aren't applied on this platform"))).toHaveLength(1)
 })

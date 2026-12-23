@@ -852,6 +852,34 @@ test("the gate reads the profile from the shells' sandbox: workspace only for a 
   }
 })
 
+test("a terminal whose sandbox has open reads tells the gate and the model, and its home is the owner's", () => {
+  const root = fs.realpathSync(fs.mkdtempSync("/tmp/oc-"))
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }))
+  const [home, ws, tmp] = ["home", "ws", "tmp"].map((name) => path.join(root, name)) as [string, string, string]
+  for (const dir of [home, ws, tmp]) fs.mkdirSync(dir)
+  const make = (open: { builtin: []; reopened: []; path: [] } | null) =>
+    new SandboxPolicy({ workspace: ws, writable: true, network: false, tmpdir: tmp, office: { home }, open })
+  const sandbox = make({ builtin: [], reopened: [], path: [] })
+  const pipes = (policy: SandboxPolicy) =>
+    openTerminal({
+      perms: permissions().perms,
+      shells: () => ({ kind: "pipes", sandbox: policy, run: async () => result(0), release: async () => {} }),
+    })
+  const [open, closed] = [pipes(sandbox).terminal, pipes(make(null)).terminal]
+  // The home isn't writable: no write to it passes as one in the sandbox.
+  expect(open.where()).toMatchObject({ openReads: true, writable: [ws, tmp], homes: [home] })
+  expect(closed.where()).not.toHaveProperty("openReads")
+  expect(open.tools().run.description).toContain("read the rest of the machine")
+  expect(closed.tools().run.description).not.toContain("read the rest of the machine")
+  const pty = (HOME: string) => () =>
+    openTerminal({
+      perms: permissions().perms,
+      shells: (dir) => ({ ...plainShells(dir), env: { ...plainShells(dir).env, HOME, TMPDIR: tmp }, sandbox }),
+    })
+  expect(pty(tmp)).toThrow(RangeError)
+  expect(pty(home)().terminal.profile).toBe("workspace")
+})
+
 test("the gate knows the owner's home by its name and by what it links to, from the shells' sandbox or their HOME", async () => {
   const root = fs.realpathSync(fs.mkdtempSync("/tmp/oc-"))
   onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }))

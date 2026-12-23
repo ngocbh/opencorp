@@ -64,6 +64,19 @@ const SHELLS_PIPES =
   "commands, not the folder (`cd`) nor any variable, so join steps that need each other in one command " +
   "(`cd src && make`). A program that asks a question gets no answer."
 
+/** What a workspace's sandbox reaches beyond the workspace. */
+interface Reach {
+  readonly folders: readonly Listed[]
+  /** Whether it reads the whole machine but the hidden paths. */
+  readonly openReads: boolean
+}
+
+/** What the pipes say of their open reads, or nothing without them. */
+const OPEN_READS =
+  " Commands can also read the rest of the machine, all but what is hidden from you (credentials, shell histories, " +
+  "most of ~/Library, other temp files), and find the owner's own tools on PATH. `~` is the owner's home, which they " +
+  "can't write: keep scratch files in $TMPDIR."
+
 /** What the pipes say of the listed `folders`, or nothing without one. */
 function reached(folders: readonly Listed[]): string {
   if (folders.length === 0) return ""
@@ -168,13 +181,13 @@ const parameters = () => {
 
 /** The five tools' descriptions and parameters, for a terminal of PTY shells or of the workspace's pipes; with
  *  `background`, a command still running when its wait ends moves to the background, and the agent is told of its
- *  end. `folders` are the listed folders its commands reach beside the workspace, which the model is told of. */
+ *  end. `reach` is what its commands reach beside the workspace, which the model is told of. */
 export function toolSpecs(
   kind: "pty" | "pipes",
   background = false,
-  folders: readonly Listed[] = [],
+  { folders, openReads }: Reach = { folders: [], openReads: false },
 ): Record<ToolName, { readonly description: string; readonly parameters: Record<string, unknown> }> {
-  const shells = kind === "pty" ? SHELLS_PTY : SHELLS_PIPES + reached(folders)
+  const shells = kind === "pty" ? SHELLS_PTY : SHELLS_PIPES + (openReads ? OPEN_READS : "") + reached(folders)
   const params = parameters()
   return {
     run: { description: runDescription(shells, background ? RUNNING.background : RUNNING.read), parameters: params.run },

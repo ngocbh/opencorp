@@ -489,6 +489,12 @@ test("an approved call runs once, and is refused if its shell ended meanwhile", 
 test("a pipes terminal tells the model which listed folders its commands reach", () => {
   const listed = [{ path: "/data/in", access: "read" as const }, { path: "/data/out", access: "write" as const }]
   const said = 'which the owner listed for you: "/data/in" (read only), "/data/out" (read and write).'
-  expect(toolSpecs("pipes", false, listed).run.description).toContain(said)
-  expect(toolSpecs("pipes", false, []).run.description).not.toContain("owner listed")
+  expect(toolSpecs("pipes", false, { folders: listed, openReads: false }).run.description).toContain(said)
+  expect(toolSpecs("pipes").run.description).not.toContain("owner listed")
+})
+
+test("a pipes terminal tells the model when its commands read the whole machine", () => {
+  const said = "read the rest of the machine"
+  expect(toolSpecs("pipes", false, { folders: [], openReads: true }).run.description).toContain(said)
+  expect(toolSpecs("pipes").run.description).not.toContain(said)
 })

@@ -1380,18 +1380,22 @@ test("open reads with an every-host network are a warning, and a host list's are
   expect(await at(true, "workspace")).toEqual([])
 })
 
-test("a read setting that isn't enforced yet is a warning saying so", async () => {
+test("a read setting that isn't enforced everywhere yet is a warning saying where", async () => {
   const root = makeCompany({
     "company.yaml": { name: "test-corp", ceo: "ngocbh", sandbox: { deny_read: ["~/a"] } },
     "people/minh/person.yaml": person("minh", { permissions: { filesystem: { read: "system", deny_read: ["~/b"] } } }),
   })
   const found = (await lint(loadRepo(root))).filter((i) => i.code.endsWith("not_enforced"))
   expect(found.map((i) => [i.code, i.path, i.message, i.severity])).toEqual([
-    ["company.not_enforced", "company.yaml", "sandbox.deny_read isn't enforced yet: it hides nothing", "warning"],
+    ["company.not_enforced", "company.yaml",
+      "sandbox.deny_read holds only in OpenCorp's own chats on macOS: it hides nothing from Codex or Claude Code yet",
+      "warning"],
     ["person.not_enforced", "people/minh/person.yaml",
-      "filesystem.read: system isn't enforced yet: @minh reads what workspace allows", "warning"],
+      "filesystem.read: system works only in the terminal on macOS: in Codex and Claude Code @minh still reads what"
+        + " workspace allows", "warning"],
     ["person.not_enforced", "people/minh/person.yaml",
-      "filesystem.deny_read isn't enforced yet: it hides nothing from @minh", "warning"],
+      "filesystem.deny_read holds only in OpenCorp's own chats on macOS: it hides nothing from @minh's Codex or Claude"
+        + " Code yet", "warning"],
   ])
 })
 

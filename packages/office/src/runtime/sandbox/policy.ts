@@ -5,6 +5,7 @@ import path from "node:path"
 import type { Helper } from "../../platform.ts"
 import type { HostGrant } from "../../util/hosts.ts"
 import type { ShellFolders } from "./shell_folders.ts"
+import type { OpenReads } from "./shell_reads.ts"
 
 /** Home paths holding credentials or office state; a workspace may not be one of them or
  *  lie inside one, since the workspace is readable (and maybe writable) by model code. */
@@ -271,6 +272,16 @@ export function checkClearOf(workspace: string, kept: readonly string[]): void {
   }
 }
 
+/** Throws `UnsafeWorkspace` if `workspace` is or lies in one of `denied` (`Hidden.denied`), both resolved. */
+export function checkNotDenied(workspace: string, denied: readonly string[]): void {
+  const hidden = denied.find((dir) => within(workspace, dir))
+  if (hidden === undefined) return
+  throw new UnsafeWorkspace(
+    `workspace ${workspace} is or lies in ${hidden}, which deny_read hides`,
+    "it is or lies in a folder hidden from the employee (deny_read)",
+  )
+}
+
 /** What a `SandboxPolicy` is built from; a policy's own fields are a superset, so
  *  `new SandboxPolicy({ ...policy, helper })` rebuilds one with every check re-run; `withHelper` keeps the
  *  check and changes only the helper. */
@@ -287,13 +298,17 @@ export interface PolicyInit {
   office?: OfficePaths
   /** The person's listed folders (`shellFolders`), or null for none. */
   folders?: ShellFolders | null
+  /** The resolved `deny_read` paths (`Hidden.denied`); none by default. */
+  denied?: readonly string[]
+  /** What the call may read of the whole machine (`openReads`), or null for the workspace alone. */
+  open?: OpenReads | null
 }
 
 /** The access one sandboxed call gets. Every path is resolved except tool and PATH entries, which are
  *  checked through every folder and link they walk through each time a policy is built from `PolicyInit`.
  *
  *  Throws `Error` if `workspace` or `tmpdir` is not an existing directory, and `UnsafeWorkspace`
- *  if `checkWorkspace` refuses the workspace. */
+ *  if `checkWorkspace` refuses the workspace or it is or lies in a `denied` path. */
 export class SandboxPolicy {
   /** The session's folder; readable, and writable if `writable`. */
   readonly workspace: string
@@ -306,7 +321,7 @@ export class SandboxPolicy {
   /** The host list's grant, or null; never set with `network`. A call under a policy with one needs a `Route` to the
    *  office proxy, its only way out. */
   readonly hosts: HostGrant | null
-  /** A private, writable temp directory; also the call's `HOME` and `TMPDIR`. */
+  /** A private, writable temp directory: the call's `TMPDIR`, and its `HOME` but with `open` (see `home`). */
   readonly tmpdir: string
   /** Extra read-only paths, such as the interpreter the file tools run on. */
   readonly readOnly: readonly string[]
@@ -316,6 +331,12 @@ export class SandboxPolicy {
   readonly office: Required<OfficePaths>
   /** The listed folders the call may also read or write, or null. */
   readonly folders: ShellFolders | null
+  /** The paths hidden from the call whatever else it may read or write, but for its own temp folder and programs. No
+   *  `without…` drops them. Seatbelt alone holds them. */
+  readonly denied: readonly string[]
+  /** Set, the call reads the whole machine but what this hides, with the user's own `HOME` and `PATH`; null, only the
+   *  system, the workspace and the listed folders. Seatbelt alone opens them. */
+  readonly open: OpenReads | null
   /** The user's home, not the call's: as given, and resolved. */
   readonly homes: readonly string[]
 
@@ -329,6 +350,8 @@ export class SandboxPolicy {
     this.readOnly = (init.readOnly ?? []).map((p) => walk(p, undefined, cache))
     this.helper = resolveHelper(init.helper, cache)
     this.folders = init.folders ?? null
+    this.denied = [...(init.denied ?? [])]
+    this.open = init.open ?? null
     const office = init.office ?? {}
     const home = office.home ?? os.homedir()
     this.office = {
@@ -339,6 +362,12 @@ export class SandboxPolicy {
     }
     this.homes = [...new Set([home, this.office.home])]
     check(this.workspace, this.office, cache)
+    checkNotDenied(this.workspace, this.denied)
+  }
+
+  /** The call's `HOME`: the user's own with `open`, which it can read but not write; else its temp folder. */
+  get home(): string {
+    return this.open === null ? this.tmpdir : this.office.home
   }
 
   /** This policy with `helper` (resolved) in its place. Every other field is kept and the workspace check is not
@@ -348,8 +377,8 @@ export class SandboxPolicy {
     // Fresh lists, as a rebuild makes, so no two policies share one.
     const { home, install, tools, path: entries } = this.office
     const office = { home, install: [...install], tools: [...tools], path: [...entries] }
-    const [readOnly, homes] = [[...this.readOnly], [...this.homes]]
-    return Object.assign(copy, { ...this, readOnly, homes, office, helper: resolveHelper(helper, lookups()) })
+    const [readOnly, homes, denied] = [[...this.readOnly], [...this.homes], [...this.denied]]
+    return Object.assign(copy, { ...this, readOnly, homes, denied, office, helper: resolveHelper(helper, lookups()) })
   }
 
   /** This policy with no host list: for a call that never goes through the office proxy, such as the file helper's.
@@ -363,6 +392,12 @@ export class SandboxPolicy {
   withoutFolders(): SandboxPolicy {
     if (this.folders === null) return this
     return Object.assign(Object.create(SandboxPolicy.prototype) as SandboxPolicy, { ...this, folders: null })
+  }
+
+  /** This policy reading no more than the workspace, the system and the listed folders: for the file helper's calls. */
+  withWorkspaceReads(): SandboxPolicy {
+    if (this.open === null) return this
+    return Object.assign(Object.create(SandboxPolicy.prototype) as SandboxPolicy, { ...this, open: null })
   }
 
   /** The workspace paths that stay read-only in a writable workspace: `.git` (its hooks and config; `.git` itself
