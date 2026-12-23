@@ -22,6 +22,7 @@ import {
   claudeArgs,
   claudeCommand,
   CLAUDE_TOOLS,
+  OPEN_READS,
   PLAIN_COMMANDS,
   claudeSession,
   nativeClaude,
@@ -288,6 +289,22 @@ test("a session's start passes the office's words on commands, then the owner's 
   expect(text2).toContain("Owner says: be brief.")
   // Never in a folder its commands reach: the temp folder is refused.
   expect(() => claudeSession(p, { claude: fake.claude, configDir: config, promptDir: tmp })).toThrow(/instructions folder/)
+})
+
+test("with open reads a session is told so, and its commands alone get the owner's PATH and caches, from a script out of their reach", () => {
+  const { home, tmp, prompt, fake, permission } = layout()
+  const tools = path.join(home, "it's tools")
+  const p = permission({ openReads: { path: [tools] } })
+  const session = claudeSession(p, { claude: fake.claude, configDir: path.join(home, ".claude"), promptDir: prompt })
+  expect(fs.readFileSync(session.instructions, "utf8")).toBe(`${PLAIN_COMMANDS}\n\n${OPEN_READS}\n`)
+  const file = session.env.CLAUDE_ENV_FILE!
+  expect([path.dirname(file), fs.statSync(file).mode & 0o777]).toEqual([prompt, 0o600])
+  const script = `. ${file} && printf '%s\\n' "$PATH" "$npm_config_cache"`
+  const shell = Bun.spawnSync(["/bin/sh", "-c", script], { env: { PATH: "/usr/bin:/bin" } })
+  expect(shell.stdout.toString()).toBe(`${tools}:${session.env.PATH}\n${path.join(tmp, "cache/npm")}\n`)
+  expect(session.env.npm_config_cache).toBeUndefined()
+  const plain = claudeSession(permission(), { claude: fake.claude, configDir: path.join(home, ".claude"), promptDir: prompt })
+  expect(plain.env.CLAUDE_ENV_FILE).toBeUndefined()
 })
 
 /** The owner's user-scope MCP servers, two holding a token, as `.claude.json` keeps them. */
