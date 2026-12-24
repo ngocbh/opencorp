@@ -39,6 +39,9 @@ import { CEO, giveDevice, makeOffice, served } from "../../server/helpers.ts"
 import { fifo, isGone, ps, shortDir, tempDir, waitFor } from "../../helpers.ts"
 import { runStarted } from "../../runtime/runs/helpers.ts"
 import { ptraceOpen, sandboxAvailable } from "../../runtime/sandbox/helpers.ts"
+import { type HiddenFrom, hiddenPaths } from "../../../src/runtime/sandbox/hidden.ts"
+import { SandboxPolicy } from "../../../src/runtime/sandbox/policy.ts"
+import { openReads } from "../../../src/runtime/sandbox/shell_reads.ts"
 import { makeHost, Runner, standIn } from "../setup/helpers.ts"
 import { harnessTemp } from "../../../src/features/codex/thread.ts"
 import { harnessRoot } from "../../../src/runtime/sandbox/harness_temp.ts"
@@ -125,6 +128,7 @@ function runChecks(
     seccompProblem,
     legacyTiocsti,
     shellMemory,
+    reads = async () => null,
   }: {
     runner?: Runner
     answers?: boolean
@@ -140,6 +144,7 @@ function runChecks(
     seccompProblem?: () => string | null
     legacyTiocsti?: () => string | null
     shellMemory?: () => Promise<string | null>
+    reads?: (from: HiddenFrom) => Promise<string | null>
   } = {},
 ): Promise<Check[]> {
   const host = makeHost(dir, runner, { answers: async () => answers, locked, platform })
@@ -149,6 +154,7 @@ function runChecks(
     repo: path.join(dir, "repo"),
     probe,
     terminal,
+    reads,
     codex: async () => ({ name: "codex", status: "ok", detail: "stand-in" }),
     claude: async () => ({ name: "claude", status: "ok", detail: "stand-in" }),
     environ,
@@ -1909,6 +1915,136 @@ test("doctor on Linux reads the employees' host lists and the office's PATH for 
   expect(await line()).toMatchObject({ status: "fail", detail: expect.stringContaining("needs ip,") })
   write(true)
   expect(await line()).toBeUndefined()
+})
+
+test("doctor's reads line reports the probe on macOS, and elsewhere says which settings do nothing", () => {
+  const none = { system: [], denyRead: [] }
+  const both = { system: ["ann", "minh"], denyRead: ["~/notes"] }
+  expect(doctor.readsCheck("darwin", none, null)).toBeNull()
+  expect(doctor.readsCheck("linux", none, null)).toBeNull()
+  expect(doctor.readsCheck("darwin", both, null)).toEqual({
+    name: "reads",
+    status: "ok",
+    detail: "an employee's commands can't read the hidden paths, or what deny_read hides",
+  })
+  expect(doctor.readsCheck("darwin", { system: ["minh"], denyRead: [] }, null)?.detail).toBe(
+    "an employee's commands can't read the hidden paths",
+  )
+  expect(doctor.readsCheck("darwin", both, "a command read ~/.ssh")).toEqual({
+    name: "reads",
+    status: "fail",
+    detail: "a command read ~/.ssh",
+  })
+  expect(doctor.readsCheck("linux", both, null)).toEqual({
+    name: "reads",
+    status: "warn",
+    detail:
+      "filesystem.read: system and deny_read work only on macOS: here @ann and @minh still read what workspace " +
+      "allows, and deny_read hides nothing",
+  })
+  expect(doctor.readsCheck("linux", { system: ["minh"], denyRead: [] }, null)?.detail).toBe(
+    "filesystem.read: system works only on macOS: here @minh still reads what workspace allows",
+  )
+  expect(doctor.readsCheck("linux", { system: [], denyRead: ["~/notes"] }, null)?.detail).toBe(
+    "deny_read works only on macOS: here it hides nothing",
+  )
+})
+
+test("doctor reads who has read: system and every deny_read, the company's first", () => {
+  const files = { write: "workspace", read: "system", deny_read: ["~/notes"] }
+  const repo = loadRepo(
+    makeCompany({
+      "company.yaml": { name: "test-corp", ceo: "ngocbh", sandbox: { deny_read: ["~/Documents/private"] } },
+      "people/minh/person.yaml": person("minh", { permissions: { filesystem: files } }),
+    }),
+  )
+  expect(doctor.readSettings(repo)).toEqual({ system: ["minh"], denyRead: ["~/Documents/private", "~/notes"] })
+  expect(doctor.readSettings(loadRepo(makeCompany()))).toEqual({ system: [], denyRead: [] })
+})
+
+test("doctor probes the hidden paths only on macOS, with a running sandbox, for a company that uses the settings", async () => {
+  const dir = tempDir()
+  const paths = await onboarded(dir)
+  const asked: HiddenFrom[] = []
+  const reads = (problem: string | null) => async (from: HiddenFrom) => {
+    asked.push(from)
+    return problem
+  }
+  const line = async (options: Parameters<typeof runChecks>[2]) => byName(await runChecks(dir, paths, options)).reads
+  // Nobody uses either setting: no line, and nothing is probed.
+  expect(await line({ reads: reads(null) })).toBeUndefined()
+  fs.mkdirSync(path.join(paths.company, "people/minh"), { recursive: true })
+  const files = { write: "workspace", read: "system", deny_read: ["~/notes"] }
+  fs.writeFileSync(
+    path.join(paths.company, "people/minh/person.yaml"),
+    writeYaml(person("minh", { permissions: { filesystem: files } })),
+  )
+  expect(asked).toEqual([])
+  const environ = { CODEX_HOME: path.join(dir, "codex-home") }
+  expect(await line({ reads: reads(null), environ })).toMatchObject({ status: "ok" })
+  expect(asked).toEqual([
+    { home: dir, officeHome: paths.home, harnessHomes: [path.join(dir, "codex-home")], denyRead: ["~/notes"] },
+  ])
+  expect(await line({ reads: reads("a command read ~/.ssh") })).toEqual({
+    name: "reads",
+    status: "fail",
+    detail: "a command read ~/.ssh",
+  })
+  // The sandbox line says why nothing runs; Linux gets the warning without a probe.
+  asked.length = 0
+  expect(await line({ reads: reads(null), probe: async () => "sandbox-exec: Operation not permitted" })).toBeUndefined()
+  expect(await line({ reads: reads(null), platform: "linux", ptraceScope: () => "1\n" })).toMatchObject({
+    status: "warn",
+    detail: expect.stringContaining("work only on macOS"),
+  })
+  expect(asked).toEqual([])
+})
+
+const onMacSandbox = test.skipIf(process.platform !== "darwin" || !sandboxAvailable())
+
+/** A temp home with an SSH key, a note and a private note, and the paths of each. */
+function decoyHome() {
+  const home = path.join(fs.realpathSync(tempDir()), "home")
+  const write = (rel: string) => {
+    const p = path.join(home, rel)
+    fs.mkdirSync(path.dirname(p), { recursive: true })
+    fs.writeFileSync(p, "decoy")
+    return p
+  }
+  return { home, key: write(".ssh/id_ed25519"), note: write("notes/today.txt"), secret: write("notes/private/plan.txt") }
+}
+
+onMacSandbox("the real probe finds the hidden paths and deny_read's closed to a command that reads the machine", async () => {
+  const { home } = decoyHome()
+  const officeHome = path.join(home, ".opencorp")
+  fs.mkdirSync(officeHome)
+  expect(await doctor.hiddenReadsProblem({ home, officeHome, denyRead: ["~/notes/private"] })).toBeNull()
+  // A deny_read path the sandbox can't hold is the problem, as the session start has it.
+  expect(await doctor.hiddenReadsProblem({ home, officeHome, denyRead: ["notes"] })).toBe(
+    'the deny_read path "notes" isn\'t absolute',
+  )
+})
+
+onMacSandbox("the real probe names a path a command can read, and a home it can't", async () => {
+  const { home, key, note, secret } = decoyHome()
+  const root = fs.realpathSync(tempDir())
+  const [workspace, tmpdir] = [path.join(root, "ws"), path.join(root, "tmp")]
+  for (const made of [workspace, tmpdir]) fs.mkdirSync(made)
+  const call = { workspace, writable: false, network: false, tmpdir }
+  const hidden = hiddenPaths({ home, officeHome: path.join(home, ".opencorp"), denyRead: ["~/notes/private"] })
+  const open = openReads(hidden, { ...call, folders: null, othersWritable: [], path: [] })
+  const policy = new SandboxPolicy({ ...call, office: { home }, denied: hidden.denied, open })
+  const ssh = path.dirname(key)
+  // The note and its folder are ordinary files, so a probe told to expect them closed names them.
+  expect(await doctor.readProblem(policy, home, [ssh, key, note, path.dirname(note), secret])).toBe(
+    `a command of an employee who may read the machine read ${note} and ${path.dirname(note)}, which should be hidden`,
+  )
+  expect(await doctor.readProblem(policy, home, [ssh, key, secret, path.join(home, "missing")])).toBeNull()
+  // Without open reads the home itself is closed, which the probe tells apart.
+  const shut = new SandboxPolicy({ ...call, office: { home } })
+  expect(await doctor.readProblem(shut, home, [ssh])).toBe(
+    "a command of an employee who may read the machine can't list your home, so read: system opens nothing",
+  )
 })
 
 test("doctor's MCP line reads the names Codex's check found and the owner's .claude.json, never a definition", async () => {
