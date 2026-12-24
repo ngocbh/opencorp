@@ -482,7 +482,8 @@ permissions:
     deny_read: [~/Documents/private]
 ```
 
-`read: system` and `deny_read` work only on macOS.
+`read: system` and `deny_read` work only on macOS. `opencorp doctor` checks there that the hidden paths stay closed,
+and warns on Linux that neither is applied.
 
 - **What stays hidden:** credentials such as `~/.ssh`, shell histories, most of `~/Library`, `~/.opencorp`, Codex's and
   Claude Code's config, and other programs' temp files. Some credentials stay readable, such as `~/.npmrc` and
