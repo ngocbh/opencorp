@@ -2,7 +2,8 @@
  *  session folders (writable) and the run logs (of a schema this office reads), service, daemon, HQ, sandbox and its
  *  terminals, whether a program can read its shell's memory (Linux's ptrace scope, or the sandbox's seccomp filter and
  *  sealed shell) or type into its terminal (the sandbox's seccomp filter, or the kernel's TIOCSTI switch), worked
- *  folders, Codex and Claude Code, and the MCP servers employees may use. */
+ *  folders, Codex and Claude Code, the MCP servers employees may use, and whether the paths hidden from an employee
+ *  who may read the machine stay closed. */
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -49,8 +50,10 @@ import { probeStart } from "../../tools/claude/probe.ts"
 import { SocatUnusable } from "../../tools/claude/socat.ts"
 import { type Probed, threadProbe } from "../codex/thread.ts"
 import { LINE_CAP as LOG_LINE_CAP, SCHEMA } from "../../runtime/runs/reader.ts"
-import { personNetwork, writableFolders } from "../../runtime/sessions/permission.ts"
-import { type HarnessInstall, checkHarnessBinary } from "../../runtime/sandbox/harness_profile.ts"
+import { denyReadOf, personNetwork, writableFolders } from "../../runtime/sessions/permission.ts"
+import { type HarnessInstall, checkHarnessBinary, harnessHomes } from "../../runtime/sandbox/harness_profile.ts"
+import { type HiddenFrom, hiddenPaths } from "../../runtime/sandbox/hidden.ts"
+import { openReads } from "../../runtime/sandbox/shell_reads.ts"
 import { SANDBOX_FIX } from "../../tools/terminal/terminal.ts"
 import { selfCommand, tuiAssetRoot } from "../../platform.ts"
 import {
@@ -698,6 +701,124 @@ export function hostListCheck(
     detail:
       `an employee's terminal has a host list, which on Linux needs ${missing.join(", ")}, not found on the office's`
       + ` PATH, so their commands can't run; install ${packages.join(" and ")}`,
+  }
+}
+
+/** Who in a company may read the machine, and what is hidden from its people. */
+export interface ReadSettings {
+  /** The employees whose `filesystem.read` is `system`, by handle, in order. */
+  system: string[]
+  /** Every `deny_read` path as written, each once: the company's, then each person's. */
+  denyRead: string[]
+}
+
+/** `repo`'s `ReadSettings`. */
+export function readSettings(repo: Pick<CompanyRepo, "people" | "company">): ReadSettings {
+  const handles = [...repo.people.keys()].sort()
+  return {
+    system: handles.filter((handle) => repo.people.get(handle)?.permissions?.filesystem.read === "system"),
+    denyRead: [...new Set(handles.flatMap((handle) => denyReadOf(repo, handle)))],
+  }
+}
+
+/** `handles` as a sentence names them: "@a", "@a and @b", "@a, @b and @c". */
+function named(handles: readonly string[]): string {
+  const tagged = handles.map((handle) => `@${handle}`)
+  return tagged.length < 2 ? tagged.join("") : `${tagged.slice(0, -1).join(", ")} and ${tagged.at(-1)}`
+}
+
+/**
+ * The line for a company that uses `filesystem.read: system` or `deny_read` (`settings`); null for one that uses
+ * neither. On macOS, `problem` is what the probe found (`hiddenReadsProblem`): a failure, or null when the hidden
+ * paths stay closed. Elsewhere the sandboxes apply neither setting, so it warns which do nothing.
+ */
+export function readsCheck(platform: NodeJS.Platform, settings: ReadSettings, problem: string | null): Check | null {
+  const { system, denyRead } = settings
+  if (system.length === 0 && denyRead.length === 0) return null
+  const hiding = denyRead.length > 0
+  if (platform === "darwin") {
+    if (problem !== null) return { name: "reads", status: "fail", detail: problem }
+    const detail = `an employee's commands can't read the hidden paths${hiding ? ", or what deny_read hides" : ""}`
+    return { name: "reads", status: "ok", detail }
+  }
+  const which = [...(system.length > 0 ? ["filesystem.read: system"] : []), ...(hiding ? ["deny_read"] : [])]
+  const reading =
+    system.length > 0 ? `${named(system)} still read${system.length === 1 ? "s" : ""} what workspace allows` : ""
+  const hidden = hiding ? (system.length > 0 ? "deny_read hides nothing" : "it hides nothing") : ""
+  const effect = [reading, hidden].filter((part) => part !== "").join(", and ")
+  const detail = `${which.join(" and ")} work${which.length === 1 ? "s" : ""} only on macOS: here ${effect}`
+  return { name: "reads", status: "warn", detail }
+}
+
+/** What the read probe prints for a path it read, and when it can't list the home; `READ_DONE` ends it. */
+const [READ_OPEN, READ_SHUT, READ_DONE] = ["[read] ", "[home shut]", "[done]"]
+/** The read probe, as `/bin/sh -c` runs it with the home in `$1`, then each path tagged `d:` (a folder, which it
+ *  lists) or `f:` (a file, whose first byte it reads). Nothing it reads is printed. */
+const READ_SCRIPT = [
+  'home=$1; shift',
+  'for t do p=${t#?:}',
+  '  case $t in d:*) /bin/ls "$p";; *) /usr/bin/head -c 1 "$p";; esac >/dev/null 2>&1 && ' +
+    `printf '${READ_OPEN}%s\n' "$p"`,
+  "done",
+  `/bin/ls "$home" >/dev/null 2>&1 || echo '${READ_SHUT}'`,
+  `echo '${READ_DONE}'`,
+].join("\n")
+
+/**
+ * Why a command under `policy`, which gives open reads with `home` as its home, is not held as an employee who may
+ * read the machine should be, or null when it is: it must list `home`, and read none of `paths`, each of which should
+ * be hidden. A path that doesn't exist, or whose name holds a line break, isn't tried.
+ */
+export async function readProblem(policy: SandboxPolicy, home: string, paths: readonly string[]): Promise<string | null> {
+  const who = "a command of an employee who may read the machine"
+  const tagged = paths.flatMap((p) => {
+    if (p.includes("\n")) return []
+    try {
+      return [`${fs.statSync(p).isDirectory() ? "d" : "f"}:${p}`]
+    } catch {
+      return []
+    }
+  })
+  const ran = await run(policy, ["/bin/sh", "-c", READ_SCRIPT, "sh", home, ...tagged], { timeout: PROBE_TIMEOUT })
+  if (ran.timedOut) return `the read probe didn't finish in ${PROBE_TIMEOUT} s`
+  const printed = lines(ran.stdout.toString("utf8"))
+  if (!printed.includes(READ_DONE)) {
+    return `the read probe failed: ${oneLine(ran.stderr.toString("utf8")).slice(0, LINE_CAP) || `exit ${ran.exit}`}`
+  }
+  const read = printed.filter((line) => line.startsWith(READ_OPEN)).map((line) => line.slice(READ_OPEN.length))
+  if (read.length > 0) {
+    const shown = read.slice(0, 3)
+    const more = read.length > shown.length ? `, and ${read.length - shown.length} more` : ""
+    return `${who} read ${shown.join(" and ")}${more}, which should be hidden`
+  }
+  if (printed.includes(READ_SHUT)) return `${who} can't list your home, so read: system opens nothing`
+  return null
+}
+
+/**
+ * On macOS, why the paths hidden from an employee who may read the machine aren't held, or null when they are. In a
+ * fresh temp folder, under the policy a terminal's command gets with `filesystem.read: system` and `from`'s
+ * `deny_read`, a command tries each hidden path that exists here (`readProblem`): the built-in list, the office's home
+ * and the harnesses' config, and `deny_read`'s. A `deny_read` path the sandbox can't hold is the problem, as it is at
+ * a session's start.
+ */
+export async function hiddenReadsProblem(from: HiddenFrom): Promise<string | null> {
+  let root: string | undefined
+  try {
+    const hidden = hiddenPaths(from)
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "opencorp-doctor-"))
+    const workspace = path.join(root, "ws")
+    const tmpdir = path.join(root, "tmp")
+    fs.mkdirSync(workspace)
+    fs.mkdirSync(tmpdir)
+    const call = { workspace, writable: false, network: false, tmpdir }
+    const open = openReads(hidden, { ...call, folders: null, othersWritable: [], path: [] })
+    const policy = new SandboxPolicy({ ...call, office: { home: from.home }, denied: hidden.denied, open })
+    return await readProblem(policy, from.home, [...hidden.builtin, ...hidden.denied])
+  } catch (error) {
+    return messageOf(error)
+  } finally {
+    if (root !== undefined) fs.rmSync(root, { recursive: true, force: true })
   }
 }
 
@@ -1654,6 +1775,10 @@ export interface CheckOptions {
   probe?: (officeHome: string) => Promise<string | null>
   /** Why a sandboxed program can't run on a terminal, or null if one does (default `terminalProblem`). */
   terminal?: () => Promise<string | null>
+  /** On macOS, why the paths hidden from an employee who may read the machine aren't held, or null when they are
+   *  (default `hiddenReadsProblem`); asked only for a company that uses `filesystem.read: system` or `deny_read`, and
+   *  where the sandbox runs. */
+  reads?: (from: HiddenFrom) => Promise<string | null>
   /** The Codex check, given the worker env, the office's env, its recorded service mode, and the owner's and the
    *  office's homes (default `codexCheck`); the MCP servers it names go to the MCP line, not its own. */
   codex?: (
@@ -1887,6 +2012,19 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
     const listed = [...company.people.values()].some((p) => typeof personNetwork(p.permissions) === "object")
     const hostList = hostListCheck(host.platform, listed, resolveTools(run.env))
     if (hostList !== null) found.push(hostList)
+    const settings = readSettings(company)
+    const uses = settings.system.length > 0 || settings.denyRead.length > 0
+    // Where the sandbox doesn't run, its own line says why, and no employee's command runs at all.
+    if (uses && host.platform !== "darwin") found.push(readsCheck(host.platform, settings, null)!)
+    else if (uses && !problem) {
+      const from = {
+        home: host.userHome,
+        officeHome: paths.home,
+        harnessHomes: harnessHomes(run.env),
+        denyRead: settings.denyRead,
+      }
+      found.push(readsCheck(host.platform, settings, await (options.reads ?? hiddenReadsProblem)(from))!)
+    }
   }
   return found
 }
