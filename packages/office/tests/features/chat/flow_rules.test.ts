@@ -434,6 +434,40 @@ test("a reply cut off in a step after it finishes, and a thread's end that came 
   expect(asked(fake, 3).split(ENDED)).toHaveLength(2)
 })
 
+test.each(["in a step after it finishes", "in its model call"])(
+  "a reply cut off %s over the cap goes on after a raise, and a thread's end that came meanwhile starts none after it",
+  async (where) => {
+    const step = where === "in a step after it finishes"
+    const fake = await fakeLlm()
+    const held = Promise.withResolvers<void>()
+    fake.script({ match: "first", content: "One.", hold: !step }, SUMMED)
+    const { h, id, merged } = await chat(fake, step ? { held: held.promise } : {})
+    await h.harness.prompt(id, "first", { by: CEO })
+    if (step) await waitFor(() => merged.length === 1, { what: "the step after the reply" })
+    else await fake.waitForRequests(1)
+    deny(h)
+    const thread = await h.harness.startSop("summarize", { task: "Sum up the week." }, fromThread(h, id))
+    await waitFor(() => status(h, thread.id) === "ended", { what: "the thread's end" })
+    await Bun.sleep(300)
+    h.store.updateSession(id, { cost: 6 })
+    process.kill(-h.registry.get(id)!.pgid, "SIGKILL")
+    held.resolve()
+    fake.release()
+    await waitFor(() => !running(h.registry, id), { what: "the chat over its cap" })
+    if (!step) fake.script({ match: "first", content: "One." })
+    await h.harness.setCostCap(id, 10, { by: CEO })
+    // The reply goes on: a step a crash cut off runs again.
+    await waitFor(() => merged.length === (step ? 2 : 1), { what: "the reply's step" })
+    await rests(h, id)
+    expect(fake.requests().filter((request) => JSON.stringify(request.messages).includes(ENDED))).toEqual([])
+    allow(h)
+    fake.script({ match: ENDED, content: "Both." })
+    await h.harness.prompt(id, "and now?", { by: CEO })
+    await replied(h, id, "Both.")
+    expect(asked(fake, fake.requests().length).split(ENDED)).toHaveLength(2)
+  },
+)
+
 test("a raise of the cap frees nothing in a refused chat, nor does the rule's end in one over its cap: it takes both", async () => {
   const fake = await fakeLlm()
   fake.script(SUMMED)

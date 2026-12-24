@@ -3607,12 +3607,14 @@ export class SessionActor implements LiveCalls {
     }
     const run = this.#run
     if (run !== null && run.worker !== null && run.outcome === null) {
-      // Over the cap what wakes the agent never reaches a run that may reply; under it, nothing overtakes it.
+      // Over the cap what wakes the agent never reaches a run that may reply, nor, while the rules refuse the chat, a
+      // new message a run whose reply goes on after a raise would read; under it, nothing overtakes it.
       const { advance } = run.worker.job
+      const denied = !this.#ending && this.#denied !== null
       const held =
         !this.#ending && this.#capped()
-          ? wakes(p) && advance
-          : !this.#ending && this.#denied !== null && advance
+          ? (wakes(p) && advance) || (denied && addsTurn(p))
+          : denied && advance
             ? addsTurn(p)
             : this.#next.length > 0 || (wakes(p) && run.seed?.hold === true)
       if (held) {
@@ -4016,11 +4018,13 @@ export class SessionActor implements LiveCalls {
     }
     let pendings = this.#next
     // A chat job always advances: over the cap, what would wake the agent waits for the job that only delivers. So does
-    // a new message in a chat the rules refuse, as a reply that was cut off goes on: it never came to that reply.
-    const holds = kind === "chat" && over ? wakes : denied && advance && !this.#rested ? addsTurn : () => false
+    // a new message in a chat the rules refuse while a reply that was cut off may go on, now or after a raise: it never
+    // came to that reply.
+    const holds = kind === "chat" && over ? wakes : denied && !rests && !this.#rested ? addsTurn : () => false
     const held = pendings.filter(holds)
     pendings = pendings.filter((p) => !held.includes(p))
     this.#next = held
+    if (!advance && pendings.length === 0) return false
     // This spawn is the re-advance; one that fails leaves nothing to wait for.
     this.#readvance = false
     this.#readvancedFrom = plain ? this.#waits : null
