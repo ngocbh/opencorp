@@ -3,7 +3,7 @@
 import fs from "node:fs"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { CRASHED_NOTE, unanswered } from "../../../src/features/chat/session_actor.ts"
-import { nothingHeld, readHeld } from "../../../src/features/chat/moves.ts"
+import { nothingHeld, readHeld, writeHeld } from "../../../src/features/chat/moves.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
 import { person } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
@@ -118,6 +118,46 @@ test("a chat's reply is tried once more after a crash, then rests and says so; a
   expect(readHeld(h.office.paths.sessionDir(id))).toEqual(nothingHeld())
 })
 
+test("a chat's reply that finished a call since the crash before counts from none, in the same step", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const id = await chatIn(h)
+  fake.script(STEP, LOST)
+  await h.harness.prompt(id, "rome", { by: CEO })
+  await fake.waitForRequests(2)
+  for (const n of [4, 6]) {
+    fake.script(STEP, LOST)
+    await crash(h)
+    await fake.waitForRequests(n)
+  }
+  expect(note(h, id)).toBeNull()
+})
+
+test("a raise for a chat that rests after crashes outlasts the office going down before it started anything", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const id = await chatIn(h)
+  fake.script(LOST, LOST)
+  await h.harness.prompt(id, "rome", { by: CEO })
+  await fake.waitForRequests(1)
+  await crash(h)
+  await fake.waitForRequests(2)
+  await crash(h)
+  await rests(h, id)
+  // Over the company's $5 cap, the message waits for a raise.
+  h.store.updateSession(id, { cost: 6 })
+  expect(await h.harness.prompt(id, "go on", { by: CEO })).toBe("queued")
+  // The office goes down right after it recorded the raise.
+  await h.reopen()
+  const folder = h.office.paths.sessionDir(id)
+  writeHeld(folder, { ...readHeld(folder), raised: true })
+  h.store.updateSession(id, { cost_cap_usd: 10_000 })
+  fake.script({ content: "Here." })
+  await h.harness.restore({ crashed: true })
+  await waitFor(() => texts(h, id).includes("Here."), { what: "the reply" })
+  expect(read(fake, ["rome", "go on"])).toEqual([1, 1])
+})
+
 test("Esc or End in a chat that rests after crashes starts no reply", async () => {
   const fake = await fakeLlm()
   const h = await office(fake)
@@ -165,6 +205,26 @@ test("an SOP thread's step is tried twice more, then fails its thread, named; a 
   const why = "Failed: the office went down three times at the same step (check)."
   expect(h.store.getSession(thread.id)!.result).toBe(why)
   expect([fake.requests().length, status(h, id)]).toEqual([6, "idle"])
+})
+
+test("a crash that cut a chat's reply off doesn't count for an SOP thread's step: the chat rests first", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const id = await chatIn(h)
+  fake.script(LOST, LOST)
+  await h.harness.prompt(id, "rome", { by: CEO })
+  const thread = await h.harness.startSop("two", { task: "Plan it." }, { by: CEO, handle: "minh", cwd: h.folder })
+  await fake.waitForRequests(2)
+  // Twice with both, then with the thread alone, which the third of those fails.
+  for (const n of [4, 5, 6, 7]) {
+    fake.script(LOST, LOST)
+    await crash(h)
+    await fake.waitForRequests(n)
+  }
+  expect(note(h, id)).toBe(CRASHED_NOTE)
+  await crash(h)
+  await until(h, thread.id, "failed")
+  expect(fake.requests()).toHaveLength(7)
 })
 
 test("a thread that nothing runs, as its connection is gone, isn't failed by any crash", async () => {

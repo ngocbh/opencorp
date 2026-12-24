@@ -92,9 +92,9 @@ run's log can't be read is the message lost; the chat then asks you to send it a
 after the fresh run took some of what waited, the chat says so, and your next message tries the rest again.
 
 When the office goes down during a reply (a crash, a kill or a power cut), its next start goes on with the reply, once.
-If it goes down at that reply again, the reply may be why: the chat rests, with a note, and your next message starts a
-fresh run, which reads your message and the steps the reply had finished. A restart, an update or a shutdown doesn't
-count: the reply goes on after each.
+If it goes down at that reply again with no call finished in between, the reply may be why: the chat rests, with a note,
+and your next message starts a fresh run, which reads your message and the steps the reply had finished. A restart, an
+update or a shutdown doesn't count: the reply goes on after each.
 
 A chat pauses when a reply can't go on without a login: its connection was removed meanwhile, or holds a new login the
 reply can't move to once it is at work (another provider's, or another way to sign in), the office's connections can't
@@ -274,8 +274,9 @@ employee, such as `fix-bugs r1`.
 - When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads whose runs a
   crash cut off get their slots back first; then the others whose runs go on, then those waiting to start, each
   oldest first.
-- A thread the office went down with three times in a row at the same step fails, naming the step. Restarts, updates
-  and shutdowns don't count.
+- A thread the office went down with three times in a row at the same step, with no call finished in between, fails,
+  naming the step. A crash that cut a chat's reply off doesn't count for threads: the chat rests first. Restarts,
+  updates and shutdowns don't count.
 
 ### Starting a thread
 

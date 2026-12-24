@@ -114,10 +114,12 @@ const HeldSeed = z.object({
 export type HeldSeed = z.output<typeof HeldSeed>
 
 /** How many times in a row (`count`) the office went down with run `run_id` cut off at exactly `steps`, its nodes in
- *  flight; with no step, at a fresh run still to read anything of what it carries from `run_id`. */
+ *  flight, and `done` of its calls and nodes finished; with no step, at a fresh run still to read anything of what it
+ *  carries from `run_id`. */
 const Crashes = z.strictObject({
   run_id: z.string().min(1),
   steps: z.array(z.string()),
+  done: z.int().nonnegative(),
   count: z.int().positive(),
 })
 export type Crashes = z.output<typeof Crashes>

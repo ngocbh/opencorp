@@ -12,6 +12,7 @@ import {
   type LiveViewCall,
   pendingCalls,
   type RunInspection,
+  RunLogLineTooLongError,
   type Message as RunMessage,
   staticPathOf,
   type TakeInbox,
@@ -476,10 +477,35 @@ const RETRIED: readonly string[] = [COULDNT_RESUME, REBIND_REFUSED]
 /** What the session is told when a reply's run log went from under it. */
 const LOST_REPLY = "The reply failed (its run log is gone or can't be read). Send your message again."
 
-/** How many crashes of the office in a row, each cutting the run off at the same steps, it takes until nothing of it is
- *  resumed by itself. One more for an SOP or ask thread, which then fails: when it was only at work beside a chat that
- *  takes the office down, the chat rests first, and the thread goes on. */
+/** How many crashes of the office in a row, each cutting the run off at the same steps with nothing more finished, it
+ *  takes until nothing of it is resumed by itself. One more for an SOP or ask thread, which then fails. A crash that
+ *  cut a chat's reply off counts for no thread (`ChatHarness.restore`): the chat rests first, the thread goes on. */
 const MAX_CRASHES = { chat: 2, thread: 3 } as const
+
+/** The kinds of step that finish a call: a model's reply or a tool's result. */
+const FINISHED_STEPS: ReadonlySet<unknown> = new Set(["model_call", "tool_result"])
+
+/** How many calls and nodes of the run the log at `log` shows finished (`FINISHED_STEPS`, and nodes that succeeded);
+ *  those it reads up to a line it can't read, if one comes first. */
+function finishedSteps(log: string): number {
+  let count = 0
+  const kinds = ["node_step", "node_succeeded"]
+  let from = {}
+  for (;;) {
+    try {
+      for (const entry of iterRunRecords(log, { ...from, kinds, maxLineBytes: LINE_CAP })) {
+        const { step } = entry.envelope.record as { step?: { kind?: unknown } }
+        if (entry.kind === "node_succeeded" || FINISHED_STEPS.has(step?.kind)) count++
+      }
+      return count
+    } catch (error) {
+      if (!(error instanceof RunLogLineTooLongError) || error.seq === null || error.runId === null) return count
+      // So long a step is a call's output.
+      if (error.kind === "node_step") count++
+      from = { afterOffset: error.end, afterSeq: error.seq, runId: error.runId }
+    }
+  }
+}
 
 /** The note of a chat that rests since the office went down with its reply too often (`MAX_CRASHES`). */
 export const CRASHED_NOTE =
@@ -916,6 +942,8 @@ export class SessionActor implements LiveCalls {
   /** The crashes of the office in a row that cut the run off where it is (`Held.crashes`); null when none did, or once
    *  a run call since came to rest. The next one that may go on records them. */
   #crashes: Crashes | null = null
+  /** Whether the crash this office's start follows cut off what the restore found in flight (`#crashedOut`). */
+  #cutOff = false
   /** The turn take that succeeded most recently, by run and loop iteration: a failed fold recovers only once its
    *  turn has taken its messages. */
   #took: { runId: string; iteration: number } | null = null
@@ -2955,11 +2983,12 @@ export class SessionActor implements LiveCalls {
    * same way (succeeded ends it, failed fails it, cancelled stops it); a run that never started (no log and no start,
    * or a log cut inside its run start) is queued again, as is a start never admitted, and admitted in turn (`#admit`);
    * a lost or unreadable log fails it (`COULDNT_RESUME`); a run at rest has its connection checked (`#threadCheck`), so
-   * a changed one shows it paused. Every thread whose run must advance asks for a slot first (`#slot`).
+   * a changed one shows it paused. Every thread whose run must advance asks for a slot first (`#slot`). Resolves to
+   * whether it is a chat whose reply the crash this start follows (`crashed`) cut off.
    */
-  restore({ crashed = false }: { crashed?: boolean } = {}): Promise<void> {
+  restore({ crashed = false }: { crashed?: boolean } = {}): Promise<boolean> {
     return this.#command(async () => {
-      if (this.#restored || this.hasWorker || this.#finished) return
+      if (this.#restored || this.hasWorker || this.#finished) return false
       this.#restored = true
       this.#restoring = true
       // An Esc's hold outlasts the office: nothing the restore starts answers a note before a person speaks. A thread,
@@ -3004,22 +3033,29 @@ export class SessionActor implements LiveCalls {
         this.#restoring = false
         this.#trySettle("at restore")
       }
+      return this.#cutOff && !this.#thread
     })
   }
 
-  /** Whether nothing of run `runId`, cut off at `steps`, is resumed by itself: the office went down with it there
-   *  `MAX_CRASHES` times in a row, the crash this office's start follows, if one did (`crashed`), included. A chat then
-   *  says so, once, in its `model_note` too: nobody hears a notice of an office's start. */
-  #crashedOut(crashed: boolean, runId: string, steps: readonly string[]): boolean {
+  /** Whether nothing of run `runId`, cut off at `steps` with `done` of its calls and nodes finished, is resumed by
+   *  itself: the office went down with it there `MAX_CRASHES` times in a row, the crash this office's start follows, if
+   *  one did (`crashed`), included. A chat then says so, once, in its `model_note` too: nobody hears a notice of an
+   *  office's start. */
+  #crashedOut(crashed: boolean, runId: string, steps: readonly string[], done = 0): boolean {
     const max = this.#maxCrashes()
     const at = [...steps].sort()
     const last = this.#crashes
-    const before = last?.run_id === runId && isDeepStrictEqual(last.steps, at) ? last.count : 0
+    // A call that finished since the crash before is progress, as a step that ended is.
+    const same = last?.run_id === runId && isDeepStrictEqual(last.steps, at) && done <= last.done
+    const before = same ? last.count : 0
     const count = crashed && before < max ? before + 1 : before
-    if (count > before) this.#crashes = { run_id: runId, steps: at, count }
+    if (count > before) {
+      this.#crashes = { run_id: runId, steps: at, done, count }
+      this.#cutOff = true
+    }
     if (count < max) return false
-    // Or a raise before the crash would start it again at each start.
-    this.#setRaised(false)
+    // Or a raise before this crash would start it again at each start. One since then starts what waited for it.
+    if (count > before) this.#setRaised(false)
     if (count > before && !this.#thread) {
       this.#log(`session ${this.sessionId}: the office went down ${count} times in a row with its reply, which rests`)
       this.#setNote(CRASHED_NOTE)
@@ -3161,7 +3197,7 @@ export class SessionActor implements LiveCalls {
         held: wait.held,
       }))
       this.#rested = true
-    } else if (!ending && this.#crashedOut(crashed, runId, inspection.inFlight)) {
+    } else if (!ending && this.#crashedOut(crashed, runId, inspection.inFlight, finishedSteps(this.#logOf(runId)))) {
       if (this.#thread) {
         const source = this.#source(await this.#ranProvider(runId))
         const steps = [...new Set(inspection.inFlight.map((id) => nodePath(id, source)))].join(", ")
