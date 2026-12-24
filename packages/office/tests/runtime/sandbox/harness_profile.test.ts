@@ -707,6 +707,7 @@ test("Claude Code's start turns its sandbox on, fails if it can't start, allows 
       disableAgentView: true,
     },
     addDirs: [tmp],
+    commandEnv: null,
     env: {
       PATH: SYSTEM.join(":"),
       TMPDIR: tmp,

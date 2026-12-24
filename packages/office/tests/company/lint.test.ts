@@ -1388,14 +1388,11 @@ test("a read setting that isn't enforced everywhere yet is a warning saying wher
   const found = (await lint(loadRepo(root))).filter((i) => i.code.endsWith("not_enforced"))
   expect(found.map((i) => [i.code, i.path, i.message, i.severity])).toEqual([
     ["company.not_enforced", "company.yaml",
-      "sandbox.deny_read holds only in OpenCorp's own chats on macOS: it hides nothing from Codex or Claude Code yet",
-      "warning"],
+      "sandbox.deny_read works only on macOS: on Linux it hides nothing yet", "warning"],
     ["person.not_enforced", "people/minh/person.yaml",
-      "filesystem.read: system works only in the terminal on macOS: in Codex and Claude Code @minh still reads what"
-        + " workspace allows", "warning"],
+      "filesystem.read: system works only on macOS: on Linux @minh still reads what workspace allows", "warning"],
     ["person.not_enforced", "people/minh/person.yaml",
-      "filesystem.deny_read holds only in OpenCorp's own chats on macOS: it hides nothing from @minh's Codex or Claude"
-        + " Code yet", "warning"],
+      "filesystem.deny_read works only on macOS: on Linux it hides nothing from @minh yet", "warning"],
   ])
 })
 

@@ -36,7 +36,7 @@ export const PersonPermissions = z.strictObject({
   filesystem: z
     .strictObject({
       /** What they may read beside the session's folder and the listed ones: system folders only (`workspace`), or the
-       *  whole machine but the hidden paths (`system`). `system` is for their terminal on macOS; elsewhere it reads as
+       *  whole machine but the hidden paths (`system`). `system` works on macOS; elsewhere it reads as
        *  `workspace`. */
       read: z.enum(["system", "workspace"]).default("workspace"),
       /** Whether they may write the session's folder (`workspace`) or not (`none`). */
@@ -47,8 +47,8 @@ export const PersonPermissions = z.strictObject({
       /** Extra folders their commands may read and write, listed as `allow_read`'s are. */
       allow_write: z.array(z.string()).default(() => []),
       /** Paths to hide from them beside the built-in hidden list, whatever else is readable. A path is absolute or
-       *  starts with `~/`; the office's lint checks it. Enforced on macOS in their terminal and the office's
-       *  file tools, not yet in Codex or Claude Code. */
+       *  starts with `~/`; the office's lint checks it. Enforced on macOS, in every instrument and the
+       *  office's file tools. */
       deny_read: z.array(z.string()).default(() => []),
     })
     .default(() => ({

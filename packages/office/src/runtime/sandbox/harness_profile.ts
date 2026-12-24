@@ -10,13 +10,14 @@ import fs from "node:fs"
 import path from "node:path"
 import { type HostGrant, codexDomains, showRule } from "../../util/hosts.ts"
 import { MCP_CWD } from "./harness_temp.ts"
-import { socketRoots } from "./hidden.ts"
+import { hiddenPaths, socketRoots } from "./hidden.ts"
 import {
   binsOf, checkReached, cleanEntries, HARNESS_CONFIG, heldPaths, type Kept, keptPaths, type Listed, listedFolders,
   openToOthers, readOnlyOf, writableOf,
 } from "./listed.ts"
 import {
   checkClearOf,
+  checkNotDenied,
   checkWorkspace,
   existingDir,
   type OfficePaths,
@@ -26,6 +27,7 @@ import {
   UnsafeWorkspace,
   within,
 } from "./policy.ts"
+import { cacheEnv } from "./run.ts"
 
 export { gitRootOf, openToOthers } from "./listed.ts"
 
@@ -51,6 +53,11 @@ export interface EmployeePermission {
   /** The person's extra folders (`allow_read` and `allow_write` in `permissions.filesystem`), each mounted
    *  as given. */
   folders: readonly { path: string; access: "read" | "write" }[]
+  /** Set when `filesystem.read` is `system`: commands read the whole machine but the hidden paths (`hiddenPaths`), and
+   *  get the owner's `path` first on their PATH. macOS only: Codex can't re-open a folder inside a denied one on Linux. */
+  openReads?: { path: readonly string[] }
+  /** The company's and the person's `deny_read`, as written: closed whatever is listed. macOS only. */
+  denyRead?: readonly string[]
   /** The owner's MCP servers the person may use, by name (`permissions.mcp_servers`, plain names only): each runs
    *  as the owner, outside this permission. Every other server stays off. */
   allowedMcp?: readonly string[]
@@ -106,9 +113,16 @@ interface Checked {
   fence: string
   folders: Listed[]
   home: string
-  /** `<OPENCORP_HOME>`, the home's credential folders and the harnesses' own config folders, less any a listed
-   *  folder covers: denied by name. */
+  /** `<OPENCORP_HOME>`, the home's credential folders (with open reads, the built-in hidden list) and the harnesses'
+   *  own config folders, less any a listed folder covers: denied by name. */
   denied: string[]
+  /** `denyRead`, resolved: closed to reads and writes. */
+  closed: string[]
+  /** With open reads, the folders inside `denied` that stay readable, and what the commands alone get in their
+   *  environment; null without. */
+  open: { reopened: string[]; env: Record<string, string> } | null
+  /** The socket roots (`socketRoots`) no listed folder covers. */
+  sockets: string[]
   /** The folders the harness's commands can write: the session's folder if writable, the temp folder, and each
    *  writable listed folder. */
   writableRoots: string[]
@@ -159,18 +173,19 @@ export function codexThread(
   if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`a Codex profile id is letters, digits, - and _; got ${id}`)
   const c = checked(p)
   const installed = installFolder(install, [...c.writableRoots, ...c.others], CODEX.folder)
-  const held = holding(c.denied, installed)
+  const held = holding([...c.denied, ...c.closed], installed)
   if (held !== null) {
     throw new UnsafeProfile(
       `${CODEX.folder} ${JSON.stringify(install)} lies in ${held}, which the employee's permission denies, so Codex's ` +
         "sandbox couldn't run its own binary from there",
     )
   }
-  // No `:root` entry, so nothing is readable but what is listed. On equally specific entries deny beats write beats
-  // read, and a more specific write or read entry beats a broader one. A deny doesn't, on Linux at least: its mount
-  // goes over the others', so a read entry inside a denied folder stays hidden.
+  // Without open reads there is no `:root` entry, so nothing is readable but what is listed. On equally specific entries
+  // deny beats write beats read, and a more specific write or read entry beats a broader one, a deny included on macOS.
+  // On Linux a deny's mount goes over the others', so a read entry inside a denied folder stays hidden.
   const filesystem: Record<string, string> = {
     ":minimal": "read",
+    ...(c.open === null ? {} : openFilesystem(c, c.open.reopened)),
     [installed]: "read",
     [c.workspace]: c.writable ? "write" : "read",
   }
@@ -181,7 +196,7 @@ export function codexThread(
   // `git init` starts a repository), and the rest (.claude, .mcp.json, a .git above the folder, the harnesses' own
   // config) Codex wouldn't hold at all.
   for (const kept of [...c.kept, ...c.held]) filesystem[kept.path] = "read"
-  for (const denied of c.denied) filesystem[denied] = "deny"
+  for (const denied of [...c.denied, ...c.closed]) filesystem[denied] = "deny"
   // Always: an exec-policy `allow` rule runs its command outside the sandbox unless the profile denies some read.
   filesystem[c.fence] = "deny"
   // The folder and its git root untrusted, so Codex never writes trust into the owner's config.toml. This doesn't stop
@@ -216,7 +231,23 @@ export function codexThread(
   if (Object.keys(servers).length > 0) config.mcp_servers = servers
   // Codex's own web search reaches the web from the harness, outside the sandbox, where no host list holds it.
   if (c.network !== true) config.web_search = "disabled"
+  // Never the app-server's own environment (`Checked.open`).
+  if (c.open !== null) {
+    // Setting PATH drops the folder of Codex's own `rg`, which it adds to a PATH it passes on.
+    const own = path.join(installed, "codex-path")
+    const PATH = fs.existsSync(own) ? `${c.open.env.PATH}:${own}` : c.open.env.PATH
+    config.shell_environment_policy = { set: { ...c.open.env, PATH } }
+  }
   return { permissions: id, config }
+}
+
+/** Open reads as Codex's entries: the disk, less the devices (other terminals are among them; `:minimal` has those a
+ *  command needs) and the socket roots, and what stays readable inside a hidden folder. A home in a socket root is
+ *  opened as any other home is. */
+function openFilesystem({ home, sockets }: Checked, reopened: readonly string[]): Record<string, string> {
+  const denied = ["/dev", ...sockets].map((p) => [p, "deny"])
+  const homes = sockets.some((root) => within(home, root)) ? [home] : []
+  return Object.fromEntries([[":root", "read"], ...denied, ...[...homes, ...reopened].map((p) => [p, "read"])])
 }
 
 /** The `network` of Codex's profile: on or off, or on and held to a grant's domains (`codexDomains`) by Codex's proxy.
@@ -240,7 +271,8 @@ export function codexFiltered(p: Pick<EmployeePermission, "network">): boolean {
  *  Linux at least), so a Codex installed in one (its standalone installer puts it in `~/.codex`) can't run its
  *  sandboxed commands from there. Throws as `checkPermission` does. */
 export function deniedHolding(p: EmployeePermission, dir: string): string | null {
-  return holding(checked(p).denied, realPath(dir))
+  const { denied, closed } = checked(p)
+  return holding([...denied, ...closed], realPath(dir))
 }
 
 /** The one of `denied` that is or holds `real`, or null. */
@@ -259,12 +291,17 @@ export function mcpServersOff(defined: readonly string[]): Record<string, { enab
  *  Its Bash sandbox reads everything but `denyRead` (where `allowRead` re-opens a folder), and can always write its
  *  working folders (its own, and each `--add-dir` folder: the listed folders and the temp folder), with `denyWrite`
  *  winning over every write allow; its own file tools are held by its permission rules, not the OS, so its `Read`
- *  denies mirror the folders denied by name. Its commands get the network `claudeNetwork` opens. Throws as
- *  `checkPermission` does. */
+ *  denies mirror the folders denied by name. A `denyRead` path inside an `allowRead` folder stays closed (Claude Code's
+ *  docs, settings-reference). Its commands get the network `claudeNetwork` opens.
+ *
+ *  With open reads the read block is off, or its sandbox would hide the home and its checker refuse a command naming a
+ *  path there. Its file tools still read only the working folders: outside them they ask, and nobody answers (2.1.356,
+ *  measured). `commandEnv` is what its commands alone get in their environment then, else null. Throws as `checkPermission` does. */
 export function claudeStart(p: EmployeePermission): {
   settings: Record<string, unknown>
   addDirs: string[]
   env: Record<string, string>
+  commandEnv: Record<string, string> | null
 } {
   const c = checked(p)
   const covered = (denied: string) => c.folders.some((folder) => within(denied, folder.path))
@@ -273,8 +310,13 @@ export function claudeStart(p: EmployeePermission): {
   const mirrored = c.denied.filter((denied) => !opened.some((p) => within(p, denied)))
   const readOnly = readOnlyOf(c.folders)
   const writable = writableOf(c.folders)
-  const sockets = socketRoots().filter((root) => !covered(root))
-  const denyRead = [...(covered(c.home) ? [] : [c.home]), ...sockets, ...c.denied, ...(c.mcpHome ? [c.mcpHome] : [])]
+  const denyRead = [
+    ...(covered(c.home) || c.open !== null ? [] : [c.home]),
+    ...c.sockets,
+    ...c.denied,
+    ...c.closed,
+    ...(c.mcpHome ? [c.mcpHome] : []),
+  ]
   const settings = {
     sandbox: {
       enabled: true,
@@ -287,6 +329,8 @@ export function claudeStart(p: EmployeePermission): {
           c.workspace,
           c.tmpdir,
           ...c.folders.map((folder) => folder.path),
+          ...(c.open !== null && c.sockets.some((root) => within(c.home, root)) ? [c.home] : []),
+          ...(c.open?.reopened ?? []),
           ...(c.programs ? [c.programs] : []),
           // Only those a deny would hide: the rest are read already.
           ...c.programReads.filter((dir) => denyRead.some((denied) => within(dir, denied))),
@@ -297,12 +341,13 @@ export function claudeStart(p: EmployeePermission): {
           ...readOnly,
           ...c.kept.flatMap(denyWrites),
           ...c.held.map((held) => held.path),
+          ...c.closed,
         ],
       },
       network: claudeNetwork(c.network, p.asksHosts === true),
     },
     permissions: {
-      blockReadsOutsideWorkingDirectories: true,
+      blockReadsOutsideWorkingDirectories: c.open === null,
       // Its file tools run as the owner, outside its sandbox: they write only the working folders.
       blockWritesOutsideWorkingDirectories: true,
       deny: [
@@ -310,6 +355,7 @@ export function claudeStart(p: EmployeePermission): {
         ...readOnly.flatMap((folder) => rules("Edit", folder, true)),
         ...[...c.kept, ...c.held].flatMap((kept) => rules("Edit", kept.path, kept.folder)),
         ...mirrored.flatMap((denied) => rules("Read", denied, true)),
+        ...c.closed.flatMap((closed) => [...rules("Read", closed, true), ...rules("Edit", closed, true)]),
         ...(c.mcpHome ? rules("Read", c.mcpHome, true) : []),
         // Both reach the web from Claude Code itself, outside its sandbox.
         "WebFetch",
@@ -341,7 +387,8 @@ export function claudeStart(p: EmployeePermission): {
   // block on, its checker refuses, with nobody to ask, a command naming a path outside them. Claude Code's docs count
   // `--add-dir` toward the block (not an `additionalDirectories` in `--settings`), and with no settings source
   // (`--setting-sources=`) load no skills, commands or agents from such a folder, as the writable listed ones rely on.
-  return { settings, addDirs: [...c.folders.map((folder) => folder.path), c.tmpdir], env }
+  const addDirs = [...c.folders.map((folder) => folder.path), c.tmpdir]
+  return { settings, addDirs, env, commandEnv: c.open?.env ?? null }
 }
 
 /** The `network` of Claude Code's sandbox: none, every host (`*`) and the owner's loopback, or a grant's entries as
@@ -437,7 +484,12 @@ function checked(p: EmployeePermission): Checked {
   const gitRoot = p.gitRoot === null ? null : realPath(p.gitRoot)
   const tmpdir = privateFolder(p.tmpdir, officeHome)
   const fence = fenceFile(p.fence, officeHome)
-  const folders = listedFolders(p, workspace, tmpdir)
+  const hidden = hiddenPaths({ home, officeHome, harnessHomes, denyRead: p.denyRead })
+  const closed = hidden.denied
+  checkNotDenied(workspace, closed)
+  const inClosed = (at: string) => closed.some((root) => within(at, root))
+  // Both harnesses would let a folder listed inside a closed one open it again.
+  const folders = listedFolders(p, workspace, tmpdir).filter((folder) => !inClosed(folder.path))
   if (p.tempRoot !== undefined) {
     const top = realPath(p.tempRoot)
     const near = folders.find((folder) => within(folder.path, top) || within(top, folder.path))
@@ -460,7 +512,8 @@ function checked(p: EmployeePermission): Checked {
     if (outer !== undefined) throw new UnsafeProfile(`the harness can't write ${w} inside the read-only ${outer}`)
   }
   const sensitive = SENSITIVE_HOME_PATHS.map((rel) => realPath(path.join(home, rel)))
-  const byName = [...new Set([officeHome, ...sensitive, ...harnessHomes])]
+  const byName =
+    p.openReads === undefined ? [...new Set([officeHome, ...sensitive, ...harnessHomes])] : hidden.builtin
   const denied = byName.filter((d) => !folders.some((f) => within(d, f.path)))
   const held = heldPaths(folders, writable, [
     { path: officeHome, folder: true },
@@ -471,14 +524,26 @@ function checked(p: EmployeePermission): Checked {
   const programs = p.programs === undefined ? null : programsOf(p.programs, [...writable, ...others], officeHome)
   const sockets = socketRoots()
   const programReads = (p.programReads ?? []).map((dir) =>
-    readFolder(dir, [...writable, ...others], [home, officeHome, ...byName], sockets),
+    readFolder(dir, [...writable, ...others], [home, officeHome, ...byName, ...closed], sockets),
   )
   const readable = [workspace, tmpdir, ...folders.map((f) => f.path), ...(programs === null ? [] : [programs])]
   const mcpHome = p.mcpHome === undefined ? null : mcpFolderOf(p.mcpHome, [...readable, ...programReads])
-  const all = [workspace, tmpdir, fence, home, ...folders.map((f) => f.path), ...denied, ...held.map((h) => h.path)]
+  const listed = folders.map((f) => f.path)
+  const all = [workspace, tmpdir, fence, home, ...listed, ...denied, ...closed, ...held.map((h) => h.path)]
   if (mcpHome !== null) all.push(mcpHome)
   for (const resolved of all) {
     if (PATTERN.test(resolved)) throw new UnsafeProfile(`the harness would read ${resolved} as a pattern`)
+  }
+  const harness = [...(programs === null ? [] : [programs]), pathOf(folders, [...writable, ...others])].join(":")
+  let open: Checked["open"] = null
+  if (p.openReads !== undefined) {
+    const owners = cleanEntries(p.openReads.path.filter((entry) => path.isAbsolute(entry)), [...writable, ...others])
+    const entries = [...new Set([...owners, ...harness.split(":")])]
+    // The commands' alone. The harness runs `git` from its own PATH, and the owner's MCP servers start from its
+    // environment, both outside the sandbox: an `npx` there would run what a command left in a cache it can write.
+    // Claude Code (2.1.356, measured) sets its commands' TMPDIR to /tmp/claude-<uid>, which the socket roots hide.
+    const env = { PATH: entries.join(":"), TMPDIR: tmpdir, ...cacheEnv(home, tmpdir) }
+    open = { reopened: hidden.reopened.filter((dir) => !inClosed(dir)), env }
   }
   return {
     workspace,
@@ -490,11 +555,15 @@ function checked(p: EmployeePermission): Checked {
     folders,
     home,
     denied,
+    closed,
+    open,
+    sockets: sockets.filter((root) => !folders.some((folder) => within(root, folder.path))),
     writableRoots: writable,
     others,
-    kept: keptPaths(workspace, gitRoot, writable),
-    held,
-    path: [...(programs === null ? [] : [programs]), pathOf(folders, [...writable, ...others])].join(":"),
+    // One in a closed folder is closed already; a harness would read it as an exception.
+    kept: keptPaths(workspace, gitRoot, writable).filter((kept) => !inClosed(kept.path)),
+    held: held.filter((kept) => !inClosed(kept.path)),
+    path: harness,
     programs,
     programReads: [...new Set(programReads)],
     mcpHome,
@@ -651,7 +720,7 @@ export function checkCodexInstall(p: EmployeePermission, install: HarnessInstall
 export function checkApart(p: EmployeePermission, dir: string, what: string): string {
   const c = checked(p)
   const real = realPath(dir)
-  const held = holding(c.denied, real)
+  const held = holding([...c.denied, ...c.closed], real)
   if (held !== null) throw new UnsafeProfile(`${what} ${real} lies in ${held}, which the employee's permission denies`)
   const near: [string, string][] = [
     ["the session's folder", c.workspace],

@@ -422,7 +422,7 @@ whose `permissions` keeps the folder read-only can't start it: set `filesystem.w
 use Codex. `opencorp doctor` names them.
 
 Claude Code also refuses a command it can't check before it runs, such as one with a `( )` group or a `$(…)`
-substitution, or one naming a path outside its working folders: the project folder, the listed folders and the
+substitution, or, without [open reads](#open-reads), one naming a path outside its working folders: the project folder, the listed folders and the
 session's own temp folder (`$TMPDIR`: empty at each start, since OpenCorp keeps nothing of its own there, and gone
 with the session). Nobody can approve such a command there. OpenCorp tells Claude Code so, and asks it for plain
 commands, scratch files in the project folder or `$TMPDIR`, and plain steps in place of a command it refused. Your
@@ -471,7 +471,8 @@ folders of tools you run yourself read-only: `~/.cargo` read-only, `~/miniconda3
 
 ### Open reads
 
-With `read: system`, your employee's shell can read your machine and use your tools as you have them set up:
+With `read: system`, your employee's commands can read your machine and use your tools as you have them set up, in the
+shell, Codex and Claude Code:
 
 ```yaml
 permissions:
@@ -481,17 +482,21 @@ permissions:
     deny_read: [~/Documents/private]
 ```
 
-`read: system` and `deny_read` work only on macOS, and not yet in Codex or Claude Code sessions.
+`read: system` and `deny_read` work only on macOS.
 
 - **What stays hidden:** credentials such as `~/.ssh`, shell histories, most of `~/Library`, `~/.opencorp`, Codex's and
   Claude Code's config, and other programs' temp files. Some credentials stay readable, such as `~/.npmrc` and
-  `~/.config/gh`, because `npm` and `gh` need them. A command that names one asks you first, but a script that reads one
-  doesn't.
+  `~/.config/gh`, because `npm` and `gh` need them. In the shell, a command that names one asks you first, but a script that
+  reads one doesn't. Codex and Claude Code never ask.
 - **`~` is your real home**, and they can't write to it. Tool caches go to the session's temp folder instead.
 - **Your `PATH`** comes first, less any folder your employee or someone else may write.
-- **The office's file tools**, side chats and ask threads don't get open reads.
+- **The office's file tools**, side chats and ask threads don't get open reads. Claude Code's own file tools don't
+  either: it reads other files with `cat`.
+- **Codex, Claude Code and your MCP servers** don't get this `PATH` or these caches themselves, only the commands they
+  run, because they run as you, outside the sandbox.
 
-`deny_read` works with either `read`, and also hides its paths from the office's file tools, side chats and ask threads.
+`deny_read` works with either `read`, in the shell, Codex and Claude Code, and also hides its paths from the office's
+file tools, side chats and ask threads.
 It wins over `allow_read` and `allow_write`. To hide a path from every employee, list it under `sandbox` in
 `company.yaml`:
 

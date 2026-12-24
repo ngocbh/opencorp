@@ -119,7 +119,7 @@ export function scrubbedEnv(policy: CallPolicy, route?: Route): Record<string, s
 
 /** Where tools keep their caches when `home` is the owner's, which a call can't write: under `tmpdir`. Corepack alone
  *  keeps the owner's own folder: it would follow XDG_CACHE_HOME and download each package manager again. */
-function cacheEnv(home: string, tmpdir: string): Record<string, string> {
+export function cacheEnv(home: string, tmpdir: string): Record<string, string> {
   const cache = path.join(tmpdir, "cache")
   return {
     XDG_CACHE_HOME: cache,

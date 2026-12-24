@@ -56,7 +56,19 @@ export function writeInstructions(root: string, name: string, text: string): str
   if (name === "" || name.includes("/") || name.includes("\0") || name.startsWith(".")) {
     throw new Error(`an instructions file is named by one path segment; got ${JSON.stringify(name)}`)
   }
-  const file = path.join(root, `${name}.instructions.md`)
+  return writeFresh(path.join(root, `${name}.instructions.md`), text)
+}
+
+/** Writes `env` to `<root>/env.sh` as a shell script that exports it, made as `writeInstructions` makes its file, in the
+ *  same folder, and returns its path. */
+export function writeEnvFile(root: string, env: Readonly<Record<string, string>>): string {
+  const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+  const lines = Object.entries(env).map(([name, value]) => `export ${name}=${quoted(value)}\n`)
+  return writeFresh(path.join(root, "env.sh"), lines.join(""))
+}
+
+/** Writes `text` to a fresh `file`, 0600, never through a link; returns `file`. */
+function writeFresh(file: string, text: string): string {
   fs.rmSync(file, { force: true })
   const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants
   const fd = fs.openSync(file, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)

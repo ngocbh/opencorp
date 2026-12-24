@@ -25,7 +25,7 @@ import type { AskHost } from "../../runtime/sandbox/proxy.ts"
 import { which } from "../../util/env.ts"
 import { killGroup } from "../../util/proc.ts"
 import type { SentImage } from "../harness/user.ts"
-import { claudeInstructions, writeInstructions } from "./instructions.ts"
+import { claudeInstructions, writeEnvFile, writeInstructions } from "./instructions.ts"
 import { mcpAllowRule, mcpServersOf, ownerMcpServers, writeMcpConfig } from "./mcp.ts"
 import { type Msg, StreamJson, isObj, nameOf } from "./stream.ts"
 
@@ -79,6 +79,12 @@ export const PLAIN_COMMANDS =
   "Nobody can approve a command in this session, so any command that can't be checked before it runs is refused. " +
   "Prefer plain commands, without `( )` groups, `$(…)` substitutions or loops, and put scratch files in the working " +
   "folder or `$TMPDIR`. If a command is refused as too complex, split it into plain steps."
+
+/** What a session whose employee has open reads is told of them. */
+export const OPEN_READS =
+  "Bash commands can also read the rest of the machine, all but what is hidden from you (credentials, shell histories, " +
+  "most of `~/Library`, other temp files), and find the owner's own tools on PATH. Your file tools can't: read a file " +
+  "outside the working folders with `cat`. `~` is the owner's home, which you can't write."
 
 /** Milliseconds a host Claude Code asks about waits for its answer: short of the two minutes after which Claude Code
  *  stops a command, so the command fails naming the host instead. */
@@ -261,13 +267,16 @@ function allowing(settings: Record<string, unknown>, rules: readonly string[]): 
 }
 
 /** What a session under employee permission `p` runs: `claude`, with `claudeArgs` of `claudeStart(p)` and the office's
- *  own words for the session (`prompt`, when given), then on its commands (`PLAIN_COMMANDS`, and `ASKED_HOSTS` where
- *  they may ask about hosts, which `asksHosts` says), then the owner's and
+ *  own words for the session (`prompt`, when given), then on its commands (`PLAIN_COMMANDS`, `OPEN_READS` with open
+ *  reads, and `ASKED_HOSTS` where they may ask about hosts, which `asksHosts` says), then the owner's and
  *  the project's instructions when there are any (`claudeInstructions`, from `configDir`, Claude Code's config
  *  folder), written to `opencorp.instructions.md` in `promptDir`, the start's own folder for them, never its temp
  *  folder (private, and out of reach of its commands and file tools, as `promptFolder` checks it; the file 0600), for
  *  `--append-system-prompt-file`; and its environment. The file goes when its folder does, and the process removes it
  *  once Claude Code exits (`instructions`).
+ *
+ *  With open reads, the commands' own environment (`claudeStart`'s `commandEnv`) goes beside it, in a script Claude Code
+ *  runs before each command (`CLAUDE_ENV_FILE`).
  *
  *  The MCP servers `p` allows load from the owner's `.claude.json` (`claudeJson`), each one it defines, started in
  *  the office's empty folder (`mcpCwd`, `startIn`): their definitions go in `opencorp.mcp.json` in `p.mcpHome`
@@ -306,9 +315,13 @@ export function claudeSession(
   const cwd = allowed.length > 0 ? mcpCwd(p) : null
   const found = claudeInstructions({ configDir, workspace: p.workspace, gitRoot: p.gitRoot })
   const hosts = asksHosts ? `${ASKED_HOSTS}\n` : null
-  const parts = [prompt === undefined ? null : `${prompt.trim()}\n`, `${PLAIN_COMMANDS}\n`, hosts, found]
+  const reads = start.commandEnv === null ? null : `${OPEN_READS}\n`
+  const parts = [prompt === undefined ? null : `${prompt.trim()}\n`, `${PLAIN_COMMANDS}\n`, reads, hosts, found]
   const text = parts.filter((t): t is string => t !== null).join("\n")
-  const instructions = writeInstructions(promptFolder(p, promptDir), "opencorp", text)
+  const folder = promptFolder(p, promptDir)
+  const instructions = writeInstructions(folder, "opencorp", text)
+  const env = { ...start.env }
+  if (start.commandEnv !== null) env.CLAUDE_ENV_FILE = writeEnvFile(folder, start.commandEnv)
   let mcp: McpLoad & { missing: string[] } = { file: null, servers: [], missing: [] }
   if (cwd !== null) {
     const picked = mcpServersOf(claudeJson === undefined ? null : ownerMcpServers(claudeJson), allowed, cwd)
@@ -317,7 +330,7 @@ export function claudeSession(
     mcp = { file, servers, missing: picked.missing }
   }
   const args = claudeArgs(start, { ...rest, instructions, asksHosts, mcp })
-  return { command: [claude, ...args], env: start.env, instructions, mcp, asksHosts }
+  return { command: [claude, ...args], env, instructions, mcp, asksHosts }
 }
 
 /** The tools a turn's `system`/`init` line lists beyond `CLAUDE_TOOLS`, and, when its start loaded MCP servers
