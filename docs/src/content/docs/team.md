@@ -271,9 +271,9 @@ employee, such as `fix-bugs r1`.
   connection), a thread pauses with a note saying why, and goes on by itself once that is put right. When its
   connection is removed or holds another login (its endpoint, header names or sign-in changed, or a login was added
   again under its name), the thread can't go on: stop it, and start it again. A paused thread takes no message.
-- When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads whose runs a
-  crash cut off get their slots back first; then the others whose runs go on, then those waiting to start, each
-  oldest first.
+- When the office starts again, a thread goes on where its run stands, or ends as its run ended. Threads that were at
+  work when it stopped or went down get their slots back first; then the others whose runs go on, then those waiting
+  to start, each oldest first.
 - A thread the office went down with three times in a row at the same step, with no call finished in between, fails,
   naming the step. A crash that cut a chat's reply off doesn't count for threads: the chat rests first. Restarts,
   updates and shutdowns don't count.

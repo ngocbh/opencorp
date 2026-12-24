@@ -10,7 +10,7 @@ import { authorization, officeFetch } from "@opencorp/client"
 import { readIdentity } from "@opencorp/client/node"
 import { onTestFinished } from "bun:test"
 import { args } from "../../src/util/proc.ts"
-import { installFakeClaude } from "../../src/testing/fake_claude.ts"
+import { type FakeClaudeScript, installFakeClaude } from "../../src/testing/fake_claude.ts"
 import { FakeLLM } from "../../src/testing/fake_llm.ts"
 import { ownerEnv } from "../../src/testing/office.ts"
 import { OfficePaths } from "../../src/util/home.ts"
@@ -167,17 +167,20 @@ async function stopAll(root: string): Promise<void> {
  *  fake LLM when the current test finishes. `hq` is written as `office/hq.json` (HQ's TCP listener stays off by
  *  default: it is on by default on macOS, where the owner's own office holds its port). `PATH` starts with refusing
  *  stand-ins for the service tools, so no test registers a real service, the fake Codex as `codex`, run with
- *  `codexScript` (an empty one by default), and the fake Claude Code as `claude`. Call inside a test. */
+ *  `codexScript` (an empty one by default), and the fake Claude Code as `claude`, run with `claudeScript`. Call inside a
+ *  test. */
 export async function openOffice({
   hq = { tcp: false },
   device = false,
   onboard = true,
   codexScript,
+  claudeScript = {},
 }: {
   hq?: Record<string, unknown>
   device?: boolean
   onboard?: boolean
   codexScript?: unknown
+  claudeScript?: FakeClaudeScript
 } = {}): Promise<RunningOffice> {
   // Short, for the unix sockets under it (macOS caps their paths at 104 bytes).
   const root = fs.realpathSync(fs.mkdtempSync("/tmp/oc-"))
@@ -224,7 +227,7 @@ export async function openOffice({
   // The fake Claude Code as `claude`, signed in and at the floor, so doctor never finds the owner's own on the
   // inherited PATH; its HOME is its own folder.
   const claudeDir = path.join(root, "claude")
-  const fakeClaude = installFakeClaude(claudeDir, { version: "2.1.325" })
+  const fakeClaude = installFakeClaude(claudeDir, { version: "2.1.325", ...claudeScript })
   script(path.join(tools, "claude"), `exec /usr/bin/env HOME=${q(claudeDir)} ${q(fakeClaude.claude)} "$@"\n`)
   // Only the user may change the Codex and Claude Code the office runs, whatever the umask: it refuses one others
   // could.
