@@ -212,7 +212,10 @@ const MOVES: [what: string, change: (flows: string) => void, named: string, hits
   ["an edit of its file and a removal of another", (flows) => [edit(flows, "deploy"), remove(flows, "old")], "deploy", ["deploy", "old"]],
   ["a move of its file", (flows) => move(flows, "deploy", "launch"), "launch", ["deploy"]],
   ["a move of its file to where another was", (flows) => move(flows, "deploy", "send"), "send", ["deploy", "send"]],
-  ["a move of its file to where a link to it was", (flows) => [move(flows, "deploy", "alias"), remove(flows, "old")], "alias", ["deploy"]],
+  // The same text at another path counts as a move.
+  ["a move of its file to where a link to it was", (flows) => [move(flows, "deploy", "alias"), remove(flows, "old")], "alias", ["deploy", "old"]],
+  ["a move of its file, a new one left at its path", (flows) => [move(flows, "deploy", "launch"), edit(flows, "deploy")], "launch", ["deploy"]],
+  ["an edit of its file and of another", (flows) => [edit(flows, "deploy"), edit(flows, "old")], "deploy", ["deploy", "old"]],
   ["a new link to its file", (flows) => link(flows, "linked", "send"), "linked", ["send"]],
   ["a link to its file where another was", (flows) => link(flows, "send", "deploy"), "send", ["deploy", "send"]],
   ["a link that now leads to another", (flows) => link(flows, "alias", "send"), "alias", ["deploy", "send"]],

@@ -108,7 +108,8 @@ own name for the flow it calls, so a deny rule on a name refuses every flow with
 - **A copy is another file**, and so is a flow that reads the file with `!include`. Add a rule for each.
 - **Change the rule with the file.** When you rename or move the file, change the rule's path in the same commit. A chat
   that started before keeps its own files: when the file at the rule's path is new or has changed since, if only by an
-  edit, the rule also refuses each of them that your latest commit no longer has at the same path, as it may be the one.
+  edit, the rule also refuses each of them that your latest commit no longer has at the same path, or has changed, as it
+  may be the one.
 - **A path that names no file** in your latest commit, or a link that leads nowhere or out of the repo, is an error in
   `opencorp doctor`. Until you fix it, a deny rule with such a path refuses every flow your employee calls and every SOP
   start, as any flow may be the one it means.

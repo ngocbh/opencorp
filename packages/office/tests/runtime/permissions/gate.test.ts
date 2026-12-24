@@ -403,9 +403,9 @@ test("a tool card shows the call as the model made it, why it asks, and the exac
 const DEPLOY = "shared/flows/deploy.yaml"
 const OTHER = "shared/flows/other.yaml"
 /** Where a rule on `DEPLOY` points when the run's commit has the file there. */
-const AT_DEPLOY: RuledPlaces = new Map([[`flow ${DEPLOY}`, { own: DEPLOY, now: DEPLOY, atHead: null }]])
+const AT_DEPLOY: RuledPlaces = new Map([[`flow ${DEPLOY}`, { own: DEPLOY, now: DEPLOY, kept: null }]])
 /** Where it points when its path leads to `own` in the run's commit and to `now` at HEAD. */
-const linked = (own: string, now: string): RuledPlaces => new Map([[`flow ${DEPLOY}`, { own, now, atHead: null }]])
+const linked = (own: string, now: string): RuledPlaces => new Map([[`flow ${DEPLOY}`, { own, now, kept: null }]])
 /** Calls of a flow by the files it runs (undefined: not known), and what a deny rule on `DEPLOY` whose place is in `places`
  *  says of each, or null when it lets it run. */
 const FILE_CASES: [files: ToolCall["files"], places: RuledPlaces | undefined, why: string | null][] = [
@@ -419,10 +419,10 @@ const FILE_CASES: [files: ToolCall["files"], places: RuledPlaces | undefined, wh
   [undefined, AT_DEPLOY, ", which may name this flow, as its file isn't known"],
   // The run's commit has no file of the rule's path: one that HEAD no longer has may be it.
   [
-    { own: [OTHER], steps: [] }, new Map([[`flow ${DEPLOY}`, { own: null, now: null, atHead: new Map([[DEPLOY, "1"]]) }]]),
-    `, which may name ${OTHER}: that file was moved or removed since this session's commit`,
+    { own: [OTHER], steps: [] }, new Map([[`flow ${DEPLOY}`, { own: null, now: null, kept: new Set([DEPLOY]) }]]),
+    `, which may name ${OTHER}: that file was moved, removed or changed since this session's commit`,
   ],
-  [{ own: [OTHER], steps: [] }, new Map([[`flow ${DEPLOY}`, { own: null, now: null, atHead: new Map([[DEPLOY, "1"], [OTHER, "2"]]) }]]), null],
+  [{ own: [OTHER], steps: [] }, new Map([[`flow ${DEPLOY}`, { own: null, now: null, kept: new Set([DEPLOY, OTHER]) }]]), null],
   // The path is a link: to the same file all along, or to another at HEAD than in the run's commit, which has both.
   [{ own: [DRIVE], steps: [OTHER] }, linked(OTHER, OTHER), ` (${OTHER}), which this flow calls`],
   [{ own: [OTHER], steps: [] }, linked(OTHER, DRIVE), ` (${OTHER} at this session's commit)`],

@@ -184,7 +184,7 @@ function fileText(pattern: string, file: string | null, called: boolean, { place
     return called ? ", which may name a flow this flow calls" : ", which may name this flow, as its file isn't known"
   }
   if (file !== place.own && file !== place.now) {
-    return `, which may name ${file}: that file was moved or removed since this session's commit`
+    return `, which may name ${file}: that file was moved, removed or changed since this session's commit`
   }
   // The rule names it by a link, or by another spelling of its path.
   const real = pattern === `flow ${file}` ? "" : ` (${file}${file === place.now ? "" : " at this session's commit"})`

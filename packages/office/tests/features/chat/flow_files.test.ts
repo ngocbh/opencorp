@@ -190,13 +190,18 @@ const sendMoves = (root: string, ship: string) => {
   move(root, SEND, LAUNCH)
   fs.writeFileSync(at(root, "shared/flows/chat.yaml"), chatFlow({ ...USES, ship, send: "./launch" }))
 }
+/** The flows that run a file of the older chat's other than the library: each, changed, may be the file as it was. */
+const CHANGED = ["ship", "send", "release", "other", "deploy", "inline"]
 /** Changes of the company while a chat that started before them goes on, the rule's path after each, and the flows that
- *  chat (`old`) and a new one (`fresh`) are then refused; by default those that run deploy.yaml. */
+ *  chat (`old`) and a new one (`fresh`) are then refused; by default those that run deploy.yaml. Once the rule's file
+ *  moved or changed, a file of the older chat's that HEAD no longer has at its path, or has changed, may be it. */
 const CHANGES: Record<string, { change: (root: string) => void; rule?: string; old?: string[]; fresh?: string[] }> = {
-  "an edit of the file and of the chat's flow": {
+  "an edit of the file alone": { change: (root) => fs.appendFileSync(at(root, DEPLOY), "# edited\n") },
+  "an edit of the file and of others": {
     change: (root) => {
       for (const rel of [DEPLOY, SEND, "shared/flows/chat.yaml"]) fs.appendFileSync(at(root, rel), "# edited\n")
     },
+    old: CHANGED,
   },
   "a rename of the file, and of the rule's path with it": {
     change: (root) => {
@@ -204,6 +209,15 @@ const CHANGES: Record<string, { change: (root: string) => void; rule?: string; o
       fs.writeFileSync(at(root, "shared/flows/chat.yaml"), chatFlow({ ...USES, ship: "./launch" }))
     },
     rule: LAUNCH,
+    old: CHANGED.filter((name) => name !== "send"),
+  },
+  "a move of the file, a new one left at its path, and of the rule's path": {
+    change: (root) => {
+      move(root, DEPLOY, LAUNCH)
+      fs.writeFileSync(at(root, DEPLOY), file("deploy", NOTES.replace("Note a name.", "Note a new name.")))
+    },
+    rule: LAUNCH,
+    fresh: [],
   },
   // A copy is another file, which a rule of its own names.
   "a copy of the file, which the chat's flow imports instead": {
@@ -222,7 +236,7 @@ const CHANGES: Record<string, { change: (root: string) => void; rule?: string; o
       move(root, DEPLOY, SEND)
     },
     rule: SEND,
-    old: ["ship", "send", "release", "other"],
+    old: CHANGED,
   },
   "a link to the file where another flow was, which the rule names": {
     change: (root) => {
@@ -230,7 +244,7 @@ const CHANGES: Record<string, { change: (root: string) => void; rule?: string; o
       fs.symlinkSync("deploy.yaml", at(root, SEND))
     },
     rule: SEND,
-    old: ["ship", "send", "release", "other"],
+    old: CHANGED,
   },
   "a link the rule names that led to another flow and now leads to the file": {
     change: (root) => {
@@ -240,13 +254,12 @@ const CHANGES: Record<string, { change: (root: string) => void; rule?: string; o
     rule: CURRENT,
     old: ["ship", "send", "release", "other"],
   },
-  // A flow of the older chat that is gone from its path may be the file as it was.
   "an edit of the file as another flow is renamed": {
     change: (root) => {
       sendMoves(root, "./deploy")
       fs.appendFileSync(at(root, DEPLOY), "# edited\n")
     },
-    old: ["ship", "send", "release", "other"],
+    old: CHANGED,
   },
 }
 test.each(Object.entries(CHANGES))("after %s the rule refuses the file in a chat that started before and in a new one", async (_what, { change, rule = DEPLOY, old = SHIPS, fresh = SHIPS }) => {
@@ -268,8 +281,11 @@ test("after an office restart a chat's calls are still judged by the files of th
   o.fake.script({ tool_calls: SHIPS.map((name) => ({ name, arguments: { name } })) }, { content: "Again." })
   await o.h.harness.prompt(id, "again")
   await waitFor(() => texts(o.h, id).includes("Again."), { what: "the reply after the restart" })
-  const why = `Not run: a deny rule: flow ${LAUNCH}, which may name ${DEPLOY}: that file was moved or removed since this session's commit.`
-  expect((await toolResults(o.h, id)).slice(-SHIPS.length).map((each) => each.output)).toEqual(SHIPS.map(() => why))
+  const why = (file: string) =>
+    `Not run: a deny rule: flow ${LAUNCH}, which may name ${file}: that file was moved, removed or changed since this session's commit.`
+  // `release` is in the chat's own file, which changed too.
+  const files = [DEPLOY, "shared/flows/chat.yaml"]
+  expect((await toolResults(o.h, id)).slice(-SHIPS.length).map((each) => each.output)).toEqual(files.map(why))
 })
 
 /** Commits after which the rule's path names no file of the company. */

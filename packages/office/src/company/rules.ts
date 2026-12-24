@@ -206,12 +206,13 @@ export function ruledFile(root: string, named: string): string | null {
 
 /** Where a rule on a flow's file points, for the runs of one commit: the file of that commit that its path leads to
  *  there (`own`), and the one at the path it leads to at HEAD (`now`), another when a link changed; null for none.
- *  `atHead` is null while both commits have the same content there. Else it holds HEAD's files with their blob ids: a
- *  file of the run's commit that isn't one of them may be the one the rule means, moved since. */
+ *  `kept` is null while the path leads to the same file with the same content in both. Else it holds the files of the
+ *  run's commit that HEAD has at the same path with the same content: any other may be the one the rule means, moved or
+ *  changed since. */
 export interface RuledPlace {
   readonly own: string | null
   readonly now: string | null
-  readonly atHead: ReadonlyMap<string, string> | null
+  readonly kept: ReadonlySet<string> | null
 }
 /** The places of rules on flow files, by pattern. A rule with none names no file at HEAD. */
 export type RuledPlaces = ReadonlyMap<string, RuledPlace>
@@ -230,13 +231,14 @@ export async function ruledPlaces(
   const blobs = async (of: string) =>
     new Map((await git.listTree(of)).flatMap((e) => (e.type === "file" ? [[e.path, e.blob] as const] : [])))
   const [atHead, inRun] = commit === head ? [null, null] : [await blobs(head), await blobs(commit)]
+  const kept = inRun && new Set([...inRun].flatMap(([file, blob]) => (atHead!.get(file) === blob ? [file] : [])))
   for (const named of ruled) {
     const at = ruledFile(latest, named)
     if (at === null) continue
     const own = ruledFile(pin, named)
     const blob = own === null ? undefined : inRun?.get(own)
-    const same = blob !== undefined && blob === atHead?.get(at)
-    places.set(`flow ${named}`, { own, now: ruledFile(pin, at), atHead: same ? null : atHead })
+    const same = own === at && blob !== undefined && blob === atHead?.get(at)
+    places.set(`flow ${named}`, { own, now: ruledFile(pin, at), kept: same ? null : kept })
   }
   return places
 }
@@ -246,7 +248,7 @@ export async function ruledPlaces(
 export function ruledAt(place: RuledPlace | undefined, files: readonly (string | null)[]): number {
   return files.findIndex((file) =>
     place === undefined || file === null || file === place.own || file === place.now
-    || (place.atHead !== null && !place.atHead.has(file)))
+    || (place.kept !== null && !place.kept.has(file)))
 }
 
 /** Whether tool rule `pattern` could match a call of which only `words` are known: whether it matches them once each
