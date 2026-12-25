@@ -9,7 +9,8 @@
  * its sandbox, the company's and the toolbox's by their own checks, the harness instruments by the employee's
  * permission. Starting a Codex or Claude Code session asks, only in `ask` mode, and so does the `github` tool in each
  * mode when it names a repository, as it reads with the owner's account. A change or a push of that tool asks in each
- * mode whatever an allow rule says, its card saying what it acts on (`changesGithub`). Memory tools run. A tool
+ * mode whatever an allow rule says, its card saying what it acts on (`changesGithub`); in `auto`, not one the session's
+ * person asked for in their own message, as Auto's check judges it (`unlessAsked`). Memory tools run. A tool
  * module's or an MCP server's tool, which no reader can judge, goes to Auto's check in `auto`, asks in `default` and
  * `ask`, and is refused in `dontAsk` unless an allow rule covers it.
  *
@@ -78,11 +79,12 @@ export interface CallPolicy {
 }
 
 /** Run the call (`note` says why, for the run log), refuse it (the model reads `reason`), hold it on a card (`reason`
- *  says why; `rules` are what "don't ask again" may add), or hold it for Auto's check on `input`. */
+ *  says why; `rules` are what "don't ask again" may add; `unlessAsked`, that a person's own message asking for the call
+ *  stands for their Yes), or hold it for Auto's check on `input`. */
 export type CallDecision =
   | { readonly verdict: "run"; readonly note: string | null }
   | { readonly verdict: "refuse"; readonly reason: string }
-  | { readonly verdict: "ask"; readonly reason: string; readonly rules: readonly string[] }
+  | { readonly verdict: "ask"; readonly reason: string; readonly rules: readonly string[]; readonly unlessAsked?: true }
   | { readonly verdict: "check"; readonly input: CheckInput; readonly rules: readonly string[] }
 
 /** The most UTF-8 bytes of a call Auto's check reads: its words and its arguments as JSON. A longer call asks. */
@@ -143,7 +145,10 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
   const own = policy.rules.filter((r) => r.kind === "tool" && toolRuleMatches(r.pattern, words))
   const asked = own.find((r) => r.effect === "ask") ?? (files && ruleOn("ask", files.own, policy)?.rule)
   if (asked) return asks(`an ask rule: ${asked.pattern}`)
-  if (changesGithub(call)) return asks(PUBLISHES)
+  if (changesGithub(call)) {
+    const asked = asks(PUBLISHES)
+    return asked.verdict === "ask" && policy.mode === "auto" ? { ...asked, unlessAsked: true } : asked
+  }
   if (own.some((r) => r.effect === "allow")) return { verdict: "run", note: BY_RULE }
   return row(call, words, policy.mode, asks)
 }

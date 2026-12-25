@@ -124,6 +124,7 @@ import { chatJob, perTurnModel, type RunSpec, runCodeRoot } from "./run_spec.ts"
 import type { ClosedShell } from "./terminal.ts"
 import { ChatApprovals } from "./approvals.ts"
 import { releasedIn, takenIn } from "./gate.ts"
+import { changeLine, ownerWords } from "./owner_words.ts"
 import { HostCards } from "./host_cards.ts"
 import type { Mode, Rule as PolicyRule, Where } from "../../runtime/permissions/policy.ts"
 import { HarnessError, notWaiting, runState, SETTLED, writeState } from "../../runtime/sessions/state.ts"
@@ -1079,9 +1080,21 @@ export class SessionActor implements LiveCalls {
           const github = this.#spec?.github
           if (github === undefined || call.arguments === null || !changesGithub(call)) return null
           return github.describe(call.arguments, signal).then(
-            (target) => ({ target }),
+            (target) => ({ target, everyday: github.everyday(call.arguments!, target) }),
             (error: unknown) => ({ refused: `Not run: ${error instanceof Error ? error.message : "GitHub can't be reached"}.` }),
           )
+        },
+        asked: (target, everyday) => {
+          // In a chat alone: a side chat's messages carry the office's own words, and an SOP's come from its steps.
+          const by = this.#approverNow()
+          const runId = this.#runId
+          if (this.#session().kind !== "main" || by === null || runId === null) return null
+          const cards = ctx.store.listQuestions({ runId, source: "approval" }).flatMap((card) => {
+            if (card.approval?.tool !== "github" || card.approval.target == null || card.answered_by === null) return []
+            const yes = readAnswer(card).answer === "yes"
+            return [{ at: card.updated_at, change: yes ? changeLine(card.approval.target) : null }]
+          })
+          return ownerWords(this.#logOf(runId), by, { change: changeLine(target), risky: !everyday, cards })
         },
         ran: (group, tool, callId) => {
           const spec = this.#spec

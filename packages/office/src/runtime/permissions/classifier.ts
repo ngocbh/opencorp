@@ -1,4 +1,5 @@
-/** Auto's check: runs `flows/classify_command.yaml` on one command and reads its typed verdict. Every failure, a
+/** Auto's check: runs `flows/classify_command.yaml` on one command, or `flows/owner_asked.yaml` on one change on GitHub
+ *  and what its person said, and reads its typed verdict. Every failure, a
  *  timeout and an answer that doesn't fit come back as an `ask` that says so; every check is recorded with what it
  *  spent. */
 import { randomUUID } from "node:crypto"
@@ -9,13 +10,14 @@ import { loadFlow, runFlow } from "@ngocbh/yian"
 import { withWarnings } from "@ngocbh/yian/platform"
 import type { EventHook } from "@ngocbh/yian/run"
 import flowYaml from "./flows/classify_command.yaml" with { type: "file" }
+import askedYaml from "./flows/owner_asked.yaml" with { type: "file" }
 import { embedded } from "../../platform.ts"
 import { makePrivateFolder } from "../../util/private_files.ts"
 import type { Frame } from "../worker/channel.ts"
 import { connectionFields, type Job, parseJob, type WorkerEnv } from "../worker/job.ts"
 import { BaseHandlers, type WorkerHandlers } from "../worker/rpc.ts"
 import type { Worker } from "../worker/spawn.ts"
-import type { CheckInput, Verdict } from "./policy.ts"
+import type { Asked, CheckInput, Verdict } from "./policy.ts"
 
 /** The model connection the host chose (the office's): `llm_config`, which names it, its env, and the store it is saved
  *  in, which alone holds its key. */
@@ -167,11 +169,11 @@ export function inWorker(workers: CheckWorkers, model: () => Promise<CheckModel>
         run_id: runId,
         person: "",
         pin: dir,
-        flow: "classify_command.yaml",
+        flow: flowOf(input).name,
         log: path.join(o.logDir, `${runId}.jsonl`),
         llm_config: connection.llm_config,
         ...connectionFields(connection.store, connection.llm_config),
-        inputs: fieldsOf(input),
+        inputs: { ...fieldsOf(input) },
       })
       const handlers = new ClassifyHandlers()
       const spawning = workers.spawn(job, dir, handlers, { env: { ...connection.env } })
@@ -208,11 +210,10 @@ export async function runClassify(
 ): Promise<{ output: unknown } & Spent> {
   const tally = new Tally()
   try {
-    const { kind, command, profile, cwd, host } = job.inputs
-    if (![kind, command, profile, cwd, host].every((field) => typeof field === "string")) {
-      throw new CheckFailed(COULD_NOT_RUN)
-    }
-    const input = { kind, command, profile, cwd, host } as CheckInput
+    const { kind, command, profile, cwd, host, asked } = job.inputs
+    const fits = [kind, command, profile, cwd, host].every((field) => typeof field === "string")
+    if (!fits || (kind === "github") !== isAsked(asked)) throw new CheckFailed(COULD_NOT_RUN)
+    const input = fieldsOf(job.inputs as unknown as CheckInput)
     const connections = { connections: job.connections ?? false, allowConnections: job.allow_connections } as const
     const options = { env, connections, log: job.log, runId: job.run_id, signal, deadlineMs, spend: tally.add }
     const { output } = await classify(input, job.llm_config ?? {}, options)
@@ -253,7 +254,7 @@ export class Check {
   async judge(input: CheckInput, signal: AbortSignal): Promise<Verdict> {
     signal.throwIfAborted()
     const asked = fieldsOf(input)
-    const key = JSON.stringify([asked.kind, asked.command, asked.profile, asked.cwd, asked.host])
+    const key = JSON.stringify([asked.kind, asked.command, asked.profile, asked.cwd, asked.host, asked.asked])
     const kept = this.#cache.get(key)
     if (kept) {
       const { verdict, reason } = kept
@@ -362,9 +363,32 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
-/** `input`'s five fields alone, whatever else the caller's object holds. */
+/** `input`'s own fields alone, whatever else the caller's object holds. */
 function fieldsOf(input: CheckInput): CheckInput {
-  return { kind: input.kind, command: input.command, profile: input.profile, cwd: input.cwd, host: input.host }
+  const { kind, command, profile, cwd, host, asked } = input
+  if (asked === undefined) return { kind, command, profile, cwd, host }
+  return { kind, command, profile, cwd, host, asked: { risky: asked.risky, said: [...asked.said], done: [...asked.done] } }
+}
+
+/** Whether `value` is what a person said, as the check of a change on GitHub needs it. */
+function isAsked(value: unknown): value is Asked {
+  const asked = value as Partial<Asked> | null | undefined
+  const texts = (list: unknown) => Array.isArray(list) && list.every((text) => typeof text === "string")
+  return typeof asked === "object" && asked !== null && typeof asked.risky === "boolean" && texts(asked.said) && texts(asked.done)
+}
+
+/** The flow that judges `input`, and its inputs, each text from outside escaped. */
+function flowOf({ kind, command, profile, cwd, host, asked }: CheckInput) {
+  if (asked === undefined) {
+    const data = { kind, command: escapeData(command), profile, cwd: escapeData(cwd), host: escapeData(host) }
+    return { name: "classify_command.yaml", yaml: flowYaml, data }
+  }
+  const { risky, said, done } = asked
+  const data = {
+    said: escapeData(JSON.stringify(said, null, 1)), done: escapeData(done.length === 0 ? "none" : done.join("\n")),
+    change: escapeData(command), risky,
+  }
+  return { name: "owner_asked.yaml", yaml: askedYaml, data }
 }
 
 /** The flow's output as a verdict, its other fields dropped; null when it isn't one. */
@@ -436,8 +460,8 @@ function isUsage(usage: unknown): boolean {
 
 /**
  * Runs the flow once on `input` with `llmConfig` on `connections`, in `env` with `CLASSIFY_LIMITS` on top, its run log
- * at `log` under `runId`; `spend` hears each model call's model and usage as it finishes. `cwd`, `host` and `command`
- * reach the prompt escaped. Rejects with `CheckFailed` on any failure or past `deadlineMs`, and with `signal`'s reason
+ * at `log` under `runId`; `spend` hears each model call's model and usage as it finishes. What comes from outside
+ * reaches the prompt escaped (`flowOf`). Rejects with `CheckFailed` on any failure or past `deadlineMs`, and with `signal`'s reason
  * once it aborts.
  */
 async function classify(
@@ -475,16 +499,10 @@ async function classify(
   const warned = (message: string, type: string | undefined) => {
     if (!/^Model .* is not in the known model list/s.test(message)) process.emitWarning(message, type)
   }
-  const data = {
-    kind: input.kind,
-    command: escapeData(input.command),
-    profile: input.profile,
-    cwd: escapeData(input.cwd),
-    host: escapeData(input.host),
-  }
+  const { name, yaml, data } = flowOf(input)
   try {
-    const flow = await loadFlow(embedded(flowYaml).toString("utf8"), {
-      sourceLabel: "runtime/permissions/flows/classify_command.yaml",
+    const flow = await loadFlow(embedded(yaml).toString("utf8"), {
+      sourceLabel: `runtime/permissions/flows/${name}`,
       env,
     })
     const result = await withWarnings(warned, () =>

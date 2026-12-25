@@ -1,10 +1,10 @@
 ---
 title: "Give an employee GitHub"
-description: "Let an employee work on GitHub with your account, asking you before each change, or let each employee work on GitHub as itself, through its own GitHub MCP server, merging only the pull requests you approve, and run the SOP that takes an issue to a pull request."
+description: "Let an employee work on GitHub with your account, asking you before a change you didn't ask for, or let each employee work on GitHub as itself, through its own GitHub MCP server, merging only the pull requests you approve, and run the SOP that takes an issue to a pull request."
 ---
 
-An employee can work on GitHub with your account, through OpenCorp's own tool, which asks you before each change. Or
-give it an account of its own:
+An employee can work on GitHub with your account, through OpenCorp's own tool, which asks you before a change you
+didn't ask for. Or give it an account of its own:
 
 ## Let an employee use your account
 
@@ -16,7 +16,7 @@ tools: [yian, github]
 
 Your employee then has a `github` tool in their chats that start after the commit. It reads issues, pull requests,
 comments, code, commits and check results. It also pushes commits and changes whatever your account can change in a
-repository, from a comment to a merge, a force push or the settings, each only once you say Yes.
+repository, from a comment to a merge, a force push or the settings, when you ask for it or say Yes to its card.
 
 - **Sign in once.** The office uses the sign-in of the [GitHub CLI](https://cli.github.com/) on its machine: install
   `gh`, run `gh auth login`, then `opencorp restart`. `opencorp doctor` says who acts as you and whether it works.
@@ -24,7 +24,7 @@ repository, from a comment to a merge, a force push or the settings, each only o
   employee, their terminal, Codex or Claude Code.
 - **The folder's repository.** Your employee reads the repository that the folder's `origin` names on github.com. When
   they name a repository, a card asks you first.
-- **A card for each change.** It names the action and the repository, such as `Merge pull request #7`, and what is sent.
+- **Its card.** It names the action and the repository, such as `Merge pull request #7`, and what is sent.
   For a push it names the branch, whether it's the default one, the commits, and whether the push drops commits the
   branch has now. Your Yes covers that one change: if the branch moves meanwhile, nothing is pushed. An allow rule
   doesn't skip the card, and in `dontAsk` changes are refused.
@@ -36,6 +36,25 @@ repository, from a comment to a merge, a force push or the settings, each only o
   credential, such as adding a runner. An SOP's own steps can't make a change either, only its agents, with a card.
 - **Main flow.** The tool shows only if the employee's main flow grants it. If your company's `shared/flows/chat.yaml`
   has no `github` in its agent's `tools`, add it; the company's lint warns when it's missing.
+
+### When it asks you
+
+In a chat in `auto`, asking for a change is your Yes to it. [Auto's check](/instruments/#the-mode) reads your own
+messages and the exact change, and a card asks you unless you asked for it:
+
+| Change | Runs with no card when |
+|---|---|
+| A push to a branch other than the default one, a new pull request, or a comment, on the folder's repository | You asked for it: "fix this and open a pull request" covers the push too |
+| Anything else: a push to the default branch, a force push, a delete, a merge, a review, a setting, another repository | You named the action and what it acts on: "merge #7", "force-push `fix-login`" |
+
+- **What doesn't count.** "Fix this bug" asks for no pull request, and "clean up the repo" names nothing. Nor does what
+  your employee, another person or an issue says, or a "yes" to your employee's question: only what you write as a
+  message.
+- **Once each.** "Merge #7" covers one merge. What you said before you pressed Esc, or said No to a change, no longer
+  counts.
+- **When it's unsure, it asks.** The check is a model's judgment, so it can be wrong. To see every change first, use
+  `default` or `ask`, or add an ask rule for `host github`, which asks before reads too.
+- **Side chats and SOPs** ask before every change.
 
 ## Give an employee its own account
 

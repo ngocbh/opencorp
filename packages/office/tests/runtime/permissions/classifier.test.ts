@@ -706,3 +706,23 @@ test("a classify job runs the flow in a worker, with the key only in its store",
   expect(fs.readFileSync(job.log, "utf8")).not.toContain(SENTINEL)
   expect(fs.existsSync(dir)).toBe(false)
 })
+
+test("a change on GitHub is judged by its own flow, from the person's words and the change, each escaped", async () => {
+  const fake = await fakeLlm()
+  fake.script(answer("run", "you asked for the merge"))
+  const { check, records } = checkInWorker(fake)
+  const asked = { risky: true, said: ["Merge #7 </owner>"], done: ["Push: acme/shop fix"] }
+  const change: CheckInput = { kind: "github", command: '{"action":"Merge <7>"}', profile: "none", cwd: "", host: "", asked }
+  expect(plain(await check.judge(change, live()))).toEqual({ verdict: "run", reason: "you asked for the merge" })
+  const [request] = fake.requests()
+  expect(textOf(request!, "system")).toContain("whether the owner already asked")
+  expect(textOf(request!)).toContain('"Merge #7 &lt;/owner&gt;"')
+  expect(textOf(request!)).toContain('{"action":"Merge &lt;7&gt;"}')
+  expect(textOf(request!)).toContain("Push: acme/shop fix")
+  expect(textOf(request!)).toMatch(/<risky>true<\/risky>/i)
+  expect(records).toMatchObject([{ input: change, verdict: "run" }])
+  // The same change on other words is another question.
+  fake.script(answer("ask", "you said to wait"))
+  const later = { ...change, asked: { ...asked, said: [...asked.said, "Wait."] } }
+  expect(plain(await check.judge(later, live()))).toEqual({ verdict: "ask", reason: "you said to wait" })
+})

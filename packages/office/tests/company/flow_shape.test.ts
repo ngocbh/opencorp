@@ -60,6 +60,7 @@ const SHIPPED: [root: string, flow: string][] = [
   [SRC, "features/setup/flows/init.yaml"],
   [SRC, "models/flows/check_model.yaml"],
   [SRC, "runtime/permissions/flows/classify_command.yaml"],
+  [SRC, "runtime/permissions/flows/owner_asked.yaml"],
 ]
 
 test("the audits below read every flow file the office ships", () => {
