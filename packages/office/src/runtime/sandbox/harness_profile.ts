@@ -10,7 +10,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { type HostGrant, codexDomains, showRule } from "../../util/hosts.ts"
 import { MCP_CWD } from "./harness_temp.ts"
-import { hiddenPaths, socketRoots } from "./hidden.ts"
+import { boundSockets, hiddenPaths, socketRoots } from "./hidden.ts"
 import {
   binsOf, checkReached, cleanEntries, HARNESS_CONFIG, heldPaths, type Kept, keptPaths, type Listed, listedFolders,
   openToOthers, readOnlyOf, writableOf,
@@ -54,9 +54,9 @@ export interface EmployeePermission {
    *  as given. */
   folders: readonly { path: string; access: "read" | "write" }[]
   /** Set when `filesystem.read` is `system`: commands read the whole machine but the hidden paths (`hiddenPaths`), and
-   *  get the owner's `path` first on their PATH. macOS only: Codex can't re-open a folder inside a denied one on Linux. */
+   *  get the owner's `path` first on their PATH. */
   openReads?: { path: readonly string[] }
-  /** The company's and the person's `deny_read`, as written: closed whatever is listed. macOS only. */
+  /** The company's and the person's `deny_read`, as written: closed whatever is listed. */
   denyRead?: readonly string[]
   /** The owner's MCP servers the person may use, by name (`permissions.mcp_servers`, plain names only): each runs
    *  as the owner, outside this permission. Every other server stays off. */
@@ -113,7 +113,7 @@ interface Checked {
   fence: string
   folders: Listed[]
   home: string
-  /** `<OPENCORP_HOME>`, the home's credential folders (with open reads, the built-in hidden list) and the harnesses'
+  /** `<OPENCORP_HOME>`, the home's credential folders (with open reads, the built-in hidden list and `boundSockets`) and the harnesses'
    *  own config folders, less any a listed folder covers: denied by name. */
   denied: string[]
   /** `denyRead`, resolved: closed to reads and writes. */
@@ -513,7 +513,9 @@ function checked(p: EmployeePermission): Checked {
   }
   const sensitive = SENSITIVE_HOME_PATHS.map((rel) => realPath(path.join(home, rel)))
   const byName =
-    p.openReads === undefined ? [...new Set([officeHome, ...sensitive, ...harnessHomes])] : hidden.builtin
+    p.openReads === undefined
+      ? [...new Set([officeHome, ...sensitive, ...harnessHomes])]
+      : [...new Set([...hidden.builtin, ...boundSockets().filter((at) => ![workspace, tmpdir].some((d) => within(at, d)))])]
   const denied = byName.filter((d) => !folders.some((f) => within(d, f.path)))
   const held = heldPaths(folders, writable, [
     { path: officeHome, folder: true },

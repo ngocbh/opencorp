@@ -132,7 +132,7 @@ export function sandboxAvailable(): boolean {
     const policy = new SandboxPolicy({ workspace: ws, writable: false, network: false, tmpdir: tmp })
     // No canary: the probe only asks whether a profile applies at all.
     const [file, ...args] = command(policy, ["/bin/sh", "-c", "exit 0"])
-    const filter = filterInput()
+    const filter = filterInput(policy)
     let result: SpawnSyncReturns<string>
     try {
       const stdio: StdioOptions = ["ignore", "pipe", "pipe", ...(filter === undefined ? [] : [filter])]

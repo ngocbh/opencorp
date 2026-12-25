@@ -247,7 +247,7 @@ test("with no permissions the folder is read-only and offline, and a path that i
   }
 })
 
-test("a person's open reads and the company's and their own deny_read reach their harness on macOS alone, and elsewhere the log says so", () => {
+test("a person's open reads and the company's and their own deny_read reach their harness on macOS and Linux, and elsewhere the log says so", () => {
   const { home, officeHome, ws, tmp, fence, notes } = layout()
   const files = {
     "company.yaml": { name: "test-corp", ceo: "ngocbh", sandbox: { deny_read: ["~/a"] } },
@@ -257,10 +257,11 @@ test("a person's open reads and the company's and their own deny_read reach thei
   const on = (platform: NodeJS.Platform) =>
     employeePermission(repo, { person: "minh", cwd: ws }, { gitRoot: ws, tmpdir: tmp, fence },
       { home, officeHome, guards: { home, path: ["/opt/tools/bin"] }, platform }, (line) => notes.push(line))
-  const mac = on("darwin")
-  expect([mac.openReads, mac.denyRead]).toEqual([{ path: ["/opt/tools/bin"] }, ["~/a", "~/b"]])
+  for (const held of [on("darwin"), on("linux")]) {
+    expect([held.openReads, held.denyRead]).toEqual([{ path: ["/opt/tools/bin"] }, ["~/a", "~/b"]])
+  }
   expect(notes).toEqual([])
-  const linux = on("linux")
-  expect([linux.openReads, linux.denyRead]).toEqual([undefined, undefined])
-  expect(notes).toEqual(["filesystem.read: system and deny_read aren't applied on this platform, only on macOS"])
+  const other = on("freebsd")
+  expect([other.openReads, other.denyRead]).toEqual([undefined, undefined])
+  expect(notes).toEqual(["filesystem.read: system and deny_read aren't applied on this platform, only on macOS and Linux"])
 })

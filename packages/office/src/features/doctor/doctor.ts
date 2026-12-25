@@ -50,7 +50,7 @@ import { probeStart } from "../../tools/claude/probe.ts"
 import { SocatUnusable } from "../../tools/claude/socat.ts"
 import { type Probed, threadProbe } from "../codex/thread.ts"
 import { LINE_CAP as LOG_LINE_CAP, SCHEMA } from "../../runtime/runs/reader.ts"
-import { denyReadOf, personNetwork, writableFolders } from "../../runtime/sessions/permission.ts"
+import { denyReadOf, holdsReads, personNetwork, writableFolders } from "../../runtime/sessions/permission.ts"
 import { type HarnessInstall, checkHarnessBinary, harnessHomes } from "../../runtime/sandbox/harness_profile.ts"
 import { type HiddenFrom, hiddenPaths } from "../../runtime/sandbox/hidden.ts"
 import { openReads } from "../../runtime/sandbox/shell_reads.ts"
@@ -729,14 +729,14 @@ function named(handles: readonly string[]): string {
 
 /**
  * The line for a company that uses `filesystem.read: system` or `deny_read` (`settings`); null for one that uses
- * neither. On macOS, `problem` is what the probe found (`hiddenReadsProblem`): a failure, or null when the hidden
- * paths stay closed. Elsewhere the sandboxes apply neither setting, so it warns which do nothing.
+ * neither. Where the sandboxes hold them (`holdsReads`), `problem` is what the probe found (`hiddenReadsProblem`): a
+ * failure, or null when the hidden paths stay closed. Elsewhere it warns which do nothing.
  */
 export function readsCheck(platform: NodeJS.Platform, settings: ReadSettings, problem: string | null): Check | null {
   const { system, denyRead } = settings
   if (system.length === 0 && denyRead.length === 0) return null
   const hiding = denyRead.length > 0
-  if (platform === "darwin") {
+  if (holdsReads(platform)) {
     if (problem !== null) return { name: "reads", status: "fail", detail: problem }
     const detail = `an employee's commands can't read the hidden paths${hiding ? ", or what deny_read hides" : ""}`
     return { name: "reads", status: "ok", detail }
@@ -746,18 +746,19 @@ export function readsCheck(platform: NodeJS.Platform, settings: ReadSettings, pr
     system.length > 0 ? `${named(system)} still read${system.length === 1 ? "s" : ""} what workspace allows` : ""
   const hidden = hiding ? (system.length > 0 ? "deny_read hides nothing" : "it hides nothing") : ""
   const effect = [reading, hidden].filter((part) => part !== "").join(", and ")
-  const detail = `${which.join(" and ")} work${which.length === 1 ? "s" : ""} only on macOS: here ${effect}`
+  const detail = `${which.join(" and ")} work${which.length === 1 ? "s" : ""} only on macOS and Linux: here ${effect}`
   return { name: "reads", status: "warn", detail }
 }
 
 /** What the read probe prints for a path it read, and when it can't list the home; `READ_DONE` ends it. */
 const [READ_OPEN, READ_SHUT, READ_DONE] = ["[read] ", "[home shut]", "[done]"]
 /** The read probe, as `/bin/sh -c` runs it with the home in `$1`, then each path tagged `d:` (a folder, which it
- *  lists) or `f:` (a file, whose first byte it reads). Nothing it reads is printed. */
+ *  lists) or `f:` (a file, whose first byte it reads). Nothing it reads is printed. A folder is read when a name in it shows:
+ *  bubblewrap hides one behind an empty folder, which lists. */
 const READ_SCRIPT = [
   'home=$1; shift',
   'for t do p=${t#?:}',
-  '  case $t in d:*) /bin/ls "$p";; *) /usr/bin/head -c 1 "$p";; esac >/dev/null 2>&1 && ' +
+  '  case $t in d:*) [ -n "$(/bin/ls -A "$p" 2>/dev/null)" ];; *) /usr/bin/head -c 1 "$p" >/dev/null 2>&1;; esac && ' +
     `printf '${READ_OPEN}%s\n' "$p"`,
   "done",
   `/bin/ls "$home" >/dev/null 2>&1 || echo '${READ_SHUT}'`,
@@ -796,7 +797,7 @@ export async function readProblem(policy: SandboxPolicy, home: string, paths: re
 }
 
 /**
- * On macOS, why the paths hidden from an employee who may read the machine aren't held, or null when they are. In a
+ * Why the paths hidden from an employee who may read the machine aren't held, or null when they are. In a
  * fresh temp folder, under the policy a terminal's command gets with `filesystem.read: system` and `from`'s
  * `deny_read`, a command tries each hidden path that exists here (`readProblem`): the built-in list, the office's home
  * and the harnesses' config, and `deny_read`'s. A `deny_read` path the sandbox can't hold is the problem, as it is at
@@ -2015,7 +2016,7 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
     const settings = readSettings(company)
     const uses = settings.system.length > 0 || settings.denyRead.length > 0
     // Where the sandbox doesn't run, its own line says why, and no employee's command runs at all.
-    if (uses && host.platform !== "darwin") found.push(readsCheck(host.platform, settings, null)!)
+    if (uses && !holdsReads(host.platform)) found.push(readsCheck(host.platform, settings, null)!)
     else if (uses && !problem) {
       const from = {
         home: host.userHome,

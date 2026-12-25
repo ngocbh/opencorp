@@ -61,7 +61,7 @@ import { type ShellFolders, shellFolders } from "../../runtime/sandbox/shell_fol
 import { openReads } from "../../runtime/sandbox/shell_reads.ts"
 import type { HostAnswer, HostWait, Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
 import {
-  denyReadOf, listedFolders, othersWritable, personNetwork, READS_NOT_APPLIED,
+  denyReadOf, holdsReads, listedFolders, othersWritable, personNetwork, READS_NOT_APPLIED,
 } from "../../runtime/sessions/permission.ts"
 import {
   DuplicateKey,
@@ -1064,7 +1064,7 @@ export class ChatHarness implements SessionHarness {
    *  anything is written: 422 `unsafe_workspace` when it hides the folder, 422 `lint_failed` as `#hidden` does. The
    *  session's spec checks both again, and says so where neither is applied. */
   #checkDenied(repo: CompanyRepo, handle: string, cwd: string): void {
-    if (this.#platform !== "darwin") return
+    if (!holdsReads(this.#platform)) return
     const home = this.office.guards.home ?? os.homedir()
     const hidden = this.#hidden({ home, system: false, denyRead: denyReadOf(repo, handle) }, this.log)
     try {
@@ -1075,15 +1075,15 @@ export class ChatHarness implements SessionHarness {
     }
   }
 
-  /** What `reach` hides, resolved; null when it neither opens nor hides anything, and where the sandbox can't yet (only
-   *  macOS's can), which `log` hears. Throws 422 `lint_failed` for a `deny_read` path the sandbox can't hold, so no
+  /** What `reach` hides, resolved; null when it neither opens nor hides anything, and where the sandbox can't
+   *  (`holdsReads`), which `log` hears. Throws 422 `lint_failed` for a `deny_read` path the sandbox can't hold, so no
    *  session starts with it open; `log` gets the path. */
   #hidden(
     { home, system, denyRead }: Pick<Reach, "home" | "system" | "denyRead">,
     log: (line: string) => void,
   ): Hidden | null {
     if (!system && denyRead.length === 0) return null
-    if (this.#platform !== "darwin") {
+    if (!holdsReads(this.#platform)) {
       log(READS_NOT_APPLIED)
       return null
     }

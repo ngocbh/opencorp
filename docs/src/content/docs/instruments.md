@@ -482,8 +482,7 @@ permissions:
     deny_read: [~/Documents/private]
 ```
 
-`read: system` and `deny_read` work only on macOS. `opencorp doctor` checks there that the hidden paths stay closed,
-and warns on Linux that neither is applied.
+`opencorp doctor` checks that the hidden paths stay closed.
 
 - **What stays hidden:** credentials such as `~/.ssh`, shell histories, most of `~/Library`, `~/.opencorp`, Codex's and
   Claude Code's config, and other programs' temp files. Some credentials stay readable, such as `~/.npmrc` and
@@ -495,6 +494,19 @@ and warns on Linux that neither is applied.
   either: it reads other files with `cat`.
 - **Codex, Claude Code and your MCP servers** don't get this `PATH` or these caches themselves, only the commands they
   run, because they run as you, outside the sandbox.
+
+On Linux, a few things differ:
+
+- **Unix sockets.** In the shell, commands can't make a Unix socket with `read: system`, so they can't reach yours
+  (Docker's, a password manager's). Programs that need one of their own fail. Codex allows Unix sockets, so the office
+  hides those open when the session starts. One a program opens later in your home, outside a hidden folder, can be
+  reached.
+- **Files saved while a command runs.** If you save a new copy of a hidden file, a Codex or Claude Code command that is
+  already running may read it, and so may the shell when the file is a `deny_read` path in the project or in a listed
+  folder. The next command can't.
+- **Settings at the top of your home**, such as `~/.gitconfig`: when you save a new copy, a shell that is already open
+  no longer sees the file until it restarts.
+- **Around a `deny_read` path in the project**, the folders that hold it can't be renamed.
 
 `deny_read` works with either `read`, in the shell, Codex and Claude Code, and also hides its paths from the office's
 file tools, side chats and ask threads.
@@ -595,8 +607,8 @@ GitHub's server.
   where a Linux kernel can't load that filter ([Check and run](/check-and-run/)). The sandbox still holds every
   command to your employee's permission.
 - **Unix sockets.** Claude Code's commands can't see `/tmp`, `/run` or `/dev/shm` (nor `/var/folders` on macOS),
-  where the sockets of your tmux, ssh-agent and desktop session live. Whether its Linux sandbox also blocks
-  connecting to a socket elsewhere is unchecked.
+  where the sockets of your tmux, ssh-agent and desktop session live. On Linux its sandbox also stops a command from
+  making a Unix socket at all, where it can load its filter. Codex's doesn't ([Open reads](#open-reads)).
 - **The network.** On, Codex's commands get your machine's network: services on localhost and abstract Unix sockets,
   which can act as you, your LAN, and a cloud machine's metadata endpoint. Claude Code's reach every host through its
   proxy, your LAN included, and on macOS every service on localhost. With a [list of hosts](#the-shells-network) both

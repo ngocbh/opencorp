@@ -859,15 +859,11 @@ function listedKey(p: string): string {
 }
 
 /** What a person may read, and what is hidden from them (`filesystem.read`, and `deny_read` here and in
- *  `company.yaml`): each `deny_read` path is one the sandboxes can hold (`denyReadProblem`). Warnings: open reads with
- *  an every-host network, and each setting that Linux's sandboxes don't enforce yet. */
+ *  `company.yaml`): each `deny_read` path is one the sandboxes can hold (`denyReadProblem`). A warning: open reads
+ *  with an every-host network. */
 function* checkReads(repo: CompanyRepo): Iterable<RepoIssue> {
   const company = repo.company?.sandbox?.deny_read ?? []
   for (const why of denyReadProblems(company)) yield repoIssue("company.yaml", "company.deny_read_invalid", why)
-  if (company.length > 0) {
-    yield repoIssue("company.yaml", "company.not_enforced", "sandbox.deny_read works only on macOS: on Linux it hides"
-      + " nothing yet", "warning")
-  }
   for (const [handle, person] of sorted(repo.people)) {
     const file = personPath(handle)
     const { read, deny_read = [] } = person.permissions?.filesystem ?? {}
@@ -876,14 +872,6 @@ function* checkReads(repo: CompanyRepo): Iterable<RepoIssue> {
       yield repoIssue(file, "person.open_reads_any_host", `read: system with network: true lets @${handle} send anything`
         + " they can read, all of your machine but the hidden paths, to any host; list the hosts they need instead",
         "warning")
-    }
-    if (read === "system") {
-      yield repoIssue(file, "person.not_enforced", "filesystem.read: system works only on macOS: on Linux"
-        + ` @${handle} still reads what workspace allows`, "warning")
-    }
-    if (deny_read.length > 0) {
-      yield repoIssue(file, "person.not_enforced", "filesystem.deny_read works only on macOS: on Linux it hides"
-        + ` nothing from @${handle} yet`, "warning")
     }
   }
 }

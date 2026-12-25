@@ -1380,22 +1380,6 @@ test("open reads with an every-host network are a warning, and a host list's are
   expect(await at(true, "workspace")).toEqual([])
 })
 
-test("a read setting that isn't enforced everywhere yet is a warning saying where", async () => {
-  const root = makeCompany({
-    "company.yaml": { name: "test-corp", ceo: "ngocbh", sandbox: { deny_read: ["~/a"] } },
-    "people/minh/person.yaml": person("minh", { permissions: { filesystem: { read: "system", deny_read: ["~/b"] } } }),
-  })
-  const found = (await lint(loadRepo(root))).filter((i) => i.code.endsWith("not_enforced"))
-  expect(found.map((i) => [i.code, i.path, i.message, i.severity])).toEqual([
-    ["company.not_enforced", "company.yaml",
-      "sandbox.deny_read works only on macOS: on Linux it hides nothing yet", "warning"],
-    ["person.not_enforced", "people/minh/person.yaml",
-      "filesystem.read: system works only on macOS: on Linux @minh still reads what workspace allows", "warning"],
-    ["person.not_enforced", "people/minh/person.yaml",
-      "filesystem.deny_read works only on macOS: on Linux it hides nothing from @minh yet", "warning"],
-  ])
-})
-
 // SOPs
 
 test("an SOP entry with the removed gate fails to load, saying so", async () => {

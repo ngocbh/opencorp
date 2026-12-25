@@ -32,7 +32,13 @@ export function denyReadOf(repo: Pick<CompanyRepo, "people" | "company">, handle
 }
 
 /** What the log hears where `filesystem.read: system` or `deny_read` is set and the sandboxes don't hold it. */
-export const READS_NOT_APPLIED = "filesystem.read: system and deny_read aren't applied on this platform, only on macOS"
+export const READS_NOT_APPLIED =
+  "filesystem.read: system and deny_read aren't applied on this platform, only on macOS and Linux"
+
+/** Whether the sandboxes on `platform` hold `filesystem.read: system` and `deny_read`. */
+export function holdsReads(platform: string): boolean {
+  return platform === "darwin" || platform.startsWith("linux")
+}
 
 /** What else others may write, beside other people's writable folders in the session's own commit: the company at
  *  other commits the office runs (its head), and the folders of live sessions. */
@@ -43,7 +49,7 @@ export interface Others {
 
 /** The permission of `session`'s person in `repo` for one harness thread in the session's folder: read-only, offline
  *  and with no MCP server when they have no `permissions` (or aren't in `repo`), their folders as `listedFolders`
- *  gives them, their open reads and what is hidden from them on macOS (elsewhere neither, which `note` hears), and the
+ *  gives them, their open reads and what is hidden from them (`holdsReads`; elsewhere neither, which `note` hears), and the
  *  MCP servers they may use (`allowedMcp`: allowed in `repo` and in `others.repos`).
  *  What others may write stays off the harness PATH: every other person's writable folders in `repo`, everyone's in
  *  `others.repos` (this person's too, since a session of theirs started there may write them), and
@@ -59,7 +65,7 @@ export function employeePermission(
   const policy = repo.people.get(session.person)?.permissions ?? null
   const denyRead = denyReadOf(repo, session.person)
   const system = policy?.filesystem.read === "system"
-  const held = (office.platform ?? process.platform) === "darwin"
+  const held = holdsReads(office.platform ?? process.platform)
   if (!held && (system || denyRead.length > 0)) note(READS_NOT_APPLIED)
   return {
     workspace: session.cwd,

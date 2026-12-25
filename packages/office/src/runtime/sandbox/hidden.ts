@@ -6,8 +6,8 @@ import { realPath, UnsafeProfile, within } from "./policy.ts"
 
 /** Where the owner's own Unix sockets and temp files live: tmux's, ssh-agent's, D-Bus's (`/run/user/<uid>`), other
  *  Claude Code sessions' inboxes. Claude Code's Bash sandbox reads everything but `denyRead`, and on Linux the seccomp
- *  filter that blocks a Unix socket is optional (no setting requires it, doctor can't see it without a model call, and
- *  whether it is in place is unverified with a real Claude Code), so a command that can read a socket there can
+ *  filter that blocks a Unix socket is optional (2.1.358 has it in place on arm64, measured, but no setting requires it
+ *  and doctor can't see it without a model call), so a command that can read a socket there can
  *  connect to it and act as the owner. So they
  *  are all denied, but what a listed folder covers; the session's folder and temp folder (`allowRead`) are re-opened
  *  inside them. macOS's per-user temp folders are under `/var/folders`.
@@ -28,6 +28,40 @@ export const SOCKET_ROOTS: readonly string[] = [
 /** The `SOCKET_ROOTS` this machine has, resolved, each once. */
 export function socketRoots(): string[] {
   return [...new Set(SOCKET_ROOTS.filter((root) => fs.existsSync(root)).map((root) => realPath(root)))]
+}
+
+/** The Unix sockets programs have bound outside the socket roots, by `table` (`/proc/net/unix`'s text; default this
+ *  machine's, none off Linux), resolved. With open reads each harness is denied them: a read-only mount doesn't stop a
+ *  connect, and Codex's sandbox (0.180.0, measured) lets a command make a Unix socket. One bound after the session
+ *  starts isn't among them, nor one whose path a harness would read as a pattern. */
+export function boundSockets(table: string = unixTable()): string[] {
+  const roots = socketRoots()
+  const found = table.split("\n").flatMap((line) => {
+    // Num RefCount Protocol Flags Type St Inode Path; an abstract socket's name starts with @.
+    const p = /^[0-9a-f]+: (?:\S+ +){5}\d+ (\/.*)$/i.exec(line)?.[1]
+    if (p === undefined || PATTERN.test(p) || !isSocket(p)) return []
+    const real = path.join(realPath(path.dirname(p)), path.basename(p))
+    return roots.some((root) => within(real, root)) ? [] : [real]
+  })
+  return [...new Set(found)].sort()
+}
+
+/** Whether `p` is a socket; false when the user can't look at it, and so can't reach it either. */
+function isSocket(p: string): boolean {
+  try {
+    return fs.lstatSync(p).isSocket()
+  } catch {
+    return false
+  }
+}
+
+function unixTable(): string {
+  if (process.platform !== "linux") return ""
+  try {
+    return fs.readFileSync("/proc/net/unix", "utf8")
+  } catch {
+    return ""
+  }
 }
 
 /** Whose paths to hide. */
