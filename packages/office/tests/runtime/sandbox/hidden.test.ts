@@ -1,9 +1,10 @@
 /** The paths no employee's commands may read, resolved on a home of the test's own. */
 import fs from "node:fs"
 import os from "node:os"
+import net from "node:net"
 import path from "node:path"
 import { expect, onTestFinished, test } from "bun:test"
-import { hiddenPaths } from "../../../src/runtime/sandbox/hidden.ts"
+import { boundSockets, hiddenPaths } from "../../../src/runtime/sandbox/hidden.ts"
 import { UnsafeProfile } from "../../../src/runtime/sandbox/policy.ts"
 
 /** A temp home, resolved, with an office home in it. */
@@ -79,3 +80,23 @@ test.each(["notes", "~", "~ann/x", "/a\0b", "~/env*", "/", "~/", "~/x/.."])(
     expect(() => hiddenPaths({ home, officeHome, denyRead: [entry] })).toThrow(UnsafeProfile)
   },
 )
+
+test("the sockets bound outside the socket roots are found from the kernel's table, and nothing else in it", async () => {
+  // Outside /tmp, whose sockets are hidden with it.
+  const dir = fs.mkdtempSync(path.join(import.meta.dir, ".sock-"))
+  const socket = path.join(dir, "a b.sock")
+  const server = net.createServer().listen(path.relative(process.cwd(), socket))
+  await new Promise((resolve) => server.once("listening", resolve))
+  try {
+    const line = (p: string) => `ffff0000: 00000002 00000000 00010000 0001 01 12345 ${p}`
+    const file = path.join(dir, "plain")
+    fs.writeFileSync(file, "")
+    const table = ["Num       RefCount Protocol Flags    Type St Inode Path", line(socket), line(socket), line(file),
+      line(path.join(dir, "gone")), line("@abstract"), "ffff0000: 00000002 00000000 00010000 0001 01 12345", ""]
+    expect(boundSockets(table.join("\n"))).toEqual([fs.realpathSync(dir) + "/a b.sock"])
+  } finally {
+    server.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+

@@ -1,9 +1,11 @@
 /** Open reads (`filesystem.read: system`) and `deny_read` in the terminal's sandbox, through real sandboxed commands on
- *  a home of the test's own. macOS only, as both settings are. */
+ *  a home of the test's own. */
 import fs from "node:fs"
+import net from "node:net"
 import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { spawnPty } from "../../../src/platform.ts"
+import { command as bubblewrap } from "../../../src/runtime/sandbox/bwrap.ts"
 import { hiddenPaths } from "../../../src/runtime/sandbox/hidden.ts"
 import type { Listed } from "../../../src/runtime/sandbox/listed.ts"
 import { SandboxPolicy, UnsafeWorkspace } from "../../../src/runtime/sandbox/policy.ts"
@@ -15,7 +17,9 @@ import { helperTool, sandboxAvailable } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
 const ON_MAC = process.platform === "darwin"
-const sandboxed = test.skipIf(!ON_MAC || !sandboxAvailable())
+const ON_LINUX = process.platform === "linux"
+const sandboxed = test.skipIf(!sandboxAvailable())
+const onLinux = test.skipIf(!ON_LINUX || !sandboxAvailable())
 const onMac = test.skipIf(!ON_MAC)
 
 interface Setup {
@@ -87,6 +91,7 @@ sandboxed("open reads reach the home's ordinary files and the system's, and none
   const open = policy()
   expect(await readable(open, [...ordinary, ...hidden])).toEqual(ordinary)
   expect(await readable(policy({ read: "workspace" }), [...ordinary, ...hidden])).toEqual(["/etc/hosts"])
+  if (!ON_MAC) return
   // Nor by another path to the same file.
   const info = fs.statSync(hidden[0]!)
   const others = [`/System/Volumes/Data${hidden[0]}`, `/.vol/${info.dev}/${info.ino}`, `${home}/.SSH/id`]
@@ -98,7 +103,10 @@ sandboxed("a program finds its own path through Library to a folder that stays r
   const { home, write, policy } = layout()
   write("Library/pnpm/tool")
   expect((await sh(policy(), `cd ${home}/Library/pnpm && /bin/pwd -P && stat ${home}/Library >/dev/null`)).ok).toBe(true)
-  expect((await sh(policy(), `ls ${home}/Library`)).ok).toBe(false)
+  // On Linux the folder is the sandbox's own, with nothing in it but what stays readable.
+  write("Library/Mail/a")
+  const listed = await sh(policy(), `ls ${home}/Library`)
+  expect(listed.ok ? listed.out : "").not.toContain("Mail")
 })
 
 sandboxed("a credential folder that is a link is hidden where it points too", async () => {
@@ -123,7 +131,8 @@ sandboxed("temp files outside the home are hidden, the call's own temp folder is
   const p = policy()
   expect(await readable(p, [other])).toEqual([])
   expect((await sh(p, `echo x > ${tmp}/a && cat ${tmp}/a && ls "$TMPDIR"`)).ok).toBe(true)
-  expect((await sh(p, "ls /tmp/")).ok).toBe(false)
+  if (ON_MAC) expect((await sh(p, "ls /tmp/")).ok).toBe(false)
+  else expect((await sh(p, "touch /tmp/new")).ok).toBe(false)
 })
 
 sandboxed("the usual devices work, and no other terminal opens", async () => {
@@ -135,10 +144,10 @@ sandboxed("the usual devices work, and no other terminal opens", async () => {
     cwd: "/", env: {}, cols: 80, rows: 24, onData: (chunk) => void (name += Buffer.from(chunk).toString()),
   })
   try {
-    const device = await waitFor(() => /\/dev\/ttys\d+/.exec(name)?.[0], { what: "the terminal's name" })
+    const device = await waitFor(() => /\/dev\/(ttys|pts\/)\d+/.exec(name)?.[0], { what: "the terminal's name" })
     fs.closeSync(fs.openSync(device, "r"))
     expect((await sh(policy(), `(exec 3<${device})`)).ok).toBe(false)
-    expect((await sh(policy(), "ls /dev/")).ok).toBe(false)
+    if (ON_MAC) expect((await sh(policy(), "ls /dev/")).ok).toBe(false)
   } finally {
     pty.kill("SIGKILL")
     pty.close()
@@ -179,14 +188,16 @@ for (const read of ["system", "workspace"] as const) {
     for (const script of [
       `cat ${secret}`, `echo x > ${secret}`, `echo x > ${dir}/new`, `rm ${secret}`, `ln ${secret} ${ws}/hard`,
       `ln -s ${secret} ${ws}/soft && cat ${ws}/soft`, `mv ${secret} ${ws}/k`, `mv ${dir} ${ws}/moved`,
-      `mv ${ws}/a ${ws}/b`, `mv ${ws}/a ${tmp}/a`, `cp -c ${secret} ${ws}/clone`, `ls ${dir}`,
+      `mv ${ws}/a ${ws}/b`, `mv ${ws}/a ${tmp}/a`, `cp ${secret} ${ws}/clone`,
+      ...(ON_MAC ? [`cp -c ${secret} ${ws}/clone`, `ls ${dir}`] : [`ls ${dir} | grep k`]),
     ]) {
       expect((await sh(p, `cd ${ws}; ${script}`)).ok, script).toBe(false)
     }
     expect(fs.readFileSync(secret, "utf8")).toBe("decoy")
-    // The same on what is beside it.
+    // The same on what is beside it, which Linux's mv copied and then removed, as it does between two mounts.
+    write("code/app/a/open/k")
     for (const script of [
-      `cat a/open/k`, `echo x > a/new`, `ln a/open/k hard2`, `mv a/open a/shut`, `mv c e && cat e/d/k`, `rm a/shut/k`,
+      `cat a/open/k`, `echo x > a/new`, `ln a/open/k a/hard2`, `mv a/open a/shut`, `mv c e && cat e/d/k`, `rm a/shut/k`,
     ]) {
       expect((await sh(p, `cd ${ws}; ${script}`)).ok, script).toBe(true)
     }
@@ -232,7 +243,7 @@ sandboxed("the office's file tools get no open reads, and hold to deny_read", as
   expect(await ok({ op: "list", path: "." })).toBe(true)
 })
 
-onMac("a workspace that is or lies in a deny_read path is refused, one beside it isn't", () => {
+test("a workspace that is or lies in a deny_read path is refused, one beside it isn't", () => {
   const { home, ws, policy } = layout()
   expect(() => policy({ denyRead: ["~/code/app"] })).toThrow(UnsafeWorkspace)
   expect(() => policy({ read: "workspace", denyRead: ["~/code"] })).toThrow(UnsafeWorkspace)
@@ -241,7 +252,7 @@ onMac("a workspace that is or lies in a deny_read path is refused, one beside it
   expect(policy({ denyRead: ["~/code/app2", "~/code/app/secret"] }).workspace).toBe(ws)
 })
 
-onMac("with open reads HOME is the owner's, PATH starts with theirs, and caches go to the temp folder", () => {
+test("with open reads HOME is the owner's, PATH starts with theirs, and caches go to the temp folder", () => {
   const { home, ws, tmp, policy } = layout()
   for (const rel of ["tools/bin", "shared/bin", "out/bin", "cargo/bin"]) {
     fs.mkdirSync(path.join(home, rel), { recursive: true })
@@ -274,4 +285,60 @@ onMac("neither setting leaves a trace in the profile when unset", () => {
   const text = (p: SandboxPolicy) => command(p, ["true"], undefined, "darwin", null)[2]!
   expect(text(policy({ read: "workspace" }))).not.toMatch(/Open reads|deny_read|\(allow file-read\*\)/)
   expect(text(policy({ denyRead: ["~/x"] }))).toMatch(/Open reads[^]*deny_read/)
+})
+
+onLinux("a hidden file stays hidden from a running command when the host replaces it, or makes a new one", async () => {
+  const { home, ws, write, policy } = layout()
+  const [netrc, note] = [write(".netrc"), write("notes/a", "one")]
+  const late = path.join(home, ".git-credentials")
+  const script = `echo up > ${ws}/up; while [ ! -e ${ws}/go ]; do sleep 0.02; done; cat ${netrc} ${late}; cat ${note}`
+  const running = sh(policy(), script)
+  await waitFor(() => fs.existsSync(path.join(ws, "up")), { what: "the command" })
+  for (const p of [netrc, late, note]) {
+    fs.writeFileSync(`${p}.new`, p === note ? "two" : "fresh-secret")
+    fs.renameSync(`${p}.new`, p)
+  }
+  write("code/app/go")
+  const { out } = await running
+  expect(out).not.toContain("fresh-secret")
+  // An ordinary file in a folder of the home follows the host's.
+  expect(out).toContain("two")
+})
+
+onLinux("with open reads no command makes a Unix socket, so none reaches the owner's, and pipes and pairs still work", async () => {
+  const { home, policy } = layout()
+  const socket = path.join(home, "agent.sock")
+  const server = net.createServer((c) => c.end("owner")).listen(socket)
+  await new Promise((resolve) => server.once("listening", resolve))
+  try {
+    const python = (code: string) => `python3 -c '${code}'`
+    const connect = python(`import socket; s=socket.socket(1); s.connect("${socket}"); print(s.recv(9))`)
+    const p = policy()
+    expect((await sh(p, connect)).out).toContain("Operation not permitted")
+    expect((await sh(p, python("import socket; socket.socketpair(1, 2)"))).out).toContain("Operation not permitted")
+    expect((await sh(p, python("import socket; socket.socketpair(); socket.socket(2, 1)"))).ok).toBe(true)
+    // Without open reads the socket isn't there, and a program may use its own.
+    const own = policy({ read: "workspace" })
+    expect((await sh(own, connect)).out).toContain("No such file")
+  } finally {
+    server.close()
+  }
+})
+
+onLinux("a listed home keeps its access, and what deny_read hides in it stays shut", async () => {
+  const { home, write, policy } = layout()
+  const secret = write("a/b/secret/k")
+  const p = policy({ listed: { "": "write" }, denyRead: ["~/a/b/secret"] })
+  expect((await sh(p, `echo x > ${home}/new && mkdir ${home}/a/c`)).ok).toBe(true)
+  expect(await readable(p, [secret])).toEqual([])
+  for (const script of [`mv ${home}/a ${home}/z`, `mv ${home}/a/b ${home}/z`, `echo x > ${path.dirname(secret)}/new`]) {
+    expect((await sh(p, script)).ok, script).toBe(false)
+  }
+})
+
+test("neither setting changes bubblewrap's mounts when unset, and a deny_read path outside what is mounted adds none", () => {
+  const { policy } = layout()
+  const plain = bubblewrap(policy({ read: "workspace" }), ["true"])
+  expect(plain).not.toContain("--tmpfs")
+  expect(bubblewrap(policy({ read: "workspace", denyRead: ["~/x"] }), ["true"]).toSorted()).toEqual(plain.toSorted())
 })

@@ -19,7 +19,7 @@ export function sandboxRuns(): boolean {
     fs.mkdirSync(tmp)
     const policy = new SandboxPolicy({ workspace: ws, writable: false, network: false, tmpdir: tmp })
     const [file, ...args] = command(policy, ["/bin/sh", "-c", "exit 0"])
-    const filter = filterInput()
+    const filter = filterInput(policy)
     try {
       const stdio: StdioOptions = ["ignore", "pipe", "pipe", ...(filter === undefined ? [] : [filter])]
       runs = spawnSync(file!, args, { cwd: ws, env: scrubbedEnv(policy), stdio, timeout: 30_000 }).status === 0

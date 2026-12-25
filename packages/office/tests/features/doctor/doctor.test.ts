@@ -1917,11 +1917,11 @@ test("doctor on Linux reads the employees' host lists and the office's PATH for 
   expect(await line()).toBeUndefined()
 })
 
-test("doctor's reads line reports the probe on macOS, and elsewhere says which settings do nothing", () => {
+test("doctor's reads line reports the probe on macOS and Linux, and elsewhere says which settings do nothing", () => {
   const none = { system: [], denyRead: [] }
   const both = { system: ["ann", "minh"], denyRead: ["~/notes"] }
   expect(doctor.readsCheck("darwin", none, null)).toBeNull()
-  expect(doctor.readsCheck("linux", none, null)).toBeNull()
+  expect(doctor.readsCheck("freebsd", none, null)).toBeNull()
   expect(doctor.readsCheck("darwin", both, null)).toEqual({
     name: "reads",
     status: "ok",
@@ -1930,23 +1930,24 @@ test("doctor's reads line reports the probe on macOS, and elsewhere says which s
   expect(doctor.readsCheck("darwin", { system: ["minh"], denyRead: [] }, null)?.detail).toBe(
     "an employee's commands can't read the hidden paths",
   )
+  expect(doctor.readsCheck("linux", both, null)?.status).toBe("ok")
   expect(doctor.readsCheck("darwin", both, "a command read ~/.ssh")).toEqual({
     name: "reads",
     status: "fail",
     detail: "a command read ~/.ssh",
   })
-  expect(doctor.readsCheck("linux", both, null)).toEqual({
+  expect(doctor.readsCheck("freebsd", both, null)).toEqual({
     name: "reads",
     status: "warn",
     detail:
-      "filesystem.read: system and deny_read work only on macOS: here @ann and @minh still read what workspace " +
+      "filesystem.read: system and deny_read work only on macOS and Linux: here @ann and @minh still read what workspace " +
       "allows, and deny_read hides nothing",
   })
-  expect(doctor.readsCheck("linux", { system: ["minh"], denyRead: [] }, null)?.detail).toBe(
-    "filesystem.read: system works only on macOS: here @minh still reads what workspace allows",
+  expect(doctor.readsCheck("freebsd", { system: ["minh"], denyRead: [] }, null)?.detail).toBe(
+    "filesystem.read: system works only on macOS and Linux: here @minh still reads what workspace allows",
   )
-  expect(doctor.readsCheck("linux", { system: [], denyRead: ["~/notes"] }, null)?.detail).toBe(
-    "deny_read works only on macOS: here it hides nothing",
+  expect(doctor.readsCheck("freebsd", { system: [], denyRead: ["~/notes"] }, null)?.detail).toBe(
+    "deny_read works only on macOS and Linux: here it hides nothing",
   )
 })
 
@@ -1962,7 +1963,7 @@ test("doctor reads who has read: system and every deny_read, the company's first
   expect(doctor.readSettings(loadRepo(makeCompany()))).toEqual({ system: [], denyRead: [] })
 })
 
-test("doctor probes the hidden paths only on macOS, with a running sandbox, for a company that uses the settings", async () => {
+test("doctor probes the hidden paths only with a running sandbox, for a company that uses the settings", async () => {
   const dir = tempDir()
   const paths = await onboarded(dir)
   const asked: HiddenFrom[] = []
@@ -1990,17 +1991,15 @@ test("doctor probes the hidden paths only on macOS, with a running sandbox, for 
     status: "fail",
     detail: "a command read ~/.ssh",
   })
-  // The sandbox line says why nothing runs; Linux gets the warning without a probe.
+  // The sandbox line says why nothing runs.
   asked.length = 0
   expect(await line({ reads: reads(null), probe: async () => "sandbox-exec: Operation not permitted" })).toBeUndefined()
-  expect(await line({ reads: reads(null), platform: "linux", ptraceScope: () => "1\n" })).toMatchObject({
-    status: "warn",
-    detail: expect.stringContaining("work only on macOS"),
-  })
   expect(asked).toEqual([])
+  expect(await line({ reads: reads(null), platform: "linux", ptraceScope: () => "1\n" })).toMatchObject({ status: "ok" })
+  expect(asked).toHaveLength(1)
 })
 
-const onMacSandbox = test.skipIf(process.platform !== "darwin" || !sandboxAvailable())
+const sandboxed = test.skipIf(!sandboxAvailable())
 
 /** A temp home with an SSH key, a note and a private note, and the paths of each. */
 function decoyHome() {
@@ -2014,7 +2013,7 @@ function decoyHome() {
   return { home, key: write(".ssh/id_ed25519"), note: write("notes/today.txt"), secret: write("notes/private/plan.txt") }
 }
 
-onMacSandbox("the real probe finds the hidden paths and deny_read's closed to a command that reads the machine", async () => {
+sandboxed("the real probe finds the hidden paths and deny_read's closed to a command that reads the machine", async () => {
   const { home } = decoyHome()
   const officeHome = path.join(home, ".opencorp")
   fs.mkdirSync(officeHome)
@@ -2025,7 +2024,7 @@ onMacSandbox("the real probe finds the hidden paths and deny_read's closed to a 
   )
 })
 
-onMacSandbox("the real probe names a path a command can read, and a home it can't", async () => {
+sandboxed("the real probe names a path a command can read, and a home it can't", async () => {
   const { home, key, note, secret } = decoyHome()
   const root = fs.realpathSync(tempDir())
   const [workspace, tmpdir] = [path.join(root, "ws"), path.join(root, "tmp")]

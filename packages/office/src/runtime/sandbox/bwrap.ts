@@ -1,6 +1,7 @@
 /** bubblewrap (Linux) command lines for sandboxed calls. */
 import fs from "node:fs"
-import { helperFiles, protectedIn, type SandboxPolicy } from "./policy.ts"
+import { deniedMounts, deniedPins, openMounts } from "./bwrap_reads.ts"
+import { helperFiles, protectedIn, type SandboxPolicy, within } from "./policy.ts"
 import type { Route } from "./proxy.ts"
 import type { ShellFolders } from "./shell_folders.ts"
 import type { SshPolicy } from "./ssh_policy.ts"
@@ -43,7 +44,9 @@ export const SSH_SYSTEM_FILES: readonly string[] = [
  * fresh `/proc` that shows only its own processes, and (unless `tty`) a new session. It dies with its
  * parent. Only system paths, the workspace, the tmpdir, the policy's read-only paths,
  * its listed folders (`folderBinds`) and the helper's own files (when `policy.helper` is set) are mounted; the home
- * directory, `/run/user` (the D-Bus user bus), and every other path are absent.
+ * directory, `/run/user` (the D-Bus user bus), and every other path are absent. With open reads (`policy.open`) the
+ * rest of the disk is there too, read-only, but the hidden paths (`openMounts`). `policy.denied` is covered whatever
+ * else is mounted (`deniedMounts`), but for the call's own temp folder and programs.
  *
  * With `tty` the call keeps the terminal it was started on: no new session, so a program can read `/dev/tty`
  * (ssh's prompts). That terminal is the instrument's own PTY, never the owner's: `--new-session` stops a call
@@ -60,37 +63,57 @@ export const SSH_SYSTEM_FILES: readonly string[] = [
  */
 export function command(policy: SandboxPolicy, argv: readonly string[], options: CallOptions = {}): string[] {
   const join = joinNamespace(policy, options.route)
-  const args = system({ ...options, network: policy.network, joined: join.length > 0, files: SYSTEM_FILES })
+  const open = openMounts(policy)
+  const args = system({
+    ...options, network: policy.network, joined: join.length > 0, files: SYSTEM_FILES,
+    disk: policy.open === null ? null : open.args,
+  })
   for (const p of policy.readOnly) args.push("--ro-bind-try", p, p)
   // Before the temp folder and the workspace, which a listed folder may hold: later mounts cover earlier ones.
-  if (policy.folders !== null) args.push(...folderBinds(policy.folders))
-  args.push("--bind", policy.tmpdir, policy.tmpdir)
+  if (policy.folders !== null) args.push(...folderBinds(policy.folders, policy.denied))
+  const temp = ["--bind", policy.tmpdir, policy.tmpdir]
+  if (policy.denied.length === 0) args.push(...temp)
   const ws = policy.workspace
-  if (policy.writable) args.push("--bind", ws, ws, ...protectedBinds(policy))
-  else args.push("--ro-bind", ws, ws)
+  if (policy.writable) {
+    const pins = deniedPins(ws, policy.denied).flatMap((p) => ["--bind", p, p])
+    args.push("--bind", ws, ws, ...pins, ...protectedBinds(policy))
+  } else args.push("--ro-bind", ws, ws)
+  const denied = deniedMounts(policy, [...SYSTEM_DIRS, ...SYSTEM_FILES])
+  args.push(...denied.args)
+  // After what deny_read covers, which may hold the office's home and so the temp folder.
+  if (policy.denied.length > 0) args.push(...temp)
   if (policy.helper) {
     for (const f of helperFiles(policy.helper)) args.push("--ro-bind", f, f)
   }
   // The tmpfs root holds only mount points; read-only, so writes outside the
   // binds fail instead of landing in a throwaway directory.
   const closed = policy.folders?.closed ?? null
-  const sealed = closed === null ? ["--remount-ro", "/"] : ["--remount-ro", closed, "--remount-ro", "/"]
+  // Not one a later mount covers: that would change the later mount's access.
+  const later = [ws, policy.tmpdir, ...(policy.folders?.listed ?? []).map((folder) => folder.path)]
+  const own = open.made.filter((dir) => !later.some((mounted) => within(dir, mounted)))
+  const covers = denied.made.filter((dir) => !within(dir, policy.tmpdir))
+  const sealed = [...own, ...covers, ...(closed === null ? [] : [closed]), "/"].flatMap((dir) => ["--remount-ro", dir])
   return [...join, ...args, ...sealedBinds(options), ...sealed, "--chdir", ws, "--", ...argv]
 }
 
 /** The mounts of the listed folders: each with its access, an inner one after its outer one; each of `pinned` and
  *  `held` onto itself, so it can't be renamed, `held` read-only; and an empty folder over the office's home. In a
  *  writable folder its own `.git` hooks and config and project config are held where they exist; a missing one can be
- *  created, as nothing is made in a folder that isn't the session's. A missing folder of `held` is made first, as the
+ *  created, as nothing is made in a folder that isn't the session's. A folder in a `denied` path isn't
+ *  mounted, and those on the way to one are held as `pinned` ones are. A missing folder of `held` is made first, as the
  *  workspace's project config is; a missing file can still be created. A link is never bound (`protectedBinds`). */
-function folderBinds({ listed, held, pinned, closed }: ShellFolders): string[] {
+function folderBinds({ listed: all, held, pinned, closed }: ShellFolders, denied: readonly string[]): string[] {
+  const listed = all.filter((folder) => !denied.some((p) => within(folder.path, p)))
   const binds = listed.flatMap(({ path: p, access }) => [access === "write" ? "--bind" : "--ro-bind", p, p])
   const present = (p: string) => {
     const stat = lstat(p)
     return stat !== undefined && !stat.isSymbolicLink()
   }
-  for (const { path: root, access } of listed) {
-    if (access !== "write") continue
+  // Outer ones first, and before what is mounted inside them.
+  const roots = listed.filter((folder) => folder.access === "write").map((folder) => folder.path)
+  const pins = new Set([...pinned, ...roots.flatMap((root) => deniedPins(root, denied))])
+  for (const p of [...pins].sort((a, b) => a.length - b.length)) if (present(p)) binds.push("--bind", p, p)
+  for (const root of roots) {
     const { git, hooks, config, folders, files } = protectedIn(root)
     if (present(git)) binds.push(lstat(git)!.isDirectory() ? "--bind" : "--ro-bind", git, git)
     // Not through a linked `.git`, which could lead anywhere.
@@ -99,7 +122,6 @@ function folderBinds({ listed, held, pinned, closed }: ShellFolders): string[] {
     }
   }
   for (const { path: p, folder } of held) if (folder && lstat(p) === undefined) fs.mkdirSync(p, { recursive: true })
-  for (const p of pinned) if (present(p)) binds.push("--bind", p, p)
   for (const { path: p } of held) if (present(p)) binds.push("--ro-bind", p, p)
   if (closed !== null) binds.push("--tmpfs", closed)
   return binds
@@ -164,13 +186,21 @@ function sealedBinds(options: CallOptions): string[] {
 
 /** The start of every call's argv: the namespaces, a new session unless `tty`, the seccomp filter at `seccomp`, the
  *  network only if `network` or `joined` (a namespace the call joined before bwrap), the system directories, `files`
- *  (and `NETWORK_PATHS` with the network) read-only, `/proc` and `/dev`. */
-function system(options: CallOptions & { network: boolean; joined?: boolean; files: readonly string[] }): string[] {
+ *  (and `NETWORK_PATHS` with the network) read-only, `/proc` and `/dev`. With `disk`, open reads' mounts, those take the
+ *  place of the system's. */
+function system(
+  options: CallOptions & { network: boolean; joined?: boolean; files: readonly string[]; disk?: readonly string[] | null },
+): string[] {
   const { tty = false, seccomp, network, joined = false, files } = options
   const args = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try"]
   if (!tty) args.push("--new-session")
   if (seccomp !== undefined) args.push("--seccomp", String(seccomp))
   if (!network && !joined) args.push("--unshare-net")
+  if (options.disk != null) {
+    // The resolver's folder is in a socket root, which open reads leave empty.
+    const resolver = network ? NETWORK_PATHS.flatMap((p) => ["--ro-bind-try", p, p]) : []
+    return [...args, ...options.disk, ...resolver, "--proc", "/proc", "--dev", "/dev"]
+  }
   for (const p of SYSTEM_DIRS) {
     if (lstat(p)?.isSymbolicLink()) args.push("--symlink", fs.readlinkSync(p), p)
     else args.push("--ro-bind-try", p, p)

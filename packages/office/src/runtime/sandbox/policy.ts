@@ -332,10 +332,10 @@ export class SandboxPolicy {
   /** The listed folders the call may also read or write, or null. */
   readonly folders: ShellFolders | null
   /** The paths hidden from the call whatever else it may read or write, but for its own temp folder and programs. No
-   *  `without…` drops them. Seatbelt alone holds them. */
+   *  `without…` drops them. */
   readonly denied: readonly string[]
   /** Set, the call reads the whole machine but what this hides, with the user's own `HOME` and `PATH`; null, only the
-   *  system, the workspace and the listed folders. Seatbelt alone opens them. */
+   *  system, the workspace and the listed folders. */
   readonly open: OpenReads | null
   /** The user's home, not the call's: as given, and resolved. */
   readonly homes: readonly string[]

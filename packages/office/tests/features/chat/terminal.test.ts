@@ -457,9 +457,6 @@ function ownHome(h: HarnessOffice, files: Record<string, string>): string {
   return home
 }
 
-/** Open reads and `deny_read` hold on macOS alone. */
-const ON_MAC = process.platform === "darwin"
-
 /** A company where minh may write the project, with `filesystem`'s lists, and `cat` runs unasked. */
 function listing(filesystem: Record<string, unknown>): Record<string, unknown> {
   const permissions = { filesystem: { write: "workspace", ...filesystem }, network: false }
@@ -502,7 +499,7 @@ sandboxed("a listing the sandbox refuses opens no folder, is logged, and the cha
   expect(h.logs.join("\n")).toContain("the terminal opens none of @minh's listed folders")
 })
 
-test.if(ON_MAC && sandboxAvailable())("with read: system commands read the owner's home and run their tools, but reach nothing hidden", async () => {
+sandboxed("with read: system commands read the owner's home and run their tools, but reach nothing hidden", async () => {
   const fake = await fakeLlm()
   // A script, so the sandbox alone keeps the hidden files out: a command that names one asks first.
   fake.script(term("call_read", "run", { command: "sh read.sh", why: "reads" }), said("call_read", "Read."))
@@ -588,8 +585,8 @@ test("a chat in a folder deny_read hides is refused, and one beside it starts", 
   expect((await start("project")).cwd).toBe(path.join(home, "project"))
 })
 
-test("off macOS neither setting is applied, and the log says so once a session", async () => {
-  const h = await makeHarness(await fakeLlm(), { files: hiding(["~/private"]), platform: "linux" })
+test("where no sandbox holds them neither setting is applied, and the log says so once a session", async () => {
+  const h = await makeHarness(await fakeLlm(), { files: hiding(["~/private"]), platform: "freebsd" })
   ownHome(h, { "private/k": "" })
   const sandbox = await sandboxOf(h, "main")
   expect([sandbox.denied, sandbox.open]).toEqual([[], null])

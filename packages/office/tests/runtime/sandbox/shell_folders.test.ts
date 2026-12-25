@@ -64,7 +64,9 @@ sandboxed("a listed folder has the access its list gives, and the home beside it
   expect((await sh(p, `echo x > ${home}/build/b && rm ${home}/build/a`)).ok).toBe(true)
   expect(fs.existsSync(path.join(home, "build/b"))).toBe(true)
   expect((await sh(p, `cat ${home}/.ssh/id`)).out).not.toContain("decoy")
-  expect((await sh(p, `ls ${home}`)).ok).toBe(false)
+  // On Linux the home is the sandbox's own, holding only the way to the listed folders.
+  const seen = await sh(p, `ls -A ${home}`)
+  expect(seen.ok ? seen.out : "").not.toContain(".ssh")
 })
 
 sandboxed("a listed credential folder opens, as in a harness", async () => {

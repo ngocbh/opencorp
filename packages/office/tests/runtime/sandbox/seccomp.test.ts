@@ -16,10 +16,11 @@ const X32 = 0x40000000
 
 /** What `filter` returns for a call `nr` in `arch` with request `args[1]` (a bigint, all 64 bits), as the kernel would
  *  run it: struct seccomp_data laid out little-endian, and only the instructions the filter may use. */
-function verdict(filter: Buffer, arch: number, nr: number, request = 0n): number {
+function verdict(filter: Buffer, arch: number, nr: number, request = 0n, first = 0n): number {
   const data = Buffer.alloc(64)
   data.writeInt32LE(nr | 0, 0)
   data.writeUInt32LE(arch >>> 0, 4)
+  data.writeBigUInt64LE(BigInt.asUintN(64, first), 16)
   data.writeBigUInt64LE(BigInt.asUintN(64, request), 24)
   let a = 0
   for (let pc = 0; pc < filter.length / 8; pc++) {
@@ -30,6 +31,7 @@ function verdict(filter: Buffer, arch: number, nr: number, request = 0n): number
     if (code === 0x20) a = data.readUInt32LE(k)
     else if (code === 0x15) pc += a === k ? jt : jf
     else if (code === 0x35) pc += a >= k ? jt : jf
+    else if (code === 0x54) a = (a & k) >>> 0
     else if (code === 0x06) return k
     else throw new Error(`opcode ${code} at ${pc}`)
   }
@@ -163,4 +165,33 @@ test("a kernel without SECCOMP_RET_KILL_PROCESS still loads the filter: it kills
   const { program: filter } = filterFor("arm64", { actions: "errno allow", seccomp: true })
   expect(verdict(filter!, ARM, 54, BigInt(TIOCSTI))).toBe(EPERM)
   expect(verdict(filter!, AARCH64, 29, BigInt(TIOCSTI))).toBe(EPERM)
+})
+
+test("without sockets the filter refuses Unix sockets, their datagram pairs and rings, in every ABI, and no other socket", () => {
+  const [UNIX, INET, NETLINK] = [1n, 2n, 16n]
+  const [STREAM, DGRAM, RAW, CLOEXEC] = [1n, 2n, 3n, 0o2000000n]
+  const abis = [
+    { filter: program("x64", KILL, { sockets: false })!, arch: X86_64, socket: 41, pair: 53 },
+    { filter: program("x64", KILL, { sockets: false })!, arch: I386, socket: 359, pair: 360 },
+    { filter: program("arm64", KILL, { sockets: false })!, arch: AARCH64, socket: 198, pair: 199 },
+  ]
+  for (const { filter, arch, socket, pair } of abis) {
+    // The kernel takes the family and the type as ints, whatever the high half holds.
+    for (const family of [UNIX, (1n << 32n) | UNIX]) expect(verdict(filter, arch, socket, STREAM, family)).toBe(EPERM)
+    for (const family of [INET, NETLINK]) expect(verdict(filter, arch, socket, STREAM, family)).toBe(ALLOW)
+    for (const type of [DGRAM, RAW, DGRAM | CLOEXEC]) expect(verdict(filter, arch, pair, type, UNIX)).toBe(EPERM)
+    for (const type of [STREAM, 5n, STREAM | CLOEXEC]) expect(verdict(filter, arch, pair, type, UNIX)).toBe(ALLOW)
+    expect(verdict(filter, arch, 425)).toBe(EPERM)
+    // What the filter always refuses, and what it doesn't.
+    expect(verdict(filter, arch, 438)).toBe(EPERM)
+    expect(verdict(filter, arch, 434)).toBe(ALLOW)
+  }
+  const x64 = abis[0]!.filter
+  expect(verdict(x64, X86_64, 16, BigInt(TIOCSTI))).toBe(EPERM)
+  expect(verdict(x64, X86_64, 16, BigInt(TIOCGWINSZ))).toBe(ALLOW)
+  // i386's socketcall takes its arguments from memory, out of a filter's sight.
+  expect(verdict(x64, I386, 102)).toBe(EPERM)
+  // With sockets, all of them run.
+  expect(verdict(program("x64")!, X86_64, 41, STREAM, UNIX)).toBe(ALLOW)
+  expect(verdict(program("x64")!, X86_64, 425)).toBe(ALLOW)
 })

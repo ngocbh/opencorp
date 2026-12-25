@@ -94,10 +94,9 @@ off with `sudo sysctl dev.tty.legacy_tiocsti=0`, and add `dev.tty.legacy_tiocsti
 
 When an employee has `read: system`, or anyone has a `deny_read` path
 ([What an employee may touch](/instruments/#what-an-employee-may-touch)), doctor checks that the hidden
-paths stay closed. On macOS it runs a command as that employee's shell would and tries each hidden path
+paths stay closed. It runs a command as that employee's shell would and tries each hidden path
 that exists on your machine: the built-in credential list, the office's own files, and your `deny_read`
-paths. It fails when one opens, and names it. On Linux neither setting is applied yet, so doctor warns
-which employees still read only what `workspace` allows.
+paths. It fails when one opens, and names it.
 
 Codex and Claude Code run as you. Doctor fails, without running it, a Codex or Claude Code that
 someone else could change: one the group or others may write, or one in a folder an employee may

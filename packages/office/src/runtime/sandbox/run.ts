@@ -210,18 +210,19 @@ function callCap(): number | null {
 }
 
 /** The descriptor a Linux call's bubblewrap reads the sandbox's seccomp filter from (`hostFilter`), where this machine
- *  has one: the call's spawn hands it `filterInput()` there. */
+ *  has one: the call's spawn hands it `filterInput(policy)` there. */
 export const FILTER_FD = 3
 
-/** A new pipe's read end holding the sandbox's seccomp filter, for a Linux call's spawn to hand its bubblewrap at
+/** A new pipe's read end holding the sandbox's seccomp filter for `policy` (one that refuses Unix sockets with open
+ *  reads), for a Linux call's spawn to hand its bubblewrap at
  *  `FILTER_FD` and then close; undefined where the machine has no filter (and the argv names none). The write end is
  *  closed already, so bubblewrap reads to the end. */
-export function filterInput(): number | undefined {
-  const { program } = hostFilter()
+export function filterInput(policy: CallPolicy): number | undefined {
+  const { program } = hostFilter({ sockets: isSsh(policy) || policy.open === null })
   if (program === null) return undefined
   const [read, write] = pipe()
   try {
-    // A pipe takes a write of up to 4 KiB whole; the filter is a hundred bytes.
+    // A pipe takes a write of up to 4 KiB whole; the filter is a few hundred bytes.
     fs.writeSync(write, program)
   } catch (error) {
     fs.closeSync(read)
@@ -292,6 +293,10 @@ function runner(
     const text = ssh ? sshProfile(policy, { canary, tty }) : profile(policy, { canary, tty, route })
     sandboxed = tty ? ["/bin/sh", "-c", TTY_SCRIPT, "sh", text, ...argv] : ["/usr/bin/sandbox-exec", "-p", text, ...argv]
   } else if (platform.startsWith("linux")) {
+    const { problem } = hostFilter()
+    if (!ssh && policy.open !== null && problem !== null) {
+      throw new SandboxUnavailable(`open reads need the seccomp filter that keeps the owner's sockets shut: ${problem}`)
+    }
     const options = { tty, sealed, route, ...(hostFilter().program === null ? {} : { seccomp: FILTER_FD }) }
     sandboxed = ssh ? bwrap.sshCommand(policy, argv, options) : bwrap.command(policy, argv, options)
   } else throw new SandboxUnavailable(`no sandbox for platform ${JSON.stringify(platform)}`)
@@ -370,7 +375,7 @@ export async function run(policy: CallPolicy, argv: readonly string[], options: 
       reason ??= why
       wake()
     }
-    const own = process.platform === "linux" ? ownPipes(stdin !== undefined) : undefined
+    const own = process.platform === "linux" ? ownPipes(policy, stdin !== undefined) : undefined
     // The stdin write end, closed here until it is handed to `endPipe`, which closes it.
     let stdinFd = own?.stdin
     const closeStdin = () => {
@@ -550,7 +555,7 @@ export function startOnTerminal(
   let pty: PtyProcess
   try {
     releaseGit = holdGitFor(policy)
-    filter = process.platform === "linux" ? filterInput() : undefined
+    filter = process.platform === "linux" ? filterInput(policy) : undefined
     const [call, binds] = process.platform === "linux" && sealed !== undefined ? seal(argv, sealed) : [argv, []]
     pty = spawnPty(terminalCommand(policy, call, canary?.allowed, process.platform, undefined, binds), {
       cwd: workDir(policy),
@@ -617,7 +622,7 @@ function seal(
  *  (`filterInput`), at `FILTER_FD`. `stdio` holds the child's ends, which `closeChildEnds()` closes here once the
  *  child holds its copies; each output stream closes its own fd, and `stdin` is the input's write end, for the caller
  *  to close. */
-function ownPipes(withStdin: boolean) {
+function ownPipes(policy: CallPolicy, withStdin: boolean) {
   let out: [number, number] | undefined
   let err: [number, number] | undefined
   let input: [number, number] | undefined
@@ -626,7 +631,7 @@ function ownPipes(withStdin: boolean) {
     out = pipe()
     err = pipe()
     if (withStdin) input = pipe()
-    filter = filterInput()
+    filter = filterInput(policy)
   } catch (error) {
     for (const fd of [...(out ?? []), ...(err ?? []), ...(input ?? [])]) fs.closeSync(fd)
     throw error
