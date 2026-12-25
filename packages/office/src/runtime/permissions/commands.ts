@@ -723,6 +723,19 @@ export function credentialOf(
   return found === null ? null : `on ${remote!.host}: ${found}`
 }
 
+/** Why a line that names one of the office's own variables or functions in its shells asks (`namesOffice`). */
+export const OFFICE_NAMES = "it names what OpenCorp keeps in its shells (__oc_)"
+
+/** Whether the line `text`, whose commands are `parts`, names a variable or function the office keeps in its shells
+ *  (`shell.ts`), all of which have `__oc_` in their names: as written, a comment included, or in a word, assignment,
+ *  redirect or here-document once its quotes are gone (`eval 'echo $__o''c_q'`). */
+export function namesOffice(text: string, parts: readonly SimpleCommand[]): boolean {
+  // bash drops a backslash at a line's end with the newline, wherever it splits a name.
+  const said = [text.replaceAll("\\\n", "")]
+  for (const p of parts) said.push(...p.assignments, ...p.words, ...p.writes, ...p.reads, ...p.data.map((d) => d.text))
+  return said.some((s) => s.includes("__oc_"))
+}
+
 /** The commands a part runs that the reader doesn't list as parts of their own, for deny and ask rules: what
  *  `sudo` and `doas` run, `find`'s `-exec` commands, and an ssh remote command's parts. */
 export function innerParts(part: SimpleCommand): readonly SimpleCommand[] {

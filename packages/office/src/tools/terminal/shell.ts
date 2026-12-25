@@ -119,14 +119,15 @@
  *  or no Yama, any program of the user's can, but none in the sandbox, whose seccomp filter refuses ptrace and
  *  process_vm_readv, and which runs the shell, its forks and sh's `od` sealed (`sealed.ts`), their `/proc/<pid>/`
  *  closed to every other process there; doctor warns where the sandbox can't keep it. A program of the user's outside
- *  the sandbox still can. Code the shell runs itself can read it: the agent's command, which can use it only to forge
- *  the prompt after a Ctrl-C has reached it, as the office takes no other prompt while that command runs; the owner's
- *  command; and a function or trap a command leaves, which changes how the shell runs and so can forge any marker, as a
- *  DEBUG trap can a command's end. A marker the office can't take changes nothing: the owner's command still runs,
- *  their line stays held, the drain still waits, and the agent waits with them. A prompt makes its next nonce its own
- *  only once its marker is out, so one a Ctrl-C starts over carries the nonce the office expects, or the one it just
- *  took, which the office takes again once a Ctrl-C has reached the terminal. After one reached the agent's command,
- *  which could read that nonce, the office only adds the next one it names to those the shell's next prompt may carry.
+ *  the sandbox still can. Code the shell runs itself can read it: the agent's command, which the permission check asks
+ *  about when it names `__oc_` (`policy.ts`), and which can use it only to forge the prompt after a Ctrl-C has reached
+ *  it, as the office takes no other prompt while that command runs; the owner's command; and a function or trap a
+ *  command leaves, which changes how the shell runs and so can forge any marker, as a DEBUG trap can a command's end. A
+ *  marker the office can't take changes nothing: the owner's command still runs, their line stays held, the drain still
+ *  waits, and the agent waits with them. A prompt makes its next nonce its own only once its marker is out, so one a
+ *  Ctrl-C starts over carries the nonce the office expects, or the one it just took, which the office takes again once
+ *  a Ctrl-C has reached the terminal. After one reached the agent's command, which could read that nonce, the office
+ *  only adds the next one it names to those the shell's next prompt may carry.
  *
  *  **A prompt that isn't the shell's own.** bash's `PS1` is a marker that a prompt shows, which a shell that takes
  *  `PS1` from the environment (a sub-shell, or one `exec` put in the shell's place) shows too; sh's prompt is its

@@ -160,6 +160,8 @@ work in the shell.
   `Users`, at any depth (`/export/home/you`). A project's own `src/home` doesn't: in the workspace or in a home, a
   folder of that name is an ordinary one. A command run over ssh is checked the same way, except that the workspace is
   only on this machine.
+- **OpenCorp's own names.** OpenCorp keeps a few variables and functions in the shell, named `__oc_…`. A command that
+  names one asks you in every mode, and `dontAsk` refuses it.
 - **Watching.** The line under the prompt counts your employee's shells that run a command, after ↓. Press ↓ at the
   end of the prompt, or click the count, to open the picker in the prompt's place: its Shell tab lists the chat's
   shells, Enter opens one in [the pane](#the-pane), and ctrl+d sends it Ctrl-C. There the shell takes your keys,
