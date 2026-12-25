@@ -1485,8 +1485,10 @@ async function betweenCalls(on: (actor: SessionActor) => Parameters<ReturnType<t
   const { actor, sid } = await startActor(o)
   await waitFor(() => !actor.hasWorker, { what: "the first worker to leave" })
   worker.hold(on(actor))
-  expect(await say(o, actor, sid, "one")).toBe("One.")
+  // Not `say`: what `on` does may leave the chat busy again before a poll sees it idle.
+  await actor.prompt("one")
   await waitFor(worker.waits, { what: "the run call's end" })
+  expect(texts(o, sid)).toEqual(["One."])
   return { o, fake, actor, sid, seen: newestSeen(o, sid), go: worker.go }
 }
 

@@ -8,6 +8,7 @@ import { loadConfined } from "../../company/flows.ts"
 import type { CompanyGit } from "../../company/git.ts"
 import { lintSop } from "../../company/lint.ts"
 import { type CompanyRepo, loadRepo } from "../../company/loader.ts"
+import { unloaded } from "../../company/rules.ts"
 import { type CallPolicy, decideSopStart } from "../../runtime/permissions/gate.ts"
 import type { Mode, Rule } from "../../runtime/permissions/policy.ts"
 import { readAnswer } from "../../runtime/questions/approval.ts"
@@ -118,8 +119,8 @@ export async function sopAt(
   }
 }
 
-/** The groups an SOP's run may have, whose tools aren't known before it starts. */
-const GROUPS: RunGroups = Object.fromEntries(GROUP_NAMES.map((name) => [name, null]))
+/** The groups an SOP's or a chat's run may have, whose tools aren't known before it starts. */
+export const GROUPS: RunGroups = Object.fromEntries(GROUP_NAMES.map((name) => [name, null]))
 
 /**
  * Judges the start of SOP `sop`, whose flow is `loaded`, for a new thread that starts with `inherited`, under the
@@ -135,11 +136,8 @@ export function judgeStart(
   files: { rules: readonly Rule[]; errors: readonly RuleFileError[] },
   { employee, card }: { employee: boolean; card: QuestionRecord | undefined },
 ): void {
-  const [broken] = files.errors
   const policy: CallPolicy = {
-    mode: inherited.mode,
-    rules: [...inherited.rules, ...files.rules],
-    blocked: broken === undefined ? null : `${broken.path} doesn't load: ${broken.message}`,
+    mode: inherited.mode, rules: [...inherited.rules, ...files.rules], blocked: unloaded(files.errors),
   }
   const decided = decideSopStart({ sop, wraps: ownStepCalls(loaded, GROUPS), employee }, policy)
   if (decided.verdict === "refuse") throw new HarnessError(422, "refused", decided.reason)

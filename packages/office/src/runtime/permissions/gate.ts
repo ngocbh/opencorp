@@ -21,13 +21,18 @@
  * a module by its `uses:` alias, which the company's lint keeps to one per module file. A CODE step that calls a module
  * in its own code isn't seen. A step that starts an SOP is also judged at that start, by the SOP it names.
  *
+ * A chat's own flow is weighed the same way before the chat starts and at each message, by deny rules on tools alone
+ * (`chatRefusal`).
+ *
  * The terminal's `run` and `type` are decided by the command reader instead (`decideCommand`), on what the
  * terminal's plan reads from its shells: the same mode, rules, reader and Auto's check its own gate used. A flow's own
  * step runs none: the terminal refuses a command or typed line the gate didn't decide.
  */
 import type { ToolSource } from "@ngocbh/yian/tools"
 import type { Approval } from "@opencorp/protocol"
-import { fitsSomeCall, type KnownWords, toolRuleCouldMatch, toolRuleMatches, toolWords } from "../../company/rules.ts"
+import {
+  fitsSomeCall, type KnownWords, type StepCall, toolRuleCouldMatch, toolRuleMatches, toolWords,
+} from "../../company/rules.ts"
 import { oneLine } from "../../util/lines.ts"
 import {
   type Action, type CheckInput, checkInput, decide, dontAskRefusal, type Mode, type Rule, type Verdict, type Where,
@@ -216,12 +221,64 @@ function wrapsNote(wraps: readonly KnownWords[] | null): string | null {
   return named.length === 0 ? null : `a granted flow; it calls ${named.map((words) => words.join(" ")).join(", ")}`
 }
 
-/** What a refusal says of `words`, which the flow calls and a rule matches or, where a word isn't known, could. */
-function wrapText(words: KnownWords): string {
-  if (!words.includes(null)) return `on ${words.join(" ")}, which this flow calls`
+/** What a refusal says of `words`, which `caller` calls and a rule matches or, where a word isn't known, could. */
+function wrapText(words: KnownWords, caller = "this flow"): string {
+  if (!words.includes(null)) return `on ${words.join(" ")}, which ${caller} calls`
   const name = words.at(-1)
-  if (name != null) return `which may name ${name}, which this flow calls without its group`
-  return `which may name a ${words[0] === "flow" ? "flow" : "memory's tool"} this flow calls`
+  if (name != null) return `which may name ${name}, which ${caller} calls without its group`
+  return `which may name a ${words[0] === "flow" ? "flow" : "memory's tool"} ${caller} calls`
+}
+
+/** The first deny rule of `rules` that matches a call of `wraps`, or could where the flow doesn't say which it is, and
+ *  where that call is in `wraps`; for calls that can't be read (null), one that some call could match, nowhere. Null
+ *  when there is none. */
+function denyOn(
+  wraps: readonly KnownWords[] | null,
+  rules: readonly Rule[],
+): { readonly rule: Rule; readonly at: number | null } | null {
+  const denies = rules.filter((r) => r.kind === "tool" && r.effect === "deny")
+  if (wraps === null) {
+    const rule = denies.find((r) => fitsSomeCall(r.pattern.split(" ")))
+    return rule === undefined ? null : { rule, at: null }
+  }
+  for (const [at, words] of wraps.entries()) {
+    const rule = denies.find((r) => toolRuleCouldMatch(r.pattern, words))
+    if (rule !== undefined) return { rule, at }
+  }
+  return null
+}
+
+/** Why a chat doesn't start or go on (`chatRefusal`), and what its person can do about the rules. */
+export interface ChatRefusal {
+  readonly why: string
+  readonly fix: string
+}
+
+/**
+ * Why the rules of `policy` refuse a chat on its own flow, or null to go on. Its steps' calls run ungated, so a deny
+ * rule on a tool they call (`calls`; null: they can't be read) refuses it, as it refuses an SOP's start
+ * (`refusedWraps`); the mode, allow and ask rules, and a deny rule on flows alone don't count: a chat's flow is made of
+ * flows. While a rules file doesn't load its deny rules can't be known, so any tool its steps call refuses it. `calls`
+ * is read only while such a rule stands or a file doesn't load.
+ */
+export async function chatRefusal(
+  policy: Pick<CallPolicy, "rules" | "blocked">,
+  calls: () => Promise<readonly StepCall[] | null>,
+): Promise<ChatRefusal | null> {
+  const rules = policy.rules.filter((r) => r.kind === "tool" && r.effect === "deny" && !r.pattern.startsWith("flow "))
+  if (rules.length === 0 && policy.blocked === null) return null
+  const own = await calls()
+  const unread = "what this chat's flow calls can't be read"
+  const by = ({ step }: StepCall) => `step ${step} of this chat's flow`
+  const denied = denyOn(own?.map(({ words }) => words) ?? null, rules)
+  if (denied !== null) {
+    const call = denied.at === null ? null : own![denied.at]!
+    const on = call === null ? `and ${unread}` : wrapText(call.words, by(call))
+    return { why: `a deny rule: ${denied.rule.pattern}, ${on}`, fix: "Change the rule" }
+  }
+  if (policy.blocked === null || own?.length === 0) return null
+  const what = own === null ? unread : `${by(own[0]!)} calls ${own[0]!.words.filter((word) => word !== null).join(" ")}`
+  return { why: `${policy.blocked}, so its rules can't be weighed, and ${what}`, fix: "Fix that file" }
 }
 
 /**
@@ -232,18 +289,16 @@ function wrapText(words: KnownWords): string {
  * flow approved them otherwise: no card or check.
  */
 function refusedWraps(wraps: readonly KnownWords[] | null, policy: CallPolicy): CallDecision | null {
+  const denied = denyOn(wraps, policy.rules)
+  if (denied !== null) {
+    const on = denied.at === null ? `and ${UNREAD_WRAPS}` : wrapText(wraps![denied.at]!)
+    return { verdict: "refuse", reason: `Not run: a deny rule: ${denied.rule.pattern}, ${on}.` }
+  }
   const rules = policy.rules.filter((r) => r.kind === "tool")
-  const denies = rules.filter((r) => r.effect === "deny")
   const allowed = (words: KnownWords) => rules.some((r) => r.effect === "allow" && toolRuleMatches(r.pattern, words))
   if (wraps === null) {
-    const denied = denies.find((r) => fitsSomeCall(r.pattern.split(" ")))
-    if (denied) return { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}, and ${UNREAD_WRAPS}.` }
     const all = NEEDS_ALLOW.every((kind) => allowed([kind, null, null]))
     return policy.mode === "dontAsk" && !all ? { verdict: "refuse", reason: dontAskRefusal(UNREAD_WRAPS) } : null
-  }
-  for (const words of wraps) {
-    const denied = denies.find((r) => toolRuleCouldMatch(r.pattern, words))
-    if (denied) return { verdict: "refuse", reason: `Not run: a deny rule: ${denied.pattern}, ${wrapText(words)}.` }
   }
   if (policy.mode !== "dontAsk") return null
   const uncovered = wraps.find((words) => NEEDS_ALLOW.includes(words[0]!) && !words.includes(null) && !allowed(words))

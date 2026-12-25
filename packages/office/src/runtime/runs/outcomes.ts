@@ -24,6 +24,8 @@ export const SIDE_OPEN_FAILED = "its side chat open failed before a message reac
 export const BAD_OUTPUT = "bad output"
 /** A session ended by End while its reply was stopped by the cost cap. */
 export const ENDED_OVER_CAP = "ended over its cost cap"
+/** A chat ended by End while the rules refused its own flow: its run is cancelled, so no step of it runs. */
+export const ENDED_REFUSED = "ended while a rule refused its flow"
 /** An SOP thread someone stopped (Stop): its run is cancelled. */
 export const STOPPED = "stopped"
 /** An SOP thread the office stopped because its employee, or its person, is gone from the company's `people/`. */

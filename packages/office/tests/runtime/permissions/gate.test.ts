@@ -3,9 +3,10 @@
 import { expect, test } from "bun:test"
 import type { ToolSource } from "@ngocbh/yian/tools"
 import {
-  afterCheck, type CallDecision, cardDenied, decideCall, decideCommand, decideSopStart, MAX_CHECK_BYTES, resent, type Resent,
+  afterCheck, type CallDecision, cardDenied, chatRefusal, decideCall, decideCommand, decideSopStart, MAX_CHECK_BYTES, resent, type Resent,
   type ToolCall, toolCard,
 } from "../../../src/runtime/permissions/gate.ts"
+import type { KnownWords } from "../../../src/company/rules.ts"
 import { type Mode, MODES, type Rule } from "../../../src/runtime/permissions/policy.ts"
 
 const host = (group: string | null, tool: string): ToolSource => ({ kind: "host", group, tool })
@@ -548,6 +549,54 @@ test("a start is judged as granting its flow: a deny rule on what its steps call
       }
     }
   }
+})
+
+/** Why a chat whose own steps call `calls` is refused under `rules`, and how many times its calls were read. */
+async function chatJudged(calls: KnownWords[] | null, rules: Rule[], blocked: string | null = null) {
+  let reads = 0
+  const refusal = await chatRefusal({ rules, blocked }, async () => {
+    reads++
+    return calls?.map((words, n) => ({ step: `chat/s${n}`, words })) ?? null
+  })
+  return { why: refusal?.why ?? null, fix: refusal?.fix ?? null, reads }
+}
+
+test("a chat is refused by a deny rule on a tool its flow calls itself, naming the rule, the step and the tool", async () => {
+  for (const [pattern, calls, why] of [
+    ["module crm *", [CODEX_START, CRM_QUOTE], "on module crm quote, which step chat/s1 of this chat's flow calls"],
+    ["*", [CODEX_START], "on host codex start, which step chat/s0 of this chat's flow calls"],
+    ["mcp github merge", BARE_MERGE, "which may name merge, which step chat/s1 of this chat's flow calls without its group"],
+    ["memory notes write", A_MEMORY_TOOL, "which may name a memory's tool step chat/s0 of this chat's flow calls"],
+    ["host codex start", null, "and what this chat's flow calls can't be read"],
+  ] as const) {
+    const said = await chatJudged(calls as KnownWords[] | null, [rule("allow", "*"), rule("deny", pattern)])
+    expect(said).toEqual({ why: `a deny rule: ${pattern}, ${why}`, fix: "Change the rule", reads: 1 })
+  }
+})
+
+test("a chat's flow is read only while a deny rule covers tools or a file doesn't load, and other rules never refuse it", async () => {
+  const passes = (reads: number) => ({ why: null, fix: null, reads })
+  const others = [rule("deny", "flow *"), rule("ask", "*"), rule("allow", "*"), { ...rule("deny", "*"), kind: "command" } as Rule]
+  for (const calls of [[CODEX_START], null]) {
+    expect(await chatJudged(calls, [])).toEqual(passes(0))
+    expect(await chatJudged(calls, others)).toEqual(passes(0))
+  }
+  expect(await chatJudged([CODEX_START], [rule("deny", "module *")])).toEqual(passes(1))
+  expect(await chatJudged([], [rule("deny", "*")])).toEqual(passes(1))
+})
+
+test("while a rules file doesn't load, a chat whose flow calls a tool itself, or can't be read, is refused by the file", async () => {
+  const blocked = "rules.yaml doesn't load: not YAML"
+  const unknown = `${blocked}, so its rules can't be weighed, and`
+  expect(await chatJudged([], [], blocked)).toEqual({ why: null, fix: null, reads: 1 })
+  expect(await chatJudged([CRM_QUOTE], [], blocked)).toEqual({
+    why: `${unknown} step chat/s0 of this chat's flow calls module crm quote`, fix: "Fix that file", reads: 1,
+  })
+  expect(await chatJudged(null, [], blocked)).toEqual({
+    why: `${unknown} what this chat's flow calls can't be read`, fix: "Fix that file", reads: 1,
+  })
+  // A deny rule that did load is named first.
+  expect((await chatJudged([CRM_QUOTE], [rule("deny", "module *")], blocked)).fix).toBe("Change the rule")
 })
 
 test("in dontAsk a start goes on only when allow rules cover each module tool its steps call", () => {
