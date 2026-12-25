@@ -57,7 +57,7 @@ const DEFS = [
 output: \${n.output}
 `),
 ].join("")
-const TOOLS = "tools: [toolbox, workspace, terminal, codex, claude, company, sop"
+const TOOLS = "tools: [toolbox, workspace, terminal, codex, claude, github, company, sop"
 const GRANTED = ["ship", "send", "release", "other", "deploy", "inline", "ops"]
 /** The chat's flow, importing `uses`. */
 function chatFlow(uses: Record<string, string> = USES): string {

@@ -911,7 +911,7 @@ test("a blank model question is a tool error the model reads, and the reply goes
 test("a model's ask_user, from a flow that still grants it, is refused: the model reads to use ask_question", async () => {
   const fake = await fakeLlm()
   fake.script({ tool_calls: [{ name: "ask_user", arguments: { question: "Which?" } }] }, { content: "Asked." })
-  const granted = CHAT_FLOW.replace("claude, company, sop]", "claude, company, sop, ask_user]")
+  const granted = CHAT_FLOW.replace("claude, github, company, sop]", "claude, github, company, sop, ask_user]")
   expect(granted).toContain("company, sop, ask_user]")
   const o = await chatOffice(fake, { files: { "shared/flows/chat.yaml": granted } })
   const { actor, sid } = await startActor(o)
