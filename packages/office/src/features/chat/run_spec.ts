@@ -15,7 +15,7 @@ import type { FlowShape } from "../../company/flow_shape.ts"
 import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import type { Carried, OnQuestion } from "../../runtime/questions/ask.ts"
 import type { QuestionRecord, RunLinkKind, SessionRecord, Store } from "../../runtime/store/store.ts"
-import type { GithubHost } from "../../tools/github.ts"
+import type { GithubDesk } from "../../tools/github.ts"
 import { build } from "../../tools/index.ts"
 import type { WorkspaceTools } from "../../tools/workspace.ts"
 import type { SopHost } from "../../tools/sops.ts"
@@ -142,6 +142,8 @@ export interface RunSpec {
   readonly terminal?: Shells
   readonly codex?: Harnessed
   readonly claude?: Harnessed
+  /** What its employee's `github` tool acts with, if they have it: it says what a change's card names. */
+  readonly github?: GithubDesk
   readonly parent?: SpecParent | null
   /** Whom the run's background calls may not sign as: the people at the pinned commit, and the stems the instruments
    *  keep (`INSTRUMENT_STEMS`). Every run has them, an SOP thread's, an ask thread's and a side chat's too, so a company
@@ -222,7 +224,7 @@ export function mainSpec({
   terminal: Shells
   codex?: Harnessed
   claude?: Harnessed
-  github?: GithubHost
+  github?: GithubDesk
   monitor: Monitor
   carried: Carried
   asks?: AskHost
@@ -245,7 +247,7 @@ export function mainSpec({
       if (permissions !== undefined) terminal.bind(permissions)
       const ctx = {
         store, repo, session, runId, onQuestion, carried, asks, sops, sopForms, monitor, workspace, terminal, codex, claude,
-        github,
+        github, approved: (callId: string | undefined) => permissions?.approved?.(callId) ?? null,
       }
       return build(MAIN_GROUPS, ctx)
     },
@@ -255,6 +257,7 @@ export function mainSpec({
     terminal,
     ...(codex === undefined ? {} : { codex }),
     ...(claude === undefined ? {} : { claude }),
+    ...(github === undefined ? {} : { github }),
     labels: backgroundLabels(repo),
   }
 }
@@ -536,7 +539,7 @@ export function sopSpec({
   terminal: Shells
   codex?: Harnessed
   claude?: Harnessed
-  github?: GithubHost
+  github?: GithubDesk
   monitor: Monitor
   carried: Carried
   asks?: AskHost
@@ -566,7 +569,7 @@ export function sopSpec({
       if (permissions !== undefined) terminal.bind(permissions)
       const ctx = {
         store, repo, session, runId, onQuestion, carried, asks, sops, sopForms, monitor, workspace, terminal, codex, claude,
-        github,
+        github, approved: (callId: string | undefined) => permissions?.approved?.(callId) ?? null,
       }
       return build(MAIN_GROUPS, ctx)
     },
@@ -578,6 +581,7 @@ export function sopSpec({
     terminal,
     ...(codex === undefined ? {} : { codex }),
     ...(claude === undefined ? {} : { claude }),
+    ...(github === undefined ? {} : { github }),
     parent: from === null ? null : { run_id: from.run_id, node: from.node_id, kind: "sop", label: name },
     labels: backgroundLabels(repo),
   }

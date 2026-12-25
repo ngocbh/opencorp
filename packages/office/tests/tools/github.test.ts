@@ -2,7 +2,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "bun:test"
-import { ghToken, githubTools, MAX_REPLY_CHARS, originRepository } from "../../src/tools/github.ts"
+import { GithubDesk, ghToken, MAX_REPLY_CHARS, originRepository } from "../../src/tools/github.ts"
 import { build } from "../../src/tools/index.ts"
 import { tempDir } from "./helpers.ts"
 
@@ -11,11 +11,12 @@ const TOKEN = "gho_decoy-token"
 /** The tool over a GitHub that answers each request with `reply`, and the requests it got. */
 function github(reply: () => Response, repository: string | null = "acme/shop") {
   const sent: { url: string; init: RequestInit }[] = []
-  const tools = githubTools({
+  const desk = new GithubDesk({
     repository: () => repository,
     token: async () => TOKEN,
     fetch: async (url, init) => (sent.push({ url, init }), reply()),
   })
+  const tools = desk.tools(() => null)
   const call = async (args: Record<string, unknown>) => JSON.parse((await tools.github!.call(args)) as string)
   return { sent, call }
 }
@@ -100,7 +101,7 @@ test("GitHub's refusals, a redirect and a folder with no repository reach the em
 
 test("the github group is empty without the grant", () => {
   expect(build(["github"], {})).toEqual({ github: {} })
-  const granted = { repository: () => null, token: async () => TOKEN }
+  const granted = new GithubDesk({ repository: () => null, token: async () => TOKEN })
   expect(Object.keys(build(["github"], { github: granted }).github!)).toEqual(["github"])
 })
 

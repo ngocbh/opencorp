@@ -294,6 +294,9 @@ export interface Permissions {
   /** What the session's gate decided for call `callId`, taken once by the call that acts on it, or null when it
    *  decided nothing. */
   decided(callId: string | undefined): Decided | null
+  /** What the card of tool call `callId` says it acts on, once a person said Yes to it; null when nobody did, and where
+   *  the session has no such cards. */
+  approved?(callId: string | undefined): Readonly<Record<string, unknown>> | null
 }
 
 /** What a call returns when it would ask in a session that doesn't (`dontAsk`), for `reason`. */

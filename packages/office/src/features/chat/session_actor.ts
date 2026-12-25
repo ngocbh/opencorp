@@ -38,7 +38,7 @@ import {
 } from "../../runtime/questions/ask.ts"
 import { approvalResult, readAnswer } from "../../runtime/questions/approval.ts"
 import type { CheckRunner } from "../../runtime/permissions/classifier.ts"
-import { chatRefusal, type ChatRefusal } from "../../runtime/permissions/gate.ts"
+import { changesGithub, chatRefusal, type ChatRefusal } from "../../runtime/permissions/gate.ts"
 import { formatAnswer, MAX_ANSWER_BYTES } from "../../runtime/questions/format.ts"
 import type { RunIndexer } from "../../runtime/runs/indexer.ts"
 import { endedScopes, growsFlowCall, inScopes, OpenNodes } from "../../runtime/runs/nodes.ts"
@@ -1075,6 +1075,14 @@ export class SessionActor implements LiveCalls {
         settle: (when) => this.#trySettle(when),
         planCommand: (tool, args) =>
           args === null ? { decide: false } : (this.#spec?.terminal?.plan(tool, { ...args }) ?? { decide: false }),
+        describe: (call, signal) => {
+          const github = this.#spec?.github
+          if (github === undefined || call.arguments === null || !changesGithub(call)) return null
+          return github.describe(call.arguments, signal).then(
+            (target) => ({ target }),
+            (error: unknown) => ({ refused: `Not run: ${error instanceof Error ? error.message : "GitHub can't be reached"}.` }),
+          )
+        },
         ran: (group, tool, callId) => {
           const spec = this.#spec
           if (group === "terminal" && tool === "run") return spec?.terminal?.ran(callId) === true
