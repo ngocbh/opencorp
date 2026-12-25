@@ -59,6 +59,8 @@ export interface ApprovalHost {
   describe?(call: ToolCall, signal: AbortSignal): Promise<Described> | null
   /** What the session's person said that may ask for a change on GitHub (`GateHost.asked`). */
   asked?(target: Readonly<Record<string, unknown>>, everyday: boolean): Asked | null
+  /** The SOP the session is a thread of (`GateHost.sop`). */
+  sop?(): string | null
   /** Runs held call `callId` once (`release`), `note` kept in the run log; `card`'s answer is consumed once the run
    *  takes it. */
   release(callId: string, note: string | null, card: QuestionRecord | null): Promise<void>
@@ -207,6 +209,7 @@ export class ChatApprovals {
       asking: (call) => this.#asking(call),
       describe: (call, signal) => host.describe?.(call, signal) ?? null,
       asked: (target, everyday) => host.asked?.(target, everyday) ?? null,
+      sop: () => host.sop?.() ?? null,
       cards: {
         byCall: (callId) => this.#store.getQuestionByCall(callId),
         answer: (card, value, kind, by) => this.#answer(card, value, kind, by),

@@ -545,6 +545,11 @@ async function* flowRefIssues(
   if (!isMain) {
     const unused = unusedHarnesses(ref, handle, new Set(instruments.flatMap((agent) => agent.groups)), person.tools)
     if (unused !== null) yield repoIssue(file, "person.harness_not_used", unused, "warning")
+    if (!person.tools.includes("github") && agentsOf(flow).some((agent) => agent.granted.includes("github"))) {
+      yield repoIssue(file, "person.github_not_granted",
+        `${ref} works on GitHub, but @${handle} isn't granted github, so its agents get no github tool; add github to`
+        + " tools", "warning")
+    }
     return
   }
   const declared = new Set(flow.input.map((parameter) => parameter.name))

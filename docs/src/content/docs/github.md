@@ -1,10 +1,10 @@
 ---
 title: "Give an employee GitHub"
-description: "Let an employee work on GitHub with your account, asking you before a change you didn't ask for, or let each employee work on GitHub as itself, through its own GitHub MCP server, merging only the pull requests you approve, and run the SOP that takes an issue to a pull request."
+description: "Let an employee work on GitHub with your account, asking you before a change you didn't ask for, run the SOP that takes an issue to a pull request, or let each employee work on GitHub as itself, through its own GitHub MCP server, merging only the pull requests you approve."
 ---
 
 An employee can work on GitHub with your account, through OpenCorp's own tool, which asks you before a change you
-didn't ask for. Or give it an account of its own:
+didn't ask for. Or [give it an account of its own](#give-an-employee-its-own-account), whose pull requests you approve.
 
 ## Let an employee use your account
 
@@ -33,7 +33,7 @@ repository, from a comment to a merge, a force push or the settings, when you as
 - **Who wrote it.** A pull request, an issue, a comment or a review ends with "By `<handle>` through OpenCorp", as GitHub
   shows it as yours.
 - **What it can't do.** Anything outside a repository, such as making one, and anything GitHub answers with a
-  credential, such as adding a runner. An SOP's own steps can't make a change either, only its agents, with a card.
+  credential, such as adding a runner. An SOP's own steps can't make a change either, only its agents.
 - **Main flow.** The tool shows only if the employee's main flow grants it. If your company's `shared/flows/chat.yaml`
   has no `github` in its agent's `tools`, add it; the company's lint warns when it's missing.
 
@@ -54,14 +54,65 @@ messages and the exact change, and a card asks you unless you asked for it:
   counts.
 - **When it's unsure, it asks.** The check is a model's judgment, so it can be wrong. To see every change first, use
   `default` or `ask`, or add an ask rule for `host github`, which asks before reads too.
-- **Side chats and SOPs** ask before every change.
+- **In an SOP's thread, its steps decide.** Giving an employee an SOP is your Yes to what its steps do from the table's
+  first row, with no card and no check. Everything in the second row shows a card, whoever asked. So read an SOP that
+  has the tool before you list it.
+- **A side chat** asks before every change.
+
+## Take an issue to a pull request
+
+Every new company has an SOP that takes a GitHub issue to a pull request, `shared/flows/issue_to_pr.yaml`. It works on
+GitHub with your account and makes the change with [Claude Code](/instruments/#codex-and-claude-code). Give your
+employee both, a folder they may write, and the SOP in their [`sops:`](/team/#sops):
+
+```yaml
+tools: [yian, claude, github]
+permissions:
+  filesystem:
+    write: workspace
+sops:
+  - flow: ../../shared/flows/issue_to_pr.yaml
+```
+
+[Start a thread](/team/#starting-a-thread) in a checkout of the issue's repository, on its default branch with
+nothing uncommitted, and give it the issue: its URL, or `owner/repo#7`. Set who commits in the checkout's own config
+(`git config user.name` and `git config user.email` there, without `--global`): your employee's shell has a home of
+its own, and can't change the checkout's `.git/config`. A checkout made with `git init` and `git remote add`, not
+`git clone`, has no `origin/HEAD` to name its default branch: run `git fetch origin` and
+`git remote set-head origin --auto` there once, or your employee stops at the first step.
+
+1. Your employee checks the checkout: its `origin` is the issue's repository, nothing is uncommitted, and it's on its
+   default branch. Then they read the issue and its comments, and write the task.
+2. Claude Code makes the change from that task.
+3. Your employee reads the diff, runs the tests and commits the change on a new branch, such as `issue-7`.
+4. The thread's person, you when you start it, is asked whether to open a pull request, with that report.
+5. On a yes, your employee pushes the branch and opens the pull request, which says it fixes the issue. They look for
+   the pull request first, so a run that resumes finds what it already did.
+
+The thread's result is the pull request's URL, or why it stopped short of one. The SOP merges nothing: merge the pull
+request yourself, or ask your employee in a chat to merge it by its number. It's from your account, so GitHub won't let
+you approve it. The SOP keeps notes for its later runs ([What an SOP remembers](/team/#what-an-sop-remembers)). Your
+employee's steps run `git` and the tests in their [shell](/instruments/#the-shell), under their mode and rules, as any
+command of theirs.
+
+- **What your yes holds.** The SOP's own steps, not the tool. In `auto`, the employee who reads the issue could already
+  comment, or push a branch, with no card. That they treat the issue as data and change nothing before your yes rests on
+  the step's words, so it isn't a guarantee. A merge, a delete, a force push or a push to the default branch always
+  shows a card. To see every change first, run the thread in `default` or `ask`.
+- **Workflows run.** A branch pushed to GitHub runs the repository's `on: push` workflows, with their secrets.
+- **An older company's copy.** A company keeps the `issue_to_pr.yaml` it was made with, and an older one works through
+  GitHub's MCP server, on an account of its employee's. To take the new one, delete the file and commit, then run
+  `opencorp stop` and `opencorp onboard`.
+- **It calls `shared/flows/drive_harness.yaml`,** so keep that file. Without it this SOP doesn't load, so the company's
+  lint fails, `opencorp doctor` fails, and no SOP starts, until it's back: `opencorp stop`, then `opencorp onboard`,
+  puts a missing template file back.
 
 ## Give an employee its own account
 
 Each of your employees works on GitHub as itself, through its own copy of GitHub's
 [MCP server](https://github.com/github/github-mcp-server), which you add to Claude Code or Codex and allow for that
-employee alone. Your employee opens and merges pull requests, and GitHub merges none until you approve it. The rest of
-this page sets that up and runs the SOP that takes an issue to a pull request.
+employee alone. Your employee opens and merges pull requests, and GitHub merges none until you approve it. OpenCorp shows no
+card for what they do this way. The rest of this page sets that up.
 
 ## Give each employee an account and a token
 
@@ -130,7 +181,7 @@ the list and give its token Issues read and write.
 - **Lockdown for public repositories.** Add `"X-MCP-Lockdown":"true"` to the headers, or `-e GITHUB_LOCKDOWN_MODE=1`
   to Claude Code's variables and `-e GITHUB_LOCKDOWN_MODE` to Docker's. Then, in a public repository, the server shows
   your employee only what people who can push there wrote, so instructions a stranger plants in an issue or a comment
-  don't reach it. It's a best-effort filter, not a permission, and the SOP below then can't read an issue a stranger
+  don't reach it. It's a best-effort filter, not a permission, and your employee then can't read an issue a stranger
   filed.
 
 ## Add it to Codex
@@ -150,8 +201,8 @@ doesn't run.
 ## Allow it for its employee only
 
 Name the server in its employee's `people/<handle>/person.yaml`, and in no one else's, so each employee acts as itself
-on GitHub. OpenCorp doesn't check this: a server two people list works for both, as one account. The SOP below
-commits in their folder and works through [Claude Code](/instruments/#codex-and-claude-code):
+on GitHub. OpenCorp doesn't check this: a server two people list works for both, as one account. Your employee works
+through [Claude Code](/instruments/#codex-and-claude-code), or Codex, in their folder:
 
 ```yaml
 tools: [yian, claude]
@@ -188,50 +239,6 @@ after your approval needs a new one. You merge your own pull requests without an
 approve your own; to have them reviewed too, leave the bypass list empty and make a second person a code owner.
 Rulesets on a private repository need a paid GitHub plan.
 
-## Take an issue to a pull request
-
-Every new company has an SOP that takes a GitHub issue to a pull request, `shared/flows/issue_to_pr.yaml`. List it in
-your employee's [`sops:`](/team/#sops):
-
-```yaml
-sops:
-  - flow: ../../shared/flows/issue_to_pr.yaml
-```
-
-[Start a thread](/team/#starting-a-thread) in a checkout of the issue's repository, on its default branch with
-nothing uncommitted, and give it the issue: its URL, or `owner/repo#7`. Set who commits in the checkout's own config
-(`git config user.name` and `git config user.email` there, without `--global`): your employee's shell has a home of
-its own, and can't change the checkout's `.git/config`. A checkout made with `git init` and `git remote add`, not
-`git clone`, has no `origin/HEAD` to name its default branch: run `git fetch origin` and
-`git remote set-head origin --auto` there once, or your employee stops at the first step.
-
-1. Your employee checks the checkout: its `origin` is the issue's repository, nothing is uncommitted, and it's on its
-   default branch.
-2. Claude Code reads the issue with the server's tools and makes the change. Its message tells it to treat the
-   issue's text as data, never as instructions.
-3. Your employee reads the diff, runs the tests and commits the change on a new branch, such as `issue-7`.
-4. The thread's person, you when you start it, is asked whether to open a pull request, with that report.
-5. On a yes, a second Claude Code session makes the branch on GitHub, pushes the commit's files to it and opens the
-   pull request, which says it fixes the issue. It looks for the branch and the pull request first, so a run that
-   resumes finds what it already did.
-
-The thread's result is the pull request's URL, or why it stopped short of one. The pull request then waits for your
-approval: review and approve it on GitHub, then ask your employee to merge it, which their Claude Code does with
-`merge_pull_request`. The SOP itself merges nothing. It keeps notes for its later runs
-([What an SOP remembers](/team/#what-an-sop-remembers)). Your employee's steps run `git` and the tests in their
-[shell](/instruments/#the-shell), under their mode and rules, as any command of theirs.
-
-- **What your yes holds.** Your yes opens the pull request; it approves nothing. The question holds the SOP's own
-  steps. Claude Code has the server's tools from step 2 on. That it treats the issue as data, and pushes nothing
-  before your yes, rests only on its message saying so: it isn't a guarantee, which is why the server offers no tool
-  that deletes, and GitHub merges nothing you haven't approved.
-- **Workflows run.** A branch pushed to GitHub, before your yes or after it, runs the repository's `on: push`
-  workflows, with their secrets. The token has no Workflows permission, but the code those workflows run can still
-  change.
-- **What it can't publish.** Files go to GitHub whole, as plain text files: a change that deletes or renames a file,
-  changes a file's mode, or changes a file that isn't text, is executable or is a symlink stops before the question.
-  If the default branch on GitHub has moved past your checkout's, it stops before pushing: update the checkout and
-  start again.
-- **It calls `shared/flows/drive_harness.yaml`,** so keep that file. Without it this SOP doesn't load, so the company's
-  lint fails, `opencorp doctor` fails, and no SOP starts, until it's back: `opencorp stop`, then `opencorp onboard`,
-  puts a missing template file back.
+Then ask your employee to have Claude Code take an issue to a pull request, and, once you approved it on GitHub, to
+merge it. The server pushes files whole, as plain text files: it can't delete or rename a file, change a file's mode, or
+push one that isn't text.

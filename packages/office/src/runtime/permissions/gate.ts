@@ -10,7 +10,8 @@
  * permission. Starting a Codex or Claude Code session asks, only in `ask` mode, and so does the `github` tool in each
  * mode when it names a repository, as it reads with the owner's account. A change or a push of that tool asks in each
  * mode whatever an allow rule says, its card saying what it acts on (`changesGithub`); in `auto`, not one the session's
- * person asked for in their own message, as Auto's check judges it (`unlessAsked`). Memory tools run. A tool
+ * person asked for in their own message, as Auto's check judges it, nor an everyday one in an SOP's thread, whose steps
+ * decide it (`unlessAsked`). Memory tools run. A tool
  * module's or an MCP server's tool, which no reader can judge, goes to Auto's check in `auto`, asks in `default` and
  * `ask`, and is refused in `dontAsk` unless an allow rule covers it.
  *
@@ -79,8 +80,8 @@ export interface CallPolicy {
 }
 
 /** Run the call (`note` says why, for the run log), refuse it (the model reads `reason`), hold it on a card (`reason`
- *  says why; `rules` are what "don't ask again" may add; `unlessAsked`, that a person's own message asking for the call
- *  stands for their Yes), or hold it for Auto's check on `input`. */
+ *  says why; `rules` are what "don't ask again" may add; `unlessAsked`, that a person's own message asking for the call,
+ *  or the SOP whose thread makes it, may stand for their Yes), or hold it for Auto's check on `input`. */
 export type CallDecision =
   | { readonly verdict: "run"; readonly note: string | null }
   | { readonly verdict: "refuse"; readonly reason: string }

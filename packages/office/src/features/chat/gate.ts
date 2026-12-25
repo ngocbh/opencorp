@@ -100,6 +100,8 @@ export interface GateHost {
   /** What the session's person said that may ask for change `target` on GitHub, as its run's log has it now
    *  (`ownerWords`); null when nothing they said can stand for their Yes. */
   asked?(target: Readonly<Record<string, unknown>>, everyday: boolean): Asked | null
+  /** The SOP the session is a thread of, whose steps decide its everyday changes on GitHub; null in any other session. */
+  sop?(): string | null
   readonly cards: GateCards
   /** Gets log lines, never a call's arguments. */
   log(line: string): void
@@ -151,8 +153,8 @@ export class CallGate {
   readonly #refusedReplies = new Map<string, string>()
   /** The calls the gate held, by call id, until each is answered, released, completed or closed. */
   readonly #holds = new Map<string, Hold>()
-  /** What each change released on its person's own words acts on, by call id, which the call is held to. */
-  readonly #asked = new Map<string, Readonly<Record<string, unknown>>>()
+  /** What each change released with no card (`#clear`) acts on, by call id, which the call is held to. */
+  readonly #cleared = new Map<string, Readonly<Record<string, unknown>>>()
   /** The calls this gate released, by call id: a call yian sends again after a stop or crash runs only if it was. */
   readonly #released = new Set<string>()
 
@@ -199,10 +201,10 @@ export class CallGate {
   }
 
   /** What the card of tool call `callId` says it acts on, when a person said Yes to it, or what the call was released to
-   *  do when they had asked for it themselves; else null. */
+   *  do with no card (`#clear`); else null. */
   approved(callId: string | undefined): Readonly<Record<string, unknown>> | null {
-    const asked = callId === undefined ? undefined : this.#asked.get(callId)
-    if (asked !== undefined) return asked
+    const cleared = callId === undefined ? undefined : this.#cleared.get(callId)
+    if (cleared !== undefined) return cleared
     const card = callId === undefined ? undefined : this.#host.cards.byCall(callId)
     if (card?.source !== "approval" || card.approval?.kind !== "tool" || card.answered_by === null) return null
     if (card.status !== "answered" && card.status !== "consumed") return null
@@ -389,16 +391,15 @@ export class CallGate {
       case "ask": {
         if (this.#describe(hold)) return
         if (decision.unlessAsked === true) {
+          const sop = hold.described?.everyday === true ? (this.#host.sop?.() ?? null) : null
+          if (sop !== null) return this.#clear(hold, `a step of the SOP ${sop}`)
           const { asked } = hold
           const words = this.#words(hold)
           if (words !== null && asked?.words !== JSON.stringify(words)) return this.#judgeAsked(hold, words)
           if (words !== null && asked !== undefined) {
             const { verdict } = asked
             if (verdict.verdict === "run" && !verdict.failed) {
-              const target = hold.described!.target
-              this.#holds.delete(hold.callId)
-              this.#asked.set(hold.callId, target)
-              return this.#release(hold, askedNote(changeLine(target), verdict.run), null, false)
+              return this.#clear(hold, askedNote(changeLine(hold.described!.target), verdict.run))
             }
             const why = verdict.failed ? `its check couldn't judge this: ${verdict.reason}` : verdict.reason
             decision = { ...decision, reason: `${decision.reason}. Auto's check: ${why}` }
@@ -457,6 +458,13 @@ export class CallGate {
       })
     })()
     return true
+  }
+
+  /** Runs held change `hold` with no card, held to what it was found to act on; `note` says why. */
+  #clear(hold: Hold, note: string): Promise<void> {
+    this.#holds.delete(hold.callId)
+    this.#cleared.set(hold.callId, hold.described!.target)
+    return this.#release(hold, note, null, false)
   }
 
   /** What its person said that may ask for held change `hold`, now; null when it has none, or was never described. */

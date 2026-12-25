@@ -1096,6 +1096,10 @@ export class SessionActor implements LiveCalls {
           })
           return ownerWords(this.#logOf(runId), by, { change: changeLine(target), risky: !everyday, cards })
         },
+        sop: () => {
+          const { kind, sop } = this.#session()
+          return kind === "sop" ? (sop?.name ?? null) : null
+        },
         ran: (group, tool, callId) => {
           const spec = this.#spec
           if (group === "terminal" && tool === "run") return spec?.terminal?.ran(callId) === true

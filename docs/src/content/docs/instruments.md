@@ -39,7 +39,7 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 | Starting a Codex or Claude Code session, or an SOP thread | Runs | Runs | Asks | Runs |
 | The [`github` tool](/github/#let-an-employee-use-your-account), on the folder's repository | Runs | Runs | Runs | Runs |
 | The `github` tool, on a repository it names | Asks | Asks | Asks | Refused, unless an allow rule covers it |
-| A change or a push with the `github` tool | Runs if [you asked for it](/github/#when-it-asks-you) in the chat; else asks, whatever an allow rule says | Asks, whatever an allow rule says | Asks, whatever an allow rule says | Refused |
+| A change or a push with the `github` tool | Runs if [you asked for it](/github/#when-it-asks-you) in the chat, or an SOP's steps decide it; else asks, whatever an allow rule says | Asks, whatever an allow rule says | Asks, whatever an allow rule says | Refused |
 | A tool module's or an MCP server's tool | Auto's check | Asks | Asks | Refused, unless an allow rule covers it |
 | A flow granted to your employee | Runs | Runs | Runs | Runs if an allow rule covers each module and MCP tool it calls |
 
