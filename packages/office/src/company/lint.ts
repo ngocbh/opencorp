@@ -558,6 +558,11 @@ async function* flowRefIssues(
       + " shared/flows/chat.yaml does")
     return
   }
+  if (person.tools.includes("github") && !agentsOf(flow).some((agent) => agent.granted.includes("github"))) {
+    yield repoIssue(file, "person.github_not_offered",
+      `@${handle} is granted github, but ${ref} doesn't offer the tool; add github to its agent's tools, as the`
+      + " template's shared/flows/chat.yaml does", "warning")
+  }
   for (const problem of chatShapeProblems(ref, flow)) yield repoIssue(file, "person.main_chat_shape", problem)
   if (flowShape(flow).choice !== "connection") {
     yield repoIssue(file, "person.main_chat_model",

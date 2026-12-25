@@ -77,6 +77,7 @@ import {
   type Store,
   newId,
 } from "../../runtime/store/store.ts"
+import { ghToken, originRepository } from "../../tools/github.ts"
 import { WorkspaceTools } from "../../tools/workspace.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import type { HostGrant } from "../../util/hosts.ts"
@@ -205,6 +206,8 @@ export interface ChatOffice {
   /** The office proxy, the terminal's only way out under a host list; undefined where the office has none (a test's),
    *  and then a host-list session's commands fail closed. */
   readonly proxy: Pick<OfficeProxy, "lease"> | undefined
+  /** The programs the office found at start: the GitHub CLI, whose sign-in the github tool uses. */
+  readonly tools: { readonly gh?: string }
 }
 
 /** What a person's sandbox reaches on disk beside the session's folder: their listed folders, whether their commands
@@ -1087,7 +1090,13 @@ export class ChatHarness implements SessionHarness {
     const sopForms = await this.#formsAt(session.repo_commit, session.person, { repo, pin })
     const { sops } = this
     const asks = this.#asks
-    const tools = { workspace, terminal, codex, claude, monitor, carried, asks, sops, sopForms }
+    const github = listed.includes("github")
+      ? {
+          repository: () => originRepository(session.cwd),
+          token: () => ghToken(this.office.tools.gh, process.env),
+        }
+      : undefined
+    const tools = { workspace, terminal, codex, claude, github, monitor, carried, asks, sops, sopForms }
     if (session.kind === "sop") {
       const flow = sopFlow(repo, session)
       const shape = await this.#flowShape(pin, flow, `the SOP ${session.sop!.name}`)

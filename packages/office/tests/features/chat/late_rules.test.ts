@@ -48,7 +48,7 @@ const PRICED = `  priced:
           amount: \${input.amount}
     output: \${q.output}
 `
-const TOOLS = "tools: [toolbox, workspace, terminal, codex, claude, company, sop"
+const TOOLS = "tools: [toolbox, workspace, terminal, codex, claude, github, company, sop"
 const FLOW = CHAT_FLOW.replace("\ndefs:\n", `\ndefs:\n${PRICED}`).replace(`${TOOLS}]`, `${TOOLS}, priced]`)
 
 /** The toolbox's `quote`, which records each amount it quotes in `quoted`, then does `then`. */

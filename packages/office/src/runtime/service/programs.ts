@@ -11,8 +11,9 @@ import { binaryCheckout } from "../../util/checkout.ts"
 import { type Env, which } from "../../util/env.ts"
 
 /** The programs the daemon, its workers and the harnesses run; `socat` is what Claude Code's sandbox needs on Linux,
- *  and `socat`, `unshare`, `nsenter` and `ip` what a host list's namespace needs there. */
-export const TOOL_NAMES = ["git", "codex", "claude", "socat", "tmux", "bwrap", "ps", "who", "unshare", "nsenter", "ip"] as const
+ *  and `socat`, `unshare`, `nsenter` and `ip` what a host list's namespace needs there. `gh` holds the owner's GitHub
+ *  sign-in, for the employees granted GitHub. */
+export const TOOL_NAMES = ["git", "gh", "codex", "claude", "socat", "tmux", "bwrap", "ps", "who", "unshare", "nsenter", "ip"] as const
 
 /** One of `TOOL_NAMES`. */
 export type ToolName = (typeof TOOL_NAMES)[number]

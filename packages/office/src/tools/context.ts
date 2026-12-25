@@ -6,6 +6,7 @@ import type { Carried, OnQuestion } from "../runtime/questions/ask.ts"
 import type { QuestionRecord, SessionRecord, Store } from "../runtime/store/store.ts"
 import type { OfficeTool } from "../runtime/worker/rpc.ts"
 import type { SopForm } from "@opencorp/protocol"
+import type { GithubHost } from "./github.ts"
 import type { SopHost } from "./sops.ts"
 import type { Terminal } from "./terminal/terminal.ts"
 import type { AskHost } from "./work.ts"
@@ -41,4 +42,6 @@ export interface ToolContext {
   readonly codex?: { tools(): Record<string, OfficeTool> }
   /** What the `claude` group offers: the tools of the session's Claude Code instrument. */
   readonly claude?: { tools(): Record<string, OfficeTool> }
+  /** What the `github` group acts with, for a person granted GitHub. */
+  readonly github?: GithubHost
 }

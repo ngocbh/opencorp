@@ -7,7 +7,8 @@
  * a rules file doesn't load, every call but a read asks, as a command does; then ask rules ask, then allow rules run;
  * then the call's row decides. Host tools run in every mode: the workspace's file tools are held to the workspace by
  * its sandbox, the company's and the toolbox's by their own checks, the harness instruments by the employee's
- * permission. Only starting a Codex or Claude Code session asks, and only in `ask` mode. Memory tools run. A tool
+ * permission. Starting a Codex or Claude Code session asks, only in `ask` mode, and so does the `github` tool in each
+ * mode when it names a repository, as it reads with the owner's account. Memory tools run. A tool
  * module's or an MCP server's tool, which no reader can judge, goes to Auto's check in `auto`, asks in `default` and
  * `ask`, and is refused in `dontAsk` unless an allow rule covers it.
  *
@@ -92,6 +93,9 @@ const HARNESS = "a harness session in its profile"
 const BY_RULE = "an allow rule"
 const RELEASED = "released before a stop or crash cut it off"
 const UNNAMED = "its name can't be written in a rule, so no rule covers it"
+/** Why reading a repository the call names asks. Its card offers no rule: one for the tool would cover every
+ *  repository. */
+const NAMED_REPOSITORY = "it names a repository, which may not be this folder's"
 const UNREAD = "its arguments couldn't be read"
 const UNKNOWN_FLOW = "which flow file this is isn't known"
 const UNREAD_COMMAND = "Not run: the command reader couldn't read what this terminal call would act on."
@@ -231,6 +235,11 @@ function row(
     }
     if (source.group === SOP_START.group && source.tool === SOP_START.tool) {
       return mode === "ask" ? asks("Ask mode", exact) : { verdict: "run", note: null }
+    }
+    // Alone in its group and named as it, yian gives it no group.
+    if (source.tool === "github" && (source.group === null || source.group === "github")) {
+      const other = call.arguments?.repository
+      return other === undefined || other === null ? { verdict: "run", note: READ_ONLY } : asks(NAMED_REPOSITORY)
     }
     return { verdict: "run", note: null }
   }

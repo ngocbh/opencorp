@@ -56,6 +56,29 @@ const DONT = (reason: string): CallDecision => ({
   reason: `Not run: this session doesn't ask (dontAsk mode): ${reason}.`,
 })
 
+test("the github tool reads the session's repository in every mode, and asks before it reads another one", () => {
+  // Yian gives the tool no group while it is alone in its own.
+  const read = (args: Record<string, unknown>, mode: Mode, rules: Rule[] = []) => {
+    const [alone, grouped] = [host(null, "github"), host("github", "github")].map((source) =>
+      decideCall(call(source, args), { mode, rules, blocked: null }))
+    expect(grouped).toEqual(alone!)
+    return alone!
+  }
+  for (const mode of MODES) {
+    expect(read({ path: "issues/7" }, mode)).toEqual(run("read-only"))
+    expect(read({ path: "issues/7", repository: null }, mode)).toEqual(run("read-only"))
+  }
+  const other = { path: "issues/7", repository: "acme/payroll" }
+  const why = "it names a repository, which may not be this folder's"
+  for (const mode of ["auto", "default", "ask"] as const) {
+    // No rule is offered: one for the tool would cover every repository.
+    expect(read(other, mode)).toEqual({ verdict: "ask", reason: why, rules: [] })
+  }
+  expect(read(other, "dontAsk")).toEqual(DONT(why))
+  expect(read({ path: "issues" }, "auto", [rule("deny", "host github")]).verdict).toBe("refuse")
+  expect(read(other, "auto", [rule("allow", "host github")])).toEqual(run("an allow rule"))
+})
+
 test("host tools run in every mode, each with its note, but a harness session starts only after a card in ask mode", () => {
   const rows: [ToolSource, string | null][] = [
     [host("workspace", "read_file"), "read-only"],

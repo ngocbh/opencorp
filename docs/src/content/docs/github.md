@@ -1,12 +1,37 @@
 ---
 title: "Give an employee GitHub"
-description: "Let each employee work on GitHub as itself, through its own GitHub MCP server, merging only the pull requests you approve, and run the SOP that takes an issue to a pull request."
+description: "Let an employee read GitHub with your account, or let each employee work on GitHub as itself, through its own GitHub MCP server, merging only the pull requests you approve, and run the SOP that takes an issue to a pull request."
 ---
+
+An employee can read GitHub with your account, through OpenCorp's own tool. To let one change things there, such as
+open a pull request, give it an account of its own:
+
+## Let an employee read with your account
+
+Add `github` to the employee's `tools` in `people/<handle>/person.yaml`, and commit. Nobody has it until you do:
+
+```yaml
+tools: [yian, github]
+```
+
+Your employee then has a `github` tool in their chats that start after the commit. It reads issues, pull requests,
+comments, code, commits and check results, and can't change anything.
+
+- **Sign in once.** The office uses the sign-in of the [GitHub CLI](https://cli.github.com/) on its machine: install
+  `gh`, run `gh auth login`, then `opencorp restart`. `opencorp doctor` says who acts as you and whether it works.
+- **Your token stays with the office.** The office sends each request itself, and never passes the token to your
+  employee, their terminal, Codex or Claude Code.
+- **The folder's repository.** Your employee reads the repository that the folder's `origin` names on github.com. When
+  they name a repository, a card asks you first.
+- **Main flow.** The tool shows only if the employee's main flow grants it. If your company's `shared/flows/chat.yaml`
+  has no `github` in its agent's `tools`, add it; the company's lint warns when it's missing.
+
+## Give an employee its own account
 
 Each of your employees works on GitHub as itself, through its own copy of GitHub's
 [MCP server](https://github.com/github/github-mcp-server), which you add to Claude Code or Codex and allow for that
-employee alone. Your employee opens and merges pull requests, and GitHub merges none until you approve it. This page
-sets that up and runs the SOP that takes an issue to a pull request.
+employee alone. Your employee opens and merges pull requests, and GitHub merges none until you approve it. The rest of
+this page sets that up and runs the SOP that takes an issue to a pull request.
 
 ## Give each employee an account and a token
 
