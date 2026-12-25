@@ -1,7 +1,8 @@
 #!/bin/bash
-# The dev office: a second OpenCorp office in ~/.opencorp-dev, with a real model, that runs the code and the company
-# under test. It stays up between runs. The office in ~/.opencorp is never touched, only its saved model connection is
-# read.
+# The dev office: a second OpenCorp office in ~/.opencorp-dev, with a real model, that runs the code under test and a
+# copy of the owner's company. It runs as the owner, with their home, so Claude Code, Codex and gh are signed in as in
+# the live office. It stays up between runs. The office in ~/.opencorp is never touched: only its company and its saved
+# model connection are read.
 #   office.sh code                          list the OpenCorp checkouts: branch, commits past main, uncommitted files
 #   office.sh up <evidence> [options]       put the code and the company under test in the dev office, (re)start it
 #   office.sh tui <evidence> [opencorp args...]  open the TUI in a private tmux server
@@ -25,7 +26,10 @@
 #   --branch NAME     the same, for the worktree that has this branch; without one, the branch's last commit
 #   --pr N            pull request N, fetched into ~/.opencorp-dev/pr/N
 #   --base DIR        the code DIR's work started from: its merge base with origin/main, nothing uncommitted
-#   --company DIR     run a copy of this company repo, uncommitted changes included, not the skill's own test company
+#   --company DIR     run a copy of this company repo, uncommitted changes included (default: ~/.opencorp/company)
+#   --own-flows       keep the company's own copies of the template's shared flows; by default the code under
+#                     test's copies replace them, since an older copy can fail on newer code
+#   --test-company    run the skill's own small test company (Olivia and Minh), not the owner's
 #   --head            with --company, its last commit
 #   --overlay DIR     copy DIR's files over the dev office's company, to try a setting
 #   --cap USD         cost cap per session (default 0.50)
@@ -36,7 +40,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 dev=$HOME/.opencorp-dev
 connection=${VERIFY_CONNECTION:-$HOME/.opencorp/office/connections/office.json}
-company='' head='' overlay='' cap=0.50 program=
+company='' head='' overlay='' cap=0.50 program= test_company= own_flows=
 mux=(tmux -L opencorp-dev -f /dev/null)
 
 die() { echo "office.sh: $*" >&2; exit 1; }
@@ -81,6 +85,8 @@ options() {
   while [ $# -gt 0 ]; do
     case $1 in
       --company) company=$(git -C "${2:?--company needs a folder}" rev-parse --show-toplevel) || exit 1; shift ;;
+      --test-company) test_company=1 ;;
+      --own-flows) own_flows=1 ;;
       --head) head=1 ;;
       --cap) cap=${2:?--cap needs USD}; shift ;;
       --checkout) use_checkout "${2:?--checkout needs a folder}"; shift ;;
@@ -94,14 +100,29 @@ options() {
     esac
     shift
   done
+  [ -z "$test_company" ] || [ -z "$company" ] || die "--test-company and --company don't go together"
   [ -z "$head" ] || [ -n "$company" ] || die "--head needs --company"
+  if [ -z "$company" ] && [ -z "$test_company" ]; then
+    company=$(git -C "$HOME/.opencorp/company" rev-parse --show-toplevel 2>/dev/null) ||
+      die "no company repo at ~/.opencorp/company; pass --company DIR or --test-company"
+  fi
   [ -n "$program" ] || use_checkout "$repo"
 }
 
-# Runs a command for the dev office. It doesn't see the real HOME, logins or git config.
-isolated() {
-  env -i PATH="$PATH" LANG=en_US.UTF-8 TERM="${TERM:-xterm-256color}" HOME="$dev/owner" OPENCORP_HOME="$dev/home" \
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$@"
+# The dev office's environment: the owner's home and name, so their logins (Claude Code, Codex, gh) work as in the
+# live office, and OPENCORP_HOME, so every command goes to the dev office and never to ~/.opencorp.
+office_env=(PATH="$PATH" LANG=en_US.UTF-8 HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" OPENCORP_HOME="$dev/home")
+
+# Runs a command for the dev office, as the owner.
+as_owner() { env -i "${office_env[@]}" TERM="${TERM:-xterm-256color}" "$@"; }
+
+# Prints the saved model connection as `onboard --provider-stdin` reads it. Older offices saved it under llm_config.
+provider() {
+  python3 - "$connection" <<'PY'
+import json, pathlib, sys
+saved = json.loads(pathlib.Path(sys.argv[1]).read_text())
+print(json.dumps(saved.get("llm_config", saved)))
+PY
 }
 
 commit() {
@@ -111,7 +132,7 @@ commit() {
 
 # The company under test, in a few words.
 company_name() {
-  if [ -z "$company" ]; then echo "the test company"; else
+  if [ -z "$company" ]; then echo "the skill's test company"; else
     echo "$company, $([ -n "$head" ] && echo "last commit" || echo "working tree on") $(git -C "$company" rev-parse --short HEAD)"
   fi
 }
@@ -120,8 +141,8 @@ company_name() {
 # commit. The office adds the template files it lacks when it starts.
 sync_company() {
   local copy=$dev/home/company
-  mkdir -p "$dev/home/office" "$dev/owner" "$dev/work" "$copy"
-  chmod 700 "$dev" "$dev/home" "$dev/home/office" "$dev/owner"
+  mkdir -p "$dev/home/office" "$dev/work" "$copy"
+  chmod 700 "$dev" "$dev/home" "$dev/home/office"
   [ -d "$copy/.git" ] || git -C "$copy" init -q -b main
   # Yian's own files beside each memory, which the template's .gitignore leaves out too.
   echo .yian/ > "$copy/.git/info/exclude"
@@ -135,11 +156,23 @@ sync_company() {
       if [ -e "$file" ] || [ -L "$file" ]; then printf '%s\0' "$file"; fi
     done | tar -cf - --null -T -) | tar -xf - -C "$copy"
   fi
+  # A company keeps its own copy of each shared flow the template gave it, and an old copy can fail on newer code.
+  # So the code under test's copies replace them, as the skill's test company gets them.
+  : > "$dev/template_flows"
+  if [ -n "$company" ] && [ -z "$own_flows" ]; then
+    local template
+    template=$(git -C "$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$program")" rev-parse --show-toplevel)/packages/office/src/company/template
+    (cd "$template" && find shared -type f) | while IFS= read -r file; do
+      if [ -f "$copy/$file" ] && ! cmp -s "$template/$file" "$copy/$file"; then
+        cp "$template/$file" "$copy/$file"; echo "$file" >> "$dev/template_flows"
+      fi
+    done
+  fi
   [ -z "$overlay" ] || cp -R "$overlay/." "$copy/"
   commit "$copy" "under test: $(company_name)$([ -z "$overlay" ] || echo ", with an overlay")"
 }
 
-company_row() { isolated "$program" doctor | grep -E '^. company ' || true; }
+company_row() { as_owner "$program" doctor | grep -E '^. company ' || true; }
 
 api() { local path=$1; shift; curl -sS --unix-socket "$dev/home/office/office.sock" "http://office$path" "$@"; }
 running() { api /health 2>/dev/null | grep -q '"ok":true'; }
@@ -213,7 +246,7 @@ case $command in
     if running; then
       busy=$(api /sessions | python3 -c 'import json,sys; print(sum(s["status"] in ("busy","starting") for s in json.load(sys.stdin)))')
       [ "$busy" = 0 ] || die "$busy chat or SOP is working in the dev office; let it end, or run stop"
-      isolated "$(code_in_use)" stop > /dev/null
+      as_owner "$(code_in_use)" stop > /dev/null
     fi
     "${mux[@]}" kill-server 2>/dev/null || true
     rm -f "$dev/recording"
@@ -246,7 +279,7 @@ PY
       git -C "$dev/work" init -q
       commit "$dev/work" "Cart example"
     fi
-    isolated "$program" onboard --service background --provider-stdin < "$connection" > "$evidence/onboard.log" 2>&1 ||
+    provider | as_owner "$program" onboard --service background --provider-stdin > "$evidence/onboard.log" 2>&1 ||
       { cat "$evidence/onboard.log" >&2; die "the dev office didn't start"; }
     running || die "the dev office doesn't answer; see $dev/home/office/office.log"
     company_row | tee "$evidence/lint.txt"
@@ -261,6 +294,7 @@ PY
         [ -z "$edits" ] || { echo "$edits" > "$evidence/uncommitted.txt"; sed -n 1,15p "$evidence/uncommitted.txt"; git -C "$real" diff HEAD -- packages > "$evidence/code.diff"; }
       fi
       echo "company: $(company_name)"
+      [ ! -s "$dev/template_flows" ] || { echo "the company's own copies replaced by the code under test's:"; sed 's/^/  /' "$dev/template_flows"; }
       [ -z "$overlay" ] || { echo "overlay: $overlay"; (cd "$overlay" && find . -type f); }
       echo "model: real, capped at \$$cap a session"
       echo "agents work in: $dev/work"
@@ -271,7 +305,7 @@ PY
     need_office; evidence_dir "${1:-}"; shift
     "${mux[@]}" kill-server 2>/dev/null || true
     "${mux[@]}" new-session -d -s tui -x 120 -y 34 -c "$dev/work" \
-      env -i PATH="$PATH" LANG=en_US.UTF-8 TERM=xterm-256color COLORTERM=truecolor HOME="$dev/owner" OPENCORP_HOME="$dev/home" \
+      env -i "${office_env[@]}" TERM=xterm-256color COLORTERM=truecolor \
       "$(code_in_use)" "$@"
     ;;
   say)
@@ -371,7 +405,8 @@ for s in newest[:int(sys.argv[1])]:
     cp "$dev/home/office/office.log" "$evidence/office.log" 2>/dev/null || true
     python3 - "$connection" "$evidence" <<'PY'
 import json, pathlib, sys
-key = json.loads(pathlib.Path(sys.argv[1]).read_text())["llm_config"].get("api_key")
+saved = json.loads(pathlib.Path(sys.argv[1]).read_text())
+key = saved.get("llm_config", saved).get("api_key")
 found = [str(f) for f in pathlib.Path(sys.argv[2]).rglob("*") if key and f.is_file() and key.encode() in f.read_bytes()]
 if found:
     sys.exit("office.sh: the model key is in the evidence, delete: " + ", ".join(found))
@@ -382,11 +417,11 @@ PY
   open)
     need_office
     cd "$dev/work"
-    isolated "$(code_in_use)" "$@"
+    as_owner "$(code_in_use)" "$@"
     ;;
   stop)
     "${mux[@]}" kill-server 2>/dev/null || true
-    isolated "$(code_in_use)" stop
+    as_owner "$(code_in_use)" stop
     ;;
   *) sed -n '2,32p' "$0"; exit 2 ;;
 esac
