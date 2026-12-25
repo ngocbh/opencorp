@@ -7,7 +7,12 @@ import { lockFile } from "@ngocbh/yian/platform"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { type Delivery, type Job, MESSAGE_MOVED, SEED_GIVEN, type Seed } from "../../../src/runtime/worker/job.ts"
+import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
 import { dueSends } from "../../../src/runtime/worker/unread_sends.ts"
+import { endText } from "../../../src/runtime/worker/sop_ends.ts"
+import type { QuestionRecord, SessionRecord } from "../../../src/runtime/store/store.ts"
+import { askMessage } from "../../../src/features/chat/starter_asks.ts"
+import { conversationOf } from "../../../src/features/chat/transcript.ts"
 import { captureStderr, tempDir, waitFor } from "../../helpers.ts"
 import {
   advanceJob,
@@ -45,6 +50,11 @@ function cutAfter(log: string, match: (line: string) => boolean): void {
   expect(at).toBeGreaterThanOrEqual(0)
   fs.writeFileSync(log, `${lines.slice(0, at + 1).join("\n")}\n`)
 }
+
+/** How yian ends what a reply had done that failed, was cut off, or an Esc stopped. */
+const FAILED = "[this turn failed here]"
+const CUT = "[this turn was cut off here]"
+const STOPPED = "[interrupted by the user]"
 
 /** The START inputs of the run `job` started, read from its log. */
 async function startInputs(job: Job): Promise<Record<string, unknown>> {
@@ -337,12 +347,15 @@ test.each([
 })
 
 test.each([
-  ["yian's own mark of an Esc", null, null],
-  ["the same words from a person", "minh", "tries"],
-])("a turn that ends with %s counts as a failed try: %p", async (_, author, left_out) => {
+  ["yian's note that it failed", [message(FAILED)], "tries"],
+  ["the same words from a person", [message(FAILED, "minh")], null],
+  ["yian's note that it was cut off", [message(CUT)], null],
+  ["yian's mark of an Esc", [message(STOPPED)], null],
+  ["no note", [], null],
+])("a turn that ends with %s counts as a failed try only by that first one", async (_, end, left_out) => {
   const fake = await fakeLlm()
   fake.script({ error: 500 })
-  const history = [[message("rome", "minh"), message("[interrupted by the user]", author ?? undefined)], [message("go on", "minh")]]
+  const history = [[message("rome", "minh"), ...end], [message("go on", "minh"), message(FAILED)]]
   const office = new TemplateOffice()
   const rec = await run(templateJob("chat", office, { history }, { deliver: [send("m1", "and now?")] }), office, { env: fake.env() })
   expect(rec.outcome).toMatchObject({ status: "failed", left_out })
@@ -526,7 +539,9 @@ test("what a failed reply's turn took is kept for the next reply, and starts non
   expect(sentTo(r2)).toEqual(["background:one:cancelled"])
   // The message shows where r1 read it.
   expect(rec.frames.filter((frame) => frame.name === MESSAGE_MOVED)).toEqual([])
-  expect((await startInputs(r2)).history).toEqual([[expect.objectContaining(message("go there", "minh"))]])
+  expect((await startInputs(r2)).history).toEqual([
+    [expect.objectContaining(message("go there", "minh")), expect.objectContaining(message(FAILED))],
+  ])
   await run(advanceJob(r2, { seed: null, deliver: [send("m2", "go on")] }), new TemplateOffice(), { env: fake.env() })
   const asked = JSON.stringify(fake.requests()[1]!.messages)
   for (const text of ["one was cancelled", "go there", "go on"]) expect(asked.split(text)).toHaveLength(2)
@@ -534,7 +549,7 @@ test("what a failed reply's turn took is kept for the next reply, and starts non
   const r3 = nextRun(r2, { run_id: "r3", log: path.join(path.dirname(path.dirname(r2.log)), "r3", "log.jsonl"), seed: seedOf(r2) })
   await run(r3, new TemplateOffice(), { env: fake.env() })
   const { history } = (await startInputs(r3)) as { history: { role: string }[][] }
-  expect(history.map((turn) => turn.map((m) => m.role))).toEqual([["user"], ["user", "user", "assistant"]])
+  expect(history.map((turn) => turn.map((m) => m.role))).toEqual([["user", "user"], ["user", "user", "assistant"]])
 })
 
 /** A send to the messages inbox of shell 1's end note `text`, signed and keyed as yian sends one. */
@@ -711,7 +726,7 @@ test("a send a named withdraw took back is not moved, and one its turn read can'
   expect(fake.requests().length).toBe(1)
 })
 
-test("a send a failed reply read as a steer is kept in the history with what its turn took, in the order sent", async () => {
+test("what a reply did before it failed is kept in the history where it did it, with a send it read as a steer", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Looking.", tool_calls: [{ name: "toolbox_stub" }] }, { error: 500 })
   const r1 = await waitingChat(fake)
@@ -734,8 +749,272 @@ test("a send a failed reply read as a steer is kept in the history with what its
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
   expect(fake.requests().length).toBe(2)
   expect(sentTo(r2)).toEqual([])
-  expect((await startInputs(r2)).history).toEqual([
-    [expect.objectContaining(message("go")), expect.objectContaining(message("q1"))],
+  expect(await startLines(r2)).toEqual([["go", "Looking.", "toolbox_stub()", "= ok", "q1", FAILED]])
+  fake.script({ content: "ok" })
+  await run(advanceJob(r2, { seed: null, deliver: [send("s2", "go on")] }), new TemplateOffice(), { env: fake.env() })
+  const asked = JSON.stringify(fake.requests()[2]!.messages)
+  const order = ["Looking.", "q1", FAILED, "go on"].map((text) => asked.indexOf(text))
+  expect([order.includes(-1), order]).toEqual([false, order.toSorted((a, b) => a - b)])
+  // Answered, the turn stays as it is.
+  const r3 = runAfter(r2, "r3", fake)
+  await run(r3, new TemplateOffice(), { env: fake.env() })
+  expect((await startLines(r3)).map((turn) => turn.at(-1))).toEqual([FAILED, "ok"])
+})
+
+/** What a call cut off as it ran reads. */
+const UNKNOWN = "= The tool call was interrupted; its outcome is unknown. Check its effect before retrying."
+const USE = { tool_calls: [{ name: "toolbox_stub" }] }
+
+/** Each turn of the history the run `job` started with, a line for each text, tool call and result (`= ok`). */
+async function startLines(job: Job): Promise<string[][]> {
+  type Part = { type: string; text?: string; name?: string; content?: unknown }
+  const line = ({ type, text, name, content }: Part) =>
+    type === "tool_call" ? `${name}()` : type === "tool_result" ? `= ${content}` : text!
+  const { history } = (await startInputs(job)) as { history: { parts: Part[] }[][] }
+  return history.map((turn) => turn.flatMap((m) => m.parts.map(line)))
+}
+
+/** `job`'s run after each of `texts` is sent to it, one turn each; gives the last run call's recorder. */
+async function say(job: Job, fake: FakeLLM, ...texts: string[]): Promise<Recorder> {
+  let rec: Recorder | null = null
+  for (const text of texts) {
+    rec = await run(advanceJob(job, { seed: null, deliver: [send(text, text)] }), new TemplateOffice(), { env: fake.env() })
+  }
+  return rec!
+}
+
+/** Starts the run after `from`, under the id `id`; gives it, and the turns of its history. */
+async function follow(from: Job, id: string, fake: FakeLLM, cut: Seed["cut"] = "keep"): Promise<[Job, string[][]]> {
+  const job = runAfter(from, id, fake, cut)
+  await run(job, new TemplateOffice(), { env: fake.env() })
+  return [job, await startLines(job)]
+}
+
+/** Cuts the log of `job`'s run as the `n`th round of its tool calls starts. */
+function cutInCall(job: Job, n: number): void {
+  let seen = 0
+  cutAfter(job.log, (line) => line.includes('"calls_started"') && (seen += 1) === n)
+}
+
+test("what a reply did before its run was cut off goes to the fresh run, which answers its message again after that, once", async () => {
+  const fake = await fakeLlm()
+  fake.script(USE, USE, { content: "cut" }, USE, { content: "cut too" })
+  const r1 = await waitingChat(fake)
+  await say(r1, fake, "go")
+  cutInCall(r1, 2)
+  const [r2, before] = await follow(r1, "r2", fake, "answer")
+  // Only now is the old run cancelled: what it did was read first.
+  expect(inspectRun(r1.log).status).toBe("cancelled")
+  const did = ["go", "toolbox_stub()", "= ok", "toolbox_stub()", UNKNOWN, CUT]
+  expect([before, sentTo(r2)]).toEqual([[did], [expect.stringMatching(/^kept:/)]])
+  // The note comes between what was done and the message, so it reads as no second request.
+  expect(userTexts(fake, 3)).toEqual(["go", CUT, "go"])
+  // Cut off again, it waits for a person, with all that was done.
+  cutInCall(r2, 1)
+  const [r3, after] = await follow(r2, "r3", fake, "answer")
+  expect([after, sentTo(r3)]).toEqual([[did, ["go", "toolbox_stub()", UNKNOWN, CUT]], []])
+  expect(fake.requests()).toHaveLength(5)
+})
+
+test("what a reply did before an Esc stopped it stays when its run is cut off then, and its message goes to no reply again", async () => {
+  const fake = await fakeLlm()
+  fake.script(USE, USE, { content: "cut" })
+  const r1 = await waitingChat(fake)
+  await say(r1, fake, "go")
+  cutInCall(r1, 2)
+  await interrupt(r1.log, "messages")
+  const [r2, turns] = await follow(r1, "r2", fake, "answer")
+  const stopped = ["toolbox_stub()", UNKNOWN, STOPPED]
+  expect([turns, sentTo(r2)]).toEqual([[["go", "toolbox_stub()", "= ok", ...stopped]], []])
+})
+
+test("a reply that did something and failed still counts as failed: what may be why is left out with what it did", async () => {
+  const fake = await fakeLlm()
+  const fails = (error: number) => [USE, { error }]
+  fake.script({ content: "one's" }, ...[503, 429, 503, 503, 400].flatMap(fails))
+  const r1 = await waitingChat(fake)
+  expect((await say(r1, fake, "one", "two")).outcome?.left_out).toBeNull()
+  const [r2, second] = await follow(r1, "r2", fake)
+  const [one, two] = [["one", "one's"], ["two", "toolbox_stub()", "= ok", FAILED]]
+  expect(second).toEqual([one, two])
+  // The office reads it so too, before that run has a turn of its own.
+  expect(conversationOf(r2.log)!.turns.map(({ replied }) => replied)).toEqual([true, false])
+  expect((await say(r2, fake, "three")).outcome?.left_out).toBeNull()
+  const [r3, third] = await follow(r2, "r3", fake)
+  expect(third).toEqual([one, two, ["three", "toolbox_stub()", "= ok", FAILED]])
+  expect((await say(r3, fake, "four")).outcome?.left_out).toBe("tries")
+  const [r4, fourth] = await follow(r3, "r4", fake)
+  expect(fourth).toEqual([one])
+  expect((await say(r4, fake, "five")).outcome?.left_out).toBeNull()
+  const [r5, fifth] = await follow(r4, "r5", fake)
+  expect(fifth).toEqual([one, ["five", "toolbox_stub()", "= ok", FAILED]])
+  expect((await say(r5, fake, "six")).outcome?.left_out).toBe("fault")
+  expect((await follow(r5, "r6", fake))[1]).toEqual([one])
+})
+
+test.each([
+  ["in a call of its reply", (job: Job) => cutInCall(job, 1), ["toolbox_stub()", UNKNOWN, CUT]],
+  ["before its reply started", (job: Job) => cutAfter(job.log, (line) => line.includes('"node_succeeded"') && line.includes('"chat#0/heard"')), []],
+])("a turn cut off with its run %s is no failed try, however often: only those that failed count", async (_, cut, did) => {
+  const fake = await fakeLlm()
+  const fails = [USE, { error: 503 }]
+  fake.script(USE, { content: "cut" }, USE, { content: "cut too" }, ...fails, ...fails, ...fails)
+  let job = await waitingChat(fake)
+  for (const [n, text] of ["a", "b"].entries()) {
+    await say(job, fake, text)
+    cut(job)
+    ;[job] = await follow(job, `cut-${n}`, fake)
+  }
+  const turns = [["a", ...did], ["b", ...did]]
+  expect(await startLines(job)).toEqual(turns)
+  for (const text of ["one", "two"]) {
+    expect((await say(job, fake, text)).outcome?.left_out).toBeNull()
+    ;[job] = await follow(job, text, fake)
+  }
+  const failed = ["one", "two"].map((text) => [text, "toolbox_stub()", "= ok", FAILED])
+  expect(await startLines(job)).toEqual([...turns, ...failed])
+  expect((await say(job, fake, "three")).outcome?.left_out).toBe("tries")
+})
+
+test.each([
+  ["an SOP thread's question", true],
+  ["a person's message", false],
+] as const)("an SOP thread's result left out with %s kept before says whether a person's message is left out too", async (what, alone) => {
+  const fake = await fakeLlm()
+  fake.script(USE, { error: 503 }, { error: 400 })
+  const r1 = await waitingChat(fake)
+  const thread = { id: "t1", name: "report" } as SessionRecord
+  const asks = askMessage(thread, { id: "q1", question: "Which one?", options: [] as string[] } as QuestionRecord)
+  const by = (name: string) => ({ kind: "run", name }) as const
+  const first = alone ? { ...send("q", asks, "report"), key: "ask:q1", by: by("report") } : send("m", "Which one?", "lan")
+  await run(advanceJob(r1, { deliver: [first as Delivery] }), new TemplateOffice(), { env: fake.env() })
+  const [r2, turns] = await follow(r1, "r2", fake)
+  expect(turns).toEqual([[alone ? asks : "Which one?", "toolbox_stub()", "= ok", FAILED]])
+  const result = endText({ name: "report", id: "t1", started: "started from here", how: "ended", result: "Done." })
+  const end = { ...send("e", result, "report"), key: "sop-end:t1", by: by("report") } as Delivery
+  const { outcome } = await run(advanceJob(r2, { seed: null, deliver: [end] }), new TemplateOffice(), { env: fake.env() })
+  expect([outcome?.left_out, outcome?.left_out_results]).toEqual(["fault", { threads: ["report"], alone }])
+})
+
+test("what a reply to a background call's note did is kept with the note, and starts nothing", async () => {
+  const fake = await fakeLlm()
+  fake.script(USE, { error: 503 })
+  const r1 = await waitingChat(fake)
+  await run(advanceJob(r1, { deliver: [ended("one", "one ended")] }), new TemplateOffice(), { env: fake.env() })
+  const [r2, turns] = await follow(r1, "r2", fake)
+  expect([turns, sentTo(r2)]).toEqual([[["one ended", "toolbox_stub()", "= ok", FAILED]], ["background:one:shown"]])
+  expect(fake.requests()).toHaveLength(2)
+})
+
+test("a call a failed reply left in the background reads as running where it started, and a note says that it won't report back", async () => {
+  const fake = await fakeLlm()
+  fake.script({ tool_calls: [{ name: "toolbox_slow" }] }, { error: 503 })
+  const slow: OfficeTool = {
+    description: "Takes a while.",
+    parameters: EMPTY,
+    resumable: true,
+    background: { wait: 0, max_wait: 60, time_limit: null },
+    onYield: () => ({ label: "slow", text: "under way" }),
+    call: (_args, { signal } = {}) =>
+      new Promise((resolve) => signal?.addEventListener("abort", () => resolve("stopped"), { once: true })),
+  }
+  const office = () => new TemplateOffice("chat", { toolbox: { slow } })
+  const first = office()
+  const r1 = templateJob("chat", first)
+  await run(r1, first, { env: fake.env() })
+  await run(advanceJob(r1, { deliver: [send("s1", "go")] }), office(), { env: fake.env() })
+  const r2 = runAfter(r1, "r2", fake)
+  await run(r2, office(), { env: fake.env() })
+  expect(await startLines(r2)).toEqual([["go", "toolbox_slow()", expect.stringContaining("under way"), FAILED]])
+  expect(sentTo(r2)).toEqual([expect.stringMatching(/^background:.+:stopped$/)])
+})
+
+/** A chat on its own copy of the template's flow, changed by `edit`, waiting for its first message. */
+async function ownChat(fake: FakeLLM, edit: (chat: string) => string): Promise<Job> {
+  const root = tempDir()
+  const pin = writeFiles(path.join(root, "pin"), {
+    ...CHAT_FILES,
+    "shared/flows/chat.yaml": edit(CHAT_FILES["shared/flows/chat.yaml"]),
+  })
+  const job = templateJob("chat", new TemplateOffice(), {}, { base: { pin, runs: path.join(root, "runs") } })
+  expect(waitingAt(await run(job, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
+  return job
+}
+
+/** What follows the last node of the template's turn. */
+const TURN_ENDS = "    # A LOOP body maps its carried record"
+
+/** A CODE node `name` that runs `code` once `after` has its value, as a turn's flow writes it. */
+function codeNode(name: string, after: string, code: string): string {
+  return `      ${name}:
+        kind: code
+        input: {after: "\${${after}}"}
+        output: !Optional(str)
+        code: ${code}
+`
+}
+
+test.each([
+  ["was cut off", "answer"],
+  ["was cut off", "drop"],
+  ["failed", "keep"],
+] as const)("a reply that finished before its run %s is in the history whole, and its message goes to no reply again [%s]", async (how, cut) => {
+  const fake = await fakeLlm()
+  fake.script(USE, { content: "Done." })
+  const r1 = how === "was cut off"
+    ? await waitingChat(fake)
+    : await ownChat(fake, (chat) =>
+      chat.replace(TURN_ENDS, () => codeNode("check", "reply.output", 'throw new Error("boom")') + TURN_ENDS)
+        // The turn ends only after it.
+        .replace("closed: ${heard.output.closed}", () => "closed: ${heard.output.closed or check.output == 'x'}"))
+  const { outcome } = await say(r1, fake, "go")
+  expect(outcome?.status).toBe(how === "was cut off" ? "waiting" : "failed")
+  if (how === "was cut off") cutAfter(r1.log, (line) => line.includes('"node_succeeded"') && line.includes('"chat#0/reply"'))
+  const [r2, turns] = await follow(r1, "r2", fake, cut)
+  expect([turns, sentTo(r2)]).toEqual([[["go", "toolbox_stub()", "= ok", "Done."]], []])
+  expect(dueSends(r1.log, { cut }, r2.log, { maxLineBytes: 1 << 20 })).toEqual([])
+  expect(fake.requests()).toHaveLength(2)
+})
+
+test("a turn whose summary of the older ones fails keeps its message, and nothing the summarizer did, and is a failed try", async () => {
+  const fake = await fakeLlm()
+  const fails = { match: "You keep a running summary", error: 503 }
+  fake.script(USE, { content: "Done." }, fails, fails, fails)
+  const said = ["a", "b", "c", "d"].map((name) => [message(name.repeat(7000)), { role: "assistant", parts: [{ type: "text", text: name }] }])
+  const r1 = await waitingChat(fake, "chat", { history: said })
+  const go = "go".repeat(4000)
+  const lines = captureStderr()
+  const { outcome } = await say(r1, fake, go, "and now?")
+  expect((outcome?.failure as { node_id: string }).node_id).toContain("/context/compacted/")
+  const [r2, turns] = await follow(r1, "r2", fake)
+  expect(turns.slice(4)).toEqual([[go, "toolbox_stub()", "= ok", "Done."], ["and now?", FAILED]])
+  expect([sentTo(r2), lines.filter((line) => line.startsWith("opencorp"))]).toEqual([[], []])
+  expect((await say(r2, fake, "go on")).outcome?.left_out).toBeNull()
+  const [r3] = await follow(r2, "r3", fake)
+  expect((await say(r3, fake, "go on")).outcome?.left_out).toBe("tries")
+})
+
+test.each([
+  ["as it started", "keep", "RangeError"],
+  ["as it started", "answer", "RangeError"],
+  ["once it finished", "keep", "TypeError"],
+] as const)("a reply cut off %s whose steps can't be read keeps its message all the same [%s]", async (when, cut, why) => {
+  const fake = await fakeLlm()
+  // A person's own flow whose reply is no agent.
+  const r1 = await ownChat(fake, (chat) => {
+    const reply = chat.slice(chat.indexOf("      reply:\n        kind: agent"), chat.indexOf(TURN_ENDS))
+    return chat.replace(reply, () => codeNode("reply", "context.output.summary", 'return "Done."'))
+      // The turn still ends only after its reply.
+      .replace("(reply.new_messages :- [])", "([] if reply.output == '' else [])")
+  })
+  await say(r1, fake, "go")
+  if (when === "as it started") cutInReply(r1, 0)
+  else cutAfter(r1.log, (line) => line.includes('"node_succeeded"') && line.includes('"chat#0/reply"'))
+  const lines = captureStderr()
+  const [r2, turns] = await follow(r1, "r2", fake, cut)
+  expect([turns, sentTo(r2)]).toEqual(cut === "keep" ? [[["go"]], []] : [[], [expect.stringMatching(/^kept:/)]])
+  expect(lines.filter((line) => line.startsWith("opencorp"))).toEqual([
+    `opencorp __worker: what a cut-off reply did was not seeded (${why})`,
   ])
 })
 
@@ -777,7 +1056,7 @@ test("the messages of a reply cut off with a run that can't go on are answered b
   cutInReply(r2, 0)
   const r3 = fresh("r3", r2, [])
   expect(waitingAt(await run(r3, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
-  expect(await history(r3)).toEqual([["one", "one's"], ["two", "three"]])
+  expect(await history(r3)).toEqual([["one", "one's"], ["two", "three", CUT]])
   expect(sentTo(r3)).toEqual([expect.stringMatching(/^kept:\d+$/)])
   expect(fake.requests()).toHaveLength(4)
 })
@@ -809,7 +1088,7 @@ test.each(["answer", "again"] as const)("a turn that Esc stopped is kept in the 
   await interrupt(r1.log, "messages")
   const r2 = runAfter(r1, "r2", fake, cut)
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
-  expect([await startHistory(r2, fake), sentTo(r2)]).toEqual([[["uno"]], []])
+  expect([await startHistory(r2, fake), sentTo(r2)]).toEqual([[["uno", STOPPED]], []])
   // Cut off in the turn after the one that Esc stopped.
   const say = (id: string, text: string) =>
     run(advanceJob(r2, { seed: null, deliver: [send(id, text)] }), new TemplateOffice(), { env: fake.env() })
@@ -891,7 +1170,7 @@ test.each([
   // Whatever the seed asks, the log decides.
   const r2 = runAfter(r1, "r2", fake, "answer")
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
-  expect(await startHistory(r2, fake)).toEqual([["one", "one's"], ...(kept ? [["two"]] : [])])
+  expect(await startHistory(r2, fake)).toEqual([["one", "one's"], ...(kept ? [["two", FAILED]] : [])])
   expect([sentTo(r2), fake.requests().length]).toEqual([[], 2])
 })
 
@@ -911,7 +1190,7 @@ test("a failure its messages may have caused leaves out all that no reply has an
   const r2 = await after(r1, "r2")
   await say(r2, "three")
   const r3 = await after(r2, "r3")
-  expect(await startHistory(r3, fake)).toEqual([["one", "one's"], ["two"], ["three"]])
+  expect(await startHistory(r3, fake)).toEqual([["one", "one's"], ["two", FAILED], ["three", FAILED]])
   await say(r3, "four")
   const r4 = await after(r3, "r4")
   expect(await startHistory(r4, fake)).toEqual([["one", "one's"]])

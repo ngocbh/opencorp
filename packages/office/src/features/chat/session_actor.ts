@@ -445,8 +445,8 @@ const FLOW_REFUSES: readonly string[] = ["rebind.provider", "rebind.block"]
 /** The most fresh runs in a row a chat goes to because its connection holds another kind of login (`#freshLogin`). */
 const MAX_FRESH_LOGINS = 3
 
-/** The SOP threads whose results a failed reply's fresh run leaves out, by name, and whether nothing else is left out:
- *  `left_out_results` of the worker's result (`readSeed`). */
+/** The SOP threads whose results a failed reply's fresh run leaves out, by name, and whether no person's message is left
+ *  out with them (`alone`): `left_out_results` of the worker's result (`readSeed`). */
 interface LeftOutResults {
   readonly threads: readonly string[]
   readonly alone: boolean

@@ -19,6 +19,7 @@ import { type FilePart, Handle, type Message, type Part, type ToolPart } from "@
 import { INTERRUPTED_TEXT } from "../../tools/codex/translate.ts"
 import { CHUNK, HUGE_LINE } from "../../runtime/runs/reader.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
+import { replied } from "../../runtime/worker/unread_sends.ts"
 import { MAIN_CHAT } from "../../company/chat_flow.ts"
 import { endOnce, isKept, keptKey, noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
 import { writtenText } from "./images.ts"
@@ -1615,7 +1616,8 @@ export function startNamesProvider(log: string): boolean {
 }
 
 /** Whether the chat run logged at `log` is in the middle of a turn: its last take has read what the turn answers, and
- *  the turn, the flow's steps after the reply included, hasn't ended. False when the log can't be read. */
+ *  the turn, the flow's steps after the reply included, hasn't ended, as one whose reply failed never does. False when
+ *  the log can't be read. */
 export function turnOpen(log: string): boolean {
   let open = false
   try {
@@ -1656,7 +1658,7 @@ export function conversationOf(log: string): { turns: Turn[]; older: boolean } |
       const value = TypedValue.fromWire(record.value).toObject()
       if (record.key === "__start__") {
         const { summary, history } = value as { summary: string; history: RunMessage[][] }
-        const turns = history.map((messages) => ({ messages, replied: messages.some((m) => m.role === "assistant") }))
+        const turns = history.map((messages) => ({ messages, replied: replied(messages) }))
         told = { turns, older: summary !== "" }
       } else if ([MAIN_CHAT.inbox, MAIN_CHAT.queue].includes(record.key.slice("__start__.".length))) {
         sends.set(seq, value as RunMessage)

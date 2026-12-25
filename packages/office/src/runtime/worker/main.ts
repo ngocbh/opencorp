@@ -1066,6 +1066,9 @@ async function runJob(
     /** Whether that has a message the fresh run answers by itself. */
     let answers = false
     if (job.seed !== null) {
+      // All read before the old run is cancelled (`cancelOld`), as that settles what waits there: the sends it hasn't
+      // read and its background calls. No worker runs it and nothing is sent to it in between, so a call of a cut-off
+      // reply that reads as not run here never runs later either.
       const seeded = await readSeed(job.seed.log, job.pin, { ...job.seed, quiet: job.hold_notes })
       if (seeded.error !== null) {
         process.stderr.write(`opencorp __worker: history not seeded (${seeded.error})\n`)

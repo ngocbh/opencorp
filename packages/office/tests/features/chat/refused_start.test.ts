@@ -409,7 +409,8 @@ test("a question the run before asked is closed as its fresh run can't start, an
   await waitFor(() => texts(h, sid).length === 1, { what: "the reply" })
   await rests(h, sid)
   expect(h.store.getQuestion(q.id)!.status).toBe("stale")
-  expect([runs(h, sid)[0], read(fake, ["first-text", "second-text"])]).toEqual(["cancelled", [1, 1]])
+  // Its first message stays with the question its reply asked, and comes again after that.
+  expect([runs(h, sid)[0], read(fake, ["first-text", "second-text"])]).toEqual(["cancelled", [2, 1]])
 })
 
 /** An office whose person `minh` may run `make`, as a command that runs until it is stopped; `works` says whether it

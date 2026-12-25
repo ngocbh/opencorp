@@ -3,6 +3,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
+import { stringify } from "yaml"
 import { send } from "@ngocbh/yian/run"
 import {
   nothingHeld,
@@ -23,6 +24,7 @@ import {
   ASK_QUESTION,
   card,
   type ChatOffice,
+  chatOffice,
   EMPTY,
   errors,
   fakeLlm,
@@ -50,6 +52,8 @@ type Fake = Awaited<ReturnType<typeof fakeLlm>>
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const IMAGE = { bytes: Buffer.from(PNG, "base64"), mime: "image/png" as const, name: "shot.png" }
+const FAILED = "[this turn failed here]"
+const CUT = "[this turn was cut off here]"
 const KEPT = 'Your message is kept: send any message, such as "go on", to try again.'
 const LEFT_OUT = "What you sent since the last reply was left out: change it, or send it again."
 const THREE_TRIES = "After three failed tries, what you sent since the last reply was left out: change it, or send it again."
@@ -317,7 +321,8 @@ test("a reply cut off with a run that can't go on is answered by the fresh run i
   cut(h, sid, change)
   await waitFor(() => fake.requests().length === 4, { what: "the fresh run's reply" })
   await rests(h, actor, sid)
-  expect(read(fake, ["One.", "rome", PNG])).toEqual([1, 1, 1])
+  // The message stays with what its reply did, and comes again after that.
+  expect(read(fake, ["One.", "rome", PNG, "Looking.", CUT])).toEqual([1, 2, 2, 1, 1])
   expect(errors(h, sid)).toEqual([])
   const all = await shown(h, sid)
   expect(all.map(([who]) => who)).toEqual([CEO, null, "lan", null, null])
@@ -333,7 +338,25 @@ test("a reply cut off with a run that can't go on is answered by the fresh run i
   await again.prompt("b")
   await waitFor(() => fake.requests().length === 5, { what: "the next reply" })
   await rests(h, again, sid)
-  expect(read(fake, ["rome", "Two."])).toEqual([1, 1])
+  expect(read(fake, ["rome", "Looking.", "Two."])).toEqual([2, 1, 1])
+})
+
+test("what a reply did before it failed is read by the next one, and shows once, where it was", async () => {
+  const fake = await fakeLlm()
+  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const { actor, sid } = await startActor(h)
+  fake.script({ content: "Looking.", tool_calls: [{ name: "toolbox_stub", arguments: {} }] }, { error: 500 }, { content: "Here." })
+  await actor.prompt("rome")
+  await waitFor(() => session(h, sid).run_ids.length === 2, { what: "the fresh run" })
+  await rests(h, actor, sid)
+  expect(errors(h, sid)).toEqual([expect.stringContaining(KEPT)])
+  const before = await shown(h, sid)
+  expect(before).toEqual([[CEO, "rome"], [null, expect.stringMatching(/^Looking\. \(toolbox_stub\)/)]])
+  await actor.prompt("go on")
+  await waitFor(() => fake.requests().length === 3, { what: "the reply" })
+  await rests(h, actor, sid)
+  expect(read(fake, ["rome", "Looking.", FAILED, "go on"])).toEqual([1, 1, 1, 1])
+  expect(await shown(h, sid)).toEqual([...before, [CEO, "go on"], [null, "Here."]])
 })
 
 test.each([
@@ -438,6 +461,42 @@ test.each([
   expect(read(fake, ["hello", "Hi.", "Finding", "rome", "oslo", "lima", "cairo", "and now?"])).toEqual([1, 1, 0, 0, 0, 0, 0, 1])
   // The chat still shows each end where it was read.
   expect((await shown(h, sid)).filter(([, text]) => text.includes("Finding"))).toHaveLength(ends.length)
+})
+
+test("a background command's note left out with SOP threads' results is nothing a person sent, so the notice names the results alone", async () => {
+  const fake = await fakeLlm()
+  const rules = stringify({ rules: [{ effect: "allow", kind: "command", pattern: "make *" }] })
+  const o = await chatOffice(fake, { files: { "people/minh/rules.yaml": rules }, llmConfig: { provider: "vllm", model: "gpt-4o" } })
+  const ends = new Map<string, () => void>()
+  o.pipes.run = (command, signal) =>
+    new Promise((resolve) => {
+      ends.set(command, () => resolve({ output: `${command} is done\n`, exit: 0 }))
+      signal.addEventListener("abort", () => resolve({ exit: null }), { once: true })
+    })
+  const { actor, sid } = await startActor(o)
+  const run = (command: string, wait: object = {}) => ({ name: "terminal_run", arguments: { command, why: "builds", ...wait } })
+  fake.script(
+    { tool_calls: [run("make docs", { wait: 0 })] },
+    { tool_calls: [run("make all")] },
+    { error: 503 },
+    { error: 400 },
+  )
+  const end = async (n: number) => {
+    const text = endText({ name: `report-${n}`, id: `t${n}`, started: "started from here", how: "ended", result: `Finding ${n}.` })
+    await actor.takeFromThread(text, { key: `sop-end:t${n}`, by: { kind: "run", name: `report-${n}` } })
+  }
+  await end(1)
+  await waitFor(() => ends.has("make all"), { what: "the second command" })
+  ends.get("make docs")!()
+  await waitFor(() => fs.readFileSync(runLog(o, sid), "utf8").includes("make docs is done"), { what: "the note" })
+  ends.get("make all")!()
+  await waitFor(() => session(o, sid).run_ids.length === 2, { what: "the fresh run" })
+  await rests(o, actor, sid)
+  expect(read(fake, ["make docs is done"])).toEqual([1])
+  await end(2)
+  await waitFor(() => session(o, sid).run_ids.length === 3, { what: "the next one" })
+  await rests(o, actor, sid)
+  expect(errors(o, sid).at(-1)).toContain("). The results of SOP threads 'report-1', 'report-2' were left out: ")
 })
 
 test("a message answered again whose reply fails too waits for a person", async () => {

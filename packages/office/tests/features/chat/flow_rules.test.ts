@@ -21,7 +21,7 @@ import { git, person, TASK_SOP } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
-  ASK_QUESTION, CHAT_FLOW, card, chatOffice, errors, fakeLlm, fromThread, type HarnessOffice, LAN, makeHarness,
+  ASK_QUESTION, CHAT_FLOW, card, chatOffice, EMPTY, errors, fakeLlm, fromThread, type HarnessOffice, LAN, makeHarness,
   noWorkersLeft, runLog, running, startActor, status, texts,
 } from "./helpers.ts"
 
@@ -98,9 +98,11 @@ interface Options {
   /** What the toolbox's `merge` waits for. */
   held?: Promise<unknown>
 }
-/** An office whose minh chats on `flow` and has the SOP `summarize`, with what its toolbox's `merge` was given. */
+/** An office whose minh chats on `flow` and has the SOP `summarize`, with its `toolbox`, read at each spawn, and
+ *  what that `merge` was given. */
 async function office(fake: Fake, { flow = merging(), files = {}, held }: Options = {}) {
   const { merge, merged } = merger(held)
+  const toolbox: Record<string, OfficeTool> = { merge }
   const h = await makeHarness(fake, {
     files: {
       ...LAN,
@@ -109,9 +111,9 @@ async function office(fake: Fake, { flow = merging(), files = {}, held }: Option
       "people/minh/summarize.yaml": TASK_SOP,
       ...files,
     },
-    groups: { toolbox: { merge } },
+    groups: { toolbox },
   })
-  return { h, merged }
+  return { h, merged, toolbox }
 }
 
 /** A chat of minh's in `h`, at its first turn. */
@@ -122,8 +124,8 @@ async function chatIn(h: HarnessOffice): Promise<string> {
 }
 /** An office and its chat (`office`, `chatIn`). */
 async function chat(fake: Fake, options: Options = {}) {
-  const { h, merged } = await office(fake, options)
-  return { h, merged, id: await chatIn(h) }
+  const made = await office(fake, options)
+  return { ...made, id: await chatIn(made.h) }
 }
 
 /** Waits for chat `id` to rest idle. */
@@ -548,6 +550,48 @@ test("a refused chat's fresh run waits: the failed reply is tried again by the m
   await replied(h, id, "All.")
   for (const text of ["second", "fourth"]) expect(asked(fake, 2)).toContain(text)
   expect(merged).toEqual(["All."])
+})
+
+test("a refused chat's waiting fresh runs read each unfinished reply's steps once, over restarts; the third failed one leaves all out", async () => {
+  const fake = await fakeLlm()
+  const { h, id, toolbox } = await chat(fake)
+  /** Sends `said`, whose reply does a step and then, denied, fails or is cut off with a run that can't go on; and opens
+   *  the office anew while the fresh run waits. What that reply read of the ones before, of `SAID`. */
+  const attempt = async (n: number, said: string, cut = false) => {
+    const told = errors(h, id).length
+    const step = { content: `step ${n}.`, tool_calls: [{ name: "toolbox_stub", arguments: {} }] }
+    fake.script(step, { error: 500, hold: true })
+    await h.harness.prompt(id, said, { by: CEO })
+    await fake.waitForRequests(2 * n)
+    deny(h)
+    if (cut) {
+      toolbox.extra = { description: "Does something new.", parameters: EMPTY, call: async () => "ok" }
+      process.kill(-h.registry.get(id)!.pgid, "SIGKILL")
+    }
+    fake.release()
+    await waitFor(() => errors(h, id).slice(told).includes(WAITS), { what: "the chat told that its next reply waits" })
+    await rests(h, id)
+    await h.reopen()
+    await h.harness.restore()
+    await rests(h, id)
+    expect([fake.requests().length, h.store.getSession(id)!.run_ids.length]).toEqual([2 * n, n])
+    allow(h)
+    return read(2 * n - 1)
+  }
+  const NOTES = ["[this turn failed here]", "[this turn was cut off here]"]
+  const SAID = ["rome", "oslo", "step 1.", "step 2.", "step 3.", ...NOTES]
+  const read = (n: number) => SAID.map((text) => asked(fake, n).split(text).length - 1)
+  expect(await attempt(1, "rome")).toEqual([1, 0, 0, 0, 0, 0, 0])
+  expect(await attempt(2, "oslo", true)).toEqual([1, 1, 1, 0, 0, 1, 0])
+  // The one cut off is answered again, after its steps, and was no failed try.
+  expect(await attempt(3, "cairo")).toEqual([1, 2, 1, 1, 0, 1, 1])
+  expect(errors(h, id).at(-2)).toContain("Your message is kept")
+  expect(await attempt(4, "quito")).toEqual([1, 2, 1, 1, 1, 2, 1])
+  expect(errors(h, id).at(-2)).toContain("After three failed tries, what you sent since the last reply was left out")
+  fake.script({ content: "Here." })
+  await h.harness.prompt(id, "paris", { by: CEO })
+  await replied(h, id, "Here.")
+  expect(read(9)).toEqual(SAID.map(() => 0))
 })
 
 test("a reply that an office restart cut off goes on in a chat refused since; an unread end starts none", async () => {
